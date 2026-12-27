@@ -2604,7 +2604,10 @@ jobs:
           packages/migrations/src
           src/lib/__tests__/extension-host-context.test.ts
           src/lib/__tests__/extension-mcp-registry.test.ts
+          src/app/campaigns/__tests__/gmail-gcal-actions-extension-gate.test.ts
+          src/app/campaigns/__tests__/wordpress-delete-action-extension-gate.test.ts
           src/app/campaigns/__tests__/github-actions-extension-gate.test.ts
+          src/app/campaigns/__tests__/openai-skills-action-extension-gate.test.ts
           src/lib/__tests__/connector-policy-infra-action.test.ts
           src/lib/__tests__/register-objects-provider.test.ts
           --no-coverage

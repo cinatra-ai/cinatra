@@ -203,6 +203,8 @@
     "src/app/artifacts/[id]/__tests__/review-target-display-parity-3033.test.ts": "cinatra#4853",
     "src/app/artifacts/[id]/__tests__/w3-display-reachability.test.ts": "cinatra#4853",
     "src/app/campaigns/__tests__/github-actions-extension-gate.test.ts": "cinatra#4853",
+    "src/app/campaigns/__tests__/gmail-gcal-actions-extension-gate.test.ts": "cinatra#4853",
+    "src/app/campaigns/__tests__/wordpress-delete-action-extension-gate.test.ts": "cinatra#4853",
     "src/lib/__tests__/agent-run-connector-instance-pin-4220.test.ts": "cinatra#4853",
     "src/lib/__tests__/assistant-widget-handles.test.ts": "cinatra#4853",
     "src/lib/__tests__/auth-route-guard-public-paths.test.ts": "cinatra#4853",
