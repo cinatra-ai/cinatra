@@ -1,3 +1,4 @@
+// red-first-expect: Cannot find module '/src/lib/mcp-server-reads'
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { afterEach, describe, expect, it, vi } from "vitest";
