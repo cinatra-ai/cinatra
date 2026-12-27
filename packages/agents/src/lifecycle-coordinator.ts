@@ -620,6 +620,8 @@ export type LaunchDispatch =
 export type LaunchInput = {
   /** The inventory key of the producer — the key `RUN_PRODUCERS` records. */
   producer: string;
+  /** Stored source anchor before any narrowing for the copy. */
+  scheduleScopeAnchor?: unknown;
   /** The VERIFIED actor envelope, or null for a headless producer. */
   frame: unknown;
   /**
@@ -752,6 +754,7 @@ async function runTheLaunch(
     if (!spendAgentStartPermit(input.startPermit, start)) {
       await assertAgentStartAllowed({
         ...start,
+        ...(input.producer === "recurring_trigger_tick" ? { scheduleScopeAnchor: input.scheduleScopeAnchor } : {}),
         scopeActor: create.input.scopeActor ?? null,
         caller: input.caller ?? input.frame,
       });

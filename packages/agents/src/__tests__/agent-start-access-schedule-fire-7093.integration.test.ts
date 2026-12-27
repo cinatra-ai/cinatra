@@ -14,8 +14,13 @@ const enqueue = vi.fn();
 const gate = vi.fn();
 const projectGrants = [{ projectId: "project", effectiveRole: "write" as const }];
 const grants = vi.fn(async () => ({ teamIds: [] as string[], projectGrants }));
+let visibility = ["team:blue"];
+let ownerId = "other";
 
 vi.mock("server-only", () => ({}));
+vi.mock("@/lib/authz/build-actor-context-from-run", () => ({
+  buildActorContextFromRun: async () => ({ principalId: "person", organizationId: "org" }),
+}));
 vi.mock("@cinatra-ai/mcp-server", () => ({ mcpRequestContextStorage: { getStore: () => undefined } }));
 vi.mock("@cinatra-ai/a2a", () => ({ expireRunStream: vi.fn() }));
 vi.mock("@/lib/auth-session", () => ({
@@ -44,12 +49,14 @@ vi.mock("../org-write-run-seam", async () => {
     db.transaction(write) };
 });
 
-async function insertRun(id: string, status: string) {
-  await client.query(`INSERT INTO ${schema}.agent_runs (id, org_id, status) VALUES ($1, 'org', $2)`, [id, status]);
+async function insertRun(id: string, status: string, anchor: unknown = null) {
+  await client.query(`INSERT INTO ${schema}.agent_runs (id, org_id, status, launch_scope_anchor)
+    VALUES ($1, 'org', $2, $3)`, [id, status, anchor]);
   return readRun(id);
 }
 async function readRun(id: string) {
-  const { rows } = await client.query(`SELECT id, org_id AS "orgId", status FROM ${schema}.agent_runs WHERE id = $1`, [id]);
+  const { rows } = await client.query(`SELECT id, org_id AS "orgId", status, launch_scope_anchor AS "launchScopeAnchor"
+    FROM ${schema}.agent_runs WHERE id = $1`, [id]);
   return rows[0] && { ...rows[0], templateId: "tpl", runBy: "person", lifecycleMoment: null };
 }
 vi.mock("../store", async () => ({
@@ -58,9 +65,9 @@ vi.mock("../store", async () => ({
   readAgentRunById: readRun,
   createAgentRunPendingInput: () => insertRun("copy", "pending_input"),
   readAgentTemplateById: async () => ({
-    id: "tpl", ownerLevel: "user", ownerId: "other", creatorId: "other",
+    id: "tpl", ownerLevel: "user", ownerId, creatorId: "other",
     agentAuthPolicy: {
-      runExecuteVisibility: ["team:blue"], runListVisibility: ["owner"],
+      runExecuteVisibility: visibility, runListVisibility: ["owner"],
       runDataVisibility: ["owner"], allowRunSharing: false,
     },
   }),
@@ -75,7 +82,7 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("schedule fire access", () => {
     await client.query(`
       CREATE SCHEMA ${schema};
       CREATE TABLE ${schema}.agent_runs (
-        id text PRIMARY KEY, org_id text, status text, execution_leg integer,
+        id text PRIMARY KEY, org_id text, status text, launch_scope_anchor jsonb, execution_leg integer,
         execution_seconds_left double precision, human_wait_attempt_id text,
         pause_generation bigint DEFAULT 0, pause_claim_token text, pause_claim_phase text,
         pause_claim_expires_at timestamptz, pause_send_alive_at timestamptz
@@ -99,17 +106,113 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("schedule fire access", () => {
 
   beforeEach(async () => {
     vi.clearAllMocks();
+    visibility = ["team:blue"];
+    ownerId = "other";
+    grants.mockResolvedValue({ teamIds: [], projectGrants });
     await client.query(`TRUNCATE ${schema}.agent_runs, ${schema}.project_agent_template_bindings CASCADE`);
   });
 
-  async function schedule(kind: "scheduled" | "recurring", status: string) {
-    await insertRun("source", status);
+  async function schedule(kind: "scheduled" | "recurring", status: string, anchor: unknown = null) {
+    await insertRun("source", status, anchor);
     const jobSchedulerId = "trigger-release-source";
     await triggers.createOrUpdateRunTrigger({ runId: "source", triggerType: kind, jobSchedulerId });
     return () => fire({ runId: "source" }, kind === "scheduled" ? jobSchedulerId : `repeat:${jobSchedulerId}:123`);
   }
 
   for (const kind of ["scheduled", "recurring"] as const) {
+    const workspace = { v: 1, kind: "workspace" };
+    const organization = { v: 1, kind: "organization", id: "org" };
+    const team = { v: 1, kind: "team", id: "blue" };
+    const project = { v: 1, kind: "project", id: "shared" };
+    const personal = { v: 1, kind: "user", id: "other" };
+
+    it.each([
+      { name: "workspace", anchor: workspace, token: "workspace" },
+      { name: "organization", anchor: organization, token: "org:org" },
+      { name: "team after the setter left", anchor: team, token: "team:blue" },
+      { name: "team via organization", anchor: team, token: "org:org" },
+      { name: "project via organization", anchor: project, token: "org:org" },
+      { name: "project", anchor: project, token: "project:shared" },
+      { name: "bound project", anchor: project, token: "owner" },
+    ])(kind + " admits $name without asking the setter", async ({ anchor, token }) => {
+      visibility = ["admin", token];
+      if (token === "owner") {
+        await client.query(`INSERT INTO ${schema}.project_agent_template_bindings VALUES ('tpl','shared','visible')`);
+      }
+      const run = await schedule(kind, "armed", anchor);
+      await run();
+      expect(grants).not.toHaveBeenCalled();
+      expect(enqueue.mock.calls[0]?.[0]).toEqual({ runId: kind === "scheduled" ? "source" : "copy" });
+      expect(audit).not.toHaveBeenCalledWith(expect.objectContaining({ decision: "denied" }));
+    });
+
+    for (const [name, anchor] of Object.entries({ workspace, organization, team, project, personal, absent: null })) {
+      it.each([true, false])(kind + " / " + name + " / setter owns agent %s", async (owns) => {
+        visibility = ["owner"];
+        if (owns) ownerId = "person";
+        const run = await schedule(kind, "armed", anchor);
+        await run();
+        expect(grants).toHaveBeenCalledTimes(1);
+        expect(grants).toHaveBeenCalledWith("person", "org");
+        expect(audit.mock.calls.filter(([e]) => e.decision === "denied" && e.resourceType === "agent_run"))
+          .toHaveLength(owns ? 0 : 1);
+        expect(enqueue).toHaveBeenCalledTimes(owns ? 1 : 0);
+        expect(gate).toHaveBeenCalledTimes(owns ? 1 : 0);
+        expect((await readRun("copy"))?.status).toBe(owns && kind === "recurring" ? "queued" : undefined);
+        expect(await triggers.readRunTriggerByRunId("source")).toMatchObject({
+          releasedAt: owns && kind === "scheduled" ? expect.any(Date) : null,
+          lastFiredAt: owns && kind === "recurring" ? expect.any(Date) : null,
+        });
+      });
+    }
+
+    it.each([{ ...team, id: "" }, { ...organization, id: "elsewhere" }])(
+      kind + " retries unreadable $kind scope even with workspace access", async (anchor) => {
+        visibility = ["workspace"];
+        const run = await schedule(kind, "armed", anchor);
+        await expect(run()).rejects.toThrow("Schedule scope could not be read");
+        expect(grants).not.toHaveBeenCalled();
+        expect(audit).not.toHaveBeenCalledWith(expect.objectContaining({ decision: "denied" }));
+        expect(gate).not.toHaveBeenCalled();
+        expect(await readRun("copy")).toBeUndefined();
+        expect(await triggers.readRunTriggerByRunId("source")).toMatchObject({ releasedAt: null, lastFiredAt: null });
+      },
+    );
+
+    it(kind + " excludes other projects from the schedule's grants", async () => {
+      visibility = ["project:other", "team:shared"];
+      await client.query(`INSERT INTO ${schema}.project_agent_template_bindings VALUES ('tpl','other','visible')`);
+      const run = await schedule(kind, "armed", project);
+      await run();
+      expect(grants).toHaveBeenCalledOnce();
+      expect(gate).not.toHaveBeenCalled();
+    });
+
+    it.each([workspace, organization, team, project])(
+      kind + " never admits the $kind scope through an administrator value", async (anchor) => {
+        visibility = ["admin"];
+        const run = await schedule(kind, "armed", anchor);
+        await run();
+        expect(grants).toHaveBeenCalledOnce();
+        expect(gate).not.toHaveBeenCalled();
+      },
+    );
+
+    it(kind + " retries a failed project scope lookup before asking the owner", async () => {
+      ownerId = "person";
+      const run = await schedule(kind, "armed", project);
+      await client.query(`ALTER TABLE ${schema}.project_agent_template_bindings RENAME TO unavailable`);
+      try {
+        await expect(run()).rejects.toThrow(/project_agent_template_bindings/);
+        expect(grants).not.toHaveBeenCalled();
+        expect(gate).not.toHaveBeenCalled();
+      } finally {
+        await client.query(`ALTER TABLE ${schema}.unavailable RENAME TO project_agent_template_bindings`);
+      }
+      await run();
+      expect(enqueue).toHaveBeenCalledOnce();
+    });
+
     for (const status of ["queued", "pending_approval", "armed", "completed"]) {
       it.each(["yes", "no", "unreadable"])(kind + " / " + status + " / %s", async (answer) => {
         const run = await schedule(kind, status);

@@ -288,6 +288,7 @@ export async function runAgentRunTriggerReleaseJob(
         // arms the copy's own immediate trigger and opens its gate first.
         const launched = await launchAgentRun({
           producer: "recurring_trigger_tick",
+          scheduleScopeAnchor: source.launchScopeAnchor,
           frame: null,
           authority: releaseAuthority,
           create: {
@@ -444,6 +445,7 @@ export async function runAgentRunTriggerReleaseJob(
             templateId: runForFire.templateId,
             orgId: runForFire.orgId,
             userId: runForFire.runBy,
+            scheduleScopeAnchor: runForFire.launchScopeAnchor,
           });
         } catch (err) {
           if (!isScopeDenial(err)) throw err;

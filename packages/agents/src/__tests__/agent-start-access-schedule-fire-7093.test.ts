@@ -6,6 +6,7 @@ const state = vi.hoisted(() => ({
   status: "armed",
   child: false,
   visibility: "team:blue",
+  anchor: null as unknown,
   midRun: false,
   setupQueued: false,
   trigger: {
@@ -28,6 +29,9 @@ const doubles = vi.hoisted(() => ({
 }));
 
 vi.mock("server-only", () => ({}));
+vi.mock("@/lib/authz/build-actor-context-from-run", () => ({
+  buildActorContextFromRun: async () => ({ principalId: "person", organizationId: "org" }),
+}));
 vi.mock("@/lib/auth-session", () => ({
   resolveActorGrantsForUserInOrg: doubles.grants,
   resolveOrgRoleForUser: async () => "member",
@@ -42,6 +46,7 @@ vi.mock("../store", () => ({
   readAgentRunById: async () => ({
     id: "run", templateId: "tpl", orgId: "org", runBy: "person", status: state.status,
     startedByRunId: state.child ? "parent" : null,
+    launchScopeAnchor: state.anchor,
     startedAt: state.midRun ? new Date() : null,
     lifecycleMoment: state.setupQueued ? "hitl" : null,
   }),
@@ -92,7 +97,7 @@ beforeEach(() => {
   doubles.grants.mockReset().mockResolvedValue({ teamIds: ["blue"], projectGrants: [] });
   Object.assign(state, {
     midRun: false, setupQueued: false,
-    status: "armed", child: false, visibility: "team:blue",
+    status: "armed", child: false, visibility: "team:blue", anchor: null,
   });
   Object.assign(state.trigger, {
     triggerType: "scheduled", jobSchedulerId: "trigger-release-run", releasedAt: null, lastFiredAt: null,
@@ -221,6 +226,35 @@ describe("recurring access at fire time", () => {
       });
     }
   }
+});
+
+describe.each(["scheduled", "recurring"])("%s stored scope", (kind) => {
+  beforeEach(() => {
+    state.trigger.triggerType = kind;
+  });
+
+  it.each([
+    { anchor: { v: 1, kind: "workspace" }, visibility: "org:org" },
+    { anchor: { v: 1, kind: "user", id: "other" }, visibility: "workspace" },
+    { anchor: { v: 1, kind: "organization", id: "org" }, visibility: "team:blue" },
+    { anchor: { v: 1, kind: "team", id: "red" }, visibility: "team:blue" },
+  ])("asks the setter for $anchor.kind with $visibility", async ({ anchor, visibility }) => {
+    state.anchor = anchor;
+    state.visibility = visibility;
+    await fire();
+    expect(doubles.grants).toHaveBeenCalledWith("person", "org");
+    expect(doubles.gate).toHaveBeenCalledWith(kind === "scheduled" ? "run" : "copy");
+  });
+
+  it("retries malformed JSON and uses the corrected stored team", async () => {
+    state.anchor = "{";
+    await expect(fire()).rejects.toThrow("Schedule scope could not be read");
+    noStart();
+    state.anchor = JSON.stringify({ v: 1, kind: "team", id: "blue" });
+    await fire();
+    expect(doubles.grants).not.toHaveBeenCalled();
+    expect(doubles.gate).toHaveBeenCalledOnce();
+  });
 });
 
 it.each(["scheduled", "recurring"])("%s allows workspace access while memberships are unavailable", async (kind) => {

@@ -30,6 +30,7 @@ import "server-only";
 // ---------------------------------------------------------------------------
 
 import { AuthzError, logAuditEvent, POLICY_VERSION, type ActorContext } from "@/lib/authz";
+import { parseLaunchScopeAnchor, type LaunchScopeAnchorV1 } from "@/lib/launch-scope-anchor";
 import type { ActorRoleHints } from "@/lib/authz/build-actor-context";
 import type { StartProbeRoleHints } from "./frame-role-hints";
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
@@ -86,7 +87,10 @@ async function readAgentTemplateTrustedUserIds(template: StartTemplate): Promise
  * to (project_agent_template_bindings) lets a person start it. It never takes
  * access away. Propagate read errors so a start can be retried.
  */
-async function reachThroughProject(templateId: string, grants: Grants): Promise<ProjectReach | null> {
+async function reachThroughProject(
+  templateId: string,
+  grants: Pick<Grants[number], "projectId" | "effectiveRole">[],
+): Promise<ProjectReach | null> {
   if (grants.length === 0) return null;
   const { resolveAgentProjectAccess } = await import("@/lib/authz/agent-project-access");
   const reach = await resolveAgentProjectAccess(templateId, { projectGrants: grants }, {
@@ -185,6 +189,8 @@ export async function decideAgentStart(input: {
 }
 
 export type AgentStartRequest = {
+  /** Raw launch_scope_anchor of the stored run at schedule fire. */
+  scheduleScopeAnchor?: unknown;
   templateId: string;
   orgId: string;
   /** The agent, when the caller has just read it. */
@@ -218,7 +224,7 @@ export function spendAgentStartPermit(permit: AgentStartPermit | null | undefine
 
 /**
  * Refuse a start that the agent's stored access setting does not allow. Every
- * party the start names has to pass, as in the install-scope gate. Throws the
+ * party must pass unless the schedule's scope is admitted. Throws the
  * refusal every start road already translates for its reader
  * (`agentStartRefusalSentence`); else answers with the permit of this start.
  */
@@ -229,12 +235,40 @@ export async function assertAgentStartAllowed(request: AgentStartRequest): Promi
   return permit;
 }
 
+async function admitsScheduleScope(
+  anchor: LaunchScopeAnchorV1,
+  policy: AgentAuthPolicy,
+  templateId: string,
+  orgId: string,
+): Promise<boolean> {
+  if (anchor.kind === "user") return false;
+  if (anchor.kind === "workspace") return policy.runExecuteVisibility.includes("workspace");
+  if (settingNames(policy, {
+    principalType: "InternalWorker",
+    principalId: "schedule",
+    organizationId: orgId,
+    orgRole: "member",
+    authSource: "worker",
+    policyVersion: POLICY_VERSION,
+    teamIds: anchor.kind === "team" ? [anchor.id] : [],
+    projectIds: anchor.kind === "project" ? [anchor.id] : [],
+  })) return true;
+  return anchor.kind === "project" &&
+    (await reachThroughProject(templateId, [{ projectId: anchor.id, effectiveRole: "write" }])) !== null;
+}
+
 async function askTheSetting(request: AgentStartRequest): Promise<void> {
+  const raw = request.scheduleScopeAnchor;
+  const anchor = raw == null ? null : parseLaunchScopeAnchor(raw);
+  if (raw != null && (!anchor || (anchor.kind === "organization" && anchor.id !== request.orgId))) {
+    throw new Error("Schedule scope could not be read.");
+  }
   const template = request.template ?? (await readAgentTemplateById(request.templateId));
   // No agent: the creation's own gate answers. No stored setting: see the header.
   if (!template?.agentAuthPolicy) return;
   const policy = template.agentAuthPolicy;
   const { orgId, scopeActor } = request;
+  if (anchor && await admitsScheduleScope(anchor, policy, template.id, orgId)) return;
   const envelope = request.caller as PrimitiveActorContext | null | undefined;
   const caller = typeof envelope?.actorType === "string" ? envelope : null;
 
