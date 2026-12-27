@@ -70,6 +70,7 @@ const HEADER_BAND = [
   '[data-slot="dialog-overlay"]:where([data-state])',
   '[data-slot="alert-dialog-overlay"]:where([data-state])',
   '[data-slot="sheet-overlay"]:where([data-state])',
+  '[data-slot="sheet-overlay"]:has(+ [data-mobile="true"])',
   '[data-slot="sheet-content"]:where([data-side="left"], [data-side="right"])',
 ];
 
@@ -232,7 +233,11 @@ describe("a host rule outside a layer on a component slot", () => {
       expect(at, `${HOST} holds no rule for ${rule}`).toBeGreaterThan(-1);
       const body = css.slice(css.indexOf("{", at) + 1, css.indexOf("}", at)).replace(/\s+/g, " ").trim();
       expect(body, rule).toBe(
-        rule.includes("-overlay") ? "top: calc(4rem + var(--banner-height, 0px));" : "top: 4rem; height: auto;",
+        rule.includes("data-mobile")
+          ? "top: 4rem;"
+          : rule.includes("-overlay")
+            ? "top: calc(4rem + var(--banner-height, 0px));"
+            : "top: 4rem; height: auto;",
       );
     }
   });

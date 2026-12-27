@@ -12,7 +12,7 @@
  * call site can opt out:
  *   1. every dim overlay starts below the header and beside the sidebar;
  *   2. every modal's own content out-stacks its own overlay and the sidebar;
- *   3. no other component draws a dim ground of its own.
+ *   3. no other component draws a ground over the window.
  *
  * Source-text assertions are this directory's convention for the Radix
  * wrappers (the vitest env here has no CSS engine, so a computed z-index is not
@@ -147,12 +147,25 @@ describe.each(MODALS)(
 );
 
 /**
- * Every class string of a component that draws a dim ground over the window:
- * `fixed`, down to the floor of the window, with a translucent or a blurred
- * ground. Read: the string literals of the .tsx files of the application and
+ * Whether one class string lays its element over the whole window: it is
+ * `fixed` and reaches both sides and the floor. What it paints does not count.
+ * A class behind a variant (`sm:`) holds in one state only and is not read.
+ */
+function coversTheWindow(classes: string): boolean {
+  const words = classes.split(/\s+/);
+  const has = (one: RegExp) => words.some((word) => one.test(word));
+  const sideToSide = has(/^(inset|inset-x)-0$|^w-(screen|dvw|svw|lvw)$/) || ((has(/^left-/) || has(/^w-full$/)) && has(/^right-0$/));
+  const toFloor = has(/^(inset|inset-y|bottom)-0$|^h-(screen|dvh|svh|lvh)$/);
+  const tall = has(/^(inset|inset-y)-0$|^top-|^h-(full|screen|dvh|svh|lvh)$/);
+  return words.includes("fixed") && sideToSide && toFloor && tall;
+}
+
+/**
+ * The files whose class strings lay an element over the window, once per
+ * string. Read: the string literals of the .tsx files of the application and
  * of its packages, tests left out.
  */
-function dimGrounds(): string[] {
+function windowGrounds(): string[] {
   const packages = readdirSync(path.join(process.cwd(), "packages")).map((name) => `packages/${name}/src`);
   const found: string[] = [];
   for (const root of ["src", ...packages]) {
@@ -168,21 +181,42 @@ function dimGrounds(): string[] {
       const text = read(rel);
       if (!text.includes("fixed")) continue;
       for (const literal of text.matchAll(/"([^"\n]*)"|'([^'\n]*)'|`([^`]*)`/g)) {
-        const words = (literal[1] ?? literal[2] ?? literal[3]).split(/\s+/).map((word) => word.replace(/^.*:(?=[a-z])/, ""));
-        const toFloor = words.some((word) => /^(inset-0|inset-y-0|bottom-0|h-(screen|svh|dvh|lvh|full))$/.test(word));
-        const dims = words.some((word) => /^bg-[a-z-]+\/\S+$|^backdrop-(?!blur-none)/.test(word));
-        if (words.includes("fixed") && toFloor && dims) found.push(rel);
+        if (coversTheWindow(literal[1] ?? literal[2] ?? literal[3])) found.push(rel);
       }
     }
   }
   return found.sort();
 }
 
-describe("a dialog brings no dim ground of its own", () => {
+describe("a dialog brings no ground of its own", () => {
+  // red-first-pin: reads a ground over the window, whatever it paints
+  it("reads a ground over the window, whatever it paints", () => {
+    for (const classes of [
+      "fixed inset-0 bg-slate-950/50",
+      "fixed inset-0 z-50 bg-black/30",
+      "fixed inset-0 bg-scrim",
+      "fixed inset-x-0 bottom-0 top-16 bg-black/50",
+      "fixed top-0 left-0 h-screen w-screen bg-black/50",
+      "fixed top-16 right-0 bottom-0 left-12 bg-black/50",
+    ]) expect(coversTheWindow(classes), classes).toBe(true);
+  });
+
+  // red-first-pin: passes what covers a part of the window only
+  it("passes what covers a part of the window only", () => {
+    for (const [name, classes] of [
+      ["a button in a corner", "fixed bottom-0 right-0 size-12 bg-black/50"],
+      ["a bar at the floor", "fixed inset-x-0 bottom-0 h-12 bg-black/50"],
+      ["a bar at the top", "fixed inset-x-0 top-0 h-12 w-full bg-warning/30"],
+      ["a panel at one side", "fixed inset-y-0 right-0 h-svh w-80 bg-black/50"],
+      ["a dialog in the middle", "fixed top-1/2 left-1/2 w-full -translate-x-1/2 -translate-y-1/2"],
+      ["a ground inside its own box", "absolute inset-0 bg-black/50"],
+    ]) expect(coversTheWindow(classes), name).toBe(false);
+  });
+
   // red-first-pin: finds the grounds of the shared components and no other
   it("finds the grounds of the shared components and no other", () => {
     expect(
-      dimGrounds(),
+      windowGrounds(),
       "use the overlay of dialog, alert-dialog or sheet: the host stylesheet starts it below the header and beside the sidebar",
     ).toEqual([
       // The scrim of the dialog that is not modal. It carries the slot of the

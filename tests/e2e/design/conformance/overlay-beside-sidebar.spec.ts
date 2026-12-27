@@ -94,7 +94,8 @@ for (const pack of ["neutral", "retro"] as const) {
           await page.getByTestId(`fixture-${kind}-trigger`).click();
           await expect(page.locator(`[data-slot="${kind}-overlay"]`)).toBeVisible();
           for (const scrolled of [0, 200]) {
-            await page.evaluate((y) => window.scrollTo(0, y), scrolled);
+            const at = await page.evaluate((y) => (window.scrollTo(0, y), window.scrollY), scrolled);
+            expect(at, `${kind}: the page stands where it was scrolled to`).toBe(scrolled);
             await expectBesideSidebar(page, kind, "open");
             expect((await edges(page, kind)).top, `${kind}, scrolled by ${scrolled}`).toBe(88);
           }
@@ -115,6 +116,12 @@ for (const pack of ["neutral", "retro"] as const) {
           await page.keyboard.press("Escape");
           await expect(page.locator(`[data-slot="${kind}-overlay"]`)).toHaveCount(0);
         }
+        // The ground of the phone's own sidebar panel stays where it was, also
+        // below the impersonation banner.
+        await page.evaluate(() => document.documentElement.style.setProperty("--banner-height", "24px"));
+        await page.keyboard.press("Control+b");
+        await expect(page.locator('[data-mobile="true"]')).toBeVisible();
+        expect((await edges(page, "sheet")).top, "the sidebar panel").toBe(64);
       });
     }
   });

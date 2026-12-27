@@ -905,6 +905,10 @@ textarea:focus::placeholder {
 [data-slot="sheet-overlay"]:where([data-state]) {
   top: calc(4rem + var(--banner-height, 0px));
 }
+/* The ground of the phone's sidebar panel keeps its place below the banner. */
+[data-slot="sheet-overlay"]:has(+ [data-mobile="true"]) {
+  top: 4rem;
+}
 [data-slot="sheet-content"]:where([data-side="left"], [data-side="right"]) {
   top: 4rem;
   height: auto;
