@@ -126,6 +126,7 @@ import {
   sharingPanelsImportFindings,
   uiImportFindings,
 } from "../../packages/extensions/check/src/index.mjs";
+import { forEachNestedObject } from "@cinatra-ai/agents/artifact-binding";
 import { CONNECTOR_ACCESS_CONFIG_FORMAT_VERSION } from "@cinatra-ai/sdk-extensions/access-config";
 import { HOST_DASHBOARD_COMPOSITION_MODULE, HOST_DESIGN_PRIMITIVES_MODULE } from "@cinatra-ai/sdk-extensions/artifact-client-bundle";
 import {
@@ -266,7 +267,8 @@ export async function readKindRoleFindingsFromStore(storeDir: string, expectedKi
     ...checkAgentKindRoles(judged),
     ...uiImportFindings(judged, outsideModules, readText),
     ...sharingPanelsImportFindings(judged, outsideModules, readText, SHARING_PANELS_SPECIFIERS),
-    ...checkMoreRoleRules(judged, outsideModules, readText).filter((f) => !RULES_NOT_YET_AT_INSTALL.has(f.rule)),
+    // The step rule reads the components the compiler runs, never a payload.
+    ...checkMoreRoleRules(judged, outsideModules, readText, { walkFlow: forEachNestedObject }).filter((f) => !RULES_NOT_YET_AT_INSTALL.has(f.rule)),
     ...programFileInAgentFindings(judged, shipped.map((rel) => ({ rel, link: false }))),
   ];
 }
