@@ -1112,11 +1112,6 @@
     },
     {
       "rule": "pack-short-name-set-in-core",
-      "key": "src/lib/setup-provider-connection-writer.ts::anthropic, openai (union type)",
-      "reason": "standing debt: a closed set of LLM providers; cinatra#5115 opens the provider list and removes it."
-    },
-    {
-      "rule": "pack-short-name-set-in-core",
       "key": "src/lib/widget-chat-resume-token.ts::drupal, wordpress (array literal)",
       "reason": "standing debt: a closed set of the two site systems; cinatra#4520 removes it."
     },

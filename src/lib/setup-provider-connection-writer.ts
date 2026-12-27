@@ -27,6 +27,7 @@ import "server-only";
  * it becomes part of the typed result.
  */
 
+import type { LlmProvider } from "@cinatra-ai/agents/llm-provider-policy";
 import { readInstalledExtensionsByPackageName } from "@cinatra-ai/extensions/canonical-store";
 import { canExtensionAccess } from "@cinatra-ai/extensions/enforce-extension-access";
 import { applyInstallRowPrecedence } from "@cinatra-ai/extensions/static-bundle-anchor";
@@ -43,9 +44,6 @@ import { sanitizeReadinessMessage } from "@/lib/setup-readiness-saga";
 // Side-effect import: loads the host extension wiring so `ctx.ui` action
 // registrations exist in THIS graph (mirrors the dispatch route).
 import "@/lib/extensions";
-
-/** The providers the setup wizard's typed writer serves. */
-export type SetupConnectionProvider = "openai" | "anthropic";
 
 /**
  * The typed result every setup save path returns. `code` is a STABLE
@@ -125,7 +123,7 @@ function interpretActionResult(result: unknown): SetupConnectionSaveResult {
  * setup actions require one before ever reaching this writer.
  */
 export async function saveSetupProviderConnection(
-  provider: SetupConnectionProvider,
+  provider: LlmProvider,
   values: Record<string, string>,
   deps: SaveSetupProviderConnectionDeps = defaultDeps(),
 ): Promise<SetupConnectionSaveResult> {

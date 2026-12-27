@@ -9,7 +9,8 @@ vi.mock("@/lib/generated/extensions.server", () => ({
 const active = vi.spyOn(policy, "findActivatedLlmProviderDeclaration");
 
 // red-first-expect: Cannot find package '@/lib/offered-llm-providers'
-const offeredProviders = async () => (await import("@/lib/offered-llm-providers")).wizardOfferedLlmProviders();
+const offeredProviders = async (committed?: string) =>
+  (await import("@/lib/offered-llm-providers")).wizardOfferedLlmProviders(committed);
 
 function block(provider: policy.LlmProvider, wizardEligible = true): policy.LlmProviderDeclaration {
   return {
@@ -28,22 +29,36 @@ beforeEach(() => {
 });
 
 describe("wizardOfferedLlmProviders", () => {
-  it("offers inactive build declarations in provider order", async () => {
-    build.vellith = block("gemini");
+  it("offers inactive build declarations in the order of the cards", async () => {
     build.tavrin = block("anthropic");
     build.orlan = block("openai");
-    expect(await offeredProviders()).toEqual(["openai", "anthropic", "gemini"]);
+    expect(await offeredProviders()).toEqual(["openai", "anthropic"]);
+  });
+
+  it("offers no provider that the setup step cannot save", async () => {
+    build.vellith = block("gemini");
+    expect(await offeredProviders()).toEqual([]);
+    active.mockImplementation((id) => (id === "gemini" ? block(id) : undefined));
+    expect(await offeredProviders()).toEqual([]);
+    expect(await offeredProviders("gemini")).toEqual([]);
+  });
+
+  it("keeps the committed provider whatever its connector declares now", async () => {
+    build.vellith = block("openai", false);
+    build.tavrin = block("anthropic");
+    expect(await offeredProviders("openai")).toEqual(["openai", "anthropic"]);
+    expect(await offeredProviders("anthropic")).toEqual(["anthropic"]);
   });
 
   it("reads active declarations on each call and lets them override either flag value", async () => {
     build.vellith = block("openai");
-    build.tavrin = block("gemini", false);
+    build.tavrin = block("anthropic", false);
     expect(await offeredProviders()).toEqual(["openai"]);
     active.mockImplementation((id) => {
       if (id === "openai") return block(id, false);
-      if (id === "gemini") return block(id);
+      if (id === "anthropic") return block(id);
     });
-    expect(await offeredProviders()).toEqual(["gemini"]);
+    expect(await offeredProviders()).toEqual(["anthropic"]);
   });
 
   it("requires default capability even for an active declaration", async () => {
@@ -66,6 +81,8 @@ describe("wizardOfferedLlmProviders", () => {
     build.tavrin = block("openai");
     expect(await offeredProviders()).toEqual([]);
     build.tavrin = { provider: "openai" };
+    expect(await offeredProviders()).toEqual([]);
+    active.mockImplementation((id) => (id === "openai" ? block(id) : undefined));
     expect(await offeredProviders()).toEqual([]);
   });
 

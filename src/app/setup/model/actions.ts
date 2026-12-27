@@ -100,15 +100,16 @@ function errorClass(err: unknown): string {
   return err instanceof Error ? err.name : typeof err;
 }
 
-function providerSchema() {
+function providerSchema(state: ReturnType<typeof readSetupProviderCommitState>) {
   // Recheck the declarations on each submission.
-  const offered = wizardOfferedLlmProviders();
+  const offered = wizardOfferedLlmProviders(state.kind === "committed" ? state.commitment.provider : null);
   return offered.length ? z.enum(offered) : z.never();
 }
 
 export async function selectSetupProviderAction(formData: FormData) {
   await requireAdminSession();
-  const parsed = providerSchema().safeParse(formData.get("provider"));
+  const commitState = readSetupProviderCommitState();
+  const parsed = providerSchema(commitState).safeParse(formData.get("provider"));
   if (!parsed.success) {
     redirect("/setup/model?stay=1&error=setup-provider-invalid");
   }
@@ -116,7 +117,6 @@ export async function selectSetupProviderAction(formData: FormData) {
   // pending or a commitment exists. Re-selecting the already-committed
   // provider is allowed (it only decides which form renders); switching away
   // is Administration's transactional transition, not a wizard click.
-  const commitState = readSetupProviderCommitState();
   if (commitState.kind === "claim-pending") {
     redirect("/setup/model?stay=1&error=setup-provider-claim-pending");
   }
@@ -199,7 +199,7 @@ async function saveProviderCredential(
     const value = formString(formData, key);
     if (value !== null) values[key] = value;
   }
-  return saveSetupProviderConnection("openai", values);
+  return saveSetupProviderConnection(provider, values);
 }
 
 /**
@@ -352,7 +352,8 @@ export async function continueSetupModelStepAction(
   formData: FormData,
 ): Promise<SetupModelStepResult> {
   const session = await requireAdminSession();
-  const parsed = providerSchema().safeParse(formData.get("provider"));
+  const fence = readSetupProviderCommitState();
+  const parsed = providerSchema(fence).safeParse(formData.get("provider"));
   if (!parsed.success) {
     return {
       ok: false,
@@ -364,12 +365,11 @@ export async function continueSetupModelStepAction(
   const actorUserId = session.user?.id ?? null;
 
   // --- The claim fence, PRE-FLIGHT ----------------------------------------
-  // Read before the credential is touched. Under a pending claim another
+  // Read above, before the credential is touched. Under a pending claim another
   // admin's run is verifying a specific credential; writing a new one
   // underneath it would invalidate the fingerprint that run started with. The
   // pre-S5 Save button had no such guard because the page hid it — the fold
   // makes the refusal a server-side fact, not a rendering accident.
-  const fence = readSetupProviderCommitState();
   if (fence.kind === "claim-pending") {
     redirect("/setup/model?stay=1&error=setup-provider-claim-pending");
   }

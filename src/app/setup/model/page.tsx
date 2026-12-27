@@ -124,8 +124,6 @@ export default async function SetupAiPage({ searchParams }: SetupAiPageProps) {
     Promise.resolve({} as Record<string, string | string[] | undefined>));
   const stay = pickSearchParam(resolvedSearchParams.stay) === "1";
 
-  // Build declarations keep inactive connectors visible as disabled cards.
-  const eligible = wizardOfferedLlmProviders();
   // S3 (cinatra#2388): the machine's state drives this page. This read also
   // performs the lazy receipt→commitment migration on configured instances.
   const aiState = await deriveSetupAiStepState();
@@ -156,6 +154,8 @@ export default async function SetupAiPage({ searchParams }: SetupAiPageProps) {
 
   const committedProvider =
     commitState.kind === "committed" ? commitState.commitment.provider : null;
+  // Build declarations keep inactive connectors visible as disabled cards.
+  const eligible = wizardOfferedLlmProviders(committedProvider);
   // The committed provider IS the selection: the choice is locked, so the
   // stored pick can never render a different provider's form.
   const selected = committedProvider ?? readSetupProviderSelection();
