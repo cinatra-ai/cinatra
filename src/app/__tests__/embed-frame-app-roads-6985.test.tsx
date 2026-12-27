@@ -62,7 +62,7 @@ afterEach(() => {
 function mountAt(pathname: string) {
   nav.pathname = pathname;
   render(
-    <Providers googleEnabled={false}>
+    <Providers signInMethods={[]}>
       <p>page body</p>
     </Providers>,
   );
