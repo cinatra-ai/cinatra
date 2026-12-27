@@ -98,12 +98,8 @@ try {
 }
 
 // ONLY a genuinely absent file at a RESOLVABLE base ref is first introduction.
-let fileExistsAtBase = true;
-try {
-  git(["cat-file", "-e", `${baseRef}:${ALLOWLIST_REL}`]);
-} catch {
-  fileExistsAtBase = false;
-}
+// A file the base lists and cannot read fails at the read below.
+const fileExistsAtBase = git(["ls-tree", "--full-tree", "--name-only", baseRef, "--", ALLOWLIST_REL]) !== "";
 
 let headKeys;
 try {

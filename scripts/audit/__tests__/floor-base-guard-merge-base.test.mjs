@@ -14,7 +14,7 @@ import * as applicationGate from "../application-border-gate.mjs";
 import * as connectorGate from "../connector-artifact-road-gate.mjs";
 import * as hostGate from "../host-display-floor-gate.mjs";
 import { FETCHED_REF_PREFIX, compareFloorWithBase, raisedCounts } from "../lib/floor-base-guard.mjs";
-import { PULL_REQUEST_RUN, fixtureGit, withGitSpy } from "./floor-base-fixture.mjs";
+import { PULL_REQUEST_RUN, dropContentAtBase, fixtureGit, withGitSpy } from "./floor-base-fixture.mjs";
 
 const FLOOR = "scripts/audit/demo.floor.json";
 const OTHER = "src/other.txt";
@@ -217,6 +217,7 @@ describe("the border gates with their own base comparison, on a base that moved"
       path: "scripts/audit/application-border-gate.baseline.json",
       floor: (n) => ({ ceilings: n === 0 ? {} : { "src/lib/widget.ts": entry(n) }, setup: {} }),
       grown: (root, ref, doc) => applicationGate.checkBaseFloor(root, ref, doc).grown,
+      problem: (root, ref, doc) => applicationGate.checkBaseFloor(root, ref, doc).problem,
     },
     {
       name: "connector-artifact-road-gate",
@@ -226,6 +227,7 @@ describe("the border gates with their own base comparison, on a base that moved"
         capabilities: {},
       }),
       grown: (root, ref, doc) => connectorGate.checkBaseFloor(root, ref, doc).grown,
+      problem: (root, ref, doc) => connectorGate.checkBaseFloor(root, ref, doc).problem,
     },
     {
       name: "host-display-floor-gate",
@@ -235,6 +237,7 @@ describe("the border gates with their own base comparison, on a base that moved"
         const r = hostGate.checkBaseGuard(root, ref, doc);
         return r.ok ? [] : [r.reason];
       },
+      problem: (root, ref, doc) => hostGate.checkBaseGuard(root, ref, doc).reason,
     },
   ];
 
@@ -276,6 +279,14 @@ describe("the border gates with their own base comparison, on a base that moved"
       expect(gate.grown(root, "origin/main", gate.floor(2)).length).toBeGreaterThan(0);
     });
 
+    it("a floor that is on the base and cannot be read is a problem; a floor that is not on the base is none", () => {
+      const root = repo(gate, { point: 1 });
+      dropContentAtBase(root, gate.path);
+      expect(gate.problem(root, "origin/main", gate.floor(1))).toContain(`${gate.path} cannot be read on the base "origin/main"`);
+      const without = repo({ ...gate, path: "elsewhere.json" }, { point: 1 });
+      expect(gate.problem(without, "origin/main", gate.floor(1))).toBeUndefined();
+    });
+
     it("no merge base with the base: the strict comparison stands and FAILS", () => {
       const root = repo(gate, { point: 2 });
       fixtureGit(root, ["checkout", "-q", "--orphan", "elsewhere"]);
@@ -292,6 +303,22 @@ describe("the border gates with their own base comparison, on a base that moved"
     expect(applicationGate.baseRefProblem(ref, root, "APPLICATION_BORDER_BASE")).toMatch(/did not resolve/);
     expect(connectorGate.baseRefProblem(ref, root, "CONNECTOR_ARTIFACT_ROAD_BASE")).toMatch(/did not resolve/);
     expect(hostGate.checkBaseGuard(root, ref, hostFloor([])).reason).toMatch(/did not resolve/);
+  });
+
+  it("host display: the gate's script and a step kind file that cannot be read on the base end red", () => {
+    const script = "scripts/audit/host-display-floor-gate.mjs";
+    const kinds = {
+      [hostGate.ADMITTED_KINDS_MODULE]: 'export const KNOWN_FIELD_RENDERER_KINDS = ["one"];\n',
+      [hostGate.KIND_TABLE_MODULE]: "const KIND_TABLE = {};\nexport function knownFieldRendererKinds() {\n  return Object.keys(KIND_TABLE);\n}\n",
+    };
+    const root = mkdtempSync(join(tmpdir(), "border-host-unreadable-"));
+    tops.push(root);
+    fixtureGit(root, ["init", "-q"]);
+    commit(root, { ...kinds, [script]: "// fixture gate\n", [hostGate.BASELINE_REL]: hostFloor([]) }, "base");
+    fixtureGit(root, ["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    for (const path of [script, hostGate.ADMITTED_KINDS_MODULE]) dropContentAtBase(root, path);
+    expect(hostGate.checkBaseGuard(root, "origin/main", hostFloor([]))).toMatchObject({ ok: false, reason: expect.stringContaining(`${script} cannot be read`) });
+    expect(() => hostGate.checkStepKindGrowth(root, "origin/main")).toThrow(`${hostGate.ADMITTED_KINDS_MODULE} cannot be read on the base`);
   });
 
   it("host display: a step kind main dropped is not the change's; a kind the change adds is", () => {

@@ -29,6 +29,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { dropContentAtBase, makeFloorRepo } from "../../audit/__tests__/floor-base-fixture.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, "..", "..", "..");
@@ -238,6 +239,22 @@ describe("conformance coverage ratchet — base resolution on a re-run (cinatra#
 });
 
 describe("conformance coverage ratchet — fail-closed (cinatra#2430)", () => {
+  it("a base allowlist that is there and cannot be read is no first introduction", () => {
+    const f = makeFloorRepo({
+      base: { [RATCHET_REL]: readFileSync(path.join(REPO_ROOT, RATCHET_REL), "utf8"), [ALLOWLIST_REL]: allowlistJson(["surface-a"]) },
+      head: { [ALLOWLIST_REL]: allowlistJson(["surface-a", "surface-b"]) },
+    });
+    try {
+      dropContentAtBase(f.root, ALLOWLIST_REL);
+      const res = runShell(`node ${RATCHET_REL} origin/main`, { cwd: f.root });
+      expect(res.stdout).not.toMatch(/first introduction/);
+      expect(res.code).toBe(1);
+      expect(res.stderr).toMatch(/conformance ratchet FAILED/);
+    } finally {
+      f.cleanup();
+    }
+  });
+
   it("an unresolvable recorded base commit fails the step with a clear message", () => {
     const { ws } = buildRatchetWorkspace({ baseShrinks: false });
     const absent = "0".repeat(39) + "1"; // well-formed, not in any history

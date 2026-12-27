@@ -11,6 +11,8 @@ import { mkdtempSync, writeFileSync, mkdirSync, readFileSync, existsSync } from 
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
+import { dropContentAtBase } from "./floor-base-fixture.mjs";
+
 import {
   VALID_KINDS,
   ALLOWED_H2,
@@ -369,6 +371,16 @@ describe("checkNoNewDebt", () => {
     const f = checkNoNewDebt(root, "main");
     expect(f).toHaveLength(1);
     expect(f[0].kind).toBe("info");
+  });
+
+  it("is an error when the gate is on the base and cannot be read", () => {
+    const { root, sh } = initTmpRepo();
+    sh("mkdir -p scripts/audit && echo gate > scripts/audit/extension-readme-gate.mjs");
+    sh("git add . && git commit -q -m base");
+    dropContentAtBase(root, "scripts/audit/extension-readme-gate.mjs", "main");
+    expect(checkNoNewDebt(root, "main")).toEqual([
+      { kind: "error", message: '[no-new-debt] scripts/audit/extension-readme-gate.mjs cannot be read on the base "main"' },
+    ]);
   });
 
   it("flags a NEW marker added on PR vs base", () => {
