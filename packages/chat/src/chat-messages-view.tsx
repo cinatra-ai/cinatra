@@ -781,12 +781,7 @@ function AgentRunTurnSlot({
   // the publish card is the turn's only card. Any other publish reading (not landed, failed, `none`, settled) leaves
   // the screen exactly as it was. The screen is withheld, not blanked: its own stale-on-failed-refresh rule stands.
   const hitlScreen = publishGateIsOpen(publishRead) ? null : (
-    <AgentHitlScreenCard
-      runId={runId}
-      wireRef={gateSignal}
-      carrier={screenCarrier}
-      onSetupChange={scheduleTurn?.onSetupChange}
-    />
+    <AgentHitlScreenCard runId={runId} wireRef={gateSignal} carrier={screenCarrier} onSetupChange={scheduleTurn?.onSetupChange} />
   );
 
   // THE RUN-PROGRESS PANEL, written once for the same reason.
