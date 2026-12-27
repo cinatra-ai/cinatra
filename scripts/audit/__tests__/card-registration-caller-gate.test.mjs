@@ -39,13 +39,28 @@ const call = imported + " registerCard();";
 it.each([
   call,
   imported + " const module = { registerCapabilities: registerCard };",
+  imported + " export default { registerCapabilities: registerCard };",
   imported + " const module = { registerCard };",
   'import { registerCard as wire } from "./lib/lifecycle/card"; wire();',
   'import * as card from "./lib/lifecycle/card"; card.registerCard();',
   'const { registerCard: wire } = await import("./lib/lifecycle/card"); wire();',
+  'import("./lib/lifecycle/card").then(({ registerCard }) => registerCard());',
   '(await import("./lib/lifecycle/card")).registerCard();',
 ])("counts a product reference in %s", (caller) => {
   const result = check(caller);
+  expect(result.ok, result.lines.join("\n")).toBe(true);
+});
+
+it.each(["mts", "cts"])("checks registrations and callers in .%s files", (ext) => {
+  const card = `src/lib/lifecycle/card.${ext}`;
+  const caller = `import { registerCard } from "./lib/lifecycle/card.${ext}"; registerCard();`;
+  const files = {
+    "tsconfig.json": JSON.stringify({ include: [`src/**/*.${ext}`] }),
+    [card]: definition,
+  };
+  expect(check(caller, "", empty, files).unused).toEqual([`${card} :: registerCard`]);
+  files[`src/app.${ext}`] = caller;
+  const result = check("", "", empty, files);
   expect(result.ok, result.lines.join("\n")).toBe(true);
 });
 
@@ -70,6 +85,8 @@ it.each([
   "export async function registerCard() {}",
   "export const registerCard = () => {};",
   "export const registerCard = function () {};",
+  "export const registerCard = makeRegistrar();",
+  "export function registerCard(): void; export function registerCard() {}",
   "function registerCard() {} export { registerCard };",
   "export function registerCard() { registerCard(); }",
 ])("reports an unused definition in %s", (declaration) => {
@@ -81,7 +98,9 @@ it.each([
 it.each([
   imported,
   '// registerCard()\nconst text = "registerCard()";',
-  imported + " type T = typeof registerCard;",
+  imported + " export default registerCard;",
+  'const { registerCard } = await import("./lib/lifecycle/card");',
+  'const { registerCard: wire } = await import("./lib/lifecycle/card");',
   imported + " export { registerCard };",
   'export { registerCard } from "./lib/lifecycle/card";',
   'import { registerCard } from "./other"; registerCard();',

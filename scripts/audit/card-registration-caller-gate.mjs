@@ -1,10 +1,9 @@
 /**
- * cinatra#7512. Read exported register[A-Z] functions and function-valued
- * declarations in src/lib/{lifecycle,artifacts} and packages/agents/src.
- * Count static value references outside the declaration in src and
- * packages/<package>/src (TS/TSX, excluding declarations, tests and fixtures).
- * Follow TypeScript bindings, including literal dynamic imports. Imports,
- * re-exports and types alone do not count. Does not prove runtime execution.
+ * cinatra#7512. Check exported register[A-Z] values in src/lib/{lifecycle,artifacts}
+ * and packages/agents/src. For speed, limit the tsconfig program to product
+ * TypeScript in src and packages/<package>/src, excluding tests and fixtures.
+ * A reference outside the declaration and import/export specifiers
+ * names a use, does not prove that it runs.
  */
 import { readFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
@@ -19,99 +18,85 @@ export const RECORDED_REL = `scripts/audit/${GATE}-gate.recorded.json`;
 const registration = /^register[A-Z]/;
 const key = ({ file, name }) => `${file} :: ${name}`;
 
-function productProgram(root) {
-  const files = ts.sys.readDirectory(root, [".ts", ".tsx"],
-    ["**/node_modules", "**/__tests__", "**/tests", "**/test", "**/e2e", "**/__fixtures__", "**/fixtures",
-      "**/*.test.*", "**/*.spec.*", "**/*.d.ts"], ["src/**/*", "packages/*/src/**/*"]);
-  const config = join(root, "tsconfig.json");
-  const paths = ts.sys.fileExists(config) ? ts.readConfigFile(config, ts.sys.readFile).config.compilerOptions?.paths : {};
-  const options = {
-    baseUrl: root, paths: { "@/*": ["src/*"], ...paths },
-    moduleResolution: ts.ModuleResolutionKind.Bundler, module: ts.ModuleKind.ESNext,
-    jsx: ts.JsxEmit.Preserve, types: [], lib: ["lib.es5.d.ts"],
-  };
-  // Bind the product tree without loading third-party declarations or checking diagnostics.
-  const host = ts.createCompilerHost(options, true);
-  const product = new Set(files);
-  host.fileExists = (path) => product.has(path);
-  const program = ts.createProgram(files, options, host);
-  return { checker: program.getTypeChecker(), sources: files.map((file) => program.getSourceFile(file)) };
+function productService(root) {
+  const path = join(root, "tsconfig.json");
+  const config = ts.sys.fileExists(path) ? ts.readConfigFile(path, ts.sys.readFile).config : {};
+  const { fileNames, options } = ts.parseJsonConfigFileContent(config, ts.sys, root);
+  const files = fileNames.filter((file) => {
+    const rel = relative(root, file).split(sep).join("/");
+    return /^(src|packages\/[^/]+\/src)\/.*\.(tsx?|[mc]ts)$/.test(rel)
+      && !/(^|\/)(node_modules|__tests__|tests?|e2e|__fixtures__|fixtures)\//.test(rel)
+      && !/\.(test|spec)\.|\.d\.[mc]?ts$/.test(rel);
+  });
+  // Only TypeScript's ES5 library (including Promise.then) and product sources.
+  const allowed = new Set(files);
+  allowed.add(join(dirname(ts.getDefaultLibFilePath(options)), "lib.es5.d.ts"));
+  const readFile = (file) => allowed.has(file) ? ts.sys.readFile(file) : undefined;
+  return ts.createLanguageService({
+    getCompilationSettings: () => ({ ...options, types: [], lib: ["lib.es5.d.ts"] }),
+    getCurrentDirectory: () => root,
+    getDefaultLibFileName: ts.getDefaultLibFilePath,
+    getScriptFileNames: () => files,
+    getProjectVersion: () => "1",
+    getScriptVersion: () => "1",
+    fileExists: (file) => allowed.has(file),
+    readFile,
+    getScriptSnapshot(file) {
+      const text = readFile(file);
+      if (text !== undefined) return ts.ScriptSnapshot.fromString(text);
+    },
+  });
 }
 
-function isFunction(decl) {
-  if (ts.isFunctionDeclaration(decl)) return !!decl.body;
-  if (!ts.isVariableDeclaration(decl) || !decl.initializer) return false;
-  const value = ts.skipOuterExpressions(decl.initializer);
-  return ts.isArrowFunction(value) || ts.isFunctionExpression(value);
+function hasUse(service, program, symbol) {
+  // Set iteration also visits each local binding added during the search once.
+  const names = new Set([symbol.valueDeclaration.name]);
+  for (const name of names) {
+    const groups = service.findReferences(name.getSourceFile().fileName, name.getStart()) ?? [];
+    for (const { references } of groups) {
+      for (const { fileName, textSpan } of references) {
+        const source = program.getSourceFile(fileName);
+        const pos = textSpan.start;
+        if (symbol.declarations.some((d) => d.getSourceFile() === source && d.pos <= pos && pos < d.end)) continue;
+        const token = ts.getTokenAtPosition(source, pos);
+        const parent = token.parent;
+        if (ts.isImportSpecifier(parent) || ts.isImportClause(parent) || ts.isExportSpecifier(parent)
+          || (ts.isExportAssignment(parent) && parent.expression === token)) continue;
+        if (ts.isBindingElement(parent) && ts.isObjectBindingPattern(parent.parent)
+          && (parent.propertyName === token || parent.name === token)) {
+          names.add(parent.name);
+          continue;
+        }
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 export function scan(root = REPO_ROOT) {
-  const { checker, sources } = productProgram(root);
+  const service = productService(root);
+  const program = service.getProgram();
+  const checker = program.getTypeChecker();
   const unused = new Map();
-  const names = new Set();
-  function target(symbol) {
-    if (!symbol || !(symbol.flags & ts.SymbolFlags.Alias)) return symbol;
-    if (!checker.getTypeOnlyAliasDeclaration(symbol)) return checker.getAliasedSymbol(symbol);
-  }
-
-  for (const source of sources) {
+  for (const source of program.getSourceFiles()) {
     const file = relative(root, source.fileName).split(sep).join("/");
     if (!/^(src\/lib\/(lifecycle|artifacts)|packages\/agents\/src)\//.test(file)) continue;
     const module = checker.getSymbolAtLocation(source);
     if (!module) continue;
     for (const exported of checker.getExportsOfModule(module)) {
-      const symbol = target(exported);
-      const decl = symbol?.valueDeclaration;
-      if (!decl || decl.getSourceFile() !== source || !isFunction(decl)) continue;
-      const local = decl.name?.text;
-      const name = registration.test(local) ? local : exported.name;
-      if (!registration.test(name)) continue;
-      unused.set(decl, key({ file, name }));
-      names.add(name);
-      names.add(exported.name);
-    }
-  }
-
-  function mark(symbol, node) {
-    const decl = target(symbol)?.valueDeclaration;
-    if (!unused.has(decl)) return;
-    if (node.getSourceFile() === decl.getSourceFile() && decl.pos <= node.pos && node.end <= decl.end) return;
-    unused.delete(decl);
-  }
-
-  // Barrel aliases can be referenced anywhere. Import aliases are local to one file.
-  for (const source of sources) {
-    for (const stmt of source.statements) {
-      if (!ts.isExportDeclaration(stmt)) continue;
-      for (const item of stmt.exportClause?.elements ?? []) if (item.propertyName) names.add(item.name.text);
-    }
-  }
-  const aliases = new Set();
-  function visit(node) {
-    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node) || ts.isExportAssignment(node) || ts.isTypeNode(node)) return;
-    if (ts.isBindingElement(node) && ts.isObjectBindingPattern(node.parent)) {
-      const prop = node.propertyName ?? node.name;
-      const owner = node.parent.parent;
-      if (names.has(prop.text) && ts.isVariableDeclaration(owner) && owner.initializer) {
-        mark(checker.getTypeAtLocation(owner.initializer).getProperty(prop.text), node);
+      let symbol = exported;
+      if (exported.flags & ts.SymbolFlags.Alias) {
+        if (checker.getTypeOnlyAliasDeclaration(exported)) continue;
+        symbol = checker.getAliasedSymbol(exported);
       }
-    } else if (ts.isIdentifier(node) && (names.has(node.text) || aliases.has(node.text))) {
-      const parent = node.parent;
-      if (ts.isShorthandPropertyAssignment(parent)) mark(checker.getShorthandAssignmentValueSymbol(parent), node);
-      else mark(checker.getSymbolAtLocation(node), node);
+      const decl = symbol.valueDeclaration;
+      if (!decl?.name || decl.getSourceFile() !== source) continue;
+      const name = registration.test(decl.name.text) ? decl.name.text : exported.name;
+      if (registration.test(name) && !hasUse(service, program, symbol)) unused.set(decl, key({ file, name }));
     }
-    ts.forEachChild(node, visit);
   }
-  for (const source of sources) {
-    aliases.clear();
-    for (const stmt of source.statements) {
-      if (!ts.isImportDeclaration(stmt) || !stmt.importClause) continue;
-      const { name, namedBindings } = stmt.importClause;
-      if (name) aliases.add(name.text);
-      for (const item of namedBindings?.elements ?? []) if (item.propertyName) aliases.add(item.name.text);
-    }
-    visit(source);
-  }
+  service.dispose();
   return [...unused.values()].sort();
 }
 
