@@ -9168,8 +9168,10 @@ describe("core/extension border — settings-id-key-in-core", () => {
         strict: true, skipLibCheck: true, lib: ["esnext"], module: "esnext", moduleResolution: "bundler", types: [],
       } }),
       "extensions/example-org/nib-connector/package.json": JSON.stringify({
-        name: packages[0], cinatra: { secretSettingsFields: { relay_vault: ["token"], token: ["token"] } },
+        name: packages[0], cinatra: { secretSettingsFields: Object.fromEntries(
+          ["relay_vault", "token", "_default", "-x", "a_", "__"].map((id) => [id, ["token"]])) },
       }),
+      "extensions/example-org/nib-connector/src/index.ts": 'export const API = "https://api.nib-works.dev/v1";',
       "extensions/example-org/quill-ink-connector/package.json": JSON.stringify({ name: packages[1] }),
       "extensions/example-org/quill-ink-connector/src/index.ts": 'export const API = "https://api.quill-works.dev/v1";',
       "extensions/example-org/lamp-post-connector/package.json": JSON.stringify({ name: packages[3] }),
@@ -9220,6 +9222,10 @@ describe("core/extension border — settings-id-key-in-core", () => {
 
   it("skips JavaScript", () => {
     expect(scan(`const flags = ${value};`, "src/table.js")).toEqual([]);
+  });
+
+  it.each(["_default", "-x", "a_", "__"])("skips the declared key %s, whose sign joins no words", (id) => {
+    expect(scan(`const flags = { ${JSON.stringify(id)}: true };`, "src/table.ts", true)).toEqual([]);
   });
 
   it("derives ids of several words: a declared key, and a connector name that carries its outside host", () => {

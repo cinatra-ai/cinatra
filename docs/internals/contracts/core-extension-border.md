@@ -1833,7 +1833,7 @@ needs from the extension's declaration in its `package.json`.
 
 The ids come from the pinned extensions, and each has several words:
 
-- a key of `cinatra.secretSettingsFields` whose words are joined by `_` or `-`;
+- a key of `cinatra.secretSettingsFields` in which `_` or `-` joins at least two words;
 - a connector's package name (scope and `-connector` or `-connectors` suffix dropped, hyphens
   written as underscores), when one of its words is the name of an outside host that the
   connector's own code names.

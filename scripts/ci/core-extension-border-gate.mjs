@@ -5077,11 +5077,13 @@ export function deriveConnectionKeyShortNames(repoRoot, pinnedPacks, known, work
  *  names. A slug of ordinary words (a protocol, a kind of server) names no such host. */
 export function deriveSettingsIdShortNames(repoRoot, pinnedPacks, known) {
   const names = new Map();
+  // A sign at an end, or two signs alone, join no words.
+  const severalWords = (id) => id.split(/[_-]/).filter(Boolean).length > 1;
   for (const [pkg, manifest] of readPinnedManifests(repoRoot, pinnedPacks)) {
-    const ids = new Set(Object.keys(manifest.cinatra?.secretSettingsFields ?? {}).filter((id) => /[_-]/.test(id)));
+    const ids = new Set(Object.keys(manifest.cinatra?.secretSettingsFields ?? {}).filter(severalWords));
     const leaf = pkg.replace(/^@[^/]+\//, "");
     const slug = leaf.replace(CONNECTOR_ROLE_RE, "");
-    if (slug !== leaf && slug.includes("-")) {
+    if (slug !== leaf && severalWords(slug)) {
       const hosts = [...extensionOutsideHosts(join(repoRoot, "extensions", pkg.replace(/^@/, ""))).keys()]
         .map((host) => registrableNameOf(host)).filter(Boolean).map((name) => nameWordParts(name.split(".")[0]));
       if (slug.split("-").some((word) => hosts.some((parts) => carriesShortName(parts, word)))) ids.add(slug.replaceAll("-", "_"));
