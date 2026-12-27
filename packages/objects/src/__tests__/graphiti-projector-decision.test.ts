@@ -107,6 +107,8 @@ describe("projection - one decision for what reaches the graph", () => {
     if (registered !== undefined) register(registered, type);
     const data = {
       title: "A page",
+      originKind: "external_link",
+      mime: "text/html",
       name: "row-name",
       secret: "secret-value",
       excerpt: "excerpt-value",
@@ -153,7 +155,12 @@ describe("projection - one decision for what reaches the graph", () => {
     const { _cinatra, cinatra_object_id, ...body } = JSON.parse(episode.episode_body);
     expect(cinatra_object_id).toBe("obj-1");
     if (sent === "selected-fields") {
-      expect(body).toEqual({ title: "A page", ...(artifact ? { artifactType: "connector-ref" } : {}) });
+      expect(body).toEqual({
+        title: "A page",
+        originKind: "external_link",
+        mime: "text/html",
+        ...(artifact ? { artifactType: "connector-ref" } : {}),
+      });
       expect(episode.name).toBe("A page [oid:obj-1]");
       return;
     }
