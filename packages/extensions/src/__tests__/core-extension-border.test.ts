@@ -8675,7 +8675,7 @@ describe("core/extension border — vendor-connection-key-name-in-core", () => {
   const connector = "extensions/example-org/nib-connector/package.json";
   const artifact = "extensions/example-org/leaf-artifact/package.json";
 
-  it("omits whole workspace prefixes, carried names, artifacts and unpinned declarations", () => {
+  it("omits whole workspace prefixes, artifacts and unpinned declarations", () => {
     const files = {
       [connector]: manifest(["relay", "relayServer", "relayed", "a2aClient", "a2able", "inkPad", "quill",
         "quillLogin", "skyBlue", "sky-blue-sync", "sable", "brisk_cloud", "plume"]),
@@ -8686,7 +8686,9 @@ describe("core/extension border — vendor-connection-key-name-in-core", () => {
       const workspace = new Set(["@x/relay", "@x/a2a", "@x/ink-pad-connection"]);
       const known = names("quill", "sky-blue", "sable", "briskCloud");
       const derived = keysGate.deriveConnectionKeyShortNames(root, PACKAGES, known, workspace);
-      expect([...derived.keys()].sort()).toEqual(["a2able", "inkPad", "plume", "relayed"]);
+      expect([...derived.keys()].sort()).toEqual([
+        "a2able", "brisk_cloud", "inkPad", "plume", "quill", "quillLogin", "relayed", "sable", "sky-blue-sync", "skyBlue",
+      ]);
       expect(derived.get("plume")).toEqual({ packages: [PACKAGES[0]], host: "the connection key it declares" });
       writeFileSync(path.join(root, connector), "{");
       expect(() => keysGate.deriveConnectionKeyShortNames(root, PACKAGES, known, workspace)).toThrow(/nib-connector/);
@@ -8775,15 +8777,54 @@ describe("core/extension border — vendor-connection-key-name-in-core", () => {
       .toEqual([source === "host" ? "core-page-imports-vendor-named-module" : PROVIDER]);
   });
 
-  it.each(["host", "provider"])("a key carrying a %s name changes no reading", (source) => {
+  it("adds a connector tag comparison and keeps existing host findings", () => {
+    const read = (value: string) => scan(code(value), names(), names("quill"));
+    expect(read('row.connectorKind === "quill"')).toMatchObject([{ rule: RULE }]);
+    expect(read('row /* source */.connectorKind === "quill"')).toMatchObject([{ rule: RULE }]);
+    expect(read('source.type === "quill"')).toEqual([]);
+    expect(read('source /* connector metadata */.type === "quill"')).toEqual([]);
+    expect(read('row.source /* connection metadata */.type === "quill"')).toEqual([]);
+    expect(read('slug === "quill"')).toMatchObject([{ rule: "vendor-short-name-decision-in-core" }]);
+  });
+
+  it.each([
+    'switch (connection.kind) { case "quill": break; }',
+    '["quill"].includes(connector.type)',
+    'activeConnectionKind.includes("quill")',
+    'new Set(["quill"]).has(connectorKind)',
+    'connection.kind.indexOf("quill")',
+    '["quill"].some(connectorKind)',
+    'const table = { quill: 1 }; table[connection.kind]',
+  ])("reads a host key only at a connector or connection tag in %s", (text) => {
+    const read = (value: string) => scan(code(value), names(), names("quill"));
+    expect(read(text)).toMatchObject([{ rule: RULE }]);
+    expect(read(text.replace(/connector|connection/i, "source"))).toEqual([]);
+  });
+
+  it.each(["host", "provider"])("reads a longer key literally and keeps the %s name findings", (source) => {
     const vendors = source === "host" ? names("quill") : names();
     const providers = source === "provider" ? names("quill") : names();
-    for (const key of ["quill", "quillLogin"]) {
-      const files = {
-        [`src/lib/${key}.ts`]: `export const ${key}Client = stored === "${key}" || sourceKind === "${key}";`,
-      };
-      expect(scan(files, providers, vendors, [key])).toEqual(scan(files, providers, vendors, []));
-    }
+    const read = (files: Record<string, string>) => scan(files, providers, vendors, ["quillLogin"]);
+    expect(read(code('slug === "quillLogin"'))).toMatchObject([{ rule: RULE }]);
+    expect(read(code('slug === "heron"'))).toEqual([]);
+    const table = (member: string) => read(code(`const quillLogin = 1; const labels: Record<string, unknown> = { ${member} };`));
+    expect(table("quillLogin: 1")).toEqual([]);
+    expect(table("quillLogin")).toEqual([]);
+    expect(table("quillLogin() { return 1; }")).toEqual([]);
+    expect(table("get quillLogin() { return 1; }")).toEqual([]);
+    expect(table('"quillLogin": 1')).toMatchObject([{ rule: RULE }]);
+    expect(table('["quillLogin"]: 1')).toMatchObject([{ rule: RULE }]);
+    const files = { "src/lib/quillLogin.ts": "export const quillLoginClient = 1;" };
+    const existing = scan(files, providers, vendors, []);
+    expect(existing).toHaveLength(2);
+    expect(read(files)).toEqual(existing);
+  });
+
+  it("leaves a provider key with the provider reading while reading a host key", () => {
+    const files = code('row.connectorKind === "quill" || row.connectorKind === "plume"');
+    const read = (keys: string[]) => scan(files, names("plume"), names("quill", "plume"), keys);
+    expect(read(["quill", "plume"])).toMatchObject([{ rule: PROVIDER }, { rule: RULE }]);
+    expect(read(["plume"])).toEqual(read([]));
   });
 
   const EXPORT = "vendor-short-name-in-core-export";

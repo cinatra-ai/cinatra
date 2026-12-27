@@ -329,7 +329,7 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      match the change; the Presence-degraded contexts match every path.
      A failed, cancelled, timed-out or missing context fails it. `skippable`
      (all of them) accepts one other conclusion: `skipped`, which their `if:`
-     guard gives when the change needs no runtime jobs.
+     guard gives on every pull request or when the change needs no runtime jobs.
    - The merge road holds a merge on them, not GitHub: the DevOps merge
      waiter merges only on the CI controller's `GREEN`, and the controller
      answers `BLOCKED` for a failed or missing `merge-readiness /
