@@ -87,7 +87,7 @@ export function SkillSelectorRenderer({
             value={typeof value === "string" ? value : skills[0].id}
             disabled
           >
-            <SelectTrigger id={fieldName} className="border-line">
+            <SelectTrigger id={fieldName}>
               <SelectValue />
             </SelectTrigger>
             <BoundedSelectContent>
@@ -111,7 +111,7 @@ export function SkillSelectorRenderer({
           onValueChange={onChange}
           disabled={disabled}
         >
-          <SelectTrigger id={fieldName} className="border-line">
+          <SelectTrigger id={fieldName}>
             <SelectValue placeholder="Select a skill…" />
           </SelectTrigger>
           <BoundedSelectContent>

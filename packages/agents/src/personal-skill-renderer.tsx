@@ -82,7 +82,7 @@ export function PersonalSkillRenderer({
         onValueChange={onChange}
         disabled={disabled}
       >
-        <SelectTrigger id={fieldName} className="border-line">
+        <SelectTrigger id={fieldName}>
           <SelectValue placeholder="Select a writing style…" />
         </SelectTrigger>
         <BoundedSelectContent>

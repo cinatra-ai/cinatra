@@ -402,7 +402,6 @@ export const A2UI_SURFACE_DRAWERS: Drawers = Object.freeze<Drawers>({
       value: valueOf(node),
       disabled,
       maxLength: A2UI_SURFACE_BOUNDS.textLength,
-      className: "border-line",
       "aria-required": node.required || undefined,
       "aria-invalid": problem !== null || undefined,
       "aria-describedby": problem === null ? undefined : problemIdOf(elementId),
@@ -438,7 +437,6 @@ export const A2UI_SURFACE_DRAWERS: Drawers = Object.freeze<Drawers>({
         <div className="min-w-0 flex-1">
           <DatePicker
             id={elementId}
-            className="border-line"
             value={day}
             disabled={disabled}
             onValueChange={(next: unknown) => {

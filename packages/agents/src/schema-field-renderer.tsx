@@ -826,7 +826,7 @@ export function SchemaFieldRenderer(props: Props) {
       <div className="flex flex-col gap-2">
         <Label htmlFor={`field-${fieldName}`} className="text-foreground">{label}{declaredRequired ? " *" : <span className="ml-1 font-normal text-muted-foreground">(optional)</span>}</Label>
         <Select value={stringValue} onValueChange={(next) => choose(next)} disabled={disabled}>
-          <SelectTrigger id={`field-${fieldName}`} className="border-line">
+          <SelectTrigger id={`field-${fieldName}`}>
             <SelectValue placeholder={placeholder ?? label} />
           </SelectTrigger>
           <BoundedSelectContent>
@@ -953,7 +953,6 @@ export function SchemaFieldRenderer(props: Props) {
           onChange={(e) => setLocalValue(e.target.value)}
           onKeyDown={(e) => { if (e.key === "Enter" && !displayError && !submitting && !blankBarsSubmit) void submitNum(); }}
           disabled={disabled || submitting}
-          className="border-line"
           aria-invalid={displayError ? true : undefined}
         />
         {displayError ? <p className="text-xs text-destructive">{displayError}</p> : null}
@@ -984,7 +983,6 @@ export function SchemaFieldRenderer(props: Props) {
           onChange={(e) => setLocalValue(e.target.value)}
           disabled={disabled || submitting}
           rows={4}
-          className="border-line"
         />
         {reading ? (
           description ? <p className="text-xs text-muted-foreground">{description}</p> : null
@@ -1095,7 +1093,6 @@ export function SchemaFieldRenderer(props: Props) {
           onChange={(e) => setLocalValue(e.target.value)}
           disabled={disabled || submitting}
           rows={5}
-          className="border-line"
           placeholder={placeholder}
         />
         {description ? <p className="text-xs text-muted-foreground">{description}</p> : null}
@@ -1122,7 +1119,6 @@ export function SchemaFieldRenderer(props: Props) {
         onChange={(e) => setLocalValue(e.target.value)}
         onKeyDown={(e) => { if (e.key === "Enter" && !submitting && !blankBarsSubmit && !minLengthError) void handleSubmit(localValue); }}
         disabled={disabled || submitting}
-        className="border-line"
         placeholder={placeholder}
       />
       {description ? <p className="text-xs text-muted-foreground">{description}</p> : null}
@@ -1341,7 +1337,6 @@ function SingleTextObjectField(props: ObjectFieldProps & { textProperty: string 
     },
     disabled: disabled || submitting,
     placeholder,
-    className: "border-line",
     "aria-invalid": displayError ? true : undefined,
   };
 
@@ -2045,7 +2040,7 @@ function JsonObjectField(props: ObjectFieldProps) {
         onChange={(e) => setText(e.target.value)}
         disabled={disabled || submitting}
         rows={5}
-        className="border-line font-mono text-xs"
+        className="font-mono text-xs"
         placeholder={reading ? "" : '{\n  "title": "…"\n}'}
         aria-invalid={displayError ? true : undefined}
       />
