@@ -500,6 +500,9 @@ export function useAgentHitlScreenState(params: {
     () => (runId && carried ? { runId, state: carried } : null),
   );
   const [focusToken, setFocusToken] = useState(0);
+  // The read that is open, kept across restarts of the effect below: a server
+  // action cannot be cancelled, so the next read starts when this one has ended.
+  const openRead = useRef<Promise<void>>(Promise.resolve());
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -526,10 +529,15 @@ export function useAgentHitlScreenState(params: {
       }
       if (wireRef !== null && state?.state !== "asking" && retries < HITL_READ_MAX_RETRIES) {
         retries += 1;
-        timer = setTimeout(() => void read(), HITL_READ_RETRY_MS);
+        timer = setTimeout(start, HITL_READ_RETRY_MS);
       }
     }
-    void read();
+    function start() {
+      openRead.current = openRead.current
+        .then(() => (ended.signal.aborted ? undefined : read()))
+        .catch(() => undefined);
+    }
+    start();
     return () => {
       clearTimeout(timer);
       ended.abort();

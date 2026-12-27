@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Input } from "@/components/ui/input";
 import { AgentHitlScreenCard } from "../agent-hitl-screen-card";
@@ -121,4 +121,34 @@ it("waits for the read to finish and cancels the next wait on unmount", async ()
   unmount();
   await advance(30000);
   expect(read).toHaveBeenCalledTimes(2);
+});
+
+it("waits for an open repeated read when the window gets the focus", async () => {
+  const pending = Promise.withResolvers<typeof none>();
+  read.mockResolvedValueOnce(none).mockReturnValueOnce(pending.promise).mockResolvedValue(asking);
+  const { container } = render(card());
+  await advance(3000);
+  expect(read).toHaveBeenCalledTimes(2);
+  fireEvent.focus(window);
+  fireEvent.focus(window);
+  await advance(30000);
+  expect(read).toHaveBeenCalledTimes(2);
+  pending.resolve(none);
+  await advance(0);
+  expect(read).toHaveBeenCalledTimes(3);
+  expect(container.querySelector(fields)).not.toBeNull();
+});
+
+it("waits for an open read when a new signal comes", async () => {
+  const pending = Promise.withResolvers<typeof none>();
+  read.mockReturnValueOnce(pending.promise).mockResolvedValue(asking);
+  const { container, rerender } = render(card());
+  await advance(0);
+  rerender(card("next"));
+  await advance(30000);
+  expect(read).toHaveBeenCalledTimes(1);
+  pending.resolve(none);
+  await advance(0);
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(container.querySelector(fields)).not.toBeNull();
 });
