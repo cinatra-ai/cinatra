@@ -25,6 +25,7 @@ import { runResourceProjectMove } from "@/lib/resource-project-move";
 // imported below, and reachable from every locked route these handlers serve)
 // already pulls this module in for the ambient path.
 import {
+  keepsProjectOfFirstWrite,
   resolveProjectInheritanceForType,
   shouldAutoTagProject,
 } from "@/lib/project-inheritance";
@@ -2513,7 +2514,7 @@ export function createObjectsPrimitiveHandlers() {
 
       // --- Explicit binding vs substrate types (cinatra#1377) ---------------
       //
-      // Substrate types (catalog / CRM rows) are NEVER project-scoped — the
+      // Substrate types (catalog rows) are NEVER project-scoped — the
       // ambient path drops the tag silently through
       // `resolveProjectInheritanceForType` because auto-tagging is an accident
       // of whichever project happened to run the write. An EXPLICIT binding is
@@ -2639,8 +2640,12 @@ export function createObjectsPrimitiveHandlers() {
         // P's project-mode reads and is removed from nobody's, because a NULL
         // tag was never inside any project's room. Only a change that DEPRIVES a
         // project of a row it holds needs the audited move path.
+        //
+        // Not for contacts and companies: they keep the project of their first
+        // write, so nothing is moved.
         if (
           !hasExplicitProjectBinding &&
+          !keepsProjectOfFirstWrite(persistedType) &&
           ambientResolvedProjectId !== null &&
           existingRow.projectId != null &&
           ambientResolvedProjectId !== existingRow.projectId

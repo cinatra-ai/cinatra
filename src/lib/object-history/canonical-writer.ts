@@ -29,7 +29,7 @@ import { runPostgresQueriesSync } from "@/lib/postgres-sync";
 import { normalizeOwnershipVocabulary } from "@/lib/derived-store-ownership";
 import { mcpRequestContextStorage } from "@/lib/mcp-request-context";
 import { assertProjectWritableSync } from "@/lib/project-writable";
-import { resolveProjectInheritanceForType } from "@/lib/project-inheritance";
+import { keepsProjectOfFirstWrite, resolveProjectInheritanceForType } from "@/lib/project-inheritance";
 // Org-write kernel guard (cinatra#1939 wave 3 Stage D). This module runs on
 // the postgres-sync (raw-SQL, fixed-batch) world — no drizzle transaction to
 // hand `guardOrgMutation` — so it uses the kernel's dark-since-S2 fixed-batch
@@ -457,7 +457,7 @@ function buildUpdateStatement(args: UpdateStmtArgs): {
                graphiti_projection_error = NULL,
                version = version + 1,
                updated_at = now(),
-               project_id = COALESCE($16, project_id),
+               project_id = CASE WHEN $34::boolean THEN project_id ELSE COALESCE($16, project_id) END,
                owner_level = COALESCE($13, owner_level),
                owner_id = COALESCE($14, owner_id),
                visibility = COALESCE($15, visibility)
@@ -578,6 +578,7 @@ function buildUpdateStatement(args: UpdateStmtArgs): {
       args.checksum, // $31
       args.expectedBaseVersion, // $32
       args.beforeSnapshotJson, // $33
+      keepsProjectOfFirstWrite(args.type), // $34
     ],
   };
 }

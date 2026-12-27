@@ -126,7 +126,7 @@ vi.mock("@/lib/auth-session", () => ({
 
 // --- classifier / identity --------------------------------------------------
 
-const SUBSTRATE_TYPE = "@cinatra-ai/entity-contacts:contact";
+const SUBSTRATE_TYPE = "@cinatra-ai/skill";
 const PROJECTABLE_TYPE = "@cinatra-ai/memory:concept-binding-fixture";
 let classifiedType = PROJECTABLE_TYPE;
 
@@ -234,8 +234,8 @@ objectTypeRegistry.register(
   "@cinatra-ai/memory",
 );
 objectTypeRegistry.register(
-  { type: SUBSTRATE_TYPE, category: "record", description: "Contact" } as never,
-  "@cinatra-ai/entity-contacts",
+  { type: SUBSTRATE_TYPE, category: "record", description: "Skill" } as never,
+  "@cinatra-ai/skill",
 );
 
 const ORG = "org-1";

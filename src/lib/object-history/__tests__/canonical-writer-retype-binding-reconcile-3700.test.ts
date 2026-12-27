@@ -90,6 +90,7 @@ vi.mock("@/lib/project-writable", () => ({
 }));
 
 vi.mock("@/lib/project-inheritance", () => ({
+  keepsProjectOfFirstWrite: () => false,
   resolveProjectInheritanceForType: () => null,
 }));
 

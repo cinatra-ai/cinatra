@@ -1,6 +1,12 @@
 /**
  * Project inheritance wire-through.
  *
+ * red-first-pin: returns NULL for catalog types
+ * red-first-expect: expected null to be 'proj-1'
+ * red-first-expect: expected false to be true
+ * red-first-expect: only catalog types are excluded
+ * red-first-expect: expected 1 to be 2
+ *
  * Asserts the project_id propagation contract:
  *
  *   - `createAgentRun` accepts and writes `projectId`.
@@ -23,7 +29,8 @@
  *
  * Binds the schema contract: objects rows carry project_id because artifacts
  * are objects; chat_threads use typed columns, not payload fields; project_id
- * is a refinement, and substrate-excluded types stay NULL.
+ * is a refinement. Contacts and accounts inherit the run's project, while
+ * skills and extensions keep a NULL project_id.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
@@ -132,6 +139,7 @@ vi.mock("@cinatra-ai/mcp-server/request-context", () => ({
 // ---------------------------------------------------------------------------
 
 import {
+  keepsProjectOfFirstWrite,
   resolveProjectInheritanceForType,
   shouldAutoTagProject,
   SUBSTRATE_OBJECT_TYPES_NEVER_PROJECT_SCOPED,
@@ -167,29 +175,17 @@ describe("project inheritance substrate exclusion (pure helper)", () => {
     expect(out).toBe("proj-1");
   });
 
-  it("returns NULL for substrate contact type even when frame has projectId", () => {
-    const out = resolveProjectInheritanceForType(
-      "proj-1",
-      "@cinatra-ai/entity-contacts:contact",
-    );
-    expect(out).toBeNull();
+  it.each([
+    "@cinatra-ai/entity-contacts:contact",
+    "@cinatra-ai/entity-accounts:account",
+    "@cinatra-ai/contact",
+    "@cinatra-ai/account",
+  ])("inherits the active project for %s", (type) => {
+    expect(resolveProjectInheritanceForType("proj-1", type)).toBe("proj-1");
+    expect(keepsProjectOfFirstWrite(type)).toBe(true);
   });
 
-  it("returns NULL for substrate account type even when frame has projectId", () => {
-    const out = resolveProjectInheritanceForType(
-      "proj-1",
-      "@cinatra-ai/entity-accounts:account",
-    );
-    expect(out).toBeNull();
-  });
-
-  it("returns NULL for literal substrate types (defense-in-depth)", () => {
-    expect(
-      resolveProjectInheritanceForType("proj-1", "@cinatra-ai/contact"),
-    ).toBeNull();
-    expect(
-      resolveProjectInheritanceForType("proj-1", "@cinatra-ai/account"),
-    ).toBeNull();
+  it("returns NULL for catalog types", () => {
     expect(
       resolveProjectInheritanceForType("proj-1", "@cinatra-ai/skill"),
     ).toBeNull();
@@ -216,29 +212,14 @@ describe("project inheritance substrate exclusion (pure helper)", () => {
   it("shouldAutoTagProject is the inverse of substrate membership", () => {
     expect(shouldAutoTagProject("@cinatra-ai/artifact:object")).toBe(true);
     expect(shouldAutoTagProject("@cinatra-ai/asset-blog:blog-post")).toBe(true);
-    expect(shouldAutoTagProject("@cinatra-ai/entity-contacts:contact")).toBe(
-      false,
-    );
-    expect(shouldAutoTagProject("@cinatra-ai/contact")).toBe(false);
+    expect(shouldAutoTagProject("@cinatra-ai/entity-contacts:contact")).toBe(true);
+    expect(shouldAutoTagProject("@cinatra-ai/skill")).toBe(false);
   });
 
-  it("substrate set contains both literal + vendored canonical types", () => {
-    // Defense-in-depth for the literal substrate prefix list:
-    expect(SUBSTRATE_OBJECT_TYPES_NEVER_PROJECT_SCOPED.has("@cinatra-ai/contact")).toBe(true);
-    expect(SUBSTRATE_OBJECT_TYPES_NEVER_PROJECT_SCOPED.has("@cinatra-ai/account")).toBe(true);
-    expect(SUBSTRATE_OBJECT_TYPES_NEVER_PROJECT_SCOPED.has("@cinatra-ai/skill")).toBe(true);
-    expect(SUBSTRATE_OBJECT_TYPES_NEVER_PROJECT_SCOPED.has("@cinatra-ai/extension")).toBe(true);
-    // Vendored types actually registered by packages/entity-{contacts,accounts}:
-    expect(
-      SUBSTRATE_OBJECT_TYPES_NEVER_PROJECT_SCOPED.has(
-        "@cinatra-ai/entity-contacts:contact",
-      ),
-    ).toBe(true);
-    expect(
-      SUBSTRATE_OBJECT_TYPES_NEVER_PROJECT_SCOPED.has(
-        "@cinatra-ai/entity-accounts:account",
-      ),
-    ).toBe(true);
+  it("excludes only skills and extensions", () => {
+    expect(SUBSTRATE_OBJECT_TYPES_NEVER_PROJECT_SCOPED, "only catalog types are excluded").toEqual(
+      new Set(["@cinatra-ai/skill", "@cinatra-ai/extension"]),
+    );
   });
 });
 
@@ -279,7 +260,7 @@ describe("upsertObjectAndEnqueue write-time project inheritance", () => {
     expect(q!.values[17]).toBe("proj-A");
   });
 
-  it("inside project P, SUBSTRATE contact write tags project_id=NULL (substrate exclusion)", () => {
+  it("inside project P, contact write tags project_id=P", () => {
     mcpRequestContextStorage.run(
       { projectContext: { projectId: "proj-A" } },
       () => {
@@ -294,9 +275,9 @@ describe("upsertObjectAndEnqueue write-time project inheritance", () => {
       },
     );
 
-    expect(capturedQueries.length).toBe(1);
-    const q = capturedQueries[0];
-    expect(q.values[17]).toBeNull();
+    expect(capturedQueries.length).toBe(2);
+    const insert = capturedQueries.find((q) => q.text.includes("INSERT INTO"));
+    expect(insert?.values[17]).toBe("proj-A");
   });
 
   it("with NULL frame (ambient), write tags project_id=NULL", () => {
@@ -361,7 +342,7 @@ describe("upsertObject shadow writer write-time project inheritance", () => {
     expect(q!.values[12]).toBe("proj-B");
   });
 
-  it("inside project P, SUBSTRATE write tags project_id=NULL", () => {
+  it("inside project P, account write tags project_id=P", () => {
     mcpRequestContextStorage.run(
       { projectContext: { projectId: "proj-B" } },
       () => {
@@ -373,8 +354,9 @@ describe("upsertObject shadow writer write-time project inheritance", () => {
       },
     );
 
-    expect(capturedQueries.length).toBe(1);
-    expect(capturedQueries[0].values[12]).toBeNull();
+    expect(capturedQueries.length).toBe(2);
+    const insert = capturedQueries.find((q) => q.text.includes("INSERT INTO"));
+    expect(insert?.values[12]).toBe("proj-B");
   });
 });
 

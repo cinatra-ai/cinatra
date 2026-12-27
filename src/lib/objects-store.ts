@@ -1,4 +1,5 @@
 import "server-only";
+import { AuthzError } from "@/lib/authz/errors";
 import { normalizeOwnerLevel } from "@/lib/authz/resource-ref";
 
 import { createHash, randomUUID } from "node:crypto";
@@ -22,7 +23,7 @@ import { assertProjectWritableSync } from "@/lib/project-writable";
 // writers read it here and, subject to substrate exclusion, propagate the
 // projectId to the new objects row at INSERT time.
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
-import { resolveProjectInheritanceForType } from "@/lib/project-inheritance";
+import { keepsProjectOfFirstWrite, resolveProjectInheritanceForType } from "@/lib/project-inheritance";
 
 /**
  * Fail-closed guard for write paths.
@@ -339,8 +340,9 @@ ON CONFLICT (id) DO UPDATE SET
   agent_spec_version = EXCLUDED.agent_spec_version,
   -- Preserve established project_id under conflict; only set when a non-NULL
   -- value is being passed in. Explicit project re-tagging is handled by the
-  -- move path.
-  project_id         = COALESCE(EXCLUDED.project_id, "${schema}"."objects".project_id)
+  -- move path. $14: a contact or company keeps it, also when it is NULL.
+  project_id         = CASE WHEN $14::boolean THEN "${schema}"."objects".project_id
+    ELSE COALESCE(EXCLUDED.project_id, "${schema}"."objects".project_id) END
 RETURNING id, type, parent_id, parent_type, data, created_at, updated_at, created_by, org_id, source, run_id, agent_id, package_version, agent_spec_version, owner_level, owner_id, visibility, project_id`,
         // pg driver serialises objects to JSONB automatically — do NOT JSON.stringify(input.data)
         values: [
@@ -357,6 +359,7 @@ RETURNING id, type, parent_id, parent_type, data, created_at, updated_at, create
           input.packageVersion ?? null,
           input.agentSpecVersion ?? null,
           projectIdForRow, // $13 — inherited project id
+          keepsProjectOfFirstWrite(input.type), // $14
         ],
       },
     ],
@@ -1064,6 +1067,7 @@ export function upsertObjectAndEnqueue(
   // (projectIdForRow === null) skip the gate because substrate is pan-project
   // and never owned by an archived project even when the run's frame is
   // project-scoped.
+  // A contact or company keeps its stored project; the update checks that one.
   if (projectIdForRow !== null) {
     assertProjectWritableSync(projectIdForRow);
   }
@@ -1093,7 +1097,7 @@ export function upsertObjectAndEnqueue(
     queries: [
       {
         text: `WITH base_row AS (
-                 SELECT version, type AS prev_type, row_to_json(o.*)::jsonb AS payload
+                 SELECT version, org_id, project_id, type AS prev_type, row_to_json(o.*)::jsonb AS payload
                  FROM "${schema}"."objects" o WHERE id = $1
                ),
                upserted AS (
@@ -1124,10 +1128,16 @@ export function upsertObjectAndEnqueue(
                    graphiti_projection_error = NULL,
                    version = "${schema}"."objects".version + 1,
                    updated_at = now(),
-                   project_id = COALESCE(EXCLUDED.project_id, "${schema}"."objects".project_id)
+                   project_id = CASE WHEN $28::boolean THEN "${schema}"."objects".project_id
+                     ELSE COALESCE(EXCLUDED.project_id, "${schema}"."objects".project_id) END
                  WHERE ("${schema}"."objects".org_id = EXCLUDED.org_id
                         OR "${schema}"."objects".org_id IS NULL
                         OR EXCLUDED.org_id IS NULL)
+                   AND ($28::boolean IS NOT TRUE OR NOT EXISTS (
+                     SELECT 1 FROM "${schema}"."projects" p
+                     WHERE p.id = "${schema}"."objects".project_id
+                       AND p.archived_at IS NOT NULL
+                   ))
                    -- Optimistic-concurrency guard (cinatra#1377). Inert unless
                    -- the caller armed it. Armed with a NULL expectedVersion the
                    -- arm is blocked outright: the caller authorized a CREATE, so
@@ -1226,7 +1236,18 @@ export function upsertObjectAndEnqueue(
                          AND sa.assertion_basis = 'binding' AND sa.eligibility <> 'archived')
                    )
                )
-               SELECT * FROM upserted`,
+               SELECT upserted.*, NULL::text AS archived_project_id FROM upserted
+               UNION ALL
+               -- Report the archive only when the other guards admitted this row.
+               SELECT u.*, p.id AS archived_project_id
+               FROM base_row b
+               JOIN "${schema}"."projects" p ON p.id = b.project_id
+               LEFT JOIN upserted u ON TRUE
+               WHERE $28::boolean AND NOT EXISTS (SELECT 1 FROM upserted)
+                 AND p.archived_at IS NOT NULL
+                 AND (b.org_id = $7 OR b.org_id IS NULL OR $7 IS NULL)
+                 AND ($25::boolean IS NOT TRUE OR
+                      (b.version = $26::int AND b.project_id IS NOT DISTINCT FROM $27::text))`,
         values: [
           id,
           input.upsertInput.type,
@@ -1255,12 +1276,20 @@ export function upsertObjectAndEnqueue(
           input.collisionGuard !== undefined,             // $25 — guard armed?
           input.collisionGuard?.expectedVersion ?? null,  // $26 — expected version
           input.collisionGuard?.expectedProjectId ?? null, // $27 — expected project
+          keepsProjectOfFirstWrite(input.upsertInput.type), // $28
         ],
       },
     ],
   });
 
   const row = upsertResult?.rows[0];
+  if (typeof row?.archived_project_id === "string") {
+    throw new AuthzError({
+      statusCode: 403,
+      reason: "forbidden",
+      message: `Project is archived; new writes rejected (${row.archived_project_id})`,
+    });
+  }
   if (!row) {
     // TWO predicates can block the DO UPDATE arm: the cross-tenant `org_id`
     // guard and, when the caller armed it, the collision guard. An empty
