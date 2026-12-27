@@ -8,7 +8,7 @@
     "types": "Existing unused types may be part of published declarations.",
     "enumMembers": "Existing enum members may occur in stored data.",
     "namespaceMembers": "Existing namespace members may have external consumers.",
-    "registrations": "Unused card registration points at introduction (cinatra#7512)."
+    "registrations": "Unused card registration points, and modules of their folders that no product code reaches, at introduction (cinatra#7512)."
   },
   "findings": [
     [
@@ -1243,8 +1243,108 @@
     ],
     [
       "registrations",
+      "packages/agents/src/blog-post-repair-producer.ts",
+      "only tests import it"
+    ],
+    [
+      "registrations",
+      "packages/agents/src/lifecycle-repair-recovery-store.ts",
+      "only tests import it"
+    ],
+    [
+      "registrations",
+      "packages/agents/src/run-started-by.ts",
+      "only tests import it"
+    ],
+    [
+      "registrations",
+      "packages/agents/src/run-step-tool-policy-store.ts",
+      "only tests import it"
+    ],
+    [
+      "registrations",
+      "packages/agents/src/run-step-tool-policy.ts",
+      "only tests import it"
+    ],
+    [
+      "registrations",
       "packages/agents/src/suggestion-application-delivery.ts",
       "registerSuggestionApplier"
+    ],
+    [
+      "registrations",
+      "packages/agents/src/trigger-schedule-proposal-actions.ts",
+      "only tests import it"
+    ],
+    [
+      "registrations",
+      "src/lib/artifacts/artifact-blob-verifier.ts",
+      "only tests import it"
+    ],
+    [
+      "registrations",
+      "src/lib/artifacts/artifact-content-channel-ports.ts",
+      "only tests import it"
+    ],
+    [
+      "registrations",
+      "src/lib/artifacts/artifact-pinned-text.ts",
+      "only tests import it"
+    ],
+    [
+      "registrations",
+      "src/lib/artifacts/artifact-template.ts",
+      "only tests import it"
+    ],
+    [
+      "registrations",
+      "src/lib/artifacts/artifact-url-import.ts",
+      "only tests import it"
+    ],
+    [
+      "registrations",
+      "src/lib/artifacts/artifact-write.ts",
+      "only tests import it"
+    ],
+    [
+      "registrations",
+      "src/lib/artifacts/current-decided-revision-read.ts",
+      "only tests import it"
+    ],
+    [
+      "registrations",
+      "src/lib/artifacts/url-import.ts",
+      "only tests import it"
+    ],
+    [
+      "registrations",
+      "src/lib/lifecycle/held-turn-card-contract.ts",
+      "only tests import it"
+    ],
+    [
+      "registrations",
+      "src/lib/lifecycle/index.ts",
+      "only tests import it"
+    ],
+    [
+      "registrations",
+      "src/lib/lifecycle/lifecycle-host-parity-ratchet.ts",
+      "only tests import it"
+    ],
+    [
+      "registrations",
+      "src/lib/lifecycle/lifecycle-schemas.ts",
+      "only tests import it"
+    ],
+    [
+      "registrations",
+      "src/lib/lifecycle/review-island-data-capability.ts",
+      "only tests import it"
+    ],
+    [
+      "registrations",
+      "src/lib/lifecycle/review-island-data-serving.ts",
+      "only tests import it"
     ],
     [
       "registrations",

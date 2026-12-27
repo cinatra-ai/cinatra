@@ -4,7 +4,8 @@
 // version or knip.json change can allow additions for unchanged code.
 // Stale entries are printed. They fail only in a pull request that edits the baseline.
 // Until struck, they remain accepted even if the same name goes unused again.
-// A second run reads production imports of card registration points, including entry exports.
+// A second run reads production imports of card registration points, including entry exports,
+// and reports a module of their folders that no product code reaches as a file.
 // An import that is never called and a typeof import(...) both count as use.
 
 import { execFileSync, spawnSync } from "node:child_process";
