@@ -13,11 +13,27 @@ import { randomUUID } from "node:crypto";
 import { Client } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
+import { renderToStaticMarkup } from "react-dom/server";
+
+import { runPostgresQueriesSync } from "@/lib/postgres-sync";
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
 
 const signedIn = vi.hoisted(() => ({ session: null as unknown }));
-/** Runs once, after a request was checked and before it writes. */
-const between = vi.hoisted(() => ({ checkAndWrite: null as (() => void) | null }));
+/** Each runs once: after a request was checked, before it reads or before it writes. */
+const between = vi.hoisted(() => ({ checkAndRead: null as (() => void) | null, checkAndWrite: null as (() => void) | null }));
+vi.mock("@/lib/chat-thread-store", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/chat-thread-store")>();
+  return {
+    ...actual,
+    loadChatThreadForActorAccess: (input: Parameters<typeof actual.loadChatThreadForActorAccess>[0]) => {
+      const access = actual.loadChatThreadForActorAccess(input);
+      const meanwhile = between.checkAndRead;
+      between.checkAndRead = null;
+      meanwhile?.();
+      return access;
+    },
+  };
+});
 vi.mock("@/lib/auth-session", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/auth-session")>()),
   getAuthSession: async () => signedIn.session,
@@ -44,8 +60,11 @@ vi.mock("@/lib/database", async (importOriginal) => {
         explicitMirrorOrgId: options?.assistantMirrorOrgId ?? null, actorUserId: options?.actorUserId ?? null,
       }));
     },
-    deleteChatThreadFromDatabase: (id: string) => {
-      run([buildAssistantThreadMirrorDeleteQuery(process.env.SUPABASE_SCHEMA!, id)]);
+    deleteChatThreadFromDatabase: (id: string, checked: { ownerUserId: string | null; teamId: string | null }) => {
+      const meanwhile = between.checkAndWrite;
+      between.checkAndWrite = null;
+      meanwhile?.();
+      run([buildAssistantThreadMirrorDeleteQuery(process.env.SUPABASE_SCHEMA!, id, checked)]);
     },
   };
 });
@@ -267,7 +286,7 @@ describe.skipIf(!HAS_DB)("who may use a chat (cinatra#7807)", () => {
     ["a chat that another person's replaces meanwhile", "page", own, others, 403, "meanwhile"],
     ["a chat that another person's replaces meanwhile", "widget", own, others, 404, "meanwhile"],
   ])("saving %s, from the %s", async (_what, from, first, then, status, title) => {
-    const { upsertChatThreadInDatabase, deleteChatThreadFromDatabase } = await import("@/lib/database");
+    const { upsertChatThreadInDatabase } = await import("@/lib/database");
     const http = await import("@/lib/assistant-thread-http");
     const id = randomUUID();
     const write = (owned: Owned, text: string) =>
@@ -275,7 +294,7 @@ describe.skipIf(!HAS_DB)("who may use a chat (cinatra#7807)", () => {
     if (first) write(first, "original");
     signIn("owner");
     between.checkAndWrite = () => {
-      if (first) deleteChatThreadFromDatabase(id);
+      if (first) removeNow(id);
       write(then, "meanwhile");
     };
     const request = new Request("https://app.test/api/assistants/threads", {
@@ -294,6 +313,57 @@ describe.skipIf(!HAS_DB)("who may use a chat (cinatra#7807)", () => {
     ]);
     expect(now.turns).toHaveLength(1);
     expect(JSON.stringify(now.turns)).toContain(title);
+  });
+
+  /** Deletes a chat at once, in the middle of a request that waits for its own queries. */
+  const removeNow = (id: string) => {
+    runPostgresQueriesSync({
+      connectionString: DB_URL,
+      queries: [{ text: `DELETE FROM "${schema}".assistant_threads WHERE id = $1`, values: [id] }],
+    });
+  };
+
+  const replaced: [Way, "personal" | "team", Person][] = [
+    ["read", "personal", "owner"], ["name in the page", "personal", "owner"], ["rename", "personal", "owner"],
+    ["pause an assistant", "personal", "owner"], ["delete", "personal", "owner"],
+    ["read", "team", "member"], ["name in the page", "team", "member"], ["rename", "team", "member"],
+    ["pause an assistant", "team", "member"], ["delete", "team", "organization administrator"],
+  ];
+  it.each(replaced)("%s: a %s chat that another person's replaces after the check", async (way, chat, person) => {
+    const { upsertChatThreadInDatabase } = await import("@/lib/database");
+    const id = randomUUID();
+    const write = (owned: Owned, text: string) =>
+      upsertChatThreadInDatabase({ ...payload(id, text), ...owned }, { orgId: org, assistantMirrorOrgId: org });
+    write(chat === "team" ? { teamId: team } : own, "original");
+    signIn(person);
+    const moment = way === "delete" ? "checkAndWrite" : "checkAndRead";
+    between[moment] = () => {
+      removeNow(id);
+      write({ ownerUserId: idOf("outsider") }, "meanwhile");
+    };
+    const answer = await take(way, id);
+    expect(between[moment]).toBeNull();
+    const now = await stored(id);
+    expect(now.thread).toEqual([{ title: "meanwhile", owner_user_id: idOf("outsider"), team_id: null }]);
+    expect(now.turns).toHaveLength(1);
+    expect(now.pauses).toEqual([]);
+    expect(answer).toBe(await take(way, randomUUID()));
+  });
+
+  it("a profile lists the chats it listed before: not a chat that names a team", async () => {
+    const { upsertChatThreadInDatabase } = await import("@/lib/database");
+    const { default: Profile } = await import("@/app/users/[userId]/page");
+    // The newest chats: the page shows five.
+    const chat = (title: string, createdAt: string) =>
+      ({ ...payload(randomUUID(), title), createdAt, ownerUserId: idOf("owner") });
+    upsertChatThreadInDatabase(chat("plain chat", "2026-03-01T00:00:00.000Z"), { orgId: org, assistantMirrorOrgId: org });
+    upsertChatThreadInDatabase({ ...chat("chat with a team", "2026-03-02T00:00:00.000Z"), teamId: team });
+    for (const viewer of ["member", "owner"] as const) {
+      signIn(viewer);
+      const html = renderToStaticMarkup(await Profile({ params: Promise.resolve({ userId: idOf("owner") }) }));
+      expect(html).toContain("plain chat");
+      expect(html).not.toContain("chat with a team");
+    }
   });
 
   it.each([

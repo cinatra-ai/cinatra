@@ -1260,10 +1260,9 @@ export function upsertChatThreadInDatabase(
 
 export function deleteChatThreadFromDatabase(
   threadId: string,
-  _options?: { orgId?: string | null },
+  /** The owner and the team the caller was checked for. */
+  checked: { ownerUserId: string | null; teamId: string | null },
 ) {
-  void _options; // back-compat for prior callers; orgId no longer used because
-                 // the thread row is global (chat_threads has no org_id column).
   ensurePostgresSchema();
   // Delete pins GLOBALLY (no org filter) to match the global thread row. If
   // the active org differs from the org that originally pinned the artifact via
@@ -1275,7 +1274,7 @@ export function deleteChatThreadFromDatabase(
   const delThread = buildDeleteJsonRowQuery(postgresSchema, "chat_threads", threadId);
   // Structured-store delete (cinatra#1037 P5.6 PR2 CUTOVER step 4): AUTHORITATIVE
   // — the mirror row (and its assistant_turns via FK cascade) is deleted
-  // UNCONDITIONALLY by id. The prior EXISTS(chat_threads) guard is GONE: a
+  // by id, as long as it has the owner and the team that were checked. The prior EXISTS(chat_threads) guard is GONE: a
   // post-cutover thread has no chat_threads row, so the guard would make the
   // delete a silent no-op. The legacy chat_threads DELETE below is now pure
   // best-effort cleanup of any residual dual-written row. The safety batch's
@@ -1285,17 +1284,20 @@ export function deleteChatThreadFromDatabase(
   const mirrorDelete = inheritance.buildAssistantThreadMirrorDeleteQuery(
     postgresSchema,
     threadId,
+    checked,
   );
   runPostgresQueriesSync({
     connectionString: getPostgresConnectionString(),
     transaction: true,
     queries: [
+      mirrorDelete,
       {
+        // The pins of a thread that stays are kept.
         text: `DELETE FROM "${schema}"."artifact_refs"
-WHERE referrer_kind = 'chat_thread' AND referrer_id = $1`,
+WHERE referrer_kind = 'chat_thread' AND referrer_id = $1
+  AND NOT EXISTS (SELECT 1 FROM "${schema}"."assistant_threads" WHERE id = $1)`,
         values: [threadId],
       },
-      mirrorDelete,
       { text: delThread.text, values: delThread.values ?? [] },
     ],
   });

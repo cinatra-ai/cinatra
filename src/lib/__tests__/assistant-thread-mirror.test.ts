@@ -651,11 +651,14 @@ describe("structured-authoritative mirror deletes", () => {
     // structured-only thread has NO chat_threads row, so the guard would make
     // the structured delete a silent no-op. The delete is now
     // structured-authoritative; assistant_turns FK-cascade cleans the turns.
-    const q = buildAssistantThreadMirrorDeleteQuery(SCHEMA, "t1");
+    const q = buildAssistantThreadMirrorDeleteQuery(SCHEMA, "t1", { ownerUserId: "u1", teamId: null });
     expect(q.text).toContain(`DELETE FROM "${SCHEMA}"."assistant_threads"`);
     expect(q.text).toContain("WHERE id = $1");
     expect(q.text).not.toContain("chat_threads");
-    expect(q.values).toEqual(["t1"]);
+    // Only the thread that was checked: the same owner, the same team.
+    expect(q.text).toContain("owner_user_id IS NOT DISTINCT FROM $2");
+    expect(q.text).toContain("team_id IS NOT DISTINCT FROM $3");
+    expect(q.values).toEqual(["t1", "u1", null]);
   });
 
   // The GLOBAL set-form mirror-delete-all builder was RETIRED in the PR2 CUTOVER

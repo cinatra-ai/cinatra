@@ -500,7 +500,7 @@ export async function handleListAssistantThreads(): Promise<Response> {
     // Non-admin: the caller's own durable-content threads anchored to the acting
     // org (team + ownerless + cross-org rows are excluded by the store op's
     // owner+org predicate + durable-content EXISTS gate).
-    result = listAssistantThreadSummariesForOwnerInOrg(activeOrgId, userId).map((t) => ({
+    result = listAssistantThreadSummariesForOwnerInOrg(activeOrgId, userId, 200, { forOwner: true }).map((t) => ({
       id: t.id,
       title: t.title ?? "",
       createdAt: t.createdAt,

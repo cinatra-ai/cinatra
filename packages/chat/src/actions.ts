@@ -11,13 +11,13 @@ import {
   resolveOrgRoleForUser,
   isPlatformAdmin,
 } from "@/lib/auth-session";
-import { mayActorUseThread } from "@/lib/assistant-thread-read";
+import { admitActorToThread, readAssistantThreadPayloadForActor } from "@/lib/assistant-thread-read";
 import { readChatThreadOwnershipById } from "@/lib/chat-thread-store";
+import { evaluateChatThreadAccess } from "@/lib/chat-thread-access";
 import {
   getAssistantThreadByTeamId,
   setAssistantThreadPauseParticipant,
   listAssistantThreadSummariesForOwnerInOrg,
-  reconstructThreadPayload,
 } from "@/lib/assistant-thread-store";
 import { betterAuthDb } from "@/lib/better-auth-db";
 import { sql } from "drizzle-orm";
@@ -70,7 +70,7 @@ export async function fetchChatThreads(): Promise<ThreadSummary[]> {
   // (the ownerless-quarantine seam). Ordered createdAt DESC by the store op.
   // Fail-closed with an empty list when there is no active org.
   if (!activeOrgId) return [];
-  return listAssistantThreadSummariesForOwnerInOrg(activeOrgId, session.user.id).map((t) => ({
+  return listAssistantThreadSummariesForOwnerInOrg(activeOrgId, session.user.id, 200, { forOwner: true }).map((t) => ({
     id: t.id,
     title: t.title ?? "",
     createdAt: t.createdAt,
@@ -150,18 +150,11 @@ export async function ensureTeamThread(teamId: string, teamName: string): Promis
   return id;
 }
 
-/** The one check every action on a chat asks. A chat with an owner is that
- *  person's alone; a role does not replace it. A refused chat and one that does
- *  not exist get the same answer. */
-function sessionMayUseThread(
-  session: Awaited<ReturnType<typeof requireAuthSession>>,
-  threadId: string,
-): boolean {
-  return mayActorUseThread({
-    threadId,
-    actorUserId: session.user.id,
-    isPlatformAdmin: isPlatformAdmin(session),
-  });
+/** Who asks, for the one check of a chat. A chat with an owner is that person's
+ *  alone; a role does not replace it. A refused chat and one that does not exist
+ *  get the same answer. */
+function threadActor(session: Awaited<ReturnType<typeof requireAuthSession>>, threadId: string) {
+  return { threadId, actorUserId: session.user.id, isPlatformAdmin: isPlatformAdmin(session) };
 }
 
 /** A team's chat is deleted by an admin or owner of the organization the TEAM
@@ -180,20 +173,19 @@ async function mayDeleteTeamThread(teamId: string, callerId: string): Promise<bo
 
 export async function deleteChatThread(threadId: string): Promise<void> {
   const session = await requireAuthSession();
-  const orgId =
-    (session.session as { activeOrganizationId?: string | null } | undefined)
-      ?.activeOrganizationId ?? null;
 
   // Ownership is read from the PERSISTED row, never from caller input.
   const ownership = readChatThreadOwnershipById(threadId);
   if (!ownership) return;
   const allowed = ownership.ownerUserId
-    ? sessionMayUseThread(session, threadId)
+    ? evaluateChatThreadAccess({ ...ownership, ...threadActor(session, threadId), isActorTeamMember: false })
     : isPlatformAdmin(session) ||
       (ownership.teamId !== null && (await mayDeleteTeamThread(ownership.teamId, session.user.id)));
   if (!allowed) return;
 
-  deleteChatThreadFromDatabase(threadId, { orgId });
+  // The delete holds the owner and the team that were checked: another chat that
+  // got this id meanwhile stays.
+  deleteChatThreadFromDatabase(threadId, ownership);
 }
 
 export async function deleteAllChatThreads(): Promise<void> {
@@ -208,11 +200,11 @@ export async function deleteAllChatThreads(): Promise<void> {
 }
 
 export async function renameChatThread(threadId: string, newTitle: string): Promise<void> {
-  if (!sessionMayUseThread(await requireAuthSession(), threadId)) return;
   // PR2 CUTOVER (cinatra#1037 P5.6): reconstruct the thread from the structured
   // store, re-title, and re-persist through the promoted structured writer
   // (chat_threads is no longer read or written).
-  const thread = reconstructThreadPayload(threadId);
+  // The one checked read: the title is written over exactly the chat that was checked.
+  const thread = readAssistantThreadPayloadForActor(threadActor(await requireAuthSession(), threadId));
   if (!thread) return;
   // A title-only rename is not conversational activity — preserve the existing
   // updatedAt (carried in the reconstructed payload) so renaming does NOT bump
@@ -296,6 +288,7 @@ export async function setAssistantPauseState(
   // read-chat_threads + whole-payload re-upsert (which last-writer-wins under
   // concurrency). A thread that is absent or not this person's is a no-op. The
   // store op deliberately does not bump updated_at (#283).
-  if (!sessionMayUseThread(await requireAuthSession(), threadId)) return;
-  setAssistantThreadPauseParticipant(threadId, assistantId, paused);
+  const checked = admitActorToThread(threadActor(await requireAuthSession(), threadId));
+  if (!checked) return;
+  setAssistantThreadPauseParticipant(threadId, assistantId, paused, checked);
 }

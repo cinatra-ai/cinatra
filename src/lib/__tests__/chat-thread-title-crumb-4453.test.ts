@@ -57,7 +57,7 @@ describe("readChatThreadNameForCurrentActor", () => {
       actorUserId: "u1",
       isPlatformAdmin: false,
     });
-    expect(mocks.reconstructThreadPayload).toHaveBeenCalledWith(THREAD_ID);
+    expect(mocks.reconstructThreadPayload).toHaveBeenCalledWith(THREAD_ID, { ownerUserId: "u1", teamId: null });
   });
 
   it("tells a platform admin nothing of a personal thread another user owns", async () => {

@@ -1677,20 +1677,25 @@ export function setAssistantThreadPauseParticipant(
   threadId: string,
   participantId: string,
   paused: boolean,
+  checked: CheckedThreadOwnership,
 ): void {
   ensurePostgresSchema();
   const schema = schemaIdent();
+  // Another thread that got this id since the check keeps its own pauses.
+  const sameThread = `EXISTS (SELECT 1 FROM "${schema}"."assistant_threads"
+                  WHERE id = $1 AND owner_user_id IS NOT DISTINCT FROM $3::text AND team_id IS NOT DISTINCT FROM $4::text)`;
+  const values = [threadId, participantId, checked.ownerUserId, checked.teamId];
   const query = paused
     ? {
         text: `INSERT INTO "${schema}"."assistant_thread_pause_state" (thread_id, participant_id)
-               VALUES ($1, $2)
+               SELECT $1::text, $2::text WHERE ${sameThread}
                ON CONFLICT (thread_id, participant_id) DO NOTHING`,
-        values: [threadId, participantId],
+        values,
       }
     : {
         text: `DELETE FROM "${schema}"."assistant_thread_pause_state"
-               WHERE thread_id = $1 AND participant_id = $2`,
-        values: [threadId, participantId],
+               WHERE thread_id = $1 AND participant_id = $2 AND ${sameThread}`,
+        values,
       };
   runPostgresQueriesSync({
     connectionString: getPostgresConnectionString(),
@@ -1777,7 +1782,8 @@ export type AssistantThreadSummary = {
  *  Scoped in BOTH axes via the structured mirror's `org_id` + `owner_user_id`
  *  anchors (chat_threads carries neither): only rows the caller OWNS AND anchored
  *  to the acting org. A person's own thread that names a team carries no org
- *  anchor, so there the team's organization decides (cinatra#7807). Excludes
+ *  anchor: with `forOwner` it is listed where the team's organization is the
+ *  acting org (cinatra#7807). Only the owner's own list asks for that. Excludes
  *  PRE-CUTOVER threads — a thread is listable iff it
  *  has >=1 legacy-mirror content turn (the SAME durable-content predicate as
  *  listAssistantThreadIdsWithDurableContent, applied as a correlated EXISTS so the
@@ -1788,6 +1794,7 @@ export function listAssistantThreadSummariesForOwnerInOrg(
   orgId: string,
   ownerUserId: string,
   limit = 200,
+  { forOwner = false }: { forOwner?: boolean } = {},
 ): AssistantThreadSummary[] {
   ensurePostgresSchema();
   const schema = schemaIdent();
@@ -1800,7 +1807,7 @@ export function listAssistantThreadSummariesForOwnerInOrg(
                FROM "${schema}"."assistant_threads" at
                WHERE at.owner_user_id = $2
                  AND (at.org_id = $1
-                      OR (at.org_id IS NULL AND at.team_id IN
+                      OR ($4::boolean AND at.org_id IS NULL AND at.team_id IN
                           (SELECT t.id FROM public."team" t WHERE t."organizationId" = $1)))
                  AND EXISTS (
                    SELECT 1 FROM "${schema}"."assistant_turns" tt
@@ -1811,7 +1818,7 @@ export function listAssistantThreadSummariesForOwnerInOrg(
                  )
                ORDER BY at.created_at DESC, at.id
                LIMIT $3`,
-        values: [orgId, ownerUserId, limit],
+        values: [orgId, ownerUserId, limit, forOwner],
       },
     ],
   });
@@ -2893,6 +2900,9 @@ export function assembleThreadPayloadFromParts(
   return payload;
 }
 
+/** The two columns that decide who may use a chat, as a request was checked for them. */
+export type CheckedThreadOwnership = { ownerUserId: string | null; teamId: string | null };
+
 /**
  * Reconstruct the full /chat thread payload for a thread from the STRUCTURED
  * store (cinatra#1037 P5.6 PR2 CUTOVER) — the authoritative read source
@@ -2906,8 +2916,14 @@ export function assembleThreadPayloadFromParts(
  * Returns null when the thread is absent OR pre-cutover (content-less) — callers
  * 404 / exclude. Which run-bound turns reach the transcript, and where, is
  * `assembleThreadPayloadFromParts`'s narrow fold-in rule.
+ *
+ * With `checked`, a thread that has another owner or team in this snapshot is
+ * absent: the caller was checked for the thread it asked about, not for this one.
  */
-export function reconstructThreadPayload(threadId: string): Record<string, unknown> | null {
+export function reconstructThreadPayload(
+  threadId: string,
+  checked?: CheckedThreadOwnership,
+): Record<string, unknown> | null {
   ensurePostgresSchema();
   const schema = schemaIdent();
   const prefix = RESERVED_LEGACY_MIRROR_TURN_ID_PREFIX;
@@ -3004,6 +3020,7 @@ export function reconstructThreadPayload(threadId: string): Record<string, unkno
   const threadRow = threadRes?.rows?.[0] as Record<string, unknown> | undefined;
   if (!threadRow) return null;
   const thread = mapAssistantThreadRow(threadRow);
+  if (checked && (thread.ownerUserId !== checked.ownerUserId || thread.teamId !== checked.teamId)) return null;
   const scalars = toContentOrNull(threadRow.scalars);
   const turns = (turnsRes?.rows ?? []).map((r) => mapAssistantTurnRow(r as Record<string, unknown>));
   const pausedParticipants = (pauseRes?.rows ?? []).map(
