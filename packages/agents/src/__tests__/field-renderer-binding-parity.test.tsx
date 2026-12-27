@@ -454,7 +454,6 @@ describe("setup form kind facts (cinatra#5445)", () => {
 describe("kind vocabulary cannot drift", () => {
   it("the host and validator support only the remaining field renderer kinds", () => {
     const kinds = [
-      "blog-idea-selection",
       "context-selector",
       "final-list-review",
       "scrape-schema-review",
