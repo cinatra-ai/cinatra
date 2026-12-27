@@ -188,13 +188,13 @@ or as the argument of `Object.freeze`. No address has to be near it.
 | Position | What the rule reads | Refused | Accepted |
 |---|---|---|---|
 | D | Each `key: value` property with a text as its value, also in an object literal that is such a value. The key does not matter. | `const PAGES = { kite: { open: "/kites/view" } }` | `const PAGES = { open: "/api/a2a" }` |
-| D, core's own path | A path that a route serves, or that is the beginning of a route, passes. | `{ open: "/api/kites" }` | `{ open: "/api/a2a" }`, and `{ base: "/api/v1" }` when a route is below it |
+| D, core's own path | A path that a page or route file under `src/app` serves, or that is the beginning of such a route, passes. | `{ open: "/api/kites" }` | `{ open: "/api/a2a" }`, and `{ base: "/api/v1" }` when a route is below it |
 | D, other texts | The text starts with `/`, has no white space and has at least two path segments. A text below a top folder of a file system is a file path (see below); `.` and `..` are resolved first. | `{ open: "/kites/view?id=1" }` | `{ open: "/kites" }`, `{ out: "/tmp/kites/view" }` |
 
 The top folders are those of the Filesystem Hierarchy Standard 3.0 (`/bin`, `/boot`,
-`/dev`, `/etc`, `/home`, `/lib`, `/lib32`, `/lib64`, `/media`, `/mnt`, `/opt`, `/proc`,
+`/dev`, `/etc`, `/home`, `/lib`, `/lib32`, `/lib64`, `/libx32`, `/media`, `/mnt`, `/opt`, `/proc`,
 `/root`, `/run`, `/sbin`, `/srv`, `/sys`, `/tmp`, `/usr`, `/var`), those of macOS
-(`/Applications`, `/Library`, `/System`, `/Users`, `/Volumes`, `/private`) and the two
+(`/Applications`, `/Library`, `/Network`, `/System`, `/Users`, `/Volumes`, `/cores`, `/private`) and the two
 of the application's own container (`/app`, `/data`). Upper and lower case count.
 No recorded path starts with one of them.
 
@@ -225,6 +225,8 @@ D does not know what a text of this form means. In a table it also refuses:
 
 - a path that a library of core answers below one of core's own routes, written
   without that route
+- a path that core answers without a page or route file under `src/app`: its
+  execution service (`/exec/v1/rpc`), a file in `public/`, a redirect in `next.config.ts`
 - a file path below another folder, such as `/tls/ca.crt`
 - a JSON pointer, such as `/form/name`
 

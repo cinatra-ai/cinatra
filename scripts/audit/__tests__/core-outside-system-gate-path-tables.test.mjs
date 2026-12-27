@@ -64,7 +64,7 @@ describe("path tables", () => {
       async function f() { await using c = { path: "/kites/view", async [Symbol.asyncDispose]() {} }; }`],
     ["another place", `
       const list = ["/kites/view", { open: "/kites/view" }]; const map = new Map([["open", "/kites/view"]]);
-      const made = make({ open: "/kites/view" }); const other = { ...{ open: "/kites/view" }, open() {}, open };
+      const made = make({ open: "/kites/view" }); const lent = other.freeze({ open: "/kites/view" }); const other = { ...{ open: "/kites/view" }, open() {}, open };
       function read() { return { open: "/kites/view" }; }`],
     ["a client file", '"use client"; const PAGES = { open: "/kites/view" };'],
   ])("accepts %s", (_, source) => {
@@ -74,8 +74,9 @@ describe("path tables", () => {
 
   it("accepts a file path below every top folder of a file system", () => {
     const folders = [
-      "bin", "boot", "dev", "etc", "home", "lib", "lib32", "lib64", "media", "mnt", "opt", "proc", "root", "run", "sbin",
-      "srv", "sys", "tmp", "usr", "var", "Applications", "Library", "System", "Users", "Volumes", "private", "app", "data",
+      "bin", "boot", "dev", "etc", "home", "lib", "lib32", "lib64", "libx32", "media", "mnt", "opt", "proc", "root", "run", "sbin",
+      "srv", "sys", "tmp", "usr", "var", "Applications", "Library", "Network", "System", "Users", "Volumes", "cores", "private",
+      "app", "data",
     ];
     const files = folders.map((folder) => `"${folder}": "/${folder}/ext-root"`);
     expectFound(check({ "src/read.ts": `const FILES = { ${files} }; const RED = { open: "/kites/red" };` }), ["src/read.ts:1 RED /kites/red"]);

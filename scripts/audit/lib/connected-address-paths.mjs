@@ -145,11 +145,11 @@ function readPath(parts, joined) {
 
 // Top folders of a file system. A text below one of them is a file path.
 export const FILE_FOLDERS = new Set([
-  // Filesystem Hierarchy Standard 3.0, sections 3 and 6.1 (`/lib<qual>` with its two usual names).
-  "bin", "boot", "dev", "etc", "home", "lib", "lib32", "lib64", "media", "mnt", "opt", "proc", "root", "run", "sbin",
+  // Filesystem Hierarchy Standard 3.0, sections 3 and 6.1 (`/lib<qual>` with its usual names).
+  "bin", "boot", "dev", "etc", "home", "lib", "lib32", "lib64", "libx32", "media", "mnt", "opt", "proc", "root", "run", "sbin",
   "srv", "sys", "tmp", "usr", "var",
   // macOS, File System Programming Guide.
-  "Applications", "Library", "System", "Users", "Volumes", "private",
+  "Applications", "Library", "Network", "System", "Users", "Volumes", "cores", "private",
   // The application's own container: `WORKDIR /app` in the Dockerfile, DEFAULT_EXTENSION_DATA_ROOT below `/data`.
   "app", "data",
 ]);
