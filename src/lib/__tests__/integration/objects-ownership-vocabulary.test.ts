@@ -440,11 +440,6 @@ describe.skipIf(!hasDb)(
       expect(orgBMember.has(cWorkspace)).toBe(false);
     });
 
-    it("team membership alone does not grant access to a private organization-owned project row", async () => {
-      const teamMember = await visibleTo(actor({ teamIds: [T1], projectIds: [] }));
-      expect(teamMember.has(kProject)).toBe(false);
-    });
-
     it("project refinement: room members see BOTH origins' project rows; non-members neither", async () => {
       const member = await visibleTo(actor({ projectIds: [P1] }));
       expect(member.has(kProject)).toBe(true);

@@ -101,7 +101,6 @@ beforeEach(() => {
   seedExtensionAccessPolicyIfAbsent.mockResolvedValue(true);
 });
 
-// red-first-expect: connectorPackageForKey is not a function
 describe("the owner of a connection key is read from the installed connectors' declarations", () => {
   // Every key a built connector declares, with the package that declares it
   // (CI's required-only jobs build fewer connectors).
@@ -116,6 +115,11 @@ describe("the owner of a connection key is read from the installed connectors' d
     for (const [key, pkg] of DECLARED) {
       expect(await connectorPackageForKey(key), key).toBe(pkg);
     }
+  });
+
+  it("takes no key map from the first-boot identity migration", async () => {
+    const migration = await import("../../../migrations/core/core__0014_nango-connection-identity-backfill.mjs");
+    expect(Object.keys(migration)).not.toContain("CONNECTOR_KEY_TO_PACKAGE");
   });
 
   it("reads externalMcp as the host key, as before", async () => {
