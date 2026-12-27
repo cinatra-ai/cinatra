@@ -111,8 +111,8 @@ afterAll(() => {
 
 describe("My extension submissions notice toasts", () => {
   const notices = [
-    ["lower_than_published", "This version is lower than the published version."],
-    ["too_large_for_zip", "Nobody can download this version as a ZIP file."],
+    ["lower_than_published", "This version is lower than the published version. Your submission is saved and waits for approval."],
+    ["too_large_for_zip", "Nobody can download this version as a ZIP file. Your submission is saved and waits for approval."],
     [
       "common_check_not_run",
       "The common check could not run, so this version was not checked. Your submission is saved and waits for approval.",
