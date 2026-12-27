@@ -215,6 +215,7 @@ export function deserializeRun(row: typeof agentRuns.$inferSelect): AgentRunReco
     projectId: row.projectId ?? null,
     // idempotent child-run dispatch key.
     idempotencyKey: row.idempotencyKey ?? null,
+    contextPicks: row.contextPicks ?? null,
     // persisted OBO scope-ceiling chain (JSON-as-text). Defensive parse — a
     // malformed / empty stored value becomes null (fails closed at mint).
     oboCeiling: parseOboCeilingChain(row.oboCeiling ?? null),

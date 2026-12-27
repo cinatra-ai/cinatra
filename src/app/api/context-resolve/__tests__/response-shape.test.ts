@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { afterEach, describe, it, expect, vi, beforeEach } from "vitest";
 import type { AgentContextSlot } from "@cinatra-ai/extensions/agent-context-slots-reader";
 import type { ContextCandidate } from "@/lib/artifacts/context-route-support";
 
@@ -22,6 +22,8 @@ vi.mock("@/lib/artifacts/context-route-io", () => ({
 
 // Importing AFTER vi.mock so the route picks up the mocked module.
 const { POST } = await import("../route");
+const gateModule = await import("@/lib/artifacts/context-allocation-gate");
+const plannerModule = await import("@/lib/artifacts/context-allocation-planner");
 
 function makeSlot(over: Partial<AgentContextSlot> = {}): AgentContextSlot {
   return {
@@ -144,6 +146,59 @@ describe("/api/context-resolve response shape", () => {
       "resolutionMode",
     ]) {
       expect(body).toHaveProperty(key);
+    }
+  });
+});
+
+describe("/api/context-resolve with items chosen at the start (cinatra#7756)", () => {
+  // The planner is stubbed here: the case is about what the route shows of a plan.
+  beforeEach(() => {
+    vi.spyOn(gateModule, "planAllocationForGate").mockResolvedValue({ token: "token-1", allocation: {} as never });
+    vi.spyOn(plannerModule, "allocationForSlot").mockReturnValue({
+      refs: [makeCandidate("b"), makeCandidate("a")],
+    } as never);
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  const picked = (ids: string[]) =>
+    JSON.stringify({
+      draftContext: ids.map((id) => ({
+        artifactId: id,
+        representationRevisionId: `${id}-rev`,
+        semanticAssertionId: `${id}-sem`,
+      })),
+    });
+
+  async function answer(contextPicks: string | null, selectionMode: "interactive" | "autonomous") {
+    deriveContextRouteContext.mockReset();
+    deriveContextRouteContext.mockResolvedValue({
+      actor: { sub: "user-1", organizationId: "org-1" },
+      run: { id: "run-1", orgId: "org-1", runBy: "user-1", contextPicks },
+      servedBy: "context_id",
+      projectId: undefined,
+      trustedPackageName: "@example/draft-writer-agent",
+      trustedSlotPackageName: "@example/draft-writer-agent",
+    });
+    loadTrustedSlot.mockReset();
+    loadTrustedSlot.mockResolvedValue(makeSlot({ selectionMode, resolutionMode: "accumulate", maxItems: 3 }));
+    resolveCandidates.mockReset();
+    resolveCandidates.mockReturnValue([makeCandidate("a"), makeCandidate("b")]);
+    const res = await POST(makeRequest());
+    expect(res.status).toBe(200);
+    return (await res.json()) as { selectedRefs: Array<{ artifactId: string }>; selectionMode: string };
+  }
+
+  it("ticks the chosen item and shows the card, also for a slot that would choose by itself", async () => {
+    const body = await answer(picked(["b"]), "autonomous");
+    expect(body.selectedRefs.map((ref) => ref.artifactId)).toEqual(["b"]);
+    expect(body.selectionMode).toBe("interactive");
+  });
+
+  it("is unchanged without a choice, and with a choice the slot no longer offers", async () => {
+    for (const contextPicks of [null, picked(["gone"]), "not json"]) {
+      const body = await answer(contextPicks, "autonomous");
+      expect(body.selectionMode).toBe("autonomous");
+      expect(body.selectedRefs.map((ref) => ref.artifactId)).not.toContain("gone");
     }
   });
 });

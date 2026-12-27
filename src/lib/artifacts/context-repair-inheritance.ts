@@ -276,6 +276,9 @@ function inheritRecordedAnswer(
 export function effectiveSelectionMode(
   declared: "interactive" | "autonomous",
   inherited: InheritedContextAnswer | null,
+  /** cinatra#7756 — items chosen at the start are shown to the person. */
+  chosenAtStart = false,
 ): "interactive" | "autonomous" {
-  return inherited ? "autonomous" : declared;
+  if (inherited) return "autonomous";
+  return chosenAtStart ? "interactive" : declared;
 }

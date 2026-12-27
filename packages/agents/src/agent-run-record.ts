@@ -55,6 +55,8 @@ export type AgentRunRecord = {
   // idempotent dispatch. Surfaced so a dispatcher can verify the child run it
   // polls is the one it spawned.
   idempotencyKey: string | null;
+  /** cinatra#7756 — items chosen at the start, per context slot (JSON). */
+  contextPicks?: string | null;
   // Persisted agent-run OBO scope-ceiling chain, derived at run creation from the
   // locked template anchor + org + project launch. NULL for a corrupt anchor
   // (fails closed at mint) or a pre-backfill row. Parsed from the JSON-as-text

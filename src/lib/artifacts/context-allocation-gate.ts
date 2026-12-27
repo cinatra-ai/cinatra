@@ -11,6 +11,7 @@ import {
 } from "@cinatra-ai/agents/effective-assigned-skills";
 import type { ActorContext } from "@/lib/authz/actor-context";
 import { readAssignedContextForAgentScope } from "@/lib/agent-assigned-context-store";
+import { withStartChoice } from "@/lib/artifacts/context-start-chosen";
 import { WORKSPACE_SCOPE_SENTINEL } from "@/lib/assignment-scope";
 import { readInstalledOasForPackage, resolveCandidates } from "./context-route-io";
 import {
@@ -177,6 +178,8 @@ export async function planAllocationForGate(
     /** The run's frozen assignment scopes (its snapshot and durable
      *  organization): the scopes whose assigned context this run receives. */
     assignmentScope: AssignmentScopeChainInput;
+    /** cinatra#7756 — the run's stored choice (agent_runs.context_picks). */
+    chosenAtStart?: string | null;
   },
   options: { fresh?: boolean } = {},
 ): Promise<GateAllocation> {
@@ -195,10 +198,12 @@ export async function planAllocationForGate(
 
   const inFlight = (async (): Promise<GateAllocation> => {
     // A manifest that declares no slot takes no context, assigned or not.
-    const assigned =
+    const assignedToAgent =
       slots.length > 0
         ? await readAssignedArtifactsBySlot(input.trustedSlotPackageName, input.assignmentScope)
         : new Map<string, Map<string, number>>();
+    // cinatra#7756 — the choice made at the start ranks ahead of it.
+    const assigned = withStartChoice(assignedToAgent, input.chosenAtStart);
     const planned: PlannerSlotInput[] = [];
     for (const slot of slots) {
       const assignedOrder = assigned.get(slot.slotId);

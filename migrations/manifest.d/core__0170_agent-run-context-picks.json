@@ -1,0 +1,9 @@
+{
+  "seq": "0170",
+  "file": "core/core__0170_agent-run-context-picks.mjs",
+  "summary": "The context items chosen when a run is started (cinatra#7756). ONE new nullable column, agent_runs.context_picks (JSON text: per context slot a list of artifact id, representation revision id and semantic assertion id). The context card shows them ticked; it is not an answer. No existing row changes. Idempotent ADD COLUMN IF NOT EXISTS twin of the fresh-install bootstrap DDL (src/lib/drizzle-store.ts), shipped in the same change. down() drops the column.",
+  "destructive": false,
+  "tables": [
+    "agent_runs"
+  ]
+}

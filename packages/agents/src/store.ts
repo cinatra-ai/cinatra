@@ -431,7 +431,7 @@ export type CreateAgentRunInput = {
   // JSON-serializable identity captured at instantiate. The run-worker
   // replays it at re-authz time. Optional — legacy callers (test fixtures,
   // schema-only paths) omit; new MCP handlers populate it from the actor.
-  delegatedActorSnapshot?: string | null; launchScopeAnchor?: unknown; launchProducer?: string | null; // cinatra#3450 — launchProducer is the inventory key of the producer that launched this run, handed down by the launch fence and persisted verbatim; never derived here from the dispatch shape, the actor or the presence reading. cinatra#2809 — the IMMUTABLE vantage this run is LAUNCHED from, MINTED by the launching route through buildLaunchScopeAnchor and persisted verbatim; omitted by every headless / A2A / global writer, which persists none. Never inferred here from orgId/projectId/runBy: those move, and an address derived from a moving column moves with it.
+  delegatedActorSnapshot?: string | null; contextPicks?: string | null; launchScopeAnchor?: unknown; launchProducer?: string | null; // cinatra#3450 — launchProducer is the inventory key of the producer that launched this run, handed down by the launch fence and persisted verbatim; never derived here from the dispatch shape, the actor or the presence reading. cinatra#2809 — the IMMUTABLE vantage this run is LAUNCHED from, MINTED by the launching route through buildLaunchScopeAnchor and persisted verbatim; omitted by every headless / A2A / global writer, which persists none. Never inferred here from orgId/projectId/runBy: those move, and an address derived from a moving column moves with it.
   dependentInstallId?: string | null; // SERVER-ONLY trusted dispatch id (cinatra#1392 Gap 2) — never from client input
   humanPresent?: boolean | null; // cinatra#2067 presence discriminator; true only from interactive UI/chat run-start callers
   // cinatra#2485 C — the REQUESTING actor for the install-scope run gate.
@@ -1563,6 +1563,7 @@ export async function createAgentRun(
     // Persist whatever the caller supplied; the run-worker reads this at
     // re-authz time to reconstruct the originating user's authority.
     delegatedActorSnapshot: input.delegatedActorSnapshot ?? null,
+    contextPicks: input.contextPicks ?? null,
     // The IMMUTABLE assignment-scope snapshot (cinatra#2813 S1, epic #2812).
     // Derived by the snapshot module's own run-creation seam — see it for
     // why the scopes are decided HERE, at the primitive, and not at each

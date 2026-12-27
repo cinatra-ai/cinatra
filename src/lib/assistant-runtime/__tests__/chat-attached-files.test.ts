@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { ATTACHED_FILES_NAMED_MAX, attachedFilesContext } from "../chat-attached-files";
+import { ATTACHED_FILES_NAMED_MAX, attachedFilesContext } from "../chat-system-prefix";
 import { composeChatSystemPrompt, CHAT_SYSTEM_USER_CONTROLLED_FRAGMENTS } from "../chat-system-prefix";
 
 const ref = (artifactId: string, title?: string, filename?: string) => ({ artifactId, title, filename });

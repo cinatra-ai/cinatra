@@ -106,10 +106,10 @@ import {
 import { evaluateExecutionProvenance } from "@cinatra-ai/llm/execution-plane";
 import { issueChatMcpActorToken } from "@/lib/chat-mcp-actor-token";
 // cinatra#2771 lever 2 — the stable-head-first system-string composer.
-import { attachedFilesContext } from "./chat-attached-files";
 import {
   composeChatSystemPrompt,
   type ChatSystemPromptFragments,
+  attachedFilesContext,
 } from "./chat-system-prefix";
 import { issueWidgetMcpActorToken } from "@/lib/widget-mcp-actor-token";
 // The scripted widget turn's REAL self-MCP dispatcher (cinatra#2683). Imported

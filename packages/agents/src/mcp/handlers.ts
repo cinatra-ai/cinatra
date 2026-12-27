@@ -730,9 +730,10 @@ async function handleAgentBuilderRun(
     timeoutSeconds?: number;
     idempotencyKey?: string;
     startAt?: string;
+    contextItems?: Array<{ slotId: string; artifactId: string }>;
   }>,
 ): Promise<unknown> {
-  const { templateId, packageName, inputParams, timeoutSeconds, idempotencyKey, startAt } = request.input;
+  const { templateId, packageName, inputParams, timeoutSeconds, idempotencyKey, startAt, contextItems } = request.input;
 
   // XOR templateId/packageName. Either identifies the
   // same template, but accepting both silently risks running the wrong agent
@@ -1023,6 +1024,21 @@ async function handleAgentBuilderRun(
     const starterRunId = runStartedByFromFrame(mcpRequestContextStorage.getStore());
     // The gates above take time: a start time that came too near meanwhile is refused before a run exists.
     const tooLate = startAtPastRefusal(startAt); if (tooLate) return settleLater(await startFlow.refuse(tooLate));
+    // cinatra#7756 — a chosen item is checked before a run exists, with the
+    // starting person's rights; a wrong one refuses the start and names it.
+    let contextPicks: string | null = null;
+    if (contextItems && contextItems.length > 0) {
+      const host = contextStartPicksHost();
+      if (!host) return settleLater(await startFlow.refuse({ error: "Chosen context items cannot be checked here, so no run was started." }));
+      const checked = await host.checkStartPicks({
+        packageName: template.packageName ?? "",
+        picks: contextItems,
+        run: { id: runId, runBy: request.actor?.userId ?? null, orgId: organizationId },
+        projectId: projectIdForRun ?? undefined,
+      });
+      if (!checked.ok) return settleLater(await startFlow.refuse({ error: checked.error }));
+      contextPicks = checked.stored;
+    }
     const launched = await createAgentRunForLaunchFrame({
       frame: request.actor,
       waitsForItsTime: laterStart !== null,
@@ -1037,6 +1053,7 @@ async function handleAgentBuilderRun(
         orgId: organizationId,
         projectId: projectIdForRun,
         delegatedActorSnapshot: delegatedActorSnapshotJson,
+        contextPicks,
         idempotencyKey: startFlow.key,
         // cinatra#2485 C — install-scope run gate (see scopeActorFromFrame).
         scopeActor: request.actor?.userId ? (scopeActorFromFrame as unknown as ActorContext) : null,
@@ -1147,6 +1164,23 @@ async function handleAgentBuilderList(
 // agent_get
 // ---------------------------------------------------------------------------
 
+// cinatra#7756 — the host fills this slot at boot
+// (src/lib/register-context-start-picks.ts). Read through a global symbol, so the
+// agent tools take no import of the context readers.
+type ContextStartPicksHost = {
+  checkStartPicks: (input: {
+    packageName: string;
+    picks: ReadonlyArray<{ slotId: string; artifactId: string }>;
+    run: { id: string; runBy: string | null; orgId: string };
+    projectId: string | undefined;
+  }) => Promise<{ ok: true; stored: string } | { ok: false; error: string }>;
+  listAgentContextSlots: (packageName: string) => Promise<unknown[]>;
+};
+const contextStartPicksHost = (): ContextStartPicksHost | undefined =>
+  (globalThis as unknown as Record<symbol, ContextStartPicksHost | undefined>)[
+    Symbol.for("cinatra.agents.contextStartPicks.v1")
+  ];
+
 async function handleAgentBuilderGet(
   request: PrimitiveRequest<{ templateId?: string }>,
 ): Promise<unknown> {
@@ -1157,7 +1191,12 @@ async function handleAgentBuilderGet(
   try {
     const organizationId = await resolveOrgIdFromSession(request.actor as { orgId?: string | null } | undefined);
     const isAdmin = await resolveIsPlatformAdminFromSession(request.actor as { platformRole?: string } | undefined);
-    return await authorizeAgentTemplateRead(request.actor, templateId, organizationId, isAdmin);
+    const found = await authorizeAgentTemplateRead(request.actor, templateId, organizationId, isAdmin);
+    // cinatra#7756 — what the agent takes, so a chosen item can name its slot.
+    const packageName = (found as { packageName?: string | null } | null)?.packageName;
+    if (!packageName) return found;
+    const contextSlots = (await contextStartPicksHost()?.listAgentContextSlots(packageName).catch(() => [])) ?? [];
+    return contextSlots.length > 0 ? { ...(found as object), contextSlots } : found;
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     return { error: `Get failed: ${message}` };

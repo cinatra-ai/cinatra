@@ -8,7 +8,7 @@
  * concurrent starts included, is `agent-run-start-key.integration.test.ts`.
  * The harness is the one `mcp-run-create-execute-gate.test.ts` uses.
  */
-import { describe, it, expect, vi, beforeAll, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from "vitest";
 
 // ---------------------------------------------------------------------------
 // Auth-session mock
@@ -709,5 +709,51 @@ describe("the start key helpers", () => {
     expect(key([org, team("a"), org])).toBe(base);
     for (const other of [[team("b"), org], [org], null]) expect(key(other)).not.toBe(base);
     expect(key(undefined)).toBe(key(null));
+  });
+});
+
+describe("agent_run with chosen context items (cinatra#7756)", () => {
+  const SLOT = Symbol.for("cinatra.agents.contextStartPicks.v1");
+  const hostSlot = globalThis as unknown as Record<symbol, unknown>;
+  const checkStartPicks = vi.fn();
+  const picks = [{ slotId: "brandVoice", artifactId: "art-1" }];
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    authPolicyMock.enforceRunAccess.mockImplementation(async () => undefined);
+    seedOwnerSession();
+    storeMock.readAgentVersionsByTemplate.mockResolvedValue([{ id: "ver-1" }]);
+    installRunTable();
+    hostSlot[SLOT] = { checkStartPicks, listAgentContextSlots: async () => [] };
+  });
+  afterEach(() => {
+    delete hostSlot[SLOT];
+  });
+
+  it("keeps the checked items with the run", async () => {
+    checkStartPicks.mockResolvedValue({ ok: true, stored: '{"brandVoice":[]}' });
+    const result = await run({ contextItems: picks });
+    expect(result).toMatchObject({ status: "queued" });
+    expect(checkStartPicks).toHaveBeenCalledWith(
+      expect.objectContaining({ picks, run: expect.objectContaining({ runBy: "owner-1", orgId: "org-1" }) }),
+    );
+    // the insert takes a second argument, so the first one is read on its own
+    const [inserted] = storeMock.createAgentRun.mock.calls[0] as unknown as [Record<string, unknown>];
+    expect(inserted.contextPicks).toBe('{"brandVoice":[]}');
+  });
+
+  it("creates no run for a wrong item and says which one", async () => {
+    checkStartPicks.mockResolvedValue({ ok: false, error: "Item art-1 cannot be used." });
+    const result = await run({ contextItems: picks });
+    expect(result).toMatchObject({ error: "Item art-1 cannot be used." });
+    expect(storeMock.createAgentRun).not.toHaveBeenCalled();
+    expect(enqueueMock).not.toHaveBeenCalled();
+  });
+
+  it("creates no run when nothing can check the items", async () => {
+    delete hostSlot[SLOT];
+    const result = await run({ contextItems: picks });
+    expect(String(result.error)).toContain("no run was started");
+    expect(storeMock.createAgentRun).not.toHaveBeenCalled();
   });
 });
