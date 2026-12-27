@@ -62,7 +62,8 @@
     "vendor-name-in-stack-file",
     "vendor-client-in-bundle-externals",
     "vendor-name-in-docker-and-config-file",
-    "vendor-name-in-docker-lock-file"
+    "vendor-name-in-docker-lock-file",
+    "extension-picture-table-in-core"
   ],
   "entries": [
     {
@@ -244,6 +245,96 @@
       "rule": "core-page-imports-vendor-named-package-export",
       "key": "src/app/configuration/skills/page.tsx::imports packages/sdk-ui/src/nango.ts (file nango carries nango)",
       "reason": "A standing core page that imports, through a workspace package's exports map, a module core names after one vendor: the gateway of one vendor in core. cinatra#5067 removes it."
+    },
+    {
+      "rule": "extension-picture-table-in-core",
+      "key": "src/components/connector-brand-icons.tsx::a2a-server-connector (pair)",
+      "reason": "The connector brand icon map gives this connector a mark. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
+      "rule": "extension-picture-table-in-core",
+      "key": "src/components/connector-brand-icons.tsx::apify-connector (pair)",
+      "reason": "The connector brand icon map gives this connector a mark. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
+      "rule": "extension-picture-table-in-core",
+      "key": "src/components/connector-brand-icons.tsx::apollo-connector (pair)",
+      "reason": "The connector brand icon map gives this connector a mark. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
+      "rule": "extension-picture-table-in-core",
+      "key": "src/components/connector-brand-icons.tsx::drupal-mcp-connector (pair)",
+      "reason": "The connector brand icon map gives this connector a mark. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
+      "rule": "extension-picture-table-in-core",
+      "key": "src/components/connector-brand-icons.tsx::gemini-connector (pair)",
+      "reason": "The connector brand icon map gives this connector a mark. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
+      "rule": "extension-picture-table-in-core",
+      "key": "src/components/connector-brand-icons.tsx::github-connector (pair)",
+      "reason": "The connector brand icon map gives this connector a mark. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
+      "rule": "extension-picture-table-in-core",
+      "key": "src/components/connector-brand-icons.tsx::gmail-connector (pair)",
+      "reason": "The connector brand icon map gives this connector a mark. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
+      "rule": "extension-picture-table-in-core",
+      "key": "src/components/connector-brand-icons.tsx::google-calendar-connector (pair)",
+      "reason": "The connector brand icon map gives this connector a mark. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
+      "rule": "extension-picture-table-in-core",
+      "key": "src/components/connector-brand-icons.tsx::google-oauth-connector (pair)",
+      "reason": "The connector brand icon map gives this connector a mark. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
+      "rule": "extension-picture-table-in-core",
+      "key": "src/components/connector-brand-icons.tsx::linkedin-connector (pair)",
+      "reason": "The connector brand icon map gives this connector a mark. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
+      "rule": "extension-picture-table-in-core",
+      "key": "src/components/connector-brand-icons.tsx::linkedin-oauth-connector (pair)",
+      "reason": "The connector brand icon map gives this connector a mark. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
+      "rule": "extension-picture-table-in-core",
+      "key": "src/components/connector-brand-icons.tsx::mcp-client-connector (pair)",
+      "reason": "The connector brand icon map gives this connector a mark. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
+      "rule": "extension-picture-table-in-core",
+      "key": "src/components/connector-brand-icons.tsx::mcp-server-connector (pair)",
+      "reason": "The connector brand icon map gives this connector a mark. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
+      "rule": "extension-picture-table-in-core",
+      "key": "src/components/connector-brand-icons.tsx::plane-connector (pair)",
+      "reason": "The connector brand icon map gives this connector a mark. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
+      "rule": "extension-picture-table-in-core",
+      "key": "src/components/connector-brand-icons.tsx::tailscale-connector (pair)",
+      "reason": "The connector brand icon map gives this connector a mark. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
+      "rule": "extension-picture-table-in-core",
+      "key": "src/components/connector-brand-icons.tsx::twenty-connector (pair)",
+      "reason": "The connector brand icon map gives this connector a mark. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
+      "rule": "extension-picture-table-in-core",
+      "key": "src/components/connector-brand-icons.tsx::wordpress-mcp-connector (pair)",
+      "reason": "The connector brand icon map gives this connector a mark. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
+      "rule": "extension-picture-table-in-core",
+      "key": "src/components/connector-brand-icons.tsx::youtube-connector (pair)",
+      "reason": "The connector brand icon map gives this connector a mark. It stood in core when this rule landed. cinatra#4517 removes it."
     },
     {
       "rule": "hand-catalog-reader-in-core",

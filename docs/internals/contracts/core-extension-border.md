@@ -1763,6 +1763,55 @@ Next stage:
   `chat-messages-view.tsx`): an import rule cannot read them.
 - Files outside `src/` and `packages/`.
 
+### `extension-picture-table-in-core` (cinatra#7997)
+
+An extension declares its own logo (`cinatra.logo`) and core draws the declared one. So core holds no
+table that says which extension gets which picture. `pack-slug-in-core` finds such a table when its key
+is a package's slug, and `brand-icon-import-in-core` when its mark is imported from a brand icon
+package. This rule reads the row itself, so it also finds a `Map` keyed by a short name and a table
+keyed by a display name. It was built for a table that is being removed (cinatra#4517) and must not
+come back.
+
+What it reads: the code files under `src/` and `packages/` that the literal rules read
+(`walkProductFiles` and `parseLiteralRuleFile`). In them, a row that names a pinned extension in one of
+three places, with a picture in the same row:
+
+- an object key: `{ linkedin: <Mark /> }`
+- the first member of a pair, the row of a `Map`: `["linkedin", <Mark />]`
+- a property beside the picture: `{ name: "LinkedIn", logo: "/marks/x.svg" }`
+
+The names come from the pinned packages and are compared exactly, never by a part of a word. For every
+extension that is its package name, with and without the scope. For a connector it is also the short
+name, the names the manifest declares (`MANIFEST_NAME_FIELDS`), the display name and the paired brand
+(`cinatra.pairedBrand`, as written and in lower case).
+
+A picture is JSX, an image address (`data:image/…`, or a text that ends in an image file extension), an
+imported component or image file, and a component or constant of the same file that holds one of these;
+also inside a nested object, an array, a condition or a function that returns it.
+
+What passes on purpose:
+
+- Common words. Some connectors are named after a thing and not after a vendor, and core may draw a
+  generic icon for that thing: `email`, `crm`, `blog`, `social-media`, `media-feeds`, `mcp-client`,
+  `mcp-server`, `a2a-server` and their display names (`GENERIC_CONNECTOR_NAMES`). Their package names are
+  read like all others.
+- The short and display names of agents, skills and artifacts, which are common words too (`planner`).
+- A logo read from a record at run time (`logo: connector.logo`): it holds no name.
+
+Each finding is keyed `<path>::<name> (<place>)`, with no line number. The rule landed with the 18 rows
+of `src/components/connector-brand-icons.tsx`, each recorded with cinatra#4517, which removes them. The
+list only shrinks.
+
+Stated limits: a name or an image address put together at run time, an extension that no lock pins, and
+the name of an outside system that no pinned connector declares as one of the names above.
+
+Next stage:
+
+- A display name compared in a condition or a `switch` that returns a picture (the short names there are
+  read by the vendor short-name rules).
+- A picture made without JSX (`createElement`) or reached through a property (`marks.linkedin`).
+- An image file or a hand-drawn mark in core with no extension's name beside it.
+
 ### `vendor-provider-name-in-core` (cinatra#4517)
 
 The vendor short-name readings take their names from the pinned packages whose code names an outside

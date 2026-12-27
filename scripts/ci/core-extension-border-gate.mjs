@@ -267,6 +267,9 @@
 // icon. A generic icon of a package that also holds brands is no finding. See the border document.
 // In react-icons/lia, which draws Font Awesome again, the names of Font Awesome's brands are marks too.
 //
+// EXTENSION PICTURE TABLES (cinatra#7997, rule `extension-picture-table-in-core`): a row of a table in
+// core that gives a pinned extension, under any of its own names, a picture. See the border document.
+//
 // DECLARED PROVIDER NAMES (cinatra#4517, rule `vendor-provider-name-in-core`): every vendor
 // short-name reading (decisions, lookups, `.includes` arguments, object keys, types, file, table, job
 // and export names) also reads the provider names a pinned manifest declares as
@@ -4282,6 +4285,142 @@ export function scanBrandIconImports({ file, text }) {
   return out;
 }
 
+/** `extension-picture-table-in-core` (cinatra#7997): the rule id of a table row in core that gives a
+ *  pinned extension a picture. */
+export const EXTENSION_PICTURE_TABLE_RULE = "extension-picture-table-in-core";
+
+/** The connector names that are common words of the product, not the name of a vendor: core may draw a
+ *  generic icon for e-mail or a blog. The connectors' package names are still read. */
+export const GENERIC_CONNECTOR_NAMES = new Set([
+  ...["email", "Email", "crm", "CRM", "blog", "Blog", "social-media", "Social Media", "media-feeds", "Media Feeds"],
+  ...["mcp-client", "MCP Clients", "mcp-server", "MCP Servers", "a2a-server", "A2A Servers"],
+]);
+
+/** The names a picture row is read for, as Map<name, packages (sorted)>: the package name and its leaf
+ *  for every pack, and for a connector also its short name, the names its manifest declares
+ *  (MANIFEST_NAME_FIELDS), its display name and the paired brand it declares (`cinatra.pairedBrand`, as
+ *  written and in lower case), minus GENERIC_CONNECTOR_NAMES. */
+export function extensionPictureNames(packs, manifests) {
+  const names = new Map();
+  const add = (name, p) => names.set(name, [...new Set([...(names.get(name) ?? []), String(p)])].sort());
+  for (const p of packs) {
+    add(String(p), p);
+    add(String(p).replace(/^@[^/]+\//, ""), p);
+  }
+  const connectors = [...packs].filter((p) => /-connector$/.test(String(p)));
+  const declared = new Map(connectors.filter((p) => manifests.has(p)).map((p) => [p, manifests.get(p)]));
+  const fields = [
+    ...MANIFEST_NAME_FIELDS,
+    ["cinatra.displayName", (c) => [c.displayName]],
+    ["cinatra.pairedBrand", (c) => (typeof c.pairedBrand === "string" ? [c.pairedBrand.trim(), c.pairedBrand.trim().toLowerCase()] : [])],
+  ];
+  for (const [name, owners] of packShortNames(connectors, manifestShortNames(declared, fields))) {
+    if (!GENERIC_CONNECTOR_NAMES.has(name)) for (const p of owners) add(name, p);
+  }
+  return names;
+}
+
+const IMAGE_ADDRESS_RE = /^data:image\/|\.(?:svg|png|jpe?g|webp|gif|avif|ico)(?:[?#].*)?$/i;
+
+/** The names of one file that hold a picture: an imported component (a value import whose local name is
+ *  written like a component, `LinkedInMark`), an imported image file, and a top-level `const` or
+ *  function of the file itself, which `isPicture` then reads. */
+function pictureBindings(sf) {
+  const imported = new Set();
+  const local = new Map();
+  for (const s of sf.statements) {
+    if (ts.isImportDeclaration(s) && s.importClause && !s.importClause.isTypeOnly && ts.isStringLiteral(s.moduleSpecifier)) {
+      const image = IMAGE_ADDRESS_RE.test(s.moduleSpecifier.text);
+      const { name, namedBindings } = s.importClause;
+      const named = namedBindings && ts.isNamedImports(namedBindings) ? namedBindings.elements.filter((e) => !e.isTypeOnly) : [];
+      for (const { text } of [...(name ? [name] : []), ...named.map((e) => e.name)]) {
+        if (image || /^[A-Z][A-Za-z0-9]*[a-z]/.test(text)) imported.add(text);
+      }
+    } else if (ts.isFunctionDeclaration(s) && s.name) {
+      local.set(s.name.text, s);
+    } else if (ts.isVariableStatement(s)) {
+      for (const d of s.declarationList.declarations) if (ts.isIdentifier(d.name) && d.initializer) local.set(d.name.text, d.initializer);
+    }
+  }
+  return { imported, local };
+}
+
+/** Whether a value holds a picture: JSX, an image address, a name of pictureBindings, a function that
+ *  returns one, or an object, array or condition with one in it. */
+function isPicture(node, bindings, seen = new Set()) {
+  const n = node && unwrap(node);
+  if (!n) return false;
+  const holds = (x) => isPicture(x, bindings, seen);
+  if (ts.isJsxElement(n) || ts.isJsxSelfClosingElement(n) || ts.isJsxFragment(n)) return true;
+  const text = stringValue(n);
+  if (text !== null) return IMAGE_ADDRESS_RE.test(text);
+  if (ts.isIdentifier(n)) {
+    if (bindings.imported.has(n.text)) return true;
+    if (seen.has(n.text) || !bindings.local.has(n.text)) return false;
+    seen.add(n.text);
+    return holds(bindings.local.get(n.text));
+  }
+  if (ts.isArrowFunction(n) || ts.isFunctionExpression(n) || ts.isFunctionDeclaration(n)) {
+    if (!n.body) return false;
+    if (!ts.isBlock(n.body)) return holds(n.body);
+    let found = false;
+    const visit = (x) => {
+      if (found || ts.isFunctionLike(x)) return;
+      if (ts.isReturnStatement(x)) found = holds(x.expression);
+      ts.forEachChild(x, visit);
+    };
+    ts.forEachChild(n.body, visit);
+    return found;
+  }
+  if (ts.isConditionalExpression(n)) return holds(n.whenTrue) || holds(n.whenFalse);
+  if (ts.isArrayLiteralExpression(n)) return n.elements.some(holds);
+  if (ts.isObjectLiteralExpression(n)) return n.properties.some((m) => holds(memberValue(m)));
+  return false;
+}
+
+/** The value of one object literal member: of a property, a shorthand property or a method. */
+function memberValue(m) {
+  if (ts.isPropertyAssignment(m)) return m.initializer;
+  if (ts.isShorthandPropertyAssignment(m)) return m.name;
+  return null;
+}
+
+/** The rows of core's tables that give an extension a picture (isPicture), in the files the leaf rule
+ *  reads. A row names the extension by EXACTLY one of `names` in one of three places: as an object key
+ *  (`{ linkedin: <Mark /> }`), as the first member of a pair (`["linkedin", <Mark />]`, the row of a
+ *  `Map`), or as a property beside the picture (`{ name: "LinkedIn", logo: "/marks/x.svg" }`). */
+export function scanExtensionPictureTables({ file, text, names }) {
+  const sf = parseLiteralRuleFile(file, text);
+  if (!sf) return [];
+  const bindings = pictureBindings(sf);
+  const out = [];
+  const counts = new Map();
+  const report = (node, name, position) =>
+    out.push(
+      finding(
+        EXTENSION_PICTURE_TABLE_RULE,
+        file,
+        sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1,
+        occurrenceDetail(counts, EXTENSION_PICTURE_TABLE_RULE, `${name} (${position})`),
+        `core holds a picture for the extension ${names.get(name).join(", ")}; core holds no extension's logo, the extension declares its own (\`cinatra.logo\`)`,
+      ),
+    );
+  walk(sf, (n) => {
+    if (ts.isArrayLiteralExpression(n) && n.elements.length > 1) {
+      const name = stringValue(n.elements[0]);
+      if (name !== null && names.has(name) && n.elements.slice(1).some((e) => isPicture(e, bindings))) report(n, name, "pair");
+    }
+    if (!ts.isObjectLiteralExpression(n)) return;
+    for (const m of n.properties) {
+      const key = memberKey(m);
+      if (key !== null && names.has(key) && isPicture(memberValue(m), bindings)) report(m, key, "object key");
+      const value = ts.isPropertyAssignment(m) ? stringValue(m.initializer) : null;
+      if (value !== null && names.has(value) && n.properties.some((o) => o !== m && isPicture(memberValue(o), bindings))) report(m, value, "record");
+    }
+  });
+  return out;
+}
+
 const KIND_KEY_RE = /^(.*?)::(.+?) \((@[^()]+)\)(?: \(occurrence (\d+)\))?$/;
 
 /** A kind finding keeps the detail its ledger entry recorded while every
@@ -6175,6 +6314,8 @@ export const KNOWN_RULES = new Set([
   "vendor-client-in-bundle-externals",
   "vendor-name-in-docker-and-config-file",
   "vendor-name-in-docker-lock-file",
+  // cinatra#7997: a table row that gives a pinned extension a picture.
+  "extension-picture-table-in-core",
 ]);
 
 /** Rules removed from the gate on purpose (cinatra#5060: the word-based rules). A base ledger that
@@ -6468,6 +6609,8 @@ export function scanRepository({
   // cinatra#5490: the names the pinned manifests declare, read where the extension tree is read (a
   // fixture tree that passes `declaredTypeIds` has none).
   const declaredNames = declaredTypeIds ? new Map() : loadManifestShortNames(repoRoot, pinnedPacks);
+  // cinatra#7997: every name of a pinned extension that a table row in core may give a picture.
+  const pictureNames = extensionPictureNames(packs, declaredTypeIds ? new Map() : readPinnedManifests(repoRoot, pinnedPacks));
   // cinatra#5512: the capability skill names, by the same reader.
   const skillNames = declaredTypeIds ? new Map() : loadManifestSkillNames(repoRoot, pinnedPacks);
   // `singleFamilyKinds` likewise (cinatra#5364); the real run reads the manifests.
@@ -6570,6 +6713,7 @@ export function scanRepository({
       findings.push(...scanFlowShapeLiterals({ file, text, shapes }));
       findings.push(...scanHandCatalogReaders({ file, text, workspaceDirs, aliases }));
       findings.push(...scanBrandIconImports({ file, text }));
+      findings.push(...scanExtensionPictureTables({ file, text, names: pictureNames }));
       const kinds = scanStepScreenKindTables({ file, text, packs, singleFamilyKinds: families, declaredKinds });
       findings.push(...kinds.findings);
       kindTables += kinds.tables;
