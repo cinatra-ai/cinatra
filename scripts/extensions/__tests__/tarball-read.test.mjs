@@ -1,3 +1,7 @@
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { Header, Pax } from "tar";
 import { describe, expect, it } from "vitest";
@@ -70,7 +74,11 @@ describe("reading a package tarball", () => {
   });
 
   it("checks input length before copying or decompressing", async () => {
-    const input = Object.defineProperty(archive(good), "byteLength", { value: limits.totalBytes + 1 });
+    // Copying a view reads its length, so the check has to stand before it.
+    const input = Object.defineProperties(archive(good), {
+      byteLength: { value: limits.totalBytes + 1 },
+      length: { get: () => { throw new Error("copied"); } },
+    });
     await refuses(input, "input-too-large");
   });
 
@@ -105,19 +113,8 @@ describe("reading a package tarball", () => {
     expect((await readPackageTarball(input)).map((f) => f.path)).toEqual([long.slice("package/".length), "ok"]);
   });
 
-  it("reads the long name of a GNU name block", async () => {
-    const name = Buffer.alloc(block);
-    name.write(long);
-    const input = archive(header("././@LongLink", "NextFileHasLongPath", long.length), name, file("package/short", "x"));
-    expect((await readPackageTarball(input)).map((f) => f.path)).toEqual([long.slice("package/".length)]);
-  });
-
   it("judges the name of an extended header, not the raw one", async () => {
     await refuses(archive(extended({ path: "package/../a" }), header("package/b")), "unsafe-path", "package/../a");
-  });
-
-  it("judges the size of an extended header, not the raw one", async () => {
-    await refuses(gzipSync(Buffer.concat([extended({ path: "package/big", size: limits.fileBytes + 1 }), header("package/big")])), "file-too-large", "package/big");
   });
 
   const longName = () => {
@@ -158,6 +155,61 @@ describe("reading a package tarball", () => {
   ])("refuses a path conflict (%s)", async (_, first, second) => {
     await refuses(archive(first, second), "path-conflict", new Header(second).path);
   });
+
+  // A record counts its own length in bytes.
+  const record = (key, value) => {
+    const tail = ` ${key}=${value}\n`;
+    let length = Buffer.byteLength(tail);
+    while (length !== Buffer.byteLength(tail) + String(length).length) length = Buffer.byteLength(tail) + String(length).length;
+    return `${length}${tail}`;
+  };
+  const metadata = (body, type = "ExtendedHeader") => {
+    const data = Buffer.from(body);
+    return Buffer.concat([header("PaxHeader/made-up", type, data.length), data, Buffer.alloc((block - data.length % block) % block)]);
+  };
+  const short = file("package/short", "x");
+
+  it.each([
+    ["a file", [file("package/a", "x")], ["a"]],
+    ["an empty file", [header("package/a")], ["a"]],
+    ["a folder without a size beside a file", [folder("package/d/"), file("package/d/a", "x")], ["d/a"]],
+    ["an extended header with the records a packer writes", [metadata(record("path", "package/long") + record("mtime", "1.5") + record("size", "1")), short], ["long"]],
+    ["a global extended header with a comment", [metadata(record("comment", "made up"), "GlobalExtendedHeader"), short], ["short"]],
+  ])("accepts %s", async (_, entries, paths) => {
+    expect((await readPackageTarball(archive(...entries))).map((f) => f.path)).toEqual(paths);
+  });
+
+  it.each([
+    ["a record whose length is wrong", [metadata("99 path=package/long\n"), short]],
+    ["a record without its line break", [metadata("20 path=package/long"), short]],
+    ["a line break inside a value", [metadata(record("comment", "a\nb")), short]],
+    ["bytes after the last record", [metadata(record("path", "package/long") + "\0"), short]],
+    ["a record that retypes the entry", [metadata(record("type", "Directory")), short]],
+    ["a record that makes a header an end block", [metadata(record("nullBlock", "1")), header("package/a")]],
+    ["a size record that differs from the header", [metadata(record("size", "2")), short]],
+    ["a global size record", [metadata(record("size", "2"), "GlobalExtendedHeader"), short]],
+    ["a long name block of another packer", [header("././@LongLink", "NextFileHasLongPath", 12), Buffer.from("package/long".padEnd(block, "\0")), short]],
+    ["a regular file whose name ends in a slash", [header("package/lost/", "File", 1), Buffer.alloc(block)]],
+    ["a folder with a size", [header("package/lost/", "Directory", 1), Buffer.alloc(block)]],
+  ])("refuses %s", async (_, entries) => {
+    await refuses(archive(good, ...entries), "invalid-archive");
+  });
+
+  it("reads what npm pack writes for long paths", async () => {
+    const root = mkdtempSync(join(tmpdir(), "tarball-read-"));
+    try {
+      const source = join(root, "package");
+      const long = `${"d".repeat(120)}/\u00e9-${"f".repeat(120)}`;
+      mkdirSync(join(source, "d".repeat(120)), { recursive: true });
+      writeFileSync(join(source, long), "x");
+      writeFileSync(join(source, "package.json"), JSON.stringify({ name: "made-up", version: "1.0.0" }));
+      execFileSync("npm", ["pack", "--offline", "--ignore-scripts", "--cache", join(root, "cache"), "--pack-destination", root], { cwd: source, stdio: "ignore", shell: process.platform === "win32" });
+      const packed = readdirSync(root).find((name) => name.endsWith(".tgz"));
+      expect((await readPackageTarball(readFileSync(join(root, packed)))).map((f) => f.path)).toEqual([long, "package.json"]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 60_000);
 
   it("refuses parser warnings", async () => {
     await refuses(archive(good, header("package/link", "Link")), "invalid-archive", "package/link");
