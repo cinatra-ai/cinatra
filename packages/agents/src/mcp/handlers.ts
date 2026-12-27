@@ -1159,12 +1159,13 @@ async function templateAccess(
   envelope: PrimitiveRequest["actor"],
   templateId: string,
   operation: "read" | "rollback",
+  versionFound = false,
 ) {
   const actor = envelope as PrimitiveActorContext;
   const orgId = await resolveOrgIdFromSession(actor);
   const isAdmin = await resolveIsPlatformAdminFromSession(actor);
   return operation === "read"
-    ? authorizeAgentTemplateRead(actor, templateId, orgId, isAdmin)
+    ? authorizeAgentTemplateRead(actor, templateId, orgId, isAdmin, versionFound)
     : authorizeAgentTemplateChange(actor, templateId, orgId, isAdmin);
 }
 
@@ -2463,7 +2464,7 @@ async function handleAgentBuilderVersionGet(
   req: PrimitiveRequest<{ versionId: string }>,
 ): Promise<unknown> {
   const version = await readAgentTemplateVersionById(req.input.versionId);
-  const access = await templateAccess(req.actor, version?.templateId ?? "", "read");
+  const access = await templateAccess(req.actor, version?.templateId ?? "", "read", Boolean(version));
   const refusal = "reason" in access ? access : undefined;
   if (refusal || !version) {
     throw new Error(templateRefusalText(refusal ?? { reason: "missing" }, {

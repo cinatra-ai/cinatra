@@ -219,12 +219,19 @@ describe("handleAgentBuilderGet cross-org read gate", () => {
   });
 
   it("agent_version_get hides whether a version exists without an active organization", async () => {
+    const { logAuditEvent } = await import("@/lib/authz");
     const { readAgentTemplateVersionById } = await import("../store");
     const request = req({ versionId: version.id }, { userId: "member", source: "mcp" }, "agent_version_get");
     const missing = new Error(`agent_version_get: version ${version.id} not found`);
     vi.mocked(readAgentTemplateVersionById).mockResolvedValueOnce(version as never).mockResolvedValueOnce(null);
     await expect(handlers.agent_version_get(request)).rejects.toThrow(missing);
+    expect(logAuditEvent).toHaveBeenCalledTimes(1);
+    expect(logAuditEvent).toHaveBeenCalledWith(expect.objectContaining({
+      resourceType: "agent_template", resourceId: version.templateId,
+      operation: "read", decision: "denied", deniedCooldown: "record_every",
+    }));
     await expect(handlers.agent_version_get(request)).rejects.toThrow(missing);
+    expect(logAuditEvent).toHaveBeenCalledTimes(1);
     expect(readAgentTemplateVersionById).toHaveBeenCalledTimes(2);
   });
 

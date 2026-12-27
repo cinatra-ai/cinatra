@@ -1432,15 +1432,17 @@ type TemplateAccess = import("./store").AgentTemplateRecord | TemplateRefusal;
  * never from tool input. A non-admin needs an active organization before any
  * template read. To a non-admin, a template in another organization looks missing.
  * Only platform administrators may read templates without an organization.
- * Only refusals of existing templates are audited.
+ * Refusals are audited after a template is found. A non-admin's refusal for
+ * lack of an organization is audited only if `agent_version_get` found the version.
  */
 export async function authorizeAgentTemplateRead(
   actor: TemplateActor,
   templateId: string,
   organizationId: string | undefined,
   isAdmin: boolean,
+  versionFound = false,
 ): Promise<TemplateAccess> {
-  return authorizeAgentTemplate(actor, templateId, organizationId, isAdmin, "read");
+  return authorizeAgentTemplate(actor, templateId, organizationId, isAdmin, "read", versionFound);
 }
 
 export async function authorizeAgentTemplateChange(
@@ -1458,8 +1460,9 @@ async function authorizeAgentTemplate(
   organizationId: string | undefined,
   isAdmin: boolean,
   operation: "read" | "rollback",
+  versionFound = false,
 ): Promise<TemplateAccess> {
-  function denied(reason: "missing" | "unreadable" = "missing"): TemplateRefusal {
+  function denied(reason: TemplateRefusal["reason"] = "missing"): TemplateRefusal {
     void logAuditEvent({
       actorPrincipalId: actor?.userId,
       actorPrincipalType: (actor?.actorType as AuditEventInput["actorPrincipalType"]) ?? "human",
@@ -1473,7 +1476,9 @@ async function authorizeAgentTemplate(
     });
     return { reason };
   }
-  if (!organizationId && !isAdmin) return { reason: "noOrganization" };
+  if (!organizationId && !isAdmin) {
+    return versionFound ? denied("noOrganization") : { reason: "noOrganization" };
+  }
   if (!templateId) return { reason: "missing" };
   // Dynamic import avoids a static cycle with ./store, which also imports this module.
   const { readAgentTemplateById } = await import("./store");
