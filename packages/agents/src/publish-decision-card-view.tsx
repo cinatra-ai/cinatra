@@ -15,7 +15,7 @@
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactElement } from "react";
 
-import { reviewIslandAddressCredential } from "@cinatra-ai/agent-ui-protocol/renderable-views";
+import { reviewIslandAddressCredential, reviewTargetPairKey } from "@cinatra-ai/agent-ui-protocol/renderable-views";
 
 import { Button } from "@/components/ui/button";
 import { StatusPill } from "@/components/ui/status-pill";
@@ -43,6 +43,7 @@ import {
 import {
   PUBLISH_DECISION_CARD_NONE,
   PUBLISH_DECISION_MAX_NOTE_LENGTH,
+  publishIslandAddress,
   publishRowKind,
   parsePublishDecisionCardState,
   parsePublishDecisionDecideOutcome,
@@ -494,7 +495,10 @@ function ArtifactsRow({
   const frame = useLifecycleCardFrame();
   const colorScheme = useLifecycleCardColorScheme();
   const held = useHeldArtifactsAddress(row, colorScheme, onRetry);
-  const src = row.ref === null ? null : reviewTargetIslandSrc(row.ref, frame, held.islandSrc, held.scheme);
+  const src = row.ref === null ? null : publishIslandAddress(
+    reviewTargetIslandSrc(row.ref, frame, held.islandSrc, held.scheme),
+    row.target,
+  );
   const { askFresh, settledEmpty } = held;
   const [empty, setEmpty] = useState(false);
   const onSettledEmpty = useCallback(
@@ -542,7 +546,8 @@ function ArtifactsRow({
       {row.label !== null && <dt className={KICK}>{row.label}</dt>}
       <Value className={row.label === null ? "min-w-0 max-w-full" : "mt-1 min-w-0 max-w-full"} data-publish-row-kind="artifacts">
         <ReviewTargetFrame
-          headers={null}
+          headers={row.headers}
+          paired={row.target !== null}
           islandSrc={src}
           islandCredentialed={reviewIslandAddressCredential(held.islandSrc, row.ref) !== null}
           onRetryResolve={retry}
@@ -653,15 +658,18 @@ export function PublishDecisionCard({
   // ALLOW WAITS FOR THE ITEMS (cinatra#5203, XV.1). On an open decision a person may decide on, Allow is live only when
   // every items row has drawn all its items; a row that has not reported yet counts as still loading. A row with no
   // address, a panel that stayed empty and a panel that did not load also say why. Do not allow is never held.
-  const panel = state.rows[0]?.label === null ? state.rows[0] : null;
-  const labeled = panel ? state.rows.slice(1) : state.rows;
+  const panels = state.rows.filter((row) => row.label === null);
+  const labeled = state.rows.slice(panels.length);
+  // A change of selector must discard both the held address and its reading.
+  const rowKey = (row: PublishDecisionCardRow, index: number) =>
+    row.kind === "artifacts" && row.target !== null ? reviewTargetPairKey(row.target, index) : String(index);
   const drawRow = (row: PublishDecisionCardRow, index: number) => {
-    const key = String(index);
+    const key = rowKey(row, index);
     return <PublishRow key={key} readingKey={key} onReading={reportReading} row={row} onRetry={reload} />;
   };
   const itemsKeys =
     state.state === "pending" && state.mayDecide
-      ? state.rows.flatMap((row, i) => (publishRowKind(row) === "artifacts" ? [String(i)] : []))
+      ? state.rows.flatMap((row, i) => (publishRowKind(row) === "artifacts" ? [rowKey(row, i)] : []))
       : [];
   const itemsReads = itemsKeys.map((key) => itemsReadings[key] ?? "loading");
   const itemsWait = itemsReads.some((reading) => reading !== "shown");
@@ -737,10 +745,10 @@ export function PublishDecisionCard({
         </div>
         {state.rows.length > 0 ? (
           <div className="grid grid-cols-[minmax(0,1fr)] gap-2 px-3.5 py-3">
-            {panel && drawRow(panel, 0)}
+            {panels.map(drawRow)}
             {labeled.length > 0 && (
               <dl className="grid grid-cols-[minmax(0,1fr)] gap-2">
-                {labeled.map((row, i) => drawRow(row, panel ? i + 1 : i))}
+                {labeled.map((row, i) => drawRow(row, panels.length + i))}
               </dl>
             )}
           </div>

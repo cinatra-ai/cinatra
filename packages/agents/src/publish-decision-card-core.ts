@@ -17,6 +17,7 @@ import "server-only";
 // runs exist, and a card that cannot be read draws nothing rather than half a card.
 // ---------------------------------------------------------------------------
 
+import { reviewGateTargetPairKeys } from "@cinatra-ai/agent-ui-protocol/renderable-views";
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
 
 import { normalizeReviewTargets } from "@/lib/artifacts/artifact-review-target";
@@ -47,7 +48,7 @@ import {
 import { readLatestDecisionForRun } from "./publish-decision-store";
 import { readAgentRunById, readAgentTemplateById, type AgentRunRecord } from "./store";
 
-export { PUBLISH_DECISION_CARD_NONE, PUBLISH_DECISION_MAX_NOTE_LENGTH } from "./publish-decision-card";
+export { publishIslandAddress, PUBLISH_DECISION_CARD_NONE, PUBLISH_DECISION_MAX_NOTE_LENGTH } from "./publish-decision-card";
 export type {
   PublishDecisionCardAnswer,
   PublishDecisionCardRow,
@@ -59,6 +60,7 @@ export type {
 export type PublishDecisionCardActor = {
   actor: PrimitiveActorContext;
   roleHints: ActorRoleHints;
+  orgId?: string;
 };
 
 /** The card for a run already read through the access door. */
@@ -88,6 +90,42 @@ export async function publishDecisionCardStateForWidgetRun(
   );
 }
 
+/**
+ * The rows of the approved items, drawn as the review card draws a gate's targets: a box for each item only while the
+ * card is open, holds several items and every one has its header. Every other reading is one box for all of them,
+ * under the headers this reader may read.
+ */
+async function reviewedItemRows(
+  row: PublishDecisionCardArtifactsRow,
+  runId: string,
+  decisionId: string,
+  who: PublishDecisionCardActor,
+): Promise<PublishDecisionCardArtifactsRow[]> {
+  const reading = row.ref === null ? null : await reviewedItemHeaders(runId, decisionId, who);
+  if (!reading) return [row];
+  const { headers, complete, decided } = reading;
+  const pairs = decided ? null : reviewGateTargetPairKeys(headers, complete);
+  if (headers === null || pairs === null) return [{ ...row, headers }];
+  return headers.map((header, i) => ({ ...row, headers: [header], target: pairs[i] }));
+}
+
+async function reviewedItemHeaders(runId: string, decisionId: string, who: PublishDecisionCardActor) {
+  const orgId = who.orgId ?? who.roleHints.actorOrganizationId;
+  if (!orgId) return null;
+  try {
+    // Keep artifact reads off the static graph of the decision routes.
+    const { readProvenPublishDecisionSubject } = await import("@/lib/lifecycle/publish-decision-island");
+    const actorCtx = { ...who, orgId };
+    const subject = await readProvenPublishDecisionSubject({ runId, decisionId, input: REVIEWED_ITEMS_INPUT, actorCtx });
+    if (!subject) return null;
+    const { readPinnedTargetHeaders } = await import("@/lib/lifecycle/lifecycle-target-headers");
+    const reading = await readPinnedTargetHeaders(subject.targets, actorCtx, subject.decided);
+    return { headers: reading.headers, complete: reading.complete, decided: subject.decided };
+  } catch {
+    return null;
+  }
+}
+
 async function cardStateForRun(
   run: AgentRunRecord,
   who: PublishDecisionCardActor,
@@ -107,12 +145,13 @@ async function cardStateForRun(
     const ref = targets.ok
       ? encodePublishDecisionIslandRef({ runId: run.id, decisionId: decision.id, input })
       : null;
-    return { kind: "artifacts", label, ref, islandSrc: null };
+    return { kind: "artifacts", label, ref, islandSrc: null, headers: null, target: null };
   };
   const values = decision.surfacedValues;
   const rows = publishDecisionCardRows(declared, values, (row, value) => drawItems(row.input, row.label, value));
   if (Object.prototype.hasOwnProperty.call(values, REVIEWED_ITEMS_INPUT)) {
-    rows.unshift(drawItems(REVIEWED_ITEMS_INPUT, null, values[REVIEWED_ITEMS_INPUT]));
+    const row = drawItems(REVIEWED_ITEMS_INPUT, null, values[REVIEWED_ITEMS_INPUT]);
+    rows.unshift(...(await reviewedItemRows(row, run.id, decision.id, who)));
   }
   const common = {
     runId: run.id,

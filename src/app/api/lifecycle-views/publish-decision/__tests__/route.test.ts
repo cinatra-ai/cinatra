@@ -13,6 +13,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 process.env.BETTER_AUTH_SECRET ??= "test-secret-for-publish-decision-route";
 
+const readProvenPublishDecisionSubject = vi.fn();
+const readPinnedTargetHeaders = vi.fn();
+vi.mock("@/lib/lifecycle/publish-decision-island", () => ({ readProvenPublishDecisionSubject }));
+vi.mock("@/lib/lifecycle/lifecycle-target-headers", () => ({ readPinnedTargetHeaders }));
+
 const recordIslandCredentialGrant = vi.fn();
 const resolveWidgetLifecycleActorContext = vi.fn();
 const resolveAssistantWidgetBinding = vi.fn();
@@ -264,6 +269,25 @@ describe("the artifacts row's widget address", () => {
     readLatestDecisionForRun.mockResolvedValue(ARTIFACTS_PARKED);
   });
 
+  it("mints a separate credential and selector for each approved revision", async () => {
+    await loadRoute();
+    const ids = ["r3", "r1", "r2"];
+    const targets = ids.map((representationRevisionId, i) => ({ artifactId: `a${i}`, representationRevisionId }));
+    readLatestDecisionForRun.mockResolvedValue({ ...PARKED, surfacedValues: { cinatra_reviewed_items: targets } });
+    readProvenPublishDecisionSubject.mockResolvedValue({ targets, decided: false });
+    readPinnedTargetHeaders.mockResolvedValue({
+      complete: true, headers: ids.map((revisionId) => ({ title: "Draft", typeLabel: "Page", objectType: "page", revisionId, facts: [] })),
+    });
+    const { rows } = await (await GET(request(RUN_ID))).json() as { rows: ArtifactsRow[] };
+    const queries = rows.map((row) => new URLSearchParams(row.islandSrc!.split("?")[1]));
+    // red-first-expect: one address per approved item
+    expect(queries.map((q) => q.get("target")), "one address per approved item").toEqual(ids);
+    const credentials = queries.map((q) => q.get("ic"));
+    expect(credentials.every(Boolean)).toBe(true);
+    expect(new Set(credentials).size).toBe(3);
+    expect(recordIslandCredentialGrant).toHaveBeenCalledTimes(3);
+  });
+
   it("an owned run's artifacts row carries a credentialed address for exactly that row, under this reader", async () => {
     await loadRoute();
     const { decodePublishDecisionIslandRef, publishDecisionIslandSubjectKey } = await import(
@@ -278,6 +302,8 @@ describe("the artifacts row's widget address", () => {
     const address = new URL(row!.islandSrc!, "https://app.example");
     expect(address.pathname).toBe("/lifecycle/review-island");
     expect(address.searchParams.get("ref")).toBe(row!.ref);
+    expect(address.searchParams.has("target")).toBe(false);
+    expect(row).toMatchObject({ headers: null, target: null });
     const sealed = verifyReviewIslandCredential(address.searchParams.get(REVIEW_ISLAND_CREDENTIAL_QUERY_PARAM)!);
     expect(sealed).toMatchObject({
       subject: "publish-decision",

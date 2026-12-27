@@ -71,6 +71,7 @@ import {
   readArtifactForSettledReview,
   type ArtifactSummary,
 } from "@/lib/artifacts/artifact-service";
+import type { ArtifactReviewTarget } from "@/lib/artifacts/artifact-review-target";
 import { artifactKindLabelFor } from "@/lib/artifacts/artifact-kind-label";
 import { ARTIFACT_RENDERER_PROPS_API_VERSION } from "@/lib/artifacts/artifact-renderer-props";
 import { reviewTargetRowFacts } from "@/lib/artifacts/review-target-row-facts";
@@ -166,11 +167,24 @@ export async function readReviewTargetHeadersReading(
     if (!payload) return NO_HEADERS;
     const gate = await readReviewGate(payload.runId, payload.reviewTaskId);
     if (!gate || gate.pinnedTargets.length === 0) return NO_HEADERS;
-    const pinnedCount = gate.pinnedTargets.length;
+    return readPinnedTargetHeaders(gate.pinnedTargets, actorCtx, state.state === "settled");
+  } catch {
+    return NO_HEADERS;
+  }
+}
+
+/** Compose headers only after the caller has authorized the pinned set. */
+export async function readPinnedTargetHeaders(
+  targets: readonly ArtifactReviewTarget[],
+  actorCtx: ReviewActorContext,
+  settled: boolean,
+): Promise<ReviewTargetHeadersReading> {
+  try {
+    const pinnedCount = targets.length;
     // Every pin's revision id, the ones this reader cannot read among them:
     // the island selects its target among all of them.
     const distinctRevisions =
-      new Set(gate.pinnedTargets.map((target) => target.representationRevisionId)).size ===
+      new Set(targets.map((target) => target.representationRevisionId)).size ===
       pinnedCount;
 
     const actor = buildActorContextFromPrimitive(
@@ -204,7 +218,7 @@ export async function readReviewTargetHeadersReading(
     // has no header, so the headers no longer name every pinned target, and
     // only the gate's one aggregate island renders every pinned target.
     let allRead = true;
-    for (const target of gate.pinnedTargets) {
+    for (const target of targets) {
       reached += 1;
       // WHICH READING, AND WHY THE TWO ARE NOT INTERCHANGEABLE. Both carry the
       // same authorization — the same actor-scoped ownership filter and the same
@@ -223,18 +237,8 @@ export async function readReviewTargetHeadersReading(
       //     the same reader on the same reading, so it must withhold exactly
       //     what that reading withholds — a header is not a side door onto a
       //     deleted row.
-      const read =
-        state.state === "settled"
-          ? readArtifactForSettledReview({
-              artifactId: target.artifactId,
-              orgId: actorCtx.orgId,
-              actor,
-            })
-          : readArtifactForDetail({
-              artifactId: target.artifactId,
-              orgId: actorCtx.orgId,
-              actor,
-            });
+      const readArtifact = settled ? readArtifactForSettledReview : readArtifactForDetail;
+      const read = readArtifact({ artifactId: target.artifactId, orgId: actorCtx.orgId, actor });
       // A target this reader cannot read names nothing, and it makes the
       // reading NOT complete (`complete` below): pairs drawn over the other
       // headers would drop it from under the gate's one decision.
@@ -265,9 +269,7 @@ export async function readReviewTargetHeadersReading(
       const revision = projectReviewTargetHeaderRevision(target.representationRevisionId);
       if (!revision.exact) allExact = false;
       if (pinnedCount === 1) {
-        displays.push(
-          await readPinnedRevisionDisplay(actorCtx.orgId, actor, artifact, target, state.state === "settled"),
-        );
+        displays.push(await readPinnedRevisionDisplay(actorCtx.orgId, actor, artifact, target, settled));
       }
       headers.push({
         title: clamp(artifact.title ?? artifact.artifactId, artifact.artifactId),

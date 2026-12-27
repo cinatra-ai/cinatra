@@ -1926,7 +1926,7 @@ export const lifecycleTargetHeadersSchema = z
  * not keep EXACTLY is not its pin's id, so `inexact` is then `true` and the
  * reading is never complete.
  */
-function readTargetHeaders(
+export function readTargetHeaders(
   raw: unknown,
 ): { readonly headers: LifecycleTargetHeader[]; readonly inexact: boolean } | null | undefined {
   if (raw === undefined || raw === null) return null;

@@ -6,6 +6,7 @@ import { readAgentRunById } from "@cinatra-ai/agents/store";
 import {
   PUBLISH_DECISION_CARD_NONE,
   publishDecisionCardStateForWidgetRun,
+  publishIslandAddress,
   type PublishDecisionCardState,
 } from "@cinatra-ai/agents/publish-decision-card-core";
 
@@ -58,7 +59,7 @@ export async function GET(request: Request): Promise<Response> {
     return Response.json(PUBLISH_DECISION_CARD_NONE, NO_STORE);
   }
 
-  const reader = { actor: who.actor, roleHints: who.roleHints ?? {} };
+  const reader = { actor: who.actor, roleHints: who.roleHints ?? {}, orgId: who.orgId };
   // The widget's own may-decide reading: the run rights of this reader, who is a human of source "a2a" (cinatra#4150).
   const state = await publishDecisionCardStateForWidgetRun(run, reader).catch(() => null);
   if (!state) return Response.json(PUBLISH_DECISION_CARD_NONE, NO_STORE);
@@ -85,6 +86,7 @@ function withWidgetIslandAddresses(
         decisionId: named.decisionId,
         input: named.input,
       });
+      islandSrc = publishIslandAddress(islandSrc, row.target);
     } catch {
       islandSrc = null;
     }

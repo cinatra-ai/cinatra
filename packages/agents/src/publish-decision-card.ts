@@ -1,9 +1,18 @@
+import {
+  LIFECYCLE_TARGET_HEADERS_MAX,
+  projectReviewTargetKey,
+  readTargetHeaders,
+  withReviewIslandTarget,
+  type LifecycleTargetHeader,
+  type ReviewTargetKey,
+} from "@cinatra-ai/agent-ui-protocol/renderable-views";
+
 // ---------------------------------------------------------------------------
 // The publish card's STATE SHAPE (cinatra#4150 part 7a-1a): the card and its three settled readings, and the pending,
 // loading, restricted and no longer open readings.
 //
 // What the authorized read (publish-decision-card-core.ts) answers for one reader, and the parse a transport answer
-// goes through. This module imports nothing, so the card can import it without reaching the store: only a server entry
+// goes through. The card reads the protocol without reaching the store. Only a server entry
 // imports the core. Loading and no longer open are the card's own readings (a read in flight, a late answer refused),
 // so they are not states of the read; restricted is a pending card whose reader may not decide.
 // ---------------------------------------------------------------------------
@@ -72,11 +81,23 @@ export type PublishDecisionCardTextRow = { label: string; value: string; kind?: 
 /** A list row: the column labels, the first records' cells (scalar cells only, one string per column), and how many
  * records the stop surfaced in all, so the card can say how many it does not draw. */
 export type PublishDecisionCardListRow = { kind: "list"; label: string; columns: string[]; items: string[][]; total: number };
-/** An artifacts row (C1b): the island ref that addresses this row (null when the surfaced value is not a target list or
- * the ref cannot be minted: the card then says the items could not be shown), and the server-minted island address for a
- * host that proves itself with its own credential (null on a cookie host). Neither carries a target id: the island
- * reads the targets from the decision itself. */
-export type PublishDecisionCardArtifactsRow = { kind: "artifacts"; label: string | null; ref: string | null; islandSrc: string | null };
+/** An items row. `headers` name the approved items its panel shows, as the review card's headers do. `target` is set
+ * when the row is one of several boxes: it selects that one item within the row's island. */
+export type PublishDecisionCardArtifactsRow = {
+  kind: "artifacts";
+  label: string | null;
+  ref: string | null;
+  islandSrc: string | null;
+  headers: LifecycleTargetHeader[] | null;
+  target: ReviewTargetKey | null;
+};
+
+export function publishIslandAddress(src: string | null, target: ReviewTargetKey | null): string | null {
+  if (src === null || target === null) return src;
+  const addressed = withReviewIslandTarget(src, target);
+  return addressed.ok ? addressed.value : null;
+}
+
 export type PublishDecisionCardRow = PublishDecisionCardTextRow | PublishDecisionCardListRow | PublishDecisionCardArtifactsRow;
 
 const own = (o: object, k: string) => Object.prototype.hasOwnProperty.call(o, k);
@@ -221,7 +242,7 @@ const isTextList = (value: unknown): value is string[] => Array.isArray(value) &
 const ISLAND_REF = /^[A-Za-z0-9_-]{1,512}$/;
 export const PUBLISH_ARTIFACTS_ISLAND_SRC_MAX = 2048;
 
-const ARTIFACTS_ROW_KEYS = ["islandSrc", "kind", "label", "ref"] as const;
+const ARTIFACTS_ROW_KEYS = ["headers", "islandSrc", "kind", "label", "ref", "target"] as const;
 /** True only when `o`'s own keys (string, symbol, enumerable or not) are exactly `keys`, each one own. */
 const hasExactlyOwnKeys = (o: object, keys: readonly string[]): boolean =>
   Reflect.ownKeys(o).length === keys.length && keys.every((k) => own(o, k));
@@ -232,7 +253,7 @@ function parseRow(row: unknown): PublishDecisionCardRow | null {
   const kind = publishRowKind(row);
   if (kind === null) return null;
   if (kind === "artifacts") {
-    // Exactly the four own keys, as the compiler and the stored reader hold their shapes: an extra field (a target
+    // Exactly the six own keys, as the compiler and the stored reader hold their shapes: an extra field (a target
     // list, a value, a symbol, a hidden one) or an inherited one is not an answer this build understands. Compared
     // key by key, never as joined text (a key may itself hold a comma), and each value is read as an own property.
     if (!hasExactlyOwnKeys(row, ARTIFACTS_ROW_KEYS)) return null;
@@ -246,8 +267,20 @@ function parseRow(row: unknown): PublishDecisionCardRow | null {
     }
     // An address with no ref to bind it to is not an answer this build understands.
     if (ref === null && islandSrc !== null) return null;
-    return { kind: "artifacts", label, ref, islandSrc };
+    if (row.headers === null) {
+      return row.target === null ? { kind: "artifacts", label, ref, islandSrc, headers: null, target: null } : null;
+    }
+    if (label !== null || ref === null) return null;
+    const reading = readTargetHeaders(row.headers);
+    if (!reading || reading.headers.length === 0) return null;
+    const { headers } = reading;
+    if (row.target === null) return { kind: "artifacts", label, ref, islandSrc, headers, target: null };
+    // A box of its own names exactly the item it selects.
+    if (headers.length !== 1 || row.target !== headers[0].revisionId) return null;
+    const target = projectReviewTargetKey(headers[0].revisionId);
+    return target.ok ? { kind: "artifacts", label, ref, islandSrc, headers, target: target.value } : null;
   }
+  if (own(row, "headers") || own(row, "target")) return null;
   if (kind === "list") {
     const { label, columns, items, total } = row;
     // The compiler's label rule holds on the transport too: a row label and each column label.
@@ -272,13 +305,21 @@ export function parsePublishDecisionCardState(data: unknown): PublishDecisionCar
   if (d.state === "none") return PUBLISH_DECISION_CARD_NONE;
   if (!isText(d.runId) || d.runId.length === 0 || !isText(d.agentName) || !Array.isArray(d.rows)) return null;
   const rows: PublishDecisionCardRow[] = [];
-  if (d.rows.length > PUBLISH_ROWS_MAX + 1) return null;
+  if (d.rows.length > PUBLISH_ROWS_MAX + LIFECYCLE_TARGET_HEADERS_MAX) return null;
+  const targets = new Set<ReviewTargetKey>();
+  let leading = 0;
   for (const row of d.rows as unknown[]) {
     const parsed = parseRow(row);
-    if (parsed === null || (parsed.label === null && rows.length !== 0)) return null;
+    if (parsed === null) return null;
+    if (parsed.label === null) {
+      if (leading !== rows.length || leading >= LIFECYCLE_TARGET_HEADERS_MAX) return null;
+      if (parsed.kind === "artifacts" && parsed.target !== null) targets.add(parsed.target);
+      leading++;
+      if (leading > 1 && targets.size !== leading) return null;
+    }
     rows.push(parsed);
   }
-  if (rows.length > PUBLISH_ROWS_MAX && rows[0]?.label !== null) return null;
+  if (rows.length - leading > PUBLISH_ROWS_MAX) return null;
   const common = { runId: d.runId, agentName: d.agentName, rows };
   switch (d.state) {
     case "pending":
