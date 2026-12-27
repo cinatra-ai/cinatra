@@ -168,7 +168,7 @@ vi.mock("@/lib/run-selected-skill-revisions", () => ({
       ? { kind: "selected", selections: world.selected }
       : { kind: "unanswered" },
 }));
-vi.mock("@/lib/better-auth-db", () => import("@/lib/test-support/run-owner-membership"));
+vi.mock("@/lib/better-auth-db", () => import("../../../tests/__stubs__/run-owner-membership"));
 vi.mock("@/lib/authz/build-actor-context-from-run", () => ({
   buildActorContextFromRun: async () => ({ principalType: "HumanUser", principalId: "user-1", organizationId: "org-1" }),
 }));

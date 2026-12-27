@@ -96,7 +96,7 @@ vi.mock("@/lib/agents-store", () => ({
 }));
 
 // Keep the assignment resolver real and stub the separate MCP token lookup.
-vi.mock("@/lib/better-auth-db", () => import("@/lib/test-support/run-owner-membership"));
+vi.mock("@/lib/better-auth-db", () => import("../../../../../tests/__stubs__/run-owner-membership"));
 vi.mock("@/lib/authz/build-actor-context-from-run", () => ({
   buildActorContextFromRun: buildActorContextFromRunMock,
 }));

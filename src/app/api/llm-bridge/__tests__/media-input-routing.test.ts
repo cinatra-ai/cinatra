@@ -252,7 +252,7 @@ vi.mock("@/lib/run-selected-skill-revisions", () => ({
   },
 }));
 
-vi.mock("@/lib/better-auth-db", () => import("@/lib/test-support/run-owner-membership"));
+vi.mock("@/lib/better-auth-db", () => import("../../../../../tests/__stubs__/run-owner-membership"));
 vi.mock("@/lib/authz/build-actor-context-from-run", () => ({
   buildActorContextFromRun: skillReads.actor,
 }));
