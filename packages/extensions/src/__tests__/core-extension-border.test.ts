@@ -9102,7 +9102,9 @@ describe("core/extension border — vendor-connection-key-name-in-core", () => {
   });
 
   it("records each word place once across all three groups in the real ledger", () => {
-    const stackRules = new Set(["vendor-name-in-stack-file", "vendor-name-in-docker-and-config-file"]);
+    const stackRules = new Set([
+      "vendor-name-in-stack-file", "vendor-name-in-docker-and-config-file", "vendor-name-in-docker-lock-file",
+    ]);
     const readings = new Set([
       "vendor-short-name-in-core-name", "vendor-short-name-in-core-table", "vendor-short-name-in-core-job", EXPORT,
       "core-page-imports-vendor-named-module", "core-page-imports-vendor-named-package-export",
@@ -9431,6 +9433,8 @@ describe("core/extension border — five more vendor name positions", () => {
     ["src/lib/run.ts", 'import x from "@example-org/local"', "import"],
     ["src/lib/run.ts", 'import("@example-org/local")', "import"],
     ["src/lib/run.ts", 'import type X = require("@example-org/local")', "require"],
+    ["src/lib/run.ts", 'require("@example-org/local")', "require"],
+    ["src/lib/run.ts", 'require.resolve("@example-org/local")', "require"],
     ["src/lib/run.ts", 'import type { X } from "@example-org/local" with { "resolution-mode": "require" }', "require"],
     ["src/lib/run.cts", 'import x from "@example-org/local"', "require"],
     ["src/lib/run.mts", 'import x from "@example-org/local"', "import"],
@@ -9446,10 +9450,62 @@ describe("core/extension border — five more vendor name positions", () => {
     expect(found(other, branch)).toEqual([]);
   });
 
+  // One entry per row of the border document's table: the texts, and what the rule makes of them.
+  const LOADER_ROWS: Record<string, [texts: string[], result: string]> = {
+    '`require("…")`': [
+      ['require("./quill-sync")', "require(`./quill-sync`)", 'require("@/lib/quill-sync")', '(require as Loader)("./quill-sync" as const)', '(<Loader>require)!("./quill-sync")', '(require satisfies Loader)(("./quill-sync"))', 'const { a } = require("./quill-sync") as Quill'],
+      "judged",
+    ],
+    '`module.require("…")`': [['module.require("./quill-sync")', '(module!).require("./quill-sync")', '(module.require as Loader)("./quill-sync")'], "judged"],
+    '`require.resolve("…")`': [['require.resolve("./quill-sync")', '(require as Loader).resolve("./quill-sync")'], "judged"],
+    '`module.require.resolve("…")`': [['module.require.resolve("./quill-sync")', '(module.require!).resolve("./quill-sync")'], "judged"],
+    "One of these four in a file that declares `require` or `module`": [
+      ['declare const require: Loader; require("./quill-sync")', 'declare function require(id: string): unknown; require.resolve("./quill-sync")', 'declare const module: Host; module.require("./quill-sync")', 'type module = Host; declare const module: module; module.require.resolve("./quill-sync")', 'const require = local; require("./quill-sync")', 'function run(module: Host) { module.require("./quill-sync") }'],
+      "judged",
+    ],
+    "The name `createRequire` in any place of the code": [
+      ['import { createRequire } from "node:module"; createRequire(import.meta.url)("./quill-sync")', 'import { createRequire as make } from "module"; make(base)("./local")', 'import * as mod from "node:module"; const load = mod.createRequire(base); load("./quill-sync")', 'import mod from "module"; type Load = Loader; const Load: Load = mod.createRequire(base); Load("./quill-sync")', 'const { createRequire } = module; createRequire(base)("./quill-sync")', "function createRequire() {}"],
+      "refused",
+    ],
+    "`require` or `module` under another name": [['const load = require; load("./quill-sync")', 'const m = module; m.require("./quill-sync")'], "not read"],
+    "`require` as a member of anything but `module`": [['host.require("./quill-sync")', 'this.require("./quill-sync")', 'globalThis.require("./quill-sync")', 'host.module.require("./quill-sync")'], "not read"],
+    "A member in square brackets": [['module["require"]("./quill-sync")', 'require["resolve"]("./quill-sync")'], "not read"],
+    "A computed address": [['const at = "./quill-sync"; require(at)', "require(`./quill-${at}`)", 'require("./quill" + "-sync")', "require()"], "not read"],
+  };
+
+  it("has one entry here for each row of the border document's loader table", () => {
+    const doc = readFileSync(path.join(REPO_ROOT, "docs/internals/contracts/core-extension-border.md"), "utf8");
+    const section = doc.split("### `vendor-named-module-import`")[1].split("\n### ")[0];
+    const rows = section.split("\n").filter((line) => line.startsWith("| ")).slice(2).map((row) => row.split(" | "));
+    expect(rows.map(([form, result]) => [form.slice(2), result.replace(" |", "")])).toEqual(
+      Object.entries(LOADER_ROWS).map(([form, [, result]]) => [form, result]),
+    );
+  });
+
+  it("reads no loader call in a file the walk skips", () => {
+    const page = 'const page = require("../../../lib/quill-sync"); export default page';
+    expect(imports({ ...modules, "src/app/build/_fixtures/page.tsx": page })).toEqual([]);
+    expect(imports({ ...modules, "src/app/shop/_fixtures/page.tsx": page })).toHaveLength(1);
+  });
+
+  it.each(Object.entries(LOADER_ROWS))("loader call: %s", (_form, [texts, result]) => {
+    const scanLoader = (text: string) => imports({ ...modules, [run]: text }, {}, { "@/*": ["./src/*"] });
+    const expected = {
+      judged: [`${run}::imports src/lib/quill-sync.ts (file quill-sync carries quill)`],
+      refused: [`${run}::writes the name createRequire`],
+      "not read": [],
+    }[result];
+    for (const text of texts) {
+      expect(scanLoader(text), text).toEqual(expected);
+      if (result === "judged") expect(scanLoader(text.replace("quill-sync", "local")), text).toEqual([]);
+    }
+  });
+
   it.each([
     'import "./quill-gone"', 'import "quill"', 'declare module "./quill-sync" {}', 'const at = "./quill-sync"; import(at)',
-    'import(("./quill-sync"))', 'require("./quill-sync")', 'require.resolve("./quill-sync")',
-    'import { createRequire } from "node:module"; createRequire(import.meta.url)("./quill-sync")',
+    'import(("./quill-sync"))',
+    '// require("./quill-sync")',
+    'const text = `require("./quill-sync")`',
   ])("does not read %s", (source) => {
     expect(imports({ ...modules, [run]: source })).toEqual([]);
   });
@@ -9669,10 +9725,12 @@ describe("client packages kept out of the app bundle", () => {
 describe("vendor names in stack files", () => {
   const rule = "vendor-name-in-stack-file";
   const dockerAndConfig = "vendor-name-in-docker-and-config-file";
+  const dockerLock = "vendor-name-in-docker-lock-file";
+  const pins = "docker/build/pins.lock";
   const compose = "docker-compose.dev.yaml";
   const matrix = "config/upgrade/upgrade-matrix.json";
   const scan = (file: string, text: string) => {
-    const expected = !file.includes("/") ? rule : dockerAndConfig;
+    const expected = !file.includes("/") ? rule : file === pins ? dockerLock : dockerAndConfig;
     return inspectVendorPositions({ [file]: text }).violations.filter((f) => f.rule === expected).map((f) => [f.detail, f.line]);
   };
 
@@ -9705,6 +9763,8 @@ describe("vendor names in stack files", () => {
     ["config/nested/tests/fixtures.json", '{"image":"quill"}', '{"notes":"Use quill here."}'],
     ["config/services.json", '{"use quill":true}', '{"use quills":true}'],
     ["docker/build/Dockerfile.dev", "RUN quill", "RUN quills"],
+    ["docker/build/api.Dockerfile", "RUN quill", "RUN quills"],
+    ["docker/build/Dockerfile.dev.Dockerfile", "RUN quill", "RUN quills"],
     ["docker/build/Dockerfile.template", "RUN quill", "RUN quills"],
     ["docker/build/Dockerfile", "FROM quill", "  # FROM quill"],
     ["docker/build/service.yml", "command: run quill", "command: run quills"],
@@ -9728,8 +9788,8 @@ describe("vendor names in stack files", () => {
   });
 
   it.each([
-    "Dockerfile.dev.Dockerfile",
-    "api.Dockerfile",
+    ".Dockerfile",
+    "api.Dockerfile.bak",
     "Dockerfile.",
     "Dockerfile.dockerignore",
     "Dockerfile.dev.bak",
@@ -9749,17 +9809,21 @@ describe("vendor names in stack files", () => {
     ["a string value without whitespace", '{"note":"quill"}', '{"note":"use quill"}', "entry note"],
     ["a value in a deeper list", '{"steps":{"all":["quill"]}}', '{"steps":{"all":["quills"]}}', "entry steps.all"],
   ])("reads %s of a JSON file under docker/", (_, refused, accepted, place) => {
-    const file = "docker/build/settings.json";
-    expect(scan(file, refused)).toEqual([[`${place} carries quill`, 1]]);
-    expect(scan(file, accepted)).toEqual([]);
+    for (const file of ["docker/build/settings.json", pins]) {
+      expect(scan(file, refused)).toEqual([[`${place} carries quill`, 1]]);
+      expect(scan(file, accepted)).toEqual([]);
+    }
   });
 
-  it("reports a JSON file under docker/ that does not parse", () => {
-    expect(scan("docker/build/settings.json", "{")).toHaveLength(1);
+  it.each(["docker/build/settings.json", pins])("reports %s that does not parse", (file) => {
+    expect(scan(file, "{")).toEqual([[expect.stringContaining("does not parse as JSON"), 1]]);
   });
 
-  it.each(["tests/nested/settings.json", "pins.lock", "seed.php", "loader.py.txt"])("reads nothing from docker/build/%s", (name) => {
-    expect(scan(`docker/build/${name}`, '{"note":"quill"}')).toEqual([]);
+  it.each([
+    "tests/nested/settings.json", "tests/nested/pins.lock", "other.lock", "seed.php", "loader.py.txt",
+  ])("reads nothing from docker/build/%s", (name) => {
+    const file = `docker/build/${name}`;
+    expect(inspectVendorPositions({ [file]: '{"note":"quill"}' }).violations.filter((f) => f.file === file)).toEqual([]);
   });
 
   it("gives the same name in a second Dockerfile its own recorded key", () => {
@@ -9876,7 +9940,7 @@ describe("vendor names in stack files", () => {
   it("matches the recorded places to the repository findings", () => {
     const { findings } = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
     const doc: { rules: string[]; entries: { rule: string; key: string }[] } = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
-    for (const id of [rule, dockerAndConfig]) {
+    for (const id of [rule, dockerAndConfig, dockerLock]) {
       expect(doc.rules).toContain(id);
       expect(doc.entries.filter((e) => e.rule === id).map((e) => e.key).sort())
         .toEqual(findings.filter((f) => f.rule === id).map((f) => `${f.file}::${f.detail}`).sort());

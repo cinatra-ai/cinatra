@@ -225,7 +225,7 @@ describe("cinatra#3007 — an unrecordable hold inside the operator's approval",
     storeMock.readAgentRunByTaskId.mockResolvedValue(pausedRun());
     storeMock.readAgentTemplateById.mockResolvedValue({
       id: "tmpl-1",
-      packageName: "@cinatra-ai/web-research-agent",
+      packageName: "@example/desk-research-agent",
       sourceType: "internal",
     });
     sendTaskSpy.mockResolvedValue(completedTask());
