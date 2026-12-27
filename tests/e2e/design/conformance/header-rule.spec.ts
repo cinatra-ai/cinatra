@@ -408,3 +408,46 @@ test("the computed dark section-rule contrast matches the light reading", async 
   expect(parseCssColor(readings[1].ink)).not.toEqual(parseCssColor(readings[0].ink));
   expect(readings[1].ratio, JSON.stringify(readings)).toBeGreaterThanOrEqual(readings[0].ratio - PARITY_TOLERANCE);
 });
+
+test.describe("scope and Agents tabs", () => {
+  async function openRows(page: Page, width: number) {
+    await page.setViewportSize({ width, height: 900 });
+    await visitInTheme(page, "light");
+    const section = page.getByTestId("fixture-scope-tabs");
+    const scope = section.getByRole("tablist").first();
+    const agents = section.locator('[data-slot="agents-tab-nav"]').getByRole("tablist");
+    const scroller = section.locator(".overflow-x-auto").first();
+    const aligned = async () =>
+      (await scope.evaluate(el => el.getBoundingClientRect().left)) ===
+      (await agents.evaluate(el => el.getBoundingClientRect().left));
+    return { scope, scroller, aligned };
+  }
+
+  test("at 360px the row contains the selection and follows keyboard focus", async ({ page }) => {
+    const { scope, scroller, aligned } = await openRows(page, 360);
+    const overflow = await page.evaluate(() =>
+      document.documentElement.scrollWidth - document.documentElement.clientWidth
+    );
+    expect(overflow).toBeLessThanOrEqual(0);
+
+    const settings = scope.getByRole("tab", { name: "Settings", selected: true });
+    const first = scope.getByRole("tab", { name: "Dashboards" });
+    const inside = async (tab: typeof settings) => {
+      const bounds = await scroller.boundingBox();
+      const rect = await tab.boundingBox();
+      return !!bounds && !!rect && rect.x >= bounds.x - 0.5 &&
+        rect.x + rect.width <= bounds.x + bounds.width + 0.5;
+    };
+    await expect.poll(() => inside(settings)).toBe(true);
+    await settings.press("Home");
+    await expect(first).toBeFocused();
+    await expect.poll(() => inside(first)).toBe(true);
+    await expect.poll(aligned).toBe(true);
+  });
+
+  test("at 1280px the lists align without horizontal scrolling", async ({ page }) => {
+    const { scroller, aligned } = await openRows(page, 1280);
+    expect(await aligned()).toBe(true);
+    expect(await scroller.evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0);
+  });
+});

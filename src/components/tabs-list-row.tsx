@@ -37,19 +37,39 @@ function TabsListRow({
    *  mounted directly beneath the row and takes the rule's place. */
   trailingRule?: boolean
 }) {
+  const scroller = React.useRef<HTMLDivElement>(null)
+  const previous = React.useRef<Element | null>(null)
+
+  React.useEffect(() => {
+    const row = scroller.current
+    if (!row) return
+    const active = row.querySelector('[data-slot="tabs-trigger"][data-state="active"]')
+    if (active === previous.current) return
+    previous.current = active
+    if (!active) return
+
+    const bounds = row.getBoundingClientRect()
+    const tab = active.getBoundingClientRect()
+    if (tab.left < bounds.left || tab.right > bounds.right) {
+      row.scrollLeft += tab.left - bounds.left + (tab.width - bounds.width) / 2
+    }
+  })
+
   return (
-    <div className='grid grid-cols-[auto_1fr] items-end'>
-      <TabsList className={cn('border-b-0', className)} {...props}>
-        {children}
-      </TabsList>
-      {/* cinatra#3106 — the rule this row carries REPLACES the plain list's
-          own `border-b`, which paints on the list's bottom edge, so it has to
-          sit on that same edge: end-aligned in the grid with NO bottom offset.
-          The former `mb-[11px]` lifted it eleven pixels clear of the row
-          baseline, so it read as a second horizontal mark floating above the
-          active tab's underline instead of continuing it. Position only — the
-          etched paired-line paint is unchanged. */}
-      {trailingRule ? <Separator data-major decorative className='divider-etched bg-transparent self-end' /> : null}
+    <div ref={scroller} className="no-scrollbar -my-1 overflow-x-auto overflow-y-hidden py-1">
+      <div className='grid grid-cols-[auto_1fr] items-end'>
+        <TabsList className={cn('border-b-0', className)} {...props}>
+          {children}
+        </TabsList>
+        {/* cinatra#3106 — the rule this row carries REPLACES the plain list's
+            own `border-b`, which paints on the list's bottom edge, so it has to
+            sit on that same edge: end-aligned in the grid with NO bottom offset.
+            The former `mb-[11px]` lifted it eleven pixels clear of the row
+            baseline, so it read as a second horizontal mark floating above the
+            active tab's underline instead of continuing it. Position only — the
+            etched paired-line paint is unchanged. */}
+        {trailingRule ? <Separator data-major decorative className='divider-etched bg-transparent self-end' /> : null}
+      </div>
     </div>
   )
 }

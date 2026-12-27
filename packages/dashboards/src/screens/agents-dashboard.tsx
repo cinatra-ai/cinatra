@@ -155,7 +155,9 @@ export async function AgentsDashboardPage() {
           not a view of this page, and the prohibition it must honour (never a
           rule and a toolbar at once) holds there too; case 5 of the
           executions-toolbar-replaces-rule-3228 suite pins it. */}
-      <AgentsTabNav activeTab="executions" toolbarBelow />
+      <PageContent>
+        <AgentsTabNav activeTab="executions" toolbarBelow />
+      </PageContent>
       <PageContent className="flex flex-col gap-6 pb-8">
         <EmbeddedDrizzleCubeDashboardGrid
           dashboard={initialConfig}

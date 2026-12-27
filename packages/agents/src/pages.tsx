@@ -165,7 +165,9 @@ export async function NewAgentPage() {
           "replaces the section rule for that view — never stack a toolbar
           and the etched paired rule", so the strip gives its rule up to it.
           The empty state mounts no toolbar and keeps the rule. */}
-      <AgentsTabNav activeTab="all" toolbarBelow={rows.length > 0} />
+      <PageContent>
+        <AgentsTabNav activeTab="all" toolbarBelow={rows.length > 0} />
+      </PageContent>
       <PageContent className="flex flex-col gap-6 pb-8">
         {rows.length === 0 ? (
           <section className="soft-panel rounded-card flex flex-col items-center justify-center gap-4 py-16 text-center">

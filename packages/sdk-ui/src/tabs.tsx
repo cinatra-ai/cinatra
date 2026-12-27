@@ -30,20 +30,40 @@ function TabsListRow({
    *  mounted directly beneath the row and takes the rule's place. */
   trailingRule?: boolean
 }) {
+  const scroller = React.useRef<HTMLDivElement>(null)
+  const previous = React.useRef<Element | null>(null)
+
+  React.useEffect(() => {
+    const row = scroller.current
+    if (!row) return
+    const active = row.querySelector('[data-slot="tabs-trigger"][data-state="active"]')
+    if (active === previous.current) return
+    previous.current = active
+    if (!active) return
+
+    const bounds = row.getBoundingClientRect()
+    const tab = active.getBoundingClientRect()
+    if (tab.left < bounds.left || tab.right > bounds.right) {
+      row.scrollLeft += tab.left - bounds.left + (tab.width - bounds.width) / 2
+    }
+  })
+
   return (
-    <div className="grid grid-cols-[auto_1fr] items-end">
-      <TabsList className={cn("border-b-0", className)} {...props}>
-        {children}
-      </TabsList>
-      {trailingRule ? (
-        <div
-          role="none"
-          aria-hidden
-          data-slot="separator"
-          data-major
-          className="divider-etched self-end bg-transparent"
-        />
-      ) : null}
+    <div ref={scroller} className="no-scrollbar -my-1 overflow-x-auto overflow-y-hidden py-1">
+      <div className="grid grid-cols-[auto_1fr] items-end">
+        <TabsList className={cn("border-b-0", className)} {...props}>
+          {children}
+        </TabsList>
+        {trailingRule ? (
+          <div
+            role="none"
+            aria-hidden
+            data-slot="separator"
+            data-major
+            className="divider-etched self-end bg-transparent"
+          />
+        ) : null}
+      </div>
     </div>
   )
 }
