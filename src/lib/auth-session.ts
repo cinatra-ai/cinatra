@@ -418,10 +418,12 @@ export type ResolvedActorGrants = {
 export async function resolveActorGrantsForUserInOrg(
   userId: string,
   orgId: string,
+  /** Every read fails loudly but the one whether team roles exist; this makes that one fail loudly too. */
+  opts: { throwOnReadError?: boolean } = {},
 ): Promise<ResolvedActorGrants> {
   if (!userId || !orgId) return { projectGrants: [], teamIds: [] };
   const orgRole = await cachedResolveOrgRole(orgId, userId);
-  const teams = await readTeamsForUser(userId, orgId);
+  const teams = await readTeamsForUser(userId, orgId, opts);
   const teamIds = teams.map((t) => t.id);
   const teamRoles = toKernelTeamRoles(teams);
   const projectGrants = await readProjectGrantsForUser(userId, orgId, {

@@ -488,6 +488,8 @@ export async function installScheduleForIntent(
         { userId: intent.requestedBy, source: "ui" },
         { runId: intent.runId, triggerType: "immediate", timezone: intent.timezone },
       );
+      // Who may start the agent could not be read: no refusal, so this pass is tried again.
+      if (!result.ok && result.retryable) throw new Error(result.error);
       if (!result.ok) {
         // An honest refusal from the reshaped ladder is TERMINAL, not a
         // transient fault: retrying "this run has already finished" twenty

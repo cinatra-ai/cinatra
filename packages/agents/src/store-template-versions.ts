@@ -643,6 +643,7 @@ function parsePublishRowsColumn(text: string | null): PublishRowsMap | null {
 }
 
 export function deserializeTemplate(row: typeof agentTemplates.$inferSelect): AgentTemplateRecord {
+  const agentAuthPolicy = parseAuthPolicySafe(row.agentAuthPolicy ?? null);
   return {
     id: row.id,
     orgId: row.orgId,
@@ -724,7 +725,8 @@ export function deserializeTemplate(row: typeof agentTemplates.$inferSelect): Ag
     seededFlowDigest: row.seededFlowDigest ?? null,
     // JSON-as-text deserialization. Returns null when column is null.
     // fix: defensive parse — see parseAuthPolicySafe definition above.
-    agentAuthPolicy: parseAuthPolicySafe(row.agentAuthPolicy ?? null),
+    agentAuthPolicy,
+    ...(row.agentAuthPolicy != null && !agentAuthPolicy ? { agentAuthPolicyUnreadable: true as const } : {}),
     // the per-kind column was dropped; status is canonical
     // (installed_extension). deserializeTemplate is a synchronous row mapper
     // and cannot query the manifest, so it defaults to "active". The marketplace

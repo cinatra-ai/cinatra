@@ -31,6 +31,8 @@ const authSessionMock = vi.hoisted(() => ({
   // module. "member" keeps the happy paths this suite pins flowing (the
   // authority semantics themselves are covered by the org-write suites).
   resolveOrgRoleForUser: vi.fn(async () => "member"),
+  // The start check reads the memberships: a read that works and finds none.
+  resolveActorGrantsForUserInOrg: vi.fn(async () => ({ teamIds: [], projectGrants: [] })),
 }));
 vi.mock("@/lib/auth-session", () => authSessionMock);
 // #1057(b) config-needs run gate reads the canonical store (installed_extension)
@@ -153,10 +155,16 @@ vi.mock("@/lib/mcp-pagination", () => ({
   decodeCursor: vi.fn(() => 0),
   buildListPage: vi.fn(() => ({ items: [], nextCursor: null })),
 }));
+// The start check reads the installer and the co-owners: this agent has none.
+vi.mock("@cinatra-ai/extensions/permissions-store", () => ({
+  readExtensionInstalledBy: vi.fn(async () => null),
+  readExtensionCoOwners: vi.fn(async () => []),
+}));
 vi.mock("@/lib/better-auth-db", () => ({
   readTeamsForUser: vi.fn(async () => []),
   readProjectsForUser: vi.fn(async () => []),
   readUserById: vi.fn(async () => null),
+  readUserIsPlatformAdmin: vi.fn(async () => false),
 }));
 
 import { enqueueBackgroundJob } from "@/lib/background-jobs";

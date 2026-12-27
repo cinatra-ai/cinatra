@@ -872,6 +872,9 @@ export async function teamMemberRoleColumnExistsStrict(): Promise<boolean> {
   return exists;
 }
 
+/** For a caller that has to tell a failed read from an empty answer: the failure is thrown on. */
+export type ReadErrorOption = { throwOnReadError?: boolean };
+
 /** A team membership row as seen by `readTeamsForUser`. `role` is `undefined`
  *  when the role column is not provisioned on this deployment (degrade =
  *  roleless membership), else `'admin' | 'member'` (`null` only for an
@@ -895,12 +898,16 @@ export type TeamMembershipRow = {
 export async function readTeamsForUser(
   userId: string,
   orgId: string,
+  opts: ReadErrorOption = {},
 ): Promise<TeamMembershipRow[]> {
   const membershipFilter = and(
     eq(betterAuthTeamMembers.userId, userId),
     eq(betterAuthTeams.organizationId, orgId),
   );
-  if (!(await teamMemberRoleColumnExists())) {
+  const hasRoles = opts.throwOnReadError
+    ? await teamMemberRoleColumnExistsStrict()
+    : await teamMemberRoleColumnExists();
+  if (!hasRoles) {
     return betterAuthDb
       .select({ id: betterAuthTeams.id, name: betterAuthTeams.name })
       .from(betterAuthTeamMembers)
@@ -1323,7 +1330,7 @@ export async function readUsersByIds(
  * platform-admin visibility gate needs this explicit by-userId lookup.
  * Returns `false` on any error or missing row (fail-closed).
  */
-export async function readUserIsPlatformAdmin(userId: string): Promise<boolean> {
+export async function readUserIsPlatformAdmin(userId: string, opts: ReadErrorOption = {}): Promise<boolean> {
   try {
     const rows = await betterAuthDb
       .select({ role: betterAuthUsers.role })
@@ -1335,7 +1342,8 @@ export async function readUserIsPlatformAdmin(userId: string): Promise<boolean> 
       .map((value) => value.trim())
       .filter(Boolean)
       .includes("admin");
-  } catch {
+  } catch (error) {
+    if (opts.throwOnReadError) throw error;
     return false;
   }
 }

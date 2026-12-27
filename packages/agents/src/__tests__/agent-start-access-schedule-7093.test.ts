@@ -8,6 +8,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { triggerConfigSetSchema } from "../../../trigger/src/mcp/schemas";
 import { assertAgentStartAllowed } from "../agent-start-access";
+import { resolveActorGrantsForUserInOrg } from "@/lib/auth-session";
 import { syncRunTriggerPmTask } from "@/lib/pm-integration-providers";
 
 const RUN_ID = "run-7093";
@@ -141,6 +142,18 @@ describe("the schedule step asks the access set on the agent (cinatra#7093)", ()
     const result = await setRunTriggerForActor({ userId: "creator", source: "ui" }, KINDS["a later time"]!());
     expect(result).toMatchObject({ ok: true });
     expect(triggerStore.createOrUpdateRunTrigger).toHaveBeenCalled();
+  });
+
+  it.each(Object.keys(KINDS))("answers %s with an error that can be tried again when the memberships cannot be read", async (kind) => {
+    state.runBy = "creator";
+    vi.mocked(resolveActorGrantsForUserInOrg).mockRejectedValueOnce(new Error("connection lost"));
+    const result = await setRunTriggerForActor({ userId: "creator", source: "ui" }, KINDS[kind]!());
+    expect(result).toEqual({
+      ok: false,
+      error: "Who may start this agent could not be read. Nothing was started. Try again.",
+      retryable: true,
+    });
+    nothingIsLeft();
   });
 
   it("asks a tool call under the role of a member as a member", async () => {

@@ -247,7 +247,7 @@ import { describeStartedRun, readRunUntilItMovedOn } from "../run-status";
 // Legacy session-based callers (UI server actions, route handlers) are gated
 // by resolveOrgIdFromSession and resolveIsPlatformAdminFromSession.
 import { AuthzError, can } from "@/lib/authz";
-import { decideAgentStart } from "../agent-start-access";
+import { decideAgentStart, readStartStanding } from "../agent-start-access";
 import type { ResourceRef } from "@/lib/authz";
 // Sealed-room read filter gate. Imported from the dedicated sealed-room module,
 // not from any resolver module. 404-hides when
@@ -837,13 +837,19 @@ async function handleAgentBuilderRun(
   // A start with a key holds a refusal of these gates until the key is looked up: a repeated start must still learn its first run.
   if (startRefusal && idempotencyKey === undefined) return startRefusal;
   // The standing of the actor's OWN user, read from the store (never a cookie).
-  const roles = await resolveStartProbeRoleHints(actor, organizationId);
+  let roles: ActorRoleHints;
   // The one decision about who may start an agent (../agent-start-access): the
   // agent's trusted people, its own execute policy, or a write role in a project
   // the agent is bound to. The launch below asks it again for a stored setting.
   // As before, a project counts for this tool only when the call carries the grant.
   const carried = (actor as { projectGrants?: Parameters<typeof decideAgentStart>[0]["carried"] }).projectGrants ?? [];
-  const start = await decideAgentStart({ template, actor, roles, orgId: organizationId, carried });
+  let start: Awaited<ReturnType<typeof decideAgentStart>>;
+  try {
+    roles = await readStartStanding(actor, organizationId);
+    start = await decideAgentStart({ template, actor, roles, orgId: organizationId, carried });
+  } catch (err) {
+    return startFailureAnswer(err, identifierForError);
+  }
   const auditStart = (decision: "allowed" | "denied", metadata?: Record<string, unknown>) =>
     void logAuditEvent({
       actorPrincipalId: actor.userId,

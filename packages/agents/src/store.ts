@@ -278,6 +278,9 @@ export type AgentTemplateRecord = {
   // DEFAULT_AGENT_AUTH_POLICY from auth-policy.ts. Persisted as JSON-as-text
   // in agent_templates.agent_auth_policy.
   agentAuthPolicy: AgentAuthPolicy | null;
+  // An access setting is stored and cannot be read (cinatra#7093). It reads as null above; a
+  // start must not take it for an agent without a setting (./agent-start-access).
+  agentAuthPolicyUnreadable?: true;
   // soft-lifecycle for extension packages (agent templates installed
   // from Verdaccio). 'active' = visible/usable; 'archived' = hidden but retained.
   extensionLifecycleStatus: "active" | "archived";

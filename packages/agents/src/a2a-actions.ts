@@ -65,7 +65,7 @@ import { deriveRunHitlContext, type HitlContext } from "./hitl-context";
 // parks no run that does not park today; the moment these two surfaces are shown
 // their cards is the wave that draws them.
 import { launchAgentRun } from "./lifecycle-coordinator";
-import { agentStartRefusalSentence } from "./auth-policy";
+import { agentStartRefusalSentence, agentStartUnreadableSentence } from "./auth-policy";
 import type { AgentStartPermit } from "./agent-start-access";
 
 // ---------------------------------------------------------------------------
@@ -224,7 +224,7 @@ export async function sendAgentBuilderMessage(input: {
       const { assertAgentStartAllowed } = await import("./agent-start-access");
       startPermit = await assertAgentStartAllowed({ templateId: template.id, template, orgId, userId: session.user.id });
     } catch (err) {
-      const refusal = agentStartRefusalSentence(err);
+      const refusal = agentStartRefusalSentence(err) ?? agentStartUnreadableSentence(err);
       if (refusal) return { ok: false, error: refusal };
       throw err;
     }

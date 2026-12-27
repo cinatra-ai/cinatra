@@ -47,6 +47,8 @@ const authSessionMock = vi.hoisted(() => ({
   // module. "member" keeps the allowed-actor paths this suite pins flowing
   // (the authority semantics themselves are covered by the org-write suites).
   resolveOrgRoleForUser: vi.fn(async () => "member"),
+  // The start check reads the memberships: a read that works and finds none.
+  resolveActorGrantsForUserInOrg: vi.fn(async () => ({ teamIds: [], projectGrants: [] })),
 }));
 vi.mock("@/lib/auth-session", () => authSessionMock);
 
@@ -214,6 +216,7 @@ vi.mock("@/lib/better-auth-db", () => ({
   readTeamsForUser: vi.fn(async () => []),
   readProjectsForUser: vi.fn(async () => []),
   readUserById: vi.fn(async () => null),
+  readUserIsPlatformAdmin: vi.fn(async () => false),
 }));
 
 // ---------------------------------------------------------------------------

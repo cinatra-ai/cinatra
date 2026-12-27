@@ -1639,6 +1639,15 @@ export function agentStartRefusalSentence(err: unknown): string | null {
 }
 
 /**
+ * The person-facing sentence when who may start the agent could not be read (`AgentStartAccessUnreadableError`,
+ * ./agent-start-access). It is no refusal: the same start may be tried again. Null for any other error.
+ */
+export function agentStartUnreadableSentence(err: unknown): string | null {
+  const { code, message } = (err as { code?: unknown; message?: unknown } | null | undefined) ?? {};
+  return code === "AGENT_START_ACCESS_UNREADABLE" ? String(message) : null;
+}
+
+/**
  * What a start that threw answers with — the caller-facing half of the refusal
  * above (cinatra#2935, lifecycle-b W5d).
  *
@@ -1665,6 +1674,8 @@ export function startFailureAnswer(
   identifierForError: string,
 ): { error: string; code?: string } {
   const message = err instanceof Error ? err.message : String(err);
+  const unreadable = agentStartUnreadableSentence(err);
+  if (unreadable) return { error: unreadable, code: "AGENT_START_ACCESS_UNREADABLE" };
   const refusal = agentStartRefusalSentence(err);
   if (!refusal) return { error: `Run failed: ${message}` };
   console.warn(

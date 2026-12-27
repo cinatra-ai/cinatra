@@ -323,6 +323,15 @@ describe("immediate: delegate to the reshaped ladder, do not restate it", () => 
     );
     expect(releaseInstallIntent).not.toHaveBeenCalled();
   });
+
+  it("tries again when who may start the agent could not be read (cinatra#7093)", async () => {
+    const svc = await loadService();
+    setRunTriggerForActor.mockResolvedValueOnce({ ok: false, error: "could not be read", retryable: true } as never);
+    const outcome = await svc.installScheduleForIntent({ ...INTENT, triggerType: "immediate", cronExpression: null });
+    expect(outcome).toBe("retry");
+    expect(releaseInstallIntent).toHaveBeenCalledWith("run-1", "lease-1", "could not be read");
+    expect(parkInstallIntent).not.toHaveBeenCalled();
+  });
 });
 
 describe("the selections → trigger-row translation", () => {

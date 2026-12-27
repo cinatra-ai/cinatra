@@ -399,6 +399,17 @@ describe("the access set on an agent decides who starts it (cinatra#7093)", () =
     }
   });
 
+  it.each(Object.keys(ROADS))("%s says that the access could not be read, and the next try starts", async (road) => {
+    agent().agentAuthPolicy = "{";
+    // The confirmation of a schedule has a sentence of its own for every start that may be tried again.
+    const answer = road === "the confirmation of a schedule"
+      ? "The schedule could not be armed just now — please try again."
+      : "Who may start this agent could not be read. Nothing was started. Try again.";
+    expect(await start(road, "teammate")).toEqual({ answer, left: NOTHING });
+    agent().agentAuthPolicy = policy([`team:${TEAM}`]);
+    expect(await start(road, "teammate")).toEqual({ answer: null, left: ROADS[road]!.leaves ?? QUEUED });
+  });
+
   it("the Run button asks for the access as it is now, not as it was when the run was created", async () => {
     agent().agentAuthPolicy = policy(["workspace"]);
     expect(await start("a run that waits for the Run button", "organization member")).toMatchObject({ answer: null });

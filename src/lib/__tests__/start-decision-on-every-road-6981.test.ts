@@ -125,6 +125,7 @@ vi.mock("@/lib/auth-session", async (importOriginal) => ({
   getAuthSession: async () => ({ user: { id: "user-1" }, session: { activeOrganizationId: "org-1" } }),
   isPlatformAdmin: () => false,
   resolveOrgRoleForUser: async () => "member",
+  resolveActorGrantsForUserInOrg: async () => ({ teamIds: [], projectGrants: [] }),
 }));
 vi.mock("../../../packages/agents/src/runtime-install-gate", async (importOriginal) => ({
   ...(await importOriginal<object>()),

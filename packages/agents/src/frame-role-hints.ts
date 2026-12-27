@@ -128,12 +128,14 @@ export async function resolveCallerPlatformRole(
  * The caller's standing for the start check, read from the store for the
  * ACTOR'S OWN user id in the run's organization. Never the cookie session: on a
  * same-origin frame that may belong to another signed-in person, and a model
- * envelope carries no memberships. An actor without a user id, or a failed
- * read, has no team or project memberships (fail closed).
+ * envelope carries no memberships. An actor without a user id has no team or
+ * project memberships. A failed read answers the same for a list (fail closed);
+ * a start sets `throwOnReadError`, because a failed read is no answer there.
  */
 export async function resolveStartProbeRoleHints(
   actor: PrimitiveActorContext,
   organizationId: string,
+  opts: { throwOnReadError?: boolean } = {},
 ): Promise<ActorRoleHints> {
   const standing: ActorRoleHints = {
     platformRole: actor.platformRole === "platform_admin" ? "platform_admin" : "member",
@@ -144,7 +146,7 @@ export async function resolveStartProbeRoleHints(
   if (!actor.userId) return standing;
   try {
     const { resolveActorGrantsForUserInOrg } = await import("@/lib/auth-session");
-    const grants = await resolveActorGrantsForUserInOrg(actor.userId, organizationId);
+    const grants = await resolveActorGrantsForUserInOrg(actor.userId, organizationId, opts);
     return {
       ...standing,
       teamIds: grants.teamIds,
@@ -152,7 +154,8 @@ export async function resolveStartProbeRoleHints(
       ...(grants.teamRoles ? { teamRoles: grants.teamRoles } : {}),
       ...(grants.orgRole ? { orgRole: grants.orgRole } : {}),
     };
-  } catch {
+  } catch (error) {
+    if (opts.throwOnReadError) throw error;
     return standing;
   }
 }
