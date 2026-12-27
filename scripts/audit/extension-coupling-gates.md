@@ -118,8 +118,10 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      the same file, such as `NAME[id]`, `this.table[id]`, `NAME.inner[id]`
      or `NAME.a.b?.[id]`. For `const registry = { senders: { quill: a } }`,
      `registry.senders[id]` names the table `registry.senders`. The TypeScript
-     checker resolves each property to its declaration in the enclosing
-     literal, so a shadowing name does not count. String literal indices and
+     checker resolves the first name, and each member must be written directly
+     in the preceding literal, named by a dot or by a quoted name, so a
+     shadowing name does not count. A wrapper such as `as const` or a declared
+     type changes nothing. Keys of a string or number literal type and
      tag operands do not establish a vendor lookup. Host port names stay
      exempt on this path. `vendor-connection-key-name-in-core` reuses this
      reading for connection keys with its own tag handling.

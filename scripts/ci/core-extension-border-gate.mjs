@@ -3025,9 +3025,9 @@ function objectLiteralPlaces(sf, resolve = null) {
       for (const m of n.properties) {
         if (!ts.isPropertyAssignment(m)) continue;
         if (!table) {
-          if (!decl || !ts.isObjectLiteralExpression(m.initializer)) continue;
+          const held = decl ? heldObjectLiteral(m.initializer, []) : null;
           const key = memberKey(m);
-          if (key !== null) places.set(m.initializer, { types: [], name: `${name}.${key}`, decl: m });
+          if (held && !held.types.length && key !== null && !places.has(held.object)) places.set(held.object, { types: [], name: `${name}.${key}`, decl: m });
           continue;
         }
         const value = memberValueType(table, m);
@@ -3047,21 +3047,30 @@ function objectLiteralPlaces(sf, resolve = null) {
   return places;
 }
 
-/** Each dot must resolve to a property written directly in the preceding literal. Checking the
- *  owner at every step excludes aliases and spreads even when the final symbol is shared. */
-function literalPathDeclaration(node, checker) {
-  const at = ts.isPropertyAccessExpression(node) ? node.name : node;
-  const decl = checker.getSymbolAtLocation(at)?.valueDeclaration;
-  if (!decl) return null;
-  if (ts.isIdentifier(node)) return ts.isVariableDeclaration(decl) ? decl : null;
-  if (!ts.isPropertyAccessExpression(node) || !ts.isPropertyAssignment(decl)) return null;
-  const owner = literalPathDeclaration(unwrap(node.expression), checker);
-  return owner && unwrap(owner.initializer) === decl.parent ? decl : null;
+/** The object literal that made the value an expression names, with the declaration that holds it,
+ *  or null (#7325). A path starts at a variable the TypeScript checker resolves in this file and goes
+ *  on through members written directly in the preceding literal, named by a dot or by a quoted name.
+ *  Each value is read through heldObjectLiteral, so a wrapper or a declared type changes nothing. */
+function literalHeldByPath(expr, checker) {
+  const node = unwrap(expr);
+  let decl = null;
+  if (ts.isIdentifier(node)) {
+    decl = checker.getSymbolAtLocation(node)?.valueDeclaration;
+    if (!decl || !ts.isVariableDeclaration(decl)) return null;
+  } else {
+    const name = ts.isPropertyAccessExpression(node) ? node.name.text : ts.isElementAccessExpression(node) ? stringValue(node.argumentExpression) : null;
+    const owner = name === null ? null : literalHeldByPath(node.expression, checker);
+    decl = owner && [...owner.object.properties].reverse().find((m) => memberKey(m) === name);
+    if (!decl || !ts.isPropertyAssignment(decl)) return null;
+  }
+  const held = heldObjectLiteral(decl.initializer, []);
+  return held && { object: held.object, decl };
 }
 
 /** The declarations a file reads by a computed key that is no string and no tag operand
- *  (cinatra#5481, stage 6), as a Set of `<start>:<end>` of each declaration node. The receiver is a
- *  name (`NAME[id]`, also `?.[`), a literal path (`NAME.inner[id]`) or a property of `this` (`this.table[id]`, `this.#table[id]`), and it
+ *  (cinatra#5481, stage 6), as a Set of `<start>:<end>` of each declaration node. A key of a string or
+ *  number literal type is no computed key. The receiver is a
+ *  name (`NAME[id]`, also `?.[`), a literal path (`NAME.inner[id]`, `NAME["inner"][id]`) or a property of `this` (`this.table[id]`, `this.#table[id]`), and it
  *  is resolved to its declaration by the TypeScript checker over this file alone, so a parameter or
  *  local that shadows a table's name reads that parameter or local, and `this.table` reads the property
  *  of the class `this` stands for (not inside a nested `function`). */
@@ -3071,16 +3080,17 @@ function lookedUpDeclarations(file, text, isTag) {
   walk(sf, (n) => {
     if (!ts.isElementAccessExpression(n)) return;
     if (stringValue(n.argumentExpression) !== null || isTag(n.argumentExpression)) return;
+    // A key of a literal type (a string or a number) is a fixed read, not a lookup.
+    if (checker.getTypeAtLocation(n.argumentExpression).flags & (ts.TypeFlags.StringLiteral | ts.TypeFlags.NumberLiteral)) return;
     const receiver = unwrap(n.expression);
     let at = null;
     if (ts.isIdentifier(receiver)) at = receiver;
     else if (ts.isPropertyAccessExpression(receiver) && unwrap(receiver.expression).kind === ts.SyntaxKind.ThisKeyword) at = receiver.name;
-    else if (ts.isPropertyAccessExpression(receiver)) {
-      const decl = literalPathDeclaration(receiver, checker);
-      if (decl) out.add(`${decl.getStart(sf)}:${decl.end}`);
+    else {
+      const held = literalHeldByPath(receiver, checker);
+      if (held) out.add(`${held.decl.getStart(sf)}:${held.decl.end}`);
       return;
     }
-    if (!at) return;
     const symbol = checker.getSymbolAtLocation(at);
     for (const d of symbol?.declarations ?? []) {
       // Only a checked literal path above can select an object member (not `this` in a method).

@@ -6657,6 +6657,25 @@ describe("core/extension border — vendor-short-name-key-in-core", () => {
     ].join("\n"))).toEqual([`${RULE} 4 quill vs registry.inner (object key)`]);
   });
 
+  it.each([
+    ["an inner object under as const", "const r = { inner: { quill: 1 } as const }; r.inner[id];", "r.inner"],
+    ["a declared type on the outer object", "const r: { inner: { quill: number } } = { inner: { quill: 1 } }; r.inner[id];", "r.inner"],
+    ["a quoted receiver name", 'const r = { "mail-icons": { quill: 1 } }; r["mail-icons"][id];', "r.mail-icons"],
+  ])("reads the table of %s", (_label, text, table) => {
+    expect(read(text)).toEqual([`${RULE} 1 quill vs ${table} (object key)`]);
+  });
+
+  it.each([
+    ["a number key", "const r = { inner: { 0: 1, quill: 2 } }; r.inner[0];"],
+    ["a key of a literal type", 'const r = { inner: { quill: 1 } }; const k = "local"; r.inner[k];'],
+    ["a spread object", "const base = { inner: { quill: 1 } }; const r = { ...base }; r.inner[id];"],
+    ["an imported object", 'import { r } from "./r"; r.inner[id];'],
+    ["an alias", "const r = { inner: { quill: 1 } }; const a = r.inner; a[id];"],
+    ["a get or find call", "const r = { inner: { quill: 1 } }; r.inner.get(id); r.inner.find(id);"],
+  ])("does not read through %s", (_label, text) => {
+    expect(read(text)).toEqual([]);
+  });
+
   it("passes the neighbours: core's own key types, values in place, objects not looked up, literal and tag lookups, port tables, closed sets", () => {
     const text = [
       'type ShareNetwork = "quill" | "mail";',
