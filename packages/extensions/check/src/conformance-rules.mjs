@@ -161,7 +161,7 @@ export const INTERNAL_HOSTNAME_PATTERNS = [
   /\.internal\.cinatra\.ai\b/,
   /konsoleh/i,
   /coolify/i,
-  { test: namesPrivateIpv4, toString: () => "a private IPv4 address" },
+  { test: namesPrivateIpv4, toString: () => "of a private IPv4 address (10/8, 100.64/10, 172.16/12 or 192.168/16)" },
 ];
 
 // ---------------------------------------------------------------------------
