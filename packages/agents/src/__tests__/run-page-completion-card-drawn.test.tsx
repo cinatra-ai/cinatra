@@ -122,6 +122,7 @@ vi.mock("../run-actions", () => ({
   })),
 }));
 
+import { hasTranscriptEvidence } from "../run-status";
 import { SetupCompletionWatcher } from "../setup-completion-watcher";
 import type { SerializedAgentRunMessage } from "../agentic-run-panel";
 
@@ -130,7 +131,7 @@ type WatcherProps = React.ComponentProps<typeof SetupCompletionWatcher>;
 const FINAL_ANSWER =
   "The review found three issues in the diff and none of them block the merge.";
 
-function finalTranscriptRow(): SerializedAgentRunMessage {
+function finalTranscriptRow(text = FINAL_ANSWER): SerializedAgentRunMessage {
   return {
     id: "msg-final-1",
     runId: "run-3002",
@@ -139,7 +140,7 @@ function finalTranscriptRow(): SerializedAgentRunMessage {
     messageType: "final" as const,
     toolCallId: null,
     toolName: null,
-    body: { messageType: "final" as const, role: "assistant" as const, text: FINAL_ANSWER },
+    body: { messageType: "final" as const, role: "assistant" as const, text },
     createdAt: "2026-09-04T01:32:09.185Z",
   };
 }
@@ -312,6 +313,35 @@ describe("the completion card's drawn items on the run's own page", () => {
     const rows = document.querySelectorAll('[data-run-transcript-row="final"]');
     expect(rows).toHaveLength(1);
     expect(rows[0].textContent).toContain(FINAL_ANSWER);
+  });
+
+  it.each([
+    { streamedText: "  \n\t", initialMessages: [] },
+    { streamedText: "", initialMessages: [finalTranscriptRow(" \t ")] },
+  ])("shows no output for blank text (%j)", async ({ streamedText, initialMessages }) => {
+    hookState.streamedText = streamedText;
+    hookState.hasTranscript = hasTranscriptEvidence({ streamedText, messageCount: 0 });
+    await renderRunPage({ initialMessages });
+
+    expect(await screen.findByText(
+      "This run reached the end of its steps but produced no output — nothing was returned and nothing was saved. Start a new run to try again.",
+    )).toBeTruthy();
+    expect(screen.queryByText("Agent output")).toBeNull();
+    expect(document.querySelector('[data-run-transcript-row="final"]')).toBeNull();
+  });
+
+  it.each([false, true])("ignores a trailing blank final (earlier answer present: %s)", async (earlier) => {
+    hookState.streamedText = "Streamed answer";
+    const blank = { ...finalTranscriptRow(" \n "), id: "blank", sequence: 2 };
+    await renderRunPage({ initialMessages: earlier ? [finalTranscriptRow(), blank] : [blank] });
+
+    expect(await screen.findByText("This run finished. Its output is in the run transcript below.")).toBeTruthy();
+    const rows = document.querySelectorAll('[data-run-transcript-row="final"]');
+    expect(rows).toHaveLength(1);
+    expect(rows[0].querySelector("[data-run-transcript-label]")?.textContent).toBe("Final response");
+    expect(rows[0].querySelector("[data-run-transcript-body]")?.textContent).toBe(
+      earlier ? FINAL_ANSWER : "Streamed answer",
+    );
   });
 
   it.each([false, true])("draws the streamed answer below the card (reader turn present: %s)", async (withReaderTurn) => {

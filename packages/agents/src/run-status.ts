@@ -632,6 +632,10 @@ export type RunProducedOutput = {
   title: string;
 };
 
+export function hasAnswerText(text: string | null | undefined): boolean {
+  return !!text?.trim();
+}
+
 /**
  * Evidence the run left behind, read fresh at card-mount time rather than
  * captured at SSR — a run that completes while the user watches would otherwise
@@ -641,8 +645,8 @@ export type RunProducedOutput = {
  * DOES THIS RUN HAVE A TRANSCRIPT? (cinatra#3002)
  *
  * The one rule, in one place. A run page shows a transcript when the run
- * accumulated streamed text (the external-peer proxy path writes
- * `agent_runs.streamed_text`) or when `agent_run_messages` holds rows for it
+ * accumulated non-blank streamed text (the external-peer proxy path writes
+ * `agent_runs.streamed_text`) or when `agent_run_messages` holds visible rows for it
  * (every other path, including the receipt a completed runtime-executed run
  * writes). `readRunOutputEvidence` reads the two facts from the database and
  * asks this; `deriveRunOutcome` below turns the answer into the reading the
@@ -656,7 +660,7 @@ export function hasTranscriptEvidence(input: {
   streamedText: string | null | undefined;
   messageCount: number;
 }): boolean {
-  return (input.streamedText ?? "") !== "" || input.messageCount > 0;
+  return hasAnswerText(input.streamedText) || input.messageCount > 0;
 }
 
 export type RunOutputEvidence = {

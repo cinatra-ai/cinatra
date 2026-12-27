@@ -32,6 +32,7 @@ import {
 } from "./store";
 import {
   deriveProducedOutputTitle,
+  hasAnswerText,
   hasTranscriptEvidence,
   type RunOutputEvidence,
   type RunProducedOutput,
@@ -1062,19 +1063,20 @@ export async function readRunOutputEvidence(args: {
   if (!run) return { ok: false, error: "run not found" };
 
   const hasStepResults = Array.isArray(run.stepResults) && run.stepResults.length > 0;
-  const hasStreamedText = (run.streamedText ?? "") !== "";
+  const hasStreamedText = hasAnswerText(run.streamedText);
   const messages = hasStreamedText && !args.includeFinalResponse
     ? []
-    : await readAgentRunMessages(run.id);
+    : (await readAgentRunMessages(run.id)).filter(
+        ({ messageType, body }) =>
+          messageType !== "final" || (body.messageType === "final" && hasAnswerText(body.text)),
+      );
   const last = args.includeFinalResponse
     ? messages.findLast((message) => message.messageType === "final")?.body
     : undefined;
-  const finalResponse = last?.messageType === "final" && last.text.trim() ? last.text : undefined;
+  const finalResponse = last?.messageType === "final" ? last.text : undefined;
   const hasTranscript = hasTranscriptEvidence({
     streamedText: run.streamedText,
-    messageCount: args.includeFinalResponse && !finalResponse
-      ? messages.filter((message) => message.messageType !== "final").length
-      : messages.length,
+    messageCount: messages.length,
   });
 
   // Provenance-linked outputs. Dynamic imports keep the host objects/artifact

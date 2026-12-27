@@ -25,6 +25,7 @@ import {
 } from "./agent-error-display";
 import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
+import { hasAnswerText } from "./run-status";
 import { StartNewRunButton, RunCompletionCard, ThreadRow } from "./run-completion-affordances";
 import { resetAgentRun } from "./run-actions";
 import { useRunWindowScreen, useRunWindowShown } from "./run-window-screen-context";
@@ -2406,13 +2407,17 @@ export function AgenticRunPanel({
   const completionAgentId = agentId;
 
   // Reader turns and tool activity can precede a stream-only answer.
-  const transcriptCarriesTheRunsOutput = messages.some(
-    (m) =>
-      m.body.messageType === "final" ||
-      (m.body.messageType === "text" && m.body.role !== "user"),
+  const visibleMessages = messages.filter(
+    ({ body }) => body.messageType !== "final" || hasAnswerText(body.text),
   );
+  const transcriptCarriesTheRunsOutput = visibleMessages.some(
+    ({ body }) =>
+      body.messageType === "final" ||
+      (body.messageType === "text" && body.role !== "user" && hasAnswerText(body.text)),
+  );
+  const hasStreamedAnswer = hasAnswerText(streamedText);
   const showStreamedFinal =
-    showCompletionCard && !transcriptCarriesTheRunsOutput && !!streamedText?.trim();
+    showCompletionCard && !transcriptCarriesTheRunsOutput && hasStreamedAnswer;
   const showStructuredOutput = !(showCompletionCard && transcriptCarriesTheRunsOutput);
 
   // THE SCREEN REGISTERS; THE PAGE OWNS THE WINDOW (cinatra#3487).
@@ -3743,7 +3748,7 @@ export function AgenticRunPanel({
         </div>
       )}
 
-      {streamedText && !showCompletionCard && (
+      {hasStreamedAnswer && !showCompletionCard && (
         <div className="soft-panel rounded-panel p-4 flex flex-col gap-2">
           <h3 className="text-sm font-semibold text-foreground">Agent output</h3>
           <pre className="text-xs text-foreground whitespace-pre-wrap break-all font-mono">
@@ -3790,9 +3795,9 @@ export function AgenticRunPanel({
           -- stacked under the form, which is a second reading of a run that has
           not run. It leaves this detail; every other host keeps it, and the
           chat thread's run card is byte-identical. */}
-      {inputStepInRail ? null : messages.length > 0 ? (
+      {inputStepInRail ? null : visibleMessages.length > 0 ? (
         <div className="flex flex-col gap-2 max-h-[480px] overflow-y-auto">
-          {messages.map((msg) => (
+          {visibleMessages.map((msg) => (
             <ThreadRow key={msg.id} message={msg} />
           ))}
         </div>

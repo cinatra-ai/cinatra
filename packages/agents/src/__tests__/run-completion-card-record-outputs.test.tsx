@@ -250,6 +250,24 @@ function finalMessage(text: string) {
   return { id: "answer", messageType: "final", body: { messageType: "final", role: "assistant", text } };
 }
 
+describe("blank output evidence", () => {
+  it.each([
+    { hint: "transcript", streamedText: " \t\n ", messages: [] },
+    { hint: "transcript", streamedText: null, messages: [finalMessage("  ")] },
+    { hint: "steps", streamedText: null, messages: [finalMessage("  ")] },
+  ] as const)("reports no output for %j", async ({ hint, streamedText, messages }) => {
+    store.readAgentRunById.mockResolvedValue({
+      id: RUN_ID, orgId: ORG_ID, status: "completed", streamedText,
+    });
+    store.readAgentRunMessages.mockResolvedValue([...messages]);
+    const { container } = await drawSettledCard(hint);
+    expect(container.textContent).toContain(
+      "This run reached the end of its steps but produced no output — nothing was returned and nothing was saved. Start a new run to try again.",
+    );
+    expect(container.querySelector("[data-run-transcript-row]")).toBeNull();
+  });
+});
+
 describe("final response on the step list", () => {
   it("shows the last stored answer on reload even when the run streamed text", async () => {
     store.readAgentRunById.mockResolvedValueOnce({
@@ -258,6 +276,7 @@ describe("final response on the step list", () => {
     store.readAgentRunMessages.mockResolvedValue([
       { ...finalMessage("Earlier answer"), id: "earlier" },
       finalMessage("  Work complete.  "),
+      { ...finalMessage(" \n "), id: "blank" },
     ]);
     const { container } = await drawSettledCard("steps");
     expect(container.textContent).toContain("This run finished. Its output is in the run transcript below.");

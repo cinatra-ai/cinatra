@@ -98,13 +98,13 @@ vi.mock("../agent-ui-override-registry", () => ({
 // ---------------------------------------------------------------------------
 
 vi.mock("../use-ag-ui-run-stream", () => ({
-  useAgUiRunStream: () => ({
+  useAgUiRunStream: (_runId: string, { initialStreamedText }: { initialStreamedText?: string }) => ({
     status: hookState.status,
     error: null,
     presentationHint: null,
     isLive: false,
     interruptContext: null,
-    streamedText: hookState.streamedText,
+    streamedText: initialStreamedText ?? hookState.streamedText,
     dataPartFrames: hookState.dataPartFrames,
   }),
 }));
@@ -184,8 +184,6 @@ describe("AgenticRunPanel — streamedText render block", () => {
   });
 
   it("renders hydrated streamed text as a final response even with the input step in the rail", async () => {
-    hookState.streamedText = "persisted from DB via initial prop";
-
     render(
       <AgenticRunPanel
         runId="run-ext-hydrate"

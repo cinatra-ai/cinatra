@@ -27,6 +27,7 @@ import { buildAgentWorkspacePath } from "@/lib/agent-url";
 import type { AgentRunMessageBody, AgentRunMessageRecord } from "./store";
 import { createAndTriggerRun, readRunOutputEvidence } from "./run-actions";
 import {
+  hasAnswerText,
   resolveRunTerminalOutcome,
   type RunOutputEvidence,
 } from "./run-status";
@@ -349,7 +350,7 @@ export function RunCompletionCard({
   const outputEvidence =
     outcome.kind === "completed-with-output" ? outcome.outputEvidence : "none";
 
-  const finalResponse = includeFinalResponse && evidence?.finalResponse?.trim()
+  const finalResponse = includeFinalResponse && evidence && hasAnswerText(evidence.finalResponse)
     ? evidence.finalResponse
     : undefined;
   const transcriptDescription = "This run finished. Its output is in the run transcript below.";
