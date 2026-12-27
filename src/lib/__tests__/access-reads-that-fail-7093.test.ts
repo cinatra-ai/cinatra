@@ -58,7 +58,7 @@ describe.each([
   it("fails for a start and answers empty for everybody else", async () => {
     expect(await call(STRICT)).toEqual(empty);
     database.fails = (text) => asks.test(text);
-    await expect(call(STRICT)).rejects.toThrow();
+    expect(await (call(STRICT) as Promise<unknown>).catch(() => "the read failed")).toBe("the read failed");
     expect(await call()).toEqual(empty);
   });
 });
