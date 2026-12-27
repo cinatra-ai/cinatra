@@ -111,7 +111,7 @@ const TYPES: Record<string, { identityKey?: (data: Record<string, unknown>) => s
   [CONNECTOR_RECORD]: { identityKey: keyOf },
 };
 
-type FixtureRow = { id: string; type: string; data: unknown; runId: string | null; orgId: string | null };
+type FixtureRow = { version: number; id: string; type: string; data: unknown; runId: string | null; orgId: string | null };
 type FixtureRun = { id: string; orgId: string; parentRunId: string | null };
 
 const RUNS: Record<string, FixtureRun> = {
@@ -122,21 +122,23 @@ const RUNS: Record<string, FixtureRun> = {
 };
 
 const ROWS: FixtureRow[] = [
-  { id: "obj-own", type: RECORD, data: { key: "k-own" }, runId: RUN.id, orgId: ORG },
-  { id: "obj-parent", type: RECORD, data: { key: "k-parent" }, runId: PARENT_RUN, orgId: ORG },
-  { id: "obj-unrelated", type: RECORD, data: { key: "k-x" }, runId: UNRELATED_RUN, orgId: ORG },
+  { id: "obj-own", type: RECORD, version: 7, data: { key: "k-own" }, runId: RUN.id, orgId: ORG },
+  { id: "obj-parent", type: RECORD, version: 7, data: { key: "k-parent" }, runId: PARENT_RUN, orgId: ORG },
+  { id: "obj-unrelated", type: RECORD, version: 7, data: { key: "k-x" }, runId: UNRELATED_RUN, orgId: ORG },
   {
     id: "obj-foreign-ancestor",
     type: RECORD,
+    version: 7,
     data: { key: "k-y" },
     runId: FOREIGN_GRANDPARENT_RUN,
     orgId: ORG,
   },
-  { id: "obj-other-org", type: RECORD, data: { key: "k-z" }, runId: RUN.id, orgId: OTHER_ORG },
-  { id: "obj-no-run", type: RECORD, data: { key: "k-n" }, runId: null, orgId: ORG },
+  { id: "obj-other-org", type: RECORD, version: 7, data: { key: "k-z" }, runId: RUN.id, orgId: OTHER_ORG },
+  { id: "obj-no-run", type: RECORD, version: 7, data: { key: "k-n" }, runId: null, orgId: ORG },
   {
     id: "obj-large",
     type: RECORD,
+    version: 7,
     data: { text: "x".repeat(EXTENSION_ARTIFACT_CONTENT_MAX_BYTES) },
     runId: RUN.id,
     orgId: ORG,
@@ -367,11 +369,13 @@ describe("CASE 5 — a read returns one object only when the object's run is the
     await expect(h.port.read({ objectId: "obj-own" })).resolves.toEqual({
       objectId: "obj-own",
       type: RECORD,
+      version: 7,
       data: { key: "k-own" },
     });
     await expect(h.port.read({ objectId: "obj-parent" })).resolves.toEqual({
       objectId: "obj-parent",
       type: RECORD,
+      version: 7,
       data: { key: "k-parent" },
     });
     // The row is read in the run's own organisation, under the run's actor.
@@ -420,7 +424,7 @@ describe("CASE 5 — a read returns one object only when the object's run is the
     };
     const loop = harness({
       runs: looping,
-      rows: [{ id: "obj-far", type: RECORD, data: {}, runId: "run-never", orgId: ORG }],
+      rows: [{ id: "obj-far", type: RECORD, version: 7, data: {}, runId: "run-never", orgId: ORG }],
     });
     await expect(loop.port.read({ objectId: "obj-far" })).rejects.toThrow(REFUSAL("obj-far"));
     expect(loop.readRun.mock.calls.length).toBeLessThan(10);
@@ -432,8 +436,8 @@ describe("CASE 5 — a read returns one object only when the object's run is the
       chain[`run-up-${i}`] = { id: `run-up-${i}`, orgId: ORG, parentRunId: `run-up-${i + 1}` };
     }
     const rows = [
-      { id: "obj-near", type: RECORD, data: {}, runId: "run-up-16", orgId: ORG },
-      { id: "obj-beyond", type: RECORD, data: {}, runId: "run-up-17", orgId: ORG },
+      { id: "obj-near", type: RECORD, version: 7, data: {}, runId: "run-up-16", orgId: ORG },
+      { id: "obj-beyond", type: RECORD, version: 7, data: {}, runId: "run-up-17", orgId: ORG },
     ];
     const deep = harness({ runs: chain, rows });
     await expect(deep.port.read({ objectId: "obj-near" })).resolves.toMatchObject({ objectId: "obj-near" });

@@ -8,8 +8,18 @@
  * object with a named error (the route's shaper-throw contract answers it with
  * HTTP 400). It never returns a string `data`, never coerces, never drops a key
  * and never adds one; a call without `data` (a project move) and a call whose
- * `data` is already a plain object pass through unchanged. Zero dependencies.
+ * `data` is already a plain object pass through unchanged. `expectedVersion`
+ * arrives as text for the same reason: the decimal text of a version becomes the
+ * number the handler takes, and anything else is refused (cinatra#7580). Zero
+ * dependencies.
  */
+
+export class ObjectsUpdateExpectedVersionError extends Error {
+  constructor() {
+    super("objects_update input.expectedVersion must be a positive safe integer or its decimal text");
+    this.name = "ObjectsUpdateExpectedVersionError";
+  }
+}
 
 export class ObjectsUpdateDataNotAnObjectError extends Error {
   constructor(kind: string) {
@@ -29,6 +39,16 @@ function kindOf(value: unknown): string {
 }
 
 export function shapeObjectsUpdateInput(raw: Record<string, unknown>): Record<string, unknown> {
+  const value = raw.expectedVersion;
+  if (value === undefined) return shapeData(raw);
+  const version = typeof value === "string" && /^[1-9][0-9]*$/.test(value) ? Number(value) : value;
+  if (typeof version !== "number" || !Number.isSafeInteger(version) || version < 1) {
+    throw new ObjectsUpdateExpectedVersionError();
+  }
+  return shapeData({ ...raw, expectedVersion: version });
+}
+
+function shapeData(raw: Record<string, unknown>): Record<string, unknown> {
   const data = raw.data;
   if (data === undefined || isPlainObject(data)) return raw;
   if (typeof data !== "string") throw new ObjectsUpdateDataNotAnObjectError(kindOf(data));

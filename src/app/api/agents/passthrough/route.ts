@@ -255,6 +255,7 @@ TOOL_INPUT_SHAPERS.objects_save_many = (raw) => shapeObjectsSaveManyInput(raw);
 // address patch through tojson, so input.data arrives as JSON text that the pure
 // ./objects-update-seam parses into the record the handler merges, refusing
 // anything but a plain object (the shaper-throw contract answers HTTP 400).
+// It reads the text of an expectedVersion the same way (cinatra#7580).
 TOOL_INPUT_SHAPERS.objects_update = (raw) => shapeObjectsUpdateInput(raw);
 
 /** cinatra#4762: a publishing call holds its released decision until its answer is built, whatever it is
@@ -1071,6 +1072,11 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
         { error: "A publishing call of this run is in flight; try again once it has ended.", code: "publish_call_in_flight" },
         { status: 409 },
       );
+    }
+    // cinatra#7580: the object changed since the flow read it. Nothing was written.
+    if (tool === "objects_update" && (err as { code?: unknown } | null)?.code === "OBJECTS_VERSION_CONFLICT") {
+      const error = passthroughFailureText(err, { tool, runId: agentRunId, stage: "tool call" });
+      return NextResponse.json({ error, code: "OBJECTS_VERSION_CONFLICT" }, { status: 409 });
     }
     // cinatra#4223, cinatra#4465: an error with the zod marker answers its
     // issues, and a primitive's stated refusal without it keeps its text when
