@@ -130,8 +130,8 @@ export const INTERNAL_HOSTNAME_PATTERNS = [
   /\.internal\.cinatra\.ai\b/,
   /konsoleh/i,
   /coolify/i,
-  /\b10\.\d{1,3}\.\d{1,3}\.\d{1,3}\b/,
-  /\b192\.168\.\d{1,3}\.\d{1,3}\b/,
+  /\b10(?:\.(?:[01]?\d?\d|2[0-4]\d|25[0-5])){3}\b/,
+  /\b192\.168(?:\.(?:[01]?\d?\d|2[0-4]\d|25[0-5])){2}\b/,
 ];
 
 // ---------------------------------------------------------------------------
@@ -4707,7 +4707,7 @@ const FORBIDDEN_PACK_PATTERNS = [
   { re: /(^|\/)\.git(\/|$)/, label: "a .git path" },
   { re: /(^|\/)node_modules(\/|$)/, label: "a vendored node_modules path" },
   { re: /(^|\/)coverage(\/|$)/, label: "a coverage report" },
-  { re: /\.(test|spec)\.(ts|tsx|js|jsx|mjs|cjs)$/, label: "a test file" },
+  { re: /\.(test|spec)\.(ts|tsx|js|jsx|mjs|cjs|mts|cts)$/, label: "a test file" },
   { re: /(^|\/)__tests__(\/|$)/, label: "a __tests__ directory" },
   { re: /(^|\/)\.DS_Store$/, label: "a .DS_Store artifact" },
   { re: /\.log$/, label: "a log file" },
@@ -4767,7 +4767,12 @@ function escapeRegExp(s) {
 const REPO_NAME_CHAR = "[A-Za-z0-9_-]";
 const PRIVATE_REPO_NAME_MATCHERS = PRIVATE_ORG_REPO_SLUGS.map((slug) => ({
   slug,
-  re: new RegExp(`${escapeRegExp(slug)}(?!${REPO_NAME_CHAR})(?!\\.(?!git(?!${REPO_NAME_CHAR}))${REPO_NAME_CHAR})`),
+  // Capture a possible emphasis closer for the Markdown block check below.
+  re: new RegExp(
+    `${escapeRegExp(slug)}(?:(?:\\.git)?(_+)(?!\\w)|` +
+    `(?!${REPO_NAME_CHAR})(?!\\.(?!git(?!${REPO_NAME_CHAR}))${REPO_NAME_CHAR}))`,
+    "g",
+  ),
 }));
 
 export function checkHygiene(readText, allRelFiles) {
@@ -4780,12 +4785,25 @@ export function checkHygiene(readText, allRelFiles) {
       continue;
     }
     for (const { slug, re } of PRIVATE_REPO_NAME_MATCHERS) {
-      if (re.test(text)) {
+      for (const match of text.matchAll(re)) {
+        let end = match.index;
+        while (text[end - 1] === "-") end--;
+        // The longest escape is a backslash, u and four hex digits.
+        const before = text.slice(Math.max(0, end - 6), end);
+        if (/[A-Za-z0-9]$/.test(before) &&
+            !/(?:\\[bfnrtv]|\\u[\da-fA-F]{4}|(?:\\x|%)[\da-fA-F]{2})$/.test(before)) continue;
+        if (match[1]) {
+          if (!/\.md$/i.test(rel)) continue;
+          // Include the first letter so an opener directly before the slug counts.
+          const block = text.slice(0, match.index + 1).split(/\n[ \t]*\r?\n/).at(-1);
+          if (!/(?:^|[^\w\\])_+[^\s_]/.test(block)) continue;
+        }
         findings.push({
           rule: "hygiene.private-repo-reference",
           file: rel,
           detail: `references non-public org repo "${slug}" — a public extension repo must not name it.`,
         });
+        break;
       }
     }
     for (const pattern of INTERNAL_HOSTNAME_PATTERNS) {
