@@ -1,4 +1,8 @@
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { expect, test } from "vitest";
 import { changesRecord, check, readBase, scan } from "../unused-code-ratchet.mjs";
 
@@ -11,6 +15,40 @@ const report = (...issues) => scan(() => ({ ...clean, stdout: JSON.stringify({ i
 const file = "src/example.ts";
 const entry = ["exports", file, "example"];
 const current = report({ file, exports: [{ name: "example" }] });
+
+test("only production imports satisfy the registration check", ({ onTestFinished }) => {
+  const root = fileURLToPath(new URL("../../../", import.meta.url));
+  const dir = mkdtempSync(join(tmpdir(), "knip-cards-"));
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+  copyFileSync(join(root, "knip.json"), join(dir, "knip.json"));
+  const registry = "src/lib/lifecycle/lantern.ts";
+  mkdirSync(join(dir, "src/lib/lifecycle"), { recursive: true });
+  writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "lantern", main: registry }));
+  writeFileSync(join(dir, registry), "export function registerWick() {}\nexport function registerFlame() {}");
+  writeFileSync(join(dir, "src/lantern.test.ts"), 'import { registerWick } from "./lib/lifecycle/lantern"; registerWick();');
+  writeFileSync(join(dir, "src/instrumentation.node.ts"), 'import { registerFlame } from "./lib/lifecycle/lantern"; registerFlame();');
+
+  const knip = join(root, "node_modules/knip");
+  const { bin } = JSON.parse(readFileSync(join(knip, "package.json"), "utf8"));
+  const findings = scan((args) => spawnSync(process.execPath,
+    [join(knip, bin.knip ?? bin), "--directory", dir, ...args], { encoding: "utf8" }));
+  expect(check(list(), findings, null, "--init").findings.filter(([kind]) => kind === "registrations"))
+    .toEqual([["registrations", registry, "registerWick"]]);
+});
+
+test("a base without a registrations reason still guards against growth", () => {
+  const registration = ["registrations", "src/lib/artifacts/lantern.ts", "registerWick"];
+  const base = { reasons: { ...reasons }, findings: [] };
+  delete base.reasons.registrations;
+  expect(check(list(registration), new Set([JSON.stringify(registration)]), base).errors)
+    .toEqual([expect.stringContaining("Baseline grew")]);
+  expect(() => check({ ...base, findings: [registration] }, report(), null)).toThrow(/reason/);
+});
+
+test("fails closed when the production scan fails", () => {
+  expect(() => scan((args) => args.includes("--production") ? { ...clean, status: 1 } : clean))
+    .toThrow("Knip failed");
+});
 
 for (const kind of [
   "files", "dependencies", "devDependencies", "optionalPeerDependencies",

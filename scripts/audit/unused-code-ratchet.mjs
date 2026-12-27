@@ -4,6 +4,8 @@
 // version or knip.json change can allow additions for unchanged code.
 // Stale entries are printed. They fail only in a pull request that edits the baseline.
 // Until struck, they remain accepted even if the same name goes unused again.
+// A second run reads production imports of card registration points, including entry exports.
+// An import that is never called and a typeof import(...) both count as use.
 
 import { execFileSync, spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -17,15 +19,23 @@ const kinds = [
   "files", "dependencies", "devDependencies", "optionalPeerDependencies",
   "exports", "types", "enumMembers", "namespaceMembers",
 ];
+const baselineKinds = [...kinds, "registrations"];
 const options = { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 };
 const nonempty = (value) => typeof value === "string" && value.length > 0;
 
-function runKnip() {
-  return spawnSync("pnpm", ["exec", "knip", "--no-exit-code", "--reporter", "json"], options);
+function runKnip(args) {
+  return spawnSync("pnpm", ["exec", "knip", ...args], options);
 }
 
 export function scan(source = runKnip) {
-  const { status, signal, error, stdout, stderr } = source();
+  const json = ["--no-exit-code", "--reporter", "json"];
+  const keys = new Set();
+  collect(source(json), keys, false);
+  collect(source(["--production", "--include-entry-exports", "--include", "exports,nsExports", ...json]), keys, true);
+  return keys;
+}
+
+function collect({ status, signal, error, stdout, stderr }, keys, production) {
   if (error) throw error;
   const diagnostic = stripVTControlCharacters(`${stderr}\n${stdout}`)
     .match(/Error loading [^\r\n]+/i)?.[0];
@@ -34,18 +44,18 @@ export function scan(source = runKnip) {
 
   const report = JSON.parse(stdout);
   if (!Array.isArray(report?.issues)) throw new Error("Missing Knip issues array");
-  const keys = new Set();
   function addFile(file) {
     if (!nonempty(file)) throw new Error("Invalid unused file");
     keys.add(JSON.stringify(["files", file, basename(file)]));
   }
-  if (Object.hasOwn(report, "files")) {
+  if (!production && Object.hasOwn(report, "files")) {
     if (!Array.isArray(report.files)) throw new Error("Invalid Knip files array");
     report.files.forEach(addFile);
   }
   for (const row of report.issues) {
     if (!nonempty(row?.file)) throw new Error("Missing Knip issue file");
-    for (const kind of kinds) {
+    if (production && !/^(src\/lib\/(lifecycle|artifacts)|packages\/agents\/src)\//.test(row.file)) continue;
+    for (const kind of production ? ["exports", "nsExports"] : kinds) {
       if (!Object.hasOwn(row, kind)) continue;
       if (!Array.isArray(row[kind])) throw new Error(`Invalid ${kind} in ${row.file}`);
       for (const item of row[kind]) {
@@ -54,12 +64,15 @@ export function scan(source = runKnip) {
           continue;
         }
         if (!nonempty(item?.name)) throw new Error(`Missing ${kind} name in ${row.file}`);
+        if (production) {
+          if (/^register[A-Z]/.test(item.name)) keys.add(JSON.stringify(["registrations", row.file, item.name]));
+          continue;
+        }
         const name = item.namespace ? `${item.namespace}.${item.name}` : item.name;
         keys.add(JSON.stringify([kind, row.file, name]));
       }
     }
   }
-  return keys;
 }
 
 function baselineKeys(doc) {
@@ -68,9 +81,10 @@ function baselineKeys(doc) {
   }
   const keys = new Set();
   for (const entry of doc.findings) {
-    if (!Array.isArray(entry) || entry.length !== 3 || !kinds.includes(entry[0]) || !entry.every(nonempty)) {
+    if (!Array.isArray(entry) || entry.length !== 3 || !baselineKinds.includes(entry[0]) || !entry.every(nonempty)) {
       throw new Error(`Invalid baseline entry ${JSON.stringify(entry)}`);
     }
+    if (!nonempty(doc.reasons[entry[0]])) throw new Error(`Missing reason for ${entry[0]}`);
     keys.add(JSON.stringify(entry));
   }
   if (keys.size !== doc.findings.length) throw new Error("Duplicate baseline entry");

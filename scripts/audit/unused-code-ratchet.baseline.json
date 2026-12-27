@@ -7,7 +7,8 @@
     "exports": "Existing unused exports need a public API review before removal.",
     "types": "Existing unused types may be part of published declarations.",
     "enumMembers": "Existing enum members may occur in stored data.",
-    "namespaceMembers": "Existing namespace members may have external consumers."
+    "namespaceMembers": "Existing namespace members may have external consumers.",
+    "registrations": "Unused card registration points at introduction (cinatra#7512)."
   },
   "findings": [
     [
@@ -1269,6 +1270,16 @@
       "optionalPeerDependencies",
       "packages/sdk-extensions/package.json",
       "zod"
+    ],
+    [
+      "registrations",
+      "packages/agents/src/suggestion-application-delivery.ts",
+      "registerSuggestionApplier"
+    ],
+    [
+      "registrations",
+      "src/lib/lifecycle/suggestion-projector-registry.ts",
+      "registerSuggestionProjector"
     ],
     [
       "types",
