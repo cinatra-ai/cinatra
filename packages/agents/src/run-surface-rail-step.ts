@@ -112,6 +112,21 @@ export type RunReviewGateStepKey = `review:${string}`;
  */
 export type RunReviewAuditStepKey = `audit:${string}`;
 
+/**
+ * A STEP THAT FAILED AND WAS SKIPPED, AS A STEP OF ITS OWN (cinatra#6415).
+ *
+ * A step its agent declared optional failed and the run went on. The rail keeps
+ * it as a read-only row, and selecting the row opens its step detail, which
+ * repeats the pill, the sentence and the code. Keyed by the failure record, for
+ * the reason a review gate is keyed: a run may skip several steps.
+ */
+export type RunOptionalStepFailureStepKey = `skipped:${string}`;
+
+/** The key the rail's row for this skipped step answers to. */
+export function runOptionalStepFailureStepKey(failureId: string): RunOptionalStepFailureStepKey {
+  return `skipped:${failureId}`;
+}
+
 /** The key the rail's entry for this review gate answers to. */
 export function runReviewGateStepKey(reviewTaskId: string): RunReviewGateStepKey {
   return `review:${reviewTaskId}`;
@@ -130,6 +145,7 @@ export type RunStepSelection =
   | RunMadeStepKey
   | RunReviewGateStepKey
   | RunReviewAuditStepKey
+  | RunOptionalStepFailureStepKey
   | "detail";
 
 /** A step that HEADS the rail — every selection but the run's own detail. */
@@ -361,8 +377,10 @@ export function parseRunStepSelection(
   if (/^input:\d+$/.test(value)) return value as RunInputStepKey;
   // A review task id is an opaque identifier; the only rule is that there IS
   // one, so a bare `review:` names no gate and is refused with the rest.
-  const keyed = /^(review|audit|context):(.+)$/.exec(value);
-  if (keyed) return value as RunReviewGateStepKey | RunReviewAuditStepKey | RunAnsweredContextStepKey;
+  const keyed = /^(review|audit|context|skipped):(.+)$/.exec(value);
+  if (keyed) {
+    return value as RunReviewGateStepKey | RunReviewAuditStepKey | RunAnsweredContextStepKey | RunOptionalStepFailureStepKey;
+  }
   return null;
 }
 

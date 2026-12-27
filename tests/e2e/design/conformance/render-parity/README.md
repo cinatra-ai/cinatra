@@ -39,7 +39,7 @@ render-parity/
   __screenshots__/              # opt-in visual baselines (see below)
 ```
 
-The **AG-UI event sequences + the change-diff `DATA_PART`** are not duplicated
+The **AG-UI event sequences + the renderable-view `DATA_PART`** are not duplicated
 here — they are reused verbatim from the S1 conformance surface
 (`@cinatra-ai/agent-ui-protocol/conformance` `CONFORMANCE_CORPUS`), whose authors built it
 for this stage. This slice schema-locks that corpus against the S1 wire
@@ -53,7 +53,7 @@ contract.
 2. **Embed-detection parity** — chart/mermaid detection + schema validation
    locked to `embeds.detection.json`.
 3. **AG-UI corpus schema conformance** — every corpus event validates against
-   the S1 contract (`isAgUiEvent`/`analyzeEventLog`); the change-diff
+   the S1 contract (`isAgUiEvent`/`analyzeEventLog`); the renderable-view
    `DATA_PART` validates as a well-formed renderable view; an unknown `viewType`
    is a safe forward-compat fallback.
 
@@ -190,7 +190,7 @@ once that route lands.
 
 **Still out of scope — after S4 (#1220):** the DOM/visual render-compare of the
 AG-UI interactive layer (tool-call chips, HITL forms, `RUN_ERROR`, the
-change-diff component). Those components land in S4; this corpus schema-locks
+renderable-view cards). Those components land in S4; this corpus schema-locks
 their wire fixtures now so they cannot drift from the S1 contract before the
 components exist.
 ```

@@ -56,7 +56,6 @@ describe("the allowlist reader over this tree's own route", () => {
       "artifacts_get",
       "artifacts_list",
       "dashboards_create",
-      "email_outreach_recipients_update",
       "extension_data",
       "extension_tool",
       "list_bind",

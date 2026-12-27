@@ -30,6 +30,15 @@ import {
 import { themePackOf } from "../../lib/theme/render-operator-theme";
 
 const ROOT = path.resolve(__dirname, "../../..");
+// The stylesheets of the dashboards, read as one: the token block sits beside the
+// read-only composition (cinatra#3092), the home's own rules in the second file.
+const DASHBOARD_SHEETS = [
+  "packages/sdk-dashboard/src/components/dashboard-tokens.css",
+  "packages/dashboards/src/components/dashboard-theme.css",
+].filter((rel) => existsSync(path.join(ROOT, rel)));
+const DASHBOARDS = DASHBOARD_SHEETS.join(" + ");
+const readSheets = (rels: string) =>
+  rels.split(" + ").map((rel) => readFileSync(path.join(ROOT, rel), "utf8")).join("\n");
 const root = () => document.documentElement;
 
 /** A Web Storage the test owns: Node's own global `localStorage` has no file behind it here. */
@@ -287,7 +296,7 @@ describe("the dark variant reads the mode", () => {
     // cinatra#4641: the colour tokens are declared once for both modes under
     // selectors that out-rank drizzle-cube's `html.dark`; only the RGB triple
     // keeps a dark rule. Both carry the mode attribute next to the class form.
-    const css = readFileSync(path.join(ROOT, "packages/dashboards/src/components/dashboard-theme.css"), "utf8");
+    const css = readSheets(DASHBOARDS);
     expect(css).toMatch(
       /:root,\s*:root\.dark,\s*:root\[data-mode="dark"\],\s*\.light,\s*\.dark,\s*\[data-mode="light"\],\s*\[data-mode="dark"\]\s*\{/,
     );
@@ -297,7 +306,7 @@ describe("the dark variant reads the mode", () => {
 });
 
 describe("the structure of a pack is a token or a rule of the retro stylesheet, never a pack test of the host (cinatra#5875)", () => {
-  const css = (rel: string) => readFileSync(path.join(ROOT, rel), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const css = (rel: string) => readSheets(rel).replace(/\/\*[\s\S]*?\*\//g, "");
 
   /** Each rule of a stylesheet: its selector and its declarations, nested rules flattened. */
   function rulesOf(text: string): { selector: string; body: string }[] {
@@ -321,7 +330,7 @@ describe("the structure of a pack is a token or a rule of the retro stylesheet, 
   });
 
   it("a rule of the token source or the dashboards that names a pack is a token block: it sets custom properties only", () => {
-    for (const rel of ["packages/design/src/tokens.css", "packages/dashboards/src/components/dashboard-theme.css"]) {
+    for (const rel of ["packages/design/src/tokens.css", DASHBOARDS]) {
       const named = rulesOf(css(rel)).filter((rule) => rule.selector.includes("data-theme"));
       expect(named.length, `${rel} holds its pack blocks`).toBeGreaterThan(0);
       const drawing = named.filter((rule) => drawsAnything(rule.body)).map((rule) => rule.selector);
