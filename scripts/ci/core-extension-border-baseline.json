@@ -1860,6 +1860,16 @@
     },
     {
       "rule": "unused-step-kind",
+      "key": "packages/agents/src/register-default-renderers.ts::final-list-review",
+      "reason": "No pinned agent declares this kind any more; its screen and submit handling stay until a later change removes them. cinatra#5849."
+    },
+    {
+      "rule": "unused-step-kind",
+      "key": "packages/agents/src/register-default-renderers.ts::scrape-schema-review",
+      "reason": "No pinned agent declares this kind any more; its screen and submit handling stay until a later change removes them. cinatra#5849."
+    },
+    {
+      "rule": "unused-step-kind",
       "key": "packages/agents/src/register-default-renderers.ts::wayflow-setup-form",
       "reason": "Agents installed at runtime declare this kind so the host can recognize setup forms. cinatra#5849."
     },

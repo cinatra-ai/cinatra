@@ -58,8 +58,9 @@
 // cinatra-required-extensions.lock.json or cinatra-dev-extensions.lock.json. Missing or unreadable
 // pinned manifests fail closed. Direct registrations, later writes, aliases, flow files and
 // runtime-only installations do not enter this comparison.
-// The ledger records only wayflow-setup-form because agents installed at runtime declare
-// it to identify setup forms (cinatra#5849).
+// The ledger records three kinds (cinatra#5849): wayflow-setup-form, which agents installed at
+// runtime declare to identify setup forms, and final-list-review and scrape-schema-review, which
+// no pinned agent declares any more and a later change removes.
 //
 // HOST PORTS AND SERVICES: unbounded-port-member checks the ports of register(ctx)
 // for a free name paired with an untyped value. unbounded-host-service-member
