@@ -1,10 +1,5 @@
-// cinatra#6459 (maintainer decision of 2026-12-20): a model step's tool list in its flow (`metadata.cinatra.tools`)
-// is not read by the run's offer. A step that lists a single tool is offered every tool: the run's reader of the
-// step's limit (`readTrustedOptionalStepToolLimit`, which the model bridge and the tool call preparation use) reads
-// no limit for it, and the real offer filter then keeps every function tool, the tool server, web search, the
-// provider's code execution, the sandbox and the skill reader, so every skill reaches the step. Only a model step
-// inside an optional step keeps its list: the optional-step check admitted it as read-only on that list.
-// red-first-expect: readTrustedOptionalStepToolLimit is not a function
+// Model offers ignore authored lists. Optional steps get served reads and all built-in kinds.
+// red-first-expect: readTrustedOptionalModelStep is not a function
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
@@ -12,13 +7,12 @@ vi.mock("../../../packages/llm/src/registry", () => ({}));
 vi.mock("../../../packages/llm/src/mcp-access", () => ({}));
 vi.mock("../../../packages/llm/src/tools/skills", () => ({}));
 
-import { readTrustedOptionalStepToolLimit } from "../../../packages/agents/src/agent-run-serde";
 import { restrictStepToolOffers, stepOffersBuiltinTool } from "../../../packages/llm/src/index";
 
 const STEP = "draft";
 
 /** A bound flow start -> STEP -> end whose model step lists `tools`; `optional` makes it an optional read-only step. */
-function source(tools: string[], optional = false): string {
+function source(tools: string[] | undefined, optional = false): string {
   const node = (component_type: string, id: string, extra: Record<string, unknown> = {}) => ({ component_type, id, name: id, ...extra });
   const step = node("ApiNode", STEP, {
     url: "{{CINATRA_BASE_URL}}/api/llm-bridge", http_method: "POST", data: {}, outputs: [{ title: "text", type: "string" }],
@@ -41,27 +35,48 @@ const sandbox = { type: "sandbox_execution", description: "d", execute: async ()
 const lookup = { type: "function", name: "example_lookup" };
 const send = { type: "function", name: "example_send" };
 const server = { type: "mcp", serverUrl: "https://example.test", serverLabel: "s", allowedTools: ["objects_save", "example_other"] };
-const offered = [skillShell, container, webSearch, sandbox, lookup, send, server];
+const outside = { ...server, serverLabel: "outside", allowedTools: ["example_other", "container_skills", "web_search", "sandbox_execute", "bash"] };
+const offered = [skillShell, container, webSearch, sandbox, lookup, send, server, outside];
 const KINDS = ["shell", "container_skills", "web_search", "sandbox_execution"] as const;
 
-describe("a step that lists tools is offered every tool (cinatra#6459)", () => {
-  it("a step that lists one tool is offered every tool, web search, code execution and every skill", () => {
-    const limit = readTrustedOptionalStepToolLimit(source(["example_lookup"]), STEP);
-    expect(limit).toEqual({ kind: "undeclared" });
-    expect(restrictStepToolOffers(offered as never, limit)).toEqual(offered);
-    for (const kind of KINDS) expect(stepOffersBuiltinTool(limit, kind), kind).toBe(true);
+async function policyFor(tools?: string[], optional = false) {
+  const { readTrustedOptionalModelStep } = await import("../../../packages/agents/src/agent-run-serde");
+  if (!readTrustedOptionalModelStep(source(tools, optional), STEP)) return { kind: "undeclared" } as const;
+  const { isMarkedReadOnly } = await import("../../../packages/mcp-server/src/delegated-chat-tool-policy");
+  const registrations = {
+    example_other: { annotations: { readOnlyHint: true } },
+    objects_save: { annotations: { readOnlyHint: false } },
+    example_send: {},
+  };
+  const names = Object.entries(registrations).filter(([, config]) => isMarkedReadOnly(config)).map(([name]) => name);
+  return { kind: "declared", tools: names, builtinTools: KINDS, ownServer: (tool: unknown) => tool === server } as const;
+}
+
+describe("model tool offers ignore flow lists (cinatra#6459)", () => {
+  it("an ordinary step gets the default offer with one listed tool or none", async () => {
+    for (const tools of [["example_lookup"], []]) {
+      const policy = await policyFor(tools);
+      expect(policy.kind).toBe("undeclared");
+      expect(restrictStepToolOffers(offered as never, policy)).toEqual(offered);
+      for (const kind of KINDS) expect(stepOffersBuiltinTool(policy, kind), kind).toBe(true);
+    }
   });
 
-  it("a step that lists no tool at all (an empty list) is offered every tool too", () => {
-    const limit = readTrustedOptionalStepToolLimit(source([]), STEP);
-    expect(limit).toEqual({ kind: "undeclared" });
-    expect(restrictStepToolOffers(offered as never, limit)).toEqual(offered);
+  it("an empty read listing removes the server even when its allow-list is unset", async () => {
+    const policy = await policyFor([], true);
+    const own = { ...server, allowedTools: null };
+    expect(restrictStepToolOffers([own, sandbox] as never, {
+      ...policy, kind: "declared", tools: [], ownServer: (tool: unknown) => tool === own,
+    })).toEqual([sandbox]);
   });
 
-  it("a model step inside an optional step keeps its list: it is offered only what the list names", () => {
-    const limit = readTrustedOptionalStepToolLimit(source(["example_lookup"], true), STEP);
-    expect(limit).toEqual({ kind: "declared", tools: ["example_lookup"] });
-    expect(restrictStepToolOffers(offered as never, limit)).toEqual([skillShell, lookup]);
-    expect(stepOffersBuiltinTool(limit, "web_search")).toBe(false);
+  it("an optional model step keeps served reads, skill readers, web search and sandbox execution whatever it lists", async () => {
+    for (const tools of [undefined, [], ["objects_save", "example_send"], ["web_search"]]) {
+      const policy = await policyFor(tools, true);
+      expect(restrictStepToolOffers(offered as never, policy)).toEqual([
+        skillShell, container, webSearch, sandbox, { ...server, allowedTools: ["example_other"] },
+      ]);
+      for (const kind of KINDS) expect(stepOffersBuiltinTool(policy, kind), kind).toBe(true);
+    }
   });
 });

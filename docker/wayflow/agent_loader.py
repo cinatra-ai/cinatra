@@ -5767,7 +5767,7 @@ def _judge_optional_step(
 ) -> Optional[str]:
     """Why one placed declaration is refused (the compiler's judge, as far as the
     loader can read it), or None. The loader cannot read core's tool
-    classifications; the compile refuses a tool that does not only read."""
+    classifications. Compile checks passthrough tools and the run limits model tools."""
     who = f"node {_quote_node_id(at['key'])}"
     subtree, unresolved = _subtree_of(node, at["scopes"])
 
@@ -5815,9 +5815,6 @@ def _judge_optional_step(
             continue
         url = comp.get("url")
         if url == _LLM_BRIDGE_WRITTEN_URL:
-            tools = cinatra.get("tools")
-            if not (isinstance(tools, list) and all(isinstance(t, str) for t in tools)):
-                return f"OPTIONAL_NOT_READ_ONLY: {inside(comp)} is a model step that declares no valid tool list (metadata.cinatra.tools)"
             continue
         if url == HOST_PASSTHROUGH_URL:
             data = comp.get("data")

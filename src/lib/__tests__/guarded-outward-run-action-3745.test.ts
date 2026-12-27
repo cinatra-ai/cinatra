@@ -111,7 +111,7 @@ vi.mock(import("@/lib/extension-migration-host"), async (importOriginal) => {
 });
 
 vi.mock("@cinatra-ai/agents/store", () => ({
-  readTrustedOptionalStepToolLimit: () => ({ kind: "undeclared" }),
+  readTrustedOptionalModelStep: () => false,
   readCurrentRunStepToolPolicy: async () => ({ source: "bound-source-under-test" }),
   assertRunStepToolAllowed: () => ({ kind: "declared" }),
   RunStepToolPolicyRefusal: store.RunStepToolPolicyRefusal,

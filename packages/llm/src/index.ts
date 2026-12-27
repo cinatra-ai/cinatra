@@ -2224,7 +2224,8 @@ const STEP_BUILTIN_TOOL_TYPES: readonly string[] = Object.freeze(["shell", "cont
 export type StepToolOfferPolicy =
   | { readonly kind: "undeclared" }
   | { readonly kind: "declared"; readonly tools: readonly string[];
-      readonly builtinTools?: readonly StepBuiltinToolType[] };
+      readonly builtinTools?: readonly StepBuiltinToolType[];
+      readonly ownServer?: (server: LlmMcpServerTool) => boolean };
 export function intersectStepToolNames(
   offered: readonly string[], policy: StepToolOfferPolicy,
 ): string[] {
@@ -2340,6 +2341,7 @@ export function restrictStepToolOffers(tools: readonly LlmTool[] | undefined,
   for (const tool of tools ?? []) {
     let retained: LlmTool | null = null; let key: string;
     if (tool.type === "mcp") {
+      if (policy.ownServer && !policy.ownServer(tool)) continue;
       // No trustworthy catalog ceiling => suppress the server, never unrestricted [].
       retained = restrictMcpServerOffer(tool, tool.allowedTools ?? null, policy);
       key = `mcp:${tool.serverUrl}:${tool.serverLabel}`;

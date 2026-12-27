@@ -169,7 +169,7 @@
           "tests": [
             {
               "file": "src/lib/__tests__/lifecycle-settings-take-effect.test.ts",
-              "name": "(a) inside an optional step an assigned skill reaches a model step under the list it keeps"
+              "name": "(a) inside an optional step an assigned skill reaches a model step whatever it lists"
             }
           ]
         },
@@ -178,33 +178,24 @@
           "tests": [
             {
               "file": "src/lib/__tests__/lifecycle-settings-take-effect.test.ts",
-              "name": "(c) inside an optional step a skill chosen at run start reaches a model step under the list it keeps"
+              "name": "(c) inside an optional step a skill chosen at run start reaches a model step whatever it lists"
             }
           ]
-        },
-        {
-          "function": "assigned-skills",
-          "item": "tool-named-container-skills",
-          "open": "cinatra#6457",
-          "note": "A model step inside an optional step keeps its tool list; a list that names container_skills while a declared connector serves a tool of that name loses the skills. No pinned agent declares it; the lifecycle test reports such an agent."
-        },
-        {
-          "function": "run-start-skills",
-          "item": "tool-named-container-skills",
-          "open": "cinatra#6457",
-          "note": "As for the assigned skills."
         },
         {
           "function": "context",
           "item": "text-of-the-item",
           "open": "cinatra#7126",
-          "note": "A model step inside an optional step keeps its tool list. Whatever the list names, the step gets only the ids of the item a person picked: no tool of core's server returns the item's text."
+          "note": "An optional model step gets only Cinatra's marked reads and built-ins. No tool on that server returns the text of the chosen item."
         },
         {
           "function": "code-execution",
-          "item": "sandbox-not-listed",
-          "open": "cinatra#6457",
-          "note": "A model step inside an optional step keeps its tool list; without the sandbox in it, the step has none although a person switched code execution on. Not read by a test."
+          "tests": [
+            {
+              "file": "src/app/api/llm-bridge/__tests__/execution-switched-off.test.ts",
+              "name": "an optional model step gets the sandbox on each road until execution is switched off"
+            }
+          ]
         },
         {
           "function": "publish-decision",
@@ -370,7 +361,7 @@
           "function": "context",
           "item": "text-of-the-item",
           "open": "cinatra#7126",
-          "note": "The declared list replaces the default toolbox of every model step (src/app/api/llm-bridge/route.ts, resolveMcpToolsForDeclaredIds). With or without cinatra-mcp in it, the step gets only the ids of the item a person picked: no tool of that server returns the item's text. A list written on the step itself (data.toolbox_ids) acts the same and is a next stage."
+          "note": "The declared list replaces the default toolbox of every model step (src/app/api/llm-bridge/route.ts, resolveMcpToolsForDeclaredIds). With or without cinatra-mcp in it, the step gets only the ids of the item a person picked: no tool of that server returns the item's text. For optional model steps the lifecycle test flags any toolbox other than cinatra-mcp and web_search."
         }
       ]
     },
