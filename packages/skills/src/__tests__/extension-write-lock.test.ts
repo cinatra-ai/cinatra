@@ -4,7 +4,10 @@ import { tmpdir } from "node:os";
 import { expect, it, vi } from "vitest";
 import * as guard from "@cinatra-ai/agents/extension-lifecycle-database-lock";
 import { cloneConfiguredGitHubSkillRepository, installSkillPackageFromGitHub } from "../github";
-import { deleteAgentSkillsForSlugs, syncInstalledSkillsToDatabase, uninstallSkillPackage, upsertSkill } from "../skills-store";
+import {
+  deleteAgentSkillsForSlugs, setSkillPackageInstalledBy, syncInstalledSkillsToDatabase, uninstallSkillPackage,
+  upsertSkill, writeSkillPackageAccessPolicy,
+} from "../skills-store";
 
 import { installedSkillPackages } from "../skill-packages";
 
@@ -16,7 +19,7 @@ vi.mock("../agent-skill-assignability", () => ({
 vi.mock("../skill-packages", async (original) => ({
   ...await original<typeof import("../skill-packages")>(),
   removeAllSkillPackageCoOwners: vi.fn(), removeAllSkillCoOwnersForPackage: vi.fn(),
-  removeAllPolymorphicSkillPermissionsForPackage: vi.fn(),
+  removeAllPolymorphicSkillPermissionsForPackage: vi.fn(), rebuildSkillsCatalog: vi.fn(),
 }));
 vi.mock("@cinatra-ai/extensions/permissions-store", () => ({ deleteExtensionPermissions: vi.fn() }));
 vi.mock("@/lib/background-jobs", () => ({ enqueueBackgroundJob: state.enqueue, BACKGROUND_JOB_NAMES: {} }));
@@ -57,7 +60,7 @@ it.each([
   ["sync", "marker directory", 7], ["sync", "sync marker", 8],
   ["scan", "catalog", 1], ["scan", "prefill job", 2],
   ["uninstall", "catalog", 1], ["uninstall", "directory", 2],
-  ["consent", "upload consent", 1],
+  ["consent", "upload consent", 1], ["access", "package access", 1], ["installer", "package installer", 1],
   ["github", "remove old checkout", 1], ["github", "create checkout", 2],
   ["github", "create tree", 3], ["github", "create blob parent", 4],
   ["github", "write blob", 5], ["github", "chmod", 6], ["github", "write marker", 7],
@@ -81,7 +84,7 @@ it.each([
       packageId: "example", name: "example", slug: "example", description: "example", repositoryPath: repo,
     } as never);
   }
-  if (source === "uninstall") {
+  if (source === "uninstall" || source === "access" || source === "installer") {
     await mkdir(repo, { recursive: true });
     state.replace({ skillPackages: [{
       id: "github:acme/example", packageId: "github:acme/example", isCustom: true, name: "example",
@@ -111,6 +114,8 @@ it.each([
       : source === "consent" ? (await import("../extension-handler")).createSkillExtensionHandler().uninstall(
         { packageName: "acme/example", version: "1.0.0", registryUrl: "" }, {} as never,
       )
+      : source === "access" ? writeSkillPackageAccessPolicy("github:acme/example", null)
+      : source === "installer" ? setSkillPackageInstalledBy("github:acme/example", "admin")
       : source === "delete" ? deleteAgentSkillsForSlugs(["example"])
       : upsertSkill({ type: "agent", packageName: "@acme/example", name: "example", content: "# Example", prefillText: "-" });
     await operation.catch((error) => expect(error).toBeInstanceOf(guard.ExtensionLockLost));

@@ -410,6 +410,7 @@ export async function syncLegacyCoOwnersFromCanonical(args: {
   const connectionString = getPostgresConnectionString();
   const schema = postgresSchema;
   const schemaQ = schema.replaceAll('"', '""');
+  await assertExtensionLifecycleLockHeld();
   runPostgresQueriesSync({
     connectionString,
     queries: [

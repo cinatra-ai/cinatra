@@ -301,7 +301,7 @@ if (job) {
       const saved = globalThis.__cinatraExecutionEnvironmentService;
       const drop = vi.fn(async () => 1);
       const packageName = "@x7108/environment";
-      let cut = false;
+      let cut: Promise<void> | undefined;
       service.registerExecutionEnvironmentService({
         state: "ready",
         getEnvironmentTeardownParticipant() { return drop; },
@@ -309,18 +309,18 @@ if (job) {
       });
       const check = guard.assertExtensionLifecycleLockHeld;
       const spy = vi.spyOn(guard, "assertExtensionLifecycleLockHeld").mockImplementation(async () => {
-        if (!cut) {
-          cut = true;
+        // The steps of a removal run side by side, so each of them waits for the cut.
+        await (cut ??= (async () => {
           const pid = await waitForLock(db, true);
           expect((await db.query("SELECT pg_terminate_backend($1, 3000) AS killed", [pid])).rows[0].killed).toBe(true);
-        }
+        })());
         await check();
       });
       try {
         await expect((await lock())(async () => action === "archive"
           ? hooks.fireExtensionDashboardLifecycle({ transition: "archive", packageName, organizationId: orgId, actorPrincipalId: "admin" })
           : hooks.fireExtensionDataTeardown(packageName))).rejects.toBeInstanceOf(guard.ExtensionLockLost);
-        expect(cut).toBe(true);
+        expect(cut).toBeDefined();
         expect(drop).not.toHaveBeenCalled();
       } finally {
         spy.mockRestore();
@@ -423,6 +423,8 @@ if (job) {
       ["version", "agent_versions", 1],
       ["force delete", "agent_versions", 1],
       ["install access", "extension_access_policy", 1],
+      ["copied owners", "skill_package_co_owners", 1],
+      ["agent access", "extension_access_policy", 1],
       ["ownership update", "agent_templates", 1],
       ["permissions", "extension_co_owners", 1],
       ["delete template", "agent_templates", 2],
@@ -445,11 +447,20 @@ if (job) {
       const packageName = "@x7108/" + randomUUID();
       const scope = { packageName, orgId };
       let run: () => Promise<unknown>;
+      let activate: { mock: { calls: unknown[] } } | undefined;
       if (write === "install access") {
         const { writeExtensionInstallAccessAtomic } = await import("@cinatra-ai/extensions/permissions-store");
         run = () => writeExtensionInstallAccessAtomic({
-          resourceKind: "agent_template", resourceId: packageName, installedByUserId: "admin",
+          resourceKind: "artifact" as never, resourceId: packageName, installedByUserId: "admin",
           policy: {} as never, coOwners: [],
+        });
+      } else if (write === "copied owners") {
+        const { syncLegacyCoOwnersFromCanonical } = await import("@cinatra-ai/extensions/permissions-store");
+        await db.query(`INSERT INTO "${schema}".extension_co_owners (resource_kind, resource_id, user_id, granted_by)
+          VALUES ('skill_package', $1, 'user', 'admin')`, [packageName]);
+        run = () => syncLegacyCoOwnersFromCanonical({
+          resourceKind: "skill_package", resourceId: packageName,
+          legacyTable: "skill_package_co_owners", legacyIdColumn: "package_id",
         });
       } else if (write === "package assignments") {
         const { deleteAssignedSkillsForSkillIds } = await import("@/lib/agent-assigned-skills-store");
@@ -508,9 +519,15 @@ if (job) {
       } else if (table === "artifact_type_claims" || table === "installed_extension" || table === "extension_lifecycle_audit") {
         const ref = write === "install" ? await publish(packageName) : await install(packageName);
         if (write === "restore" || write === "reactivate claims" || write === "compensate claims") await registry.archive("artifact", ref, actor);
-        if (write === "compensate claims") {
-          vi.spyOn(await import("@/lib/objects/artifact-claim-install-anchor"), "runInstallAnchorClaimActivation")
-            .mockReturnValueOnce({ outcome: "failed", reason: "test", conflict: false });
+        if (write === "restore" || write === "compensate claims" || write === "reactivate claims") {
+          // This package declares no object type, so the store has no claims to bring back.
+          const anchor = await import("@/lib/objects/artifact-claim-install-anchor");
+          vi.spyOn(await import("@/lib/extension-artifact-bridge-rescan"), "rescanArtifactBridgeFromStore")
+            .mockResolvedValue({ registered: [packageName], registeredRecords: [{ packageName, storeDir: work }], skippedNotActive: [] });
+          vi.spyOn(anchor, "readInstallAnchorManifestClaims").mockResolvedValue([]);
+          activate = vi.spyOn(anchor, "runInstallAnchorClaimActivation").mockReturnValue(write === "restore"
+            ? { outcome: "activated", replayedOperationIds: [] } as never
+            : { outcome: "failed", reason: "test", conflict: false });
         }
         const [row] = await rows(packageName);
         const opts = { actor: { source: "ui" }, reason: "lock test" };
@@ -541,6 +558,7 @@ if (job) {
         }
         run = write.startsWith("create") ? () => agents.createAgentTemplate(template)
           : write === "force delete" ? async () => (await import("@cinatra-ai/agents")).removeReferencingRunRows(id)
+          : write === "agent access" ? () => agents.writeAgentTemplateAccessPolicy(id, {} as never, schema)
           : write === "ownership update" ? () => agents.updateAgentTemplate(id, { ownerLevel: "user", ownerId: "other" })
           : write.startsWith("update") ? () => agents.updateAgentTemplate(id, { name: "changed" })
           : write.startsWith("purge") ? () => agents.purgeAgentTemplateAtomic(packageName)
@@ -548,7 +566,10 @@ if (job) {
           : () => agents.deleteAgentTemplate(id);
       }
 
-      const snapshot = async () => (await db.query(`SELECT to_jsonb(t) AS value FROM "${schema}"."${table}" t ORDER BY 1`)).rows;
+      // The three run at the same time, so each row looks at its own key.
+      const prefix = { settings: "ext", secrets: "ext-secret", fixtures: "ext-fixture-prov" }[write as string];
+      const snapshot = async () => (await db.query(`SELECT to_jsonb(t) AS value FROM "${schema}"."${table}" t ORDER BY 1`)).rows
+        .filter((row) => !prefix || String(row.value.key).startsWith(`connector_config:${prefix}:${packageName}`));
       let before: unknown;
       const check = guard.assertExtensionLifecycleLockHeld;
       const insert = lifecycle.installExtensionManifest;
@@ -571,6 +592,7 @@ if (job) {
       try {
         await expect((await lock())(run)).rejects.toBeInstanceOf(guard.ExtensionLockLost);
         expect(calls).toBeGreaterThanOrEqual(boundary);
+        if (write === "reactivate claims") expect(activate!.mock.calls).toEqual([]);
         expect(await snapshot()).toEqual(before);
       } finally {
         spy.mockRestore();

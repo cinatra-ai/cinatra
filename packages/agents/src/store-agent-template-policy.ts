@@ -1,5 +1,6 @@
 import { eq, sql } from "drizzle-orm";
 import { db } from "./db";
+import { assertExtensionLifecycleLockHeld } from "./extension-lifecycle-database-lock";
 import { agentTemplates } from "./schema";
 import type { AgentAuthPolicy } from "./auth-policy";
 
@@ -19,6 +20,7 @@ export async function writeAgentTemplateAccessPolicy(
       .where(eq(agentTemplates.id, id)).for("update");
     if (!locked.length) throw new Error(`Agent template ${id} is missing`);
 
+    await assertExtensionLifecycleLockHeld();
     const saved = await tx.execute(sql`
       INSERT INTO ${namespace}.extension_access_policy AS current_policy
         (resource_kind, resource_id, policy, installed_by_user_id, updated_at)

@@ -2551,6 +2551,7 @@ export async function writeSkillPackageAccessPolicy(
   };
   const next = [...catalog.skillPackages];
   next[idx] = updated;
+  await assertExtensionLifecycleLockHeld();
   replaceSkillCatalogInDatabase({
     skillPackages: next,
     skills: catalog.skills,
@@ -2581,6 +2582,7 @@ export async function setSkillPackageInstalledBy(
   };
   const next = [...catalog.skillPackages];
   next[idx] = updated;
+  await assertExtensionLifecycleLockHeld();
   replaceSkillCatalogInDatabase({
     skillPackages: next,
     skills: catalog.skills,
