@@ -9,17 +9,19 @@ import { cn } from "@/lib/utils";
  * (`@/lib/cinatra-brand`, which re-exports packages/design/src/brand/logo.ts).
  *
  * The lockup rule (baked into CINATRA_LOCKUP, not re-derived here):
- *   - C = the cap height of the wordmark. Everything is keyed to it.
- *   - The mark is 1.37 C high and centred on the C.
- *   - The gap from the mark to the wordmark is 0.328 of the mark height.
+ *   - The box of the mark and the box of the wordmark have the same height H.
+ *   - The gap between the two boxes is 0.328 H. The box of the wordmark has a
+ *     clear space around its letters, so from ink to ink the gap is 0.439 H.
+ *   - C = the cap height of the wordmark = 0.772 H (the mark is 1.295 C high).
  *
  * Ink only: mark and wordmark fill with currentColor, one colour. The default
  * tone is the text colour (`text-foreground`); no theme and no mode gives the
  * logo a brand colour.
  *
- * `size` (default 28) keeps its historical meaning: the wordmark font-size
- * equivalent in CSS px. The rendered cap height is CAP_PER_EM × size, so
- * existing call sites keep their wordmark at about the same visual size.
+ * `size` (default 29.6) is the font size in CSS px that the wordmark would
+ * have as text. The rendered cap height is CAP_PER_EM × size, and the mark is
+ * 0.888 × size high: 29.6 draws a mark of 26.3px (the sidebar), 31.7 one of
+ * 28.2px (the sign-in page, the setup).
  */
 
 export type BrandMarkProps = {
@@ -35,11 +37,10 @@ const TONE_CLASS = {
 } as const satisfies Record<NonNullable<BrandMarkProps["tone"]>, string>;
 
 // Cap height per em that maps the `size` prop (a font-size in px) to the
-// lockup's C unit. The value is the one the earlier lockup used, so a call
-// site keeps the cap height it had.
+// lockup's C unit.
 const CAP_PER_EM = 0.686;
 
-export function BrandMark({ tone = "ink", size = 28, className, ariaLabel = "Cinatra" }: BrandMarkProps) {
+export function BrandMark({ tone = "ink", size = 29.6, className, ariaLabel = "Cinatra" }: BrandMarkProps) {
   // C (cap height) in CSS px for this `size`; the rendered box follows the
   // lockup's fixed proportions.
   const capPx = CAP_PER_EM * size;

@@ -91,7 +91,7 @@ export async function PermissionsAuthPage({
           {/* The branding slot (cinatra#4730): the operator's mark and the fixed
               "built with Cinatra" line on the sign-in page when the slot is filled. */}
           <BrandingSlot size={30} className="items-center">
-            <BrandMark size={30} />
+            <BrandMark size={31.7} />
           </BrandingSlot>
         </div>
         {showBootstrapRegistration ? (
