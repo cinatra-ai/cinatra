@@ -328,11 +328,42 @@ describe("cinatra#4893: the card, Allow and the outward call give the same answe
       expect(await call(item)).toBe("sent");
       h.tables.delete("artifact_review_action_consumptions");
     }
-    store.reviews = [store.reviews[0]!, review(POST)];
-    expect(await card()).toBeNull();
-    expect(await allow()).toMatchObject({ ok: false, code: PUBLISH_DECISION_ITEMS_NOT_SHOWN });
-    for (const item of items) expect(await call(item)).toBe("action_bound_item_not_drawn");
+    // Refused when nobody approved the outside item here, and when nobody reviewed the item this run made.
+    for (const reviews of [[store.reviews[0]!, review(POST)], [review(POST), review(PICTURE)]]) {
+      store.reviews = reviews;
+      expect(await card()).toBeNull();
+      expect(await allow()).toMatchObject({ ok: false, code: PUBLISH_DECISION_ITEMS_NOT_SHOWN });
+      for (const item of items) expect(await call(item)).toBe("action_bound_item_not_drawn");
+    }
   });
+
+  const outside = [PICTURE, { artifactId: "photo", representationRevisionId: "photo-1" }];
+  const unreviewed = [{ artifactId: "text", representationRevisionId: "text-1" }, { artifactId: "note", representationRevisionId: "note-1" }];
+  it.each(["own_review", "earlier_reviews"].flatMap((basis) => [1, 2].flatMap((approvedCount) => [1, 2].flatMap((madeCount) =>
+    [true, false].map((approvedFirst) => ({ basis, approvedCount, madeCount, approvedFirst }))))))(
+    "refuses $approvedCount approved beside $madeCount unreviewed, approved first $approvedFirst, on $basis",
+    async ({ basis, approvedCount, madeCount, approvedFirst }) => {
+      const good = outside.slice(0, approvedCount), open = unreviewed.slice(0, madeCount);
+      const items = approvedFirst ? [...good, ...open] : [...open, ...good];
+      h.made = open.map((t) => ({ id: t.representationRevisionId, artifactId: t.artifactId }));
+      store.readable = new Set(items.map((t) => `user-a/${t.artifactId}`));
+      const own = basis === "own_review";
+      store.reviews = good.map((t) => review(t, own ? {} : { runId: "run-0" }));
+      const surfacedValues = { title: "Hello", picture: items };
+      decisions.readOpenDecisionForRun.mockResolvedValue(decision({ surfacedValues }));
+      decisions.readLatestDecisionForRun.mockResolvedValue(decision({ surfacedValues }));
+      expect(await card()).toBeNull();
+      expect(await allow()).toMatchObject({ ok: false });
+      storeReleased({ releaseBasis: basis });
+      h.tables.get("agent_run_publish_decisions")![0]!.surfacedValues = JSON.stringify(surfacedValues);
+      for (const item of items) {
+        expect(await call(item, { perItem: true, contentFromRevision: true })).toBe("action_bound_item_not_drawn");
+      }
+      // The same card goes out once a person approved the open items too.
+      store.reviews.push(...open.map((t) => review(t, own ? {} : { runId: "run-0" })));
+      expect((await card())?.targets).toEqual(items);
+      for (const item of items) expect(await call(item, { perItem: true, contentFromRevision: true })).toBe("sent");
+    });
 
   const fillPinned = () => readBoundRunActionValues({
     orgId: "org-1", runId: "run-1", authority: { orgId: "org-1" },

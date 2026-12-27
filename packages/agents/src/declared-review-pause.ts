@@ -279,7 +279,9 @@ function itemReviewSeam(): ItemReviewReads {
 /** Every exact revision needs a person's approval and no open or adverse review in the organization.
  *  Only another run can supply an earlier approval. Own reviews must cover every item. */
 export async function itemsReviewedElsewhere(input: {
-  runId: string; orgId: string; executor?: unknown; items: CardItems; targets?: ArtifactReviewTarget[]; ownReviews?: ReviewOfRun[];
+  runId: string; orgId: string; executor?: unknown; items: CardItems; ownReviews?: ReviewOfRun[];
+  /** Judge only these items of the card. The others must have been approved in `attempt`, a carried approval included. */
+  part?: { targets: ArtifactReviewTarget[]; attempt: ReviewOfRun[] };
 }): Promise<ArtifactReviewTarget[] | null> {
   const { runId, orgId, executor, items, ownReviews } = input;
   let card: Awaited<ReturnType<CardItems["card"]>>;
@@ -290,10 +292,17 @@ export async function itemsReviewedElsewhere(input: {
   }
   const onCard = card ? targetsOnCard(card.declared, card.surfacedValues) : null;
   if (!onCard) return null;
-  const targets = input.targets ?? onCard;
-  if (input.targets) {
-    const keys = new Set(onCard.map(reviewTargetKey));
-    if (!targets.length || !targets.every((target) => keys.has(reviewTargetKey(target)))) return null;
+  const { part } = input;
+  const targets = part?.targets ?? onCard;
+  if (part) {
+    const cardKeys = new Set(onCard.map(reviewTargetKey));
+    if (!targets.length || !targets.every((target) => cardKeys.has(reviewTargetKey(target)))) return null;
+    const settled = new Set(targets.map(reviewTargetKey));
+    for (const review of part.attempt) {
+      if (review.orgId !== orgId || !personApproved(review)) continue;
+      for (const target of review.targets ?? []) settled.add(reviewTargetKey(target));
+    }
+    if (!onCard.every((target) => settled.has(reviewTargetKey(target)))) return null;
   }
   if (ownReviews && !approvedInThisAttempt(ownReviews, orgId, targets)) return null;
   const seam = itemReviewSeam();
@@ -346,7 +355,9 @@ export async function cardItemsAdmittedByEarlierReviews(input: {
     if (own && !approved) return null;
     // Reproduction can settle the fence, but cannot supply this attempt's approval.
     const ownReviews = own ? reviews.filter((g) => g.runGeneration === generation) : undefined;
-    return await itemsReviewedElsewhere({ runId, orgId, executor, items, ownReviews, targets: input.targets });
+    // Earlier approvals must cover the whole card. Only beside this attempt's own reviews is a part of it judged.
+    const part = own && input.targets ? { targets: input.targets, attempt: attemptReviews(reviews, generation) } : undefined;
+    return await itemsReviewedElsewhere({ runId, orgId, executor, items, ownReviews, part });
   } catch {
     return null;
   }
