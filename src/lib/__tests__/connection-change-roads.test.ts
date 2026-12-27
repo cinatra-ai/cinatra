@@ -1,0 +1,280 @@
+// cinatra#5317 — EVERY ROAD that creates, replaces, re-points or deletes a
+// connection passes one ownership decision before the connection gateway is
+// called. The list below walks the roads; a road added without the decision
+// reaches the gateway in the refused cases and fails here. A member the
+// gateway's contract gains without an ownership rule does not compile
+// (GATEWAY_MEMBER_RULES in src/lib/extension-capabilities-registry.ts), and one
+// outside the contract is refused at the call (the last test).
+//
+// The gateway is an OAuth provider double that records every member that would
+// change a connection. Three cases, all with made-up connection keys:
+//   - one owner: the road reaches the gateway (so the walk proves the road is real);
+//   - the owner archived, another connector the only declarer now: the saved
+//     connection is recorded for the archived one, so it stays as it is;
+//   - two declarers: the key has no owner.
+// In the two refused cases the gateway is never called and nothing is stored.
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const ME = "user-me";
+const ORG = "org-1";
+const SAVED = "c-1";
+
+type Row = Record<string, unknown> & { packageName: string };
+const world = vi.hoisted(() => ({
+  installed: [] as Record<string, unknown>[],
+  identities: [] as Record<string, unknown>[],
+  saved: {} as Record<string, { connectionId: string; providerConfigKey: string; scope?: "app" | "user"; userId?: string }[]>,
+  gatewayCalls: [] as string[],
+  softDeleted: [] as string[],
+  settingsWritten: 0,
+}));
+
+// Two made-up packages stand in for packages compiled into the host: they are
+// keys of the generated manifest, which is what the host reads as compiled in.
+const COMPILED_IN_NAMES = vi.hoisted(() => ["@example/compiled-a", "@example/compiled-b"] as const);
+vi.mock("@/lib/generated/extensions.server", async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>();
+  return {
+    ...actual,
+    STATIC_EXTENSION_MANIFEST: {
+      ...(actual.STATIC_EXTENSION_MANIFEST as Record<string, unknown>),
+      ...Object.fromEntries(COMPILED_IN_NAMES.map((packageName) => [packageName, { packageName, kind: "connector" }])),
+    },
+  };
+});
+vi.mock("server-only", () => ({}));
+vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
+  listInstalledExtensions: async () => world.installed,
+  readInstalledExtensionsByPackageName: async (name: string) =>
+    world.installed.filter((r) => r.packageName === name),
+}));
+vi.mock("@cinatra-ai/extensions/connection-identity-store", () => ({
+  readNangoConnectionByNaturalKey: async (connectorKey: string, connectionId: string) =>
+    world.identities.find((r) => r.connectorKey === connectorKey && r.connectionId === connectionId) ?? null,
+  insertNangoConnection: async (row: Record<string, unknown>) => ({ id: "identity-new", ...row, created: true }),
+  softDeleteNangoConnection: async (id: string) => {
+    world.softDeleted.push(id);
+  },
+}));
+vi.mock("@cinatra-ai/extensions/permissions-store", () => ({
+  seedExtensionAccessPolicyIfAbsent: async () => true,
+  readExtensionAccessPolicy: async () => null,
+  readExtensionCoOwners: async () => [],
+  readExtensionInstalledBy: async () => null,
+}));
+vi.mock("@/lib/auth-session", () => ({
+  getAuthSession: async () => ({
+    user: { id: ME, name: "Me", email: "me@example.test" },
+    session: { activeOrganizationId: ORG },
+  }),
+  isPlatformAdmin: () => true,
+  resolveOrgRoleForSession: async () => "org_admin",
+}));
+// The disconnect road's own settings write; the module is the package's barrel.
+vi.mock("../../../packages/google-oauth-connection/src/index", () => ({
+  writeStoredGoogleOAuthSettings: () => {
+    world.settingsWritten += 1;
+  },
+  clearGoogleOAuthNangoSyncMarker: () => {
+    world.settingsWritten += 1;
+  },
+}));
+
+import { NANGO_SYSTEM_CAPABILITY } from "@cinatra-ai/sdk-extensions/internal";
+import {
+  __resetCapabilityRegistry,
+  registerCapabilityProvider,
+  resolveCapabilityProviders,
+} from "@/lib/extension-capabilities-registry";
+import * as gateway from "@/lib/nango-system";
+import { ConnectionKeyOwnershipError, revokeConnection } from "@/lib/connection-identity-seam";
+import { clearUserGoogleOAuthConnection } from "@cinatra-ai/google-oauth-connection/disconnect";
+import { createExtensionHostContext } from "@/lib/extension-host-context";
+import { POST as connectSession } from "@/app/api/nango/connect/session/route";
+import { POST as saveConnection } from "@/app/api/nango/connections/save/route";
+import { POST as webhook } from "@/app/api/nango/webhook/route";
+
+const PROVIDER = { chat: "made-up-chat", googleOAuth: "made-up-google" } as const;
+
+/** The OAuth provider double: answers reads, records every member that would change a connection. */
+function oauthProviderDouble() {
+  const records = (member: string, answer: unknown = undefined) =>
+    async (..._args: unknown[]) => {
+      world.gatewayCalls.push(member);
+      return answer;
+    };
+  return {
+    isNangoConfigured: () => true,
+    getNangoStatus: () => ({ status: "connected" as const, detail: "" }),
+    getNangoSettings: () => ({}),
+    getNangoOAuthCallbackUrl: () => "https://example.test/oauth/callback",
+    providerConfigKeys: PROVIDER,
+    connectionIds: {},
+    connectorDefinitions: { chat: { key: "chat", multiple: false }, googleOAuth: { key: "googleOAuth", multiple: false } },
+    listSavedNangoConnections: (key: string, opts?: { scope?: string; userId?: string }) =>
+      (world.saved[key] ?? []).filter((c) => !opts?.scope || ((c.scope ?? "app") === opts.scope && (opts.scope !== "user" || c.userId === opts.userId))),
+    getPrimarySavedNangoConnection: (key: string, opts?: { scope?: string; userId?: string }) =>
+      (world.saved[key] ?? []).find((c) => !opts?.scope || (c.scope ?? "app") === opts.scope) ?? null,
+    saveNangoConnectionRecord: records("saveNangoConnectionRecord"),
+    removeNangoConnectionRecord: records("removeNangoConnectionRecord"),
+    clearNangoConnectionRecords: records("clearNangoConnectionRecords"),
+    importNangoConnection: records("importNangoConnection"),
+    deleteNangoConnection: records("deleteNangoConnection"),
+    deleteNangoConnectionStrict: records("deleteNangoConnectionStrict"),
+    createNangoConnectSession: records("createNangoConnectSession", "session-token"),
+    handleNangoConnectSessionRequest: records("handleNangoConnectSessionRequest", { body: { sessionToken: "t" } }),
+    handleNangoConnectionSaveRequest: records("handleNangoConnectionSaveRequest", { body: { success: true } }),
+    handleNangoWebhookRequest: records("handleNangoWebhookRequest", { body: { ok: true } }),
+  };
+}
+
+const connector = (packageName: string, status = "active"): Row => ({
+  id: `row-${packageName}`,
+  packageName,
+  kind: "connector",
+  status,
+  version: "1.0.0",
+  ownerLevel: "platform",
+  organizationId: null,
+  isDefault: true,
+  connectorConnectionDeclaration: { connectionKeys: ["chat", "googleOAuth"] },
+});
+
+type Case = "one owner" | "owner archived" | "two declarers";
+/** Sets the installed connectors for a case; `first` saved the connection. */
+function arrange(which: Case, first: string, second: string) {
+  world.installed =
+    which === "one owner"
+      ? [connector(first)]
+      : which === "owner archived"
+        ? [connector(first, "archived"), connector(second)]
+        : [connector(first), connector(second)];
+  world.identities = (["chat", "googleOAuth"] as const).map((key) => ({
+    id: `identity-${key}`,
+    organizationId: ORG,
+    connectorPackageId: first,
+    connectorKey: key,
+    connectionId: SAVED,
+    ownerUserId: ME,
+  }));
+  world.saved = {
+    chat: [{ connectionId: SAVED, providerConfigKey: PROVIDER.chat, scope: "user", userId: ME }],
+    googleOAuth: [{ connectionId: SAVED, providerConfigKey: PROVIDER.googleOAuth, scope: "user", userId: ME }],
+  };
+}
+
+const post = (body: Record<string, unknown>) =>
+  new Request("http://localhost/api", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+/** A road's answer: refused (an ownership refusal, or the HTTP refusal of a route) or passed. */
+async function outcome(run: () => Promise<unknown>): Promise<"refused" | "passed"> {
+  try {
+    const result = await run();
+    if (result instanceof Response) return result.status === 409 || result.status === 401 ? "refused" : "passed";
+    return "passed";
+  } catch (err) {
+    if (err instanceof ConnectionKeyOwnershipError) return "refused";
+    throw err;
+  }
+}
+
+// Made-up connectors. The connector-port roads need packages compiled into the
+// host (the port hands the gateway to those only): two made-up packages are
+// entered into the generated manifest above for that, with made-up declarations.
+const MADE_UP = ["@made-up/chat-connector", "@other-vendor/chat-connector"] as const;
+const COMPILED_IN = COMPILED_IN_NAMES;
+
+type Road = { name: string; connectors: readonly [string, string]; run: (caller: string) => Promise<unknown> };
+const ROADS: Road[] = [
+  { name: "connect session route: reconnect", connectors: MADE_UP, run: () => connectSession(post({ connectorKey: "chat", reconnectConnectionId: SAVED, scope: "user" })) },
+  { name: "connect session route: a new connection that replaces the saved one", connectors: MADE_UP, run: () => connectSession(post({ connectorKey: "chat", scope: "user" })) },
+  { name: "save route", connectors: MADE_UP, run: () => saveConnection(post({ connectorKey: "chat", providerConfigKey: PROVIDER.chat, connectionId: SAVED, scope: "user" })) },
+  { name: "provider callback (webhook)", connectors: MADE_UP, run: () => webhook(post({ type: "auth", success: true, providerConfigKey: PROVIDER.chat, connectionId: SAVED })) },
+  { name: "delete (revokeConnection)", connectors: MADE_UP, run: () => revokeConnection({ connectorKey: "chat", connectionId: SAVED, providerConfigKey: PROVIDER.chat }) },
+  { name: "Google OAuth disconnect", connectors: MADE_UP, run: () => clearUserGoogleOAuthConnection(ME) },
+  { name: "host: save a connection record", connectors: MADE_UP, run: () => gateway.saveNangoConnectionRecord("chat", { connectionId: SAVED, providerConfigKey: PROVIDER.chat, scope: "user", userId: ME }) },
+  { name: "host: import a credential", connectors: MADE_UP, run: () => gateway.importNangoConnection({ connectorKey: "chat", providerConfigKey: PROVIDER.chat, connectionId: SAVED, credentials: { type: "API_KEY", apiKey: "k" } }) },
+  { name: "host: delete a credential", connectors: MADE_UP, run: () => gateway.deleteNangoConnection(PROVIDER.chat, SAVED) },
+  { name: "host: delete a credential strictly", connectors: MADE_UP, run: () => gateway.deleteNangoConnectionStrict(PROVIDER.chat, SAVED) },
+  { name: "host: remove a connection record", connectors: MADE_UP, run: () => gateway.removeNangoConnectionRecord("chat", SAVED) },
+  { name: "host: clear the connection records", connectors: MADE_UP, run: () => gateway.clearNangoConnectionRecords("chat") },
+  { name: "host: open a connect session", connectors: MADE_UP, run: () => gateway.createNangoConnectSession({ connectorKey: "chat", reconnectConnectionId: SAVED, scope: "user", userId: ME }) },
+  { name: "dev setup hook and background job (the registry's surface)", connectors: MADE_UP, run: async () => {
+    const surface = resolveCapabilityProviders(NANGO_SYSTEM_CAPABILITY)[0].impl as unknown as ReturnType<typeof oauthProviderDouble>;
+    return surface.deleteNangoConnection(PROVIDER.chat, SAVED);
+  } },
+  { name: "connector setup page and server action (the connector's port)", connectors: COMPILED_IN, run: async (caller) => {
+    const ctx = createExtensionHostContext(caller, ["capabilities"], {}, { imageCode: true });
+    const surface = ctx.capabilities.resolveProviders(NANGO_SYSTEM_CAPABILITY)[0].impl as unknown as ReturnType<typeof oauthProviderDouble>;
+    return surface.deleteNangoConnection(PROVIDER.chat, SAVED);
+  } },
+  { name: "connector: connect session through ctx.nango", connectors: COMPILED_IN, run: async (caller) => {
+    const ctx = createExtensionHostContext(caller, ["nango"]);
+    return ctx.nango.ensureConnectSession({ connectorKey: "chat", reconnectConnectionId: SAVED });
+  } },
+];
+
+beforeEach(() => {
+  __resetCapabilityRegistry();
+  registerCapabilityProvider(NANGO_SYSTEM_CAPABILITY, { packageName: "@made-up/connection-gateway", impl: oauthProviderDouble() });
+  world.gatewayCalls = [];
+  world.softDeleted = [];
+  world.settingsWritten = 0;
+});
+
+describe.each(ROADS)("$name", ({ connectors, run }) => {
+  const [first, second] = connectors;
+
+  it("reaches the gateway while one connector owns the key", async () => {
+    arrange("one owner", first, second);
+    expect(await outcome(() => run(first))).toBe("passed");
+    expect(world.gatewayCalls.length + world.softDeleted.length).toBeGreaterThan(0);
+  });
+
+  it("leaves the connection of an archived owner as it is", async () => {
+    arrange("owner archived", first, second);
+    // The connector that owns the key now acts; for a host road the caller does not count.
+    expect(await outcome(() => run(second))).toBe("refused");
+    expect(world.gatewayCalls).toEqual([]);
+    expect(world.softDeleted).toEqual([]);
+    expect(world.settingsWritten).toBe(0);
+  });
+
+  it("refuses a key two installed connectors declare", async () => {
+    arrange("two declarers", first, second);
+    expect(await outcome(() => run(first))).toBe("refused");
+    expect(world.gatewayCalls).toEqual([]);
+    expect(world.softDeleted).toEqual([]);
+    expect(world.settingsWritten).toBe(0);
+  });
+});
+
+describe("the gateway's surface", () => {
+  it("a connector never changes a connection under a key it does not own", async () => {
+    arrange("one owner", COMPILED_IN[0], COMPILED_IN[1]);
+    const ctx = createExtensionHostContext(COMPILED_IN[1], ["capabilities"], {}, { imageCode: true });
+    const surface = ctx.capabilities.resolveProviders(NANGO_SYSTEM_CAPABILITY)[0].impl as unknown as ReturnType<typeof oauthProviderDouble>;
+    expect(await outcome(() => surface.saveNangoConnectionRecord("chat", { connectionId: "c-2", providerConfigKey: PROVIDER.chat }))).toBe("refused");
+    expect(world.gatewayCalls).toEqual([]);
+  });
+
+  it("refuses a member it has no ownership rule for", async () => {
+    __resetCapabilityRegistry();
+    registerCapabilityProvider(NANGO_SYSTEM_CAPABILITY, {
+      packageName: "@made-up/connection-gateway",
+      impl: { ...oauthProviderDouble(), replaceEveryConnection: async () => world.gatewayCalls.push("replaceEveryConnection") },
+    });
+    const surface = resolveCapabilityProviders(NANGO_SYSTEM_CAPABILITY)[0].impl as unknown as { replaceEveryConnection: () => unknown };
+    expect(() => surface.replaceEveryConnection()).toThrow(/has no ownership rule/);
+    expect(world.gatewayCalls).toEqual([]);
+  });
+
+  it("an external MCP server's credential keeps today's rule", async () => {
+    arrange("two declarers", MADE_UP[0], MADE_UP[1]);
+    await gateway.importNangoConnection({ providerConfigKey: "made-up-external-mcp", connectionId: "external-mcp-1", credentials: { type: "API_KEY", apiKey: "k" } });
+    expect(world.gatewayCalls).toEqual(["importNangoConnection"]);
+  });
+});

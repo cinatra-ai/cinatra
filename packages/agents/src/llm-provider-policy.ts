@@ -414,18 +414,18 @@ export const ALLOWED_MODEL_IDS: Readonly<Record<LlmProvider, readonly string[]>>
 });
 
 // ---------------------------------------------------------------------------
-// Default OpenAI model for a connection without a saved `defaultModel`. Shared
-// by every default source — the /setup/model and /configuration/llm default-model
-// pickers plus src/lib/openai-connection-store.ts — so the fallbacks cannot
-// drift apart. A saved, still-selectable `connection.defaultModel` always wins
-// over this fallback.
-//
-// cinatra#5115: a module-load constant, kept as the literal the deleted
-// hand-written catalog carried for the openai declaration's `models.default`
-// (unchanged value). Its move to the activated declaration is a later change.
+// The default model a provider's connector declares (cinatra#5115), read at USE
+// time from its ACTIVATED declaration (`models.default`). Core keeps no default
+// model id of its own: a connection with no saved `defaultModel` stores none,
+// the connector applies its own default when it serves a call, and a surface
+// that must show or pass a model before that (the default-model picker, the
+// agent-creation dispatch) reads this. `undefined` when the provider has no
+// activated declaration (its connector is not active).
 // ---------------------------------------------------------------------------
 
-export const DEFAULT_OPENAI_MODEL_ID = "gpt-5.5";
+export function defaultModelIdFor(provider: string): string | undefined {
+  return findActivatedLlmProviderDeclaration(provider)?.models.default;
+}
 
 // ---------------------------------------------------------------------------
 // Reusable Zod schema for the optional `metadata.cinatra.llm` block. The same

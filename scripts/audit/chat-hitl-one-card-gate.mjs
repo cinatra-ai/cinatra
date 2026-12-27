@@ -204,8 +204,8 @@
  * kind the head no longer carries pass: the ratchet legitimately grows when a
  * card is mounted on a host, and a retired kind leaves the declared set, which
  * the binding test watches. A base that cannot be read, or whose copy is not a
- * host parity record, fails closed. STATED LIMITS: a run with no pull request
- * base (a push, a merge group, a local run) is not compared; and an edit that
+ * host parity record, fails closed. STATED LIMITS: a run with no base (a
+ * push, a local run) is not compared; and an edit that
  * changes the TypeScript and the recorded copy apart is the binding test's
  * catch, not this one's. The comparison prints only when it fails.
  *

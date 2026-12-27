@@ -11,7 +11,11 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import { cleanup, render } from "@testing-library/react";
 
 vi.mock("@/lib/auth-session", () => ({ requireAdminSession: async () => undefined }));
-vi.mock("@/lib/marketplace-credentials", () => ({ resolveMarketplaceAdminToken: () => "stub-admin" }));
+vi.mock("@/lib/marketplace-credentials", () => ({
+  resolveMarketplaceAdminToken: () => "stub-admin",
+  resolveConsumerOrVendorMarketplaceTokenOrUndefined: () => process.env.MARKETPLACE_INSTANCE_TOKEN,
+}));
+vi.mock("@/lib/instance-identity-store", () => ({ readInstanceIdentity: () => null }));
 vi.mock("@/components/layout/main", () => ({ Main: ({ children }: { children: ReactNode }) => <main>{children}</main> }));
 vi.mock("@/components/page-header", () => ({ PageHeader: ({ title }: { title: string }) => <h1>{title}</h1> }));
 vi.mock("@/components/page-content", () => ({ PageContent: ({ children }: { children: ReactNode }) => <div>{children}</div> }));

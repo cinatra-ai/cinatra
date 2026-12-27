@@ -76,7 +76,7 @@ async function resolveCards(seeds: SeededConnectorCard[]): Promise<ConnectorCard
       return {
         slug: seed.slug,
         name: seed.displayName,
-        logo: null,
+        logo: seed.logo ?? null,
         connected: readiness.connected,
         connectedLabel: readiness.connectedLabel,
         href: `/design-fixtures/conformance/seeded#${seed.slug}`,

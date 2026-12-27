@@ -59,7 +59,7 @@ vi.mock("@cinatra-ai/agents/lifecycle-repair-dispatch-store", () => ({
 const { POST } = await import("../route");
 
 const ORG = "org-3080";
-const PACKAGE = "@cinatra-ai/blog-draft-writer-agent";
+const PACKAGE = "@example/draft-writer-agent";
 const SLOT = "draftContext";
 const PRODUCING_RUN = "producing-run-3080";
 const TOKEN = "ContextAllocationTokenV1.resolve-3080";

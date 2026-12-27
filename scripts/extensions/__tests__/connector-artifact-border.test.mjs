@@ -18,8 +18,11 @@ import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import ts from "typescript";
 import { runConformanceGate, checkConnectorArtifactBorder, checkConnectorManifestBorder } from "../conformance-gate.mjs";
-import { loadLiveRules, CONNECTOR_OBJECT_WRITE_FLOOR } from "../lib/conformance-rules.mjs";
+import * as ruleLib from "../lib/conformance-rules.mjs";
+
+const { loadLiveRules, CONNECTOR_OBJECT_WRITE_FLOOR } = ruleLib;
 
 // A README that meets the README contract (rule readme.section-contract, cinatra#3828).
 const FIXTURE_README =
@@ -403,7 +406,6 @@ describe("class 4 — a connector that requests a host port whose calls write ar
   it("U-h: a connector that requests the objects port fails border.connector-requests-artifact-writing-port", () => {
     const r = gate(connector({ cinatra: { requestedHostPorts: ["authSession", "objects", "capabilities"] }, register: OBJECTS_REGISTER }));
     expect(r.infra).toBe(false);
-    // red-first-expect: expected true to be false
     expect(r.conform).toBe(false);
     const hit = r.blocking.filter((f) => f.rule === "border.connector-requests-artifact-writing-port");
     expect(hit.map((f) => f.file)).toEqual(["package.json"]);
@@ -476,7 +478,6 @@ describe("class 5 — a connector that writes an object through the objects prov
   it("U-o: the old LinkedIn draft writer fails, in the file that writes", () => {
     const r = gate(connector({ register: DRAFT_REGISTER, extra: { "src/integration/post-draft-writer-core.ts": DRAFT_WRITER } }));
     expect(r.infra).toBe(false);
-    // red-first-expect: expected true to be false
     expect(r.conform).toBe(false);
     expect(writes(r).map((f) => f.file)).toEqual(["src/integration/post-draft-writer-core.ts"]);
     expect(writes(r)[0].detail).toContain("saveObject at line 3");
@@ -496,7 +497,6 @@ describe("class 5 — a connector that writes an object through the objects prov
     ["a spread request", "export const w = (p, base) => p.saveObject({ ...base });\n"],
   ])("U-o: %s is read as a write", (_label, source) => {
     const r = gate(connector({ register: TYPES_REGISTER, extra: { "src/write.ts": source } }));
-    // red-first-expect: to deeply equal
     expect(writes(r).map((f) => f.file)).toEqual(["src/write.ts"]);
   });
 
@@ -510,7 +510,6 @@ describe("class 5 — a connector that writes an object through the objects prov
       '  ctx.ui.registerAction({ id: "draft", handler: (input) => found.impl.objects.saveObject(input) });\n' +
       "}\n";
     const r = gate(connector({ register, extra: { "src/capabilities.ts": "export declare const HOST_CONNECTOR_SERVICE_CAPABILITIES: any;\n" } }));
-    // red-first-expect: to deeply equal
     expect(writes(r).map((f) => f.file)).toEqual(["src/register.ts"]);
   });
 
@@ -537,7 +536,6 @@ describe("class 5 — a connector that writes an object through the objects prov
     const dir = connector({ name: CRM, extra: { [CRM_FILE]: DRAFT_WRITER } });
     const r = gate(dir);
     expect(r.conform).toBe(true);
-    // red-first-expect: to deeply equal
     expect(r.known.filter((f) => f.rule === RULE).map((f) => f.file)).toEqual([CRM_FILE]);
     expect(r.borderNotes).toEqual([]);
     expect(gate(dir, true).conform).toBe(false);
@@ -546,7 +544,6 @@ describe("class 5 — a connector that writes an object through the objects prov
   it("U-o: a second write fails, in the recorded file and in another", () => {
     const second = "export const again = (provider, request) => provider.saveObject(request);\n";
     const same = gate(connector({ name: CRM, extra: { [CRM_FILE]: DRAFT_WRITER + second } }));
-    // red-first-expect: to deeply equal
     expect(writes(same).map((f) => f.file)).toEqual([CRM_FILE]);
     const other = gate(connector({ name: CRM, extra: { [CRM_FILE]: DRAFT_WRITER, "src/other.ts": second } }));
     expect(writes(other).map((f) => f.file)).toEqual(["src/other.ts"]);
@@ -556,14 +553,12 @@ describe("class 5 — a connector that writes an object through the objects prov
     const dir = connector({ name: CRM });
     const r = gate(dir);
     expect(r.conform).toBe(true);
-    // red-first-expect: to deeply equal
     expect(r.borderNotes.map((n) => n.floorKey)).toEqual([`${CRM}:${CRM_FILE}`]);
     const pkg = JSON.parse(readFileSync(join(dir, "package.json"), "utf8"));
     expect(checkConnectorArtifactBorder(dir, pkg, loadLiveRules(REPO_ROOT)).stale).toHaveLength(1);
   });
 
   it("U-o: the recorded list holds at most the one pointer write", () => {
-    // red-first-expect: expected undefined to be defined
     expect(CONNECTOR_OBJECT_WRITE_FLOOR).toBeDefined();
     for (const [key, count] of Object.entries(CONNECTOR_OBJECT_WRITE_FLOOR)) {
       expect(key).toBe(`${CRM}:${CRM_FILE}`);
@@ -571,9 +566,54 @@ describe("class 5 — a connector that writes an object through the objects prov
     }
   });
 
+  const EPISODE = "export const w = (provider, input) =>\n  provider.addGraphitiEpisodeForObject(input);\n";
+
+  it.each([
+    ["a plain call", EPISODE, 2],
+    ["an optional call", "export const w = (p, row) => p?.addGraphitiEpisodeForObject({ objectId: row.id });\n", 1],
+    ["a call on a provider the class holds", "export class A {\n  w(x) { return this.provider.addGraphitiEpisodeForObject(x); }\n}\n", 2],
+  ])("U-o: %s of the knowledge-graph method fails, and the finding names the line", (_label, source, line) => {
+    const r = gate(connector({ register: TYPES_REGISTER, extra: { "src/project.ts": source } }));
+    expect(r.infra).toBe(false);
+    expect(r.conform).toBe(false);
+    expect(writes(r).map((f) => f.file)).toEqual(["src/project.ts"]);
+    expect(writes(r)[0].detail).toContain(`addGraphitiEpisodeForObject at line ${line})`);
+  });
+
+  it.each([
+    ["the connector's own method", TYPES_REGISTER, "export class Own {\n  addGraphitiEpisodeForObject(x) { return x; }\n  add(x) { return this.addGraphitiEpisodeForObject(x); }\n}\nexport class Sub extends Own {\n  add(x) { return super.addGraphitiEpisodeForObject(x); }\n}\n"],
+    ["the name in a comment or a text", TYPES_REGISTER, '// provider.addGraphitiEpisodeForObject(x)\nexport const help = "provider.addGraphitiEpisodeForObject(x)";\n'],
+    ["a call in a package that never names the provider", undefined, EPISODE],
+    ["next stage: the name in quotes", TYPES_REGISTER, 'export const w = (p, x) => p["addGraphitiEpisodeForObject"](x);\n'],
+    ["next stage: the method cast", TYPES_REGISTER, "export const w = (p: any, x: any) => (p.addGraphitiEpisodeForObject as any)(x);\n"],
+    ["next stage: the method assigned", TYPES_REGISTER, "export const w = (p, x) => {\n  const add = p.addGraphitiEpisodeForObject;\n  return add(x);\n};\n"],
+    ["next stage: the method destructured", TYPES_REGISTER, "export const w = (p, x) => {\n  const { addGraphitiEpisodeForObject: add } = p;\n  return add(x);\n};\n"],
+  ])("U-o: %s is no finding", (_label, register, source) => {
+    const r = gate(connector({ ...(register ? { register } : {}), extra: { "src/project.ts": source } }));
+    expect(r.infra).toBe(false);
+    expect(borderFindings(r)).toEqual([]);
+  });
+
+  it("U-o: the CRM record covers its object write only, not a knowledge-graph write in the same file", () => {
+    const both = gate(connector({ name: CRM, extra: { [CRM_FILE]: EPISODE + DRAFT_WRITER } }));
+    expect(writes(both)).toHaveLength(1);
+    expect(writes(both)[0].detail).toContain("addGraphitiEpisodeForObject at line 2)");
+    expect(both.known.filter((f) => f.rule === RULE).map((f) => f.file)).toEqual([CRM_FILE]);
+  });
+
+  it("U-o: every method of the SDK's objects provider is a registration or a write the rule reads", () => {
+    const rel = "packages/sdk-extensions/src/objects-provider-contract.ts";
+    const sf = ts.createSourceFile(rel, readFileSync(join(REPO_ROOT, rel), "utf8"), ts.ScriptTarget.Latest, true);
+    const provider = sf.statements.find((s) => ts.isInterfaceDeclaration(s) && s.name.text === "ObjectsProvider");
+    // Every method stands in the interface itself, none is inherited.
+    expect(provider.heritageClauses).toBeUndefined();
+    const registrations = ["registerObjectType", "registerSyncAdapter"];
+    const read = [ruleLib.OBJECTS_PROVIDER_WRITE_METHOD, ruleLib.OBJECTS_PROVIDER_EPISODE_METHOD];
+    expect(provider.members.map((m) => m.name.getText(sf)).sort()).toEqual([...registrations, ...read].sort());
+  });
+
   it("U-o: a file that spells saveObject and does not parse answers infra, never a silent pass", () => {
     const r = gate(connector({ register: TYPES_REGISTER, extra: { "src/broken.ts": "export const w = (p => p.saveObject(;\n" } }));
-    // red-first-expect: expected false to be true
     expect(r.infra).toBe(true);
   });
 });

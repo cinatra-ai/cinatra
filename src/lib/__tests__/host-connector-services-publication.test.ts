@@ -2107,10 +2107,10 @@ describe("google OAuth configuration presence through the host context (cinatra#
     delete seen.hasPresenceMember;
   });
 
-  it("admits a connector declaring >=2.8.0, whose register(ctx) sees ABI 2.17.0 and the new member", async () => {
+  it("admits a connector declaring >=2.8.0, whose register(ctx) sees ABI 2.19.0 and the new member", async () => {
     const results = await activate(["capabilities"]);
     expect(results.filter((r) => r.packageName === EXAMPLE_PKG).map((r) => r.status)).toContain("registered");
-    expect(seen.abiVersion).toBe("2.17.0");
+    expect(seen.abiVersion).toBe("2.19.0");
     expect(seen.abiVersion).toBe(SDK_EXTENSIONS_ABI_VERSION);
     expect(seen.hasPresenceMember).toBe(true);
   });
@@ -2262,7 +2262,6 @@ describe("the instance's own MCP client stays in the host (cinatra#6784)", () =>
       expect(members.map(([name]) => name)).toEqual(
         expect.arrayContaining([
           `${HOST_CONNECTOR_SERVICE_CAPABILITIES.connectorConfig}.read`,
-          `${HOST_CONNECTOR_SERVICE_CAPABILITIES.mcpSelfClient}.buildHeaders`,
         ]),
       );
 
@@ -2303,10 +2302,7 @@ describe("the instance's own MCP client stays in the host (cinatra#6784)", () =>
     expect(callCounts()).toEqual(before);
   });
 
-  it("the service a pinned connector may still call answers no headers", () => {
-    const svc = resolveSingle<{ buildHeaders(): Record<string, string> }>(
-      HOST_CONNECTOR_SERVICE_CAPABILITIES.mcpSelfClient,
-    );
-    expect(svc.buildHeaders()).toEqual({});
+  it("the MCP self-client service is not published", () => {
+    expect(resolveCapabilityProviders("@cinatra-ai/host:mcp-self-client")).toEqual([]);
   });
 });

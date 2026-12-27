@@ -125,9 +125,9 @@ describe("loadOnePackage — kind:artifact co-located skill registration", () =>
 
   it("registers every skills/<slug>/SKILL.md for a kind:artifact package", async () => {
     const pkgDir = writePkg(
-      "marketing-icp-artifact",
+      "buyer-profile-artifact",
       {
-        name: "@cinatra-ai/marketing-icp-artifact",
+        name: "@example/buyer-profile-artifact",
         version: "0.1.0",
         cinatra: { kind: "artifact" },
       },
@@ -144,12 +144,12 @@ describe("loadOnePackage — kind:artifact co-located skill registration", () =>
     // artifact extension's own package name.
     const calls = registerExtensionSkillMock.mock.calls.map((c) => c[0]);
     expect(calls.map((c) => c.packageName)).toEqual([
-      "@cinatra-ai/marketing-icp-artifact",
-      "@cinatra-ai/marketing-icp-artifact",
+      "@example/buyer-profile-artifact",
+      "@example/buyer-profile-artifact",
     ]);
     expect(calls.map((c) => c.skillId).sort()).toEqual([
-      "@cinatra-ai/marketing-icp-artifact:icp-matcher",
-      "@cinatra-ai/marketing-icp-artifact:icp-validator",
+      "@example/buyer-profile-artifact:icp-matcher",
+      "@example/buyer-profile-artifact:icp-validator",
     ]);
     for (const c of calls) {
       expect(c.skillMdPath).toMatch(/skills\/icp-(matcher|validator)\/SKILL\.md$/);

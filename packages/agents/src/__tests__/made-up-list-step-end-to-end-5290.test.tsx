@@ -30,7 +30,7 @@ import { createHmac } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import { act, cleanup, configure, fireEvent, render, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // red-first-pin: a made-up list step is compiled, parked, published, drawn and answered, and the run goes on with the picks
@@ -288,6 +288,9 @@ function serveFlow(doc: typeof FLOW) {
   return { start: walk, at: () => at };
 }
 
+configure({ asyncUtilTimeout: 10_000 });
+
+/** Only before a check that nothing happened. A result is waited for itself (`waitFor`), however slow the machine is. */
 const settle = () => act(async () => { await new Promise((r) => setTimeout(r, 50)); });
 const region = () => document.querySelector<HTMLElement>("[data-a2ui-gate-surface]");
 const boxes = (role: "checkbox" | "radio") => Array.from(region()?.querySelectorAll<HTMLElement>(`[role="${role}"]`) ?? []);
@@ -327,7 +330,6 @@ async function startRun() {
   });
   expect(world.run).toMatchObject({ status: "pending_approval", a2aTaskId: "task-1" });
   render(<AgenticRunPanel runId={RUN} initialStatus="pending_approval" initialError={null} initialMessages={[]} agUiEnabled templateId="tmpl-1" />);
-  await settle();
   await waitFor(() => expect(boxes("checkbox"), "the panel draws the step's rows").toHaveLength(GLIMMETS.length));
   return flow;
 }
@@ -403,7 +405,7 @@ describe("cinatra#5290: a made-up agent's made-up list step, from its declaratio
     pick(first.title);
     await waitFor(() => expect(button("Continue")!.disabled).toBe(false));
     fireEvent.click(button("Continue")!);
-    await settle();
+    await waitFor(() => expect(region()?.textContent, "the next step is drawn").toContain(NEXT_CHOICE.question));
 
     // The flow got the picked ids and titles, once, in the order they were picked.
     expect(world.sent.map((text) => JSON.parse(text))).toEqual([
@@ -412,7 +414,6 @@ describe("cinatra#5290: a made-up agent's made-up list step, from its declaratio
     // The run went on to the step after, whose rows the service made of that answer, and draws it: a single pick.
     expect(flow.at()).toBe("pick_mount");
     expect(world.run).toMatchObject({ status: "pending_approval", a2aTaskId: "task-2" });
-    await waitFor(() => expect(region()?.textContent).toContain(NEXT_CHOICE.question));
     expect(labels().map((l) => l.textContent)).toEqual([`Mount for ${third.title}`, `Mount for ${first.title}`]);
     expect(boxes("radio")).toHaveLength(2);
     expect(boxes("checkbox")).toHaveLength(0);
@@ -436,7 +437,7 @@ describe("cinatra#5290: a made-up agent's made-up list step, from its declaratio
     pick(second.title);
     await waitFor(() => expect(button("Continue")!.disabled).toBe(false));
     fireEvent.click(button("Continue")!);
-    await settle();
+    await waitFor(() => expect(region()?.textContent, "the next step is drawn").toContain(NEXT_CHOICE.question));
     expect(world.sent).toHaveLength(1);
     expect(flow.at()).toBe("pick_mount");
   });

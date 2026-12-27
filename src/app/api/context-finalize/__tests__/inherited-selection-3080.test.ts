@@ -61,7 +61,7 @@ vi.mock("@/lib/artifacts/ensure-artifact-registry", () => ({
 
 const { POST } = await import("../route");
 
-const PACKAGE = "@cinatra-ai/blog-draft-writer-agent";
+const PACKAGE = "@example/draft-writer-agent";
 const SLOT = "draftContext";
 
 function makeSlot(over: Partial<AgentContextSlot> = {}): AgentContextSlot {
