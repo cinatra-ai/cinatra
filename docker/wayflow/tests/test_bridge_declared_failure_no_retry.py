@@ -1481,19 +1481,43 @@ def _model_step_chain_flow(cut_edge: bool = False) -> Dict[str, Any]:
     }
 
 
-def _end_outputs(result: Dict[str, Any]) -> Dict[str, Any]:
+def _end_data(result: Dict[str, Any]) -> Dict[str, Any]:
     """The end-node outputs the runtime handed the host with a finished task: the one data
     part of the task's history under the sentinel key."""
     import agent_loader
 
     found = [
-        part["data"][agent_loader.CINATRA_ENDNODE_OUTPUTS_SENTINEL]
+        part["data"]
         for message in result.get("history", [])
         for part in message.get("parts", [])
         if part.get("kind") == "data" and agent_loader.CINATRA_ENDNODE_OUTPUTS_SENTINEL in part.get("data", {})
     ]
     assert len(found) == 1, result
     return found[0]
+
+
+def _end_outputs(result: Dict[str, Any]) -> Dict[str, Any]:
+    import agent_loader
+
+    data = _end_data(result)
+    outputs = data[agent_loader.CINATRA_ENDNODE_OUTPUTS_SENTINEL]
+    assert data[agent_loader.CINATRA_ENDNODE_OUTPUT_NAMES] == sorted(outputs)
+    return outputs
+
+
+def test_finished_task_omits_unknown_output_names(
+    bridge: _CountingBridge, mounted: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import agent_loader
+
+    bridge.script = [(200, ROUTE_RESPONSE), (200, {"reply": SECOND_ANSWER})]
+    run = mounted(_model_step_chain_flow())
+    monkeypatch.setattr(agent_loader, "_endnode_output_names", lambda *_: None)
+    assert run.send("start") == "completed"
+
+    data = _end_data(run.result)
+    assert data[agent_loader.CINATRA_ENDNODE_OUTPUTS_SENTINEL] == {"answer": MODEL_ANSWER, "reply": SECOND_ANSWER}
+    assert agent_loader.CINATRA_ENDNODE_OUTPUT_NAMES not in data
 
 
 def test_a_model_steps_answer_reaches_the_next_step_and_the_end_of_the_run(
