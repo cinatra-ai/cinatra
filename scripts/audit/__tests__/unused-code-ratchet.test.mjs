@@ -451,3 +451,18 @@ test("an entry that stood in a record moves with --write, and nothing else is ad
     project.remove();
   }
 }, 180_000);
+
+// When a name stood on the base, one row each: what a record held there, the change, the answer of --write.
+const wholeExample = ["files", file, "example.ts"];
+test.each([
+  ["the other record held the name", [], [entry], false, [entry]],
+  ["a record held the file as a whole and the change leaves it", [wholeExample], [], true, [entry]],
+  ["a record held the file as a whole and the change touches it", [wholeExample], [], false, []],
+  ["no record held the name", [], [], true, []],
+  ["there is no base", null, null, true, []],
+])("--write where %s", (_, own, other, untouched, kept) => {
+  const base = own && { ...list(...own), changes: [], canAdd: () => untouched };
+  const result = check(list(), current, base, "--write", false, other && list(...other));
+  expect(result.findings).toEqual(kept);
+  expect(result.errors).toEqual(kept.length ? [] : expect.arrayContaining([`New unused ${JSON.stringify(entry)}. Remove it or use it.`]));
+});
