@@ -88,12 +88,12 @@ describe("cinatra#4288 — /notifications: a segmented group inside a toolbar ke
     expect(toolbar.getAttribute("aria-label")).toBe("Notifications toolbar");
   });
 
-  it("the rendered group carries the one outer hairline border (border + border-line, 7px radius)", () => {
+  it("the rendered group carries the one outer hairline border (border + border-line, 2xl radius)", () => {
     const { group } = renderGroup();
     const classes = group.className.split(/\s+/);
     expect(classes).toContain("border");
     expect(classes).toContain("border-line");
-    expect(classes).toContain("rounded-[7px]");
+    expect(classes).toContain("rounded-2xl");
     expect(classes).not.toContain("border-0");
     expect(classes).not.toContain("border-none");
   });

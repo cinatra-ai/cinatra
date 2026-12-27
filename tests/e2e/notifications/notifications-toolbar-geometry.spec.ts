@@ -1,36 +1,17 @@
 /**
- * §III toolbar — the segmented filter's corner radius, MEASURED (cinatra#2407).
- *
- * The second consumer of the shared `ui/toggle-group` primitive. Its spec draws
- * the segmented group at a 7px radius, exactly as /connectors' does, and the
- * feed's source has always asked for it (`rounded-[7px]`) — but the primitive's
- * `data-[size=sm]:rounded-…` rule used to win regardless, so the browser
- * computed 6px on both surfaces while both sources read 7px.
- *
- * That is why this assertion is a RENDERED measurement and not a class check:
- * the class was already correct when the defect was live. The fix moved the
- * primitive's size-dependent radius into the consumer's own `tailwind-merge`
- * conflict group, so an override now actually reaches the browser — this pins
- * that it still does on THIS surface, independently of the /connectors pin in
- * tests/e2e/design/conformance/primitive-spec-geometry.spec.ts.
+ * The corners and heights of the filter, MEASURED in the browser (cinatra#2407):
+ * the shared toggle group once overrode the corner this page asks for, while
+ * the class in the source was correct. A class check would not have seen it.
  */
 import { expect, test } from "@playwright/test";
 
-/** design specs/app-notifications.html §III — `.n-toggle-group`. */
-const SPEC_TOGGLE_RADIUS_PX = "7px";
-/**
- * The height of the group in the default pack, in which this page opens
- * (cinatra#5902). The toggle group is the stock component: its `sm` step is
- * 28px, and the group adds the 1px hairline at the top and at the bottom.
- *
- * The retro pack draws the 34px of the drawing (cinatra#2432) with its own
- * rule on 32px segments (packages/design/src/retro.css).
- */
-const SPEC_TOGGLE_HEIGHT_PX = 30;
-const SPEC_TOGGLE_ITEM_HEIGHT_PX = 28;
+// Default 2xl corner and two 1px hairlines around 30px segments.
+const SPEC_TOGGLE_RADIUS_PX = "18px";
+const SPEC_TOGGLE_HEIGHT_PX = 32;
+const SPEC_TOGGLE_ITEM_HEIGHT_PX = 30;
 
 test.describe("§III — toolbar filter geometry", () => {
-  test("§III · the segmented filter renders the spec's 7px radius on all four corners", async ({
+  test("§III · the segmented filter renders the spec's 2xl radius on all four corners", async ({
     page,
   }) => {
     // Deliberately NOT `gotoFeed` — this measures static geometry, which is
@@ -44,7 +25,6 @@ test.describe("§III — toolbar filter geometry", () => {
     // The size whose primitive rule used to clobber the consumer override.
     await expect(toggle).toHaveAttribute("data-size", "sm");
 
-    // A revert reads 6px here (`min(var(--radius-md),10px)` in the app scope).
     for (const corner of [
       "border-top-left-radius",
       "border-top-right-radius",
@@ -55,7 +35,7 @@ test.describe("§III — toolbar filter geometry", () => {
     }
   });
 
-  test("§III · the segmented filter renders the stock 30px, on 28px segments", async ({
+  test("§III · the segmented filter renders the drawn 32px, on 30px segments", async ({
     page,
   }) => {
     await page.goto("/notifications", { waitUntil: "domcontentloaded" });
@@ -64,8 +44,6 @@ test.describe("§III — toolbar filter geometry", () => {
     await expect(toggle).toBeVisible({ timeout: 30_000 });
     await expect(toggle).toHaveAttribute("data-size", "sm");
 
-    // The height is the height of the stock component: 28px segments and
-    // the 1px hairline at the top and at the bottom.
     expect(
       await toggle.evaluate((el) => el.getBoundingClientRect().height),
     ).toBe(SPEC_TOGGLE_HEIGHT_PX);

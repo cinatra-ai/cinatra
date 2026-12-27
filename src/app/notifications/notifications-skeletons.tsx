@@ -33,14 +33,14 @@ export function NotificationsFilterRailSkeleton(): React.ReactElement {
       role="group"
       aria-label="Filter notifications"
       aria-busy="true"
-      className="flex min-h-12 w-full items-center justify-between gap-3 rounded-chip bg-toolbar p-[7px]"
+      className="flex min-h-12 w-full items-center justify-between gap-3 rounded-2xl bg-muted p-[7px]"
     >
-      <div className="flex overflow-hidden rounded-[7px] border border-line">
+      <div className="flex overflow-hidden rounded-2xl border border-line">
         {["w-10", "w-24", "w-16", "w-20"].map((w, i) => (
-          <Skeleton key={i} className={cn("h-[30px] rounded-none", w)} />
+          <Skeleton key={i} className={cn("h-[30px] rounded-none bg-background", w)} />
         ))}
       </div>
-      <Skeleton className="h-[30px] w-24 rounded-[7px]" />
+      <Skeleton className="h-[34px] w-24 bg-background" />
     </div>
   );
 }
@@ -63,7 +63,7 @@ export function FeedRowSkeleton({
       data-slot="feed-row-skeleton"
       data-state="loading"
       data-last={isLast || undefined}
-      className="flex items-center gap-3.5 rounded-[11px] border border-line bg-surface-strong p-3.5"
+      className="flex items-center gap-3.5 rounded-card bg-surface-strong px-3.5 py-3 shadow-sm ring-1 ring-foreground/5"
     >
       <Skeleton className="size-[34px] flex-none rounded-lg" />
       <div className="min-w-0 flex-1 space-y-2 py-0.5">
@@ -86,7 +86,7 @@ export function NotificationsListSkeleton({
   rows?: number;
 }): React.ReactElement {
   return (
-    <div data-slot="notifications-list-skeleton" className="flex flex-col gap-4">
+    <div data-slot="notifications-list-skeleton" className="flex flex-col gap-3.5">
       <NotificationsFilterRailSkeleton />
       <ul className="grid gap-2.5">
         {Array.from({ length: rows }).map((_, i) => (

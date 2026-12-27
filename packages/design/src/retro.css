@@ -2529,3 +2529,150 @@
 [data-theme="retro"] [data-corner="box"] {
   border-radius: var(--radius-card);
 }
+
+/* Notifications toolbar and loading rail. */
+[data-theme="retro"] :is([data-slot="notifications-feed"], [data-slot="notifications-list-skeleton"]) {
+  gap: 1rem;
+}
+[data-theme="retro"] [data-conformance-id="notifications-filter-rail"] {
+  border-radius: var(--radius-chip);
+  background-color: var(--toolbar);
+}
+[data-theme="retro"] [data-conformance-id="notifications-filter-rail"] [data-slot="toolbar-button"] {
+  border-width: 1px;
+}
+[data-theme="retro"] [data-conformance-id="notifications-filter-rail"][data-state="loading"] > * {
+  border-radius: 7px;
+}
+[data-theme="retro"] [data-conformance-id="notifications-filter-rail"][data-state="loading"] [data-slot="skeleton"] {
+  background-color: var(--muted);
+}
+[data-theme="retro"] [data-conformance-id="notifications-filter-rail"][data-state="loading"] > [data-slot="skeleton"] {
+  height: 30px;
+}
+[data-theme="retro"] [data-conformance-id="notifications-filters"] {
+  height: auto;
+  border-radius: 7px;
+  background-color: transparent;
+}
+[data-theme="retro"] [data-conformance-id="notifications-filters"] > [data-slot="toggle-group-item"] {
+  height: 32px;
+  padding-inline: 8px;
+  gap: 4px;
+}
+[data-theme="retro"] [data-conformance-id="notifications-filters"] > [data-state="off"]:not(:hover) {
+  background-color: var(--surface-muted);
+  color: var(--muted-foreground);
+}
+[data-theme="retro"] [data-conformance-id="notifications-filters"] > [data-state="on"] {
+  background-color: var(--foreground);
+  color: var(--background);
+}
+[data-theme="retro"] [data-conformance-id="notifications-filters"] > button > span {
+  margin-left: 6px;
+  font-family: var(--font-mono);
+  font-size: var(--badge-text-xs);
+  background-color: var(--surface-strong);
+}
+[data-theme="retro"] [data-conformance-id="notifications-filters"] > [data-state="on"] > span {
+  background-color: color-mix(in oklab, var(--background) 20%, transparent);
+  color: var(--background);
+}
+
+/* Keep the deep-link ring when changing the card shadow. */
+[data-theme="retro"] [data-slot="notifications-feed"] [data-conformance-id="notifications-list"] > li,
+[data-theme="retro"] [data-slot="feed-row-skeleton"] {
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  padding: 14px;
+  box-shadow: none;
+}
+[data-theme="retro"] [data-slot="notifications-feed"] [data-conformance-id="notifications-list"] > li {
+  transition-duration: 150ms;
+  transition-timing-function: var(--default-transition-timing-function);
+}
+[data-theme="retro"] [data-slot="notifications-feed"] [data-conformance-id="notifications-list"] > li:hover {
+  box-shadow: 0 2px 6px color-mix(in srgb, var(--brand-navy) 10%, transparent);
+}
+[data-theme="retro"] [data-slot="notifications-feed"] [data-conformance-id="notifications-list"] > li[data-highlighted] {
+  box-shadow: var(--tw-ring-offset-shadow), var(--tw-ring-shadow);
+}
+[data-theme="retro"] [data-slot="notifications-feed"] [data-conformance-id="notifications-list"] > li[data-highlighted]:hover {
+  box-shadow: var(--tw-ring-offset-shadow), var(--tw-ring-shadow), 0 2px 6px color-mix(in srgb, var(--brand-navy) 10%, transparent);
+}
+[data-theme="retro"] [data-slot="feed-title"] {
+  font-weight: 600;
+}
+[data-theme="retro"] [data-conformance-id="notification-row"] [data-slot="feed-meta"] {
+  margin-top: 4px;
+}
+[data-theme="retro"] [data-conformance-id="approval-row"] [data-slot="feed-meta"] {
+  margin-top: 2px;
+}
+[data-theme="retro"] [data-slot="feed-no-action"] {
+  font-size: var(--badge-text-xs);
+  line-height: inherit;
+}
+[data-theme="retro"] [data-slot="feed-glyph-approval"] {
+  background-color: color-mix(in oklab, var(--warning) 16%, transparent);
+  color: var(--warning);
+}
+[data-theme="retro"] [data-slot="feed-glyph-info"] {
+  background-color: color-mix(in oklab, var(--info) 12%, transparent);
+  color: var(--info);
+}
+[data-theme="retro"] [data-slot="notifications-feed"] [data-conformance-id="notification-row"] > [data-action="toggle-read -> toggled"] {
+  border-width: 1px;
+}
+[data-theme="retro"] [data-slot="notifications-feed"] [data-conformance-id="notification-row"] > [data-action="toggle-read -> toggled"]:hover {
+  color: var(--foreground);
+}
+[data-theme="retro"] [data-slot="notifications-feed"] [data-conformance-id="notification-row"] > [data-action="toggle-read -> toggled"] > svg {
+  width: 16px;
+  height: 16px;
+}
+
+/* The line for approvals that could not be read. */
+[data-theme="retro"] [data-conformance-id="notifications-degraded"] {
+  gap: 8px;
+  padding-block: 8px;
+  border-radius: var(--radius-lg);
+  border-color: color-mix(in oklab, var(--warning) 40%, transparent);
+  background-color: color-mix(in oklab, var(--warning) 12%, transparent);
+  color: var(--warning);
+}
+
+/* Numbered pages and arrows. */
+[data-theme="retro"] [data-conformance-id="notifications-list-pager"] {
+  gap: 8px;
+}
+[data-theme="retro"] [data-conformance-id="notifications-list-pager"] > div {
+  font-size: var(--text-xs);
+  line-height: var(--text-xs--line-height);
+}
+[data-theme="retro"] [data-conformance-id="notifications-list-pager"] :is(button, [aria-current="page"]) {
+  width: auto;
+  height: auto;
+  padding: 5px 10px;
+  border-radius: 5px;
+  font-family: inherit;
+  font-size: inherit;
+  line-height: inherit;
+}
+[data-theme="retro"] [data-conformance-id="notifications-list-pager"] button {
+  border-color: var(--line);
+  background-color: var(--surface-strong);
+}
+[data-theme="retro"] [data-conformance-id="notifications-list-pager"] button:is(.dark *, [data-mode="dark"] *):hover {
+  background-color: color-mix(in oklab, var(--muted) 50%, transparent);
+}
+[data-theme="retro"] [data-conformance-id="notifications-list-pager"] button[data-action] {
+  padding-inline: 8px;
+}
+[data-theme="retro"] [data-conformance-id="notifications-list-pager"] [aria-current="page"] {
+  display: block;
+  font-weight: inherit;
+  border-color: var(--foreground);
+  background-color: var(--foreground);
+  color: var(--background);
+}
