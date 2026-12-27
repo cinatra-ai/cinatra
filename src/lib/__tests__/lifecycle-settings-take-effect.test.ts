@@ -250,7 +250,7 @@
  * its fleet cases fail by design.
  */
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync, promises as fsp } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync, promises as fsp } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 
@@ -678,7 +678,8 @@ const inCatalog = (id: string) => CATALOG.includes(id) || treeSkills.has(id);
 const installedText = (id: string) => readFileSync(path.join(dirOf(id), "SKILL.md"), "utf8");
 
 beforeAll(() => {
-  skillRoot = mkdtempSync(path.join(tmpdir(), "lifecycle-settings-6457-"));
+  // The route compares real paths; the temporary folder may stand behind a link.
+  skillRoot = realpathSync(mkdtempSync(path.join(tmpdir(), "lifecycle-settings-6457-")));
   for (const id of [...CATALOG, OWN]) {
     mkdirSync(dirOf(id), { recursive: true });
     writeFileSync(path.join(dirOf(id), "SKILL.md"), `# ${slugOf(id)}\n${bodyOf(id)}\n`, "utf8");
