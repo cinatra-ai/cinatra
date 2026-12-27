@@ -99,8 +99,8 @@ the cap's effect on that hosted job is unmeasured here.
 ## The inventory
 
 17 workflow files carry a test-runner step;
-11 of them are governed. Of 149 invocations,
-104 are governed, 15 hosted-pinned,
+11 of them are governed. Of 150 invocations,
+105 are governed, 15 hosted-pinned,
 20 node:test, 9 playwright,
 1 extension-suite-gate.
 
@@ -144,6 +144,7 @@ workflow-level one unless a job-level or step-level assignment narrows it, and
 | build-image.yml | extension-lifecycle-db-tests | name%3AWeekly%20totals%20across%20time%20zones | 1026 | CI_RUNNER_E2E | vitest | governed | 3 |
 | build-image.yml | extension-lifecycle-db-tests | name%3AAgent%20run%20creation%20time%20stays%20fixed | 1030 | CI_RUNNER_E2E | vitest | governed | 3 |
 | build-image.yml | extension-lifecycle-db-tests | name%3AExtension%20installation%20rules | 1034 | CI_RUNNER_E2E | vitest | governed | 3 |
+| build-image.yml | extension-lifecycle-db-tests | name%3APinned%20writer%20approval%20card%20(cinatra%237511) | 1041 | CI_RUNNER_E2E | vitest | governed | 3 |
 | build-image.yml | agents-integration-db | name%3AAgents%20integration%20tests%20%E2%80%94%20gated%20set%20(packages%2Fagents) | 1222 | CI_RUNNER_E2E | vitest | governed | 3 |
 | build-image.yml | agents-integration-db | name%3AAG-UI%20durable-resume%20%E2%80%94%20real-Redis%20tier%20(cinatra%233067) | 1273 | CI_RUNNER_E2E | vitest | governed | 3 |
 | build-image.yml | v64-invariants | name%3AExtension%20invariants%20(packages%2Fextensions%20%E2%80%94%20whole%20suite) | 1512 | CI_RUNNER_POOL | vitest | governed | 3 |
