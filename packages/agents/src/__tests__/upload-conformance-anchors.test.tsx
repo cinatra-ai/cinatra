@@ -53,7 +53,7 @@ vi.mock("../supplied-install-actions", () => actions);
 const toastState = vi.hoisted(() => ({ error: vi.fn(), success: vi.fn(), warning: vi.fn() }));
 vi.mock("@/lib/cinatra-toast", () => ({ toast: toastState }));
 
-import { ImportPackageFromGitHubForm } from "../upload-repository-link-form";
+import { ImportPackageFromRepositoryForm } from "../upload-repository-link-form";
 import { UploadExtensionScreenBody } from "../upload-extension-screen-body";
 
 const INSTALL_SCOPE = {
@@ -134,7 +134,7 @@ describe("the GitHub tab carries the form's surface id, its loading state and th
           release = () => resolve({ ok: true, preview: PREVIEW });
         }),
     );
-    const { container } = render(<ImportPackageFromGitHubForm installScope={INSTALL_SCOPE} />);
+    const { container } = render(<ImportPackageFromRepositoryForm installScope={INSTALL_SCOPE} />);
 
     const form = container.querySelector('[data-conformance-id="upload-github-form"]');
     expect(form, "the repository form carries its manifest surface id").not.toBeNull();
@@ -174,7 +174,7 @@ describe("the GitHub tab carries the form's surface id, its loading state and th
 describe("the resolved panel carries the surface id and its two field readings", () => {
   it("names the panel root and anchors the name and the version the product draws", async () => {
     render(
-      <ImportPackageFromGitHubForm
+      <ImportPackageFromRepositoryForm
         installScope={INSTALL_SCOPE}
         harness={{ initialPreview: PREVIEW }}
       />,
@@ -213,7 +213,7 @@ describe("the resolved panel carries the surface id and its two field readings",
       warnings: [],
     });
     render(
-      <ImportPackageFromGitHubForm
+      <ImportPackageFromRepositoryForm
         installScope={INSTALL_SCOPE}
         harness={{ initialPreview: PREVIEW, installPackage: install }}
       />,
@@ -229,7 +229,7 @@ describe("the resolved panel carries the surface id and its two field readings",
     // choose-a-package state and the panel is GONE, not hidden.
     cleanup();
     render(
-      <ImportPackageFromGitHubForm
+      <ImportPackageFromRepositoryForm
         installScope={INSTALL_SCOPE}
         harness={{ initialPreview: PREVIEW }}
       />,

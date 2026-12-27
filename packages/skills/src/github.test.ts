@@ -1,7 +1,7 @@
 /**
  * GitHub install hook.
  *
- * Asserts that `installSkillPackageFromGitHub` invokes
+ * Asserts that `installSkillPackageFromRepository` invokes
  * `compileAndRegisterAgentSkillsForRepo` on the cloned target directory
  * when an `agents/` tree is present, and surfaces the result on the
  * return value as `agentSkills`.
@@ -78,9 +78,9 @@ vi.mock("./compile-agent-skills", () => ({
   compileAndRegisterAgentSkillsForRepo: compileAndRegisterAgentSkillsForRepoMock,
 }));
 
-import { installSkillPackageFromGitHub } from "./github";
+import { installSkillPackageFromRepository } from "./github";
 
-describe("installSkillPackageFromGitHub GitHub install hook", () => {
+describe("installSkillPackageFromRepository GitHub install hook", () => {
   let tmpRoot: string;
 
   beforeEach(async () => {
@@ -162,7 +162,7 @@ describe("installSkillPackageFromGitHub GitHub install hook", () => {
       return { skillPackage: { id: "github:owner/repo" }, skills: [] };
     });
 
-    const result = await installSkillPackageFromGitHub("owner/repo");
+    const result = await installSkillPackageFromRepository("owner/repo");
 
     expect(compileAndRegisterAgentSkillsForRepoMock).toHaveBeenCalledTimes(1);
     expect(compileAndRegisterAgentSkillsForRepoMock.mock.calls[0][0]).toMatchObject({
@@ -183,7 +183,7 @@ describe("installSkillPackageFromGitHub GitHub install hook", () => {
       skills: [],
     }));
 
-    const result = await installSkillPackageFromGitHub("owner/no-agents");
+    const result = await installSkillPackageFromRepository("owner/no-agents");
 
     expect(compileAndRegisterAgentSkillsForRepoMock).not.toHaveBeenCalled();
     expect((result as { agentSkills?: unknown }).agentSkills).toBeUndefined();

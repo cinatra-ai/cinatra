@@ -42,9 +42,9 @@ vi.mock("./compile-agent-skills", () => ({
   compileAndRegisterAgentSkillsForRepo: vi.fn(),
 }));
 
-import { getGitHubOctokit } from "./github";
+import { getRepositoryClient } from "./github";
 
-describe("getGitHubOctokit opens the GitHub connector's repository client", () => {
+describe("getRepositoryClient opens the GitHub connector's repository client", () => {
   beforeEach(() => {
     connector.offersRepositoryClient = true;
     openRepositoryClientMock.mockReset();
@@ -56,7 +56,7 @@ describe("getGitHubOctokit opens the GitHub connector's repository client", () =
   });
 
   it("returns the connector's client and connection, and passes a named connection", async () => {
-    const opened = await getGitHubOctokit({ connectionId: "conn-1" });
+    const opened = await getRepositoryClient({ connectionId: "conn-1" });
 
     expect(openRepositoryClientMock).toHaveBeenCalledTimes(1);
     expect(openRepositoryClientMock).toHaveBeenCalledWith({ connectionId: "conn-1" });
@@ -65,9 +65,9 @@ describe("getGitHubOctokit opens the GitHub connector's repository client", () =
   });
 
   it("never passes an empty connection id: an empty or blank one means no connection named", async () => {
-    await getGitHubOctokit({ connectionId: "" });
-    await getGitHubOctokit({ connectionId: "   " });
-    await getGitHubOctokit();
+    await getRepositoryClient({ connectionId: "" });
+    await getRepositoryClient({ connectionId: "   " });
+    await getRepositoryClient();
 
     expect(openRepositoryClientMock).toHaveBeenCalledTimes(3);
     for (const [input] of openRepositoryClientMock.mock.calls) {
@@ -76,7 +76,7 @@ describe("getGitHubOctokit opens the GitHub connector's repository client", () =
   });
 
   it("returns the stored repository selection the connector reads, validated by core", async () => {
-    const opened = await getGitHubOctokit();
+    const opened = await getRepositoryClient();
     expect(opened.repository).toEqual({ owner: "acme", repo: "skills" });
 
     openRepositoryClientMock.mockResolvedValueOnce({
@@ -84,13 +84,13 @@ describe("getGitHubOctokit opens the GitHub connector's repository client", () =
       connection: null,
       repository: { owner: "acme", repo: "../escape" },
     });
-    const unsafe = await getGitHubOctokit();
+    const unsafe = await getRepositoryClient();
     expect(unsafe.repository).toBeNull();
   });
 
   it("refuses with a clear reason when the installed connector offers no repository client", async () => {
     connector.offersRepositoryClient = false;
-    await expect(getGitHubOctokit()).rejects.toThrow(/does not offer a repository client/);
+    await expect(getRepositoryClient()).rejects.toThrow(/does not offer a repository client/);
   });
 });
 

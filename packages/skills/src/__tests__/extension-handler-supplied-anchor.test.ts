@@ -20,7 +20,7 @@ const { verdaccioMock, matchMock, rebuildMock, githubMock, uninstallMock } = vi.
 
 vi.mock("server-only", () => ({}));
 vi.mock("../verdaccio", () => ({ installSkillPackageFromVerdaccio: verdaccioMock }));
-vi.mock("../github", () => ({ installSkillPackageFromGitHub: githubMock }));
+vi.mock("../github", () => ({ installSkillPackageFromRepository: githubMock }));
 vi.mock("../skills-store", () => ({ uninstallSkillPackage: uninstallMock }));
 vi.mock("../skill-packages", () => ({ rebuildSkillsCatalog: rebuildMock }));
 vi.mock("@/lib/agents-store", () => ({ matchAgentsToSkills: matchMock }));

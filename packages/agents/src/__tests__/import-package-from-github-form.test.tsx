@@ -44,7 +44,7 @@ vi.mock("../supplied-install-actions", () => actions);
 const toastState = vi.hoisted(() => ({ error: vi.fn(), success: vi.fn(), warning: vi.fn() }));
 vi.mock("@/lib/cinatra-toast", () => ({ toast: toastState }));
 
-import { ImportPackageFromGitHubForm } from "../upload-repository-link-form";
+import { ImportPackageFromRepositoryForm } from "../upload-repository-link-form";
 
 const INSTALL_SCOPE = {
   installTargets: [
@@ -78,7 +78,7 @@ describe("the GitHub tab asks for a LINK, never for a connection", () => {
         archiveUrl: "https://codeload.github.com/acme/thing/zip/main",
       },
     });
-    render(<ImportPackageFromGitHubForm installScope={INSTALL_SCOPE} />);
+    render(<ImportPackageFromRepositoryForm installScope={INSTALL_SCOPE} />);
 
     // Nothing gates the form: no precondition alert, and Submit is live as soon
     // as a link is typed.
@@ -110,7 +110,7 @@ describe("the GitHub tab asks for a LINK, never for a connection", () => {
         archiveUrl: "https://codeload.github.com/acme/thing/zip/refs/tags/v1.2.3",
       },
     });
-    render(<ImportPackageFromGitHubForm installScope={INSTALL_SCOPE} />);
+    render(<ImportPackageFromRepositoryForm installScope={INSTALL_SCOPE} />);
     fireEvent.change(screen.getByLabelText("Repository URL"), {
       target: { value: "https://github.com/acme/thing/releases/tag/v1.2.3" },
     });
@@ -132,7 +132,7 @@ describe("the GitHub tab asks for a LINK, never for a connection", () => {
       error:
         "GitHub served no archive for acme/private-thing (HTTP 404). This instance downloads the archive anonymously, so a private repository cannot be read.",
     });
-    render(<ImportPackageFromGitHubForm installScope={INSTALL_SCOPE} />);
+    render(<ImportPackageFromRepositoryForm installScope={INSTALL_SCOPE} />);
     fireEvent.change(screen.getByLabelText("Repository URL"), {
       target: { value: "https://github.com/acme/private-thing" },
     });
@@ -148,7 +148,7 @@ describe("the GitHub tab asks for a LINK, never for a connection", () => {
   });
 
   it("no longer promises public-only repositories, and asks for ownership only once", () => {
-    render(<ImportPackageFromGitHubForm installScope={INSTALL_SCOPE} />);
+    render(<ImportPackageFromRepositoryForm installScope={INSTALL_SCOPE} />);
     expect(screen.queryByText(/Public github\.com repositories only/)).toBeNull();
     expect(screen.queryByText(/Configure access & ownership/)).toBeNull();
   });
@@ -183,7 +183,7 @@ describe("the resolved panel installs what the person typed, not the name it res
       observable: { label: "Skills", href: "/configuration/extensions" },
     });
 
-    render(<ImportPackageFromGitHubForm installScope={INSTALL_SCOPE} />);
+    render(<ImportPackageFromRepositoryForm installScope={INSTALL_SCOPE} />);
     fireEvent.change(screen.getByLabelText("Repository URL"), {
       target: { value: "https://github.com/cinatra-ai/web-research-skill" },
     });
@@ -240,7 +240,7 @@ describe("the resolved panel installs what the person typed, not the name it res
         observable: { label: "See it in the skills catalog", href: "/skills" },
       });
 
-    render(<ImportPackageFromGitHubForm installScope={INSTALL_SCOPE} />);
+    render(<ImportPackageFromRepositoryForm installScope={INSTALL_SCOPE} />);
     fireEvent.change(screen.getByLabelText("Repository URL"), {
       target: { value: "https://github.com/acme/thing-skill" },
     });
@@ -284,7 +284,7 @@ describe("the question names what the kind has (cinatra#5567)", () => {
       error: "asked",
       question: { installedVersion: "0.1.0", uploadedVersion: "0.2.0", contentDigest: "a".repeat(64) },
     });
-    render(<ImportPackageFromGitHubForm installScope={INSTALL_SCOPE} />);
+    render(<ImportPackageFromRepositoryForm installScope={INSTALL_SCOPE} />);
     fireEvent.change(screen.getByLabelText("Repository URL"), {
       target: { value: `https://github.com/acme/thing-${kind}` },
     });
@@ -332,7 +332,7 @@ describe("the resolved package is read whole in a narrow window (cinatra#5567)",
       archiveUrl: "https://codeload.github.com/acme/thing-agent/zip/main",
     };
     render(
-      <ImportPackageFromGitHubForm installScope={INSTALL_SCOPE} harness={{ initialPreview: preview }} />,
+      <ImportPackageFromRepositoryForm installScope={INSTALL_SCOPE} harness={{ initialPreview: preview }} />,
     );
     const name = Array.from(screen.getByTestId("upload-resolved-name").classList);
     const pinned = Array.from(screen.getByTestId("upload-pinned-sha").classList);
@@ -361,7 +361,7 @@ const EM_DASH = "—";
 
 describe("the repository field's description reads the drawing's sentence", () => {
   it("draws the drawn sentence character for character, with no em dash in it", () => {
-    const { container } = render(<ImportPackageFromGitHubForm installScope={INSTALL_SCOPE} />);
+    const { container } = render(<ImportPackageFromRepositoryForm installScope={INSTALL_SCOPE} />);
 
     // The node is found by the shared description primitive's own `data-slot`
     // value and by the sentence's own opening words — never by a line number,

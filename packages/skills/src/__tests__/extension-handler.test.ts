@@ -22,7 +22,7 @@ const { installMock, matchMock, uninstallMock, rebuildMock } =
   }));
 
 vi.mock("server-only", () => ({}));
-vi.mock("../github", () => ({ installSkillPackageFromGitHub: installMock }));
+vi.mock("../github", () => ({ installSkillPackageFromRepository: installMock }));
 vi.mock("../skills-store", () => ({ uninstallSkillPackage: uninstallMock }));
 // Explicit catalog rebuild at lifecycle points (cinatra#1364). Mocked so the
 // handler tests stay focused on dispatch; the real rebuild's lock/fence
@@ -64,7 +64,7 @@ describe("createSkillExtensionHandler", () => {
     expect(handler.typeId).toBe("skill");
   });
 
-  it("install() calls installSkillPackageFromGitHub with repoRef and then matchAgentsToSkills", async () => {
+  it("install() calls installSkillPackageFromRepository with repoRef and then matchAgentsToSkills", async () => {
     await handler.install(makeRef(), makeActor());
     expect(installMock).toHaveBeenCalledWith("owner/repo");
     expect(matchMock).toHaveBeenCalledTimes(1);
@@ -82,7 +82,7 @@ describe("createSkillExtensionHandler", () => {
     );
   });
 
-  it("update() calls installSkillPackageFromGitHub (upsert) and then matchAgentsToSkills", async () => {
+  it("update() calls installSkillPackageFromRepository (upsert) and then matchAgentsToSkills", async () => {
     await handler.update(makeRef(), makeActor());
     expect(installMock).toHaveBeenCalledWith("owner/repo");
     expect(matchMock).toHaveBeenCalledTimes(1);

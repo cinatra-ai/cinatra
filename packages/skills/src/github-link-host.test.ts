@@ -43,33 +43,33 @@ vi.mock("./compile-agent-skills", () => ({
 vi.mock("next/navigation", () => ({ redirect: vi.fn() }));
 vi.mock("@/lib/agents-store", () => ({ readAgentsForSkillMatching: vi.fn() }));
 
-import { parseGitHubArchiveLink } from "./github";
+import { parseRepositoryArchiveLink } from "./github";
 
-describe("parseGitHubArchiveLink records the host the link wrote (cinatra#5070)", () => {
+describe("parseRepositoryArchiveLink records the host the link wrote (cinatra#5070)", () => {
   it("accepts a link with an explicit non-default port, as it always did", () => {
-    const link = parseGitHubArchiveLink("https://github.com:8443/acme/thing/tree/main");
+    const link = parseRepositoryArchiveLink("https://github.com:8443/acme/thing/tree/main");
     expect(link).not.toBeNull();
     expect(link).toMatchObject({ owner: "acme", repo: "thing", ref: "main" });
   });
 
   it("records that host WITH its port", () => {
-    expect(parseGitHubArchiveLink("https://github.com:8443/acme/thing")?.host).toBe("github.com:8443");
-    expect(parseGitHubArchiveLink("https://www.github.com:8443/acme/thing")?.host).toBe("github.com:8443");
-    expect(parseGitHubArchiveLink("https://codeload.github.com:8443/acme/thing/zip/HEAD")?.host).toBe("github.com:8443");
+    expect(parseRepositoryArchiveLink("https://github.com:8443/acme/thing")?.host).toBe("github.com:8443");
+    expect(parseRepositoryArchiveLink("https://www.github.com:8443/acme/thing")?.host).toBe("github.com:8443");
+    expect(parseRepositoryArchiveLink("https://codeload.github.com:8443/acme/thing/zip/HEAD")?.host).toBe("github.com:8443");
   });
 
   it("reads :443 as no port", () => {
-    expect(parseGitHubArchiveLink("https://github.com:443/acme/thing")?.host).toBe("github.com");
-    expect(parseGitHubArchiveLink("https://github.com/acme/thing")?.host).toBe("github.com");
+    expect(parseRepositoryArchiveLink("https://github.com:443/acme/thing")?.host).toBe("github.com");
+    expect(parseRepositoryArchiveLink("https://github.com/acme/thing")?.host).toBe("github.com");
   });
 
   it("writes the host in lower case", () => {
-    expect(parseGitHubArchiveLink("https://GitHub.COM/acme/thing")?.host).toBe("github.com");
-    expect(parseGitHubArchiveLink("https://GITHUB.com:8443/acme/thing")?.host).toBe("github.com:8443");
+    expect(parseRepositoryArchiveLink("https://GitHub.COM/acme/thing")?.host).toBe("github.com");
+    expect(parseRepositoryArchiveLink("https://GITHUB.com:8443/acme/thing")?.host).toBe("github.com:8443");
   });
 
   it("never records user info", () => {
-    const link = parseGitHubArchiveLink("https://user:secret@github.com/acme/thing");
+    const link = parseRepositoryArchiveLink("https://user:secret@github.com/acme/thing");
     expect(link?.host).toBe("github.com");
     expect(JSON.stringify(link)).not.toContain("secret");
   });
@@ -83,7 +83,7 @@ describe("parseGitHubArchiveLink records the host the link wrote (cinatra#5070)"
       "https://example.test:8443/acme/thing",
       "https://gitlab.com:8443/acme/thing",
     ]) {
-      expect(parseGitHubArchiveLink(link), link).toBeNull();
+      expect(parseRepositoryArchiveLink(link), link).toBeNull();
     }
   });
 });

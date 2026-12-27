@@ -31,7 +31,7 @@ vi.mock("@cinatra-ai/skills/store", () => ({
   },
 }));
 vi.mock("@cinatra-ai/skills", () => ({
-  cloneConfiguredGitHubSkillRepository: async () => {
+  cloneConfiguredSkillRepository: async () => {
     if (h.cloneFails) throw new Error("clone refused");
     h.calls.push("clone");
   },

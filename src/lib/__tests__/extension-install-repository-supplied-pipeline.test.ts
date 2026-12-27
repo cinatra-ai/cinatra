@@ -22,7 +22,7 @@ import * as tar from "tar";
 
 import { computeContentDigest } from "@cinatra-ai/extension-types";
 import { installRepositorySuppliedPackage } from "@/lib/repository-supplied-install";
-import { previewGitHubSuppliedPackage } from "@cinatra-ai/skills/repository-package-intake";
+import { previewRepositorySuppliedPackage } from "@cinatra-ai/skills/repository-package-intake";
 import { buildNpmLayoutTarball } from "@/lib/supplied-package-tarball";
 import { makeTestSuppliedInstallPipelineDeps } from "@/lib/extension-install-pipeline-deps";
 import type { SuppliedInstallPipelineDeps } from "@/lib/extension-install-pipeline";
@@ -87,7 +87,7 @@ function makeClient(files: StubFile[], over: { echoSha?: string } = {}) {
         },
       },
     },
-  } as unknown as Parameters<typeof previewGitHubSuppliedPackage>[0]["client"];
+  } as unknown as Parameters<typeof previewRepositorySuppliedPackage>[0]["client"];
 }
 
 /** Extract the tarball with node-tar and recompute the digest over what landed. */
@@ -148,7 +148,7 @@ function realDigestDeps(over: Partial<SuppliedInstallPipelineDeps> = {}) {
 
 async function previewOf(kind: string, over: { echoSha?: string } = {}) {
   const client = makeClient(fixtureFor(kind), over);
-  const preview = await previewGitHubSuppliedPackage({ client, owner: "acme", repo: "pkg", ref: "main" });
+  const preview = await previewRepositorySuppliedPackage({ client, owner: "acme", repo: "pkg", ref: "main" });
   return { client, preview };
 }
 
@@ -444,7 +444,7 @@ describe("the program file rule on a whole repository tree (cinatra#5421)", () =
       },
     };
     const client = makeClient(files);
-    const preview = await previewGitHubSuppliedPackage({ client, owner: "acme", repo: "made-up-agent", ref: "main" });
+    const preview = await previewRepositorySuppliedPackage({ client, owner: "acme", repo: "made-up-agent", ref: "main" });
     let message = "";
     try {
       await installRepositorySuppliedPackage(

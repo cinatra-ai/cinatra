@@ -91,7 +91,7 @@ const toastState = vi.hoisted(() => ({ error: vi.fn(), success: vi.fn(), warning
 vi.mock("@/lib/cinatra-toast", () => ({ toast: toastState }));
 
 import { ImportAgentForm } from "../import-form";
-import { ImportPackageFromGitHubForm } from "../upload-repository-link-form";
+import { ImportPackageFromRepositoryForm } from "../upload-repository-link-form";
 
 const INSTALL_SCOPE = {
   installTargets: [
@@ -267,7 +267,7 @@ const MOUNTINGS: {
           archiveUrl: "https://codeload.github.com/cinatra-ai/web-research-skill/zip/main",
         },
       });
-      const { container } = render(<ImportPackageFromGitHubForm installScope={INSTALL_SCOPE} />);
+      const { container } = render(<ImportPackageFromRepositoryForm installScope={INSTALL_SCOPE} />);
       fireEvent.change(screen.getByLabelText("Repository URL"), {
         target: { value: "https://github.com/cinatra-ai/web-research-skill" },
       });

@@ -47,12 +47,12 @@ const notifications = vi.hoisted(() => ({
 vi.mock("@cinatra-ai/notifications/server", () => notifications);
 
 const intake = vi.hoisted(() => ({
-  fetchGitHubSuppliedPackageAtPin: vi.fn(),
+  fetchRepositorySuppliedPackageAtPin: vi.fn(),
 }));
 vi.mock("@cinatra-ai/skills/repository-package-intake", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
-  fetchGitHubSuppliedPackageAtPin: (...a: unknown[]) =>
-    intake.fetchGitHubSuppliedPackageAtPin(...(a as [])),
+  fetchRepositorySuppliedPackageAtPin: (...a: unknown[]) =>
+    intake.fetchRepositorySuppliedPackageAtPin(...(a as [])),
 }));
 
 // The FILE road's own intake, spied rather than replaced: the repository road's
@@ -114,7 +114,7 @@ function stagedPackage(over: Record<string, unknown> = {}) {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  intake.fetchGitHubSuppliedPackageAtPin.mockResolvedValue(stagedPackage());
+  intake.fetchRepositorySuppliedPackageAtPin.mockResolvedValue(stagedPackage());
 });
 
 describe("the repository road re-reads AT THE PIN (criterion 7)", () => {
@@ -139,7 +139,7 @@ describe("the repository road re-reads AT THE PIN (criterion 7)", () => {
       path: `${DIGEST}.tgz`,
     });
     // The ref is NOT resolved again — only the pinned read happens.
-    expect(intake.fetchGitHubSuppliedPackageAtPin).toHaveBeenCalledTimes(1);
+    expect(intake.fetchRepositorySuppliedPackageAtPin).toHaveBeenCalledTimes(1);
   });
 
   it("refuses a malformed pin before a single request is made", async () => {
@@ -152,11 +152,11 @@ describe("the repository road re-reads AT THE PIN (criterion 7)", () => {
         pin: { resolvedSha: "not-a-sha", contentDigest: DIGEST },
       }),
     ).rejects.toThrow(/immutable 40-character commit sha/);
-    expect(intake.fetchGitHubSuppliedPackageAtPin).not.toHaveBeenCalled();
+    expect(intake.fetchRepositorySuppliedPackageAtPin).not.toHaveBeenCalled();
   });
 
   it("refuses when the repository no longer delivers the previewed bytes, staging nothing", async () => {
-    intake.fetchGitHubSuppliedPackageAtPin.mockResolvedValue(
+    intake.fetchRepositorySuppliedPackageAtPin.mockResolvedValue(
       stagedPackage({ contentDigest: OTHER, provenance: { type: "git", host: "git.example.test", repo: "acme/thing", ref: "main", resolvedSha: SHA, contentDigest: OTHER } }),
     );
     const stageSnapshot = vi.fn(async () => "never.tgz");
