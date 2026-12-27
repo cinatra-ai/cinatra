@@ -1,10 +1,4 @@
-"""Hermetic contract for ``agent_loader._extract_endnode_outputs``.
-
-Locks the helper's behavior independent of a live wayflowcore install. The
-canonical wayflowcore 26.1.x attribute path is ``FinishedStatus.output_values``;
-this test uses stub objects that mirror the three fallback paths and confirms
-filtering against ``assistant.output_descriptors_dict`` + dropping of
-non-JSONable values.
+"""End-node extraction with stub status shapes and a real two-end flow.
 
 The synthetic A2A DataPart message that ``_patched_run_task`` appends on
 FinishedStatus carries the extracted dict under
@@ -15,6 +9,7 @@ without parsing the lossy text history.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from types import SimpleNamespace
 from typing import Any, Dict, Optional
 
 import pytest
@@ -35,9 +30,8 @@ from agent_loader import (
 
 @dataclass
 class _FakeStatus:
-    """Mimics ``FinishedStatus.output_values: Dict[str, Any]`` only."""
-
     output_values: Optional[Dict[str, Any]] = None
+    complete_step_name: Optional[str] = None
     complete_step: Any = None  # for the fallback path
 
 
@@ -54,6 +48,11 @@ class _FakeConversation:
 @dataclass
 class _FakeFlow:
     output_descriptors_dict: Optional[Dict[str, Any]] = None
+    steps: Any = None
+
+
+def _end(*names: Any) -> Any:
+    return SimpleNamespace(output_descriptors=[SimpleNamespace(name=name) for name in names])
 
 
 # ---------------------------------------------------------------------------
@@ -82,18 +81,91 @@ def test_extracts_from_status_output_values_canonical() -> None:
 
 
 def test_names_include_unserializable_and_missing_outputs() -> None:
-    status = _FakeStatus(output_values={"result": object(), "id": "42", "internal": True})
-    flow = _FakeFlow(output_descriptors_dict={"result": None, "missing": None, "id": None})
+    status = _FakeStatus(output_values={"result": object(), "id": "42", "internal": True}, complete_step_name="end")
+    flow = _FakeFlow({"result": None, "missing": None, "id": None}, steps={"end": _end("id", "result")})
     outputs, names = _extract_endnode_outputs_with_names(status, _FakeConversation(), flow)
     assert outputs == {"id": "42"}
     assert names == ["id", "missing", "result"]
 
 
-def test_names_without_descriptors_come_from_raw_values() -> None:
+def test_names_without_descriptors_are_unknown() -> None:
     conversation = _FakeConversation(flow_run=_FakeFlowRun(output_values={"result": object(), "id": "42"}))
-    outputs, names = _extract_endnode_outputs_with_names(_FakeStatus(), conversation, _FakeFlow())
+    status = _FakeStatus(complete_step_name="end")
+    flow = _FakeFlow(steps={"end": _end("id", "result")})
+    outputs, names = _extract_endnode_outputs_with_names(status, conversation, flow)
     assert outputs == {"id": "42"}
-    assert names == ["id", "result"]
+    assert names is None
+
+
+def test_unreadable_flow_descriptors_keep_all_values() -> None:
+    class BrokenFlow:
+        @property
+        def output_descriptors_dict(self):
+            raise RuntimeError("unavailable")
+
+    status = _FakeStatus(output_values={"id": "42", "extra": True}, complete_step_name="end")
+    assert _extract_endnode_outputs_with_names(status, _FakeConversation(), BrokenFlow()) == (
+        {"id": "42", "extra": True}, None
+    )
+
+
+def test_reached_end_declares_a_second_output_absent_from_raw_values() -> None:
+    status = _FakeStatus(output_values={"id": "42"}, complete_step_name="end")
+    flow = _FakeFlow({"id": None}, steps={"end": _end("result", "id")})
+    assert _extract_endnode_outputs_with_names(status, _FakeConversation(), flow) == (
+        {"id": "42"}, ["id", "result"]
+    )
+
+
+@pytest.mark.parametrize("name, steps", [
+    (None, {"end": _end("id")}),
+    ("unknown", {"end": _end("id")}),
+    ("end", None),
+    ("end", {"end": object()}),
+    ("end", {"end": _end(42)}),
+])
+def test_unreadable_end_keeps_filtered_values(name, steps) -> None:
+    status = _FakeStatus(output_values={"id": "42", "internal": True}, complete_step_name=name)
+    flow = _FakeFlow({"id": None}, steps=steps)
+    assert _extract_endnode_outputs_with_names(status, _FakeConversation(), flow) == ({"id": "42"}, None)
+
+
+@pytest.mark.parametrize("end, names", [("ea", ["id"]), ("eb", ["id", "result"])])
+def test_real_flow_uses_the_reached_ends_declarations(end, names) -> None:
+    pytest.importorskip("wayflowcore")
+    from pyagentspec.flows.edges import ControlFlowEdge, DataFlowEdge
+    from pyagentspec.flows.flow import Flow
+    from pyagentspec.flows.nodes import BranchingNode, EndNode, StartNode
+    from pyagentspec.property import Property
+    from wayflowcore.agentspec import AgentSpecLoader
+
+    route, identifier, result = [
+        Property(json_schema={"title": key, "type": "string"}) for key in ("route", "id", "result")
+    ]
+    start = StartNode(name="start", inputs=[route, identifier, result])
+    branch = BranchingNode(name="branch", inputs=[route], mapping={"ea": "a"})
+    ea = EndNode(id="ea", name="ea", outputs=[identifier])
+    eb = EndNode(id="eb", name="eb", outputs=[identifier, result])
+    spec = Flow(
+        name="two_ends", start_node=start, nodes=[start, branch, ea, eb],
+        control_flow_connections=[
+            ControlFlowEdge(name="choose", from_node=start, to_node=branch),
+            ControlFlowEdge(name="a", from_node=branch, from_branch="a", to_node=ea),
+            ControlFlowEdge(name="b", from_node=branch, from_branch="default", to_node=eb),
+        ],
+        data_flow_connections=[
+            DataFlowEdge(name=f"{node.name}_{key}", source_node=start, source_output=key,
+                         destination_node=node, destination_input=key)
+            for node, key in [(branch, "route"), (ea, "id"), (eb, "id"), (eb, "result")]
+        ],
+    )
+    flow = AgentSpecLoader().load_component(spec)
+    conversation = flow.start_conversation(inputs={"route": end, "id": "42", "result": "answer"})
+    status = conversation.execute()
+    assert status.complete_step_name == end
+    assert set(flow.output_descriptors_dict) == {"id"}
+    assert status.output_values == {"id": "42"}
+    assert _extract_endnode_outputs_with_names(status, conversation, flow) == ({"id": "42"}, names)
 
 
 def test_extracts_when_no_output_descriptors_dict_available() -> None:

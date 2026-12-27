@@ -2344,13 +2344,9 @@ function lastAgentResponseText(
  * claim of exactly the class this issue exists to remove. Same for the media
  * shape `{ transcript, kind }`: `kind` is a label, not the run's words.
  *
- * So the run's declaration speaks for the run only when, after dropping the
- * outputs it left empty, exactly ONE declared output carries anything at all
- * and that one is a string. Then it is the whole of what the run produced, and
- * it becomes the transcript row. Every other declaration — several outputs
- * carrying values, or a lone output that is structured data rather than words —
- * writes no receipt and keeps the honest step-results reading, the same guard
- * fix leg 1 wrote, unweakened.
+ * A single populated string is a candidate for the transcript. It takes
+ * precedence over closing words only when the end declares one output.
+ * Otherwise runAnswerText uses it only if the final turn has no text.
  *
  * The value is returned with surrounding whitespace trimmed and nothing else
  * changed: no label is invented around it.
@@ -2379,7 +2375,7 @@ export function declaredOutputsResponseText(
  * With the end node message removed, take the first non-blank answer:
  * 1. If the end node declares exactly one output, use it if it is text.
  * 2. The last agent text after the last user message.
- * 3. The only populated output among several declarations if it is text.
+ * 3. The only populated output if it is text, even when declarations are unknown.
  * 4. Otherwise return "" and write no receipt.
  *
  * The runtime supplies the declared names because values can be left out.

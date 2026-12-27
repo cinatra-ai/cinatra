@@ -691,26 +691,45 @@ def _raw_endnode_outputs(status: Any, conversation: Any) -> Dict[str, Any]:
     return {}
 
 
+def _endnode_output_names(status: Any, assistant: Any, descriptors: Any) -> Optional[List[str]]:
+    # A flow only lists outputs shared by every end. Include the reached end's own outputs.
+    try:
+        step_name = status.complete_step_name
+        if not isinstance(descriptors, dict) or not isinstance(step_name, str) or not step_name:
+            return None
+        outputs = assistant.steps[step_name].output_descriptors
+        if not isinstance(outputs, list):
+            return None
+        names = set(descriptors).union(output.name for output in outputs)
+        if not all(isinstance(name, str) for name in names):
+            return None
+        return sorted(names)
+    except Exception:
+        # Unreadable declarations must never cost us the values.
+        return None
+
+
 def _extract_endnode_outputs_with_names(
     status: Any, conversation: Any, assistant: Any
-) -> Tuple[Dict[str, Any], List[str]]:
+) -> Tuple[Dict[str, Any], Optional[List[str]]]:
     """Keep declared names even when a value is missing or cannot travel as JSON."""
     raw = _raw_endnode_outputs(status, conversation)
-    descriptors = getattr(assistant, "output_descriptors_dict", None)
-    declared_keys = descriptors if isinstance(descriptors, dict) else raw
-    names = sorted(key for key in declared_keys if isinstance(key, str))
+    try:
+        descriptors = assistant.output_descriptors_dict
+    except Exception:
+        descriptors = None
 
     filtered: Dict[str, Any] = {}
     for key, value in raw.items():
         if not isinstance(key, str):
             continue
-        if key not in declared_keys:
+        if isinstance(descriptors, dict) and key not in descriptors:
             continue
         if not _is_jsonable(value):
             continue
         filtered[key] = value
 
-    return filtered, names
+    return filtered, _endnode_output_names(status, assistant, descriptors)
 
 
 # The step that paused a run (cinatra#3745).
@@ -2550,21 +2569,16 @@ def _patch_wayflow_flow_skip_pre_execute() -> None:
                             status, conversation, self.assistant
                         )
                         if end_outputs:
+                            data: Dict[str, Any] = {CINATRA_ENDNODE_OUTPUTS_SENTINEL: end_outputs}
+                            if output_names is not None:
+                                data[CINATRA_ENDNODE_OUTPUT_NAMES] = output_names
                             new_a2a_messages.insert(
                                 0,
                                 {
                                     "kind": "message",
                                     "role": "agent",
                                     "message_id": f"cinatra-endnode-outputs-{task['id']}",
-                                    "parts": [
-                                        {
-                                            "kind": "data",
-                                            "data": {
-                                                CINATRA_ENDNODE_OUTPUTS_SENTINEL: end_outputs,
-                                                CINATRA_ENDNODE_OUTPUT_NAMES: output_names,
-                                            },
-                                        }
-                                    ],
+                                    "parts": [{"kind": "data", "data": data}],
                                 },
                             )
                     except Exception as _outputs_exc:
