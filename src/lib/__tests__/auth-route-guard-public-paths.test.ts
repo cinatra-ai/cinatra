@@ -685,12 +685,12 @@ describe("auth-route-guard - cinatra#2386 /setup/account (first-account bootstra
     expect((line ?? "").toLowerCase()).toMatch(/bootstrap/);
   });
 
+  it("names no settings address of the providers or of one connector (cinatra#4519)", () => {
+    expect(guardSource).not.toMatch(/["'`]\/configuration\/(?:llm|apps)\//);
+  });
+
   it("does NOT exempt a broad /setup prefix — every other /setup/* route stays session-guarded", async () => {
-    // PUBLIC_EXACT_PATHS (exact-match list) must not carry a bare "/setup"
-    // entry. SETUP_PATH_PREFIXES (a SEPARATE, unrelated list used only for
-    // isSetupPath's app-shell bypass classification, not by guardAppRoute)
-    // legitimately contains "/setup" — scope the assertion to the
-    // PUBLIC_EXACT_PATHS block only so that unrelated list doesn't false-positive.
+    // PUBLIC_EXACT_PATHS (exact-match list) must not carry a bare "/setup" entry.
     const publicExactPathsBlock = guardSource.match(
       /const PUBLIC_EXACT_PATHS = \[([\s\S]*?)\];/,
     )?.[1];

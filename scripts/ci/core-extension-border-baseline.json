@@ -152,16 +152,6 @@
       "reason": "cinatra#5114 removes the route of one provider that the route guard names."
     },
     {
-      "rule": "connector-short-name-in-core-address",
-      "key": "src/lib/auth-route-guard.ts::address /configuration/apps/openai names openai",
-      "reason": "cinatra#4519 removes the hardcoded connector address from the app settings route guard."
-    },
-    {
-      "rule": "connector-short-name-in-core-address",
-      "key": "src/lib/auth-route-guard.ts::address /configuration/llm/openai names openai",
-      "reason": "cinatra#4519 removes the hardcoded connector address from the LLM settings route guard."
-    },
-    {
       "rule": "core-app-file-imports-vendor-named-module",
       "key": "src/app/campaigns/actions.ts::imports src/lib/nango-system.ts (file nango-system carries nango)",
       "reason": "A standing core file under src/app that is no route entry and imports a module core names after one vendor: the gateway of one vendor in core. cinatra#5067 removes it."
@@ -945,11 +935,6 @@
     },
     {
       "rule": "pack-short-name-set-in-core",
-      "key": "src/app/configuration/development/development-logging-form.tsx::anthropic, apollo, gemini, linkedin, openai, wordpress (union type)",
-      "reason": "standing debt: a core screen or loader that names concrete connectors; cinatra#4519 removes it."
-    },
-    {
-      "rule": "pack-short-name-set-in-core",
       "key": "src/app/configuration/llm/_default-llm-select.tsx::anthropic, gemini, openai (object keys)",
       "reason": "standing debt: a closed set of LLM providers; cinatra#5115 opens the provider list and removes it."
     },
@@ -992,11 +977,6 @@
       "rule": "pack-short-name-set-in-core",
       "key": "src/components/app-shell.tsx::anthropic, openai (union type)",
       "reason": "standing debt: a closed set of LLM providers; cinatra#5115 opens the provider list and removes it."
-    },
-    {
-      "rule": "pack-short-name-set-in-core",
-      "key": "src/components/development-logging-settings-panel.tsx::anthropic, apollo, gemini, linkedin, openai, wordpress (union type)",
-      "reason": "standing debt: a core screen or loader that names concrete connectors; cinatra#4519 removes it."
     },
     {
       "rule": "pack-short-name-set-in-core",
