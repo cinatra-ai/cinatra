@@ -8,8 +8,8 @@ Docker image, where the pin is present).
 The load-bearing guarantee: for a slim (declaration-only) spec, injection
 produces a graph STRUCTURALLY IDENTICAL to the historical hand-authored
 format — same subflow definition bytes, same control/data-flow topology,
-same input schema — because the server-side attestation minter signs the
-executing node ids and the #907 re-anchor grammar must not drift.
+same input schema. The runtime signs the executing node id and the server
+checks its grammar.
 """
 
 from __future__ import annotations
@@ -697,7 +697,7 @@ class _FakeLoader:
         return _Agent()
 
 
-def _mount(monkeypatch, tmp_path: Path, doc: Dict[str, Any]):
+def _mount(monkeypatch, tmp_path: Path, doc: Dict[str, Any], loader=None):
     import agent_loader as al
 
     oas_path = tmp_path / "cinatra" / "oas.json"
@@ -714,11 +714,231 @@ def _mount(monkeypatch, tmp_path: Path, doc: Dict[str, Any]):
 
     monkeypatch.setattr(al, "A2AServer", _FakeServer)
     monkeypatch.setattr(al, "_discover_a2a_asgi_app", lambda server, label: object())
-    fake_loader = _FakeLoader()
+    if loader is None:
+        loader = _FakeLoader()
     mounted = al._mount_one_sync(
-        fake_loader, "cinatra-ai", "under-test", oas_path, fingerprint, "http://x"
+        loader, "cinatra-ai", "under-test", oas_path, fingerprint, "http://x"
     )
-    return raw, fake_loader, mounted
+    return raw, loader, mounted
+
+
+_RECORDS = json.loads((FIXTURES / "context_slot_records.json").read_text())
+
+
+@pytest.mark.parametrize("row", _RECORDS["rows"], ids=lambda row: row["name"])
+def test_context_slot_records(row):
+    from agent_loader import encode_context_record, sign_context_attestation
+
+    records = {}
+    _, report = inject_context_subflows(row["flow"], row["name"], records=records)
+    assert all("record" not in entry for entry in report)
+    if row["name"] == "root only":
+        assert records == {}
+    assert records == {s["nodeId"]: s["record"] for s in row["steps"] if s["record"] is not None}
+    for expected in row["steps"]:
+        node_id = expected["nodeId"]
+        record = records.get(node_id)
+        encoded = encode_context_record(record) if record is not None else None
+        assert (encoded or "") == expected["encoded"]
+        assert sign_context_attestation(
+            _RECORDS["key"], _RECORDS["contextId"], node_id, _RECORDS["expiry"], encoded
+        ) == expected["attestation"]
+
+
+def test_large_embedded_agent_composed_oas_before_first_dispatch(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from starlette.applications import Starlette
+    from starlette.routing import Route
+    from starlette.testclient import TestClient
+
+    import agent_loader as al
+
+    doc = copy.deepcopy(_RECORDS["rows"][1]["flow"])
+    leaf = doc["$referenced_components"]["leaf"]
+    names = [f"@example-org/note-{i:03d}" for i in range(100)]
+    slots = [_slot(f"slot{i}", acceptedArtifactExtensions=names) for i in range(100)]
+    leaf["metadata"]["cinatra"]["contextSlots"] = slots
+    leaf["$referenced_components"]["leaf-work"]["inputs"] = [
+        {"title": f"{s['slotId']}ContextSlotBindings", "type": "array"} for s in slots
+    ]
+    _, _, mounted = _mount(monkeypatch, tmp_path, doc)
+    registry = SimpleNamespace(find={mounted.label: mounted}.get)
+    path = "/.internal/composed-oas/{vendor}/{slug}"
+    app = Starlette(routes=[Route(path, al._build_composed_oas_handler(registry))])
+    monkeypatch.setenv("CINATRA_BRIDGE_TOKEN", "test-token")
+    with TestClient(app) as client:
+        response = client.get(
+            f"/.internal/composed-oas/{mounted.label}", headers={"X-Cinatra-Bridge-Token": "test-token"}
+        )
+    assert response.status_code == 200
+    entries = response.json()["injectedSlots"]
+    assert len(entries) == 100
+    for entry in entries:
+        assert set(entry) == {"slot", "definition", "packageName", "templateVersion"}
+    # The host limits this response in packages/agents/src/agent-run-serde.ts.
+    assert len(response.content) < 16 * 1024 * 1024
+
+
+def test_mount_records_share_the_slots_of_one_definition(monkeypatch, tmp_path):
+    doc = copy.deepcopy(_RECORDS["rows"][1]["flow"])
+    _, _, mounted = _mount(monkeypatch, tmp_path, doc)
+    records = mounted.server.agent._cinatra_context_records
+    first = records["ctx-first-resolve_context"]
+    second = records["ctx-second-resolve_context"]
+    assert first["slots"] is second["slots"]
+
+
+def _embed(parent, definition, call_id):
+    """Add ``definition`` to ``parent`` and a node that calls it."""
+    refs = parent["$referenced_components"]
+    refs[definition["id"]] = definition
+    refs[call_id] = {
+        "component_type": "FlowNode",
+        "id": call_id,
+        "subflow": {"$component_ref": definition["id"]},
+        "metadata": {"cinatra": {"packageName": definition["metadata"]["cinatra"]["packageName"]}},
+    }
+    parent["nodes"].append({"$component_ref": call_id})
+
+
+def _agent(name, declared=()):
+    definition = _slim_spec(
+        [_slot(s) for s in declared],
+        [f"{s}ContextSlotBindings" for s in declared],
+        f"@example-org/{name}",
+    )
+    definition["id"] = name
+    return definition
+
+
+def _place(definition, slot_id, url):
+    """The step for ``slot_id`` as an author writes it into ``definition``."""
+    marker = build_context_flow_node(slot_id)
+    marker["metadata"]["cinatra"]["purpose"] = f"author-placed-context-resolution-for-{slot_id}"
+    flow = build_context_subflow(slot_id)
+    flow["$referenced_components"][f"ctx-{slot_id}-resolve_context"]["url"] = url
+    definition["$referenced_components"].update({marker["id"]: marker, flow["id"]: flow})
+    definition["nodes"].append({"$component_ref": marker["id"]})
+
+
+_RESOLVE_URL = "{{CINATRA_BASE_URL}}/api/context-resolve"
+
+
+@pytest.mark.parametrize(
+    "url",
+    [_RESOLVE_URL, _RESOLVE_URL + "?debug=1", "{{CINATRA_BASE_URL}}/api/context-finalize"],
+    ids=["exact route", "with a query", "other endpoint"],
+)
+@pytest.mark.parametrize(
+    "declared, own, nested, runs_nested, refused",
+    [
+        (["c"], [], [], False, None),
+        (["c"], ["b"], [], False, "b"),
+        (["c"], ["c"], [], False, "c"),
+        (["c", "d"], ["d"], [], False, "d"),
+        (["c"], [], ["b"], True, "b"),
+        (["c"], ["d"], ["b"], True, "d|b"),
+        # The nested agent alone runs its own step: that step has no slot record.
+        (["c"], [], ["b"], False, None),
+        # No slot is declared: the installed flow answers a placed step, as before.
+        ([], ["b"], [], False, None),
+        ([], [], ["b"], False, None),
+    ],
+    ids=[
+        "nowhere", "own flow", "own flow, same slot", "own flow, one of two",
+        "nested child", "both", "nested child, run there only",
+        "own flow, no slot declared", "nested child, no slot declared",
+    ],
+)
+def test_where_an_embedded_agent_may_hold_a_placed_step(declared, own, nested, runs_nested, refused, url):
+    doc, leaf, inner = _agent("root"), _agent("leaf", declared), _agent("inner")
+    for slot_id in own:
+        _place(leaf, slot_id, url)
+    for slot_id in nested:
+        _place(inner, slot_id, url)
+        if runs_nested:
+            leaf["nodes"].append({"$component_ref": f"context_{slot_id}"})
+    _embed(leaf, inner, "call-inner")
+    _embed(doc, leaf, "call-leaf")
+    records = {}
+    if refused:
+        with pytest.raises(
+            ContextInjectionError,
+            match=f"'leaf' declares context slots and places a context step for slot '({refused})'",
+        ):
+            inject_context_subflows(doc, "t", records=records)
+        assert records == {}
+        return
+    inject_context_subflows(doc, "t", records=records)
+    assert {r["slotId"] for r in records.values()} == set(declared)
+    assert len(records) == 3 * len(declared)
+    assert not any("ctx-b-" in step for step in records)
+
+
+def test_a_placed_step_written_into_the_node_list_is_refused():
+    doc, leaf = _agent("root"), _agent("leaf", ["c"])
+    _place(leaf, "b", _RESOLVE_URL)
+    leaf["nodes"][-1] = leaf["$referenced_components"].pop("context_b")
+    _embed(doc, leaf, "call-leaf")
+    with pytest.raises(ContextInjectionError, match="places a context step for slot 'b'"):
+        inject_context_subflows(doc, "t")
+
+
+def test_an_embedded_agent_runs_no_step_of_the_flow_above():
+    doc, leaf = _agent("root"), _agent("leaf", ["c"])
+    _place(doc, "b", _RESOLVE_URL)
+    leaf["nodes"].append({"$component_ref": "context_b"})
+    _embed(doc, leaf, "call-leaf")
+    with pytest.raises(ContextInjectionError, match="places a context step for slot 'b'"):
+        inject_context_subflows(doc, "t")
+
+
+@pytest.mark.parametrize("subflow", [{"$component_ref": "context-c-subflow"}, "context-c-subflow"])
+def test_no_other_definition_names_an_injected_step(subflow):
+    doc, leaf = _agent("root"), _agent("leaf", ["c"])
+    _embed(doc, leaf, "call-leaf")
+    doc["$referenced_components"]["again"] = {"component_type": "FlowNode", "id": "again", "subflow": subflow}
+    doc["nodes"].append({"$component_ref": "again"})
+    with pytest.raises(ContextInjectionError, match="the flow names 'context-c-subflow'"):
+        inject_context_subflows(doc, "t")
+
+
+@pytest.mark.parametrize("row", _RECORDS["rows"], ids=lambda row: row["name"])
+def test_every_signed_call_belongs_to_the_definition_that_signs_it(row):
+    import agent_loader as al
+
+    records = {}
+    composed, _ = inject_context_subflows(row["flow"], row["name"], records=records)
+    components, definitions = {}, []
+
+    def walk(node):
+        if isinstance(node, list):
+            for item in node:
+                walk(item)
+        elif isinstance(node, dict):
+            if node.get("component_type") == "Flow":
+                definitions.append(node)
+            for key, value in (node.get("$referenced_components") or {}).items():
+                assert key not in components, "a made-up flow names each component once"
+                components[key] = value
+            for value in node.values():
+                walk(value)
+
+    walk(composed)
+    runs = []
+    for definition in definitions:
+        for node in definition["nodes"]:
+            step = components[node["$component_ref"]]
+            if step["component_type"] != "FlowNode":
+                continue
+            for inner in components[step["subflow"]["$component_ref"]]["nodes"]:
+                call = components[inner["$component_ref"]]
+                if call["id"] in records:
+                    # The runtime's own table: only such a call gets a signed header.
+                    assert al._HOST_ROUTE_WRITTEN_URLS[call["url"]] == "context"
+                    runs.append((call["id"], definition["metadata"]["cinatra"]["packageName"]))
+    assert sorted(runs) == sorted((step, r["packageName"]) for step, r in records.items())
 
 
 def test_mount_legacy_doc_reaches_load_json_byte_identical(
@@ -991,6 +1211,91 @@ def test_composed_oas_handler_auth_and_lookup(monkeypatch) -> None:
 # OPTIONAL: real pyagentspec deserialization smoke (Docker image / dev host
 # with the wayflowcore pin installed; skipped elsewhere).
 # ---------------------------------------------------------------------------
+
+
+def test_first_embedded_context_call(monkeypatch, tmp_path):
+    pytest.importorskip("wayflowcore")
+    import asyncio
+    from types import SimpleNamespace
+
+    import httpx
+    from wayflowcore.agentspec import AgentSpecLoader
+    from wayflowcore.steps import ApiCallStep
+
+    import agent_loader as al
+
+    row = next(r for r in _RECORDS["rows"] if r["name"] == "two embedded slots")
+    expected = row["firstCall"]
+    # The fixture describes injection only. Supply end nodes and a runnable work API.
+    doc = copy.deepcopy(row["flow"])
+    refs = doc["$referenced_components"]
+    owner = refs["leaf"]["metadata"]["cinatra"]
+    leaf = _slim_spec(
+        owner["contextSlots"], ["firstContextSlotBindings", "secondContextSlotBindings"],
+        owner["packageName"],
+    )
+    doc["agentspec_version"] = leaf.pop("agentspec_version")
+    refs["leaf"] = leaf
+    leaf["id"] = "leaf"
+    doc["name"] = "Root"
+    doc["inputs"] = leaf["inputs"].copy()
+    doc["outputs"] = leaf["outputs"]
+    refs["root-start"].update(name="Start", inputs=doc["inputs"])
+    refs["root-call-leaf"]["name"] = "Leaf"
+    refs["root-end"] = leaf["$referenced_components"]["end"].copy()
+    refs["root-end"]["id"] = "root-end"
+    doc["nodes"].append({"$component_ref": "root-end"})
+    doc["control_flow_connections"] = copy.deepcopy(leaf["control_flow_connections"])
+    doc["data_flow_connections"] = copy.deepcopy(leaf["data_flow_connections"])
+    ids = {"start": "root-start", "work": "root-call-leaf", "end": "root-end"}
+    for edge in doc["control_flow_connections"] + doc["data_flow_connections"]:
+        for ref in edge.values():
+            if isinstance(ref, dict) and "$component_ref" in ref:
+                ref["$component_ref"] = ids[ref["$component_ref"]]
+
+    pristine = ApiCallStep._execute_request
+    while getattr(pristine, "__cinatra_patched__", False):
+        pristine = pristine.__wrapped__
+    monkeypatch.setattr(ApiCallStep, "_execute_request", pristine)
+    monkeypatch.setenv("CINATRA_BASE_URL", "http://host.test")
+    monkeypatch.setenv("CINATRA_BRIDGE_TOKEN", "test-token")
+    monkeypatch.setenv("CINATRA_CONTEXT_ATTEST_KEY", _RECORDS["key"])
+    al._patch_api_call_step_bridge_token()
+    _, _, mounted = _mount(monkeypatch, tmp_path, doc, AgentSpecLoader())
+    flow = mounted.server.agent
+
+    class FirstCall(BaseException):
+        pass
+
+    calls = []
+
+    def capture(request):
+        calls.append(request)
+        raise FirstCall
+
+    real_client = httpx.AsyncClient
+
+    def client(*args, **kwargs):
+        kwargs["transport"] = httpx.MockTransport(capture)
+        return real_client(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", client)
+    now = _RECORDS["expiry"] - al._CONTEXT_ATTESTATION_TTL_SECONDS
+    monkeypatch.setattr(al, "time", SimpleNamespace(time=lambda: now))
+
+    async def run():
+        al._WAYFLOW_CONTEXT_ID.set(_RECORDS["contextId"])
+        al._set_context_records_for(flow)
+        await flow.start_conversation({"brief": "test"}).execute_async()
+
+    with pytest.raises(FirstCall):
+        asyncio.run(run())
+    (request,) = calls
+    assert {
+        "path": request.url.path,
+        "headers": {name: request.headers[name] for name in expected["headers"]},
+        "body": json.loads(request.content),
+    } == expected
 
 
 def test_composed_slim_doc_deserializes_with_real_pyagentspec() -> None:

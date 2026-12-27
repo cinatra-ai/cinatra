@@ -103,10 +103,8 @@ function leafOasFile(packageName: string, slotId: string): string {
   });
 }
 
-/** Slim composed parent (mirrors the declaration-gate fixture, non-first-party
- *  scope): the inlined child def DECLARES the slot; the referencing FlowNode
- *  names the child package. */
-function slimParentOasFile(): string {
+/** An operator's composed child with an author-placed context step. */
+function markedParentOasFile(): string {
   return JSON.stringify({
     component_type: "Flow",
     id: "parent-root",
@@ -119,9 +117,21 @@ function slimParentOasFile(): string {
         component_type: "Flow",
         id: "child-agent-subflow",
         start_node: { $component_ref: "child__start" },
-        nodes: [],
-        metadata: { cinatra: { contextSlots: [slot(COMPOSED_SLOT)] } },
+        nodes: [{ $component_ref: "marker" }],
         $referenced_components: {
+          marker: {
+            component_type: "FlowNode",
+            id: "marker",
+            subflow: { $component_ref: "context" },
+            metadata: { cinatra: { purpose: `author-placed-context-resolution-for-${COMPOSED_SLOT}` } },
+          },
+          context: {
+            component_type: "Flow",
+            id: "context",
+            $referenced_components: {
+              [NODE]: { component_type: "ApiNode", id: NODE, url: "/api/context-resolve" },
+            },
+          },
           child__start: { component_type: "StartNode", id: "child__start" },
         },
       },
@@ -146,8 +156,8 @@ beforeAll(() => {
   // vendor and under first-party, each declaring a DIFFERENT slot.
   writeOas("acme-operator", "leaf-agent", leafOasFile(OPERATOR_LEAF_PKG, OPERATOR_SLOT));
   writeOas("cinatra-ai", "leaf-agent", leafOasFile(FIRST_PARTY_LEAF_PKG, FIRST_PARTY_SLOT));
-  // Composed operator parent (slim declaration format) for the runOas walk.
-  writeOas("acme-operator", "parent-agent", slimParentOasFile());
+  // Composed operator parent for the runOas walk.
+  writeOas("acme-operator", "parent-agent", markedParentOasFile());
   vi.stubEnv("CINATRA_CONTEXT_ATTEST_KEY", KEY);
 });
 

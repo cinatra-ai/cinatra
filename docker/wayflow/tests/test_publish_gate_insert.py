@@ -741,7 +741,7 @@ def test_a_mount_with_a_context_injection_records_the_gated_document(tmp_path, m
             return type("_Agent", (), {})()
 
     monkeypatch.setattr(
-        agent_loader, "inject_context_subflows", lambda d, label: (copy.deepcopy(d), [{"slot": "s"}])
+        agent_loader, "inject_context_subflows", lambda d, label, records=None: (copy.deepcopy(d), [{"slot": "s"}])
     )
     monkeypatch.setattr(agent_loader, "A2AServer", _Server)
     monkeypatch.setattr(agent_loader, "_discover_a2a_asgi_app", lambda server, label: object())

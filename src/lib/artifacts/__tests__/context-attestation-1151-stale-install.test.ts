@@ -1,35 +1,17 @@
-// cinatra#1151 × cinatra#1194 — the stale-install boundary UNDER the run-token
-// declaration gate.
-//
-// #1151's Layer-3 repro: a composed child whose INSTALLED OAS predates the
-// current build (a stale/drifted hand-carried spec that still holds all three
-// `author-placed-context-resolution-for-<slot>` markers AND the
-// `ctx-<slot>-resolve_context` node) 403s with `attestation_node_unrecognized`.
-// The #1207 guard locks that boundary on the LEGACY transport. #1194 then
-// introduced a SECOND anchor — the injection-grammar + contextSlots-declaration
-// re-anchor, admitted only when the run was served by the run token — which is
-// exactly the arm a live composed run now exercises.
-//
-// This suite closes the remaining question: can the NEW arm fail-OPEN-rescue a
-// stale installed build on the run-token path? It must not — declaration
-// anchoring requires the attested nodeId (and the injector's full generated-id
-// set) ABSENT from the installed bytes and NO marker family for the slot, so a
-// pre-#1194 hand-carried build can never ride it. The correct outcomes, locked
-// here:
-//   1-3. every #1151 stale/drifted shape STILL fails closed with
-//        `attestation_node_unrecognized` even with the declaration gate ON
-//        (the affected host's fix remains re-import/rebuild — tactical);
-//   4-5. the slim (declaration-only) re-release of the SAME composition
-//        resolves the exact #1151 repro node via `anchor: "declaration"` on
-//        the run-token path, and stays fail-closed on a legacy transport —
-//        the durable half: a slim build carries no subflow bytes to drift.
+// red-first-expect: verifyContextRecord) is not a function
+// red-first-pin: refuses drifted marker references
+// red-first-pin: duplicated ctx-node inline (id collision): still fail-closed on the run-token path
+// red-first-pin: refuses a drifted marker even when the slot is declared
+// red-first-pin: declarations alone cannot bind either sibling without a record
+// A v2 proof requires a unique installed marker, even if the child declares slots.
+import { createHmac } from "node:crypto";
 import { describe, it, expect } from "vitest";
 import {
   computeContextAttestationV2,
   evaluateContextAttestation,
   resolveContextNodeProvenance,
 } from "../context-attestation";
-import { findBoundChildPackageForSlot } from "../context-route-support";
+import { findBoundChildPackageForSlot, verifyContextRecord } from "../context-route-support";
 
 const KEY = "attest-key-under-test";
 const CTX = "conv-ctx-id-1151";
@@ -41,10 +23,7 @@ function v2Header(nodeId: string): string {
   return `v2:${EXP_S}:${computeContextAttestationV2(KEY, CTX, nodeId, EXP_S)}`;
 }
 
-function evalOnTokenPath(
-  oas: Record<string, unknown>,
-  opts: { allowDeclarationAnchor: boolean },
-) {
+function evalOnTokenPath(oas: Record<string, unknown>) {
   return evaluateContextAttestation({
     key: KEY,
     contextId: CTX,
@@ -53,7 +32,6 @@ function evalOnTokenPath(
     runOas: oas,
     slotId: "ideaContext",
     expectedKind: "resolve",
-    allowDeclarationAnchor: opts.allowDeclarationAnchor,
     nowMs: NOW_MS,
   });
 }
@@ -310,17 +288,12 @@ export function slimReleaseOas(): Record<string, unknown> {
   };
 }
 
-describe("cinatra#1151 — stale installed build under the #1194 run-token declaration gate", () => {
-  it("drifted marker refs: the declaration gate does NOT rescue a stale build (still attestation_node_unrecognized)", () => {
+describe("cinatra#1151 — stale installed markers", () => {
+  it("refuses drifted marker references", () => {
     const oas = staleHandCarriedOas();
     expect(driftMarkerRefs(oas)).toBe(3);
-    // The attested node id is PRESENT in the installed bytes, so the legacy
-    // structural branch stays authoritative and fails closed; the declaration
-    // arm is unreachable by construction (nodeId-in-bytes + marker present).
-    expect(
-      resolveContextNodeProvenance(oas, NODE, { allowDeclarationAnchor: true }),
-    ).toBeNull();
-    const res = evalOnTokenPath(oas, { allowDeclarationAnchor: true });
+    expect(resolveContextNodeProvenance(oas, NODE)).toBeNull();
+    const res = evalOnTokenPath(oas);
     expect(res.ok).toBe(false);
     if (!res.ok) expect(res.code).toBe("attestation_node_unrecognized");
   });
@@ -342,80 +315,56 @@ describe("cinatra#1151 — stale installed build under the #1194 run-token decla
         "some-other-agent__context-ideaContext-subflow": dupDef,
       },
     };
-    expect(
-      resolveContextNodeProvenance(oas, NODE, { allowDeclarationAnchor: true }),
-    ).toBeNull();
-    const res = evalOnTokenPath(oas, { allowDeclarationAnchor: true });
+    expect(resolveContextNodeProvenance(oas, NODE)).toBeNull();
+    const res = evalOnTokenPath(oas);
     expect(res.ok).toBe(false);
     if (!res.ok) expect(res.code).toBe("attestation_node_unrecognized");
   });
 
-  it("a drifted stale build that ALSO declares the slot cannot ride the declaration arm", () => {
-    // Adversarial hybrid: take the drifted hand-carried build and ADD a valid
-    // contextSlots declaration for the slot. The declaration arm must still
-    // refuse — the nodeId (and the injector's whole generated-id set) is in
-    // the installed bytes, and the marker family names the slot.
+  it("refuses a drifted marker even when the slot is declared", () => {
     const oas = staleHandCarriedOas();
     driftMarkerRefs(oas);
     const refs = oas["$referenced_components"] as Record<string, unknown>;
     const child = refs["blog-idea-generator-agent-subflow"] as Record<string, unknown>;
     child["metadata"] = { cinatra: { contextSlots: [slotDecl("ideaContext")] } };
-    expect(
-      resolveContextNodeProvenance(oas, NODE, { allowDeclarationAnchor: true }),
-    ).toBeNull();
-    const res = evalOnTokenPath(oas, { allowDeclarationAnchor: true });
+    expect(resolveContextNodeProvenance(oas, NODE)).toBeNull();
+    const res = evalOnTokenPath(oas);
     expect(res.ok).toBe(false);
     if (!res.ok) expect(res.code).toBe("attestation_node_unrecognized");
   });
 
-  it("the slim re-release resolves the exact #1151 repro node via the declaration anchor (run-token path)", () => {
-    const oas = slimReleaseOas();
-    expect(
-      resolveContextNodeProvenance(oas, NODE, { allowDeclarationAnchor: true }),
-    ).toEqual({ slotId: "ideaContext", kind: "resolve", anchor: "declaration" });
-    const res = evalOnTokenPath(oas, { allowDeclarationAnchor: true });
-    expect(res).toEqual({
-      ok: true,
-      slotId: "ideaContext",
-      kind: "resolve",
-      anchor: "declaration",
-    });
-    // The owner-package binding joins through the declaration too.
-    expect(
-      findBoundChildPackageForSlot(oas, "ideaContext", {
-        allowDeclarationBinding: true,
-      }),
-    ).toBe("@cinatra-ai/blog-idea-generator-agent");
-    // Sibling isolation is preserved: each sibling slot joins to its OWN
-    // package via its own declaration…
-    expect(
-      findBoundChildPackageForSlot(oas, "draftContext", {
-        allowDeclarationBinding: true,
-      }),
-    ).toBe("@cinatra-ai/blog-draft-writer-agent");
-    // …and the ideaContext resolve node cannot serve a SIBLING's slot (the
-    // #907 boundary, now enforced through the declaration anchor).
-    const cross = evaluateContextAttestation({
-      key: KEY,
-      contextId: CTX,
-      nodeIdHeader: NODE,
-      attestationHeader: v2Header(NODE),
-      runOas: oas,
-      slotId: "draftContext",
-      expectedKind: "resolve",
-      allowDeclarationAnchor: true,
-      nowMs: NOW_MS,
-    });
-    expect(cross.ok).toBe(false);
-    if (!cross.ok) expect(cross.code).toBe("attestation_slot_mismatch");
-  });
-
-  it("the slim re-release stays fail-closed on a legacy (non-run-token) transport", () => {
+  it("declarations alone cannot bind either sibling without a record", () => {
     const oas = slimReleaseOas();
     expect(resolveContextNodeProvenance(oas, NODE)).toBeNull();
-    const res = evalOnTokenPath(oas, { allowDeclarationAnchor: false });
+    const res = evalOnTokenPath(oas);
     expect(res.ok).toBe(false);
     if (!res.ok) expect(res.code).toBe("attestation_node_unrecognized");
-    expect(findBoundChildPackageForSlot(oas, "ideaContext")).toBeNull();
+    for (const [slot, owner] of [
+      ["ideaContext", "@cinatra-ai/blog-idea-generator-agent"],
+      ["draftContext", "@cinatra-ai/blog-draft-writer-agent"],
+    ]) {
+      expect(findBoundChildPackageForSlot(oas, slot), owner).toBeNull();
+    }
+  });
+
+  // Catches: a release that carries declarations only and is refused although the loader signed them.
+  it("the same release binds every child with the loader's signed record", () => {
+    for (const { agent, slot } of CHILDREN) {
+      const packageName = `@cinatra-ai/${agent}`;
+      const node = `ctx-${slot}-resolve_context`;
+      const record = Buffer.from(
+        JSON.stringify({ packageName, slotId: slot, slots: [slotDecl(slot)] }),
+      ).toString("base64url");
+      const signature = createHmac("sha256", KEY)
+        .update(["v3", CTX, node, EXP_S, record].join("\n"))
+        .digest("hex");
+      const call = {
+        key: KEY, contextId: CTX, nodeIdHeader: node, record, packageName, slotId: slot,
+        attestationHeader: `v3:${EXP_S}:${signature}`, expectedKind: "resolve" as const, nowMs: NOW_MS,
+      };
+      expect(verifyContextRecord(call), slot).toMatchObject({ ok: true, slots: [{ slotId: slot, maxItems: 5 }] });
+      expect(verifyContextRecord({ ...call, packageName: "@example-org/other-agent" }), slot)
+        .toMatchObject({ ok: false, code: "package_mismatch" });
+    }
   });
 });
