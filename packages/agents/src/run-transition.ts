@@ -1033,6 +1033,7 @@ const CONTROL_META_KEYS = [
   "resumeIntentLease",
   "resumeGate",
   "resumeReopen",
+  "beforeCommit",
   "resumeLeg",
   "runningAttempt",
   "resetGeneration",
@@ -1081,6 +1082,8 @@ export async function transitionRunStatus(
         resumeGate?: ResumeGate;
         /** Bind a stopped question's reopen and compensation to its task and attempt. */
         resumeReopen?: ResumeGateIdentity;
+        /** Append the reopened question while the winning park still holds the row lock. */
+        beforeCommit?: () => Promise<void>;
         /** cinatra#3745: the claimed resume leg an edge out of `running` belongs to (the task its answer named, in the claim's execution attempt), in the CAS, so an old answer never moves a newer execution. Legal only on an edge out of `running`, not with `resumeGate` or `derivationOutbox`. Not a DB column. */
         resumeLeg?: ResumeGateIdentity;
         /** cinatra#3745: the edge out of `running` lands only while the run runs under this execution attempt, in the CAS, so the compensation of one dispatch claim never moves a newer one. Legal only on an edge out of `running`, alone among the CAS keys. Not a DB column. */
@@ -1118,7 +1121,11 @@ export async function transitionRunStatus(
   // co-owner, an org admin — MUST pass it, or the guard would check only
   // `run_by` and let an actor outside the agent's team/project drive the
   // dispatch. See `resumeStoppedOrchestratorAction`.
-  opts?: { actingUserId?: string | null },
+  opts?: {
+    actingUserId?: string | null;
+    /** Stop lost its running CAS to a park. Retry only on the task and attempt it saw. */
+    stopGate?: ResumeGateIdentity;
+  },
 ): Promise<void> {
   // (1) Legal-transition pre-guard — an illegal edge is a programmer error, not
   // an authority refusal, so it throws BEFORE any org-write work.
@@ -1127,10 +1134,19 @@ export async function transitionRunStatus(
   }
   if (meta?.resumeIntentLease) assertResumeIntentLeaseEdge(runId, from, to);
   if (meta?.resumeGate) assertResumeGateEdge(runId, from, to, meta.resumeGate);
+  if (opts?.stopGate && (from !== "pending_approval" || to !== "stopped")) {
+    throw new RunTransitionError({ code: "illegal_transition", runId, from, to });
+  }
+  const reopeningPark = from === "running" && to === "pending_approval";
+  if (meta?.beforeCommit !== undefined &&
+      (!reopeningPark || !meta.resumeReopen || typeof meta.beforeCommit !== "function")) {
+    throw new RunTransitionError({ code: "illegal_transition", runId, from, to,
+      message: `transitionRunStatus(${runId}) illegal_transition: invalid beforeCommit on ${from} → ${to}` });
+  }
   if (meta?.resumeReopen !== undefined) {
     const legal = (from === "stopped" && to === "queued") ||
       (from === "queued" && to === "running") ||
-      (to === "stopped" && (from === "queued" || from === "running" || from === "pending_approval"));
+      reopeningPark || (to === "stopped" && (from === "queued" || from === "running"));
     if (!legal || meta.resumeGate || meta.resumeLeg || meta.runningAttempt !== undefined || meta.derivationOutbox) {
       throw new RunTransitionError({ code: "illegal_transition", runId, from, to,
         message: `transitionRunStatus(${runId}) illegal_transition: invalid resumeReopen on ${from} → ${to}` });
@@ -1224,7 +1240,7 @@ export async function transitionRunStatus(
       await carryRunStepToolPolicyInTx(guardedTx, { orgId, runId, executionAttemptId: meta.dispatch.attemptId });
     }
     const resumeGate = meta?.resumeGate;
-    const casGate = resumeGate ?? meta?.resumeLeg ?? meta?.resumeReopen;
+    const casGate = resumeGate ?? meta?.resumeLeg ?? meta?.resumeReopen ?? opts?.stopGate;
     const won = await updateAgentRunStatusConditional(
       runId, from, to, meta?.dispatch, orgId, guardedTx,
       {
@@ -1303,6 +1319,7 @@ export async function transitionRunStatus(
     if (isTerminal) {
       await settleLeaseInTx(guardedTx, orgId, runId, to === "stopped" && (from === "pending_approval" || !!meta?.resumeReopen));
     }
+    await meta?.beforeCommit?.();
   });
 
   // POST-COMMIT side-effects only (codex #2/#13): the guarded tx committed ⇒ the

@@ -230,7 +230,7 @@ vi.mock("../agent-run-serde", () => ({ assertAgentRunDispatchAuthorized: vi.fn()
 vi.mock("../agent-run-hitl-prompts", async orig => ({
   ...(await orig<Record<string, unknown>>()),
   hasHitlPromptForStep: async () => false,
-  readDurableHitlGateForContinue: async () => ({ inputSchema: {}, values: {}, xRenderer: "question" }),
+  readDurableHitlGateForContinue: async () => ({ reviewTaskId: "wayflow-task-1", inputSchema: {}, values: {}, xRenderer: "question" }),
 }));
 vi.mock("../store", () => storeMock);
 vi.mock("../orchestrator-execution", () => ({ cancelOrchestratorRun: vi.fn() }));
@@ -240,7 +240,7 @@ vi.mock("../wayflow-url", () => ({
   createWayflowFetch: vi.fn(() => globalThis.fetch),
   resolveWayflowUrl: vi.fn(() => "http://wayflow.test"),
 }));
-vi.mock("@cinatra-ai/agent-ui-protocol/server", () => ({ appendAgUiEvent: vi.fn(async () => undefined), publishAgUiEvent: vi.fn(async () => undefined) }));
+vi.mock("@cinatra-ai/agent-ui-protocol/server", () => ({ readLatestAgUiInterrupt: vi.fn(async () => null), appendAgUiEvent: vi.fn(async () => undefined), publishAgUiEvent: vi.fn(async () => undefined) }));
 const sendTask = vi.hoisted(() => vi.fn(async () => ({ id: "task-2", status: { state: "working" } })));
 vi.mock("@cinatra-ai/a2a", () => ({ createExternalA2AClient: vi.fn(async () => ({ sendTask })) }));
 

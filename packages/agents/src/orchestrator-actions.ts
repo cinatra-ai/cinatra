@@ -47,7 +47,8 @@ import {
 import { resolveWayflowUrl } from "./wayflow-url";
 import { ARTIFACT_REVIEW_REDIRECT_RENDERER_ID } from "./agent-builder-ids";
 import { baseReviewTaskId } from "@/lib/artifacts/artifact-review-target";
-import { appendAgUiEvent } from "@cinatra-ai/agent-ui-protocol/server";
+import { humanGateMismatch } from "./human-gate-park";
+import { appendAgUiEvent, readLatestAgUiInterrupt } from "@cinatra-ai/agent-ui-protocol/server";
 
 /** Stable code carried by AgentTemplateScopeError (cinatra#2485 C) — branch on
  *  the CODE, not `instanceof`, so a refusal is recognized across the dynamic
@@ -251,23 +252,26 @@ async function checkStoppedResume(runId: string, expected: "stopped" | "queued")
   }
 
   try {
-    const checks = await import("./run-resume-under-claim");
-    // Preserve the existing refusal messages. This probe never goes on the wire.
-    const paused = {
-      run, taskId, templateSteps: template.approvalPolicy?.steps,
-      resumeText: "[Resumed by operator after stop]", afterStop: true,
-    };
-    const choice = await checks.choiceAnswerRefusalForPause(paused);
-    if (choice !== null) return { ok: false, error: choice };
-    const decision = await checks.decisionAnswerRefusalForPause(paused);
-    if (decision !== null) return { ok: false, error: checks.decisionRefusalMessage(decision) };
-
     const { hasHitlPromptForStep, readDurableHitlGateForContinue } = await import("./agent-run-hitl-prompts");
     if (await hasHitlPromptForStep(runId, taskId)) return { ok: false, error: "no-context" };
     const ready = { ok: true, authority, actorUserId, taskId, executionAttemptId: run.executionAttemptId ?? null } as const;
     const key = `wayflow-${taskId}`;
-    const gate = await readDurableHitlGateForContinue(runId, key);
-    if (gate) {
+    const row = await readDurableHitlGateForContinue(runId, key);
+    // A marked review can still be recovered from its own store if Redis is down.
+    const frame = row ? null : await readLatestAgUiInterrupt(runId, { skipStopped: true }).catch(() => null);
+    const gate = row ?? (frame && frame.xRenderer !== ARTIFACT_REVIEW_REDIRECT_RENDERER_ID
+      ? { ...frame, inputSchema: frame.schema } : null);
+    if (gate && !humanGateMismatch(gate, key)) {
+      // Check the same snapshot we would reopen, including a frame-only choice or decision.
+      const checks = await import("./run-resume-under-claim");
+      const paused = {
+        run, taskId, templateSteps: template.approvalPolicy?.steps, stoppedGate: gate,
+        resumeText: "[Resumed by operator after stop]", afterStop: true,
+      };
+      const choice = await checks.choiceAnswerRefusalForPause(paused);
+      if (choice !== null) return { ok: false, error: choice };
+      const decision = await checks.decisionAnswerRefusalForPause(paused);
+      if (decision !== null) return { ok: false, error: checks.decisionRefusalMessage(decision) };
       const { schemaDeclaresDecision } = await import("./hitl-gate-submit");
       if (schemaDeclaresDecision(gate.inputSchema)) return { ok: false, error: "no-context" };
       const { inputSchema: schema, xRenderer, values, fieldName } = gate;
@@ -346,11 +350,13 @@ export async function resumeStoppedOrchestratorAction(
   }
 
   const attemptId = randomUUID();
-  let phase: "checking" | "queued" | "running" | "pending_approval" = "checking";
+  const runningGate = { ...resumeReopen, executionAttemptId: attemptId };
+  let appended = false;
+  let phase: "checking" | "queued" | "running" = "checking";
   const restore = () => {
     const from = phase === "checking" ? "queued" : phase;
     return transitionRunStatus(runId, from, "stopped", {
-      resumeReopen: from === "queued" ? resumeReopen : { ...resumeReopen, executionAttemptId: attemptId },
+      resumeReopen: from === "queued" ? resumeReopen : runningGate,
     }, authority).catch(() => undefined);
   };
   try {
@@ -366,16 +372,24 @@ export async function resumeStoppedOrchestratorAction(
     }, authority);
     phase = "running";
     await transitionRunStatus(runId, "running", "pending_approval", {
-      runningAttempt: attemptId, pauseTaskId: result.taskId,
+      resumeReopen: runningGate, pauseTaskId: result.taskId,
+      beforeCommit: async () => {
+        await appendAgUiEvent(runId, {
+          type: "INTERRUPT", runId, threadId: runId, timestamp: Date.now(), ...claimed.interrupt,
+        });
+        appended = true;
+      },
     }, authority);
-    phase = "pending_approval";
-    await appendAgUiEvent(runId, {
-      type: "INTERRUPT", runId, threadId: runId, timestamp: Date.now(), ...claimed.interrupt,
-    });
   } catch (err) {
     const stale = err instanceof RunTransitionError && err.code === "stale_from_status";
     // A lost dispatch claim leaves another caller's queued run alone.
     if (phase !== "queued" || !stale) await restore();
+    // A failed commit rolls back the park, but cannot retract the Redis frame.
+    if (appended) {
+      await appendAgUiEvent(runId, {
+        type: "RUN_FINISHED", runId, threadId: runId, timestamp: Date.now(), status: "stopped",
+      }).catch(() => undefined);
+    }
     if (phase === "checking") throw err;
     return { ok: false, error: stale ? "race condition — run status changed" : "resume failed" };
   }

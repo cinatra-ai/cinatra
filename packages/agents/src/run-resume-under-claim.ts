@@ -32,11 +32,12 @@ import { captureHitlPromptForContinue, hasHitlPromptForStep, readDurableHitlGate
 import type { AgentRunRecord } from "./agent-run-record";
 import { claimPause, keepSenderAlive, PauseClaimReleaseError, releasePauseClaim, settlePauseSend } from "./run-pause-claim";
 import { PAUSE_SEND_LEASE_SECONDS, RunTransitionError, TERMINAL_RUN_STATUSES, type AgentRunStatus } from "./run-status";
-import { readAgentTemplateById, readRunPauseSteps, transitionRunStatus } from "./store";
+import { readAgentTemplateById, readRunPauseSteps, transitionRunStatus, type DurableHitlGateArtifact } from "./store";
 import { verifyGateNodeClaim } from "@/lib/agent-run-token";
 import { choiceAnswerRefusal, isContextSelectorInterruptPayload, readPausedStepChoice } from "./orchestrator-gate-predicate";
 import { declaredDecisionRefusal, pausedStepSchema, schemaDeclaresDecision } from "./hitl-gate-submit";
 
+type StoppedGate = Pick<DurableHitlGateArtifact, "inputSchema" | "values">;
 type ClaimRef = { runId: string; orgId: string; token: string };
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -83,6 +84,7 @@ export async function choiceAnswerRefusalForPause(input: {
   templateSteps?: unknown;
   /** The resume of a stopped run (see above). */
   afterStop?: boolean;
+  stoppedGate?: StoppedGate;
 }): Promise<string | null> {
   const { run, taskId, resumeText, values } = input;
   const bound = run.orgId ? await readRunPauseSteps(run.id, run.orgId) : null;
@@ -93,7 +95,7 @@ export async function choiceAnswerRefusalForPause(input: {
       : (await readAgentTemplateById(run.templateId))?.approvalPolicy?.steps;
   const declaresAChoice = Array.isArray(steps) && steps.some((s) => (s as { choice?: unknown } | null)?.choice !== undefined);
   if (!declaresAChoice) return null;
-  const gate = await readDurableHitlGateForContinue(run.id, `wayflow-${taskId}`);
+  const gate = (input.afterStop ? input.stoppedGate : undefined) ?? await readDurableHitlGateForContinue(run.id, `wayflow-${taskId}`);
   if (input.afterStop && (gate === null || (await hasHitlPromptForStep(run.id, taskId)))) return null;
   const claim = await (async () => (await import("@cinatra-ai/a2a")).resolveWayflowGateNodeClaim(run.id, taskId))().catch(() => null);
   const node = verifyGateNodeClaim({ key: process.env.CINATRA_CONTEXT_ATTEST_KEY, contextId: run.a2aContextId, taskId, claim });
@@ -155,6 +157,7 @@ export async function decisionAnswerRefusalForPause(input: {
   templateSteps?: unknown;
   /** The resume of a stopped run (see above). */
   afterStop?: boolean;
+  stoppedGate?: StoppedGate;
 }): Promise<string | null> {
   const { run, taskId, resumeText } = input;
   const bound = run.orgId ? await readRunPauseSteps(run.id, run.orgId) : null;
@@ -166,9 +169,9 @@ export async function decisionAnswerRefusalForPause(input: {
   const declaresDecision =
     Array.isArray(steps) && steps.some((s) => schemaDeclaresDecision(pausedStepSchema(s as Parameters<typeof pausedStepSchema>[0])));
   if (!declaresDecision) return null;
-  let gate: Awaited<ReturnType<typeof readDurableHitlGateForContinue>>;
+  let gate: StoppedGate | null;
   try {
-    gate = await readDurableHitlGateForContinue(run.id, `wayflow-${taskId}`);
+    gate = (input.afterStop ? input.stoppedGate : undefined) ?? await readDurableHitlGateForContinue(run.id, `wayflow-${taskId}`);
   } catch {
     return "the paused step's record cannot be read, so its decision cannot be checked; stop the run and start it again";
   }

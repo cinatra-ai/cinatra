@@ -67,8 +67,10 @@ const h = vi.hoisted(() => ({
   // Runs once inside the next carrier call, before the carrier builds its metadata.
   onMint: null as null | (() => Promise<void>),
   beforeEdge: null as null | ((from: string, to: string) => Promise<void>),
+  events: [] as Array<Record<string, unknown>>,
   append: vi.fn(async (_id: string, _event: unknown) => "1-0"),
   publish: vi.fn(async () => 1),
+  parkedAttempt: null as string | null,
   beforePark: null as null | (() => Promise<void>),
   // The real carrier (real token store and run read) instead of the fixed token.
   realMint: false,
@@ -79,7 +81,9 @@ const h = vi.hoisted(() => ({
 }));
 
 vi.mock("@cinatra-ai/a2a", () => ({
+  createInProcessA2AClient: vi.fn(),
   xaddRunEvent: h.append,
+  readRecentRunEventsReverse: async () => h.events.slice().reverse().map(event => ({ event })),
   createExternalA2AClient: vi.fn(async () => {
     if (h.createError) throw h.createError;
     return {
@@ -133,6 +137,9 @@ vi.mock("../store", async (orig) => {
   return {
     ...actual,
     transitionRunStatus: async (...args: Parameters<typeof actual.transitionRunStatus>) => {
+      if (args[1] === "running" && args[2] === "pending_approval" && args[3]?.resumeReopen) {
+        h.parkedAttempt = args[3].resumeReopen.executionAttemptId;
+      }
       await h.beforeEdge?.(args[1], args[2]);
       if (args[1] === "running" && args[2] === "pending_approval" && h.beforePark) {
         const hook = h.beforePark;
@@ -199,7 +206,13 @@ vi.mock("../auth-policy", async (orig) => ({
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn(), revalidateTag: vi.fn() }));
 // Exercise the real adapter, including its distinct append and live failure paths.
 vi.mock("ioredis", () => ({ Redis: class { publish = h.publish; } }));
-vi.mock("@cinatra-ai/agent-ui-protocol/server", () => import("../../../agent-ui-protocol/src/ag-ui-adapter"));
+vi.mock("@/lib/background-jobs", () => ({
+  enqueueBackgroundJob: vi.fn(), BACKGROUND_JOB_NAMES: {}, cancelBackgroundJob: vi.fn(),
+}));
+vi.mock("@cinatra-ai/agent-ui-protocol/server", async () => ({
+  ...await import("../../../agent-ui-protocol/src/ag-ui-adapter"),
+  ...await import("../../../agent-ui-protocol/src/ag-ui-subscriber"),
+}));
 
 let serde: typeof import("../agent-run-serde");
 let transitions: typeof import("../run-transition");
@@ -378,10 +391,17 @@ afterAll(async () => {
   await dbMod?.agentBuilderPool?.end?.().catch(() => {});
 });
 
+async function recordEvent(_id: string, event: unknown) {
+  h.events.push(event as Record<string, unknown>);
+  return "1-0";
+}
+
 beforeEach(() => {
   h.beforePark = null;
+  h.parkedAttempt = null;
   h.beforeEdge = null;
-  h.append.mockReset();
+  h.events = [];
+  h.append.mockReset().mockImplementation(recordEvent);
   h.publish.mockReset();
   h.callbacks = [];
   h.handled = [];
@@ -506,23 +526,6 @@ describe.skipIf(!HAS_DB)("reopening a stopped question", () => {
     await expectReopened(expected, saved);
   });
 
-  it("6 a delayed append failure cannot stop a later park of the same question", async () => {
-    await seedDispatchedRun("stopped");
-    const saved = await saveConversation();
-    let later: string | null = null;
-    let second: unknown;
-    h.append.mockImplementationOnce(async () => {
-      await transitions.transitionRunStatus(h.runId, "pending_approval", "stopped", undefined, AUTHORITY as never);
-      second = await reopen();
-      later = (await rows()).runAttempt;
-      throw new Error("late append failure");
-    });
-    expect(await reopen()).toEqual(failed);
-    expect(second).toEqual({ ok: true });
-    expect(later).toBeTruthy();
-    await expectSaved("pending_approval", later!, saved);
-  });
-
   it("6b a failed live publish leaves the question in the log", async () => {
     const prior = await seedDispatchedRun("stopped");
     const saved = await saveConversation();
@@ -532,7 +535,7 @@ describe.skipIf(!HAS_DB)("reopening a stopped question", () => {
     expect(h.append).toHaveBeenCalledTimes(1);
   });
 
-  it("7 a failed return leaves the committed park until Stop", async () => {
+  it("7 a failed return leaves the rolled-back run running until Stop", async () => {
     const prior = await seedDispatchedRun("stopped");
     const saved = await saveConversation();
     h.append.mockRejectedValueOnce(new Error("append"));
@@ -541,10 +544,182 @@ describe.skipIf(!HAS_DB)("reopening a stopped question", () => {
     const attempt = (await rows()).runAttempt!;
     expect(attempt).not.toBe(prior);
     expect(await reopen()).toEqual({ ok: false, error: "run is not in stopped state" });
-    await expectSaved("pending_approval", attempt, saved);
+    await expectSaved("running", attempt, saved);
     h.beforeEdge = null;
-    await transitions.transitionRunStatus(h.runId, "pending_approval", "stopped", undefined, AUTHORITY as never);
+    await transitions.transitionRunStatus(h.runId, "running", "stopped", { resumeReopen: { a2aTaskId: h.taskId, executionAttemptId: attempt } }, AUTHORITY as never);
     await expectReopened(attempt, saved);
+  });
+});
+
+describe.skipIf(!HAS_DB)("stopped question crossings", () => {
+  const ok = { ok: true };
+  const stopped = { type: "RUN_FINISHED", status: "stopped" };
+  const question = () => ({ type: "INTERRUPT", reviewTaskId: `wayflow-${h.taskId}`, xRenderer: "question" });
+
+  async function start(withRow = true) {
+    const prior = await seedDispatchedRun("stopped");
+    const saved = await saveConversation();
+    if (!withRow) await pool(`DELETE FROM "${q(TEST_SCHEMA)}".agent_run_hitl_gates WHERE run_id = $1`, [h.runId]);
+    return async (status: string, events: unknown[], kept = true, dispatched = true) => {
+      const attempt = h.parkedAttempt ?? prior;
+      if (dispatched) expect(attempt).not.toBe(prior);
+      else expect(attempt).toBe(prior);
+      expect(await rows()).toEqual({ status, runAttempt: attempt, boundAttempt: attempt });
+      const run = await pool(`SELECT a2a_task_id FROM "${q(TEST_SCHEMA)}".agent_runs WHERE id = $1`, [h.runId]);
+      expect(run.rows).toEqual([{ a2a_task_id: h.taskId }]);
+      const conversations = await pool(`SELECT * FROM "${q(TEST_SCHEMA)}".agent_run_waiting_conversations WHERE run_id = $1`, [h.runId]);
+      expect(conversations.rows).toEqual(kept ? [saved] : []);
+      expect(h.events).toMatchObject(events);
+    };
+  }
+
+  async function stop() {
+    const { cancelOrchestratorAction } = await import("../orchestrator-actions");
+    return cancelOrchestratorAction(h.runId);
+  }
+
+  it.each(["queued", "running"])("Stop wins while %s before the park", async phase => {
+    const end = await start();
+    let result: unknown;
+    h.beforeEdge = async (from, to) => {
+      if (from !== phase || to === "stopped") return;
+      h.beforeEdge = null;
+      result = await stop();
+    };
+    expect(await reopen()).toEqual(race);
+    expect(result).toEqual(ok);
+    await end("stopped", [stopped], false, phase === "running");
+  });
+
+  it("Stop waits for the park lock and publishes last", async () => {
+    const end = await start();
+    let stopping: ReturnType<typeof stop> | undefined;
+    h.append.mockImplementationOnce(async (id, event) => {
+      stopping = stop();
+      // Wait for PostgreSQL to observe the blocked writer, never for Stop itself.
+      await vi.waitFor(async () => {
+        const waiting = await pool(`SELECT 1 FROM pg_locks
+          WHERE relation = '"${q(TEST_SCHEMA)}".agent_runs'::regclass
+            AND cardinality(pg_blocking_pids(pid)) > 0`);
+        expect(waiting.rows.length).toBeGreaterThan(0);
+      }, { timeout: 3000 });
+      return recordEvent(id, event);
+    });
+    const result = await reopen();
+    expect(await stopping).toEqual(ok);
+    expect(result).toEqual(ok);
+    await end("stopped", [question(), stopped]);
+  });
+
+  it("Stop after the park keeps the conversation", async () => {
+    const end = await start();
+    expect(await reopen()).toEqual(ok);
+    expect(await stop()).toEqual(ok);
+    await end("stopped", [question(), stopped]);
+  });
+
+  it("an answer during the park still sees running", async () => {
+    const end = await start();
+    let answer: unknown;
+    h.append.mockImplementationOnce(async (id, event) => {
+      answer = await resumeByMcp();
+      return recordEvent(id, event);
+    });
+    expect(await reopen()).toEqual(ok);
+    expect(answer).toMatchObject({ error: expect.stringContaining("status: running") });
+    expect(h.sends).toBe(0);
+    await end("pending_approval", [question()]);
+  });
+
+  it("an answer after the park claims the question and the browser follows completion", async () => {
+    const end = await start();
+    expect(await reopen()).toEqual(ok);
+    const { handleResumedLegTaskState } = await import("../execution");
+    const { publishAgUiEvent } = await import("@cinatra-ai/agent-ui-protocol/server");
+    // End the mocked worker's completed reply through the real fenced terminal edge.
+    vi.mocked(handleResumedLegTaskState).mockImplementationOnce(async ({ pauseClaimToken }) => {
+      await transitions.transitionRunStatus(h.runId, "running", "completed",
+        { sendFence: { token: pauseClaimToken! } }, AUTHORITY as never);
+      await publishAgUiEvent(h.runId, {
+        type: "RUN_FINISHED", status: "completed", runId: h.runId, threadId: h.runId, timestamp: Date.now(),
+      });
+    });
+    expect(await resumeByMcp()).toMatchObject({ status: "completed" });
+    expect(h.sends).toBe(1);
+    await end("completed", [question(), { type: "RUN_FINISHED", status: "completed" }], false);
+  });
+
+  it("a new question in the same attempt survives the old park and compensation", async () => {
+    const end = await start();
+    h.beforePark = async () => {
+      h.taskId = `task-${randomUUID()}`;
+      await pool(`UPDATE "${q(TEST_SCHEMA)}".agent_runs SET a2a_task_id = $2 WHERE id = $1`, [h.runId, h.taskId]);
+      await storeQuestion();
+    };
+    expect(await reopen()).toEqual(race);
+    await end("running", []);
+  });
+
+  it("two Resumes that read stopped race for a single question", async () => {
+    const end = await start();
+    let second: unknown;
+    h.beforeEdge = async from => {
+      if (from !== "stopped") return;
+      h.beforeEdge = null;
+      second = await reopen();
+    };
+    expect(await reopen()).toEqual(race);
+    expect(second).toEqual(ok);
+    await end("pending_approval", [question()]);
+  });
+
+  it("reopens the frame behind Stop when the row is absent", async () => {
+    const end = await start(false);
+    const frame = { ...question(), schema: { type: "object" }, values: { colour: "blue" }, fieldName: "colour" };
+    h.events.push({ channel: "ag-ui", ...frame }, { channel: "ag-ui", ...stopped });
+    const { readLatestAgUiInterrupt } = await import("@cinatra-ai/agent-ui-protocol/server");
+    expect(await readLatestAgUiInterrupt(h.runId)).toBeNull();
+    expect(await reopen()).toEqual(ok);
+    await end("pending_approval", [frame, stopped, frame]);
+  });
+
+  it.each([{ type: "RUN_ERROR" }, { type: "RUN_FINISHED", status: "completed" }, { type: "RUN_FINISHED" }])(
+    "Resume cannot reach an interrupt across %j", async terminal => {
+      const end = await start(false);
+      h.events.push(...[question(), terminal, stopped].map(event => ({ channel: "ag-ui", ...event })));
+      expect(await reopen()).toEqual({ ok: false, error: "no-context" });
+      await end("stopped", [question(), terminal, stopped], true, false);
+    },
+  );
+
+  it("refuses a missing row with no frame", async () => {
+    const end = await start(false);
+    h.events.push({ channel: "ag-ui", ...stopped });
+    expect(await reopen()).toEqual({ ok: false, error: "no-context" });
+    await end("stopped", [stopped], true, false);
+  });
+
+  it("an append failure rolls back the park before returning to stopped", async () => {
+    const end = await start();
+    h.append.mockRejectedValueOnce(new Error("append failed"));
+    expect(await reopen()).toEqual(failed);
+    await end("stopped", []);
+  });
+
+  it("a deferred commit failure after append closes the question in the log", async () => {
+    const end = await start();
+    const schema = `"${q(TEST_SCHEMA)}"`;
+    await pool(`CREATE FUNCTION ${schema}.reject_park() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN RAISE EXCEPTION 'park commit failed'; END; $$;
+      CREATE CONSTRAINT TRIGGER reject_park AFTER UPDATE ON ${schema}.agent_runs
+      DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+      WHEN (NEW.status = 'pending_approval') EXECUTE FUNCTION ${schema}.reject_park()`);
+    try {
+      expect(await reopen()).toEqual(failed);
+      await end("stopped", [question(), stopped]);
+    } finally {
+      await pool(`DROP TRIGGER reject_park ON ${schema}.agent_runs; DROP FUNCTION ${schema}.reject_park()`);
+    }
   });
 });
 

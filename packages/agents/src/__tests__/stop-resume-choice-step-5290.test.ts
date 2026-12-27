@@ -46,7 +46,7 @@ vi.mock("../wayflow-url", () => ({
   createWayflowFetch: vi.fn(() => globalThis.fetch),
   resolveWayflowUrl: vi.fn(() => "http://wayflow.test"),
 }));
-vi.mock("@cinatra-ai/agent-ui-protocol/server", () => ({ publishAgUiEvent: vi.fn(), appendAgUiEvent: vi.fn(async () => undefined) }));
+vi.mock("@cinatra-ai/agent-ui-protocol/server", () => ({ readLatestAgUiInterrupt: vi.fn(async () => null), publishAgUiEvent: vi.fn(), appendAgUiEvent: vi.fn(async () => undefined) }));
 const sendTask = vi.hoisted(() => vi.fn(async () => ({ id: "task-2", status: { state: "working" } })));
 vi.mock("@cinatra-ai/a2a", () => ({
   createExternalA2AClient: vi.fn(async () => ({ sendTask })),
@@ -65,7 +65,9 @@ vi.mock("../publish-decision-store", () => ({
 const pause = vi.hoisted(() => ({ gate: null as { values: Record<string, unknown>; inputSchema?: Record<string, unknown> } | null, answered: false }));
 vi.mock("../agent-run-hitl-prompts", async (orig) => ({
   ...(await orig<Record<string, unknown>>()),
-  readDurableHitlGateForContinue: async () => pause.gate,
+  readDurableHitlGateForContinue: async () => pause.gate && ({
+    reviewTaskId: "wayflow-task-1", xRenderer: "question", inputSchema: {}, ...pause.gate,
+  }),
   hasHitlPromptForStep: async () => pause.answered,
 }));
 
@@ -75,7 +77,8 @@ vi.mock("@/lib/lifecycle/lifecycle-card-ref", () => ({ encodeLifecycleGateRef: v
 import { assertAgentRunDispatchAuthorized } from "../agent-run-serde";
 import { listReviewGatesForRun } from "../artifact-review-gate-store";
 import { readLatestDecisionForRun } from "../publish-decision-store";
-import { appendAgUiEvent } from "@cinatra-ai/agent-ui-protocol/server";
+import { humanGateMismatch, parkRunOnHumanGate } from "../human-gate-park";
+import { appendAgUiEvent, readLatestAgUiInterrupt } from "@cinatra-ai/agent-ui-protocol/server";
 import { createExternalA2AClient } from "@cinatra-ai/a2a";
 import { ARTIFACT_REVIEW_REDIRECT_RENDERER_ID } from "../agent-builder-ids";
 import { canResumeStoppedOrchestratorAction, resumeStoppedOrchestratorAction } from "../orchestrator-actions";
@@ -107,7 +110,8 @@ function choiceStep(stepNumber: number) {
 beforeEach(() => {
   vi.clearAllMocks();
   const row = { status: "stopped", executionAttemptId: null as string | null };
-  storeMock.transitionRunStatus.mockImplementation((async (_id: string, _from: string, to: string, meta?: { dispatch?: { attemptId?: string } }) => {
+  storeMock.transitionRunStatus.mockImplementation((async (_id: string, _from: string, to: string, meta?: { beforeCommit?: () => Promise<void>; dispatch?: { attemptId?: string } }) => {
+    await meta?.beforeCommit?.();
     row.status = to;
     if (meta?.dispatch?.attemptId) row.executionAttemptId = meta.dispatch.attemptId;
     return undefined;
@@ -118,6 +122,7 @@ beforeEach(() => {
   }));
   storeMock.readRunPauseSteps.mockResolvedValue(null);
   pause.gate = null;
+  vi.mocked(readLatestAgUiInterrupt).mockResolvedValue(null);
   pause.answered = false;
 });
 
@@ -218,8 +223,9 @@ describe("7462 stopped flow eligibility", () => {
     }
     if (kind === "d missing review") run.error = "No approved review came before this change outside Cinatra.";
     storeMock.readAgentRunById.mockResolvedValue(run);
-    storeMock.transitionRunStatus.mockImplementation((async (_id: string, from: string, to: string) => {
+    storeMock.transitionRunStatus.mockImplementation((async (_id: string, from: string, to: string, meta?: { beforeCommit?: () => Promise<void> }) => {
       expect(run.status).toBe(from);
+      await meta?.beforeCommit?.();
       run.status = to;
     }) as never);
 
@@ -255,7 +261,37 @@ describe("7462 stopped flow eligibility", () => {
     }
     expect(storeMock.transitionRunStatus).toHaveBeenLastCalledWith(
       run.id, "running", "pending_approval",
-      { runningAttempt: expect.any(String), pauseTaskId: "task-1" }, expect.anything(),
+      { resumeReopen: { a2aTaskId: "task-1", executionAttemptId: expect.any(String) },
+        pauseTaskId: "task-1", beforeCommit: expect.any(Function) }, expect.anything(),
     );
+  });
+});
+
+describe("plain question eligibility", () => {
+  it.each([
+    ["wayflow-task-1", "question", true],
+    ["wayflow-other", "question", false],
+    ["wayflow-task-1", "", false],
+  ] as const)("park and Resume agree for %s with renderer '%s'", async (reviewTaskId, xRenderer, allowed) => {
+    useSteps([]);
+    vi.mocked(listReviewGatesForRun).mockResolvedValue([]);
+    vi.mocked(readLatestDecisionForRun).mockResolvedValue(null);
+    storeMock.readAgentRunsByParent.mockResolvedValue([]);
+    const key = "wayflow-task-1";
+    const seen = { reviewTaskId, xRenderer, values: {}, schema: {} };
+    const miss = humanGateMismatch(seen, key);
+    expect(miss === null).toBe(allowed);
+    const parked = await parkRunOnHumanGate({
+      runId: "run-1", gateLabel: "question", alreadyParked: false, attempts: 1,
+      buildArtifact: async () => ({ ...seen, reviewTaskId: key, xRenderer: "question" }),
+      emitInterrupt: vi.fn(), readBackGate: async () => seen, parkRun: vi.fn(), failRun: vi.fn(),
+    });
+    expect(parked.outcome).toBe(allowed ? "parked" : "failed");
+    if (parked.outcome === "failed") expect(parked.error).toContain(miss);
+    vi.mocked(readLatestAgUiInterrupt).mockResolvedValue(seen);
+    expect(await canResumeStoppedOrchestratorAction("run-1")).toBe(allowed);
+    pause.gate = { ...seen, inputSchema: {} };
+    vi.mocked(readLatestAgUiInterrupt).mockResolvedValue({ ...seen, reviewTaskId: key, xRenderer: "question" });
+    expect(await canResumeStoppedOrchestratorAction("run-1")).toBe(allowed);
   });
 });

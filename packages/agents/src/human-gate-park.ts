@@ -77,6 +77,14 @@ export type ReadBackGate = {
   readonly xRenderer: string;
 } | null;
 
+/** A readable prompt can answer only its own task, and needs a form to render. */
+export function humanGateMismatch(seen: NonNullable<ReadBackGate>, reviewTaskId: string): string | null {
+  if (seen.reviewTaskId !== reviewTaskId) {
+    return `the readable approval prompt belongs to a different gate (read back '${seen.reviewTaskId}')`;
+  }
+  return seen.xRenderer ? null : "the readable approval prompt carries no renderer";
+}
+
 export type ParkRunOnHumanGateOptions = {
   readonly runId: string;
   /** Human-readable gate identity used in logs and in the named error. */
@@ -240,19 +248,9 @@ export async function parkRunOnHumanGate(
       lastMiss = "no approval prompt is readable on the run event log";
       continue;
     }
-    // A readable frame for a DIFFERENT gate is not this gate's artifact: the
-    // human would be shown the previous gate's form and their answer would be
-    // submitted against a stale review-task id.
-    if (seen.reviewTaskId !== artifact.reviewTaskId) {
-      lastMiss =
-        `the readable approval prompt belongs to a different gate ` +
-        `(read back '${seen.reviewTaskId}')`;
-      continue;
-    }
-    // An empty renderer is exactly the unanswerable shell this seam exists to
-    // prevent — the poll surfaces render no form for it.
-    if (!seen.xRenderer) {
-      lastMiss = "the readable approval prompt carries no renderer";
+    const miss = humanGateMismatch(seen, artifact.reviewTaskId);
+    if (miss) {
+      lastMiss = miss;
       continue;
     }
     // VERIFIED. The durable fallback row is written here — after the read-back

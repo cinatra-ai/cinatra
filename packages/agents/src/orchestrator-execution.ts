@@ -249,8 +249,7 @@ export async function cancelOrchestratorRun(
   // with source status. Source is heterogeneous: cancelOrchestratorRun fires from
   // UI regardless of whether the run is queued / running / pending_approval /
   // pending_input, so we look up the current status and dispatch through the
-  // CAS-guarded transition. stale_from_status = benign race (someone else already
-  // terminated the run between our read and CAS).
+  // CAS-guarded transition. A stale write can also mean the run just parked.
   const orch = await readAgentRunById(orchRunId);
   if (!orch) {
     // Defensive: the run record has vanished between the initial read at the top
@@ -272,11 +271,21 @@ export async function cancelOrchestratorRun(
     "stopped",
     { stepResults: toStepResults(ledger) },
     authority,
-  ).catch((err) => {
+  ).catch(async (err) => {
     if (err instanceof RunTransitionError && err.code === "stale_from_status") {
-      // Race: someone else terminated the orchestrator run between our read and
-      // CAS. Safe to ignore — the run is already terminal either way. The
-      // winner publishes its own terminal frame; we skip the emit below.
+      // Stop may have waited behind a reopening park. Retry only against
+      // that exact question. A later attempt or a terminal winner stays put.
+      if (orch.status === "running" && orch.a2aTaskId && orch.executionAttemptId) {
+        try {
+          await transitionRunStatus(orchRunId, "pending_approval", "stopped",
+            { stepResults: toStepResults(ledger) }, authority, {
+              stopGate: { a2aTaskId: orch.a2aTaskId, executionAttemptId: orch.executionAttemptId },
+            });
+          return;
+        } catch (retry) {
+          if (!(retry instanceof RunTransitionError && retry.code === "stale_from_status")) throw retry;
+        }
+      }
       transitioned = false;
       return;
     }

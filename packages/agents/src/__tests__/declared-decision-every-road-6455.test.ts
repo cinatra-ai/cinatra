@@ -52,7 +52,7 @@ vi.mock("../wayflow-url", () => ({
   createWayflowFetch: vi.fn(() => globalThis.fetch),
   resolveWayflowUrl: vi.fn(() => "http://wayflow.test"),
 }));
-vi.mock("@cinatra-ai/agent-ui-protocol/server", () => ({ appendAgUiEvent: vi.fn(async () => undefined), publishAgUiEvent: vi.fn(async () => undefined) }));
+vi.mock("@cinatra-ai/agent-ui-protocol/server", () => ({ readLatestAgUiInterrupt: vi.fn(async () => null), appendAgUiEvent: vi.fn(async () => undefined), publishAgUiEvent: vi.fn(async () => undefined) }));
 const sendTask = vi.hoisted(() => vi.fn(async () => ({ id: "task-2", status: { state: "working" } })));
 vi.mock("@cinatra-ai/a2a", () => ({
   createExternalA2AClient: vi.fn(async () => ({ sendTask })),
@@ -74,7 +74,9 @@ const pause = vi.hoisted(() => ({
 }));
 vi.mock("../agent-run-hitl-prompts", async (orig) => ({
   ...(await orig<Record<string, unknown>>()),
-  readDurableHitlGateForContinue: async () => pause.gate,
+  readDurableHitlGateForContinue: async () => pause.gate && ({
+    reviewTaskId: "wayflow-task-1", xRenderer: "question", ...pause.gate,
+  }),
   hasHitlPromptForStep: async () => pause.answered,
 }));
 

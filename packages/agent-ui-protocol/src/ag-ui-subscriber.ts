@@ -60,6 +60,7 @@ export type LatestAgUiInterrupt = {
 
 export async function readLatestAgUiInterrupt(
   runId: string,
+  options?: { skipStopped?: boolean },
 ): Promise<LatestAgUiInterrupt | null> {
   const events = await readRecentRunEventsReverse(runId, 300, {
     maxA2uiEntryBytes: A2UI_FRAME_MAX_BYTES,
@@ -69,6 +70,8 @@ export async function readLatestAgUiInterrupt(
     if ((event as { channel?: string }).channel !== "ag-ui") continue;
     const t = (event as { type?: string }).type;
 
+    // Resume can reopen a question hidden by Stop. Other endings still fence the search.
+    if (options?.skipStopped && t === "RUN_FINISHED" && (event as { status?: string }).status === "stopped") continue;
     // Newer terminal frame means the run is over -> no active interrupt.
     if (t === "RUN_FINISHED" || t === "RUN_ERROR") return null;
 
