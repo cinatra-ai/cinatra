@@ -44,7 +44,6 @@
  *     src/__tests__/run-completion-card-record-outputs.test.tsx
  */
 import React from "react";
-import { isRunOutputMessage } from "../run-status";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, waitFor } from "@testing-library/react";
 
@@ -257,18 +256,20 @@ function textMessage(text: string, role: "user" | "assistant" | "system" = "assi
   return { id: "text", messageType: "text", body: { messageType: "text", role, text } };
 }
 
-describe("isRunOutputMessage", () => {
-  it.each<[Parameters<typeof isRunOutputMessage>[0], boolean]>([
+describe("transcript evidence", () => {
+  it.each<[StoredMessage["body"], boolean]>([
     [finalMessage("Done").body, true],
     [finalMessage(" \n").body, false],
     [textMessage("Done").body, true],
     [textMessage("\t").body, false],
     [textMessage("Request", "user").body, false],
     [textMessage("Instructions", "system").body, false],
-    [{ messageType: "tool_call", role: "assistant" }, false],
-    [{ messageType: "tool_result", role: "tool" }, false],
-  ])("classifies %j", (body, expected) => {
-    expect(isRunOutputMessage(body)).toBe(expected);
+    [{ messageType: "tool_call", role: "assistant", toolCallId: "call", toolName: "read", args: {} }, false],
+    [{ messageType: "tool_result", role: "tool", toolCallId: "call", toolName: "read", result: "Done" }, false],
+  ])("classifies %j", async (body, expected) => {
+    const { readRunOutputEvidence } = await import("../run-actions");
+    store.readAgentRunMessages.mockResolvedValue([{ id: "row", messageType: body.messageType, body }]);
+    expect(await readRunOutputEvidence({ runId: RUN_ID })).toMatchObject({ ok: true, hasTranscript: expected });
   });
 });
 

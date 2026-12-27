@@ -179,8 +179,7 @@ export function ThreadRow({
 // ---------------------------------------------------------------------------
 
 /**
- * Where the host panel renders a completed run's own output, so the card can
- * point at it truthfully instead of guessing:
+ * Where to point when the card has no answer row of its own.
  *   - `transcript` — AgenticRunPanel renders the message thread below the card.
  *   - `steps`      — OrchestratorStepperPanel keeps it behind the step rail
  *                    (click a completed step to replay it).
@@ -208,7 +207,7 @@ export type RunCompletionCardProps = {
    *  `StartNewRunButtonProps`, which this forwards to unchanged. */
   launchBase?: string | null;
   outputHint: RunOutputHint;
-  /** The answer in the host's messages, available before the read settles. */
+  /** The answer the host draws in its visible message list. */
   transcriptAnswer?: string;
   /**
    * Test seam: pre-resolved evidence. When provided (including as `null`) the
@@ -289,7 +288,8 @@ export function RunCompletionCard({
         : "pending";
 
   // The host's answer proves there is a transcript even if the read fails.
-  const groundedEvidence: RunOutputEvidence | null = !hasAnswerText(transcriptAnswer)
+  const hasListAnswer = hasAnswerText(transcriptAnswer);
+  const groundedEvidence: RunOutputEvidence | null = !hasListAnswer
     ? evidence
     : evidence === null
       ? { outputs: [], hasTranscript: true, hasStepResults: false }
@@ -323,7 +323,7 @@ export function RunCompletionCard({
   const outputEvidence =
     outcome.kind === "completed-with-output" ? outcome.outputEvidence : "none";
 
-  const finalResponse = firstAnswerText(evidence?.finalResponse, transcriptAnswer);
+  const finalResponse = firstAnswerText(evidence?.finalResponse);
   const transcriptDescription = "This run finished. Its output is in the run transcript below.";
   const description = producedNothing
     ? "This run reached the end of its steps but produced no output — nothing was returned and nothing was saved. Start a new run to try again."
@@ -369,7 +369,7 @@ export function RunCompletionCard({
           {producedNothing ? "Run finished without output" : "Run complete"}
         </CardTitle>
         <CardDescription className="text-sm leading-6 text-muted-foreground">
-          {finalResponse && !linkedOutputs.length ? transcriptDescription : description}
+          {(hasListAnswer || finalResponse) && !linkedOutputs.length ? transcriptDescription : description}
         </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-4 p-6 pt-0">
@@ -399,7 +399,7 @@ export function RunCompletionCard({
     </Card>
   );
 
-  if (!finalResponse) return card;
+  if (!finalResponse || finalResponse.trim() === transcriptAnswer?.trim()) return card;
   return (
     <>
       {card}

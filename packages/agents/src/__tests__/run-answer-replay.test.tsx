@@ -85,7 +85,7 @@ function stream(source: Source, text: string) {
   source.emit("TEXT_MESSAGE_END");
 }
 
-/** A completed run shows `answer` once under its card; a running run shows the working box and no answer. */
+/** With no messages, the card supplies the completed run's answer. */
 async function check(status: Status, answer: string) {
   if (status === "completed") {
     await waitFor(() => expect(document.querySelector("[data-run-completion-evidence]")
@@ -158,23 +158,40 @@ const assistant: Body = { messageType: "text", role: "assistant", text: "Answer"
 const user: Body = { messageType: "text", role: "user", text: "Question" };
 const tool: Body = { messageType: "tool_result", role: "tool", toolCallId: "call", toolName: "read", result: "Result" };
 
-const transcripts: { name: string; bodies: Body[]; rest?: string[]; fails?: boolean }[] = [
-  { name: "equal finals", bodies: [final, final] },
-  { name: "last final", bodies: [{ ...final, text: "Earlier" }, final] },
-  { name: "matching assistant", bodies: [{ ...assistant, text: " Answer " }, final] },
+const note: Body = { ...assistant, text: "Note" };
+const transcripts: { name: string; bodies: Body[]; fails?: boolean }[] = [
+  { name: "equal finals", bodies: [final, user, final, tool, note] },
+  { name: "last final", bodies: [{ ...final, text: "Earlier" }, user, final, tool, note] },
+  { name: "matching assistant", bodies: [{ ...assistant, text: " Answer " }, user, final, tool, note] },
   { name: "assistant alone", bodies: [assistant] },
-  { name: "other rows", bodies: [user, final, tool, { ...assistant, text: "Note" }], rest: ["Question", "Result", "Note"] },
-  { name: "failed read", bodies: [final], fails: true },
+  { name: "failed read", bodies: [user, final, tool, note], fails: true },
 ];
 
 for (const host of ["page", "chat"] as const) {
-  it.each(transcripts)(host + " $name", async ({ bodies, rest = [], fails }) => {
+  it.each(transcripts)(host + " $name", async ({ bodies, fails }) => {
     if (fails) readMessages.mockRejectedValueOnce(new Error("unavailable"));
     mount("completed", "none", host, bodies.map(row));
     await waitFor(() => expect(readMessages).toHaveBeenCalledWith("run"));
-    await check("completed", "Answer");
+    const card = document.querySelector("[data-run-completion]")!;
+    expect(card.getAttribute("data-run-completion-evidence")).toBe("transcript");
+    expect(document.querySelector('[data-run-review-slot="working"]')).toBeNull();
+    expect(card.textContent).toContain("Its output is in the run transcript below.");
+    expect(card.nextElementSibling).toBe(screen.getByText("Answer").closest("[data-run-transcript-row]")?.parentElement);
+    expect(document.body.textContent?.match(/Answer/g)).toHaveLength(1);
+    expect(screen.queryByText("Agent output")).toBeNull();
+    const alone = bodies.length === 1;
+    expect(Array.from(document.querySelectorAll("[data-run-transcript-label]"), el => el.textContent))
+      .toEqual(alone ? ["Assistant"] : ["Input", "Final response", "Tool result: read", "Assistant"]);
     expect(Array.from(document.querySelectorAll("[data-run-transcript-body]"), el => el.textContent))
-      .toEqual(["Answer", ...rest]);
+      .toEqual(alone ? ["Answer"] : ["Question", "Answer", "Result", "Note"]);
+  });
+
+  it(host + " draws a newer answer once below the card", async () => {
+    readMessages.mockResolvedValueOnce([user, final].map(row));
+    mount("completed", "none", host, [user, { ...assistant, text: "Draft" }].map(row));
+    await screen.findByText("Answer");
+    await check("completed", "Answer");
+    expect(screen.getByText("Draft")).toBeTruthy();
   });
 }
 

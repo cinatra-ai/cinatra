@@ -697,14 +697,17 @@ export function runAnswerMessage<T extends RunMessageBody>(bodies: readonly T[])
   return answers.findLast(body => body.messageType === "final") ?? answers.at(-1);
 }
 
-export function remainingRunMessages<T extends { body: RunMessageBody }>(
-  messages: readonly T[],
-  answer: string | undefined,
-): T[] {
-  const text = answer?.trim();
-  return messages.filter(({ body }) =>
-    body.messageType !== "final" && !(isRunOutputMessage(body) && body.text.trim() === text),
-  );
+export function completedTranscript<T extends { body: RunMessageBody }>(messages: readonly T[]) {
+  const bodies = messages.map(({ body }) => body);
+  const answer = runAnswerMessage(bodies);
+  const index = answer ? bodies.lastIndexOf(answer) : -1;
+  const text = answer?.text.trim();
+  const rows = messages.filter(({ body }, i) => {
+    if (i === index) return true;
+    if (body.messageType === "final") return false;
+    return !isRunOutputMessage(body) || body.text.trim() !== text;
+  });
+  return { rows, answer: answer?.text };
 }
 
 /** Count only stored messages that carry the run's answer. */

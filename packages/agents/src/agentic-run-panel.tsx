@@ -26,7 +26,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
 import { StartNewRunButton, RunCompletionCard, ThreadRow } from "./run-completion-affordances";
-import { remainingRunMessages, runAnswerMessage } from "./run-status";
+import { completedTranscript } from "./run-status";
 import { resetAgentRun } from "./run-actions";
 import { useRunWindowScreen, useRunWindowShown } from "./run-window-screen-context";
 import { useRunWindowConversation } from "./use-run-window-conversation";
@@ -2352,8 +2352,8 @@ export function AgenticRunPanel({
   const showCompletionCard = status === "completed";
   const completionAgentId = agentId;
 
-  const transcriptAnswer = showCompletionCard ? runAnswerMessage(messages.map(({ body }) => body))?.text : undefined;
-  const visibleMessages = showCompletionCard ? remainingRunMessages(messages, transcriptAnswer) : messages;
+  const transcript = showCompletionCard && !inputStepInRail ? completedTranscript(messages) : null;
+  const visibleMessages = transcript?.rows ?? messages;
   const showStructuredOutput = status !== "completed" || !messages.some(
     ({ body }) => body.messageType === "final" ||
       (body.messageType === "text" && body.role !== "user"),
@@ -3675,7 +3675,7 @@ export function AgenticRunPanel({
         </div>
       )}
 
-      {/* On completion the card draws the stored answer. */}
+      {/* On completion the card supplies any answer missing from the list. */}
       {streamedText && status !== "completed" && (
         <div className="soft-panel rounded-panel p-4 flex flex-col gap-2">
           <h3 className="text-sm font-semibold text-foreground">Agent output</h3>
@@ -3710,7 +3710,7 @@ export function AgenticRunPanel({
           agentId={completionAgentId}
           launchBase={launchBase}
           outputHint="transcript"
-          transcriptAnswer={transcriptAnswer}
+          transcriptAnswer={transcript?.answer}
         />
       )}
 

@@ -111,10 +111,7 @@ vi.mock("../agent-ui-override-registry", () => ({
 vi.mock("../run-actions", () => ({
   resetAgentRun: vi.fn(async () => ({ ok: true })),
   createAndTriggerRun: vi.fn(async () => ({ ok: true, runId: "run-next" })),
-  // The run this suite draws executed on the agent runtime and left ONE final
-  // transcript row — exactly the shape fix leg 2's receipt writes and the third
-  // proof round measured in `agent_run_messages` (one row, role assistant, type
-  // final, per completed run).
+  // The read can supply an answer missing from the page's messages.
   readRunOutputEvidence: vi.fn(async () => ({
     ok: true,
     outputs: [],
@@ -169,12 +166,7 @@ function toolTranscriptRow(): SerializedAgentRunMessage {
   };
 }
 
-/**
- * A turn the READER typed into the run window (cinatra#2933) — a transcript row
- * that is not the run's produced output. Used to pin that the raw-panel
- * stand-down asks whether the transcript carries the run's OWN output, not
- * merely whether it has rows.
- */
+/** A reader turn carries no answer. */
 function readerTurnRow(): SerializedAgentRunMessage {
   return {
     id: "msg-user-1",
@@ -333,7 +325,23 @@ describe("the completion card's drawn items on the run's own page", () => {
 
   it("keeps the answer when the input step hides the thread", async () => {
     await renderRunPage({ inputStepInRail: true });
-    expect(await screen.findByText(FINAL_ANSWER)).toBeTruthy();
+    const answer = await screen.findByText(FINAL_ANSWER);
+    expect(document.querySelector("[data-run-completion]")?.nextElementSibling)
+      .toBe(answer.closest('[data-run-transcript-row="final"]'));
+  });
+
+  it("keeps the final in the middle of a long list", async () => {
+    const messages = Array.from({ length: 101 }, (_, i): SerializedAgentRunMessage => {
+      if (i === 50) return { ...finalTranscriptRow(), sequence: i + 1 };
+      return {
+        ...readerTurnRow(), id: String(i), sequence: i + 1,
+        body: { messageType: "text", role: "user", text: `Turn ${i}` },
+      };
+    });
+    await renderRunPage({ initialMessages: messages });
+    const list = document.querySelector("[data-run-completion]")!.nextElementSibling!;
+    expect(Array.from(list.querySelectorAll("[data-run-transcript-body]"), el => el.textContent))
+      .toEqual(messages.map((_, i) => i === 50 ? FINAL_ANSWER : `Turn ${i}`));
   });
 
   it("skips blank rows and keeps system, reader and tool rows alongside the answer", async () => {
@@ -343,13 +351,14 @@ describe("the completion card's drawn items on the run's own page", () => {
     };
     await renderRunPage({ initialMessages: [
       system, readerTurnRow(), toolTranscriptRow(),
-      { ...finalTranscriptRow(), body: { messageType: "final", role: "assistant", text: "  " } },
-      { ...readerTurnRow(), id: "blank", body: { messageType: "text", role: "assistant", text: "\n" } },
+      { ...finalTranscriptRow(), id: "blank-final", body: { messageType: "final", role: "assistant", text: "  " } },
+      { ...readerTurnRow(), id: "blank", role: "assistant", body: { messageType: "text", role: "assistant", text: "\n" } },
+      finalTranscriptRow(),
     ] });
 
     expect(await screen.findByText(FINAL_ANSWER)).toBeTruthy();
     expect(Array.from(document.querySelectorAll("[data-run-transcript-label]"), el => el.textContent))
-      .toEqual(["Final response", "System", "Input", "Tool result: read_file"]);
+      .toEqual(["System", "Input", "Tool result: read_file", "Final response"]);
   });
 
   it("draws the 'Final response' row as the run's answer, not as a raw mono dump", async () => {
@@ -434,7 +443,7 @@ describe("the convergence round's three findings, pinned on the run's own page",
     expect(document.querySelectorAll('[data-run-transcript-row="final"]')).toHaveLength(1);
     expect(screen.getByText(FINAL_ANSWER)).toBeTruthy();
     expect(Array.from(document.querySelectorAll("[data-run-transcript-label]"), el => el.textContent))
-      .toEqual(["Final response", "Input"]);
+      .toEqual(["Input", "Final response"]);
     expect(screen.queryByText("the answer this run produced")).toBeNull();
   });
 });

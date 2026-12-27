@@ -327,7 +327,7 @@ describe("RunCompletionCard (cinatra#2482)", () => {
 // THE HOST'S OWN FACT, AS A FLOOR (cinatra#3002, fix leg 4)
 // ---------------------------------------------------------------------------
 //
-// The host can supply an answer before the evidence read settles.
+// The list can already show the answer before the read settles.
 describe("RunCompletionCard — transcriptAnswer", () => {
   it("names the transcript while the read is still in flight", async () => {
     readRunOutputEvidenceMock.mockImplementationOnce(
@@ -343,10 +343,25 @@ describe("RunCompletionCard — transcriptAnswer", () => {
       />,
     );
 
+    expect(document.querySelector("[data-run-transcript-row]")).toBeNull();
     expect(
       screen.queryByText(/its output is in the run transcript below/i),
     ).not.toBeNull();
     expect(screen.queryByText(/could not be loaded here/i)).toBeNull();
+  });
+
+  it("leaves a matching answer in the list after the read settles", async () => {
+    const { RunCompletionCard } = await import("../run-completion-affordances");
+    render(
+      <RunCompletionCard
+        runId="run"
+        outputHint="transcript"
+        transcriptAnswer="Answer"
+        initialEvidence={{ outputs: [], hasTranscript: true, hasStepResults: false, finalResponse: " Answer " }}
+      />,
+    );
+    expect(document.querySelector("[data-run-transcript-row]")).toBeNull();
+    expect(screen.getByText(/its output is in the run transcript below/i)).toBeTruthy();
   });
 
   // FIX LEG 5 (cinatra#3002) CORRECTS THIS PIN. The floor staying off is the
