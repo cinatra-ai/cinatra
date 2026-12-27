@@ -350,7 +350,7 @@ export function AppSidebar({
               they always did. */}
           <BrandingSlot size={26}>
           <span className="group-data-[collapsible=icon]:hidden">
-            <BrandMark size={29.6} />
+            <BrandMark size={28} />
           </span>
           <CinatraLogo className="hidden size-8 shrink-0 group-data-[collapsible=icon]:block" />
           </BrandingSlot>

@@ -110,7 +110,7 @@ function Shell({ children }: { children: React.ReactNode }) {
     <Main className="flex min-h-screen items-start justify-center pt-10">
       <div className="flex w-full max-w-md flex-col items-center">
         <div className="mb-8 flex items-center">
-          <BrandMark size={31.7} />
+          <BrandMark size={30} />
         </div>
         {children}
       </div>

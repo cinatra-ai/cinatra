@@ -148,8 +148,15 @@ describe("BrandMark", () => {
     expectDecidedShares(drawn(<BrandMark />).shares);
   });
 
-  // The size that each place states, read from its source. The mark keeps the
-  // height it had there: 26.3px in the sidebar, 28.2px above a form.
+  it.each([
+    [28, 26.3],
+    [30, 28.2],
+  ])("size %s sets the height of the mark, %spx, and not the size of the word", (size, markPx) => {
+    expect(drawn(<BrandMark size={size} />).markPx).toBeCloseTo(markPx, 1);
+  });
+
+  // The size that each place states, read from its source: the mark is 26.3px
+  // high in the sidebar and 28.2px above a form.
   it.each([
     ["src/components/app-sidebar.tsx", 26.3],
     ["packages/permissions/src/pages.tsx", 28.2],

@@ -79,7 +79,7 @@ export default async function SetupLayout({ children }: { children: React.ReactN
         {/* align="center" — the actions slot here is the fixed-height brand
             MARK, not a control row. Top-aligned it sat visibly lower than the
             "Setup" title (cinatra#2528). */}
-        <PageHeader title="Setup" actions={<BrandMark size={31.7} />} align="center" />
+        <PageHeader title="Setup" actions={<BrandMark size={30} />} align="center" />
 
         <SetupStepNav steps={steps} />
 

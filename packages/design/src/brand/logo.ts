@@ -68,7 +68,7 @@ export const CINATRA_LOCKUP = {
   wordmarkTransform: "translate(125.69 79)",
   /** Top of the C in lockup units. */
   capTop: 10.5,
-  /** Height of the C in lockup units: the unit of the `size` of BrandMark. */
+  /** Height of the C in lockup units. */
   cap: 69.66,
 } as const;
 

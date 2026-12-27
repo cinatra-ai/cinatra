@@ -18,10 +18,11 @@ import { cn } from "@/lib/utils";
  * tone is the text colour (`text-foreground`); no theme and no mode gives the
  * logo a brand colour.
  *
- * `size` (default 29.6) is the font size in CSS px that the wordmark would
- * have as text. The rendered cap height is CAP_PER_EM × size, and the mark is
- * 0.888 × size high: 29.6 draws a mark of 26.3px (the sidebar), 31.7 one of
- * 28.2px (the sign-in page, the setup).
+ * `size` (default 28) sets the height of the mark in CSS px, which is
+ * MARK_PER_SIZE × size: 28 draws a mark of 26.3px (the sidebar), 30 one of
+ * 28.2px (the sign-in page, the setup). The gap and the word follow from the
+ * lockup, so a correction of the lockup does not change the mark of a call
+ * site.
  */
 
 export type BrandMarkProps = {
@@ -36,17 +37,15 @@ const TONE_CLASS = {
   paper: "text-background",
 } as const satisfies Record<NonNullable<BrandMarkProps["tone"]>, string>;
 
-// Cap height per em that maps the `size` prop (a font-size in px) to the
-// lockup's C unit.
-const CAP_PER_EM = 0.686;
+// The height of the mark, which is the height of the lockup, for one unit of
+// `size`.
+const MARK_PER_SIZE = 0.94;
 
-export function BrandMark({ tone = "ink", size = 29.6, className, ariaLabel = "Cinatra" }: BrandMarkProps) {
-  // C (cap height) in CSS px for this `size`; the rendered box follows the
-  // lockup's fixed proportions.
-  const capPx = CAP_PER_EM * size;
-  const pxPerUnit = capPx / CINATRA_LOCKUP.cap;
-  const renderWidth = CINATRA_LOCKUP.width * pxPerUnit;
-  const renderHeight = CINATRA_LOCKUP.height * pxPerUnit;
+export function BrandMark({ tone = "ink", size = 28, className, ariaLabel = "Cinatra" }: BrandMarkProps) {
+  // The mark fills the height of the lockup; the width follows the lockup's
+  // fixed proportions.
+  const renderHeight = MARK_PER_SIZE * size;
+  const renderWidth = (CINATRA_LOCKUP.width / CINATRA_LOCKUP.height) * renderHeight;
 
   return (
     <svg
