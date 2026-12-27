@@ -1025,7 +1025,6 @@ describe("the values a bound outward call takes from the released decision (cina
 
   const belongsTo = { input: "reference" };
 
-  // red-first-expect: expected undefined to be 'ref-2'
   it("reads belongsTo from the stored input without a declared row", async () => {
     h.tables.set(agentRunPublishDecisions, [row({ ...SURFACED, reference: "ref-2" })]);
     const values = await readBound(readInput({ belongsTo })) as Record<string, string>;
@@ -1040,7 +1039,6 @@ describe("the values a bound outward call takes from the released decision (cina
     }
   });
 
-  // red-first-expect: expected null to be 'action_bound_value_not_text'
   it("refuses a stored reference that is not text", async () => {
     for (const reference of [{ id: "ref-2" }, ["ref-2"], 42, 0, true, false]) {
       h.tables.set(agentRunPublishDecisions, [row({ ...SURFACED, reference })]);
@@ -1048,7 +1046,6 @@ describe("the values a bound outward call takes from the released decision (cina
     }
   });
 
-  // red-first-expect: expected null to be 'action_decision_input_invalid'
   it("refuses malformed reference sources and duplicate belongsTo arguments", async () => {
     for (const source of [null, { input: "" }, { input: "reference", extra: true },
       { get input() { throw new Error("unreadable"); } }]) {

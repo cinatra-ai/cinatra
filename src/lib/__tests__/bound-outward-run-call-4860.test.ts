@@ -537,7 +537,6 @@ describe("a bound call's optional belongsTo reference (cinatra#6809)", () => {
     }
   }
 
-  // red-first-expect: expected true to be falsy
   it("asks the store for belongsTo and hands the reference to the tool", async () => {
     store.readBound.mockResolvedValue({ ...drawn, belongsTo: "ref-2" });
     expect((await call(ITEM)).isError).toBeFalsy();
@@ -545,14 +544,12 @@ describe("a bound call's optional belongsTo reference (cinatra#6809)", () => {
     expect(handler.mock.calls[0]?.[0]).toEqual({ ...ITEM, ...drawn, content: REVISION_TEXT, belongsTo: "ref-2" });
   });
 
-  // red-first-expect: expected true to be falsy
   it("leaves belongsTo out of the tool arguments when the store omits it", async () => {
     expect((await call(ITEM)).isError).toBeFalsy();
     expect(handler).toHaveBeenCalledOnce();
     expect(handler.mock.calls[0]?.[0]).not.toHaveProperty("belongsTo");
   });
 
-  // red-first-expect: expected null to be 'action_bound_value_not_text'
   it("refuses a non-string belongsTo from the store", async () => {
     store.readBound.mockResolvedValue({ ...drawn, belongsTo: 1 });
     expect(await refusal(ITEM)).toBe("action_bound_value_not_text");
@@ -564,7 +561,6 @@ describe("a bound call's optional belongsTo reference (cinatra#6809)", () => {
     expect(await prepareRefusal(ITEM)).toBe("action_bound_value_not_text");
   });
 
-  // red-first-expect: expected null to be 'action_bound_argument_refused'
   it("refuses a model-supplied belongsTo with the declaration before the handler runs", async () => {
     const args = { ...ITEM, belongsTo: "other" };
     expect(await refusal(args)).toBe("action_bound_argument_refused");
