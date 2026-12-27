@@ -45,6 +45,8 @@ export interface ConnectionStatusCardProps
    * design — pass the interactive button (e.g. `<Button variant="outline">`).
    */
   action?: React.ReactNode;
+  /** What the connection is, e.g. its address, in small print beneath the Check. */
+  detail?: React.ReactNode;
   /** Heading text; defaults to the spec's "Connection status". */
   heading?: string;
 }
@@ -54,6 +56,7 @@ export function ConnectionStatusCard({
   status,
   label,
   action,
+  detail,
   heading = "Connection status",
   className,
   ...props
@@ -74,6 +77,7 @@ export function ConnectionStatusCard({
           {action}
         </div>
       ) : null}
+      {detail ? <div className="mt-3 min-w-0">{detail}</div> : null}
     </div>
   );
 }

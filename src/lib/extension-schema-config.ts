@@ -38,13 +38,17 @@ export type SchemaConfigFieldKind =
   | "dynamic-select-options"
   | "boolean"
   | "number"
-  | "free-list";
+  | "free-list"
+  // cinatra#7154: one read-only line with a hydrated value.
+  | "value-line";
 
 export type TextField = {
   kind: "text";
   key: string;
   label: string;
   placeholder?: string;
+  /** `"url"` draws the field as a browser field for a web address. */
+  format?: "url";
   required?: boolean;
   description?: string;
 };
@@ -54,17 +58,38 @@ export type SecretField = {
   kind: "secret";
   key: string;
   label: string;
+  /** Replaces the default dots in the empty field. */
+  placeholder?: string;
+  /** Replaces `placeholder` while the connector is connected. */
+  connectedPlaceholder?: string;
   required?: boolean;
   description?: string;
 };
 
-/** OAuth / Nango connect button bound to a provider config key. */
+/** What a Connect button may declare, on either kind that draws one (cinatra#7154). */
+type ConnectButtonOptions = {
+  /** The button's text while the connector is connected, e.g. "Reconnect". */
+  connectedLabel?: string;
+  /**
+   * A host named action that returns `{ ready: boolean }`, the answer an
+   * `advisory` reads too. The button stays off until the answer is `true`.
+   */
+  readyActionId?: string;
+};
+
+/**
+ * The Connect button of a sign-in at a provider (e.g. Google). It opens the
+ * host's connect window for the integration `providerConfigKey` names and saves
+ * the connection for the signed-in person. It takes the Connect place of the
+ * connection-actions row, beside a `role:"disconnect"` action, so a surface
+ * declares it INSTEAD of a `role:"connect"` action.
+ */
 export type NangoConnectField = {
   kind: "nango-connect";
   label: string;
   providerConfigKey: string;
   description?: string;
-};
+} & ConnectButtonOptions;
 
 /** A repeatable list of sub-records (e.g. multiple resource entries). */
 export type RepeatableListField = {
@@ -82,7 +107,23 @@ export type StatusProbeField = {
   kind: "status-probe";
   label: string;
   actionId: string;
+  /** Key of the hydrated value shown as the address in the Connection status card. */
+  addressKey?: string;
+  /** Shown under that address only when the host finds the address private. */
+  privateAddressNote?: string;
   description?: string;
+};
+
+/**
+ * One read-only line: the label, then the hydrated value of `key` ("Connected
+ * as name@example.com"). It draws nothing while there is no value. `format:
+ * "datetime"` shows an ISO time in the reader's own time zone and language.
+ */
+export type ValueLineField = {
+  kind: "value-line";
+  key: string;
+  label: string;
+  format?: "datetime";
 };
 
 /** A copyable generated credential (read-only, with a copy button). */
@@ -126,7 +167,7 @@ export type NamedActionField = {
   confirm?: string;
   role?: ConnectorActionRole;
   description?: string;
-};
+} & ConnectButtonOptions; // only with `role: "connect"`
 
 /**
  * A single-select / enum field. `options` are the static choices; an option
@@ -308,7 +349,8 @@ export type AdvisoryField = {
   label: string;
   tone: BannerTone;
   probeActionId: string;
-  whenReady: string;
+  /** Leave it out and the advisory is drawn only while the answer is "not ready". */
+  whenReady?: string;
   whenNotReady: string;
   description?: string;
 };
@@ -328,7 +370,8 @@ export type SchemaConfigField =
   | DynamicSelectOptionsField
   | BooleanField
   | NumberField
-  | FreeListField;
+  | FreeListField
+  | ValueLineField;
 
 /**
  * The reserved tab id the host always orders LAST. A connector declares its
@@ -375,7 +418,16 @@ export type SchemaConfigSurface = {
    * as every other declared action.
    */
   hydrateAction?: string;
+  /**
+   * What a person who is not an administrator sees on the Setup tab INSTEAD of
+   * its fields. `connected` may name a hydrated value as `{key}`. Absent → that
+   * person sees the fields, as before. UX only: the connector's own actions
+   * decide who may change something.
+   */
+  nonAdminView?: NonAdminView;
 };
+
+export type NonAdminView = { connected: string; notConnected: string };
 
 export type ParseResult =
   | { ok: true; surface: SchemaConfigSurface }
@@ -402,6 +454,7 @@ const FIELD_KINDS = new Set<SchemaConfigFieldKind>([
   "boolean",
   "number",
   "free-list",
+  "value-line",
 ]);
 
 // Exact key allowlist per field kind. The parser REJECTS any field carrying a key
@@ -410,13 +463,15 @@ const FIELD_KINDS = new Set<SchemaConfigFieldKind>([
 // `script`, …) into a field the renderer might otherwise spread. Pure-data
 // invariant (security invariant 1): no field kind may carry executable code.
 export const FIELD_KEY_ALLOWLIST: Record<SchemaConfigFieldKind, ReadonlySet<string>> = {
-  text: new Set(["kind", "key", "label", "placeholder", "required", "description"]),
-  secret: new Set(["kind", "key", "label", "required", "description"]),
-  "nango-connect": new Set(["kind", "label", "providerConfigKey", "description"]),
+  text: new Set(["kind", "key", "label", "placeholder", "format", "required", "description"]),
+  secret: new Set(["kind", "key", "label", "placeholder", "connectedPlaceholder", "required", "description"]),
+  "nango-connect": new Set(["kind", "label", "providerConfigKey", "connectedLabel", "readyActionId", "description"]),
   "repeatable-list": new Set(["kind", "key", "label", "itemLabel", "itemFields", "description"]),
-  "status-probe": new Set(["kind", "label", "actionId", "description"]),
+  "status-probe": new Set(["kind", "label", "actionId", "addressKey", "privateAddressNote", "description"]),
   "copyable-credential": new Set(["kind", "key", "label", "description"]),
-  "named-action": new Set(["kind", "label", "actionId", "confirm", "role", "description"]),
+  "named-action": new Set([
+    "kind", "label", "actionId", "confirm", "role", "connectedLabel", "readyActionId", "description",
+  ]),
   select: new Set(["kind", "key", "label", "options", "defaultValue", "description"]),
   "record-list": new Set([
     "kind",
@@ -463,6 +518,7 @@ export const FIELD_KEY_ALLOWLIST: Record<SchemaConfigFieldKind, ReadonlySet<stri
     "description",
   ]),
   "free-list": new Set(["kind", "key", "label", "itemLabel", "placeholder", "description"]),
+  "value-line": new Set(["kind", "key", "label", "format"]),
 };
 
 // Keys allowed at the configSchema ROOT (besides `fields`). Anything else is
@@ -476,7 +532,10 @@ const ROOT_KEY_ALLOWLIST: ReadonlySet<string> = new Set([
   // (CONFIG_HYDRATION_SCHEMA_KEY; literal per the header note, no-drift pinned
   // by test).
   "hydrateAction",
+  "nonAdminView",
 ]);
+
+const NON_ADMIN_VIEW_KEYS: ReadonlySet<string> = new Set(["connected", "notConnected"]);
 
 // Exact key allowlist for a tab group (fail-closed, same stance as the field
 // allowlists): a tab carries ONLY an id, a label, and a nested `fields` array —
@@ -568,6 +627,20 @@ export function parseSchemaConfig(raw: unknown): ParseResult {
     }
   }
 
+  let nonAdminView: NonAdminView | undefined;
+  if (raw.nonAdminView !== undefined) {
+    const v = raw.nonAdminView;
+    if (!isObj(v)) {
+      errors.push(`configSchema: "nonAdminView" must be an object`);
+    } else if (rejectUnknownKeys(v, NON_ADMIN_VIEW_KEYS, "configSchema.nonAdminView", errors)) {
+      if (str(v.connected) && str(v.notConnected)) {
+        nonAdminView = { connected: v.connected, notConnected: v.notConnected };
+      } else {
+        errors.push(`configSchema.nonAdminView: requires "connected" and "notConnected"`);
+      }
+    }
+  }
+
   const seenKeys = new Set<string>();
   const fields = parseFieldList(rawFields, "fields", errors, seenKeys);
 
@@ -588,8 +661,9 @@ export function parseSchemaConfig(raw: unknown): ParseResult {
   const roleGroupIdxs = new Set<number>();
   groups.forEach((group, gi) => {
     for (const f of group) {
-      if (f.kind === "named-action" && f.role) {
-        roleCounts.set(f.role, (roleCounts.get(f.role) ?? 0) + 1);
+      const role = connectionRoleOf(f);
+      if (role) {
+        roleCounts.set(role, (roleCounts.get(role) ?? 0) + 1);
         roleGroupIdxs.add(gi);
       }
     }
@@ -612,8 +686,15 @@ export function parseSchemaConfig(raw: unknown): ParseResult {
       fields,
       ...(tabs.length > 0 ? { tabs } : {}),
       ...(hydrateAction !== undefined ? { hydrateAction } : {}),
+      ...(nonAdminView ? { nonAdminView } : {}),
     },
   };
+}
+
+/** The place a field takes in the connection-actions row; a sign-in is a Connect. */
+export function connectionRoleOf(field: SchemaConfigField): ConnectorActionRole | undefined {
+  if (field.kind === "nango-connect") return "connect";
+  return field.kind === "named-action" ? field.role : undefined;
 }
 
 /** Validate a raw field array into typed fields (shared by the base list + tabs). */
@@ -708,6 +789,43 @@ function requireKey(raw: Record<string, unknown>, at: string, errors: string[], 
   return key;
 }
 
+/**
+ * Read optional text keys: a key that is there must hold a non-empty string.
+ * Returns null (after pushing an error) when one does not.
+ */
+function optionalTexts<K extends string>(
+  raw: Record<string, unknown>,
+  keys: readonly K[],
+  at: string,
+  errors: string[],
+): { [P in K]?: string } | null {
+  const out: { [P in K]?: string } = {};
+  for (const k of keys) {
+    const value = raw[k];
+    if (value === undefined) continue;
+    if (!str(value)) {
+      errors.push(`${at}: "${k}" must be a non-empty string`);
+      return null;
+    }
+    out[k] = value;
+  }
+  return out;
+}
+
+/** The two optional keys of a Connect button; null (after an error) when malformed. */
+function connectButtonOptions(
+  raw: Record<string, unknown>,
+  at: string,
+  errors: string[],
+): ConnectButtonOptions | null {
+  const options = optionalTexts(raw, ["connectedLabel", "readyActionId"], at, errors);
+  if (options?.readyActionId !== undefined && !KEY_RE.test(options.readyActionId)) {
+    errors.push(`${at}: "readyActionId" must be a valid action id`);
+    return null;
+  }
+  return options;
+}
+
 function validateField(
   kind: SchemaConfigFieldKind,
   raw: Record<string, unknown>,
@@ -734,9 +852,29 @@ function validateField(
       const key = requireKey(raw, at, errors, seenKeys);
       if (!key) return null;
       const common = { key, label, required: raw.required === true, description };
-      return kind === "text"
-        ? { kind, ...common, placeholder: str(raw.placeholder) ? raw.placeholder : undefined }
-        : { kind, ...common };
+      if (kind === "secret") {
+        const texts = optionalTexts(raw, ["placeholder", "connectedPlaceholder"], at, errors);
+        return texts ? { kind, ...common, ...texts } : null;
+      }
+      if (raw.format !== undefined && raw.format !== "url") {
+        errors.push(`${at}: text "format" must be "url"`);
+        return null;
+      }
+      return {
+        kind,
+        ...common,
+        placeholder: str(raw.placeholder) ? raw.placeholder : undefined,
+        ...(raw.format === "url" ? { format: "url" as const } : {}),
+      };
+    }
+    case "value-line": {
+      const key = requireKey(raw, at, errors, seenKeys);
+      if (!key) return null;
+      if (raw.format !== undefined && raw.format !== "datetime") {
+        errors.push(`${at}: value-line "format" must be "datetime"`);
+        return null;
+      }
+      return { kind, key, label, ...(raw.format === "datetime" ? { format: "datetime" as const } : {}) };
     }
     case "copyable-credential": {
       const key = requireKey(raw, at, errors, seenKeys);
@@ -748,7 +886,9 @@ function validateField(
         errors.push(`${at}: nango-connect requires "providerConfigKey"`);
         return null;
       }
-      return { kind, label, providerConfigKey: raw.providerConfigKey, description };
+      const options = connectButtonOptions(raw, at, errors);
+      if (!options) return null;
+      return { kind, label, providerConfigKey: raw.providerConfigKey, ...options, description };
     }
     case "status-probe":
     case "named-action": {
@@ -757,7 +897,17 @@ function validateField(
         return null;
       }
       if (kind === "status-probe") {
-        return { kind, label, actionId: raw.actionId, description };
+        const texts = optionalTexts(raw, ["addressKey", "privateAddressNote"], at, errors);
+        if (!texts) return null;
+        if (texts.addressKey !== undefined && !KEY_RE.test(texts.addressKey)) {
+          errors.push(`${at}: "addressKey" must be a valid key`);
+          return null;
+        }
+        if (texts.privateAddressNote !== undefined && texts.addressKey === undefined) {
+          errors.push(`${at}: "privateAddressNote" requires "addressKey"`);
+          return null;
+        }
+        return { kind, label, actionId: raw.actionId, ...texts, description };
       }
       // Optional connection-action role — a CLOSED allowlist (fail-closed on any
       // other value). Absent → a plain named action (back-compat).
@@ -769,12 +919,19 @@ function validateField(
         }
         role = raw.role as ConnectorActionRole;
       }
+      const options = connectButtonOptions(raw, at, errors);
+      if (!options) return null;
+      if (role !== "connect" && Object.keys(options).length > 0) {
+        errors.push(`${at}: "connectedLabel" and "readyActionId" require "role": "connect"`);
+        return null;
+      }
       return {
         kind,
         label,
         actionId: raw.actionId,
         confirm: str(raw.confirm) ? raw.confirm : undefined,
         ...(role ? { role } : {}),
+        ...options,
         description,
       };
     }
@@ -994,16 +1151,18 @@ function validateField(
         errors.push(`${at}: advisory requires a valid "tone"`);
         return null;
       }
-      if (!str(raw.whenReady) || !str(raw.whenNotReady)) {
-        errors.push(`${at}: advisory requires "whenReady" and "whenNotReady"`);
+      if (!str(raw.whenNotReady)) {
+        errors.push(`${at}: advisory requires "whenNotReady"`);
         return null;
       }
+      const texts = optionalTexts(raw, ["whenReady"], at, errors);
+      if (!texts) return null;
       return {
         kind,
         label,
         tone: raw.tone as BannerTone,
         probeActionId: raw.probeActionId,
-        whenReady: raw.whenReady,
+        ...texts,
         whenNotReady: raw.whenNotReady,
         description,
       };
@@ -1112,6 +1271,7 @@ export function collectActionIds(surface: SchemaConfigSurface): string[] {
         ids.add(f.listActionId);
         if (f.deleteActionId) ids.add(f.deleteActionId);
       } else if (f.kind === "dynamic-select-options") ids.add(f.optionsAction);
+      if ((f.kind === "named-action" || f.kind === "nango-connect") && f.readyActionId) ids.add(f.readyActionId);
     }
   };
   collect(surface.fields);
@@ -1133,7 +1293,8 @@ export function collectActionIds(surface: SchemaConfigSurface): string[] {
  *
  * - `hydratableKeys`: keys of exactly the NON-SECRET, value-carrying field
  *   kinds the setup form hydrates from `initialValues` (text, select,
- *   dynamic-select-options, boolean, number, free-list, copyable-credential),
+ *   dynamic-select-options, boolean, number, free-list, copyable-credential,
+ *   value-line),
  *   across the flat `fields` AND every tab. A `repeatable-list` key is NOT
  *   hydratable (its saved rows are not representable in the flat
  *   `initialValues` string map), and a `secret` key never is.
@@ -1158,6 +1319,7 @@ export function collectHydrationKeySets(surface: SchemaConfigSurface): {
         case "number":
         case "free-list":
         case "copyable-credential":
+        case "value-line":
           hydratableKeys.add(f.key);
           break;
         case "secret":
@@ -1180,6 +1342,39 @@ export function collectHydrationKeySets(surface: SchemaConfigSurface): {
   // enforces secret-wins independently — belt and braces).
   for (const k of secretKeys) hydratableKeys.delete(k);
   return { hydratableKeys, secretKeys };
+}
+
+const TEXT_LINK_RE = /\[([^[\]]+)\]\(([^\s()]+)\)/g;
+const APP_ORIGIN = "https://app.invalid";
+
+/** A page of this Cinatra (`/connectors/…`) or a web page over https; nothing else. */
+function isTextLinkTarget(href: string): boolean {
+  try {
+    const url = new URL(href, APP_ORIGIN);
+    if (href.startsWith("/")) return url.origin === APP_ORIGIN;
+    return /^https:\/\//i.test(href) && !url.username && !url.password;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Split a declared text at its links, written `[label](address)`. PURE DATA:
+ * the renderer builds each link itself, no markup of a connector is parsed. An
+ * address that is not allowed stays in the text as written.
+ */
+export function splitTextLinks(text: string): Array<string | { label: string; href: string }> {
+  const parts: Array<string | { label: string; href: string }> = [];
+  let from = 0;
+  for (const match of text.matchAll(TEXT_LINK_RE)) {
+    const [whole, label, href] = match;
+    if (!isTextLinkTarget(href)) continue;
+    if (match.index > from) parts.push(text.slice(from, match.index));
+    parts.push({ label, href });
+    from = match.index + whole.length;
+  }
+  if (from < text.length) parts.push(text.slice(from));
+  return parts;
 }
 
 /** The installer state for a connector whose UI cannot hot-install. */

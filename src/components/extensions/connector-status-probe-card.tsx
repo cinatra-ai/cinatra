@@ -67,6 +67,10 @@ export type ConnectorStatusProbeCardProps = {
    * disabled rather than dead.
    */
   recheck?: () => Promise<ConnectorReadinessReading>;
+  /** The connected address, shown until the card reads "Disconnected". */
+  address?: string;
+  /** The connector's note under that address. */
+  addressNote?: string;
 };
 
 async function invokeProbe(installId: string, actionId: string): Promise<boolean> {
@@ -91,6 +95,8 @@ export function ConnectorStatusProbeCard({
   initialConnected,
   connectedLabel,
   recheck,
+  address,
+  addressNote,
 }: ConnectorStatusProbeCardProps) {
   const [status, setStatus] = useState<ConnectionStatus>(
     initialConnected ? "connected" : "disconnected",
@@ -138,6 +144,14 @@ export function ConnectorStatusProbeCard({
       // Only the connected badge carries the seed's richer label; the transient
       // and disconnected states use the badge's own canonical labels.
       label={status === "connected" ? label : undefined}
+      detail={
+        address && status !== "disconnected" ? (
+          <>
+            <p className="truncate text-xs text-muted-foreground">{address}</p>
+            {addressNote ? <p className="mt-1 text-xs text-warning">{addressNote}</p> : null}
+          </>
+        ) : undefined
+      }
       action={
         <Button
           type="button"

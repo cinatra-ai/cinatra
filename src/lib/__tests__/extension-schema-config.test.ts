@@ -460,3 +460,19 @@ describe("record-list emptyStateDetail (cinatra#3231)", () => {
     expect(parse({ emptyStateDetail: {} }).ok).toBe(false);
   });
 });
+
+// cinatra#7154
+describe("a sign-in is the surface's Connect button", () => {
+  const signIn = { kind: "nango-connect", label: "Connect", providerConfigKey: "p", readyActionId: "clientReady" };
+  const action = (role: string) => ({ kind: "named-action", label: role, actionId: role, role });
+
+  it("stands beside Disconnect, its ready action is registered, and it refuses a second Connect", () => {
+    const parsed = parseSchemaConfig({ fields: [signIn, action("disconnect")] });
+    expect(parsed).toMatchObject({ ok: true });
+    if (parsed.ok) expect(collectActionIds(parsed.surface).sort()).toEqual(["clientReady", "disconnect"]);
+    expect(parseSchemaConfig({ fields: [signIn, action("connect")] })).toEqual({
+      ok: false,
+      errors: [expect.stringContaining('"connect" is declared 2 times')],
+    });
+  });
+});

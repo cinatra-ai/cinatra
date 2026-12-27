@@ -1,7 +1,11 @@
 import { Suspense, type ReactNode } from "react";
 import { ConnectorSetupPage } from "@cinatra-ai/sdk-ui/connector-setup-page";
-import type { SchemaConfigSurface } from "@/lib/extension-schema-config";
-import { SchemaConfigConnectorForm } from "@/components/extensions/schema-config-connector-form";
+import type { SchemaConfigSurface, StatusProbeField } from "@/lib/extension-schema-config";
+import { isPrivateUrl } from "@/lib/url-policy";
+import {
+  SchemaConfigConnectorForm,
+  type SchemaConfigSignIn,
+} from "@/components/extensions/schema-config-connector-form";
 import {
   ConnectorStatusProbeCard,
   type ConnectorReadinessReading,
@@ -78,6 +82,8 @@ export type SchemaConfigConnectorSetupProps = {
   surface: SchemaConfigSurface;
   isAdmin: boolean;
   initialValues: React.ComponentProps<typeof SchemaConfigConnectorForm>["initialValues"];
+  /** The sign-in the Connect button of a `nango-connect` field runs, from the host. */
+  signIn?: SchemaConfigSignIn;
   /** The connector's OWN declared status-probe action id, when it declares one. */
   statusProbeActionId?: string;
   /** Host readiness seed — `resolveConnectorBadgeState().connected`. */
@@ -122,6 +128,7 @@ export function SchemaConfigConnectorSetup({
   surface,
   isAdmin,
   initialValues,
+  signIn,
   statusProbeActionId,
   connected,
   connectedLabel,
@@ -130,6 +137,10 @@ export function SchemaConfigConnectorSetup({
   sharingStandalone,
   crumbTrail,
 }: SchemaConfigConnectorSetupProps) {
+  const probe = [surface.fields, ...(surface.tabs ?? []).map((tab) => tab.fields)]
+    .flat()
+    .find((f): f is StatusProbeField => f.kind === "status-probe");
+  const address = connected && probe?.addressKey ? initialValues?.[probe.addressKey] : undefined;
   return (
     <ConnectorSetupPage
       title={displayName}
@@ -148,6 +159,7 @@ export function SchemaConfigConnectorSetup({
           surface={surface}
           isAdmin={isAdmin}
           initialValues={initialValues}
+          signIn={signIn}
           // Only meaningful when the surface actually declares a probe row: the
           // card lifts it out of the fields column so the same probe never
           // renders twice.
@@ -155,11 +167,16 @@ export function SchemaConfigConnectorSetup({
           initialConnected={connected}
           aside={
             <ConnectorStatusProbeCard
+              // The card holds its reading in client state: a new host reading
+              // (after Connect, a sign-in or Disconnect) mounts it afresh.
+              key={connected ? "connected" : "disconnected"}
               installId={installId}
               actionId={statusProbeActionId}
               initialConnected={connected}
               connectedLabel={connectedLabel}
               recheck={recheck}
+              address={address}
+              addressNote={address && isPrivateUrl(address) ? probe?.privateAddressNote : undefined}
             />
           }
           sharingTab={sharing}

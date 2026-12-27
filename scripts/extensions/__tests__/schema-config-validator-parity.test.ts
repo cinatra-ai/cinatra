@@ -454,3 +454,50 @@ describe("record-list emptyStateDetail — admitted and validated in BOTH valida
     });
   }
 });
+
+// cinatra#7154: what the setup pages of Twenty, Gmail and Google sign-in need.
+describe("the parts for sign-in, links and non-administrators — validated in BOTH validators (cinatra#7154)", () => {
+  const field = (f: Record<string, unknown>) => ({ fields: [{ label: "L", ...f }] });
+  const connect = { kind: "named-action", actionId: "connect", role: "connect" };
+  const signIn = { kind: "nango-connect", providerConfigKey: "p" };
+  const probe = { kind: "status-probe", actionId: "check" };
+  const view = { connected: "Connected.", notConnected: "Ask." };
+  const ACCEPT: Array<[string, unknown]> = [
+    ["address field", field({ kind: "text", key: "u", format: "url" })],
+    ["secret placeholders", field({ kind: "secret", key: "s", placeholder: "a", connectedPlaceholder: "b" })],
+    ["connect options on a named action", field({ ...connect, connectedLabel: "Update", readyActionId: "ready" })],
+    ["connect options on a sign-in", field({ ...signIn, connectedLabel: "Reconnect", readyActionId: "ready" })],
+    ["address and note of the card", field({ ...probe, addressKey: "u", privateAddressNote: "Private." })],
+    ["value line", field({ kind: "value-line", key: "email" })],
+    ["value line with a time", field({ kind: "value-line", key: "at", format: "datetime" })],
+    ["advisory for the not-ready state only", field({ kind: "advisory", tone: "info", probeActionId: "p", whenNotReady: "n" })],
+    ["view for non-administrators", { ...field({ kind: "text", key: "u" }), nonAdminView: view }],
+  ];
+  const REJECT: Array<[string, unknown]> = [
+    ["unknown text format", field({ kind: "text", key: "u", format: "email" })],
+    ["empty secret placeholder", field({ kind: "secret", key: "s", placeholder: "" })],
+    ["non-string connected placeholder", field({ kind: "secret", key: "s", connectedPlaceholder: 1 })],
+    ["empty connected label", field({ ...signIn, connectedLabel: "" })],
+    ["invalid ready action", field({ ...connect, readyActionId: "../x" })],
+    ["connect options without the connect role", field({ kind: "named-action", actionId: "a", readyActionId: "ready" })],
+    ["connect options on disconnect", field({ ...connect, role: "disconnect", connectedLabel: "x" })],
+    ["invalid address key", field({ ...probe, addressKey: "1x" })],
+    ["note without an address", field({ ...probe, privateAddressNote: "Private." })],
+    ["value line without a key", field({ kind: "value-line" })],
+    ["value line with an unknown format", field({ kind: "value-line", key: "at", format: "date" })],
+    ["advisory without the not-ready text", field({ kind: "advisory", tone: "info", probeActionId: "p", whenReady: "y" })],
+    ["advisory with an empty ready text", field({ kind: "advisory", tone: "info", probeActionId: "p", whenReady: "", whenNotReady: "n" })],
+    ["non-administrator view that is no object", { ...field({ kind: "text", key: "u" }), nonAdminView: "x" }],
+    ["non-administrator view with one text", { ...field({ kind: "text", key: "u" }), nonAdminView: { connected: "c" } }],
+    ["non-administrator view with a foreign key", { ...field({ kind: "text", key: "u" }), nonAdminView: { ...view, html: "x" } }],
+  ];
+  it.each(ACCEPT)("both validators ACCEPT: %s", (_, raw) => {
+    expect(validateConfigSchema(raw)).toEqual([]);
+    expect(parseSchemaConfig(raw).ok).toBe(true);
+  });
+  // red-first-pin: both validators REJECT
+  it.each(REJECT)("both validators REJECT: %s", (_, raw) => {
+    expect(validateConfigSchema(raw)).not.toEqual([]);
+    expect(parseSchemaConfig(raw).ok).toBe(false);
+  });
+});

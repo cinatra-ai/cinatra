@@ -15,12 +15,14 @@
 // are filtered against the HOST-evaluated `isAdmin` prop (the host re-rejects an
 // admin-only value at the write handler — defense in depth).
 
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { CheckIcon, CopyIcon, ListIcon, PlusIcon, Trash2Icon, Unplug } from "lucide-react";
 // The Connect action's glyph is the first-party joined plug (cinatra#2356) —
 // the SAME mark the status badge and the §I card grid draw for Connected.
 import { PlugConnected } from "@cinatra-ai/sdk-ui/icons";
+import { NangoUserConnectButton, type NangoFrontendConfig } from "@cinatra-ai/sdk-ui/nango";
 import { toast } from "@/lib/cinatra-toast";
 import {
   AlertDialog,
@@ -78,9 +80,12 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { StatusPill, type StatusPillStatus } from "@/components/ui/status-pill";
 import { TabsListRow } from "@/components/tabs-list-row";
 import { Tabs, TabsContent, TabsTrigger } from "@/components/ui/tabs";
-import { HELP_TAB_ID } from "@/lib/extension-schema-config";
+import { connectionRoleOf, HELP_TAB_ID, splitTextLinks } from "@/lib/extension-schema-config";
 import type {
   NamedActionField,
+  NangoConnectField,
+  NonAdminView,
+  ValueLineField,
   SchemaConfigField,
   SchemaConfigSurface,
   TextField,
@@ -96,6 +101,15 @@ import type {
   FreeListField,
 } from "@/lib/extension-schema-config";
 
+/** What the host hands the Connect button of a `nango-connect` field. */
+export type SchemaConfigSignIn = {
+  /** The host's key of the connection the sign-in saves. */
+  connectorKey: string;
+  frontendConfig: NangoFrontendConfig;
+  /** The signed-in person's saved connection, when there is one: a sign-in renews it. */
+  connectionId?: string;
+};
+
 export type SchemaConfigConnectorFormProps = {
   installId: string;
   packageName: string;
@@ -108,8 +122,8 @@ export type SchemaConfigConnectorFormProps = {
   isAdmin?: boolean;
   /** Initial values for text / copyable-credential / select fields, keyed by field key. */
   initialValues?: Record<string, string>;
-  /** Optional override for the Nango connect handler (default: host nango flow). */
-  onConnect?: (providerConfigKey: string) => void;
+  /** For a surface with a `nango-connect` field. Absent → its Connect button is off. */
+  signIn?: SchemaConfigSignIn;
   /**
    * Field kinds the host renders ELSEWHERE and therefore wants suppressed from
    * the form column. The Model-A setup page (design/specs/app-connectors.html
@@ -288,7 +302,7 @@ export function SchemaConfigConnectorForm({
   surface,
   isAdmin = false,
   initialValues = {},
-  onConnect,
+  signIn,
   omitFieldKinds,
   initialConnected = false,
   aside,
@@ -320,6 +334,13 @@ export function SchemaConfigConnectorForm({
   // Live connected state driving the canonical Connect / Disconnect pair.
   // Seeded from the host readiness signal; a successful role action mutates it.
   const [connected, setConnected] = useState<boolean>(initialConnected);
+  // A new host reading replaces the local state: a sign-in in the connect window
+  // is saved outside this form and arrives only with the refreshed page.
+  const [hostConnected, setHostConnected] = useState(initialConnected);
+  if (hostConnected !== initialConnected) {
+    setHostConnected(initialConnected);
+    setConnected(initialConnected);
+  }
   const bannerVariants = useMemo(() => collectBannerVariants(surface), [surface]);
 
   const onActionResult = useCallback(
@@ -395,19 +416,20 @@ export function SchemaConfigConnectorForm({
   const renderGroup = (fields: SchemaConfigField[]) => {
     const shown = omit ? fields.filter((f) => !omit.has(f.kind)) : fields;
     const roleActions = shown.filter(
-      (f): f is NamedActionField => f.kind === "named-action" && !!f.role,
+      (f): f is NamedActionField | NangoConnectField => !!connectionRoleOf(f),
     );
-    const firstRoleIdx = shown.findIndex((f) => f.kind === "named-action" && !!f.role);
+    const firstRoleIdx = shown.findIndex((f) => !!connectionRoleOf(f));
     return (
       <FieldGroup>
         {shown.map((field, i) => {
-          if (field.kind === "named-action" && field.role) {
+          if (connectionRoleOf(field)) {
             // Render the whole connection-actions row ONCE, at the first role slot.
             return i === firstRoleIdx ? (
               <ConnectionActionsRow
                 key="__connection-actions"
                 actions={roleActions}
                 installId={installId}
+                signIn={signIn}
                 connected={connected}
                 setConnected={setConnected}
                 onActionResult={onActionResult}
@@ -421,7 +443,7 @@ export function SchemaConfigConnectorForm({
               installId={installId}
               isAdmin={isAdmin}
               initialValues={initialValues}
-              onConnect={onConnect}
+              connected={connected}
               listEpoch={listEpoch}
               onActionResult={onActionResult}
             />
@@ -451,6 +473,12 @@ export function SchemaConfigConnectorForm({
   // ConnectorSetupColumns, which keeps the surface mounted with its
   // conformance id and swaps the body for the state's own treatment. The
   // aside only decides the READY shape (two columns vs one).
+  const setupFields =
+    surface.nonAdminView && !isAdmin ? (
+      <NonAdminPanel view={surface.nonAdminView} connected={connected} values={initialValues} />
+    ) : (
+      renderGroup(surface.fields)
+    );
   const showSetupColumns = Boolean(aside) || conformanceState !== "ready";
   const setupBody = (
     <>
@@ -458,11 +486,11 @@ export function SchemaConfigConnectorForm({
         <ConnectorSetupColumns
           conformanceId={conformanceId}
           state={conformanceState}
-          fields={renderGroup(surface.fields)}
+          fields={setupFields}
           aside={aside}
         />
       ) : (
-        renderGroup(surface.fields)
+        setupFields
       )}
     </>
   );
@@ -575,6 +603,74 @@ export function SchemaConfigConnectorForm({
   );
 }
 
+/** A declared text with its links; a text without a link stays exactly as it is. */
+function LinkedText({ text }: { text: string }) {
+  return splitTextLinks(text).map((part, i) => {
+    if (typeof part === "string") return <Fragment key={i}>{part}</Fragment>;
+    const outside = part.href.startsWith("/") ? {} : { target: "_blank", rel: "noopener noreferrer" };
+    return (
+      <Link key={i} href={part.href} className="underline underline-offset-4 hover:text-foreground" {...outside}>
+        {part.label}
+      </Link>
+    );
+  });
+}
+
+/** The Setup tab of a person who is not an administrator (`nonAdminView`). */
+function NonAdminPanel({
+  view,
+  connected,
+  values,
+}: {
+  view: NonAdminView;
+  connected: boolean;
+  values: Record<string, string>;
+}) {
+  let missing = false;
+  const text = view.connected.replace(/\{([a-zA-Z][\w-]*)\}/g, (_, key: string) => {
+    const value = Object.hasOwn(values, key) ? values[key] : "";
+    if (!value) missing = true;
+    return value;
+  });
+  return (
+    <p
+      data-testid="non-admin-view"
+      className="rounded-panel border border-dashed border-line bg-surface-muted px-5 py-5 text-sm text-muted-foreground"
+    >
+      {/* A text that names a value which did not load would read as broken. */}
+      {!connected ? view.notConnected : missing ? "Only an administrator can change this connection." : text}
+    </p>
+  );
+}
+
+const subscribeToNothing = () => () => {};
+
+function ValueLineRow({ field, value }: { field: ValueLineField; value?: string }) {
+  // The reader's time zone is known only in the browser, so the server draws no time.
+  const time = useSyncExternalStore(
+    subscribeToNothing,
+    () => {
+      const date = new Date(value ?? "");
+      return Number.isNaN(date.getTime()) ? "" : date.toLocaleString();
+    },
+    () => "",
+  );
+  const shown = field.format === "datetime" ? time : value;
+  if (!shown) return null;
+  return (
+    <p
+      data-testid={`value-line-${field.key}`}
+      className={
+        field.format === "datetime"
+          ? "text-xs uppercase tracking-kicker text-muted-foreground"
+          : "text-sm text-muted-foreground"
+      }
+    >
+      {field.label} {shown}
+    </p>
+  );
+}
+
 function fieldKey(field: SchemaConfigField, i: number): string {
   return "key" in field ? field.key : `${field.kind}-${i}`;
 }
@@ -584,7 +680,7 @@ function SchemaConfigFieldRow({
   installId,
   isAdmin,
   initialValues,
-  onConnect,
+  connected,
   listEpoch,
   onActionResult,
 }: {
@@ -592,7 +688,7 @@ function SchemaConfigFieldRow({
   installId: string;
   isAdmin: boolean;
   initialValues: Record<string, string>;
-  onConnect?: (providerConfigKey: string) => void;
+  connected: boolean;
   listEpoch: number;
   onActionResult: (result: ActionResult) => void;
 }) {
@@ -601,33 +697,22 @@ function SchemaConfigFieldRow({
       return (
         <Field>
           <FieldLabel htmlFor={field.key}>{field.label}</FieldLabel>
-          <Input id={field.key} name={field.key} placeholder={field.placeholder} defaultValue={initialValues[field.key]} required={field.required} />
-          {field.description ? <FieldDescription>{field.description}</FieldDescription> : null}
+          <Input id={field.key} name={field.key} type={field.format} placeholder={field.placeholder} defaultValue={initialValues[field.key]} required={field.required} />
+          {field.description ? <FieldDescription><LinkedText text={field.description} /></FieldDescription> : null}
         </Field>
       );
     case "secret":
       return (
         <Field>
           <FieldLabel htmlFor={field.key}>{field.label}</FieldLabel>
-          <Input id={field.key} name={field.key} type="password" autoComplete="off" placeholder="••••••••" required={field.required} />
-          <FieldDescription>{field.description ?? "Write-only — the stored value is never shown again."}</FieldDescription>
+          <Input id={field.key} name={field.key} type="password" autoComplete="off" placeholder={(connected ? field.connectedPlaceholder : undefined) ?? field.placeholder ?? "••••••••"} required={field.required} />
+          <FieldDescription><LinkedText text={field.description ?? "Write-only — the stored value is never shown again."} /></FieldDescription>
         </Field>
       );
     case "copyable-credential":
       return <CopyableCredentialRow field={field} value={initialValues[field.key]} />;
-    case "nango-connect":
-      // The button IS the affordance — no FieldLabel echoing the same text
-      // (design §II drops the per-action section labels).
-      return (
-        <Field>
-          <FieldContent>
-            <Button type="button" variant="outline" className="self-start" onClick={() => onConnect?.(field.providerConfigKey)}>
-              {field.label}
-            </Button>
-            {field.description ? <FieldDescription>{field.description}</FieldDescription> : null}
-          </FieldContent>
-        </Field>
-      );
+    case "value-line":
+      return <ValueLineRow field={field} value={initialValues[field.key]} />;
     case "status-probe":
       return <StatusProbeRow field={field} installId={installId} />;
     case "named-action":
@@ -680,7 +765,7 @@ function CopyableCredentialRow({ field, value }: { field: Extract<SchemaConfigFi
           </InputGroupButton>
         </InputGroupAddon>
       </InputGroup>
-      {field.description ? <FieldDescription>{field.description}</FieldDescription> : null}
+      {field.description ? <FieldDescription><LinkedText text={field.description} /></FieldDescription> : null}
     </Field>
   );
 }
@@ -712,7 +797,7 @@ function StatusProbeRow({ field, installId }: { field: Extract<SchemaConfigField
           Check
         </Button>
         <StatusPill status={PROBE_TO_PILL[state]} />
-        {detail ? <FieldDescription>{detail}</FieldDescription> : field.description ? <FieldDescription>{field.description}</FieldDescription> : null}
+        {detail ? <FieldDescription>{detail}</FieldDescription> : field.description ? <FieldDescription><LinkedText text={field.description} /></FieldDescription> : null}
       </FieldContent>
     </Field>
   );
@@ -760,7 +845,7 @@ function NamedActionRow({
                 case, or the wait is invisible. */}
             {pending ? <Spinner className="text-primary-foreground" /> : null}
           </Button>
-          {field.description ? <FieldDescription>{field.description}</FieldDescription> : null}
+          {field.description ? <FieldDescription><LinkedText text={field.description} /></FieldDescription> : null}
         </FieldContent>
       </Field>
     );
@@ -804,7 +889,7 @@ function NamedActionRow({
             </AlertDialogFooter>
           </AlertDialogContent>
         </AlertDialog>
-        {field.description ? <FieldDescription>{field.description}</FieldDescription> : null}
+        {field.description ? <FieldDescription><LinkedText text={field.description} /></FieldDescription> : null}
       </FieldContent>
     </Field>
   );
@@ -824,25 +909,32 @@ function NamedActionRow({
 function ConnectionActionsRow({
   actions,
   installId,
+  signIn,
   connected,
   setConnected,
   onActionResult,
 }: {
-  actions: NamedActionField[];
+  actions: Array<NamedActionField | NangoConnectField>;
   installId: string;
+  signIn?: SchemaConfigSignIn;
   connected: boolean;
   setConnected: (v: boolean) => void;
   onActionResult: (result: ActionResult) => void;
 }) {
   // Canonical order is Connect then Disconnect regardless of declared order.
-  const connect = actions.find((a) => a.role === "connect");
-  const disconnect = actions.find((a) => a.role === "disconnect");
-  return (
+  const connect = actions.find((a) => connectionRoleOf(a) === "connect");
+  const disconnect = actions.find(
+    (a): a is NamedActionField => connectionRoleOf(a) === "disconnect",
+  );
+  const row = (
     <div data-testid="connection-actions" className="flex flex-wrap gap-2.5 pt-2">
-      {connect ? (
+      {connect?.kind === "nango-connect" ? (
+        <SignInButton field={connect} installId={installId} signIn={signIn} connected={connected} />
+      ) : connect ? (
         <ConnectButton
           field={connect}
           installId={installId}
+          connected={connected}
           onConnected={() => setConnected(true)}
           onActionResult={onActionResult}
         />
@@ -858,20 +950,58 @@ function ConnectionActionsRow({
       ) : null}
     </div>
   );
+  return connect?.kind === "nango-connect" && connect.description ? (
+    <Field>
+      {row}
+      <FieldDescription><LinkedText text={connect.description} /></FieldDescription>
+    </Field>
+  ) : (
+    row
+  );
+}
+
+/** Connect of a sign-in at a provider: the host's one connect window and save road. */
+function SignInButton({
+  field,
+  installId,
+  signIn,
+  connected,
+}: {
+  field: NangoConnectField;
+  installId: string;
+  signIn?: SchemaConfigSignIn;
+  connected: boolean;
+}) {
+  const ready = useReadyAnswer(installId, field.readyActionId);
+  return (
+    <NangoUserConnectButton
+      connectorKey={signIn?.connectorKey ?? ""}
+      reconnectConnectionId={signIn?.connectionId}
+      nangoFrontendConfig={signIn?.frontendConfig}
+      connected={connected}
+      connectLabel={field.label}
+      reconnectLabel={field.connectedLabel ?? field.label}
+      leadingIcon={<PlugConnected />}
+      disabled={!signIn || ready !== true}
+    />
+  );
 }
 
 /** Connect (role:"connect") — indigo primary + the joined plug. Saves the form inputs. */
 function ConnectButton({
   field,
   installId,
+  connected,
   onConnected,
   onActionResult,
 }: {
   field: NamedActionField;
   installId: string;
+  connected: boolean;
   onConnected: () => void;
   onActionResult: (result: ActionResult) => void;
 }) {
+  const ready = useReadyAnswer(installId, field.readyActionId);
   const [pending, setPending] = useState(false);
   const run = useCallback(async (e: React.MouseEvent<HTMLButtonElement>) => {
     // Scope the input scan to THIS button's own form (see collectFormInputs).
@@ -883,9 +1013,9 @@ function ConnectButton({
     onActionResult(r);
   }, [installId, field.actionId, onConnected, onActionResult]);
   return (
-    <Button type="button" data-testid="connector-connect" onClick={run} disabled={pending}>
+    <Button type="button" data-testid="connector-connect" onClick={run} disabled={pending || ready !== true}>
       <PlugConnected />
-      {field.label}
+      {(connected ? field.connectedLabel : undefined) ?? field.label}
     </Button>
   );
 }
@@ -1073,7 +1203,7 @@ function RepeatableListRow({ field }: { field: Extract<SchemaConfigField, { kind
                 <Input
                   id={`${field.key}-${id}-${item.key}`}
                   name={`${field.key}[${id}].${item.key}`}
-                  type={item.kind === "secret" ? "password" : "text"}
+                  type={item.kind === "secret" ? "password" : (item.format ?? "text")}
                   autoComplete="off"
                 />
               </Field>
@@ -1088,7 +1218,7 @@ function RepeatableListRow({ field }: { field: Extract<SchemaConfigField, { kind
           Add {field.itemLabel ?? "item"}
         </Button>
       </FieldContent>
-      {field.description ? <FieldDescription>{field.description}</FieldDescription> : null}
+      {field.description ? <FieldDescription><LinkedText text={field.description} /></FieldDescription> : null}
     </Field>
   );
 }
@@ -1131,7 +1261,7 @@ function SelectRow({
           ))}
         </BoundedSelectContent>
       </Select>
-      {field.description ? <FieldDescription>{field.description}</FieldDescription> : null}
+      {field.description ? <FieldDescription><LinkedText text={field.description} /></FieldDescription> : null}
     </Field>
   );
 }
@@ -1285,7 +1415,7 @@ function RecordListRow({
       <div data-testid="record-list-header">
         <FieldLabel>{field.label}</FieldLabel>
       </div>
-      {field.description ? <FieldDescription>{field.description}</FieldDescription> : null}
+      {field.description ? <FieldDescription><LinkedText text={field.description} /></FieldDescription> : null}
       <FieldContent className="gap-2">
         {error ? (
           <Alert variant="destructive" data-testid="record-list-error">
@@ -1407,12 +1537,14 @@ const BANNER_TONE_TO_VARIANT: Record<BannerTone, StatusAlertTone> = {
   info: "info",
 };
 
-/** Shared advisory readiness probe: runs `probeActionId` once and resolves the
+/** Shared readiness probe: runs `probeActionId` once and resolves the
  *  host-computed `{ ready }` verdict (`null` while in flight, fail-closed to
- *  `false`). Used by the inline AdvisoryRow AND the Help-tab sections. */
-function useAdvisoryReady(installId: string, probeActionId: string): boolean | null {
+ *  `false`; `true` when no action is declared). Used by the inline AdvisoryRow,
+ *  the Help-tab sections AND the Connect buttons. */
+function useReadyAnswer(installId: string, probeActionId: string | undefined): boolean | null {
   const [ready, setReady] = useState<boolean | null>(null);
   useEffect(() => {
+    if (!probeActionId) return;
     let cancelled = false;
     void (async () => {
       const r = await invokeAction(installId, probeActionId, {});
@@ -1427,16 +1559,17 @@ function useAdvisoryReady(installId: string, probeActionId: string): boolean | n
       cancelled = true;
     };
   }, [installId, probeActionId]);
-  return ready;
+  return probeActionId ? ready : true;
 }
 
 function AdvisoryRow({ field, installId }: { field: AdvisoryField; installId: string }) {
-  const ready = useAdvisoryReady(installId, field.probeActionId);
-  if (ready === null) return null;
+  const ready = useReadyAnswer(installId, field.probeActionId);
+  const text = ready ? field.whenReady : field.whenNotReady;
+  if (ready === null || !text) return null;
   return (
     <StatusAlert data-testid="schema-config-advisory" tone={BANNER_TONE_TO_VARIANT[field.tone]}>
       <AlertTitle>{field.label}</AlertTitle>
-      <AlertDescription>{ready ? field.whenReady : field.whenNotReady}</AlertDescription>
+      <AlertDescription><LinkedText text={text} /></AlertDescription>
     </StatusAlert>
   );
 }
@@ -1460,12 +1593,14 @@ function HelpPanel({ fields, installId }: { fields: SchemaConfigField[]; install
 }
 
 function HelpSection({ field, installId }: { field: AdvisoryField; installId: string }) {
-  const ready = useAdvisoryReady(installId, field.probeActionId);
+  const ready = useReadyAnswer(installId, field.probeActionId);
+  const text = ready ? field.whenReady : field.whenNotReady;
+  if (ready !== null && !text) return null;
   return (
     <section data-testid="help-section" className="flex flex-col gap-1">
       <h3 className="m-0 font-display text-sm font-semibold leading-5 text-foreground">{field.label}</h3>
       <p className="m-0 font-sans text-sm leading-6 text-muted-foreground">
-        {ready === null ? null : ready ? field.whenReady : field.whenNotReady}
+        {ready === null || !text ? null : <LinkedText text={text} />}
       </p>
     </section>
   );
@@ -1649,7 +1784,7 @@ function DynamicSelectRow({
           </BoundedSelectContent>
         </Select>
       )}
-      {field.description ? <FieldDescription>{field.description}</FieldDescription> : null}
+      {field.description ? <FieldDescription><LinkedText text={field.description} /></FieldDescription> : null}
     </Field>
   );
 }
@@ -1680,7 +1815,7 @@ function BooleanRow({ field, initialValue }: { field: BooleanField; initialValue
         <Checkbox id={boxId} checked={checked} onCheckedChange={(next) => setChecked(next === true)} />
         <FieldLabel htmlFor={boxId}>{field.label}</FieldLabel>
       </div>
-      {field.description ? <FieldDescription>{field.description}</FieldDescription> : null}
+      {field.description ? <FieldDescription><LinkedText text={field.description} /></FieldDescription> : null}
     </Field>
   );
 }
@@ -1706,7 +1841,7 @@ function NumberRow({ field, initialValue }: { field: NumberField; initialValue?:
         required={field.required}
         defaultValue={initialValue ?? (field.defaultValue !== undefined ? String(field.defaultValue) : undefined)}
       />
-      {field.description ? <FieldDescription>{field.description}</FieldDescription> : null}
+      {field.description ? <FieldDescription><LinkedText text={field.description} /></FieldDescription> : null}
     </Field>
   );
 }
@@ -1773,7 +1908,7 @@ function FreeListRow({ field, initialValue }: { field: FreeListField; initialVal
           Add {field.itemLabel ?? "entry"}
         </Button>
       </FieldContent>
-      {field.description ? <FieldDescription>{field.description}</FieldDescription> : null}
+      {field.description ? <FieldDescription><LinkedText text={field.description} /></FieldDescription> : null}
     </Field>
   );
 }

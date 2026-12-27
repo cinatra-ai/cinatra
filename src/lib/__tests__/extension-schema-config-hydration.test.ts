@@ -82,6 +82,7 @@ describe("collectHydrationKeySets", () => {
         { kind: "number", key: "maxTokens", label: "Max tokens" },
         { kind: "free-list", key: "hosts", label: "Hosts" },
         { kind: "copyable-credential", key: "webhookUrl", label: "Webhook URL" },
+        { kind: "value-line", key: "accountEmail", label: "Connected as" },
         { kind: "named-action", label: "Save", actionId: "saveConnection" },
         { kind: "nango-connect", label: "Connect", providerConfigKey: "pk" },
       ],
@@ -99,6 +100,7 @@ describe("collectHydrationKeySets", () => {
     });
     const { hydratableKeys, secretKeys } = collectHydrationKeySets(s);
     expect([...hydratableKeys].sort()).toEqual([
+      "accountEmail",
       "baseUrl",
       "hosts",
       "maxTokens",

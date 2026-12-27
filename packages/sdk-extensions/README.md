@@ -381,6 +381,31 @@ a marketplace extension may claim only a NAMESPACED env key
 (non-namespaced) name is honored only for a `resolution: "required"` system
 extension.
 
+## `cinatra.configSchema` — the shared settings form
+
+A connector with `"uiSurface": "schema-config"` ships no page of its own. It
+declares its setup page as data in `cinatra.configSchema`, and Cinatra draws it
+with the shared settings form, also for a connector that is installed later.
+These parts cover a sign-in at a provider and a setup page for administrators:
+
+| Part | How to declare it |
+|---|---|
+| Sign-in at a provider | `{ "kind": "nango-connect", "label": "Connect", "connectedLabel": "Reconnect", "providerConfigKey": "…" }`. It opens Cinatra's connect window and saves the connection for the signed-in person. It is the surface's one Connect button; put a `named-action` with `"role": "disconnect"` beside it. |
+| Connect button with your own action | `{ "kind": "named-action", "role": "connect", "label": "Connect Acme", "connectedLabel": "Update connection", "actionId": "…" }`. |
+| Connect button that waits | `"readyActionId"` on either Connect button names an action that returns `{ "ready": true }` or `{ "ready": false }`. The button stays off until the answer is `true`, also when the action fails. |
+| Why it waits | An `advisory` with the same action as `probeActionId` and only `whenNotReady`. Without `whenReady` it is gone once the answer is `true`. |
+| Links in texts | `[label](address)` in any `description`, in `whenReady` and in `whenNotReady`, the Help tab included. The address is a page of Cinatra (`/connectors/…`) or starts with `https://`; anything else stays plain text. Write round brackets in an address as `%28` and `%29`. |
+| Web address | `"format": "url"` on a `text` field. Your action still checks the value. |
+| Placeholder of a secret | `"placeholder"`, and `"connectedPlaceholder"` while the connector is connected. |
+| A line with a value | `{ "kind": "value-line", "key": "email", "label": "Connected as" }`. With `"format": "datetime"` the value is an ISO time, shown in the reader's time zone (`Last refreshed …`). Without a value there is no line. |
+| Address in the status card | `"addressKey"` on the `status-probe` names the value. `"privateAddressNote"` is shown under it only when the address is private. The card shows both while the connector is connected. |
+| View for other people | At the root: `"nonAdminView": { "connected": "Connected to {instanceUrl}. …", "notConnected": "…" }`. A person who is not an administrator sees this text on the Setup tab instead of the fields. `{key}` is replaced by a value. |
+
+The values of `value-line`, `addressKey` and `{key}` come from the action that
+`hydrateAction` names (see [`src/config-hydration-contract.ts`](src/config-hydration-contract.ts)).
+Each key must be a declared field that is not a secret. `nonAdminView` only
+changes what is shown: your actions decide who may change the connection.
+
 ## `cinatra.serverEntry` — published packages ship BUILT artifacts
 
 A runtime-store-installed package's `cinatra.serverEntry` must resolve —

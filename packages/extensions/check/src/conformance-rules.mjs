@@ -2548,18 +2548,21 @@ const SCHEMA_CONFIG_FIELD_KINDS = new Set([
   "boolean",
   "number",
   "free-list",
+  "value-line",
 ]);
 // Exact per-kind key allowlists — mirror src/lib/extension-schema-config.ts so a
 // smuggled executable/HTML carrier key is REJECTED at generation too (fail-closed
 // pure-data invariant). Keep these in lockstep with the TS parser.
 export const SCHEMA_CONFIG_FIELD_KEYS = {
-  text: new Set(["kind", "key", "label", "placeholder", "required", "description"]),
-  secret: new Set(["kind", "key", "label", "required", "description"]),
-  "nango-connect": new Set(["kind", "label", "providerConfigKey", "description"]),
+  text: new Set(["kind", "key", "label", "placeholder", "format", "required", "description"]),
+  secret: new Set(["kind", "key", "label", "placeholder", "connectedPlaceholder", "required", "description"]),
+  "nango-connect": new Set(["kind", "label", "providerConfigKey", "connectedLabel", "readyActionId", "description"]),
   "repeatable-list": new Set(["kind", "key", "label", "itemLabel", "itemFields", "description"]),
-  "status-probe": new Set(["kind", "label", "actionId", "description"]),
+  "status-probe": new Set(["kind", "label", "actionId", "addressKey", "privateAddressNote", "description"]),
   "copyable-credential": new Set(["kind", "key", "label", "description"]),
-  "named-action": new Set(["kind", "label", "actionId", "confirm", "role", "description"]),
+  "named-action": new Set([
+    "kind", "label", "actionId", "confirm", "role", "connectedLabel", "readyActionId", "description",
+  ]),
   select: new Set(["kind", "key", "label", "options", "defaultValue", "description"]),
   "record-list": new Set([
     "kind", "label", "listActionId", "deleteActionId", "emptyState", "emptyStateDetail",
@@ -2575,6 +2578,14 @@ export const SCHEMA_CONFIG_FIELD_KEYS = {
     "kind", "key", "label", "min", "max", "step", "defaultValue", "placeholder", "required", "description",
   ]),
   "free-list": new Set(["kind", "key", "label", "itemLabel", "placeholder", "description"]),
+  "value-line": new Set(["kind", "key", "label", "format"]),
+};
+const SCHEMA_CONFIG_OPTIONAL_TEXTS = {
+  secret: ["placeholder", "connectedPlaceholder"],
+  "nango-connect": ["connectedLabel", "readyActionId"],
+  "named-action": ["connectedLabel", "readyActionId"],
+  "status-probe": ["addressKey", "privateAddressNote"],
+  advisory: ["whenReady"],
 };
 const SCHEMA_CONFIG_ROOT_KEYS = new Set([
   "title",
@@ -2585,6 +2596,7 @@ const SCHEMA_CONFIG_ROOT_KEYS = new Set([
   // CONFIG_HYDRATION_SCHEMA_KEY; parity-pinned against the host parser +
   // SDK constant by schema-config-root-vocabulary-parity.test.ts).
   "hydrateAction",
+  "nonAdminView",
 ]);
 const SCHEMA_CONFIG_BADGE_VARIANTS = new Set([
   "outline", "secondary", "destructive", "success", "warning", "info", "ghost", "muted",
@@ -2618,7 +2630,7 @@ function validateConfigSchemaField(kind, raw, at, errors, seenKeys) {
     kind === "text" || kind === "secret" || kind === "copyable-credential" ||
     kind === "repeatable-list" || kind === "select" ||
     kind === "dynamic-select-options" || kind === "boolean" ||
-    kind === "number" || kind === "free-list";
+    kind === "number" || kind === "free-list" || kind === "value-line";
   if (needsKey) {
     if (!nonEmptyStr(raw.key) || !SCHEMA_CONFIG_KEY_RE.test(raw.key)) {
       errors.push(`${at}: invalid or missing "key"`);
@@ -2632,6 +2644,23 @@ function validateConfigSchemaField(kind, raw, at, errors, seenKeys) {
   }
   if (kind === "nango-connect" && !nonEmptyStr(raw.providerConfigKey)) {
     errors.push(`${at}: nango-connect requires "providerConfigKey"`);
+  }
+  // cinatra#7154: optional keys that must hold a non-empty string when present.
+  for (const prop of SCHEMA_CONFIG_OPTIONAL_TEXTS[kind] ?? []) {
+    if (raw[prop] !== undefined && !nonEmptyStr(raw[prop])) errors.push(`${at}: "${prop}" must be a non-empty string`);
+  }
+  for (const prop of ["readyActionId", "addressKey"]) {
+    if (nonEmptyStr(raw[prop]) && !SCHEMA_CONFIG_KEY_RE.test(raw[prop])) errors.push(`${at}: "${prop}" is not valid`);
+  }
+  if (raw.privateAddressNote !== undefined && raw.addressKey === undefined) {
+    errors.push(`${at}: "privateAddressNote" requires "addressKey"`);
+  }
+  if (kind === "named-action" && raw.role !== "connect" && (raw.connectedLabel !== undefined || raw.readyActionId !== undefined)) {
+    errors.push(`${at}: "connectedLabel" and "readyActionId" require "role": "connect"`);
+  }
+  if (kind === "text" && raw.format !== undefined && raw.format !== "url") errors.push(`${at}: text "format" must be "url"`);
+  if (kind === "value-line" && raw.format !== undefined && raw.format !== "datetime") {
+    errors.push(`${at}: value-line "format" must be "datetime"`);
   }
   if ((kind === "status-probe" || kind === "named-action") && (!nonEmptyStr(raw.actionId) || !SCHEMA_CONFIG_KEY_RE.test(raw.actionId))) {
     errors.push(`${at}: ${kind} requires a valid "actionId"`);
@@ -2760,7 +2789,7 @@ function validateConfigSchemaField(kind, raw, at, errors, seenKeys) {
       errors.push(`${at}: advisory requires a valid "probeActionId"`);
     }
     if (!nonEmptyStr(raw.tone) || !SCHEMA_CONFIG_BANNER_TONES.has(raw.tone)) errors.push(`${at}: advisory requires a valid "tone"`);
-    if (!nonEmptyStr(raw.whenReady) || !nonEmptyStr(raw.whenNotReady)) errors.push(`${at}: advisory requires "whenReady" and "whenNotReady"`);
+    if (!nonEmptyStr(raw.whenNotReady)) errors.push(`${at}: advisory requires "whenNotReady"`);
   }
   if (kind === "dynamic-select-options") {
     if (!nonEmptyStr(raw.optionsAction) || !SCHEMA_CONFIG_KEY_RE.test(raw.optionsAction)) {
@@ -2875,6 +2904,16 @@ export function validateConfigSchema(raw) {
     (!nonEmptyStr(raw.hydrateAction) || !SCHEMA_CONFIG_KEY_RE.test(raw.hydrateAction))
   ) {
     errors.push(`configSchema: "hydrateAction" must be a valid actionId string`);
+  }
+  if (raw.nonAdminView !== undefined) {
+    const at = "configSchema.nonAdminView";
+    if (!isPlainObject(raw.nonAdminView)) {
+      errors.push(`configSchema: "nonAdminView" must be an object`);
+    } else if (rejectUnknownConfigKeys(raw.nonAdminView, new Set(["connected", "notConnected"]), at, errors)) {
+      if (!nonEmptyStr(raw.nonAdminView.connected) || !nonEmptyStr(raw.nonAdminView.notConnected)) {
+        errors.push(`${at}: requires "connected" and "notConnected"`);
+      }
+    }
   }
   const seenKeys = new Set();
   validateConfigSchemaFieldList(raw.fields, "fields", errors, seenKeys);
