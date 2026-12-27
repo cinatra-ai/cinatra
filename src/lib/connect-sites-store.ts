@@ -140,7 +140,13 @@ function mapSiteRow(raw: RawSiteRow): ConnectSiteRow {
  * code is NEVER passed here — only its sha256 hash. ON CONFLICT DO NOTHING is a
  * defensive no-op: codeHash is a 256-bit random sha256 so a collision is
  * astronomically improbable; if one ever occurred we refuse to overwrite the
- * existing row (the caller treats rowCount 0 as a re-roll signal).
+ * existing row.
+ *
+ * The approver's stored role is read and locked by the same statement that
+ * stores the code, so no change of the role fits between the two: a change that
+ * is under way is waited for and then counts, and a later one waits for this
+ * statement. The role is a comma-separated list, read as in
+ * `readUserIsPlatformAdmin`.
  */
 export function insertAuthorizationCode(input: {
   codeHash: string;
@@ -150,10 +156,10 @@ export function insertAuthorizationCode(input: {
   widgetOrigin: string;
   callbackOrigin: string | null;
   codeChallenge: string | null;
-  adminUserId: string | null;
+  adminUserId: string;
   scope: string | null;
   expiresAtIso: string;
-}): boolean {
+}): "stored" | "not_authorized" | "hash_collision" {
   ensurePostgresSchema();
   const schema = schemaIdent();
   const [result] = runPostgresQueriesSync({
@@ -161,12 +167,22 @@ export function insertAuthorizationCode(input: {
     queries: [
       {
         text: `
-          INSERT INTO ${schema}.connect_authorization_codes
-            (code_hash, grant_type, client, redirect_uri, widget_origin,
-             callback_origin, code_challenge, admin_user_id, scope,
-             created_at, expires_at, consumed_at)
-          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now(), $10, NULL)
-          ON CONFLICT (code_hash) DO NOTHING
+          WITH approver AS (
+            SELECT id FROM public."user"
+            WHERE id = $8 AND role ~ '(^|,)\\s*admin\\s*(,|$)'
+            FOR SHARE
+          ), stored AS (
+            INSERT INTO ${schema}.connect_authorization_codes
+              (code_hash, grant_type, client, redirect_uri, widget_origin,
+               callback_origin, code_challenge, admin_user_id, scope,
+               created_at, expires_at, consumed_at)
+            SELECT $1, $2, $3, $4, $5, $6, $7, approver.id, $9, now(), $10::timestamptz, NULL
+            FROM approver
+            ON CONFLICT (code_hash) DO NOTHING
+            RETURNING code_hash
+          )
+          SELECT EXISTS (SELECT 1 FROM approver) AS approved,
+                 EXISTS (SELECT 1 FROM stored) AS stored
         `,
         values: [
           input.codeHash,
@@ -183,7 +199,9 @@ export function insertAuthorizationCode(input: {
       },
     ],
   });
-  return (result?.rowCount ?? 0) > 0;
+  const outcome = result?.rows?.[0] as { approved: boolean; stored: boolean } | undefined;
+  if (!outcome?.approved) return "not_authorized";
+  return outcome.stored ? "stored" : "hash_collision";
 }
 
 /**

@@ -66,7 +66,7 @@ function grant() {
 beforeEach(() => {
   vi.stubEnv("CINATRA_ENCRYPTION_KEY", "test-placeholder");
   vi.clearAllMocks();
-  insert.mockReturnValue(true);
+  insert.mockReturnValue("not_authorized");
   session.user.role = "user";
   orgRole = "member";
   storedAdmin.mockResolvedValue(false);
@@ -83,7 +83,8 @@ it.each(["member", "org_admin", "org_owner"])("refuses %s even with valid consen
     ok: false, reason: "not_authorized",
   });
   expect(await install()).toEqual({ ok: false, reason: "not_authorized" });
-  expect(insert).not.toHaveBeenCalled();
+  // The page and the action refuse before the store; the two functions pass on its refusal.
+  expect(insert).toHaveBeenCalledTimes(2);
   expect(audit).toHaveBeenCalledWith("authorize_denied", expect.objectContaining({ actor: session.user.id }));
 });
 
@@ -105,6 +106,7 @@ it("names the application in the warning before Approve", async () => {
 
 it("allows a stored workspace administrator even before the session refreshes", async () => {
   storedAdmin.mockResolvedValue(true);
+  insert.mockReturnValue("stored");
   await page();
   expect(audit).toHaveBeenCalledWith("authorize_viewed", expect.anything());
   await expect(approveConnectAction(grant().form)).rejects.toThrow(/code=/);
@@ -121,6 +123,5 @@ it.each([false, true])("rechecks demotion after the page, including at the write
   if (late) storedAdmin.mockResolvedValueOnce(true);
   await expect(approveConnectAction(grant().form)).rejects.toThrow("/not-authorized");
   expect(audit).toHaveBeenCalledWith("authorize_denied", expect.objectContaining({ reason: "not_authorized" }));
-  expect(await install()).toEqual({ ok: false, reason: "not_authorized" });
-  expect(insert).not.toHaveBeenCalled();
+  expect(insert).toHaveBeenCalledTimes(late ? 1 : 0);
 });

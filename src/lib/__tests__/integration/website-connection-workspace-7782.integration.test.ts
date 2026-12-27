@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import { Client } from "pg";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { connect, createTestSchema, dropSchema, type Pg } from "./_fixture";
 import { down, up } from "../../../../migrations/core/core__0166_website-connection-workspace.mjs";
@@ -7,8 +9,20 @@ import { consumeAuthorizationCode, listActiveConnectSites, revokeConnectSiteRow 
 import { validateConnectServerCredential } from "@/lib/widget-stream-auth";
 import { createPreviewCaptureDeps } from "@/lib/artifacts/registered-page-render";
 
-// Use the fixture's isolated bootstrap and the real synchronous store. The
-// identity and role boundaries need no shared public auth tables.
+// Use the fixture's isolated bootstrap and the real synchronous store. The store
+// reads the approver's role from public."user", so the suite has a database of its own.
+const base = process.env.SUPABASE_DB_URL ?? "";
+const lane = `verify_7782_${randomUUID().replaceAll("-", "")}`;
+async function onBase(sql: string) {
+  const client = new Client({ connectionString: base });
+  await client.connect();
+  try {
+    await client.query(sql);
+  } finally {
+    await client.end();
+  }
+}
+let laneCreated = false;
 let schema: string;
 let db: Pg;
 const admins = [
@@ -20,9 +34,6 @@ vi.mock("@/lib/postgres-config", () => ({
   getPostgresConnectionString: () => process.env.SUPABASE_DB_URL,
 }));
 vi.mock("@/lib/postgres-schema-init", () => ({ ensurePostgresSchema: () => {} }));
-vi.mock("@/lib/better-auth-db", () => ({
-  readUserIsPlatformAdmin: async (id: string) => admins.some((admin) => admin.userId === id),
-}));
 vi.mock("@/lib/instance-identity-store", () => ({
   ensureInstanceId: async () => ({ instanceId: "test-instance" }),
 }));
@@ -30,13 +41,23 @@ vi.mock("@/lib/webhook-secret-service", () => ({}));
 vi.mock("@/lib/database", () => ({}));
 
 beforeAll(async () => {
+  await onBase(`CREATE DATABASE "${lane}"`);
+  laneCreated = true;
+  const url = new URL(base);
+  url.pathname = `/${lane}`;
+  vi.stubEnv("SUPABASE_DB_URL", url.href);
   db = await connect();
+  await db.query(`CREATE TABLE public."user" (id text PRIMARY KEY, role text)`);
+  await db.query(`INSERT INTO public."user" VALUES ('admin-a', 'admin'), ('admin-b', 'user, admin'),
+    ('member', 'user'), ('similar', 'administrator,sub-admin'), ('none', NULL)`);
   schema = await createTestSchema(db);
   await db.query(`SET search_path TO "${schema}"`);
 });
 afterAll(async () => {
   if (schema) await dropSchema(db, schema);
   await db?.end();
+  vi.unstubAllEnvs();
+  if (laneCreated) await onBase(`DROP DATABASE "${lane}" WITH (FORCE)`);
 });
 
 const client = "wordpress";
@@ -95,11 +116,82 @@ it("leaves exactly one accepted credential when exchanges race", async () => {
   expect(writes).toHaveLength(2);
   const other = await connect();
   try {
-    await Promise.all(writes.map((q, i) => (i ? other : db).query(q.text, q.values)));
+    const raced = await Promise.all(writes.map((q, i) => (i ? other : db).query(q.text, q.values)));
+    // Both writes took effect, one after the other: generations 1 and 2 were the exchanges.
+    const rows = raced.map((result) => result.rows);
+    expect(rows.map((r) => r.length)).toEqual([1, 1]);
+    expect(rows.map(([r]) => r.site_id)).toEqual([pair[0].siteId, pair[0].siteId]);
+    expect(rows.map(([r]) => Number(r.credential_version)).sort()).toEqual([3, 4]);
     checkWinner();
+    expect(listActiveConnectSites().filter((s) => s.widgetOrigin === origin)).toMatchObject([{ credentialVersion: 4 }]);
+    // The last write is the one whose secret works.
+    const last = rows.findIndex(([r]) => Number(r.credential_version) === 4);
+    const secret = writes[last].values?.[4];
+    expect(accepts(origin, `cnx_${pair[0].siteId}_${secret}`)).toBe(true);
   } finally {
     await other.end();
   }
+});
+
+const codesOf = async (origin: string) =>
+  (await db.query("SELECT count(*)::int AS n FROM connect_authorization_codes WHERE widget_origin = $1", [origin])).rows[0].n;
+
+it("stores a code only for a stored administrator", async () => {
+  const origin = "https://roles.test";
+  for (const adminUserId of ["member", "similar", "none", "unknown"]) {
+    expect(await mintInstallCode({ client, widgetOrigin: origin, adminUserId })).toEqual({ ok: false, reason: "not_authorized" });
+  }
+  expect(await codesOf(origin)).toBe(0);
+  for (const admin of admins) await mint(origin, admin);
+  expect(await codesOf(origin)).toBe(2);
+});
+
+it("a role that is taken away at the same moment counts before the code is stored or waits until it is", async () => {
+  const origin = "https://demotion.test";
+  await db.query(`INSERT INTO public."user" VALUES ('leaving', 'admin')`);
+  const spy = vi.spyOn(bridge, "runPostgresQueriesSync");
+  await mint(origin, { userId: "leaving", activeOrganizationId: "org-a" });
+  const write = spy.mock.calls.flatMap(([input]) => input.queries)
+    .find((q) => q.text.includes(".connect_authorization_codes") && q.text.includes("INSERT INTO"))!;
+  spy.mockRestore();
+  const store = (connection: Pg, codeHash: string) =>
+    connection.query(write.text, [codeHash, ...write.values!.slice(1)]);
+  const demote = `UPDATE public."user" SET role = 'user' WHERE id = 'leaving'`;
+  const other = await connect();
+  try {
+    await other.query(`SET search_path TO "${schema}"`);
+    const pid = async (connection: Pg) => (await connection.query("SELECT pg_backend_pid() AS pid")).rows[0].pid;
+    const [dbPid, otherPid] = [await pid(db), await pid(other)];
+    const watcher = await connect();
+    const waits = (waiting: number) => vi.waitFor(async () => {
+      const { rows } = await watcher.query("SELECT cardinality(pg_blocking_pids($1)) AS n", [waiting]);
+      expect(rows[0].n).toBe(1);
+    }, { timeout: 20_000, interval: 50 });
+    try {
+      // The code is stored first: the change of the role waits until the code is committed.
+      await db.query("BEGIN");
+      expect((await store(db, "before")).rows).toEqual([{ approved: true, stored: true }]);
+      const later = other.query(demote);
+      await waits(otherPid);
+      await db.query("COMMIT");
+      await later;
+      await other.query(`UPDATE public."user" SET role = 'admin' WHERE id = 'leaving'`);
+
+      // The change of the role comes first: the code waits for it and is then refused.
+      await other.query("BEGIN");
+      await other.query(demote);
+      const refused = store(db, "after");
+      await waits(dbPid);
+      await other.query("COMMIT");
+      expect((await refused).rows).toEqual([{ approved: false, stored: false }]);
+    } finally {
+      await watcher.end();
+    }
+  } finally {
+    await other.end();
+  }
+  expect((await db.query("SELECT code_hash FROM connect_authorization_codes WHERE code_hash IN ('before', 'after')")).rows)
+    .toEqual([{ code_hash: "before" }]);
 });
 
 it("a code is used once, before it expires and only for its own kind", async () => {

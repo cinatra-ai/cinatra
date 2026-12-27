@@ -15,7 +15,6 @@ const store = vi.hoisted(() => ({
   revokeConnectSiteRow: vi.fn(),
 }));
 
-vi.mock("@/lib/better-auth-db", () => ({ readUserIsPlatformAdmin: async () => true }));
 vi.mock("@/lib/connect-sites-store", () => store);
 vi.mock("@/lib/instance-identity-store", () => ({
   ensureInstanceId: vi.fn(async () => ({ instanceId: "inst-uuid-123" })),
@@ -55,7 +54,7 @@ beforeEach(() => {
   vi.stubEnv("NODE_ENV", "production");
   process.env.NEXT_PUBLIC_APP_URL = "https://cinatra.example.com";
   for (const fn of Object.values(store)) fn.mockReset();
-  store.insertAuthorizationCode.mockReturnValue(true);
+  store.insertAuthorizationCode.mockReturnValue("stored");
   for (const fn of Object.values(webhookSecretServiceMock)) fn.mockReset();
   webhookSecretServiceMock.upsertLegacy.mockResolvedValue({
     bindingId: "wh-binding-1",

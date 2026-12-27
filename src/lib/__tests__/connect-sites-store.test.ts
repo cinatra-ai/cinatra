@@ -98,9 +98,9 @@ describe("consumeAuthorizationCode — atomic single-use SQL", () => {
 });
 
 describe("insertAuthorizationCode", () => {
-  it("INSERTs with ON CONFLICT DO NOTHING and returns true only when a row was written", () => {
-    runQueries.mockReturnValueOnce([{ rows: [], rowCount: 1 }]);
-    const ok = insertAuthorizationCode({
+  it("stores the code and locks the approver's role in one statement, and names each outcome", () => {
+    runQueries.mockReturnValueOnce([{ rows: [{ approved: true, stored: true }], rowCount: 1 }]);
+    const stored = insertAuthorizationCode({
       codeHash: "h",
       grantType: "auth_code",
       client: "wordpress",
@@ -112,13 +112,14 @@ describe("insertAuthorizationCode", () => {
       scope: "connector:provision",
       expiresAtIso: "2026-01-01T00:00:00.000Z",
     });
-    expect(ok).toBe(true);
+    expect(stored).toBe("stored");
+    expect(lastQuery().queries).toHaveLength(1);
     const sql = lastQuery().queries[0].text;
+    expect(sql).toMatch(/FROM public\."user"[\s\S]*FOR SHARE[\s\S]*INSERT INTO/);
     expect(sql).toMatch(/INSERT INTO\s+"cinatra"\.connect_authorization_codes/i);
     expect(sql).toMatch(/ON CONFLICT \(code_hash\) DO NOTHING/i);
 
-    runQueries.mockReturnValueOnce([{ rows: [], rowCount: 0 }]);
-    const collision = insertAuthorizationCode({
+    const again = () => insertAuthorizationCode({
       codeHash: "h",
       grantType: "auth_code",
       client: "wordpress",
@@ -126,11 +127,16 @@ describe("insertAuthorizationCode", () => {
       widgetOrigin: "https://shop.example.com",
       callbackOrigin: null,
       codeChallenge: null,
-      adminUserId: null,
+      adminUserId: "u1",
       scope: null,
       expiresAtIso: "2026-01-01T00:00:00.000Z",
     });
-    expect(collision).toBe(false);
+    runQueries.mockReturnValueOnce([{ rows: [{ approved: true, stored: false }], rowCount: 1 }]);
+    expect(again()).toBe("hash_collision");
+    runQueries.mockReturnValueOnce([{ rows: [{ approved: false, stored: false }], rowCount: 1 }]);
+    expect(again()).toBe("not_authorized");
+    runQueries.mockReturnValueOnce([{ rows: [], rowCount: 0 }]);
+    expect(again()).toBe("not_authorized");
   });
 });
 

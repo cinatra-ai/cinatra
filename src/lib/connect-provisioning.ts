@@ -39,6 +39,11 @@ import {
   type ConnectSiteRow,
 } from "@/lib/connect-sites-store";
 
+/**
+ * Who may approve, for the page and the action. The functions that store a code
+ * do not rely on this answer: `insertAuthorizationCode` reads the same role again
+ * and locks it in the statement that stores the code.
+ */
 export async function mayApproveWebsiteConnection(userId: string): Promise<boolean> {
   const { readUserIsPlatformAdmin } = await import("@/lib/better-auth-db");
   return readUserIsPlatformAdmin(userId);
@@ -546,10 +551,7 @@ export async function issueAuthorizationCode(input: {
     /* best-effort */
   }
   const { code, codeHash } = generateAuthorizationCode();
-  if (!(await mayApproveWebsiteConnection(input.adminUserId))) {
-    return { ok: false, reason: "not_authorized" };
-  }
-  const inserted = insertAuthorizationCode({
+  const outcome = insertAuthorizationCode({
     codeHash,
     grantType: "auth_code",
     client: input.params.client,
@@ -561,7 +563,8 @@ export async function issueAuthorizationCode(input: {
     scope: input.params.scope,
     expiresAtIso: new Date(Date.now() + AUTH_CODE_TTL_MS).toISOString(),
   });
-  if (!inserted) {
+  if (outcome === "not_authorized") return { ok: false, reason: outcome };
+  if (outcome === "hash_collision") {
     // Astronomically improbable sha256 collision — caller surfaces a 500.
     throw new Error("Failed to persist authorization code (hash collision)");
   }
@@ -589,10 +592,7 @@ export async function mintInstallCode(input: {
     /* best-effort */
   }
   const { installCode, codeHash } = generateInstallCode();
-  if (!(await mayApproveWebsiteConnection(input.adminUserId))) {
-    return { ok: false, reason: "not_authorized" };
-  }
-  const inserted = insertAuthorizationCode({
+  const outcome = insertAuthorizationCode({
     codeHash,
     grantType: "install_code",
     client: input.client,
@@ -604,7 +604,8 @@ export async function mintInstallCode(input: {
     scope: CONNECT_SCOPE,
     expiresAtIso: new Date(Date.now() + INSTALL_CODE_TTL_MS).toISOString(),
   });
-  if (!inserted) {
+  if (outcome === "not_authorized") return { ok: false, reason: outcome };
+  if (outcome === "hash_collision") {
     throw new Error("Failed to persist install code (hash collision)");
   }
   return { ok: true, installCode };
