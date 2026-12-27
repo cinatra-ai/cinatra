@@ -68,7 +68,7 @@ describe("/api/a2a/agents/[...slug] proxy (vendor/slug)", () => {
     const body =
       '{"jsonrpc":"2.0","method":"tasks/send","params":{"id":"task-X"}}';
     const req = new Request(
-      "http://localhost:3000/api/a2a/agents/example/outreach-agent",
+      "http://localhost:3000/api/a2a/agents/example-packs/outreach-agent",
       {
         method: "POST",
         headers: { "x-cinatra-bridge-token": "test-token-32chars-XYZXYZXYZXYZ" },
@@ -76,10 +76,10 @@ describe("/api/a2a/agents/[...slug] proxy (vendor/slug)", () => {
       },
     );
     const res = await POST(req, {
-      params: Promise.resolve({ slug: ["example", "outreach-agent"] }),
+      params: Promise.resolve({ slug: ["example-packs", "outreach-agent"] }),
     });
     expect(undiciFetchMock).toHaveBeenCalledWith(
-      "http://localhost:3010/agents/example/outreach-agent/",
+      "http://localhost:3010/agents/example-packs/outreach-agent/",
       expect.objectContaining({ method: "POST", body }),
     );
     expect(res.status).toBe(200);
