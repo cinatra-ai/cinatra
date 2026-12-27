@@ -133,6 +133,14 @@ function dispatchByRun(input: Parameters<typeof dispatchContentEditorViaA2A>[0])
   return mcpRequestContextStorage.run(frame as never, () => dispatchContentEditorViaA2A(input));
 }
 
+/** What a dispatch came to: the reply it returned, or the code and message it was refused with. */
+async function outcomeOf(dispatch: Promise<string>) {
+  return dispatch.then(
+    (reply) => ({ reply, code: undefined as string | undefined, message: "" }),
+    (err: Error & { code?: string }) => ({ reply: undefined, code: err.code, message: err.message }),
+  );
+}
+
 function lastSentText(): string {
   const call = sendTask.mock.calls.at(-1)?.[0] as {
     message: { parts: Array<{ kind: string; text: string }> };
@@ -171,7 +179,7 @@ describe("dispatchContentEditorViaA2A — without a signed-in person and without
     ["a run id that is not verified", { runId: "run_caller", orgId: "org_1", userId: "u_admin" }],
     ["a chat delegation", { delegatedActor: { delegation: "chat", userId: "u_admin", orgId: "org_1", platformRole: "member" } }],
   ])("creates no run, sends nothing and says that a sign-in is needed: %s", async (_what, frame) => {
-    await expect(
+    const outcome = await outcomeOf(
       mcpRequestContextStorage.run(frame as never, () =>
         dispatchContentEditorViaA2A({
           agentUrl: "http://localhost:3021",
@@ -180,10 +188,9 @@ describe("dispatchContentEditorViaA2A — without a signed-in person and without
           packageName: "@cinatra-ai/wordpress-agent",
         }),
       ),
-    ).rejects.toMatchObject({
-      code: "CONTENT_EDITOR_SIGN_IN_REQUIRED",
-      message: expect.stringContaining("Sign in to Cinatra"),
-    });
+    );
+    expect(outcome.code).toBe("CONTENT_EDITOR_SIGN_IN_REQUIRED");
+    expect(outcome.message).toContain("Sign in to Cinatra");
     expect(readConnectionIdentity).not.toHaveBeenCalled();
     expect(createCarrierRun).not.toHaveBeenCalled();
     expect(buildA2aBearerToken).not.toHaveBeenCalled();
@@ -251,7 +258,7 @@ describe("dispatchContentEditorViaA2A — an edit called by a run (cinatra#246, 
     ["no installed agent template", {}, false],
   ])("starts nothing and sends nothing with %s", async (_what, change, installed) => {
     if (!installed) readAgentTemplateByPackageName.mockResolvedValue(null);
-    await expect(
+    const outcome = await outcomeOf(
       dispatchByRun({
         agentUrl: "http://localhost:3021",
         payload: { postId: "7" },
@@ -259,7 +266,8 @@ describe("dispatchContentEditorViaA2A — an edit called by a run (cinatra#246, 
         packageName: "@cinatra-ai/wordpress-agent",
         ...change,
       }),
-    ).rejects.toThrow(/nothing was started/);
+    );
+    expect(outcome.message).toContain("nothing was started");
     expect(createCarrierRun).not.toHaveBeenCalled();
     expect(createExternalA2AClient).not.toHaveBeenCalled();
     expect(sendTask).not.toHaveBeenCalled();

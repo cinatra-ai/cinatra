@@ -150,6 +150,14 @@ beforeEach(() => {
 });
 afterEach(() => vi.clearAllMocks());
 
+/** What a dispatch came to: the reply it returned, or the code and message it was refused with. */
+async function outcomeOf(dispatch: Promise<string>) {
+  return dispatch.then(
+    (reply) => ({ reply, code: undefined as string | undefined, message: "" }),
+    (err: Error & { code?: string }) => ({ reply: undefined, code: err.code, message: err.message }),
+  );
+}
+
 describe("host content-editor dispatch — S5 delegated-widget", () => {
   it("ATOMICITY: widget frame present + NO actorOverride → fail loud, no run", async () => {
     frameActor = { delegation: "public_site_widget", runBy: "user-77", orgId: "org-9", instanceId: "site-1" };
@@ -255,14 +263,15 @@ describe("host content-editor dispatch — S5 delegated-widget", () => {
 
   it("no widget frame + no override + no run → refused, no run, nothing sent (cinatra#7789)", async () => {
     frameActor = null;
-    await expect(
+    const outcome = await outcomeOf(
       dispatchContentEditorViaA2A({
         agentUrl: "http://agent",
         payload: { instanceId: "site-1" },
         timeoutMs: 1000,
         packageName: "@cinatra-ai/wordpress-agent",
       }),
-    ).rejects.toMatchObject({ code: "CONTENT_EDITOR_SIGN_IN_REQUIRED" });
+    );
+    expect(outcome.code).toBe("CONTENT_EDITOR_SIGN_IN_REQUIRED");
     expect(readConnectionIdentity).not.toHaveBeenCalled();
     expect(createCarrierRun).not.toHaveBeenCalled();
     expect(sendTask).not.toHaveBeenCalled();
