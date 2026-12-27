@@ -1049,7 +1049,12 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
   // Only show the start screen when no thread is selected. When activeThreadId is
   // set (thread clicked) but messages haven't loaded from the API yet, fall through
   // to the thread view so users don't see a flash of the start screen during load.
-  if (!hasMessages && !activeThreadId) {
+  const startOpen = !hasMessages && !activeThreadId;
+  useEffect(() => {
+    if (startOpen) promptRef.current?.focus();
+  }, [startOpen]);
+
+  if (startOpen) {
     return (
       <div className="flex h-full">
           <main className="flex flex-1 flex-col items-center justify-center px-5 pb-[80px]">

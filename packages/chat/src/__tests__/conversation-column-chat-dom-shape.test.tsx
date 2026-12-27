@@ -28,7 +28,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup } from "@testing-library/react";
+import { cleanup, render } from "@testing-library/react";
 
 // The mounted list reaches two cookie-bound server actions and the AG-UI run
 // panel. Replaced here for the same reasons set out in
@@ -78,7 +78,7 @@ vi.mock("@/components/data-safety/undo-toast", () => ({
 }));
 vi.mock("../inline-agent-run-card", () => ({ InlineAgentRunCard: () => null }));
 
-import { mountSurface } from "./conversation-column-harness";
+import { chatSurfaceElement, mountSurface } from "./conversation-column-harness";
 import { COMPOSER_RESERVED_SPACE_FLOOR_PX } from "../composer-reserved-space";
 
 afterEach(cleanup);
@@ -248,18 +248,28 @@ describe("/chat's conversation column is byte-identical after the extraction (#2
 });
 
 // ---------------------------------------------------------------------------
-// §I INPUT HIERARCHY — the composer is the ONE primary input (#2865).
-// ---------------------------------------------------------------------------
-// Design: `specs/shadcn-neutral/app-lifecycle-cards.html` §I — `.composer` is
-// the filled field primitive (cinatra#7076), and exactly one primary input is
-// drawn per conversation, and it is the chat box.
-//
-// The widget arm is not a second wiring to keep in step — it is the SAME column
-// mounted under the broker host adapter, so the promotion reaches the embedded
-// conversation by construction. That is exactly what makes it worth asserting:
-// this case is what would go red if a later change moved the opt-in somewhere
-// only `/chat` passes through.
-// ---------------------------------------------------------------------------
+// Opening a thread is the only automatic focus trigger.
+it("focuses on open and thread changes, and respects focus during and after streams", () => {
+  const view = (threadId: string, running = false) => chatSurfaceElement({
+    messages: [], threadId, streamingIds: running ? ["a2"] : [],
+  });
+  const { getByTestId, getByRole, rerender } = render(view("first"));
+  const editor = () => getByTestId("chat-prompt-input");
+  expect(document.activeElement).toBe(editor());
+  const menu = getByRole("button", { name: "Prompt options" });
+  menu.focus();
+  rerender(view("second"));
+  expect(document.activeElement).toBe(editor());
+  menu.focus();
+  rerender(view("second", true));
+  expect(document.activeElement).toBe(menu);
+  rerender(view("second"));
+  expect(document.activeElement).toBe(menu);
+  rerender(view("third", true));
+  expect(document.activeElement).toBe(menu);
+  rerender(view("third"));
+  expect(document.activeElement).toBe(menu);
+});
 
 const COMPOSER = '[data-conformance-id="chat-composer-primary"]';
 
@@ -285,7 +295,7 @@ describe("§I — the chat box is the one primary input, on every host (#2865)",
       expect(classes).toContain("has-[[role=textbox]:focus-visible]:ring-3");
       expect(classes).toContain("has-[[role=textbox]:focus-visible]:ring-ring/30");
       // The slot that the retro stylesheet draws the earlier look on.
-      expect(composer!.getAttribute("data-slot")).toBe("prompt-field-primary");
+      expect(composer!.getAttribute("data-slot")).toBe("prompt-field");
       expect(
         composer!.querySelector('[data-testid="chat-prompt-input"]'),
         "the editor",

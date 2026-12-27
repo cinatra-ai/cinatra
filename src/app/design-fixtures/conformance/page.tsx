@@ -31,6 +31,7 @@ import { NotificationsConformanceFixtures } from "./notifications-conformance-fi
 import { LifecycleSuggestionChipFixtures } from "./lifecycle-card-fixtures";
 import { LifecycleReviewTargetHeaderFixtures } from "./lifecycle-review-target-header-fixtures";
 import { LifecycleComposerFixtures } from "./lifecycle-composer-fixtures";
+import { PromptFieldFixtures } from "./prompt-field-fixtures";
 import { LifecycleRecommendationFixtures } from "./lifecycle-recommendation-fixtures";
 import { LifecycleScheduleCardFixtures } from "./lifecycle-schedule-card-fixtures";
 import { RunStepRailConformanceFixture } from "./run-step-rail-conformance-fixtures";
@@ -320,6 +321,12 @@ export default async function ConformanceHarnessPage({ searchParams }: {
                 primary chat box. The harness holds only which open review the
                 reader chose; the shipped resolver decides every reading. */}
             <LifecycleComposerFixtures />
+          </CardContent>
+        </Card>
+
+        <Card className="border-line bg-surface backdrop-blur-none">
+          <CardContent>
+            <PromptFieldFixtures />
           </CardContent>
         </Card>
 

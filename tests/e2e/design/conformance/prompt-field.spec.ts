@@ -1,0 +1,181 @@
+import { expect, test, type Locator } from "@playwright/test";
+import { openInPack } from "../pack-state";
+
+const examples = {
+  empty: "empty", one: "ready", three: "ready", answering: "answering",
+  "pending-run": "disabled", disabled: "disabled", start: "empty", chat: "empty", run: "empty",
+};
+
+async function measure(field: Locator) {
+  return field.evaluate((box) => {
+    const part = (slot: string) => box.querySelector<HTMLElement>(`[data-slot="prompt-field-${slot}"]`);
+    const text = part("text")!;
+    const placeholder = part("placeholder");
+    const send = part("send")!;
+    const menu = part("menu");
+    const rect = box.getBoundingClientRect();
+    const button = send.getBoundingClientRect();
+    const icon = send.querySelector("svg")!;
+    const probe = document.createElement("div");
+    box.append(probe);
+    const color = (value: string) => {
+      probe.style.color = value;
+      return getComputedStyle(probe).color;
+    };
+    const shadow = (value: string) => {
+      probe.style.boxShadow = value;
+      return getComputedStyle(probe).boxShadow;
+    };
+    const tokens = {
+      ground: color("color-mix(in oklab, var(--input) 50%, transparent)"),
+      raised: color("var(--surface-strong)"), muted: color("var(--surface-muted)"),
+      ink: color("var(--foreground)"), grey: color("var(--muted-foreground)"),
+      primary: color("var(--primary)"), onPrimary: color("var(--primary-foreground)"),
+      line: color("var(--line)"), strong: color("var(--line-strong)"),
+      ring: color("var(--ring)"), border: color("var(--border)"),
+      small: shadow("var(--shadow-sm)"), medium: shadow("var(--shadow-md)"),
+      focus: shadow("0 0 0 3px color-mix(in oklab, var(--ring) 30%, transparent)"),
+    };
+    probe.remove();
+    const css = getComputedStyle(box);
+    const type = (node: Element) => {
+      const style = getComputedStyle(node);
+      const bounds = node.getBoundingClientRect();
+      return {
+        start: bounds.left - rect.left + parseFloat(style.paddingLeft),
+        end: rect.right - bounds.right + parseFloat(style.paddingRight),
+        font: style.fontSize, line: style.lineHeight, top: style.paddingTop, bottom: style.paddingBottom,
+        opacity: style.opacity, color: style.color,
+      };
+    };
+    return {
+      tokens, height: rect.height, corner: css.borderTopLeftRadius, gap: css.columnGap,
+      edge: css.borderTopColor, shadow: css.boxShadow, ground: css.backgroundColor,
+      editor: type(text), placeholder: placeholder && type(placeholder),
+      button: {
+        size: [button.width, button.height], right: rect.right - button.right, bottom: rect.bottom - button.bottom,
+        fill: getComputedStyle(send).backgroundColor, ink: getComputedStyle(send).color,
+        opacity: getComputedStyle(send).opacity, cursor: getComputedStyle(send).cursor,
+        icon: [getComputedStyle(icon).width, getComputedStyle(icon).height, getComputedStyle(icon).strokeWidth],
+      },
+      menu: menu && {
+        size: [menu.offsetWidth, menu.offsetHeight], bottom: rect.bottom - menu.getBoundingClientRect().bottom,
+        opacity: getComputedStyle(menu).opacity, ink: getComputedStyle(menu).color,
+        icon: getComputedStyle(menu.querySelector("svg")!).width,
+        stroke: getComputedStyle(menu.querySelector("svg")!).strokeWidth,
+      },
+    };
+  });
+}
+
+for (const pack of ["neutral", "retro"] as const) {
+  test.describe(`prompt field in ${pack}`, () => {
+    openInPack(test, pack);
+    const retro = pack === "retro";
+    for (const mode of ["light", "dark"]) {
+      for (const width of [1280, 360]) {
+        test(`${mode} at ${width}px`, async ({ page }) => {
+          await page.setViewportSize({ width, height: 900 });
+          await page.addInitScript((theme) => localStorage.setItem("theme", theme), mode);
+          await page.goto("/design-fixtures/conformance", { waitUntil: "domcontentloaded" });
+          await expect(page.locator("html")).toHaveAttribute("data-theme", pack);
+          await expect.poll(() => page.locator("html").getAttribute("data-mode")).toBe(mode);
+          const example = (id: string) => page.locator(`[data-prompt-example="${id}"] [data-slot="prompt-field"]`);
+          await expect(example("three").locator("br")).toHaveCount(2);
+          await page.evaluate(() => document.fonts.ready.then(() => true));
+
+          for (const [id, state] of Object.entries(examples)) {
+            const field = example(id);
+            const send = field.locator('[data-slot="prompt-field-send"]');
+            const disabled = state === "disabled";
+            const locked = disabled || state === "answering";
+            const inactive = disabled || state === "empty";
+            const grey = retro && inactive;
+            const menu = !id.endsWith("run");
+            await expect(send).toHaveAttribute("data-state", state);
+            await expect(send).toBeEnabled({ enabled: !inactive });
+            await expect(field.getByRole("textbox")).toHaveAttribute("contenteditable", String(!locked));
+            if (state === "answering") {
+              await expect(send.locator("svg")).toHaveAttribute("fill", "currentColor");
+              await expect(send.locator("rect")).toHaveAttribute("rx", "2");
+            } else {
+              await expect(send.locator(".lucide-arrow-up")).toHaveCount(1);
+            }
+
+            const m = await measure(field);
+            const t = m.tokens;
+            expect(m.height, id).toBe((retro ? 50 : 46) + (id === "three" ? (retro ? 48 : 42) : 0));
+            expect(m.corner).toBe(retro ? (id === "chat" ? "8px" : "10px") : "18px");
+            expect(m.gap).toBe(retro ? "4px" : "10px");
+            expect(m.edge).toBe(retro ? (id === "chat" ? t.strong : t.line) : "rgba(0, 0, 0, 0)");
+            expect(m.ground).toBe(retro ? t.raised : t.ground);
+            expect(m.shadow).toBe(retro ? t.small : "none");
+            const padding = retro ? "12px" : "3.5px";
+            const geometry = {
+              start: retro ? (menu ? 49 : 17) : (menu ? 38 : 13),
+              end: retro ? 57 : 48, top: padding, bottom: padding,
+              font: "14px", line: retro ? "24px" : "21px",
+            };
+            expect(m.editor).toEqual({ ...geometry, color: t.ink, opacity: (retro ? locked : disabled) ? "0.5" : "1" });
+            if (state !== "ready") {
+              expect(m.placeholder).toEqual({ ...geometry, color: t.grey, opacity: disabled && !retro ? "0.5" : "1" });
+            }
+            expect(m.button).toMatchObject({
+              size: retro ? [32, 32] : [28, 28], right: retro ? 9 : 10, bottom: 9,
+              fill: grey ? t.muted : t.primary, ink: grey ? t.grey : t.onPrimary,
+              opacity: grey || disabled ? "0.5" : "1",
+              icon: retro ? (state === "answering" ? ["7.5px", "7.5px", "2.5px"] : ["14px", "14px", "2.5px"]) : ["16px", "16px", "2px"],
+            });
+            if (!retro && inactive) expect(m.button.cursor).toBe("default");
+            expect(m.menu).toEqual(menu ? {
+              size: retro ? [32, 32] : [28, 28], bottom: 9, ink: t.grey,
+              opacity: disabled && !retro ? "0.5" : "1", icon: retro ? "16px" : "15px", stroke: "2px",
+            } : null);
+          }
+
+          const one = example("one");
+          await one.locator('[data-slot="prompt-field-send"]').focus();
+          if (!retro) await expect(one).toHaveCSS("box-shadow", "none");
+          const editor = one.getByRole("textbox");
+          await editor.fill("…\n".repeat(16));
+          await expect(editor).toHaveCSS("height", "240px");
+          await expect(editor).toHaveCSS("overflow-y", "auto");
+
+          // A narrow field must grow with a wrapped placeholder.
+          const start = example("start");
+          await start.evaluate((node) => { node.style.width = "190px"; });
+          const sentence = start.locator('[data-slot="prompt-field-placeholder"]');
+          const lines = await sentence.evaluate((node) => {
+            const range = document.createRange();
+            range.selectNodeContents(node);
+            const field = node.closest('[data-slot="prompt-field"]')!;
+            const send = field.querySelector('[data-slot="prompt-field-send"]')!.getBoundingClientRect();
+            const bottom = field.getBoundingClientRect().bottom;
+            return Array.from(range.getClientRects(), (line) => line.right <= send.left && line.bottom <= bottom);
+          });
+          expect(lines.length).toBeGreaterThan(1);
+          expect(lines.every(Boolean)).toBe(true);
+          expect((await measure(start)).height).toBeGreaterThan(retro ? 50 : 46);
+
+          for (const id of ["start", "chat", "run"]) {
+            const field = example(id);
+            const { tokens } = await measure(field);
+            if (id !== "run") {
+              const plus = field.locator('[data-slot="prompt-field-menu"]');
+              await plus.focus();
+              if (!retro) await expect(field).toHaveCSS("box-shadow", "none");
+              await page.keyboard.press("Tab");
+            } else {
+              await field.getByRole("textbox").focus();
+            }
+            await expect(field.getByRole("textbox")).toBeFocused();
+            await expect(field).toHaveCSS("border-top-color", retro ? tokens.border : tokens.ring);
+            const shadow = () => measure(field).then((m) => m.shadow);
+            if (retro) await expect.poll(shadow).toBe(tokens.medium);
+            else await expect.poll(shadow).toContain(tokens.focus);
+          }
+        });
+      }
+    }
+  });
+}

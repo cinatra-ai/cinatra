@@ -236,6 +236,11 @@ describe("the chat page's thread name for the crumb (cinatra#4453)", () => {
     await crumbBecomes(PLACEHOLDER);
   });
 
+  it("focuses the start page prompt on open", async () => {
+    await mountPage({});
+    expect(document.activeElement?.getAttribute("data-testid")).toBe("chat-prompt-input");
+  });
+
   it("publishes no name for a new chat", async () => {
     await mountPage({});
     expect(crumb()).toBeNull();

@@ -158,21 +158,10 @@ export function LifecycleComposerFixtures(): ReactElement {
   );
 }
 
-/**
- * The conversation's chat box — §I's ONE primary input.
- *
- * The REAL `PromptField` with the two declarations the conversation column makes
- * on it: `primary`, which is what gives it the heavier edge a card's subordinate
- * note field never takes, and the conformance id that names the role it plays.
- * Nothing else about the column is reimplemented around it, and the field's own
- * behaviour is not this surface's contract — the manifest gives it no field, no
- * action and no state.
- */
 function ChatComposerFixture(): ReactElement {
   return (
-    <div data-surface-id={LIFECYCLE_CHAT_COMPOSER_MOUNT} className="max-w-xl">
+    <div data-conversation-composer data-surface-id={LIFECYCLE_CHAT_COMPOSER_MOUNT} className="max-w-xl">
       <PromptField
-        primary
         conformanceId="chat-composer-primary"
         placeholder={LIFECYCLE_CHAT_COMPOSER_PLACEHOLDER}
         storageKey="conformance-chat-composer"

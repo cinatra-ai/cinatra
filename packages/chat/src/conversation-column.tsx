@@ -59,6 +59,7 @@
 import {
   useCallback,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -445,10 +446,12 @@ export function ConversationColumn({
     prevHasActiveStreamRef.current = hasActiveStream;
   }, [hasActiveStream]);
 
-  // Return focus to the prompt input after streaming completes.
+  const focusOnOpen = useEffectEvent(() => {
+    if (!hasActiveStream && !pendingExternalHandle) promptRef.current?.focus();
+  });
   useEffect(() => {
-    if (!hasActiveStream) promptRef.current?.focus();
-  }, [hasActiveStream, promptRef]);
+    focusOnOpen();
+  }, [activeThreadId]);
 
   const column = (
     <div className="relative flex min-h-0 flex-1 flex-col">
@@ -519,13 +522,6 @@ export function ConversationColumn({
           <PromptField
             ref={promptRef}
             editorTestId="chat-prompt-input"
-            // §I INPUT HIERARCHY. The conversation's chat box is the ONE primary
-            // input, and every field a card in the stream carries is drawn
-            // subordinate to it. Declared HERE, once: `/chat` and the embedded
-            // widget mount this same column, so the widget's composer reads as
-            // primary by construction rather than by a second opt-in that could
-            // drift.
-            primary
             conformanceId="chat-composer-primary"
             placeholder={placeholder}
             storageKey={promptStorageKey}
