@@ -589,12 +589,11 @@ async function recurringLaunchScopeAnchor(sourceRun: AgentRunRecord): Promise<un
   const raw = sourceRun.launchScopeAnchor;
   if (raw == null) return null;
 
-  const { parseLaunchScopeAnchor } = await import("@/lib/launch-scope-anchor");
+  const { assignmentMembershipRefusal, parseLaunchScopeAnchor } = await import("@/lib/assignment-scope");
   const anchor = parseLaunchScopeAnchor(raw);
   if (!anchor || anchor.kind === "workspace") return raw;
 
   const { buildActorContextFromRun } = await import("@/lib/authz/build-actor-context-from-run");
-  const { assignmentMembershipRefusal } = await import("@/lib/assignment-scope");
   const actor = await buildActorContextFromRun(sourceRun);
   const scope = { scopeKind: anchor.kind, scopeId: anchor.id };
   if (assignmentMembershipRefusal(actor, scope) === null) return raw;

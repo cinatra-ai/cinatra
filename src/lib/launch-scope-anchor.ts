@@ -4,9 +4,10 @@
 //
 // A run and a thread are now launched FROM a vantage: the workspace, an
 // organization, a team, a project, or a person's own scope. The vantage a
-// launch was made from is the instance's HOME, and this module is the only
-// place that says so — the closed persisted union, its fail-closed decoder,
-// the canonical address it derives, and the SQL that stores it.
+// launch was made from is the instance's HOME, and this module derives its
+// canonical address. The persisted union and fail-closed decoder live in
+// assignment-scope.ts so recurring launches can decode anchors without
+// adding this module to the /chat route graph.
 //
 // WHY A COLUMN OF ITS OWN, and why an immutable one. Every column that could
 // have answered the question moves: a thread's `project_id` is the
@@ -35,42 +36,21 @@
 // ---------------------------------------------------------------------------
 
 import { buildAgentInstancePath, type AgentPathScope } from "@/lib/agent-url";
-import { WORKSPACE_SCOPE_SENTINEL } from "@/lib/assignment-scope";
+import {
+  isLaunchScopeAnchorKind,
+  LAUNCH_SCOPE_ANCHOR_VERSION,
+  type LaunchScopeAnchorV1,
+  parseLaunchScopeAnchor,
+  WORKSPACE_SCOPE_SENTINEL,
+} from "@/lib/assignment-scope";
 
-/** The persisted shape's version. A reader that does not know a version treats
- *  the row as unanchored rather than guessing at its fields. */
-export const LAUNCH_SCOPE_ANCHOR_VERSION = 1 as const;
-
-/** The five vantages a launch can be made from, coarse to fine. */
-export const LAUNCH_SCOPE_ANCHOR_KINDS = [
-  "workspace",
-  "organization",
-  "team",
-  "project",
-  "user",
-] as const;
-
-export type LaunchScopeAnchorKind = (typeof LAUNCH_SCOPE_ANCHOR_KINDS)[number];
-
-/**
- * The CLOSED persisted union. `id` is required for the four id-bearing kinds
- * and forbidden on the workspace, which is the instance itself and has no id
- * to point at. The user id is the ORIGINATING human.
- */
-export type LaunchScopeAnchorV1 =
-  | { readonly v: 1; readonly kind: "workspace" }
-  | {
-      readonly v: 1;
-      readonly kind: "organization" | "team" | "project" | "user";
-      readonly id: string;
-    };
-
-function isKind(value: unknown): value is LaunchScopeAnchorKind {
-  return (
-    typeof value === "string" &&
-    (LAUNCH_SCOPE_ANCHOR_KINDS as readonly string[]).includes(value)
-  );
-}
+export {
+  LAUNCH_SCOPE_ANCHOR_KINDS,
+  LAUNCH_SCOPE_ANCHOR_VERSION,
+  type LaunchScopeAnchorKind,
+  type LaunchScopeAnchorV1,
+  parseLaunchScopeAnchor,
+} from "@/lib/assignment-scope";
 
 /**
  * Mint an anchor from a launch, or `null` when the launch does not describe a
@@ -81,7 +61,7 @@ export function buildLaunchScopeAnchor(input: {
   kind: string | null | undefined;
   id?: string | null;
 }): LaunchScopeAnchorV1 | null {
-  if (!isKind(input.kind)) return null;
+  if (!isLaunchScopeAnchorKind(input.kind)) return null;
   const id = typeof input.id === "string" ? input.id.trim() : "";
   if (input.kind === "workspace") {
     // A workspace arm carrying an id is a caller that has not decided whether
@@ -136,41 +116,6 @@ export function launchScopeAnchorForScope(
 /** The JSON the column carries. */
 export function serializeLaunchScopeAnchor(anchor: LaunchScopeAnchorV1): string {
   return JSON.stringify(anchor);
-}
-
-/**
- * THE read. Takes the parsed object (a jsonb column) or the JSON text (a
- * caller that read the column as text). ONE argument on purpose: a decoder
- * that could be handed a second column could be asked to repair a row with it.
- */
-export function parseLaunchScopeAnchor(raw: unknown): LaunchScopeAnchorV1 | null {
-  if (raw == null) return null;
-  let value: unknown = raw;
-  if (typeof value === "string") {
-    try {
-      value = JSON.parse(value) as unknown;
-    } catch {
-      return null;
-    }
-  }
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
-  const obj = value as Record<string, unknown>;
-  if (obj.v !== LAUNCH_SCOPE_ANCHOR_VERSION) return null;
-  if (!isKind(obj.kind)) return null;
-  if (obj.kind === "workspace") {
-    // THE UNION'S WORKSPACE ARM HAS NO `id` FIELD, so a stored payload that
-    // carries the key at all — `null` included — is one no mint on this build
-    // can have produced. Fail closed: read it as unanchored rather than
-    // canonicalizing an instance under /workspace on a payload we cannot
-    // vouch for.
-    return Object.prototype.hasOwnProperty.call(obj, "id")
-      ? null
-      : { v: LAUNCH_SCOPE_ANCHOR_VERSION, kind: "workspace" };
-  }
-  if (typeof obj.id !== "string") return null;
-  const id = obj.id.trim();
-  if (id.length === 0 || id === WORKSPACE_SCOPE_SENTINEL) return null;
-  return { v: LAUNCH_SCOPE_ANCHOR_VERSION, kind: obj.kind, id };
 }
 
 /**
