@@ -8833,6 +8833,8 @@ describe("core/extension border — settings-id-key-in-core", () => {
     ["an interface with two index signatures", `interface Flags ${two("boolean")}\n${annotated("Flags")}`, 0],
     ["a value inside a table with two index signatures", annotated(two("Record<string, boolean>"), nest), 0],
     ["an inner table with two index signatures", annotated(`Record<string, ${two("boolean")}>`, nest), 0],
+    ["an asserted literal inside a table with two index signatures",
+      annotated(two("Record<string, boolean>"), `{ flags: ${literal} satisfies Record<string, boolean> }`), 0],
     ["no declared type", `const flags = ${literal};`, 0],
     ["a key type that names no identity", annotated("Record<number, boolean>"), 0],
     ["an imported table type", `import type { Flags } from "./flags";\n${annotated("Flags")}`, 0],

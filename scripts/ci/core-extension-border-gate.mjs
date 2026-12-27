@@ -3035,12 +3035,15 @@ function heldObjectLiteral(expr, types, jsDoc) {
 function objectLiteralPlaces(sf, context) {
   const { jsDoc } = context;
   const places = new Map();
-  walk(sf, (n) => {
+  // For the settings rule a table with two or more index signatures is not read, nor anything in it.
+  const rejected = (types) => context.declaredOnly &&
+    types.map((t) => tableTypeOf(t, { ...context, declaredOnly: false })).find((x) => x !== null)?.signatures.length > 1;
+  const visit = (n) => {
     if (ts.isObjectLiteralExpression(n) && places.has(n)) {
       const { types, name } = places.get(n);
+      if (rejected(types)) return void places.delete(n);
       const table = types.map((t) => tableTypeOf(t, context)).find((x) => x !== null);
-      if (!table) return;
-      for (const m of n.properties) {
+      for (const m of table ? n.properties : []) {
         if (!ts.isPropertyAssignment(m)) continue;
         const value = memberValueType(table, m);
         if (!value) continue;
@@ -3057,7 +3060,9 @@ function objectLiteralPlaces(sf, context) {
       const held = heldObjectLiteral(n, [], jsDoc);
       if (held && !places.has(held.object)) places.set(held.object, { types: held.types, name: null, decl: null });
     }
-  });
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
   return places;
 }
 
