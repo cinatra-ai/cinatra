@@ -26,7 +26,7 @@ function shaOf(entries: LockEntry[], packageName: string): string | undefined {
 describe("the Drupal connector pin for the module reader fallback (cinatra#3924)", () => {
   it("pins drupal-mcp-connector in the dev lock to its merged commit", () => {
     expect(shaOf(readLock("cinatra-dev-extensions.lock.json"), "@cinatra-ai/drupal-mcp-connector")).toBe(
-      "647569ffe4a4fbe2dea55b41b0f2c7025757b639",
+      "be8bc264e09069170f4a0467afbe36653932ab4f",
     );
   });
 
