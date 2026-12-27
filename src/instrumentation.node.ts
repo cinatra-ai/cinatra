@@ -106,8 +106,8 @@ import "@/lib/register-pm-work-store-providers";
 // Publish the host-side blog ROUTING services (`@cinatra-ai/host:blog-routing`)
 // and keep the SDK blog-connector slot bound; the facade self-configures at serverEntry.
 import "@/lib/register-blog-providers";
-// Wire the run human-wait notifier seam (cinatra #1559 / E9); worker path in background-jobs.ts.
-import "@/lib/register-run-wait-notifier";
+import "@/lib/register-run-wait-notifier"; // run human-wait seam (cinatra #1559 / E9); worker path in background-jobs.ts
+import "@/lib/connector-readiness.server"; // probes for the release job and the schedule card, which load no connector page
 import "@/lib/boot/arm-local-caller-gate"; // socket-peer stamp + boot credential
 import { installFatalErrorHandlers } from "@/lib/boot/fatal-error-policy";
 import { startBoot } from "@/lib/boot/start-boot";

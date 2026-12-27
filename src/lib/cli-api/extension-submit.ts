@@ -4,6 +4,7 @@
 // Kept out of the route file so the route exports only its handler.
 // ---------------------------------------------------------------------------
 
+import { MAX_DEPS, MAX_DEP_LENGTH, projectSubmitFailure } from "@/lib/marketplace-submit-failure";
 import { projectSubmitNotices, type SubmitNotice } from "@/lib/marketplace-submit-notices";
 
 /** Stable code the CLI keys on when the instance holds no marketplace login. */
@@ -14,12 +15,6 @@ export const MARKETPLACE_LOGIN_MISSING_CODE = "marketplace-login-missing";
 export const MAX_SUBMIT_BODY_BYTES = 72 * 1024 * 1024;
 
 const SHA256_HEX = /^[0-9a-f]{64}$/;
-
-// The marketplace takes at most 32 direct dependencies (its submit ability's
-// `MAX_DIRECT_DEPS`). It sets no length per entry; 512 is this route's bound,
-// above any "@scope/name@version" the marketplace accepts.
-export const MAX_DEPS = 32;
-export const MAX_DEP_LENGTH = 512;
 
 /** The fields the CLI submit sends, and the only ones forwarded. */
 export type ExtensionSubmitInput = {
@@ -173,18 +168,8 @@ export function projectSubmitResult(raw: unknown): ExtensionSubmitResult | null 
   };
 }
 
-/**
- * A log- and response-safe description of a failed marketplace call: the
- * error class and the HTTP status the client recorded, never the remote text
- * (it may echo a request header).
- */
-export function describeSubmitFailure(error: unknown): { status: number | null; label: string } {
-  const status =
-    error !== null &&
-    typeof error === "object" &&
-    typeof (error as { httpStatus?: unknown }).httpStatus === "number"
-      ? (error as { httpStatus: number }).httpStatus
-      : null;
+export function describeSubmitFailure(error: unknown) {
+  const { status, message } = projectSubmitFailure(error);
   const name = error instanceof Error ? error.name : typeof error;
-  return { status, label: status === null ? name : `${name} (HTTP ${status})` };
+  return { status, message, label: status === null ? name : `${name} (HTTP ${status})` };
 }

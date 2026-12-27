@@ -8,7 +8,8 @@
 // pins that no silent org cascade appears here):
 //
 //   org_archive_lease — archive-epoch lease rows: the bounded window an
-//     in-flight run gets when its org archives. Minted by the S6 archive
+//     in-flight run gets when its org archives (a run that waits for a person
+//     gets none). Minted by the S6 archive
 //     transaction via the kernel's snapshot SQL (shared live-attempt
 //     predicate); expiry copied from the run's own execution deadline. The
 //     (org_id, archive_epoch, run_id) uniqueness backs the snapshot's

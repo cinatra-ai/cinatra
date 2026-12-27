@@ -1003,12 +1003,9 @@ export async function publishAgentPackageFromGitDir(
       if (file.relPath === oasRelPath) {
         // The compiled bytes, never a second read of the source file.
         await writeFile(dstPath, compiledOasSource);
-      } else if (file.isBinary) {
-        // Preserve binary content verbatim (do not UTF-8-decode + re-encode).
-        const bytes = await readFile(file.absPath);
-        await writeFile(dstPath, bytes);
       } else {
-        await writeFile(dstPath, await readFile(file.absPath, "utf8"), "utf8");
+        // Every other file ships byte for byte, also a text that is not UTF-8.
+        await writeFile(dstPath, await readFile(file.absPath));
       }
     }
 
@@ -1193,11 +1190,7 @@ export async function publishExtensionPackageFromDir(
       if (!extShipsInTarball(file)) continue;
       const dstPath = path.join(tempDir, file.relPath);
       await mkdir(path.dirname(dstPath), { recursive: true });
-      if (file.isBinary) {
-        await writeFile(dstPath, await readFile(file.absPath));
-      } else {
-        await writeFile(dstPath, await readFile(file.absPath, "utf8"), "utf8");
-      }
+      await writeFile(dstPath, await readFile(file.absPath));
     }
     await writeFile(path.join(tempDir, "package.json"), JSON.stringify(distManifest, null, 2) + "\n", "utf8");
 

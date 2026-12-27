@@ -13,8 +13,13 @@ import {
   roleGrantListSchema,
 } from "./handlers";
 
-const TOOL_META: Record<string, { description: string; inputSchema: z.ZodTypeAny; annotations: McpToolMarkings }> = {
+// `outward: {}` states that the tool acts outward on a person's behalf (cinatra#6473).
+type ToolMeta = { description: string; inputSchema: z.ZodTypeAny; outward?: Record<string, never> };
+
+const TOOL_META: Record<string, ToolMeta & { annotations: McpToolMarkings }> = {
+  // Sends the invitation to the address.
   "permissions_members_invite": {
+    outward: {},
     description: "Invite a new member to an organization by email, assigning them a role.",
     inputSchema: inviteMemberSchema,
     annotations: { title: "Invite a member", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
@@ -61,13 +66,14 @@ export function registerPermissionsPrimitives(server: McpRuntimeToolServer) {
   const handlers = createPermissionsPrimitiveHandlers();
 
   for (const [name, handler] of Object.entries(handlers)) {
-    const meta = TOOL_META[name] ?? { description: name, inputSchema: z.object({}).passthrough() };
+    const meta: ToolMeta = TOOL_META[name] ?? { description: name, inputSchema: z.object({}).passthrough() };
     server.registerTool(
       name,
       {
         title: name,
         description: meta.description,
         inputSchema: meta.inputSchema,
+        ...(meta.outward === undefined ? {} : { outward: meta.outward }),
         annotations: TOOL_META[name]?.annotations,
       },
       async (input) => {

@@ -148,3 +148,25 @@ describe("registry _meta enrichment", () => {
     expect(tool.meta).not.toHaveProperty("_meta");
   });
 });
+
+describe("registry hands a tool call's abort signal to the handler (cinatra#6984)", () => {
+  beforeEach(() => { vi.clearAllMocks(); });
+
+  // The MCP request's own signal does not fire when the caller of the stateless
+  // 2025-era transport goes away; the HTTP request's signal does.
+  it("aborts the handler's signal when either the MCP request or the HTTP request aborts", async () => {
+    for (const fired of ["mcp", "http"] as const) {
+      await setup([["agent_run_get", { id: "run-9", status: "completed" }]]);
+      const tool = captured.find((c) => c.name === "agent_run_get")!;
+      const controllers = { mcp: new AbortController(), http: new AbortController() };
+      await (tool.callback as (input: unknown, context: unknown) => Promise<unknown>)(
+        { runId: "run-9" },
+        { mcpReq: { signal: controllers.mcp.signal }, http: { req: { signal: controllers.http.signal } } },
+      );
+      const request = vi.mocked(handlersMap.get("agent_run_get")!).mock.calls[0]![0] as { signal?: AbortSignal };
+      expect(request.signal?.aborted, fired).toBe(false);
+      controllers[fired].abort();
+      expect(request.signal?.aborted, fired).toBe(true);
+    }
+  });
+});
