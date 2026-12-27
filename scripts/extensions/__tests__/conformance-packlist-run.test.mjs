@@ -125,9 +125,10 @@ describe("the packlist run's time limit (cinatra#6387)", () => {
 
       // The made-up run would have listed only package.json (the logo not
       // shipped); the fallback reads the files list, which ships it.
-      expect(checkDeclaredLogo(dir, pkg)).toEqual([]);
+      const packlist = () => result;
+      expect(checkDeclaredLogo(dir, pkg, { packlist })).toEqual([]);
       const outside = { ...pkg, files: ["src"] };
-      expect(checkDeclaredLogo(dir, outside).map((f) => [f.rule, /was unavailable/.test(f.detail)])).toEqual([["manifest.logo-out-of-scope", true]]);
+      expect(checkDeclaredLogo(dir, outside, { packlist }).map((f) => [f.rule, /was unavailable/.test(f.detail)])).toEqual([["manifest.logo-out-of-scope", true]]);
     },
     30_000,
   );

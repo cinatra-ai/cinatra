@@ -585,8 +585,8 @@ export function checkManifest(pkgDir, pkg, rules, { packlist, ...options } = {})
   return checkManifestOfTree(folderTree(pkgDir, packlist), pkg, rules, options);
 }
 
-export function checkDeclaredLogo(pkgDir, pkg, options) {
-  return checkDeclaredLogoOfTree(folderTree(pkgDir), pkg, options);
+export function checkDeclaredLogo(pkgDir, pkg, { packlist, ...options } = {}) {
+  return checkDeclaredLogoOfTree(folderTree(pkgDir, packlist), pkg, options);
 }
 
 export function checkConnectorManifestBorder(pkgDir, pkg, rules) {
