@@ -2109,11 +2109,13 @@ it("only checks out and runs the pinned runtime for packages with a flow", () =>
   }
   const [checkout, check] = runtime;
   expect(checkout.uses).toMatch(/^actions\/checkout@[a-f0-9]{40}$/);
-  expect(checkout.with).toMatchObject({
+  expect(checkout.with).toEqual({
     repository: "cinatra-ai/cinatra",
     ref: "${{ inputs.ref }}",
     path: "cinatra-agent-runtime",
     "sparse-checkout": "docker/wayflow/",
+    "sparse-checkout-cone-mode": false,
+    "persist-credentials": false,
   });
   const script = "docker/wayflow/tests/assert_flow_starts.py";
   expect(check.run).toBe(

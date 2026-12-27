@@ -121,7 +121,9 @@ export interface MarketplaceMcpClient {
   extensionSubmitForReview(
     input: MarketplaceExtensionSubmitForReviewInput,
   ): Promise<MarketplaceExtensionSubmitForReviewOutput>;
-  extensionSubmissionListSelf(): Promise<MarketplaceExtensionSubmissionListSelfOutput>;
+  extensionSubmissionListSelf(
+    input?: { limit: number; offset: number },
+  ): Promise<MarketplaceExtensionSubmissionListSelfOutput>;
   extensionSubmissionListAdmin(
     input?: MarketplaceExtensionSubmissionListAdminInput,
   ): Promise<MarketplaceExtensionSubmissionListAdminOutput>;
@@ -465,8 +467,9 @@ export function createMockMarketplaceMcpClient(fixtures: MockFixtures = {}): Mar
         idempotent_replay: false,
       };
     },
-    async extensionSubmissionListSelf() {
-      return { submissions: [...mockSubmissions] };
+    async extensionSubmissionListSelf(input) {
+      const { offset, limit } = input ?? { offset: 0, limit: mockSubmissions.length };
+      return { submissions: mockSubmissions.slice(offset, offset + limit) };
     },
     async extensionSubmissionListAdmin(input) {
       const wanted = input?.status ?? "pending";

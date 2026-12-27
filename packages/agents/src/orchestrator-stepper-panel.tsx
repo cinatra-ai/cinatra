@@ -129,7 +129,6 @@ import { applyAttachmentEnvelope } from "./attachment-envelope-payload";
 import {
   CHOICE_STOP_RESUME_REFUSAL,
   DECISION_STOP_RESUME_REFUSAL,
-  applyRendererApprovalNote,
   createGateValidityStore,
   buildSchemaFieldGatePayload,
   carryGateAnswer,
@@ -876,7 +875,6 @@ function HitlApprovalCard({
     interruptContext
       ? carryGateAnswer({
           reviewTaskId: interruptContext.reviewTaskId,
-          xRenderer: interruptContext.xRenderer,
           schema: interruptContext.schema,
           payload,
         })
@@ -1115,23 +1113,15 @@ function HitlApprovalCard({
       approvedAt: new Date().toISOString(),
     };
     nextBuffered = withAnswer(nextBuffered) as Record<string, unknown>;
-    // Renderer-specific approvalNote lifts (list-picker / setup-form /
+    // Renderer-specific approvalNote lifts (setup-form /
     // scrape-schema-review / final-list-review) — snapshot exactly what was
     // approved at this gate for the downstream continuation. Shared with
     // agentic-run-panel via ./hitl-gate-submit.
-    // A lifted list-step note is the resume text (cinatra#3562): the server
-    // sends a nonblank `userResponse` before the note, so the list step's
-    // lift removes any `userResponse` from the payload. The attachment
-    // envelope below wraps the note (`applyAttachmentEnvelope`).
     const approvalNoteLift = liftRendererApprovalNote(
       interruptContext.xRenderer,
       answered,
     );
-    nextBuffered = applyRendererApprovalNote(
-      interruptContext.xRenderer,
-      nextBuffered,
-      approvalNoteLift,
-    );
+    nextBuffered = { ...nextBuffered, ...approvalNoteLift };
     // #817: context-selector gate — synthesize the selection envelope when the
     // renderer emitted none (zero-candidate slot; /api/context-finalize would
     // 422 on the non-JSON value). A real toggle already set
