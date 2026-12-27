@@ -16,7 +16,7 @@ const authSessionMock = vi.hoisted(() => ({
   getAuthSession: vi.fn(async (): Promise<unknown> => null),
   isPlatformAdmin: vi.fn(() => false),
   resolveOrgRoleForUser: vi.fn(
-    async (): Promise<"org_owner" | "org_admin" | "member" | undefined> => undefined,
+    async (): Promise<"org_owner" | "org_admin" | "member" | undefined> => "member",
   ),
 }));
 vi.mock("@/lib/auth-session", () => authSessionMock);
@@ -133,6 +133,16 @@ describe("starting an agent applies the agent's own execute access", () => {
     await expect(
       enforceRunAccess(startProbe(OUTSIDER, null), human(OUTSIDER), "execute", roles()),
     ).resolves.toBeUndefined();
+  });
+
+  it("requires current membership after admitting the agent's trusted people", async () => {
+    const read = vi.fn(async () => undefined);
+    const policy = executePolicy("workspace");
+    await enforceRunAccess(startProbe(AGENT_OWNER, policy), human(AGENT_OWNER), "execute", roles(), read);
+    expect(read).not.toHaveBeenCalled();
+    await expect(enforceRunAccess(startProbe(TEAM_MEMBER, policy), human(TEAM_MEMBER), "execute", roles(), read))
+      .rejects.toMatchObject({ statusCode: 403, message: "Run access denied." });
+    expect(read).toHaveBeenCalledOnce();
   });
 
   describe("real runs keep their rights", () => {

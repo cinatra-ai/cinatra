@@ -55,6 +55,7 @@ export async function guardConnectorAccess(
   // Map the connector ownership tuple into a RunForAccessCheck-shaped probe so
   // we can reuse the enforceRunAccess kernel for visibility branching.
   const probe = {
+    connectorProbe: true as const,
     id: ownership.connectorId,
     runBy: ownership.ownerType === "user" ? ownership.ownerId : null,
     orgId: ownership.organizationId,

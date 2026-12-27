@@ -131,9 +131,11 @@ export type { AgentTemplateIdentityClaim };
 // agent_templates.agent_auth_policy and (per-run override) agent_runs.auth_policy.
 // enforceRunAccess is the policy enforcer; PrimitiveActorContext is the actor
 // envelope every MCP / route call site already constructs.
+import { AuthzError } from "@/lib/authz";
 import type { AgentAuthPolicy, ActorRoleHints, AgentTemplateVisibilityOptions } from "./auth-policy";
 import {
   enforceRunAccess,
+  runListMembershipReader,
   DEFAULT_AGENT_AUTH_POLICY,
   resolveEffectivePolicy,
   withDeterminateInstallScope,
@@ -1894,6 +1896,7 @@ export async function readAgentRunsByTemplate(
     // Resolve template policy ONCE for the whole page (most rows share the
     // template's default). Uses shared resolveEffectivePolicy helper.
     const template = await readAgentTemplateById(templateId);
+    const readMembership = runListMembershipReader();
     const filtered: AgentRunRecord[] = [];
     for (const run of items) {
       const effectivePolicy = resolveEffectivePolicy(run, template);
@@ -1926,9 +1929,11 @@ export async function readAgentRunsByTemplate(
           opts.actor,
           "list",
           opts.roles,
+          readMembership,
         );
         filtered.push(run);
-      } catch {
+      } catch (err) {
+        if (!(err instanceof AuthzError)) throw err;
         // Silent filter — denied rows are not surfaced.
       }
     }

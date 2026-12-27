@@ -216,6 +216,7 @@ async function othersOnARun(row: Record<string, unknown>, starter: string): Prom
         { actorType: "human", source: "ui", userId: id, platformRole: "member" },
         op,
         { platformRole: "member", orgRole: "member", actorOrganizationId: p.org, teamIds: p.teams, projectGrants: grants(p) },
+        async (org) => (org === p.org ? "member" : undefined),
       );
       if (id === starter) {
         await expect(asked, `${starter}: ${op}`).resolves.toBeUndefined();

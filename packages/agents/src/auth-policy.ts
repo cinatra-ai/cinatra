@@ -756,6 +756,7 @@ export function buildScopeReason(
 export type RunForAccessCheck =
   | {
       id: string;
+      connectorProbe?: true;
       runBy: string | null;
       orgId?: string | null;
       effectivePolicy?: AgentAuthPolicy | null;
@@ -1007,6 +1008,21 @@ function matchRunVisibilityToken(
   return true;
 }
 
+type MembershipReader = typeof resolveOrgRoleForUser;
+
+/** One reader per list and caller, including the second pass over the page. */
+export function runListMembershipReader(): MembershipReader {
+  const reads = new Map<string, ReturnType<MembershipReader>>();
+  return (orgId, userId) => {
+    let read = reads.get(orgId);
+    if (!read) {
+      read = resolveOrgRoleForUser(orgId, userId);
+      reads.set(orgId, read);
+    }
+    return read;
+  };
+}
+
 /**
  * Enforce run-level access. Resolves silently on allow, throws AuthzError on deny.
  *
@@ -1024,6 +1040,7 @@ export async function enforceRunAccess(
   actor: PrimitiveActorContext | null | undefined,
   op: RunAccessOperation,
   roles?: ActorRoleHints,
+  readMembership: MembershipReader = (orgId, userId) => resolveOrgRoleForUser(orgId, userId),
 ): Promise<void> {
   if (!run) {
     throw new AuthzError({
@@ -1224,19 +1241,23 @@ export async function enforceRunAccess(
   // acting in: it can never grant a multi-org user cross-active-org access, and
   // a session-backed caller that forgets `actorOrganizationId` degrades to the
   // pre-P4 deny (never a widening) rather than defaulting the org to run.orgId.
-  // Also excludes owner/co-owner (already returned above) and platform_admin
-  // (bypasses every gate). MUST run BEFORE the kernel probe so an org admin
-  // actually passes `can()` for run.read/list. resolveOrgRoleForUser is
-  // per-request cached, so the list path's per-row calls collapse to one query.
+  // Owners and co-owners already returned. Skip platform admins and verified
+  // accounts acting under their own ids. Derive before the kernel
+  // so an org admin passes `can()` for run.read/list. Lists share one lookup per org.
+  const platformAdmin = (roles?.platformRole ?? actor.platformRole) === "platform_admin";
+  const ownAccount = !!actor.serviceAccountId && actor.serviceAccountId === actor.userId;
   let effectiveRoles = roles;
+  let membership: ReturnType<MembershipReader> | undefined;
   if (
     roles?.orgRole === undefined &&
-    roles?.platformRole !== "platform_admin" &&
+    !platformAdmin &&
+    !ownAccount &&
     actor.userId &&
     run.orgId &&
     roles?.actorOrganizationId === run.orgId
   ) {
-    const derivedOrgRole = await resolveOrgRoleForUser(run.orgId, actor.userId);
+    membership = readMembership(run.orgId, actor.userId);
+    const derivedOrgRole = await membership;
     if (derivedOrgRole) effectiveRoles = { ...roles, orgRole: derivedOrgRole };
   }
 
@@ -1303,6 +1324,14 @@ export async function enforceRunAccess(
       reason: "forbidden",
       message: `Run access denied: token scope insufficient (required ${permission}).`,
     });
+  }
+
+  // Another person's run requires current membership, even with role hints (#7448).
+  if (run.orgId && actor.userId && !run.connectorProbe && !platformAdmin && !ownAccount) {
+    const currentRole = await (membership ?? readMembership(run.orgId, actor.userId));
+    if (!currentRole) {
+      throw new AuthzError({ statusCode: 403, reason: "forbidden", message: "Run access denied." });
+    }
   }
 
   // Tighten the kernel allow decision against the configured

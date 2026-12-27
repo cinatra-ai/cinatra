@@ -12,7 +12,7 @@
  * ActorRoleHints so the same orgId cannot accidentally flow into both sides of
  * the guard.
  */
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 
 import { enforceRunAccess } from "../auth-policy";
 import type { ActorRoleHints, AgentAuthPolicy } from "../auth-policy";
@@ -60,6 +60,7 @@ describe("enforceRunAccess cross-org guard", () => {
           orgRole: "member",
           actorOrganizationId: "org-A",
         } as ActorOrgRoleHints,
+        async () => "member" as const,
       ),
     ).resolves.toBeUndefined();
   });
@@ -130,5 +131,86 @@ describe("enforceRunAccess cross-org guard", () => {
         } as ActorOrgRoleHints,
       ),
     ).resolves.toBeUndefined();
+  });
+});
+
+describe("current membership for another person's run", () => {
+  const run = { ...baseRun, orgId: "org-A" };
+  const person = { actorType: "model", source: "mcp", userId: "reader", orgId: "org-A" } as const;
+  const roles = { actorOrganizationId: "org-A", orgRole: "member" } as const;
+  const denied = { statusCode: 403, message: "Run access denied." };
+
+  it("limits a verified account to its organization and scopes without reading membership", async () => {
+    const actor = { ...person, source: "a2a" as const, serviceAccountId: person.userId, tokenScopes: ["run.read"] };
+    const read = vi.fn(async () => undefined);
+    await enforceRunAccess(run, actor, "read", { actorOrganizationId: actor.orgId }, read);
+    await expect(enforceRunAccess({ ...run, orgId: "org-B" }, actor, "read", undefined, read))
+      .rejects.toMatchObject({ statusCode: 404, reason: "hidden" });
+    await expect(enforceRunAccess(run, { ...actor, tokenScopes: [] }, "read", undefined, read))
+      .rejects.toMatchObject({ statusCode: 403 });
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it("admits a member calling through a model", async () => {
+    const read = vi.fn(async () => "member" as const);
+    await enforceRunAccess(run, person, "read", roles, read);
+    expect(read.mock.calls).toEqual([[run.orgId, person.userId]]);
+  });
+
+  it.each([undefined, "other-account"])("requires membership for a person calling through a model (%s)", async serviceAccountId => {
+    const read = vi.fn(async () => undefined);
+    await expect(enforceRunAccess(run, { ...person, serviceAccountId, orgRole: "org_admin" }, "read", roles, read))
+      .rejects.toMatchObject(denied);
+    expect(read).toHaveBeenCalledOnce();
+  });
+
+  it.each(["admin", "team:t", "project:p"] as const)("requires membership for %s access", async setting => {
+    const read = vi.fn(async () => undefined);
+    const standing = { ...roles, orgRole: "org_admin" as const, teamIds: ["t"], projectIds: ["p"] };
+    const effectivePolicy: AgentAuthPolicy = { ...ORG_TIER_POLICY, runDataVisibility: [setting] };
+    await expect(enforceRunAccess({ ...run, effectivePolicy }, person, "read", standing, read))
+      .rejects.toMatchObject(denied);
+    expect(read).toHaveBeenCalledOnce();
+  });
+
+  it.each(["cancel", "execute", "approveHitl"] as const)("requires current membership for %s", async op => {
+    const read = vi.fn(async () => undefined);
+    const actor = { ...person, actorType: "human" as const };
+    await expect(enforceRunAccess({ ...run, effectivePolicy: ORG_TIER_POLICY }, actor, op, roles, read))
+      .rejects.toMatchObject(denied);
+    expect(read).toHaveBeenCalledOnce();
+  });
+
+  it("keeps ownership, platform access and earlier refusals independent of membership", async () => {
+    const read = vi.fn(async () => undefined);
+    await enforceRunAccess({ ...run, runBy: person.userId }, person, "read", roles, read);
+    await enforceRunAccess({ ...run, coOwnerUserIds: [person.userId] }, person, "read", roles, read);
+    await enforceRunAccess(run, { ...person, platformRole: "platform_admin" }, "read", undefined, read);
+    await enforceRunAccess(run, person, "read", { platformRole: "platform_admin" }, read);
+    await expect(enforceRunAccess(run, { ...person, tokenScopes: [] }, "read", roles, read))
+      .rejects.toMatchObject({ statusCode: 403 });
+    await expect(enforceRunAccess({ ...run, orgId: "org-B" }, person, "read", roles, read))
+      .rejects.toMatchObject({ statusCode: 404, reason: "hidden" });
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it.each(["member", undefined] as const)("uses the role read for the kernel once (%s)", async role => {
+    const read = vi.fn(async () => role);
+    const result = enforceRunAccess(run, person, "read", { actorOrganizationId: run.orgId }, read);
+    if (role) await expect(result).resolves.toBeUndefined();
+    else await expect(result).rejects.toMatchObject(denied);
+    expect(read).toHaveBeenCalledOnce();
+  });
+
+  it("uses the supplied platform role before the actor's role", async () => {
+    const read = vi.fn(async () => undefined);
+    await expect(enforceRunAccess(run, { ...person, platformRole: "platform_admin" }, "read",
+      { ...roles, platformRole: "member" }, read)).rejects.toMatchObject(denied);
+    expect(read).toHaveBeenCalledOnce();
+  });
+
+  it("propagates a membership error unchanged", async () => {
+    const error = new Error("unavailable");
+    await expect(enforceRunAccess(run, person, "read", roles, async () => { throw error; })).rejects.toBe(error);
   });
 });

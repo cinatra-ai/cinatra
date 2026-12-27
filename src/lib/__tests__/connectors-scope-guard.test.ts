@@ -64,12 +64,18 @@ describe("guardConnectorAccess", () => {
       ownerId: "user-1",
       visibility: "org",
     });
-    vi.mocked(enforceRunAccess).mockResolvedValue(undefined);
+    const policy = await vi.importActual<typeof import("@cinatra-ai/agents/auth-policy")>(
+      "@cinatra-ai/agents/auth-policy",
+    );
+    const membership = vi.fn(async () => undefined);
+    vi.mocked(enforceRunAccess).mockImplementation((run, caller, op, roles) =>
+      policy.enforceRunAccess(run, caller, op, roles, membership));
 
     await withActorContext(actor(), async () => {
-      await expect(guardConnectorAccess("c1", actor())).resolves.toBeUndefined();
+      await expect(guardConnectorAccess("c1", actor({ principalId: "member", orgRole: "member" }))).resolves.toBeUndefined();
     });
     expect(enforceRunAccess).toHaveBeenCalledTimes(1);
+    expect(membership).not.toHaveBeenCalled();
   });
 
   it("allows when team:T1 visibility and actor in T1", async () => {

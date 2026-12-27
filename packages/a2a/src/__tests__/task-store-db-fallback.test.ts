@@ -28,6 +28,7 @@ vi.mock("@cinatra-ai/llm/actor-context", () => ({
 }));
 
 import { readAgentRunById, readAgentRunByTaskId } from "@cinatra-ai/agents";
+import { primitiveActorFromActorContext } from "../actor-adapter";
 import { createA2ATaskStoreWithDbFallback } from "../task-store-db-fallback";
 
 const mockReadById = readAgentRunById as unknown as ReturnType<typeof vi.fn>;
@@ -43,6 +44,16 @@ const CTX = {
     policyVersion: "v2",
   },
 } as never;
+
+it("primitiveActorFromActorContext carries the verified account id only when present", () => {
+  const context = {
+    principalType: "ServiceAccount", principalId: "account", authSource: "a2a", policyVersion: "v2",
+  } as const;
+  expect(primitiveActorFromActorContext({ ...context, serviceAccountId: "account" })).toMatchObject({
+    userId: "account", serviceAccountId: "account",
+  });
+  expect(primitiveActorFromActorContext(context)).not.toHaveProperty("serviceAccountId");
+});
 
 function buildInner(override: Partial<TaskStore> = {}): TaskStore {
   return {

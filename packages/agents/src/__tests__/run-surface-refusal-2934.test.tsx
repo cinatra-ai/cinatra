@@ -72,6 +72,7 @@ async function readAs(
       { actorType: "human", source: "ui", userId },
       "read",
       roles,
+      async (org) => (org === roles.actorOrganizationId ? "member" : undefined),
     );
     return { ok: true };
   } catch (err) {

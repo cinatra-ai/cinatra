@@ -64,6 +64,7 @@ const betterAuthDbMock = vi.hoisted(() => ({
 vi.mock("@/lib/better-auth-db", () => ({ betterAuthDb: betterAuthDbMock }));
 
 import { verifyA2AAccessToken } from "@/lib/a2a-auth";
+import { primitiveActorFromVerifiedA2A } from "@/lib/authz/build-actor-context";
 
 function makeJwt(payload: Record<string, unknown>): string {
   const header = Buffer.from(JSON.stringify({ alg: "RS256" })).toString("base64url");
@@ -109,6 +110,10 @@ describe("verifyA2AAccessToken", () => {
       // principalId is the stable row PK (account.id), not the
       // JWT's clientId (which rotates).
       expect(result.actorContext.principalId).toBe("acct-test");
+      expect(result.actorContext.serviceAccountId).toBe("acct-test");
+      expect(primitiveActorFromVerifiedA2A(result.actorContext)).toMatchObject({
+        userId: "acct-test", serviceAccountId: "acct-test",
+      });
       expect(result.actorContext.tokenScopes).toContain("run.read");
       expect(result.actorContext.tokenScopes).toContain("agent.execute");
       // Row lookup is via clientId (the JWT identity claim).

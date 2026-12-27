@@ -19,6 +19,11 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 
 import * as authz from "@/lib/authz";
 
+vi.mock("@/lib/auth-session", () => ({
+  resolveOrgRoleForUser: async (org: string, user: string) =>
+    org === "o1" && user === "u2" ? "member" : undefined,
+}));
+
 import {
   buildActorContextFromPrimitive,
   enforceRunAccess,
@@ -78,7 +83,8 @@ describe("enforceRunAccess — tokenScopes intersection", () => {
   const modelActor = (tokenScopes?: string[]): PrimitiveActorContext => ({
     actorType: "model",
     userId: "svc-1",
-    source: "mcp",
+    serviceAccountId: "svc-1",
+    source: "a2a",
     ...(tokenScopes !== undefined ? { tokenScopes } : {}),
   });
 

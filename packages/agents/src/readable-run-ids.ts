@@ -3,10 +3,9 @@ import "server-only";
 import { and, desc, eq, inArray } from "drizzle-orm";
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
 import { parseOboCeilingChain } from "@cinatra-ai/mcp-server/obo-ceiling";
-import { resolveOrgRoleForUser } from "@/lib/auth-session";
 import { AuthzError } from "@/lib/authz";
 import { deserializeRun, parseAuthPolicySafe } from "./agent-run-serde";
-import { enforceRunAccess, type ActorRoleHints } from "./auth-policy";
+import { enforceRunAccess, runListMembershipReader, type ActorRoleHints } from "./auth-policy";
 import { db } from "./db";
 import { withRunAccess } from "./run-access";
 import { agentRuns, agentTemplates, runCoOwners } from "./schema";
@@ -55,10 +54,7 @@ export async function readReadableRuns(
     ? await db.select({ runId: runCoOwners.runId }).from(runCoOwners).where(eq(runCoOwners.userId, userId))
     : [];
   const coOwned = new Set(shared.map(({ runId }) => runId));
-  // Else the access decision asks for this role again for every run.
-  const organizationId = roles?.actorOrganizationId;
-  const orgRole = roles?.orgRole ?? (userId && organizationId ? await resolveOrgRoleForUser(organizationId, userId) : null);
-  const standing = orgRole ? { ...roles, orgRole } : roles;
+  const readMembership = runListMembershipReader();
 
   const mayRead = async ({ agentAuthPolicy, ...row }: (typeof candidates)[number], coOwner: boolean): Promise<boolean> => {
     const run = await withRunAccess(
@@ -67,7 +63,7 @@ export async function readReadableRuns(
       userId && coOwner ? [{ userId }] : [],
     );
     try {
-      await enforceRunAccess(run, actor, op, standing);
+      await enforceRunAccess(run, actor, op, roles, readMembership);
       return true;
     } catch (err) {
       if (!(err instanceof AuthzError)) throw err;

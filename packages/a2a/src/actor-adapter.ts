@@ -60,6 +60,7 @@ export function primitiveActorFromActorContext(
     actorType,
     source: "a2a",
     userId: actor.principalId,
+    ...(actor.serviceAccountId ? { serviceAccountId: actor.serviceAccountId } : {}),
     orgId: actor.organizationId ?? null,
     tokenScopes: actor.tokenScopes,
     platformRole: actor.platformRole,
