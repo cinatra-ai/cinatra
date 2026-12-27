@@ -20,7 +20,6 @@ const decisions = vi.hoisted(() => ({
   // cinatra#4762: a served publishing call takes its released decision, and gives it back when the call ends.
   claimPublishCall: vi.fn(async () => true),
   endPublishCall: vi.fn(async () => undefined),
-  publishCardRowsOf: (decision: { declaredRows?: unknown[] }) => decision.declaredRows ?? [],
   readDecisionForRunNode: vi.fn(),
   readLatestDecisionForRun: vi.fn(),
   readOpenDecisionForRun: vi.fn(),
@@ -37,7 +36,7 @@ const RUN = { id: "run-1", templateId: "tmpl-1" };
 /** The holder of a call that is already over: it runs the release it is handed at once. */
 const ENDED = (release: () => Promise<void>) => { void release(); };
 const template = (publishingSteps: string[] | null | undefined) => ({ id: "tmpl-1", publishingSteps });
-const row = (status: string) => ({ id: "d1", orgId: "org-1", runId: "run-1", nodeId: "publish", status, runGeneration: 0 });
+const row = (status: string) => ({ id: "d1", orgId: "org-1", runId: "run-1", nodeId: "publish", declaredRows: [], status, runGeneration: 0 });
 
 // cinatra#4762: the review store, as the boot-bound gate seam answers it. By default the released decision's attempt holds
 // a review a person approved and no output of it waits for the review orchestration.
@@ -89,6 +88,12 @@ describe("a verified step the template lists as publishing", () => {
     });
     reviewSeam.releaserMayReadArtifacts.mockResolvedValue(true);
     decisions.readDecisionForRunNode.mockResolvedValue({ ...released, surfacedValues: { items: [{}] } });
+    expect(await publishCallAllowed(RUN, "publish", ENDED)).toBe(false);
+    expect(decisions.claimPublishCall).not.toHaveBeenCalled();
+  });
+
+  it("refuses a released decision without recorded rows before claiming the call", async () => {
+    decisions.readDecisionForRunNode.mockResolvedValue({ ...row("released"), declaredRows: null });
     expect(await publishCallAllowed(RUN, "publish", ENDED)).toBe(false);
     expect(decisions.claimPublishCall).not.toHaveBeenCalled();
   });

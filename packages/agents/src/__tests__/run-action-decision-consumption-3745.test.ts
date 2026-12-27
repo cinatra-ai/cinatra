@@ -85,6 +85,7 @@ vi.mock("../org-write-run-seam", () => ({
     let holdsRun = false;
     const rowsOf = (table: unknown) => h.tables.get(table) ?? [];
     const tx = {
+      execute: vi.fn(),
       select: (columns?: Record<string, unknown>) => ({
         from: (table: unknown) => {
           let where: unknown = null; let order: unknown[] | null = null; let limit = Infinity; let lock: string | null = null;
@@ -102,6 +103,9 @@ vi.mock("../org-write-run-seam", () => ({
                 if (h.fail) throw h.fail;
                 if (table === agentRuns && lock === "update" && h.lockRuns && !holdsRun) { await lockRun("update"); holdsRun = true; }
                 if (table === artifactReviewActionConsumptions && h.barrier) await h.barrier.arrive();
+                if (isRevisionTable(table) && columns?.currentId) {
+                  return resolve(h.revisions.map(r => ({ currentId: r.id, artifactId: r.artifactId })));
+                }
                 if (isRevisionTable(table)) return resolve(revisionRead(where));
                 let rows = rowsOf(table).map((r) => ({ ...r }));
                 if (table === agentRunPublishDecisions) rows = databaseDecisionRead(rows, where, order).slice(0, limit);
@@ -484,8 +488,10 @@ describe("the person's affirmative decision for the run's action, used once", ()
       expect(String((refused as Error).message)).not.toMatch(/not json|Subject/);
     }
     expect(consumptions()).toEqual([]);
-    // A valid row, with or without recorded declared rows, is still consumed once.
     h.tables.set(agentRunPublishDecisions, [decision({ declaredRows: null })]);
+    await expect(consume(input())).rejects.toMatchObject({ code: "action_bound_item_not_drawn" });
+    expect(consumptions()).toEqual([]);
+    h.tables.set(agentRunPublishDecisions, [decision()]);
     await expect(consume(input())).resolves.toMatchObject({ consumptionKey: "publish_decision:decision-1" });
     await expect(consume(input())).rejects.toMatchObject({ code: "action_person_decision_already_consumed" });
     expect(consumptions()).toHaveLength(1);
@@ -883,7 +889,7 @@ describe("a publishing step visited twice in one attempt (cinatra#4150)", () => 
   const loopProof = { ...proofFor(SEND_STEP), sourceSha256: loopSha, executedSourceSha256: loopSha, declarationSourceSha256: loopSha };
   const visitCall = (publishDecisionId: string) => input({ proof: loopProof, publishDecisionId });
   const park = (gateTaskId: string, surfaced: Record<string, unknown>) => insertParkedDecision({
-    orgId: "org-1", runId: "run-1", nodeId: SEND_STEP, gateTaskId, a2aContextId: "ctx", surfacedValues: surfaced,
+    orgId: "org-1", runId: "run-1", nodeId: SEND_STEP, gateTaskId, a2aContextId: "ctx", surfacedValues: surfaced, declaredRows: [],
   });
   const release = (id: string) => {
     const row = h.tables.get(agentRunPublishDecisions)!.find((r) => r.id === id)!;
@@ -937,7 +943,7 @@ describe("a publishing step visited twice in one attempt (cinatra#4150)", () => 
 // cinatra#4860: a tool that declares `outward.bind` gets its arguments from the released decision. The host reads the
 // decision the call's frame names through the consumption's own checks (run, attempt, bound source, the step's declared
 // tool, the decision node, the named decision, its status and organization), finds the one entry of its artifacts rows
-// that is the call's item, and takes each bound value from a row the card draws: a text row's value, or one column of a
+// that is the call's item, and takes each fromRow value from a row the card draws: a text row's value, or one column of a
 // list row at the item's position in that artifacts row. It uses nothing up. A made-up tool and made-up rows.
 describe("the values a bound outward call takes from the released decision (cinatra#4860)", () => {
   const BOUND_TOOL = "example_bound_send";
@@ -979,6 +985,56 @@ describe("the values a bound outward call takes from the released decision (cina
     h.revisions = [{ id: "rev-1", orgId: "org-1", artifactId: "item-1", createdByRunId: "run-1" },
       { id: "rev-2", orgId: "org-1", artifactId: "item-2", createdByRunId: "run-1" }];
     h.revisionWhere = [];
+  });
+
+  const belongsTo = { input: "reference" };
+
+  // red-first-expect: expected undefined to be 'ref-2'
+  it("reads belongsTo from the stored input without a declared row", async () => {
+    h.tables.set(agentRunPublishDecisions, [row({ ...SURFACED, reference: "ref-2" })]);
+    const values = await readBound(readInput({ belongsTo })) as Record<string, string>;
+    expect(values.belongsTo).toBe("ref-2");
+  });
+
+  // red-first-pin: omits belongsTo for an absent, null or blank reference
+  it("omits belongsTo for an absent, null or blank reference", async () => {
+    for (const reference of [undefined, null, "  \t "]) {
+      h.tables.set(agentRunPublishDecisions, [row({ ...SURFACED, reference })]);
+      expect(await readBound(readInput({ belongsTo }))).not.toHaveProperty("belongsTo");
+    }
+  });
+
+  // red-first-expect: expected null to be 'action_bound_value_not_text'
+  it("refuses a stored reference that is not text", async () => {
+    for (const reference of [{ id: "ref-2" }, ["ref-2"], 42, 0, true, false]) {
+      h.tables.set(agentRunPublishDecisions, [row({ ...SURFACED, reference })]);
+      expect(await refusal(readInput({ belongsTo }))).toBe("action_bound_value_not_text");
+    }
+  });
+
+  // red-first-expect: expected null to be 'action_decision_input_invalid'
+  it("refuses malformed reference sources and duplicate belongsTo arguments", async () => {
+    for (const source of [null, { input: "" }, { input: "reference", extra: true },
+      { get input() { throw new Error("unreadable"); } }]) {
+      expect(await refusal(readInput({ belongsTo: source }))).toBe("action_decision_input_invalid");
+    }
+    expect(await refusal(readInput({ belongsTo, fromRow: { belongsTo: { input: "title" } } })))
+      .toBe("action_decision_input_invalid");
+  });
+
+  // red-first-pin: refuses a parked or declined decision before reading belongsTo
+  it("refuses a parked or declined decision before reading belongsTo", async () => {
+    const surfaced = { ...SURFACED, reference: [] };
+    h.tables.set(agentRunPublishDecisions, [row(surfaced, ROWS, { status: "parked", decidedBy: null, decidedAt: null })]);
+    expect(await refusal(readInput({ belongsTo }))).toBe("action_person_decision_open");
+    h.tables.set(agentRunPublishDecisions, [row(surfaced, ROWS, { status: "declined" })]);
+    expect(await refusal(readInput({ belongsTo }))).toBe("action_person_decision_not_affirmative");
+  });
+
+  // red-first-pin: refuses a fromRow argument over the undrawn reference input
+  it("refuses a fromRow argument over the undrawn reference input", async () => {
+    h.tables.set(agentRunPublishDecisions, [row({ ...SURFACED, reference: "ref-2" })]);
+    expect(await refusal(readInput({ belongsTo, fromRow: { heading: belongsTo } }))).toBe("action_bound_source_missing");
   });
 
   it("takes a text row's value and a list row's column at the item's position, and uses nothing up", async () => {
