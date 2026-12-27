@@ -156,7 +156,7 @@ const BUILT_IN_PROBES: Record<string, ConnectorReadinessProbe> = {
   // connection is the instance-global `external_mcp_servers` singleton
   // (TWENTY_WORKSPACE_ROW_ID), resolved by fixed row id — NEVER the viewer's
   // personal scope. `enabled` + a bound Nango connection = healthy (the same
-  // signal `getTwentyConnectionState` reads for the connector's status page), so
+  // signal the Twenty setup page reads), so
   // an org member with no personal connection row still sees Connected.
   //
   // Fail-CLOSED on scope (codex): the fixed id is NOT reserved — the generic

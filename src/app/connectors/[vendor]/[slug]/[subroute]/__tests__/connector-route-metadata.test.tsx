@@ -22,7 +22,6 @@ vi.mock("@/lib/extension-install-resolution", () => ({
 }));
 vi.mock("@/lib/connector-setup-redirect", () => ({ resolveConnectorSetupRedirect: ports.redirect }));
 vi.mock("@/lib/connector-readiness.server", () => ({}));
-vi.mock("@/lib/connector-setup-action-references.server", () => ({}));
 vi.mock("@/lib/extensions", () => ({}));
 vi.mock("@/lib/extension-ui-registry", () => ({ resolveExtensionUiAction: vi.fn() }));
 vi.mock("@/lib/extension-config-hydration", () => ({ resolveSchemaConfigInitialValues: vi.fn() }));

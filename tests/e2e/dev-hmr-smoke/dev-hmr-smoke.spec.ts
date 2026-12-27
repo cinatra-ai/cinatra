@@ -1,26 +1,10 @@
 /**
  * Warm dev-session HMR smoke (cinatra#1093).
  *
- * The HMR-re-evaluation-over-framework-locked-objects class (cinatra#1068:
- * "Cannot redefine property: $$typeof" in the server-reference bridge under
- * Turbopack HMR) is invisible to every other automated surface: vitest and the
- * production-build render-smoke/dashboards suites run fresh, deterministic
- * builds; the fresh-install gate is deliberately fresh-boot-only. The class
- * only manifests in a WARM dev session AFTER a true recompile re-evaluates a
- * module that copies props onto an object React has already locked.
- *
- * This spec makes that executable:
- *   1. WARM  — visit the server-action surfaces (connector setup dispatch
- *      routes, which bind host server actions into `<form action>` via the
- *      setup-action reference bridge, plus /connectors and /agents). Rendering
- *      them registers the server-reference objects React then locks. Assert the
- *      no-500 / no-error-boundary / no-dev-overlay FLOOR (baseline).
- *   2. RECOMPILE — touch the setup-action reference bridge
- *      (src/lib/connector-setup-action-references.server.ts) with a benign,
- *      restored-afterward comment so Turbopack performs a TRUE recompile that
- *      re-evaluates the bridge over the now-locked references.
- *   3. RE-WALK — visit the SAME surfaces again. This is where #1068 500s.
- *      Assert the same floor.
+ * Visit the connector setup routes, /connectors and /agents, then trigger
+ * a recompile so Turbopack re-evaluates the module that publishes the setup
+ * actions in a warm session. Check the same surfaces again for HTTP 5xx
+ * responses, error boundaries and dev overlays.
  * The workflow additionally scans the captured dev-server log for the
  * server-reference redefine stack (scripts/ci/hmr-smoke-scan.mjs).
  *
@@ -47,22 +31,15 @@ import {
 import { CONNECTOR_DESCRIPTORS } from "@cinatra-ai/connectors-catalog/descriptors.mjs";
 
 // ---------------------------------------------------------------------------
-// Surfaces: the server-action-bearing routes that exercise the setup-action
-// reference bridge. Bounded to a small representative set — a warm `pnpm dev`
-// compiles each route cold on first hit, so an unbounded walk would exhaust the
-// CI runner (the documented reason dashboards run a prod build). The bound is
-// enough to register server-reference objects and force the bridge recompile.
+// Keep the walk small because the dev server compiles each route on first visit.
 // ---------------------------------------------------------------------------
 
 const CONNECTOR_SETUP_ROUTES = selectConnectorSetupRoutes(CONNECTOR_DESCRIPTORS as ConnectorDescriptor[]);
 
 const SURFACES: string[] = ["/connectors", "/agents", ...CONNECTOR_SETUP_ROUTES];
 
-// The setup-action reference bridge — the exact module the #1068 fix made
-// idempotent. Touching it forces Turbopack to re-evaluate the server-reference
-// re-copy path, which is where the regression throws. Resolved from the repo
-// root (Playwright runs with cwd = REPO_ROOT via the config's webServer.cwd).
-const BRIDGE_FILE = resolve(process.cwd(), "src/lib/connector-setup-action-references.server.ts");
+// Touch the module that publishes the setup actions in the warm dev session.
+const RECOMPILE_FILE = resolve(process.cwd(), "src/lib/register-host-connector-services.ts");
 
 // ---------------------------------------------------------------------------
 // Floor detection (no-500 / no-error-boundary / no-dev-overlay)
@@ -144,16 +121,16 @@ async function walk(page: Page, phase: SmokePhase, routes: readonly string[], de
 // ---------------------------------------------------------------------------
 
 test.describe("warm dev-session HMR smoke", () => {
-  test("server-action surfaces survive a true HMR recompile of the reference bridge", async ({ page }) => {
+  test("surfaces survive HMR when the module that publishes setup actions is re-evaluated in a warm session", async ({ page }) => {
     const deadline = performance.now() + SMOKE_WALK_BUDGET_MS;
     const visitedRoutes = new Set<string>();
-    expect(CONNECTOR_SETUP_ROUTES.length, "the smoke needs a setup route to exercise the reference bridge").toBeGreaterThan(0);
+    expect(CONNECTOR_SETUP_ROUTES.length, "the smoke needs a setup route").toBeGreaterThan(0);
     test.info().annotations.push({
       type: "surfaces",
       description: `${SURFACES.length} server-action surfaces: ${SURFACES.join(", ")}`,
     });
 
-    // 1. WARM — baseline floor + register the server-reference objects.
+    // 1. WARM — establish the baseline before recompiling.
     // Every first visit compiles its route and activates extensions. The
     // failing baseline returned /connectors 200 after 133 s. Each route gets
     // at most 180s on first use, then 90s, always capped by the shared deadline.
@@ -168,25 +145,25 @@ test.describe("warm dev-session HMR smoke", () => {
     const warmFailures = await walk(page, "warm", SURFACES.slice(1), deadline, visitedRoutes);
     expect(warmFailures, `warm-walk floor failures (baseline broken, independent of HMR):\n${warmFailures.join("\n")}`).toEqual([]);
 
-    // 2. RECOMPILE — benign, restored touch of the bridge module.
-    const original = readFileSync(BRIDGE_FILE, "utf8");
+    // 2. RECOMPILE — temporarily edit the module that publishes the setup actions.
+    const original = readFileSync(RECOMPILE_FILE, "utf8");
     let reWalkFailures: string[] = [];
     try {
       await withSmokeResourcePhase("recompile", async () => {
         writeFileSync(
-          BRIDGE_FILE,
+          RECOMPILE_FILE,
           `${original}\n// cinatra#1093 warm-dev HMR smoke recompile touch ${Date.now()} (auto-restored)\n`,
           "utf8",
         );
         // Let the file-watcher register the change before we drive the recompile.
         await page.waitForTimeout(2_000);
       });
-      // 3. RE-WALK — request a bridge-bound setup route FIRST to drive the
+      // 3. RE-WALK — request a setup route FIRST to drive the
       // recompile, and assert that response itself. There is no unchecked probe
       // that can swallow a recompile error before a later request succeeds.
       reWalkFailures = await walk(page, "post-recompile", [...CONNECTOR_SETUP_ROUTES, "/connectors", "/agents"], deadline, visitedRoutes);
     } finally {
-      writeFileSync(BRIDGE_FILE, original, "utf8");
+      writeFileSync(RECOMPILE_FILE, original, "utf8");
     }
 
     expect(
