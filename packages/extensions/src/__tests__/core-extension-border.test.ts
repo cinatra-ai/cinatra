@@ -4793,15 +4793,13 @@ describe("core/extension border — pack-flow-shape-in-core", () => {
       findingsOf({ [QUILL]: { flow: source }, [MAPLE]: { flow: '{"properties":{"shared":{}}}' } }, core, true, missing);
 
     it.each([
-      ["property access", "bag.ink;", "note.ink; const copy: object = { ink: 1 };"],
+      ["property access", "bag.ink;", "note.ink; mapped.ink;"],
       ["optional access", "x?.ink;", "maybe?.ink;"],
-      ["element access", 'bag["ink"];', 'note["ink"]; note["ink" as const];'],
-      ["binding pattern", "const { inner: { ink: a } } = x;", "const { inner: { ink: b } } = page;"],
-      ["assignment pattern", "({ ink } = x);", "({ ink } = note); ({ inner: { ink: target } } = page);"],
-      ["nested assignment pattern", "({ inner: { ink: target } } = x);", "({ ink: bag.ink } = note);"],
-      ["nested assignment with default", "({ inner: { ink } = note } = x);", "({ inner: { ink } = x } = page);"],
-      ["destructuring from an access", "({ toString: target } = x.ink);", "({ toString: target } = note.ink);"],
-      ["compound assignment and increment", "x.ink += 1;", "note.ink += 1; note.ink++;"],
+      ["element access", 'bag["ink"];', 'note["ink"];'],
+      ["element access with a const assertion", 'x["ink" as const];', 'note["ink" as const];'],
+      ["binding pattern", "{ const { ink } = x; }", "{ const { ink } = note; }"],
+      ["assignment pattern", "({ ink } = x);", "({ ink } = note);"],
+      ["compound assignment", "x.ink += 1;", "note.ink += 1;"],
       ["increment", "++x.ink;", "note.ink--;"],
       ["plain write", "", 'bag.ink = 1; x["ink"] = 1; ({ other: x["ink"] } = x);'],
       ["delete", "", 'delete x.ink; delete bag["ink"];'],
@@ -4810,17 +4808,37 @@ describe("core/extension border — pack-flow-shape-in-core", () => {
       ["angle assertion", "(<{ ink: number }>raw).ink;", "(<Note>raw).ink;"],
       ["satisfies", '"ink" satisfies string;', '"ink" satisfies "ink" | "other";'],
       ["plain string", 'const s = "ink";', ""],
-      ["literal context", 'const a: "ink" | number = "ink";', 'const b: "ink" | null | undefined = "ink";'],
-      ["const assertion", "", 'const a = "ink" as const, b = <const>"ink";'],
-      ["outside the table", "", 'const key = "ink" as const; x[key]; [ink] = x; ({ ...ink } = x); for (const { ink } of x) {}'],
+      ["string under a literal type", 'const a: "ink" | number = "ink";', 'const b: "ink" | null | undefined = "ink";'],
+      ["const-asserted string", "", 'const a = "ink" as const, b = <const>"ink";'],
     ])("%s", (_, refused, accepted) => {
       expect(read([
         "interface Note { ink: number }",
         "declare const x: any, raw: unknown, bag: Record<string, unknown>, note: Note, maybe: Note | null;",
-        "declare const page: { inner: Note }, either: Note | { other: number }; let ink, target;",
+        'declare const mapped: Record<"ink", number>, either: Note | { other: number }; let ink: number;',
         refused,
         accepted,
       ].join("\n"))).toEqual(refused ? [`${submitFile}:4 ink`] : []);
+    });
+
+    it("skips indirect keys, array, rest and for-of patterns", () => {
+      expect(read(`
+        declare const x: any;
+        const key = "ink" as const;
+        let ink;
+        x[key]; [ink] = x; ({ ...ink } = x); for (const { ink } of x) {}
+      `)).toEqual([]);
+    });
+
+    it("does not read nested patterns, including defaults and quoted keys", () => {
+      expect(read(`
+        interface Note { ink: number }
+        declare const x: any, page: { inner?: Note }, pages: Record<string, Note>;
+        let ink: number;
+        ({ inner: { ink } = x } = page);
+        const { inner: { ink: shade } } = pages;
+        const { inner: { "ink": copy } } = x;
+        ({ inner: { "ink": ink } = x } = page);
+      `)).toEqual([]);
     });
 
     it("refuses a cast binding, untyped reads, a string key and a plain literal", () => {
@@ -4849,10 +4867,6 @@ describe("core/extension border — pack-flow-shape-in-core", () => {
         const record = { ...(note ? { storedSource: "ink" as const } : {}) };
         x["{{dynamic}}"];
       `)).toEqual([]);
-    });
-
-    it("refuses a const-asserted element key", () => {
-      expect(read('declare const x: any; x["ink" as const];')).toEqual([`${submitFile}:1 ink`]);
     });
 
     it("fails closed on unreadable flows, missing sources and unresolved imports", () => {

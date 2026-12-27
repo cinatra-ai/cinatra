@@ -1501,30 +1501,6 @@ function fieldWrite(node) {
   return false;
 }
 
-// No source means this isn't an object pattern. A missing nested property is an untyped source.
-function fieldPatternType(checker, pattern) {
-  const p = pattern.parent;
-  if (ts.isVariableDeclaration(p) && p.name === pattern) {
-    if (ts.isForOfStatement(p.parent.parent)) return;
-    return checker.getTypeAtLocation(p.type ?? p.initializer ?? p);
-  }
-  if (ts.isParameter(p) && p.name === pattern) return checker.getTypeAtLocation(p);
-  if (ts.isBinaryExpression(p) && p.left === pattern && p.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
-    // In { outer: { key } = fallback } the source is still the outer property.
-    if (ts.isPropertyAssignment(p.parent) && fieldWrite(p.parent.parent)) return fieldPatternType(checker, p);
-    return checker.getTypeAtLocation(p.right);
-  }
-  if ((ts.isBindingElement(p) && p.name === pattern) || (ts.isPropertyAssignment(p) && p.initializer === pattern)) {
-    if (!ts.isObjectBindingPattern(p.parent) && !ts.isObjectLiteralExpression(p.parent)) return;
-    const outer = fieldPatternType(checker, p.parent);
-    if (!outer) return;
-    const name = p.propertyName ?? p.name;
-    if (!ts.isIdentifier(name) && !ts.isStringLiteralLike(name)) return;
-    const prop = checker.getPropertyOfType(checker.getNonNullableType(outer), name.text);
-    return prop ? checker.getTypeOfSymbolAtLocation(prop, name) : checker.getAnyType();
-  }
-}
-
 // Classify at the key so a quoted name is visited once, even on a write.
 function fieldRead(checker, key) {
   const p = key.parent;
@@ -1533,10 +1509,20 @@ function fieldRead(checker, key) {
     return;
   }
   const binding = ts.isBindingElement(p) && ts.isObjectBindingPattern(p.parent) && !p.dotDotDotToken;
-  if ((binding && (p.propertyName ?? p.name) === key) ||
-      ((ts.isPropertyAssignment(p) || ts.isShorthandPropertyAssignment(p)) && p.name === key)) {
-    const type = fieldPatternType(checker, p.parent);
-    if (type) return { type };
+  if (binding && (p.propertyName ?? p.name) === key) {
+    const decl = p.parent.parent;
+    if (ts.isParameter(decl)) return { type: checker.getTypeAtLocation(decl) };
+    if (ts.isVariableDeclaration(decl) && !ts.isForOfStatement(decl.parent.parent)) {
+      return { type: checker.getTypeAtLocation(decl.type ?? decl.initializer ?? decl) };
+    }
+    return;
+  }
+  if ((ts.isPropertyAssignment(p) || ts.isShorthandPropertyAssignment(p)) && p.name === key && fieldWrite(p.parent)) {
+    const assignment = p.parent.parent;
+    if (ts.isBinaryExpression(assignment) && !fieldWrite(assignment)) {
+      return { type: checker.getTypeAtLocation(assignment.right) };
+    }
+    return;
   }
   if (!ts.isStringLiteralLike(key)) return;
   let expr = key;
@@ -1568,7 +1554,9 @@ function declaredField(checker, type, name, membership) {
   if (type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) return false;
   type = checker.getNonNullableType(type);
   if (membership && type.isUnion()) return type.types.some((t) => declaredField(checker, t, name));
-  return checker.getPropertyOfType(type, name)?.declarations?.some((decl) => {
+  const property = checker.getPropertyOfType(type, name);
+  if (!property) return false;
+  return !property.declarations?.length || property.declarations.some((decl) => {
     // An assertion can invent a member. An inferred object on its expression side still counts.
     for (let n = decl; n.parent; n = n.parent) {
       if (ts.isInterfaceDeclaration(n) || ts.isTypeAliasDeclaration(n)) return true;

@@ -1094,21 +1094,30 @@ under the step-kind rule's dependency test, and removes members of types declare
 non-test TypeScript sources of `packages/sdk-extensions/src`. Those belong to the platform
 protocol.
 
-The checker looks for a declaration on the non-nullable source type. Library declarations
-and inferred properties count. For `in`, a declaration on any union member suffices.
+The checker looks up the property on the non-nullable source type. Library, inferred and
+mapped properties count, even without a declaration node. A property with declarations
+is refused if all of them are inside inline assertion types. For `in`, a property on any
+union member suffices.
+An index signature alone is no property: reading such a name from a dictionary is what the
+rule refuses.
+
+For an object binding the checker supplies the source type from the variable declaration
+or parameter. For an object assignment it supplies the type of the right side of a plain `=`.
 Here `x` is `any`, `raw` is `unknown`, `bag` has only a string index signature, and
-`note` has type `Note`, which declares `ink: number`. The type of `either` is
-`Note | { other: number }` and `page.inner` has type `Note`.
+`note` has type `Note`, which declares `ink: number`. The types of `maybe`, `mapped` and
+`either` are `Note | null`, `Record<"ink", number>` and `Note | { other: number }` respectively.
 
 | Form | Refused example | Accepted example |
 |---|---|---|
-| Property access | `raw.ink` | `note.ink` |
-| Optional access | `x?.ink` | `note?.ink` |
-| Element access | `bag["ink"]`, `x["ink" as const]` | `note["ink"]`, `note["ink" as const]` |
-| Binding pattern | `const { inner: { ink } } = x` | `const { inner: { ink } } = page` |
-| Assignment pattern | `({ ink } = x)` | `({ inner: { ink: target } } = page)` |
-| Compound assignment and increment | `x.ink += 1`, `++x.ink` | `note.ink += 1`, `note.ink--` |
-| Plain write | None | `bag.ink = 1`, `({ other: bag["ink"] } = x)` |
+| Property access | `bag.ink` | `note.ink`, `mapped.ink` |
+| Optional access | `x?.ink` | `maybe?.ink` |
+| Element access | `bag["ink"]` | `note["ink"]` |
+| Element access with a const assertion | `x["ink" as const]` | `note["ink" as const]` |
+| Binding pattern | `const { ink } = x` | `const { ink } = note` |
+| Assignment pattern | `({ ink } = x)` | `({ ink } = note)` |
+| Compound assignment | `x.ink += 1` | `note.ink += 1` |
+| Increment | `++x.ink` | `note.ink--` |
+| Plain write | None | `bag.ink = 1`, `({ other: x["ink"] } = x)` |
 | Delete | None | `delete x.ink` |
 | `in` | `"ink" in bag` | `"ink" in either` |
 | `as` assertion | `(raw as { ink: number }).ink` | `(raw as Note).ink` |
@@ -1129,6 +1138,7 @@ file, or an unresolved import in a checked file fails the check.
 
 Stated limits.
 
+- Nested patterns, with or without defaults, are not read, even when their keys are quoted.
 - A name two unrelated families declare passes. `callToAction` is one today.
 - A field written into a named type in core passes.
 - Only seven files are checked. Under `packages/agents/src/` they are `hitl-gate-submit.ts`,
