@@ -166,7 +166,6 @@ const c = "@example-org/" + "demo-agent";`;
   });
 });
 
-// red-first-expect: expected { …(1) } to deeply equal {}
 describe("a file the manifest generator writes is not read (cinatra#6727)", () => {
   const GEN = "src/lib/generated/__tests__/maps.test.ts";
   const naming = `const KEYS = ["${DEMO}::detail"];\nexport { KEYS };\n`;
@@ -261,6 +260,7 @@ describe("the list: per file, a count per pinned package", () => {
     expect(JSON.parse(readFileSync(join(root, BASELINE_REL), "utf8"))).not.toHaveProperty("reasons");
   });
 
+  // red-first-expect: expected true to be false
   it("fails a reason for a file the committed list does not hold", () => {
     const other = `${T}other.test.ts`;
     const reasons = { "It reads the pack.": [other] };
