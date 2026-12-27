@@ -384,4 +384,39 @@ describe.skipIf(!HAS_DB)("review field order", () => {
     const [confirmed] = await prompts.readConfirmedContextGates(runId, ORG, agentId);
     checkOrder(confirmed.schema);
   });
+
+  it("a step whose stored field list is incomplete still gets its receipt and its place in the history", async () => {
+    const prompts = await import("../agent-run-hitl-prompts");
+    const runId = await seedSendingRun("short-list");
+    const contextId = randomUUID();
+    await pool(`UPDATE ${T("agent_runs")} SET a2a_context_id=$2 WHERE id=$1`, [runId, contextId]);
+    const artifact = {
+      ...gateRow(runId), values: { slotMeta: { slotId: "slot" } },
+      inputSchema: { type: "object", properties: { bb: { type: "string" }, a: { type: "string" } } },
+    };
+    await store.writeDurableHitlGateArtifact(artifact);
+    await pool(`UPDATE ${T("agent_run_hitl_gates")}
+      SET input_schema = jsonb_set(input_schema, '{x-declared-field-order}', '["bb"]') WHERE run_id=$1`, [runId]);
+
+    const gate = (await prompts.readDurableHitlGateForContinue(runId, artifact.reviewTaskId))!;
+    expect(Object.keys(gate.inputSchema.properties as object)).toEqual(["a", "bb"]);
+    const agentId = "example";
+    const submittedValues = { a: "Yes", slotId: "slot", resolutionMode: "override", selectedRefs: [] };
+    const promptId = await prompts.captureHitlPromptForContinue({
+      runId, agentId, stepKey: "task-a", message: "Yes", submittedValues, schemaSnapshot: gate.inputSchema,
+    });
+    await prompts.recordSuccessfulContinue({
+      promptId, gate, submittedValues,
+      receipt: {
+        version: 1, runId, orgId: ORG, agentId, contextId, reviewTaskId: artifact.reviewTaskId, materializedAt: gate.materializedAt,
+        returnedTaskId: "done", returnedState: "completed", acknowledgedAt: new Date().toISOString(),
+        schemaDigest: prompts.continueGateDigest(gate), answerDigest: prompts.continueBindingDigest(submittedValues),
+      },
+    });
+    const { rows } = await pool(`SELECT dispatch_receipt FROM ${T("agent_run_hitl_prompts")} WHERE id=$1`, [promptId]);
+    expect(rows[0].dispatch_receipt).toMatchObject({ runId, returnedState: "completed" });
+    expect(await prompts.readConfirmedContextGates(runId, ORG, agentId)).toMatchObject([
+      { reviewTaskId: artifact.reviewTaskId, submittedValues },
+    ]);
+  });
 });

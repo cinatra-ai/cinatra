@@ -303,7 +303,7 @@ export async function recordSuccessfulContinue(input: {
           AND g.materialized_at=$11::timestamptz)`,
       [JSON.stringify(receipt),input.promptId,gate.runId,receipt.agentId,
         gate.reviewTaskId.slice("wayflow-".length),JSON.stringify(submittedValues),receipt.orgId,
-        gate.reviewTaskId,gate.xRenderer,JSON.stringify(storeGateSchema(gate.inputSchema)),gate.materializedAt,receipt.contextId]);
+        gate.reviewTaskId,gate.xRenderer,JSON.stringify(gate.storedInputSchema),gate.materializedAt,receipt.contextId]);
   } catch(error) { if (!qualifiedMissingReceiptColumn(error)) throw error; }
 }
 export type AnsweredContextGate = {
@@ -343,7 +343,7 @@ export async function readConfirmedContextGates(
         ["artifactId","representationRevisionId","semanticAssertionId"].every(key=>
           typeof (ref as Record<string,unknown>)[key]==="string" && (ref as Record<string,string>)[key].length>0))) continue;
     const gate:ContinueGateSnapshot={runId,reviewTaskId:row.review_task_id,xRenderer:row.x_renderer,
-      inputSchema:restoreGateSchema(row.input_schema),values:row.gate_values,materializedAt:new Date(row.materialized_at).toISOString()};
+      inputSchema:restoreGateSchema(row.input_schema),storedInputSchema:row.input_schema,values:row.gate_values,materializedAt:new Date(row.materialized_at).toISOString()};
     if(receipt.materializedAt!==gate.materializedAt || receipt.schemaDigest!==continueGateDigest(gate)
       || receipt.answerDigest!==continueBindingDigest(answer) || seen.has(row.review_task_id)) continue;
     seen.add(row.review_task_id);
@@ -354,7 +354,11 @@ export async function readConfirmedContextGates(
 }
 
 /** Internal exact materialization identity, distinct from the public latest-gate DTO. */
-export type ContinueGateSnapshot = DurableHitlGateArtifact & { readonly materializedAt: string };
+export type ContinueGateSnapshot = DurableHitlGateArtifact & {
+  readonly materializedAt: string;
+  /** The schema exactly as the row holds it: the receipt finds the row by it. */
+  readonly storedInputSchema: Record<string, unknown>;
+};
 
 export async function readDurableHitlGateForContinue(
   runId: string, reviewTaskId: string, deps: {query?: HitlGateQuery} = {},
@@ -370,6 +374,7 @@ export async function readDurableHitlGateForContinue(
   if (!row || row.run_id !== runId || row.review_task_id !== reviewTaskId) return null;
   const materializedAt = new Date(row.materialized_at).toISOString();
   return {runId, reviewTaskId, xRenderer: row.x_renderer,
-    inputSchema: restoreGateSchema(row.input_schema), values: row.gate_values, materializedAt,
+    inputSchema: restoreGateSchema(row.input_schema), storedInputSchema: row.input_schema,
+    values: row.gate_values, materializedAt,
     ...(row.field_name ? {fieldName: row.field_name} : {})};
 }
