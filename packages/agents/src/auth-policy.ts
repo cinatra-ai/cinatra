@@ -1524,8 +1524,8 @@ async function authorizeAgentTemplate(
     if (decision.allowed) return template;
   }
 
-  const { canEditExtension } = await import("@cinatra-ai/extensions/permissions-kind-hooks");
-  if (await canEditExtension(kind, templateId, person)) return template;
+  const { canEditExtension, getExtensionKindHooks } = await import("@cinatra-ai/extensions/permissions-kind-hooks");
+  if (await canEditExtension(kind, templateId, person, await getExtensionKindHooks(kind))) return template;
   const { mayEditInstalledAgent } = await import("./mcp/agent-creation-update");
   const mayEdit = await mayEditInstalledAgent(human, organizationId, {
     template: { ...template, agentAuthPolicy: policy },

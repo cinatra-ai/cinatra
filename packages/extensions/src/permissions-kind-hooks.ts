@@ -893,9 +893,9 @@ export async function canEditExtension(
   kind: ExtensionKind,
   resourceId: string,
   actor: ActorContext,
+  hooks: ExtensionKindHooks,
 ): Promise<boolean> {
   const uid = humanUid(actor);
-  const hooks = await getExtensionKindHooks(kind);
 
   const owner = (await hooks.resolveOwnerContext?.(resourceId)) ?? null;
   if (owner) {

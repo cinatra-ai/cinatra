@@ -352,7 +352,7 @@ export async function saveExtensionAccessPolicy(
     return { ok: false, error: "not_found" };
   }
 
-  if (!(await canEditExtension(kind, resourceId, actor))) {
+  if (!(await canEditExtension(kind, resourceId, actor, hooks))) {
     return { ok: false, error: editDeniedError(kind) };
   }
 
@@ -549,7 +549,7 @@ export async function searchExtensionCoOwnerCandidates(
     if (!(await hooks.resourceExists(resourceId))) {
       return { ok: false, error: "not_found" };
     }
-    if (!(await canEditExtension(kind, resourceId, actor))) {
+    if (!(await canEditExtension(kind, resourceId, actor, hooks))) {
       return { ok: false, error: editDeniedError(kind) };
     }
   }
@@ -645,7 +645,7 @@ export async function addExtensionCoOwner(
     return { ok: false, error: "not_found" };
   }
 
-  if (!(await canEditExtension(kind, resourceId, actor))) {
+  if (!(await canEditExtension(kind, resourceId, actor, hooks))) {
     return { ok: false, error: editDeniedError(kind) };
   }
 
@@ -719,7 +719,7 @@ export async function removeExtensionCoOwner(
     return { ok: false, error: "not_found" };
   }
 
-  if (!(await canEditExtension(kind, resourceId, actor))) {
+  if (!(await canEditExtension(kind, resourceId, actor, hooks))) {
     return { ok: false, error: editDeniedError(kind) };
   }
 

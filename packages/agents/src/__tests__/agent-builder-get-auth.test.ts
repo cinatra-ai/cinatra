@@ -76,7 +76,7 @@ vi.mock("@cinatra-ai/extensions/permissions-store", () => ({
   readExtensionInstalledBy: async () => "owner",
   readExtensionCoOwners: async () => [],
 }));
-vi.mock("@cinatra-ai/extensions/permissions-kind-hooks", () => ({ canEditExtension: vi.fn().mockResolvedValue(false) }));
+vi.mock("@cinatra-ai/extensions/permissions-kind-hooks", () => ({ canEditExtension: vi.fn().mockResolvedValue(false), getExtensionKindHooks: vi.fn() }));
 vi.mock("../mcp/agent-creation-update", () => ({ mayEditInstalledAgent: vi.fn().mockResolvedValue(false) }));
 
 vi.mock("../store-template-versions", () => ({ agentTemplateHasPolicyText: vi.fn().mockResolvedValue(false) }));
