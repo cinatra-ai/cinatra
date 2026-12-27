@@ -1880,25 +1880,27 @@ names, `import x = require("…")`, `export … from`, and `import("…")` with 
 without a substitution, also as a type.
 The compiler chooses the package branch for each of these forms.
 
-The rule also reads these calls to a loader. Each of them resolves from the file it stands in, in
-the compiler's CommonJS mode. Parentheses, `as`, `satisfies` and `!` around a part change nothing.
+The rule also reads the calls of the CommonJS loader. Only the written form counts: the rule follows
+no name to its declaration. The first argument is a string or a template without a substitution, and
+it resolves from the file it stands in, in the compiler's CommonJS mode. Parentheses, `as`,
+`satisfies`, `<T>` and `!` around a part change nothing.
 
 | Written form | Result |
 | --- | --- |
 | `require("…")` | judged |
 | `module.require("…")` | judged |
-| `createRequire(import.meta.url)("…")` | judged |
-| `const load = createRequire(import.meta.url)` with `load("…")` | judged |
-| `.resolve("…")` of each loader above | judged |
-| `createRequire(…)` with any other base | refused as it stands |
-| `require` or `module` that the file declares itself | not read |
-| A `createRequire` that is not imported from `node:module` or `module` | not read |
+| `require.resolve("…")` | judged |
+| `module.require.resolve("…")` | judged |
+| One of these four in a file that declares `require` or `module` | judged |
+| The name `createRequire` in any place of the code | refused |
+| `require` or `module` under another name | not read |
+| `require` as a member of anything but `module` | not read |
+| A member in square brackets | not read |
 | A computed address | not read |
 
-The first argument is a string or a template without a substitution. `createRequire` is an import by
-name, also a renamed one, or a member of a default or namespace import. A base other than
-`import.meta.url` is refused, because the check would have to compute where the loader starts.
-No file in core that this rule reads calls `createRequire` today.
+A loader made with `createRequire` may start in another folder and take any name, so the rule does
+not read its calls. It refuses the name instead, once for each file. No file that this rule reads
+writes it today.
 
 A file records an imported file once. The rule checks the imported file, its folders and the
 core package folder for the same whole word parts as above and skips names on the importer's
@@ -1906,10 +1908,9 @@ own path. A recorded match anywhere on the path wins, then the part nearest the 
 longest name, then plain string order. A place that another rule also records stands in both
 lists, and goes from both when it is removed.
 
-Unresolved addresses are outside the rule. The next stage covers `import.meta.resolve`,
-`new URL`, an address of `import(…)` in brackets, computed addresses, a loader passed on to another
-name or function, a `createRequire` taken from `require("module")`, `declare module`, triple-slash
-references, JSDoc imports and imports past the first step.
+Unresolved addresses are outside the rule. The next stage covers the rows that are not read,
+`import.meta.resolve`, `new URL`, an address of `import(…)` in brackets, `declare module`,
+triple-slash references, JSDoc imports and imports past the first step.
 
 ### `vendor-name-in-module-constant`
 

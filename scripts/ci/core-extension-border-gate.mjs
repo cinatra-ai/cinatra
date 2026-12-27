@@ -5899,7 +5899,7 @@ function vendorPackageFolders(repoRoot, combined, baselineKeys) {
 
 function vendorImportsOf(file, text, compilerOptions) {
   const imports = moduleSpecifiersOf({ file, text, compilerOptions });
-  if (compilerOptions) imports.push(...moduleLoaderCalls({ file, text, ts, singleFileChecker, unwrap }));
+  if (compilerOptions) imports.push(...moduleLoaderCalls({ sf: parseSource(file, text), ts, unwrap }));
   return imports;
 }
 
@@ -5924,10 +5924,10 @@ function vendorModuleImports({ repoRoot, options, importsByFile, definedNames, p
   for (const [file, imports] of importers()) {
     const own = nameWordParts(file);
     const seen = new Set();
-    for (const { specifier, line, mode, unreadBase } of imports) {
-      if (unreadBase) {
-        out.push(finding(VENDOR_MODULE_IMPORT_RULE, file, line, "makes a module loader from a base this check cannot read",
-          "write the base as `createRequire(import.meta.url)`, so the check can read what the loader takes"));
+    for (const { specifier, line, mode, madeLoader } of imports) {
+      if (madeLoader) {
+        out.push(finding(VENDOR_MODULE_IMPORT_RULE, file, line, "writes the name createRequire",
+          "write `import` or `require(\"…\")` instead of a made loader, so the check can read what the file loads"));
         continue;
       }
       const resolved = ts.resolveModuleName(specifier, join(root, file), options, ts.sys, cache, undefined, mode).resolvedModule;
