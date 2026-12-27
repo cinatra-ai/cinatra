@@ -68,12 +68,24 @@ describe("a declared key core reads is on the list", () => {
     ["a const of the block", `function f() { const c = node.metadata.cinatra; return c.newKey; }`, `function f() { const c = node.metadata.cinatra; return c.knownKey; }\nfunction g(c: any) { return c.newKey; }`],
     ["a const of a const", `const a = node.metadata.cinatra;\nconst b = a;\nb.newKey;`, `const a = node.metadata.cinatra;\nconst b = a.knownKey;\nb.newKey;`],
     ["a const inside a block", `if (ok) { const c = node.metadata.cinatra; if (c) use(c.newKey); }`, `const c = other;\nif (ok) { const c = node.metadata.cinatra; use(c.knownKey); }\nc.newKey;`],
+    ["a destructuring", `const { newKey } = node.metadata.cinatra;`, `const { knownKey: newKey, ...rest } = node.metadata.cinatra;`],
+    ["a destructuring under another name", `const { "newKey": own = 1 } = node.metadata.cinatra;`, `const { "knownKey": own = newKey } = node.metadata.cinatra;`],
+    ["a destructuring assignment", `({ newKey } = node.metadata.cinatra);`, `({ knownKey: newKey } = node.metadata.cinatra);`],
     ["a cast with as", `const v = ((node.metadata as any).cinatra as Block).newKey;`, `const v = (node.metadata.cinatra as { newKey: 1 }).knownKey;`],
+    ["a cast with angle brackets", `const v = (<any>node.metadata.cinatra).newKey;`, `const v = (<any>node.metadata.cinatra).knownKey;`],
     ["a cast with !", `const v = node.metadata!.cinatra!.newKey;`, `const v = node.metadata!.cinatra!.knownKey!.newKey;`],
+    ["a cast with satisfies", `const v = (node.metadata.cinatra satisfies Block).newKey;`, `const v = (node.metadata.cinatra satisfies Block).knownKey;`],
     ["a const read in a callback", `function f() { const c = node.metadata.cinatra; return ids.map((id) => c.newKey); }`, `function f() { const c = node.metadata.cinatra; return ids.map((c) => c.newKey).concat(c.knownKey); }`],
     ["a fallback with ??", `const c = node.metadata?.cinatra ?? {};\nc.newKey;`, `const c = node.metadata?.cinatra ?? {};\nc.knownKey;`],
+    ["a fallback with ||", `const v = (node.metadata.cinatra || {}).newKey;`, `const v = (node.metadata.cinatra || other).knownKey;`],
     ["a branch of ?:", `const c = ok(node) ? (node.metadata.cinatra as Block) : undefined;\nc?.newKey;`, `const c = ok(node) ? (node.metadata.cinatra as Block) : undefined;\nc?.knownKey;`],
-    ["an index by a parameter with listed texts", `function f(key: "knownKey" | "newKey") { const c = node.metadata.cinatra; return c[key]; }`, `function f(key: "knownKey") { const c = node.metadata.cinatra; return c[key]; }`],
+    ["the right side of &&", `const v = (ok && node.metadata.cinatra).newKey;`, `const v = (node.metadata.cinatra && other).newKey;`],
+    ["the rest of a destructuring", `const { knownKey, ...rest } = node.metadata.cinatra;\nrest.newKey;`, `const { newKey: skipped, ...rest } = other;\nconst { knownKey, ...more } = node.metadata.cinatra;\nmore.knownKey;\nrest.newKey;`],
+    ["an index by a parameter typed with texts", `function f(key: "knownKey" | "newKey") { return node.metadata.cinatra[key]; }`, `function f(key: "knownKey") { return node.metadata.cinatra[key]; }`],
+    ["an index by a parameter typed with texts in brackets", `function f(key: ("knownKey" | "newKey")) { return node.metadata.cinatra[key]; }`, `function f(key: ("knownKey" | "knownKey")) { return node.metadata.cinatra[key]; }`],
+    ["an index by a type of the file", `type Name = "newKey";\nconst c = node.metadata.cinatra;\nfunction f(key: Name) { return c[key]; }`, `type Name = "knownKey";\nconst c = node.metadata.cinatra;\nfunction f(key: Name) { return c[key]; }`],
+    ["a cast on a text index", `const v = node.metadata.cinatra["newKey" as keyof Block];`, `const v = node.metadata.cinatra["knownKey" as keyof Block];`],
+    ["a computed name of a destructuring", `const name = "newKey";\nconst { [name]: v } = node.metadata.cinatra;`, `const name = "knownKey";\nconst { [name]: v } = node.metadata.cinatra;`],
   ];
   it.each(FORMS)("%s that names a key fails when the key is not listed", async (_form, found) => {
     const r = await run({ [NEW]: found });
@@ -104,33 +116,28 @@ describe("a declared key core reads is on the list", () => {
     expect((await run({ [NEW]: `const a = pkg.cinatra?.newKey;\nconst b = config.cinatra.newKey;` })).text).toContain("OK");
   });
 
-  it.each([
-    ["a test of the block", `const c = node.metadata.cinatra;\nif (!c || typeof c !== "object" || c === null) stop();\nfor (const f of LEGACY) if (f in c) stop();\nif (c && c.knownKey) go();\nif (a || c) go();\nconst v = c ? 1 : 2;`],
-    ["the block handed on", `const c = node.metadata.cinatra;\nuse(c);\nnode.metadata.cinatra = c ?? {};\nconst o = { ...c };\nconst f = () => c;\nfunction g() { return c; }\ntype T = typeof c;`],
-  ])("%s reads no key and passes", async (_what, text) => {
-    expect((await run({ [NEW]: text })).text).toContain("OK");
+  it("a variable that is assigned again is not read", async () => {
+    expect((await run({ [NEW]: `let c = node.metadata.cinatra;\nc = c.knownKey;\nc.newKey;` })).text).toContain("OK");
   });
 
-  // Every other use: a key can leave the block here without being seen.
   it.each([
-    ["a destructuring", `const { knownKey } = node.metadata.cinatra;`],
-    ["a destructuring of a const", `const c = node.metadata.cinatra;\nconst { newKey } = c;`],
-    ["a destructuring assignment", `({ newKey } = node.metadata.cinatra);`],
-    ["a cast on a text index", `const v = node.metadata.cinatra["newKey" as keyof Block];`],
-    ["an index by another name", `const v = node.metadata.cinatra[name];`],
-    ["an index by a parameter of any text", `function f(key: string) { return node.metadata.cinatra[key]; }`],
-    ["a let", `let c = node.metadata.cinatra;\nc.newKey;`],
-    ["in with a text name", `const v = "newKey" in node.metadata.cinatra;`],
-    ["a fallback with ||", `const v = (node.metadata.cinatra || {}).newKey;`],
-    ["a cast with angle brackets", `const v = (<any>node.metadata.cinatra).newKey;`],
-    ["a cast with satisfies", `const v = (node.metadata.cinatra satisfies Block).newKey;`],
-    ["a for-in loop", `for (const k in node.metadata.cinatra) use(k);`],
-    ["a kept block in a list", `const all = [node.metadata.cinatra];`],
-  ])("%s of the block fails and says which form to write", async (what, text) => {
+    ["stored in a property of a new object", `const payload = { config: node.metadata.cinatra };\nsend({ ...payload }, [node.metadata.cinatra]);`],
+    ["the condition of a loop", `while (node.metadata.cinatra) { break; }\ndo { break; } while (node.metadata.cinatra);\nfor (; node.metadata.cinatra; ) { break; }`],
+    ["tested, handed on or walked", `const c = node.metadata.cinatra;\nif (!c || typeof c !== "object") stop();\nif ("newKey" in c) stop();\nfor (const k in c) use(k, c);\nfunction g() { return c satisfies Block; }`],
+  ])("the block %s reads no key and passes", async (what, text) => {
+    const r = await run({ [NEW]: text });
+    expect(r.text, `declared-key-lifecycle-gate: ${what}`).toContain("OK");
+  });
+
+  it.each([
+    ["an index of any text", `const v = node.metadata.cinatra[name];`],
+    ["a parameter of any text", `function f(key: string) { return node.metadata.cinatra[key]; }`],
+    ["a computed name of any text", `const { [name]: v } = node.metadata.cinatra;`],
+  ])("a read by %s fails and says which form to write", async (what, text) => {
     const r = await run({ [NEW]: text });
     expect(r.ok, `declared-key-lifecycle-gate: ${what}`).toBe(false);
-    expect(r.text).toContain('form this check does not read (read a key as `block.key`, `block?.key` or `block["key"]`, and keep the block itself in a `const`)');
-    expect(r.text).toContain(`  ${NEW}:`);
+    expect(r.text).toContain('a key this check cannot name (write `block.key`, `block?.key` or `block["key"]`)');
+    expect(r.text).toContain(`  ${NEW}:1: `);
   });
 });
 

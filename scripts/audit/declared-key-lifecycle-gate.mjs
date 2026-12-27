@@ -15,28 +15,27 @@
  *   tests, fixtures and declaration files.
  *   The block: `metadata.cinatra` or `<x>.metadata.cinatra`, with `.`, `?.` or
  *   `["…"]`; and, in the same file, every use of a `const` that holds it.
- *   Brackets, `as`, `!`, `??` and a branch of `?:` give the block on.
- *   A key read from it: `block.key`, `block?.key`, `block["key"]`, and
- *   `block[name]` where `name` is a parameter whose written type lists the texts
- *   (`name: "a" | "b"`). A key that is only assigned or deleted, and a method
- *   called on the block, are no read.
- *   No key is read, and no failure: a test of the block (`typeof`, `===`, `!==`,
- *   `!`, a condition, `name in block` with `name` a variable); and the whole
- *   block given to a function, returned, spread into an object or stored in a
- *   property. The check does not follow it there.
- *   EVERY OTHER USE FAILS (such as a destructuring, another index or a `let`):
- *   read a key as `block.key`, `block?.key` or `block["key"]`, and keep the
- *   block itself in a `const`.
+ *   Brackets, casts, `await`, `??`, `||`, `&&`, a branch of `?:`, a comma and
+ *   the value of an assignment give the block on.
+ *   Only a read of a key is judged:
+ *     - `block.key` and `block?.key`;
+ *     - `block[index]`: the key is each text the type of the index allows (a
+ *       literal, or a parameter or a `const` typed with texts);
+ *     - a destructuring of the block (`const { key } = block`,
+ *       `({ key } = block)`), and the same reads of its `...rest`.
+ *   A key that is only assigned or deleted, and a method called on the block,
+ *   are no read. Everything else done with the block reads no key and passes.
+ *   An index, or a computed name of a destructuring, whose type names no texts
+ *   FAILS: write `block.key`, `block?.key` or `block["key"]`.
  *   The test named beside a key: its file exists, and a `.ts` or `.tsx` file
  *   holds an `it` or `test` call of exactly that title that is not marked `skip`
  *   or `todo` on the call, nor stands in a `describe` marked so.
  *
  * NEXT STAGE. Not read, and no failure:
  *   - the block through an import, a parameter, the result of a function, a
- *     `metadata` kept under another name, a destructuring of `metadata`, and a
- *     value kept in an object's field;
- *   - a key named by an own-key test, by `in` with a variable or a loop, or in a
- *     zod schema;
+ *     `let` or a `var`, a `metadata` kept under another name, a destructuring of
+ *     `metadata`, and a value kept in an object's field;
+ *   - a key named by an own-key test, by `in`, or in a zod schema;
  *   - Python: the flow runtime (`docker/wayflow/`), and the title of a named
  *     Python test (only its file is looked for);
  *   - a test that is switched off in another way: an options object, `skipIf`,
@@ -56,8 +55,8 @@
  * A key that core reads only in a form of the next stage is on the list by hand,
  * with the remark "not read by stage 1".
  *
- * FAILS ON: a use of the block outside the forms above; a key stage 1 reads that
- * is not listed; a listed key without the
+ * FAILS ON: a read with a key the check cannot name; a key stage 1 reads that is
+ * not listed; a listed key without the
  * remark that stage 1 does not read; a named test that is not there as stated
  * above; an entry with neither a crossing nor a reason. On a pull request's run
  * the open items are compared with the base's copy
@@ -96,8 +95,8 @@ const ISSUE = "cinatra#6457";
 const ISSUE_RE = /^(?:[a-z0-9._-]+\/)?[a-z0-9._-]+#[1-9][0-9]*$/;
 const TAG = `[${GATE}]`;
 const REMARK = "not read by stage 1";
-/** Which form to write: the end of the failure for a use of the block the check does not read. */
-export const WRITE = 'read a key as `block.key`, `block?.key` or `block["key"]`, and keep the block itself in a `const`';
+/** Which form to write: the end of the failure for a read whose key the check cannot name. */
+export const WRITE = 'write `block.key`, `block?.key` or `block["key"]`';
 const TS_FILE = /^(?:src|packages\/[^/]+\/src)\/.*\.tsx?$/;
 const NOT_PRODUCT = /(?:^|\/)(?:__tests__|__fixtures__|__mocks__|__stubs__|tests?|mocks?|fixtures?)\/|\.(?:test|spec)\.[^/]+$|\.d\.ts$/;
 
@@ -123,41 +122,21 @@ function isBlock(n) {
   return a?.name === "cinatra" && (ts.isIdentifier(a.of) ? a.of.text : access(a.of)?.name) === "metadata";
 }
 
-/** The symbol a name of the file means, from a program of this one file. */
-function symbolsOf(sf) {
+/** The type checker of a program of this one file, made when first asked for. */
+function checkerOf(sf) {
   let checker;
   const host = { getSourceFile: (n) => (n === sf.fileName ? sf : undefined), fileExists: (n) => n === sf.fileName, readFile: () => undefined, writeFile: () => {}, getDefaultLibFileName: () => "lib.d.ts", getCurrentDirectory: () => "/", getCanonicalFileName: (n) => n, useCaseSensitiveFileNames: () => true, getNewLine: () => "\n" };
-  return (id) => (checker ??= ts.createProgram([sf.fileName], { noLib: true, noResolve: true, jsx: ts.JsxEmit.Preserve }, host).getTypeChecker()).getSymbolAtLocation(id);
+  return () => (checker ??= ts.createProgram([sf.fileName], { noLib: true, noResolve: true, jsx: ts.JsxEmit.Preserve }, host).getTypeChecker());
 }
 
-/** The texts a parameter's written type lists (`key: "a" | "b"`), else null. */
-function textsOf(declaration) {
-  if (!declaration || !ts.isParameter(declaration) || !declaration.type) return null;
-  const types = ts.isUnionTypeNode(declaration.type) ? declaration.type.types : [declaration.type];
-  return types.every((t) => ts.isLiteralTypeNode(t) && isLiteral(t.literal)) ? types.map((t) => t.literal.text) : null;
-}
-
-const operator = (n) => (ts.isBinaryExpression(n) ? n.operatorToken.kind : null);
-const COMPARISONS = [ts.SyntaxKind.EqualsEqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsEqualsToken, ts.SyntaxKind.EqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsToken];
-
-/** Whether an expression is only tested: no value of the block comes out. */
-function isTest(n) {
-  const p = n.parent;
-  if (ts.isTypeOfExpression(p) || ts.isIfStatement(p) || (ts.isConditionalExpression(p) && p.condition === n)) return true;
-  if (ts.isPrefixUnaryExpression(p)) return p.operator === ts.SyntaxKind.ExclamationToken;
-  if (ts.isParenthesizedExpression(p) || operator(p) === ts.SyntaxKind.BarBarToken) return isTest(p);
-  if (operator(p) === ts.SyntaxKind.AmpersandAmpersandToken) return p.left === n || isTest(p);
-  if (operator(p) === ts.SyntaxKind.InKeyword) return p.right === n && ts.isIdentifier(p.left);
-  return COMPARISONS.includes(operator(p));
-}
-
-/** Whether the whole block leaves: to a function, a `return`, an object spread or a property. */
-function isHandedOn(n) {
-  const p = n.parent;
-  if (ts.isCallExpression(p)) return p.expression !== n;
-  if (ts.isReturnStatement(p) || ts.isSpreadAssignment(p)) return true;
-  if (ts.isArrowFunction(p)) return p.body === n;
-  return operator(p) === ts.SyntaxKind.EqualsToken && p.right === n && (ts.isPropertyAccessExpression(p.left) || ts.isElementAccessExpression(p.left));
+/** Whether `p` gives the value of its operand `node` on: a read from `p` is then a read from `node`. */
+function givesOn(node, p) {
+  if (isCast(p) || ts.isAwaitExpression(p)) return true;
+  if (ts.isConditionalExpression(p)) return p.condition !== node;
+  if (!ts.isBinaryExpression(p)) return false;
+  const operator = p.operatorToken.kind;
+  if (operator === ts.SyntaxKind.QuestionQuestionToken || operator === ts.SyntaxKind.BarBarToken) return true;
+  return [ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.CommaToken, ts.SyntaxKind.EqualsToken].includes(operator) && p.right === node;
 }
 
 /** Whether an access is what an assignment or a `delete` changes, or a method that is called. */
@@ -174,44 +153,59 @@ function isNoRead(node) {
   }
 }
 
-/** The keys one TypeScript file reads from `metadata.cinatra`, and its uses of the block in another form. */
+/** The keys one TypeScript file reads from `metadata.cinatra`, and its reads with a key that cannot be named. */
 export function declaredKeys(rel, text) {
   const sf = parse(rel, text);
-  const symbolOf = symbolsOf(sf);
+  const checker = checkerOf(sf);
   const keys = new Set();
   const refused = [];
   const followed = new Set();
-  const refuse = (node) => {
-    const { line } = sf.getLineAndCharacterOfPosition(node.getStart(sf));
-    refused.push(`${rel}:${line + 1}: ${node.parent.getText(sf).replace(/\s+/g, " ").slice(0, 100)}`);
+  /** The keys an index or a computed name stands for: the texts its type allows. */
+  const readBy = (expression) => {
+    const value = plain(expression);
+    const type = isLiteral(value) ? null : checker().getTypeAtLocation(value);
+    const texts = type === null ? [value.text] : (type.isUnion() ? type.types : [type]).map((t) => (t.isStringLiteral() ? t.value : null));
+    if (texts.every((t) => t !== null)) for (const key of texts) keys.add(key);
+    else {
+      const { line } = sf.getLineAndCharacterOfPosition(expression.getStart(sf));
+      refused.push(`${rel}:${line + 1}: ${expression.parent.getText(sf).replace(/\s+/g, " ").slice(0, 100)}`);
+    }
   };
-  /** A property or an index access on the block. */
-  const read = (node) => {
-    if (isNoRead(node)) return;
-    const index = ts.isElementAccessExpression(node) ? node.argumentExpression : null;
-    const texts = index === null ? [node.name.text] : isLiteral(index) ? [index.text] : ts.isIdentifier(index) ? textsOf(symbolOf(index)?.valueDeclaration) : null;
-    if (texts) for (const key of texts) keys.add(key);
-    else refuse(node.expression);
+  /** A property name of a destructuring: written, or computed. */
+  const readName = (name) => {
+    if (ts.isComputedPropertyName(name)) readBy(name.expression);
+    else keys.add(name.text);
   };
-  /** A `const` that holds the block: every use of its name is a use of the block. */
-  const followConst = (declaration) => {
-    if (followed.has(declaration)) return;
-    followed.add(declaration);
-    const symbol = symbolOf(declaration.name);
+  /** A `const` that holds the block: each use of its name is a use of the block. */
+  const followConst = (name) => {
+    if (followed.has(name)) return;
+    followed.add(name);
+    const symbol = checker().getSymbolAtLocation(name);
     const visit = (n) => {
-      if (ts.isIdentifier(n) && n !== declaration.name && n.text === declaration.name.text && !ts.isTypeQueryNode(n.parent) && symbolOf(n) === symbol) use(n);
+      if (ts.isIdentifier(n) && n !== name && n.text === name.text && !ts.isTypeQueryNode(n.parent) && checker().getSymbolAtLocation(n) === symbol) use(n);
       ts.forEachChild(n, visit);
     };
     visit(sf);
   };
-  /** `node` gives the block: what is done with it. */
+  /** `node` gives the block: the keys read from it. Every other use of it reads no key. */
   const use = (node) => {
     const p = node.parent;
-    const givesOn = ts.isParenthesizedExpression(p) || ts.isAsExpression(p) || ts.isNonNullExpression(p) || operator(p) === ts.SyntaxKind.QuestionQuestionToken || (ts.isConditionalExpression(p) && p.condition !== node);
-    if (givesOn) use(p);
-    else if ((ts.isPropertyAccessExpression(p) || ts.isElementAccessExpression(p)) && p.expression === node) read(p);
-    else if (ts.isVariableDeclaration(p) && p.initializer === node && ts.isIdentifier(p.name) && (p.parent.flags & ts.NodeFlags.BlockScoped) === ts.NodeFlags.Const) followConst(p);
-    else if (!isNoRead(node) && !isTest(node) && !isHandedOn(node)) refuse(node);
+    if (ts.isBinaryExpression(p) && p.operatorToken.kind === ts.SyntaxKind.EqualsToken && p.right === node && ts.isObjectLiteralExpression(plain(p.left))) {
+      for (const property of plain(p.left).properties) if (property.name) readName(property.name);
+    }
+    if (givesOn(node, p)) use(p);
+    else if ((ts.isPropertyAccessExpression(p) || ts.isElementAccessExpression(p)) && p.expression === node) {
+      if (isNoRead(p)) return;
+      if (ts.isElementAccessExpression(p)) readBy(p.argumentExpression);
+      else keys.add(p.name.text);
+    } else if (ts.isVariableDeclaration(p) && p.initializer === node) {
+      if (ts.isObjectBindingPattern(p.name)) {
+        for (const element of p.name.elements) {
+          if (!element.dotDotDotToken) readName(element.propertyName ?? element.name);
+          else if (p.parent.flags & ts.NodeFlags.Const) followConst(element.name);
+        }
+      } else if (ts.isIdentifier(p.name) && (p.parent.flags & ts.NodeFlags.BlockScoped) === ts.NodeFlags.Const) followConst(p.name);
+    }
   };
   const visit = (n) => {
     if (isBlock(n)) use(n);
@@ -221,7 +215,7 @@ export function declaredKeys(rel, text) {
   return { keys, refused };
 }
 
-/** The keys stage 1 reads in core, as a Map from the key to its files; and the uses in another form. */
+/** The keys stage 1 reads in core, as a Map from the key to its files; and the reads it cannot name. */
 export function scan(root) {
   const listed = execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "src", "packages"], { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
   const files = [...new Set(listed.split("\0"))].filter((f) => TS_FILE.test(f) && !NOT_PRODUCT.test(f) && existsSync(join(root, f))).sort();
@@ -331,7 +325,7 @@ export function runCheck({ repoRoot = REPO_ROOT, env = process.env } = {}) {
     lines.push(`${TAG} FAIL: ${what}:`, ...items.map((i) => `  ${i}`));
   };
 
-  fail(`core uses metadata.cinatra in a form this check does not read (${WRITE})`, refused);
+  fail(`core reads metadata.cinatra with a key this check cannot name (${WRITE})`, refused);
   fail(
     `core reads a key a flow declares under metadata.cinatra, and ${LIST_REL} does not hold it (say which settings of a person it meets on the way to a run, each with the test that proves the setting still holds, or why it meets none)`,
     [...keys.keys()].sort().filter((k) => !list.keys.has(k)).map((k) => `+ ${k}, read in ${keys.get(k).join(", ")}`),
