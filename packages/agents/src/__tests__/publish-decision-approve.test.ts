@@ -499,7 +499,7 @@ describe("Publish (A7)", () => {
     resolveLatestWayflowGateTaskId.mockRejectedValue(new Error("redis down"));
     expect(await publishDecisionCardStateForRun(movedOn as never, who)).toMatchObject({ state: "approved" });
     resolveLatestWayflowGateTaskId.mockResolvedValue(null);
-    expect(await decidePublishDecisionCardForActor({ runId: "run-1", decisionId: "d1", answer: "approve" }, who)).toBe("not_open");
+    expect(await decidePublishDecisionCardForActor({ runId: "run-1", decisionId: "d1", answer: "approve" }, who)).toBe("reread");
     expect(decisions.decide).not.toHaveBeenCalled();
     expect(moves()).toEqual([]);
     expect(sendWayflowResume).not.toHaveBeenCalled();
@@ -1087,7 +1087,6 @@ describe("who may decide a publish (A11)", () => {
 });
 
 describe("cinatra#6074 - the Allow hands on the leg its fence started", () => {
-  // red-first-expect: expected undefined to deeply equal
   it.each([true, false])("with what its claim read of the leg before it (ended: %s)", async (previousLegEnded) => {
     claims.claimPause.mockResolvedValue({ ...CLAIMED, previousLegEnded });
     storeMock.transitionRunStatus.mockImplementation(async (...args: unknown[]) => {

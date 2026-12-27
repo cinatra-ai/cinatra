@@ -20,10 +20,12 @@ const storeMock = vi.hoisted(() => ({
 }));
 vi.mock("../store", () => storeMock);
 
-const decisions = vi.hoisted(() => ({ readLatestDecisionForRun: vi.fn() }));
+const decisions = vi.hoisted(() => ({ readLatestDecisionForRun: vi.fn(), readUnusedReleasedDecisionId: vi.fn() }));
 vi.mock("../publish-decision-store", () => decisions);
 
 const access = vi.hoisted(() => ({
+  PUBLISH_DECISION_ITEMS_NOT_SHOWN: "publish_decision_items_not_shown",
+  PUBLISH_REVIEW_NOT_APPROVED: "publish_review_not_approved",
   enforcePublishDecisionAccess: vi.fn(),
   releasedPublishAwaitsResume: vi.fn(),
   widgetReaderMayDecidePublish: vi.fn(),
@@ -131,6 +133,38 @@ describe("which card a run shows", () => {
     expect(await read()).toMatchObject({ state: "approved", deciderName: "Dana Okafor" });
     expect(names.readDeciderName).toHaveBeenCalledWith("user-b");
     expect(access.enforcePublishDecisionAccess).not.toHaveBeenCalled();
+  });
+
+  const readReleased = (status: string) => {
+    decisions.readLatestDecisionForRun.mockResolvedValue(decision({ status: "released", decidedBy: "user-b" }));
+    return publishDecisionCardStateForRun({ ...RUN, status } as unknown as Run, WHO);
+  };
+
+  it.each(["stopped", "failed"])("a %s run with an unused release marks the approved card runEnded", async (status) => {
+    decisions.readUnusedReleasedDecisionId.mockResolvedValue("d1");
+    expect(await readReleased(status)).toMatchObject({ state: "approved", runEnded: true });
+    expect(decisions.readUnusedReleasedDecisionId).toHaveBeenCalledWith(RUN.id);
+  });
+
+  // red-first-pin: a stopped run with a used release keeps the usual approved card
+  it("a stopped run with a used release keeps the usual approved card", async () => {
+    decisions.readUnusedReleasedDecisionId.mockResolvedValue(null);
+    const card = await readReleased("stopped");
+    expect(card.state).toBe("approved");
+    expect(card).not.toHaveProperty("runEnded");
+  });
+
+  // red-first-pin: a running run keeps the usual approved card without checking the release
+  it("a running run keeps the usual approved card without checking the release", async () => {
+    const card = await readReleased("running");
+    expect(card.state).toBe("approved");
+    expect(card).not.toHaveProperty("runEnded");
+    expect(decisions.readUnusedReleasedDecisionId).not.toHaveBeenCalled();
+  });
+
+  it("a fault checking the unused release draws no card", async () => {
+    decisions.readUnusedReleasedDecisionId.mockRejectedValue(new Error("read failed"));
+    expect(await readReleased("failed")).toBe(core.PUBLISH_DECISION_CARD_NONE);
   });
 
   // An Allow whose resume did not complete leaves a released decision on a run that still waits at its gate. That run is
@@ -453,7 +487,7 @@ describe("a decision's rows are the ones its template declared at the park (revi
 
 // cinatra#4758: THE CARD'S ANSWER. Allow and Do not allow take the existing decision roads (approvePublishDecision and
 // declinePublishDecision, which check run.execute then run.approveHitl and write the one guarded decision); the site
-// widget's answer takes their widget-reader twins. The card is told only: decided, no longer open, or failed.
+// widget's answer takes their widget-reader twins. The card is told to read again if Allow could not show the items or resumed nothing.
 describe("the card's answer (cinatra#4758)", () => {
   type Decide = (input: { runId: string; decisionId: string; answer: "approve" | "decline"; note?: string | null }, who: typeof WHO) => Promise<string>;
   const decideFor = (name: string): Decide => {
@@ -495,9 +529,15 @@ describe("the card's answer (cinatra#4758)", () => {
     expect(await decideFor("decidePublishDecisionCardForActor")({ runId: "run-1", decisionId: "d1", answer: "decline", note: "" }, WHO)).toBe("not_open");
     access.approvePublishDecision.mockResolvedValue({ ok: false, code: "publish_decision_not_open", currentStatus: "declined" });
     expect(await decideFor("decidePublishDecisionCardForActor")({ runId: "run-1", decisionId: "d1", answer: "approve", note: "" }, WHO)).toBe("not_open");
-    // An Allow that met a run no longer waiting at this decision (another Allow released it) resumed nothing.
-    access.approvePublishDecision.mockResolvedValue({ ok: true, resumed: false });
-    expect(await decideFor("decidePublishDecisionCardForActor")({ runId: "run-1", decisionId: "d1", answer: "approve", note: "" }, WHO)).toBe("not_open");
+  });
+
+  it.each([
+    [{ ok: false, code: "publish_decision_items_not_shown" }, "reread"],
+    [{ ok: false, code: "publish_review_not_approved" }, "failed"],
+    [{ ok: true, resumed: false }, "reread"],
+  ] as const)("Allow maps %o to %s", async (answer, outcome) => {
+    access.approvePublishDecision.mockResolvedValue(answer);
+    expect(await decideFor("decidePublishDecisionCardForActor")({ runId: "run-1", decisionId: "d1", answer: "approve" }, WHO)).toBe(outcome);
   });
 
   it("a reader who may view but not decide is refused by the road's own access check: failed, nothing else told", async () => {

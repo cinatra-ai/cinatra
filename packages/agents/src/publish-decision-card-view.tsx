@@ -62,7 +62,7 @@ import { runStatusIsTerminal } from "./run-surface-status";
 /** The re-read cadence while the host's run has not finished: the run surfaces' own tick (5 s). */
 export const PUBLISH_DECISION_CARD_POLL_MS = 5000;
 
-/** A decide door answers: the decision landed, the request was no longer open, or the send failed. */
+/** A decide door answers: the decision landed, the request closed, the card must read again, or the send failed. */
 export type PublishDecisionDecide = (input: {
   runId: string;
   /** The decision the card shows: the answer lands on that decision only. */
@@ -562,7 +562,7 @@ function settledMarker(state: PublishDecisionCardState): ReactElement | null {
   const ended = "The run ended, and nothing outside Cinatra changed.";
   const line =
     state.state === "approved"
-      ? `${by("Approved", state.deciderName)} The run goes on to the agent's own step that makes the change.`
+      ? `${by("Approved", state.deciderName)} ${state.runEnded ? ended : "The run goes on to the agent's own step that makes the change."}`
       : state.state === "declined"
         ? `${by("Declined", state.deciderName)} ${ended}${state.reason ? ` Reason: \u201c${state.reason}\u201d` : ""}`
         : `No one decided before this request expired. ${ended}`;
@@ -681,10 +681,10 @@ export function PublishDecisionCard({
       onDecision(decisionId, { sending: false }, phase);
       return;
     }
-    // A late answer is never sent again: the request is no longer open, and the reader is told so. An answer that did
-    // not land is told too: the request stays open, and the reader may answer again.
+    // A reread shows the loading card so the items mount again.
     onDecision(decisionId, { sending: false, noLongerOpen: outcome === "not_open", failed: outcome === "failed" }, phase);
     if (outcome === "decided") reload();
+    if (outcome === "reread") reload(true);
   };
   const pending = state.state === "pending";
   const restricted = pending && !state.mayDecide;

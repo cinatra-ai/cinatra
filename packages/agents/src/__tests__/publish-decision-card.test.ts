@@ -12,6 +12,7 @@ import {
   PUBLISH_ROWS_MAX,
   declaredPublishRowsFor,
   parsePublishDecisionCardState,
+  parsePublishDecisionDecideOutcome,
   publishDecisionCardRows,
   publishRowKind,
   type PublishRowDeclaration,
@@ -19,6 +20,10 @@ import {
 } from "../publish-decision-card";
 
 const COMMON = { runId: "run-1", agentName: "Launch writer", rows: [{ label: "Title", value: "Autumn launch" }] };
+
+it("accepts reread as a decide outcome", () => {
+  expect(parsePublishDecisionDecideOutcome({ outcome: "reread" })).toBe("reread");
+});
 
 describe("parsePublishDecisionCardState", () => {
   it.each<PublishDecisionCardState>([
@@ -33,6 +38,14 @@ describe("parsePublishDecisionCardState", () => {
     { state: "expired", ...COMMON },
   ])("round-trips %o", (state) => {
     expect(parsePublishDecisionCardState(JSON.parse(JSON.stringify(state)))).toEqual(state);
+  });
+
+  it("keeps runEnded on an approved card only for true", () => {
+    const card = { ...COMMON, state: "approved", deciderName: null };
+    expect(parsePublishDecisionCardState({ ...card, runEnded: true })).toEqual({ ...card, runEnded: true });
+    for (const runEnded of [false, "true", 1]) {
+      expect(parsePublishDecisionCardState({ ...card, runEnded })).toStrictEqual(card);
+    }
   });
 
   it("none is the frozen silence", () => {
