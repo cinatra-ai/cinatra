@@ -66,7 +66,7 @@
 // file and name in project-tooling-calls or the recorded script list.
 //
 // SHELL RULE (`fixed-outside-host-in-shell-script`). Read fixed outside HTTP(S)
-// addresses in scripts/**/*.sh except on comment lines.
+// addresses in scripts/**/*.sh except on comment lines. The key is file and address.
 // Both script rules share project-tooling-calls and record { file, name, issue }.
 //
 // INSTALL RULE (`install-script-text`). Compare selected manifest scripts with
@@ -933,18 +933,35 @@ function scanScripts(repoRoot, files) {
   return { findings, filesRead };
 }
 
+/**
+ * Judge one address of a shell script: `{ host }` for an outside system, `{ host: null }` for
+ * text that is no readable address, null for anything else. A variable or a pattern sign counts as "0". While the
+ * text does not parse, or its host holds a shell end sign, the part after the last end sign goes.
+ */
+function shellAddress(written) {
+  let text = written.replace(/\$(?:\{[^}]*\}?|\([^)]*\)?|\w+|.)?|%[sd]|\*/g, "0");
+  for (;;) {
+    if (!/^https?:\/\/.*[\p{L}\p{N}]/iu.test(text)) return null;
+    if (URL.canParse(text) && !/[&;(),}]/.test(new URL(text).hostname)) {
+      const host = outsideHostOf(text);
+      return host && { host };
+    }
+    const end = Math.max(...[..."&;|<>(),}"].map(sign => text.lastIndexOf(sign)));
+    if (end < 0) return { host: null };
+    text = text.slice(0, end);
+  }
+}
+
 function scanShell(repoRoot, files) {
   const findings = [];
-  const address = /(https?:\/\/)(?:[^\s"'`/,?#@]*@)?((?:(?!https?:\/\/)[a-z0-9._~:/?#@+=-])+)/gi;
   for (const file of files) {
     const lines = readFileSync(join(repoRoot, file), "utf8").split("\n");
     for (const [i, line] of lines.entries()) {
       if (/^[ \t]*#/.test(line)) continue;
-      for (const match of line.matchAll(address)) {
-        const name = match[1] + match[2];
-        const next = line[match.index + match[0].length];
-        const host = outsideHostOf(name, !(name.endsWith(".") && /[$`%]/.test(next ?? "")));
-        if (host) findings.push({ file, name, host, line: i + 1 });
+      for (const { index } of line.matchAll(/https?:\/\//gi)) {
+        const name = line.slice(index).match(/^[^\s"'`]+/)[0];
+        const found = shellAddress(name);
+        if (found) findings.push({ file, name, host: found.host, line: i + 1 });
       }
     }
   }
@@ -971,7 +988,7 @@ function readInstallScripts(repoRoot) {
   return out;
 }
 
-const scriptLine = f => `${f.file}:${f.line} ${f.name} (host ${f.host})`;
+const scriptLine = f => `${f.file}:${f.line} ${f.name} (${f.host ? `host ${f.host}` : "cannot be read as an address"})`;
 
 function judgeScripts(findings, entries, allowed) {
   const recorded = new Set(entries.map(scriptKey));

@@ -7,7 +7,7 @@
 // The base guard of the recorded list has its own suite:
 // core-outside-system-gate-base.test.mjs.
 
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -551,26 +551,44 @@ describe(SHELL_RULE, () => {
   const scan = (source, options) => check(coreTree({ code: { [file]: source }, ...options }));
 
   const name = "https://api.example.com";
+  // One row for each row of the scope table in core-outside-system-gate.md.
   it.each([
-    [`curl ${name}`, "curl http://127.0.0.1& "],
-    [`git clone ${name}`, "git clone http://host.docker.internal:3000"],
-    [`echo "${name}"`, "echo http://stub.invalid/"],
-    [`URL=${name}`, "URL=http://localhost:3000"],
-    ["${URL:-https://api.example.com}", "${URL:-http://127.0.0.1}"],
-    [`cat <<EOF\n${name}\nEOF`, `# ${name}`],
-    [`echo ok # ${name}`, ` \t# ${name}`],
-    ["https://x:${TOKEN}@api.example.com/a", "https://api.v1.${DOMAIN}", [name + "/a"]],
-    ["https://api.example.com${SUFFIX}", "http://192.168.${N}"],
-    [`http://localhost:3000,${name}`, "https://api.v1.`domain`"],
-    [`${name} HTTP://api.example.com/b`, "http://[::1]", [name, "HTTP://api.example.com/b"]],
-    [`printf "${name}%s" "$1"`, 'printf "https://api.v1.%s" "$1"'],
-    [`http://localhost:3000/?next=${name}`, "http://localhost:3000/?next=/a"],
-  ])("refuses %s and accepts %s", (source, accepted, names = [name]) => {
+    ["any command", `git clone ${name}`, [name]],
+    ["a text", `echo "see ${name} for help"`, [name]],
+    ["a here-document", `cat <<EOF\n${name}\nEOF`, [name], 2],
+    ["a default", "curl ${URL:-https://api.example.com/a}", [name + "/a}"]],
+    ["after a command and #", `echo ok # ${name}`, [name]],
+    ["upper case", "curl HTTP://api.example.com/b", ["HTTP://api.example.com/b"]],
+    ["a user part", "curl https://x:${TOKEN}@api.example.com/a", ["https://x:${TOKEN}@api.example.com/a"]],
+    ["a comma in the password", "curl 'https://x:a,b@api.example.com/a'", ["https://x:a,b@api.example.com/a"]],
+    ["a letter outside ASCII", "curl https://örtlich.example.com/a", ["https://örtlich.example.com/a"], 1, "xn--rtlich-vxa.example.com"],
+    ["a variable after the host", "curl https://api.example.com/${ID}", ["https://api.example.com/${ID}"]],
+    ["only & differs", `curl "${name}/?a=1&b=1"; curl "${name}/?a=1&b=2"`, [name + "/?a=1&b=1", name + "/?a=1&b=2"]],
+    ["a pattern", "case $X in https://*.example.com/*) ;; esac", ["https://*.example.com/*)"], 1, "0.example.com"],
+    ["a list", `X=http://localhost:3000,${name}`, [name]],
+    ["not readable", 'curl "https://api.example.com:port/a"', [name + ":port/a"], 1, null],
+  ])("reports %s", (_row, source, names, line = 1, found = host) => {
     const r = scan(source);
     expect(failText(r)).toContain(failed(SHELL_RULE));
-    const line = source.includes("\n") ? 2 : 1;
-    expect(r.shellFindings).toEqual(names.map(name => ({ file, name, host, line })));
-    expect(scan(accepted).ok).toBe(true);
+    expect(r.shellFindings).toEqual(names.map(name => ({ file, name, host: found, line })));
+    expect(failText(r)).toContain(found ? `(host ${found})` : "(cannot be read as an address)");
+  });
+
+  it("takes a recorded address for that address only", () => {
+    const r = scan(`curl "${name}/?a=1&b=1"; curl "${name}/?a=1&b=2"`,
+      { recordedShell: [{ file, name: name + "/?a=1&b=1", issue: "cinatra#1" }] });
+    expect(failText(r)).toContain(name + "/?a=1&b=2");
+  });
+
+  it.each([
+    `# ${name}`, ` \t# ${name}`, "curl http://127.0.0.1:${PORT:-3000}/health", "curl http://127.0.0.1& ", "curl http://127.0.0.1&&echo ok",
+    "X=$(curl http://localhost:3000)", 'X="${URL:-http://localhost:8080}"', "curl http://$(hostname -i):3000/", "curl http://${HOST}:3000",
+    "printf 'http://%s:%s/a' a 1", 'echo "http://localhost:3000, then http://<host>:3000"', "echo http://stub.invalid/",
+    "git clone http://host.docker.internal:3000", "curl http://[::1]:80", "echo ${X#https://}", "sed 's|^https://||'", 'case $X in "http://"*) ;; esac',
+    "case $X in http://localhost*|http://127.0.0.1*) ;; esac",
+  ])("accepts %s", source => {
+    const r = scan(source);
+    expect(r.ok, failText(r)).toBe(true);
   });
 
   const entry = { file, name, issue: "cinatra#1" };
@@ -698,14 +716,9 @@ describe("the real tree", () => {
       expect(r.counts.pathRecordedEntries).toBe(0);
       expect(r.counts.pathFindings).toBe(0);
       expect(r.counts.scriptRecordedEntries).toBeLessThanOrEqual(r.counts.scriptFindings);
-      const file = "scripts/wordpress-entrypoint.sh";
-      expect(r.counts).toMatchObject({ shellFindings: 4, shellRecordedEntries: 4 });
-      expect(r.shellFindings).toEqual([
-        { file: "scripts/ci/works-after/graphiti.sh", name: "https://api.openai.com/", host: "api.openai.com", line: 374 },
-        { file, name: "https://github.com/WordPress/mcp-adapter/releases/download/v", host: "github.com", line: 44 },
-        { file, name: "https://downloads.wordpress.org/plugin/enable-abilities-for-mcp.", host: "downloads.wordpress.org", line: 49 },
-        { file, name: "https://github.com/wp-cli/wp-cli/releases/download/v", host: "github.com", line: 53 },
-      ]);
+      const recorded = JSON.parse(readFileSync(join(REPO_ROOT, RECORDED_REL), "utf8"))[SHELL_RULE];
+      const places = list => list.map(({ file, name }) => `${file} ${name}`).sort();
+      expect(places(r.shellFindings)).toEqual(places(recorded));
       expect(r.counts.installScriptsRecorded).toBe(r.counts.installScriptsRead);
       expect(r.counts.hostFilesRead).toBeGreaterThan(0);
     },

@@ -286,20 +286,34 @@ Everything outside the listed forms is a next stage for the script rule.
 
 ## Shell scripts
 
-The rule reads every line of the `.sh` files under `scripts/` except a line that starts with `#` after its indentation.
-Every `http://` or `https://` address there whose host is written out and is an outside system is a finding, whatever command or text it stands in.
+`fixed-outside-host-in-shell-script` reads every line of the `.sh` files under `scripts/` except a line that starts with `#` after its indentation.
+Every `http://` or `https://` address there that names an outside system is a finding, whatever command or text it stands in.
+The file list is that of the script rule. The reserved endings `.localhost`, `.invalid` and `.internal` are left out for every rule.
 
-The reserved endings `.localhost`, `.invalid` and `.internal` are left out for every rule.
-The file list is that of the script rule. The key is the file and the address as written, without a user part and up to the first variable.
+An address starts at `http://` or `https://` and ends at the next whitespace, quote or backtick. `new URL()` reads it, with "0" in the place of a variable or a `*`. Text after a shell end sign that does not belong to the address is left out. An address that cannot be read is a finding too, with its own message.
 
-| File | Address | Issue |
-| --- | --- | --- |
-| `scripts/wordpress-entrypoint.sh` | `https://github.com/WordPress/mcp-adapter/releases/download/v` | cinatra#5374 |
-| `scripts/wordpress-entrypoint.sh` | `https://downloads.wordpress.org/plugin/enable-abilities-for-mcp.` | cinatra#5374 |
-| `scripts/wordpress-entrypoint.sh` | `https://github.com/wp-cli/wp-cli/releases/download/v` | cinatra#5374 |
-| `scripts/ci/works-after/graphiti.sh` | `https://api.openai.com/` | cinatra#5114 |
+| Read | Example |
+|---|---|
+| An address in any command | `git clone https://api.example.com` |
+| in a text for a person | `echo "see https://api.example.com for help"` |
+| in a here-document | a line with `https://api.example.com` |
+| in a default | `${URL:-https://api.example.com/a}` |
+| after a command and a `#` | `echo ok # https://api.example.com` |
+| with a scheme in upper case | `HTTP://api.example.com/b` |
+| with a user part | `https://x:${TOKEN}@api.example.com/a` |
+| with a comma in the password | `'https://x:a,b@api.example.com/a'` |
+| with a letter outside ASCII in the host | `https://örtlich.example.com/a` |
+| with a variable after the host | `https://api.example.com/${ID}` |
+| that differs from another one only after `&` | `"https://api.example.com/?a=1&b=2"` |
+| in a pattern | `https://*.example.com/*)` |
+| in a list | `X=http://localhost:3000,https://api.example.com` |
+| that `new URL()` cannot read | `https://api.example.com:port/a` |
 
-Next stage: shell files outside `scripts/`, and addresses in another form than `http://` or `https://`.
+Not read: a comment line, an address put together from parts or with its host in a variable, other schemes, and shell files outside `scripts/`.
+
+The key is the file and the address exactly as written. Four addresses are recorded:
+three downloads in `scripts/wordpress-entrypoint.sh` (cinatra#5374) and a model
+provider in `scripts/ci/works-after/graphiti.sh` (cinatra#5114).
 
 ## Install scripts (`install-script-text`)
 
