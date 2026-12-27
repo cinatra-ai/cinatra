@@ -3840,7 +3840,7 @@ export async function PermissionsScreen({
   );
 
   // -------------------------------------------------------------------------
-  // Resolve coOwners. Read run_co_owners then enrich with
+  // Resolve coOwners. Read run co-owners then enrich with
   // Better Auth user display info via a single inArray batch.
   // -------------------------------------------------------------------------
   const coOwnerRows = await readRunCoOwners(run.id);

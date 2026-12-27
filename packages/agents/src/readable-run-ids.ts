@@ -9,7 +9,7 @@ import { deserializeRun, parseAuthPolicySafe } from "./agent-run-serde";
 import { enforceRunAccess, type ActorRoleHints } from "./auth-policy";
 import { db } from "./db";
 import { withRunAccess } from "./run-access";
-import { agentRuns, agentTemplates, runCoOwners } from "./schema";
+import { agentRuns, agentTemplates, extensionCoOwners } from "./schema";
 import { runListWhere, type AgentRunRecord, type ReadAgentRunsOptions } from "./store";
 
 /** Who asks for a list of runs, and for what. */
@@ -52,7 +52,9 @@ export async function readReadableRuns(
     .orderBy(desc(agentRuns.createdAt), desc(agentRuns.id));
   const userId = actor.userId;
   const shared = userId
-    ? await db.select({ runId: runCoOwners.runId }).from(runCoOwners).where(eq(runCoOwners.userId, userId))
+    ? await db.select({ runId: extensionCoOwners.resourceId })
+        .from(extensionCoOwners)
+        .where(and(eq(extensionCoOwners.resourceKind, "agent_run"), eq(extensionCoOwners.userId, userId)))
     : [];
   const coOwned = new Set(shared.map(({ runId }) => runId));
   // Else the access decision asks for this role again for every run.
@@ -89,10 +91,14 @@ export async function readReadableRuns(
   const ids = readable.slice(page.offset, page.offset + limit);
   const rows = ids.length > 0
     ? await db
-        .select({ run: agentRuns, agentAuthPolicy: agentTemplates.agentAuthPolicy, coOwner: runCoOwners.userId })
+        .select({ run: agentRuns, agentAuthPolicy: agentTemplates.agentAuthPolicy, coOwner: extensionCoOwners.userId })
         .from(agentRuns)
         .leftJoin(agentTemplates, eq(agentRuns.templateId, agentTemplates.id))
-        .leftJoin(runCoOwners, and(eq(runCoOwners.runId, agentRuns.id), eq(runCoOwners.userId, userId ?? "")))
+        .leftJoin(extensionCoOwners, and(
+          eq(extensionCoOwners.resourceKind, "agent_run"),
+          eq(extensionCoOwners.resourceId, agentRuns.id),
+          eq(extensionCoOwners.userId, userId ?? ""),
+        ))
         .where(and(runListWhere(filter), inArray(agentRuns.id, ids)))
     : [];
   const byId = new Map<string, AgentRunRecord>();

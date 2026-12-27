@@ -1,22 +1,12 @@
 import "server-only";
 
-// ---------------------------------------------------------------------------
-// The run_co_owners DAO — a self-contained vertical slice lifted out of
-// `store.ts` (cinatra#2569).
-//
-// Nothing about it is new: the functions are moved verbatim and `./store`
-// re-exports them, so every existing caller is byte-unchanged. It moved because
-// store.ts is a baselined file-size-ratchet bottleneck sitting exactly at its
-// ceiling, and the ratchet's remedy for a file at its ceiling is precisely this
-// — extract a vertical slice, then lower the ceiling. This DAO is the cleanest
-// one available: five functions over one table, no org-write registry entry, no
-// coupling to the rest of the module.
-// ---------------------------------------------------------------------------
+// Extracted from store.ts to keep it within its size limit (cinatra#2569).
+// The store re-exports these helpers. Run grants live in extension_co_owners.
 
 import { and, asc, eq } from "drizzle-orm";
 
 import { db } from "./db";
-import { agentRuns, runCoOwners } from "./schema";
+import { agentRuns, extensionCoOwners } from "./schema";
 
 export type RunCoOwnerRecord = {
   runId: string;
@@ -27,10 +17,15 @@ export type RunCoOwnerRecord = {
 
 export async function readRunCoOwners(runId: string): Promise<RunCoOwnerRecord[]> {
   const rows = await db
-    .select()
-    .from(runCoOwners)
-    .where(eq(runCoOwners.runId, runId))
-    .orderBy(asc(runCoOwners.grantedAt));
+    .select({
+      runId: extensionCoOwners.resourceId,
+      userId: extensionCoOwners.userId,
+      grantedBy: extensionCoOwners.grantedBy,
+      grantedAt: extensionCoOwners.grantedAt,
+    })
+    .from(extensionCoOwners)
+    .where(and(eq(extensionCoOwners.resourceKind, "agent_run"), eq(extensionCoOwners.resourceId, runId)))
+    .orderBy(asc(extensionCoOwners.grantedAt));
   return rows;
 }
 
@@ -55,26 +50,6 @@ export async function resolveRunCoOwnerUserIds(runId: string): Promise<string[]>
     }
   }
   return out;
-}
-
-export async function addRunCoOwner(
-  runId: string,
-  userId: string,
-  grantedBy: string,
-): Promise<void> {
-  await db
-    .insert(runCoOwners)
-    .values({ runId, userId, grantedBy })
-    .onConflictDoNothing();
-}
-
-export async function removeRunCoOwner(
-  runId: string,
-  userId: string,
-): Promise<void> {
-  await db
-    .delete(runCoOwners)
-    .where(and(eq(runCoOwners.runId, runId), eq(runCoOwners.userId, userId)));
 }
 
 /**

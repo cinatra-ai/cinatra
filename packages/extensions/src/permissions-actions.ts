@@ -261,6 +261,29 @@ async function assertAgentRunPolicyContainedByTemplate(
   return policyContainedBy(policy, parentPolicy, lookups);
 }
 
+async function coOwnerWriteFailed(
+  action: string,
+  kind: ExtensionKind,
+  id: string,
+  cause: unknown,
+  matches: () => Promise<boolean>,
+): Promise<ExtensionPermissionsResult> {
+  if (kind !== "agent_run" && kind !== "agent_template") throw cause;
+  console.error(
+    "[extensions/permissions-actions] %s failed for kind=%s id=%s",
+    action, kind, id, cause instanceof Error ? cause.message : String(cause),
+  );
+  try {
+    return await matches() ? { ok: true } : { ok: false, error: "access_not_saved" };
+  } catch (error) {
+    console.error(
+      "[extensions/permissions-actions] %s read-back failed for kind=%s id=%s",
+      action, kind, id, error instanceof Error ? error.message : String(error),
+    );
+    return { ok: false, error: "access_outcome_unknown" };
+  }
+}
+
 function revalidateForKind(kind: ExtensionKind): void {
   for (const path of KIND_REVALIDATE_PATHS[kind] ?? []) {
     try {
@@ -735,7 +758,16 @@ export async function addExtensionCoOwner(
     }
   }
 
-  await addExtensionCoOwnerStore(kind, resourceId, targetUserId, userId);
+  try {
+    if ((await addExtensionCoOwnerStore(kind, resourceId, targetUserId, userId)) === false) {
+      return { ok: false, error: "not_found" };
+    }
+  } catch (err) {
+    const result = await coOwnerWriteFailed("addExtensionCoOwner", kind, resourceId, err, async () =>
+      (await readExtensionCoOwners(kind, resourceId, true)).some((row) => row.userId === targetUserId),
+    );
+    if (!result.ok) return result;
+  }
 
   // Mirror to the kind-specific co-owner projection.
   try {
@@ -772,7 +804,14 @@ export async function removeExtensionCoOwner(
     return { ok: false, error: editDeniedError(kind) };
   }
 
-  await removeExtensionCoOwnerStore(kind, resourceId, targetUserId);
+  try {
+    await removeExtensionCoOwnerStore(kind, resourceId, targetUserId);
+  } catch (err) {
+    const result = await coOwnerWriteFailed("removeExtensionCoOwner", kind, resourceId, err, async () =>
+      !(await readExtensionCoOwners(kind, resourceId, true)).some((row) => row.userId === targetUserId),
+    );
+    if (!result.ok) return result;
+  }
 
   // Mirror to the kind-specific co-owner projection.
   try {

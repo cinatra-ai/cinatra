@@ -204,7 +204,7 @@ export type ExtensionKindHooks = {
    * Compatibility dual-write hooks. Fires AFTER a successful polymorphic
    * co-owner insert / delete. Mirrors the change into the kind's legacy
    * co-owner table so existing readers that still query the legacy table per
-   * kind stay in sync.
+   * kind stay in sync. Runs use only the shared table.
    *
    * Must not throw — the polymorphic write has already succeeded; failures
    * here are logged via console.warn. Edit-flow actions
@@ -249,7 +249,6 @@ export type ExtensionKindHooks = {
 
 async function agentRunHooks(): Promise<ExtensionKindHooks> {
   const { readAgentRunById, updateAgentRunAuthPolicy } = await import("@cinatra-ai/agents/store");
-  const { syncLegacyCoOwnersFromCanonical } = await import("./permissions-store");
   return {
     resourceExists: async (id) => {
       const run = await readAgentRunById(id);
@@ -274,24 +273,6 @@ async function agentRunHooks(): Promise<ExtensionKindHooks> {
     // until they migrate to the polymorphic table.
     afterPolicyWrite: async (id, policy) => {
       await updateAgentRunAuthPolicy(id, policy);
-    },
-    // Snapshot-sync from canonical instead of mirroring per event.
-    // This eliminates the add/remove reorder race.
-    afterCoOwnerAdd: async (id) => {
-      await syncLegacyCoOwnersFromCanonical({
-        resourceKind: "agent_run",
-        resourceId: id,
-        legacyTable: "run_co_owners",
-        legacyIdColumn: "run_id",
-      });
-    },
-    afterCoOwnerRemove: async (id) => {
-      await syncLegacyCoOwnersFromCanonical({
-        resourceKind: "agent_run",
-        resourceId: id,
-        legacyTable: "run_co_owners",
-        legacyIdColumn: "run_id",
-      });
     },
     selfRemoveRedirect: "/agents",
   };

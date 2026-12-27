@@ -46,6 +46,7 @@ export type ExtensionAccessPolicyRow = {
 export async function readExtensionCoOwners(
   resourceKind: ExtensionKind,
   resourceId: string,
+  strict = false,
 ): Promise<ExtensionCoOwnerRow[]> {
   const connectionString = getPostgresConnectionString();
   const schema = postgresSchema;
@@ -68,6 +69,7 @@ export async function readExtensionCoOwners(
     granted_by: string;
     granted_at: string | Date;
   };
+  if (strict && !result?.rows) throw new Error("Missing co-owner query result");
   const rows = (result?.rows ?? []) as Row[];
   return rows.map((r) => ({
     resourceKind: r.resource_kind as ExtensionKind,
@@ -341,21 +343,34 @@ export async function addExtensionCoOwner(
   resourceId: string,
   userId: string,
   grantedBy: string,
-): Promise<void> {
+): Promise<boolean> {
   const connectionString = getPostgresConnectionString();
-  const schema = postgresSchema;
-  runPostgresQueriesSync({
+  const schema = `"${postgresSchema.replaceAll('"', '""')}"`;
+  // For add and remove, losing the connection after a timeout rolls back
+  // a waiting write, so it cannot change the list after read-back.
+  const [result] = runPostgresQueriesSync({
     connectionString,
+    transaction: true,
     queries: [
       {
-        text: `INSERT INTO "${schema.replaceAll('"', '""')}"."extension_co_owners"
-                 (resource_kind, resource_id, user_id, granted_by)
-               VALUES ($1, $2, $3, $4)
-               ON CONFLICT (resource_kind, resource_id, user_id) DO NOTHING`,
+        text: resourceKind === "agent_run"
+          ? `WITH run AS (
+               SELECT id FROM ${schema}."agent_runs" WHERE id = $2::text FOR KEY SHARE
+             ), added AS (
+               INSERT INTO ${schema}."extension_co_owners" (resource_kind, resource_id, user_id, granted_by)
+               SELECT $1::text, run.id, $3::text, $4::text FROM run
+               ON CONFLICT (resource_kind, resource_id, user_id) DO NOTHING
+             )
+             SELECT id FROM run`
+          : `INSERT INTO ${schema}."extension_co_owners"
+               (resource_kind, resource_id, user_id, granted_by)
+             VALUES ($1, $2, $3, $4)
+             ON CONFLICT (resource_kind, resource_id, user_id) DO NOTHING`,
         values: [resourceKind, resourceId, userId, grantedBy],
       },
     ],
   });
+  return resourceKind !== "agent_run" || result.rows.length > 0;
 }
 
 export async function removeExtensionCoOwner(
@@ -367,6 +382,7 @@ export async function removeExtensionCoOwner(
   const schema = postgresSchema;
   runPostgresQueriesSync({
     connectionString,
+    transaction: true,
     queries: [
       {
         text: `DELETE FROM "${schema.replaceAll('"', '""')}"."extension_co_owners"
@@ -401,8 +417,8 @@ export async function removeExtensionCoOwner(
 export async function syncLegacyCoOwnersFromCanonical(args: {
   resourceKind: ExtensionKind;
   resourceId: string;
-  legacyTable: "run_co_owners" | "skill_co_owners" | "skill_package_co_owners";
-  legacyIdColumn: "run_id" | "skill_id" | "package_id";
+  legacyTable: "skill_co_owners" | "skill_package_co_owners";
+  legacyIdColumn: "skill_id" | "package_id";
 }): Promise<void> {
   const { resourceKind, resourceId, legacyTable, legacyIdColumn } = args;
   const connectionString = getPostgresConnectionString();
