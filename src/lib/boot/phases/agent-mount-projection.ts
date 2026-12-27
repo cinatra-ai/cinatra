@@ -140,11 +140,7 @@ export function agentMountProjectionPhases(): BootPhase[] {
                   );
                 }
               };
-              await withInstallLock(packageName, project).catch((err) => {
-                // Without the lock nobody can install either, and this step writes no installation record.
-                if (err?.code === "EXTENSION_DATABASE_SESSION_UNAVAILABLE") return project();
-                throw err;
-              });
+              await withInstallLock(packageName, project);
             } finally {
               await rm(staging, { recursive: true, force: true }).catch(() => undefined);
             }

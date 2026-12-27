@@ -1,4 +1,5 @@
 import "server-only";
+import { assertExtensionLifecycleLockHeld } from "@cinatra-ai/agents/extension-lifecycle-database-lock";
 
 // Host-side application of EXTENSION migrations through the SHARED
 // node-pg-migrate runner (#118; engine decision #115).
@@ -334,6 +335,7 @@ export async function applyExtensionMigrationsFromStore(
   if (!preflight) return { applied: [] };
 
   const run = deps.run ?? runExtensionMigrationsUnderRole;
+  await assertExtensionLifecycleLockHeld();
   const result = await run({
     connectionString,
     schemaName,
@@ -1004,6 +1006,7 @@ export async function ensureExtensionDatabaseObjects(input: {
   if ((roleRow.rowCount ?? 0) === 0) {
     // NOLOGIN: this role is only ever assumed with SET ROLE by the host; it is
     // not a credential anybody connects with, and there is nothing to leak.
+    await assertExtensionLifecycleLockHeld();
     await client.query(`CREATE ROLE ${q(plan.roleName)} NOLOGIN NOINHERIT`);
     log(`[ext-tables] created the database role ${plan.roleName} for ${plan.packageName}`);
   }
@@ -1013,15 +1016,19 @@ export async function ensureExtensionDatabaseObjects(input: {
   // activation before any privilege is withdrawn.
   const declared = { schemaName, packageName: plan.packageName, tables: plan.tables };
   for (const sql of buildDeclaredTableQueries(declared)) {
+    await assertExtensionLifecycleLockHeld();
     await client.query(sql);
   }
   for (const sql of await planRunKeyQueries({ client, schemaName, plan })) {
+    await assertExtensionLifecycleLockHeld();
     await client.query(sql);
   }
   for (const sql of buildExtensionRoleQueries({ schemaName, roleName: plan.roleName })) {
+    await assertExtensionLifecycleLockHeld();
     await client.query(sql);
   }
   for (const sql of buildDeclaredTableGrantQueries({ ...declared, roleName: plan.roleName })) {
+    await assertExtensionLifecycleLockHeld();
     await client.query(sql);
   }
 

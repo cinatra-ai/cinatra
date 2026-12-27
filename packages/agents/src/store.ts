@@ -1,3 +1,4 @@
+import { assertExtensionLifecycleLockHeld } from "./extension-lifecycle-database-lock";
 import { eq, ne, desc, max, asc, and, or, ilike, sql, inArray, isNull, isNotNull, type SQL } from "drizzle-orm";
 import type { PublishRowsMap } from "./publish-decision-card";
 import type { AgentIOSpec } from "@cinatra-ai/objects";
@@ -523,6 +524,7 @@ async function _createAgentTemplateImpl(
 ): Promise<AgentTemplateRecord> {
   // cinatra#2485 C — stamp a determinate install scope at WRITE time (see
   // `withDeterminateInstallScope`); the read path stays fail-closed.
+  await assertExtensionLifecycleLockHeld();
   const [row] = await db
     .insert(agentTemplates)
     .values(serializeTemplate(withDeterminateInstallScope(input)))
@@ -531,6 +533,7 @@ async function _createAgentTemplateImpl(
 
   // shadow-write the newly created agent template.
   // Dates must be ISO-serialised for JSONB (Drizzle returns Date instances).
+  await assertExtensionLifecycleLockHeld();
   shadowUpsertObject({
     id: record.id,
     type: AGENT_TEMPLATE_TYPE_ID,
@@ -760,6 +763,7 @@ async function _updateAgentTemplateImpl(
   // re-upsert the mutated agent template. Deliberately AFTER the transaction
   // commits (cinatra#2616): mirroring inside it would publish a state a
   // refusal then rolls back.
+  await assertExtensionLifecycleLockHeld();
   shadowUpsertObject({
     id: record.id,
     type: AGENT_TEMPLATE_TYPE_ID,
@@ -956,6 +960,7 @@ export async function _runAgentTemplateUpdate(
         // the claim on THIS write, a foreign row's owner tuple would already
         // have been rewritten (and its owner-move trigger already fired) by the
         // time the main update below refused.
+        await assertExtensionLifecycleLockHeld();
         const gated = await exec
           .update(agentTemplates)
           .set({ ownerLevel: nextLevel, ownerId: nextId, updatedAt: new Date() })
@@ -1013,6 +1018,7 @@ export async function _runAgentTemplateUpdate(
     ...(patch.status === "published" ? [ne(agentTemplates.agentKind, "assistant")] : []),
     ...(claimPredicate ? [claimPredicate] : []),
   ) as SQL<unknown>;
+  await assertExtensionLifecycleLockHeld();
   const [row] = await exec
     .update(agentTemplates)
     .set(updates)
@@ -1076,11 +1082,15 @@ export async function deleteAgentTemplate(id: string): Promise<boolean> {
   // template delete is REFUSED by another RESTRICT FK (agent_runs etc. — the
   // in-use protections, which stay intact), the version rows survive with it.
   const result = await db.transaction(async (tx) => {
+    await assertExtensionLifecycleLockHeld();
     await tx.delete(agentVersions).where(eq(agentVersions.templateId, id));
     return tx.delete(agentTemplates).where(eq(agentTemplates.id, id));
   });
   const deleted = (result.rowCount ?? 0) > 0;
-  if (deleted) shadowDeleteObject(id);
+  if (deleted) {
+    await assertExtensionLifecycleLockHeld();
+    shadowDeleteObject(id);
+  }
   return deleted;
 }
 
@@ -1469,6 +1479,7 @@ export async function createAgentVersion(
 
   const nextVersion = (maxResult?.maxVersion ?? 0) + 1;
 
+  await assertExtensionLifecycleLockHeld();
   const [row] = await db
     .insert(agentVersions)
     .values({
@@ -3919,6 +3930,7 @@ export async function purgeAgentTemplateAtomic(
 
     // Polymorphic cleanup for the agent_runs we're about to drop + the
     // agent_template itself (no FK can span kind-specific resource tables).
+    await assertExtensionLifecycleLockHeld();
     for (const polyTable of ["extension_co_owners", "extension_access_policy"]) {
       await tx.execute(
         sql.raw(
@@ -3992,6 +4004,7 @@ export async function purgeAgentTemplateAtomic(
   // cleanup so the objects shadow table does not point at a purged template.
   // pointing at a purged template). Post-commit, like deleteAgentTemplate.
   if (result.deleted && result.snapshot) {
+    await assertExtensionLifecycleLockHeld();
     shadowDeleteObject(result.snapshot.id);
   }
   return result;

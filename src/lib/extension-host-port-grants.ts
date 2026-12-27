@@ -8,6 +8,7 @@
 // All reads fail closed: approved_ports are returned ONLY for a row whose
 // status is `approved`; any other status (or no row) yields [].
 import "server-only";
+import { assertExtensionLifecycleLockHeld } from "@cinatra-ai/agents/extension-lifecycle-database-lock";
 
 import { createHash } from "node:crypto";
 
@@ -246,6 +247,7 @@ export async function recordRequestedGrant(
     const { clause, value } = orgClause(input.orgId, 3);
     const values: unknown[] = [hash, input.packageName];
     if (value !== null) values.push(value);
+    await assertExtensionLifecycleLockHeld();
     const rows = await query<GrantRow>(
       `UPDATE ${table}
          SET requested_ports_hash = $1,
@@ -261,6 +263,7 @@ export async function recordRequestedGrant(
     return rowToGrant(rows[0]);
   }
 
+  await assertExtensionLifecycleLockHeld();
   const rows = await query<GrantRow>(
     `INSERT INTO ${table} (package_name, org_id, approved_ports, requested_ports_hash, status)
      VALUES ($1, $2, '[]'::jsonb, $3, 'pending')
@@ -331,6 +334,7 @@ export async function approveGrant(
   const { clause, value } = orgClause(input.orgId, 4);
   const values: unknown[] = [JSON.stringify(approved), input.approvedBy, input.packageName];
   if (value !== null) values.push(value);
+  await assertExtensionLifecycleLockHeld();
   const rows = await query<GrantRow>(
     `UPDATE ${table}
        SET status = 'approved',
@@ -360,6 +364,7 @@ export async function revokeGrant(
   const { clause, value } = orgClause(input.orgId, 2);
   const values: unknown[] = [input.packageName];
   if (value !== null) values.push(value);
+  await assertExtensionLifecycleLockHeld();
   const rows = await query<GrantRow>(
     `UPDATE ${table}
        SET status = 'revoked',
@@ -523,6 +528,7 @@ export async function restoreGrant(
     const { clause, value } = orgClause(input.orgId, 5);
     const values: unknown[] = [input.status, approved, input.requestedPortsHash, input.approvedBy, input.packageName];
     if (value !== null) values.push(value);
+    await assertExtensionLifecycleLockHeld();
     const rows = await query<GrantRow>(
       `UPDATE ${table}
          SET status = $1,
@@ -537,6 +543,7 @@ export async function restoreGrant(
     if (!rows[0]) throw new Error("extension_host_port_grant restore update returned no row");
     return rowToGrant(rows[0]);
   }
+  await assertExtensionLifecycleLockHeld();
   const rows = await query<GrantRow>(
     `INSERT INTO ${table} (package_name, org_id, approved_ports, requested_ports_hash, status, approved_by)
      VALUES ($1, $2, $3::jsonb, $4, $5, $6)

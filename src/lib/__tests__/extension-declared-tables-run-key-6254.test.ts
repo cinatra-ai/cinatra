@@ -10,7 +10,7 @@
  */
 import { createHash } from "node:crypto";
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   ensureExtensionDatabaseObjects,
@@ -25,6 +25,7 @@ type RunKey = { name: string; column_name: string; cascades: boolean };
 
 /** Activate one declared table and return every statement the host issued. */
 async function activate(input: {
+  issued?: string[];
   runColumn?: string;
   /** The foreign keys to the run the table already carries. */
   runKeys?: RunKey[];
@@ -48,7 +49,7 @@ async function activate(input: {
     ],
   });
   if (!plan) throw new Error("the fixture declares a table");
-  const issued: string[] = [];
+  const issued = input.issued ?? [];
   await ensureExtensionDatabaseObjects({
     schemaName: SCHEMA,
     plan,
@@ -136,4 +137,21 @@ describe("cinatra#6254 — a declared run column is bound to the run's own row",
     const runKeys = [ownKey("made_by")];
     expect(keyStatements(await activate({ runColumn: "started_by", runKeys, bindable: false }))).toEqual([]);
   });
+});
+
+it("stops before each role, table, run key and privilege statement on lock loss", async () => {
+  const guard = await import("@cinatra-ai/agents/extension-lifecycle-database-lock");
+  const expected = await activate({ runColumn: "made_by" });
+  for (let index = 0; index < expected.length; index++) {
+    const issued: string[] = [];
+    const spy = vi.spyOn(guard, "assertExtensionLifecycleLockHeld").mockImplementation(async () => {
+      if (issued.length === index) throw new guard.ExtensionLockLost();
+    });
+    try {
+      await expect(activate({ runColumn: "made_by", issued })).rejects.toBeInstanceOf(guard.ExtensionLockLost);
+      expect(issued).toEqual(expected.slice(0, index));
+    } finally {
+      spy.mockRestore();
+    }
+  }
 });

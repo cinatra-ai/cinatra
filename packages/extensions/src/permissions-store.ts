@@ -1,4 +1,5 @@
 import "server-only";
+import { assertExtensionLifecycleLockHeld } from "@cinatra-ai/agents/extension-lifecycle-database-lock";
 
 // ---------------------------------------------------------------------------
 // Polymorphic Extension Permissions store helpers.
@@ -293,6 +294,7 @@ export async function writeExtensionInstallAccessAtomic(args: {
       values: [resourceKind, resourceId, co.userId, co.grantedBy],
     });
   }
+  await assertExtensionLifecycleLockHeld();
   runPostgresQueriesSync({ connectionString, queries, transaction: true });
 }
 
@@ -441,6 +443,7 @@ export async function deleteExtensionPermissions(
 ): Promise<void> {
   const connectionString = getPostgresConnectionString();
   const schema = postgresSchema;
+  await assertExtensionLifecycleLockHeld();
   runPostgresQueriesSync({
     connectionString,
     queries: [

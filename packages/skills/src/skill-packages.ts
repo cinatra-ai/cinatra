@@ -1,3 +1,4 @@
+import { assertExtensionLifecycleLockHeld } from "@cinatra-ai/agents/extension-lifecycle-database-lock";
 import { randomUUID } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { SkillPackageDefinition } from "@cinatra-ai/sdk-extensions";
@@ -867,6 +868,7 @@ export async function removeSkillPackageCoOwner(
  */
 export async function removeAllSkillPackageCoOwners(packageId: string): Promise<void> {
   const { connectionString, schema, runPostgresQueriesSync } = await rowStore();
+  await assertExtensionLifecycleLockHeld();
   runPostgresQueriesSync({
     connectionString,
     queries: [
@@ -894,6 +896,7 @@ export async function removeAllSkillCoOwnersForPackage(packageId: string): Promi
   // Delete by joining through the skills payload — co-owner rows whose
   // skill_id matches any skill whose payload.packageId is the uninstalled
   // package. payload is text holding JSON; cast to jsonb for `->>` lookup.
+  await assertExtensionLifecycleLockHeld();
   runPostgresQueriesSync({
     connectionString,
     queries: [
@@ -922,6 +925,7 @@ export async function removeAllSkillCoOwnersForPackage(packageId: string): Promi
  */
 export async function removeAllPolymorphicSkillPermissionsForPackage(packageId: string): Promise<void> {
   const { connectionString, schema, runPostgresQueriesSync } = await rowStore();
+  await assertExtensionLifecycleLockHeld();
   runPostgresQueriesSync({
     connectionString,
     queries: [

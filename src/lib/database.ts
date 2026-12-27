@@ -1,3 +1,4 @@
+import { assertExtensionLifecycleLockHeld } from "@cinatra-ai/agents/extension-lifecycle-database-lock";
 import { isAppDevelopmentMode } from "@/lib/runtime-mode";
 import {
   runPostgresQueriesSync,
@@ -1655,6 +1656,7 @@ export async function insertExtensionLifecycleAudit(
   row: ExtensionLifecycleAuditRow,
 ): Promise<void> {
   ensurePostgresSchema();
+  await assertExtensionLifecycleLockHeld();
   runPostgresQueriesSync({
     connectionString: getPostgresConnectionString(),
     queries: [buildInsertExtensionLifecycleAuditQuery(postgresSchema, row)],

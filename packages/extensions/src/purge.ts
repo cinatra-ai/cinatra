@@ -1,3 +1,4 @@
+import { assertExtensionLifecycleLockHeld } from "@cinatra-ai/agents/extension-lifecycle-database-lock";
 import "server-only";
 import { createHash } from "node:crypto";
 import type { Actor } from "@cinatra-ai/extension-types";
@@ -563,9 +564,13 @@ export async function purgeExtension(
     // recovery pointer. Defined BEFORE the disk step so a disk-delete/
     // reload failure rolls back too.
     const rollbackDiskAndThrow = async (why: string): Promise<never> => {
+      // After a lost lock files are put back only where the next operation left a gap.
+      const lost = await assertExtensionLifecycleLockHeld().then(() => false, () => true);
       let diskState: string;
       if (!dirPresentAtStart) {
         diskState = "was absent at start (nothing to restore)";
+      } else if (lost && (deps.extensionDirPresent(packageName) || !(await deps.readTemplateByPackageName(packageName)))) {
+        diskState = "left to the operation that has the lock now";
       } else if (rollbackVersionUncertain) {
         diskState =
           `NOT restored: DB row pins version ${installedVersionFromRow} but ` +

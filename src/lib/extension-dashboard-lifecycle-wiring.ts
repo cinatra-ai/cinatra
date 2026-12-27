@@ -1,4 +1,5 @@
 import "server-only";
+import { assertExtensionLifecycleLockHeld } from "@cinatra-ai/agents/extension-lifecycle-database-lock";
 
 // Wires the host-injected ORG-SCOPED dashboard-archival lifecycle hook
 // (cinatra#1628, S11a) — archive a (package, org)'s extension dashboards on the
@@ -57,7 +58,9 @@ export function wireExtensionDashboardLifecycleHook(): void {
       isolate("env-layer-refs", async () => {
         if (input.transition !== "archive") return;
         const dropper = getEnvironmentArchiveReferenceDropper();
-        if (dropper) await dropper({ orgId: input.organizationId, packageName: input.packageName });
+        if (!dropper) return;
+        await assertExtensionLifecycleLockHeld();
+        await dropper({ orgId: input.organizationId, packageName: input.packageName });
       }),
     ]);
   });

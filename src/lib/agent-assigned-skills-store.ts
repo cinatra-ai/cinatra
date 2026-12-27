@@ -1,4 +1,5 @@
 import "server-only";
+import { assertExtensionLifecycleLockHeld } from "@cinatra-ai/agents/extension-lifecycle-database-lock";
 
 // ---------------------------------------------------------------------------
 // `agent_assigned_skills` DB primitives (cinatra#2346 S1, epic #2345).
@@ -402,6 +403,7 @@ export async function deleteAssignedSkillsForSkillIds(
   const { query, table } = resolveDeps(deps);
   const ids = [...new Set(skillIds.filter((id) => typeof id === "string" && id.length > 0))];
   if (ids.length === 0) return { removed: [] };
+  await assertExtensionLifecycleLockHeld();
   const rows = await query<{ agent_package_name: string; skill_id: string }>(
     `DELETE FROM ${table} WHERE skill_id = ANY($1::text[])
      RETURNING agent_package_name, skill_id`,
@@ -425,6 +427,7 @@ export async function deleteAssignedSkillsForAgentPackage(
 ): Promise<{ removed: RemovedAssignedSkill[] }> {
   const { query, table } = resolveDeps(deps);
   if (!agentPackageName) return { removed: [] };
+  await assertExtensionLifecycleLockHeld();
   const rows = await query<{ skill_id: string }>(
     `DELETE FROM ${table} WHERE agent_package_name = $1 RETURNING skill_id`,
     [agentPackageName],

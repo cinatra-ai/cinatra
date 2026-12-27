@@ -2,28 +2,16 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { runBootPhase } from "@/lib/boot/boot-phase";
 
 vi.unmock("../extension-lifecycle-database-lock");
-const message = "Extensions need a direct database connection or a session pooler.";
-const PID = "select pg_backend_pid() as pid";
-
-// The first two connections ask whether the first one keeps its backend.
-const db = vi.hoisted(() => ({
-  opened: 0,
-  ended: [] as string[],
-  calls: [] as string[],
-  second: async () => 41,
-}));
+const db = vi.hoisted(() => ({ calls: [] as string[], end: () => {} }));
 vi.mock("pg", async (original) => ({
   ...await original<typeof import("pg")>(),
   Client: class {
-    name = "ab"[db.opened++] ?? "lock";
-    asked = 0;
-    on() {}
-    async connect() { db.calls.push(`connect ${this.name}`); }
-    async query(sql: string) {
-      if (this.name !== "lock") db.calls.push(`${this.name}: ${sql}`);
-      return { rows: [{ pid: sql === PID && ++this.asked > 1 ? await db.second() : 41 }] };
+    on(event: string, listener: () => void) {
+      if (event === "end") db.end = listener;
     }
-    async end() { db.ended.push(this.name); }
+    async connect() { db.calls.push("connect"); }
+    async query(sql: string) { db.calls.push(sql.replace(/\s+/g, " ")); }
+    async end() { db.calls.push("end"); }
   },
 }));
 
@@ -34,28 +22,34 @@ async function change() {
   return { error, ran: run.mock.calls.length };
 }
 
-beforeEach(() => {
-  delete (globalThis as { __cinatraExtensionSessionCheck?: unknown }).__cinatraExtensionSessionCheck;
-  Object.assign(db, { opened: 0, ended: [], calls: [], second: async () => 41 });
-});
+beforeEach(() => { db.calls = []; });
 afterEach(() => { vi.useRealTimers(); });
 
-it("checks session affinity while a second connection holds a transaction", async () => {
-  expect(await change()).toEqual({ error: null, ran: 1 });
-  expect(db.calls).toEqual(["connect a", `a: ${PID}`, "connect b", "b: BEGIN", `a: ${PID}`, "connect lock"]);
-  expect(db.ended).toEqual(["a", "b", "lock"]);
+it("pins one transaction and uses only local settings before acquisition", async () => {
+  const { withGlobalExtensionLifecycleLock } = await import("../materialize-agent-package");
+  const { assertExtensionLifecycleLockHeld } = await import("../extension-lifecycle-database-lock");
+  await withGlobalExtensionLifecycleLock(assertExtensionLifecycleLockHeld);
+  expect(db.calls).toEqual([
+    "connect", "BEGIN",
+    "SELECT set_config(name, '0', true) FROM pg_settings WHERE name IN ('idle_in_transaction_session_timeout', 'statement_timeout', 'transaction_timeout')",
+    "SET LOCAL tcp_keepalives_idle = 10; SET LOCAL tcp_keepalives_interval = 3; SET LOCAL tcp_keepalives_count = 3",
+    expect.stringMatching(/^SET LOCAL lock_timeout = [1-9]\d*$/),
+    "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", "SELECT 1", "end",
+  ]);
 });
 
-it("refuses a different backend", async () => {
-  db.second = async () => 42;
-  expect(await change()).toEqual({ error: message, ran: 0 });
+it("detects an idle disconnect before the next write", async () => {
+  const { withGlobalExtensionLifecycleLock } = await import("../materialize-agent-package");
+  const { assertExtensionLifecycleLockHeld, ExtensionLockLost } = await import("../extension-lifecycle-database-lock");
+  const write = vi.fn();
+  await expect(withGlobalExtensionLifecycleLock(async () => {
+    db.end();
+    await assertExtensionLifecycleLockHeld();
+    write();
+  })).rejects.toBeInstanceOf(ExtensionLockLost);
+  expect(write).not.toHaveBeenCalled();
+  await assertExtensionLifecycleLockHeld();
 });
-
-it("refuses a pooler that leaves the first connection waiting for the second", async () => {
-  db.second = () => new Promise<number>(() => {});
-  expect(await change()).toEqual({ error: message, ran: 0 });
-  expect(db.ended).toEqual(["a", "b"]);
-}, 15_000);
 
 it("lets a start step wait longer than a person's change", async () => {
   const { withGlobalExtensionLifecycleLock } = await import("../materialize-agent-package");
@@ -75,4 +69,21 @@ it("lets a start step wait longer than a person's change", async () => {
   expect(await person).toEqual({ error: "Another installation is running. Try again in a moment.", ran: 0 });
   expect(await start).toMatchObject({ status: "ok" });
   expect(step).toHaveBeenCalledOnce();
+});
+
+it("reports a loss that the work swallowed", async () => {
+  const { withGlobalExtensionLifecycleLock } = await import("../materialize-agent-package");
+  const { assertExtensionLifecycleLockHeld, ExtensionLockLost } = await import("../extension-lifecycle-database-lock");
+  const write = vi.fn();
+  await expect(withGlobalExtensionLifecycleLock(async () => {
+    db.end();
+    for (let step = 0; step < 2; step++) {
+      try {
+        await assertExtensionLifecycleLockHeld();
+        write();
+      } catch { /* a best-effort step */ }
+    }
+    return "done";
+  })).rejects.toBeInstanceOf(ExtensionLockLost);
+  expect(write).not.toHaveBeenCalled();
 });

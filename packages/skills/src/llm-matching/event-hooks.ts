@@ -1,3 +1,4 @@
+import { assertExtensionLifecycleLockHeld } from "@cinatra-ai/agents/extension-lifecycle-database-lock";
 import "server-only";
 
 /**
@@ -65,6 +66,7 @@ export async function enqueueInlineForSkill(skillId: string): Promise<void> {
 export async function enqueueInlineForAgent(agentId: string): Promise<void> {
   const jobId = `skill-match-inline-for-agent-${hashId(agentId)}-${LLM_MATCHER_VERSION}`;
   const jobStartedAt = new Date().toISOString();
+  await assertExtensionLifecycleLockHeld();
   await enqueueBackgroundJob(
     BACKGROUND_JOB_NAMES.SKILL_MATCH_INLINE_FOR_AGENT,
     { agentId, jobStartedAt },

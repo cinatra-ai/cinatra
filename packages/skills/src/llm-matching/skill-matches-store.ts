@@ -1,3 +1,4 @@
+import { assertExtensionLifecycleLockHeld } from "@cinatra-ai/agents/extension-lifecycle-database-lock";
 /**
  * Drizzle/pg reads + writes for the skill_matches table.
  *
@@ -293,6 +294,7 @@ export async function deleteSkillMatchesForSkill(skillId: string): Promise<void>
 export async function deleteSkillMatchesForAgent(agentId: string): Promise<void> {
   const connectionString = getPostgresConnectionString();
   const schema = quotedSchema();
+  await assertExtensionLifecycleLockHeld();
   runPostgresQueriesSync({
     connectionString,
     queries: [

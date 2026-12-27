@@ -35,6 +35,7 @@
 // row whose status is `approved`; any other status (or no row, or a lookup error at
 // the caller) yields null → the consumer (widget-auth owner resolver (S1)) fails closed.
 import "server-only";
+import { assertExtensionLifecycleLockHeld } from "@cinatra-ai/agents/extension-lifecycle-database-lock";
 
 import { createHash } from "node:crypto";
 import { widgetStreamSitePathProblems } from "../../scripts/extensions/lib/widget-stream-site-paths.mjs";
@@ -268,6 +269,7 @@ export async function recordRequestedOwnershipGrant(
     const { clause, value } = orgClause(input.orgId, 4);
     const values: unknown[] = [hash, input.packageName, input.tokenConfigKey];
     if (value !== null) values.push(value);
+    await assertExtensionLifecycleLockHeld();
     const rows = await query<OwnershipRow>(
       `UPDATE ${table}
          SET manifest_binding_hash = $1,
@@ -282,6 +284,7 @@ export async function recordRequestedOwnershipGrant(
     return rowToGrant(rows[0]);
   }
 
+  await assertExtensionLifecycleLockHeld();
   const rows = await query<OwnershipRow>(
     `INSERT INTO ${table} (package_name, org_id, token_config_key, manifest_binding_hash, status)
      VALUES ($1, $2, $3, $4, 'pending')
@@ -342,6 +345,7 @@ export async function approveOwnershipGrant(
   const { clause, value } = orgClause(input.orgId, 4);
   const values: unknown[] = [input.approvedBy, input.packageName, input.tokenConfigKey];
   if (value !== null) values.push(value);
+  await assertExtensionLifecycleLockHeld();
   const rows = await query<OwnershipRow>(
     `UPDATE ${table}
        SET status = 'approved',
@@ -371,6 +375,7 @@ export async function revokeOwnershipGrant(
   const { clause, value } = orgClause(input.orgId, 3);
   const values: unknown[] = [input.packageName, input.tokenConfigKey];
   if (value !== null) values.push(value);
+  await assertExtensionLifecycleLockHeld();
   const rows = await query<OwnershipRow>(
     `UPDATE ${table}
        SET status = 'revoked',
@@ -482,6 +487,7 @@ export async function restoreOwnershipGrant(
       input.tokenConfigKey,
     ];
     if (value !== null) values.push(value);
+    await assertExtensionLifecycleLockHeld();
     const rows = await query<OwnershipRow>(
       `UPDATE ${table}
          SET status = $1,
@@ -495,6 +501,7 @@ export async function restoreOwnershipGrant(
     if (!rows[0]) throw new Error("extension_capability_ownership_grant restore update returned no row");
     return rowToGrant(rows[0]);
   }
+  await assertExtensionLifecycleLockHeld();
   const rows = await query<OwnershipRow>(
     `INSERT INTO ${table} (package_name, org_id, token_config_key, manifest_binding_hash, status, approved_by)
      VALUES ($1, $2, $3, $4, $5, $6)
@@ -1741,6 +1748,7 @@ export async function recordRequestedWidgetStreamMetadataGrant(
     const { clause, value } = orgClause(input.orgId, 5);
     const values: unknown[] = [claim.bindingHashV2, claim.canonJson, input.packageName, claim.agentSlug];
     if (value !== null) values.push(value);
+    await assertExtensionLifecycleLockHeld();
     const rows = await query<MetadataRow>(
       `UPDATE ${table}
          SET binding_hash_v2 = $1,
@@ -1763,6 +1771,7 @@ export async function recordRequestedWidgetStreamMetadataGrant(
     return { outcome: "recorded", grant: wsmRowToGrant(rows[0]) };
   }
 
+  await assertExtensionLifecycleLockHeld();
   const rows = await query<MetadataRow>(
     `INSERT INTO ${table} (package_name, org_id, agent_slug, binding_hash_v2, canon_json, status)
      VALUES ($1, $2, $3, $4, $5, 'pending')
@@ -2117,6 +2126,7 @@ export async function restoreWidgetStreamMetadataGrant(
       input.agentSlug,
     ];
     if (value !== null) values.push(value);
+    await assertExtensionLifecycleLockHeld();
     const rows = await query<MetadataRow>(
       `UPDATE ${table}
          SET status = $1,
@@ -2136,6 +2146,7 @@ export async function restoreWidgetStreamMetadataGrant(
     if (!now) throw new Error("extension_widget_stream_metadata_grant restore lost the row");
     return now; // the tombstone won
   }
+  await assertExtensionLifecycleLockHeld();
   const rows = await query<MetadataRow>(
     `INSERT INTO ${table} (package_name, org_id, agent_slug, binding_hash_v2, canon_json, status, approved_by, revoked_by, revoked_at)
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
@@ -2183,6 +2194,7 @@ export async function deleteUnapprovedWidgetStreamMetadataGrant(
   const { clause, value } = orgClause(input.orgId, 4);
   const values: unknown[] = [input.packageName, input.agentSlug, input.bindingHashV2];
   if (value !== null) values.push(value);
+  await assertExtensionLifecycleLockHeld();
   const rows = await query<Pick<MetadataRow, "id">>(
     `DELETE FROM ${table}
       WHERE package_name = $1 AND agent_slug = $2 AND binding_hash_v2 = $3 AND ${clause}

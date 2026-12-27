@@ -1,4 +1,5 @@
 import "server-only";
+import { assertExtensionLifecycleLockHeld } from "./extension-lifecycle-database-lock";
 
 // Disk-dir cleanup plus post-rollback WayFlow reload for the extension-install
 // compensation block.
@@ -50,6 +51,7 @@ export async function rmDirForRolledBackInstall(packageName: string): Promise<vo
       `extension-handler-rollback: refusing to delete ${targetDir} (escapes ${agentsRoot})`,
     );
   }
+  await assertExtensionLifecycleLockHeld();
   await rm(targetDir, { recursive: true, force: true });
 }
 
@@ -132,6 +134,7 @@ export async function strictPurgeExtensionDir(
 
   const dirPresentAtStart = existsSync(targetDir);
   if (dirPresentAtStart) {
+    await assertExtensionLifecycleLockHeld();
     await rm(targetDir, { recursive: true, force: true });
     if (existsSync(targetDir)) {
       throw new Error(

@@ -1,3 +1,4 @@
+import { assertExtensionLifecycleLockHeld } from "@cinatra-ai/agents/extension-lifecycle-database-lock";
 import "server-only";
 
 // Wires the host-injected DURABLE data-teardown hook (the cross-process
@@ -50,6 +51,7 @@ export function wireExtensionDataTeardownHook(): void {
   ) => {
     const isolate = (label: string, p: () => Promise<unknown> | unknown): Promise<void> =>
       Promise.resolve()
+        .then(assertExtensionLifecycleLockHeld)
         .then(p)
         .then(() => undefined)
         .catch((e) =>

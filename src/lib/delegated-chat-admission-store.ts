@@ -1,4 +1,5 @@
 import "server-only";
+import { assertExtensionLifecycleLockHeld } from "@cinatra-ai/agents/extension-lifecycle-database-lock";
 
 // ---------------------------------------------------------------------------
 // THE DURABLE DELEGATED-CHAT ADMISSION STORE (cinatra#2817 slice 2).
@@ -266,6 +267,7 @@ async function mutate(
       .map((r) => normalizeAdmissionRecord(r))
       .filter((r): r is DelegatedChatAdmissionRecord => r !== null);
     const next: AdmissionStorePayload = { ...payload, records: apply(current) };
+    await assertExtensionLifecycleLockHeld();
     if (raw === null) {
       // Insert-if-absent, then loop: if a concurrent writer created the row
       // first, the next iteration re-reads and CASes on top of THEIR value

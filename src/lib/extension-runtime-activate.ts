@@ -1,4 +1,5 @@
 import "server-only";
+import { assertExtensionLifecycleLockHeld } from "@cinatra-ai/agents/extension-lifecycle-database-lock";
 
 // Host-side hot-activate / hot-update orchestration (the production caller
 // that closes the runtime-installer loop).
@@ -852,6 +853,7 @@ async function quarantineStoreDir(storeDir: string): Promise<string | null> {
     const pkgVerDir = path.dirname(storeDir); // <root>/<pkg@ver>
     const digestSeg = path.basename(storeDir); // <digest>
     const qRoot = path.join(pkgVerDir, QUARANTINE_DIRNAME);
+    await assertExtensionLifecycleLockHeld();
     await mkdir(qRoot, { recursive: true });
     const qDir = path.join(qRoot, digestSeg);
     await rm(qDir, { recursive: true, force: true }).catch(() => undefined);
@@ -967,6 +969,7 @@ export async function restoreQuarantined(entries: QuarantineEntry[]): Promise<{ 
   const failed: string[] = [];
   for (const e of entries) {
     try {
+      await assertExtensionLifecycleLockHeld();
       await rm(e.originalDir, { recursive: true, force: true }).catch(() => undefined);
       await rename(e.quarantineDir, e.originalDir);
       await rename(`${e.quarantineDir}.tgz`, `${e.originalDir}.tgz`).catch(() => undefined);
@@ -1010,6 +1013,7 @@ async function cleanupEmptyQuarantineRoots(entries: QuarantineEntry[]): Promise<
   const { rmdir } = await import("node:fs/promises");
   const roots = new Set(entries.map((e) => path.dirname(e.quarantineDir)));
   for (const root of roots) {
+    await assertExtensionLifecycleLockHeld();
     await rmdir(root).catch(() => undefined); // only removes if empty
   }
 }
@@ -1186,6 +1190,7 @@ async function projectFinalizedArtifactInstall(input: {
         await import("@/lib/objects/artifact-claim-install-anchor");
       const claims = await readInstallAnchorManifestClaims(result.storeDir);
       if (claims) {
+        await assertExtensionLifecycleLockHeld();
         const activation = runInstallAnchorClaimActivation({
           scope: row.organizationId ? `org:${row.organizationId}` : "platform",
           extensionPackage: packageName,

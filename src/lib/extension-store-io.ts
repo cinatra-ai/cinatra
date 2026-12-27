@@ -1,3 +1,4 @@
+import { assertExtensionLifecycleLockHeld } from "@cinatra-ai/agents/extension-lifecycle-database-lock";
 // V2 store IO primitives (cinatra#790/#791): discovery over the kind-segregated
 // content-addressed layout + the `current` active-digest mirror file.
 //
@@ -259,6 +260,7 @@ export async function promoteCurrent(
   const tmp = joinPosix(slugDir, `.current.tmp-${randomBytes(4).toString("hex")}`);
   try {
     await writeFile(tmp, `${digest}\n`, "utf8");
+    await assertExtensionLifecycleLockHeld();
     await rename(tmp, currentFilePathV2(dataRoot, kind, packageName));
   } catch (error) {
     await rm(tmp, { force: true }).catch(() => undefined);

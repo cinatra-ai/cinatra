@@ -1,4 +1,5 @@
 import "server-only";
+import { assertExtensionLifecycleLockHeld } from "@cinatra-ai/agents/extension-lifecycle-database-lock";
 
 // Wires the host-injected, FAIL-CLOSED artifact claim-archival lifecycle hook
 // (cinatra#1454). On the committed-archive path of a `kind:"artifact"` extension
@@ -45,7 +46,7 @@ let wired = false;
 export function wireExtensionArtifactClaimArchivalHook(): void {
   if (wired) return;
   wired = true;
-  setExtensionArtifactClaimArchivalHook((input) => {
+  setExtensionArtifactClaimArchivalHook(async (input) => {
     // NULLISH mapping + fail-closed on an EMPTY org id: a truthiness check would
     // map "" to the "platform" scope, whose archival is a cross-org sweep (no
     // org filter). The dispatcher already refuses an empty org id, but the seam
@@ -59,6 +60,7 @@ export function wireExtensionArtifactClaimArchivalHook(): void {
     const scope = input.organizationId == null ? "platform" : `org:${input.organizationId}`;
     // SYNC leaf; a store error PROPAGATES (fail-closed) — the seam fires this
     // before the durable row transition, so the throw aborts the archive.
+    await assertExtensionLifecycleLockHeld();
     const result = retireArtifactExtensionClaims({
       scope,
       extensionPackage: input.packageName,
@@ -153,6 +155,7 @@ export function wireExtensionArtifactClaimReactivationHook(): void {
 
     // (3) Reactivate BEFORE the transition — the type is live the instant the row
     // flips active (no boot cycle, the AC).
+    await assertExtensionLifecycleLockHeld();
     const activation = runInstallAnchorClaimActivation({
       scope,
       extensionPackage: pkg,
@@ -168,6 +171,7 @@ export function wireExtensionArtifactClaimReactivationHook(): void {
       // conditionally de-register + THROW so restore aborts (no active row with
       // dead claims). The durable retry/reconciler is the guarantee if this fails.
       try {
+        await assertExtensionLifecycleLockHeld();
         retire({
           scope,
           extensionPackage: pkg,
@@ -260,6 +264,7 @@ export function wireExtensionArtifactClaimArchivalAllScopesHook(): void {
         err instanceof Error ? err.message : err,
       );
     }
+    await assertExtensionLifecycleLockHeld();
     const result = retireArtifactExtensionClaimsAllScopes({
       extensionPackage: input.packageName,
       extensionVersion: input.extensionVersion,
