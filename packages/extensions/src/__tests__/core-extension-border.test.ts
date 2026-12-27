@@ -6894,7 +6894,7 @@ describe("core/extension border — vendor-short-name-key-in-core", () => {
       "r.inner[id];",
     ].join("\n"))).toEqual([
       `${RULE} 1 quill vs r.inner (object key)`,
-      `${RULE} 2 quill vs r.inner (object key)`,
+      `${RULE} 2 quill vs r.inner (object key) (occurrence 2)`,
     ]);
   });
 
