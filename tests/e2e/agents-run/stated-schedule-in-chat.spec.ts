@@ -1,21 +1,32 @@
 /**
- * A schedule stated in the chat (cinatra#7454): the form shows what the person
+ * A run started in the chat (cinatra#7454): the form shows what the person
  * said, the schedule step opens on the stated time, and only Confirm arms it.
+ * When the message gives every input, no form is drawn.
  *
  * Opt-in, like trigger-step-after-approval.spec.ts: it needs a started
- * application whose assistant starts the agent for E2E_STATED_SCHEDULE_MESSAGE.
+ * application whose assistant starts the agent for the message.
+ *
+ *   E2E_STATED_SCHEDULE_MESSAGE  what the person writes
+ *   E2E_STATED_SCHEDULE_GIVEN    JSON, label to value: fields the form shows filled
+ *   E2E_STATED_SCHEDULE_FILL     JSON, label to value: fields the test fills
+ *                                (neither: the message gives every input)
+ *   E2E_STATED_SCHEDULE_OPTION   "recurring" (Monday at 9:00) or "immediate"
  */
-import { expect, test } from "@playwright/test";
+import { expect, test, type Locator } from "@playwright/test";
 
 const MESSAGE = process.env.E2E_STATED_SCHEDULE_MESSAGE;
-const FILL = JSON.parse(process.env.E2E_STATED_SCHEDULE_FILL ?? "{}") as Record<string, string>;
-const ORIGIN = process.env.E2E_BASE_URL ?? "http://localhost:3000";
-const THREAD = process.env.E2E_STATED_SCHEDULE_THREAD;
+const fields = (raw: string | undefined) => Object.entries(JSON.parse(raw ?? "{}") as Record<string, string>);
+const GIVEN = fields(process.env.E2E_STATED_SCHEDULE_GIVEN);
+const FILL = fields(process.env.E2E_STATED_SCHEDULE_FILL);
+const OPTION = process.env.E2E_STATED_SCHEDULE_OPTION ?? "recurring";
 const NAME = process.env.E2E_STATED_SCHEDULE_NAME ?? "stated";
+const ORIGIN = process.env.E2E_BASE_URL ?? "http://localhost:3000";
 const FORM = "[data-conformance-id=agent-hitl-screen-card]";
 const SCHEDULE = "[data-conformance-id=schedule-proposal-card]";
+const INSET_WIDTH = 576;
+const STEP = { timeout: 180_000 };
 
-test.describe("a schedule stated in the chat :: cinatra#7454", () => {
+test.describe("a run started in the chat :: cinatra#7454", () => {
   test.skip(!MESSAGE, "opt-in: set E2E_STATED_SCHEDULE_MESSAGE on a started application");
 
   test("the form, the schedule step, then Confirm", async ({ page }, info) => {
@@ -29,56 +40,72 @@ test.describe("a schedule stated in the chat :: cinatra#7454", () => {
     });
     expect(signIn.ok()).toBe(true);
 
-    const picture = async (step: string) => {
+    const picture = async (step: string, target: Locator) => {
       await page.evaluate(() => {
         (document.activeElement as HTMLElement | null)?.blur();
         document.querySelectorAll("nextjs-portal").forEach((node) => node.remove());
       });
-      await page.waitForTimeout(1_500);
+      await target.scrollIntoViewIfNeeded();
+      await page.mouse.move(0, 0);
+      await page.waitForTimeout(1_000);
       await page.screenshot({ path: info.outputPath(`${NAME}-${step}.png`) });
     };
 
-    page.on("response", async (r) => {
-      if (r.request().method() === "POST" && r.url().includes("/chat/")) {
-        console.log("ACTION", r.status(), (await r.text().catch(() => "")).slice(0, 700));
-      }
-    });
-    page.on("console", (m) => m.type() === "error" && console.log("BROWSER", m.text().slice(0, 400)));
-    await page.goto(THREAD ?? "/chat", { waitUntil: "domcontentloaded", timeout: 180_000 });
+    await page.goto("/chat", { waitUntil: "domcontentloaded", ...STEP });
     const prompt = page.getByRole("textbox", { name: "Send message" });
-    await prompt.waitFor({ timeout: 180_000 });
-    await page.waitForTimeout(5_000);
-    if (!THREAD) {
+    await prompt.waitFor(STEP);
+    // The composer drops text that arrives before it is hydrated.
+    await expect(async () => {
       await prompt.click();
+      await prompt.press("ControlOrMeta+a");
       await page.keyboard.insertText(MESSAGE!);
-      await prompt.press("Enter");
+      await expect(prompt).toContainText(MESSAGE!, { timeout: 2_000 });
+    }).toPass(STEP);
+    await prompt.press("Enter");
+
+    const form = page.locator(FORM);
+    const schedule = page.locator(SCHEDULE);
+    const confirm = schedule.getByRole("button", { name: "Confirm", exact: true });
+
+    if (GIVEN.length + FILL.length > 0) {
+      const next = form.getByRole("button", { name: "Continue", exact: true });
+      await expect(next).toBeVisible(STEP);
+      await expect(page.getByText("The run is waiting for your input.")).toBeVisible();
+      await expect(schedule).toHaveCount(0);
+      for (const [label, value] of GIVEN) {
+        await expect(form.getByLabel(label)).toHaveValue(value);
+      }
+      for (const [label] of FILL) await expect(form.getByLabel(label)).toHaveValue("");
+      for (const [label] of [...GIVEN, ...FILL]) {
+        const box = await form.getByLabel(label).boundingBox();
+        expect(box!.width).toBeLessThanOrEqual(INSET_WIDTH);
+      }
+      await picture("1-form", form);
+      for (const [label, value] of FILL) {
+        await form.getByLabel(label).fill(value, { timeout: 30_000 });
+      }
+      await picture("2-form-complete", form);
+      await next.click();
     }
 
-    const form = page.locator(FORM).last();
-    try {
-      await form.getByRole("button", { name: /^(Continue|Save & start run)$/ }).waitFor({ timeout: 180_000 });
-    } finally {
-      await picture("1-form");
-      console.log("FORM", await page.locator("main").last().innerText());
+    await expect(confirm).toBeEnabled(STEP);
+    await expect(form).toHaveCount(0);
+    const chosen = schedule.locator("[data-schedule-option][data-chosen=true]");
+    await expect(chosen).toHaveCount(1);
+    await expect(chosen).toHaveAttribute("data-schedule-option", OPTION);
+    if (OPTION === "recurring") {
+      const pressed = schedule.locator("[data-field=recurring-weekday][aria-pressed=true]");
+      await expect(pressed).toHaveCount(1);
+      await expect(pressed).toHaveAttribute("data-weekday", "1");
+      await expect(schedule.locator("[data-field=recurring-hour]")).toHaveText(/^0?9/);
+      await expect(schedule.locator("[data-field=recurring-minute]")).toHaveText(/^0?0/);
     }
-    for (const [label, value] of Object.entries(FILL)) await form.getByLabel(label).fill(value);
-    for (const box of await form.locator("input, textarea").all()) {
-      const size = await box.boundingBox();
-      console.log("FIELD", await box.inputValue(), Math.round(size?.width ?? 0));
-    }
-    if (Object.keys(FILL).length > 0) await picture("2-form-complete");
-    await form.getByRole("button", { name: /^(Continue|Save & start run)$/ }).click();
+    await expect(schedule).toHaveAttribute("data-schedule-reading", "first-shown");
+    await picture("3-schedule", schedule);
 
-    const schedule = page.locator(SCHEDULE).last();
-    try {
-      await schedule.getByRole("button", { name: /confirm/i }).waitFor({ timeout: 180_000 });
-    } finally {
-      await picture("3-schedule");
-      console.log("SCHEDULE", await page.locator("main").last().innerText());
-    }
-    await schedule.getByRole("button", { name: /confirm/i }).click();
-    await page.waitForTimeout(8_000);
-    await picture("4-confirmed");
-    console.log("CONFIRMED", await page.locator("main").last().innerText());
+    await confirm.click();
+    await expect(schedule).not.toHaveAttribute("data-schedule-reading", "first-shown", STEP);
+    await expect(confirm).toHaveCount(0);
+    await picture("4-confirmed", schedule);
   });
 });
