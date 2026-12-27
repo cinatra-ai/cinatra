@@ -2950,21 +2950,28 @@ function tableKeyTypes(type, context) {
   return tableTypeOf(type, context)?.keys ?? [];
 }
 
-/** With a number signature, a numeric literal or a string of plain digits takes it. Any other
- *  number spelling is not read, so it never takes the string signature. */
-function memberValueType(table, member) {
+/** The property name used to choose the index signature. */
+function memberIndexName(member) {
+  const name = member.name;
+  const key = ts.isComputedPropertyName(name) ? unwrap(name.expression) : name;
+  if (ts.isNumericLiteral(key)) return String(Number(key.text));
+  if (ts.isPrefixUnaryExpression(key) && key.operator === ts.SyntaxKind.MinusToken && ts.isNumericLiteral(key.operand)) {
+    return String(-Number(key.operand.text));
+  }
+  return memberKey(member);
+}
+
+/** The value types of the signatures that apply to a member: one for a known name, both for an
+ *  unknown one, a table keyed by an identity first, so that the reader of the held object finds it. */
+function memberValueTypes(table, member, context) {
   const kindOf = (t) => unwrapType(t)?.kind;
   const n = table.signatures.find((x) => kindOf(x.key) === ts.SyntaxKind.NumberKeyword);
-  if (n) {
-    const name = member.name;
-    if (ts.isNumericLiteral(name) || (ts.isStringLiteral(name) && /^(?:0|[1-9]\d*)$/.test(name.text))) return n.value;
-    const key = ts.isComputedPropertyName(name) ? unwrap(name.expression) : name;
-    const text = stringValue(key);
-    if (ts.isNumericLiteral(key) || (ts.isPrefixUnaryExpression(key) && ts.isNumericLiteral(key.operand)) ||
-        (text !== null && String(Number(text)) === text)) return null;
-  }
   const s = table.signatures.find((x) => kindOf(x.key) !== ts.SyntaxKind.NumberKeyword && kindOf(x.key) !== ts.SyntaxKind.SymbolKeyword);
-  return s ? s.value : null;
+  const key = memberIndexName(member);
+  const identity = (type) => Number(tableKeyTypes(type, context).some(isIdentityKeyType));
+  if (key === null) return [n?.value, s?.value].filter(Boolean).sort((a, b) => identity(b) - identity(a));
+  const signature = n && String(Number(key)) === key ? n : s;
+  return signature?.value ? [signature.value] : [];
 }
 
 /** True when a table's key type admits an extension's identity: `string`, or a named type whose last
@@ -3020,10 +3027,8 @@ function heldObjectLiteral(expr, types, jsDoc) {
  *  `NAME = ...` or `#NAME = ...`), else null, and that declaration node, else null. A literal under
  *  `as`, `satisfies` or `<T>` that initializes no declaration gets those types and no name. A literal
  *  held by anything else (an argument, a return value, a member of another object) is not in the map,
- *  with one exception (stage 7): the value of a member of a placed object whose declared table type
- *  gives that member a value type (tableTypeOf, memberValueType: the index signature that matches the
- *  member's key kind) is placed with that value type and the outer object's name, so the inner table of
- *  `Record<string, Record<string, V>>` is read as a table too. */
+ *  with one exception: a member of a declared table passes the applicable index signatures'
+ *  value types and the outer object's name to its object literal. */
 function objectLiteralPlaces(sf, context) {
   const { jsDoc } = context;
   const places = new Map();
@@ -3034,9 +3039,9 @@ function objectLiteralPlaces(sf, context) {
       if (!table) return;
       for (const m of n.properties) {
         if (!ts.isPropertyAssignment(m)) continue;
-        const value = memberValueType(table, m);
-        if (!value) continue;
-        const held = heldObjectLiteral(m.initializer, [value], jsDoc);
+        const values = memberValueTypes(table, m, context);
+        if (!values.length) continue;
+        const held = heldObjectLiteral(m.initializer, values, jsDoc);
         if (held && !places.has(held.object)) places.set(held.object, { types: held.types, name, decl: null });
       }
     } else if ((ts.isVariableDeclaration(n) || ts.isPropertyDeclaration(n)) && n.initializer) {

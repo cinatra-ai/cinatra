@@ -6736,9 +6736,38 @@ describe("core/extension border — vendor-short-name-key-in-core, stage 7", () 
     expect(read(text)).toEqual([`${RULE} 2 quill vs P (object key)`, `${RULE} 7 quill vs Q (object key)`]);
   });
 
-  it.each(["[0]", '["0"]', "[`0`]", "[-1]", '"-1"', '"1e+21"'])("skips %s with both index signatures", (key) => {
-    const table = "{ [id: string]: Record<string, number>; [n: number]: Record<string, number> }";
-    expect(read(`export const P: ${table} = { ${key}: { quill: 1 } };`)).toEqual([]);
+  it.each([
+    // Key, both signatures, string only, number only.
+    ["local", "string", "string", "none"],
+    ['"local"', "string", "string", "none"],
+    ['["local"]', "string", "string", "none"],
+    ['"0"', "number", "string", "number"],
+    ["0", "number", "string", "number"],
+    ['["0"]', "number", "string", "number"],
+    ["[`0`]", "number", "string", "number"],
+    ["[0]", "number", "string", "number"],
+    ['"-1"', "number", "string", "number"],
+    ["[-1]", "number", "string", "number"],
+    ["[KEY]", "both", "string", "number"],
+  ])("reads the applicable index signatures for %s", (key, both, stringOnly, numberOnly) => {
+    const table = "Record<string, number>";
+    const plain = "{ quill: number }";
+    const check = (signatures: string, matches: boolean) => {
+      const text = `declare const KEY: string | number;
+export const P: { ${signatures} } = { ${key}: { quill: 1 } };`;
+      expect(read(text), signatures).toEqual(matches ? [`${RULE} 2 quill vs P (object key)`] : []);
+    };
+    check(`[id: string]: ${table}; [n: number]: ${plain}`, both === "string" || both === "both");
+    check(`[id: string]: ${plain}; [n: number]: ${table}`, both === "number" || both === "both");
+    check(`[id: string]: ${table}`, stringOnly === "string");
+    check(`[n: number]: ${table}`, numberOnly === "number");
+  });
+
+  it("finds the identity table for an unknown name when the other value is another table", () => {
+    const signatures = "[id: string]: Record<string, number>; [n: number]: Record<InkShade, number>";
+    const text = `declare const KEY: string | number;
+export const P: { ${signatures} } = { [KEY]: { quill: 1 } };`;
+    expect(read(text)).toEqual([`${RULE} 2 quill vs P (object key)`]);
   });
 });
 

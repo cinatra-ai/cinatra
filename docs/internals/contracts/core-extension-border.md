@@ -643,7 +643,7 @@ Stage 8 (cinatra#5481, stage 6, rule `vendor-short-name-key-in-core`) reads a ve
 same derived set) as a key of an object literal that is a lookup table, in a product file of any
 source kind. For properties, shorthands, methods, getters and setters, the rule reads identifiers
 and string keys, including a bracketed string or template without substitutions.
-It skips keys written as numbers.
+A number never matches a short name, but it chooses the same value type as the string of its digits.
 The object is a lookup table at one of two positions:
 
 - declared: a type declared on the object (`as T`, `satisfies T`, the angle-bracket cast, or the type
@@ -779,10 +779,19 @@ The same stage widens the reading of stage 8, from its review notes: a table typ
 name of the same file (`type M = Record<string, V>`, or an interface with an index signature, both
 without type parameters), resolved to its own declaration in scope by the TypeScript checker over the
 file alone, so an imported name is no same-file table and a local type reads its own declaration; the
-key type `PropertyKey`; and an object that is the value of a member of a declared table, read with the
-value type of the index signature that matches the member's key kind (a number key the `number`
-signature, any other key the `string` one), so the inner table of `Record<string, Record<string, V>>`
-is read too. Nothing new on main.
+key type `PropertyKey`; and an object that is the value of a member of a declared table, such as the
+inner table of `Record<string, Record<string, V>>`.
+
+The rule chooses the index signature by the name the key stands for, as TypeScript does.
+A number name (`String(Number(key)) === key`) takes the number signature if present and otherwise
+the string signature. Other names take the string signature. If the name is unknown, the rule
+reads the value types of both available signatures.
+
+| Key form | Both signatures | Only string | Only number |
+|---|---|---|---|
+| A word such as `local`, `"local"`, `["local"]` | string | string | none |
+| A number name such as `"0"`, `0`, `["0"]`, ``[`0`]``, `[0]`, `"-1"`, `[-1]` | number | string | number |
+| A bracketed expression such as `[KEY]` whose name is unknown | number and string | string | number |
 
 Stated limits of stage 9: a type argument of any other generic type or of a call (`port<"<name>">()`),
 a type predicate (`x is "<name>"`), a mapped type over a literal key, a template literal type with a
