@@ -125,7 +125,7 @@ describe("ticks that do not fit the reviewed version are refused and nothing is 
   };
 
   it("a key that is no row of this version", async () => {
-    // red-first-expect: not to be called at all
+    // red-first-expect: to not be called at all
     const { error, outcome } = await refused({ tickedRows: ticks(["row-1", "row-201"]) });
     expect(error).toEqual({ kind: "row-not-in-item", representationRevisionId: "rev-2", rows: ["row-201"] });
     expect(outcome).toEqual({ kind: "blocked", reason: "targets-mismatch" });
@@ -133,7 +133,7 @@ describe("ticks that do not fit the reviewed version are refused and nothing is 
 
   it("another version of the item, a version two items share, and an item that is no list", async () => {
     const mismatch = { kind: "row-not-in-item", rows: ["row-1"] };
-    // red-first-expect: not to be called at all
+    // red-first-expect: to not be called at all
     expect((await refused({ tickedRows: ticks(["row-1"], "rev-1") })).error).toMatchObject(mismatch);
     const both = [LIST, { artifactId: "other", representationRevisionId: "rev-2" }];
     expect(
@@ -150,13 +150,13 @@ describe("ticks that do not fit the reviewed version are refused and nothing is 
 
   it("rows that cannot be read", async () => {
     const unreadable = async () => Promise.reject(new Error("row 4 repeats a key"));
-    // red-first-expect: not to be called at all
+    // red-first-expect: to not be called at all
     const { error } = await refused({ tickedRows: ticks(["row-1"]) }, { readItemRowKeys: unreadable });
     expect(error).toEqual({ kind: "commit-failed", message: "row 4 repeats a key" });
   });
 
   it("no row at all, a version named twice, something that is no key, and ticks on a Comment", async () => {
-    // red-first-expect: not to be called at all
+    // red-first-expect: to not be called at all
     expect((await refused({ tickedRows: ticks([]) })).error).toMatchObject({ kind: "invalid-decision" });
     expect((await refused({ tickedRows: [...ticks(["row-1"]), ...ticks(["row-2"])] })).error).toMatchObject({ kind: "invalid-decision" });
     expect((await refused({ tickedRows: ticks([1 as unknown as string]) })).error).toMatchObject({ kind: "invalid-decision" });

@@ -112,7 +112,9 @@ describe.each(HOSTS)("on %s", (host) => {
   });
 
   // True before the change too.
-  // red-first-pin: an item whose view sends no ticks is continued as ever
+  // red-first-pin: on chat_thread an item whose view sends no ticks is continued as ever
+  // red-first-pin: on run_card an item whose view sends no ticks is continued as ever
+  // red-first-pin: on page_gate_region an item whose view sends no ticks is continued as ever
   it("an item whose view sends no ticks is continued as ever", async () => {
     await mountCard(host, { gate: ["rev-1"] });
     await press("Continue");
