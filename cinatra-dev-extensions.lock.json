@@ -440,7 +440,7 @@
     {
       "packageName": "@cinatra-ai/wordpress-assistant-connector",
       "repo": "cinatra-ai/wordpress-assistant-connector",
-      "resolvedSha": "120f6be3085f8f4bdcb1b6e5ee19774b40d8c79c"
+      "resolvedSha": "d30c2e83fa10652f035d1f81642033c9d87f979b"
     },
     {
       "packageName": "@cinatra-ai/wordpress-mcp-connector",
