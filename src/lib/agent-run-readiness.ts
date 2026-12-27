@@ -25,10 +25,9 @@ import "server-only";
 // no-canonical-row package is OUT OF SCOPE and is never blocked here (the same
 // bundled/ungoverned floor the runtime-lifecycle gate uses).
 //
-// FAIL-CLOSED on a DETERMINATE unconfigured result: the derivation is itself
-// fail-soft at the probe boundary (a throwing/absent probe degrades to
-// not-connected → surfaced as a still-needed connector → blocks), so an
-// unconfigured connector reliably gates the run. The structured refusal NAMES
+// FAIL-CLOSED on a DETERMINATE unconfigured result, and only on that: a
+// connection whose check failed is `unknown`, and it does not
+// refuse the start. The structured refusal NAMES
 // each unconfigured connector (human-readable displayName + package id) so the
 // caller can deep-link the operator to each setup page.
 //
@@ -91,7 +90,7 @@ export type AgentRunNotReadyError = {
  *
  * Runnable (→ null) when the agent is out of scope (`hasConnectors: false` — a
  * non-agent root or an agent with no required connector dependency) OR every
- * required connector is configured (`allConfigured` / empty `needs`). No I/O.
+ * required connector is configured or its check failed. No I/O.
  */
 export function evaluateAgentRunReadiness(input: {
   agentIdentifier: string;
@@ -107,7 +106,7 @@ export function evaluateAgentRunReadiness(input: {
   if (isAgentRunnable(summary)) {
     return null;
   }
-  const unconfiguredConnectors: UnconfiguredConnector[] = summary.needs.map((n) => ({
+  const unconfiguredConnectors: UnconfiguredConnector[] = knownMissing(summary).map((n) => ({
     displayName: n.displayName,
     packageName: n.packageName,
     settingsHref: n.settingsHref,
@@ -132,7 +131,12 @@ export function evaluateAgentRunReadiness(input: {
  * runnable fast path (out of scope, or every required connector configured).
  */
 function isAgentRunnable(summary: ConfigurationNeedsSummary): boolean {
-  return !summary.hasConnectors || summary.allConfigured || summary.needs.length === 0;
+  return !summary.hasConnectors || summary.allConfigured || knownMissing(summary).length === 0;
+}
+
+/** The needed connections that a check reported as missing. */
+function knownMissing(summary: ConfigurationNeedsSummary) {
+  return summary.needs.filter((n) => !n.unknown);
 }
 
 /** The minimal canonical-row shape the gate reads (kind + package + edges). */

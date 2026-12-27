@@ -682,10 +682,6 @@ export const SAVE_SCHEDULE_REFUSALS = {
    *  changed. The row is the record of the ending, so it stays. */
   overCannotRemove:
     "This run's schedule is over, so it can't be changed or removed. Start a new run to schedule it again.",
-  /** The prior scheduler would not cancel, so the replacement was NOT installed
-   *  — the schedule the reader is looking at is still the live one. */
-  cancelFailed:
-    "The schedule could not be changed just now. Your existing schedule is unchanged and still armed — please try again.",
   /**
    * THE CARD IS NOT THIS PERSON'S TO CHANGE (cinatra#2934, the fourth graded
    * capture). Plan (A) §7.1: "Who may do what: Cancel is the run's owner or an

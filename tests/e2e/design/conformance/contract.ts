@@ -19,11 +19,19 @@
  * coverage ratchet (allowlist.json, shrink-only) is the only escape hatch.
  */
 import { expect, request as playwrightRequest, test, type Locator, type Page } from "@playwright/test";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { RUN_ELIGIBILITY_AGENT, RUN_ELIGIBILITY_CONNECTOR, RUN_ELIGIBILITY_MISSING } from "../../../../src/app/design-fixtures/conformance/agent-run-eligibility-fixture-data";
 import { HYDRATION_TIMEOUT_MS } from "../../config/hydration";
 import { TOAST_DRIVER } from "./toast-driver";
+import { THEME_PACK_COOKIE } from "../../../../src/lib/mode";
+import {
+  createSurfaceMemory,
+  drawnSurfaces,
+  pageKey,
+  surfaceSkipReason,
+  type AwaitedSurface,
+} from "../../config/design-absent-surfaces";
 import { recurrenceSelectorsDriver } from "./scheduling-recurrence-driver";
 import { AGENT_ASSIGNMENT_SKILLS_DRIVER } from "./scope-assignment-skills-driver";
 import {
@@ -279,6 +287,12 @@ type StateAssert = (page: Page, root: Locator) => Promise<void>;
 export type SurfaceDriver = {
   /** Route the surface is mounted on for acceptance. */
   path: string;
+  /**
+   * Set by `awaitingMount`: true when this worker knows the surface is absent
+   * and not recorded as drawn, so the caller need not load `path`. The guard
+   * inside every assertion still skips the test, with the same reason.
+   */
+  knownAbsent?: (page: Page) => Promise<boolean>;
   root: (page: Page) => Locator;
   present: (page: Page, root: Locator) => Promise<void>;
   /**
@@ -770,6 +784,16 @@ export function reviewTargetHeaderDriver(
         );
         await expect(tag).toHaveText(artifactKindLabelFor(seed.objectType));
         await expect(header).toContainText(seed.objectType);
+        // "… the identity line, which also names the one renderer …"
+        // (lifecycle-cards §XIII.7): drawn only where the display declares
+        // it, and nowhere else.
+        const drawnBy = header.locator("[data-review-target-drawn-by]");
+        if (seed.display) {
+          await expect(drawnBy).toHaveCount(1);
+          await expect(drawnBy).toHaveText(`drawn by ${seed.display.drawnBy} ·`);
+        } else {
+          await expect(drawnBy).toHaveCount(0);
+        }
         // "… the pinned representation revision (shown as a mono revision id
         // with a pinned marker) …". Both readings are derived through the
         // projection section the product draws with: the revision the header
@@ -792,7 +816,7 @@ export function reviewTargetHeaderDriver(
         // `reviewTargetRowFacts` against the harness's fixed instant, so this
         // asserts the shipped chain composer → component and not a fact the
         // fixture handed the component to print back.
-        for (const fact of reviewTargetRowFacts(seed.row, now)) {
+        for (const fact of reviewTargetRowFacts(seed.row, now, seed.display?.facts ?? null)) {
           await expect(header).toContainText(fact);
         }
         // "The header is inert: it exposes no edit control and no revision
@@ -2669,6 +2693,21 @@ const HARNESS_ANCHOR_SURFACE_ID = "status-pills";
  */
 const AWAITING_MOUNT_SETTLE_MS = 5_000;
 
+/** What this worker has seen of the awaited surfaces (tests/e2e/config/design-absent-surfaces.ts). */
+const awaitedSurfaces = createSurfaceMemory();
+
+/** The harness route's own source files, its tests left out. */
+const HARNESS_SOURCE_DIR = path.join(__dirname, "../../../../src/app/design-fixtures");
+const HARNESS_SOURCES = readdirSync(HARNESS_SOURCE_DIR, { recursive: true, encoding: "utf8" })
+  .filter((file) => file.endsWith(".tsx") && !file.includes("__tests__"))
+  .map((file) => readFileSync(path.join(HARNESS_SOURCE_DIR, file), "utf8"));
+
+/** An awaited surface the contract records, or the harness source writes, is drawn: its absence fails. */
+const DRAWN_SURFACES = drawnSurfaces(
+  JSON.parse(readFileSync(path.join(__dirname, "testid-contract.json"), "utf8")),
+  HARNESS_SOURCES,
+);
+
 function awaitingMount(
   surfaceId: string,
   driver: SurfaceDriver,
@@ -2680,25 +2719,36 @@ function awaitingMount(
    */
   reason: string = AWAITING_PER_SCOPE_SURFACES,
 ): SurfaceDriver {
+  const awaitedOn = async (page: Page): Promise<AwaitedSurface> => {
+    const cookies = await page.context().cookies();
+    const pack = cookies.find((cookie) => cookie.name === THEME_PACK_COOKIE)?.value ?? "";
+    return { page: pageKey(pack, driver.path), id: surfaceId, drawn: DRAWN_SURFACES.has(surfaceId) };
+  };
   const guard = async (page: Page): Promise<void> => {
-    await expect(
-      page.locator(`[data-surface-id="${HARNESS_ANCHOR_SURFACE_ID}"]`).first(),
-      `the conformance harness itself did not render — this is a real failure, never a surface whose mount has not landed yet`,
-    ).toBeAttached({ timeout: AWAITING_MOUNT_SETTLE_MS });
-
-    let mounted = true;
-    try {
-      await page
-        .locator(`[data-surface-id="${surfaceId}"]`)
-        .first()
-        .waitFor({ state: "attached", timeout: AWAITING_MOUNT_SETTLE_MS });
-    } catch {
-      mounted = false;
-    }
-    test.skip(!mounted, `${surfaceId}: ${reason}`);
+    const mounted = await awaitedSurfaces.lookFor(await awaitedOn(page), {
+      reload: async () => {
+        await page.goto(driver.path, { waitUntil: "domcontentloaded" });
+      },
+      anchor: () =>
+        expect(
+          page.locator(`[data-surface-id="${HARNESS_ANCHOR_SURFACE_ID}"]`).first(),
+          `the conformance harness itself did not render — this is a real failure, never a surface whose mount has not landed yet`,
+        ).toBeAttached({ timeout: AWAITING_MOUNT_SETTLE_MS }),
+      surface: () =>
+        page
+          .locator(`[data-surface-id="${surfaceId}"]`)
+          .first()
+          .waitFor({ state: "attached", timeout: AWAITING_MOUNT_SETTLE_MS }),
+      shown: () =>
+        page
+          .locator("[data-surface-id]")
+          .evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-surface-id") ?? "")),
+    });
+    test.skip(!mounted, surfaceSkipReason(surfaceId, reason));
   };
   return {
     ...driver,
+    knownAbsent: async (page) => awaitedSurfaces.isAbsent(await awaitedOn(page)),
     present: async (page, root) => {
       await guard(page);
       await driver.present(page, root);
@@ -5985,10 +6035,10 @@ const CHAT_COMPOSER_PRIMARY_DRIVER: SurfaceDriver = {
     const field = root.locator('[data-conformance-id="chat-composer-primary"]');
     await expect(field).toBeVisible();
     // §I: the chat box is the one primary input, and a card's subordinate note
-    // field can never read as its peer. The heavier edge is what draws that
-    // difference, and the shipped field takes it from its own `primary`
-    // declaration.
-    await expect(field).toHaveClass(/border-line-strong/);
+    // field can never read as its peer. The fill of the field primitive is what
+    // draws that difference, and the shipped field takes it from its own
+    // `primary` declaration.
+    await expect(field).toHaveClass(/(^| )bg-input\/50( |$)/);
     // It is an input, not a picture of one.
     await expect(field.locator("[contenteditable]")).toBeVisible();
   },

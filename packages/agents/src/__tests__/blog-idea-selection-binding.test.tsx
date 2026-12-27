@@ -12,9 +12,8 @@
  * floor and never blanks.
  *
  * Asserts:
- *   - the pinned pipeline declares the idea step as a choice and ships no
- *     field renderer; its former binding id resolves to nothing and is no
- *     mid-run gate of its own;
+ *   - its former binding id resolves to nothing and is no mid-run gate of its
+ *     own (that the pack declares the choice is its own test's proof);
  *   - the kind stays in the host vocabulary, like the other migrated kinds;
  *   - strict-id: the retired shared reviewer binding resolves to nothing;
  *   - a binding of the kind from an older pack keeps the kind's hold and floor.
@@ -57,19 +56,6 @@ const rendererName = (renderer: unknown): string | undefined =>
 describe("blog-pipeline idea step: retired binding, declared choice", () => {
   beforeAll(() => {
     ensureDefaultFieldRenderersRegistered();
-  });
-
-  it("the pinned pipeline declares the idea step as a one-pick choice and ships no field renderer", () => {
-    const pack = join(__dirname, "..", "..", "..", "..", "extensions", "cinatra-ai", "blog-pipeline-agent");
-    const oas = JSON.parse(readFileSync(join(pack, "cinatra", "oas.json"), "utf8")) as {
-      $referenced_components?: Record<string, { metadata?: { cinatra?: { choice?: Record<string, unknown> } } }>;
-    };
-    const choice = oas.$referenced_components?.idea_selection_gate?.metadata?.cinatra?.choice;
-    expect(choice).toMatchObject({ rowsFrom: "ideas", selection: "one", minSelected: 1 });
-    const manifest = JSON.parse(readFileSync(join(pack, "package.json"), "utf8")) as {
-      cinatra?: { fieldRenderers?: unknown };
-    };
-    expect(manifest.cinatra?.fieldRenderers).toBeUndefined();
   });
 
   it("the former binding id has no component in the build, resolves to nothing and is no mid-run gate of its own", () => {

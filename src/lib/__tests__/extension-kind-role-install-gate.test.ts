@@ -428,6 +428,29 @@ describe("install road × the sharing panels rule and the other role rules (cina
   });
 });
 
+/** An agent with a folder where its definition file belongs, plus `files`. */
+function withDefinitionFolder(files: Record<string, string> = {}): string {
+  const dir = madeUpPackage(base(NAME, "agent"), files);
+  const definition = join(dir, "cinatra", "oas.json");
+  rmSync(definition);
+  mkdirSync(definition);
+  writeFileSync(join(definition, "a.json"), "{}\n"); // a content file: no other rule speaks
+  return dir;
+}
+
+const ASSISTANT_DECLARATION = JSON.stringify({
+  formatVersion: 1,
+  assistant: {
+    abiVersion: 1,
+    displayName: "Fixture",
+    preferredTag: "fixture",
+    persona: "You are a fixture assistant.",
+    skillBundle: ["chat-assistant-core"],
+    launch: { kind: "local" },
+    delivery: { kind: "host-runtime" },
+  },
+});
+
 // cinatra#5421: the manifest rules of the shared conformance check run at
 // install, by the check's own code. One made-up package of each kind breaks one
 // manifest rule: the install refuses it with the rule's id, the check reports
@@ -440,6 +463,14 @@ const MANIFEST_CASES: { kind: string; what: string; rule: string; file: string; 
     file: "cinatra/oas.json",
     faulty: () => madeUpPackage(base(NAME, "agent"), { "cinatra/oas.json": "{ not json\n" }),
     clean: () => madeUpPackage(base(NAME, "agent"), { "cinatra/oas.json": "{}\n" }),
+  },
+  {
+    kind: "agent",
+    what: "has a folder in place of its definition file and declares no assistant",
+    rule: "manifest.agent-oas-unpublished",
+    file: "cinatra/oas.json",
+    faulty: () => withDefinitionFolder(),
+    clean: () => withDefinitionFolder({ "cinatra/config.json": ASSISTANT_DECLARATION }),
   },
   {
     kind: "connector",

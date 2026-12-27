@@ -8,6 +8,8 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 // reverse-dependency reader; the closure predicate and the system-extension
 // inventory are the REAL (pure / host-declared) modules.
 
+const readAgentTemplateById = vi.fn();
+const deleteAgentTemplate = vi.fn();
 const listInstalledExtensions = vi.fn();
 const readEffectiveStatusByPackageNames = vi.fn();
 const readAgentTemplatesDependingOn = vi.fn();
@@ -18,10 +20,13 @@ vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
 }));
 
 vi.mock("../store", () => ({
+  readAgentTemplateById: (...a: unknown[]) => readAgentTemplateById(...a),
+  deleteAgentTemplate: (...a: unknown[]) => deleteAgentTemplate(...a),
   readAgentTemplatesDependingOn: (...a: unknown[]) => readAgentTemplatesDependingOn(...a),
 }));
 
 import {
+  deleteAgentTemplateGuarded,
   assertAgentTemplateRemovable,
   listActiveAgentTemplateDependents,
 } from "../removal-gate";
@@ -142,4 +147,66 @@ describe("listActiveAgentTemplateDependents — non-throwing preview", () => {
     readAgentTemplatesDependingOn.mockRejectedValueOnce(new Error("db down"));
     await expect(listActiveAgentTemplateDependents(NON_SYSTEM)).resolves.toEqual([]);
   });
+});
+
+/** One full turn of the event loop: an operation that does not wait for the lock gets on. */
+const oneTurn = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+it.each([
+  { change: "organization", packageName: "@fixture/one", patch: { orgId: "other" } },
+  { change: "version", packageName: "@fixture/one", patch: { packageVersion: "2.0.0" } },
+  { change: "package", packageName: "@fixture/one", patch: { packageName: "@fixture/two" } },
+  { change: "legacy version", packageName: null, patch: { packageVersion: "2.0.0" } },
+])("authorizes the locked row after a $change change", async ({ change, packageName, patch }) => {
+  const { withGlobalExtensionLifecycleLock } = await import("../materialize-agent-package");
+  const release = Promise.withResolvers<void>();
+  const entered = Promise.withResolvers<void>();
+  const holder = withGlobalExtensionLifecycleLock(() => {
+    entered.resolve();
+    return release.promise;
+  });
+  await entered.promise;
+  const template = { id: "template", packageName, orgId: "org", packageVersion: "1.0.0" };
+  readAgentTemplateById.mockResolvedValue(template);
+  deleteAgentTemplate.mockResolvedValue(true);
+  const cleanupForAgent = vi.fn();
+  const current = { ...template, ...patch };
+  const denial = new Error("Access denied");
+  const authorize = vi.fn(async (row: { orgId?: string | null }) => {
+    if (row.orgId !== template.orgId) throw denial;
+  });
+  const ctx = {
+    authorize,
+    cleanupForAgent,
+    logAuditEvent: vi.fn(),
+    actor: undefined,
+    policyVersion: "test",
+  };
+  const pending = deleteAgentTemplateGuarded(packageName, "template", ctx);
+  try {
+    await oneTurn();
+    expect(readAgentTemplateById).not.toHaveBeenCalled();
+    expect(listInstalledExtensions).not.toHaveBeenCalled();
+    expect(deleteAgentTemplate).not.toHaveBeenCalled();
+    readAgentTemplateById.mockResolvedValue(current);
+  } finally {
+    release.resolve();
+  }
+  await holder;
+  if (change === "organization") {
+    await expect(pending).rejects.toBe(denial);
+    expect(listInstalledExtensions).not.toHaveBeenCalled();
+    expect(deleteAgentTemplate).not.toHaveBeenCalled();
+    expect(cleanupForAgent).not.toHaveBeenCalled();
+  } else {
+    await expect(pending).resolves.toEqual({ deleted: true });
+    expect(listInstalledExtensions).toHaveBeenCalledTimes(current.packageName ? 1 : 0);
+    expect(deleteAgentTemplate).toHaveBeenCalledWith("template");
+    expect(cleanupForAgent).toHaveBeenCalledTimes(current.packageName ? 1 : 0);
+    if (current.packageName) {
+      expect(readAgentTemplatesDependingOn).toHaveBeenCalledWith(current.packageName);
+      expect(cleanupForAgent).toHaveBeenCalledWith(current.packageName);
+    }
+  }
+  expect(authorize).toHaveBeenCalledWith(current);
 });

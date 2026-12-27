@@ -538,7 +538,19 @@ describe("the call's item and revision are among the items the released decision
     declaredRows: JSON.stringify([{ label: "Subject", input: "subject" }, { kind: "artifacts", label: "Posts", input: "posts" }]),
     ...over,
   });
-  beforeEach(() => { h.tables.set(agentRunPublishDecisions, [releasedDecision()]); });
+  beforeEach(() => {
+    h.tables.set(agentRunPublishDecisions, [releasedDecision()]);
+    // The run made both items, so the card shows them (cinatra#4893 asks that again at the call).
+    h.revisions = [{ id: "revision-A", orgId: "org-1", artifactId: "post-1", createdByRunId: "run-1" },
+      { id: "revision-C", orgId: "org-1", artifactId: "post-2", createdByRunId: "run-1" }];
+  });
+
+  it("refuses a released item the card would not show now, and consumes nothing", async () => {
+    await loadModule();
+    h.revisions = [h.revisions[0]!, { ...h.revisions[1]!, createdByRunId: "run-other" }];
+    await expect(consume(input({ subject: RELEASED }))).rejects.toMatchObject({ code: "action_bound_item_not_drawn" });
+    expect(consumptions()).toEqual([]);
+  });
 
   it("consumes the decision once for a released item and revision, and records the subject beside the identity", async () => {
     await loadModule();
@@ -698,7 +710,6 @@ describe("a tool step nested in a subflow is covered by its top-level publishing
 
   // cinatra#6415: an agent's declaration that a step may fail and the run go on never covers a step that acts outward.
   // The compile refuses such a flow; the call refuses a bound graph that still holds one, with a released decision.
-  // red-first-expect: instead of rejecting
   it("refuses a step that declares optional, or sits in a node that does, though its publishing node released", async () => {
     await loadModule();
     h.tables.set(agentRunPublishDecisions, [decision({ nodeId: OUTREACH_NODE })]);
@@ -924,7 +935,7 @@ describe("a publishing step visited twice in one attempt (cinatra#4150)", () => 
 // cinatra#4860: a tool that declares `outward.bind` gets its arguments from the released decision. The host reads the
 // decision the call's frame names through the consumption's own checks (run, attempt, bound source, the step's declared
 // tool, the decision node, the named decision, its status and organization), finds the one entry of its artifacts rows
-// that is the call's item, and takes each bound value from a row the card draws: a text row's value, or one column of a
+// that is the call's item, and takes each fromRow value from a row the card draws: a text row's value, or one column of a
 // list row at the item's position in that artifacts row. It uses nothing up. A made-up tool and made-up rows.
 describe("the values a bound outward call takes from the released decision (cinatra#4860)", () => {
   const BOUND_TOOL = "example_bound_send";
@@ -966,6 +977,56 @@ describe("the values a bound outward call takes from the released decision (cina
     h.revisions = [{ id: "rev-1", orgId: "org-1", artifactId: "item-1", createdByRunId: "run-1" },
       { id: "rev-2", orgId: "org-1", artifactId: "item-2", createdByRunId: "run-1" }];
     h.revisionWhere = [];
+  });
+
+  const belongsTo = { input: "reference" };
+
+  // red-first-expect: expected undefined to be 'ref-2'
+  it("reads belongsTo from the stored input without a declared row", async () => {
+    h.tables.set(agentRunPublishDecisions, [row({ ...SURFACED, reference: "ref-2" })]);
+    const values = await readBound(readInput({ belongsTo })) as Record<string, string>;
+    expect(values.belongsTo).toBe("ref-2");
+  });
+
+  // red-first-pin: omits belongsTo for an absent, null or blank reference
+  it("omits belongsTo for an absent, null or blank reference", async () => {
+    for (const reference of [undefined, null, "  \t "]) {
+      h.tables.set(agentRunPublishDecisions, [row({ ...SURFACED, reference })]);
+      expect(await readBound(readInput({ belongsTo }))).not.toHaveProperty("belongsTo");
+    }
+  });
+
+  // red-first-expect: expected null to be 'action_bound_value_not_text'
+  it("refuses a stored reference that is not text", async () => {
+    for (const reference of [{ id: "ref-2" }, ["ref-2"], 42, 0, true, false]) {
+      h.tables.set(agentRunPublishDecisions, [row({ ...SURFACED, reference })]);
+      expect(await refusal(readInput({ belongsTo }))).toBe("action_bound_value_not_text");
+    }
+  });
+
+  // red-first-expect: expected null to be 'action_decision_input_invalid'
+  it("refuses malformed reference sources and duplicate belongsTo arguments", async () => {
+    for (const source of [null, { input: "" }, { input: "reference", extra: true },
+      { get input() { throw new Error("unreadable"); } }]) {
+      expect(await refusal(readInput({ belongsTo: source }))).toBe("action_decision_input_invalid");
+    }
+    expect(await refusal(readInput({ belongsTo, fromRow: { belongsTo: { input: "title" } } })))
+      .toBe("action_decision_input_invalid");
+  });
+
+  // red-first-pin: refuses a parked or declined decision before reading belongsTo
+  it("refuses a parked or declined decision before reading belongsTo", async () => {
+    const surfaced = { ...SURFACED, reference: [] };
+    h.tables.set(agentRunPublishDecisions, [row(surfaced, ROWS, { status: "parked", decidedBy: null, decidedAt: null })]);
+    expect(await refusal(readInput({ belongsTo }))).toBe("action_person_decision_open");
+    h.tables.set(agentRunPublishDecisions, [row(surfaced, ROWS, { status: "declined" })]);
+    expect(await refusal(readInput({ belongsTo }))).toBe("action_person_decision_not_affirmative");
+  });
+
+  // red-first-pin: refuses a fromRow argument over the undrawn reference input
+  it("refuses a fromRow argument over the undrawn reference input", async () => {
+    h.tables.set(agentRunPublishDecisions, [row({ ...SURFACED, reference: "ref-2" })]);
+    expect(await refusal(readInput({ belongsTo, fromRow: { heading: belongsTo } }))).toBe("action_bound_source_missing");
   });
 
   it("takes a text row's value and a list row's column at the item's position, and uses nothing up", async () => {

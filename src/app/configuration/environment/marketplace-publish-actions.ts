@@ -19,10 +19,12 @@ import {
 } from "@/lib/instance-identity-store";
 import { invalidateInstanceIdentityCache } from "@/lib/instance-identity-cache";
 import { encryptSecret } from "@/lib/instance-secrets";
+import { resolveConsumerOrVendorMarketplaceTokenOrUndefined } from "@/lib/marketplace-credentials";
 import { getMarketplaceTermsAcceptance } from "@/lib/marketplace-terms";
 import { reconcileRemoteFromVendorGet, reconcileRemoteOnFailure } from "@/lib/marketplace-reconcile";
 import { detectMarketplaceEnvConflict } from "@/lib/marketplace-env-conflict";
 import { withInstanceIdentityWriteLock } from "@/lib/instance-identity-write-lock";
+import { isTraderDeclarationMissing } from "./vendor-application-cm-errors";
 
 /**
  * Server actions for the marketplace-governed Registries surface at
@@ -48,8 +50,14 @@ import { withInstanceIdentityWriteLock } from "@/lib/instance-identity-write-loc
  *   race, and admin actions are admin-rate.
  */
 
+/**
+ * The instance's own marketplace login for the vendor self-service abilities:
+ * `MARKETPLACE_INSTANCE_TOKEN` when set (it still wins), else the stored login
+ * of an attached instance (cinatra#6600). Shares the one reader
+ * `resolveConsumerOrVendorMarketplaceToken` with the vendor application steps.
+ */
 function resolveInstanceToken(): string | undefined {
-  return process.env.MARKETPLACE_INSTANCE_TOKEN;
+  return resolveConsumerOrVendorMarketplaceTokenOrUndefined(readInstanceIdentity());
 }
 
 // Codes-only flash protocol: the caller passes a target already carrying a
@@ -75,6 +83,8 @@ export interface MarketplaceVendorStatusView {
   publishedCount: number;
   hasRegistryToken: boolean;
   registryUrl: string;
+  /** The trader declaration the marketplace has recorded; null while it has none. */
+  isTrader: boolean | null;
 }
 
 function toStatusView(record: MarketplaceVendorGetSelfOutput): MarketplaceVendorStatusView {
@@ -86,6 +96,7 @@ function toStatusView(record: MarketplaceVendorGetSelfOutput): MarketplaceVendor
     publishedCount: record.published_count,
     hasRegistryToken: record.has_registry_token,
     registryUrl: record.registry_url,
+    isTrader: record.is_trader ?? null,
   };
 }
 
@@ -114,8 +125,11 @@ async function ensurePlaintextTokenLocked(
 
 /**
  * Free-vendor self-registration triggered from the registries card. The
- * namespace IS the instance namespace; the only form input is the ToS
- * checkbox. The entire flow — register → recover token if null → reconcile
+ * namespace IS the instance namespace; the form inputs are the ToS checkbox
+ * and, while the marketplace has no trader declaration of this vendor, the
+ * question "Do you act as a trader?" (`is_trader`, "yes" | "no"). An answer is
+ * sent as given; without one nothing is sent and the marketplace decides
+ * (marketplace#354). The entire flow — register → recover token if null → reconcile
  * → encrypt + write — runs inside the identity-write lock so a concurrent
  * rotation can't interleave between the marketplace call and our persist.
  */
@@ -126,14 +140,19 @@ export async function requestMarketplacePublishAction(formData: FormData): Promi
   if (formData.get("termsAccepted") !== "on") {
     redirect("/configuration/environment?tab=registries&publish_error=terms_not_accepted");
   }
-  if (!resolveInstanceToken()) {
+  const traderAnswer = formData.get("is_trader");
+  if (traderAnswer !== null && traderAnswer !== "yes" && traderAnswer !== "no") {
+    redirect("/configuration/environment?tab=registries&publish_error=trader_required");
+  }
+  const instanceToken = resolveInstanceToken();
+  if (!instanceToken) {
     redirect("/configuration/environment?tab=registries&publish_error=marketplace_unavailable");
   }
   if (!process.env.CINATRA_ENCRYPTION_KEY?.trim()) {
     redirect("/configuration/environment?tab=registries&publish_error=encryption_key_unset");
   }
 
-  const client = createHttpMarketplaceMcpClient({ token: resolveInstanceToken() });
+  const client = createHttpMarketplaceMcpClient({ token: instanceToken });
   const terms = getMarketplaceTermsAcceptance();
 
   let outcome: { ok: true; namespace: string } | { ok: false; code: string; detail?: string };
@@ -151,6 +170,7 @@ export async function requestMarketplacePublishAction(formData: FormData): Promi
         terms_digest:  terms.termsDigest,
         terms_url:     terms.termsUrl,
         display_name:  identity.instanceDisplayName,
+        ...(traderAnswer === null ? {} : { is_trader: traderAnswer === "yes" }),
       });
       const token = await ensurePlaintextTokenLocked(client, registered);
 
@@ -199,6 +219,9 @@ export async function requestMarketplacePublishAction(formData: FormData): Promi
     });
   } catch (error) {
     console.error("[marketplace-publish] submit failed:", error);
+    if (isTraderDeclarationMissing(error)) {
+      redirect("/configuration/environment?tab=registries&publish_error=trader_required");
+    }
     redirect(`/configuration/environment?tab=registries&publish_error=submit_failed`);
   }
 
@@ -229,10 +252,22 @@ export async function readMarketplaceVendorStatus(): Promise<MarketplaceVendorSt
   // are admin-gated already, so the gate changes nothing for them — it closes
   // the direct-invocation path a server action always exposes.
   await requireAdminSession();
-  if (!resolveInstanceToken() || detectMarketplaceEnvConflict()) {
+  if (detectMarketplaceEnvConflict()) {
     return null;
   }
-  const client = createHttpMarketplaceMcpClient({ token: resolveInstanceToken() });
+  let instanceToken: string | undefined;
+  try {
+    instanceToken = resolveInstanceToken();
+  } catch (error) {
+    // Never throws (see above): an unreadable stored login renders the
+    // not-connected state; the cause is logged, never the value.
+    console.error("[marketplace-publish] reading the stored marketplace login failed:", error);
+    return null;
+  }
+  if (!instanceToken) {
+    return null;
+  }
+  const client = createHttpMarketplaceMcpClient({ token: instanceToken });
   try {
     const record = await client.vendorGetSelf();
     await withTokenWriteLock(async () => {
@@ -288,7 +323,11 @@ export async function setMarketplaceProfileVisibilityAction(formData: FormData):
   }
   const visibility = visibilityRaw as MarketplaceVendorVisibility;
 
-  const client = createHttpMarketplaceMcpClient({ token: resolveInstanceToken() });
+  const instanceToken = resolveInstanceToken();
+  if (!instanceToken) {
+    redirect("/configuration/environment?tab=registries&visibility_error=set_failed");
+  }
+  const client = createHttpMarketplaceMcpClient({ token: instanceToken });
   try {
     await client.vendorProfileVisibilitySet({ visibility });
   } catch (error) {
@@ -311,14 +350,15 @@ export async function rotateMarketplaceRegistryTokenAction(): Promise<void> {
   await requireAdminSession();
   abortOnConflict("/configuration/environment?tab=registries&rotate_error=env_conflict");
 
-  if (!resolveInstanceToken()) {
+  const instanceToken = resolveInstanceToken();
+  if (!instanceToken) {
     redirect("/configuration/environment?tab=registries&rotate_error=marketplace_unavailable");
   }
   if (!process.env.CINATRA_ENCRYPTION_KEY?.trim()) {
     redirect("/configuration/environment?tab=registries&rotate_error=encryption_key_unset");
   }
 
-  const client = createHttpMarketplaceMcpClient({ token: resolveInstanceToken() });
+  const client = createHttpMarketplaceMcpClient({ token: instanceToken });
 
   let outcome: { ok: true } | { ok: false; code: string };
   try {

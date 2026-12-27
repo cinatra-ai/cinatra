@@ -22,7 +22,10 @@
  * container); locally: point SUPABASE_DB_URL at a dev Postgres and run with
  * CINATRA_DB_INTEGRATION_TESTS=1.
  */
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
 import { Client } from "pg";
 
 import {
@@ -36,8 +39,22 @@ import {
   buildInsertReconcileOutboxQuery,
   buildInsertUploadGcOutboxQuery,
 } from "@/lib/skill-lifecycle-store";
+import { buildBumpSkillCatalogGenerationQuery, buildSkillCatalogUnmovedGuardQuery } from "@/lib/database-metadata";
+import * as skillPackages from "../../../../packages/skills/src/skill-packages";
 import { skillUploadConsentSchemaQueries } from "@/lib/skill-lifecycle-schema";
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
+
+// database-metadata loads postgres-config through the static imports above.
+// The other suites pass their own schemas explicitly to the query builders.
+const chatSchema = vi.hoisted(() => {
+  const schema = `cinatra_chat_7002_${process.pid}_${Date.now()}`;
+  vi.stubEnv("SUPABASE_SCHEMA", schema);
+  return schema;
+});
+
+afterAll(() => {
+  vi.unstubAllEnvs();
+});
 
 const dbUrl = process.env.SUPABASE_DB_URL;
 const hasDb =
@@ -700,4 +717,268 @@ describe.skipIf(!hasDb)("S5 upload-on-install outbox + consent projection (real 
     expect(gcRows).toHaveLength(2);
     expect(gcRows.map((r) => r.reason).sort()).toEqual(["uninstall-a", "uninstall-b"]);
   });
+});
+
+// cinatra#6807: the two guards a catalog write runs under its lock, as real SQL.
+// The statements run in the order `replaceSkillCatalogInDatabase` sends them
+// (lock, guards, generation bump); that function itself is not called here.
+describe.skipIf(!hasDb)("catalog write guards on the personal skill and the generation", () => {
+  const { buildPrivateSkillUnchangedGuard } = skillPackages;
+  const S = "cinatra_test_catalog_guard_6807";
+  const read = { id: "s1", ownerUserId: "u1", agentId: "note-agent", name: "Mine", description: "Original.", content: "Text." };
+  const policy = (...tokens: string[]) => ({ runListVisibility: tokens });
+  let one: Client;
+  let two: Client;
+
+  type Query = { text: string; values?: unknown[] };
+  const run = (on: Client, q: Query) => on.query(q.text, (q.values ?? []) as never[]);
+  const token = async () =>
+    (await one.query(`SELECT value FROM "${S}"."metadata" WHERE key = 'skills_catalog_generation'`)).rows[0]?.value ?? null;
+
+  async function write(on: Client, guards: Query[]): Promise<"written" | "aborted"> {
+    await on.query("BEGIN");
+    try {
+      for (const q of [buildSkillUploadConsentLockQuery(S), ...guards, buildBumpSkillCatalogGenerationQuery(S)]) {
+        await run(on, q);
+      }
+      await on.query("COMMIT");
+      return "written";
+    } catch (err) {
+      await on.query("ROLLBACK");
+      if (/cinatra\.(private_skill_changed|skill_catalog_moved)/.test((err as Error).message)) return "aborted";
+      throw err;
+    }
+  }
+
+  async function seed(skill: Record<string, unknown> = {}, pkg: Record<string, unknown> = {}, coOwner?: string) {
+    for (const table of ["skill_co_owners", "skills", "skill_packages", "metadata"]) {
+      await one.query(`DELETE FROM "${S}"."${table}"`);
+    }
+    await one.query(`INSERT INTO "${S}"."skill_packages" VALUES ('p1', $1)`, [JSON.stringify(pkg)]);
+    await one.query(`INSERT INTO "${S}"."skills" VALUES ('s1', $1)`, [
+      JSON.stringify({ ...read, packageId: "p1", level: "personal", ...skill }),
+    ]);
+    if (coOwner) await one.query(`INSERT INTO "${S}"."skill_co_owners" VALUES ('s1', $1)`, [coOwner]);
+  }
+
+  beforeAll(async () => {
+    one = new Client({ connectionString: dbUrl });
+    two = new Client({ connectionString: dbUrl });
+    await one.connect();
+    await two.connect();
+    await one.query(`DROP SCHEMA IF EXISTS "${S}" CASCADE`);
+    await one.query(`CREATE SCHEMA "${S}"`);
+    for (const table of ["skills", "skill_packages"]) {
+      await one.query(`CREATE TABLE "${S}"."${table}" (id text PRIMARY KEY, payload text NOT NULL)`);
+    }
+    await one.query(`CREATE TABLE "${S}"."skill_co_owners" (skill_id text REFERENCES "${S}"."skills"(id), user_id text)`);
+    await one.query(`CREATE TABLE "${S}"."metadata" (key text PRIMARY KEY, value text NOT NULL)`);
+  });
+
+  afterAll(async () => {
+    await one.query(`DROP SCHEMA IF EXISTS "${S}" CASCADE`);
+    await one.end();
+    await two.end();
+  });
+
+  it.each([
+    ["has no access policy", {}, {}, undefined],
+    ["names its owner as scope and grant", { scope: "u1", accessPolicy: policy("owner") }, {}, undefined],
+    ["has its own owner-only policy over a shared package", { accessPolicy: policy("owner") }, { accessPolicy: policy("workspace") }, undefined],
+    ["lists only its owner as co-owner", {}, {}, "u1"],
+  ])("lets the write through when the skill %s", async (_case, skill, pkg, coOwner) => {
+    await seed(skill, pkg, coOwner);
+    expect(await write(one, buildPrivateSkillUnchangedGuard(S, read))).toBe("written");
+  });
+
+  it.each([
+    ["has another description", { description: "Edited." }, {}, undefined],
+    ["has another text", { content: "Edited." }, {}, undefined],
+    ["has another name", { name: "Other" }, {}, undefined],
+    ["has another agent", { agentId: "other-agent" }, {}, undefined],
+    ["has another owner", { ownerUserId: "u2" }, {}, undefined],
+    ["is at team level", { level: "team" }, {}, undefined],
+    ["is scoped elsewhere", { scope: "t1" }, {}, undefined],
+    ["grants a team", { accessPolicy: policy("owner", "team:t1") }, {}, undefined],
+    ["grants the workspace as a bare value", { accessPolicy: { runListVisibility: "workspace" } }, {}, undefined],
+    ["inherits a grant from its package", { accessPolicy: null }, { accessPolicy: policy("org:o1") }, undefined],
+    ["has another co-owner", {}, {}, "u2"],
+  ])("aborts the write when the skill %s", async (_case, skill, pkg, coOwner) => {
+    await seed(skill, pkg, coOwner);
+    expect(await write(one, buildPrivateSkillUnchangedGuard(S, read))).toBe("aborted");
+  });
+
+  it("checks a standalone skill without an agentId", async () => {
+    const guard = buildPrivateSkillUnchangedGuard(S, { ...read, agentId: "" });
+    await seed({ agentId: undefined });
+    expect(await write(one, guard)).toBe("written");
+    await seed({ agentId: undefined, accessPolicy: policy("workspace") });
+    expect(await write(one, guard)).toBe("aborted");
+  });
+
+  it("allows creation only while the id is absent", async () => {
+    expect(skillPackages).toHaveProperty("buildSkillAbsentGuard");
+    const guard = skillPackages.buildSkillAbsentGuard(S, read.id);
+    await seed();
+    await one.query(`DELETE FROM "${S}"."skills" WHERE id = 's1'`);
+    expect(await write(one, guard)).toBe("written");
+    await seed();
+    expect(await write(one, guard)).toBe("aborted");
+  });
+
+  it("holds a new co-owner back while the guarded write is open", async () => {
+    await seed();
+    await one.query("BEGIN");
+    for (const q of buildPrivateSkillUnchangedGuard(S, read)) await run(one, q);
+    await two.query("SET lock_timeout = '500ms'");
+    await expect(two.query(`INSERT INTO "${S}"."skill_co_owners" VALUES ('s1', 'u2')`)).rejects.toThrow("lock timeout");
+    await two.query("SET lock_timeout = 0");
+    await one.query("ROLLBACK");
+  });
+
+  it("lets a write through while the generation is the one its snapshot was read at", async () => {
+    await seed();
+    expect(await write(one, [buildSkillCatalogUnmovedGuardQuery(S, await token())])).toBe("written");
+    expect(await write(one, [buildSkillCatalogUnmovedGuardQuery(S, await token())])).toBe("written");
+  });
+
+  it("aborts a write that waited for the lock while another writer committed", async () => {
+    await seed();
+    await write(one, []);
+    const before = await token();
+    await one.query("BEGIN");
+    await run(one, buildSkillUploadConsentLockQuery(S));
+    const waiting = write(two, [buildSkillCatalogUnmovedGuardQuery(S, before)]);
+    await expect
+      .poll(async () => (await one.query("SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'advisory' AND NOT granted")).rows[0].n)
+      .toBeGreaterThan(0);
+    await run(one, buildBumpSkillCatalogGenerationQuery(S));
+    await one.query("COMMIT");
+    expect(await waiting).toBe("aborted");
+  });
+});
+
+type Database = typeof import("../../database");
+let beforeNextReplace: (() => void) | undefined;
+
+vi.mock("@/lib/database", async () => {
+  const db = await vi.importActual<Database>("../../database");
+  return {
+    ...db,
+    replaceSkillCatalogInDatabase(input: Parameters<Database["replaceSkillCatalogInDatabase"]>[0]) {
+      const hook = beforeNextReplace;
+      beforeNextReplace = undefined;
+      hook?.();
+      return db.replaceSkillCatalogInDatabase(input);
+    },
+  };
+});
+
+const distill = vi.hoisted(() => vi.fn(async ({ user }: { user: string }) => ({
+  text: JSON.stringify({ description: "Chat preferences", content: user }),
+})));
+
+vi.mock("@cinatra-ai/llm", () => ({
+  resolveConfiguredLlmRuntime: async () => ({}),
+  runResolvedDeterministicLlmTask: distill,
+  parseStructuredJson: JSON.parse,
+}));
+
+describe.skipIf(!hasDb)("guarded chat saves", () => {
+  let storePath: string;
+  let db: Database;
+  const cleanup = new Client({ connectionString: dbUrl });
+
+  beforeAll(async () => {
+    storePath = await mkdtemp(join(tmpdir(), "chat-7002-"));
+    await cleanup.connect();
+    vi.stubEnv("CINATRA_SKILL_STORE_PATH", storePath);
+    db = await vi.importActual<Database>("../../database");
+    expect(db.postgresSchema).toBe(chatSchema);
+    db.ensurePostgresSchema();
+    const { writeSkillsStorageConfig } = await import("../../../../packages/skills/src/skills-store");
+    writeSkillsStorageConfig({ storePath, dataPath: join(storePath, "legacy") });
+  }, 120_000);
+
+  async function createChatSkill(ownerUserId: string) {
+    beforeNextReplace = undefined;
+    distill.mockClear();
+    const { createOrUpdateChatCaptureSkill } = await import("../../../../packages/skills/src/personal-skills");
+    const save = (instruction: string, turnId: string) => createOrUpdateChatCaptureSkill({
+      ownerUserId,
+      instruction,
+      provenance: { threadId: "chat-thread", turnId },
+    });
+    const first = await save("Use short sentences.", "one");
+    if (!first) throw new Error("Initial chat skill was not saved");
+
+    // Database reads return untyped payloads. Validate the id required by the writer.
+    const withId = (row: Record<string, unknown>): Record<string, unknown> & { id: string } => {
+      if (typeof row.id !== "string") throw new Error("Missing catalog id");
+      return { ...row, id: row.id };
+    };
+    const readCatalog = () => {
+      const catalog = db.readSkillCatalogFromDatabase();
+      return { skillPackages: catalog.skillPackages.map(withId), skills: catalog.skills.map(withId) };
+    };
+    return { first, save, readCatalog };
+  }
+
+  it("a guarded chat save leaves a concurrent edit and unsynced catalog rows intact", async () => {
+    const { first, save, readCatalog } = await createChatSkill("chat-owner");
+    // Valid for the current signature, but neither custom, extension-registered nor on disk.
+    const stale = {
+      id: "installed:gone:obsolete", slug: "obsolete", name: "Obsolete", description: "Removed from disk",
+      content: "Old text", packageId: "installed:gone", packageName: "Gone", packageSlug: "gone",
+    };
+    const initial = readCatalog();
+    db.replaceSkillCatalogInDatabase({ ...initial, skills: [...initial.skills, stale] });
+
+    const edit = "Another writer's edit";
+    beforeNextReplace = () => {
+      const current = readCatalog();
+      db.replaceSkillCatalogInDatabase({
+        ...current,
+        skills: current.skills.map((row) => row.id === first.id ? { ...row, content: edit } : row),
+      });
+    };
+
+    const result = await save("Use metric units.", "two");
+    const { skills } = db.readSkillCatalogFromDatabase();
+    expect(skills.find((row) => row.id === first.id)?.content).toBe(edit);
+    expect(result).toBeNull();
+    expect(skills.some((row) => row.id === stale.id)).toBe(true);
+  }, 120_000);
+
+  it("skips distillation until the stored personal level is restored", async () => {
+    const { first, save, readCatalog } = await createChatSkill("chat-level-owner");
+    const setLevel = (level?: string) => {
+      const catalog = readCatalog();
+      const row = catalog.skills.find((skill) => skill.id === first.id);
+      if (!row) throw new Error("Missing chat skill");
+      if (level === undefined) delete row.level;
+      else row.level = level;
+      db.replaceSkillCatalogInDatabase(catalog);
+    };
+    const stored = () => readCatalog().skills.find((skill) => skill.id === first.id);
+    setLevel();
+    const before = stored();
+    expect(before).not.toHaveProperty("level");
+    expect(await save("Use metric units.", "two")).toBeNull();
+    expect(distill).toHaveBeenCalledTimes(1);
+    expect(stored()).toEqual(before);
+
+    setLevel("personal");
+    expect((await save("Use metric units.", "three"))?.id).toBe(first.id);
+    expect(distill).toHaveBeenCalledTimes(2);
+  }, 120_000);
+
+  afterAll(async () => {
+    beforeNextReplace = undefined;
+    try {
+      await cleanup.query(`DROP SCHEMA IF EXISTS "${chatSchema}" CASCADE`);
+    } finally {
+      await Promise.all([cleanup.end(), rm(storePath, { recursive: true, force: true })]);
+    }
+  }, 120_000);
 });
