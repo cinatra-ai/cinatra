@@ -181,7 +181,7 @@ describe("skills_installed_list — visibility filter", () => {
     vi.mocked(actorContextFromMcpRequest).mockResolvedValue(fakeActorCtx as never);
 
     const { getAuthSession, isPlatformAdmin } = await import("@/lib/auth-session");
-    vi.mocked(getAuthSession).mockResolvedValue({ user: { id: "u1" }, session: { activeOrganizationId: "org-1" } } as never);
+    vi.mocked(getAuthSession).mockResolvedValue({ session: { activeOrganizationId: "org-1" } } as never);
     vi.mocked(isPlatformAdmin).mockReturnValue(false);
 
     vi.mocked(requireResourceAccess).mockImplementation((_actor, resource) => {
@@ -210,7 +210,7 @@ describe("skills_installed_list — visibility filter", () => {
     vi.mocked(actorContextFromMcpRequest).mockResolvedValue(fakeAdminCtx as never);
 
     const { getAuthSession, isPlatformAdmin } = await import("@/lib/auth-session");
-    vi.mocked(getAuthSession).mockResolvedValue({ user: { id: "admin-1" }, session: { activeOrganizationId: "org-1" } } as never);
+    vi.mocked(getAuthSession).mockResolvedValue({ session: { activeOrganizationId: "org-1" } } as never);
     vi.mocked(isPlatformAdmin).mockReturnValue(true);
 
     // Admin: requireResourceAccess never throws
@@ -234,7 +234,7 @@ describe("skills_installed_list — visibility filter", () => {
     vi.mocked(actorContextFromMcpRequest).mockResolvedValue(fakeCtx as never);
 
     const { getAuthSession, isPlatformAdmin } = await import("@/lib/auth-session");
-    vi.mocked(getAuthSession).mockResolvedValue({ user: { id: "u1" }, session: { activeOrganizationId: "org-1" } } as never);
+    vi.mocked(getAuthSession).mockResolvedValue({ session: { activeOrganizationId: "org-1" } } as never);
     vi.mocked(isPlatformAdmin).mockReturnValue(false);
 
     vi.mocked(requireResourceAccess).mockImplementation((_actor, resource) => {
@@ -262,7 +262,7 @@ describe("skills_installed_get — visibility filter", () => {
     vi.mocked(actorContextFromMcpRequest).mockResolvedValue(fakeCtx as never);
 
     const { getAuthSession, isPlatformAdmin } = await import("@/lib/auth-session");
-    vi.mocked(getAuthSession).mockResolvedValue({ user: { id: "u1" }, session: { activeOrganizationId: "org-1" } } as never);
+    vi.mocked(getAuthSession).mockResolvedValue({ session: { activeOrganizationId: "org-1" } } as never);
     vi.mocked(isPlatformAdmin).mockReturnValue(false);
 
     // Simulate AuthzError from requireResourceAccess for system skill.
@@ -294,7 +294,7 @@ describe("skills_installed_get — visibility filter", () => {
     vi.mocked(actorContextFromMcpRequest).mockResolvedValue(fakeAdminCtx as never);
 
     const { getAuthSession, isPlatformAdmin } = await import("@/lib/auth-session");
-    vi.mocked(getAuthSession).mockResolvedValue({ user: { id: "admin-1" }, session: { activeOrganizationId: "org-1" } } as never);
+    vi.mocked(getAuthSession).mockResolvedValue({ session: { activeOrganizationId: "org-1" } } as never);
     vi.mocked(isPlatformAdmin).mockReturnValue(true);
 
     // Admin: requireResourceAccess never throws

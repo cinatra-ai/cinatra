@@ -153,14 +153,14 @@ const restricted: Record<string, McpRequestContext> = {
   widget: { delegatedActor: { ...member, delegation: "public_site_widget", platformRole: "member", kind: "wordpress", instanceId: "site", jti: "ticket" } },
   a2a: { a2aActorContext: { userId: member.userId } },
 };
-// red-first-expect: not to have property
+// red-first-expect: to not have property
 it.each(Object.entries(restricted))("withholds grants from %s", async (_, frame) => {
   const actor = await projectActor({ ...member, ...frame });
   for (const key of ["roles", "teamIds", "projectIds", "projectGrants"]) expect(actor).not.toHaveProperty(key);
   expect(mocks.teams).not.toHaveBeenCalled();
 });
 
-// red-first-expect: not to be called
+// red-first-expect: to not be called
 it("uses only the skill caller's session org", async () => {
   signIn("ada");
   await call("skills_packages_list", {});
