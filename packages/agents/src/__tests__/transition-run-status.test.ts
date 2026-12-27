@@ -421,14 +421,12 @@ describe("mid-attempt wait marker stamping (#1938)", () => {
 });
 
 describe("working time across human waits (#7240)", () => {
-  // red-first-expect: executionSecondsLeft
   it("saves seconds in SQL and keeps the deadline while waiting", async () => {
     await transitionRunStatus(RUN, "running", "pending_approval", undefined, SESSION);
     expect(shared.setPayloads[0]).toHaveProperty("executionSecondsLeft", expect.any(SQL));
     expect(shared.setPayloads[0]).not.toHaveProperty("executionDeadlineAt");
   });
 
-  // red-first-expect: executionSecondsLeft
   it.each([
     ["queued", "pending_approval"],
     ["queued", "running"],
