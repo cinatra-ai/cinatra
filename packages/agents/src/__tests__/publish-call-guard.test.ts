@@ -20,6 +20,7 @@ const decisions = vi.hoisted(() => ({
   // cinatra#4762: a served publishing call takes its released decision, and gives it back when the call ends.
   claimPublishCall: vi.fn(async () => true),
   endPublishCall: vi.fn(async () => undefined),
+  publishCardRowsOf: (decision: { declaredRows?: unknown[] }) => decision.declaredRows ?? [],
   readDecisionForRunNode: vi.fn(),
   readLatestDecisionForRun: vi.fn(),
   readOpenDecisionForRun: vi.fn(),
@@ -43,7 +44,7 @@ const row = (status: string) => ({ id: "d1", orgId: "org-1", runId: "run-1", nod
 const TX = "the run-row lock's transaction";
 const APPROVED_REVIEW = { id: "gate-1", status: "resolved", disposition: "approve", createdAt: new Date("2026-11-01T00:00:00Z"),
   runGeneration: 0, fingerprint: "e".repeat(64), resolvedBy: "user-reviewer", successorGateId: null };
-const reviewSeam = { listReviews: vi.fn(), hasPendingProducedReview: vi.fn() };
+const reviewSeam = { listReviewsOfRevisions: vi.fn(), releaserMayReadArtifacts: vi.fn(), listReviews: vi.fn(), hasPendingProducedReview: vi.fn() };
 const seamSlot = globalThis as { __cinatraArtifactReviewGateSeam?: unknown };
 const previousSeam = seamSlot.__cinatraArtifactReviewGateSeam;
 beforeAll(() => { seamSlot.__cinatraArtifactReviewGateSeam = reviewSeam; });
@@ -75,21 +76,21 @@ describe("a verified step the template lists as publishing", () => {
     expect(await publishCallAllowed(RUN, "publish", ENDED)).toBe(false);
   });
 
-  it("a decision read with no generation before a reset stamped it is read again under the lock and refuses the newer attempt", async () => {
-    // Before the lock: a released row written with no generation. Under the lock the reset has stamped it with the
-    // attempt it ended, so the current attempt has no released decision of its own.
-    decisions.readDecisionForRunNode.mockImplementation(async (_runId: string, _nodeId: string, executor?: unknown) =>
-      executor === TX ? null : { ...row("released"), runGeneration: null });
-    decisions.withRunRowLock.mockImplementationOnce(async (_runId: string, fn: (tx: unknown, run: unknown) => Promise<unknown>) =>
-      fn(TX, { orgId: "org-1", resetGeneration: 1, status: "running" }));
-    reviewSeam.listReviews.mockResolvedValue([{ ...APPROVED_REVIEW, runGeneration: 1 }]);
+  it("refuses a failed read or malformed row before claiming the call", async () => {
+    const released = { ...row("released"), decidedBy: "user-a",
+      declaredRows: [{ kind: "artifacts", input: "items", label: "Items" }] };
+    decisions.readDecisionForRunNode.mockResolvedValue({ ...released,
+      surfacedValues: { items: [{ artifactId: "a", representationRevisionId: "r" }] } });
+    reviewSeam.releaserMayReadArtifacts.mockRejectedValueOnce(new Error("read failed"));
+    // red-first-expect: A failed item read prevents the call
+    expect(await publishCallAllowed(RUN, "publish", ENDED), "A failed item read prevents the call").toBe(false);
+    expect(reviewSeam.releaserMayReadArtifacts).toHaveBeenCalledWith({
+      orgId: "org-1", runId: "run-1", userId: "user-a", artifactIds: ["a"],
+    });
+    reviewSeam.releaserMayReadArtifacts.mockResolvedValue(true);
+    decisions.readDecisionForRunNode.mockResolvedValue({ ...released, surfacedValues: { items: [{}] } });
     expect(await publishCallAllowed(RUN, "publish", ENDED)).toBe(false);
-    // A row with no generation still current under the lock is served under the run's own generation.
-    decisions.readDecisionForRunNode.mockImplementation(async () => ({ ...row("released"), runGeneration: null }));
-    decisions.withRunRowLock.mockImplementationOnce(async (_runId: string, fn: (tx: unknown, run: unknown) => Promise<unknown>) =>
-      fn(TX, { orgId: "org-1", resetGeneration: 1, status: "running" }));
-    expect(await publishCallAllowed(RUN, "publish", ENDED)).toBe(true);
-    expect(decisions.readDecisionForRunNode).toHaveBeenCalledWith("run-1", "publish", TX);
+    expect(decisions.claimPublishCall).not.toHaveBeenCalled();
   });
 
   it("is served once its newest decision is released", async () => {
@@ -392,7 +393,6 @@ describe("the decision that governs a call (readGoverningPublishDecision)", () =
     decisions.readRunBoundGraph.mockResolvedValue(JSON.stringify(GRAPH));
     decisions.readDecisionForRunNode.mockImplementation(parentRow("released"));
     for (const child of ["compose", "send", "fanout"]) {
-      // red-first-expect: readGoverningPublishDecision is not a function
       expect(await readGoverningPublishDecision("run-1", child)).toEqual(row("released"));
       expect(await publishCallAllowed(RUN, child, ENDED)).toBe(true);
     }

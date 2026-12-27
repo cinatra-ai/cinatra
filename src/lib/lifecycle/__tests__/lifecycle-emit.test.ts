@@ -154,13 +154,14 @@ describe("buildProducedEventInsertOp — op shape", () => {
     // That call read the review fence without this output; the event's cast of the fence's sentinel aborts the writer's
     // transaction, its artifact rows included. The writer's earlier lock statement (producerRunLockOps) makes this read
     // see every claim committed before it.
-    const CALL = `(CASE WHEN EXISTS (SELECT 1 FROM "cinatra"."agent_run_publish_decisions" call_claim JOIN "cinatra"."agent_runs" claim_run ON claim_run.id = call_claim.run_id WHERE call_claim.run_id = $7::text AND call_claim.calls_in_flight > 0 AND coalesce(call_claim.run_generation, claim_run.reset_generation) = claim_run.reset_generation AND (call_claim.id IS DISTINCT FROM $14::text OR call_claim.calls_in_flight > 1)) THEN 'cinatra_publish_call_in_flight' ELSE '1' END)::integer = 1`;
+    const CALL = `(CASE WHEN EXISTS (SELECT 1 FROM "cinatra"."agent_run_publish_decisions" call_claim JOIN "cinatra"."agent_runs" claim_run ON claim_run.id = call_claim.run_id WHERE call_claim.run_id = $7::text AND call_claim.calls_in_flight > 0 AND call_claim.run_generation = claim_run.reset_generation AND (call_claim.id IS DISTINCT FROM $14::text OR call_claim.calls_in_flight > 1)) THEN 'cinatra_publish_call_in_flight' ELSE '1' END)::integer = 1`;
     for (const op of [
       buildProducedEventInsertOp("cinatra", { ...base, producerRunId: "run-9", producerAttempt: { generation: 0 } }),
       buildProducedEventInsertOp("cinatra", { ...base, producerRunId: "run-9", producerAttempt: { generation: 0 } }, { whereExistsSql: "EXISTS (SELECT 1)" }),
     ]) {
       expect(op.text).toMatch(/calls_in_flight > 0/);
-      expect(op.text.replace(/\s+/g, " ")).toContain(` AND ${CALL}`);
+      // red-first-expect: Only calls of the current generation block a write
+      expect(op.text.replace(/\s+/g, " "), "Only calls of the current generation block a write").toContain(` AND ${CALL}`);
     }
   });
 

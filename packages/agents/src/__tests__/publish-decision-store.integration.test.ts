@@ -857,28 +857,13 @@ describe.skipIf(!HAS_DB)("publish-decision store on Postgres", () => {
     expect((await admin.query(`SELECT run_generation FROM ${GATES} WHERE id = $1`, [foreign.gateId])).rows[0]).toEqual({ run_generation: -1 });
   });
 
-  it("round 21, finding 1: a row an old node parks with no generation after a reset holds, and the next reset ends it", async () => {
-    const runId = await seedRun(`run-${randomUUID()}`, "failed");
-    await reset(runId, 0);
-    await setRun(runId, "pending_approval");
-    expect((await genOf(runId)).reset_generation).toBe(1);
-    // An old node (code older than the column) parks the retry's publish gate: no run_generation.
-    const oldNode = `legacy-${randomUUID()}`;
-    await admin.query(
-      `INSERT INTO ${TABLE} (id, org_id, run_id, node_id, gate_task_id, status, surfaced_values, expires_at, run_generation)
-       VALUES ($1, $2, $3, 'publish', $4, 'parked', '{}', now() + interval '1 hour', NULL)`,
-      [oldNode, ORG, runId, `task-${randomUUID()}`],
-    );
-    // It is the run's current decision: the card shows it and the hold's read holds the resume on it.
-    expect((await store.readOpenDecisionForRun(runId))?.id).toBe(oldNode);
-    expect(await store.readLatestDecisionForRun(runId, { orEarlierAttempt: true })).toMatchObject({ id: oldNode, current: true, status: "parked" });
-    // The attempt fails and is reset: the row closes and is stamped the ended generation, so the retry is not held by it.
-    await setRun(runId, "failed");
-    await reset(runId, 1);
-    expect(await rowOf(oldNode)).toMatchObject({ status: "run_ended", run_generation: 1, decided_by: null });
-    await setRun(runId, "pending_approval");
-    expect(await store.readOpenDecisionForRun(runId)).toBeNull();
-    expect(await store.readLatestDecisionForRun(runId, { orEarlierAttempt: true })).toMatchObject({ id: oldNode, current: false });
+  it("the database refuses a decision without a generation", async () => {
+    const runId = await seedRun(`run-${randomUUID()}`);
+    await expect(admin.query(
+      `INSERT INTO ${TABLE} (id, org_id, run_id, node_id, gate_task_id, status, surfaced_values, expires_at)
+       VALUES ($1, $2, $3, 'publish', $4, 'parked', '{}', now())`,
+      [randomUUID(), ORG, runId, randomUUID()],
+    )).rejects.toMatchObject({ code: "23502", column: "run_generation" });
   });
 
   it("round 20, finding 1: a reset in an archived org is refused, and nothing is written, decisions included", async () => {
@@ -936,106 +921,29 @@ describe.skipIf(!HAS_DB)("publish-decision store on Postgres", () => {
     }
   });
 
-  // Round 20, finding 3: a reset before the upgrade left no mark, so the upgrade classifies each existing decision once:
-  // the run's generation (current) when the run exists, is not in pending_input, and its current attempt started no
-  // later than the decision (started_at null, or created_at >= started_at); else -1. A replay changes nothing.
-  it("round 20, finding 3: the upgrade classifies each legacy decision once, and a replay changes nothing", async () => {
-    const mod = (await import("../../../../migrations/core/core__0133_publish-decision-declared-rows.mjs")) as unknown as {
-      up: (pgm: { sql: (s: string) => void; noTransaction: () => void }) => void;
-    };
-    const runUp = async () => {
-      const statements: string[] = [];
-      mod.up({ sql: (t) => statements.push(t), noTransaction: () => undefined });
-      await admin.query(`SET search_path TO "${q(TEST_SCHEMA)}"`);
-      try {
-        for (const t of statements) await admin.query(t);
-      } finally {
-        await admin.query("RESET search_path");
-      }
-    };
-    const run = async (status: string, startedAt: string | null) => {
-      const id = await seedRun(`run-${randomUUID()}`, status);
-      await admin.query(`UPDATE ${RUNS_TABLE} SET started_at = $2 WHERE id = $1`, [id, startedAt]);
-      return id;
-    };
-    /** A row as code older than the column wrote it: run_generation NULL. */
-    const legacy = async (runId: string, createdAt: string, status = "parked") => {
-      const id = `legacy-${randomUUID()}`;
+  it("bootstrap and core__0152 retire unknown attempts and can run twice", async () => {
+    const { publishDecisionSchemaQueries } = await import("@/lib/artifacts/publication-operation-schema");
+    const migration = await import("../../../../migrations/core/core__0152_publish-decision-generation-required.mjs");
+    const statements: string[] = [];
+    migration.up({ sql: (statement: string) => statements.push(statement) });
+    await admin.query("BEGIN");
+    try {
+      await admin.query(`SET LOCAL search_path TO "${q(TEST_SCHEMA)}"`);
+      await admin.query(`ALTER TABLE ${TABLE} ALTER COLUMN run_generation DROP NOT NULL`);
+      const id = randomUUID();
       await admin.query(
-        `INSERT INTO ${TABLE} (id, org_id, run_id, node_id, gate_task_id, status, surfaced_values, created_at, expires_at, run_generation)
-         VALUES ($1, $2, $3, 'publish', $4, $5, '{}', $6, now() - interval '1 hour', NULL)`,
-        [id, ORG, runId, `task-${randomUUID()}`, status, createdAt],
+        `INSERT INTO ${TABLE} (id, org_id, run_id, node_id, gate_task_id, status, surfaced_values, expires_at)
+         VALUES ($1, $2, $3, 'publish', $4, 'parked', '{}', now())`,
+        [id, ORG, randomUUID(), randomUUID()],
       );
-      return id;
-    };
-    const T0 = "2026-11-01T00:00:00Z";
-    const T1 = "2026-11-01T01:00:00Z";
-    const T2 = "2026-11-01T02:00:00Z";
-    // Reset before the upgrade and not run since: the run waits for its inputs.
-    const resetWaiting = await legacy(await run("pending_input", null), T0);
-    // Round 21: reset before the upgrade and waiting to be dispatched (the reset cleared started_at, no dispatch stamped
-    // it yet): its stale rows belong to the ended attempt.
-    const resetQueued = await legacy(await run("queued", null), T0);
-    const resetArmed = await legacy(await run("armed", null), T0);
-    const resetTrigger = await legacy(await run("pending_trigger", null), T0);
-    // Reset before the upgrade and run again: now held at an ordinary gate; the failed attempt's rows predate its start.
-    const retried = await run("pending_approval", T1);
-    const retriedEnded = await legacy(retried, T0, "run_ended");
-    const retriedParked = await legacy(retried, T0);
-    // Reset before the upgrade, run again and parked at its publish gate: the old row ends, the new one is current.
-    const retriedAgain = await run("pending_approval", T1);
-    const againOld = await legacy(retriedAgain, T0, "declined");
-    const againNew = await legacy(retriedAgain, T2);
-    // A live run held at its publish gate, stamped or dispatched before the start stamp existed.
-    const live = await run("pending_approval", T0);
-    const liveRow = await legacy(live, T1);
-    // Dispatched before the start stamp existed and held mid-run: it has a human-wait attempt.
-    const unstampedRun = await run("pending_approval", null);
-    await admin.query(`UPDATE ${RUNS_TABLE} SET human_wait_attempt_id = $2 WHERE id = $1`, [unstampedRun, `attempt-${randomUUID()}`]);
-    const liveUnstamped = await legacy(unstampedRun, T1);
-    // Round 22: reset before the upgrade, and the retry is held at its SETUP interrupt before dispatch (pending_approval,
-    // no start stamp, no human-wait attempt): it has not executed, so the stale row is the ended attempt's.
-    const setupHeld = await legacy(await run("pending_approval", null), T0);
-    // Settled runs: a stopped run's decline still holds its resume; a completed run keeps its release.
-    const stopped = await run("stopped", T0);
-    const stoppedRow = await legacy(stopped, T1, "declined");
-    const completedRow = await legacy(await run("completed", T0), T1, "released");
-    // A failed run: its next reset ends its attempt.
-    const failedRow = await legacy(await run("failed", T0), T1);
-    // A row of no run.
-    const orphanRow = await legacy(`run-${randomUUID()}`, T1);
-    // A row the new code already stamped is never touched.
-    const stampedRow = await legacy(await run("pending_approval", T0), T1);
-    await admin.query(`UPDATE ${TABLE} SET run_generation = 7 WHERE id = $1`, [stampedRow]);
-
-    await runUp();
-    const generationOf = async (id: string) => (await admin.query(`SELECT run_generation FROM ${TABLE} WHERE id = $1`, [id])).rows[0].run_generation;
-    const classified: Record<string, number> = {};
-    for (const [name, id] of Object.entries({
-      resetWaiting, resetQueued, resetArmed, resetTrigger, setupHeld, retriedEnded, retriedParked, againOld, againNew, liveRow, liveUnstamped, stoppedRow, completedRow, failedRow, orphanRow, stampedRow,
-    })) classified[name] = await generationOf(id);
-    expect(classified).toEqual({
-      resetWaiting: -1, resetQueued: -1, resetArmed: -1, resetTrigger: -1, setupHeld: -1, retriedEnded: -1, retriedParked: -1, againOld: -1, againNew: 0, liveRow: 0, liveUnstamped: 0,
-      stoppedRow: 0, completedRow: 0, failedRow: 0, orphanRow: -1, stampedRow: 7,
-    });
-
-    // The run retried before the upgrade is no longer held by its failed attempt's rows (the wedge), nor stopped by the
-    // expiry over its stale open row; the next stop of a retried run is its current one.
-    expect(await store.readLatestDecisionForRun(retried, { orEarlierAttempt: true })).toMatchObject({ current: false });
-    expect(await store.decide(retriedParked, { from: "parked", to: "run_ended", actor: null, newestOnly: true })).toEqual({
-      outcome: "lost",
-      currentStatus: "parked",
-    });
-    expect(await store.readLatestDecisionForRun(retriedAgain, { orEarlierAttempt: true })).toMatchObject({ id: againNew, current: true });
-    // A live stop still holds and is still open; a stopped run's decline still holds its resume.
-    expect((await store.readOpenDecisionForRun(live))?.id).toBe(liveRow);
-    expect(await store.readLatestDecisionForRun(stopped, { orEarlierAttempt: true })).toMatchObject({ id: stoppedRow, status: "declined", current: true });
-
-    // A replay changes nothing.
-    const snapshot = async () => (await admin.query(`SELECT id, run_generation, status FROM ${TABLE} ORDER BY id`)).rows;
-    const before = await snapshot();
-    await runUp();
-    expect(await snapshot()).toEqual(before);
+      for (let pass = 0; pass < 2; pass++) {
+        for (const query of publishDecisionSchemaQueries(TEST_SCHEMA)) await admin.query(query.text);
+        for (const statement of statements) await admin.query(statement);
+        expect(await rowOf(id)).toMatchObject({ run_generation: -1 });
+      }
+    } finally {
+      await admin.query("ROLLBACK");
+    }
   });
 
   it("cinatra#3745: a park waits while a consumption holds the run row FOR UPDATE, and commits only after it", async () => {

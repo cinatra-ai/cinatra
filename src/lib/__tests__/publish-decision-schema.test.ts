@@ -97,12 +97,11 @@ describe("agent_run_publish_decisions — DDL parity", () => {
       name: line.split(" ")[0],
       notNull: /NOT NULL|PRIMARY KEY/.test(line),
     }));
-    // core__0133 adds declared_rows and run_generation, core__0134 released_pause_generation and core__0135
-    // calls_in_flight (cinatra#4762), after the table's creation: last, and nullable.
-    expect(config.columns.map((c) => ({ name: c.name, notNull: c.notNull }))).toEqual([
+    // red-first-expect: Every publish decision requires a generation
+    expect(config.columns.map((c) => ({ name: c.name, notNull: c.notNull })), "Every publish decision requires a generation").toEqual([
       ...ddlColumns,
       { name: "declared_rows", notNull: false },
-      { name: "run_generation", notNull: false },
+      { name: "run_generation", notNull: true },
       { name: "released_pause_generation", notNull: false },
       { name: "calls_in_flight", notNull: false },
       { name: "release_basis", notNull: false },
@@ -224,7 +223,7 @@ describe("agent_run_publish_decisions.run_generation, agent_runs.reset_generatio
   // red-first-expect: to be 'ALTER TABLE
   it("the bootstrap adds each column, idempotently, exactly once, with the schema quoted", () => {
     const leaf = publishDecisionSchemaQueries('we"ird').map((q) => q.text);
-    expect(leaf.at(-5)).toBe('ALTER TABLE "we""ird"."agent_run_publish_decisions" ADD COLUMN IF NOT EXISTS run_generation integer');
+    expect(leaf.at(-5)).toBe('ALTER TABLE "we""ird"."agent_run_publish_decisions" ADD COLUMN IF NOT EXISTS run_generation integer NOT NULL');
     // cinatra#4762 (core__0135): the publishing calls in flight, before core__0138's release basis (cinatra#5649) and
     // core__0141's first call time (cinatra#5983).
     expect(leaf.at(-3)).toBe('ALTER TABLE "we""ird"."agent_run_publish_decisions" ADD COLUMN IF NOT EXISTS calls_in_flight integer');
@@ -239,11 +238,11 @@ describe("agent_run_publish_decisions.run_generation, agent_runs.reset_generatio
     ]);
   });
 
-  it("the Drizzle columns match the bootstrap's types: the run's generation NOT NULL DEFAULT 0, the decision's nullable", () => {
+  it("the Drizzle columns match the bootstrap's types: the run's generation NOT NULL DEFAULT 0, the decision's required without a default", () => {
     const columns = getTableConfig(agentRunPublishDecisions).columns.map((c) => c.name);
     expect(columns).not.toContain("superseded_at");
     const runGeneration = getTableConfig(agentRunPublishDecisions).columns.find((c) => c.name === "run_generation");
-    expect(runGeneration).toMatchObject({ notNull: false, hasDefault: false, columnType: "PgInteger" });
+    expect(runGeneration).toMatchObject({ notNull: true, hasDefault: false, columnType: "PgInteger" });
     const resetGeneration = getTableConfig(agentRuns).columns.find((c) => c.name === "reset_generation");
     expect(resetGeneration).toMatchObject({ notNull: true, hasDefault: true, default: 0, columnType: "PgInteger" });
     const rows = getTableConfig(agentRuns).columns.find((c) => c.name === "dispatch_publish_rows");
@@ -422,7 +421,6 @@ describe("agent_run_publish_decisions.first_call_at — DDL parity (core__0141)"
     ]);
   });
 
-  // red-first-expect: ENOENT
   it("the manifest fragment names the migration and its one table, not destructive", () => {
     const fragment = JSON.parse(
       readFileSync(join(process.cwd(), "migrations/manifest.d/core__0141_publish-decision-first-call.json"), "utf8"),
@@ -435,10 +433,28 @@ describe("agent_run_publish_decisions.first_call_at — DDL parity (core__0141)"
     });
   });
 
-  // red-first-expect: expected undefined to match object
   it("the Drizzle column is a nullable timestamp with time zone and no default (no backfill)", () => {
     const column = getTableConfig(agentRunPublishDecisions).columns.find((c) => c.name === "first_call_at");
     expect(column).toMatchObject({ notNull: false, hasDefault: false, columnType: "PgTimestamp" });
     expect((column as unknown as { withTimezone?: boolean }).withTimezone).toBe(true);
   });
+});
+
+it("core__0152 marks unknown attempts before it requires a generation", async () => {
+  const statements: string[] = [];
+  const migration = await import("../../../migrations/core/core__0152_publish-decision-generation-required.mjs");
+  const fragment = JSON.parse(readFileSync(join(process.cwd(),
+    "migrations/manifest.d/core__0152_publish-decision-generation-required.json"), "utf8"));
+  expect(fragment).toMatchObject({
+    seq: "0152", file: "core/core__0152_publish-decision-generation-required.mjs",
+    destructive: true, tables: ["agent_run_publish_decisions"],
+  });
+  const pgm = { sql: (statement: string) => statements.push(statement) };
+  migration.up(pgm);
+  expect(statements).toEqual([
+    "UPDATE agent_run_publish_decisions SET run_generation = -1 WHERE run_generation IS NULL",
+    "ALTER TABLE agent_run_publish_decisions ALTER COLUMN run_generation SET NOT NULL",
+  ]);
+  migration.down(pgm);
+  expect(statements.at(-1)).toBe("ALTER TABLE agent_run_publish_decisions ALTER COLUMN run_generation DROP NOT NULL");
 });

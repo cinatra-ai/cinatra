@@ -415,14 +415,12 @@ describe("mid-attempt wait marker stamping (#1938)", () => {
 });
 
 describe("working time across human waits (#7240)", () => {
-  // red-first-expect: executionSecondsLeft
   it("saves seconds in SQL and keeps the deadline while waiting", async () => {
     await transitionRunStatus(RUN, "running", "pending_approval", undefined, SESSION);
     expect(shared.setPayloads[0]).toHaveProperty("executionSecondsLeft", expect.any(SQL));
     expect(shared.setPayloads[0]).not.toHaveProperty("executionDeadlineAt");
   });
 
-  // red-first-expect: executionSecondsLeft
   it.each([
     ["queued", "pending_approval"],
     ["queued", "running"],
@@ -457,17 +455,12 @@ describe("failed→pending_input: the reset generation (cinatra#4150)", () => {
     expect(shared.updateTables[1]).toBe(agentRunPublishDecisions);
     expect(shared.setPayloads[1]).toMatchObject({ status: "run_ended", decidedBy: null, decisionNote: null });
     const close = await sqlOf(shared.wheres[1]);
-    // A row with no generation (an old node's park during a rolling deploy) is the ended attempt's too: it closes...
-    expect(close.sql).toMatch(/"agent_run_publish_decisions"\."status" = \$\d+ and coalesce\("[^"]+"\."agent_run_publish_decisions"\."run_generation", \$\d+\) <= \$\d+/);
-    expect(close.params).toEqual([RUN, "parked", 3, 3]);
-    // ...and every row with no generation is stamped the ended one, so no read takes it for the retry's.
-    expect(shared.updateTables[2]).toBe(agentRunPublishDecisions);
-    expect(shared.setPayloads[2]).toEqual({ runGeneration: 3 });
-    const stamp = await sqlOf(shared.wheres[2]);
-    expect(stamp.sql).toMatch(/"agent_run_publish_decisions"\."run_generation" is null/);
-    expect(stamp.params).toEqual([RUN]);
+    // red-first-expect: The reset closes decisions by their stored generation
+    expect(close.sql, "The reset closes decisions by their stored generation").toMatch(/"agent_run_publish_decisions"\."status" = \$\d+ and "[^"]+"\."agent_run_publish_decisions"\."run_generation" <= \$\d+/);
+    expect(close.params).toEqual([RUN, "parked", 3]);
+    expect(shared.updateTables.filter((table) => table === agentRunPublishDecisions)).toHaveLength(1);
     // The generation is a control key: it never reaches the delegated meta write.
-    expect(shared.setPayloads.slice(3).some((p) => Object.prototype.hasOwnProperty.call(p, "resetGeneration"))).toBe(false);
+    expect(shared.setPayloads.slice(2).some((p) => Object.prototype.hasOwnProperty.call(p, "resetGeneration"))).toBe(false);
   });
 
   it("a reset that lost its CAS (another reset, or a newer failure's newer generation) closes no decision", async () => {
@@ -549,8 +542,8 @@ describe("an edge fenced to its attempt's reset generation (cinatra#4762)", () =
     expect(shared.updateTables[1]).toBe(agentRunPublishDecisions);
     expect(shared.setPayloads[1]).toMatchObject({ status: "run_ended", decidedBy: null, decisionNote: null });
     const close = await sqlOf(shared.wheres[1]);
-    expect(close.sql).toMatch(/"agent_run_publish_decisions"\."status" = \$\d+ and coalesce\("[^"]+"\."agent_run_publish_decisions"\."run_generation", \$\d+\) <= \$\d+/);
-    expect(close.params).toEqual([RUN, "parked", 2, 2]);
+    expect(close.sql).toMatch(/"agent_run_publish_decisions"\."status" = \$\d+ and "[^"]+"\."agent_run_publish_decisions"\."run_generation" <= \$\d+/);
+    expect(close.params).toEqual([RUN, "parked", 2]);
     expect(shared.setPayloads.some((p) => Object.prototype.hasOwnProperty.call(p, "endParkedDecisions"))).toBe(false);
     // A lost CAS closes nothing.
     shared.updateTables.length = 0;

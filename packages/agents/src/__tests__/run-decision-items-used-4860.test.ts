@@ -48,7 +48,7 @@ function decisionRead(where: unknown, order: unknown[] | null, limit: number): R
   const run = t.runs.find((r) => r.id === runId);
   return t.decisions
     .filter((r) => r.runId === runId && r.nodeId === nodeId && r.status === "released" && run !== undefined &&
-      (r.runGeneration ?? run.resetGeneration) === run.resetGeneration)
+      r.runGeneration === run.resetGeneration)
     .sort((a, b) => (b.createdAt as Date).getTime() - (a.createdAt as Date).getTime())
     .slice(0, limit)
     .map((r) => ({ ...r }));
@@ -141,12 +141,10 @@ describe("which items of the run's released decision were used (cinatra#4860)", 
       createdByRunId: "run-1" }));
   });
 
-  // red-first-expect: expected { …(6), [Symbol(Symbol.toStringTag)]: '…' } to have property "readRunDecisionItemsUsed"
   it("answers every drawn item as not used when no call used one", async () => {
     expect(await readUsed()).toEqual({ decisionUsedWhole: false, items: ITEMS.map((i) => ({ ...i, used: false })) });
   });
 
-  // red-first-expect: expected { …(6), [Symbol(Symbol.toStringTag)]: '…' } to have property "readRunDecisionItemsUsed"
   it("answers the items some calls used, in the order the card drew them, with the time of each use", async () => {
     t.consumptions = [used(itemKey("decision-1", ITEMS[2]!), "2026-12-01T09:02:00Z"),
       used(itemKey("decision-1", ITEMS[0]!), "2026-12-01T09:01:00Z")];
@@ -157,20 +155,17 @@ describe("which items of the run's released decision were used (cinatra#4860)", 
     ] });
   });
 
-  // red-first-expect: expected { …(6), [Symbol(Symbol.toStringTag)]: '…' } to have property "readRunDecisionItemsUsed"
   it("answers every item as used when a call used each", async () => {
     t.consumptions = ITEMS.map((i, n) => used(itemKey("decision-1", i), `2026-12-01T09:0${n}:00Z`));
     const answer = await readUsed() as { items: Array<{ used: boolean }> };
     expect(answer.items.map((i) => i.used)).toEqual([true, true, true]);
   });
 
-  // red-first-expect: expected { …(6), [Symbol(Symbol.toStringTag)]: '…' } to have property "readRunDecisionItemsUsed"
   it("answers that the whole decision was used when its whole key exists", async () => {
     t.consumptions = [used("publish_decision:decision-1", "2026-12-01T09:00:00Z")];
     expect(await readUsed()).toEqual({ decisionUsedWhole: true, items: ITEMS.map((i) => ({ ...i, used: false })) });
   });
 
-  // red-first-expect: expected { …(6), [Symbol(Symbol.toStringTag)]: '…' } to have property "readRunDecisionItemsUsed"
   it("counts no use recorded for another run or another organization", async () => {
     t.consumptions = [used(itemKey("decision-1", ITEMS[0]!), "2026-12-01T09:00:00Z", { runId: "run-2" }),
       used(itemKey("decision-1", ITEMS[1]!), "2026-12-01T09:00:00Z", { orgId: "org-2" }),
@@ -178,7 +173,6 @@ describe("which items of the run's released decision were used (cinatra#4860)", 
     expect(await readUsed()).toEqual({ decisionUsedWhole: false, items: ITEMS.map((i) => ({ ...i, used: false })) });
   });
 
-  // red-first-expect: expected 'AssertionError: expected { …(6), [Sym…' to be 'run_decision_not_released' // Object.is equality
   it("does not answer for another run's decision, nor for a decision of another organization", async () => {
     t.decisions = [decisionRow({ runId: "run-2" })];
     expect(await refusal()).toBe("run_decision_not_released");
@@ -186,7 +180,6 @@ describe("which items of the run's released decision were used (cinatra#4860)", 
     expect(await refusal()).toBe("run_decision_not_released");
   });
 
-  // red-first-expect: expected 'AssertionError: expected { …(6), [Sym…' to be 'run_decision_not_released' // Object.is equality
   it("refuses a step that is not a publishing step or has no released decision, and a step id that is no name", async () => {
     expect(await refusal({ stepId: "file_recipients" })).toBe("run_decision_not_released");
     for (const status of ["parked", "declined", "expired", "run_ended"]) {
@@ -198,7 +191,6 @@ describe("which items of the run's released decision were used (cinatra#4860)", 
     }
   });
 
-  // red-first-expect: expected { …(6), [Symbol(Symbol.toStringTag)]: '…' } to have property "readRunDecisionItemsUsed"
   it("answers only the newest released decision of the run's current attempt, not one a reset superseded", async () => {
     t.runs = [{ id: "run-1", orgId: "org-1", resetGeneration: 1 }];
     const newer = [{ artifactId: "item-9", representationRevisionId: "rev-9" }];
@@ -209,12 +201,13 @@ describe("which items of the run's released decision were used (cinatra#4860)", 
     t.consumptions = [used(itemKey("decision-1", ITEMS[0]!), "2026-12-01T09:00:00Z"),
       used("publish_decision:decision-1", "2026-12-01T09:00:00Z")];
     expect(await readUsed()).toEqual({ decisionUsedWhole: false, items: [{ ...newer[0], used: false }] });
+    // red-first-expect: Usage reads require an exact generation match
+    expect(dialect.sqlToQuery(CURRENT_ATTEMPT).sql, "Usage reads require an exact generation match").toContain('"run_generation" = (select attempt_run.reset_generation');
     // With only the superseded decision left, the current attempt has none.
     t.decisions = [decisionRow({ runGeneration: 0 })];
     expect(await refusal()).toBe("run_decision_not_released");
   });
 
-  // red-first-expect: expected { …(6), [Symbol(Symbol.toStringTag)]: '…' } to have property "readRunDecisionItemsUsed"
   it("answers no field beyond the four named, and no item of a row the card could not show", async () => {
     t.consumptions = [used(itemKey("decision-1", ITEMS[1]!), "2026-12-01T09:00:00Z")];
     const answer = await readUsed() as { items: Array<Record<string, unknown>> };

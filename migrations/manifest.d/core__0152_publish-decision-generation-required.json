@@ -1,0 +1,7 @@
+{
+  "seq": "0152",
+  "file": "core/core__0152_publish-decision-generation-required.mjs",
+  "summary": "Require a generation on every publish decision. Mark unknown attempts as -1 before setting NOT NULL. The rollback drops the constraint.",
+  "destructive": true,
+  "tables": ["agent_run_publish_decisions"]
+}

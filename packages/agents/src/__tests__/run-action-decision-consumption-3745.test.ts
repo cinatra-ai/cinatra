@@ -164,7 +164,7 @@ h.park = async (table, value) => {
 
 /** The decision read, run from the query's own where and order. The one where shape known is the run and node (taken
  *  from the query's parameters) and the store's current-attempt predicate; the one order known is created_at then id,
- *  newest first. Anything else throws. The current attempt is the run's reset generation, or no generation at all. */
+ *  newest first. Anything else throws. The current attempt is the run's reset generation. */
 function databaseDecisionRead(rows: Row[], where: unknown, order: unknown[] | null): Row[] {
   const dialect = new PgDialect();
   const asked = dialect.sqlToQuery(where as SQL);
@@ -182,7 +182,7 @@ function databaseDecisionRead(rows: Row[], where: unknown, order: unknown[] | nu
   const run = (h.tables.get(agentRuns) ?? []).find((r) => r.id === runId);
   const micros = (r: Row) => (r.createdAtMicros as number | undefined) ?? (r.createdAt as Date).getTime() * 1000;
   const kept = rows.filter((r) => r.runId === runId && r.nodeId === nodeId && run !== undefined &&
-    (r.runGeneration ?? run.resetGeneration) === run.resetGeneration);
+    r.runGeneration === run.resetGeneration);
   if (order === null) return kept;
   return kept.sort((a, b) => {
     const ma = micros(a), mb = micros(b);
@@ -428,15 +428,17 @@ describe("the person's affirmative decision for the run's action, used once", ()
     expect(consumptions()).toEqual([]);
   });
 
-  it("consumes once a released decision with no generation: a row of an older node is current until a reset", async () => {
+  it("consumes the current generation once using the store predicate", async () => {
     await loadModule();
-    h.tables.set(agentRunPublishDecisions, [decision({ runGeneration: null })]);
+    h.tables.set(agentRunPublishDecisions, [decision()]);
     const result = await consume(input());
     expect(result).toMatchObject({ consumptionKey: "publish_decision:decision-1", decidedBy: "user-7" });
     await expect(consume(input())).rejects.toMatchObject({ code: "action_person_decision_already_consumed" });
     expect(consumptions()).toHaveLength(1);
     // The read judges the attempt by the publish-decision store's own predicate.
     const { CURRENT_ATTEMPT } = await import("../publish-decision-store");
+    // red-first-expect: Consumption requires an exact generation match
+    expect(new PgDialect().sqlToQuery(CURRENT_ATTEMPT).sql, "Consumption requires an exact generation match").toContain('"run_generation" = (select attempt_run.reset_generation');
     expect(h.decisionWhere.length).toBeGreaterThan(0);
     for (const where of h.decisionWhere) expect(holdsChunk(where, CURRENT_ATTEMPT)).toBe(true);
   });
@@ -710,7 +712,6 @@ describe("a tool step nested in a subflow is covered by its top-level publishing
 
   // cinatra#6415: an agent's declaration that a step may fail and the run go on never covers a step that acts outward.
   // The compile refuses such a flow; the call refuses a bound graph that still holds one, with a released decision.
-  // red-first-expect: instead of rejecting
   it("refuses a step that declares optional, or sits in a node that does, though its publishing node released", async () => {
     await loadModule();
     h.tables.set(agentRunPublishDecisions, [decision({ nodeId: OUTREACH_NODE })]);

@@ -241,7 +241,7 @@ export function buildProducedEventInsertOp(
   const noPublishCall = `(CASE WHEN EXISTS (SELECT 1 FROM "${schema}"."agent_run_publish_decisions" call_claim
           JOIN "${schema}"."agent_runs" claim_run ON claim_run.id = call_claim.run_id
           WHERE call_claim.run_id = $7::text AND call_claim.calls_in_flight > 0
-            AND coalesce(call_claim.run_generation, claim_run.reset_generation) = claim_run.reset_generation
+            AND call_claim.run_generation = claim_run.reset_generation
             AND (call_claim.id IS DISTINCT FROM $14::text OR call_claim.calls_in_flight > 1))
         THEN '${PUBLISH_CALL_IN_FLIGHT_SENTINEL}' ELSE '1' END)::integer = 1`;
   return {

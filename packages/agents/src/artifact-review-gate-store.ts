@@ -355,7 +355,7 @@ async function publishCallInFlight(tx: GateStoreExecutor, runId: string): Promis
   const found = await tx.execute(sql`select 1 from ${agentRunPublishDecisions} call_claim
     join ${agentRuns} claim_run on claim_run.id = call_claim.run_id
     where call_claim.run_id = ${runId} and call_claim.calls_in_flight > 0
-      and coalesce(call_claim.run_generation, claim_run.reset_generation) = claim_run.reset_generation
+      and call_claim.run_generation = claim_run.reset_generation
     limit 1`);
   return found.rows.length > 0;
 }

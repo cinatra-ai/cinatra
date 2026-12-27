@@ -23,6 +23,7 @@ const decisions = vi.hoisted(() => ({
   decide: vi.fn(),
   claimPublishCall: vi.fn(async () => true),
   endPublishCall: vi.fn(async () => undefined),
+  publishCardRowsOf: () => [],
   readDecisionForRunNode: vi.fn(),
   readLatestDecisionForRun: vi.fn(),
   readOpenDecisionForRun: vi.fn(),
@@ -58,14 +59,12 @@ beforeEach(() => {
 });
 
 describe("cinatra#5983 — a publishing call of a run that is no longer running", () => {
-  // red-first-expect: a stopped run's call was served
   it("a stopped run's call under a released decision is refused, and no claim is taken", async () => {
     locked.status = "stopped";
     expect(await publishCallAllowed(RUN, "publish", ENDED), "a stopped run's call was served").toBe(false);
     expect(decisions.claimPublishCall).not.toHaveBeenCalled();
   });
 
-  // red-first-expect: a call was served after a stop that committed before its claim
   it("a stop that commits after the call's admission read and before its claim is seen under the lock: refused, nothing claimed", async () => {
     // The call's admission read the run as running (its source-bound proof); the stop then commits, and the lock reads
     // the row the stop wrote.

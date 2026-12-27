@@ -6,7 +6,7 @@
  * agent's flow calls them from its own steps. The whole road is real: the passthrough route, the run and its bound
  * flow, the signed step proof, the publish check and its claim, the released decision, the argument check, the MCP
  * boundary and the single-use consumption. Doubles: the bridge token check, the actor builder (it reads the sign-in
- * tables), the audit writer, and the host's tool map, which holds only the made-up connector's registrations, recorded
+ * tables), the artifact access check, the audit writer, and the host's tool map, which holds only the made-up connector's registrations, recorded
  * by the host's own recording server.
  *
  * DB-gated: self-skips unless a real SUPABASE_DB_URL is provided. Run with:
@@ -211,6 +211,9 @@ beforeAll(async () => {
   gates = await import("../artifact-review-gate-store");
   dbMod = await import("../db");
   (await import("../artifact-review-gate-seam")).bindArtifactReviewGateSeam();
+  type Seam = import("../artifact-review-gate-seam").ArtifactReviewGateSeam;
+  const seam = (globalThis as { __cinatraArtifactReviewGateSeam?: Seam }).__cinatraArtifactReviewGateSeam!;
+  seam.releaserMayReadArtifacts = async ({ orgId, userId }) => orgId === ORG && userId === "person-1";
   ({ POST } = await import("@/app/api/agents/passthrough/route"));
 }, 120_000);
 

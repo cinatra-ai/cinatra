@@ -129,10 +129,10 @@ export function publishDecisionSchemaQueries(schemaName: string): { text: string
       text: `ALTER TABLE "${q}"."agent_run_publish_decisions" ADD COLUMN IF NOT EXISTS declared_rows text`,
     },
     {
-      // run_generation: the run's reset_generation at the park; the decision belongs to the run's current attempt only
-      // while the two are equal. NULLABLE, no default: null = a row older than the column, read as generation 0. The
-      // backfill of existing rows is the operator-upgrade twin's, in migrations/core/core__0133.
-      text: `ALTER TABLE "${q}"."agent_run_publish_decisions" ADD COLUMN IF NOT EXISTS run_generation integer`,
+      // run_generation: the run's reset_generation at the park, or -1 for an ended attempt; the decision belongs to the
+      // run's current attempt only while the two are equal. Every decision has one. An existing column becomes NOT NULL
+      // in migrations/core/core__0152.
+      text: `ALTER TABLE "${q}"."agent_run_publish_decisions" ADD COLUMN IF NOT EXISTS run_generation integer NOT NULL`,
     },
     {
       // released_pause_generation: the run's pause_generation at which the Allow released the decision, written in the

@@ -101,6 +101,8 @@ import {
 // cinatra#4762: the review store, as the boot-bound gate seam answers it. By default the attempt holds a review a person
 // approved and no output of it waits for the review orchestration, so the Publish cases below pass the review fence.
 const reviewSeam = {
+  listReviewsOfRevisions: vi.fn(),
+  releaserMayReadArtifacts: vi.fn(),
   listReviews: vi.fn(),
   hasPendingProducedReview: vi.fn(),
 };
@@ -130,7 +132,7 @@ function run(overrides: Record<string, unknown> = {}) {
 function decision(overrides: Record<string, unknown> = {}) {
   return {
     id: "d1", orgId: "org-1", runId: "run-1", nodeId: "publish", gateTaskId: "task-1", a2aContextId: "ctx-1",
-    status: "parked", surfacedValues: { what: "the post" }, decidedBy: null, decidedAt: null, decisionNote: null,
+    status: "parked", runGeneration: 0, surfacedValues: { what: "the post" }, decidedBy: null, decidedAt: null, decisionNote: null,
     createdAt: new Date("2026-11-01T00:00:00Z"), expiresAt: new Date("2026-11-02T00:00:00Z"), ...overrides,
   };
 }
@@ -857,19 +859,28 @@ describe("the review fence, read again at Publish (cinatra#4762)", () => {
 
   it("a decision of an attempt other than the run's current one is refused", async () => {
     storeMock.readAgentRunById.mockResolvedValue(run({ resetGeneration: 1 }));
+    decisions.withRunRowLock.mockImplementationOnce(async (_runId: string, fn: (tx: unknown, run: unknown) => Promise<unknown>) =>
+      fn(TX, { orgId: "org-1", resetGeneration: 1 }));
     reviewSeam.listReviews.mockResolvedValue([{ ...APPROVED_REVIEW, runGeneration: 1 }]);
     expect(await approvePublishDecision({ runId: "run-1", actorContext: ACTOR })).toEqual({ ok: false, code: "publish_review_not_approved" });
     expectNothingReleased();
   });
 
-  it("a decision written with no generation is the current attempt's, and is approved under the run's own generation", async () => {
-    storeMock.readAgentRunById.mockResolvedValue(run({ resetGeneration: 1 }));
-    decisions.readOpenDecisionForRun.mockResolvedValue(decision({ runGeneration: null }));
-    decisions.withRunRowLock.mockImplementationOnce(async (_runId: string, fn: (tx: unknown, run: unknown) => Promise<unknown>) =>
-      fn(TX, { orgId: "org-1", resetGeneration: 1 }));
-    reviewSeam.listReviews.mockResolvedValue([{ ...APPROVED_REVIEW, runGeneration: 1 }]);
-    expect(await approvePublishDecision({ runId: "run-1", actorContext: ACTOR })).toEqual({ ok: true, resumed: true });
-    expect(decisions.decide).toHaveBeenCalledWith("d1", { from: "parked", to: "released", actor: "user-a", pauseGeneration: 4 }, TX);
+  it("checks the person repeating Allow even after release", async () => {
+    decisions.readOpenDecisionForRun.mockResolvedValue(null);
+    decisions.readLatestDecisionForRun.mockResolvedValue(decision({
+      status: "released", decidedBy: "user-a",
+      declaredRows: [{ kind: "artifacts", input: "items", label: "Items" }],
+      surfacedValues: { items: [{ artifactId: "a", representationRevisionId: "r" }] },
+    }));
+    reviewSeam.releaserMayReadArtifacts.mockRejectedValueOnce(new Error("read failed"));
+    const answer = await approvePublishDecision({ runId: "run-1", actorContext: ACTOR });
+    // red-first-expect: Repeating Allow requires a successful item read
+    expect(answer, "Repeating Allow requires a successful item read").toMatchObject({ ok: false, code: "publish_decision_items_not_shown" });
+    expect(reviewSeam.releaserMayReadArtifacts).toHaveBeenCalledWith({
+      orgId: "org-1", runId: "run-1", userId: "user-a", artifactIds: ["a"],
+    });
+    expectNothingReleased();
   });
 
   it("the release is written in the transaction that reads the fence under the run row's lock, so an output in flight is seen", async () => {
@@ -1087,7 +1098,6 @@ describe("who may decide a publish (A11)", () => {
 });
 
 describe("cinatra#6074 - the Allow hands on the leg its fence started", () => {
-  // red-first-expect: expected undefined to deeply equal
   it.each([true, false])("with what its claim read of the leg before it (ended: %s)", async (previousLegEnded) => {
     claims.claimPause.mockResolvedValue({ ...CLAIMED, previousLegEnded });
     storeMock.transitionRunStatus.mockImplementation(async (...args: unknown[]) => {
