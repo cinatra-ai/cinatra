@@ -29,6 +29,7 @@
 // (exit 2), never a pass.
 
 import { createRequire } from "node:module";
+import { LOGO_FORM, sanitizeSvgToDataUri } from "./logo-content.mjs";
 // The assistant validator the manifest rules read (a mirror of the product's
 // assistant schema).
 import {
@@ -316,6 +317,9 @@ export const RULE_DAYS = Object.freeze({
   "2026-12-26": [
     "connector.calls-chat-route",
     "connector.starts-agent",
+  ],
+  "2026-12-27": [
+    "manifest.logo-content-refused",
   ],
 });
 
@@ -3402,13 +3406,9 @@ export function checkManifest(tree, pkg, rules, options = {}) {
 // with no host generator to lean on and must reach the same verdict on the same
 // manifest.
 //
-// It deliberately does NOT reproduce the CONTENT half: the SVG sanitizer verdict
-// and the inline size budget stay solely with `resolveDeclaredLogo`, which is
-// the only producer of the data URI anything renders. So this gate is a
-// NECESSARY, not sufficient, condition — a logo that passes here can still be
-// rejected at manifest generation on content grounds, which is the correct
-// direction for the asymmetry (the gate never green-lights something the
-// generator would then render unsafely).
+// The CONTENT of the file is judged by `sanitizeSvgToDataUri` (./logo-content.mjs), the
+// function that makes the picture the host shows. So a logo that passes here is shown,
+// and one that is refused here would have fallen back to the generic kind emblem.
 //
 // The `files`-scope check has NO counterpart anywhere else, and it is the one
 // this gate uniquely can make (codex round-7). A package with
@@ -3491,6 +3491,14 @@ export function checkDeclaredLogo(tree, pkg, { unusedRules } = {}) {
       detail: `cinatra.logo "${raw}" does not resolve to a readable file inside the package.`,
     });
     return findings;
+  }
+
+  if (sanitizeSvgToDataUri(tree.readText(rel)) === null) {
+    findings.push({
+      rule: "manifest.logo-content-refused",
+      file: rel,
+      detail: `The file that cinatra.logo names cannot be shown. It must be ${LOGO_FORM}. Export the logo again as a plain SVG with shapes and gradients only.`,
+    });
   }
 
   // SHIPMENT — proved against npm's OWN packlist, not a `files` heuristic
