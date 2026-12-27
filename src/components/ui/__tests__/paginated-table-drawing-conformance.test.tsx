@@ -170,9 +170,17 @@ describe("the composed surface reads as one panel", () => {
   });
 
   it("rules the footer off from the rows with the row hairline", () => {
-    const { footer } = renderPaginated();
+    const { container, footer } = renderPaginated();
+    // Between the pages the last row shown draws the hairline, so the footer
+    // draws none; on the last page that row draws none, so the footer does.
     // The stock border colour is the row hairline: no own token.
-    expect(footer!.className.split(/\s+/)).toContain("border-t");
+    expect(footer!.className.split(/\s+/)).not.toContain("border-t");
+
+    fireEvent.click(footer!.querySelector('[aria-label="Go to next page"]')!);
+
+    expect(
+      container.querySelector('[data-slot="table-pagination"]')!.className.split(/\s+/),
+    ).toContain("border-t");
   });
 });
 

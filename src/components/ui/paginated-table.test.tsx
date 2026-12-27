@@ -9,6 +9,7 @@ import { PaginatedTable } from "./paginated-table";
 import {
   TableBody,
   TableCell,
+  TableFooter,
   TableHead,
   TableHeader,
   TableRow,
@@ -27,7 +28,11 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 
-async function renderTable(rowCount: number, props?: React.ComponentProps<typeof PaginatedTable>) {
+async function renderTable(
+  rowCount: number,
+  props?: React.ComponentProps<typeof PaginatedTable>,
+  footer?: string,
+) {
   const container = document.createElement("div");
   document.body.appendChild(container);
 
@@ -49,6 +54,13 @@ async function renderTable(rowCount: number, props?: React.ComponentProps<typeof
             </TableRow>
           ))}
         </TableBody>
+        {footer ? (
+          <TableFooter>
+            <TableRow>
+              <TableCell>{footer}</TableCell>
+            </TableRow>
+          </TableFooter>
+        ) : null}
       </PaginatedTable>,
     );
   });
@@ -62,6 +74,25 @@ function getBodyRows(container: HTMLElement): HTMLTableRowElement[] {
 
 function getVisibleBodyRows(container: HTMLElement): HTMLTableRowElement[] {
   return getBodyRows(container).filter((row) => !row.hidden);
+}
+
+function getLine(container: HTMLElement): HTMLElement {
+  const line = container.querySelector<HTMLElement>('[data-slot="table-pagination"]');
+
+  if (!line) {
+    throw new Error("The line with the pages is not there");
+  }
+
+  return line;
+}
+
+// The body's last row draws no line (TableBody); every other row draws one
+// under itself (TableRow).
+function linesAboveThePages(container: HTMLElement): number {
+  const last = getVisibleBodyRows(container).at(-1);
+  const fromRow = last && last.nextElementSibling ? 1 : 0;
+
+  return fromRow + (getLine(container).classList.contains("border-t") ? 1 : 0);
 }
 
 function getPaginationLink(container: HTMLElement, label: string): HTMLAnchorElement {
@@ -87,7 +118,6 @@ describe("PaginatedTable", () => {
 
     expect(container.querySelector('[data-slot="table-pagination"]')).not.toBeNull();
     expect(container.textContent).toContain("1–25 of 26");
-    expect(container.textContent).toContain("Page 1 of 2");
     expect(getBodyRows(container)).toHaveLength(26);
     expect(getVisibleBodyRows(container)).toHaveLength(25);
     expect(getBodyRows(container)[25]?.hidden).toBe(true);
@@ -97,7 +127,6 @@ describe("PaginatedTable", () => {
     });
 
     expect(container.textContent).toContain("26–26 of 26");
-    expect(container.textContent).toContain("Page 2 of 2");
     expect(getVisibleBodyRows(container)).toHaveLength(1);
     expect(getBodyRows(container)[25]?.hidden).toBe(false);
   });
@@ -107,5 +136,59 @@ describe("PaginatedTable", () => {
 
     expect(container.querySelector('[data-slot="table-pagination"]')).toBeNull();
     expect(getVisibleBodyRows(container)).toHaveLength(26);
+  });
+
+  it("shows the rows, then Previous and Next, and no number of pages", async () => {
+    const container = await renderTable(200, { pageSize: 10 });
+
+    expect(getLine(container).textContent).toBe("1–10 of 200PreviousNext");
+  });
+
+  it("keeps one line with the pages, centred on a phone and at the right from there on", async () => {
+    const container = await renderTable(200, { pageSize: 10 });
+    const classes = getLine(container).classList;
+
+    expect([...classes]).toEqual(
+      expect.arrayContaining(["flex", "items-center", "justify-center", "sm:justify-end", "whitespace-nowrap"]),
+    );
+    expect(classes.contains("flex-col")).toBe(false);
+  });
+
+  it("draws exactly one line between the last row shown and the pages, on every page", async () => {
+    const container = await renderTable(26);
+
+    expect(linesAboveThePages(container)).toBe(1);
+
+    await act(async () => {
+      getPaginationLink(container, "Go to next page").click();
+    });
+
+    expect(linesAboveThePages(container)).toBe(1);
+
+    await act(async () => {
+      getPaginationLink(container, "Go to previous page").click();
+    });
+
+    expect(linesAboveThePages(container)).toBe(1);
+  });
+
+  it("draws its own line under a table footer", async () => {
+    const container = await renderTable(26, undefined, "Total");
+
+    expect(getLine(container).classList.contains("border-t")).toBe(true);
+  });
+
+  it("tells a screen reader the whole new range after a change of the page", async () => {
+    const container = await renderTable(200, { pageSize: 10 });
+    const region = getLine(container).querySelector('[aria-live="polite"]');
+
+    expect(region?.getAttribute("aria-atomic")).toBe("true");
+
+    await act(async () => {
+      getPaginationLink(container, "Go to next page").click();
+    });
+
+    expect(getLine(container).querySelector('[aria-live="polite"]')).toBe(region);
+    expect(region?.textContent).toBe("11–20 of 200");
   });
 });
