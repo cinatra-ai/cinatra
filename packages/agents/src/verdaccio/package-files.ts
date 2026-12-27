@@ -13,6 +13,7 @@ import {
 } from "./package-contract";
 
 export type BuildAgentPackageInput = {
+  license?: unknown;
   template: AgentTemplateRecord;
   version: AgentVersionRecord;
   semver: string;
@@ -407,6 +408,7 @@ export function buildAgentPackageFiles(
   const manifest = parseAgentPackageManifest({
     name: packageName,
     version: input.semver,
+    ...(input.license !== undefined ? { license: input.license } : {}),
     description,
     keywords: ["cinatra", "cinatra-agent"],
     publishConfig: {
