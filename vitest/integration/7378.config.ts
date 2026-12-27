@@ -19,6 +19,7 @@ export default defineConfig({
     globalSetup: "src/lib/__tests__/support/connector-behaviour/server.ts",
     // Keep the host answers independent of the calling job.
     env: {
+      TZ: "UTC",
       SUPABASE_SCHEMA: "cinatra",
       BULLMQ_QUEUE_NAME: "cinatra-connector-behaviour",
       // Nothing in these attempts reaches Redis.

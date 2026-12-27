@@ -6,11 +6,11 @@
 // Setup forms, personal and multiple connections, more connectors and runs in their repositories.
 //
 // Limits
-// Handwritten requests, fixed sessions and provider replies. No extension bootstrap or cache
-// invalidation. The service omits provider templates and their checks, real stored connection
-// shapes, request limits, timeouts and broken connections.
+// Handwritten requests, fixed sessions and replies. No extension bootstrap or Next.js cache
+// invalidation. The service omits provider templates and checks, real connection shapes,
+// request limits, timeouts and broken connections.
 // No database reads or statements that change nothing. Updates show only the new row.
-// List order only. We wait 50 ms after replies, mask keys and times, and number UUIDs per attempt.
+// We wait 50 ms, mask keys and times within each attempt and number UUIDs and IVs unique to it.
 import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { beforeEach, expect, it, onTestFinished, vi } from "vitest"
@@ -78,7 +78,7 @@ type Change = "normal" | "throw" | "string" | "object" | "skip setup" | "provide
   | "leave credential" | "extra field" | "different id" | "color" | "draft" | "keep row" | "personal"
   | "title" | "write server" | "no guard" | "allow first" | "allow replacement" | "allow disconnect" | "refuse other"
   | "second connection" | "helper" | "read" | "maps" | "unknown address" | "unknown request"
-  | "missing capability" | "missing export" | "late" | "plaintext key" | "base64 key"
+  | "missing capability" | "missing export" | "late" | "plaintext key" | "base64 key" | "kept time" | "new time"
 
 function sample(change: Change, swallow: boolean): Entry {
   return {
@@ -129,7 +129,10 @@ function sample(change: Change, swallow: boolean): Entry {
           second || change === "personal" ? { scope: "user", userId: actor!.userId!, multiple: second } : undefined)
         const settings = { color: change === "color" ? false : "blue" }
         if (change === "draft") write({ draft: true })
-        if (change === "plaintext key") write({ ...settings, token: credentials.apiKey })
+        if (change === "kept time" || change === "new time") {
+          const previous = change === "kept time" ? config.read<{ savedAt?: string }>("ink", {}).savedAt : undefined
+          write({ ...settings, savedAt: previous ?? new Date().toISOString() })
+        } else if (change === "plaintext key") write({ ...settings, token: credentials.apiKey })
         else if (change === "base64 key") write({ ...settings, token: Buffer.from(credentials.apiKey).toString("base64") })
         else if (change === "helper") write(settings)
         else config.write("ink", settings)
@@ -218,7 +221,7 @@ const cases: [change: Change, attempts: string[], checks: Check[]][] = [
     table: "external_mcp_servers", change: "inserted", row: {
       id: "ink", label: "Ink", server_url: "https://ink.invalid/mcp", nango_connection_id: null,
       scope: "global", org_id: null, user_id: null, enabled: true, allowed_tools: null,
-      allowed_catalog_tools: null, transport: "unknown", created_at: "<time>", updated_at: "<time>",
+      allowed_catalog_tools: null, transport: "unknown", created_at: "<now +00:00>", updated_at: "<now +00:00>",
     },
   }]]],
   ["allow first", [member], [[member + status, 500, 200]]],
@@ -231,7 +234,7 @@ const cases: [change: Change, attempts: string[], checks: Check[]][] = [
   ["refuse other", [other], [[other + status, 200, 500]]],
   ["second connection", [other], [[other + saved + "2", absent, {
     connectorKey: "ink", providerConfigKey: "ink", connectionId: "ink-other",
-    connectedAt: "<time>", scope: "user", userId: "another administrator",
+    connectedAt: "<now Z>", scope: "user", userId: "another administrator",
   }]]],
 ]
 
@@ -269,13 +272,26 @@ it.each(cases)("records %s", async (change, attempts, checks) => {
   if (change === "allow replacement") expect(after.member["first save"]).toEqual(before.member["first save"])
 }, timeout)
 
-it("reports a policy that refers to a different connection", async () => {
+it("reports a second save that replaces the earlier settings time", async () => {
+  const before = await run("kept time", [second])
+  const after = await run("new time", [second])
+  const position = before.administrator["second save"].database.findIndex(
+    ({ row }) => row?.key === "connector_config:ink") + 1
+  expect(compare({ [name]: before }, { [name]: after })).toContainEqual({
+    connector: name, line: second + `: database: ${position}: row: value: savedAt`, before: "<earlier Z>", after: "<now Z>",
+  })
+}, timeout)
+
+it.each([
+  ["refers to a different connection", "gen_random_uuid()"],
+  ["capitalizes the connection id", "upper(NEW.resource_id)"],
+])("reports a policy that %s", async (_, expression) => {
   const before = await baseline([first])
   const { db: { client } } = await setup(recorded["connection service"])
   await client.query(`
     CREATE FUNCTION recording.change_resource_id() RETURNS trigger LANGUAGE plpgsql AS $$
     BEGIN
-      NEW.resource_id := gen_random_uuid();
+      NEW.resource_id := ${expression};
       RETURN NEW;
     END $$;
     CREATE TRIGGER change_resource_id BEFORE INSERT ON cinatra.extension_access_policy
@@ -386,13 +402,18 @@ it("records only committed row changes and truncation in order", async () => {
     "DELETE FROM cinatra.metadata WHERE key = 'ink'",
     "BEGIN", "INSERT INTO cinatra.metadata VALUES ('ink', 'true')", "ROLLBACK",
     "TRUNCATE cinatra.metadata",
+    "INSERT INTO cinatra.metadata VALUES ('ink', '[1.0, 1]')",
+    `INSERT INTO recording.changes ("table", change, "row") VALUES ('sample', 'inserted', '{"n": 9007199254740993}')`,
   ]) await db.client.query(sql)
   expect(await db.changes()).toStrictEqual([
     { table: "metadata", change: "inserted", row: { key: "ink", value: false } },
     { table: "metadata", change: "updated", row: { key: "ink", value: { "not JSON": "blue" } } },
     { table: "metadata", change: "deleted", row: { key: "ink", value: { "not JSON": "blue" } } },
     { table: "metadata", change: "emptied", row: null },
+    { table: "metadata", change: "inserted", row: { key: "ink", value: [{ number: "1.0" }, 1] } },
+    { table: "sample", change: "inserted", row: { n: { number: "9007199254740993" } } },
   ])
+  await db.client.query("DELETE FROM recording.changes WHERE \"table\" = 'sample'")
 })
 
 it("reports a table created after recording began", async () => {

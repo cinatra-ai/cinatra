@@ -3,7 +3,31 @@ import { createServer } from "node:http"
 
 export const secretKey = "service_" + randomBytes(32).toString("hex")
 type Body = Record<string, unknown>
-type RecordedRequest = { method: string; path: string; query?: Record<string, string | string[]>; body?: Body | string }
+type Parameter = string | null
+type RecordedRequest = { method: string; path: string; query?: Record<string, Parameter | Parameter[]>; body?: Body | string }
+
+export function readJson<T = unknown>(text: string, record = true): T {
+  return JSON.parse(text, (_, value, context?: { source?: string }) => {
+    if (!record || typeof value !== "number") return value
+    const source = context!.source
+    return source === JSON.stringify(value) ? value : { number: source }
+  })
+}
+
+function query(raw: string) {
+  const groups = new Map<string, Parameter[]>()
+  for (const pair of raw.split("&")) {
+    const equal = pair.indexOf("=")
+    const key = equal < 0 ? pair : pair.slice(0, equal)
+    if (!groups.has(key)) groups.set(key, [])
+    groups.get(key)!.push(equal < 0 ? null : pair.slice(equal + 1))
+  }
+  return Object.fromEntries([...groups.keys()].sort().map(key => {
+    const values = groups.get(key)!
+    return [key, values.length === 1 ? values[0] : values]
+  }))
+}
+
 export async function connectionService(missing: (what: string) => never) {
   const requests: RecordedRequest[] = []
   const integrations: Body[] = []
@@ -56,14 +80,10 @@ export async function connectionService(missing: (what: string) => never) {
     const request: RecordedRequest = { method: req.method!, path: req.url! }
     requests.push(request)
     try {
-      const url = new URL(request.path, "http://localhost")
-      request.path = url.pathname
-      const params = url.searchParams
-      if (params.size) {
-        request.query = Object.fromEntries(Array.from(new Set(params.keys()), key => {
-          const values = params.getAll(key)
-          return [key, values.length === 1 ? values[0] : values]
-        }))
+      const question = request.path.indexOf("?")
+      if (question >= 0) {
+        request.query = query(request.path.slice(question + 1))
+        request.path = request.path.slice(0, question)
       }
       let raw = ""
       for await (const chunk of req.setEncoding("utf8")) raw += chunk
@@ -72,8 +92,8 @@ export async function connectionService(missing: (what: string) => never) {
       if (raw) {
         request.body = raw
         try {
-          body = JSON.parse(raw)
-          request.body = body
+          request.body = readJson<Body>(raw)
+          body = readJson<Body>(raw, false)
         } catch (error) {
           if (authorized) throw error
         }
@@ -82,7 +102,7 @@ export async function connectionService(missing: (what: string) => never) {
         res.writeHead(401).end()
         return
       }
-      const [status, response] = answer(request.method, url, body)
+      const [status, response] = answer(request.method, new URL(req.url!, "http://localhost"), body)
       res.writeHead(status, { "content-type": "application/json" })
       res.end(JSON.stringify(response))
     } catch (error) {

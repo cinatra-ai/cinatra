@@ -6,7 +6,7 @@ import { expect, it, onTestFinished, vi } from "vitest"
 import { ROOT_SUITE_PLACEHOLDER_DB_URL } from "../../../vitest.placeholder-db-url"
 import { connection } from "./support/connector-behaviour/connection"
 import { database } from "./support/connector-behaviour/database"
-import { checkSafe, createMask, secrets } from "./support/connector-behaviour/harness"
+import { checkSafe, maskAttempts, secrets } from "./support/connector-behaviour/harness"
 import { connectionService, secretKey } from "./support/connector-behaviour/service"
 import { absent, compare, explain } from "./support/connector-behaviour/comparison"
 import setupServer from "./support/connector-behaviour/server"
@@ -53,7 +53,7 @@ async function localService() {
   function send(path: string, body?: string, method = body ? "POST" : "GET", key = secretKey) {
     const headers = key ? { Authorization: "Bearer " + key } : {}
     return new Promise<number>((resolve, reject) => {
-      request(local.serverUrl + path, { method, headers }, res => {
+      request(local.serverUrl, { path, method, headers }, res => {
         res.on("end", () => resolve(res.statusCode!)).resume()
       }).on("error", reject).end(body)
     })
@@ -74,6 +74,24 @@ it("ignores query name order and keeps repeated values in order", async () => {
   await send("/integrations?b=2&a=1&a=3")
   expect(requests[0]).toEqual({ method: "GET", path: "/integrations", query: { a: ["1", "3"], b: "2" } })
   expect(requests[1]).toEqual(requests[0])
+})
+
+it("keeps the path and the spelling of query names and values", async () => {
+  const { send, requests } = await localService()
+  await send("/a/../b?x=+&%78=%20&x&x=&y=a=b?c", undefined, "GET", "")
+  expect(requests[0]).toEqual({
+    method: "GET", path: "/a/../b", query: { x: ["+", null, ""], "%78": "%20", y: "a=b?c" },
+  })
+})
+
+it.each([
+  ["1.0", "1"],
+  ["1e0", "1"],
+  ["9007199254740993", "9007199254740992"],
+])("distinguishes %s from %s in JSON", async (source, canonical) => {
+  const { send, requests } = await localService()
+  await send("/integrations", `{"a":0,"a":${source},"b":${canonical}}`)
+  expect(requests[0].body).toEqual({ a: { number: source }, b: Number(canonical) })
 })
 
 const integration = JSON.stringify({ unique_key: "ink" })
@@ -124,25 +142,57 @@ it("keeps absent distinct from null and the string absent", () => {
   expect(explain(changes)).toContain('before: absent\n  after: "absent"')
 })
 
-it("numbers UUIDs across the earlier save and the recorded action of each attempt", () => {
-  const first = "12345678-1234-1234-1234-123456789abc"
+const times = {
+  reset: Date.parse("2026-01-02T03:04:03Z"),
+  start: Date.parse("2026-01-02T03:04:05Z"),
+  end: Date.parse("2026-01-02T03:04:06Z"),
+}
+const mask = (current: unknown, earlier?: unknown) => maskAttempts([{ ...times, earlier, current }])[0]
+const first = "12345678-1234-1234-1234-123456789abc"
+
+it("numbers UUIDs by exact spelling across both saves", () => {
   const second = "12345678-1234-1234-1234-123456789def"
-  const mask = createMask()
-  expect(mask([{ id: first }])).toEqual([{ id: "<id 1>" }])
-  expect(mask([second, first, `ids=${first.toUpperCase()}/${second}`]))
-    .toEqual(["<id 2>", "<id 1>", "ids=<id 1>/<id 2>"])
-  expect(createMask()(second)).toBe("<id 1>")
+  expect(mask([second, first, `ids=${first.toUpperCase()}/${second}`], { id: first }))
+    .toEqual(["<id 2>", "<id 1>", "ids=<id 3>/<id 2>"])
+  expect(mask(second)).toBe("<id 1>")
+})
+
+it("keeps an id and IV seen in two attempts", () => {
+  const sealed = { __enc: 1, ciphertext: "bad", iv: "fixed" }
+  const current = [first, sealed]
+  expect(maskAttempts([{ ...times, earlier: current, current: [] }, { ...times, current }]))
+    .toEqual([[], [first, { ...sealed, ciphertext: "<sealed, cannot be opened>" }]])
+})
+
+it("distinguishes a kept IV from fresh encryption of the same key", () => {
+  const seal = () => sealOpenAIConnectionSecrets({ apiKey: secrets[0] })
+  const earlier = seal()
+  expect(mask([earlier, seal()], earlier)).toMatchObject([
+    { apiKey: { iv: "<iv 1>" } }, { apiKey: { iv: "<iv 2>" } },
+  ])
+})
+
+it.each([
+  ["2026-01-02T03:04:05Z", "<now Z>"],
+  ["2026-01-02T03:04:06.000999+00:00", "<now +00:00>"],
+  ["2026-01-02T03:04:05.1", "<now without zone>"],
+  ["2026-01-02T03:04:04Z", "<earlier Z>"],
+  ["2026-01-02T04:04:04+01:00", "<earlier +01:00>"],
+  ["2026-01-02T03:04:03", "<earlier without zone>"],
+  ["2025-01-02T03:04:05Z", "2025-01-02T03:04:05Z"],
+  ["2026-01-02T03:04:06.001Z", "2026-01-02T03:04:06.001Z"],
+])("records %s as %s", (source, expected) => {
+  expect(mask(source)).toBe(expected)
 })
 
 it("masks the sample keys, times and sealed fields", () => {
-  const mask = createMask()
   for (const [index, key] of ["first", "second", "third"].entries()) {
     const apiKey = secrets[index]
     expect(mask([false, 0, null, apiKey + " at 2026-01-02T03:04:05.000Z!", sealOpenAIConnectionSecrets({ apiKey })]))
-      .toEqual([false, 0, null, `<${key} key> at <time>!`, { apiKey: { __enc: 1, ciphertext: `<sealed ${key} key>`, iv: "<iv>" } }])
+      .toEqual([false, 0, null, `<${key} key> at <now Z>!`, { apiKey: { __enc: 1, ciphertext: `<sealed ${key} key>`, iv: "<iv 1>" } }])
   }
   expect(mask({ __enc: 1, ciphertext: "bad", iv: "bad" }))
-    .toEqual({ __enc: 1, ciphertext: "<sealed, cannot be opened>", iv: "<iv>" })
+    .toEqual({ __enc: 1, ciphertext: "<sealed, cannot be opened>", iv: "<iv 1>" })
 })
 
 it("rejects every test secret in plain and encoded forms", () => {
@@ -151,6 +201,7 @@ it("rejects every test secret in plain and encoded forms", () => {
     const bytes = Buffer.from(key)
     for (const form of [key, bytes.toString("base64"), bytes.toString("base64url"), bytes.toString("hex")]) {
       expect(() => checkSafe(JSON.stringify(form))).toThrow("test secret")
+      expect(() => checkSafe(JSON.stringify(encodeURIComponent(form)))).toThrow("test secret")
     }
   }
 })

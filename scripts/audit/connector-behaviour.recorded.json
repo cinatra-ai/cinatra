@@ -71,20 +71,20 @@
               "method": "GET",
               "path": "/connections/cinatra-openai",
               "query": {
-                "provider_config_key": "cinatra-openai",
                 "force_refresh": "true",
-                "refresh_token": "false",
-                "refresh_github_app_jwt_token": "false"
+                "provider_config_key": "cinatra-openai",
+                "refresh_github_app_jwt_token": "false",
+                "refresh_token": "false"
               }
             },
             {
               "method": "GET",
               "path": "/connections/cinatra-openai",
               "query": {
-                "provider_config_key": "cinatra-openai",
                 "force_refresh": "false",
-                "refresh_token": "false",
-                "refresh_github_app_jwt_token": "false"
+                "provider_config_key": "cinatra-openai",
+                "refresh_github_app_jwt_token": "false",
+                "refresh_token": "false"
               }
             }
           ],
@@ -110,7 +110,7 @@
                     "openai": [
                       {
                         "connectorKey": "openai",
-                        "connectedAt": "<time>",
+                        "connectedAt": "<now Z>",
                         "scope": "app",
                         "connectionId": "cinatra-openai",
                         "providerConfigKey": "cinatra-openai",
@@ -133,7 +133,7 @@
               "change": "inserted",
               "row": {
                 "id": "<id 1>",
-                "created_at": "<time>",
+                "created_at": "<now +00:00>",
                 "deleted_at": null,
                 "connection_id": "cinatra-openai",
                 "connector_key": "openai",
@@ -159,7 +159,7 @@
                     "workspace"
                   ]
                 },
-                "updated_at": "<time>",
+                "updated_at": "<now +00:00>",
                 "resource_id": "<id 1>",
                 "resource_kind": "connection",
                 "installed_by_user_id": "administrator"
@@ -174,14 +174,14 @@
                   "defaultModel": "gpt-5.5",
                   "serviceTier": "default",
                   "promptCachingEnabled": true,
-                  "lastValidatedAt": "<time>",
+                  "lastValidatedAt": "<now Z>",
                   "availableModels": [
                     "gpt-5.5"
                   ],
                   "apiKey": {
                     "__enc": 1,
                     "ciphertext": "<sealed first key>",
-                    "iv": "<iv>"
+                    "iv": "<iv 1>"
                   }
                 }
               }
@@ -200,7 +200,7 @@
                 "read_at": null,
                 "user_id": "administrator",
                 "metadata": null,
-                "created_at": "<time>",
+                "created_at": "<now +00:00>",
                 "dedupe_key": null,
                 "recipient_id": "administrator",
                 "source_job_id": null,
@@ -251,20 +251,20 @@
               "method": "GET",
               "path": "/connections/cinatra-openai",
               "query": {
-                "provider_config_key": "cinatra-openai",
                 "force_refresh": "true",
-                "refresh_token": "false",
-                "refresh_github_app_jwt_token": "false"
+                "provider_config_key": "cinatra-openai",
+                "refresh_github_app_jwt_token": "false",
+                "refresh_token": "false"
               }
             },
             {
               "method": "GET",
               "path": "/connections/cinatra-openai",
               "query": {
-                "provider_config_key": "cinatra-openai",
                 "force_refresh": "false",
-                "refresh_token": "false",
-                "refresh_github_app_jwt_token": "false"
+                "provider_config_key": "cinatra-openai",
+                "refresh_github_app_jwt_token": "false",
+                "refresh_token": "false"
               }
             }
           ],
@@ -290,7 +290,7 @@
                     "openai": [
                       {
                         "connectorKey": "openai",
-                        "connectedAt": "<time>",
+                        "connectedAt": "<now Z>",
                         "scope": "app",
                         "connectionId": "cinatra-openai",
                         "providerConfigKey": "cinatra-openai",
@@ -317,14 +317,14 @@
                   "defaultModel": "gpt-5.5",
                   "serviceTier": "default",
                   "promptCachingEnabled": true,
-                  "lastValidatedAt": "<time>",
+                  "lastValidatedAt": "<now Z>",
                   "availableModels": [
                     "gpt-5.5"
                   ],
                   "apiKey": {
                     "__enc": 1,
                     "ciphertext": "<sealed second key>",
-                    "iv": "<iv>"
+                    "iv": "<iv 2>"
                   }
                 }
               }
@@ -343,7 +343,7 @@
                 "read_at": null,
                 "user_id": "administrator",
                 "metadata": null,
-                "created_at": "<time>",
+                "created_at": "<now +00:00>",
                 "dedupe_key": null,
                 "recipient_id": "administrator",
                 "source_job_id": null,
@@ -394,20 +394,20 @@
               "method": "GET",
               "path": "/connections/cinatra-openai",
               "query": {
-                "provider_config_key": "cinatra-openai",
                 "force_refresh": "true",
-                "refresh_token": "false",
-                "refresh_github_app_jwt_token": "false"
+                "provider_config_key": "cinatra-openai",
+                "refresh_github_app_jwt_token": "false",
+                "refresh_token": "false"
               }
             },
             {
               "method": "GET",
               "path": "/connections/cinatra-openai",
               "query": {
-                "provider_config_key": "cinatra-openai",
                 "force_refresh": "false",
-                "refresh_token": "false",
-                "refresh_github_app_jwt_token": "false"
+                "provider_config_key": "cinatra-openai",
+                "refresh_github_app_jwt_token": "false",
+                "refresh_token": "false"
               }
             }
           ],
@@ -433,7 +433,7 @@
                     "openai": [
                       {
                         "connectorKey": "openai",
-                        "connectedAt": "<time>",
+                        "connectedAt": "<now Z>",
                         "scope": "app",
                         "connectionId": "cinatra-openai",
                         "providerConfigKey": "cinatra-openai",
@@ -460,14 +460,14 @@
                   "defaultModel": "gpt-5.5",
                   "serviceTier": "default",
                   "promptCachingEnabled": true,
-                  "lastValidatedAt": "<time>",
+                  "lastValidatedAt": "<now Z>",
                   "availableModels": [
                     "gpt-5.5"
                   ],
                   "apiKey": {
                     "__enc": 1,
                     "ciphertext": "<sealed second key>",
-                    "iv": "<iv>"
+                    "iv": "<iv 2>"
                   }
                 }
               }
@@ -486,7 +486,7 @@
                 "read_at": null,
                 "user_id": "another administrator",
                 "metadata": null,
-                "created_at": "<time>",
+                "created_at": "<now +00:00>",
                 "dedupe_key": null,
                 "recipient_id": "another administrator",
                 "source_job_id": null,
@@ -605,14 +605,14 @@
                   "defaultModel": "gpt-5.5",
                   "serviceTier": "default",
                   "promptCachingEnabled": true,
-                  "lastValidatedAt": "<time>",
+                  "lastValidatedAt": "<now Z>",
                   "availableModels": [
                     "gpt-5.5"
                   ],
                   "apiKey": {
                     "__enc": 1,
                     "ciphertext": "<sealed third key>",
-                    "iv": "<iv>"
+                    "iv": "<iv 2>"
                   }
                 }
               }
@@ -631,7 +631,7 @@
                 "read_at": null,
                 "user_id": "administrator",
                 "metadata": null,
-                "created_at": "<time>",
+                "created_at": "<now +00:00>",
                 "dedupe_key": null,
                 "recipient_id": "administrator",
                 "source_job_id": null,

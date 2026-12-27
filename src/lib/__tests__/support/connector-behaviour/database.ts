@@ -1,5 +1,6 @@
 import { Client } from "pg"
 import { freshDatabase } from "./server"
+import { readJson } from "./service"
 
 type Change = { table: string; change: string; row: Record<string, unknown> | null }
 
@@ -72,15 +73,16 @@ export async function database(missing: (what: string) => never) {
 
   async function changes() {
     await checkTables()
-    const { rows } = await client.query<Change>(`
-      SELECT "table", change, "row" FROM recording.changes WHERE position > $1 ORDER BY position`, [start])
-    for (const { table, row } of rows) {
+    const { rows } = await client.query<{ table: string; change: string; row: string | null }>(`
+      SELECT "table", change, "row"::text FROM recording.changes WHERE position > $1 ORDER BY position`, [start])
+    return rows.map(({ table, change, row: text }) => {
+      const row = text === null ? null : readJson<Change["row"]>(text)
       if (table === "metadata" && row && typeof row.value === "string") {
-        try { row.value = JSON.parse(row.value) }
+        try { row.value = readJson(row.value) }
         catch { row.value = { "not JSON": row.value } }
       }
-    }
-    return rows
+      return { table, change, row }
+    })
   }
 
   async function reset() {

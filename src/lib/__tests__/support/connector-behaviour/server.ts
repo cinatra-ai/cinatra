@@ -46,6 +46,7 @@ export default async function setup() {
     try {
       // The database is dropped after the run, so no commit has to wait for the disk.
       await admin.query(`ALTER DATABASE ${name} SET synchronous_commit = off`)
+      await admin.query(`ALTER DATABASE ${name} SET timezone = 'UTC'`)
       await client.connect()
       await client.query(await readFile("tests/e2e/rbac/fixtures/public-schema.sql", "utf8"))
     } finally {
