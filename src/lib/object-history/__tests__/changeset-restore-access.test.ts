@@ -1,93 +1,114 @@
-// Per-event restore-authz gate.
-//
-// assertChangeSetRestoreAccess runs the inverse-operation write check on every
-// affected event; canActorRestoreChangeSet wraps it as a boolean for the
-// deep-link auto-open gate. This is the negative auth-boundary test: the modal
-// must NOT auto-open for an actor whose confirm path would be denied.
-//
-// We use the REAL AuthzError (not a fake) so server-views' `instanceof
-// AuthzError` check matches across the test boundary.
+// Undoing a set of changes and going back to a version: which right is asked,
+// about which scope of the object. The decision itself runs unmocked; only the
+// stored rows are supplied.
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { describe, expect, it, vi, beforeEach } from "vitest";
-
-const mocks = vi.hoisted(() => ({ enforceResourceAccess: vi.fn() }));
-
-vi.mock("@/lib/database", () => ({
-  ensurePostgresSchema: () => {},
-  getPostgresConnectionString: () => "postgresql://test",
-  postgresSchema: "test_schema",
+const mocks = vi.hoisted(() => ({
+  readObjectScopeById: vi.fn(),
+  listEventsForObject: vi.fn(),
+  assertProjectWritable: vi.fn(),
 }));
-vi.mock("@/lib/postgres-sync", () => ({ runPostgresQueriesSync: vi.fn(() => [{ rows: [] }]) }));
-vi.mock("@/lib/object-history", () => ({ readObjectScopeById: vi.fn() }));
-vi.mock("@/lib/authz/enforce-resource-access", () => ({
-  enforceResourceAccess: mocks.enforceResourceAccess,
+vi.mock("@/lib/object-history", () => ({
+  readObjectScopeById: mocks.readObjectScopeById,
+  listEventsForObject: mocks.listEventsForObject,
 }));
-vi.mock("@/lib/authz/resource-ref", () => ({ normalizeOwnerLevel: (v: string) => v }));
+vi.mock("@/lib/project-writable", () => ({ assertProjectWritable: mocks.assertProjectWritable }));
 
-import { AuthzError } from "@/lib/authz/errors";
-import {
-  assertChangeSetRestoreAccess,
-  canActorRestoreChangeSet,
-} from "../server-views";
+import { enforceUndoAccess, enforceVersionRestoreAccess } from "../restore-access";
 
-const ACTOR = { userId: "u1", organizationId: "org_1", roles: [] } as never;
+const org = { orgId: "org_1", ownerLevel: "organization", ownerId: "org_1", visibility: "organization", projectId: null };
+const team = { ...org, ownerLevel: "team", ownerId: "team_1", visibility: "team" };
+const mine = { ...org, ownerLevel: "user", ownerId: "u1", visibility: "private" };
+const actor = (userId: string, more = {}) =>
+  ({ actorType: "human", source: "ui", userId, orgId: "org_1", orgRole: "member", ...more }) as never;
+const admin = actor("a1", { orgRole: "org_admin" });
+const row = (scope: typeof org | typeof mine, more = {}) => ({
+  payload: {
+    owner_level: scope.ownerLevel, owner_id: scope.ownerId, visibility: scope.visibility, project_id: scope.projectId,
+    ...more,
+  },
+});
+const event = (operation: string, before: object | null = null, objectId = "obj_1") =>
+  ({ objectId, operation, ...org, beforeSnapshot: before }) as never;
 
-function event(operation: string, objectId = "obj_1") {
-  return {
-    id: `evt-${objectId}-${operation}`,
-    objectId,
-    operation,
-    orgId: "org_1",
-    ownerLevel: "organization",
-    ownerId: null,
-    visibility: "organization",
-  } as never;
-}
+beforeEach(() => {
+  vi.resetAllMocks();
+  mocks.readObjectScopeById.mockReturnValue(org);
+});
 
-function denied(): AuthzError {
-  return new AuthzError({ statusCode: 403, reason: "forbidden", message: "denied" });
-}
-
-describe("assertChangeSetRestoreAccess / canActorRestoreChangeSet", () => {
-  beforeEach(() => mocks.enforceResourceAccess.mockReset());
-
-  it("maps each operation to its INVERSE write permission", async () => {
-    mocks.enforceResourceAccess.mockResolvedValue(undefined);
-    await assertChangeSetRestoreAccess(
-      [event("create", "a"), event("update", "b"), event("soft-delete", "c"), event("tombstone", "d")],
-      ACTOR,
-    );
-    const ops = mocks.enforceResourceAccess.mock.calls.map((c) => c[2]);
-    expect(ops).toEqual([
-      "object.delete", // undo of create
-      "object.update", // undo of update
-      "object.create", // undo of soft-delete
-      "object.create", // undo of tombstone
-    ]);
+describe("enforceUndoAccess", () => {
+  it.each([
+    ["create", 403], ["update", 403], ["soft-delete", null], ["tombstone", null],
+  ])("undoing %s asks a member for the right of the opposite step", async (operation, status) => {
+    const check = enforceUndoAccess([event(operation, row(org))], actor("u1"));
+    if (status) await expect(check).rejects.toMatchObject({ statusCode: status });
+    else await expect(check).resolves.toBeUndefined();
+    await expect(enforceUndoAccess([event(operation, row(org))], admin)).resolves.toBeUndefined();
   });
 
-  it("canActorRestoreChangeSet returns true when every event passes", async () => {
-    mocks.enforceResourceAccess.mockResolvedValue(undefined);
+  it("asks about the present owner, not about the owner at the time of the change", async () => {
+    mocks.readObjectScopeById.mockReturnValue(team);
+    const change = { ...(event("update", row(team)) as object), ...mine } as never;
+    await expect(enforceUndoAccess([change], actor("u1"))).rejects.toMatchObject({ statusCode: 404 });
     await expect(
-      canActorRestoreChangeSet([event("update")], ACTOR),
-    ).resolves.toBe(true);
+      enforceUndoAccess([change], actor("t1", { teamRoles: { team_1: "team_admin" } })),
+    ).resolves.toBeUndefined();
   });
 
-  it("canActorRestoreChangeSet returns true on a clean pass (auto-open allowed)", async () => {
-    mocks.enforceResourceAccess.mockResolvedValue(undefined);
-    await expect(
-      canActorRestoreChangeSet([event("update", "a"), event("update", "b")], ACTOR),
-    ).resolves.toBe(true);
+  it("refuses to give an object back to a private place of somebody else", async () => {
+    await expect(enforceUndoAccess([event("update", row(mine))], admin)).rejects.toMatchObject({ statusCode: 403 });
   });
 
-  // NOTE: the deny→false path (canActorRestoreChangeSet returns false when an
-  // event throws AuthzError) is intentionally NOT unit-tested here. vitest 4.x
-  // flags a vi.fn mockImplementation that throws as a worker-level error even
-  // when the awaiting code catches it, which fails the test regardless of the
-  // (correct) catch→false behaviour. That exact catch pattern IS integration-
-  // tested in restore-object-version-action.test.ts ("surfaces an
-  // object.update denial as an error"), and the page's auto-open gating on the
-  // boolean is pinned in nav-modal-wiring.test.ts. `denied()` is retained for
-  // documentation of the shape the gate guards against.
-  void denied;
+  it("reads the earlier spelling of a recorded scope", async () => {
+    const before = { payload: { visibility: "user:u1" } };
+    await expect(enforceUndoAccess([event("update", before)], admin)).rejects.toMatchObject({ statusCode: 403 });
+  });
+
+  it("follows the object through every step of the set, last change first", async () => {
+    // Undoing the second change puts the object into the private place of u1; undoing
+    // the first one is then a change of a personal object.
+    const events = [event("update", row(org)), event("update", row(mine))];
+    mocks.readObjectScopeById.mockReturnValue({ ...mine, visibility: "organization" });
+    await expect(enforceUndoAccess(events, admin)).rejects.toMatchObject({ statusCode: 403 });
+    await expect(enforceUndoAccess(events, actor("u1"))).rejects.toMatchObject({ statusCode: 403 });
+    await expect(enforceUndoAccess([events[1]], actor("u1"))).resolves.toBeUndefined();
+  });
+
+  it("asks the project that gets the object back, as a move into it does", async () => {
+    const before = row({ ...org, projectId: "p_a" } as never);
+    await enforceUndoAccess([event("update", before)], admin);
+    expect(mocks.assertProjectWritable).toHaveBeenCalledWith(expect.objectContaining({ userId: "a1" }), "p_a", "write");
+    mocks.readObjectScopeById.mockReturnValue({ ...org, projectId: "p_a" });
+    mocks.assertProjectWritable.mockClear();
+    await enforceUndoAccess([event("update", before), event("update", row(org))], admin);
+    expect(mocks.assertProjectWritable).not.toHaveBeenCalled();
+  });
+
+  it("keeps a run within its project when the change was made in another one", async () => {
+    mocks.readObjectScopeById.mockReturnValue({ ...org, projectId: "p_b" });
+    const before = row({ ...org, projectId: "p_a" } as never);
+    const run = (id: string) => actor("a1", { orgRole: "org_admin", oboCeiling: [{ tier: "project", id }] });
+    await expect(enforceUndoAccess([event("update", before)], run("p_b"))).rejects.toMatchObject({ statusCode: 403 });
+    await expect(enforceUndoAccess([event("update", before)], run("p_a"))).rejects.toMatchObject({ statusCode: 404 });
+  });
+});
+
+describe("enforceVersionRestoreAccess", () => {
+  const restore = (present: object, who = admin) =>
+    enforceVersionRestoreAccess({ objectId: "obj_1", targetVersion: 2, present: present as never }, who);
+
+  it("asks about the owner and the visibility of the version", async () => {
+    const live = { ...org, deletedAt: null };
+    mocks.listEventsForObject.mockReturnValue([{ resultVersion: 2, afterSnapshot: row(mine) }]);
+    await expect(restore(live)).rejects.toMatchObject({ statusCode: 403 });
+    mocks.listEventsForObject.mockReturnValue([{ resultVersion: 2, afterSnapshot: row(org) }]);
+    await expect(restore(live)).resolves.toBeUndefined();
+  });
+
+  it("a deleted object or version keeps its present scope", async () => {
+    mocks.listEventsForObject.mockReturnValue([{ resultVersion: 2, afterSnapshot: row(mine) }]);
+    await expect(restore({ ...org, deletedAt: "2026-01-01" })).resolves.toBeUndefined();
+    mocks.listEventsForObject.mockReturnValue([{ resultVersion: 2, afterSnapshot: row(mine, { deleted_at: "x" }) }]);
+    await expect(restore({ ...org, deletedAt: null })).resolves.toBeUndefined();
+  });
 });

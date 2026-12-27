@@ -22,8 +22,9 @@ import {
   type ActorFromSession,
   type ActorRoleHints,
 } from "@/lib/authz/build-actor-context";
+import { AuthzError } from "@/lib/authz/errors";
 import { loadChangeSet } from "@/lib/object-history";
-import { canActorRestoreChangeSet } from "@/lib/object-history/server-views";
+import { enforceUndoAccess, isHidden } from "@/lib/object-history/restore-access";
 
 type AuthSession = Awaited<ReturnType<typeof requireAuthSession>>;
 
@@ -147,14 +148,15 @@ export async function loadAuthorizedTargetedRestoreForActor(input: {
     const loaded = loadChangeSet(input.changeSetId, { orgId: input.orgId });
     if (!loaded) return { kind: "not_found" };
     if (!loaded.changeSet.restorable) return { kind: "not_found" };
-    const authorized = await canActorRestoreChangeSet(
-      loaded.events,
-      input.actor,
-      input.roleHints,
-    );
-    // Only HERE is the answer really about authorization: the change-set exists
-    // and is restorable, and this actor may not reverse every object it touched.
-    return authorized ? { kind: "authorized", loaded } : { kind: "not_authorized" };
+    try {
+      await enforceUndoAccess(loaded.events, input.actor, input.roleHints);
+    } catch (error) {
+      if (!(error instanceof AuthzError)) throw error;
+      // A person who cannot read an affected object learns nothing about the
+      // change-set. Only a person who can read it is told about authorization.
+      return isHidden(error) ? { kind: "not_found" } : { kind: "not_authorized" };
+    }
+    return { kind: "authorized", loaded };
   } catch {
     return { kind: "not_found" };
   }

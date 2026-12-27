@@ -100,15 +100,14 @@ export type ReadProjectRow = (
 
 /**
  * Default row-reader: delegates to `readProjectById` and projects the
- * shape down to `{id, archivedAt}`. Kept as a lazy require so unit
+ * shape down to `{id, archivedAt}`. Kept as a lazy import so unit
  * tests that mock `@/lib/postgres-sync` / `@/lib/database` don't have
  * to also mock the live pg pool just to import this module.
  */
 async function defaultReadProjectRow(
   projectId: string,
 ): Promise<WritableProjectRow | null> {
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const dao = require("@/lib/projects-store-dao") as typeof import("@/lib/projects-store-dao");
+  const dao = await import("@/lib/projects-store-dao");
   const row = await dao.readProjectById(projectId);
   if (!row) return null;
   // The current ProjectRecord shape (drizzle binding in projects-store.ts)

@@ -24,18 +24,17 @@ import {
   type LoadedChangeSet,
   type ObjectChangeEvent,
   type HistoryActor,
-  type ObjectScopeSnapshot,
 } from "@/lib/object-history";
-import {
-  enforceResourceAccess,
-  type ResourceForAccessCheck,
-} from "@/lib/authz/enforce-resource-access";
-import { AuthzError } from "@/lib/authz/errors";
-import { normalizeOwnerLevel } from "@/lib/authz/resource-ref";
 import type { OrgWriteAuthority } from "@cinatra-ai/org-write-kernel";
 
 import type { PrimitiveInvocationRequest } from "@cinatra-ai/mcp-client";
-import { enforceUndoAccess } from "@/lib/object-history/restore-access";
+import {
+  canReadEvent,
+  enforceHistoryReadAccess,
+  enforceUndoAccess,
+  enforceVersionRestoreAccess,
+  isHidden,
+} from "@/lib/object-history/restore-access";
 import * as schemas from "./schemas";
 
 // Org-write kernel authority (cinatra#1939 wave 3 Stage D): the MCP transport
@@ -77,17 +76,17 @@ function getActorExt(actor: unknown): ActorExt {
   };
 }
 
-function buildObjectResourceCheck(row: ObjectScopeSnapshot): ResourceForAccessCheck {
-  return {
-    resourceType: "object",
-    resourceId: row.id,
-    organizationId: row.orgId ?? null,
-    ownerLevel: normalizeOwnerLevel(row.ownerLevel ?? "organization"),
-    ownerId: row.ownerId ?? "",
-    visibility: (row.visibility as ResourceForAccessCheck["visibility"]) ?? "private",
-    // Project-axis identity for the OBO scope-ceiling gate (W2/#1051).
-    projectId: row.projectId,
-  };
+const NOT_FOUND = { ok: false as const, reason: "not-found" as const };
+
+/** False when the object is hidden from the actor: the answer is then the one for a missing object. */
+async function isVisible(check: Promise<void>): Promise<boolean> {
+  try {
+    await check;
+    return true;
+  } catch (error) {
+    if (isHidden(error)) return false;
+    throw error;
+  }
 }
 
 function actorFromRequest(
@@ -127,57 +126,32 @@ function redactInaccessibleEvent(
 
 // Explicit per-event read verdict. The attempts list must filter by the AUTHZ
 // verdict, not by snapshot survival (snapshot-survival is the redaction shape,
-// not the read decision, and can drift). filterEventsForReadAccess delegates
-// to this so both the redacted view and the canRead verdict come from one
+// not the read decision, and can drift). Every reader goes through
+// `readableEvents`, so both the redacted view and the canRead verdict come from one
 // authz loop.
 async function partitionEventsForReadAccess(
   events: ObjectChangeEvent[],
   request: PrimitiveInvocationRequest<unknown>,
 ): Promise<Array<{ event: ObjectChangeEvent; canRead: boolean }>> {
-  const ext = getActorExt(request.actor);
-  const orgId = ext.orgId ?? null;
   const out: Array<{ event: ObjectChangeEvent; canRead: boolean }> = [];
   for (const event of events) {
-    // Use the after-snapshot identity to evaluate. Falls back to current
-    // row if the after snapshot is absent (e.g. delete events).
-    let identity: ResourceForAccessCheck = {
-      resourceType: "object",
-      resourceId: event.objectId,
-      organizationId: event.orgId,
-      ownerLevel: normalizeOwnerLevel(event.ownerLevel ?? "organization"),
-      ownerId: event.ownerId ?? "",
-      visibility:
-        (event.visibility as ResourceForAccessCheck["visibility"]) ??
-        "organization",
-      // Project-axis identity for the OBO scope-ceiling gate (W2/#1051).
-      projectId: event.projectId,
-    };
-    if (!event.afterSnapshot) {
-      const current = readObjectScopeById(event.objectId, { orgId });
-      if (current) {
-        identity = buildObjectResourceCheck(current);
-      }
-    }
-    try {
-      await enforceResourceAccess(identity, request.actor, "object.read");
-      out.push({ event, canRead: true });
-    } catch (e) {
-      if (e instanceof AuthzError) {
-        // Partial-visibility — surface a redacted shape.
-        out.push({ event: redactInaccessibleEvent(event), canRead: false });
-      } else {
-        throw e;
-      }
-    }
+    const canRead = await canReadEvent(event, request.actor);
+    // Partial-visibility — surface a redacted shape.
+    out.push({ event: canRead ? event : redactInaccessibleEvent(event), canRead });
   }
   return out;
 }
 
-async function filterEventsForReadAccess(
+/**
+ * The events of a set for a reader, or null when the reader can read none of
+ * them: such a set gets the answer of a missing one.
+ */
+async function readableEvents(
   events: ObjectChangeEvent[],
   request: PrimitiveInvocationRequest<unknown>,
-): Promise<ObjectChangeEvent[]> {
-  return (await partitionEventsForReadAccess(events, request)).map((p) => p.event);
+) {
+  const partitioned = await partitionEventsForReadAccess(events, request);
+  return partitioned.length > 0 && !partitioned.some((p) => p.canRead) ? null : partitioned;
 }
 
 export function createObjectHistoryPrimitiveHandlers() {
@@ -198,13 +172,13 @@ export function createObjectHistoryPrimitiveHandlers() {
         orgId: getActorExt(request.actor).orgId,
       });
       if (!loaded) {
-        return { ok: false as const, reason: "not-found" as const };
+        return NOT_FOUND;
       }
 
       // Authz: enforce object.update / create / delete on every affected
       // object via the CURRENT actor. All-or-none.
-      for (const event of loaded.events) {
-        await enforceUndoAccess(event, request.actor);
+      if (!(await isVisible(enforceUndoAccess(loaded.events, request.actor)))) {
+        return NOT_FOUND;
       }
 
       // Resolve external freshness for any CMS-tagged events before
@@ -242,13 +216,13 @@ export function createObjectHistoryPrimitiveHandlers() {
       }
       const target = readObjectScopeById(input.objectId, { orgId });
       if (!target) {
-        return { ok: false as const, reason: "not-found" as const };
+        return NOT_FOUND;
       }
-      await enforceResourceAccess(
-        buildObjectResourceCheck(target),
+      const access = enforceVersionRestoreAccess(
+        { objectId: input.objectId, targetVersion: input.targetVersion, present: target },
         request.actor,
-        "object.update",
       );
+      if (!(await isVisible(access))) return NOT_FOUND;
       const result = await restoreObjectToVersion({
         objectId: input.objectId,
         targetVersion: input.targetVersion,
@@ -279,15 +253,13 @@ export function createObjectHistoryPrimitiveHandlers() {
         orgId: actorExt.orgId,
       });
       if (!loaded) {
-        return { ok: false as const, reason: "not-found" as const };
+        return NOT_FOUND;
       }
-      const filteredEvents = await filterEventsForReadAccess(
-        loaded.events,
-        request,
-      );
+      const readable = await readableEvents(loaded.events, request);
+      if (!readable) return NOT_FOUND;
       const view: LoadedChangeSet = {
         changeSet: loaded.changeSet,
-        events: filteredEvents,
+        events: readable.map((p) => p.event),
       };
       const eligibility = input.includeEligibility
         ? summarizeChangeSetEligibility(view)
@@ -343,13 +315,11 @@ export function createObjectHistoryPrimitiveHandlers() {
       const orgId = actorExt.orgId;
       const target = readObjectScopeById(input.objectId, { orgId });
       if (!target) {
-        return { ok: false as const, reason: "not-found" as const };
+        return NOT_FOUND;
       }
-      await enforceResourceAccess(
-        buildObjectResourceCheck(target),
-        request.actor,
-        "object.read",
-      );
+      if (!(await isVisible(enforceHistoryReadAccess(target.id, target, request.actor)))) {
+        return NOT_FOUND;
+      }
       const events = listEventsForObject(input.objectId, {
         limit: input.limit,
         orgId: target.orgId,
@@ -371,8 +341,9 @@ export function createObjectHistoryPrimitiveHandlers() {
         orgId: actorExt.orgId,
       });
       if (!loaded) {
-        return { ok: false as const, reason: "not-found" as const };
+        return NOT_FOUND;
       }
+      if (!(await readableEvents(loaded.events, request))) return NOT_FOUND;
       const eligibility = summarizeChangeSetEligibility(loaded);
       return { ok: true as const, eligibility };
     },
@@ -393,12 +364,13 @@ export function createObjectHistoryPrimitiveHandlers() {
       }
       const loaded = loadChangeSet(input.changeSetId, { orgId: actorExt.orgId });
       if (!loaded) {
-        return { ok: false as const, reason: "not-found" as const };
+        return NOT_FOUND;
       }
-      const filteredEvents = await filterEventsForReadAccess(loaded.events, request);
+      const readable = await readableEvents(loaded.events, request);
+      if (!readable) return NOT_FOUND;
       const view: LoadedChangeSet = {
         changeSet: loaded.changeSet,
-        events: filteredEvents,
+        events: readable.map((p) => p.event),
       };
       const results = await freshnessCheckForChangeSet(view, {
         orgId: actorExt.orgId,
@@ -423,11 +395,12 @@ export function createObjectHistoryPrimitiveHandlers() {
       }
       const loaded = loadChangeSet(input.changeSetId, { orgId: actorExt.orgId });
       if (!loaded) {
-        return { ok: false as const, reason: "not-found" as const };
+        return NOT_FOUND;
       }
       // Use the EXPLICIT per-event read verdict (not snapshot survival) so
       // attempts are restricted to events the actor genuinely can read.
-      const partitioned = await partitionEventsForReadAccess(loaded.events, request);
+      const partitioned = await readableEvents(loaded.events, request);
+      if (!partitioned) return NOT_FOUND;
       const readableEventIds = new Set(
         partitioned.filter((p) => p.canRead).map((p) => p.event.id),
       );

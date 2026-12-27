@@ -17,17 +17,9 @@ import {
   postgresSchema,
 } from "@/lib/database";
 import { runPostgresQueriesSync } from "@/lib/postgres-sync";
-import {
-  readObjectScopeById,
-  type ObjectChangeEvent,
-} from "@/lib/object-history";
-import {
-  enforceResourceAccess,
-  type ResourceForAccessCheck,
-} from "@/lib/authz/enforce-resource-access";
-import { enforceUndoAccess } from "./restore-access";
-import { AuthzError } from "@/lib/authz/errors";
-import { normalizeOwnerLevel } from "@/lib/authz/resource-ref";
+import type { ObjectChangeEvent } from "@/lib/object-history";
+import type { enforceResourceAccess } from "@/lib/authz/enforce-resource-access";
+import { canReadEvent } from "./restore-access";
 
 // Accept the full ActorContext rather than a synthesised envelope, so
 // enforceResourceAccess can read the resolved orgRole / teamIds /
@@ -60,91 +52,11 @@ export async function partitionEventsByReadAccess(
   roleHints?: Parameters<typeof enforceResourceAccess>[3],
 ): Promise<Array<{ event: ObjectChangeEvent; canRead: boolean }>> {
   const out: Array<{ event: ObjectChangeEvent; canRead: boolean }> = [];
-  const orgId =
-    (actor as unknown as { organizationId?: string | null; orgId?: string | null })
-      .organizationId ??
-    (actor as unknown as { orgId?: string | null }).orgId ??
-    null;
   for (const event of events) {
-    let identity: ResourceForAccessCheck = {
-      resourceType: "object",
-      resourceId: event.objectId,
-      organizationId: event.orgId,
-      ownerLevel: normalizeOwnerLevel(event.ownerLevel ?? "organization"),
-      ownerId: event.ownerId ?? "",
-      visibility:
-        (event.visibility as "private" | "team" | "organization" | "public") ??
-        "organization",
-    };
-    if (!event.afterSnapshot) {
-      const current = readObjectScopeById(event.objectId, { orgId });
-      if (current) {
-        identity = {
-          resourceType: "object",
-          resourceId: current.id,
-          organizationId: current.orgId,
-          ownerLevel: normalizeOwnerLevel(current.ownerLevel ?? "organization"),
-          ownerId: current.ownerId ?? "",
-          visibility:
-            (current.visibility as "private" | "team" | "organization" | "public") ??
-            "organization",
-        };
-      }
-    }
-    try {
-      await enforceResourceAccess(identity, actor, "object.read", roleHints);
-      out.push({ event, canRead: true });
-    } catch (e) {
-      if (e instanceof AuthzError) {
-        out.push({ event: redact(event), canRead: false });
-      } else {
-        throw e;
-      }
-    }
+    const canRead = await canReadEvent(event, actor, roleHints);
+    out.push({ event: canRead ? event : redact(event), canRead });
   }
   return out;
-}
-
-export async function filterEventsForReadAccess(
-  events: readonly ObjectChangeEvent[],
-  actor: ActorEnvelope,
-  roleHints?: Parameters<typeof enforceResourceAccess>[3],
-): Promise<ObjectChangeEvent[]> {
-  return (await partitionEventsByReadAccess(events, actor, roleHints)).map(
-    (p) => p.event,
-  );
-}
-
-// ---------------------------------------------------------------------------
-// Per-event RESTORE (write) authz — the inverse-operation enforcement loop a
-// change-set undo performs on every affected event. Shared by
-// restoreChangeSetAction (throw-on-deny) and the deep-link auto-open gate
-// (boolean) so "actor passes per-event authz before the modal auto-opens" is
-// enforced by the SAME logic the confirm path runs — never a modal that
-// auto-opens but whose confirm is denied.
-// ---------------------------------------------------------------------------
-export async function assertChangeSetRestoreAccess(
-  events: readonly ObjectChangeEvent[],
-  actor: ActorEnvelope,
-  roleHints?: Parameters<typeof enforceResourceAccess>[3],
-): Promise<void> {
-  for (const event of events) {
-    await enforceUndoAccess(event, actor, roleHints);
-  }
-}
-
-export async function canActorRestoreChangeSet(
-  events: readonly ObjectChangeEvent[],
-  actor: ActorEnvelope,
-  roleHints?: Parameters<typeof enforceResourceAccess>[3],
-): Promise<boolean> {
-  try {
-    await assertChangeSetRestoreAccess(events, actor, roleHints);
-    return true;
-  } catch (e) {
-    if (e instanceof AuthzError) return false;
-    throw e;
-  }
 }
 
 // ---------------------------------------------------------------------------

@@ -7,7 +7,7 @@ import {
   restoreChangeSet,
   type HistoryActor,
 } from "@/lib/object-history";
-import { assertChangeSetRestoreAccess } from "@/lib/object-history/server-views";
+import { enforceUndoAccess, isHidden } from "@/lib/object-history/restore-access";
 import {
   isSessionEligibleForTargetedRestore,
   resolveSessionRestoreAuthz,
@@ -64,8 +64,9 @@ export async function restoreChangeSetAction(input: {
   // deep-link auto-open gate so the same logic decides "can auto-open"
   // and "can confirm" (no auto-open-then-denied modal).
   try {
-    await assertChangeSetRestoreAccess(loaded.events, primitiveActor, roleHints);
+    await enforceUndoAccess(loaded.events, primitiveActor, roleHints);
   } catch (e) {
+    if (isHidden(e)) return { ok: false, reason: "change-set not found" };
     if (e instanceof AuthzError) {
       return {
         ok: false,

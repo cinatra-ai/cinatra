@@ -70,7 +70,7 @@ describe("cinatra#1786 + #2700 — targeted-restore route gate + eligibility wir
     expect(actionSrc).toContain("await requireAdminSession()");
     expect(actionSrc).not.toContain("await requireAuthSession()");
     // The per-object loop is untouched by the sweep.
-    expect(actionSrc).toContain("assertChangeSetRestoreAccess");
+    expect(actionSrc).toContain("enforceUndoAccess");
   });
 
   it("renders the confirmation for an eligible actor and the denied state otherwise", () => {

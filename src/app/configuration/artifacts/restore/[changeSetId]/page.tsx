@@ -13,7 +13,7 @@
  * The per-object eligibility check REMAINS on top of the admin gate: an admin
  * addressing a change set they may not fully reverse still sees the graceful
  * denied state rather than a broken confirmation
- * (`loadAuthorizedTargetedRestore` → `canActorRestoreChangeSet`, unchanged).
+ * (`loadAuthorizedTargetedRestore` → `enforceUndoAccess`, unchanged).
  *
  * THREE states, not two (cinatra#2800). The gate used to answer null for
  * "missing" and for "denied" alike, so a stale link told an administrator they

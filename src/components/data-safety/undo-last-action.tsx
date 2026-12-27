@@ -7,8 +7,8 @@ import {
   type LoadedChangeSet,
 } from "@/lib/object-history";
 import {
-  filterEventsForReadAccess,
   findLatestUndoableChangeSetForObject,
+  partitionEventsByReadAccess,
   UNDO_WINDOW_MINUTES,
 } from "@/lib/object-history/server-views";
 import type { enforceResourceAccess } from "@/lib/authz/enforce-resource-access";
@@ -57,14 +57,14 @@ export async function UndoLastAction(props: UndoLastActionProps) {
   if (!loaded) return null;
 
   // Per-event read redaction — same boundary as the change-set detail page.
-  const filteredEvents = await filterEventsForReadAccess(
+  const partitioned = await partitionEventsByReadAccess(
     loaded.events,
     props.actor,
     props.roleHints,
   );
   const view: LoadedChangeSet = {
     changeSet: loaded.changeSet,
-    events: filteredEvents,
+    events: partitioned.map((p) => p.event),
   };
   const eligibility = summarizeChangeSetEligibility(view);
   const diffLines = view.events.map((event) => {

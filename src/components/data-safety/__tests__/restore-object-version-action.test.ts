@@ -11,7 +11,7 @@
 // guards): orgless caller rejected, not-found hidden, object.update denial
 // surfaced as an error (not a throw), happy path returns the
 // MutationResult shape ({ ok, data, changeSetId, objectId }). Confirms the
-// action threads roleHints into enforceResourceAccess so org-owned objects
+// action threads roleHints into enforceVersionRestoreAccess so org-owned objects
 // aren't over-denied (the over-deny class).
 
 import { describe, expect, it, vi, beforeEach } from "vitest";
@@ -32,7 +32,7 @@ const mocks = vi.hoisted(() => {
     requireAdminSession: vi.fn(),
     resolveOrgRoleForSession: vi.fn(),
     getObjectById: vi.fn(),
-    enforceResourceAccess: vi.fn(),
+    enforceVersionRestoreAccess: vi.fn(),
     restoreObjectToVersion: vi.fn(),
     // cinatra#1939 wave 3 Stage D: the action mints an org-write authority
     // for the now-guarded restore engine. The stub carries a marker so the
@@ -58,12 +58,9 @@ vi.mock("@/lib/objects-store", () => ({
   getObjectById: mocks.getObjectById,
 }));
 
-vi.mock("@/lib/authz/enforce-resource-access", () => ({
-  enforceResourceAccess: mocks.enforceResourceAccess,
-}));
-
-vi.mock("@/lib/authz/resource-ref", () => ({
-  normalizeOwnerLevel: (v: string) => v,
+vi.mock("@/lib/object-history/restore-access", () => ({
+  enforceVersionRestoreAccess: mocks.enforceVersionRestoreAccess,
+  isHidden: (error: { statusCode?: number }) => error.statusCode === 404,
 }));
 
 vi.mock("@/lib/authz/build-actor-context", () => ({
@@ -116,7 +113,7 @@ describe("restoreObjectToVersionAction", () => {
     }
     mocks.resolveOrgRoleForSession.mockResolvedValue("org_admin");
     mocks.getObjectById.mockReturnValue(LIVE_OBJECT);
-    mocks.enforceResourceAccess.mockResolvedValue(undefined);
+    mocks.enforceVersionRestoreAccess.mockResolvedValue(undefined);
     mocks.restoreObjectToVersion.mockResolvedValue({
       restoreChangeSetId: "cs_restore_1",
       appliedEventCount: 1,
@@ -130,7 +127,7 @@ describe("restoreObjectToVersionAction", () => {
       restoreObjectToVersionAction({ objectId: "obj_1", targetVersion: 2 }),
     ).rejects.toMatchObject({ digest: "NEXT_REDIRECT;replace;/not-authorized" });
     expect(mocks.getObjectById).not.toHaveBeenCalled();
-    expect(mocks.enforceResourceAccess).not.toHaveBeenCalled();
+    expect(mocks.enforceVersionRestoreAccess).not.toHaveBeenCalled();
     expect(mocks.restoreObjectToVersion).not.toHaveBeenCalled();
   });
 
@@ -158,13 +155,13 @@ describe("restoreObjectToVersionAction", () => {
       targetVersion: 2,
     });
     expect(result).toEqual({ ok: false, error: "object not found" });
-    expect(mocks.enforceResourceAccess).not.toHaveBeenCalled();
+    expect(mocks.enforceVersionRestoreAccess).not.toHaveBeenCalled();
     expect(mocks.restoreObjectToVersion).not.toHaveBeenCalled();
   });
 
   it("surfaces an object.update denial as an error (not a throw)", async () => {
     mocks.requireAdminSession.mockResolvedValue(SESSION_WITH_ORG);
-    mocks.enforceResourceAccess.mockRejectedValue(
+    mocks.enforceVersionRestoreAccess.mockRejectedValue(
       new mocks.FakeAuthzError("no object.update"),
     );
     const result = await restoreObjectToVersionAction({
@@ -178,7 +175,7 @@ describe("restoreObjectToVersionAction", () => {
 
   it("a hidden object gets the answer of a missing one", async () => {
     mocks.requireAdminSession.mockResolvedValue(SESSION_WITH_ORG);
-    mocks.enforceResourceAccess.mockRejectedValue(
+    mocks.enforceVersionRestoreAccess.mockRejectedValue(
       Object.assign(new mocks.FakeAuthzError("Not found."), { statusCode: 404 }),
     );
     const result = await restoreObjectToVersionAction({ objectId: "obj_1", targetVersion: 2 });
@@ -186,13 +183,12 @@ describe("restoreObjectToVersionAction", () => {
     expect(mocks.restoreObjectToVersion).not.toHaveBeenCalled();
   });
 
-  it("threads resolved orgRole hints into enforceResourceAccess (no over-deny on org-owned)", async () => {
+  it("threads resolved orgRole hints into enforceVersionRestoreAccess (no over-deny on org-owned)", async () => {
     mocks.requireAdminSession.mockResolvedValue(SESSION_WITH_ORG);
     await restoreObjectToVersionAction({ objectId: "obj_1", targetVersion: 2 });
-    expect(mocks.enforceResourceAccess).toHaveBeenCalledWith(
-      expect.objectContaining({ resourceType: "object", resourceId: "obj_1" }),
+    expect(mocks.enforceVersionRestoreAccess).toHaveBeenCalledWith(
+      { objectId: "obj_1", targetVersion: 2, present: LIVE_OBJECT },
       expect.anything(),
-      "object.update",
       { orgRole: "org_admin" },
     );
   });

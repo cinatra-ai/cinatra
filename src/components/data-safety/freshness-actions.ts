@@ -10,7 +10,7 @@ import {
   type LoadedChangeSet,
   type ChangeSetFreshnessResult,
 } from "@/lib/object-history";
-import { filterEventsForReadAccess } from "@/lib/object-history/server-views";
+import { partitionEventsByReadAccess } from "@/lib/object-history/server-views";
 import { actorFromSession } from "@/lib/authz/build-actor-context";
 import type { MutationResult } from "@/lib/object-history";
 
@@ -38,14 +38,18 @@ export async function freshnessCheckAction(input: {
   }
   const primitiveActor = actorFromSession(session);
   const orgRole = await resolveOrgRoleForSession(session);
-  const filteredEvents = await filterEventsForReadAccess(
+  const partitioned = await partitionEventsByReadAccess(
     loaded.events,
     primitiveActor,
     orgRole ? { orgRole } : undefined,
   );
+  // A set without one readable event gets the answer of a missing one.
+  if (partitioned.length > 0 && !partitioned.some((p) => p.canRead)) {
+    return { ok: false, error: "change-set not found" };
+  }
   const view: LoadedChangeSet = {
     changeSet: loaded.changeSet,
-    events: filteredEvents,
+    events: partitioned.map((p) => p.event),
   };
   const results = await freshnessCheckForChangeSet(view, { orgId });
   return { ok: true, data: results };

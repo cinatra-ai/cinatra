@@ -15,7 +15,7 @@
  *
  * NOT changed by the sweep, and asserted here so it stays that way: the
  * per-object authorization that runs AFTER the gate. An admin gets no
- * per-object bypass — `assertChangeSetRestoreAccess` still decides every
+ * per-object bypass — `enforceUndoAccess` still decides every
  * affected object.
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
@@ -49,8 +49,8 @@ const mocks = vi.hoisted(() => {
     restoreChangeSet: vi.fn(() => ({ restoreChangeSetId: "cs_restore_1", appliedEventCount: 2 })),
     resolveExternalFreshness: vi.fn(async () => ({})),
     freshnessCheckForChangeSet: vi.fn(async () => []),
-    assertChangeSetRestoreAccess: vi.fn(async () => undefined),
-    filterEventsForReadAccess: vi.fn(async () => []),
+    enforceUndoAccess: vi.fn(async () => undefined),
+    partitionEventsByReadAccess: vi.fn(async (): Promise<unknown[]> => []),
     verifySessionAuthority: vi.fn(async (_userId: string, orgId: string) => ({ orgId })),
     actorFromSession: vi.fn(() => ({ userId: "user_1" })),
     FakeAuthzError,
@@ -69,9 +69,12 @@ vi.mock("@/lib/object-history", () => ({
   freshnessCheckForChangeSet: mocks.freshnessCheckForChangeSet,
 }));
 
+vi.mock("@/lib/object-history/restore-access", () => ({
+  enforceUndoAccess: mocks.enforceUndoAccess,
+  isHidden: (error: { statusCode?: number }) => error.statusCode === 404,
+}));
 vi.mock("@/lib/object-history/server-views", () => ({
-  assertChangeSetRestoreAccess: mocks.assertChangeSetRestoreAccess,
-  filterEventsForReadAccess: mocks.filterEventsForReadAccess,
+  partitionEventsByReadAccess: mocks.partitionEventsByReadAccess,
 }));
 
 vi.mock("@/lib/object-history/restore-eligibility", () => ({
@@ -102,7 +105,7 @@ describe("cinatra#2700 — restoreChangeSetAction requires the platform-admin se
       digest: "NEXT_REDIRECT;replace;/not-authorized",
     });
     expect(mocks.loadChangeSet).not.toHaveBeenCalled();
-    expect(mocks.assertChangeSetRestoreAccess).not.toHaveBeenCalled();
+    expect(mocks.enforceUndoAccess).not.toHaveBeenCalled();
     expect(mocks.restoreChangeSet).not.toHaveBeenCalled();
   });
 
@@ -119,7 +122,7 @@ describe("cinatra#2700 — restoreChangeSetAction requires the platform-admin se
 
   it("the admin gate does NOT bypass the per-object authorization (both must pass)", async () => {
     mocks.requireAdminSession.mockResolvedValue(ADMIN_SESSION);
-    mocks.assertChangeSetRestoreAccess.mockRejectedValue(
+    mocks.enforceUndoAccess.mockRejectedValue(
       new mocks.FakeAuthzError("object obj_1 denied"),
     );
     const result = await restoreChangeSetAction({ changeSetId: "cs_1" });
@@ -128,6 +131,28 @@ describe("cinatra#2700 — restoreChangeSetAction requires the platform-admin se
       reason: "authz denied for one or more affected objects: object obj_1 denied",
     });
     expect(mocks.restoreChangeSet).not.toHaveBeenCalled();
+  });
+});
+
+describe("a hidden change set gets the answer of a missing one (cinatra#7766)", () => {
+  it("restoreChangeSetAction", async () => {
+    mocks.requireAdminSession.mockResolvedValue(ADMIN_SESSION);
+    mocks.enforceUndoAccess.mockRejectedValueOnce(
+      Object.assign(new mocks.FakeAuthzError("Not found."), { statusCode: 404 }),
+    );
+    const hidden = await restoreChangeSetAction({ changeSetId: "cs_1" });
+    mocks.loadChangeSet.mockReturnValueOnce(null as never);
+    expect(hidden).toEqual({ ok: false, reason: "change-set not found" });
+    expect(await restoreChangeSetAction({ changeSetId: "cs_2" })).toEqual(hidden);
+  });
+
+  it("freshnessCheckAction", async () => {
+    mocks.requireAdminSession.mockResolvedValue(ADMIN_SESSION);
+    mocks.partitionEventsByReadAccess.mockResolvedValueOnce([{ event: {}, canRead: false }]);
+    const hidden = await freshnessCheckAction({ changeSetId: "cs_1" });
+    mocks.loadChangeSet.mockReturnValueOnce(null as never);
+    expect(hidden).toEqual({ ok: false, error: "change-set not found" });
+    expect(await freshnessCheckAction({ changeSetId: "cs_2" })).toEqual(hidden);
   });
 });
 
@@ -150,7 +175,7 @@ describe("cinatra#2700 — freshnessCheckAction requires the platform-admin sess
     const result = await freshnessCheckAction({ changeSetId: "cs_1" });
     expect(result).toEqual({ ok: true, data: [] });
     // The per-event read redaction still runs on top of the gate.
-    expect(mocks.filterEventsForReadAccess).toHaveBeenCalledTimes(1);
+    expect(mocks.partitionEventsByReadAccess).toHaveBeenCalledTimes(1);
     expect(mocks.freshnessCheckForChangeSet).toHaveBeenCalledTimes(1);
   });
 });

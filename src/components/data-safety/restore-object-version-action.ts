@@ -9,17 +9,16 @@ import {
   type HistoryActor,
   type MutationResult,
 } from "@/lib/object-history";
+import { enforceVersionRestoreAccess, isHidden } from "@/lib/object-history/restore-access";
 import { getObjectById } from "@/lib/objects-store";
-import { enforceResourceAccess } from "@/lib/authz/enforce-resource-access";
 import { AuthzError } from "@/lib/authz/errors";
-import { normalizeOwnerLevel } from "@/lib/authz/resource-ref";
 import { actorFromSession } from "@/lib/authz/build-actor-context";
 import { verifySessionAuthority } from "@/lib/org-write/authority";
 
 // Server action wrapping the existing object_version_restore
 // MCP engine. Mirrors restoreChangeSetAction's authz
 // pattern: requireAdminSession → org guard → PrimitiveActorContext + orgRole
-// hints → per-object enforceResourceAccess("object.update") → engine call.
+// hints → per-object enforceVersionRestoreAccess → engine call.
 //
 // The engine (restoreObjectToVersion) owns its own freshness pre-check +
 // deleted/live transition handling + RestoreNotEligibleError on ineligible
@@ -57,23 +56,14 @@ export async function restoreObjectToVersionAction(input: {
 
   // Per-object authz: restoring a prior version is an UPDATE on the object.
   try {
-    await enforceResourceAccess(
-      {
-        resourceType: "object",
-        resourceId: target.id,
-        organizationId: target.orgId,
-        ownerLevel: normalizeOwnerLevel(target.ownerLevel ?? "organization"),
-        ownerId: target.ownerId ?? "",
-        projectId: target.projectId,
-        visibility: target.visibility,
-      },
+    await enforceVersionRestoreAccess(
+      { objectId: target.id, targetVersion: input.targetVersion, present: target },
       primitiveActor,
-      "object.update",
       roleHints,
     );
   } catch (e) {
     if (e instanceof AuthzError) {
-      if (e.statusCode === 404) return { ok: false, error: "object not found" };
+      if (isHidden(e)) return { ok: false, error: "object not found" };
       return { ok: false, error: `authz denied: ${e.message}` };
     }
     throw e;
