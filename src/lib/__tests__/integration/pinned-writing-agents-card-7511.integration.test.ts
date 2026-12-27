@@ -340,6 +340,8 @@ async function exercise(t: Trial, allow: boolean) {
       runId, decisionId, actorContext: { actorType: "human", source: "ui", userId, orgId },
       roleHints: { orgRole: "org_owner", actorOrganizationId: orgId, platformRole: "member" },
     })).toEqual({ ok: true, runStopped: true });
+    const decision = await admin.query(`SELECT status FROM "${schema}".agent_run_publish_decisions WHERE id=$1`, [decisionId]);
+    expect(decision.rows).toEqual([{ status: "declined" }]);
   }
   expect(await status()).toBe(allow ? "running" : "stopped");
   expect(calls).toEqual([]);
@@ -431,9 +433,9 @@ it.skipIf(!enabled)("each pinned writer stops without delivery on Do not allow a
           const parent = product.findPublishingAncestor(flow, call.stepId);
           return !call.reason && parent.kind === "resolved" && parent.nodeId === nodeId;
         });
-        if (!listed.length) failures.push(`${name} ${nodeId} names no tool`);
-        for (const call of listed) {
-          if (!outward.has(call.tool)) continue;
+        const writes = listed.filter(call => outward.has(call.tool));
+        if (!writes.length) failures.push(`${name} ${nodeId} names no outward tool`);
+        for (const call of writes) {
           for (const allow of [false, true]) {
             const label = [name, nodeId, call.stepId, call.tool, allow ? "Allow" : "Do not allow"].join(" ");
             try {
