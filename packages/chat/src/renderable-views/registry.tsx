@@ -25,7 +25,6 @@ import {
   type ParsedRenderableView,
 } from "@cinatra-ai/agent-ui-protocol/renderable-views";
 
-import { ContentChangeProposalCard, type ApplyIntentRef } from "./content-change-proposal-card";
 import { ArtifactPreviewCard } from "./artifact-preview-card";
 import { CitationGroupCard } from "./citation-group-card";
 import { ChangeHistoryCard } from "./change-history-card";
@@ -35,12 +34,6 @@ import { ScheduleProposalCard } from "@cinatra-ai/agents/schedule-proposal-card"
 
 type ComponentFor<K extends KnownRenderableViewType> = (props: {
   view: Extract<ParsedRenderableView, { viewType: K }>;
-  // §6e (cinatra#1221 S5 Lane B): the apply-intent gesture seam, passed OPAQUELY
-  // to every dispatched card (dispatch stays identity-agnostic — core never
-  // branches on a view-type identity). Only the apply-eligible card reads it; the
-  // display-only cards accept-and-ignore it (structurally assignable). This keeps
-  // the artifact-ui presentation-identity-keying boundary intact.
-  onApplyIntent?: (ref: ApplyIntentRef) => void;
   // `null` is a legitimate render (cinatra#2565): §IV's `absent` state is "no
   // card DOM at all", and a card that has not yet re-authorized itself must
   // draw nothing rather than a placeholder. A card that renders nothing is a
@@ -51,7 +44,6 @@ type ComponentFor<K extends KnownRenderableViewType> = (props: {
 const RENDERABLE_VIEW_COMPONENTS: {
   [K in KnownRenderableViewType]: ComponentFor<K>;
 } = {
-  content_change_proposal: ContentChangeProposalCard,
   artifact_preview: ArtifactPreviewCard,
   citation_group: CitationGroupCard,
   change_history: ChangeHistoryCard,
@@ -110,15 +102,8 @@ export function RenderableViewFallback({
  */
 export function RenderableViewCard({
   data,
-  onApplyIntent,
 }: {
   data: unknown;
-  /** §6e (cinatra#1221 S5 Lane B): injected ONLY by a surface that owns an apply
-   *  flow (the embed). Wired to the `content_change_proposal` card — the ONLY
-   *  apply-eligible view — so its explicit apply gesture emits the intent. Card
-   *  DISPATCH stays definitional (unchanged) — this is an orthogonal gesture
-   *  seam, not a host-injected renderer. Absent → every card is DISPLAY-ONLY. */
-  onApplyIntent?: (ref: ApplyIntentRef) => void;
 }): ReactElement {
   const parsed = parseRenderableView(data);
   if (parsed === null) {
@@ -132,11 +117,8 @@ export function RenderableViewCard({
   }
   // `parsed.viewType` is a KnownRenderableViewType; index the component map.
   const key = parsed.viewType as KnownRenderableViewType;
-  // §6e: pass the apply-intent seam OPAQUELY through the SAME dispatch — no
-  // identity branch. Only the apply-eligible card acts on it; the others ignore
-  // it (accept-and-ignore, structurally assignable).
   const Component = RENDERABLE_VIEW_COMPONENTS[key] as ComponentFor<typeof key>;
-  return <Component view={parsed as never} onApplyIntent={onApplyIntent} />;
+  return <Component view={parsed as never} />;
 }
 
 export { RENDERABLE_VIEW_COMPONENTS };

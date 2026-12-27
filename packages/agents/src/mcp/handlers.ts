@@ -33,7 +33,7 @@ import {
   rollbackAgentTemplateToVersion,
   setAgentTemplatePackageName,
   bulkStopAgentRuns,
-  bulkStopAgentRunsByTemplate,
+  readStoppableRunIdsByTemplate,
   readAgentTemplateByPackageName,
   type AgentTemplateRecord,
   type AgentTemplateVersionRecord,
@@ -127,8 +127,9 @@ import {
 // are not synced. No-ops when the pin is inactive.
 import { preflightAgentCreation, type AgentCreationPreflightResult } from "../preflight-agent-creation";
 import { refuseIfCreationPreflightFails } from "../run-start-creation-preflight";
-import { resolveStartProbeRoleHints, roleHintsFromActorEnvelope, type FrameRoleHintsEnvelope } from "../frame-role-hints";
+import { resolveCallerPlatformRole, resolveStartProbeRoleHints, roleHintsFromActorEnvelope, type FrameRoleHintsEnvelope } from "../frame-role-hints";
 import { withRunAccess } from "../run-access";
+import { runAuthorityRefusal } from "../org-write-run-seam";
 import { readReadableRuns } from "../readable-run-ids";
 import { resolveRequiredCreationSkillIds } from "../resolve-required-creation-skill-ids";
 // packageName alias resolver for agent_run.
@@ -357,8 +358,8 @@ export type RoleHintsActor = (FrameRoleHintsEnvelope & { userId?: string }) | nu
 /**
  * The standing of the ACTOR of a request (cinatra#6964): what the envelope carries resolved, else the
  * actor's own teams, projects and organization role from the store, never those of another person
- * signed in beside the call. How the platform role is found is unchanged: from the envelope, else from
- * the session. The parameter is required, so that no road can leave its actor out.
+ * signed in beside the call. The platform role is the actor's own too (cinatra#7034). The parameter is
+ * required, so that no road can leave its actor out.
  */
 export async function resolveRoleHintsFromSession(actor: RoleHintsActor): Promise<ActorRoleHints | undefined> {
   const fromFrame = roleHintsFromActorEnvelope(actor);
@@ -402,7 +403,7 @@ async function resolveOrgIdFromSession(
    * `agent_run` doesn't hard-fail with "Active organization required."
    * The envelope is server-only and unforgeable.
    */
-  actor?: { orgId?: string | null } | null | undefined,
+  actor: { orgId?: string | null } | null | undefined,
 ): Promise<string | undefined> {
   try {
     const actorOrgId = actor?.orgId;
@@ -410,12 +411,19 @@ async function resolveOrgIdFromSession(
       return actorOrgId;
     }
     const session = await getAuthSession();
-    if (session) return session.session?.activeOrganizationId ?? undefined;
+    if (session) {
+      // Only the caller's OWN session names its organization. Beside the session of
+      // another person the caller has none, also with the dev-bypass below.
+      const callerId = (actor as { userId?: string | null } | null | undefined)?.userId;
+      return callerId && session.user?.id === callerId
+        ? session.session?.activeOrganizationId ?? undefined
+        : undefined;
+    }
     // Dev-bypass: no browser session (e.g. Claude Code MCP calls from localhost).
     // Mirror the MCP transport layer fallback (packages/mcp-server/src/index.tsx ~L963)
     // — resolve to the first org in DB so handler-level org guards don't fire on
     // sessionless localhost requests. Admin status is intentionally NOT elevated here;
-    // only resolveIsPlatformAdminFromSession() can grant admin, and only via a real session.
+    // only resolveIsPlatformAdminFromSession() can grant admin.
     if (process.env.A2A_DEV_BYPASS === "true") {
       return (await resolveDefaultOrgId()) ?? undefined;
     }
@@ -426,8 +434,9 @@ async function resolveOrgIdFromSession(
 }
 
 // ---------------------------------------------------------------------------
-// resolve isPlatformAdmin from the session at request
-// time. Tolerant of session-resolution failure (returns false) so that
+// Is the caller a platform administrator? `resolveCallerPlatformRole` answers:
+// the role the envelope states, else the caller's own session, else the stored
+// role of the caller's own user id. A failed read answers false, so that
 // non-UI callers — e.g. workers, scheduler, the
 // handlers-auth-policy.test.ts harness which does not mock `headers()` —
 // don't crash the handler. Callers pair this with `resolveOrgIdFromSession`
@@ -435,25 +444,13 @@ async function resolveOrgIdFromSession(
 // ---------------------------------------------------------------------------
 async function resolveIsPlatformAdminFromSession(
   /**
-   * Optional actor envelope from the in-process primitive request. When the
-   * upstream caller (route handler, MCP transport bridge) has already
-   * verified the session and stamped `platformRole: "platform_admin"` on
-   * the actor, that hint is authoritative — every primitive caller is a
-   * trusted server-only path, so the envelope cannot be forged. We honour
-   * it here so handlers don't need to re-read cookies (which the
-   * streaming-response context can detach mid-flight).
+   * The actor envelope of the in-process primitive request. A role stamped on
+   * it by the upstream caller (route handler, MCP transport bridge) is
+   * authoritative: only server code builds the envelope.
    */
-  actor?: { platformRole?: string } | null | undefined,
+  actor: { platformRole?: string } | null | undefined,
 ): Promise<boolean> {
-  if (actor && actor.platformRole === "platform_admin") {
-    return true;
-  }
-  try {
-    const session = await getAuthSession();
-    return session ? isPlatformAdmin(session) : false;
-  } catch {
-    return false;
-  }
+  return (await resolveCallerPlatformRole(actor)) === "platform_admin";
 }
 
 // ---------------------------------------------------------------------------
@@ -2074,68 +2071,76 @@ async function handleAgentBuilderRunResume(
 // agent_run_stop
 // ---------------------------------------------------------------------------
 
+function recordStop(actor: PrimitiveActorContext, event: AuditEventInput) {
+  void logAuditEvent({
+    actorPrincipalId: actor?.userId,
+    actorPrincipalType: (actor?.actorType as AuditEventInput["actorPrincipalType"]) ?? "human",
+    authSource: (actor?.source as AuditEventInput["authSource"]) ?? "mcp",
+    resourceType: "agent_run",
+    policyVersion: POLICY_VERSION,
+    ...event,
+  }).catch(() => undefined);
+}
+
+type StopActor = PrimitiveActorContext & { orgWriteAuthority?: OrgWriteAuthority };
+
+async function decideRunStop(
+  id: string,
+  actor: PrimitiveActorContext,
+  roles: ActorRoleHints | undefined,
+  authority: OrgWriteAuthority | undefined,
+) {
+  const run = await readAgentRunById(id);
+  if (!run) return null;
+  try {
+    // COOWNER_OPS in auth-policy.ts governs whether co-owners may cancel a run.
+    const access = await withRunAccess(run);
+    await enforceRunAccess(access, actor, "read", roles);
+    await enforceRunAccess(access, actor, "cancel", roles);
+    // §2e: buildActorFromMcpContext forwards a session authority for chat
+    // or a self-bound run authority for agent_run OBO. Stopping requires run.complete.
+    if (runAuthorityRefusal(authority, run.orgId, run.id) || !authority?.can("run.complete")) {
+      throw new AuthzError({ statusCode: 403, reason: "forbidden", message: "Run access denied." });
+    }
+    return run;
+  } catch (err) {
+    if (!(err instanceof AuthzError)) throw err;
+    recordStop(actor, {
+      operation: "stop", resourceId: run.id, runId: run.id,
+      decision: "denied", deniedCooldown: "record_every",
+    });
+    return err;
+  }
+}
+
 async function handleAgentBuilderRunStop(
   request: PrimitiveRequest<{ runId?: string }>,
 ): Promise<unknown> {
   const { runId } = request.input;
   if (!runId || typeof runId !== "string") return { error: "runId is required." };
   try {
-    const actor = request.actor as PrimitiveActorContext;
-    // resolve role hints from the Better Auth session
-    // and forward into the readAgentRunById + enforceRunAccess calls below
-    // so admin users can stop non-owned runs.
+    const actor = request.actor as StopActor;
     const roles = await resolveRoleHintsFromSession(request.actor as RoleHintsActor);
-    const run = await readAgentRunById(runId, actor, roles);
+    const frameAuthority = actor?.orgWriteAuthority;
+    const run = await decideRunStop(runId, actor, roles, frameAuthority);
     if (!run) return { error: `Run not found: ${runId}` };
-    // Thread co-owners into the explicit gate so the
-    // co-owner branch of enforceRunAccess fires consistently with the read
-    // gate inside readAgentRunById. Whether co-owners can stop a run is
-    // governed by the COOWNER_OPS set in auth-policy.ts ("execute" is IN —
-    // co-owner stop matches the existing behavior; if a future change narrows
-    // COOWNER_OPS to drop "execute", this call site will respect that).
-    // explicit execute-tier check before terminal-state shortcut.
-    await enforceRunAccess(await withRunAccess(run), actor, "execute", roles);
+    if (run instanceof AuthzError) {
+      return { error: run.reason === "hidden" ? `Run not found: ${runId}` : "Run access denied." };
+    }
     if (["stopped", "completed", "failed"].includes(run.status)) {
       return { runId, status: run.status, message: `Run already in terminal state: ${run.status}` };
     }
-    // §2e: run_stop USES the forwarded frame authority (buildActorFromMcpContext
-    // forwards McpRequestContext.orgWriteAuthority). chat/session → a SESSION
-    // authority (run.complete = member); agent_run OBO → a RUN authority
-    // (run.complete only, self-bound via §1a) — so an OBO agent can stop/complete
-    // ITS OWN run but never another. →stopped is terminal ⇒ run.complete. Absent
-    // (e.g. public_site_widget, which does not call run_stop) ⇒ the seam
-    // fail-closes with AgentRunOrgWriteAuthorityError("missing").
-    const frameAuthority = (request.actor as { orgWriteAuthority?: OrgWriteAuthority }).orgWriteAuthority;
     // cinatra#4245: a lost compare-and-set is not a stop; a live send refuses one.
     const notStopped = await stopRunRespectingPauseClaim({
       runId,
       fromStatus: run.status as AgentRunStatus,
       authority: frameAuthority,
-      readRun: () => readAgentRunById(runId, actor, roles),
+      readRun: () => readAgentRunById(runId),
     });
     if (notStopped) return notStopped;
-    void logAuditEvent({
-      actorPrincipalId: request.actor?.userId,
-      actorPrincipalType: (request.actor?.actorType as AuditEventInput["actorPrincipalType"]) ?? "human",
-      authSource: (request.actor?.source as AuditEventInput["authSource"]) ?? "mcp",
-      resourceType: "agent_run",
-      resourceId: runId,
-      operation: "stop",
-      decision: "allowed",
-      policyVersion: POLICY_VERSION,
-      runId: runId,
-    });
+    recordStop(actor, { operation: "stop", resourceId: runId, runId, decision: "allowed" });
     return { runId, status: "stopped", message: "Run marked stopped. The background job will halt after its current step." };
   } catch (err) {
-    // collapse AuthzError 401/403/404 to spec'd messages.
-    if (err instanceof AuthzError) {
-      return {
-        error:
-          err.reason === "hidden"
-            ? `Run not found: ${runId}`
-            : "Run access denied.",
-      };
-    }
     const message = err instanceof Error ? err.message : String(err);
     return { error: `Stop failed: ${message}` };
   }
@@ -2149,89 +2154,49 @@ async function handleAgentBuilderRunsStop(
   request: PrimitiveRequest<{ templateId?: string; runIds?: string[] }>,
 ): Promise<unknown> {
   const { templateId, runIds } = request.input;
-  const hasRunIds = Array.isArray(runIds) && runIds.length > 0;
-  if (!hasRunIds && (!templateId || typeof templateId !== "string")) {
-    return { error: "Provide either templateId or a non-empty runIds array." };
+  const hasRunIds = runIds !== undefined;
+  if (hasRunIds ? !Array.isArray(runIds) : !templateId || typeof templateId !== "string") {
+    return { error: "Provide either templateId or runIds." };
   }
   try {
-    // Gate the bulk stop handler with the same
-    // org-scope and per-run authorization checks used by the single-stop
-    // handler (handleAgentBuilderRunStop). Without this, any actor with an MCP
-    // token could terminate any run cross-org by knowing a UUID.
     const organizationId = await resolveOrgIdFromSession(
       request.actor as { orgId?: string | null } | undefined,
-);
+    );
     const isAdmin = await resolveIsPlatformAdminFromSession(request.actor as { platformRole?: string } | undefined);
     if (!organizationId && !isAdmin) {
       return { error: "Active organization required." };
     }
-    const actor = request.actor as PrimitiveActorContext;
+    const actor = request.actor as StopActor;
     const roles = await resolveRoleHintsFromSession(request.actor as RoleHintsActor);
-    // cinatra#1940 P1 (Decision 4): thread the MCP frame authority into the
-    // canonical transitionRunStatus primitive the bulk stop now loops through
-    // (the run_stop §2e pattern). chat/session frames carry a SESSION authority
-    // (no runId → may drive every allowed run); a frame lacking one fail-closes
-    // per-run at the seam. Per-run/template authz was already enforced above.
-    const frameAuthority = (request.actor as { orgWriteAuthority?: OrgWriteAuthority }).orgWriteAuthority;
+    // cinatra#1940 P1 (Decision 4): thread the same frame authority into
+    // each canonical transitionRunStatus in the bulk stop.
+    const frameAuthority = actor?.orgWriteAuthority;
 
-    let result: { stopped: number; alreadyTerminal: number; resuming: number; total: number };
-    if (hasRunIds) {
-      // Per-run authorization: load each run, enforce execute access, collect
-      // the allowed IDs, then bulk-stop only those.
-      const allowedIds: string[] = [];
-      for (const rid of runIds!) {
-        try {
-          const run = await readAgentRunById(rid, actor, roles);
-          if (!run) continue; // hidden by read gate — skip silently
-          await enforceRunAccess(await withRunAccess(run), actor, "execute", roles);
-          allowedIds.push(rid);
-        } catch (rowErr) {
-          if (rowErr instanceof AuthzError) {
-            void logAuditEvent({
-              actorPrincipalId: actor.userId,
-              actorPrincipalType: (actor.actorType as AuditEventInput["actorPrincipalType"]) ?? "human",
-              authSource: (actor.source as AuditEventInput["authSource"]) ?? "mcp",
-              resourceType: "agent_run",
-              resourceId: rid,
-              operation: "stop",
-              decision: "denied",
-              policyVersion: POLICY_VERSION,
-              runId: rid,
-            });
-            continue; // skip denied run
-          }
-          throw rowErr;
-        }
-      }
-      if (allowedIds.length === 0) return { stopped: 0, alreadyTerminal: 0, resuming: 0, total: 0 };
-      result = await bulkStopAgentRuns(allowedIds, frameAuthority);
-    } else {
-      // Template path: verify the template is owned by the actor's org (or
-      // isAdmin) before issuing the bulk stop.
+    let candidates = runIds ?? [];
+    if (!hasRunIds) {
       const tpl = await readAgentTemplateById(templateId!);
-      if (!tpl) return { error: `Template not found: ${templateId}` };
-      if (!isAdmin && tpl.orgId !== organizationId) {
-        return { error: `Template not found: ${templateId}` }; // hide-existence
+      if (!tpl || (!isAdmin && tpl.orgId !== organizationId)) {
+        return { error: `Template not found: ${templateId}` };
       }
-      result = await bulkStopAgentRunsByTemplate(templateId!, frameAuthority);
+      candidates = await readStoppableRunIdsByTemplate(templateId!);
     }
 
-    void logAuditEvent({
-      actorPrincipalId: actor.userId,
-      actorPrincipalType: (actor.actorType as AuditEventInput["actorPrincipalType"]) ?? "human",
-      authSource: (actor.source as AuditEventInput["authSource"]) ?? "mcp",
-      resourceType: "agent_run",
-      resourceId: templateId ?? (runIds ?? []).join(","),
-      operation: "bulk_stop",
-      decision: "allowed",
-      policyVersion: POLICY_VERSION,
+    // One check for both inputs: each run's cancel access decides (cinatra#6971).
+    const allowedIds: string[] = [];
+    for (const id of new Set(candidates)) {
+      const run = await decideRunStop(id, actor, roles, frameAuthority);
+      if (run && !(run instanceof AuthzError)) allowedIds.push(run.id);
+    }
+    if (hasRunIds && !allowedIds.length) return { stopped: 0, alreadyTerminal: 0, resuming: 0, total: 0 };
+
+    const result = await bulkStopAgentRuns(allowedIds, frameAuthority);
+    recordStop(actor, {
+      operation: "bulk_stop", decision: "allowed",
+      resourceId: hasRunIds ? "run_ids" : templateId!,
+      // Keep the run IDs in metadata so the indexed resource ID stays short.
+      metadata: { runIds: allowedIds },
     });
-    return {
-      stopped: result.stopped,
-      alreadyTerminal: result.alreadyTerminal,
-      resuming: result.resuming,
-      total: result.total,
-    };
+    return result;
   } catch (err) {
     if (err instanceof AuthzError) return authzErrorToResponse(err, "Bulk stop denied.");
     const message = err instanceof Error ? err.message : String(err);
@@ -2365,20 +2330,18 @@ async function handleAgentBuilderExport(
     // restore upserts by packageName. Only files that actually exist on disk
     // are included — never synthesized. The name list mirrors exactly what
     // importAgentTemplateCore stages alongside cinatra/oas.json.
-    const zipEntries: { name: string; content: string }[] = [
+    const zipEntries: { name: string; content: string | Uint8Array }[] = [
       { name: "cinatra/oas.json", content: agentJson },
       { name: "manifest.json", content: manifestJson },
     ];
-    for (const sidecar of ["package.json", "LICENSE", "LICENSE.md", "COPYING", ".spdx"]) {
-      try {
-        zipEntries.push({
-          name: sidecar,
-          content: await readFile(join(/* turbopackIgnore: true */ resolved.rootDir, sidecar), "utf8"),
-        });
-      } catch {
-        // Sidecar absent on disk — skip it.
-      }
+    const { listPackageLicenseFiles, readLicenseFile } = await import("@cinatra-ai/extensions/license-files");
+    const licenseFiles = await listPackageLicenseFiles(resolved.rootDir);
+    try {
+      zipEntries.push({ name: "package.json", content: await readFile(join(/* turbopackIgnore: true */ resolved.rootDir, "package.json")) });
+    } catch {
+      // Absent on disk — skip it. One that cannot be read is refused above.
     }
+    for (const name of licenseFiles) zipEntries.push({ name, content: await readLicenseFile(resolved.rootDir, name) });
 
     const zipBuf = createZipBuffer(zipEntries);
 
@@ -3996,7 +3959,7 @@ async function handleAgentBuilderGitPublish(
   try {
     const licenseResult = await detectSpdxLicense(agentDir);
     if (licenseResult.tier === "reject") {
-      throw new LicenseDetectionRejectedError(licenseResult.reason);
+      throw new LicenseDetectionRejectedError(licenseResult.reason, licenseResult.message);
     }
     if (licenseResult.tier === "copyleft" && !licenseAcknowledged) {
       throw new LicenseAcknowledgementRequiredError(licenseResult.spdxId);
@@ -4318,7 +4281,7 @@ function actorContextFromRequest(
   if (!userId) return null;
   const role =
     (request.actor as { role?: string | null } | undefined)?.role ?? null;
-  return { userId, role, source: request.actor?.source ?? "mcp" };
+  return { userId, role, source: request.actor?.source ?? "mcp", caller: request.actor };
 }
 
 export async function handleAgentRunTriggerSet(
@@ -5094,7 +5057,7 @@ async function publishDeclarativePackage(
   try {
     const licenseResult = await detectSpdxLicense(resolved.rootDir);
     if (licenseResult.tier === "reject") {
-      throw new LicenseDetectionRejectedError(licenseResult.reason);
+      throw new LicenseDetectionRejectedError(licenseResult.reason, licenseResult.message);
     }
     if (licenseResult.tier === "copyleft" && !licenseAcknowledged) {
       throw new LicenseAcknowledgementRequiredError(licenseResult.spdxId);
@@ -5789,7 +5752,7 @@ async function handleAgentBuilderRegistryPublish(
         scope: registryPublishConfig.packageScope,
         visibility: "private",
         registryUrl: registryPublishConfig.registryUrl,
-      }, claimOfAuthorizedTemplate(template, (request.actor as { orgId?: string | null } | undefined)?.orgId ?? (await resolveOrgIdFromSession()) ?? null));
+      }, claimOfAuthorizedTemplate(template, (await resolveOrgIdFromSession(request.actor as { orgId?: string | null } | undefined)) ?? null));
     } catch (originErr) {
       console.warn("[agent_registry_publish] Origin persistence failed:", originErr);
     }
