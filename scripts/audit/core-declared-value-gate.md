@@ -148,7 +148,7 @@ model and skill scan. Each unlisted match fails the check.
 `core-declared-value-gate.recorded.json` records a count and an issue for
 each kind, file and value. For a tool, the value is its full name.
 
-The list must say `"stage": 2`. It may be empty.
+The list must say `"stage": 3`. It may be empty.
 Every match needs an entry with the exact count.
 Lower the count as matches disappear. Remove an entry only when its last
 match leaves the file. This holds even if the pack or declaration goes away.
@@ -164,8 +164,12 @@ valid base commit fails at this step. Next comes `origin/<branch>` from
 alone if no base is set.
 
 A base list without a stage counts as stage 1. Stage 1 allows and compares
-only model ids and tool prefixes. Stage 2 compares all four kinds.
+only model ids and tool prefixes. Stages 2 and 3 compare all four kinds.
 Other stages fail.
+
+Stage 3 reads more places than stage 2. Against a base before stage 3, a
+model id entry may be new or higher when the base file holds that many places
+under the new reading and the whole-literal reading does not find them all.
 
 Git must confirm that both the gate and list were absent at introduction.
 If the list grew against the base, the base moved and the branch left the

@@ -40,7 +40,7 @@ const TOOL = "examplemail_send";
 const code = (...values) => `const values = ${JSON.stringify(values)};\n`;
 const row = (primitiveName, road = "mcp") => ({ primitiveName, file: FILE, road });
 const entry = (count = 1, value = MODEL, kind = "model id") => ({ kind, file: FILE, value, count, issue: "cinatra#1" });
-const list = (entries) => ({ stage: 2, note: "fixture", entries });
+const list = (entries) => ({ stage: 3, note: "fixture", entries });
 const text = (result) => result.lines.join("\n");
 const unrelated = { mcpPrimitivePrefixes: ["exampleother_"] };
 const manifest = {
@@ -505,7 +505,7 @@ it.each([
 });
 
 describe("reading errors", () => {
-  it.each([undefined, 1, 3])("refuses head stage %s", (stage) =>
+  it.each([undefined, 1, 2, 4])("refuses head stage %s", (stage) =>
     refuses({ files: { [LIST]: { stage, entries: [] } } }, "is not well formed: stage"));
 
   it("refuses malformed entries", () =>
@@ -590,7 +590,7 @@ describe("against the base branch", () => {
     },
   );
 
-  it.each([[3, []], [1, [skill]]])("refuses an invalid stage %s base list", (stage, entries) =>
+  it.each([[4, []], [1, [skill]]])("refuses an invalid stage %s base list", (stage, entries) =>
     refuses({ base: { [LIST]: { stage, entries } } }, stage === 1 ? "needs a kind" : "stage must be"));
 
   it("keeps main's skill entry when the branch left its stage 2 list alone", () =>
@@ -604,6 +604,17 @@ describe("against the base branch", () => {
       base: { ...floor(sourceSkill), [LIST]: { entries: [] } }, main: { [LIST]: list([skill]) },
       source: sourceSkill, cinatra: unrelated, change: "unchanged",
     }, `skill name :: ${FILE} :: ${SKILL}. The base records this value`));
+
+  it.each([
+    ["a longer text the old reading did not find", `const sql = "SET model = '${MODEL}'";\n`, 2, true],
+    ["a whole literal the old reading found", code(MODEL), 2, false],
+    ["a longer text against a stage 3 base", `const sql = "SET model = '${MODEL}'";\n`, 3, false],
+  ])("records at the stage 3 introduction %s", async (_, source, stage, ok) => {
+    const base = { ...floor(source), [LIST]: { stage, entries: [] } };
+    const options = { base, source, entries: [entry()], change: "unchanged" };
+    if (ok) await passes(options);
+    else await refuses(options, `${MODEL} (new)`);
+  });
 
   it("refuses a new entry in a new file", () =>
     refuses({ base: { [LIST]: list([]) }, ...head }, `${MODEL} (new)`));

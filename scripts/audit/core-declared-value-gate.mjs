@@ -23,7 +23,7 @@ export const RECORDED_REL = "scripts/audit/core-declared-value-gate.recorded.jso
 export const GATE_REL = "scripts/audit/core-declared-value-gate.mjs";
 const REQUIRED_LOCK = "cinatra-required-extensions.lock.json";
 const TAG = "[core-declared-value]";
-const STAGE = 2;
+const STAGE = 3;
 const keyOf = ({ kind, file, value }) => `${kind} :: ${file} :: ${value}`;
 const nonempty = (s) => typeof s === "string" && s.length > 0;
 const nonblank = (s) => nonempty(s) && s.trim() !== "";
@@ -220,8 +220,8 @@ function scanFiles(root, entries, declared) {
 
 export function dataProblems(doc, base = false) {
   const kinds = ["model id", "tool prefix"];
-  if (doc?.stage === STAGE) kinds.push("skill name", "persona");
-  else if (!base || doc?.stage !== 1) return [`stage must be ${base ? "1 or " : ""}${STAGE}`];
+  if (doc?.stage === STAGE || (base && doc?.stage === 2)) kinds.push("skill name", "persona");
+  else if (!base || doc?.stage !== 1) return [`stage must be ${base ? "1, 2 or " : ""}${STAGE}`];
   if (!Array.isArray(doc?.entries)) return ["the list has no entries array"];
   const problems = [];
   const seen = new Set();
@@ -280,10 +280,20 @@ function movedPins({ repoRoot, ref }, pinned) {
   return new Set(pinned.filter(({ name, sha }) => prior.get(name) !== sha).map(({ name }) => name));
 }
 
+/** Against a base before stage 3: the entry's places stand at the base, and
+ * the whole-literal reading of that stage did not find them all. */
+function onlyWiderReading(base, e, readModels) {
+  if (base.stage >= 3 || e.kind !== "model id" || !stoodAtBase(base, e, readModels)) return false;
+  if (e.file.endsWith(".json")) return true;
+  const { text } = readFileAtBase(base.repoRoot, base.ref, e.file);
+  return exactStringLiterals({ file: e.file, text }).filter((t) => t.value === e.value).length < e.count;
+}
+
 export function recordedGrowth(base, head, found, lines, jobs) {
   let moved;
   const readModels = modelReader(found.models, head.entries);
   function admitted(e) {
+    if (onlyWiderReading(base, e, readModels)) return true;
     if (e.kind === "skill name") {
       if (base.stage < 2) return true;
       if (!jobs) {
@@ -310,7 +320,7 @@ export function recordedGrowth(base, head, found, lines, jobs) {
     const old = before.get(key);
     before.delete(key);
     if (!old && !admitted(e)) growth.push(`${key} (new)`);
-    if (old && e.count > old.count) growth.push(`${key} (count ${old.count} -> ${e.count})`);
+    if (old && e.count > old.count && !onlyWiderReading(base, e, readModels)) growth.push(`${key} (count ${old.count} -> ${e.count})`);
   }
   const dropped = [...before.values()];
   if (dropped.length) {
