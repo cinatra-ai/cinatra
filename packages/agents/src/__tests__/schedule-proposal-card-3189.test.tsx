@@ -384,14 +384,6 @@ describe("the card draws the recurring row's frequency selectors (cinatra#3189 P
 });
 
 // ---------------------------------------------------------------------------
-// The pressed half of a segmented pair is legible on both grounds and on
-// hover. The scheduling step draws the pressed half in indigo with white ink
-// and the other half on the reserved surface. jsdom paints nothing, so these
-// read the classes the button carries: the pressed half carries the indigo
-// fill and NO themed or hover fill that could paint over it, which is what the
-// `outline` variant's `dark:` and `hover:` fills did.
-// ---------------------------------------------------------------------------
-
 /** The background classes of an element, modifiers included (`bg-clip-*` is not a fill). */
 function fills(el: Element): string[] {
   return (el.getAttribute("class") ?? "")
@@ -406,7 +398,7 @@ function modifiedInks(el: Element): string[] {
     .filter((c) => /^([a-z-]+:)+text-/.test(c));
 }
 
-describe("the pressed half of a segmented pair draws as the scheduling step draws it", () => {
+describe("the pressed half of a segmented pair keeps its fill on hover", () => {
   const PAIRS = [
     {
       name: "the quarter anchor",
@@ -421,41 +413,37 @@ describe("the pressed half of a segmented pair draws as the scheduling step draw
   ] as const;
 
   for (const pair of PAIRS) {
-    it(`${pair.name}: the pressed half is indigo with white ink, and nothing themed or hovered paints over it`, async () => {
+    it(`${pair.name}: the pressed half uses the primary pair, and nothing themed or hovered paints over it`, async () => {
       const { rows } = await renderCard(PENDING, proposal(pair.schedule));
       const pressed = rows.querySelector(`[data-field="${pair.field}"][aria-pressed="true"]`);
       expect(pressed, "no pressed half").not.toBeNull();
       // The stock default variant has a hover fill of its own. The pressed
-      // half names the same indigo under `hover:`, so nothing paints over it.
-      expect(fills(pressed!)).toEqual(["bg-indigo-ink", "hover:bg-indigo-ink"]);
-      expect(pressed!.getAttribute("class")).toMatch(/(^|\s)text-indigo-ink-foreground(\s|$)/);
+      // half names the same primary fill under `hover:`, so nothing paints over it.
+      expect(fills(pressed!)).toEqual(["bg-primary", "hover:bg-primary"]);
+      expect(pressed!.getAttribute("class")).toMatch(/(^|\s)text-primary-foreground(\s|$)/);
       expect(modifiedInks(pressed!)).toEqual([]);
     });
 
-    it(`${pair.name}: the other half stands on the reserved surface on both grounds`, async () => {
+    it(`${pair.name}: the other half is transparent on both grounds`, async () => {
       const { rows } = await renderCard(PENDING, proposal(pair.schedule));
       const other = rows.querySelector(`[data-field="${pair.field}"][aria-pressed="false"]`);
       expect(other, "no unpressed half").not.toBeNull();
       const f = fills(other!);
-      expect(f).toContain("bg-surface-strong");
-      expect(f).toContain("dark:bg-surface-strong");
-      // On hover it may go muted, on both grounds the same way, and never
-      // to the outline variant's own control fill (`dark:bg-input-fill/30`,
-      // `dark:hover:bg-input-fill/50`). The variant's `aria-expanded:bg-muted`
-      // is the same muted fill and a segment never carries `aria-expanded`.
+      expect(f).toContain("bg-transparent");
+      expect(f).toContain("dark:bg-transparent");
       for (const c of f) {
         expect([
-          "bg-surface-strong",
-          "dark:bg-surface-strong",
+          "bg-transparent",
+          "dark:bg-transparent",
           "hover:bg-muted",
-          "dark:hover:bg-muted",
+          "dark:hover:bg-input/30",
           "aria-expanded:bg-muted",
         ]).toContain(c);
       }
     });
   }
 
-  it("pressing the other half moves the indigo with it", async () => {
+  it("pressing the other half moves the primary fill with it", async () => {
     const { rows } = await renderCard(
       PENDING,
       proposal(recurringSchedule({ frequency: "quarterly", quarterAnchor: "start" })),
@@ -464,11 +452,11 @@ describe("the pressed half of a segmented pair draws as the scheduling step draw
     await waitFor(() =>
       expect(
         fills(rows.querySelector('[data-field="recurring-quarter-anchor"][data-anchor="end"]')!),
-      ).toEqual(["bg-indigo-ink", "hover:bg-indigo-ink"]),
+      ).toEqual(["bg-primary", "hover:bg-primary"]),
     );
     expect(
       fills(rows.querySelector('[data-field="recurring-quarter-anchor"][data-anchor="start"]')!),
-    ).toContain("bg-surface-strong");
+    ).toContain("bg-transparent");
   });
 });
 

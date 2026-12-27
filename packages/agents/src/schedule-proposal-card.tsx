@@ -27,8 +27,8 @@
 // can never show a `pending` floor over a settled schedule:
 //
 //   proposal → the standard scheduling step: "When should this run?" over the
-//              three option rows with the chosen one taking the indigo edge and
-//              tint and owning its fields, then Estimated run duration, then the
+//              three option rows with the chosen one taking the tint and
+//              owning its fields, then Estimated run duration, then the
 //              floor — Confirm, and nothing else. Nothing exists yet.
 //   settled  → THE SAME CARD AND THE SAME ROWS, showing the schedule as it
 //              stands, with Save changes to re-arm. NO label above it and NO
@@ -958,7 +958,7 @@ function ProposalPhase({
   };
 
   return (
-    <div className="flex w-full flex-col gap-4 rounded-card border border-line bg-surface-strong p-4">
+    <div className="flex w-full flex-col gap-4 rounded-2xl border border-border bg-surface-strong px-4 pt-3.75 pb-3.5">
       <ScheduleOptionRows
         schedule={draft}
         editable={canConfirm}
@@ -1038,7 +1038,7 @@ function ExpiredPhase({
   };
 
   return (
-    <div className="flex w-full flex-col gap-4 rounded-card border border-line bg-surface-strong p-4">
+    <div className="flex w-full flex-col gap-4 rounded-2xl border border-border bg-surface-strong px-4 pt-3.75 pb-3.5">
       <p
         data-conformance-id="schedule-proposal-expired"
         className="text-sm text-muted-foreground"
@@ -1272,7 +1272,7 @@ function SettledPhase({
   };
 
   return (
-    <div className="flex w-full flex-col gap-4 rounded-card border border-line bg-surface-strong p-4">
+    <div className="flex w-full flex-col gap-4 rounded-2xl border border-border bg-surface-strong px-4 pt-3.75 pb-3.5">
       <AlertDialog
         open={!frozen && confirming === "cancel"}
         onOpenChange={(open) => setConfirming(open ? "cancel" : null)}
@@ -1477,8 +1477,8 @@ function browserTimezone(): string {
 }
 
 /**
- * "When should this run?" over the three rows, the chosen one taking the indigo
- * edge and tint and owning its fields, then Estimated run duration.
+ * "When should this run?" over the three rows, the chosen one taking the
+ * tint and owning its fields, then Estimated run duration.
  *
  * NATIVE CONTROLS, DELIBERATELY. The shipped step uses the app's Select, which
  * portals its listbox to the document body. Inside a chat transcript and inside
@@ -1517,7 +1517,7 @@ function ScheduleOptionRows({
    * datetime spinner and the pressable row all stay on screen, offering a
    * control that refuses, which is what the first graded round measured. Under
    * `readOnly` the values are drawn as text in the same fields' places, the
-   * chosen row keeps its indigo edge and its filled marker, and there is
+   * chosen row keeps its tint and filled marker, and there is
    * nothing on the card to press.
    */
   readOnly?: boolean;
@@ -1544,7 +1544,7 @@ function ScheduleOptionRows({
       aria-readonly={readOnly ? true : undefined}
       className="flex flex-col gap-2"
     >
-      <p className="text-sm font-medium text-foreground">When should this run?</p>
+      <p className="mb-1 text-base font-medium text-foreground">When should this run?</p>
 
       <OptionRow
         rowKind="immediate"
@@ -1571,7 +1571,7 @@ function ScheduleOptionRows({
           })
         }
       >
-        <div className="ml-7 flex flex-wrap gap-4">
+        <div className="ml-6.25 flex flex-wrap gap-4">
           {/* THE MOMENT IN THE READER'S OWN LOCALE (cinatra#3174 fix leg 1),
               inside the named reading box this card's own proof set pinned
               (cinatra#2934): the wire's naive wall clock is what the picker
@@ -1626,7 +1626,7 @@ function ScheduleOptionRows({
         icon={<Repeat aria-hidden="true" className="size-3.5" />}
         onChoose={() => pick({ kind: "recurring", selection: recurring, timezone })}
       >
-        <div className="ml-7 flex flex-col gap-3">
+        <div className="ml-6.25 flex flex-col gap-2.5">
           <>
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-sm text-muted-foreground">Repeat every</span>
@@ -1723,7 +1723,7 @@ function ScheduleOptionRows({
                     data-weekday={i}
                     aria-pressed={recurring.weekdays.includes(i)}
                     disabled={!editable}
-                    className={`h-8 w-10 rounded-control border text-xs font-medium transition-colors ${
+                    className={`h-8 w-10 rounded-lg border text-xs font-medium transition-colors ${
                       recurring.weekdays.includes(i)
                         ? "border-primary bg-primary text-primary-foreground disabled:opacity-100"
                         : "border-input bg-background text-muted-foreground hover:bg-muted"
@@ -1746,6 +1746,7 @@ function ScheduleOptionRows({
           {/* Quarter anchor, month, and Day / Weekday for the month-style
               frequencies — the in-flow step's own controls (cinatra#3189). */}
           <RecurrenceFrequencySelectors
+            inCard
             selection={recurring}
             onChange={updateRecurring}
             disabled={!editable}
@@ -1845,9 +1846,9 @@ function ScheduleOptionRows({
           so the line stands and its VALUE carries the empty reading — the one
           word this card keeps beside the line, which is where the note
           on whose word it is lives. */}
-      <div className="flex flex-col gap-1 pt-1">
+      <div data-slot="schedule-estimate" className="flex flex-col gap-0.5 pt-2">
         <p className="text-sm font-medium text-foreground">Estimated run duration</p>
-        <p data-conformance-id="schedule-duration" className="text-sm text-muted-foreground">
+        <p data-conformance-id="schedule-duration" className="text-xs text-muted-foreground">
           {durationLineValue(durationCopy)}
         </p>
       </div>
@@ -1913,7 +1914,7 @@ function readableRunAt(runAt: string): string {
 function Field({ label, children }: { label: string; children: ReactElement }): ReactElement {
   return (
     <div className="flex flex-col gap-1">
-      <Label className="font-normal">{label}</Label>
+      <Label className="text-xs leading-none font-normal">{label}</Label>
       {children}
     </div>
   );
@@ -1986,7 +1987,9 @@ function ReadOnlyValue({
     <div
       data-readonly-field={field}
       data-schedule-value
-      className={`flex h-9 items-center rounded-control border border-border bg-background px-3 text-sm text-muted-foreground ${width ?? "w-56"}`}
+      className={`flex h-8 items-center rounded-2xl border border-transparent bg-input/50 text-sm text-muted-foreground ${
+        field.endsWith("-timezone") ? "px-3" : "px-2.5"
+      } ${width ?? "w-56"}`}
     >
       {label && !labelAfter ? <span className="sr-only">{label}: </span> : null}
       {children}
@@ -2011,7 +2014,7 @@ function ReadOnlyWeekday({
     <span
       data-readonly-field="recurring-weekday"
       data-weekday={weekday}
-      className={`inline-flex h-8 w-10 items-center justify-center rounded-control border text-xs font-medium ${
+      className={`inline-flex h-8 w-10 items-center justify-center rounded-lg border text-xs font-medium ${
         selected
           ? "border-primary bg-primary text-primary-foreground"
           : "border-input bg-background text-muted-foreground"
@@ -2027,19 +2030,7 @@ function ReadOnlyWeekday({
   );
 }
 
-/**
- * One option row. The CHOSEN one takes the indigo edge and tint and owns its
- * fields (§VI) — the same `border-indigo-ink bg-indigo-ink/5` pair the shipped
- * scheduling step marks its selection with.
- *
- * THE EDGE IS THE DRAWING'S INDIGO IN BOTH PALETTES (cinatra#3279). The pair
- * used to be `border-primary bg-primary/5`, and `--primary` is the palette's
- * ACTION colour: the dark palette re-declares it to a near-white, so the
- * chosen row's edge, its radio dot and the tint mixed from it all went
- * near-white and the row read as a plain highlighted box. `--indigo-ink` is
- * the drawn colour itself, declared once in `src/app/globals.css` and
- * re-declared by no palette, so the row marks the choice the same way in both.
- */
+/** One option row. The chosen one takes the tint and owns its fields (§VI). */
 function OptionRow({
   rowKind,
   chosen,
@@ -2070,11 +2061,12 @@ function OptionRow({
   const marker = (
     <>
       <span
-        className={`flex size-4 shrink-0 items-center justify-center rounded-full border-2 ${
-          chosen ? "border-indigo-ink" : "border-muted-foreground"
+        data-slot="schedule-disc"
+        className={`flex size-4 shrink-0 items-center justify-center rounded-full border border-transparent ${
+          chosen ? "bg-primary" : "bg-input/90"
         }`}
       >
-        {chosen ? <span className="size-2 rounded-full bg-indigo-ink" /> : null}
+        {chosen ? <span className="size-2 rounded-full bg-primary-foreground" /> : null}
       </span>
       {icon}
       <span className="text-sm font-medium text-foreground">{label}</span>
@@ -2082,7 +2074,7 @@ function OptionRow({
           round). The live row is a button carrying `aria-pressed`, so which of
           the three options the schedule stands on is announced. Drawing the
           spent row as a plain row took the control away and took that SEMANTIC
-          with it: a reader who cannot see the indigo edge and tint met three
+          with it: a reader who cannot see the tint met three
           schedule options with nothing saying which one had been armed — and a
           spent *Run right after setup* row has no fields beneath it to give the
           answer away. "The values still legible" has to hold for that reader
@@ -2101,14 +2093,14 @@ function OptionRow({
       // THE CHOSEN ROW IS READABLE WITHOUT EYES (cinatra#3174 fix leg 1,
       // converge). The live row carries its state on the button's
       // `aria-pressed`; the read-only row has no button to carry it, and the
-      // indigo edge and the filled marker are not readings a screen reader can
+      // tint and the filled marker are not readings a screen reader can
       // make. So the reading row is a radio that cannot be moved: the state is
       // stated, and the row says it is not a choice any more.
       role={readOnly ? "radio" : undefined}
       aria-checked={readOnly ? chosen : undefined}
       aria-disabled={readOnly ? true : undefined}
-      className={`flex flex-col gap-3 rounded-control border px-4 py-3 transition-colors ${
-        chosen ? "border-indigo-ink bg-indigo-ink/5" : "border-input"
+      className={`flex flex-col gap-3 rounded-2xl border border-border px-3.25 py-2.75 transition-colors ${
+        chosen ? "bg-border/30" : ""
       }`}
     >
       {readOnly ? (
@@ -2117,7 +2109,7 @@ function OptionRow({
            control, is still announced as one, and is the drawing's reading for
            the reader who may not act rather than for the schedule that is
            over. */
-        <div className="flex items-center gap-3 text-left">{marker}</div>
+        <div className="flex items-center gap-2.5 text-left">{marker}</div>
       ) : (
         <Button
           type="button"
@@ -2125,7 +2117,7 @@ function OptionRow({
           disabled={!editable}
           aria-pressed={chosen}
           onClick={onChoose}
-          className="h-auto justify-start gap-3 p-0 text-left hover:bg-transparent disabled:cursor-default disabled:opacity-100"
+          className="h-auto justify-start gap-2.5 p-0 text-left hover:bg-transparent disabled:cursor-default disabled:opacity-100"
         >
           {marker}
         </Button>
@@ -2223,7 +2215,7 @@ export function dayOfMonthOptions(stated: number): number[] {
  * it on both grounds.
  */
 const segmentVariant = (on: boolean): "default" | "outline" => (on ? "default" : "outline");
-const segmentClass = (on: boolean) =>
+const stepSegmentClass = (on: boolean) =>
   `rounded-none border-0 px-3 py-1 transition-colors ${
     on
       ? "bg-indigo-ink text-indigo-ink-foreground hover:bg-indigo-ink"
@@ -2231,11 +2223,14 @@ const segmentClass = (on: boolean) =>
   }`;
 
 export function RecurrenceFrequencySelectors({
+  inCard = false,
   selection,
   onChange,
   disabled,
   readOnly,
 }: {
+  /** On the schedule card (§VI); without it, as the in-flow step draws them. */
+  inCard?: boolean;
   selection: RecurrenceFrequencySelection;
   onChange: (patch: Partial<RecurrenceFrequencySelection>) => void;
   /** Every control stays drawn and refuses (the reader who may see but not act). */
@@ -2248,6 +2243,18 @@ export function RecurrenceFrequencySelectors({
     frequency === "monthly" || frequency === "quarterly" || frequency === "yearly";
   if (!monthStyle) return null;
 
+  const groupClass = inCard
+    ? "flex gap-2 rounded-2xl"
+    : "flex rounded-control border border-input overflow-hidden text-sm";
+  const segmentClass = (on: boolean) =>
+    inCard
+      ? `h-8 min-w-8 rounded-2xl border px-2.5 py-0 text-sm font-medium transition-colors ${
+          on
+            ? "relative z-1 border-primary bg-primary text-primary-foreground hover:bg-primary"
+            : "border-border bg-transparent text-foreground hover:bg-muted"
+        }`
+      : stepSegmentClass(on);
+
   return (
     <>
       {frequency === "quarterly" && (
@@ -2258,7 +2265,7 @@ export function RecurrenceFrequencySelectors({
               {selection.quarterAnchor === "start" ? "Start" : "End"}
             </ReadOnlyValue>
           ) : (
-            <div className="flex rounded-control border border-input overflow-hidden text-sm">
+            <div data-schedule-segments={inCard || undefined} className={groupClass}>
               {(["start", "end"] as const).map((anchor) => (
                 <Button
                   key={anchor}
@@ -2308,7 +2315,7 @@ export function RecurrenceFrequencySelectors({
             {selection.monthlyMode === "date" ? "Day" : "Weekday"}
           </ReadOnlyValue>
         ) : (
-          <div className="flex rounded-control border border-input overflow-hidden text-sm">
+          <div data-schedule-segments={inCard || undefined} className={groupClass}>
             {(["date", "weekday"] as const).map((mode) => (
               <Button
                 key={mode}

@@ -2529,3 +2529,83 @@
 [data-theme="retro"] [data-corner="box"] {
   border-radius: var(--radius-card);
 }
+
+/* Schedule card (§VI). The trigger screen keeps its own row classes. */
+[data-theme="retro"] [data-conformance-id="schedule-proposal-card"] > div {
+  border-radius: var(--r-card);
+  border-color: var(--line);
+  padding-block: 1rem;
+}
+[data-theme="retro"] [data-conformance-id="schedule-option-rows"] > p,
+[data-theme="retro"] [data-conformance-id="schedule-duration"] {
+  font-size: var(--text-sm);
+  line-height: var(--text-sm--line-height);
+  margin-bottom: 0;
+}
+[data-theme="retro"] [data-slot="schedule-estimate"] {
+  gap: 0.25rem;
+  padding-top: 0.25rem;
+}
+[data-theme="retro"] [data-conformance-id="schedule-option-rows"] > [data-schedule-option] {
+  border-radius: var(--r-control);
+  border-color: var(--input);
+  padding: 0.75rem 1rem;
+}
+[data-theme="retro"] [data-conformance-id="schedule-option-rows"] > [data-schedule-option][data-chosen="true"] {
+  border-color: var(--indigo-ink);
+  background-color: color-mix(in oklab, var(--indigo-ink) 5%, transparent);
+}
+[data-theme="retro"] [data-conformance-id="schedule-option-rows"] > [data-schedule-option] > :first-child {
+  gap: 0.75rem;
+}
+[data-theme="retro"] [data-conformance-id="schedule-option-rows"] > [data-schedule-option] [data-slot="schedule-disc"] {
+  border: 2px solid var(--muted-foreground);
+  background-color: transparent;
+}
+[data-theme="retro"] [data-conformance-id="schedule-option-rows"] > [data-schedule-option][data-chosen="true"] [data-slot="schedule-disc"] {
+  border-color: var(--indigo-ink);
+}
+[data-theme="retro"] [data-conformance-id="schedule-option-rows"] > [data-schedule-option][data-chosen="true"] [data-slot="schedule-disc"] > span {
+  background-color: var(--indigo-ink);
+}
+[data-theme="retro"] [data-conformance-id="schedule-option-rows"] > [data-schedule-option] > div:nth-child(2) {
+  margin-left: 1.75rem;
+}
+[data-theme="retro"] [data-conformance-id="schedule-option-rows"] > [data-schedule-option="recurring"] > div:nth-child(2) {
+  gap: 0.75rem;
+}
+[data-theme="retro"] [data-conformance-id="schedule-option-rows"] > [data-schedule-option] [data-weekday] {
+  border-radius: var(--r-control);
+}
+[data-theme="retro"] [data-schedule-value] {
+  height: 2.25rem;
+  border-radius: var(--r-control);
+  border-color: var(--border);
+  background-color: var(--background);
+  padding-inline: 0.75rem;
+}
+[data-theme="retro"] [data-schedule-segments] {
+  gap: 0;
+  overflow: hidden;
+  border: 1px solid var(--input);
+  border-radius: var(--r-control);
+  font-size: var(--text-sm);
+  line-height: var(--text-sm--line-height);
+}
+[data-theme="retro"] [data-schedule-segments] > button {
+  position: static;
+  z-index: auto;
+  height: 1.75rem;
+  min-width: auto;
+  padding-block: 0.25rem;
+  border-width: 0;
+  border-radius: 0;
+  background-color: var(--surface-strong);
+}
+[data-theme="retro"] [data-schedule-segments] > button:hover {
+  background-color: var(--muted);
+}
+[data-theme="retro"] [data-schedule-segments] > button[aria-pressed="true"] {
+  background-color: var(--indigo-ink);
+  color: var(--indigo-ink-foreground);
+}

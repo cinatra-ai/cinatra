@@ -241,27 +241,6 @@ function valueNodes(rows: Element): HTMLElement[] {
 }
 
 describe("the terminal value is a reading, not a control that has been switched off", () => {
-  // §VI: "A one-off that has fired cannot be changed, so the rows go read-only
-  // — the values still legible, the pickers gone". The drawing's own spent
-  // example draws each value as a recessed reading — the soft hairline
-  // (var(--line)) over the paper fill (var(--paper)) — and NOT as the editable
-  // field beside it, which carries the control's own border (var(--line-strong))
-  // over the raised surface (var(--surface-strong)).
-  //
-  // THE INK IS THE DRAWING'S (cinatra#3282, fix leg 2). §VI's spent example
-  // draws the VALUE inside that hairline box in the muted ink —
-  // color:var(--muted) on "14.07.2026, 09:00" and on "Europe/Berlin" — and
-  // the LABEL above it in the ink colour, color:var(--ink) on "Run at" and
-  // "Timezone". The app's tokens map --muted-foreground to var(--muted) and
-  // --border to var(--line) (packages/design/src/tokens.css), so the drawn
-  // value ink is `text-muted-foreground` and the drawn box border is
-  // `border-border`.
-  //
-  // The reading used to carry `border-input` — the control's border, token for
-  // token the one the live Input draws — so a spent reading was a field with
-  // its control taken out rather than a value where a field stood. That border
-  // is the one thing the reading trades away; the fill, the measure and the
-  // drawn inks stay.
   // §VI: "The schedule is never drawn as a summary, on any host" — the stopped
   // recurring reading draws the form's five recurring value boxes, not two.
   for (const [name, body, aside, count] of [
@@ -280,12 +259,12 @@ describe("the terminal value is a reading, not a control that has been switched 
       }
     });
 
-    it(`${name} draws its values with the reading's hairline, never the control's border`, async () => {
+    it(`${name} draws its values with a transparent border`, async () => {
       const nodes = valueNodes(await rowsOf(mount(body, aside)));
       // §VI: "The schedule is never drawn as a summary, on any host" (2 or 5).
       expect(nodes).toHaveLength(count);
       for (const node of nodes) {
-        expect(node.classList.contains("border-border"), node.textContent ?? "").toBe(true);
+        expect(node.classList.contains("border-transparent"), node.textContent ?? "").toBe(true);
         expect(node.classList.contains("border-input"), node.textContent ?? "").toBe(false);
       }
     });

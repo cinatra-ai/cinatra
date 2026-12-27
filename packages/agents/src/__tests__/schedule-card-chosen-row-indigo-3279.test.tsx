@@ -1,47 +1,5 @@
 // @vitest-environment jsdom
-//
-// ---------------------------------------------------------------------------
-// THE CHOSEN ROW'S INDIGO, IN BOTH PALETTES (cinatra#3279).
-// ---------------------------------------------------------------------------
-// The ratified lifecycle-cards drawing, §VI: "the chosen row taking the indigo
-// edge and tint and owning its fields", and Components: "Indigo for active
-// state." The scheduling step's own drawing writes the same edge literally —
-// "chosen row border: 1px solid var(--blue)" over
-// "linear-gradient(rgba(54,78,129,0.05), rgba(54,78,129,0.05))".
-//
-// WHAT WAS MEASURED (third proof round of #3193, both palettes, real runs). In
-// the light palette the edge and the radio dot are the drawing's indigo. In the
-// dark palette they are near-white: the row asks for the ACTION token
-// (`border-primary` / `bg-primary`), and `.dark` re-declares `--accent` to a
-// near-white oklch while `--primary` is `var(--accent)` — so the chosen row
-// reads as a plain highlighted box rather than the indigo-marked choice, and
-// the 5% tint is mixed from the near-white too.
-//
-// THE COLOUR THE DRAWING FIXES IS NOT THE PALETTE'S ACTION COLOUR. It marks the
-// choice, and it is the same indigo in both palettes, so it cannot be carried
-// by a token a palette re-declares. `--indigo-ink` carries it — declared in
-// every pack block at the one literal (cinatra#5613: `:root` holds no colour),
-// so `.cinatra` and `.dark` paint the same indigo — and is registered as
-// `--color-indigo-ink` in the `@theme inline`
-// block, which is what makes `border-indigo-ink` / `bg-indigo-ink/5` real.
-//
-// WHY THIS READS THE STYLESHEET RATHER THAN A BROWSER. jsdom implements neither
-// Tailwind's utility generation nor custom-property substitution, so no
-// `getComputedStyle` in this environment can tell a wrong colour from NO
-// declaration at all (the reason src/app/__tests__/review-gate-design-tokens.test.ts
-// reads the same two halves). This file computes the row's colour the way the
-// cascade does: it takes the colour UTILITIES off the rendered row, maps each
-// through the `@theme inline` registration, and resolves the token inside the
-// palette block — light and dark — to the literal the browser would paint.
-//
-// THE TIER IS DELIBERATE. The acceptance asks for the assertion in the design
-// conformance suite; tests/e2e/design/conformance is a Playwright suite that
-// only runs against a live server, so the equivalent computed-colour assertion
-// is placed at the component tier here, where it runs on every change to this
-// package, and the drawn readings follow in the proof round.
-//
-//   pnpm --filter @cinatra-ai/agents exec vitest run \
-//     src/__tests__/schedule-card-chosen-row-indigo-3279.test.tsx
+// The trigger screen and the retro card keep the indigo choice.
 
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -312,44 +270,40 @@ async function chosenRow(firedOnce = false): Promise<HTMLElement> {
 
 /** The radio marker's ring and, inside it, the filled dot. */
 function marker(row: HTMLElement): { disc: HTMLElement; dot: HTMLElement } {
-  const disc = row.querySelector<HTMLElement>('[class*="rounded-full"][class*="border-2"]');
+  const disc = row.querySelector<HTMLElement>('[data-slot="schedule-disc"]');
   expect(disc, "the chosen row draws its radio marker").not.toBeNull();
   const dot = disc!.querySelector<HTMLElement>("span");
   expect(dot, "the chosen marker is filled").not.toBeNull();
   return { disc: disc!, dot: dot! };
 }
 
-// ---------------------------------------------------------------------------
-// 1. THE DARK PALETTE — the reading the proof round graded false.
-// ---------------------------------------------------------------------------
-describe("the schedule card's chosen row in the DARK palette", () => {
-  it("draws its edge in the drawing's indigo, not the near-white dark action colour", async () => {
-    const row = await chosenRow();
-    expect(paints(opaque(utility(row.className, "border")), "dark")).toBe(INDIGO);
-  });
+const retro = topLevelRules(
+  readFileSync(path.resolve(__dirname, "../../../../packages/design/src/retro.css"), "utf8"),
+).filter(({ selector }) => selector.startsWith('[data-theme="retro"] [data-conformance-id="schedule-option-rows"]'));
 
-  it("fills its radio dot with the same indigo, and rings it in the same indigo", async () => {
-    const { disc, dot } = marker(await chosenRow());
-    expect(paints(opaque(utility(dot.className, "bg")), "dark")).toBe(INDIGO);
-    expect(paints(opaque(utility(disc.className, "border")), "dark")).toBe(INDIGO);
-  });
+function retroRules(element: Element) {
+  return retro.filter(({ selector }) => element.matches(selector)).map(({ body }) => body).join("\n");
+}
 
-  it("mixes its tint from the edge's own colour, at the drawing's 5 percent", async () => {
-    const row = await chosenRow();
-    const edge = opaque(utility(row.className, "border"));
-    const tint = utility(row.className, "bg");
-    // "the tint is derived from the same colour" — one token, not two.
-    expect(tint.token).toBe(edge.token);
-    expect(tint.alpha).toBe(5);
-    expect(paints(tint, "dark")).toBe(INDIGO);
-  });
-
-  it("draws the fired one-off's READING row in the same indigo", async () => {
-    const row = await chosenRow(true);
+describe("the schedule card's chosen row", () => {
+  it.each([false, true])("uses a neutral edge and primary disc (fired %s)", async (fired) => {
+    const row = await chosenRow(fired);
     const { disc, dot } = marker(row);
-    expect(paints(utility(row.className, "border"), "dark")).toBe(INDIGO);
-    expect(paints(opaque(utility(disc.className, "border")), "dark")).toBe(INDIGO);
-    expect(paints(opaque(utility(dot.className, "bg")), "dark")).toBe(INDIGO);
+    expect(opaque(utility(row.className, "border")).token).toBe("border");
+    expect(utility(row.className, "bg")).toEqual({ token: "border", alpha: 30 });
+    expect(opaque(utility(disc.className, "border")).token).toBe("transparent");
+    expect(opaque(utility(disc.className, "bg")).token).toBe("primary");
+    expect(opaque(utility(dot.className, "bg")).token).toBe("primary-foreground");
+  });
+
+  it.each([false, true])("keeps the retro indigo edge, tint, ring and dot (fired %s)", async (fired) => {
+    const row = await chosenRow(fired);
+    const { disc, dot } = marker(row);
+    row.closest('[data-conformance-id="schedule-proposal-card"]')!.setAttribute("data-theme", "retro");
+    expect(retroRules(row)).toContain("border-color: var(--indigo-ink)");
+    expect(retroRules(row)).toContain("background-color: color-mix(in oklab, var(--indigo-ink) 5%, transparent)");
+    expect(retroRules(disc)).toContain("border-color: var(--indigo-ink)");
+    expect(retroRules(dot)).toContain("background-color: var(--indigo-ink)");
   });
 });
 
@@ -385,17 +339,6 @@ describe("the chosen row the trigger screen shares with the card", () => {
 //    change rather than being rewritten by it.
 // ---------------------------------------------------------------------------
 describe("the light palette keeps the reading the proof round graded true", () => {
-  it("keeps the card's indigo edge, indigo dot and 5 percent tint", async () => {
-    const row = await chosenRow();
-    const { disc, dot } = marker(row);
-    expect(paints(opaque(utility(row.className, "border")), "light")).toBe(INDIGO);
-    expect(paints(opaque(utility(disc.className, "border")), "light")).toBe(INDIGO);
-    expect(paints(opaque(utility(dot.className, "bg")), "light")).toBe(INDIGO);
-    const tint = utility(row.className, "bg");
-    expect(tint.alpha).toBe(5);
-    expect(paints(tint, "light")).toBe(INDIGO);
-  });
-
   it("keeps the shared row's indigo edge and 5 percent tint", () => {
     const className = optionRowClass(true, true);
     expect(paints(opaque(utility(className, "border")), "light")).toBe(INDIGO);
