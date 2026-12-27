@@ -5353,11 +5353,6 @@
     },
     {
       "rule": "vendor-short-name-in-core-export",
-      "key": "packages/sdk-ui/src/nango-user-connect-button.tsx::export describeNangoConnectError carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
       "key": "packages/sdk-ui/src/nango-user-connect-button.tsx::export NangoFrontendConfig carries nango",
       "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
     },
