@@ -2455,7 +2455,7 @@ export function checkManifestShape(pkg, files, { hostPortNames, hostDesignPrimit
 export const HOST_PEER_PACKAGES = Object.freeze([...SDK_PACKAGE_NAMES, "@cinatra-ai/mcp-client"]);
 
 /** A file of a copy of one of them, at any depth: the folder of the copy. */
-const HOST_PEER_COPY_RE = new RegExp(`^((?:.+?/)?node_modules/(?:${HOST_PEER_PACKAGES.join("|")}))/`);
+const HOST_PEER_COPY_RE = new RegExp(`(?:^|/)node_modules/(?:${HOST_PEER_PACKAGES.join("|")})(?=/)`, "g");
 
 /** RULE: the package brings no copy of a package the application provides. `shipped` are the files that ship in it. */
 export function sdkCopyFindings(pkg, shipped) {
@@ -2464,8 +2464,10 @@ export function sdkCopyFindings(pkg, shipped) {
   // The first file of each copy, by its folder.
   const copies = new Map();
   for (const rel of [...shipped].sort()) {
-    const folder = HOST_PEER_COPY_RE.exec(rel)?.[1];
-    if (folder && !copies.has(folder)) copies.set(folder, rel);
+    for (const match of rel.matchAll(HOST_PEER_COPY_RE)) {
+      const folder = rel.slice(0, match.index + match[0].length);
+      if (!copies.has(folder)) copies.set(folder, rel);
+    }
   }
   return [
     ...declared.map((name) => found("package.json", `dependencies names ${name}, which the application provides. Move it to "peerDependencies"; an install refuses it here.`, name)),

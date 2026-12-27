@@ -96,6 +96,15 @@ describe("a copy among the files of the package", () => {
     expect(found.find((f) => f.rule === RULE).detail).toContain(`Leave the folder node_modules/${SDK} out`);
   });
 
+  it("is one finding for each copy when one stands inside another", () => {
+    const outer = `node_modules/${SDK}`;
+    const inner = `${outer}/node_modules/${PROVIDED[1]}`;
+    const deepest = `${inner}/lib/node_modules/${SDK}`;
+    expect(ofRule(listed(packageOf({}, { [`${deepest}/index.js`]: code })))).toEqual(
+      [outer, inner, deepest].map((item) => ({ file: `${deepest}/index.js`, item })),
+    );
+  });
+
   it("is reported by the repository check when the package publishes it", () => {
     const folder = `src/node_modules/${SDK}`;
     expect(ofRule(gate(packageOf({}, { [`${folder}/index.js`]: code })))).toEqual([{ file: `${folder}/index.js`, item: folder }]);
