@@ -14,6 +14,8 @@ vi.mock("@/lib/object-history", () => ({
 }));
 vi.mock("@/lib/project-writable", () => ({ assertProjectWritable: mocks.assertProjectWritable }));
 
+// Loaded inside the tests, because the earlier code has no such module.
+// red-first-expect: Cannot find module
 type RestoreAccess = typeof import("../restore-access");
 const enforceUndoAccess = async (...args: Parameters<RestoreAccess["enforceUndoAccess"]>) =>
   (await import("../restore-access")).enforceUndoAccess(...args);
