@@ -125,13 +125,43 @@ export const PRIVATE_ORG_REPO_SLUGS = [
   "cinatra-ai/ops",
 ];
 
-/** Internal-infra hostname fragments that must never leak into a public repo. */
+/** The private IPv4 ranges (RFC 1918) and the shared range (RFC 6598), as first address and prefix
+ *  length. Loopback, link-local and IPv6 addresses are not read: they name no host of a network
+ *  (a stated limit). Written here because this package imports no network module. */
+const PRIVATE_IPV4_RANGES = [
+  ["10.0.0.0", 8],
+  ["100.64.0.0", 10],
+  ["172.16.0.0", 12],
+  ["192.168.0.0", 16],
+];
+
+const ipv4Number = (parts) => parts.reduce((n, part) => n * 256 + Number(part), 0);
+
+/** A written address: four parts, standing on its own (not part of a word or of a longer
+ *  dotted number). */
+const WRITTEN_IPV4 = /(?<![\w.])\d{1,3}(?:\.\d{1,3}){3}(?!\w|\.\d)/g;
+
+function namesPrivateIpv4(text) {
+  for (const [written] of text.matchAll(WRITTEN_IPV4)) {
+    const parts = written.split(".");
+    if (parts.some((part) => Number(part) > 255)) continue;
+    const address = ipv4Number(parts);
+    const inRange = ([first, bits]) => {
+      const size = 2 ** (32 - bits);
+      return Math.floor(address / size) === Math.floor(ipv4Number(first.split(".")) / size);
+    };
+    if (PRIVATE_IPV4_RANGES.some(inRange)) return true;
+  }
+  return false;
+}
+
+/** Internal-infra hostname fragments that must never leak into a public repo. Each entry answers
+ *  `test(text)` and prints as the thing it looks for. */
 export const INTERNAL_HOSTNAME_PATTERNS = [
   /\.internal\.cinatra\.ai\b/,
   /konsoleh/i,
   /coolify/i,
-  /\b10(?:\.(?:[01]?\d?\d|2[0-4]\d|25[0-5])){3}\b/,
-  /\b192\.168(?:\.(?:[01]?\d?\d|2[0-4]\d|25[0-5])){2}\b/,
+  { test: namesPrivateIpv4, toString: () => "a private IPv4 address" },
 ];
 
 // ---------------------------------------------------------------------------

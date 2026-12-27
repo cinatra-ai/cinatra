@@ -355,17 +355,41 @@ it.each([
   expect(moved[rule](...args)).toEqual(expected);
 });
 
+// Each private range: its first and last address, one inside, and the neighbours just outside.
 it.each([
-  [[10, 1, 2, 3], true],
-  [[10, 255, 2, 3], true],
-  [[10, 256, 2, 3], false],
-  [[10, 2, 3, 999], false],
-  [[110, 1, 2, 3], false],
-  [[192, 168, 1, 2], true],
-  [[192, 168, 255, 2], true],
-  [[192, 168, 256, 2], false],
-  [[192, 169, 1, 2], false],
-])("reads %s as a private address: %s", async (parts, found) => {
+  ["10.0.0.0", true],
+  ["10.20.30.40", true],
+  ["10.255.255.255", true],
+  ["9.255.255.255", false],
+  ["11.0.0.0", false],
+  ["100.64.0.0", true],
+  ["100.100.1.2", true],
+  ["100.127.255.255", true],
+  ["100.63.255.255", false],
+  ["100.128.0.0", false],
+  ["172.16.0.0", true],
+  ["172.20.1.2", true],
+  ["172.31.255.255", true],
+  ["172.15.255.255", false],
+  ["172.32.0.0", false],
+  ["192.168.0.0", true],
+  ["192.168.1.2", true],
+  ["192.168.255.255", true],
+  ["192.167.255.255", false],
+  ["192.169.0.0", false],
+])("reads %s as a private address: %s", async (address, found) => {
   const { checkHygiene } = await rules();
-  expect(checkHygiene(() => parts.join("."), ["README.md"])).toHaveLength(found ? 1 : 0);
+  expect(checkHygiene(() => `host ${address}.`, ["README.md"])).toHaveLength(found ? 1 : 0);
+});
+
+it.each([
+  ["a part over 255", [10, 256, 2, 3].join(".")],
+  ["a four-part version number", [10, 2, 3, 999].join(".")],
+  ["a five-part number", [1, 10, 1, 2, 3].join(".")],
+  ["a number that only ends like one", [110, 1, 2, 3].join(".")],
+  ["a loopback address (stated limit)", [127, 0, 0, 1].join(".")],
+  ["a link-local address (stated limit)", [169, 254, 169, 254].join(".")],
+])("reports no private address for %s", async (_label, text) => {
+  const { checkHygiene } = await rules();
+  expect(checkHygiene(() => text, ["README.md"])).toEqual([]);
 });
