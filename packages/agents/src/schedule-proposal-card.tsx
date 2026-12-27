@@ -218,6 +218,7 @@ import {
   NTH_LABELS,
   WEEKDAY_LABELS,
   applyArmedScheduleFill,
+  scheduleRefusal,
   type RecurringConfig,
   // The SERVER'S OWN sentences for a schedule that can no longer be changed
   // (cinatra#2934), from the leaf both sides already share — so this card draws
@@ -380,6 +381,11 @@ export async function submitScheduleDecision(input: {
         ...(input.schedule ? { schedule: input.schedule } : {}),
       }),
     });
+    // The request schema can reject a field before the service answers.
+    if (response.status === 400 && input.schedule) {
+      const message = scheduleRefusal(input.schedule);
+      if (message) return { kind: "error", message };
+    }
     if (!response.ok) return TRANSPORT_REFUSAL;
     const payload: unknown = await response.json();
     const outcome = (payload as { outcome?: unknown } | null)?.outcome;

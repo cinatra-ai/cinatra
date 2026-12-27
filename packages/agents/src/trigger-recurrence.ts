@@ -98,15 +98,77 @@ export const DEFAULT_RECURRING_CONFIG: RecurringConfig = {
   minute: 0,
 };
 
+export const IMPOSSIBLE_DATE = "The schedule never starts: no year has this date.";
+const monthLengths = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+
+export function dateExists(day: number, month: number): boolean {
+  return day <= monthLengths[month - 1];
+}
+
+export function timezoneRefusal(timezone: string): string | null {
+  if (typeof timezone === "string" && timezone) {
+    try {
+      new Intl.DateTimeFormat("en-US", { timeZone: timezone });
+      return null;
+    } catch {
+      // Intl rejects unknown zones.
+    }
+  }
+  return "The schedule has no valid time zone.";
+}
+
+export function recurringRefusal(c: RecurringConfig, timezone: string): string | null {
+  const zone = timezoneRefusal(timezone);
+  if (zone) return zone;
+  const valid = (n: number, min: number, max: number) =>
+    Number.isInteger(n) && n >= min && n <= max;
+  const frequency = c?.frequency;
+  if (!["daily", "weekly", "monthly", "quarterly", "yearly"].includes(frequency)) {
+    return "The schedule has no valid frequency.";
+  }
+  if (!valid(c.hour, 0, 23)) return "The schedule has no valid hour.";
+  if (!valid(c.minute, 0, 59)) return "The schedule has no valid minute.";
+  if (frequency !== "quarterly" && frequency !== "yearly" && !valid(c.interval, 1, 52)) {
+    return "The schedule has no valid interval.";
+  }
+  if (frequency === "daily") return null;
+  if (frequency === "weekly") {
+    if (!Array.isArray(c.weekdays) || !c.weekdays.length || c.weekdays.some((d) => !valid(d, 0, 6))) {
+      return "The schedule has no valid weekday.";
+    }
+    return null;
+  }
+  if (frequency === "yearly" && !valid(c.yearlyMonth, 1, 12)) {
+    return "The schedule has no valid month.";
+  }
+  if (frequency === "quarterly" && !["start", "end"].includes(c.quarterAnchor)) {
+    return "The schedule has no valid start or end of the quarter.";
+  }
+  if (c.monthlyMode === "weekday") {
+    if (!valid(c.nthWeek, 1, 4)) return "The schedule has no valid week of the month.";
+    if (!valid(c.monthlyWeekday, 0, 6)) return "The schedule has no valid weekday.";
+    return null;
+  }
+  if (c.monthlyMode !== "date") return "The schedule has no valid kind of day.";
+  if (!valid(c.dayOfMonth, 1, 31)) return "The schedule has no valid day of the month.";
+  return frequency === "yearly" && !dateExists(c.dayOfMonth, c.yearlyMonth)
+    ? IMPOSSIBLE_DATE
+    : null;
+}
+
+export function scheduleRefusal(schedule: ArmedScheduleSelection): string | null {
+  if (schedule.kind === "recurring") return recurringRefusal(schedule.selection, schedule.timezone);
+  if (schedule.kind === "scheduled") return timezoneRefusal(schedule.timezone);
+  return schedule.kind === "immediate" ? null : "The schedule has no valid kind.";
+}
+
 /** Selections → the 5-field cron expression the trigger row stores. */
 export function buildCron(c: RecurringConfig): string {
   const m = c.minute;
   const h = c.hour;
 
   function nthWeekdayCron(months: string): string {
-    const start = (c.nthWeek - 1) * 7 + 1;
-    const end = c.nthWeek * 7;
-    return `${m} ${h} ${start}-${end} ${months} ${c.monthlyWeekday}`;
+    return `${m} ${h} * ${months} ${c.monthlyWeekday}#${c.nthWeek}`;
   }
   function dateCron(months: string): string {
     return `${m} ${h} ${c.dayOfMonth} ${months} *`;
@@ -116,8 +178,7 @@ export function buildCron(c: RecurringConfig): string {
     case "daily":
       return c.interval === 1 ? `${m} ${h} * * *` : `${m} ${h} */${c.interval} * *`;
     case "weekly": {
-      const days =
-        c.weekdays.length > 0 ? [...c.weekdays].sort((a, b) => a - b).join(",") : "1";
+      const days = [...c.weekdays].sort((a, b) => a - b).join(",");
       return `${m} ${h} * * ${days}`;
     }
     case "monthly":
@@ -184,31 +245,30 @@ export function parseCronToRecurring(cron: string): Partial<RecurringConfig> | n
   const hour = parseInt(hrStr, 10);
   if (isNaN(minute) || isNaN(hour)) return null;
 
-  const rangeMatch = /^(\d+)-(\d+)$/.exec(domStr);
-  const nthWeekFromRange = (start: number): 1 | 2 | 3 | 4 =>
-    Math.min(4, Math.ceil(start / 7)) as 1 | 2 | 3 | 4;
-
-  // Quarterly Nth-weekday: "1-7 1,4,7,10 1"
-  if (rangeMatch && (monthStr === Q_START_MONTHS || monthStr === Q_END_MONTHS)) {
-    // A day-of-week of `*` names no weekday, so the day range is the only day
-    // this cron names: both of its ends are held to 1-31, as a date cron's are
-    // (cinatra#4407). `0 9 32-40 1,4,7,10 *` and `0 9 0-5 1,4,7,10 *` are not
-    // read back; `0 9 1-7 1,4,7,10 *` keeps its reading. With a day-of-week
-    // (`0 9 32-40 1,4,7,10 1`) the day range is not checked.
-    if (dowStr === "*" && dateCronDay(domStr) === null) return null;
-    const nthWeek = nthWeekFromRange(parseInt(rangeMatch[1], 10));
-    return {
-      frequency: "quarterly",
-      quarterAnchor: monthStr === Q_END_MONTHS ? "end" : "start",
-      monthlyMode: "weekday",
-      nthWeek,
-      monthlyWeekday: parseInt(dowStr, 10) || 0,
-      hour,
-      minute,
-      weekdays: [],
-      dayOfMonth: 1,
+  const singleMonth = /^\d+$/.test(monthStr) ? Number(monthStr) : NaN;
+  if (dowStr.includes("#")) {
+    const nth = /^([0-6])#([1-4])$/.exec(dowStr);
+    if (!nth || domStr !== "*") return null;
+    const rows = {
+      hour, minute, weekdays: [], dayOfMonth: 1,
+      monthlyMode: "weekday" as const,
+      monthlyWeekday: Number(nth[1]),
+      nthWeek: Number(nth[2]) as RecurringConfig["nthWeek"],
     };
+    if (monthStr === "*") return { ...rows, frequency: "monthly", interval: 1 };
+    if (monthStr === Q_START_MONTHS || monthStr === Q_END_MONTHS) {
+      return {
+        ...rows, frequency: "quarterly",
+        quarterAnchor: monthStr === Q_END_MONTHS ? "end" : "start",
+      };
+    }
+    if (singleMonth >= 1 && singleMonth <= 12) {
+      return { ...rows, frequency: "yearly", yearlyMonth: singleMonth };
+    }
+    return null;
   }
+  if (/^\d+-\d+$/.test(domStr) && dowStr !== "*") return null;
+
   // Quarterly date: "1 1,4,7,10 *"
   if (
     domStr !== "*" &&
@@ -227,22 +287,6 @@ export function parseCronToRecurring(cron: string): Partial<RecurringConfig> | n
       weekdays: [],
     };
   }
-  // Yearly Nth-weekday: "1-7 6 0"
-  const singleMonth = /^\d+$/.test(monthStr) ? parseInt(monthStr, 10) : NaN;
-  if (rangeMatch && !isNaN(singleMonth) && dowStr !== "*") {
-    const nthWeek = nthWeekFromRange(parseInt(rangeMatch[1], 10));
-    return {
-      frequency: "yearly",
-      yearlyMonth: singleMonth,
-      monthlyMode: "weekday",
-      nthWeek,
-      monthlyWeekday: parseInt(dowStr, 10) || 0,
-      hour,
-      minute,
-      weekdays: [],
-      dayOfMonth: 1,
-    };
-  }
   // Yearly date: "25 12 *"
   if (domStr !== "*" && !isNaN(singleMonth) && dowStr === "*") {
     const dayOfMonth = dateCronDay(domStr);
@@ -255,20 +299,6 @@ export function parseCronToRecurring(cron: string): Partial<RecurringConfig> | n
       hour,
       minute,
       weekdays: [],
-    };
-  }
-  // Monthly Nth-weekday: "1-7 * 0"
-  if (rangeMatch && monthStr === "*" && dowStr !== "*") {
-    const nthWeek = nthWeekFromRange(parseInt(rangeMatch[1], 10));
-    return {
-      frequency: "monthly",
-      monthlyMode: "weekday",
-      nthWeek,
-      monthlyWeekday: parseInt(dowStr, 10) || 0,
-      hour,
-      minute,
-      weekdays: [],
-      dayOfMonth: 1,
     };
   }
   // Monthly date: "3 * *" or "3 */2 *"
@@ -362,9 +392,6 @@ export function normalizeRecurringConfig(input: unknown): RecurringConfig | null
       ),
     ),
   ).sort((a, b) => a - b);
-  // A weekly selection with no day at all is not something the form can emit
-  // (it always carries at least one), and `buildCron` would silently substitute
-  // Monday. Refuse instead of guessing at a day the reader never picked.
   if (frequency === "weekly" && weekdays.length === 0) return null;
   if (weekdaysRaw.length !== weekdays.length) return null;
 

@@ -22,7 +22,7 @@
 // not a date cron; its day field is not checked, and the fill applies it as
 // given. That present reading is pinned:
 //
-//   0 9 32 * 1   0 9 31 * 1   0 9 32-40 * 1   0 9 32 1 1   0 9 32-40 1,4,7,10 1
+//   0 9 32 * 1   0 9 31 * 1   0 9 * * 1#4   0 9 32 1 1   0 9 * 1,4,7,10 1#4
 //
 //   pnpm --filter @cinatra-ai/agents exec vitest run \
 //     src/__tests__/trigger-screen-day-field-fill-4407.test.tsx
@@ -167,9 +167,9 @@ describe("a filled cron with a day-of-week field is applied as given, its day fi
     expect(frequencyText(container)).toBe("week(s)");
   });
 
-  it("0 9 32-40 * 1 is stored and draws the 4th Monday of every month", async () => {
-    const container = await renderThenFillCron("0 9 32-40 * 1");
-    await waitFor(() => expect(storedCron(container)).toBe("0 9 32-40 * 1"));
+  it("0 9 * * 1#4 is stored and draws the 4th Monday of every month", async () => {
+    const container = await renderThenFillCron("0 9 * * 1#4");
+    await waitFor(() => expect(storedCron(container)).toBe("0 9 * * 1#4"));
     expect(frequencyText(container)).toBe("month(s)");
     expect(byLabel(container, "Week of month")!.textContent).toBe("4th");
     expect(byLabel(container, "Weekday")!.textContent).toBe("Mon");
@@ -181,21 +181,19 @@ describe("a filled cron with a day-of-week field is applied as given, its day fi
     expect(frequencyText(container)).toBe("day(s)");
   });
 
-  it("0 9 32-40 1,4,7,10 1 is stored and draws the 4th Monday of the quarter start", async () => {
-    const container = await renderThenFillCron("0 9 32-40 1,4,7,10 1");
-    await waitFor(() => expect(storedCron(container)).toBe("0 9 32-40 1,4,7,10 1"));
+  it("0 9 * 1,4,7,10 1#4 is stored and draws the 4th Monday of the quarter start", async () => {
+    const container = await renderThenFillCron("0 9 * 1,4,7,10 1#4");
+    await waitFor(() => expect(storedCron(container)).toBe("0 9 * 1,4,7,10 1#4"));
     expect(frequencyText(container)).toBe("quarter");
     expect(byLabel(container, "Week of month")!.textContent).toBe("4th");
     expect(byLabel(container, "Weekday")!.textContent).toBe("Mon");
   });
 });
 
-// A legal day range on the quarter months with a day-of-week of `*` is applied
-// as before: the check refuses only a range with an end outside 1-31.
-describe("a filled quarter-month day range with a day-of-week of `*` whose ends are days is applied (cinatra#4407)", () => {
-  it("0 9 1-7 1,4,7,10 * is stored and draws the 1st Sunday of the quarter start", async () => {
-    const container = await renderThenFillCron("0 9 1-7 1,4,7,10 *");
-    await waitFor(() => expect(storedCron(container)).toBe("0 9 1-7 1,4,7,10 *"));
+describe("a filled quarterly weekday", () => {
+  it("0 9 * 1,4,7,10 0#1 is stored and draws the 1st Sunday of the quarter start", async () => {
+    const container = await renderThenFillCron("0 9 * 1,4,7,10 0#1");
+    await waitFor(() => expect(storedCron(container)).toBe("0 9 * 1,4,7,10 0#1"));
     expect(frequencyText(container)).toBe("quarter");
     expect(byLabel(container, "Week of month")!.textContent).toBe("1st");
     expect(byLabel(container, "Weekday")!.textContent).toBe("Sun");

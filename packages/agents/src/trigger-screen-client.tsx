@@ -59,6 +59,12 @@ import {
   type RecurringFrequency,
 } from "./trigger-recurrence";
 
+function formCron(selection: RecurringConfig): string {
+  return buildCron(selection.frequency === "weekly" && !selection.weekdays.length
+    ? { ...selection, weekdays: [1] }
+    : selection);
+}
+
 /**
  * The repeat rows this form draws, by the names `RecurringConfig` gives them
  * (cinatra#2934, repaired after the picture leg).
@@ -252,7 +258,7 @@ export function scheduleFormDefaults(
         : selection.kind === "recurring"
           ? {
               triggerType: "recurring",
-              cronExpression: buildCron({
+              cronExpression: formCron({
                 ...DEFAULT_RECURRING_CONFIG,
                 ...selection.selection,
               }),
@@ -587,7 +593,7 @@ export function TriggerScreenClient(props: TriggerScreenClientProps) {
       if (Object.keys(patch).length > 0) {
         setRecurring((prev) => {
           const next = { ...prev, ...(patch as Partial<RecurringConfig>) };
-          setValue("cronExpression" as never, buildCron(next) as never);
+          setValue("cronExpression" as never, formCron(next) as never);
           return next;
         });
         // A repeat described without naming the kind IS the recurring row; a
@@ -604,7 +610,7 @@ export function TriggerScreenClient(props: TriggerScreenClientProps) {
 
   // Initialize cronExpression on mount so it's valid before the user touches any recurring field.
   useEffect(() => {
-    setValue("cronExpression" as never, buildCron(recurring) as never);
+    setValue("cronExpression" as never, formCron(recurring) as never);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -630,7 +636,7 @@ export function TriggerScreenClient(props: TriggerScreenClientProps) {
     setValue("triggerType", "recurring");
     setRecurring((prev) => {
       const next = { ...prev, ...patch };
-      setValue("cronExpression" as never, buildCron(next) as never);
+      setValue("cronExpression" as never, formCron(next) as never);
       return next;
     });
   }

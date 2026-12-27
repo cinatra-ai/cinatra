@@ -27,6 +27,7 @@ import {
   verifyTriggerScheduleProposalTokenDetailed,
   type ProposalSchedule,
 } from "@/lib/trigger-schedule-proposal-token";
+import { scheduleRefusal } from "./trigger-recurrence";
 import { readAgentTemplateById, readAgentTemplateByPackageName } from "./store";
 // THE SAME NARROW ALIAS `agent_run` applies to a package name, imported rather
 // than re-implemented so a proposal and a run resolve one name the same way.
@@ -84,7 +85,7 @@ export type ProposeRefusalReason =
 
 export type ProposeScheduleResult =
   | { ok: true; token: string; expiresAt: number }
-  | { ok: false; reason: ProposeRefusalReason };
+  | { ok: false; reason: ProposeRefusalReason; error?: string };
 
 /**
  * Mint a proposal. WRITES NOTHING.
@@ -131,6 +132,9 @@ async function mintProposal(
   if (template.orgId && template.orgId !== input.orgId) {
     return { ok: false, reason: "cross_org" };
   }
+
+  const error = scheduleRefusal(input.schedule);
+  if (error) return { ok: false, reason: "mint_failed", error };
 
   // A schedule with a past `runAt` would be refused at Confirm by the trigger
   // service's own future check; refusing it HERE instead means the assistant

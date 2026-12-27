@@ -140,11 +140,9 @@ describe("a date cron whose elements are all days is read as before (cinatra#440
   });
 });
 
-// A legal day range on the quarter months with a day-of-week of `*` keeps its
-// reading: the range is checked, not reread.
-describe("a quarter-month day range with a day-of-week of `*` whose ends are days is read as before (cinatra#4407)", () => {
-  it("0 9 1-7 1,4,7,10 * reads as quarterly (start) on the 1st Sunday", () => {
-    expect(parseCronToRecurring("0 9 1-7 1,4,7,10 *")).toMatchObject({
+describe("quarterly weekday rows", () => {
+  it("0 9 * 1,4,7,10 0#1 reads as quarterly (start) on the 1st Sunday", () => {
+    expect(parseCronToRecurring("0 9 * 1,4,7,10 0#1")).toMatchObject({
       frequency: "quarterly",
       quarterAnchor: "start",
       monthlyMode: "weekday",
@@ -154,8 +152,8 @@ describe("a quarter-month day range with a day-of-week of `*` whose ends are day
     });
   });
 
-  it("0 9 22-28 3,6,9,12 * reads as quarterly (end) on the 4th Sunday", () => {
-    expect(parseCronToRecurring("0 9 22-28 3,6,9,12 *")).toMatchObject({
+  it("0 9 * 3,6,9,12 0#4 reads as quarterly (end) on the 4th Sunday", () => {
+    expect(parseCronToRecurring("0 9 * 3,6,9,12 0#4")).toMatchObject({
       frequency: "quarterly",
       quarterAnchor: "end",
       monthlyMode: "weekday",
@@ -184,35 +182,16 @@ describe("a cron with a day-of-week field: its day field is not checked, the pre
     expect(parsed!.dayOfMonth).toBeUndefined();
   });
 
-  it("0 9 32-40 * 1 reads as monthly on the 4th Monday (the range's start caps at the 4th week)", () => {
-    expect(parseCronToRecurring("0 9 32-40 * 1")).toMatchObject({
-      frequency: "monthly",
-      monthlyMode: "weekday",
-      nthWeek: 4,
-      monthlyWeekday: 1,
-      dayOfMonth: 1,
-    });
+  it("does not read 0 9 32-40 * 1 as an nth weekday 7453", () => {
+    expect(parseCronToRecurring("0 9 32-40 * 1")).toBeNull();
   });
 
-  it("0 9 0-5 * 1 reads as monthly on week 0, a week the select does not offer (pinned, not endorsed)", () => {
-    expect(parseCronToRecurring("0 9 0-5 * 1")).toMatchObject({
-      frequency: "monthly",
-      monthlyMode: "weekday",
-      nthWeek: 0,
-      monthlyWeekday: 1,
-      dayOfMonth: 1,
-    });
+  it("does not read 0 9 0-5 * 1 as an nth weekday 7453", () => {
+    expect(parseCronToRecurring("0 9 0-5 * 1")).toBeNull();
   });
 
-  it("0 9 0-5 6 1 reads as yearly in June on week 0, a week the select does not offer (pinned, not endorsed)", () => {
-    expect(parseCronToRecurring("0 9 0-5 6 1")).toMatchObject({
-      frequency: "yearly",
-      yearlyMonth: 6,
-      monthlyMode: "weekday",
-      nthWeek: 0,
-      monthlyWeekday: 1,
-      dayOfMonth: 1,
-    });
+  it("does not read 0 9 0-5 6 1 as an nth weekday 7453", () => {
+    expect(parseCronToRecurring("0 9 0-5 6 1")).toBeNull();
   });
 
   it("0 9 32 1 1 reads as daily", () => {
@@ -221,14 +200,7 @@ describe("a cron with a day-of-week field: its day field is not checked, the pre
     expect(parsed!.dayOfMonth).toBeUndefined();
   });
 
-  it("0 9 32-40 1,4,7,10 1 reads as quarterly (start) on the 4th Monday", () => {
-    expect(parseCronToRecurring("0 9 32-40 1,4,7,10 1")).toMatchObject({
-      frequency: "quarterly",
-      quarterAnchor: "start",
-      monthlyMode: "weekday",
-      nthWeek: 4,
-      monthlyWeekday: 1,
-      dayOfMonth: 1,
-    });
+  it("does not read 0 9 32-40 1,4,7,10 1 as an nth weekday 7453", () => {
+    expect(parseCronToRecurring("0 9 32-40 1,4,7,10 1")).toBeNull();
   });
 });

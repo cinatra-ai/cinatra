@@ -123,7 +123,7 @@ describe("setRunTriggerForActor — recurring cron validation", () => {
     // schedule comes due.
     const result = await armRecurring("0 9 * * MON", "Not/AZone");
     expect(result.ok).toBe(false);
-    expect(result.ok === false && result.error).toMatch(/^invalid cron expression/);
+    expect(result.ok === false && result.error).toBe("The schedule has no valid time zone.");
     expect(schedule.scheduleTrigger).not.toHaveBeenCalled();
   });
 
@@ -157,5 +157,14 @@ describe("setRunTriggerForActor — recurring cron validation", () => {
     await armRecurring("not a cron expression");
     expect(triggerStore.createOrUpdateRunTrigger).not.toHaveBeenCalled();
     expect(schedule.scheduleTrigger).not.toHaveBeenCalled();
+  });
+});
+
+// red-first-pin: reachable dates 7453 accepts 0 9 28,31 2 * 7453
+// red-first-pin: reachable dates 7453 accepts 0 9 31 2,3 * 7453
+// red-first-pin: reachable dates 7453 accepts 0 9 31 2 2 7453
+describe("reachable dates 7453", () => {
+  it.each(["0 9 28,31 2 *", "0 9 31 2,3 *", "0 9 31 2 2"])("accepts %s 7453", async (cron) => {
+    await expect(armRecurring(cron)).resolves.toMatchObject({ ok: true });
   });
 });

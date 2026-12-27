@@ -63,8 +63,8 @@ describe("a stored cron whose day field names days gives the form its rows as be
     });
   });
 
-  it("0 9 1-7 1,4,7,10 * gives a quarterly schedule on the 1st Sunday", () => {
-    expect(recurring("0 9 1-7 1,4,7,10 *")).toMatchObject({
+  it("0 9 * 1,4,7,10 0#1 gives a quarterly schedule on the 1st Sunday", () => {
+    expect(recurring("0 9 * 1,4,7,10 0#1")).toMatchObject({
       frequency: "quarterly",
       quarterAnchor: "start",
       monthlyMode: "weekday",

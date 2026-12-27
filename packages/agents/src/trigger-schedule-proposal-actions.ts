@@ -94,6 +94,6 @@ export async function adjustScheduleProposal(args: {
     orgId,
     schedule: args.schedule,
   });
-  if (!proposed.ok) return { ok: false, error: PROPOSAL_REFUSALS.invalid };
+  if (!proposed.ok) return { ok: false, error: proposed.error ?? PROPOSAL_REFUSALS.invalid };
   return { ok: true, token: proposed.token, expiresAt: proposed.expiresAt };
 }

@@ -52,6 +52,10 @@ import { clearTriggerReleased, openTriggerGateFlag } from "./trigger-gate";
 // a schedule saved from the card and one armed from the form cannot differ.
 import {
   buildCron,
+  dateExists,
+  IMPOSSIBLE_DATE,
+  scheduleRefusal,
+  timezoneRefusal,
   SAVE_SCHEDULE_REFUSALS,
   mayChangeRunSchedule,
   type RecurringConfig,
@@ -229,7 +233,7 @@ export type DeleteTriggerForActorResult =
  * `cron-parser` module shapes the recurring-trigger validator accepts.
  * See the resolution note at the call site in {@link setRunTriggerForActor}.
  */
-type ParsedCronExpression = { next: () => unknown };
+type ParsedCronExpression = Pick<import("cron-parser").CronExpression, "fields" | "next">;
 type CronParser = {
   parse: (expression: string, options?: { tz?: string }) => ParsedCronExpression;
 };
@@ -709,6 +713,11 @@ export async function setRunTriggerForActor(
 
   // Server-side validation — defence in depth + consistency between
   // server-action and MCP entry points.
+  const tz = args.timezone ?? "UTC";
+  if (args.triggerType !== "immediate") {
+    const error = timezoneRefusal(tz);
+    if (error) return { ok: false, error };
+  }
   if (args.triggerType === "recurring") {
     if (!args.cronExpression) {
       return {
@@ -736,27 +745,27 @@ export async function setRunTriggerForActor(
       if (!parser) {
         return { ok: false, error: "cron-parser unavailable" };
       }
-      const parsed = parser.parse(args.cronExpression, { tz: args.timezone ?? "UTC" });
-      // Take ONE iteration step as part of validation. `parse()` alone accepts
-      // an unknown IANA zone and defers the failure to the first iteration —
-      // i.e. to the moment the schedule is due, long after this call returned
-      // "ok". Stepping once refuses it at ARM time instead, which is the
-      // contract both call surfaces already assume.
-      //
-      // This is NOT a satisfiability guarantee: the parser's own
-      // iteration-limit check is unreliable, and an expression that can never
-      // match may return a non-matching date here rather than throwing. The
-      // step exists to surface the LAZY failures (bad zone, un-iterable field
-      // syntax), not to prove the schedule will ever fire.
+      const parsed = parser.parse(args.cronExpression, { tz });
+      // A restricted weekday can still match independently of the date.
+      const { dayOfMonth, dayOfWeek, month } = parsed.fields;
+      if (
+        dayOfWeek.isWildcard && !dayOfMonth.hasLastChar &&
+        !month.values.some((m) => dayOfMonth.values.some((d) => dateExists(Number(d), m)))
+      ) {
+        return { ok: false, error: IMPOSSIBLE_DATE };
+      }
       parsed.next();
     } catch (err) {
+      // The parser rejects an impossible single month before returning its fields.
+      if (err instanceof Error && err.message === "Invalid explicit day of month definition") {
+        return { ok: false, error: IMPOSSIBLE_DATE };
+      }
       return {
         ok: false,
         error: `invalid cron expression: ${(err as Error).message}`,
       };
     }
   }
-  const tz = args.timezone ?? "UTC";
 
   if (args.triggerType === "scheduled") {
     if (!args.scheduledAt) {
@@ -1869,6 +1878,9 @@ export async function armRunScheduleForActor(
     return { ok: false, error: ARM_SCHEDULE_REFUSALS.movedOn };
   }
 
+  const error = scheduleRefusal(args.schedule);
+  if (error) return { ok: false, error };
+
   // BOTH REMAINING QUESTIONS ARE ASKED INSIDE THE CLAIM, AND NOWHERE ELSE
   // (a second convergence round).
   //
@@ -1962,6 +1974,9 @@ export async function updateRunTriggerScheduleForActor(
   if (args.schedule.kind === "immediate") {
     return { ok: false, error: SAVE_SCHEDULE_REFUSALS.immediate };
   }
+
+  const error = scheduleRefusal(args.schedule);
+  if (error) return { ok: false, error };
 
   // The guard above is asked again on the row the setter acts on (cinatra#2788): a release
   // between the snapshot and the write is refused rather than overwritten.

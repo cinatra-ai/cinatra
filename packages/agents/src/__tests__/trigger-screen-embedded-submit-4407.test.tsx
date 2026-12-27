@@ -172,10 +172,10 @@ describe("the embedded renderer submits the cron the shared selectors built (cin
     await waitFor(() => expect(byLabel(container, "Week of month")).not.toBeNull());
     await pick(byLabel(container, "Week of month")!, "3rd");
     await pick(byLabel(container, "Weekday")!, "Fri");
-    await waitFor(() => expect(storedCron(container)).toBe("0 9 15-21 * 5"));
+    await waitFor(() => expect(storedCron(container)).toBe("0 9 * * 5#3"));
     fireEvent.click(screen.getByText("Continue"));
     await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
-    expect(onSubmit.mock.calls[0][0]).toMatchObject({ cronExpression: "0 9 15-21 * 5" });
+    expect(onSubmit.mock.calls[0][0]).toMatchObject({ cronExpression: "0 9 * * 5#3" });
   });
 
   it("a changed month of a yearly schedule is the cron handed to the parent", async () => {
@@ -199,5 +199,17 @@ describe("the embedded renderer submits the cron the shared selectors built (cin
     await waitFor(() => expect(container.textContent).toContain("The parent refused the schedule."));
     expect(vi.mocked(setRunTrigger)).not.toHaveBeenCalled();
     expect(routerState.push).not.toHaveBeenCalled();
+  });
+});
+
+// red-first-pin: weekly form 7453 submits Monday without a pressed day 7453
+describe("weekly form 7453", () => {
+  it("submits Monday without a pressed day 7453", async () => {
+    const onSubmit = vi.fn();
+    renderEmbedded(stated({ frequency: "weekly", weekdays: [] }), onSubmit);
+    fireEvent.click(screen.getByText("Continue"));
+    await waitFor(() => expect(onSubmit.mock.calls[0]?.[0]).toMatchObject({
+      cronExpression: "0 9 * * 1",
+    }));
   });
 });
