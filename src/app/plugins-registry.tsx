@@ -42,16 +42,6 @@ export async function getAPIPluginPage(slug: string): Promise<APIPluginPageCompo
   };
 
   switch (slug) {
-    // /configuration/llm/apify has no standalone route; the canonical Apify
-    // settings UI is the full-page route at /connectors/apify. Without a modal
-    // slug, the dispatcher falls through to notFound() instead of redirecting
-    // to a ?modal=apify query that nothing renders.
-    case "apollo": {
-      const mod = await loadSettingsModule<{ ApolloSettingsPage: APIPluginPageComponent }>(
-        "apollo-connector",
-      );
-      return mod?.ApolloSettingsPage ?? null;
-    }
     case "github":
       // GitHub's settings-page consumes a host-injected `ctx` (ctx.nango,
       // SDK-only decouple). It renders through the GENERIC connector
@@ -60,7 +50,7 @@ export async function getAPIPluginPage(slug: string): Promise<APIPluginPageCompo
       // naming the connector. This legacy /configuration/llm mount redirects there
       // so core no longer statically imports the connector. The redirect target is
       // the manifest-resolved public route URL, not a package import. (Same
-      // pattern as gmail/drupal below.)
+      // pattern as gmail below.)
       return redirectToConnectorSetup("github-connector");
     case "gmail":
       // The Google OAuth client credentials (shared by Gmail + Google Calendar)
@@ -73,14 +63,9 @@ export async function getAPIPluginPage(slug: string): Promise<APIPluginPageCompo
       // to the browser). This legacy /configuration/llm mount rendered the host
       // package's ungated settings form (saveGmailConnectionAction had no authz
       // gate at all); redirecting here retires that lower-privilege reach-around.
-      // (Same pattern as github/drupal.) The target is the manifest-resolved
+      // (Same pattern as github.) The target is the manifest-resolved
       // public route URL, not a package import.
       return redirectToConnectorSetup("google-oauth-connector");
-    case "drupal":
-      // The Drupal connector settings render through the GENERIC connector
-      // dispatch route, which builds the grant-aware host ctx + applies the
-      // connector-policy gate without core naming the connector.
-      return redirectToConnectorSetup("drupal-mcp-connector");
     case "youtube": {
       // YouTube's settings-page consumes a host-injected `ctx` (the
       // host-port mechanism); this legacy /configuration/llm/youtube path
@@ -137,7 +122,7 @@ export async function renderAPIPluginPage(slug: string, props: APIPluginPageProp
     // NOTE: gmail is deliberately NOT a modal slug — it flows through
     // getAPIPluginPage("gmail"), whose `case "gmail"` redirects to the
     // google-oauth-connector dispatch route (the Google OAuth client credentials
-    // are owned there). Same as github/drupal. Listing it
+    // are owned there). Same as github. Listing it
     // here would short-circuit to an inert `?modal=gmail` that nothing renders.
     linkedin: "linkedin",
     openai: "openai",

@@ -211,7 +211,7 @@ describe("where nothing resolves the entry is not drawn as a named work step (it
     expect(
       stepRecordWorkName({
         childRunId: "run-1",
-        packageName: "@cinatra-ai/blog-draft-writer-agent",
+        packageName: "@example/draft-writer-agent",
         packageVersion: "1.0.0",
         status: "completed",
         a2aTaskId: null,

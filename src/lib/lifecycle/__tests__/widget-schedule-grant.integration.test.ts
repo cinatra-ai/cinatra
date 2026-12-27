@@ -39,7 +39,7 @@
  * DB-gated, like every other tier here: self-skips without a real
  * SUPABASE_DB_URL — except in the dedicated lane, which refuses to skip.
  */
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { Client } from "pg";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -93,11 +93,12 @@ import {
   resolveTriggerScheduleProposalCard,
 } from "@/lib/lifecycle/trigger-schedule-proposal-card";
 import { X3052_SCHEMA } from "./widget-schedule-grant.setup";
+import { hasOwnRedisUrl, requireOwnRedisUrl, scheduleCleanup } from "@/lib/test-support/own-redis-url";
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
 
 const DB_URL = process.env.SUPABASE_DB_URL ?? "";
 const HAS_DB = DB_URL !== "" && !isPlaceholderDbUrl(DB_URL);
-const describeDb = HAS_DB ? describe : describe.skip;
+const describeDb = HAS_DB && hasOwnRedisUrl() ? describe : describe.skip;
 
 const IN_DEDICATED_LANE = process.env.CINATRA_WIDGET_SCHEDULE_GRANT_REALDB === "1";
 const ALLOW_SKIP = process.env.X3052_ALLOW_SKIP === "1";
@@ -110,18 +111,28 @@ if (IN_DEDICATED_LANE && !ALLOW_SKIP && !HAS_DB) {
   );
 }
 
-// The tier's OWN schema, from the module that creates and drops it — never from
-// the environment, so the suite and its global setup can never name two
-// different schemas (see the note there).
+if (IN_DEDICATED_LANE && !ALLOW_SKIP) {
+  requireOwnRedisUrl("widget-schedule-grant");
+}
+
+// Global setup already installed the store. A second bootstrap would run
+// migrations against shared public tables during product imports.
+vi.hoisted(() => {
+  if (process.env.CINATRA_X3052_SCHEMA) globalThis.__cinatraPostgresSchemaInitialized = true;
+});
+
 const TEST_SCHEMA = X3052_SCHEMA;
+const fixture = TEST_SCHEMA.replace("cinatra_x3052_", "x3052-");
+const MEMBER_ID = `mem-${fixture}`;
+const publicRows: [string, string][] = [];
 const q = (s: string) => s.replaceAll('"', '""');
 
-const ORG_ID = "org-x3052";
-const PERSON_ID = "usr-x3052";
-const SESSION_ID = "sess-x3052";
+const ORG_ID = `org-${fixture}`;
+const PERSON_ID = `usr-${fixture}`;
+const SESSION_ID = `sess-${fixture}`;
 const TEMPLATE_ID = "tpl-x3052";
 const PACKAGE_NAME = "@cinatra-ai/x3052-agent";
-const FOREIGN_ORG_ID = "org-x3052-other";
+const FOREIGN_ORG_ID = `org-${fixture}-other`;
 const FOREIGN_TEMPLATE_ID = "tpl-x3052-other";
 const FOREIGN_PACKAGE_NAME = "@cinatra-ai/x3052-foreign-agent";
 const SITE_ORIGIN = "https://widget-x3052.example.test";
@@ -397,38 +408,44 @@ describeDb("the widget's stated schedule, from the authorisation to the card", (
       postgresSchema,
       "this suite writes through the shipped stores — it must be pointed at its own throwaway schema",
     ).toBe(TEST_SCHEMA);
+    expect(TEST_SCHEMA).toMatch(/^cinatra_x3052_[a-f0-9]{32}$/);
     admin = new Client({ connectionString: DB_URL });
     await admin.connect();
     await admin.query(
       `INSERT INTO public."user" (id, username, name, email, "emailVerified")
-       VALUES ($1, $2, $3, $4, false) ON CONFLICT (id) DO NOTHING`,
-      [PERSON_ID, "x3052", "x3052", "x3052@example.test"],
+       VALUES ($1, $2, $3, $4, false)`,
+      [PERSON_ID, fixture, fixture, `${fixture}@example.test`],
     );
+    publicRows.unshift(["user", PERSON_ID]);
     await admin.query(
       `INSERT INTO public."organization" (id, slug, name, "createdAt")
-       VALUES ($1, $2, $3, now()) ON CONFLICT (id) DO NOTHING`,
-      [ORG_ID, "x3052", "x3052"],
+       VALUES ($1, $2, $3, now())`,
+      [ORG_ID, fixture, "x3052"],
     );
+    publicRows.unshift(["organization", ORG_ID]);
     // A SECOND, REAL ORGANIZATION — the boundary arm below asks what a name
     // discloses about somebody else's org, so that org has to exist.
     await admin.query(
       `INSERT INTO public."organization" (id, slug, name, "createdAt")
-       VALUES ($1, $2, $3, now()) ON CONFLICT (id) DO NOTHING`,
-      [FOREIGN_ORG_ID, "x3052-other", "x3052-other"],
+       VALUES ($1, $2, $3, now())`,
+      [FOREIGN_ORG_ID, `${fixture}-other`, "x3052-other"],
     );
+    publicRows.unshift(["organization", FOREIGN_ORG_ID]);
     await admin.query(
       `INSERT INTO public."member" (id, "organizationId", "userId", "createdAt", role)
-       VALUES ($1, $2, $3, now(), $4) ON CONFLICT (id) DO NOTHING`,
-      ["mem-x3052", ORG_ID, PERSON_ID, "member"],
+       VALUES ($1, $2, $3, now(), $4)`,
+      [MEMBER_ID, ORG_ID, PERSON_ID, "member"],
     );
+    publicRows.unshift(["member", MEMBER_ID]);
     // THE SIGN-IN ITSELF. The authorisation names it and every later read asks
     // whether it is still there; without a live row the flow refuses, which is
     // the shipped revocation rule working.
     await admin.query(
       `INSERT INTO public."session" (id, "userId", token, "expiresAt", "createdAt", "updatedAt", "activeOrganizationId")
-       VALUES ($1, $2, $3, now() + interval '1 day', now(), now(), $4) ON CONFLICT (id) DO NOTHING`,
+       VALUES ($1, $2, $3, now() + interval '1 day', now(), now(), $4)`,
       [SESSION_ID, PERSON_ID, `tok-${SESSION_ID}`, ORG_ID],
     );
+    publicRows.unshift(["session", SESSION_ID]);
     // The agent the person names. It carries a PACKAGE NAME because that is the
     // only handle a widget conversation ever has for it.
     await admin.query(
@@ -478,14 +495,16 @@ describeDb("the widget's stated schedule, from the authorisation to the card", (
   }, 300_000);
 
   afterAll(async () => {
-    if (!admin) return;
-    await admin.query(`DELETE FROM public."session" WHERE id = $1`, [SESSION_ID]);
-    await admin.query(`DELETE FROM public."member" WHERE id = $1`, ["mem-x3052"]);
-    await admin.query(`DELETE FROM public."user" WHERE id = $1`, [PERSON_ID]);
-    await admin.query(`DELETE FROM public."organization" WHERE id = ANY($1)`, [
-      [ORG_ID, FOREIGN_ORG_ID],
-    ]);
-    await admin.end();
+    const { attempt, finish } = scheduleCleanup();
+    if (admin) {
+      for (const [table, id] of publicRows) {
+        await attempt(`${table} ${id}`, () =>
+          admin.query(`DELETE FROM public."${table}" WHERE id = $1`, [id]),
+        );
+      }
+      await attempt("admin connection", () => admin.end());
+    }
+    finish();
   }, 120_000);
 
   // ---------------------------------------------------------------------------

@@ -172,14 +172,19 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      list is compared with the base. Not held yet: the limits stated in
      `scripts/audit/core-domain-keyed-rule-gate.md`.
    - `scripts/audit/core-declared-value-gate.mjs` (cinatra#7327). It reads
-     model ids and tool prefixes from pinned extensions. It checks whole
+     model ids, skill names and tool prefixes from pinned extensions.
+     For skills it skips names made of letters and digits alone and exact
+     job names from `BACKGROUND_JOB_NAMES`. It checks whole
      strings in core and tool names in the registration inventory. It runs
      as a unit test in the job "Perpetual core invariants (loops, ratchets,
      unit tiers)". The list lives in
      `scripts/audit/core-declared-value-gate.recorded.json`. An unlisted
      item, a changed count or a missing item fails. The base comparison
-     rejects raised counts and new tool entries. A new model id entry
-     needs at least as many matches in the same file at the base.
+     rejects raised counts and new tool entries. A new model id or skill
+     name needs at least as many matches in the same file at the base.
+     Every declaring pack needs a new or moved pin. A skill name must
+     also be absent from the base jobs. The list requires stage 2.
+     A stage 1 base compares only model ids and tool prefixes.
      See `scripts/audit/core-declared-value-gate.md` for pin rules and limits.
    - `scripts/audit/identity-coupling-gate.mjs`, job "Perpetual core
      invariants (loops, ratchets, unit tiers)". It reads public-route
@@ -198,18 +203,23 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      It does not read a head held in a variable, a prefix built from two
      parts, a separator inside the substitution, a fixed part after a
      substitution, or a name assembled by `concat()`, `join()` or `+=`.
-2. **Only connectors talk to outside systems: core names no outside host and
-   depends on no vendor SDK.**
+2. **Connectors own outside hosts, connected systems' paths and vendor SDKs.**
    - `scripts/audit/core-outside-system-gate.mjs`. It reads the dependencies of
      core's package manifests against an allow list, and the fixed outside
-     URLs in network calls in core's code. It runs as a unit test in the job
+     URLs in network calls in core's code. It also checks direct `fetch` calls
+     under `scripts/` (`fixed-outside-host-in-script`), fixed outside addresses
+     in `.sh` files there (`fixed-outside-host-in-shell-script`) and selected install
+     commands by exact text (`install-script-text`). It runs as a unit test in the job
      "Perpetual core invariants (loops, ratchets, unit tiers)"; it has no
      workflow step of its own. List:
      `scripts/audit/core-outside-system-gate.recorded.json`; each entry names
      the issue that removes it, and the list is compared with the base.
-   - Not held yet: the limits stated in
-     `scripts/audit/core-outside-system-gate.md` are not read. No sub-issue of
-     the epic is open for this property.
+   - The `connected-address-path` rule checks untagged templates, `+` chains and
+     `new URL` expressions for paths on `instanceUrl`, `serverUrl` or `siteUrl`.
+     See “Connected system addresses” in
+     [core-outside-system-gate.md](core-outside-system-gate.md).
+   - See [the gate page](core-outside-system-gate.md) for the files, calls,
+     address forms and install commands covered by each rule.
 3. **Every extension point works for an extension core does not know.**
    - `src/lib/__tests__/made-up-extension-border-proof.test.ts`. It installs
      made-up packages of four kinds through the install road and asks, for each
@@ -324,7 +334,7 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      match the change; the Presence-degraded contexts match every path.
      A failed, cancelled, timed-out or missing context fails it. `skippable`
      (all of them) accepts one other conclusion: `skipped`, which their `if:`
-     guard gives when the change needs no runtime jobs.
+     guard gives on every pull request or when the change needs no runtime jobs.
    - The merge road holds a merge on them, not GitHub: the DevOps merge
      waiter merges only on the CI controller's `GREEN`, and the controller
      answers `BLOCKED` for a failed or missing `merge-readiness /
@@ -888,8 +898,9 @@ with the TypeScript compiler API and refuses a new occurrence of:
 3. **Class 3 (`ceilings`)** — growth of a module the core border ledger
    (`scripts/ci/core-extension-border-baseline.json`) records under
    `pack-type-id-in-core`. Each such module carries a ceiling: its count of
-   top-level value declarations (the names of top-level functions, classes and
-   variables, exported or not). The set of ceilings is derived from that
+   top-level value declarations (the names of top-level functions, classes,
+   enums and variables, exported or not; a `declare` or `const enum`
+   declaration is not counted). The set of ceilings is derived from that
    ledger, not listed: every file it records under that rule which is
    application code in scope, not exempt and present. The floor holds exactly
    those keys. A missing key fails at any count (a module that measures 0 needs

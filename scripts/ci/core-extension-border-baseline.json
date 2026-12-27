@@ -26,6 +26,8 @@
     "single-package-declaration-reader",
     "skill-legacy-exception",
     "unbounded-port-member",
+    "unbounded-host-service-member",
+    "unbounded-injected-service-member",
     "vendor-short-name-in-core-job",
     "vendor-short-name-in-core-name",
     "vendor-short-name-decision-in-core",
@@ -52,7 +54,11 @@
     "vendor-connection-key-name-in-core",
     "vendor-name-in-sdk-member",
     "vendor-name-in-host-service-id",
-    "vendor-name-in-package-folder"
+    "vendor-name-in-package-folder",
+    "vendor-named-module-import",
+    "vendor-name-in-stack-file",
+    "vendor-client-in-bundle-externals",
+    "vendor-name-in-docker-and-config-file"
   ],
   "entries": [
     {
@@ -64,16 +70,6 @@
       "rule": "brand-icon-import-in-core",
       "key": "packages/chat/src/chat-messages-view.tsx::SiGooglegemini (@icons-pack/react-simple-icons)",
       "reason": "The chat view imports an LLM provider's mark for the assistant avatar. It stood in core when this rule landed. cinatra#4517 removes it."
-    },
-    {
-      "rule": "brand-icon-import-in-core",
-      "key": "packages/connectors/src/connectors-client.tsx::SiDrupal (@icons-pack/react-simple-icons)",
-      "reason": "The connectors client imports the vendor's mark for a paired brand. It stood in core when this rule landed. cinatra#4517 removes it."
-    },
-    {
-      "rule": "brand-icon-import-in-core",
-      "key": "packages/connectors/src/connectors-client.tsx::SiWordpress (@icons-pack/react-simple-icons)",
-      "reason": "The connectors client imports the vendor's mark for a paired brand. It stood in core when this rule landed. cinatra#4517 removes it."
     },
     {
       "rule": "brand-icon-import-in-core",
@@ -298,11 +294,6 @@
     {
       "rule": "hand-catalog-reader-in-core",
       "key": "src/lib/installed-connectors.server.ts::reads the hand catalog",
-      "reason": "This core module reads the hand catalog of connectors instead of the registry or the manifests. When the catalog goes, its readers go. cinatra#5317 removes it."
-    },
-    {
-      "rule": "hand-catalog-reader-in-core",
-      "key": "src/lib/register-google-oauth-provider.ts::reads the hand catalog",
       "reason": "This core module reads the hand catalog of connectors instead of the registry or the manifests. When the catalog goes, its readers go. cinatra#5317 removes it."
     },
     {
@@ -656,27 +647,9 @@
       "reason": "The one-shot backfill selects the dashboard twin rows by the dashboard pack's type id. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
     },
     {
-      "rule": "pack-identity-outside-product-roots",
-      "key": "next.config.ts::pack-slug-in-core: drupal-mcp-connector (@cinatra-ai/drupal-mcp-connector)",
-      "reason": "A permanent redirect in next.config.ts maps a connector's old short name to its new one. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
-    },
-    {
-      "rule": "pack-identity-outside-product-roots",
-      "key": "next.config.ts::pack-slug-in-core: wordpress-mcp-connector (@cinatra-ai/wordpress-mcp-connector)",
-      "reason": "The build's transpile list in next.config.ts names a connector pack that is resolved from node_modules. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
-    },
-    {
       "rule": "pack-named-core-tool-table",
       "key": "src/lib/blog/mcp/registry.ts::blog_post_update",
       "reason": "Core registers this blog tool as a key of the host-side blog domain tool table under a pack-shaped name. cinatra#4522 removes it with the rest of src/lib/blog. It stood in the table when this rule landed (cinatra#5354)."
-    },
-    {
-      "rule": "pack-shaped-core-domain",
-      "key": "packages/agents/src/campaign-recipients-review-renderer.tsx",
-      "reason": "A host-authored renderer for a pack's review screen. It predates the self-owned-renderer road and is recorded at its current size so the host copy can only shrink as the pack takes its pixels back. cinatra#4852 removes it.",
-      "files": {
-        "packages/agents/src/campaign-recipients-review-renderer.tsx": 669
-      }
     },
     {
       "rule": "pack-shaped-core-domain",
@@ -699,11 +672,6 @@
         "src/lib/blog/store.ts": 1605,
         "src/lib/blog/wordpress.ts": 465
       }
-    },
-    {
-      "rule": "pack-short-name-set-in-core",
-      "key": "packages/agent-ui-protocol/src/renderable-views/content-change-proposal.ts::drupal, wordpress (array literal)",
-      "reason": "standing debt: a closed set of the two site systems; cinatra#4520 removes it."
     },
     {
       "rule": "pack-short-name-set-in-core",
@@ -857,11 +825,6 @@
     },
     {
       "rule": "pack-short-name-set-in-core",
-      "key": "packages/mcp-server/src/delegated-widget-tool-policy.ts::drupal, wordpress (object keys) (occurrence 2)",
-      "reason": "standing debt: a closed set of the two site systems; cinatra#4520 removes it."
-    },
-    {
-      "rule": "pack-short-name-set-in-core",
       "key": "packages/mcp-server/src/delegated-widget-tool-policy.ts::drupal, wordpress (union type)",
       "reason": "standing debt: a closed set of the two site systems; cinatra#4520 removes it."
     },
@@ -982,7 +945,7 @@
     },
     {
       "rule": "pack-short-name-set-in-core",
-      "key": "src/app/plugins-registry.tsx::apollo, drupal, github, gmail, youtube (switch cases)",
+      "key": "src/app/plugins-registry.tsx::github, gmail, youtube (switch cases)",
       "reason": "standing debt: a core screen or loader that names concrete connectors; cinatra#4519 removes it."
     },
     {
@@ -1322,11 +1285,6 @@
     },
     {
       "rule": "pack-slug-in-core",
-      "key": "src/app/configuration/apps/openai-skills/page.tsx::openai-connector (@cinatra-ai/openai-connector)",
-      "reason": "The OpenAI skills page resolves the connector setup link by the connector's unscoped package name. It stood in core when this rule landed. cinatra#4519 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core",
       "key": "src/app/configuration/development/tunnel-tab.tsx::tailscale-connector (@cinatra-ai/tailscale-connector)",
       "reason": "The tunnel tab names the tunnel connector by its unscoped package name. It stood in core when this rule landed. cinatra#4519 removes it."
     },
@@ -1404,16 +1362,6 @@
       "rule": "pack-slug-in-core",
       "key": "src/app/connectors/wordpress/page.tsx::wordpress-mcp-connector (@cinatra-ai/wordpress-mcp-connector)",
       "reason": "The legacy WordPress connector page redirects by the connector's unscoped package name. It stood in core when this rule landed. cinatra#4520 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core",
-      "key": "src/app/plugins-registry.tsx::apollo-connector (@cinatra-ai/apollo-connector)",
-      "reason": "The plugins registry redirects to connector setup pages by the connectors' unscoped package names. It stood in core when this rule landed. cinatra#4519 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core",
-      "key": "src/app/plugins-registry.tsx::drupal-mcp-connector (@cinatra-ai/drupal-mcp-connector)",
-      "reason": "The plugins registry redirects to connector setup pages by the connectors' unscoped package names. It stood in core when this rule landed. cinatra#4519 removes it."
     },
     {
       "rule": "pack-slug-in-core",
@@ -1711,11 +1659,6 @@
       "reason": "Connector readiness keys its probes by the connectors' unscoped package names. It stood in core when this rule landed. cinatra#4518 removes it."
     },
     {
-      "rule": "pack-slug-in-core",
-      "key": "src/lib/register-google-oauth-provider.ts::google-oauth-connector (@cinatra-ai/google-oauth-connector)",
-      "reason": "The Google OAuth provider registration looks up its descriptor by the connector's unscoped package name. It stood in core when this rule landed. cinatra#5319 removes it."
-    },
-    {
       "rule": "pack-slug-in-core-build-text",
       "key": "docker/wayflow/tests/assert_mount_health.py::@cinatra-ai/email-drafting-agent",
       "reason": "A test of the wayflow image (docker/wayflow/tests, which the image's Dockerfile copies in) names a real agent pack as its fixture. It stood in core when this reading landed (cinatra#5360, stage 4). cinatra#4853 removes it, giving the fixture a made-up name."
@@ -1738,16 +1681,6 @@
     {
       "rule": "pack-slug-in-core-build-text",
       "key": "docker/wayflow/tests/test_bridge_output_schema.py::@cinatra-ai/blog-pipeline-agent",
-      "reason": "A test of the wayflow image (docker/wayflow/tests, which the image's Dockerfile copies in) names a real agent pack as its fixture. It stood in core when this reading landed (cinatra#5360, stage 4). cinatra#4853 removes it, giving the fixture a made-up name."
-    },
-    {
-      "rule": "pack-slug-in-core-build-text",
-      "key": "docker/wayflow/tests/test_context_subflow_injection.py::@cinatra-ai/blog-draft-writer-agent",
-      "reason": "A test of the wayflow image (docker/wayflow/tests, which the image's Dockerfile copies in) names a real agent pack as its fixture. It stood in core when this reading landed (cinatra#5360, stage 4). cinatra#4853 removes it, giving the fixture a made-up name."
-    },
-    {
-      "rule": "pack-slug-in-core-build-text",
-      "key": "docker/wayflow/tests/test_context_subflow_injection.py::@cinatra-ai/blog-pipeline-agent",
       "reason": "A test of the wayflow image (docker/wayflow/tests, which the image's Dockerfile copies in) names a real agent pack as its fixture. It stood in core when this reading landed (cinatra#5360, stage 4). cinatra#4853 removes it, giving the fixture a made-up name."
     },
     {
@@ -1794,11 +1727,6 @@
       "rule": "pack-step-kind-in-core",
       "key": "packages/agents/src/register-default-renderers.ts::blog-idea-selection (@cinatra-ai/blog-connector, @cinatra-ai/blog-idea-artifact, @cinatra-ai/blog-idea-authoring-skill, @cinatra-ai/blog-idea-generator-agent, @cinatra-ai/blog-idea-matcher-skill)",
       "reason": "A step-screen kind named after one pack's step that stood in the core kind table when this rule landed. cinatra#3470 removes it: the agent declares its screen with a generic kind and the key leaves the table."
-    },
-    {
-      "rule": "pack-type-id-in-core",
-      "key": "packages/objects/src/integration/register-types.ts::@cinatra-ai/drupal:node",
-      "reason": "retired tombstone: the pack moved its pointer type into its own namespace, and the host keeps the former id registered and read-only, so stored rows of it stay listed and fail closed on writes. cinatra#4523 removes it."
     },
     {
       "rule": "pack-type-id-in-core",
@@ -1851,9 +1779,24 @@
       "reason": "standing debt: provider registration names pack-declared type ids while the host owns the provider wiring. cinatra#4523 removes it."
     },
     {
-      "rule": "single-family-step-kind-in-core",
-      "key": "packages/agents/src/register-default-renderers.ts::campaign-recipients-review",
-      "reason": "A step-screen kind that only the email extension family uses, under a name with no package word. cinatra#4852 removes it: the agent declares its step with a generic kind and the key leaves the table. It stood in the core kind table when this rule landed (cinatra#5364)."
+      "rule": "unbounded-host-service-member",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::HostConnectorConfigService: read < T > ( connectorId : string , fallback : T ) : T",
+      "reason": "The connector configuration service reads a value by a free connector ID string and accepts a fallback of a caller-chosen generic type. It stood in the SDK when this rule landed (cinatra#7329). cinatra#5346 removes it."
+    },
+    {
+      "rule": "unbounded-host-service-member",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::HostConnectorConfigService: write ( connectorId : string , value : unknown ) : void",
+      "reason": "The connector configuration service writes an untyped value under a free connector ID string. It stood in the SDK when this rule landed (cinatra#7329). cinatra#5346 removes it."
+    },
+    {
+      "rule": "unbounded-injected-service-member",
+      "key": "packages/sdk-extensions/src/connector-config.ts::ExtensionConnectorConfigStore: get < T > ( packageId : string , key : string , fallback : T ) : T",
+      "reason": "The connector configuration store that the host wires into the SDK reads under a free key string and accepts a fallback of a caller-chosen generic type. It stood in the SDK when this rule landed (cinatra#7329)."
+    },
+    {
+      "rule": "unbounded-injected-service-member",
+      "key": "packages/sdk-extensions/src/connector-config.ts::ExtensionConnectorConfigStore: set ( packageId : string , key : string , value : unknown ) : void",
+      "reason": "The connector configuration store that the host wires into the SDK writes an untyped value under a free key string. It stood in the SDK when this rule landed (cinatra#7329)."
     },
     {
       "rule": "unbounded-port-member",
@@ -2162,11 +2105,6 @@
     },
     {
       "rule": "vendor-connection-key-name-in-core",
-      "key": "src/app/configuration/apps/gmail::route gmail carries gmail [vendor-short-name-in-core-name]",
-      "reason": "A core settings screen that names one connector. It stood in core when this rule landed (cinatra#7325). cinatra#4519 removes it."
-    },
-    {
-      "rule": "vendor-connection-key-name-in-core",
       "key": "src/app/configuration/llm/[apiSlug]/page.tsx::drupal vs apiSlug (comparison) [vendor-short-name-decision-in-core]",
       "reason": "A core settings screen that names one connector. It stood in core when this rule landed (cinatra#7325). cinatra#4519 removes it."
     },
@@ -2179,11 +2117,6 @@
       "rule": "vendor-connection-key-name-in-core",
       "key": "src/app/connectors/wordpress::route wordpress carries wordpress [vendor-short-name-in-core-name]",
       "reason": "A core route for one site connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
-    },
-    {
-      "rule": "vendor-connection-key-name-in-core",
-      "key": "src/app/plugins-registry.tsx::drupal vs slug (switch case) [vendor-short-name-decision-in-core]",
-      "reason": "The plugin settings registry branches on one connector to load its settings page. It stood in core when this rule landed (cinatra#7325). cinatra#4519 removes it."
     },
     {
       "rule": "vendor-connection-key-name-in-core",
@@ -2746,6 +2679,406 @@
       "reason": "A core package that holds the connection logic of one connector. It stood in core when this rule landed (cinatra#7326). cinatra#4526 removes it."
     },
     {
+      "rule": "vendor-named-module-import",
+      "key": "packages/agents/src/a2a-actions.ts::imports src/lib/nango-system.ts (file nango-system carries nango)",
+      "reason": "Core imports the client of the connection service by its name. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "packages/agents/src/execution.ts::imports src/lib/nango-system.ts (file nango-system carries nango)",
+      "reason": "Core imports the client of the connection service by its name. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "packages/agents/src/preflight-agent-creation.ts::imports src/lib/anthropic-skill-sync-dao.ts (file anthropic-skill-sync-dao carries anthropic)",
+      "reason": "Core imports the skill upload code of one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "packages/agents/src/preflight-agent-creation.ts::imports src/lib/anthropic-skill-sync-service.ts (file anthropic-skill-sync-service carries anthropic)",
+      "reason": "Core imports the skill upload code of one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "packages/agents/src/preflight-agent-creation.ts::imports src/lib/anthropic-skill-upload-governance.ts (file anthropic-skill-upload-governance carries anthropic)",
+      "reason": "Core imports the skill upload code of one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "packages/agents/src/store.ts::imports src/lib/nango-system.ts (file nango-system carries nango)",
+      "reason": "Core imports the client of the connection service by its name. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "packages/agents/src/supplied-install-actions.ts::imports src/lib/anthropic-skill-config-service.ts (file anthropic-skill-config-service carries anthropic)",
+      "reason": "Core imports the skill upload code of one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "packages/google-oauth-connection/src/disconnect.ts::imports src/lib/nango-system.ts (file nango-system carries nango)",
+      "reason": "Core imports the client of the connection service by its name. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "packages/google-oauth-connection/src/index.ts::imports src/lib/nango-system.ts (file nango-system carries nango)",
+      "reason": "Core imports the client of the connection service by its name. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "packages/llm/src/index.ts::imports packages/llm/src/tools/anthropic-custom-skills-client.ts (file anthropic-custom-skills-client carries anthropic)",
+      "reason": "Core imports the skill upload code of one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "packages/llm/src/index.ts::imports packages/llm/src/tools/anthropic-skill-content-hash.ts (file anthropic-skill-content-hash carries anthropic)",
+      "reason": "Core imports the skill upload code of one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "packages/llm/src/index.ts::imports packages/llm/src/tools/anthropic-skill-gc-engine.ts (file anthropic-skill-gc-engine carries anthropic)",
+      "reason": "Core imports the skill upload code of one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "packages/llm/src/index.ts::imports packages/llm/src/tools/anthropic-skill-sync-engine.ts (file anthropic-skill-sync-engine carries anthropic)",
+      "reason": "Core imports the skill upload code of one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "packages/llm/src/index.ts::imports packages/llm/src/tools/anthropic-skill-sync-map-table.ts (file anthropic-skill-sync-map-table carries anthropic)",
+      "reason": "Core imports the skill upload code of one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "packages/llm/src/index.ts::imports packages/llm/src/tools/anthropic-skill-sync-map.ts (file anthropic-skill-sync-map carries anthropic)",
+      "reason": "Core imports the skill upload code of one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "packages/llm/src/index.ts::imports packages/llm/src/tools/anthropic-skill-upload-gate.ts (file anthropic-skill-upload-gate carries anthropic)",
+      "reason": "Core imports the skill upload code of one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "packages/llm/src/tools/skill-delivery.ts::imports packages/llm/src/tools/anthropic-skill-sync-map.ts (file anthropic-skill-sync-map carries anthropic)",
+      "reason": "Core imports the skill upload code of one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "packages/metric-cost-api/src/screens.tsx::imports src/lib/nango-system.ts (file nango-system carries nango)",
+      "reason": "Core imports the client of the connection service by its name. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "packages/sdk-extensions/src/capability-contract-map.ts::imports packages/sdk-extensions/src/nango-system-contract.ts (file nango-system-contract carries nango)",
+      "reason": "An SDK module imports a contract named after one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "packages/sdk-extensions/src/index.ts::imports packages/sdk-extensions/src/google-oauth-connection-contract.ts (file google-oauth-connection-contract carries googleOAuth)",
+      "reason": "An SDK module imports a contract named after one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "packages/sdk-extensions/src/index.ts::imports packages/sdk-extensions/src/nango-system-contract.ts (file nango-system-contract carries nango)",
+      "reason": "An SDK module imports a contract named after one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "packages/sdk-extensions/src/internal.ts::imports packages/sdk-extensions/src/nango-system-contract.ts (file nango-system-contract carries nango)",
+      "reason": "An SDK module imports a contract named after one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "packages/sdk-ui/src/marketplace.ts::imports packages/sdk-ui/src/nango-user-connect-button.tsx (file nango-user-connect-button carries nango)",
+      "reason": "Core imports the client of the connection service by its name. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "packages/skills/src/actions.ts::imports src/lib/anthropic-skill-config-service.ts (file anthropic-skill-config-service carries anthropic)",
+      "reason": "Core imports the skill upload code of one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "packages/skills/src/extension-handler.ts::imports packages/skills/src/github.ts (file github carries github)",
+      "reason": "Core imports its own client of one source host. It stood in core when this rule landed (cinatra#7326). cinatra#5069 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "packages/skills/src/extension-handler.ts::imports src/lib/anthropic-skill-config-service.ts (file anthropic-skill-config-service carries anthropic)",
+      "reason": "Core imports the skill upload code of one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "packages/skills/src/index.ts::imports packages/skills/src/github.ts (file github carries github)",
+      "reason": "Core imports its own client of one source host. It stood in core when this rule landed (cinatra#7326). cinatra#5069 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "packages/skills/src/mcp/handlers.ts::imports packages/skills/src/github.ts (file github carries github)",
+      "reason": "Core imports its own client of one source host. It stood in core when this rule landed (cinatra#7326). cinatra#5069 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "packages/skills/src/mcp/handlers.ts::imports src/lib/anthropic-skill-config-service.ts (file anthropic-skill-config-service carries anthropic)",
+      "reason": "Core imports the skill upload code of one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "packages/skills/src/skills-store.ts::imports packages/skills/src/github.ts (file github carries github)",
+      "reason": "Core imports its own client of one source host. It stood in core when this rule landed (cinatra#7326). cinatra#5069 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "packages/skills/src/storage/git-commit.ts::imports packages/skills/src/github.ts (file github carries github)",
+      "reason": "Core imports its own client of one source host. It stood in core when this rule landed (cinatra#7326). cinatra#5069 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "src/app/api/agents/[agentSlug]/token/route.ts::imports src/lib/wp-drupal-contract.ts (file wp-drupal-contract carries drupal)",
+      "reason": "A standing import of a module named after an outside vendor. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "src/app/campaigns/actions.ts::imports src/lib/nango-system.ts (file nango-system carries nango)",
+      "reason": "A standing import of a module named after an outside vendor. It stood in core when this rule landed (cinatra#7326). cinatra#5067 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "src/app/campaigns/actions.ts::imports src/lib/openai-connection-store.ts (file openai-connection-store carries openai)",
+      "reason": "A standing import of a module named after an outside vendor. It stood in core when this rule landed (cinatra#7326). cinatra#5114 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "src/app/configuration/development/public-base-url-form.tsx::imports src/components/tailscale-logo.tsx (file tailscale-logo carries tailscale)",
+      "reason": "A standing import of a module named after an outside vendor. It stood in core when this rule landed (cinatra#7326). cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "src/app/configuration/llm/apis-page.tsx::imports packages/sdk-ui/src/nango.ts (file nango carries nango)",
+      "reason": "A standing import of a module named after an outside vendor. It stood in core when this rule landed (cinatra#7326). cinatra#5067 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "src/app/configuration/llm/apis-page.tsx::imports src/app/configuration/llm/anthropic-diagnostics-card.tsx (file anthropic-diagnostics-card carries anthropic)",
+      "reason": "A standing import of a module named after an outside vendor. It stood in core when this rule landed (cinatra#7326). cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "src/app/configuration/llm/apis-page.tsx::imports src/lib/nango-system.ts (file nango-system carries nango)",
+      "reason": "A standing import of a module named after an outside vendor. It stood in core when this rule landed (cinatra#7326). cinatra#5067 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "src/app/configuration/llm/apis-page.tsx::imports src/lib/openai-connection-store.ts (file openai-connection-store carries openai)",
+      "reason": "A standing import of a module named after an outside vendor. It stood in core when this rule landed (cinatra#7326). cinatra#5114 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "src/app/configuration/llm/apis-page.tsx::imports src/lib/openai-partial-save-notice.ts (file openai-partial-save-notice carries openai)",
+      "reason": "A standing import of a module named after an outside vendor. It stood in core when this rule landed (cinatra#7326). cinatra#5114 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "src/app/configuration/llm/diagnostics-actions.ts::imports src/app/configuration/llm/anthropic-diagnostics-contract.ts (file anthropic-diagnostics-contract carries anthropic)",
+      "reason": "A standing import of a module named after an outside vendor. It stood in core when this rule landed (cinatra#7326). cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "src/app/configuration/llm/diagnostics-actions.ts::imports src/lib/anthropic-skill-probe-service.ts (file anthropic-skill-probe-service carries anthropic)",
+      "reason": "A standing import of a module named after an outside vendor. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "src/app/configuration/skills/page.tsx::imports packages/sdk-ui/src/nango.ts (file nango carries nango)",
+      "reason": "A standing import of a module named after an outside vendor. It stood in core when this rule landed (cinatra#7326). cinatra#5067 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "src/app/configuration/skills/page.tsx::imports src/app/configuration/skills/save-skills-github-pat-form.tsx (file save-skills-github-pat-form carries github)",
+      "reason": "A standing import of a module named after an outside vendor. It stood in core when this rule landed (cinatra#7326). cinatra#5069 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "src/app/configuration/skills/page.tsx::imports src/lib/nango-system.ts (file nango-system carries nango)",
+      "reason": "A standing import of a module named after an outside vendor. It stood in core when this rule landed (cinatra#7326). cinatra#5067 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "src/app/setup/model/actions.ts::imports src/lib/anthropic-setup-consent-store.ts (file anthropic-setup-consent-store carries anthropic)",
+      "reason": "A standing import of a module named after an outside vendor. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "src/app/setup/model/actions.ts::imports src/lib/nango-system.ts (file nango-system carries nango)",
+      "reason": "A standing import of a module named after an outside vendor. It stood in core when this rule landed (cinatra#7326). cinatra#5067 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "src/app/setup/model/page.tsx::imports src/app/setup/model/anthropic-provider-step.tsx (file anthropic-provider-step carries anthropic)",
+      "reason": "A standing import of a module named after an outside vendor. It stood in core when this rule landed (cinatra#7326). cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "src/app/setup/model/page.tsx::imports src/app/setup/model/openai-provider-step.tsx (file openai-provider-step carries openai)",
+      "reason": "A standing import of a module named after an outside vendor. It stood in core when this rule landed (cinatra#7326). cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "src/app/setup/setup-flash.ts::imports src/lib/openai-partial-save-notice.ts (file openai-partial-save-notice carries openai)",
+      "reason": "A standing import of a module named after an outside vendor. It stood in core when this rule landed (cinatra#7326). cinatra#5114 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "src/components/connector-brand-icons.tsx::imports src/components/tailscale-logo.tsx (file tailscale-logo carries tailscale)",
+      "reason": "Core imports the logo of one connector. It stood in core when this rule landed (cinatra#7326). cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "src/instrumentation.node.ts::imports src/lib/register-google-oauth-provider.ts (file register-google-oauth-provider carries googleOAuth)",
+      "reason": "Core imports the connection logic of the Google OAuth connector. It stood in core when this rule landed (cinatra#7326). cinatra#4526 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "src/lib/a2a-dev-auto-connect.ts::imports src/lib/nango-system.ts (file nango-system carries nango)",
+      "reason": "Core imports the client of the connection service by its name. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "src/lib/blog/generation.ts::imports src/lib/blog/wordpress.ts (file wordpress carries wordpress)",
+      "reason": "Core's blog domain imports the publishing to one blog system. It stood in core when this rule landed (cinatra#7326). cinatra#4863 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "src/lib/boot/phases/provider-connection-bootstrap.ts::imports src/lib/openai-connection-store.ts (file openai-connection-store carries openai)",
+      "reason": "Core imports the connection store of one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5114 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "src/lib/boot/phases/system-loops.ts::imports src/lib/register-anthropic-skill-reconcile-runtime.ts (file register-anthropic-skill-reconcile-runtime carries anthropic)",
+      "reason": "Core imports the skill upload code of one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "src/lib/boot/phases/system-services.ts::imports src/lib/anthropic-skill-sync-service.ts (file anthropic-skill-sync-service carries anthropic)",
+      "reason": "Core imports the skill upload code of one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "src/lib/connection-credential-resolver.ts::imports src/lib/nango-system.ts (file nango-system carries nango)",
+      "reason": "Core imports the client of the connection service by its name. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "src/lib/connection-identity-seam.ts::imports src/lib/nango-system.ts (file nango-system carries nango)",
+      "reason": "Core imports the client of the connection service by its name. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "src/lib/connection-use-gate.ts::imports src/lib/nango-system.ts (file nango-system carries nango)",
+      "reason": "Core imports the client of the connection service by its name. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "src/lib/connector-readiness.server.ts::imports packages/google-oauth-connection/src/index.ts (package folder google-oauth-connection carries googleOAuth)",
+      "reason": "Core imports the connection logic of the Google OAuth connector. It stood in core when this rule landed (cinatra#7326). cinatra#4526 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "src/lib/connector-readiness.server.ts::imports src/lib/nango-system.ts (file nango-system carries nango)",
+      "reason": "Core imports the client of the connection service by its name. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "src/lib/dev-instance-provisioning/provision-provider-connection.ts::imports src/lib/anthropic-setup-consent-store.ts (file anthropic-setup-consent-store carries anthropic)",
+      "reason": "Core imports the skill upload code of one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "src/lib/drupal-mcp-connection.ts::imports src/lib/nango-system.ts (file nango-system carries nango)",
+      "reason": "Core imports the client of the connection service by its name. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "src/lib/extension-host-context.ts::imports src/lib/nango-system.ts (file nango-system carries nango)",
+      "reason": "Core imports the client of the connection service by its name. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "src/lib/external-mcp-registry.ts::imports src/lib/nango-system.ts (file nango-system carries nango)",
+      "reason": "Core imports the client of the connection service by its name. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "src/lib/register-a2a-connection-provider.ts::imports src/lib/nango-system.ts (file nango-system carries nango)",
+      "reason": "Core imports the client of the connection service by its name. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "src/lib/register-google-oauth-provider.ts::imports src/lib/nango-system.ts (file nango-system carries nango)",
+      "reason": "Core imports the client of the connection service by its name. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "src/lib/register-host-connector-services.ts::imports packages/google-oauth-connection/src/index.ts (package folder google-oauth-connection carries googleOAuth)",
+      "reason": "Core imports the connection logic of the Google OAuth connector. It stood in core when this rule landed (cinatra#7326). cinatra#4526 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "src/lib/register-host-connector-services.ts::imports src/lib/anthropic-skill-config-service.ts (file anthropic-skill-config-service carries anthropic)",
+      "reason": "Core imports the skill upload code of one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "src/lib/register-host-connector-services.ts::imports src/lib/drupal-mcp-connection.ts (file drupal-mcp-connection carries drupal)",
+      "reason": "Core imports a module written for one site system. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "src/lib/register-host-connector-services.ts::imports src/lib/nango-system.ts (file nango-system carries nango)",
+      "reason": "Core imports the client of the connection service by its name. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "src/lib/register-host-connector-services.ts::imports src/lib/openai-connection-store.ts (file openai-connection-store carries openai)",
+      "reason": "Core imports the connection store of one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5114 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "src/lib/register-host-connector-services.ts::imports src/lib/wordpress-mcp-connection.ts (file wordpress-mcp-connection carries wordpress)",
+      "reason": "Core imports a module written for one site system. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "src/lib/registry-credentials.ts::imports src/lib/nango-system.ts (file nango-system carries nango)",
+      "reason": "Core imports the client of the connection service by its name. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "src/lib/setup-readiness-ports.ts::imports src/lib/anthropic-skill-probe-service.ts (file anthropic-skill-probe-service carries anthropic)",
+      "reason": "Core imports the skill upload code of one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "src/lib/setup-readiness-ports.ts::imports src/lib/anthropic-skill-sync-dao.ts (file anthropic-skill-sync-dao carries anthropic)",
+      "reason": "Core imports the skill upload code of one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "src/lib/setup-readiness-ports.ts::imports src/lib/anthropic-skill-sync-service.ts (file anthropic-skill-sync-service carries anthropic)",
+      "reason": "Core imports the skill upload code of one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "src/lib/setup-readiness-saga.ts::imports src/lib/anthropic-skill-sync-service.ts (file anthropic-skill-sync-service carries anthropic)",
+      "reason": "Core imports the skill upload code of one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-named-module-import",
+      "key": "src/lib/setup-wizard.ts::imports src/lib/nango-system.ts (file nango-system carries nango)",
+      "reason": "Core imports the client of the connection service by its name. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
+    },
+    {
       "rule": "vendor-name-in-sdk-member",
       "key": "packages/sdk-extensions/src/crm-connector-contract.ts::member CrmAccount.apolloOrganizationId carries apollo",
       "reason": "A member of an SDK type named after one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
@@ -2956,6 +3289,96 @@
       "reason": "A member of an SDK user interface type named after the connection service. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
     },
     {
+      "rule": "vendor-name-in-stack-file",
+      "key": "docker-compose.dev.yml::entry services.nango-db carries nango",
+      "reason": "The development port mapping for the connection database. It stood in core when this rule landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-stack-file",
+      "key": "docker-compose.yml::entry services.a2a-peer-adk-reimbursement carries gemini",
+      "reason": "The reimbursement peer's provider environment key. It stood in core when this rule landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-stack-file",
+      "key": "docker-compose.yml::entry services.drupal carries drupal",
+      "reason": "The Drupal site service. It stood in core when this rule landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-stack-file",
+      "key": "docker-compose.yml::entry services.drupal-db carries drupal",
+      "reason": "The Drupal database service. It stood in core when this rule landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-stack-file",
+      "key": "docker-compose.yml::entry services.graphiti carries anthropic",
+      "reason": "The knowledge graph service's Anthropic environment key. It stood in core when this rule landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-stack-file",
+      "key": "docker-compose.yml::entry services.graphiti carries openai",
+      "reason": "The knowledge graph service's OpenAI environment keys. It stood in core when this rule landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-stack-file",
+      "key": "docker-compose.yml::entry services.nango-db carries nango",
+      "reason": "The connection database service. It stood in core when this rule landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-stack-file",
+      "key": "docker-compose.yml::entry services.nango-server carries nango",
+      "reason": "The connection server. It stood in core when this rule landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-stack-file",
+      "key": "docker-compose.yml::entry services.wayflow carries drupal",
+      "reason": "The Drupal profile of the workflow service. It stood in core when this rule landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-stack-file",
+      "key": "docker-compose.yml::entry services.wayflow carries wordpress",
+      "reason": "The WordPress profile of the workflow service. It stood in core when this rule landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-stack-file",
+      "key": "docker-compose.yml::entry services.wordpress carries wordpress",
+      "reason": "The WordPress site service. It stood in core when this rule landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-stack-file",
+      "key": "docker-compose.yml::entry services.wordpress-db carries wordpress",
+      "reason": "The WordPress database service. It stood in core when this rule landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-stack-file",
+      "key": "docker-compose.yml::entry volumes.cinatra-drupal carries drupal",
+      "reason": "The Drupal site files volume. It stood in core when this rule landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-stack-file",
+      "key": "docker-compose.yml::entry volumes.cinatra-drupal-db carries drupal",
+      "reason": "The Drupal database volume. It stood in core when this rule landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-stack-file",
+      "key": "docker-compose.yml::entry volumes.cinatra-wordpress carries wordpress",
+      "reason": "The WordPress content volume. It stood in core when this rule landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-stack-file",
+      "key": "docker-compose.yml::entry volumes.cinatra-wordpress-db carries wordpress",
+      "reason": "The WordPress database volume. It stood in core when this rule landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-stack-file",
+      "key": "docker-compose.yml::entry volumes.nango-postgres carries nango",
+      "reason": "The connection database volume. It stood in core when this rule landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-stack-file",
+      "key": "Dockerfile::text carries nango",
+      "reason": "The build placeholder for the connection service encryption key. It stood in core when this rule landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
       "rule": "vendor-provider-name-in-core",
       "key": "packages/agents/src/preflight-agent-creation.ts::gemini vs providerRaw (comparison) [vendor-short-name-decision-in-core-code]",
       "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
@@ -3049,11 +3472,6 @@
       "rule": "vendor-short-name-decision-in-core",
       "key": "src/app/configuration/mcp/llm-access/test/route.ts::anthropic vs provider (comparison)",
       "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
-    },
-    {
-      "rule": "vendor-short-name-decision-in-core",
-      "key": "src/app/plugins-registry.tsx::apollo vs slug (switch case)",
-      "reason": "The plugin settings registry branches on one connector by its short name to load its settings page. cinatra#4519 removes it."
     },
     {
       "rule": "vendor-short-name-decision-in-core",
@@ -3248,16 +3666,6 @@
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "packages/agents/src/agent-error-display.ts::export isOpenAiKeyError carries openai",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5114 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "packages/agents/src/index.ts::export DEFAULT_OPENAI_MODEL_ID carries openai",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5114 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "packages/agents/src/llm-provider-policy.ts::export DEFAULT_OPENAI_MODEL_ID carries openai",
       "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5114 removes it."
     },
     {
@@ -4977,41 +5385,6 @@
     },
     {
       "rule": "vendor-short-name-in-core-export",
-      "key": "src/lib/repository-supplied-install.ts::export GitHubSuppliedInstallInput carries github",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5069 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "src/lib/repository-supplied-install.ts::export GitHubSuppliedInstallPin carries github",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5069 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "src/lib/repository-supplied-install.ts::export GitHubSuppliedInstallResult carries github",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5069 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "src/lib/repository-supplied-install.ts::export GitHubSuppliedPackagePreview carries github",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5069 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "src/lib/repository-supplied-install.ts::export GitHubTreeClient carries github",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5069 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "src/lib/repository-supplied-install.ts::export installGitHubSuppliedPackage carries github",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5069 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "src/lib/repository-supplied-install.ts::export previewGitHubSuppliedPackage carries github",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5069 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/setup-readiness-ports.ts::export readSyncedAnthropicSkillTargets carries anthropic",
       "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5117 removes it."
     },
@@ -5157,16 +5530,6 @@
     },
     {
       "rule": "vendor-short-name-in-core-name",
-      "key": "src/app/configuration/apps/openai-skills::route openai-skills carries openai",
-      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: a core page or component named after one vendor connector. cinatra#4519 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-name",
-      "key": "src/app/configuration/apps/openai::route openai carries openai",
-      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: a core page or component named after one vendor connector. cinatra#4519 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-name",
       "key": "src/app/configuration/llm/anthropic-diagnostics-card.tsx::file anthropic-diagnostics-card carries anthropic",
       "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: a core page or component named after one vendor connector. cinatra#4519 removes it."
     },
@@ -5304,6 +5667,221 @@
       "rule": "vendor-short-name-type-in-core",
       "key": "packages/metric-contracts/src/events.ts::openai vs provider (identity type)",
       "reason": "A core usage event type fixes the provider the knowledge graph service bills against to one LLM provider's short name. cinatra#5372 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "config/build-config.manifest.json::entry nextTranspilePackages[\"@cinatra-ai/google-oauth-connection\"] carries googleOAuth",
+      "reason": "The build list names the core package that holds the connection logic of one connector. It stood in core when this stage landed (cinatra#7328). cinatra#4526 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "config/build-config.manifest.json::entry tsconfigPaths[\"@cinatra-ai/google-oauth-connection\"] carries googleOAuth",
+      "reason": "The build list names the core package that holds the connection logic of one connector. It stood in core when this stage landed (cinatra#7328). cinatra#4526 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "config/build-config.manifest.json::entry tsconfigPaths[\"@cinatra-ai/google-oauth-connection/disconnect\"] carries googleOAuth",
+      "reason": "The build list names the core package that holds the connection logic of one connector. It stood in core when this stage landed (cinatra#7328). cinatra#4526 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "config/postgres-sync-inventory.json::entry callers[\"src/lib/anthropic-setup-consent-store.ts\"] carries anthropic",
+      "reason": "The read record names core files of one provider's setup and skill sync. It stood in core when this stage landed (cinatra#7328). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "config/postgres-sync-inventory.json::entry callers[\"src/lib/anthropic-skill-reconcile-service.ts\"] carries anthropic",
+      "reason": "The read record names core files of one provider's setup and skill sync. It stood in core when this stage landed (cinatra#7328). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "config/skills-catalog-read-inventory.json::entry sites[\"src/lib/anthropic-skill-sync-service.ts\"] carries anthropic",
+      "reason": "The read record names core files of one provider's setup and skill sync. It stood in core when this stage landed (cinatra#7328). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "config/upgrade/upgrade-matrix.json::entry caseExceptions[nango-15-to-17] carries nango",
+      "reason": "The upgrade exception for the connection database. It stood in core when this rule landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "config/upgrade/upgrade-matrix.json::entry services[drupal-files] carries drupal",
+      "reason": "The upgrade record for the Drupal site files. It stood in core when this rule landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "config/upgrade/upgrade-matrix.json::entry services[drupal-mariadb] carries drupal",
+      "reason": "The upgrade record for the Drupal database. It stood in core when this rule landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "config/upgrade/upgrade-matrix.json::entry services[nango-postgres] carries nango",
+      "reason": "The upgrade record for the Nango database. It stood in core when this rule landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "config/upgrade/upgrade-matrix.json::entry services[wordpress-files] carries wordpress",
+      "reason": "The upgrade record for the WordPress site files. It stood in core when this rule landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "config/upgrade/upgrade-matrix.json::entry services[wordpress-mariadb] carries wordpress",
+      "reason": "The upgrade record for the WordPress database. It stood in core when this rule landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "docker/drupal/Dockerfile::text carries drupal",
+      "reason": "The Drupal image is built from core. It stood in core when this stage landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "docker/drupal/Dockerfile::text carries drupal (occurrence 10)",
+      "reason": "The Drupal image is built from core. It stood in core when this stage landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "docker/drupal/Dockerfile::text carries drupal (occurrence 11)",
+      "reason": "The Drupal image is built from core. It stood in core when this stage landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "docker/drupal/Dockerfile::text carries drupal (occurrence 12)",
+      "reason": "The Drupal image is built from core. It stood in core when this stage landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "docker/drupal/Dockerfile::text carries drupal (occurrence 13)",
+      "reason": "The Drupal image is built from core. It stood in core when this stage landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "docker/drupal/Dockerfile::text carries drupal (occurrence 14)",
+      "reason": "The Drupal image is built from core. It stood in core when this stage landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "docker/drupal/Dockerfile::text carries drupal (occurrence 2)",
+      "reason": "The Drupal image is built from core. It stood in core when this stage landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "docker/drupal/Dockerfile::text carries drupal (occurrence 3)",
+      "reason": "The Drupal image is built from core. It stood in core when this stage landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "docker/drupal/Dockerfile::text carries drupal (occurrence 4)",
+      "reason": "The Drupal image is built from core. It stood in core when this stage landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "docker/drupal/Dockerfile::text carries drupal (occurrence 5)",
+      "reason": "The Drupal image is built from core. It stood in core when this stage landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "docker/drupal/Dockerfile::text carries drupal (occurrence 6)",
+      "reason": "The Drupal image is built from core. It stood in core when this stage landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "docker/drupal/Dockerfile::text carries drupal (occurrence 7)",
+      "reason": "The Drupal image is built from core. It stood in core when this stage landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "docker/drupal/Dockerfile::text carries drupal (occurrence 8)",
+      "reason": "The Drupal image is built from core. It stood in core when this stage landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "docker/drupal/Dockerfile::text carries drupal (occurrence 9)",
+      "reason": "The Drupal image is built from core. It stood in core when this stage landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "docker/graphiti/config.yaml::entry embedder.provider carries openai",
+      "reason": "The knowledge graph service's provider settings. It stood in core when this stage landed (cinatra#7328). cinatra#5372 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "docker/graphiti/config.yaml::entry embedder.providers carries openai",
+      "reason": "The knowledge graph service's provider settings. It stood in core when this stage landed (cinatra#7328). cinatra#5372 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "docker/graphiti/config.yaml::entry llm.provider carries openai",
+      "reason": "The knowledge graph service's provider settings. It stood in core when this stage landed (cinatra#7328). cinatra#5372 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "docker/graphiti/config.yaml::entry llm.providers carries anthropic",
+      "reason": "The knowledge graph service's provider settings. It stood in core when this stage landed (cinatra#7328). cinatra#5372 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "docker/graphiti/config.yaml::entry llm.providers carries openai",
+      "reason": "The knowledge graph service's provider settings. It stood in core when this stage landed (cinatra#7328). cinatra#5372 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "docker/graphiti/Dockerfile::text carries github",
+      "reason": "Source download address, no vendor logic. It stood in core when this stage landed (cinatra#7328). cinatra#5372 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "docker/graphiti/Dockerfile::text carries github (occurrence 2)",
+      "reason": "Source download address, no vendor logic. It stood in core when this stage landed (cinatra#7328). cinatra#5372 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "docker/wayflow/compose.clone.template.yml::entry services.tailscale carries tailscale",
+      "reason": "The development stack template of the agent runtime. It stood in core when this stage landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "docker/wayflow/compose.clone.template.yml::entry services.wayflow carries openai",
+      "reason": "The development stack template of the agent runtime. It stood in core when this stage landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "docker/wordpress/Dockerfile::text carries github",
+      "reason": "The WordPress image is built from core. It stood in core when this stage landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "docker/wordpress/Dockerfile::text carries github (occurrence 2)",
+      "reason": "The WordPress image is built from core. It stood in core when this stage landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "docker/wordpress/Dockerfile::text carries wordpress",
+      "reason": "The WordPress image is built from core. It stood in core when this stage landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "docker/wordpress/Dockerfile::text carries wordpress (occurrence 2)",
+      "reason": "The WordPress image is built from core. It stood in core when this stage landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "docker/wordpress/Dockerfile::text carries wordpress (occurrence 3)",
+      "reason": "The WordPress image is built from core. It stood in core when this stage landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "docker/wordpress/Dockerfile::text carries wordpress (occurrence 4)",
+      "reason": "The WordPress image is built from core. It stood in core when this stage landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "docker/wordpress/Dockerfile::text carries wordpress (occurrence 5)",
+      "reason": "The WordPress image is built from core. It stood in core when this stage landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "docker/wordpress/Dockerfile::text carries wordpress (occurrence 6)",
+      "reason": "The WordPress image is built from core. It stood in core when this stage landed (cinatra#7328). cinatra#5374 removes it."
     }
   ]
 }

@@ -57,6 +57,7 @@
 import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { OrgWriteAuthority } from "@cinatra-ai/org-write-kernel";
 import { parseVerifiedExecutedRunSource, type VerifiedExecutedRunSource } from "@cinatra-ai/sdk-extensions";
+import { OUTWARD_BELONGS_TO_ARGUMENT } from "@cinatra-ai/mcp-server/capability-plan";
 
 import {
   RunStepToolPolicyRefusal,
@@ -73,9 +74,10 @@ import {
 } from "./schema";
 import { CURRENT_ATTEMPT, decodeStoredPublishDecision, publishDecisionItemsShown, publishRowItemsShown, type PublishDecisionRow } from "./publish-decision-store";
 import { cardItemsAdmittedByEarlierReviews } from "./declared-review-pause";
+import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { isHostPassthroughUrl } from "./artifact-binding";
-import { findOptionalDeclarationOnPath, findPublishingAncestor, forEachRunStep } from "./validate-oas-runtime-invariants";
+import { findOptionalDeclarationOnPath, findPublishingAncestor, forEachRunStep, readStepDataEdges } from "./validate-oas-runtime-invariants";
 import { db } from "./db";
 import { PUBLISH_LIST_ROW_ITEMS_MAX, drawnPublishText, isDrawnPublishRecord, publishDecisionCardRows, publishRowKind,
   type PublishListRowDeclaration, type PublishRowDeclaration } from "./publish-decision-card";
@@ -510,7 +512,7 @@ export async function consumeRunActionDecision(input: ConsumeRunActionDecisionIn
 // The values a bound outward call takes from the released decision (cinatra#4860).
 //
 // A tool that declares `outward.bind` takes from the model only its item and revision; the host fills its other
-// arguments from what the person released. Each bound value is a value the publish card DRAWS to the person: a text
+// arguments from what the person released. Each fromRow value is a value the publish card DRAWS to the person: a text
 // row's value, or one column of a list row taken at the item's position in the artifacts row that holds the item, from
 // a record whose declared `key` field holds that item's artifact id (else refused, `action_bound_record_not_item`). A
 // member of an entry the card does not draw (an artifacts row's entry, a list column the row does not declare) is never
@@ -532,8 +534,9 @@ export type ReadBoundRunActionValuesInput = {
   readonly publishDecisionId: string | undefined;
   /** The call's item and revision. */
   readonly subject: RunActionSubject;
-  /** The tool argument each bound value goes to, and its source. */
+  /** The tool argument each drawn value goes to, and its source. */
   readonly fromRow: Readonly<Record<string, RunActionBoundRowSource>>;
+  readonly belongsTo?: { readonly input: string };
 };
 
 /** cinatra#5649: how the host fills the call. `contentFromRevision`: the text the call sends is read from the item's
@@ -615,15 +618,34 @@ function drawnValue(raw: unknown): string {
  *     item's position is past the records the card draws;
  *   - `action_bound_record_not_item`: the list source names no `key`, or the record at the item's position has no own
  *     value at `key` equal to the item's artifact id (missing, not a string, blank or another item's id);
- *   - `action_bound_value_not_text`: the value is not one the card draws as text (an object, a list).
+ *   - `action_bound_value_not_text`: the card cannot draw the value as text, or a present reference is not a string.
  */
 export function boundRunActionRowValues(decision: Pick<PublishDecisionRow, "declaredRows" | "surfacedValues">,
-  subject: RunActionSubject, fromRow: Readonly<Record<string, RunActionBoundRowSource>>): Readonly<Record<string, string>> {
+  subject: RunActionSubject, fromRow: Readonly<Record<string, RunActionBoundRowSource>>,
+  belongsTo?: ReadBoundRunActionValuesInput["belongsTo"]): Readonly<Record<string, string>> {
   const rows = Array.isArray(decision.declaredRows) ? decision.declaredRows : [];
   const surfaced = decision.surfacedValues;
   const item = locateBoundItem(rows, surfaced, subject);
+  const sources = readBoundSources(fromRow);
   const values: Record<string, string> = Object.create(null);
-  for (const [argumentName, source] of readBoundSources(fromRow)) {
+  // The card omits this reference. The run stored it with the decision when it stopped, before the person decided.
+  if (belongsTo !== undefined) {
+    if (!belongsTo || typeof belongsTo !== "object" || Object.hasOwn(fromRow, OUTWARD_BELONGS_TO_ARGUMENT)) {
+      return refuse("action_decision_input_invalid");
+    }
+    const proto = Object.getPrototypeOf(belongsTo);
+    const input = Object.getOwnPropertyDescriptor(belongsTo, "input");
+    if ((proto !== null && proto !== Object.prototype) || Reflect.ownKeys(belongsTo).length !== 1 ||
+        !input?.enumerable || !("value" in input) || !fieldValid(input.value)) {
+      return refuse("action_decision_input_invalid");
+    }
+    const raw = ownValue(surfaced, input.value);
+    if (raw !== undefined && raw !== null) {
+      if (typeof raw !== "string") return refuse("action_bound_value_not_text");
+      if (raw.trim()) values[OUTWARD_BELONGS_TO_ARGUMENT] = raw;
+    }
+  }
+  for (const [argumentName, source] of sources) {
     const over = rows.filter((row) => row.input === source.input);
     if (over.length === 0) refuse("action_bound_source_missing");
     if (over.length > 1) refuse("action_bound_source_ambiguous");
@@ -687,7 +709,11 @@ export async function readBoundRunActionValues(input: ReadBoundRunActionValuesIn
       const fromRevision = options?.contentFromRevision === true;
       await assertBoundItemDrawn(tx, { orgId, runId, decision, subject, runGeneration, fromRevision });
       if (!fromRevision) assertNotReleasedOnEarlierReviews(decision);
-      return boundRunActionRowValues(decision, subject, fromRow);
+      const source = Object.getOwnPropertyDescriptor(input, OUTWARD_BELONGS_TO_ARGUMENT);
+      if (source && (!source.enumerable || !("value" in source) || source.value === undefined)) {
+        return refuse("action_decision_input_invalid");
+      }
+      return boundRunActionRowValues(decision, subject, fromRow, source?.value);
     });
   } catch (err) {
     if (err instanceof RunStepToolPolicyRefusal) throw err;
@@ -849,6 +875,58 @@ export async function readReviewedStepArguments(input: { orgId: string; runId: s
     if (err instanceof RunStepToolPolicyRefusal) throw err;
     throw new RunStepToolPolicyRefusal("action_person_decision_unavailable");
   }
+}
+
+// ---------------------------------------------------------------------------
+// What a model step answered for the step that files it (cinatra#6472).
+//
+// The model bridge records, for the step it proved, a digest of each output that the bound flow hands to a step filing a
+// drafted agent's proposal. Which outputs those are is read from the flow the run is bound to, never from the request.
+// ---------------------------------------------------------------------------
+
+/** The tool whose call files a model step's answer under the run's owner. */
+const FILED_ANSWER_TOOL = "agent_creation_request_propose";
+
+/** A digest of an answer's value. JSON is compared as a value: the flow service hands an object on as its JSON text. */
+function answerDigest(value: unknown): string {
+  let read: unknown = value;
+  if (typeof value === "string") {
+    try { read = JSON.parse(value); } catch { read = value; }
+    if (read === null || typeof read !== "object") read = value;
+  }
+  const sorted = (v: unknown): unknown => Array.isArray(v) ? v.map(sorted)
+    : isRecord(v) ? Object.fromEntries(Object.keys(v).sort().map((key) => [key, sorted(v[key])])) : v;
+  return createHash("sha256").update(`${typeof read}\n${JSON.stringify(sorted(read))}`, "utf8").digest("hex");
+}
+
+/**
+ * The outputs of the step with the id `stepId` that the flow hands to a filing step. Read is a written data edge
+ * between two steps of the same flow, at any depth. An answer that gets there through another step, through a nested
+ * flow's inputs or outputs, or in a flow without written data edges leaves no record. The filing then finds none and
+ * is refused.
+ */
+export function filedAnswerOutputs(source: string, stepId: string): string[] {
+  let flow: unknown;
+  try { flow = JSON.parse(source); } catch { return []; }
+  if (!stepId) return [];
+  const names = new Set<string>();
+  for (const { source: from, output, destination: to } of readStepDataEdges(flow)) {
+    if (from.id === stepId && to.component_type === "ApiNode" && isHostPassthroughUrl(to.url) &&
+      isRecord(to.data) && to.data.tool === FILED_ANSWER_TOOL) names.add(output);
+  }
+  return [...names];
+}
+
+/** Record what the model bridge answers the proven step in the record its invocation opened. `answer` is what the
+ * bridge returned, read back from its response text. */
+export async function rememberFiledAnswer(input: { source: string; contextId: string; executionAttemptId: string; stepId: string;
+  invocation: string; answer: unknown }): Promise<void> {
+  const outputs = filedAnswerOutputs(input.source, input.stepId);
+  const { rememberModelStepAnswer } = await import("@cinatra-ai/a2a");
+  await rememberModelStepAnswer(input.contextId, input.executionAttemptId, input.stepId, input.invocation, Object.fromEntries(outputs.flatMap((name) => {
+    const value = isRecord(input.answer) ? ownValue(input.answer, name) : undefined;
+    return value === undefined ? [] : [[name, answerDigest(value)]];
+  })));
 }
 
 /**

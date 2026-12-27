@@ -2,7 +2,7 @@
 // Each fixture pins its own local git checkout. Only the test of record reads the repository.
 
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -26,6 +26,12 @@ vi.mock("node:fs", async (importOriginal) => {
 const load = () => import("../core-declared-value-gate.mjs");
 const LIST = "scripts/audit/core-declared-value-gate.recorded.json";
 const GATE = "scripts/audit/core-declared-value-gate.mjs";
+const JOBS = "src/lib/background-jobs-names.ts";
+const SKILL = "example-page-writing";
+const jobs = (name = "example-job", schedule = "example-daily") => `
+const group = { run: "${name}" };
+export const BACKGROUND_JOB_NAMES = { ...group };
+export const EXAMPLE_LOOP_JOB_ID = "${schedule}";`;
 const FILE = "src/example.ts";
 const PACK = "@example-org/example-pack";
 const MODEL = "example-model-2";
@@ -34,11 +40,12 @@ const TOOL = "examplemail_send";
 const code = (...values) => `const values = ${JSON.stringify(values)};\n`;
 const row = (primitiveName, road = "mcp") => ({ primitiveName, file: FILE, road });
 const entry = (count = 1, value = MODEL, kind = "model id") => ({ kind, file: FILE, value, count, issue: "cinatra#1" });
-const list = (entries) => ({ note: "fixture", entries });
+const list = (entries) => ({ stage: 2, note: "fixture", entries });
 const text = (result) => result.lines.join("\n");
 const unrelated = { mcpPrimitivePrefixes: ["exampleother_"] };
 const manifest = {
   kind: "connector",
+  capabilities: { write: SKILL },
   llmProvider: { models: { default: MODEL, allowed: [MODEL, "example-model-3"] } },
   mcpPrimitivePrefixes: ["examplemail_"],
 };
@@ -64,7 +71,9 @@ function git(cwd, ...args) {
 const REQUIRED = "cinatra-required-extensions.lock.json";
 const DEV = "cinatra-dev-extensions.lock.json";
 
-function pack(name, cinatra, moved, folder, previous = {}) {
+const CONFIG = "cinatra/config.json";
+
+function pack(name, cinatra, moved, folder, previous = {}, linked = false, config, previousConfig) {
   const dir = mkdtempSync(join(tmpdir(), "example-pack-"));
   cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
   git(dir, "init", "-q");
@@ -74,27 +83,38 @@ function pack(name, cinatra, moved, folder, previous = {}) {
     git(dir, "commit", "-qm", message);
     return { packageName: name, resolvedSha: git(dir, "rev-parse", "HEAD") };
   };
+  if (previousConfig !== undefined) write(dir, CONFIG, previousConfig);
   const before = moved ? pin(previous, "previous declarations") : undefined;
-  if (folder) write(dir, `skills/${folder}/SKILL.md`, "# Example");
+  if (config !== undefined) write(dir, CONFIG, config);
+  if (linked) {
+    if (linked === "chain") {
+      write(dir, "target.md", "# Example");
+      symlinkSync("target.md", join(dir, "example.md"));
+    } else if (linked === "file") write(dir, "example.md", "# Example");
+    mkdirSync(join(dir, "skills", folder), { recursive: true });
+    symlinkSync("../../example.md", join(dir, "skills", folder, "SKILL.md"));
+  } else if (folder) write(dir, `skills/${folder}/SKILL.md`, "# Example");
   return { dir, before, after: pin(cinatra, "declare values") };
 }
 
 async function check({
   source = code(), entries = [], rows = [row("example_lookup")], cinatra = manifest,
-  folder, missing, base, main, dirty = false, files = {},
+  folder, linked, missing, base, main, dirty = false, files = {},
   change = "moved", previous, secondPack, missingLock, unreadable,
+  config, previousConfig, workingConfig, development = false,
 } = {}) {
   const g = await load();
-  const primary = pack(PACK, cinatra, base && change === "moved", folder, previous);
+  const primary = pack(PACK, cinatra, base && change === "moved", folder, previous, linked, config, previousConfig);
   const secondManifest = { same: cinatra, unrelated }[secondPack] ?? manifest;
   const other = secondPack && pack("@example-org/second", secondManifest, secondPack === "moved");
   const locks = (pins, second = other?.after) => ({
-    [REQUIRED]: { packages: [...(missing === "dev" ? [] : pins), ...(other ? [second] : [])] },
-    [DEV]: { packages: missing === "dev" ? pins : [] },
+    [REQUIRED]: { packages: [...(development || missing === "dev" ? [] : pins), ...(other ? [second] : [])] },
+    [DEV]: { packages: development || missing === "dev" ? pins : [] },
   });
   const headPins = change === "removed" ? [] : [primary.after];
-  const head = { [FILE]: source, [LIST]: list(entries), [GATE]: "// fixture", ...files, ...locks(headPins) };
+  const head = { [JOBS]: jobs(), [FILE]: source, [LIST]: list(entries), [GATE]: "// fixture", ...files, ...locks(headPins) };
   let root;
+  if (head[JOBS] === null) delete head[JOBS];
   if (base) {
     const pins = change === "new" ? [] : [primary.before ?? primary.after];
     const before = { ...locks(pins, other?.before), ...base };
@@ -121,7 +141,9 @@ async function check({
     for (const [file, value] of Object.entries(head)) write(root, file, value);
   }
 
+  if (linked === "uncommitted") write(primary.dir, "example.md", "# Example");
   if (dirty) write(primary.dir, "package.json", { name: PACK, cinatra: {} });
+  if (workingConfig !== undefined) write(primary.dir, CONFIG, workingConfig);
   for (const checkout of [!missing && change !== "removed" && primary, other]) {
     if (!checkout) continue;
     const dest = join(root, "extensions", checkout.after.packageName.slice(1));
@@ -131,7 +153,7 @@ async function check({
   write(root, "package.json", { cinatra: { devExtensions: {} } });
   write(root, INVENTORY, { primitives: rows });
   const env = base ? { ...envWithoutBase(), ...PULL_REQUEST_RUN } : envWithoutBase();
-  return { root, ...g.runCheck({ repoRoot: root, env }) };
+  return { root, ...await g.runCheck({ repoRoot: root, env }) };
 }
 
 async function passes(options) {
@@ -194,22 +216,171 @@ describe("product files", () => {
   });
 });
 
-it("ignores skill names in core and rejects them in the recorded list", async () => {
-  const job = "example-batch-job";
-  const folder = "example-page-reading";
-  const capability = "example write";
-  const options = {
-    cinatra: { ...manifest, capabilities: { write: capability, run: job } },
-    folder,
-    source: `const jobName = "${job}";\n${code(capability, folder)}`,
-  };
-  const r = await check(options);
-  expect(r.ok, text(r)).toBe(true);
-  expect(r.counts.items).toBe(0);
+describe("skill names", () => {
+  it.each([false, [SKILL], { write: false }, { write: "" }])("ignores invalid capabilities %j", (capabilities) =>
+    passes({ cinatra: { kind: "connector", capabilities }, source: code(SKILL) }));
 
-  const invalid = await check({ ...options, entries: [entry(1, capability, "skill name")] });
-  expect(invalid.ok).toBe(false);
-  expect(text(invalid)).toContain("is not well formed");
+  it("reads a valid name beside ignored values", () =>
+    refuses({
+      cinatra: { kind: "connector", capabilities: { read: false, send: "", write: SKILL } },
+      source: code(SKILL),
+    }, `skill name :: ${FILE} :: ${SKILL}`));
+
+  it("ignores skills without a kind and refuses them in a stage 1 list", async () => {
+    const folder = "example-page-reading";
+    const capability = "example write";
+    const options = {
+      cinatra: { capabilities: { write: capability, run: "example-batch-job" } },
+      folder, source: code("example-batch-job", capability, folder),
+    };
+    await passes(options);
+    await refuses({ ...options, base: { [LIST]: { entries: [entry(1, capability, "skill name")] } } }, "needs a kind");
+  });
+
+  it.each(["file", "chain"])("reads a linked SKILL.md (%s)", (linked) =>
+    refuses({ folder: SKILL, linked, cinatra: { kind: "connector" }, source: code(SKILL) },
+      `skill name :: ${FILE} :: ${SKILL}`));
+
+  it.each(["missing", "uncommitted"])("ignores a linked SKILL.md with a %s target at the pin", (linked) =>
+    passes({ folder: SKILL, linked, cinatra: { kind: "connector" }, source: code(SKILL) }));
+
+  it("reads capabilities and skill folders at the pin", async () => {
+    const folder = "example-page-reading";
+    const r = await check({ source: code(SKILL, folder), folder, dirty: true });
+    for (const name of [SKILL, folder]) expect(text(r)).toContain(`skill name :: ${FILE} :: ${name}`);
+  });
+
+  it.each([
+    ["Écrire42", false], ["example-job", false], ["example-job-extra", true], ["example-daily", true],
+    ["write-report", true], ["write_report", true], ["write report", true], ["write.report", true],
+  ])("checks %s against the exported jobs", async (name, match) => {
+    const r = await check({ source: code(name), cinatra: { ...manifest, capabilities: { write: name } } });
+    expect(r.counts?.skillNames, text(r)).toBe(Number(match));
+    expect(r.ok, text(r)).toBe(!match);
+    if (match) expect(text(r)).toContain(`skill name :: ${FILE} :: ${name}`);
+  });
+
+  it.each([
+    [null, "cannot load"],
+    [`import "../example.ts";${jobs()}`, "cannot load"],
+    ['throw new Error("broken jobs")', "cannot load"],
+    ['export const OTHER = {}', "BACKGROUND_JOB_NAMES"],
+    ['export const BACKGROUND_JOB_NAMES = { run: 2 }', "needs string values"],
+  ])("refuses a bad job module %s", (source, message) =>
+    refuses({ files: { [JOBS]: source } }, message));
+
+  it.each(["{}", '{ run: "", other: " " }'])("accepts job names %s", (value) =>
+    passes({ files: { [JOBS]: `export const BACKGROUND_JOB_NAMES = ${value};` } }));
+});
+
+describe("assistant personas", () => {
+  const first = "Sort the imaginary shells by their moonlit stripes.";
+  const second = "Mark each purple tide on the paper calendar.";
+  const config = { assistant: { persona: `  ${first}  \r\n\t${second}\n` } };
+  const source = code(first);
+  const key = (line, file = FILE) => `persona :: ${file} :: ${line}`;
+  const report = `${key(first)} at ${FILE}:1 (${PACK})`;
+  const recorded = entry(1, first, "persona");
+
+  it("Required lock", () => refuses({ config, source, cinatra: {} }, report));
+
+  it("Development lock", () => refuses({ config, source, development: true }, report));
+
+  it("Pinned config", async () => {
+    const other = "Keep the silver buckets beside the painted pier.";
+    const r = await check({ config, workingConfig: { assistant: { persona: other } }, source: code(first, other) });
+    expect(text(r)).toContain(report);
+    expect(text(r)).not.toContain(other);
+  });
+
+  it("Whole line", () => refuses({ config, source: code(second) }, key(second)));
+
+  it("Longer literal", () => refuses({ config, source: code(`Note: ${first} Done.`) }, report));
+
+  it("Multiline template", async () => {
+    const r = await check({ config, source: `const x = \`Intro\n${first}\n${second}\`;` });
+    for (const line of [first, second]) expect(text(r)).toContain(key(line));
+  });
+
+  it("JSX text", () => {
+    const file = "src/example.tsx";
+    return refuses({ config, files: { [file]: `const x = <p>  ${first}  </p>;` } }, key(first, file));
+  });
+
+  it("Joined array", async () => {
+    const r = await check({ config, source: `const x = ["${first}", "${second}"].join("\\n");` });
+    for (const line of [first, second]) expect(text(r)).toContain(key(line));
+  });
+
+  it("Line length", async () => {
+    const short = "s".repeat(39);
+    const long = "l".repeat(40);
+    const r = await check({ config: { assistant: { persona: ` ${short} \n${long}` } }, source: code(short, long) });
+    expect(text(r)).not.toContain(key(short));
+    expect(text(r)).toContain(key(long));
+  });
+
+  it("Original text", () => passes({ config, source: code("Draw a tiny lighthouse on the back of the map.") }));
+
+  it("Tests and fixtures", async () => {
+    const files = { "src/x.test.ts": source, "packages/example/fixtures/x.ts": source };
+    opened.clear();
+    const r = await check({ config, files });
+    expect(r.ok, text(r)).toBe(true);
+    for (const file of Object.keys(files)) expect(opened).not.toContain(join(r.root, file));
+  });
+
+  it("Comment", () => passes({ config, source: `// "${first}"` }));
+
+  it("Template with substitutions", () => passes({ config, source: 'const x = `' + first + '${suffix}`;' }));
+
+  it("Line assembled at runtime", () =>
+    passes({ config, source: `const x = "${first.slice(0, 20)}" + "${first.slice(20)}";` }));
+
+  it("Display name", () => passes({ config: { assistant: { displayName: first, persona: second } }, source }));
+
+  it("Missing config", () => passes({ source }));
+
+  it("Missing assistant", () => passes({ config: { persona: first }, source }));
+
+  it("Invalid JSON", () => refuses({ config: "{" }, "cinatra/config.json at the pinned commit is not JSON"));
+
+  it("Invalid assistant", async () => {
+    for (const assistant of [null, [], first]) await refuses({ config: { assistant } }, "assistant must be an object");
+  });
+
+  it("Invalid persona", async () => {
+    for (const persona of [undefined, "", 42]) await refuses({ config: { assistant: { persona } } }, "assistant.persona needs a non-empty string");
+  });
+
+  it("Recorded count", async () => {
+    const options = { config, entries: [recorded] };
+    await passes({ ...options, source: code(`${first} ${first}`) });
+    await refuses({ ...options, source: code(first, first) }, "count 1 -> 2");
+  });
+
+  it("New entry", () => {
+    const skill = entry(1, first, "skill name");
+    return refuses({
+      config, source, entries: [skill, recorded], base: { [LIST]: list([skill]), [FILE]: source },
+      cinatra: { kind: "connector", capabilities: { write: first } },
+    }, `${key(first)} (new)`);
+  });
+
+  it("Dropped entry", async () => {
+    const held = code(`Note: ${first}`);
+    const options = { previousConfig: config, config: {}, base: { [LIST]: list([recorded]), [FILE]: held } };
+    await refuses({ ...options, source: held }, `${key(first)}. The base records this value`);
+    await passes({ ...options, source: held, entries: [recorded] });
+    await passes(options);
+  });
+
+  it("Missing development checkout", async () => {
+    const r = await check({ config, source, missing: "dev" });
+    expect(r.ok, text(r)).toBe(true);
+    expect(r.notRead).toEqual([PACK]);
+    expect(text(r)).toContain(PACK);
+  });
 });
 
 describe("tool prefixes", () => {
@@ -262,6 +433,9 @@ it.each([
 });
 
 describe("reading errors", () => {
+  it.each([undefined, 1, 3])("refuses head stage %s", (stage) =>
+    refuses({ files: { [LIST]: { stage, entries: [] } } }, "is not well formed: stage"));
+
   it("refuses malformed entries", () =>
     refuses({ entries: [entry(0)] }, "positive whole count"));
 
@@ -275,8 +449,89 @@ describe("reading errors", () => {
 });
 
 describe("against the base branch", () => {
-  const floor = (source, entries = []) => ({ [GATE]: "// fixture", [LIST]: list(entries), [FILE]: source });
+  const floor = (source, entries = []) => ({ [JOBS]: jobs(), [GATE]: "// fixture", [LIST]: list(entries), [FILE]: source });
   const head = { source: code(MODEL), entries: [entry()] };
+
+  const skill = entry(1, SKILL, "skill name");
+  const sourceSkill = code(SKILL);
+
+  const builtinJobs = `import "node:path";${jobs()}`;
+  it.each([
+    ["a built-in import at both revisions", builtinJobs, "moved", true, builtinJobs],
+    ["existing string", jobs(), "moved", true],
+    ["new pack", jobs(), "new", true],
+    ["unchanged pin", jobs(), "unchanged", false],
+    ["dropped job", jobs(SKILL), "moved", false],
+    ["job moved to a schedule id", jobs(SKILL), "moved", false, jobs("example-job", SKILL)],
+  ])("checks a new skill entry with %s", async (_, before, change, ok, today = jobs()) => {
+    const base = { ...floor(sourceSkill), [JOBS]: before };
+    const options = { base, source: sourceSkill, entries: [skill], change, files: { [JOBS]: today } };
+    if (ok) await passes(options);
+    else await refuses(options, `skill name :: ${FILE} :: ${SKILL} (new)`);
+  });
+
+  it.each([
+    ["an unchanged skill entry", sourceSkill, [skill], [skill], true],
+    ["an unchanged empty list", code(), [], [], true],
+    ["a new skill entry", sourceSkill, [], [skill], false],
+  ])("handles an unloadable base module with %s", async (_, source, before, entries, ok) => {
+    const base = { ...floor(source, before), [JOBS]: `import "../example.ts";${jobs()}` };
+    const r = await check({ base, source, entries, change: "moved" });
+    expect(r.ok, text(r)).toBe(ok);
+    const key = `skill name :: ${FILE} :: ${SKILL}`;
+    if (!ok) expect(text(r)).toContain(`${key} (new)`);
+    expect(r.lines.filter((line) => line.includes("gives no job names"))).toEqual(ok ? [] : [
+      `[core-declared-value] ${key}: the base's ${JOBS} gives no job names when it is loaded alone. The check reads it only for a new skill entry.`,
+    ]);
+  });
+
+  it("keeps the old match and checks the new one when a skill is renamed", () => {
+    const next = "example-page-editing";
+    const source = code(SKILL, next);
+    return passes({
+      base: floor(source, [skill]), source, previous: manifest,
+      cinatra: { ...manifest, capabilities: { write: next } },
+      entries: [skill, entry(1, next, "skill name")],
+    });
+  });
+
+  it.each([jobs("example-other"), "export const BACKGROUND_JOB_NAMES = {}"])(
+    "allows a job to change or leave when its old name leaves core with it (%s)", (today) =>
+      passes({ base: { ...floor(sourceSkill), [JOBS]: jobs(SKILL) }, files: { [JOBS]: today } }),
+  );
+
+  it("allows a skill entry to leave when core takes the name as a job", async () => {
+    const r = await check({ base: floor(sourceSkill, [skill]), source: sourceSkill, files: { [JOBS]: jobs(SKILL) } });
+    expect(r.ok, text(r)).toBe(true);
+    expect(r.counts.skillNames).toBe(0);
+  });
+
+  it.each([[undefined, false], [1, false], [1, true]])(
+    "introduces skills over stage %s with a new model entry %s", async (stage, model) => {
+      const source = model ? code(SKILL, MODEL) : sourceSkill;
+      const base = { ...floor(source), [LIST]: { stage, entries: [] } };
+      const r = await check({ base, source, entries: model ? [skill, entry()] : [skill], change: "unchanged" });
+      expect(r.ok, text(r)).toBe(!model);
+      expect(text(r)).toContain("introduces skill names");
+      expect(text(r)).not.toContain(`${SKILL} (new)`);
+      if (model) expect(text(r)).toContain(`${MODEL} (new)`);
+    },
+  );
+
+  it.each([[3, []], [1, [skill]]])("refuses an invalid stage %s base list", (stage, entries) =>
+    refuses({ base: { [LIST]: { stage, entries } } }, stage === 1 ? "needs a kind" : "stage must be"));
+
+  it("keeps main's skill entry when the branch left its stage 2 list alone", () =>
+    passes({
+      base: floor(sourceSkill), main: { [LIST]: list([skill]) },
+      source: sourceSkill, cinatra: unrelated, change: "unchanged",
+    }));
+
+  it("checks a changed list against main after main adopts stage 2", () =>
+    refuses({
+      base: { ...floor(sourceSkill), [LIST]: { entries: [] } }, main: { [LIST]: list([skill]) },
+      source: sourceSkill, cinatra: unrelated, change: "unchanged",
+    }, `skill name :: ${FILE} :: ${SKILL}. The base records this value`));
 
   it("refuses a new entry in a new file", () =>
     refuses({ base: { [LIST]: list([]) }, ...head }, `${MODEL} (new)`));
@@ -287,6 +542,8 @@ describe("against the base branch", () => {
   });
 
   it.each([
+    ["skill pack", skill, { change: "removed", secondPack: "unrelated" }],
+    ["skill declaration", skill, { previous: manifest, cinatra: unrelated }],
     ["model declaration", entry(), { previous: manifest, cinatra: unrelated }],
     ["tool declaration", entry(1, TOOL, "tool prefix"), { previous: manifest, cinatra: unrelated }],
     ["pack from both locks", entry(), { change: "removed", secondPack: "unrelated" }],
@@ -395,7 +652,7 @@ it("holds the recorded list on the repository tree", async () => {
   const required = new Set(names(REQUIRED));
   const missing = [...new Set(names(DEV))]
     .filter((name) => !required.has(name) && !existsSync(join(g.REPO_ROOT, "extensions", name.slice(1))));
-  const r = g.runCheck({ repoRoot: g.REPO_ROOT, env: requiredOnlyTree() ? envWithoutBase() : process.env });
+  const r = await g.runCheck({ repoRoot: g.REPO_ROOT, env: requiredOnlyTree() ? envWithoutBase() : process.env });
   expect(r.ok, text(r)).toBe(true);
   expect(r.counts.items).toBe(r.counts.recorded);
   expect([...r.notRead].sort(), text(r)).toEqual([...missing].sort());

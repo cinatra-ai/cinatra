@@ -68,8 +68,12 @@ import {
   CTX_NON_PORT_KEYS,
   NODE_FS_ALLOWLIST,
   PROCESS_ENV_ALLOWLIST,
-  PRIVATE_ORG_REPO_SLUGS,
-  INTERNAL_HOSTNAME_PATTERNS,
+  checkPacklist,
+  checkHygiene,
+  applyConnectorKnownFindingsFloor as applyFloor,
+  staleKnownFinding,
+  partitionAgainstBaseline,
+  findingKey,
   CONNECTOR_ARTIFACT_BORDER_FLOOR,
   CONNECTOR_OBJECT_WRITE_FLOOR,
   OBJECTS_INTEGRATION_ROAD,
@@ -85,6 +89,7 @@ import {
   checkAgentKindRoles,
   extensionKindFindings,
   uiImportFindings,
+  connectorWorkFindings,
   AGENT_HOST_READ_DIRS,
   programFileInAgentFindings,
   AGENT_DEFINITION_PATHS,
@@ -107,7 +112,7 @@ import { stripComments } from "../audit/lib/strip-comments.mjs";
 // cinatra#5421: the manifest rules (`checkManifest`) live in the shared rules, so
 // the install road runs the same code; this script keeps exporting the one it
 // exported before.
-export { checkConnectorManifestBorder };
+export { checkConnectorManifestBorder, findingKey };
 
 export const CONFORMANCE_GATE_VERSION = "0.1.0";
 
@@ -465,106 +470,6 @@ function checkCtxPorts(pkgDir, rules, pkg) {
 }
 
 // ---------------------------------------------------------------------------
-// 4. Packaging — the published tarball contains exactly the intended files.
-// ---------------------------------------------------------------------------
-
-const FORBIDDEN_PACK_PATTERNS = [
-  { re: /(^|\/)\.env(\..+)?$|\.env$/, label: "an env file" },
-  { re: /(^|\/)\.git(\/|$)/, label: "a .git path" },
-  { re: /(^|\/)node_modules(\/|$)/, label: "a vendored node_modules path" },
-  { re: /(^|\/)coverage(\/|$)/, label: "a coverage report" },
-  { re: /\.(test|spec)\.(ts|tsx|js|jsx|mjs|cjs)$/, label: "a test file" },
-  { re: /(^|\/)__tests__(\/|$)/, label: "a __tests__ directory" },
-  { re: /(^|\/)\.DS_Store$/, label: "a .DS_Store artifact" },
-  { re: /\.log$/, label: "a log file" },
-  { re: /(^|\/)\.planning(\/|$)/, label: "a .planning working file" },
-];
-
-function checkPacklist(pkgDir, pkg) {
-  const findings = [];
-  // Shared, memoized (`resolvePacklist`) — the SAME list `checkDeclaredLogo`
-  // proves the declared logo against, so the two can never disagree about what
-  // ships. This is the sole reporter of a dry-run failure.
-  const { files, error } = resolvePacklist(pkgDir);
-  if (files === null) {
-    findings.push({
-      rule: "packlist.pack-dry-run-failed",
-      file: "package.json",
-      detail: `\`npm pack --dry-run\` failed: ${error}`,
-    });
-    return findings;
-  }
-  for (const path of files) {
-    for (const { re, label } of FORBIDDEN_PACK_PATTERNS) {
-      if (re.test(path)) {
-        findings.push({
-          rule: "packlist.forbidden-file",
-          file: path,
-          detail: `published tarball contains ${label} ("${path}") — repo-internal files must never leak into the published package.`,
-        });
-      }
-    }
-  }
-  if (!pkg.files && !existsSync(join(pkgDir, ".npmignore"))) {
-    findings.push({
-      rule: "packlist.no-files-allowlist",
-      file: "package.json",
-      severity: "advisory",
-      detail: 'no package.json "files" allowlist and no .npmignore — npm falls back to its default ignore rules, which is how a regression class (repo-internal files leaking into the package) has happened before. Declare "files" explicitly.',
-    });
-  }
-  return findings;
-}
-
-// ---------------------------------------------------------------------------
-// 5. Hygiene for public repos — no private-repo / internal-hostname refs.
-// ---------------------------------------------------------------------------
-
-// A private repository's name is matched as a WHOLE name (cinatra#3867): the
-// match fails when the name goes on — a name character follows, or a dot and a
-// name character (a longer package or repository name: the name followed by
-// "-primitives" or by ".pages"). The one dotted suffix that still ends
-// the name is ".git". Everything else after it ends the name: the end of the
-// text, a slash, a quote, white space, a fragment or query mark, a closing
-// bracket, and also any other punctuation (fail closed).
-const REPO_NAME_CHAR = "[A-Za-z0-9_-]";
-const PRIVATE_REPO_NAME_MATCHERS = PRIVATE_ORG_REPO_SLUGS.map((slug) => ({
-  slug,
-  re: new RegExp(`${escapeRegExp(slug)}(?!${REPO_NAME_CHAR})(?!\\.(?!git(?!${REPO_NAME_CHAR}))${REPO_NAME_CHAR})`),
-}));
-
-function checkHygiene(pkgDir, allRelFiles) {
-  const findings = [];
-  for (const rel of allRelFiles) {
-    let text;
-    try {
-      text = readFileSync(join(pkgDir, rel), "utf8");
-    } catch {
-      continue;
-    }
-    for (const { slug, re } of PRIVATE_REPO_NAME_MATCHERS) {
-      if (re.test(text)) {
-        findings.push({
-          rule: "hygiene.private-repo-reference",
-          file: rel,
-          detail: `references non-public org repo "${slug}" — a public extension repo must not name it.`,
-        });
-      }
-    }
-    for (const pattern of INTERNAL_HOSTNAME_PATTERNS) {
-      if (pattern.test(text)) {
-        findings.push({
-          rule: "hygiene.internal-hostname-reference",
-          file: rel,
-          detail: `matches internal-infra hostname pattern ${pattern} — must not appear in a public repo.`,
-        });
-      }
-    }
-  }
-  return findings;
-}
-
-// ---------------------------------------------------------------------------
 // #981/#982 deny-by-default: node:fs and process.env.
 // ---------------------------------------------------------------------------
 
@@ -760,61 +665,8 @@ function addObjectWrites(pkg, sources, out) {
   }
 }
 
-// ---------------------------------------------------------------------------
-// cinatra#3867 — the floor of the known older findings of connectors
-// (CONNECTOR_KNOWN_FINDINGS_FLOOR, the node:fs and process.env bans).
-//
-// TWO RUNS, TWO ANSWERS FOR A LINE WITH NO FINDING:
-//   - the SINGLE-PACKAGE run (`--package`, the reusable workflow in the
-//     connector's own repository, at a PINNED commit of the application) reads
-//     only the lines of its own package. A line of that package with no finding
-//     is a NOTE ("cured here"), never a failure: the cure's own pull request
-//     must be able to pass while the pinned list still holds the line.
-//   - the FLEET run over the materialized tree
-//     (`checkKnownFindingsFloorOverTree`, the root unit tier of the
-//     application) FAILS on such a line, and on a floored package that is not
-//     materialized: there the list's owner drops the line in the same change.
-// ---------------------------------------------------------------------------
-
-const KNOWN_FINDINGS_FLOOR_RULES = new Set(["fs-ban.direct-filesystem-access", "env-ban.direct-process-env-access"]);
-
-/**
- * Route a package's findings through the floor. Returns `{ findings, floored,
- * cured }`: `findings` are the ones the floor does not hold, `floored` the ones
- * it holds (each with its `floorKey`), `cured` one note per line of THIS
- * package that no finding matches. Lines of other packages are not read. A
- * package of any other kind than connector gets no floor.
- */
 export function applyConnectorKnownFindingsFloor(pkg, findings) {
-  const out = { findings: [], floored: [], cured: [] };
-  if (pkg?.cinatra?.kind !== "connector") {
-    out.findings = [...findings];
-    return out;
-  }
-  const seenKeys = new Set();
-  for (const f of findings) {
-    const floorKey = `${pkg.name}:${f.file}:${f.rule}`;
-    const hard = f.severity !== "advisory" && f.severity !== "info";
-    if (hard && KNOWN_FINDINGS_FLOOR_RULES.has(f.rule) && Object.prototype.hasOwnProperty.call(CONNECTOR_KNOWN_FINDINGS_FLOOR, floorKey)) {
-      seenKeys.add(floorKey);
-      out.floored.push({ ...f, floorKey, detail: `${f.detail} Floored: ${CONNECTOR_KNOWN_FINDINGS_FLOOR[floorKey]}.` });
-    } else {
-      out.findings.push(f);
-    }
-  }
-  const prefix = `${pkg.name}:`;
-  for (const key of Object.keys(CONNECTOR_KNOWN_FINDINGS_FLOOR)) {
-    if (!key.startsWith(prefix) || seenKeys.has(key)) continue;
-    const rest = key.slice(prefix.length);
-    const cut = rest.lastIndexOf(":");
-    out.cured.push({
-      rule: "floor.connector-known-finding-cured",
-      file: rest.slice(0, cut),
-      floorKey: key,
-      detail: `cured here; the application's list drops the line "${key}" at its next pin (CONNECTOR_KNOWN_FINDINGS_FLOOR only shrinks).`,
-    });
-  }
-  return out;
+  return applyFloor(pkg, findings, CONNECTOR_KNOWN_FINDINGS_FLOOR);
 }
 
 /**
@@ -838,14 +690,7 @@ export function checkKnownFindingsFloorOverTree(packageDirs, { sdkRoot = DEFAULT
       continue;
     }
     out.checked.push(pkg.name);
-    for (const note of result.notes) {
-      out.stale.push({
-        rule: "floor.connector-known-finding-stale",
-        file: note.file,
-        floorKey: note.floorKey,
-        detail: `the floor line "${note.floorKey}" matches no finding in the materialized tree — remove it from CONNECTOR_KNOWN_FINDINGS_FLOOR (the floor only shrinks).`,
-      });
-    }
+    for (const note of result.notes) out.stale.push(staleKnownFinding(note));
   }
   for (const name of floorPackages) if (!seen.has(name)) out.unmaterialized.push(name);
   return out;
@@ -902,44 +747,6 @@ function loadBaseline() {
   } catch (err) {
     return { error: `${BASELINE_REL} is not a readable list: ${err?.message ?? err}` };
   }
-}
-
-/**
- * The key of a finding in the known-findings list: `rule::file`, and
- * `rule::file::item` when the rule names the crossing inside the file
- * (cinatra#5424), so that a recorded crossing never covers another one.
- */
-export function findingKey(f) {
-  return f.item === undefined ? `${f.rule}::${f.file}` : `${f.rule}::${f.file}::${f.item}`;
-}
-
-function partitionAgainstBaseline(pkgName, findings, baseline, strict) {
-  const advisory = findings.filter((f) => f.severity === "advisory" || f.severity === "info");
-  const hard = findings.filter((f) => !advisory.includes(f));
-  const recorded = Object.prototype.hasOwnProperty.call(baseline, pkgName) ? baseline[pkgName] : {};
-  const blocking = [];
-  const known = [];
-  const matched = new Set();
-  for (const f of hard) {
-    const key = findingKey(f);
-    if (!strict && Object.prototype.hasOwnProperty.call(recorded, key)) {
-      matched.add(key);
-      known.push({ ...f, detail: `${f.detail} Recorded; removed by ${recorded[key]}.` });
-    } else {
-      blocking.push(f);
-    }
-  }
-  if (!strict) {
-    for (const key of Object.keys(recorded)) {
-      if (matched.has(key)) continue;
-      blocking.push({
-        rule: "baseline.recorded-finding-gone",
-        file: key.slice(key.indexOf("::") + 2).split("::")[0],
-        detail: `the list ${BASELINE_REL} records "${key}" (${recorded[key]}) for this package, but the package no longer has that finding: remove the entry from the list (the list only shrinks).`,
-      });
-    }
-  }
-  return { blocking, known, advisory };
 }
 
 /** The entries of `head` the `base` list does not hold, as `<pkg>: <key>` lines. */
@@ -1350,8 +1157,8 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
     ...checkImports(packageDir, pkg, rules, inScopeSource),
     ...checkManifest(packageDir, pkg, rules),
     ...checkCtxPorts(packageDir, rules, pkg),
-    ...checkPacklist(packageDir, pkg),
-    ...checkHygiene(packageDir, hygieneScope),
+    ...checkPacklist(pkg, resolvePacklist(packageDir), () => existsSync(join(packageDir, ".npmignore"))),
+    ...checkHygiene((rel) => readFileSync(join(packageDir, rel), "utf8"), hygieneScope),
     ...checkFsAndEnvBans(pkg, inScopeSource),
     // cinatra#3828: the kind role rules, over this package's manifest and its
     // files (`setupPageRuleFiles`): every regular file of the tree, as core
@@ -1394,6 +1201,10 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
     // A definition behind a linked folder makes the package an agent for this rule too (cinatra#3828).
     const linkedDefinition = AGENT_DEFINITION_PATHS.filter((p) => !regularFiles.includes(p) && existsSync(join(packageDir, p)));
     findings.push(...uiImportFindings(pkg, [...regularFiles, ...linkedDefinition], readText));
+    const published = resolvePacklist(packageDir).files ?? inScope;
+    const packed = new Set(published);
+    const connectorFiles = regularFiles.filter((rel) => rel.startsWith("src/") || packed.has(rel));
+    findings.push(...connectorWorkFindings(pkg, connectorFiles, readText));
     // cinatra#3828: what the install or the loader refuses in any package (the manifest's
     // dependencies, ports, server entry, setup form, artifact descriptor; a host peer at run time).
     findings.push(...checkManifestShape(pkg, regularFiles, rules), ...hostPeerValueImportFindings(pkg, regularFiles, readText));
@@ -1402,7 +1213,7 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
     // declarations outside an agent, design primitive copies, screen files of a skill or workflow).
     findings.push(...checkMoreRoleRules(pkg, regularFiles, readText));
     // cinatra#3828: an agent ships no program file, declared or not.
-    findings.push(...programFileInAgentFindings(pkg, agentShippedFiles(packageDir, resolvePacklist(packageDir).files ?? inScope)));
+    findings.push(...programFileInAgentFindings(pkg, agentShippedFiles(packageDir, published)));
   } catch (err) {
     if (err instanceof ScannerError) return { infra: true, message: err.message };
     throw err;
@@ -1433,7 +1244,7 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
   // cinatra#3828: a test passes its own list; the command line reads the file.
   const loaded = givenBaseline ? { baseline: givenBaseline } : loadBaseline();
   if (loaded.error) return { infra: true, message: loaded.error };
-  const { blocking, known, advisory } = partitionAgainstBaseline(pkg.name, olderFloor.findings, loaded.baseline, strict);
+  const { blocking, known, advisory } = partitionAgainstBaseline(pkg.name, olderFloor.findings, loaded.baseline, strict, BASELINE_REL);
   for (const f of border.floored) (strict ? blocking : known).push({ rule: f.rule, file: f.file, detail: f.detail });
   for (const f of olderFloor.floored) (strict ? blocking : known).push({ rule: f.rule, file: f.file, detail: f.detail });
 
