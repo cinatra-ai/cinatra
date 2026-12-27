@@ -74,9 +74,10 @@ import {
 } from "./schema";
 import { CURRENT_ATTEMPT, decodeStoredPublishDecision, publishDecisionItemsShown, publishRowItemsShown, type PublishDecisionRow } from "./publish-decision-store";
 import { cardItemsAdmittedByEarlierReviews } from "./declared-review-pause";
+import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { isHostPassthroughUrl } from "./artifact-binding";
-import { findOptionalDeclarationOnPath, findPublishingAncestor, forEachRunStep } from "./validate-oas-runtime-invariants";
+import { findOptionalDeclarationOnPath, findPublishingAncestor, forEachRunStep, readStepDataEdges } from "./validate-oas-runtime-invariants";
 import { db } from "./db";
 import { PUBLISH_LIST_ROW_ITEMS_MAX, drawnPublishText, isDrawnPublishRecord, publishDecisionCardRows, publishRowKind,
   type PublishListRowDeclaration, type PublishRowDeclaration } from "./publish-decision-card";
@@ -756,6 +757,58 @@ export async function readReviewedStepArguments(input: { orgId: string; runId: s
     if (err instanceof RunStepToolPolicyRefusal) throw err;
     throw new RunStepToolPolicyRefusal("action_person_decision_unavailable");
   }
+}
+
+// ---------------------------------------------------------------------------
+// What a model step answered for the step that files it (cinatra#6472).
+//
+// The model bridge records, for the step it proved, a digest of each output that the bound flow hands to a step filing a
+// drafted agent's proposal. Which outputs those are is read from the flow the run is bound to, never from the request.
+// ---------------------------------------------------------------------------
+
+/** The tool whose call files a model step's answer under the run's owner. */
+const FILED_ANSWER_TOOL = "agent_creation_request_propose";
+
+/** A digest of an answer's value. JSON is compared as a value: the flow service hands an object on as its JSON text. */
+function answerDigest(value: unknown): string {
+  let read: unknown = value;
+  if (typeof value === "string") {
+    try { read = JSON.parse(value); } catch { read = value; }
+    if (read === null || typeof read !== "object") read = value;
+  }
+  const sorted = (v: unknown): unknown => Array.isArray(v) ? v.map(sorted)
+    : isRecord(v) ? Object.fromEntries(Object.keys(v).sort().map((key) => [key, sorted(v[key])])) : v;
+  return createHash("sha256").update(`${typeof read}\n${JSON.stringify(sorted(read))}`, "utf8").digest("hex");
+}
+
+/**
+ * The outputs of the step with the id `stepId` that the flow hands to a filing step. Read is a written data edge
+ * between two steps of the same flow, at any depth. An answer that gets there through another step, through a nested
+ * flow's inputs or outputs, or in a flow without written data edges leaves no record. The filing then finds none and
+ * is refused.
+ */
+export function filedAnswerOutputs(source: string, stepId: string): string[] {
+  let flow: unknown;
+  try { flow = JSON.parse(source); } catch { return []; }
+  if (!stepId) return [];
+  const names = new Set<string>();
+  for (const { source: from, output, destination: to } of readStepDataEdges(flow)) {
+    if (from.id === stepId && to.component_type === "ApiNode" && isHostPassthroughUrl(to.url) &&
+      isRecord(to.data) && to.data.tool === FILED_ANSWER_TOOL) names.add(output);
+  }
+  return [...names];
+}
+
+/** Record what the model bridge answers the proven step in the record its invocation opened. `answer` is what the
+ * bridge returned, read back from its response text. */
+export async function rememberFiledAnswer(input: { source: string; contextId: string; executionAttemptId: string; stepId: string;
+  invocation: string; answer: unknown }): Promise<void> {
+  const outputs = filedAnswerOutputs(input.source, input.stepId);
+  const { rememberModelStepAnswer } = await import("@cinatra-ai/a2a");
+  await rememberModelStepAnswer(input.contextId, input.executionAttemptId, input.stepId, input.invocation, Object.fromEntries(outputs.flatMap((name) => {
+    const value = isRecord(input.answer) ? ownValue(input.answer, name) : undefined;
+    return value === undefined ? [] : [[name, answerDigest(value)]];
+  })));
 }
 
 /**
