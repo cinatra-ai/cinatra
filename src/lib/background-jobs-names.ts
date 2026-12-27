@@ -32,6 +32,9 @@ export const BACKGROUND_JOB_NAMES = {
   // unreachable from cinatra. Idempotent on Twenty's external_id via the
   // pointer's identityKey; per-call attempts/backoff configured at enqueue.
   TWENTY_POINTER_REPAIR: "twenty-pointer-repair",
+  // Neutral name for the same job. Remove the old name once the pinned
+  // CRM connector queues this one.
+  CRM_POINTER_REPAIR: "crm-pointer-repair",
   AGENT_BUILDER_EXECUTION: "agent-builder-execution",
   SKILL_PREFILL_GENERATION: "skill-prefill-generation",
   AGENT_RUN_TRIGGER_RELEASE: "agent-run-trigger-release",

@@ -23,6 +23,12 @@ vi.mock("@cinatra-ai/objects/graphiti-rebuild", () => ({
   processGraphitiProjectionCycle: processGraphitiProjectionCycleMock,
 }));
 
+const { registerAllObjectTypesMock } = vi.hoisted(() => ({ registerAllObjectTypesMock: vi.fn() }));
+
+vi.mock("@/lib/register-all-object-types", () => ({
+  registerAllObjectTypes: registerAllObjectTypesMock,
+}));
+
 // cinatra#1429: the GRAPHITI_PROJECTION_REPAIR cycle also drains the
 // binding-reconcile queue. Mock the app-layer sweep the run closure lazy-imports.
 const { processBindingReconcileQueueMock } = vi.hoisted(() => ({
@@ -118,6 +124,19 @@ describe("GRAPHITI_PROJECTION_REPAIR runs no CRM sync bootstrap (cinatra#6463)",
     expect(processGraphitiProjectionCycleMock).toHaveBeenCalledTimes(1);
   });
 
+  it("registers the object types before the outbox cycle reads them", async () => {
+    const calls: string[] = [];
+    registerAllObjectTypesMock.mockImplementationOnce(() => calls.push("types"));
+    processGraphitiProjectionCycleMock.mockImplementationOnce(async () => {
+      calls.push("outbox");
+      return { processed: 0, failed: 0, epochBumps: 0, journalsAdvanced: 0, journalsOpen: 0 };
+    });
+    await dispatchBackgroundJob(
+      makeJob(BACKGROUND_JOB_NAMES.GRAPHITI_PROJECTION_REPAIR, {}, "anonymous-duplicate"),
+    );
+    expect(calls).toEqual(["types", "outbox"]);
+  });
+
   it("never invokes a provider registered under the retired crm-sync-bootstrap capability: the cycle copies no CRM record into the graph", async () => {
     const calls: string[] = [];
     registerCapabilityProvider("crm-sync-bootstrap", {
@@ -152,5 +171,43 @@ describe("GRAPHITI_PROJECTION_REPAIR runs no CRM sync bootstrap (cinatra#6463)",
     // this cycle and a later projection-cycle throw cannot starve the drain
     // (codex Q4).
     expect(order).toEqual(["binding-drain", "projection-cycle"]);
+  });
+});
+
+describe("crm-pointer-repair", () => {
+  const fields = { type: "account", name: "Acme", orgId: "org-1", userId: "user-1" };
+  const payload = { ...fields, externalId: "ext-1" };
+  function registerWriter() {
+    const writePointer = vi.fn(async () => {});
+    registerCapabilityProvider("crm-pointer-writer", {
+      packageName: "@v/crm-connector",
+      impl: { writePointer },
+    });
+    return writePointer;
+  }
+
+  // red-first-expect: Unsupported background job
+  it("passes the payload to the registered writer", async () => {
+    const writePointer = registerWriter();
+    await dispatchBackgroundJob(makeJob("crm-pointer-repair", payload));
+    expect(writePointer).toHaveBeenCalledWith(payload);
+  });
+
+  it("warns once and completes without a writer", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    await expect(dispatchBackgroundJob(makeJob("crm-pointer-repair", payload))).resolves.toBeUndefined();
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  it("propagates writer failures", async () => {
+    const failure = new Error("transient");
+    registerWriter().mockRejectedValueOnce(failure);
+    await expect(dispatchBackgroundJob(makeJob("crm-pointer-repair", payload))).rejects.toBe(failure);
+  });
+
+  it("rejects a missing externalId before calling the writer", async () => {
+    const writePointer = registerWriter();
+    await expect(dispatchBackgroundJob(makeJob("crm-pointer-repair", fields))).rejects.toThrow(/externalId/);
+    expect(writePointer).not.toHaveBeenCalled();
   });
 });

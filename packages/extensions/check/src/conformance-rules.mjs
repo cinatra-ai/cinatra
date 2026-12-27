@@ -313,6 +313,10 @@ export const RULE_DAYS = Object.freeze({
   "2026-12-25": [
     "manifest.llm-provider-list-not-given",
   ],
+  "2026-12-26": [
+    "connector.calls-chat-route",
+    "connector.starts-agent",
+  ],
 });
 
 // ---------------------------------------------------------------------------
@@ -326,7 +330,7 @@ export const RULE_DAYS = Object.freeze({
 // ---------------------------------------------------------------------------
 
 /** The fields, in the order they are read and reported. */
-export const CONNECTOR_CONNECTION_FIELDS = Object.freeze(["mcpPrimitivePrefixes", "consumesConnectionFrom", "connectionConfigurationOnly", "connectionKeys"]);
+export const CONNECTOR_CONNECTION_FIELDS = Object.freeze(["mcpPrimitivePrefixes", "consumesConnectionFrom", "connectionConfigurationOnly", "connectionKeys", "outsideSystem"]);
 
 // The scoped shape the connector handler requires of a connector's own package
 // name (SCOPED_PACKAGE_NAME_RE in packages/extensions/src/connector-handler.ts).
@@ -382,6 +386,19 @@ export function connectorConnectionProblems(declaration, ownName) {
       problems.push(`cinatra.connectionKeys must be a list of non-empty strings, such as ["exampleMail"]; it is ${JSON.stringify(keys)}.`);
     } else if (new Set(keys).size !== keys.length) {
       problems.push(`cinatra.connectionKeys must name each key once; it is ${JSON.stringify(keys)}.`);
+    }
+  }
+  if (has("outsideSystem")) {
+    const outsideSystem = declaration.outsideSystem;
+    if (
+      !isPlainObject(outsideSystem) ||
+      !Object.hasOwn(outsideSystem, "name") ||
+      typeof outsideSystem.name !== "string" ||
+      outsideSystem.name.trim() === "" ||
+      (Object.hasOwn(outsideSystem, "ordinaryWord") && typeof outsideSystem.ordinaryWord !== "boolean") ||
+      Object.keys(outsideSystem).some((key) => key !== "name" && key !== "ordinaryWord")
+    ) {
+      problems.push(`cinatra.outsideSystem must be {"name": a non-empty string, "ordinaryWord": true or false}, the second optional, such as {"name":"examplecrm"}; it is ${JSON.stringify(outsideSystem)}.`);
     }
   }
   return problems;
@@ -1171,6 +1188,45 @@ export function namesObjectsProvider(text) {
   return OBJECTS_PROVIDER_NAMES.test(text);
 }
 
+// Collect declarations before reading uses, so a parameter or a later local
+// declaration hides an outer constant throughout its scope.
+function localBindings(ts) {
+  const declared = new Map();
+  const declare = (scope, name, value) => {
+    if (!declared.has(scope)) declared.set(scope, new Map());
+    declared.get(scope).set(name, value);
+  };
+  const scopeOf = (node) => {
+    if (ts.isParameter(node) || ts.isCatchClause(node.parent)) return node.parent;
+    const list = node.parent;
+    let scope = ts.isVariableStatement(list.parent) ? list.parent.parent : list.parent;
+    if (ts.isCaseOrDefaultClause(scope)) scope = scope.parent;
+    if ((list.flags & ts.NodeFlags.BlockScoped) === 0) while (!ts.isSourceFile(scope) && !ts.isFunctionLike(scope)) scope = scope.parent;
+    return scope;
+  };
+  const collect = (node) => {
+    if (ts.isVariableDeclaration(node) || ts.isParameter(node)) {
+      const scope = scopeOf(node);
+      const isConst = ts.isVariableDeclaration(node) && (node.parent.flags & ts.NodeFlags.Const) !== 0;
+      const bind = (name) => {
+        if (ts.isIdentifier(name)) declare(scope, name.text, name === node.name && isConst ? node.initializer : null);
+        else for (const element of name.elements) if (ts.isBindingElement(element)) bind(element.name);
+      };
+      bind(node.name);
+    } else if ((ts.isFunctionDeclaration(node) || ts.isClassDeclaration(node)) && node.name) {
+      declare(node.parent, node.name.text, null);
+    }
+  };
+  const lookup = (identifier) => {
+    for (let scope = identifier.parent; scope; scope = scope.parent) {
+      const names = declared.get(scope);
+      if (names?.has(identifier.text)) return names.get(identifier.text);
+    }
+    return undefined;
+  };
+  return { collect, lookup };
+}
+
 /**
  * The lines on which the code file `rel` takes `saveObject` off a value: a
  * member access (`provider.saveObject`, `provider?.saveObject`,
@@ -1197,35 +1253,12 @@ export function objectWriteLines(rel, text, label = rel) {
     if (!key || (key !== n && ts.isIdentifier(key))) return null;
     return ts.isIdentifier(key) || ts.isStringLiteralLike(key) || ts.isNumericLiteral(key) || ts.isBigIntLiteral(key) ? key.text : null;
   };
-  // Scope node -> name -> the value of a plain `const`, else null (every other
-  // binding of the name hides an outer one).
-  const declared = new Map();
+  const bindings = localBindings(ts);
   // The names whose object gets a `typeHint`, or unread properties, after it is built.
   const completed = new Set();
-  const declare = (scope, name, value) => {
-    if (!declared.has(scope)) declared.set(scope, new Map());
-    declared.get(scope).set(name, value);
-  };
-  const scopeOf = (node) => {
-    if (ts.isParameter(node) || ts.isCatchClause(node.parent)) return node.parent;
-    const list = node.parent;
-    let scope = ts.isVariableStatement(list.parent) ? list.parent.parent : list.parent;
-    if (ts.isCaseOrDefaultClause(scope)) scope = scope.parent;
-    if ((list.flags & ts.NodeFlags.BlockScoped) === 0) while (!ts.isSourceFile(scope) && !ts.isFunctionLike(scope)) scope = scope.parent;
-    return scope;
-  };
   const collect = (node) => {
-    if (ts.isVariableDeclaration(node) || ts.isParameter(node)) {
-      const scope = scopeOf(node);
-      const isConst = ts.isVariableDeclaration(node) && (node.parent.flags & ts.NodeFlags.Const) !== 0;
-      const bind = (name) => {
-        if (ts.isIdentifier(name)) declare(scope, name.text, name === node.name && isConst ? unwrap(node.initializer) : null);
-        else for (const element of name.elements) if (ts.isBindingElement(element)) bind(element.name);
-      };
-      bind(node.name);
-    } else if ((ts.isFunctionDeclaration(node) || ts.isClassDeclaration(node)) && node.name) {
-      declare(node.parent, node.name.text, null);
-    } else if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
+    bindings.collect(node);
+    if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
       const key = ts.isPropertyAccessExpression(node) ? node.name : unwrap(node.argumentExpression);
       const target = unwrap(node.expression);
       if (ts.isIdentifier(target) && nameOf(key) === "typeHint") completed.add(target.text);
@@ -1256,9 +1289,7 @@ export function objectWriteLines(rel, text, label = rel) {
     if (value && ts.isIdentifier(value)) {
       const { text: name } = value;
       if (completed.has(name)) return false;
-      let scope = value.parent;
-      while (scope && !declared.get(scope)?.has(name)) scope = scope.parent;
-      value = scope ? declared.get(scope).get(name) : null;
+      value = unwrap(bindings.lookup(value));
     }
     if (!value || !ts.isObjectLiteralExpression(value)) return false;
     return value.properties.every((p) => {
@@ -1359,6 +1390,74 @@ export function uiImportFindings(pkg, files, readText) {
     for (const spec of uiImportSpecifiers(rel, readText(rel))) {
       // cinatra#5424: the item is the imported specifier as a JSON string (`imports[<specifier>]`); one finding per file and specifier.
       found.push(finding(UI_IMPORT_RULES.uiImport, rel, `a package of kind ${kindLabel(pkg)} imports or re-exports the UI package ${JSON.stringify(spec)} (${rel} -> ${spec}). An agent, a skill or a workflow ships no screen: core draws an agent's HITL step from its declaration.`, `imports[${JSON.stringify(spec)}]`));
+    }
+  }
+  return found;
+}
+
+/**
+ * Read "@cinatra-ai/host:content-editor-dispatch" anywhere as a whole string.
+ * With a static import of @cinatra-ai/sdk-extensions or a subpath (including
+ * type imports), also read contentEditorDispatch as any identifier or whole string.
+ * Read /api/chat or /api/assistants/chat only as the first argument of
+ * fetch, x.fetch or x["fetch"]. Strings include templates without substitutions.
+ *
+ * Ignore comments and escaped spellings. Do not follow constants, wrapped,
+ * built or longer routes, or SDK imports via import(), require or another module.
+ */
+export const CONNECTOR_WORK_RULES = Object.freeze({
+  startsAgent: "connector.starts-agent",
+  callsChatRoute: "connector.calls-chat-route",
+});
+
+const DISPATCH_ID = "@cinatra-ai/host:content-editor-dispatch";
+const DISPATCH_KEY = "contentEditorDispatch";
+const CHAT_ROUTES = ["/api/chat", "/api/assistants/chat"];
+
+function connectorWorkInFile(rel, text) {
+  const ts = loadTypeScriptParser();
+  const sf = parseCodeFile(ts, rel, text, rel);
+  const literal = (node) => ts.isStringLiteralLike(node) ? node.getText(sf).slice(1, -1) : undefined;
+  const sdk = "@cinatra-ai/sdk-extensions";
+  const importsSdk = sf.statements.some((statement) => {
+    if (!ts.isImportDeclaration(statement)) return false;
+    const source = literal(statement.moduleSpecifier);
+    return source === sdk || source?.startsWith(sdk + "/");
+  });
+  const isFetch = (callee) =>
+    (ts.isIdentifier(callee) && callee.getText(sf) === "fetch") ||
+    (ts.isPropertyAccessExpression(callee) && callee.name.getText(sf) === "fetch") ||
+    (ts.isElementAccessExpression(callee) && literal(callee.argumentExpression) === "fetch");
+
+  const found = new Set();
+  const visit = (node) => {
+    const value = literal(node);
+    if (value === DISPATCH_ID || (importsSdk && (ts.isIdentifier(node) ? node.getText(sf) : value) === DISPATCH_KEY)) {
+      found.add(CONNECTOR_WORK_RULES.startsAgent);
+    }
+    if (ts.isCallExpression(node) && node.arguments.length &&
+      CHAT_ROUTES.includes(literal(node.arguments[0])) && isFetch(node.expression)) {
+      found.add(CONNECTOR_WORK_RULES.callsChatRoute);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return found;
+}
+
+export function connectorWorkFindings(pkg, files, readText) {
+  if (kindOf(pkg) !== CONNECTOR_KIND) return [];
+  const found = [];
+  for (const rel of [...new Set(files)].sort()) {
+    if (!isUiImportFile(rel) || /(?:^|\/)(?:__tests__|node_modules)\//.test(rel)) continue;
+    const text = readText(rel);
+    // Only files that spell a capability or a chat path need the parser.
+    if (!text.includes(DISPATCH_ID) && !text.includes(DISPATCH_KEY) && !CHAT_ROUTES.some((route) => text.includes(route))) continue;
+    for (const rule of connectorWorkInFile(rel, text)) {
+      const detail = rule === CONNECTOR_WORK_RULES.startsAgent
+        ? "This file references content editor dispatch. Leave agent starts to the platform."
+        : "This file calls a chat route with fetch. Leave chat calls to an agent or the platform.";
+      found.push({ ...finding(rule, rel, detail), severity: "advisory" });
     }
   }
   return found;
@@ -2886,6 +2985,32 @@ export function publishedFieldsDeclarationProblems(schema) {
   return problems;
 }
 
+// The record address of a type (cinatra#3092). Mirrors, value-identical,
+// CLAIM_RECORD_ADDRESS_KEYWORD, RECORD_ADDRESS_PATH_MAX_KEYS,
+// recordAddressPathKeys and parseClaimRecordAddress (claims.ts).
+export const CLAIM_RECORD_ADDRESS_KEYWORD = "x-cinatra-record-address";
+const RECORD_ADDRESS_PATH_MAX_KEYS = 3;
+
+/**
+ * The problem of a claim schema's record address declaration, or null when the
+ * schema declares none or declares one within the bound.
+ * @param {Record<string, unknown>} schema
+ * @returns {string | null}
+ */
+export function recordAddressDeclarationProblem(schema) {
+  if (!isPlainObject(schema) || !Object.hasOwn(schema, CLAIM_RECORD_ADDRESS_KEYWORD)) return null;
+  const declared = schema[CLAIM_RECORD_ADDRESS_KEYWORD];
+  const keys = typeof declared === "string" ? declared.split(".") : [];
+  const valid =
+    keys.length > 0 &&
+    keys.length <= RECORD_ADDRESS_PATH_MAX_KEYS &&
+    keys.every((key) => PUBLISHED_FIELD_NAME_RE.test(key) && !(key in Object.prototype));
+  return valid
+    ? null
+    : `${CLAIM_RECORD_ADDRESS_KEYWORD} must be one string: a dotted path of at most ` +
+        `${RECORD_ADDRESS_PATH_MAX_KEYS} plain keys (letters and digits, starting with a letter)`;
+}
+
 /** The registering package of a claimed type id (`@scope/pkg:slug` → `@scope/pkg`). */
 export function claimedTypeRegisteringPackage(objectTypeId) {
   const idx = objectTypeId.indexOf(":");
@@ -3012,17 +3137,22 @@ export function validateArtifactObjectTypeClaims(packageName, cinatra) {
     if (entry.schema !== undefined) {
       if (entry.schema == null || typeof entry.schema !== "object" || Array.isArray(entry.schema)) {
         errors.push(p(`objectTypes claim '${entry.type}': schema must be a JSON Schema object`));
-      } else if (Object.hasOwn(entry.schema, CLAIM_PUBLISHED_FIELDS_KEYWORD)) {
-        // The published fields of a type (cinatra#6401): declared only on a type
-        // this package owns, within the bound of parseClaimPublishedFields.
-        if (claimedTypeRegisteringPackage(entry.type) !== packageName) {
-          errors.push(
-            p(`objectTypes claim '${entry.type}': ${CLAIM_PUBLISHED_FIELDS_KEYWORD} may only be declared on a type this package owns`),
-          );
+      } else {
+        // The published fields (cinatra#6401) and the record address
+        // (cinatra#3092) of a type: declared only on a type this package owns,
+        // within the bounds of the canonical parses in claims.ts.
+        for (const keyword of [CLAIM_PUBLISHED_FIELDS_KEYWORD, CLAIM_RECORD_ADDRESS_KEYWORD]) {
+          if (Object.hasOwn(entry.schema, keyword) && claimedTypeRegisteringPackage(entry.type) !== packageName) {
+            errors.push(
+              p(`objectTypes claim '${entry.type}': ${keyword} may only be declared on a type this package owns`),
+            );
+          }
         }
         for (const problem of publishedFieldsDeclarationProblems(entry.schema)) {
           errors.push(p(`objectTypes claim '${entry.type}': ${problem}`));
         }
+        const addressProblem = recordAddressDeclarationProblem(entry.schema);
+        if (addressProblem !== null) errors.push(p(`objectTypes claim '${entry.type}': ${addressProblem}`));
       }
       continue; // inline schema satisfies the schema-source rule
     }
@@ -4599,4 +4729,222 @@ export function checkConnectorManifestBorder(tree, pkg, rules) {
     });
   }
   return findings;
+}
+
+// ---------------------------------------------------------------------------
+// 4. Packaging — the published tarball contains exactly the intended files.
+// ---------------------------------------------------------------------------
+
+// The suffix can cross slashes, but a dot in the old pattern could
+// never consume a line terminator. Only the last eligible prefix matters.
+export function isEnvFile(path) {
+  if (path.endsWith(".env")) return true;
+  // Reserve at least one character for the suffix.
+  const prefix = path.slice(0, -1);
+  const start = prefix.lastIndexOf("/.env.") + 1;
+  if (!start && !prefix.startsWith(".env.")) return false;
+  return !/[\r\n\u2028\u2029]/.test(path.slice(start + 5));
+}
+
+const FORBIDDEN_PACK_PATTERNS = [
+  { re: { test: isEnvFile }, label: "an env file" },
+  { re: /(^|\/)\.git(\/|$)/, label: "a .git path" },
+  { re: /(^|\/)node_modules(\/|$)/, label: "a vendored node_modules path" },
+  { re: /(^|\/)coverage(\/|$)/, label: "a coverage report" },
+  { re: /\.(test|spec)\.(ts|tsx|js|jsx|mjs|cjs)$/, label: "a test file" },
+  { re: /(^|\/)__tests__(\/|$)/, label: "a __tests__ directory" },
+  { re: /(^|\/)\.DS_Store$/, label: "a .DS_Store artifact" },
+  { re: /\.log$/, label: "a log file" },
+  { re: /(^|\/)\.planning(\/|$)/, label: "a .planning working file" },
+];
+
+export function checkPacklist(pkg, { files, error }, hasNpmIgnore) {
+  const findings = [];
+  // Shared, memoized (`resolvePacklist`) — the SAME list `checkDeclaredLogo`
+  // proves the declared logo against, so the two can never disagree about what
+  // ships. This is the sole reporter of a dry-run failure.
+  if (files === null) {
+    findings.push({
+      rule: "packlist.pack-dry-run-failed",
+      file: "package.json",
+      detail: `\`npm pack --dry-run\` failed: ${error}`,
+    });
+    return findings;
+  }
+  for (const path of files) {
+    for (const { re, label } of FORBIDDEN_PACK_PATTERNS) {
+      if (re.test(path)) {
+        findings.push({
+          rule: "packlist.forbidden-file",
+          file: path,
+          detail: `published tarball contains ${label} ("${path}") — repo-internal files must never leak into the published package.`,
+        });
+      }
+    }
+  }
+  if (!pkg.files && !hasNpmIgnore()) {
+    findings.push({
+      rule: "packlist.no-files-allowlist",
+      file: "package.json",
+      severity: "advisory",
+      detail: 'no package.json "files" allowlist and no .npmignore — npm falls back to its default ignore rules, which is how a regression class (repo-internal files leaking into the package) has happened before. Declare "files" explicitly.',
+    });
+  }
+  return findings;
+}
+
+// ---------------------------------------------------------------------------
+// 5. Hygiene for public repos — no private-repo / internal-hostname refs.
+// ---------------------------------------------------------------------------
+
+function escapeRegExp(s) {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+// A private repository's name is matched as a WHOLE name (cinatra#3867): the
+// match fails when the name goes on — a name character follows, or a dot and a
+// name character (a longer package or repository name: the name followed by
+// "-primitives" or by ".pages"). The one dotted suffix that still ends
+// the name is ".git". Everything else after it ends the name: the end of the
+// text, a slash, a quote, white space, a fragment or query mark, a closing
+// bracket, and also any other punctuation (fail closed).
+const REPO_NAME_CHAR = "[A-Za-z0-9_-]";
+const PRIVATE_REPO_NAME_MATCHERS = PRIVATE_ORG_REPO_SLUGS.map((slug) => ({
+  slug,
+  re: new RegExp(`${escapeRegExp(slug)}(?!${REPO_NAME_CHAR})(?!\\.(?!git(?!${REPO_NAME_CHAR}))${REPO_NAME_CHAR})`),
+}));
+
+export function checkHygiene(readText, allRelFiles) {
+  const findings = [];
+  for (const rel of allRelFiles) {
+    let text;
+    try {
+      text = readText(rel);
+    } catch {
+      continue;
+    }
+    for (const { slug, re } of PRIVATE_REPO_NAME_MATCHERS) {
+      if (re.test(text)) {
+        findings.push({
+          rule: "hygiene.private-repo-reference",
+          file: rel,
+          detail: `references non-public org repo "${slug}" — a public extension repo must not name it.`,
+        });
+      }
+    }
+    for (const pattern of INTERNAL_HOSTNAME_PATTERNS) {
+      if (pattern.test(text)) {
+        findings.push({
+          rule: "hygiene.internal-hostname-reference",
+          file: rel,
+          detail: `matches internal-infra hostname pattern ${pattern} — must not appear in a public repo.`,
+        });
+      }
+    }
+  }
+  return findings;
+}
+
+// ---------------------------------------------------------------------------
+// cinatra#3867 — the floor of the known older findings of connectors
+// (CONNECTOR_KNOWN_FINDINGS_FLOOR, the node:fs and process.env bans).
+//
+// TWO RUNS, TWO ANSWERS FOR A LINE WITH NO FINDING:
+//   - the SINGLE-PACKAGE run (`--package`, the reusable workflow in the
+//     connector's own repository, at a PINNED commit of the application) reads
+//     only the lines of its own package. A line of that package with no finding
+//     is a NOTE ("cured here"), never a failure: the cure's own pull request
+//     must be able to pass while the pinned list still holds the line.
+//   - the FLEET run over the materialized tree
+//     (`checkKnownFindingsFloorOverTree`, the root unit tier of the
+//     application) FAILS on such a line, and on a floored package that is not
+//     materialized: there the list's owner drops the line in the same change.
+// ---------------------------------------------------------------------------
+
+const KNOWN_FINDINGS_FLOOR_RULES = new Set(["fs-ban.direct-filesystem-access", "env-ban.direct-process-env-access"]);
+
+/**
+ * Route a package's findings through the floor. Returns `{ findings, floored,
+ * cured }`: `findings` are the ones the floor does not hold, `floored` the ones
+ * it holds (each with its `floorKey`), `cured` one note per line of THIS
+ * package that no finding matches. Lines of other packages are not read. A
+ * package of any other kind than connector gets no floor.
+ */
+export function applyConnectorKnownFindingsFloor(pkg, findings, CONNECTOR_KNOWN_FINDINGS_FLOOR) {
+  const out = { findings: [], floored: [], cured: [] };
+  if (pkg?.cinatra?.kind !== "connector") {
+    out.findings = [...findings];
+    return out;
+  }
+  const seenKeys = new Set();
+  for (const f of findings) {
+    const floorKey = `${pkg.name}:${f.file}:${f.rule}`;
+    const hard = f.severity !== "advisory" && f.severity !== "info";
+    if (hard && KNOWN_FINDINGS_FLOOR_RULES.has(f.rule) && Object.prototype.hasOwnProperty.call(CONNECTOR_KNOWN_FINDINGS_FLOOR, floorKey)) {
+      seenKeys.add(floorKey);
+      out.floored.push({ ...f, floorKey, detail: `${f.detail} Floored: ${CONNECTOR_KNOWN_FINDINGS_FLOOR[floorKey]}.` });
+    } else {
+      out.findings.push(f);
+    }
+  }
+  const prefix = `${pkg.name}:`;
+  for (const key of Object.keys(CONNECTOR_KNOWN_FINDINGS_FLOOR)) {
+    if (!key.startsWith(prefix) || seenKeys.has(key)) continue;
+    const rest = key.slice(prefix.length);
+    const cut = rest.lastIndexOf(":");
+    out.cured.push({
+      rule: "floor.connector-known-finding-cured",
+      file: rest.slice(0, cut),
+      floorKey: key,
+      detail: `cured here; the application's list drops the line "${key}" at its next pin (CONNECTOR_KNOWN_FINDINGS_FLOOR only shrinks).`,
+    });
+  }
+  return out;
+}
+
+export function staleKnownFinding(note) {
+  return {
+    rule: "floor.connector-known-finding-stale",
+    file: note.file,
+    floorKey: note.floorKey,
+    detail: `the floor line "${note.floorKey}" matches no finding in the materialized tree — remove it from CONNECTOR_KNOWN_FINDINGS_FLOOR (the floor only shrinks).`,
+  };
+}
+
+/**
+ * The key of a finding in the known-findings list: `rule::file`, and
+ * `rule::file::item` when the rule names the crossing inside the file
+ * (cinatra#5424), so that a recorded crossing never covers another one.
+ */
+export function findingKey(f) {
+  return f.item === undefined ? `${f.rule}::${f.file}` : `${f.rule}::${f.file}::${f.item}`;
+}
+
+export function partitionAgainstBaseline(pkgName, findings, baseline, strict, BASELINE_REL) {
+  const advisory = findings.filter((f) => f.severity === "advisory" || f.severity === "info");
+  const hard = findings.filter((f) => !advisory.includes(f));
+  const recorded = Object.prototype.hasOwnProperty.call(baseline, pkgName) ? baseline[pkgName] : {};
+  const blocking = [];
+  const known = [];
+  const matched = new Set();
+  for (const f of hard) {
+    const key = findingKey(f);
+    if (!strict && Object.prototype.hasOwnProperty.call(recorded, key)) {
+      matched.add(key);
+      known.push({ ...f, detail: `${f.detail} Recorded; removed by ${recorded[key]}.` });
+    } else {
+      blocking.push(f);
+    }
+  }
+  if (!strict) {
+    for (const key of Object.keys(recorded)) {
+      if (matched.has(key)) continue;
+      blocking.push({
+        rule: "baseline.recorded-finding-gone",
+        file: key.slice(key.indexOf("::") + 2).split("::")[0],
+        detail: `the list ${BASELINE_REL} records "${key}" (${recorded[key]}) for this package, but the package no longer has that finding: remove the entry from the list (the list only shrinks).`,
+      });
+    }
+  }
+  return { blocking, known, advisory };
 }
