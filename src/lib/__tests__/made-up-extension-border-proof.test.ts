@@ -775,11 +775,6 @@ vi.mock("../../../packages/extensions/src/permissions-store", async (importOrigi
       installedByUserId: string | null;
       coOwners: Array<{ userId: string }>;
     }) => {
-      if (a.resourceKind === "agent_template") {
-        const template = held("agent_templates").find((row) => row.id === a.resourceId);
-        if (!template) throw new Error(`Agent template ${a.resourceId} is missing`);
-        template.agentAuthPolicy = JSON.stringify(a.policy);
-      }
       accessPolicies.set(key(a.resourceKind, a.resourceId), {
         policy: a.policy,
         installedBy: a.installedByUserId,
