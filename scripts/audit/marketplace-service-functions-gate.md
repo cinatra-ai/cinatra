@@ -18,7 +18,9 @@ node scripts/audit/marketplace-service-functions-gate.mjs            # check (ex
 node scripts/audit/marketplace-service-functions-gate.mjs --census   # print what it finds
 ```
 
-It runs in the root unit suite (`pnpm test:root`) through its tests.
+It runs in the root unit suite (`pnpm test:root`) through its tests. The test of
+the real tree runs with the environment of the suite, so on a pull request the
+record is compared with the one of the base branch.
 
 ## What it reads
 
@@ -36,11 +38,13 @@ It runs in the root unit suite (`pnpm test:root`) through its tests.
    that uses such a function is followed to the files that import it, up to the
    page. A value that is no function, for example a list of sources, ends the
    way: the file with the list is a place, the readers of the list are not.
+   Whether `x.approve` is the client's function is read from the type of `x`:
+   the member is declared in the client package, or in a type of core that the
+   client fits. An object of another kind with a function of that name is none.
 4. **Who uses the address of the marketplace**: the exports with `onlyIn` in the
    record.
 
-It reads no words. A name is compared only with the names of the client's own
-functions.
+It reads no words and compares no bare names.
 
 | Written form | Read |
 |---|---|
@@ -48,6 +52,7 @@ functions.
 | a new exported function of the package, or one in an exported object | yes |
 | a new entry in `exports` of its `package.json` | yes |
 | a new input field, inside another field, or of a list's entries | yes |
+| a field of a mapped type (`Record<"price", number>`) | yes |
 | an input field of any content (`Record<string, …>`, `unknown`) | yes |
 | a recorded function that calls another service | yes |
 | `callMarketplaceTool("…")` in a function that is not offered | yes |
@@ -56,8 +61,11 @@ functions.
 | `callTool(…)` past `callMarketplaceTool` | yes, refused |
 | `client.approve(…)`, `client["approve"](…)` | yes |
 | `const { approve } = client`, also renamed | yes |
+| the client from another file, `Pick<Client, …>`, an optional client | yes |
+| a client typed by an interface of core that the client fits | yes |
+| another object with a function of the same name | no, it is not the client |
 | `import { action }`, also renamed, default or `import * as` | yes |
-| `await import(…)`, `import(…).then(…)`, `lazy(() => import(…))` | yes |
+| `await import(…)`, `import(…).then(…)`, `require(…)`, `lazy(() => import(…))` | yes |
 | `export { x } from`, also renamed, `export * from` | yes |
 | a component that uses the action, in another page | yes |
 | through a helper of the same file, `memo(…)`, an export list | yes |
@@ -77,8 +85,9 @@ functions.
   the same function in the same file is no new place.
 
 A finding is something that is not recorded, and an entry whose code is gone.
-Against the base branch `leaving`, `places` and `onlyIn` only shrink, and a
-function cannot move from `leaving` to `functions`. A new function that stays is
+Against the base branch `leaving`, `places` and `onlyIn` only shrink, a function
+in `leaving` calls the same service, and none moves from `leaving` to
+`functions`. A new function that stays is
 added to `functions` with its reason; one that sets a price or a product or
 decides an approval is never added.
 
@@ -91,6 +100,8 @@ decides an approval is never added.
 - Other ways to the marketplace: an address written into a file of core is held
   by `core-outside-system-gate.mjs`; an address read from the environment is not
   read here.
+- A client whose type is lost: `any`, or a type that comes from a package outside
+  this repository.
 - A function that reaches a page as a value, through a list, a parameter or a
   field, and `import * as` that is passed on.
 - Another repository, and scripts and tests of this one.

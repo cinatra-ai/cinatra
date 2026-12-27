@@ -113,7 +113,9 @@ function inputFields(checker, type, path, inPackage, out, seen = []) {
   } else if (type.flags & (ts.TypeFlags.Object | ts.TypeFlags.Intersection) && !type.getCallSignatures().length && !seen.includes(type)) {
     if (checker.getIndexInfosOfType(type).length) out.add(under("*"));
     for (const p of checker.getPropertiesOfType(type)) {
-      if (!(p.declarations ?? []).some(inPackage)) continue;
+      // A field of a mapped type (`Record<"price", number>`) has no declaration of its own; one that is
+      // declared only outside the package is a member of a built-in type (`Date`), no field.
+      if (p.declarations?.length && !p.declarations.some(inPackage)) continue;
       out.add(under(p.name));
       inputFields(checker, checker.getTypeOfSymbol(p), under(p.name), inPackage, out, [...seen, type]);
     }
@@ -132,6 +134,15 @@ function callerName(node) {
   return declarationsOf(top).find((d) => within(node, d.node))?.name ?? "(module)";
 }
 
+/** TypeScript's own files with the built-in types, each parsed once for every program of this process. */
+const libDir = dirname(ts.getDefaultLibFilePath({}));
+const libFiles = new Map();
+function libFile(name) {
+  if (dirname(name) !== libDir) return undefined;
+  if (!libFiles.has(name)) libFiles.set(name, ts.createSourceFile(name, ts.sys.readFile(name) ?? "", ts.ScriptTarget.ES2022, true));
+  return libFiles.get(name);
+}
+
 /**
  * What the client package offers as a value, `Map name -> Set of input fields`: each export of each entry of its
  * package.json, and each function that an export holds or returns (the members of the client). And the services
@@ -144,7 +155,7 @@ export function readClient(root) {
   if (!targets.length || targets.some((t) => typeof t !== "string")) throw new ScannerError(`${manifestRel}: every entry of "exports" has to be one path`);
   const entries = targets.map((t) => join(root, CLIENT_DIR, t));
   const files = walk(root, `${CLIENT_DIR}/src`, []).map((f) => join(root, f));
-  const program = ts.createProgram([...new Set([...entries, ...files])], {
+  const options = {
     target: ts.ScriptTarget.ES2022,
     module: ts.ModuleKind.ESNext,
     moduleResolution: ts.ModuleResolutionKind.Bundler,
@@ -152,7 +163,11 @@ export function readClient(root) {
     noEmit: true,
     skipLibCheck: true,
     types: [],
-  });
+  };
+  const host = ts.createCompilerHost(options);
+  const { getSourceFile } = host;
+  host.getSourceFile = (name, ...rest) => libFile(name) ?? getSourceFile(name, ...rest);
+  const program = ts.createProgram([...new Set([...entries, ...files])], options, host);
   const checker = program.getTypeChecker();
   const inPackage = (d) => files.includes(d.getSourceFile().fileName);
 
@@ -240,33 +255,46 @@ function readCore(root) {
     });
     files.set(rel, { rel, text, sf, imports });
   }
-  return { files, importers };
+  const program = programOf(root, files, resolve);
+  return { files, importers, program, checker: program.getTypeChecker() };
 }
 
-/** TypeScript's own binding of the names in one file: `(identifier) => the declarations it means`. */
-function bindingsOf(file) {
-  if (!file.checker) {
-    const host = {
-      getSourceFile: (name) => (name === file.rel ? file.sf : undefined),
-      getDefaultLibFileName: () => "lib.d.ts",
-      writeFile: () => {},
-      getCurrentDirectory: () => "",
-      getCanonicalFileName: (f) => f,
-      useCaseSensitiveFileNames: () => true,
-      getNewLine: () => "\n",
-      fileExists: (f) => f === file.rel,
-      readFile: () => undefined,
-    };
-    const options = { noResolve: true, noLib: true, allowJs: true, jsx: ts.JsxEmit.Preserve, target: ts.ScriptTarget.Latest };
-    file.checker = ts.createProgram([file.rel], options, host).getTypeChecker();
-  }
-  return (id) => {
-    const parent = id.parent;
-    if (ts.isShorthandPropertyAssignment(parent) && parent.name === id) return file.checker.getShorthandAssignmentValueSymbol(parent)?.declarations ?? [];
-    if (ts.isExportSpecifier(parent)) return file.checker.getExportSpecifierLocalTargetSymbol(parent)?.declarations ?? [];
-    return file.checker.getSymbolAtLocation(id)?.declarations ?? [];
+/** TypeScript's own reading of names and types over core and the client package; every other package is left out. */
+function programOf(root, files, resolve) {
+  const options = { target: ts.ScriptTarget.ES2022, lib: ["lib.es2022.d.ts"], strict: true, allowJs: true, jsx: ts.JsxEmit.Preserve, noEmit: true, types: [] };
+  const own = (rel) => /^(?:src|packages)\//.test(rel) && CODE_RE.test(rel);
+  const read = (name) => ts.sys.readFile(own(name) ? join(root, name) : name);
+  const host = {
+    getSourceFile: (name) => {
+      const known = files.get(name)?.sf ?? libFile(name);
+      const text = known ? undefined : read(name);
+      return known ?? (text === undefined ? undefined : ts.createSourceFile(name, text, ts.ScriptTarget.ES2022, true));
+    },
+    getDefaultLibFileName: () => ts.getDefaultLibFilePath(options),
+    getDefaultLibLocation: () => libDir,
+    writeFile: () => {},
+    getCurrentDirectory: () => "",
+    getCanonicalFileName: (f) => f,
+    useCaseSensitiveFileNames: () => true,
+    getNewLine: () => "\n",
+    fileExists: (name) => files.has(name) || ts.sys.fileExists(own(name) ? join(root, name) : name),
+    readFile: read,
+    resolveModuleNameLiterals: (literals, from) =>
+      literals.map((l) => {
+        const target = resolve(l.text, from);
+        return { resolvedModule: target && own(target) ? { resolvedFileName: target, extension: /(?:\.d)?\.\w+$/.exec(target)[0], isExternalLibraryImport: false } : undefined };
+      }),
   };
+  return ts.createProgram([...files.keys()], options, host);
 }
+
+/** What an identifier of a file means there: its declarations in that file (an import is its own declaration). */
+const declarationsAt = (checker) => (id) => {
+  const parent = id.parent;
+  if (ts.isShorthandPropertyAssignment(parent) && parent.name === id) return checker.getShorthandAssignmentValueSymbol(parent)?.declarations ?? [];
+  if (ts.isExportSpecifier(parent)) return checker.getExportSpecifierLocalTargetSymbol(parent)?.declarations ?? [];
+  return checker.getSymbolAtLocation(id)?.declarations ?? [];
+};
 
 /** Does the identifier stand in a type (`typeof x`, `Pick<...>`)? A type calls nothing. */
 function inType(node) {
@@ -274,32 +302,64 @@ function inType(node) {
   return false;
 }
 
-/** The members read of an object: `x.name`, `x["name"]`, `const { name } = x`: `[{ name, node }]`. */
+/** The members read of an object: `x.name`, `x["name"]`, `const { name } = x`: `[{ name, node, of }]`, `of` the place whose type has them. */
 function memberReads(sf) {
   const out = [];
   each(sf, (n) => {
-    if (ts.isPropertyAccessExpression(n)) out.push({ name: n.name.text, node: n });
-    else if (ts.isElementAccessExpression(n) && ts.isStringLiteralLike(n.argumentExpression)) out.push({ name: n.argumentExpression.text, node: n });
+    if (ts.isPropertyAccessExpression(n)) out.push({ name: n.name.text, node: n, of: n.expression });
+    else if (ts.isElementAccessExpression(n) && ts.isStringLiteralLike(n.argumentExpression)) out.push({ name: n.argumentExpression.text, node: n, of: n.expression });
     else if (ts.isBindingElement(n) && ts.isObjectBindingPattern(n.parent)) {
       const key = n.propertyName ?? n.name;
-      if (ts.isIdentifier(key) || ts.isStringLiteral(key)) out.push({ name: key.text, node: n });
+      if (ts.isIdentifier(key) || ts.isStringLiteral(key)) out.push({ name: key.text, node: n, of: n.parent });
     }
   });
   return out;
 }
 
+const resolved = (checker, symbol) => (symbol && symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol);
+
+const typeRead = (checker, m) => checker.getNonNullableType(checker.getTypeAtLocation(m.of));
+/** The declarations of the member a read means, by the type of the object it is read of. */
+const memberDeclarations = (checker, m) => resolved(checker, checker.getPropertyOfType(typeRead(checker, m), m.name))?.declarations ?? [];
+
+/**
+ * Is it a member of the marketplace client? Its declaration stands in the client package, or it stands in a type of
+ * core's own that the client fits (`interface Approver { approve(input: ...): ... }`, given the client by its caller).
+ */
+function clientMembers({ program, checker }, leaving) {
+  const inClient = (sf) => sf.fileName.startsWith(`${CLIENT_DIR}/`);
+  const clients = program
+    .getSourceFiles()
+    .filter(inClient)
+    .flatMap((sf) => sf.statements.filter((st) => ts.isInterfaceDeclaration(st) || ts.isTypeAliasDeclaration(st) || ts.isClassDeclaration(st)))
+    .map((st) => checker.getTypeAtLocation(st))
+    .filter((type) => [...leaving].some((name) => checker.getPropertyOfType(type, name)));
+  return (m) => {
+    const declarations = memberDeclarations(checker, m);
+    if (declarations.some((d) => inClient(d.getSourceFile()))) return true;
+    return declarations.length > 0 && clients.some((client) => checker.getPropertyOfType(client, m.name) && checker.isTypeAssignableTo(client, typeRead(checker, m)));
+  };
+}
+
 /** The uses in `file` of the exports `wanted` of the module `target`, and the names it only passes on. */
-function importUses(file, target, wanted) {
+function importUses({ program, checker }, file, target, wanted) {
   const uses = [];
   const passed = [];
-  const declares = bindingsOf(file);
+  const declares = declarationsAt(checker);
   const bound = (decl, name) => {
     each(file.sf, (n) => {
       if (ts.isIdentifier(n) && n !== decl.name && !ts.isImportSpecifier(n.parent) && !inType(n) && declares(n).includes(decl)) uses.push({ name, node: n });
     });
   };
-  const members = (takes) => {
-    for (const m of memberReads(file.sf)) if (wanted.has(m.name) && takes(m.node)) uses.push(m);
+  // A member of the module itself: `actions.x` of `import * as actions`, `(await import(...)).x`, `import(...).then((m) => m.x)`.
+  const members = () => {
+    const ofTarget = checker.getSymbolAtLocation(program.getSourceFile(target));
+    for (const m of memberReads(file.sf)) {
+      if (!wanted.has(m.name)) continue;
+      const exported = resolved(checker, ofTarget && checker.tryGetMemberInModuleExports(m.name, ofTarget));
+      const means = memberDeclarations(checker, m);
+      if (exported?.declarations?.some((d) => means.includes(d))) uses.push(m);
+    }
   };
   const named = (elements, fn) => {
     for (const s of elements) if (!s.isTypeOnly && wanted.has((s.propertyName ?? s.name).text)) fn(s, (s.propertyName ?? s.name).text);
@@ -317,13 +377,12 @@ function importUses(file, target, wanted) {
       if (clause.name && wanted.has("default")) bound(clause, "default");
       const names = clause.namedBindings;
       if (names && ts.isNamedImports(names)) named(names.elements, bound);
-      else if (names) members((n) => !ts.isBindingElement(n) && ts.isIdentifier(n.expression) && declares(n.expression).includes(names));
+      else if (names) members();
     } else {
-      // `await import(...)`, `import(...).then(...)`, `require(...)`: a member of that name read in the
-      // same top-level statement; `lazy(() => import(...))` takes the default export.
-      let top = node;
-      while (!ts.isSourceFile(top.parent)) top = top.parent;
-      members((n) => within(n, top));
+      members();
+      // `require(...)` has no type here: its member is the one read of the call itself.
+      if (ts.isIdentifier(node.expression)) for (const m of memberReads(file.sf)) if (wanted.has(m.name) && (m.of === node || m.of.parent.initializer === node)) uses.push(m);
+      // `lazy(() => import(...))` takes the default export.
       if (wanted.has("default") && ts.isArrowFunction(node.parent)) uses.push({ name: "default", node });
     }
   }
@@ -331,8 +390,8 @@ function importUses(file, target, wanted) {
 }
 
 /** The exports of `file` that are functions or components and hold one of `nodes`, also through other declarations of the file. */
-function exportsHolding(file, nodes) {
-  const declares = bindingsOf(file);
+function exportsHolding(checker, file, nodes) {
+  const declares = declarationsAt(checker);
   const all = file.sf.statements.flatMap(declarationsOf);
   const held = new Set(all.filter((d) => nodes.some((n) => within(n, d.node))));
   for (let before = -1; before !== held.size; ) {
@@ -360,7 +419,9 @@ function exportsHolding(file, nodes) {
  * it; a value that is no function (a list, a registry) ends the way.
  */
 export function readPlaces(root, leaving, address) {
-  const { files, importers } = readCore(root);
+  const core = readCore(root);
+  const { files, importers, checker } = core;
+  const isClientMember = clientMembers(core, leaving);
   const places = new Set();
   const reached = new Set();
   const queue = [];
@@ -371,26 +432,26 @@ export function readPlaces(root, leaving, address) {
   };
   for (const file of files.values()) {
     if (![...leaving].some((name) => file.text.includes(name))) continue;
-    const uses = memberReads(file.sf).filter((m) => leaving.has(m.name));
+    const uses = memberReads(file.sf).filter((m) => leaving.has(m.name) && isClientMember(m));
     for (const m of uses) places.add(`${file.rel} :: ${m.name}`);
-    if (uses.length) for (const name of exportsHolding(file, uses.map((m) => m.node))) reach(file.rel, name);
+    if (uses.length) for (const name of exportsHolding(checker, file, uses.map((m) => m.node))) reach(file.rel, name);
   }
   while (queue.length) {
     const [module, name] = queue.pop();
     for (const rel of importers.get(module) ?? []) {
       const file = files.get(rel);
-      const { uses, passed } = importUses(file, module, new Set([name]));
+      const { uses, passed } = importUses(core, file, module, new Set([name]));
       for (const p of passed) reach(rel, p.as);
       if (!uses.length) continue;
       places.add(`${rel} :: ${module}#${name}`);
-      for (const next of exportsHolding(file, uses.map((u) => u.node))) reach(rel, next);
+      for (const next of exportsHolding(checker, file, uses.map((u) => u.node))) reach(rel, next);
     }
   }
   const addressUses = new Set();
   for (const [module, by] of importers) {
     if (!module.startsWith(`${CLIENT_DIR}/`)) continue;
     for (const rel of by) {
-      const { uses, passed } = importUses(files.get(rel), module, address);
+      const { uses, passed } = importUses(core, files.get(rel), module, address);
       for (const u of [...uses, ...passed]) addressUses.add(`${rel} :: ${u.name}`);
     }
   }
@@ -431,8 +492,13 @@ export function recordedGrowth(base, head) {
   const leaving = new Map((base.leaving ?? []).map((e) => [e.name, e]));
   const functions = new Map((base.functions ?? []).map((e) => [e.name, e]));
   for (const e of head.leaving) {
-    if (!leaving.has(e.name)) out.push(`leaving ${e.name} (new)`);
-    else for (const f of e.input) if (!leaving.get(e.name).input.includes(f)) out.push(`leaving ${e.name} takes ${f} (new)`);
+    const was = leaving.get(e.name);
+    if (!was) {
+      out.push(`leaving ${e.name} (new)`);
+      continue;
+    }
+    if (e.service !== was.service) out.push(`leaving ${e.name} calls ${e.service} (was ${was.service})`);
+    for (const f of e.input) if (!was.input.includes(f)) out.push(`leaving ${e.name} takes ${f} (new)`);
   }
   for (const e of head.functions) {
     if (leaving.has(e.name)) out.push(`functions ${e.name} (moved from what has to leave)`);

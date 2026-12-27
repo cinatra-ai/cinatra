@@ -105,6 +105,8 @@ export default function About() { return <p>{resolveUrl()}</p>; }
 `,
 };
 
+const TYPED = `import type { Client } from "@example/client";\n`;
+const USE = `${TYPED}export const go = (c: Client) => c.approve({ id: "1" });`;
 const WHY = "Core needs this to submit an extension and show its state";
 const ISSUE = "cinatra#7706";
 const place = (file, uses) => ({ file, uses, issue: ISSUE });
@@ -138,22 +140,29 @@ async function check(files = {}, recorded = RECORD) {
   return { ok: r.ok, text: r.lines.join("\n"), findings: r.lines.filter((l) => /^ {2}[-+!] /.test(l)) };
 }
 const findings = async (files, recorded) => (await check(files, recorded)).findings;
+async function expectPass(files, recorded) {
+  const r = await check(files, recorded);
+  expect(r.text).toMatch(/ OK — [^\n]*$/);
+  expect(r.ok).toBe(true);
+}
 
 // ---------------------------------------------------------------------------
 
 describe("the real tree and the made-up tree", () => {
   it("core on this branch passes", async () => {
     const g = await load();
-    const r = g.runCheck({ env: envWithoutBase() });
-    expect(r.lines.join("\n")).toContain("OK");
+    // The test of record: with the environment of the run, so a pull request is compared with its base.
+    const r = g.runCheck({ env: process.env });
+    expect(r.lines.join("\n")).toContain(" OK — ");
     expect(r.ok).toBe(true);
     expect(r.counts.filesRead).toBeGreaterThan(2000);
+    if ((process.env.GITHUB_EVENT_NAME ?? "").startsWith("pull_request")) expect(r.lines.join("\n")).not.toContain("no pull request and no base named");
   }, 120_000);
 
   it("the made-up tree passes, with its three places read", async () => {
     const r = await check();
-    expect(r.findings).toEqual([]);
     expect(r.ok).toBe(true);
+    expect(r.text).toContain(" OK — ");
     expect(r.text).toContain("places that have to leave 3");
   });
 });
@@ -196,6 +205,7 @@ describe("what the client package offers", () => {
     ["a field", "; price?: number", ["price"]],
     ["a field inside another one", "; listing?: { title: string }", ["listing", "listing.title"]],
     ["a field of a list's entries", "; tiers?: Array<{ amount: number }>", ["tiers", "tiers.amount"]],
+    ["a field of a mapped type", "; more?: Record<\"price\", number>", ["more", "more.price"]],
     ["a place that takes any field", "; extra?: Record<string, unknown>", ["extra", "extra.*"]],
     ["a value of no stated type", "; extra?: unknown", ["extra", "extra.*"]],
   ])("a new input on the submission fails: %s", async (_, submitField, fields) => {
@@ -236,12 +246,18 @@ describe("a new place that uses a function that has to leave", () => {
   const uses = async (source, file = FILE, more = {}) => (await findings({ [file]: source, ...more })).map((l) => l.trim());
 
   it.each([
-    ["client.approve(...)", `export const go = (c: any) => c.approve({ id: "1" });`],
-    [`client["approve"](...)`, `export const go = (c: any) => c["approve"]({ id: "1" });`],
-    ["const { approve } = client", `export function go(c: any) { const { approve } = c; return approve({ id: "1" }); }`],
-    ["const { approve: decide } = client", `export function go(c: any) { const { approve: decide } = c; return decide({ id: "1" }); }`],
+    ["client.approve(...)", USE],
+    ["client?.approve(...)", `${TYPED}export const go = (c?: Client) => c?.approve({ id: "1" });`],
+    [`client["approve"](...)`, `${TYPED}export const go = (c: Client) => c["approve"]({ id: "1" });`],
+    ["const { approve } = client", `${TYPED}export function go(c: Client) { const { approve } = c; return approve({ id: "1" }); }`],
+    ["const { approve: decide } = client", `${TYPED}export function go(c: Client) { const { approve: decide } = c; return decide({ id: "1" }); }`],
+    ["createClient(...).approve(...)", `import { createClient } from "@example/client/http-client";\nexport const go = async () => { const c = await Promise.resolve(createClient({})); await c.approve({ id: "1" }); };`],
+    ["the client from another file, with no type written", `import { made } from "@/lib/made";\nexport const go = () => made().approve({ id: "1" });`],
+    ["Pick<Client, ...>", `${TYPED}export const go = (deps: { client: Pick<Client, "approve"> }) => deps.client.approve({ id: "1" });`],
+    ["an interface of its own that the client fits", `export interface Approver { approve(input: { id: string }): Promise<void> }\nexport const go = (deps: { client: Approver }) => deps.client.approve({ id: "1" });`],
   ])("the client's function itself: %s", async (_, source) => {
-    expect(await uses(source)).toEqual([`+ ${FILE} :: approve`]);
+    const made = `import { createClient } from "@example/client/http-client";\nexport const made = () => createClient({});`;
+    expect(await uses(source, FILE, { "src/lib/made.ts": made })).toEqual([`+ ${FILE} :: approve`]);
   });
 
   it.each([
@@ -249,6 +265,7 @@ describe("a new place that uses a function that has to leave", () => {
     ["import { approveAction as decide }", `import { approveAction as decide } from "../review/actions";\nexport default () => <button onClick={() => decide("1")} />;`],
     ["import * as actions", `import * as actions from "@/app/review/actions";\nexport default () => <button onClick={() => actions.approveAction("1")} />;`],
     ["const { approveAction } = await import(...)", `export async function go() { const { approveAction } = await import("@/app/review/actions"); await approveAction("1"); }`],
+    ["require(...).approveAction", `export const go = () => require("@/app/review/actions").approveAction("1");`],
     ["(await import(...)).approveAction", `export async function go() { await (await import("@/app/review/actions")).approveAction("1"); }`],
     ["import(...).then((m) => m.approveAction)", `export const go = () => import("@/app/review/actions").then((m) => m.approveAction("1"));`],
   ])("an action that uses it: %s", async (_, source) => {
@@ -291,7 +308,7 @@ describe("a new place that uses a function that has to leave", () => {
 
   it("a package of core is read", async () => {
     const file = "packages/other/src/go.ts";
-    expect(await uses(`export const go = (c: any) => c.approve({ id: "1" });`, file)).toEqual([`+ ${file} :: approve`]);
+    expect(await uses(USE, file)).toEqual([`+ ${file} :: approve`]);
   });
 });
 
@@ -314,9 +331,12 @@ describe("correct code passes", () => {
     ["an action imported as a type and passed on", `import type { approveAction } from "@/app/review/actions";\nexport { approveAction };`],
     ["a parameter that hides the imported name", `import { approveAction } from "@/app/review/actions";\nexport type A = typeof approveAction;\nexport const go = (approveAction: () => void) => approveAction();`],
     ["an own function with the same name as an imported one elsewhere", `export function approveAction() { return "an agent run"; }\nexport const go = () => approveAction();`],
+    ["an object of another kind with a function of the same name", `const run = { approve() { return "an agent run"; } };\nexport const go = () => run.approve();`],
+    ["another object with such a function, beside the client", `import { createClient } from "@example/client/http-client";\ninterface Run { approve(input: { run: number }): Promise<void> }\nexport async function go(run: Run) { await run.approve({ run: 1 }); return createClient({}).listOwn(); }`],
+    ["another object with a function named like the action, beside a late import of its file", `export async function go(run: { approveAction(): void }) { const { unrelatedAction } = await import("@/app/review/actions"); run.approveAction(); return unrelatedAction(); }`],
     ["a name that stands only in a text", `export const label = "approve";\n// client.approve({ id })`],
   ])("%s", async (_, source) => {
-    expect(await findings({ "src/lib/fine.tsx": source })).toEqual([]);
+    await expectPass({ "src/lib/fine.tsx": source });
   });
 
   it("the users of a list that holds such an action", async () => {
@@ -324,17 +344,17 @@ describe("correct code passes", () => {
       "src/lib/sources.ts": `import { approveAction } from "@/app/review/actions";\nexport const sources = [{ decide: approveAction }];`,
       "src/app/inbox/page.tsx": `import { sources } from "@/lib/sources";\nexport default () => <p>{sources.length}</p>;`,
     };
-    expect(await findings(files, { ...RECORD, places: [...RECORD.places, place("src/lib/sources.ts", `${ACTIONS}#approveAction`)] })).toEqual([]);
+    await expectPass(files, { ...RECORD, places: [...RECORD.places, place("src/lib/sources.ts", `${ACTIONS}#approveAction`)] });
   });
 
   it("a test file", async () => {
-    expect(await findings({ "src/lib/__tests__/a.test.ts": `export const go = (c: any) => c.approve({ id: "1" });`, "src/lib/b.test.ts": `export const go = (c: any) => c.approve({ id: "1" });` })).toEqual([]);
+    await expectPass({ "src/lib/__tests__/a.test.ts": USE, "src/lib/b.test.ts": USE });
   });
 
   it("a new answer in the client's stand-in for tests", async () => {
     const more = `export function createMockMarketplaceMcpClient(answers: { price?: number } = {}): Client { return answers as never; }`;
     const entry = { name: "createMockMarketplaceMcpClient", input: [], reason: WHY };
-    expect(await findings({ [HTTP]: http({ more }) }, { ...RECORD, functions: [...RECORD.functions, entry] })).toEqual([]);
+    await expectPass({ [HTTP]: http({ more }) }, { ...RECORD, functions: [...RECORD.functions, entry] });
   });
 });
 
@@ -385,12 +405,14 @@ describe("against the base branch the list of what has to leave only shrinks", (
   }
 
   it("an unchanged record passes", async () => {
-    expect((await against(RECORD, RECORD)).ok).toBe(true);
+    const r = await against(RECORD, RECORD);
+    expect(r.ok).toBe(true);
+    expect(r.text).toContain(" OK — ");
   });
 
   it("a new place fails, also when the same change records it", async () => {
     const file = "src/lib/again.ts";
-    const r = await against(RECORD, { ...RECORD, places: [...RECORD.places, place(file, "approve")] }, { [file]: `export const go = (c: any) => c.approve({ id: "1" });` });
+    const r = await against(RECORD, { ...RECORD, places: [...RECORD.places, place(file, "approve")] }, { [file]: USE });
     expect(r.ok).toBe(false);
     expect(r.text).toContain(`+ places ${file} :: approve (new)`);
   });
@@ -406,6 +428,14 @@ describe("against the base branch the list of what has to leave only shrinks", (
     const g = await load();
     const [approve] = RECORD.leaving;
     expect(g.recordedGrowth(RECORD, { ...RECORD, leaving: [{ ...approve, input: ["id", "price"] }, { ...approve, name: "reject" }] })).toEqual(["leaving approve takes price (new)", "leaving reject (new)"]);
+  });
+
+  it("a function that has to leave calls no other service, also when the same change records it", async () => {
+    const [approve] = RECORD.leaving;
+    const files = { [HTTP]: http().replace('callMarketplaceTool("approve"', 'callMarketplaceTool("price_set"') };
+    const r = await against(RECORD, { ...RECORD, leaving: [{ ...approve, service: "price_set" }] }, files);
+    expect(r.ok).toBe(false);
+    expect(r.text).toContain("+ leaving approve calls price_set (was approve)");
   });
 
   it("the files recorded for the address only get fewer", async () => {
