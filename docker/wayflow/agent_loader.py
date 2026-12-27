@@ -731,12 +731,19 @@ def _extract_endnode_outputs(status: Any, conversation: Any, assistant: Any) -> 
 # the conversation that yielded, reads the id of its current step, signs the
 # claim `g1\n<contextId>\n<taskId>\n<nodeId>` with the dedicated key and puts
 # `{"node": <id>, "attestation": "g1:<hex>"}` on the metadata of the last new
-# A2A message under CINATRA_GATE_NODE_METADATA_KEY. The application stores the
+# A2A message under CINATRA_GATE_NODE_METADATA_KEY; a pause without a message
+# gets one that carries only the claim (cinatra#4860). The application stores the
 # claim beside the gate's task id and verifies it with the same key.
 # ---------------------------------------------------------------------------
 
 
 CINATRA_GATE_NODE_METADATA_KEY = "cinatra_gate_node"
+
+#: The id prefix of the message that carries the claim of a pause without a
+#: message of its own (a step that surfaces no value shows no text). The
+#: application drops it from the stored history. MUST equal
+#: CINATRA_GATE_NODE_CARRIER_PREFIX in packages/agents/src/execution.ts.
+CINATRA_GATE_NODE_CARRIER_PREFIX = "cinatra-gate-node-"
 
 #: Upper bound on the sub-conversation levels the finder walks.
 _GATE_NODE_MAX_DEPTH = 32
@@ -804,13 +811,27 @@ def _sign_gate_node_claim(
 
 
 def _attach_gate_node_claim(
-    messages: List[Any], claim: Optional[Dict[str, str]]
+    messages: List[Any], claim: Optional[Dict[str, str]], task_id: str = ""
 ) -> List[Any]:
     """Set a non-None `claim` as `metadata[CINATRA_GATE_NODE_METADATA_KEY]` on
     the LAST message of `messages`, keeping that message's other metadata.
-    Adds no message; an empty list stays empty. Returns `messages`."""
-    if claim is None or not isinstance(messages, list) or not messages:
+    A pause without a message gets one carrier agent message with no parts,
+    named by `task_id` (cinatra#4860): without the claim the application ends a
+    run of a publishing agent. An empty list stays empty when no task is named.
+    Returns `messages`."""
+    if claim is None or not isinstance(messages, list):
         return messages
+    if not messages:
+        if not task_id:
+            return messages
+        messages.append(
+            {
+                "kind": "message",
+                "role": "agent",
+                "message_id": f"{CINATRA_GATE_NODE_CARRIER_PREFIX}{task_id}",
+                "parts": [],
+            }
+        )
     last = messages[-1]
     if not isinstance(last, dict):
         return messages
@@ -864,6 +885,22 @@ _PLACEHOLDER_FORM = re.compile(r"\{\{([A-Z_][A-Z0-9_]*)\}\}")
 #: folding). It is core's form (HOST_PASSTHROUGH_URL in
 #: scripts/ci/lib/passthrough-steps.mjs).
 HOST_PASSTHROUGH_URL = "{{CINATRA_BASE_URL}}/api/agents/passthrough"
+
+_PASSTHROUGH_STEP_REFUSALS = {
+    "passthrough_step_unverified": "The host could not verify which step of the running agent made this call.",
+    "passthrough_step_tool_not_listed": "This step of the agent's flow does not call this tool.",
+    "passthrough_step_not_publishing": "This tool writes outside, so only a top-level publishing step of the agent's flow may call it.",
+    "passthrough_step_declaration_refused": "The connector's declaration of this tool does not allow a flow step to call it.",
+    "passthrough_step_arguments_invalid": "The tool does not accept the arguments of this call.",
+    "passthrough_step_argument_unreadable": "The flow writes an argument of this call in a form the host cannot compare with what the person released.",
+    "passthrough_step_argument_not_released": "An argument of this call is not what the person released.",
+    "passthrough_step_argument_not_shown": "An argument of this call was not shown to the person who released it.",
+    "passthrough_step_not_authorized": "The person this run works for may not call this tool here.",
+    "action_executed_source_missing_or_stale": "The run has stopped, or it no longer runs the flow this step belongs to.",
+    "action_run_source_stale": "The run has stopped, or it no longer runs the flow this step belongs to.",
+    "action_person_decision_already_consumed": "This release was already used for one call. A person must release the step again.",
+    "action_release_on_earlier_reviews": "This release rests on a review of an earlier run, so a flow step cannot write with it."
+}
 
 #: cinatra#5686: the host routes this service sends run credentials to, each by
 #: the one `url` a flow writes for it, compared whole with the text of the flow
@@ -1966,6 +2003,32 @@ def _patch_api_call_step_bridge_token() -> None:
                 "The step could not run: the service answered with an error.",
             )
 
+        # Name the written URL only for a step refusal the run panel can read.
+        if (
+            _route == "passthrough"
+            and _is_internal
+            and self.method == "POST"
+            and getattr(resp, "status_code", None) == 403
+            and not getattr(self, "ignore_bad_http_requests", False)
+        ):
+            text = resp.content.decode(errors="replace")
+            if not re.fullmatch(r"\{[^\r\n\u2028\u2029]*\}", text):
+                return resp
+            try:
+                body = json.loads(text)
+            except (ValueError, RecursionError):
+                return resp
+            code = body.get("code")
+            if (
+                body.keys() == {"error", "code"}
+                and isinstance(code, str)
+                and code in _PASSTHROUGH_STEP_REFUSALS
+                and body["error"] == _PASSTHROUGH_STEP_REFUSALS[code]
+            ):
+                raise RuntimeError(
+                    f"error executing POST request to {HOST_PASSTHROUGH_URL}: 403, {text}"
+                )
+
         return resp
 
     _patched.__cinatra_patched__ = True  # type: ignore[attr-defined]
@@ -2510,7 +2573,7 @@ def _patch_wayflow_flow_skip_pre_execute() -> None:
                     # cinatra#3745: record which step of the flow paused the run.
                     _gate_node_id = _find_yielding_step_id(status, conversation)
                     _gate_claim = _sign_gate_node_claim(os.environ.get("CINATRA_CONTEXT_ATTEST_KEY"), task.get("context_id"), task.get("id"), _gate_node_id)
-                    _attach_gate_node_claim(new_a2a_messages, _gate_claim)
+                    _attach_gate_node_claim(new_a2a_messages, _gate_claim, str(task["id"]))
                 elif isinstance(status, FinishedStatus):
                     task_state = "completed"
                     # Prepend (NOT append) a synthetic A2A DataPart message

@@ -120,7 +120,7 @@ const SETTLED: HoldState = {
  *  the scorer ranked it, and a Continue beneath it. */
 const HELD: HoldState = {
   state: "held",
-  agentPackageName: "@cinatra-ai/blog-draft-writer-agent",
+  agentPackageName: "@example/draft-writer-agent",
   promptText: "Draft the Q3 post.",
   holdRef: "hold-ref-1",
   canDecide: true,

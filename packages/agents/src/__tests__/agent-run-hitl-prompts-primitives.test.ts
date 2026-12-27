@@ -78,7 +78,10 @@ vi.mock("../store", () => storeMock);
 const authPolicyMock = vi.hoisted(() => ({
   enforceRunAccess: vi.fn(async () => undefined) as ReturnType<typeof vi.fn>,
 }));
-vi.mock("../auth-policy", () => authPolicyMock);
+vi.mock("../auth-policy", async (importOriginal) => ({
+  resolveEffectivePolicy: (await importOriginal<typeof import("../auth-policy")>()).resolveEffectivePolicy,
+  ...authPolicyMock,
+}));
 
 // ---------------------------------------------------------------------------
 // authz mock — logAuditEvent + AuthzError + POLICY_VERSION + can

@@ -3,7 +3,7 @@ import { z } from "zod";
 import { randomUUID } from "node:crypto";
 import { getActorContext } from "@cinatra-ai/llm/actor-context";
 import { OboCeilingCompositionError } from "@cinatra-ai/mcp-server/obo-ceiling";
-import type { McpRuntimeToolServer } from "@cinatra-ai/mcp-server";
+import type { McpRuntimeToolServer, McpToolMarkings } from "@cinatra-ai/mcp-server";
 import {
   readPublishedAgentTemplates,
   isAgentPubliclyDiscoverable,
@@ -16,6 +16,7 @@ import {
 // context always carries the delegating human).
 import { resolveRunCreationAuthority } from "@/lib/org-write/run-creation-authority";
 import { launchAgentRun } from "../lifecycle-coordinator";
+import { agentStartRefusalSentence } from "../auth-policy";
 // ---------------------------------------------------------------------------
 // MCP tool name sanitization
 // ---------------------------------------------------------------------------
@@ -102,6 +103,16 @@ export function setLiveAgentManifestProvider(
 }
 
 /**
+ * The five markings of a published agent's tool (scripts/audit/tool-markings-gate.md).
+ * A call adds a run and queues it, and every call adds another one. What the run
+ * then does is the agent's: its steps can change or delete stored data, and an
+ * agent can run on another server or call other systems.
+ */
+function publishedAgentToolMarkings(title: string): McpToolMarkings {
+  return { title, readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true };
+}
+
+/**
  * Dynamically register each published agent template (with a packageName) as
  * an MCP tool on the runtime server. Called per-request from
  * registerAgentBuilderPrimitives.
@@ -172,6 +183,7 @@ export async function registerPublishedAgentTools(
         title: template.name,
         description,
         inputSchema: z.object({}).passthrough(),
+        annotations: publishedAgentToolMarkings(template.name.trim() || toolName),
       },
       (async (args: unknown) => {
         const inputParams = (args && typeof args === "object") ? args as Record<string, unknown> : {};
@@ -278,6 +290,8 @@ async function invokePublishedAgentTool(
     if (err instanceof OboCeilingCompositionError) {
       return { error: err.message, code: err.code, runId };
     }
+    const refusal = agentStartRefusalSentence(err);
+    if (refusal) return { error: refusal, code: "AGENT_TEMPLATE_SCOPE_DENIED" };
     throw err;
   }
 

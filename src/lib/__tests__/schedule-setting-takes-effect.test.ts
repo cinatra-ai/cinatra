@@ -28,6 +28,8 @@
  *     reads on this road: the held steps (`riskClass`), the
  *     trigger mode (`metadata.cinatra.runtime`), the setup inputs (`required`,
  *     `hidden`, defaults), the approval steps and the lifecycle block.
+ *     The published `executionProvider` stands in for a missing runtime, and the
+ *     gates of a sub-agent (`gateSteps`) are made-up cases.
  *   - The road from the answer to the start, with core's real code: the setup
  *     hand-over in the run executor (a run whose setup is done waits at the
  *     schedule step), the arm, the queue registration (`scheduleTrigger`), the
@@ -240,7 +242,7 @@ vi.mock("@/lib/pm-integration-providers", () => ({
   deleteRunTriggerPmTask: async () => undefined,
 }));
 // A connector declares at its registration that a step may call its read without a model; none is registered here.
-vi.mock("@/lib/extension-self-mcp", () => ({ readDeclaredStepOf: async () => "read" }));
+vi.mock("@/lib/extension-self-mcp", () => ({ readDeclaredStepOf: async () => "read", readOutwardToolNames: async () => new Set<string>() }));
 vi.mock("@/lib/agent-run-readiness", () => ({ assertAgentRunReadyByPackage: async () => null }));
 vi.mock("../../../packages/agents/src/recommendation-hold", () => ({
   maybeHoldRunForRecommendation: async () => ({ held: false, reason: "not asked here" }),
@@ -409,6 +411,8 @@ async function compile(name: string, flow: unknown, manifest: Manifest): Promise
     oasSource: Buffer.from(JSON.stringify(flow)),
     oasSourcePath: path.join(REPO_ROOT, "made-up-place", FLOW_REL),
     packageManifest: JSON.stringify(manifest),
+    // As the install does: the published provider stands in for a runtime the flow does not name.
+    executionProvider: manifest.cinatra?.executionProvider as string | undefined,
   });
   if (!compiled.ok) throw new Error(`${name} does not compile: ${compiled.error}`);
   const installed = path.join(resolveAgentRuntimeMountDir(), name.replace(/^@/, ""), FLOW_REL);
@@ -433,6 +437,7 @@ function templateOf(manifest: Manifest, compiled: CompiledAgentOas) {
     inputSchema: compiled.inputSchema,
     approvalPolicy: compiled.approvalPolicy,
     agentDependencies: compiled.agentDependencies,
+    executionProvider: manifest.cinatra?.executionProvider,
     triggerMode: compiled.triggerMode,
     gatedSteps: compiled.gatedSteps,
     lifecycleConfig: serializeLifecycleConfig(readManifestLifecycle(manifest as never)),
@@ -663,6 +668,30 @@ describe("made-up agents: the schedule a person sets starts the runs, whatever t
       findings.push(...(await scheduleFindings(`an agent that declares ${what}`, compiled, MANIFEST)));
     }
     expect(findings).toEqual([]);
+  });
+
+  // red-first-pin: the runs start at the person's times when the published provider stands in for a missing runtime
+  it("the runs start at the person's times when the published provider stands in for a missing runtime", async () => {
+    // The same step is held for its trigger under the one provider, and no single step can be held under the other.
+    for (const [executionProvider, expected] of [["default", ["start-only", 0]], ["wayflow", ["full", 1]]] as const) {
+      const manifest = { ...MANIFEST, cinatra: { ...MANIFEST.cinatra, executionProvider } };
+      const compiled = await compile(MADE_UP, flowOf({ steps: [agentStep("made_up_records_send")], parts: actor }), manifest);
+      expect([compiled.triggerMode, compiled.gatedSteps.length], executionProvider).toEqual(expected);
+      expect(await scheduleFindings(`an agent published for ${executionProvider}`, compiled, manifest)).toEqual([]);
+    }
+  });
+
+  // red-first-pin: the runs start at the person's times when the agent declares gate steps, one of them with a risk class
+  it("the runs start at the person's times when the agent declares gate steps, one of them with a risk class", async () => {
+    const gate = { renderer: "@example/made-up-agent:output", hitlOwnedBy: "self", gateCount: 1 };
+    const gateSteps = [{ ...gate, name: "Review" }, { ...gate, name: "Send", riskClass: "made_up_records_send" }];
+    const part = { component_type: "FlowNode", id: "review", name: "Review and send", subflow: { $component_ref: "review_flow" }, metadata: { cinatra: { gateSteps } } };
+    const subflow = { ...flowOf({ steps: [gateStep({ renderer: gate.renderer, requiresApproval: true })] }), id: "review_flow" };
+    const compiled = await compile(MADE_UP, flowOf({ flow: { type: "orchestrator" }, steps: [part], parts: { review_flow: subflow } }), MANIFEST);
+    expect(compiled.approvalPolicy.steps.map((s) => [s.name, s.riskClass])).toEqual([["Review", undefined], ["Send", "made_up_records_send"]]);
+    // A step of a sub-agent is not held for its risk class (collectGatedSteps): the run waits as a whole.
+    expect(compiled.gatedSteps).toEqual([]);
+    expect(await scheduleFindings("an agent with gate steps", compiled, MANIFEST)).toEqual([]);
   });
 
   // red-first-pin: the check reports an agent whose declaration keeps every scheduled run from starting

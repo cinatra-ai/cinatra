@@ -48,22 +48,6 @@ const CLASSIFICATION = {
   // same-path reintroduction silently inherit an old MIGRATED/EXCLUDED
   // classification and bypass the "new write surface must be classified" gate.
 
-  // ── email-outreach stage actions ──
-  "packages/agents/src/email-outreach-stage-actions.ts::fetchChildInterruptOutput":
-    { status: "EXCLUDED", reason: "read-only" },
-  "packages/agents/src/email-outreach-stage-actions.ts::checkEmailOutreachAsyncStatus":
-    { status: "EXCLUDED", reason: "read-only status poll" },
-  "packages/agents/src/email-outreach-stage-actions.ts::fetchCampaignRecipients":
-    { status: "EXCLUDED", reason: "read-only" },
-  // ARCHIVED STUBS — callPrimitive() targets handlers that return {ok:true} with
-  // the request unused (createEmailOutreachPrimitiveHandlers, "primitive handlers
-  // are archived"). NO object mutation; called imperatively from client renderers,
-  // not <form action>. If the handlers are ever un-archived to perform real writes,
-  // these MUST be reclassified PENDING/MIGRATED (the source-pin test enforces the
-  // stub fact).
-  "packages/agents/src/email-outreach-stage-actions.ts::removeEmailOutreachRecipients":
-    { status: "EXCLUDED", reason: "archived stub — email_outreach_recipients_clear returns {ok:true}, no object mutation" },
-
   // ── data-safety (already MutationResult — the object-history vertical slice) ──
   "src/components/data-safety/restore-object-version-action.ts::restoreObjectToVersionAction":
     { status: "MIGRATED", reason: "object-history vertical slice — returns MutationResult<T>" },

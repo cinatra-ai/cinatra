@@ -18,6 +18,7 @@ const deriveRecommendationHoldSnapshot = vi.fn();
 vi.mock("@/lib/auth-session", () => ({
   requireAuthSession: () => requireAuthSession(),
   isPlatformAdmin: (s: unknown) => isPlatformAdmin(s),
+  resolveActorGrantsForUserInOrg: async () => ({ projectGrants: [], teamIds: [], orgRole: "member" as const }),
 }));
 const readRecommendationHoldFromEvent = vi.fn();
 
