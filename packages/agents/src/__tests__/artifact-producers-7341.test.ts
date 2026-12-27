@@ -1,9 +1,6 @@
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 import { parseLifecycleConfigText, readManifestLifecycle, refreshArtifactProducers, serializeLifecycleConfig } from "@/lib/lifecycle/lifecycle-policy";
 import { PASSTHROUGH_TOOL_CLASSIFICATIONS } from "@/lib/authz/inventory-augment";
-import { forEachPinnedAgentFlow } from "../../../../scripts/audit/outward-tool-publishing-step-gate.mjs";
 import { deriveArtifactProducers as derive } from "../artifact-binding";
 import { snapshotNodesFromLifecycleConfig, snapshotNodesMetadata } from "../step-snapshots";
 
@@ -32,23 +29,6 @@ function flow(nodes: Record<string, object>, edges: string[], control?: string[]
   };
 }
 const expected = { save: { modelNode: "write", step: "write", artifactNode: "save" } };
-const REPO_ROOT = join(fileURLToPath(import.meta.url), "../../../../..");
-
-/** Puts `call` behind the step `id` in whichever flow of the document holds that step; returns how often it did. */
-function addCallAfter(value: unknown, id: string, call: { id: string }): number {
-  if (!value || typeof value !== "object") return 0;
-  let done = Object.values(value).reduce<number>((sum, inner) => sum + addCallAfter(inner, id, call), 0);
-  const held = value as { nodes?: unknown[]; control_flow_connections?: Record<string, unknown>[]; $referenced_components?: object };
-  const edge = held.control_flow_connections?.find(e => (e.from_node as { $component_ref?: string })?.$component_ref === id);
-  if (edge) {
-    held.nodes!.push(ref(call.id));
-    held.$referenced_components = { ...held.$referenced_components, [call.id]: call };
-    held.control_flow_connections!.push({ from_node: ref(call.id), to_node: edge.to_node });
-    edge.to_node = ref(call.id);
-    done += 1;
-  }
-  return done;
-}
 it("finds a single bridge producer and serializes the compiled map without a manifest", () => {
   const artifactProducers = deriveArtifactProducers(flow({ start, write: model, save: file(), end }, ["write save"]));
   expect(artifactProducers).toEqual(expected);
@@ -202,24 +182,25 @@ it("rejects a message arm that goes on to a write", () => {
   expect(deriveArtifactProducers(sample)).toEqual({});
   expect(deriveArtifactProducers(flow({ box: wrap(sample) }, []))).toEqual({});
 });
-// The drafting step of the pinned outreach flow ends with a message on two arms before its model step.
-it("names the drafting step of the pinned outreach flow, and none once a message arm holds a call", () => {
-  const name = "@cinatra-ai/email-outreach-agent";
-  let pinned: Record<string, unknown> | undefined;
-  const { notRead } = forEachPinnedAgentFlow(REPO_ROOT, (agent: string, document: Record<string, unknown>) => {
-    if (agent === name) pinned = document;
-  }) as { notRead: string[] };
-  if (!pinned) {
-    // The required-only tree does not hold this pack.
-    expect(notRead).toContain(name);
-    return;
-  }
-  expect(deriveArtifactProducers(pinned)).toEqual({
-    "drafts-file_drafts": { modelNode: "drafts-draft", step: "drafts_flow", artifactNode: "drafts_flow" },
+// The shape of a drafting step: wrong inputs end it with a message before its model call, every later check refuses,
+// and the step files its drafts itself. `missing` is the arm for one wrong input.
+function draftingStep(missing: string[], added: Record<string, object> = {}) {
+  return flow(
+    { start, match: { component_type: "PluginRegexNode" }, check: branch,
+      write: { ...model, metadata: { cinatra: { requiresApproval: true } } }, missing: message, unknown: message,
+      ...added, read, bound: { component_type: "PluginExtractNode" }, ok: branch, stop: refuse, stopped: message,
+      save: file(), end },
+    ["write save"],
+    ["start match", "match check", "check write go", "check missing none", "check unknown other", ...missing, "unknown end",
+      "write read", "read bound", "bound ok", "ok save yes", "ok stop no", "stop stopped", "stopped end", "save end"]);
+}
+it("names the model call of a drafting step, and none once a message arm of it holds a call", () => {
+  const around = (step: object) => flow({ drafts: wrap(step), after: message }, []);
+  expect(deriveArtifactProducers(around(draftingStep(["missing end"])))).toEqual({
+    save: { modelNode: "write", step: "drafts", artifactNode: "drafts" },
   });
-  const changed = structuredClone(pinned);
-  expect(addCallAfter(changed, "drafts-inputs_missing", { id: "extra-call", ...file("objects_save") })).toBe(1);
-  expect(deriveArtifactProducers(changed)).toEqual({});
+  const withCall = draftingStep(["missing added", "added end"], { added: file("objects_save") });
+  expect(deriveArtifactProducers(around(withCall))).toEqual({});
 });
 it("counts two branch labels to the same filing once", () => {
   const sample = flow({ write: model, check: branch, save: file(), end }, ["write save"],
