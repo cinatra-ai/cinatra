@@ -1826,6 +1826,50 @@ The Twenty and Plane connectors declare no connection key. The word `plane` also
 core's own execution plane. Both connectors need a manifest field naming the outside system
 for this check to identify it.
 
+### `settings-id-key-in-core` (cinatra#7395)
+
+Core must not key an object by one extension's settings id. A finding says to take what core
+needs from the extension's declaration in its `package.json`.
+
+The ids come from the pinned extensions, and each has several words:
+
+- a key of `cinatra.secretSettingsFields` whose words are joined by `_` or `-`;
+- a connector's package name (scope and `-connector` or `-connectors` suffix dropped, hyphens
+  written as underscores), when one of its words is the name of an outside host that the
+  connector's own code names.
+
+An id of one word is not read. A connector name of ordinary words, such as a protocol or a
+kind of server, names no outside host, so core may use it as an ordinary key. Exact vendor,
+provider and connection key names stay with their own rules.
+
+In product TypeScript under `src/` and `packages/`, the rule reads the own keys of an object
+literal that directly initializes a variable or a class property. No type is read.
+
+| Written form | Read or not read |
+|---|---|
+| Key of a variable's object literal | Read |
+| Key of a class property's object literal | Read |
+| The same with any written type | Read |
+| Quoted key | Read |
+| Shorthand key | Read |
+| Key of a nested object | Not read |
+| Key inside a spread object | Not read |
+| Computed name | Not read |
+| Literal followed by `as` or `satisfies`, or in parentheses | Not read |
+| Literal passed to a call | Not read |
+| Literal assigned after the declaration | Not read |
+| Literal inside an array | Not read |
+| JavaScript file | Not read |
+
+#### Next stage
+
+- The forms marked "Not read" above
+- Connector names whose words name no outside host of their own code, such as a connector to
+  a site the user runs
+- Ids of one word that no vendor, provider or connection rule reads
+- Lookups by a computed key
+- A name written with unicode escapes, which the text prefilter does not see
+
 ### Three more positions of a vendor name (cinatra#7326, stage 1)
 
 These rules use one set of host-derived names, declared provider names and the connection

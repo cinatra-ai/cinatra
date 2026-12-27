@@ -5056,6 +5056,53 @@ export function deriveConnectionKeyShortNames(repoRoot, pinnedPacks, known, work
   return names;
 }
 
+/** cinatra#7395: the settings ids of the pinned extensions, each of several words. A declared key
+ *  of `cinatra.secretSettingsFields` with words joined by `_` or `-`, and a connector slug, written
+ *  with underscores, one of whose words is the name of an outside host that the pack's own code
+ *  names. A slug of ordinary words (a protocol, a kind of server) names no such host. */
+export function deriveSettingsIdShortNames(repoRoot, pinnedPacks, known) {
+  const names = new Map();
+  for (const [pkg, manifest] of readPinnedManifests(repoRoot, pinnedPacks)) {
+    const ids = new Set(Object.keys(manifest.cinatra?.secretSettingsFields ?? {}).filter((id) => /[_-]/.test(id)));
+    const leaf = pkg.replace(/^@[^/]+\//, "");
+    const slug = leaf.replace(CONNECTOR_ROLE_RE, "");
+    if (slug !== leaf && slug.includes("-")) {
+      const hosts = [...extensionOutsideHosts(join(repoRoot, "extensions", pkg.replace(/^@/, ""))).keys()]
+        .map((host) => registrableNameOf(host)).filter(Boolean).map((name) => nameWordParts(name.split(".")[0]));
+      if (slug.split("-").some((word) => hosts.some((parts) => carriesShortName(parts, word)))) ids.add(slug.replaceAll("-", "_"));
+    }
+    for (const id of ids) {
+      if (!known.has(id)) names.set(id, { packages: [...(names.get(id)?.packages ?? []), pkg] });
+    }
+  }
+  return names;
+}
+
+/** A settings id as an own key of the object literal that initializes a variable or a class
+ *  property. No type is read. */
+function scanSettingsIdKeys({ file, text, names }) {
+  const sf = parseLiteralRuleFile(file, text);
+  if (!sf) return [];
+  const rule = "settings-id-key-in-core";
+  const out = [];
+  const counts = new Map();
+  walk(sf, (node) => {
+    if (!ts.isVariableDeclaration(node) && !ts.isPropertyDeclaration(node)) return;
+    if (!node.initializer || !ts.isObjectLiteralExpression(node.initializer)) return;
+    for (const member of node.initializer.properties) {
+      if (member.name && ts.isComputedPropertyName(member.name)) continue;
+      const id = memberKey(member);
+      if (!names.has(id)) continue;
+      out.push(finding(
+        rule, file, sf.getLineAndCharacterOfPosition(member.getStart(sf)).line + 1,
+        occurrenceDetail(counts, rule, `${id} vs ${node.name.getText(sf)} (object key)`),
+        `core keys an object by the settings id of one extension (${names.get(id).packages.join(", ")}). Take what core needs from the extension's declaration in its package.json instead of naming its id here.`,
+      ));
+    }
+  });
+  return out;
+}
+
 // Keep the matched literal available for filtering without changing the serialized finding.
 function vendorFinding(name, ...args) {
   return Object.defineProperty(finding(...args), "shortName", { value: name });
@@ -6155,6 +6202,8 @@ export const KNOWN_RULES = new Set([
   "vendor-name-in-stack-file",
   "vendor-client-in-bundle-externals",
   "vendor-name-in-docker-and-config-file",
+  // cinatra#7395: a settings id as a key of a declared object.
+  "settings-id-key-in-core",
 ]);
 
 /** Rules removed from the gate on purpose (cinatra#5060: the word-based rules). A base ledger that
@@ -6437,6 +6486,7 @@ export function scanRepository({
   vendorShortNames = null,
   providerShortNames = null,
   connectionKeyShortNames = null,
+  settingsIdShortNames = null,
   flowShapeRule = null,
   fieldNameRule = null,
 } = {}) {
@@ -6485,6 +6535,9 @@ export function scanRepository({
   const hostKeys = new Map([...declaredKeys].filter(([name]) => vendors?.has(name) && !declaredProviders.has(name)));
   const literalKeys = new Map([...declaredKeys].filter(([name]) => !knownNames.has(name)));
   const literals = new Map([...knownNames, ...literalKeys]);
+  const settingsIds = settingsIdShortNames
+    ? new Map([...settingsIdShortNames].filter(([id]) => !literals.has(id)))
+    : vendors && !vendorShortNames ? deriveSettingsIdShortNames(repoRoot, pinnedPacks, literals) : new Map();
   const keys = new Map([...literalKeys].filter(([, key]) => !key.literalOnly));
   const combined = new Map([...knownNames, ...keys]);
   const positions = [];
@@ -6515,6 +6568,9 @@ export function scanRepository({
       findings.push(...scanPackLeafLiterals({ file, text, packs }));
       findings.push(...scanPackShortNameSets({ file, text, packs, declaredNames, skillNames }));
       findings.push(...scanSinglePackageDeclarationReaders({ file, text, workspaceDirs, aliases }));
+      if (settingsIds.size && /\.(?:tsx?|[mc]ts)$/.test(file) && holdsName(text, settingsIds.keys())) {
+        findings.push(...scanSettingsIdKeys({ file, text, names: settingsIds }));
+      }
       if (vendors) {
         if (combined.size && (file.startsWith("src/") || /^packages\/[^/]+\/src\//.test(file))) {
           if (!DECLARATION_FILE_RE.test(file)) importsByFile.set(file, moduleSpecifiersOf({ file, text, compilerOptions }));

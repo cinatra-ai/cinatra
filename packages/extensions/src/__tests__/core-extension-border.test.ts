@@ -9155,6 +9155,77 @@ describe("core/extension border — vendor-connection-key-name-in-core", () => {
   });
 });
 
+describe("core/extension border — settings-id-key-in-core", () => {
+  const packages = ["@example-org/nib-connector", "@example-org/quill-ink-connector", "@example-org/leaf-artifact",
+    "@example-org/lamp-post-connector"];
+  const names = new Map(["relay_vault", "quill_ink"].map((id, i) => [id, { packages: [packages[i]] }]));
+  const scan = (code: string, file = "src/table.ts", derive = false) =>
+    withDeclaredTree(packages, {
+      [file]: code,
+      "tsconfig.json": JSON.stringify({ compilerOptions: {
+        strict: true, skipLibCheck: true, lib: ["esnext"], module: "esnext", moduleResolution: "bundler", types: [],
+      } }),
+      "extensions/example-org/nib-connector/package.json": JSON.stringify({
+        name: packages[0], cinatra: { secretSettingsFields: { relay_vault: ["token"], token: ["token"] } },
+      }),
+      "extensions/example-org/quill-ink-connector/package.json": JSON.stringify({ name: packages[1] }),
+      "extensions/example-org/quill-ink-connector/src/index.ts": 'export const API = "https://api.quill-works.dev/v1";',
+      "extensions/example-org/lamp-post-connector/package.json": JSON.stringify({ name: packages[3] }),
+      "extensions/example-org/leaf-artifact/package.json": JSON.stringify({
+        name: packages[2], cinatra: { artifact: { objectTypes: [{ type: `${packages[2]}:note` }] } },
+      }),
+      "packages/sdk-extensions/src/host-context.ts": 'export const HOST_PORT_NAMES = ["settings"] as const;',
+      "packages/sdk-extensions/src/host-connector-services-contract.ts": "export interface HostNotesService {}",
+      "packages/sdk-extensions/src/register.ts": "export interface ExtensionServerEntry { register(ctx: { logger: { info(): void } }): void }",
+    }, (repoRoot) => {
+      const baselinePath = path.join(repoRoot, "ledger.json");
+      writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [] }));
+      const input = {
+        repoRoot, baselinePath, coreToolRegistrations: [], singleFamilyKinds: new Map(), fieldNameRule: false,
+        ...(derive ? {} : { ports: false, declaredTypeIds: new Map(), vendorShortNames: new Map(), settingsIdShortNames: names }),
+      };
+      return gate.scanRepository(input).violations.filter((f) => f.rule === "settings-id-key-in-core").map((f) => f.detail);
+    });
+
+  const value = "{ relay_vault: true }";
+  const detail = "relay_vault vs flags (object key)";
+  it.each([
+    ["variable", `const flags = ${value};`],
+    ["class property", `class Sheet { flags = ${value}; }`],
+    ["variable of an interface type", `interface Flags { [key: string]: boolean } const flags: Flags = ${value};`],
+    ["variable with a type in parentheses", `const flags: (Record<string, boolean>) = ${value};`],
+    ["quoted key", `const flags = { "relay_vault": true };`],
+    ["shorthand key", `const relay_vault = true; const flags = { relay_vault };`],
+  ])("reads the own key of a %s", (_, code) => {
+    // red-first-expect: relay_vault vs flags (object key)
+    expect(scan(code)).toEqual([detail]);
+  });
+
+  it.each([
+    ["nested object", `const flags = { local: ${value} };`],
+    ["spread object", `const flags = { ...${value} };`],
+    ["computed name", `const flags = { ["relay_vault"]: true };`],
+    ["literal with as const", `const flags = ${value} as const;`],
+    ["literal with satisfies", `const flags = ${value} satisfies object;`],
+    ["literal in parentheses", `const flags = (${value});`],
+    ["literal in a call", `const flags = Object.freeze(${value});`],
+    ["literal as an argument", `register(${value});`],
+    ["literal assigned later", `let flags; flags = ${value};`],
+    ["literal in an array", `const flags = [${value}];`],
+  ])("skips a %s", (_, code) => {
+    expect(scan(code)).toEqual([]);
+  });
+
+  it("skips JavaScript", () => {
+    expect(scan(`const flags = ${value};`, "src/table.js")).toEqual([]);
+  });
+
+  it("derives ids of several words: a declared key, and a connector name that carries its outside host", () => {
+    const code = "const flags = { relay_vault: true, quill_ink: true, token: true, nib: true, lamp_post: true };";
+    expect(scan(code, "src/table.ts", true)).toEqual([detail, "quill_ink vs flags (object key)"]);
+  });
+});
+
 function inspectVendorPositions(
   files: Record<string, string>, entries: { rule: string; key: string }[] = [], packages = ["@example-org/nib-connector"],
   links: Record<string, string> = {},
