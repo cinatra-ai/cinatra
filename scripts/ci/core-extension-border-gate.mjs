@@ -1455,6 +1455,7 @@ const KIND_TABLE_NAME_RE = /^[A-Za-z0-9_$]*(?:KIND_TABLE|KindTable)$/;
 // files. The compiler already parses a `ScriptKind.JS` file in its JSX variant; naming the kind
 // states that here and keeps it if the compiler's default changes.
 function scriptKindOf(file) {
+  if (file.endsWith(".json")) return ts.ScriptKind.JSON;
   if (/\.tsx$/.test(file)) return ts.ScriptKind.TSX;
   if (/\.[mc]?jsx?$/.test(file)) return ts.ScriptKind.JSX;
   return ts.ScriptKind.TS;
@@ -1799,7 +1800,14 @@ function parseLiteralRuleFile(file, text) {
  *  `JsxText` trimmed, as `{ value, line }`. The same files, parser and exclusions as
  *  scanPackLeafLiterals. The literal spans of a template with a substitution, regular expressions
  *  and identifiers are not tokens of this reading. */
-export function exactStringLiterals({ file, text }) {
+export function exactStringLiterals(source) {
+  return fixedTextPieces(source).map(({ value, jsxText, line }) => ({ value, jsxText, line }));
+}
+
+/** The same tokens with what a reading inside the text needs: `written` is false
+ *  for a tagged template whose written text differs from its cooked text, and
+ *  line offsets in multiline text are reliable when it matches the source. */
+export function fixedTextPieces({ file, text }) {
   const sf = parseLiteralRuleFile(file, text);
   if (!sf) return [];
   const out = [];
@@ -1808,7 +1816,13 @@ export function exactStringLiterals({ file, text }) {
     const jsxText = ts.isJsxText(n);
     if (ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) value = n.text;
     else if (jsxText) value = n.text.trim();
-    if (value) out.push({ value, jsxText, line: sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1 });
+    if (!value) return;
+    const start = n.getStart(sf);
+    const line = sf.getLineAndCharacterOfPosition(start).line + 1;
+    const multiline = /[\r\n]/.test(value) && text.startsWith(value, start + (jsxText ? 0 : 1));
+    const tagged = ts.isTaggedTemplateExpression(n.parent) && n.parent.template === n;
+    const written = !tagged || text.slice(start + 1, n.end - 1) === value;
+    out.push({ value, jsxText, line, multiline, written });
   });
   return out;
 }
