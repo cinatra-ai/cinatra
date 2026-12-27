@@ -11,12 +11,13 @@ import {
   PUBLISH_ROW_COLUMNS_MAX,
   PUBLISH_ROWS_MAX,
   declaredPublishRowsFor,
-  parsePublishDecisionCardState,
   publishDecisionCardRows,
   publishRowKind,
   type PublishRowDeclaration,
   type PublishDecisionCardState,
 } from "../publish-decision-card";
+// red-first-expect: publish-decision-card-transport
+import { parsePublishDecisionCardState } from "../publish-decision-card-transport";
 
 const COMMON = { runId: "run-1", agentName: "Launch writer", rows: [{ label: "Title", value: "Autumn launch" }] };
 
@@ -72,8 +73,9 @@ describe("parsePublishDecisionCardState", () => {
 describe("the split between the shape and the read", () => {
   const src = (name: string) => readFileSync(join(__dirname, "..", name), "utf8");
   it("the shape module a card imports reaches no store, database or server-only module", () => {
-    const imports = [...src("publish-decision-card.ts").matchAll(/from\s+"([^"]+)"|import\s+"([^"]+)"/g)].map((m) => m[1] ?? m[2]);
-    expect(imports).toEqual(["@cinatra-ai/agent-ui-protocol/renderable-views"]);
+    const code = src("publish-decision-card.ts").replace(/^import type .*$/gm, "");
+    const imports = [...code.matchAll(/from\s+"([^"]+)"|import\s+"([^"]+)"/g)].map((m) => m[1] ?? m[2]);
+    expect(imports).toEqual([]);
   });
   it("the read is server-only and the session entry is a server action", () => {
     expect(src("publish-decision-card-core.ts")).toMatch(/^import "server-only";/m);
@@ -225,7 +227,6 @@ describe("the artifacts row (C1b)", () => {
   it("one box for all items carries every header it was given, or none", () => {
     for (const headers of [null, [heading("a")], [heading("a"), heading("a"), heading("..")]]) {
       const rows = [{ ...aggregate, headers }];
-      // red-first-expect: one box carries the readable headers
       expect(parse(rows), "one box carries the readable headers").toMatchObject({ rows });
     }
   });

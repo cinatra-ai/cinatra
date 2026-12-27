@@ -15,7 +15,7 @@ process.env.BETTER_AUTH_SECRET ??= "test-secret-for-publish-decision-route";
 
 const readProvenPublishDecisionSubject = vi.fn();
 const readPinnedTargetHeaders = vi.fn();
-vi.mock("@/lib/lifecycle/publish-decision-island", () => ({ readProvenPublishDecisionSubject }));
+vi.mock("../../../../../../packages/agents/src/publish-decision-island-subject", () => ({ readProvenPublishDecisionSubject }));
 vi.mock("@/lib/lifecycle/lifecycle-target-headers", () => ({ readPinnedTargetHeaders }));
 
 const recordIslandCredentialGrant = vi.fn();

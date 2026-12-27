@@ -48,7 +48,8 @@ import {
 import { readLatestDecisionForRun } from "./publish-decision-store";
 import { readAgentRunById, readAgentTemplateById, type AgentRunRecord } from "./store";
 
-export { publishIslandAddress, PUBLISH_DECISION_CARD_NONE, PUBLISH_DECISION_MAX_NOTE_LENGTH } from "./publish-decision-card";
+export { publishIslandAddress } from "./publish-decision-card-transport";
+export { PUBLISH_DECISION_CARD_NONE, PUBLISH_DECISION_MAX_NOTE_LENGTH } from "./publish-decision-card";
 export type {
   PublishDecisionCardAnswer,
   PublishDecisionCardRow,
@@ -114,7 +115,7 @@ async function reviewedItemHeaders(runId: string, decisionId: string, who: Publi
   if (!orgId) return null;
   try {
     // Keep artifact reads off the static graph of the decision routes.
-    const { readProvenPublishDecisionSubject } = await import("@/lib/lifecycle/publish-decision-island");
+    const { readProvenPublishDecisionSubject } = await import("./publish-decision-island-subject");
     const actorCtx = { ...who, orgId };
     const subject = await readProvenPublishDecisionSubject({ runId, decisionId, input: REVIEWED_ITEMS_INPUT, actorCtx });
     if (!subject) return null;

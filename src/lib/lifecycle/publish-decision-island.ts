@@ -35,6 +35,7 @@ import "server-only";
 // ---------------------------------------------------------------------------
 
 import {
+  readProvenPublishDecisionSubject,
   readPublishDecisionIslandSubject,
   readRevisionsMadeByRun,
   type PublishDecisionIslandSubject,
@@ -92,33 +93,6 @@ export type PublishDecisionIslandPorts = {
   }): ReviewTargetStream[];
 };
 
-/** Prove the whole set before disclosing either titles or previews. */
-export async function readProvenPublishDecisionSubject(
-  args: PublishDecisionIslandArgs,
-  ports: Pick<PublishDecisionIslandPorts, "readSubject" | "revisionsMadeByRun"> = PUBLISH_DECISION_ISLAND_PORTS,
-): Promise<PublishDecisionIslandSubject | null> {
-  try {
-    // 1. The row, through the card's own access door.
-    const subject = await ports.readSubject({
-      runId: args.runId,
-      decisionId: args.decisionId,
-      input: args.input,
-      who: { actor: args.actorCtx.actor, roleHints: args.actorCtx.roleHints },
-    });
-    if (!subject || subject.runId !== args.runId || subject.targets.length === 0) return null;
-    // 2. The reader's organization is the run's.
-    if (subject.orgId !== args.actorCtx.orgId) return null;
-    // 3. The run made every target or the subject read just admitted them by review.
-    if (subject.itemsFrom !== "earlier-reviews" &&
-        (await ports.revisionsMadeByRun({ orgId: subject.orgId, runId: subject.runId, targets: subject.targets })) !== true) {
-      return null;
-    }
-    return subject;
-  } catch {
-    return null;
-  }
-}
-
 /** The island's surface for one artifacts row, through the given ports. */
 export async function loadPublishDecisionIslandSurfaceWith(
   args: PublishDecisionIslandArgs,
@@ -126,6 +100,7 @@ export async function loadPublishDecisionIslandSurfaceWith(
 ): Promise<PublishDecisionIslandSurface> {
   const roads = args.roads ?? null;
   try {
+    // 1. to 3. The row, the reader's organization and every target, proven as one set.
     const subject = await readProvenPublishDecisionSubject(args, ports);
     if (!subject) return REFUSED;
     // 4. The one core, over exactly the proven set.

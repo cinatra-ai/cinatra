@@ -25,7 +25,7 @@ import type { ArtifactReviewTarget } from "@/lib/artifacts/artifact-review-targe
 import type { ActorRoleHints } from "./auth-policy";
 import { CARD_NOT_ANSWERED, cardItemsAdmittedByEarlierReviews } from "./declared-review-pause";
 import { publishRowKind, REVIEWED_ITEMS_INPUT } from "./publish-decision-card";
-import { publishCardRowsOf, publishRowItemsShown, readLatestDecisionForRun } from "./publish-decision-store";
+import { publishCardRowsOf, publishRowItemsShown, readLatestDecisionForRun, readRevisionsMadeByRun } from "./publish-decision-store";
 import { readAgentRunById, readAgentTemplateById } from "./store";
 
 /** The proven row: the run's organization, whether the decision is settled, and the frozen targets (1 to 50). */
@@ -89,6 +89,37 @@ export async function readPublishDecisionIslandSubject(input: {
     if (!shown.shown) return null;
     return { runId: run.id, orgId: run.orgId, decided: decision.status !== "parked", targets: shown.targets,
       ...(shown.from === "earlier-reviews" ? { itemsFrom: "earlier-reviews" as const } : {}) };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The subject proven for this reader as one set, before a title or a preview of it is disclosed. `null` for every
+ * refusal:
+ *   1. the row, through the card's own access door;
+ *   2. the reader's organization is the run's;
+ *   3. the run made every target, or the subject read just admitted them by review.
+ */
+export async function readProvenPublishDecisionSubject(
+  args: { runId: string; decisionId: string; input: string; actorCtx: Who & { orgId: string } },
+  ports: {
+    readSubject: typeof readPublishDecisionIslandSubject;
+    revisionsMadeByRun: (input: { orgId: string; runId: string; targets: readonly ArtifactReviewTarget[] }) => Promise<boolean>;
+  } = { readSubject: readPublishDecisionIslandSubject, revisionsMadeByRun: readRevisionsMadeByRun },
+): Promise<PublishDecisionIslandSubject | null> {
+  try {
+    const subject = await ports.readSubject({
+      runId: args.runId,
+      decisionId: args.decisionId,
+      input: args.input,
+      who: { actor: args.actorCtx.actor, roleHints: args.actorCtx.roleHints },
+    });
+    if (!subject || subject.runId !== args.runId || subject.targets.length === 0) return null;
+    if (subject.orgId !== args.actorCtx.orgId) return null;
+    if (subject.itemsFrom === "earlier-reviews") return subject;
+    const { orgId, runId, targets } = subject;
+    return (await ports.revisionsMadeByRun({ orgId, runId, targets })) === true ? subject : null;
   } catch {
     return null;
   }

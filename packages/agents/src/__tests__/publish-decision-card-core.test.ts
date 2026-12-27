@@ -19,13 +19,15 @@ const storeMock = vi.hoisted(() => ({
 }));
 vi.mock("../store", () => storeMock);
 
-const decisions = vi.hoisted(() => ({ readLatestDecisionForRun: vi.fn() }));
+const decisions = vi.hoisted(() => ({
+  readLatestDecisionForRun: vi.fn(),
+  publishRowItemsShown: vi.fn(),
+  readRevisionsMadeByRun: vi.fn(),
+  publishCardRowsOf: () => [],
+}));
 vi.mock("../publish-decision-store", () => decisions);
 
-const proof = vi.hoisted(() => ({ readPublishDecisionIslandSubject: vi.fn(), readRevisionsMadeByRun: vi.fn() }));
-vi.mock("../publish-decision-island-subject", () => proof);
-vi.mock("@/app/artifacts/[id]/review-gate-ports", () => ({}));
-vi.mock("@/app/artifacts/[id]/review-target-prepare", () => ({}));
+vi.mock("../declared-review-pause", () => ({ CARD_NOT_ANSWERED: Symbol("not answered"), cardItemsAdmittedByEarlierReviews: vi.fn() }));
 vi.mock("@cinatra-ai/agents/artifact-review-gate-store", () => ({}));
 vi.mock("@/lib/owner-display-names", () => ({}));
 vi.mock("@/lib/authz/build-actor-context", () => ({ buildActorContextFromPrimitive: () => ({}) }));
@@ -46,7 +48,9 @@ vi.mock("../publish-decision-actions", () => access);
 const names = vi.hoisted(() => ({ readDeciderName: vi.fn() }));
 vi.mock("@/lib/lifecycle/lifecycle-settled-outcome", () => names);
 
-import { parsePublishDecisionCardState, PUBLISH_ROWS_MAX } from "../publish-decision-card";
+import { PUBLISH_ROWS_MAX } from "../publish-decision-card";
+// red-first-expect: publish-decision-card-transport
+import { parsePublishDecisionCardState } from "../publish-decision-card-transport";
 import * as core from "../publish-decision-card-core";
 import {
   publishDecisionCardStateForRun,
@@ -459,7 +463,6 @@ describe("a decision's rows are the ones its template declared at the park (revi
     }));
     const card = await read();
     if (card.state !== "pending") throw new Error("expected a pending card");
-    // red-first-expect: reviewed items must come first
     expect(card.rows, "reviewed items must come first").toEqual([
       { kind: "artifacts", label: null, ref: expect.any(String), islandSrc: null, headers: null, target: null },
       { label: "Title", value: "Draft" },
@@ -587,16 +590,15 @@ describe("the card's answer (cinatra#4758)", () => {
 
 describe("the approved items", () => {
   const targets = (ids: string[]) => ids.map((representationRevisionId, i) => ({ artifactId: `a${i}`, representationRevisionId }));
-  function park(ids: string[]) {
+  function park(ids: string[], overrides: Record<string, unknown> = {}) {
     const items = targets(ids);
-    decisions.readLatestDecisionForRun.mockResolvedValue(decision({ surfacedValues: { cinatra_reviewed_items: items } }));
-    const subject = { runId: RUN.id, orgId: RUN.orgId, targets: items, decided: false };
-    proof.readPublishDecisionIslandSubject.mockResolvedValue(subject);
-    return subject;
+    decisions.readLatestDecisionForRun.mockResolvedValue(
+      decision({ orgId: RUN.orgId, surfacedValues: { cinatra_reviewed_items: items }, ...overrides }));
+    decisions.publishRowItemsShown.mockResolvedValue({ shown: true, targets: items });
   }
 
   beforeEach(() => {
-    proof.readRevisionsMadeByRun.mockResolvedValue(true);
+    decisions.readRevisionsMadeByRun.mockResolvedValue(true);
     artifacts.readArtifactForDetail.mockImplementation(({ artifactId }) => ({
       kind: "ok", artifact: { artifactId, title: `Draft ${artifactId}`, ownerLevel: "personal",
         visibility: "private", mime: "text/plain", updatedAt: "2026-01-01T00:00:00Z" },
@@ -605,23 +607,21 @@ describe("the approved items", () => {
 
   it("keeps the approved order and leaves addresses to the cookie host", async () => {
     const ids = ["r3", "r1", "r2"];
-    const subject = park(ids);
-    proof.readPublishDecisionIslandSubject.mockResolvedValue({ ...subject, itemsFrom: "earlier-reviews" });
-    proof.readRevisionsMadeByRun.mockResolvedValue(false);
+    park(ids);
+    decisions.publishRowItemsShown.mockResolvedValue({ shown: true, targets: targets(ids), from: "earlier-reviews" });
+    decisions.readRevisionsMadeByRun.mockResolvedValue(false);
     const card = await resolvePublishDecisionCardStateForActor({ runId: RUN.id, who: WHO });
-    // red-first-expect: one row per approved item
     expect(card, "one row per approved item").toMatchObject({
       rows: ids.map((revisionId, i) => ({
         label: null, ref: expect.any(String), islandSrc: null, headers: [{ revisionId, title: `Draft a${i}` }], target: revisionId,
       })),
     });
     expect(parsePublishDecisionCardState(card)).toEqual(card);
-    expect(proof.readRevisionsMadeByRun).not.toHaveBeenCalled();
+    expect(decisions.readRevisionsMadeByRun).not.toHaveBeenCalled();
   });
 
   it("uses the historical read for a decided subject", async () => {
-    const subject = park(["r1"]);
-    proof.readPublishDecisionIslandSubject.mockResolvedValue({ ...subject, decided: true });
+    park(["r1"], { status: "expired" });
     artifacts.readArtifactForSettledReview.mockReturnValue({ kind: "ok", artifact: {
       artifactId: "a0", title: "Draft", ownerLevel: "personal", visibility: "private", mime: "text/plain",
       updatedAt: "2026-01-01T00:00:00Z",
@@ -630,8 +630,8 @@ describe("the approved items", () => {
     expect(artifacts.readArtifactForDetail).not.toHaveBeenCalled();
   });
 
-  async function expectAggregate() {
-    const card = await read();
+  async function expectAggregate(who: typeof WHO) {
+    const card = await publishDecisionCardStateForRun(RUN as unknown as Run, who);
     expect(card).toMatchObject({ rows: [{ kind: "artifacts", label: null, ref: expect.any(String), headers: null, target: null, islandSrc: null }] });
     expect(JSON.stringify(card)).not.toContain("Draft");
   }
@@ -644,13 +644,12 @@ describe("the approved items", () => {
     if (reason === "shared revision") ids[1] = ids[0];
     if (reason === "inexact revision") ids[1] = ".";
     if (reason === "denied item") artifacts.readArtifactForDetail.mockReturnValueOnce({ kind: "denied" });
-    const subject = park(ids);
+    park(ids, reason === "decided" ? { status: "expired" } : {});
     if (reason === "decided") {
-      proof.readPublishDecisionIslandSubject.mockResolvedValue({ ...subject, decided: true });
       artifacts.readArtifactForSettledReview.mockImplementation(artifacts.readArtifactForDetail.getMockImplementation()!);
     }
     const card = await read();
-    if (card.state !== "pending") throw new Error("expected a pending card");
+    if (card.state === "none") throw new Error("expected a card");
     const [row, ...rest] = card.rows as { headers: { title: string }[] | null; target: string | null }[];
     expect(rest).toEqual([]);
     expect(row.target).toBeNull();
@@ -660,13 +659,15 @@ describe("the approved items", () => {
     expect(parsePublishDecisionCardState(card)).toEqual(card);
   });
 
-  it.each(["another organization", "unreadable run", "unproven revision", "proof error"])("reads no title for %s", async (reason) => {
-    const subject = park(["r1"]);
-    if (reason === "another organization") proof.readPublishDecisionIslandSubject.mockResolvedValue({ ...subject, orgId: "other" });
-    if (reason === "unreadable run") proof.readPublishDecisionIslandSubject.mockResolvedValue(null);
-    if (reason === "unproven revision") proof.readRevisionsMadeByRun.mockResolvedValue(false);
-    if (reason === "proof error") proof.readRevisionsMadeByRun.mockRejectedValue(new Error("unavailable"));
-    await expectAggregate();
+  it.each(["another organization", "unreadable run", "item not shown", "unproven revision", "proof error"])("reads no title for %s", async (reason) => {
+    park(["r1"]);
+    const who = reason === "another organization"
+      ? { ...WHO, roleHints: { ...WHO.roleHints, actorOrganizationId: "org-2" } } : WHO;
+    if (reason === "unreadable run") storeMock.readAgentRunById.mockResolvedValue(null);
+    if (reason === "item not shown") decisions.publishRowItemsShown.mockResolvedValue({ shown: false });
+    if (reason === "unproven revision") decisions.readRevisionsMadeByRun.mockResolvedValue(false);
+    if (reason === "proof error") decisions.readRevisionsMadeByRun.mockRejectedValue(new Error("unavailable"));
+    await expectAggregate(who);
     expect(artifacts.readArtifactForDetail).not.toHaveBeenCalled();
     expect(artifacts.readArtifactForSettledReview).not.toHaveBeenCalled();
   });
