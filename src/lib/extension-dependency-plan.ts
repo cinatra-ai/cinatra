@@ -47,6 +47,7 @@ import {
   assertUpdateDoesNotBreakDependents,
   DependencyClosureError,
 } from "@cinatra-ai/extensions/dependency-closure";
+import { narrowByInstallSourcePrecedence } from "@cinatra-ai/extensions/lifecycle-target-resolver";
 
 /** One exact-pinned closure member ({name, version}) — structurally identical
  *  to the marketplace authorize closure entries (the vendored
@@ -398,13 +399,20 @@ function kindToTypeId(
   return kind;
 }
 
+/** One scope level without the bundled copy that an installation overrides, by the rule
+ *  every lifecycle operation uses. Versions installed side by side stay. */
+function rowsInUse(live: InstalledExtension[]): InstalledExtension[] {
+  const defaults = narrowByInstallSourcePrecedence(live.filter((r) => r.isDefault !== false));
+  return live.filter((r) => r.isDefault === false || defaults.includes(r));
+}
+
 /**
  * The live rows a scope-aware install check resolves: the org's own scope wins
  * when it holds ANY live row, else the platform scope. Since cinatra#1040 a
  * scope can hold MULTIPLE version rows of one package (side-by-side), so this
  * returns the full scope SET; `defaultLiveRow` picks the conflict basis.
  */
-function findLiveRowsInScope(
+export function findLiveRowsInScope(
   rows: InstalledExtension[],
   packageName: string,
   organizationId: string | null,
@@ -413,8 +421,8 @@ function findLiveRowsInScope(
     (r) => r.packageName === packageName && (r.status === "active" || r.status === "locked"),
   );
   const org = live.filter((r) => (r.organizationId ?? null) === organizationId);
-  if (org.length > 0) return org;
-  return live.filter((r) => (r.organizationId ?? null) === null);
+  if (org.length > 0) return rowsInUse(org);
+  return rowsInUse(live.filter((r) => (r.organizationId ?? null) === null));
 }
 
 /**
@@ -439,7 +447,7 @@ function resolveScopeRows(
   );
   for (let i = 0; i < chain.length; i++) {
     const at = live.filter(chain[i]!.matches);
-    if (at.length > 0) return { rows: at, level: chain[i]!, index: i };
+    if (at.length > 0) return { rows: rowsInUse(at), level: chain[i]!, index: i };
   }
   return { rows: [], level: null, index: -1 };
 }
@@ -451,7 +459,7 @@ function resolveScopeRows(
  * ambiguity) — callers fail closed rather than classifying against an
  * arbitrary owner's install.
  */
-function defaultLiveRow(scopeRows: InstalledExtension[]): InstalledExtension | null {
+export function defaultLiveRow(scopeRows: InstalledExtension[]): InstalledExtension | null {
   const defaults = scopeRows.filter((r) => r.isDefault !== false);
   return defaults.length === 1 ? defaults[0]! : null;
 }

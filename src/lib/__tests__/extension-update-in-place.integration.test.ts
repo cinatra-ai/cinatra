@@ -1360,9 +1360,10 @@ describeDb("an update stays on the installation it updates (cinatra#7108)", () =
       versionConstraint: { kind: "semver-range" as const, range },
     });
     /** A row of the image, at the platform level. */
-    async function bundledRow(kind: Kind, packageName: string, dependencies: ReturnType<typeof needs>[]) {
+    async function bundledRow(kind: Kind, packageName: string, dependencies: ReturnType<typeof needs>[], first = false) {
       const { installExtensionManifest } = await import("@cinatra-ai/extensions/lifecycle-primitive");
-      const id = `iext_bundled_${++n}`;
+      // Before or after every installed row in id order.
+      const id = `${first ? "0" : ""}iext_bundled_${++n}`;
       await installExtensionManifest(
         {
           id,
@@ -1436,6 +1437,34 @@ describeDb("an update stays on the installation it updates (cinatra#7108)", () =
       expect(batches.rows).toEqual([]);
       expect(requests.filter((url) => url.endsWith(".tgz"))).toEqual([]);
     });
+
+    it.each(KINDS.flatMap((kind) => [[kind, "before"], [kind, "after"]] as const))(
+      "%s: a batch updates a dependency installed beside its bundled copy, sorted %s it",
+      async (kind, order) => {
+        const { installExtensionWithDependencies } = await import("@/lib/extension-install-batch");
+        const root = nameOf(kind);
+        const dep = nameOf("artifact");
+        await publish("artifact", dep, "1.0.0");
+        await install("artifact", dep, ORG_A, WORKSPACE);
+        const bundled = await bundledRow("artifact", dep, [], order === "after");
+        const before = await rowsOf(dep);
+        const installed = before.find((r) => r.id !== bundled)!.id;
+        await publish(kind, root, "1.0.0");
+        await install(kind, root, ORG_A, WORKSPACE);
+        await publish("artifact", dep, "2.0.0");
+        await publish(kind, root, "2.0.0", { dependencies: [needs(dep, "required", "^2.0.0")] });
+
+        await installExtensionWithDependencies({
+          packageName: root, version: "2.0.0", rootAction: "update", actor: adminOf(ORG_A),
+        });
+
+        const after = await rowsOf(dep);
+        expect(after).toHaveLength(2);
+        expect(after.find((r) => r.id === installed)).toMatchObject({ source: { version: "2.0.0" } });
+        expect(after.find((r) => r.id === bundled)).toEqual(before.find((r) => r.id === bundled));
+        expect(await rowsOf(root)).toMatchObject([{ source: { version: "2.0.0" } }]);
+      },
+    );
 
     it.each(KINDS)("%s: an update whose installation does not resolve is refused and leaves no new row", async (kind) => {
       const pkg = nameOf(kind);

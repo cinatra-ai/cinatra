@@ -800,7 +800,7 @@ export type LifecycleScopeResolution =
  * It selects a candidate and nothing else: standing is still gated over the
  * resolved row by the caller, and no trust, integrity or journal gate moves.
  */
-function narrowByInstallSourcePrecedence(
+export function narrowByInstallSourcePrecedence(
   candidates: readonly InstalledExtension[],
 ): readonly InstalledExtension[] {
   if (candidates.length < 2) return candidates;

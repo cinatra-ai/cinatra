@@ -598,3 +598,47 @@ describe("planDependencyInstall — #1039 update-time root (rootAction)", () => 
     expect(plan.ordered.find((m) => m.packageName === ROOT)!.action).toBe("install");
   });
 });
+
+describe("planDependencyInstall — a dependency installed beside its bundled copy (#7108)", () => {
+  const ROOT = "@cinatra-ai/root";
+  const bundled = (version: string) =>
+    ({ ...row(D, version), id: "bundled", source: { type: "bundled", packageName: D, version } }) as InstalledExtension;
+  const installed = (version: string, id = "installed") => ({ ...row(D, version), id }) as InstalledExtension;
+  const plan = async (rows: InstalledExtension[]) => {
+    const manifests: Record<string, { version: string; dependencies: ExtensionDependency[] }> = {
+      [ROOT]: {
+        version: "1.0.0",
+        dependencies: [edge(D, { versionConstraint: { kind: "semver-range", range: "^2.0.0" } })],
+      },
+      [D]: { version: "2.0.0", dependencies: [] },
+    };
+    const { ordered } = await planDependencyInstall(
+      { root: { packageName: ROOT, version: "1.0.0" }, orgId: null, closure: null },
+      {
+        fetchSummary: async (name) => ({
+          resolvedVersion: manifests[name]!.version,
+          kind: "connector",
+          manifest: { name, version: manifests[name]!.version, cinatra: { kind: "connector", dependencies: manifests[name]!.dependencies } },
+        }),
+        parseEdges: (manifest, packageName) => parseManifestDependencyEdges(manifest, { packageName }).edges,
+        isAutoInstallableEdge,
+        readInstalledRows: async () => rows,
+      },
+    );
+    return ordered.find((m) => m.packageName === D);
+  };
+
+  it.each(["1.0.0", "2.0.0"])("updates the installed one when the bundled copy is at %s", async (version) => {
+    expect(await plan([bundled(version), installed("1.0.0")])).toMatchObject({
+      action: "update",
+      installedRowId: "installed",
+      alreadyInstalled: false,
+    });
+  });
+
+  it("still refuses two installations of which neither is clearly the one in use", async () => {
+    await expect(plan([installed("1.0.0", "one"), installed("1.1.0", "two")])).rejects.toMatchObject({
+      code: "MEMBER_UNRESOLVABLE",
+    });
+  });
+});

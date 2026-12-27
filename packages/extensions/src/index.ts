@@ -810,7 +810,20 @@ export async function preflightHostInstall(
       organizationId: actor.orgId ?? null,
     });
   }
-  if (target) assertExpectedInstalledVersion(target.row, options?.expectedInstalledVersion);
+  const expected = options?.expectedInstalledVersion;
+  if (target) {
+    assertExpectedInstalledVersion(target.row, expected);
+  } else if (op === "update" && expected !== undefined) {
+    // A handler-owned update needs no row, but an expected version does: without one
+    // nothing proves it.
+    const { resolveUpdateTarget, NoAddressableRowError } = await import("./lifecycle-target-resolver");
+    const held = await resolveUpdateTarget(ref.packageName, actor, options?.rowSelector).catch((err) => {
+      if (err instanceof NoAddressableRowError) return null;
+      throw err;
+    });
+    if (!held) throw new ExpectedInstalledVersionMismatchError(ref.packageName, expected, null);
+    assertExpectedInstalledVersion(held.row, expected);
+  }
   return target;
 }
 

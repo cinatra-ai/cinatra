@@ -356,6 +356,17 @@ describe("computeExtensionUpdatePlanPreview — guards (outcomes 4/5)", () => {
     expect(deps.plan).not.toHaveBeenCalled();
   });
 
+  it("shows the installed version beside a bundled copy, as the apply path updates it", async () => {
+    const deps = makeDeps({
+      readInstalledRows: async () => [
+        row(ROOT, "0.1.0", { id: "bundled", source: { type: "bundled", packageName: ROOT, version: "0.1.0" } } as Partial<InstalledExtension>),
+        row(ROOT, "0.1.2"),
+      ],
+    });
+    const preview = await computeExtensionUpdatePlanPreview({ packageName: ROOT, targetVersion: "0.1.9", orgId: null }, deps);
+    expect(preview.members.find((m) => m.isRoot)).toMatchObject({ fromVersion: "0.1.2" });
+  });
+
   it("refuses when the org level holds only a NON-default sibling — matches the planner's level-then-default resolution", async () => {
     // The planner's `findLiveRowsInScope` claims the org level whenever it holds
     // ANY live row (default or not), THEN `defaultLiveRow` refuses because that

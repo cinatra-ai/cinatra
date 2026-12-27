@@ -58,7 +58,12 @@ import type {
   DependencyInstallPlan,
   PlannedMember,
 } from "@/lib/extension-dependency-plan";
-import { DependencyPlanError, defaultRowOwnership } from "@/lib/extension-dependency-plan";
+import {
+  DependencyPlanError,
+  defaultLiveRow,
+  defaultRowOwnership,
+  findLiveRowsInScope,
+} from "@/lib/extension-dependency-plan";
 import { deriveExtensionCompatState } from "@/lib/extension-compat-badge";
 
 export type UpdatePlanPreviewMember = UpdatePlanPreviewMemberDto;
@@ -136,30 +141,9 @@ function resolveLiveRow(
   packageName: string,
   orgId: string | null,
 ): InstalledExtension | null {
-  // Mirror the planner's row resolution EXACTLY (extension-dependency-plan.ts
-  // `findLiveRowsInScope` + `defaultLiveRow`) so the preview never resolves a
-  // row the apply path would refuse (preview↔apply row-identity parity). Two
-  // steps, in the planner's order:
-  //   (1) pick the scope LEVEL by whether it holds ANY live (active|locked)
-  //       row — DEFAULT OR NOT: the org level wins when it holds any such row,
-  //       else the platform level. A non-default side-by-side sibling at the
-  //       org level therefore CLAIMS the org level (it does NOT fall through to
-  //       platform), exactly as `findLiveRowsInScope` does;
-  //   (2) return the EXACTLY-ONE default of that level — null when the level
-  //       holds zero defaults (e.g. only a side-by-side sibling) OR more than
-  //       one (cross-owner ambiguity). The apply path fails closed on both, so
-  //       the preview refuses there too rather than reporting an arbitrary
-  //       (or a non-default sibling's) `fromVersion` and succeeding where apply
-  //       refuses.
-  const orgKey = orgId ?? null;
-  const live = rows.filter(
-    (r) =>
-      r.packageName === packageName && (r.status === "active" || r.status === "locked"),
-  );
-  const atOrg = live.filter((r) => (r.organizationId ?? null) === orgKey);
-  const scope = atOrg.length > 0 ? atOrg : live.filter((r) => (r.organizationId ?? null) === null);
-  const defaults = scope.filter((r) => r.isDefault !== false);
-  return defaults.length === 1 ? defaults[0]! : null;
+  // The planner's own two steps, so the preview never names a row the apply path would
+  // refuse: the first scope level with a live row, then that level's single default.
+  return defaultLiveRow(findLiveRowsInScope(rows, packageName, orgId ?? null));
 }
 
 /**

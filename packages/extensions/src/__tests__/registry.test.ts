@@ -239,6 +239,53 @@ describe("ExtensionRegistry", () => {
     expect(handler.update).not.toHaveBeenCalled();
   });
 
+  describe("an update its handler owns", () => {
+    const own = { registryUrl: "", packageName: "acme/some-skill" };
+    const register = () => {
+      const handler = makeHandler("skill");
+      extensionRegistry.register(handler);
+      return handler;
+    };
+    const noRow = async () => {
+      const store = await import("../canonical-store");
+      vi.mocked(store.readInstalledExtensionsByPackageName).mockResolvedValueOnce([]);
+    };
+
+    it("runs without asking for a row when no version is expected", async () => {
+      const handler = register();
+      const { readInstalledExtensionsByPackageName } = await import("../canonical-store");
+      vi.mocked(readInstalledExtensionsByPackageName).mockClear();
+      await extensionRegistry.update("skill", own, makeActor());
+      expect(readInstalledExtensionsByPackageName).not.toHaveBeenCalled();
+      expect(handler.update).toHaveBeenCalled();
+    });
+
+    it("refuses a stale expected version before the handler", async () => {
+      const handler = register();
+      const error = await extensionRegistry
+        .update("skill", own, makeActor(), { expectedInstalledVersion: "0.9.0" })
+        .catch((err) => err);
+      expect(error).toMatchObject({ code: "EXPECTED_VERSION_MISMATCH", actualVersion: "1.0.0" });
+      expect(handler.update).not.toHaveBeenCalled();
+    });
+
+    it("refuses an expected version that no row can prove", async () => {
+      const handler = register();
+      await noRow();
+      const error = await extensionRegistry
+        .update("skill", own, makeActor(), { expectedInstalledVersion: "1.0.0" })
+        .catch((err) => err);
+      expect(error).toMatchObject({ code: "EXPECTED_VERSION_MISMATCH", actualVersion: null });
+      expect(handler.update).not.toHaveBeenCalled();
+    });
+
+    it("runs when the row proves the expected version", async () => {
+      const handler = register();
+      await extensionRegistry.update("skill", own, makeActor(), { expectedInstalledVersion: "1.0.0" });
+      expect(handler.update).toHaveBeenCalled();
+    });
+  });
+
   it("a missing version resolves to null (cannot prove)", async () => {
     const handler = makeHandler("agent");
     extensionRegistry.register(handler);
