@@ -1,3 +1,8 @@
+import { AsyncLocalStorage, createHook } from "node:async_hooks"
+import { channel } from "node:diagnostics_channel"
+import type { ClientRequest } from "node:http"
+import { setImmediate } from "node:timers/promises"
+import { Pool } from "pg"
 import { randomBytes } from "node:crypto"
 import { afterAll, beforeEach, vi } from "vitest"
 import type { ExtensionHostContext } from "@cinatra-ai/sdk-extensions"
@@ -145,14 +150,123 @@ vi.mock("@/lib/auth-session", () => ({
 
 let loaded: ReturnType<typeof load> | undefined
 let service: Awaited<ReturnType<typeof connectionService>>
+type Recording = {
+  connector: string
+  label: string
+  requests: ReturnType<typeof service.begin>
+  http: Set<ClientRequest>
+  pools: Set<Pool>
+  closed: boolean
+}
+
+const context = new AsyncLocalStorage<Recording>()
+class LateStart extends Error {}
+let late: LateStart | undefined
+function started(what: string) {
+  const recording = context.getStore()
+  if (recording?.closed) {
+    late ??= new LateStart(`${recording.connector} started ${what} after "${recording.label}" had finished`)
+    return
+  }
+  return recording
+}
+
+function checkLate() {
+  if (!late) return
+  const error = late
+  late = undefined
+  throw error
+}
+
+const requestsChannel = channel("http.client.request.start")
+const describeRequest = (request: ClientRequest) => request.method + " " + request.path
+function trackRequest(message: unknown) {
+  const { request } = message as { request: ClientRequest }
+  const recording = started(describeRequest(request))
+  if (!recording) return
+  recording.http.add(request)
+  request.once("close", () => recording.http.delete(request))
+}
+
+const timers = new Map<number, { owner: Recording; timer: NodeJS.Timeout }>()
+const hook = createHook({
+  init(id, type, _, resource) {
+    if (type !== "Timeout") return
+    const owner = context.getStore()
+    if (owner && !owner.closed) timers.set(id, { owner, timer: resource as NodeJS.Timeout })
+  },
+  destroy(id) { timers.delete(id) },
+})
+
+function open(recording: Recording) {
+  const work = Array.from(recording.http, describeRequest)
+  for (const pool of recording.pools) {
+    if (pool.waitingCount > 0 || pool.totalCount > pool.idleCount) work.push("database connection")
+  }
+  for (const { owner, timer } of timers.values()) {
+    if (owner === recording && timer.hasRef()) work.push("timer")
+  }
+  return work
+}
+
+async function recordAction<T>(label: string, action: () => T | Promise<T>) {
+  const recording: Recording = {
+    connector: install.packageName, label, requests: service.begin(), http: new Set(), pools: new Set(), closed: false,
+  }
+  let pending = "action"
+  async function run() {
+    try {
+      return await context.run(recording, action)
+    } finally {
+      pending = "dynamic import"
+      do {
+        await vi.dynamicImportSettled()
+        await setImmediate()
+      } while (!recording.closed && open(recording).length)
+    }
+  }
+  const deadline = Promise.withResolvers<never>()
+  const limit = setTimeout(() => {
+    const work = open(recording)
+    for (const { owner, timer } of timers.values()) {
+      if (owner === recording) timer.unref()
+    }
+    deadline.reject(new Error(`${recording.connector} "${label}" still open after 60 s: ${work.join(", ") || pending}`))
+  }, 60_000)
+  try {
+    const answer = await Promise.race([run(), deadline.promise])
+    return { answer, "connection service": recording.requests }
+  } finally {
+    clearTimeout(limit)
+    recording.closed = true
+    checkLate()
+  }
+}
+
 export const setup = (gateway: string) => loaded ??= load(gateway)
 async function load(gateway: string) {
+  hook.enable()
+  requestsChannel.subscribe(trackRequest)
+  const originalConnect = Pool.prototype.connect
+  vi.spyOn(Pool.prototype, "connect").mockImplementation(new Proxy(originalConnect, {
+    apply(connect, pool: Pool, args) {
+      pool.options.allowExitOnIdle = true
+      started("database connection")?.pools.add(pool)
+      return Reflect.apply(connect, pool, args)
+    },
+  }))
   bridge = await connection(missing)
+  const run = bridge.run
+  bridge.run = input => {
+    started("database call")
+    return run(input)
+  }
   db = await database(missing)
   for (const key of ["NANGO_SECRET_KEY", "NANGO_SERVER_URL", "NANGO_PUBLIC_CONNECT_URL"]) vi.stubEnv(key, "")
   const listed: Record<string, unknown> = answers
   vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
     const url = input instanceof Request ? input.url : String(input)
+    started("fetch of " + url)
     if (!Object.hasOwn(listed, url)) missing(url)
     return Response.json(listed[url])
   })
@@ -208,46 +322,46 @@ async function load(gateway: string) {
   }
   async function activate(name: string, entry: Entry) {
     const record = generated.STATIC_EXTENSION_RECORDS.find(r => r.packageName === name)!
-    await entry.register(createExtensionHostContext(name, record.requestedHostPorts,
-      { envOverrides: record.envOverrides, resolution: record.resolution }, { imageCode: true }))
+    await recordAction("activate", () => entry.register(createExtensionHostContext(name, record.requestedHostPorts,
+      { envOverrides: record.envOverrides, resolution: record.resolution }, { imageCode: true })))
   }
   await reset(gateway)
   await activate(gateway, await generated.GENERATED_EXTENSION_SERVER_ENTRIES[gateway].load() as Entry)
   if (fault) throw fault
 
   async function observe(name: string, entry: Entry, requests: Requests, selected?: readonly string[]) {
+    checkLate()
     for (const label of selected ?? []) {
       if (!attempts.some(([, key]) => key === label)) throw new Error("Unknown attempt: " + label)
     }
     fault = undefined
     install.packageName = name
-    async function send(who: Person, { action, body }: Requests["save"], key: string) {
+    function send(label: string, who: Person, { action, body }: Requests["save"], key: string) {
       person = who
       const request = new Request(`http://localhost/api/extensions/${install.id}/actions/${action}`, {
         method: "POST", body: JSON.stringify(body).replaceAll("<key>", key),
       })
-      const response = await POST(request, { params: Promise.resolve({ installId: install.id, actionId: action }) })
-      const answer = { status: response.status, body: readJson(await response.text()) }
-      await new Promise(resolve => setTimeout(resolve, 50))
-      return answer
+      return recordAction(label, async () => {
+        const response = await POST(request, { params: Promise.resolve({ installId: install.id, actionId: action }) })
+        return { status: response.status, body: readJson(await response.text()) }
+      })
     }
-    async function attempt(who: Person, action: keyof Requests, owner?: Person, refuse = false) {
+    async function attempt([who, label, action, owner, refuse]: Attempt) {
       const resetAt = Date.now()
       await reset(name)
       await db.beginAttempt()
       let earlier
       if (owner) {
-        const answer = await send(owner, requests.save, secrets[0])
-        earlier = { answer, requests: service.requests.slice(), database: await db.changes() }
+        const saved = await send(label + " (earlier save)", owner, requests.save, secrets[0])
+        earlier = { ...saved, database: await db.changes() }
         await db.beginAttempt()
       }
-      service.requests.length = 0
       if (refuse) service.refuse()
       const start = Date.now()
-      const answer = await send(who, requests[action], secrets[refuse ? 2 : owner ? 1 : 0])
+      const result = await send(label, who, requests[action], secrets[refuse ? 2 : owner ? 1 : 0])
       const end = Date.now()
       if (fault) throw fault
-      const current = { answer, "connection service": service.requests.slice(), database: await db.changes() }
+      const current = { ...result, database: await db.changes() }
       return { reset: resetAt, start, end, earlier, current }
     }
     try {
@@ -256,9 +370,7 @@ async function load(gateway: string) {
       await activate(name, entry)
       const chosen = attempts.filter(([, label]) => !selected || selected.includes(label))
       const samples: Awaited<ReturnType<typeof attempt>>[] = []
-      for (const [who, , action, owner, refuse] of chosen) {
-        samples.push(await attempt(who, action, owner, refuse))
-      }
+      for (const choice of chosen) samples.push(await attempt(choice))
       const rows: Record<string, Record<string, typeof samples[number]["current"]>> = {}
       const masked = maskAttempts(samples)
       chosen.forEach(([, label], index) => {
@@ -268,19 +380,27 @@ async function load(gateway: string) {
       })
       return rows
     } catch (error) {
+      if (error instanceof LateStart) throw error
       throw fault ?? error
     } finally {
       invalidateExtensionUiForPackage(name)
+      checkLate()
     }
   }
   return { generated, observe, db, bridge }
 }
 
 afterAll(async () => {
-  service?.close()
-  await Promise.all([db?.close(), bridge?.close()])
-  globalThis.__cinatraConnectorConfigCache?.clear()
-  vi.restoreAllMocks()
-  vi.unstubAllGlobals()
-  vi.unstubAllEnvs()
+  try {
+    service?.close()
+    await Promise.all([db?.close(), bridge?.close()])
+  } finally {
+    hook.disable()
+    requestsChannel.unsubscribe(trackRequest)
+    globalThis.__cinatraConnectorConfigCache?.clear()
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+    vi.unstubAllEnvs()
+    checkLate()
+  }
 })

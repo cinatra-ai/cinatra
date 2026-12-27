@@ -58,7 +58,7 @@ async function localService() {
       }).on("error", reject).end(body)
     })
   }
-  return { send, missing, requests: local.requests }
+  return { send, missing, requests: local.begin() }
 }
 
 it("records broken JSON as text and reports the request", async () => {

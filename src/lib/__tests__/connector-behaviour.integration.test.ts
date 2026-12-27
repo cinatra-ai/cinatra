@@ -10,8 +10,12 @@
 // invalidation. The service omits provider templates and checks, real connection shapes,
 // request limits, timeouts and broken connections.
 // No database reads or statements that change nothing. Updates show only the new row.
-// We wait 50 ms, mask keys and times within each attempt and number UUIDs and IVs unique to it.
+// An attempt ends when no HTTP request, pool connection, import or referenced timer is open.
+// Referenced intervals fail. File or unreferenced timer callbacks that start after the run go unseen.
+// We mask keys and times within each attempt and number UUIDs and IVs unique to it.
+import { once } from "node:events"
 import { existsSync, readFileSync, writeFileSync } from "node:fs"
+import { createServer, get } from "node:http"
 import { join } from "node:path"
 import { beforeEach, expect, it, onTestFinished, vi } from "vitest"
 import type {
@@ -74,11 +78,31 @@ const requests: Requests = {
   disconnect: { action: "removeInk", body: { token: "" } },
 }
 const unknownAddress = "https://ink.invalid/check"
+const models = "https://api.openai.com/v1/models"
 type Change = "normal" | "throw" | "string" | "object" | "skip setup" | "provider" | "display" | "repeat setup" | "retry"
   | "leave credential" | "extra field" | "different id" | "color" | "draft" | "keep row" | "personal"
   | "title" | "write server" | "no guard" | "allow first" | "allow replacement" | "allow disconnect" | "refuse other"
   | "second connection" | "helper" | "read" | "maps" | "unknown address" | "unknown request"
   | "missing capability" | "missing export" | "late" | "plaintext key" | "base64 key" | "kept time" | "new time"
+  | "delayed request" | "delayed setting" | "pooled write" | "late import" | "work from the registration"
+  | "slow answer" | "GET /integrations" | "database connection" | "bridge.run" | "fetch"
+
+async function samplePool() {
+  const { getPooledDb, __resetPooledDbForTests } = await import("@/lib/db/pooled")
+  const poolName = "connector-behaviour"
+  const pool = getPooledDb({ name: poolName })
+  onTestFinished(async () => {
+    await pool.end()
+    __resetPooledDbForTests(poolName)
+  })
+  return pool
+}
+
+let slowUrl: string
+let timer: Promise<unknown>
+function unreferenced(work: () => unknown) {
+  timer = new Promise<void>(resolve => setTimeout(resolve, 200).unref()).then(work)
+}
 
 function sample(change: Change, swallow: boolean): Entry {
   return {
@@ -94,6 +118,11 @@ function sample(change: Change, swallow: boolean): Entry {
         displayName: change === "display" ? "Paper" : "Ink",
       }
       const fixed = "ink-main"
+      let registered = change !== "work from the registration"
+      if (!registered) setTimeout(async () => {
+        await service.ensureNangoIntegration(integration)
+        registered = true
+      }, 1000)
       const write = (value: unknown) => config.write("ink", value)
       if (change === "maps") {
         const key = Object.keys(service.providerConfigKeys)[0]
@@ -101,6 +130,7 @@ function sample(change: Change, swallow: boolean): Entry {
         expect(key in service.providerConfigKeys).toBe(true)
       }
       ui.registerAction({ id: requests.save.action, async handler(input) {
+        if (!registered) throw new Error("The registration has not finished")
         const skip = change === "no guard"
           || (change === "allow first" && !service.getPrimarySavedNangoConnection("ink"))
           || (change === "allow replacement" && service.getPrimarySavedNangoConnection("ink"))
@@ -140,6 +170,31 @@ function sample(change: Change, swallow: boolean): Entry {
         if (change === "write server") (host("external-mcp-registry") as HostExternalMcpRegistryService).upsertServer({
           id: "ink", label: "Ink", serverUrl: "https://ink.invalid/mcp", scope: "global", enabled: true })
         if (change === "late") void service.ensureNangoIntegration(integration)
+        if (change === "delayed request") setTimeout(() => void service.ensureNangoIntegration(integration), 200)
+        if (change === "delayed setting") setTimeout(() => write({ color: "red" }), 200)
+        if (change === "slow answer") {
+          get(slowUrl, response => response.resume().once("end", () => write({ color: "red" })))
+        }
+        if (change === "late import") void import("@/lib/email-thread-key").then(() => write({ color: "red" }))
+        if (change === "pooled write") {
+          const pool = await samplePool()
+          void pool.query(`
+            UPDATE cinatra.metadata SET value = '{"color":"red"}'
+            FROM pg_sleep(0.2) WHERE key = 'connector_config:ink'
+          `)
+        }
+        if (change === "GET /integrations") {
+          const { serverUrl } = config.read("nango", { serverUrl: "" })
+          unreferenced(() => new Promise<void>(resolve => {
+            get(serverUrl + "/integrations", response => response.resume()).once("close", resolve)
+          }))
+        }
+        if (change === "database connection") {
+          const pool = await samplePool()
+          unreferenced(() => pool.query("SELECT 1"))
+        }
+        if (change === "bridge.run") unreferenced(() => write({ color: "red" }))
+        if (change === "fetch") unreferenced(() => fetch(models))
         return { flag: change === "string" ? "false" : false, items: change === "object" ? {} : [] }
       } })
       ui.registerAction({ id: requests.disconnect.action, async handler() {
@@ -191,6 +246,9 @@ type Check = [line: string, before: unknown, after: unknown]
 
 // Every recorded connector runs all 14 attempts. Each sample case shows that
 // one break is detected, so it runs only the attempts that demonstrate it.
+const settingWrite: Check = [db + "6", absent, {
+  table: "metadata", change: "updated", row: { key: "connector_config:ink", value: { color: "red" } },
+}]
 const cases: [change: Change, attempts: string[], checks: Check[]][] = [
   ["throw", [first], [[first + status, 200, 500]]],
   ["string", [first], [[first + ": answer: body: result: flag", false, "false"]]],
@@ -203,6 +261,11 @@ const cases: [change: Change, attempts: string[], checks: Check[]][] = [
   ["display", [first], [[service + "2: body: display_name", "Ink", "Paper"]]],
   ["repeat setup", [first], [[service + "4", absent, { method: "GET", path: "/integrations" }]]],
   ["late", [first], [[service + "4", absent, { method: "GET", path: "/integrations" }]]],
+  ["delayed request", [first, disconnect], [[service + "4", absent, { method: "GET", path: "/integrations" }]]],
+  ["delayed setting", [first], [settingWrite]],
+  ["slow answer", [first], [settingWrite]],
+  ["late import", [first], [settingWrite]],
+  ["pooled write", [first], [settingWrite]],
   ["leave credential", [disconnect], [[disconnect + ": connection service: 1",
     { method: "DELETE", path: "/connections/ink-main", query: { provider_config_key: "ink" } }, absent]]],
   ["extra field", [first], [[service + "3: body: credentials: region", absent, "west"]]],
@@ -259,6 +322,17 @@ it.each(cases)("records %s", async (change, attempts, checks) => {
       throw new Error(`${change} checks a line outside its selected attempts: ${line}`)
     }
   }
+  if (change === "slow answer") {
+    const server = createServer((_, response) => {
+      setTimeout(() => response.end("ok"), 200).unref()
+    })
+    server.listen(0, "127.0.0.1")
+    await once(server, "listening")
+    onTestFinished(() => server[Symbol.asyncDispose]())
+    const address = server.address()
+    if (!address || typeof address === "string") throw new Error("Expected a TCP address")
+    slowUrl = `http://127.0.0.1:${address.port}`
+  }
   const after = await run(change, attempts)
   const before = await baseline(attempts)
   const differences = compare({ [name]: before }, { [name]: after })
@@ -269,7 +343,23 @@ it.each(cases)("records %s", async (change, attempts, checks) => {
     expect(after["nobody signed in"]).toEqual(before["nobody signed in"])
     for (const step of Object.values(after["nobody signed in"])) expect(step.answer.status).toBe(401)
   }
+  if (change === "delayed request") expect(after.administrator.disconnect).toEqual(before.administrator.disconnect)
   if (change === "allow replacement") expect(after.member["first save"]).toEqual(before.member["first save"])
+}, timeout)
+
+const unreferencedCases: [Change, string][] = [
+  ["GET /integrations", "GET /integrations"],
+  ["database connection", "database connection"],
+  ["bridge.run", "database call"],
+  ["fetch", "fetch of " + models],
+]
+it.each(unreferencedCases)("reports %s from an unreferenced timer against the finished save", async (change, what) => {
+  const before = await baseline([first])
+  expect(await run(change, [first])).toEqual(before)
+  await timer
+  await expect(run("normal", [disconnect])).rejects.toThrow(
+    `${name} started ${what} after "${first}" had finished`,
+  )
 }, timeout)
 
 it("reports a second save that replaces the earlier settings time", async () => {
@@ -311,6 +401,7 @@ it.each([
 }, timeout)
 
 const equivalent: [Change, string[]][] = [
+  ["work from the registration", [first]],
   ["helper", [first, second, disconnect]],
   ["read", [first, second, disconnect]],
   ["maps", [first, second, disconnect]],
@@ -390,6 +481,24 @@ it("matches the product bridge for results, errors, transactions and session sta
     { rows: [{ application_name: expect.not.stringMatching(/^connector-test$/) }], rowCount: 0 },
   ])
   expect(() => bridge.run({ connectionString: "", queries: [] })).toThrow("another database connection")
+})
+
+it("distinguishes SQL NULL from JSON null in notification metadata", async () => {
+  const { db } = await setup(recorded["connection service"])
+  await db.reset()
+  await db.client.query(`
+    INSERT INTO cinatra.notifications (id, created_at, metadata)
+    VALUES ('sql', NULL, NULL), ('json', NULL, 'null'::jsonb)
+  `)
+  const row = {
+    body: null, href: null, kind: null, title: null, topic: null, payload: null, read_at: null,
+    user_id: null, metadata: null, created_at: null, dedupe_key: null, recipient_id: null,
+    source_job_id: null, recipient_kind: null, source_job_name: null,
+  }
+  expect(await db.changes()).toStrictEqual([
+    { table: "notifications", change: "inserted", row: { ...row, id: "sql" } },
+    { table: "notifications", change: "inserted", row: { ...row, id: "json" }, "JSON null": ["metadata"] },
+  ])
 })
 
 it("records only committed row changes and truncation in order", async () => {

@@ -29,7 +29,7 @@ function query(raw: string) {
 }
 
 export async function connectionService(missing: (what: string) => never) {
-  const requests: RecordedRequest[] = []
+  let requests: RecordedRequest[] = []
   const integrations: Body[] = []
   const connections = new Map<string, Body>()
   const refused = { error: { message: "The connection service refused the key." } }
@@ -117,9 +117,10 @@ export async function connectionService(missing: (what: string) => never) {
   const address = server.address()
   if (!address || typeof address === "string") throw new Error("Missing test port")
   return {
-    serverUrl: "http://127.0.0.1:" + address.port, requests,
+    serverUrl: "http://127.0.0.1:" + address.port,
+    begin() { requests = []; return requests },
     close: () => server.close(),
-    reset() { integrations.length = requests.length = 0; connections.clear(); refuse = false },
+    reset() { integrations.length = 0; connections.clear(); refuse = false },
     refuse() { refuse = true },
   }
 }

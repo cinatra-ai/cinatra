@@ -18,15 +18,30 @@ export async function database(missing: (what: string) => never) {
 
     CREATE SCHEMA recording;
     CREATE TABLE recording.changes (
-      position bigint GENERATED ALWAYS AS IDENTITY, "table" text, change text, "row" jsonb
+      position bigint GENERATED ALWAYS AS IDENTITY, "table" text, change text, "row" jsonb,
+      json_nulls text[] NOT NULL DEFAULT '{}'
     );
     CREATE FUNCTION recording.capture() RETURNS trigger LANGUAGE plpgsql AS $$
+    DECLARE
+      source record;
+      snapshot jsonb;
+      field text;
+      present boolean;
+      names text[] := '{}';
     BEGIN
-      INSERT INTO recording.changes ("table", change, "row") VALUES (
+      IF TG_OP <> 'TRUNCATE' THEN
+        IF TG_OP = 'DELETE' THEN source := OLD; ELSE source := NEW; END IF;
+        snapshot := to_jsonb(source);
+        FOR field IN SELECT key FROM jsonb_each(snapshot) WHERE value = 'null'::jsonb LOOP
+          EXECUTE format('SELECT to_jsonb(($1).%I) IS NOT NULL', field) INTO present USING source;
+          IF present THEN names := array_append(names, field); END IF;
+        END LOOP;
+      END IF;
+      INSERT INTO recording.changes ("table", change, "row", json_nulls) VALUES (
         CASE WHEN TG_TABLE_SCHEMA = 'public' THEN 'public.' ELSE '' END || TG_TABLE_NAME,
         CASE TG_OP WHEN 'INSERT' THEN 'inserted' WHEN 'UPDATE' THEN 'updated'
                    WHEN 'DELETE' THEN 'deleted' ELSE 'emptied' END,
-        CASE TG_OP WHEN 'TRUNCATE' THEN NULL WHEN 'DELETE' THEN to_jsonb(OLD) ELSE to_jsonb(NEW) END
+        snapshot, names
       );
       RETURN NULL;
     END $$;
@@ -73,15 +88,15 @@ export async function database(missing: (what: string) => never) {
 
   async function changes() {
     await checkTables()
-    const { rows } = await client.query<{ table: string; change: string; row: string | null }>(`
-      SELECT "table", change, "row"::text FROM recording.changes WHERE position > $1 ORDER BY position`, [start])
-    return rows.map(({ table, change, row: text }) => {
+    const { rows } = await client.query<{ table: string; change: string; row: string | null; json_nulls: string[] }>(`
+      SELECT "table", change, "row"::text, json_nulls FROM recording.changes WHERE position > $1 ORDER BY position`, [start])
+    return rows.map(({ table, change, row: text, json_nulls }) => {
       const row = text === null ? null : readJson<Change["row"]>(text)
       if (table === "metadata" && row && typeof row.value === "string") {
         try { row.value = readJson(row.value) }
         catch { row.value = { "not JSON": row.value } }
       }
-      return { table, change, row }
+      return { table, change, row, ...(json_nulls.length > 0 && { "JSON null": json_nulls.sort() }) }
     })
   }
 
