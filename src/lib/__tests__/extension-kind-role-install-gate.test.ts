@@ -558,11 +558,14 @@ describe("install road × the manifest rules of the conformance check (cinatra#5
     }
   });
 
-  it("of a whole repository only the code that ships is asked whether a connector asks a model (cinatra#7999)", async () => {
+  it("only the code that ships is asked whether a connector asks a model, in a package and in a whole repository (cinatra#7999)", async () => {
     const tool = 'await fetch("https://api.openai.com/v1/responses");\n';
     const dir = madeUpPackage({ ...base(NAME, "connector"), files: ["dist"] }, { "tools/eval.mjs": tool, "dist/register.mjs": "export {};\n" });
     const rules = async (wholeTree: boolean) => (await readKindRoleFindingsFromStore(dir, undefined, wholeTree)).map((f) => `${f.rule} ${f.file}`);
     expect(await rules(true)).toEqual([]);
+    expect(await rules(false)).toEqual([]);
+    writeFileSync(join(dir, "dist/register.mjs"), 'import "../tools/eval.mjs";\n');
+    expect(await rules(true)).toEqual(["connector.asks-model tools/eval.mjs"]);
     expect(await rules(false)).toEqual(["connector.asks-model tools/eval.mjs"]);
   });
 

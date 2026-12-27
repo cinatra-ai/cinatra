@@ -492,8 +492,9 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      The libraries and API hosts of the providers stand in
      `packages/extensions/check/src/model-providers.mjs`, each row with its
      reason; names are compared exactly. The rules run in an extension
-     repository, in core's run over the pinned extensions and at install. What
-     they read, and the limits, stand above the rule. Not caught: a library or
+     repository, in core's run over the pinned extensions and at install,
+     and one function picks the files for all of them. Which files and which
+     forms they read, and the limits, stand above the rule. Not caught: a library or
      a host that is not in the table, an address from a setting, the text of an
      instruction in code.
    - The seven kind role rules have one copy: `checkKindRoles`. Core's CI runs

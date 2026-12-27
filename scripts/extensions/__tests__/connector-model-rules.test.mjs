@@ -22,10 +22,10 @@ const manifest = (more = {}, block = {}) => ({
 });
 
 /** The findings of the rule: `[rule, file, item]` of each. */
-function scan(files, pkg = manifest(), options) {
+function scan(files, pkg = manifest()) {
   expect(check.connectorModelFindings).toBeTypeOf("function");
   const all = { "package.json": JSON.stringify(pkg), ...files };
-  return check.connectorModelFindings(pkg, Object.keys(all), (rel) => all[rel], options).map((f) => {
+  return check.connectorModelFindings(pkg, Object.keys(all), (rel) => all[rel]).map((f) => {
     expect(f.severity).toBeUndefined();
     return f.item === undefined ? [f.rule, f.file] : [f.rule, f.file, f.item];
   });
@@ -91,6 +91,8 @@ describe("the code of a connector", () => {
     ["the SDK's service by its id", 'ctx.capabilities.resolveProviders("llm-provider-adapter")[0];', service("llm-provider-adapter")],
     ["the SDK's skill service by its id", 'ctx.capabilities.registerProvider("llm-skill-delivery-adapter", impl);', service("llm-skill-delivery-adapter")],
     ["the SDK's service by its constant", `import { LLM_PROVIDER_ADAPTER_CAPABILITY } from "${SDK}";`, service("LLM_PROVIDER_ADAPTER_CAPABILITY")],
+    ["a value next to a type", `import { type Helper, LLM_PROVIDER_ADAPTER_CAPABILITY } from "${SDK}";`, service("LLM_PROVIDER_ADAPTER_CAPABILITY")],
+    ["a value under another name", `import { LLM_PROVIDER_ADAPTER_CAPABILITY as id, type Helper } from "${SDK}";`, service("LLM_PROVIDER_ADAPTER_CAPABILITY")],
   ])("is refused: %s", (_form, code, expected) => {
     expect(scan({ "src/run.ts": code })).toEqual(expected);
   });
@@ -113,6 +115,8 @@ describe("the code of a connector", () => {
     ["the list of tools for an agent", 'ctx.capabilities.registerProvider("llm-toolbox", { impl }); ctx.capabilities.registerProvider("llm-provider-surface", { impl });'],
     ["data of a person for the chat", 'ctx.capabilities.registerProvider("chat-user-context", { impl: { buildSections: () => [`Addresses: ${list}`] } });'],
     ["the description of a tool", 'server.registerTool("report_save", { description: "Save a report. Use it when the person asks for one." }, save);'],
+    ["a type next to a value", `import { helper, type LLM_PROVIDER_ADAPTER_CAPABILITY } from "${SDK}"; export { helper, type LLM_SKILL_DELIVERY_ADAPTER_CAPABILITY } from "${SDK}"; helper();`],
+    ["a declaration", 'declare const LLM_PROVIDER_ADAPTER_CAPABILITY: string; declare module "x" { const at = "api.openai.com"; }'],
     ["the types of the adapter", `import type { LlmProviderAdapter } from "${SDK}/llm-provider-adapter-contract";`],
     ["code that a parser cannot read and that names nothing", "const broken = ;"],
   ])("passes: %s", (_form, code) => {
@@ -137,12 +141,58 @@ describe("the code of a connector", () => {
   });
 });
 
-describe("a test file", () => {
-  const files = { "src/run.test.ts": SUMMARY, "src/__tests__/data.ts": SUMMARY };
-  it("counts only when the manifest or the code names it", () => {
-    expect(scan({ ...files, "src/index.ts": "export {};" })).toEqual([]);
-    expect(scan({ ...files, "src/index.ts": 'import "./run.test"; import "./__tests__/data";' })).toEqual([...host(OPENAI, "src/__tests__/data.ts"), ...host(OPENAI, "src/run.test.ts")]);
-    expect(scan({ "register.test.js": 'fetch("https://api.openai.com");' }, manifest({ exports: { "./register": "./register.test.js" } }))).toEqual(host(OPENAI, "register.test.js"));
+describe("which files count", () => {
+  const list = (more) => manifest({ files: ["src"], ...more });
+  const at = (file) => host(OPENAI, file);
+  it.each([
+    ["the source, published or not", "src/run.ts", manifest({ files: ["dist"] })],
+    ["the folder cinatra, published or not", "cinatra/run.mjs", manifest({ files: ["dist"] })],
+    ["a file the manifest lists", "tools/run.ts", list({ files: ["src", "./tools/run.ts"] })],
+    ["a folder the manifest lists", "tools/run.ts", list({ files: ["src", "tools/"] })],
+    ["the folder before a pattern", "tools/deep/run.ts", list({ files: ["src", "tools/**/*.ts"] })],
+    ["every file, with a pattern at the start", "tools/run.ts", list({ files: ["**/*.js"] })],
+    ["every file, without a list", "tools/run.ts", list({ files: undefined })],
+    ["main without ./", "tools/run.js", list({ main: "tools/run" })],
+    ["bin", "tools/run.js", list({ bin: { report: "tools/run.js" } })],
+    ["exports", "tools/run.test.js", list({ exports: { ".": { import: "./tools/run.test.js" } } })],
+    ["imports", "tools/run.js", list({ imports: { "#run": "./tools/run.js" } })],
+    ["the cinatra block", "tools/run.ts", manifest({ files: ["src"] }, { serverEntry: "./tools/run" })],
+  ])("reads %s", (_place, file, pkg) => {
+    expect(scan({ [file]: SUMMARY }, pkg)).toEqual(at(file));
+  });
+
+  it.each([
+    ["an import", "../tools/run", "tools/run.ts"],
+    ["an import of a test file", "../tools/run.test.ts", "tools/run.test.ts"],
+    ["a test file next to it", "./run.test", "src/run.test.ts"],
+    ["data of the tests", "./__tests__/data", "src/__tests__/data.ts"],
+    ["the source behind a .js", "../tools/run.js", "tools/run.ts"],
+    ["the index of a folder", "../tools", "tools/index.ts"],
+    ["the index of the folder above", "..", "index.ts"],
+    ["a JSON file", "../tools/run.json", "tools/run.json"],
+    ["a file with a query", "../tools/run.ts?raw", "tools/run.ts"],
+  ])("follows the path of %s", (_form, path, file) => {
+    const text = file.endsWith(".json") ? '{ "base": "https://api.openai.com/v1" }' : SUMMARY;
+    expect(scan({ "src/index.ts": `import x from "${path}";`, [file]: text }, list())).toEqual(at(file));
+    expect(scan({ "src/index.ts": "export {};", [file]: text }, list())).toEqual([]);
+  });
+
+  it("follows a file that a file found so names", () => {
+    expect(scan({ "src/index.ts": 'import "../tools/a";', "tools/a.ts": 'new Worker(new URL("./deep/b.mjs", import.meta.url));', "tools/deep/b.mjs": SUMMARY }, list())).toEqual(at("tools/deep/b.mjs"));
+  });
+
+  it.each([
+    ["a file with the same end elsewhere", { "src/index.ts": 'import "./run";', "src/run.ts": "export {};", "src/__tests__/run.ts": SUMMARY, "src/deep/run.test.ts": SUMMARY }, list()],
+    ["the end of a path of the manifest", { "index.js": "export {};", "src/__tests__/index.js": SUMMARY }, list({ main: "./index.js", exports: "./index.js" })],
+    ["a longer name", { "src/index.ts": 'import "../tools/run";', "tools/run.ts": "export {};", "tools/run-all.ts": SUMMARY, "tools/run/index.ts": SUMMARY }, list()],
+    ["the other files of a named folder", { "src/index.ts": 'import "../tools";', "tools/index.ts": "export {};", "tools/run.ts": SUMMARY }, list()],
+    ["a type of a test file", { "src/index.ts": 'import type { Data } from "../tools/run.test"; import { type Row } from "./__tests__/data";', "tools/run.test.ts": SUMMARY, "src/__tests__/data.ts": SUMMARY }, list()],
+    ["a path above the package", { "src/index.ts": 'import "../../tools/run";', "tools/run.ts": SUMMARY }, list()],
+    ["a script of the repository", { "tools/run.mjs": SUMMARY }, list({ scripts: { try: "./tools/run.mjs" } })],
+    ["the tools of a repository, a pattern in another folder", { "tools/run.ts": SUMMARY, ".claude/skills/release/SKILL.md": "x" }, list({ files: ["src", "dist/**/*.js"] })],
+    ["a test file that does not parse", { "src/run.test.ts": 'const broken = ; fetch("https://api.openai.com");' }, list()],
+  ])("leaves out %s", (_form, files, pkg) => {
+    expect(scan(files, pkg)).toEqual([]);
   });
 });
 
@@ -164,14 +214,34 @@ describe("the manifest and the bundled packages", () => {
     expect(scan({}, manifest({ devDependencies: { openai: "^6" }, dependencies: { "openai-tokens": "1", zod: "^4", mine: "npm:zod@4" }, imports: { "#x": "./src/x.js" } }))).toEqual([]);
   });
 
-  it("reads the packages that ship under node_modules", () => {
-    const at = (file, name) => [[ASKS, file, `library ${name}`]];
-    expect(scan({ "node_modules/openai/package.json": '{"name":"openai"}' })).toEqual(at("node_modules/openai/package.json", "openai"));
-    expect(scan({ "node_modules/openai/package.json": "{" })).toEqual(at("node_modules/openai/package.json", "openai"));
-    expect(scan({ "node_modules/writer/package.json": '{"name":"@anthropic-ai/sdk"}' })).toEqual(at("node_modules/writer/package.json", "@anthropic-ai/sdk"));
-    expect(scan({ "node_modules/a/node_modules/@google/genai/package.json": '{"name":"@google/genai"}' })).toEqual(at("node_modules/a/node_modules/@google/genai/package.json", "@google/genai"));
-    expect(scan({ "node_modules/a/index.js": 'fetch("https://api.openai.com/v1");' })).toEqual(host(OPENAI, "node_modules/a/index.js"));
-    expect(scan({ "node_modules/a/package.json": '{"name":"a","dependencies":{"x":"1"}}', "node_modules/a/index.js": '// api.openai.com\nrequire("openai");', "node_modules/a/SKILL.md": "x" })).toEqual([]);
+  it("is read for addresses, in any field", () => {
+    expect(scan({}, manifest({ config: { base: "https://api.openai.com/v1" } }))).toEqual(host(OPENAI, "package.json"));
+    expect(scan({}, manifest({}, { settings: { "api.openai.com": true } }))).toEqual(host(OPENAI, "package.json"));
+    expect(scan({}, manifest({ homepage: "https://platform.openai.com" }))).toEqual([]);
+  });
+
+  const at = (file, name) => [[ASKS, file, `library ${name}`]];
+  it.each([
+    ["the folder of a library, no manifest", { "node_modules/openai/index.js": "" }, at("node_modules/openai", "openai")],
+    ["the folder of a library, once", { "node_modules/openai/package.json": '{"name":"openai"}', "node_modules/openai/lib/a.js": "", "node_modules/openai/README.md": "" }, at("node_modules/openai", "openai")],
+    ["the folder of a library with a scope", { "node_modules/@google/genai/dist/index.mjs": "" }, at("node_modules/@google/genai", "@google/genai")],
+    ["the folder of a library deeper down", { "node_modules/a/node_modules/openai/index.js": "" }, at("node_modules/a/node_modules/openai", "openai")],
+    ["a folder of the source", { "src/node_modules/openai/index.js": "" }, at("src/node_modules/openai", "openai")],
+    ["the name of a library in another folder", { "node_modules/writer/package.json": '{"name":"@anthropic-ai/sdk"}' }, at("node_modules/writer/package.json", "@anthropic-ai/sdk")],
+    ["an address in the code", { "node_modules/a/index.js": 'fetch("https://api.openai.com/v1");' }, host(OPENAI, "node_modules/a/index.js")],
+    ["an address in a JSON file", { "node_modules/a/config.json": '{"base":"https:\\/\\/api.openai.com"}' }, host(OPENAI, "node_modules/a/config.json")],
+    ["an address in the manifest", { "node_modules/a/package.json": '{"name":"a","config":{"base":"https://api.openai.com"}}' }, host(OPENAI, "node_modules/a/package.json")],
+  ])("under node_modules is refused: %s", (_form, files, expected) => {
+    expect(scan(files)).toEqual(expected);
+  });
+
+  it.each([
+    ["other packages", { "node_modules/a/package.json": '{"name":"a","dependencies":{"x":"1"}}', "node_modules/a/index.js": '// api.openai.com\nrequire("openai");' }],
+    ["a longer name, and a folder inside a package", { "node_modules/openai-tokens/index.js": "", "node_modules/a/openai/index.js": "", "node_modules/@example-org/openai/index.js": "" }],
+    ["the name of a library in a manifest inside a package", { "node_modules/a/esm/package.json": '{"name":"openai"}' }],
+    ["tests and declarations", { "node_modules/a/run.test.js": SUMMARY, "node_modules/a/index.d.ts": 'declare const at: "api.openai.com";' }],
+  ])("under node_modules passes: %s", (_form, files) => {
+    expect(scan(files)).toEqual([]);
   });
 });
 
@@ -203,20 +273,17 @@ describe("a skill in a connector", () => {
     ["in the source", "src/writer/SKILL.md", { "x.writer": "writer" }],
     ["one folder too deep", "skills/group/writer/SKILL.md", { "x.writer": "writer" }],
     ["at the root of the skills", "skills/SKILL.md", { "x.writer": "skills" }],
+    ["in the folder cinatra", "cinatra/skills/writer/SKILL.md", { "x.writer": "writer" }],
+    ["in a bundled package", "node_modules/helper/skills/writer/SKILL.md", { "x.writer": "writer" }],
   ])("is refused: %s", (_form, file, capabilities) => {
     expect(scan({ [file]: "x" }, declared(capabilities))).toEqual(skill(file));
   });
+  it("counts in a listed folder, and not among the tools of the repository", () => {
+    expect(scan({ "prompts/SKILL.md": "x" }, manifest({ files: ["src", "prompts"] }))).toEqual(skill("prompts/SKILL.md"));
+    expect(scan({ ".claude/skills/release/SKILL.md": "x" })).toEqual([]);
+  });
   it("is asked of a model provider too", () => {
     expect(scan({ "skills/writer/SKILL.md": "x" }, manifest({}, { llmProvider: { provider: "example" } }))).toEqual(skill("skills/writer/SKILL.md"));
-  });
-});
-
-describe("a whole repository", () => {
-  const files = { "tools/eval.ts": SUMMARY, ".claude/skills/release/SKILL.md": "x", "AGENTS.md": "x", "src/index.ts": "export {};" };
-  it("is read for the files that ship", () => {
-    expect(scan(files, manifest(), { wholeTree: true })).toEqual([]);
-    expect(scan({ ...files, "src/index.ts": 'import "../tools/eval";' }, manifest(), { wholeTree: true })).toEqual(host(OPENAI, "tools/eval.ts"));
-    expect(scan({ ...files, "src/run.ts": SUMMARY, "skills/x/SKILL.md": "x" }, manifest({ files: ["dist"] }), { wholeTree: true })).toEqual([...host(OPENAI), [SKILL, "skills/x/SKILL.md"]]);
   });
 });
 
@@ -267,11 +334,23 @@ it("the check of a repository refuses the connector and passes the correct one",
 it("the check of a list of files refuses the same", () => {
   const good = { ...base, "package.json": JSON.stringify(manifest()), "src/index.ts": "export {};" };
   expect(listed(good)).toEqual([]);
-  expect(listed({ ...good, "src/index.ts": SUMMARY, "skills/writer/SKILL.md": "x", "node_modules/openai/package.json": "{}" })).toEqual([
-    [ASKS, "node_modules/openai/package.json"],
+  expect(listed({ ...good, "src/index.ts": SUMMARY, "skills/writer/SKILL.md": "x", "node_modules/openai/index.js": "" })).toEqual([
+    [ASKS, "node_modules/openai"],
     [ASKS, "src/index.ts"],
     [SKILL, "skills/writer/SKILL.md"],
   ]);
+});
+
+it("both checks read the same files", () => {
+  const good = { ...base, "package.json": JSON.stringify(manifest({ files: ["src"] })), "src/index.ts": 'import "../tools/run.test.ts"; import "./save";', "src/save.ts": "export {};" };
+  for (const [files, expected] of [
+    [{ "tools/run.test.ts": SUMMARY, "tools/eval.ts": SUMMARY, "src/__tests__/save.ts": SUMMARY }, [[ASKS, "tools/run.test.ts"]]],
+    [{ "cinatra/run.mjs": SUMMARY, "tools/skills/x/SKILL.md": "x" }, [[ASKS, "cinatra/run.mjs"]]],
+    [{ "package.json": JSON.stringify(manifest({ files: ["src"], config: { base: "https://api.openai.com" } })) }, [[ASKS, "package.json"]]],
+  ]) {
+    expect(gate({ ...good, ...files }).refused).toEqual(expected);
+    expect(listed({ ...good, ...files })).toEqual(expected);
+  }
 });
 
 it("the table names each provider, library and host once, with a reason", () => {

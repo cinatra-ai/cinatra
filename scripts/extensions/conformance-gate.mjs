@@ -1206,10 +1206,10 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
     const packed = new Set(published);
     const connectorFiles = regularFiles.filter((rel) => rel.startsWith("src/") || packed.has(rel));
     findings.push(...connectorWorkFindings(pkg, connectorFiles, readText));
-    // cinatra#7999: a connector asks no model and ships no undeclared skill. Core reads `src/` and
-    // `skills/` of the pinned commit; the rest is what npm publishes, bundled packages included.
+    // cinatra#7999: a connector asks no model and ships no undeclared skill. The rule picks the files
+    // that count, as at install; of `node_modules` it gets what npm publishes, not the installation.
     const bundled = published.filter((rel) => rel.split("/").includes("node_modules") && lstatSync(join(packageDir, rel)).isFile());
-    findings.push(...connectorModelFindings(pkg, [...connectorFiles, ...regularFiles.filter((rel) => rel.startsWith("skills/")), ...bundled], readText));
+    findings.push(...connectorModelFindings(pkg, [...regularFiles, ...bundled], readText));
     // cinatra#3828: what the install or the loader refuses in any package (the manifest's
     // dependencies, ports, server entry, setup form, artifact descriptor; a host peer at run time).
     findings.push(...checkManifestShape(pkg, regularFiles, rules), ...hostPeerValueImportFindings(pkg, regularFiles, readText));
