@@ -59,7 +59,7 @@ afterEach(() => {
 });
 
 function mountToaster() {
-  render(<Toaster theme="light" position="top-right" closeButton duration={8000} />);
+  render(<Toaster theme="light" position="bottom-right" closeButton duration={8000} />);
 }
 
 async function rendered(message: string): Promise<HTMLElement> {
@@ -209,10 +209,11 @@ describe("the info toast, whose glyph the drawing does not draw", () => {
 });
 
 // A SETTLE of the library's own behaviour (the product's Toaster overrides
-// none of it): at the top-right position the newest toast is the front one,
-// index 0, and the stack's top edge is the screen's top.
+// none of it): at the bottom-right position the newest toast is the front one,
+// index 0, and the stack stands on the screen's bottom edge.
 describe('"Stack vertically, newest on top"', () => {
-  it("puts the newer of two raised toasts in front, at index 0, on a top-anchored stack", async () => {
+  // red-first-pin: "Stack vertically, newest on top" puts the newer of two raised toasts in front, at index 0, on a bottom-anchored stack
+  it("puts the newer of two raised toasts in front, at index 0, on a bottom-anchored stack", async () => {
     mountToaster();
     act(() => {
       toast("The older toast.");
@@ -227,6 +228,6 @@ describe('"Stack vertically, newest on top"', () => {
     expect(newer.getAttribute("data-index")).toBe("0");
     expect(older.getAttribute("data-front")).toBe("false");
     expect(older.getAttribute("data-index")).toBe("1");
-    expect(newer.getAttribute("data-y-position")).toBe("top");
+    expect(newer.getAttribute("data-y-position")).toBe("bottom");
   });
 });

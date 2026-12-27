@@ -101,8 +101,9 @@ export function Providers({
       {children}
       {/* The toaster is the stock component. The toast wrapper
           (packages/sdk-ui/src/toast.ts) makes Copy and Close, and a rule in
-          src/app/globals.css puts the Close control into the row of the toast. */}
-      <Toaster theme={mode} position="top-right" closeButton duration={8000} />
+          src/app/globals.css puts the Close control into the row of the toast.
+          At the bottom right a toast never covers the icons of the page header. */}
+      <Toaster theme={mode} position="bottom-right" closeButton duration={8000} />
       {/* app-shell host so the data-safety "Saved … [Undo]" toast is
           available app-wide. */}
       <UndoToastHost />

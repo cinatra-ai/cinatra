@@ -48,6 +48,10 @@ describe("Sonner Toaster: opacity contract", () => {
     "utf8",
   ).replace(/\/\*[\s\S]*?\*\//g, "");
 
+  it("stands at the bottom right, away from the icons of the page header", () => {
+    expect(mount).toMatch(/position="bottom-right"/);
+  });
+
   it("sets --normal-bg to var(--popover)", () => {
     expect(src).toMatch(/"--normal-bg":\s*"var\(--popover\)"/);
   });
