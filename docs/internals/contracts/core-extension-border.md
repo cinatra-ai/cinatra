@@ -796,21 +796,30 @@ A type parameter of the function itself selects nothing.
 
 #### `unbounded-host-service-object-member` (cinatra#7627)
 
-For both host and wired services, this rule looks for the same pair in two places.
+For the host and wired signatures selected above, this rule asks the TypeScript
+checker for the direct properties of each ordinary parameter. One union
+alternative must contain both a plain `string` and an untyped value (`any`,
+`unknown`, or an unconstrained type parameter declared by the signature).
+The checker follows constraints for object parameters, ignores `null` and
+`undefined`, and compares type parameters by identity. An unresolved type
+fails the check.
 
-| Where | Read | Skipped |
+| Scope | Read | Not read |
 |---|---|---|
-| One ordinary parameter | Direct properties of one object body, as in `run(arg: { name: string, input: unknown })` | Nested properties, pairs split across parameters or union alternatives, rest and `this` parameters |
-| Written return type, after removing one outer `Promise<…>` if present | Direct methods, function-typed properties and call signatures, with the pair in two parameters or one object parameter | Nested objects and services returned by a returned member |
+| Object parameter | Literal, optional union with `null`, intersection, wired service parameter | Nested properties, pair split across union alternatives, library properties such as those of `Map`, arrays and tuples |
+| Named type | Local or merged interface, alias in another SDK file, named re-export, `export *`, local export list | A default of `number` even when the method declares a parameter of the same name |
+| Generic interface | The method's own type parameter passed as a type argument | An unrelated type parameter with the same spelling |
+| Returned service | Literal, imported interface, one layer of `Promise`, function type, member with an object parameter | A class or a service returned by a returned member |
 
-Both readings unwrap parentheses and examine each union alternative separately.
-An object literal supplies its own body. A name without type arguments can refer
-to an interface's own members or a recursively read type alias. The declaration
-can be local or reached by a named relative import within `packages/sdk-extensions/src`,
-including named re-exports and `export *`. Cycles stop at a repeated name.
+For each returned alternative, the rule checks every call signature of the
+value and its direct repository properties. The pair can also occupy two
+different ordinary parameters. The returning signature's own unconstrained
+type parameters count here too.
 
-A returned member's key uses the file that declares it and includes the method
-that returns it, as in `HostQuillService.open(): run ( name : string , input : unknown ) : void`.
+The primary key uses the written member as above. A returned key uses
+`<name>: <returning member> => <returned declaration>` with both sides
+written token by token. Each returning overload has its own key. The file
+and line point to the returned property, method or bare call signature.
 
 #### Limits
 
@@ -835,10 +844,8 @@ A service with the same shape written in any of these forms passes today.
 - A service selected only by a re-export, a class, a type inside a namespace, or an ambient module.
 - A contract an extension binds for itself, such as its own configuration store.
 - An object member two levels down or typed by a name.
-- An intersection, a name with type arguments, an array, a class, a package
-  import or an inherited interface member when reading object bodies.
-- A nested property inside an object parameter or returned service, or a
-  service returned by a returned member.
+- A returned class, a second level of returned services, nested properties,
+  members from external packages, or array and tuple element types.
 - A member with a computed name, such as `["run"]`, or a numeric name.
 - An index signature, a construct signature or an accessor.
 - A rest parameter or a `this` parameter.
@@ -846,12 +853,15 @@ A service with the same shape written in any of these forms passes today.
   with `undefined` or `null`, a generic service whose default type argument is a function
   type, a value typed by the service's own type parameter, or a property typed by
   a named function type.
-- A name or value whose type is written in another way, such as `string | undefined`, an alias,
-  a bounded type parameter, `object` or a parameter without a type.
+- For the two syntax rules, a name or value written as an alias, a union
+  with `undefined`, a bounded type parameter, `object` or an omitted type.
 
-A stage that uses the type checker must apply a default type argument holding
-such a function when the caller omits the argument. No test file or test declaration
-may reach the program that judges product code.
+A record covers the written signature. Changes inside a named type alone
+leave that signature's key unchanged.
+
+A later stage that moves the two syntax rules to the type checker must apply a
+default type argument holding such a function when the caller omits it. No test
+file or test declaration may reach the program that judges product code.
 
 ### `port-shape` (cinatra#4932, stage 1)
 

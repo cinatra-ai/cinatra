@@ -2409,6 +2409,10 @@ describe("host service members with a free name", () => {
   function read(files: Record<string, string>) {
     const repoRoot = mkdtempSync(path.join(tmpdir(), "border-services-"));
     try {
+      writeFileSync(path.join(repoRoot, "tsconfig.json"), JSON.stringify({
+        compilerOptions: { strict: true, noEmit: true, module: "esnext", moduleResolution: "bundler", lib: ["esnext"] },
+        include: [],
+      }));
       for (const [file, text] of Object.entries(files)) {
         const target = path.join(repoRoot, src, file);
         mkdirSync(path.dirname(target), { recursive: true });
@@ -2474,55 +2478,59 @@ describe("host service members with a free name", () => {
   const fields = "{ name: string, input: unknown }";
   const objectMethod = `run(arg: ${fields}): void`;
   const objectRun = "run ( arg : { name : string , input : unknown } ) : void";
-  const namedRun = "HostQuillService: run ( arg : Request ) : void";
-  const returned = "HostQuillService.open()";
-  const cases: [string, Record<string, string>, string, string][] = [
-    ["literal", { [other]: host(objectMethod) }, other, `HostQuillService: ${objectRun}`],
-    ["optional union", { [other]: host(`run(arg?: (${fields} | null)): void`) }, other,
-      "HostQuillService: run ( arg ? : ( { name : string , input : unknown } | null ) ) : void"],
-    ["local interface", { [other]: `interface Request ${fields} ${host("run(arg: Request): void")}` }, other, namedRun],
-    ["imported alias", {
-      [other]: `import type { Ink as Request } from "./ink"; ${host("run(arg: Request): void")}`,
-      "ink.ts": `export type Ink = ${fields} | undefined`,
-    }, other, namedRun],
-    ["re-export", {
-      [other]: `import { Request } from "./index"; ${host("run(arg: Request): void")}`,
-      "index.ts": 'export * from "./paper"',
-      "paper.ts": 'export { Ink as Request } from "./ink"',
-      "ink.ts": `export interface Ink ${fields}`,
-    }, other, namedRun],
-    ["returned literal", { [other]: host(`open(): { ${method} }`) }, other, `${returned}: ${run}`],
-    ["returned name", {
-      [other]: `import { Ink } from "./ink"; ${host("open(): Ink")}`,
-      "ink.ts": `export interface Ink { run: ${fn} }`,
-    }, "ink.ts", `${returned}: run : ( name : string , input : unknown ) => void`],
-    ["promise", { [other]: `type Ink = { (n: string, v: any): void }; ${host("open(): Promise<Ink | null>")}` },
-      other, `${returned}: ( n : string , v : any ) : void`],
-    ["returned object parameter", { [other]: host("open(): { run<T>(arg: { n: string, v: T }): void }") },
-      other, `${returned}: run < T > ( arg : { n : string , v : T } ) : void`],
-    ["wired object parameter", { [other]: `${store(objectMethod)} ${setter}` }, other, `QuillStore: ${objectRun}`],
+  const namedRun = "run ( arg : R ) : void";
+  const imported = `import type { R } from "./index"; ${host(namedRun)}`;
+  const ink = `export interface R ${fields}`;
+  const generic = "interface R<T = number> { name: string, input: T }";
+  const open = "open ( ) : Ink";
+  const callable = "( name : string , input : unknown ) => void";
+  const cases: [string, string, string?, Record<string, string>?, string?][] = [
+    ["object literal", host(objectMethod), objectRun],
+    ["optional union with null", host(`run(arg?: ${fields} | null): void`),
+      "run ( arg ? : { name : string , input : unknown } | null ) : void"],
+    ["local interface", `interface R ${fields} ${host(namedRun)}`, namedRun],
+    ["merged interface", `interface R { name: string } interface R { input: unknown } ${host(namedRun)}`, namedRun],
+    ["imported alias", imported, namedRun, { "index.ts": `export type R = ${fields}` }],
+    ["named and star re-exports", imported, namedRun, {
+      "index.ts": 'export * from "./paper"', "paper.ts": 'export type { R } from "./ink"', "ink.ts": ink,
+    }],
+    ["local export list", imported, namedRun, {
+      "index.ts": 'import type { R } from "./ink"; export type { R }', "ink.ts": ink,
+    }],
+    ["method type argument", `${generic} ${host("run<T>(arg: R<T>): T")}`, "run < T > ( arg : R < T > ) : T"],
+    ["intersection", `type R = { name: string } & { input: unknown }; ${host(namedRun)}`, namedRun],
+    ["wired service", `${store(objectMethod)} ${setter}`, objectRun],
+    ["returned literal", host(`open(): { ${method} }`), `open ( ) : { ${run} } => ${run}`],
+    ["returned imported interface", `import type { Ink } from "./ink"; ${host(open)}`, `${open} => run : ${callable}`,
+      { "ink.ts": `export interface Ink { run: ${fn} }` }, "ink.ts"],
+    ["returned Promise", `type Ink = { (name: string, input: unknown): void }; ${host("open(): Promise<Ink | null>")}`,
+      "open ( ) : Promise < Ink | null > => ( name : string , input : unknown ) : void"],
+    ["returned function", `type Ink = ${fn}; ${host(open)}`, `${open} => ${callable}`],
+    ["returned object parameter", host("open<T>(): { run(arg: { n: string, v: T }): void }"),
+      "open < T > ( ) : { run ( arg : { n : string , v : T } ) : void } => run ( arg : { n : string , v : T } ) : void"],
+    ["default argument with the same parameter name", `${generic} ${host("run<T>(arg: R): T")}`],
+    ["nested property", host(`run(arg: { inner: ${fields} }): void`)],
+    ["split union", host("run(arg: { name: string } | { input: unknown }): void")],
+    ["library properties", host("run(arg: Map<string, unknown>): void")],
+    ["array", host(`run(arg: ${fields}[]): void`)],
+    ["second return", host(`open(): { next(): { ${method} } }`)],
+    ["returned class", `class Ink { ${method} {} } ${host(open)}`],
   ];
-  it.each(cases)("%s refuses only the untyped value", (_, files, file, detail) => {
-    const refused = { [contract]: body(""), ...files };
-    const accepted = Object.fromEntries(Object.entries(refused).map(([path, text]) =>
-      [path, text.replace(/: (unknown|any|T)\b/, ": number")]));
-    expect(read(refused)).toEqual([`${objectRule}::${src}/${file}::${detail}`]);
-    expect(read(accepted)).toEqual([]);
+  it.each(cases)("%s", (_, text, detail, extra, file = other) => {
+    const files = { [contract]: body(""), [other]: text, ...extra };
+    const name = text.includes(setter) ? "QuillStore" : "HostQuillService";
+    expect(read(files)).toEqual(detail ? [`${objectRule}::${src}/${file}::${name}: ${detail}`] : []);
+    if (detail) {
+      const typed = Object.fromEntries(Object.entries(files).map(([path, source]) =>
+        [path, source.replace(/: (unknown|T)\b/, ": number")]));
+      expect(read(typed)).toEqual([]);
+    }
   });
 
-  it("keeps each body separate and stops at direct members", () => {
-    expect(scan(other, `
-      type Ink<T> = ${fields};
-      type Loop = Loop | null;
-      export interface HostQuillService {
-        intersect(arg: ${fields} & {}): void;
-        generic(arg: Ink<number>): void;
-        nested(arg: { inner: ${fields} }): void;
-        split(arg: { name: string } | { input: unknown }): void;
-        cycle(arg: Loop): void;
-        open(): { next(): { ${method} }, inner: { ${method} } };
-      }
-    `)).toEqual([]);
+  it("keys each overload that returns the same service", () => {
+    const text = `interface Ink { ${method} } ${host("open(): Ink; open(id: number): Ink")}`;
+    expect(scan(other, text)).toEqual([open, "open ( id : number ) : Ink"].map((signature) =>
+      `${objectRule}::${src}/${other}::HostQuillService: ${signature} => ${run}`));
   });
 
   it.each([

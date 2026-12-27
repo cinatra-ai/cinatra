@@ -4132,58 +4132,81 @@ export function unboundedHostServiceMemberFindings({ repoRoot }) {
   };
   const injectedRule = "unbounded-injected-service-member";
   const objectRule = "unbounded-host-service-object-member";
-  const files = new Map();
+  const realRoot = realpathSync(repoRoot);
+  const rel = (abs) => relative(realRoot, abs).split(sep).join("/");
+  const rootNames = walkProductFiles(join(realRoot, src), [], realRoot)
+    .filter((abs) => parseLiteralRuleFile(rel(abs), readFileSync(abs, "utf8")));
+  const program = ts.createProgram({ rootNames, options: productCompilerOptions(realRoot) });
+  const checker = program.getTypeChecker();
+  const F = ts.TypeFlags;
+  const tokens = (node) => writtenTokens(node, node.getSourceFile()).replace(/ [;,]$/, "");
+  const local = (decl) => {
+    const sf = decl.getSourceFile();
+    const file = rel(sf.fileName);
+    return !program.isSourceFileDefaultLibrary(sf) && !file.startsWith("../") && !file.split("/").includes("node_modules");
+  };
+  const properties = (type) => checker.getPropertiesOfType(type).filter((p) => !p.declarations?.length || p.declarations.some(local));
 
-  for (const abs of walkProductFiles(join(repoRoot, src), [], repoRoot)) {
-    const file = relative(repoRoot, abs).split(sep).join("/");
-    const sf = parseLiteralRuleFile(file, readFileSync(abs, "utf8"));
-    if (sf) files.set(file, sf);
-  }
-
-  function namedType(sf, name, seen, exported = false) {
-    const key = `${sf.fileName}:${name}:${exported}`;
-    if (seen.has(key)) return;
-    seen.add(key);
-    const stars = [];
-    for (const decl of sf.statements) {
-      if (ts.isInterfaceDeclaration(decl) || ts.isTypeAliasDeclaration(decl)) {
-        if (decl.name.text !== name) continue;
-        if (!exported || (decl.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)
-          && !decl.modifiers.some((m) => m.kind === ts.SyntaxKind.DefaultKeyword))) return { sf, decl };
-        continue;
+  function readObjects(detail, member, signature) {
+    const primary = checker.getSignatureFromDeclaration(signature);
+    function checked(type, symbol) {
+      if (type.flags & F.Any && (type.intrinsicName === "error" || type.intrinsicName === "unresolved")) {
+        const field = symbol ? ` (${symbol.name})` : "";
+        throw new Error(`[core-extension-border] could not resolve a type of ${detail}${field}`);
       }
-      if (exported ? !ts.isExportDeclaration(decl) : !ts.isImportDeclaration(decl)) continue;
-      const spec = decl.moduleSpecifier?.text;
-      if (!spec || !/^\.{1,2}(?:\/|$)/.test(spec)) continue;
-      const base = posix.join(posix.dirname(sf.fileName), spec).replace(/\.jsx?$/, "");
-      const target = files.get(base) ?? files.get(`${base}.ts`) ?? files.get(`${base}.tsx`)
-        ?? files.get(`${base}/index.ts`) ?? files.get(`${base}/index.tsx`);
-      if (!target) continue;
-      const bindings = exported ? decl.exportClause : decl.importClause?.namedBindings;
-      if (exported && !bindings) stars.push(target);
-      const item = bindings?.elements?.find((e) => e.name.text === name);
-      if (item) return namedType(target, item.propertyName?.text ?? name, seen, true);
+      return type;
     }
-    for (const target of stars) {
-      const found = namedType(target, name, seen, true);
-      if (found) return found;
+    const typeOf = (symbol) => checked(checker.getTypeOfSymbol(symbol), symbol);
+    const alternatives = (t) => (checked(t).isUnion() ? t.types : [t]).filter((a) => !(a.flags & (F.Null | F.Undefined)));
+    function inspect(sig, returned) {
+      const own = new Set([...(primary.typeParameters ?? []), ...(sig.typeParameters ?? [])].filter((t) => !t.getConstraint()));
+      function pair(types) {
+        const single = types.map(alternatives).filter((values) => values.length === 1).flat();
+        return single.some((t) => t.flags & F.String) && single.some((t) => t.flags & (F.Any | F.Unknown) || own.has(t));
+      }
+      // The checker keeps the this parameter separate.
+      const params = sig.parameters.filter((p) => !p.valueDeclaration?.dotDotDotToken).map(typeOf);
+      let found = returned && pair(params);
+      for (const param of params.flatMap(alternatives)) {
+        const constraint = param.isTypeParameter() ? checker.getBaseConstraintOfType(param) : undefined;
+        for (const type of alternatives(constraint ?? param)) {
+          if (!(type.flags & (F.Object | F.Intersection)) || checker.isArrayType(type) || checker.isTupleType(type)) continue;
+          if (pair(properties(type).map(typeOf))) found = true;
+        }
+      }
+      if (!found) return;
+      const node = returned ?? member;
+      const sf = node.getSourceFile();
+      const f = finding(objectRule, rel(sf.fileName), sf.getLineAndCharacterOfPosition(node.getStart()).line + 1,
+        returned ? `${detail} => ${tokens(returned)}` : detail,
+        "a service member pairs a free name with an untyped value in an object parameter or returned service (cinatra#7627)");
+      out.set(keyOf(f), f);
+    }
+    function calls(type, property) {
+      for (const sig of type.getCallSignatures()) {
+        const decl = sig.getDeclaration();
+        if (!decl) continue;
+        const node = property && !ts.isMethodSignature(decl) && !ts.isMethodDeclaration(decl)
+          ? property.declarations?.find(local) ?? decl : decl;
+        if (local(node)) inspect(sig, node);
+      }
+    }
+    inspect(primary);
+    for (const result of alternatives(primary.getReturnType())) {
+      const promised = result.getSymbol()?.name === "Promise" ? checker.getTypeArguments(result)[0] : undefined;
+      for (const service of alternatives(promised ?? result)) {
+        if (service.isClass()) continue;
+        calls(service);
+        for (const prop of properties(service)) {
+          for (const type of alternatives(typeOf(prop))) calls(type, prop);
+        }
+      }
     }
   }
 
-  function objectBodies(sf, type, seen = new Set()) {
-    if (!type) return [];
-    return parts(type).flatMap((t) => {
-      if (ts.isTypeLiteralNode(t)) return [{ sf, body: t }];
-      if (!ts.isTypeReferenceNode(t) || !ts.isIdentifier(t.typeName) || t.typeArguments) return [];
-      const found = namedType(sf, t.typeName.text, seen);
-      if (!found) return [];
-      return ts.isInterfaceDeclaration(found.decl)
-        ? [{ sf: found.sf, body: found.decl }]
-        : objectBodies(found.sf, found.decl.type, seen);
-    });
-  }
-
-  for (const [file, sf] of files) {
+  for (const abs of rootNames) {
+    const file = rel(abs);
+    const sf = program.getSourceFile(abs);
     const injected = new Set();
     for (const fn of sf.statements) {
       if (!ts.isFunctionDeclaration(fn) || !fn.name || !/^set[A-Z]/.test(fn.name.text)) continue;
@@ -4213,7 +4236,7 @@ export function unboundedHostServiceMemberFindings({ repoRoot }) {
       readMembers(name, body, host ? "unbounded-host-service-member" : injectedRule);
     }
 
-    function readMembers(name, body, rule, nested = false, source = sf) {
+    function readMembers(name, body, rule, nested = false) {
       for (const member of ts.isFunctionTypeNode(body) ? [body] : body.members) {
         let signature = member;
         if (ts.isMethodSignature(member) || ts.isPropertySignature(member)) {
@@ -4233,43 +4256,25 @@ export function unboundedHostServiceMemberFindings({ repoRoot }) {
           }
         } else if (!ts.isCallSignatureDeclaration(member) && !ts.isFunctionTypeNode(member)) continue;
 
-        function hasPair(fields) {
-          let free = false;
-          let untyped = false;
-          for (const field of fields) {
-            const type = unwrapType(field.type);
-            if (!type) continue;
-            if (type.kind === ts.SyntaxKind.StringKeyword) free = true;
-            else if (type.kind === ts.SyntaxKind.AnyKeyword || type.kind === ts.SyntaxKind.UnknownKeyword) untyped = true;
-            else if (ts.isTypeReferenceNode(type) && ts.isIdentifier(type.typeName) && !type.typeArguments) {
-              if (signature.typeParameters?.some((p) => !p.constraint && p.name.text === type.typeName.text)) untyped = true;
-            }
+        const detail = `${name}: ${tokens(member)}`;
+        readObjects(detail, member, signature);
+        let free = false;
+        let untyped = false;
+        for (const param of signature.parameters) {
+          if (!param.type || param.dotDotDotToken || param.name.text === "this") continue;
+          const type = unwrapType(param.type);
+          if (type.kind === ts.SyntaxKind.StringKeyword) free = true;
+          else if (type.kind === ts.SyntaxKind.AnyKeyword || type.kind === ts.SyntaxKind.UnknownKeyword) untyped = true;
+          else if (ts.isTypeReferenceNode(type) && ts.isIdentifier(type.typeName) && !type.typeArguments) {
+            if (signature.typeParameters?.some((p) => !p.constraint && p.name.text === type.typeName.text)) untyped = true;
           }
-          return free && untyped;
         }
-        function report(id) {
-          const detail = `${name}: ${writtenTokens(member, source).replace(/ [;,]$/, "")}`;
-          const f = finding(
-            id, source.fileName, source.getLineAndCharacterOfPosition(member.getStart(source)).line + 1, detail,
-            id === objectRule
-              ? "a service member pairs a free name with an untyped value in an object parameter or returned service (cinatra#7627)"
-              : "a host service member takes a free name (a plain string) together with an untyped payload (any, unknown or an unconstrained type parameter): a generic tunnel to any core behaviour; declare the names as a literal union the manifest bounds (cinatra#7329)",
-          );
-          out.set(keyOf(f), f);
-        }
-        const params = signature.parameters.filter((p) => p.type && !p.dotDotDotToken && p.name.text !== "this");
-        if (hasPair(params)) report(rule);
-        if (params.some((p) => objectBodies(source, p.type).some(({ body }) =>
-          hasPair(body.members.filter(ts.isPropertySignature))))) report(objectRule);
-
-        if (rule === objectRule) continue;
-        let result = unwrapType(signature.type);
-        if (result && ts.isTypeReferenceNode(result) && result.typeName.text === "Promise"
-          && result.typeArguments?.length === 1) result = result.typeArguments[0];
-        const path = member.name ? `${name}.${member.name.text}` : name;
-        for (const returned of objectBodies(source, result)) {
-          readMembers(`${path}()`, returned.body, objectRule, true, returned.sf);
-        }
+        if (!free || !untyped) continue;
+        const f = finding(
+          rule, file, sf.getLineAndCharacterOfPosition(member.getStart(sf)).line + 1, detail,
+          "a host service member takes a free name (a plain string) together with an untyped payload (any, unknown or an unconstrained type parameter): a generic tunnel to any core behaviour; declare the names as a literal union the manifest bounds (cinatra#7329)",
+        );
+        out.set(keyOf(f), f);
       }
     }
   }

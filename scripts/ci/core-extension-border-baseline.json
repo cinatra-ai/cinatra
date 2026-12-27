@@ -1856,7 +1856,7 @@
     },
     {
       "rule": "unbounded-host-service-object-member",
-      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::HostInstanceWriteAuthorityService.selectForConnector(): requireUse ( resolved : { actor : unknown ; userId : string ; orgId : string } , input : { instanceId : string ; primitiveName : string ; sourceType ? : string ; causation ? : string } , ) : Promise < void >",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::HostInstanceWriteAuthorityService: selectForConnector ( kind : InstanceWriteConnectorKind ) : { requireWrite ( input : { instanceId : string ; primitiveName : string ; sourceType ? : string ; } ) : Promise < void > ; requireUse ( resolved : { actor : unknown ; userId : string ; orgId : string } , input : { instanceId : string ; primitiveName : string ; sourceType ? : string ; causation ? : string } , ) : Promise < void > ; } => requireUse ( resolved : { actor : unknown ; userId : string ; orgId : string } , input : { instanceId : string ; primitiveName : string ; sourceType ? : string ; causation ? : string } , ) : Promise < void >",
       "reason": "The write authority returns a use check whose first object holds free IDs and an untyped actor. It stood in the SDK when cinatra#7627 started to read returned services."
     },
     {
@@ -1866,7 +1866,7 @@
     },
     {
       "rule": "unbounded-host-service-object-member",
-      "key": "packages/sdk-extensions/src/objects-provider-contract.ts::HostObjectsIntegrationService.getObjectsProvider(): saveObject ( request : { typeHint : string ; rawData : Record < string , unknown > ; actor : unknown ; mode : \"agentic\" ; } ) : Promise < ObjectsSaveResult >",
+      "key": "packages/sdk-extensions/src/objects-provider-contract.ts::HostObjectsIntegrationService: getObjectsProvider ( ) : ObjectsProvider | null => saveObject ( request : { typeHint : string ; rawData : Record < string , unknown > ; actor : unknown ; mode : \"agentic\" ; } ) : Promise < ObjectsSaveResult >",
       "reason": "The objects integration service returns the objects provider, whose save takes one object with a free type hint and an untyped actor. It stood in the SDK when cinatra#7627 started to read returned services."
     },
     {
