@@ -322,7 +322,6 @@ describe("cinatra#4893: the card, Allow and the outward call give the same answe
     decisions.readLatestDecisionForRun.mockResolvedValue(mixed);
     store.reviews = [review(made, { runGeneration: -1, reproducedGeneration: 0 }), review(PICTURE)];
     expect((await card())?.targets, "missing mixed items").toEqual(items);
-    // red-first-expect: unreadable text
     expect(await allow(), "unreadable text").toMatchObject({ ok: false, code: PUBLISH_DECISION_ITEMS_NOT_SHOWN });
     expect(decisions.decide).not.toHaveBeenCalled();
     release();

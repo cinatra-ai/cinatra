@@ -299,7 +299,6 @@ describe("cinatra#5649 — the park and the call read the card", () => {
       runGeneration: 0, declaredRows: [], surfacedValues: { [input]: [A1] } });
     const who = { actor: { actorType: "human" as const, source: "ui" as const, userId: "user-a" } };
     const subject = await readPublishDecisionIslandSubject({ runId: RUN, decisionId: "d1", input, who });
-    // red-first-expect: stale stored approval
     expect(subject, "stale stored approval").toBeNull();
   });
 
@@ -307,7 +306,6 @@ describe("cinatra#5649 — the park and the call read the card", () => {
     const read = (middle: number) => reviewedPublishItems([
       gate("a", "first", [A1], 1), gate("b", "second", [A1], middle), gate("c", "last", [A2], 2),
     ], 0);
-    // red-first-expect: earlier tie
     expect(read(1), "earlier tie").toEqual([A2]);
     expect(read(2)).toBeNull();
     expect(read(NaN)).toBeNull();

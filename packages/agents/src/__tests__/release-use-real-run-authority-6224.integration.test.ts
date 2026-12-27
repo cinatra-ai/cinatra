@@ -66,6 +66,10 @@ async function seedRun(org = ORG): Promise<Run> {
     VALUES ($1, $2, 'blob', $3, 'text/plain', 1, NULL, '{}'::jsonb)`, [resourceId, org, `blob:${itemId}`]);
   await admin.query(`INSERT INTO ${S}."representation" (id, org_id, artifact_id, resource_id, revision, form, created_by_run_id)
     VALUES ($1, $2, $3, $4, 1, 'file', $5)`, [revisionId, org, itemId, resourceId, id]);
+  // A person approved the item in the run's own review.
+  await admin.query(`INSERT INTO ${S}."artifact_review_gates" (id, run_id, org_id, review_task_id, status, disposition, fingerprint, resolved_by, resolved_at, pinned_targets, run_generation)
+    VALUES ($1, $2, $3, $4, 'resolved', 'approve', $5, 'person-1', now(), $6::jsonb, 0)`, [randomUUID(), id, org, `task-${randomUUID()}`, "a".repeat(64),
+    JSON.stringify([{ artifactId: itemId, representationRevisionId: revisionId }])]);
   const { decision } = await decisions.insertParkedDecision({ orgId: org, runId: id, nodeId: STEP, gateTaskId: `task-${randomUUID()}`, a2aContextId: ctx,
     declaredRows: [{ label: "Title", input: "title" }, { label: "Page", kind: "artifacts", input: "pages" }] as never,
     surfacedValues: { title: "A released title", pages: [{ artifactId: itemId, representationRevisionId: revisionId }] } });
@@ -127,6 +131,7 @@ beforeAll(async () => {
   }
   serde = await import("../agent-run-serde");
   decisions = await import("../publish-decision-store");
+  (await import("../artifact-review-gate-seam")).bindArtifactReviewGateSeam();
   dbMod = await import("../db");
   host = await import("@/lib/extension-host-context");
   mint = await import("@/lib/org-write/run-authority-mint");

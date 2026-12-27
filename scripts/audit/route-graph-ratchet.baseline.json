@@ -3,7 +3,7 @@
   "routes": {
     "/sign-in": 167,
     "/api/mcp": 1346,
-    "/chat": 1460,
+    "/chat": 1464,
     "/api/a2a": 1354,
     "/api/llm-bridge": 1364
   },
@@ -28,8 +28,8 @@
     },
     "/chat": {
       "from": 1457,
-      "to": 1460,
-      "reason": "Issue 7458 (the publish card shows the approved item with the header of the review card). The conversation reads the publish card through its server action, and that answer now carries the header of each approved item. The header is composed by the function of the review gate and not by a copy, so the action reaches src/lib/lifecycle/lifecycle-target-headers.ts and the three files it reads: src/lib/artifacts/review-target-row-facts.ts, src/lib/artifacts/artifact-owner-label.ts and src/lib/owner-display-names.ts. Two more files are the proof that this reader may see the item, packages/agents/src/publish-decision-island-subject.ts, and the parse of the answer, packages/agents/src/publish-decision-card-transport.ts. The server files are imported where they are used, and the walk follows such an import. These six files are all that the change adds to the route. Measured by scripts/audit/route-graph-ratchet.mjs in CI with the pinned extensions cloned: 1460 core modules, 3 over the ceiling of 1457.",
+      "to": 1464,
+      "reason": "Issue 7458 (the publish card shows the approved item with the header of the review card). The conversation reads the publish card through its server action, and that answer now carries the header of each approved item. The header is composed by the function of the review gate and not by a copy, so the action reaches src/lib/lifecycle/lifecycle-target-headers.ts and the three files it reads: src/lib/artifacts/review-target-row-facts.ts, src/lib/artifacts/artifact-owner-label.ts and src/lib/owner-display-names.ts. That function also names the display of the item, so it reaches six files of the artifact page: artifact-detail-header.ts, artifact-display-identity.ts, extension-renderer-slot.tsx and renderer-degraded-notice.tsx under src/app/artifacts/[id], and src/lib/artifacts/artifact-renderer-loader.ts and src/lib/artifacts/extension-display-name.ts. Two more files are the proof that this reader may see the item, packages/agents/src/publish-decision-island-subject.ts, and the parse of the answer, packages/agents/src/publish-decision-card-transport.ts. The server files are imported where they are used, and the walk follows such an import. Measured by scripts/audit/route-graph-ratchet.mjs in CI with the pinned extensions cloned: 1464 core modules, 7 over the ceiling of 1457.",
       "pr": 7568
     },
     "/sign-in": {
