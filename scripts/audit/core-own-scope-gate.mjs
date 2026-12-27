@@ -64,11 +64,12 @@ const sourceOf = (rel, text) =>
  * The fixed texts of a regular expression. Each way through the pattern is read
  * from left to right; the plain characters that follow each other are one text,
  * and an open part (a class, `.`, an anchor, the end) closes it. So a group is
- * read with what stands before and behind it. A text is kept to its last 12
- * characters: more than the test needs, and it bounds the work.
+ * read with what stands before and behind it. A look ahead or behind takes no
+ * characters: what follows a look ahead goes on from the text before it. A text
+ * is kept to its last 12 characters: what the test needs, and it bounds the work.
  */
 export function fixedTextsOf(pattern) {
-  const texts = new Set();
+  let texts = new Set();
   let at = 0;
   const close = (open) => {
     for (const text of open) texts.add(text);
@@ -87,18 +88,33 @@ export function fixedTextsOf(pattern) {
     for (const text of open) after.add(text);
     return after;
   };
+  /** A look ahead: read on its own, and as going on from the text before it. The text before it alone is not closed by it. */
+  const lookAhead = (before) => {
+    const all = texts;
+    const from = at;
+    texts = new Set();
+    close(alternatives(before));
+    for (const text of texts) if (!before.has(text)) all.add(text);
+    texts = all;
+    at = from;
+    close(alternatives(new Set([""])));
+  };
   const one = (before) => {
     const char = pattern[at++];
     const plain = (text) => new Set([...before].map((fixed) => (fixed + text).slice(-12)));
     if (char === "(") {
       const head = /^\?(?:<?[=!]|<[^>]*>|[a-z-]*:)/.exec(pattern.slice(at))?.[0] ?? "";
       at += head.length;
-      const after = alternatives(head.startsWith("?<") && /[=!]$/.test(head) ? new Set([""]) : before);
+      let after;
+      if (/^\?[=!]$/.test(head)) {
+        lookAhead(before);
+        after = before;
+      } else if (/^\?<[=!]$/.test(head)) {
+        // A look behind: what follows it goes on from the text in it, too.
+        after = new Set([...before, ...alternatives(new Set([""]))]);
+      } else after = alternatives(before);
       at += 1;
-      if (!/[=!]$/.test(head)) return after;
-      // A look ahead or behind takes no characters: the text goes on as before it.
-      close(after);
-      return before;
+      return after;
     }
     if (char === "[") {
       const body = /^(?:\\.|[^\]\\])*/.exec(pattern.slice(at))[0];
@@ -134,7 +150,7 @@ export function scanSource(rel, text) {
     let fixed = [];
     if (ts.isStringLiteralLike(node) || ts.isTemplateHead(node) || ts.isTemplateMiddleOrTemplateTail(node)) fixed = [node.text];
     else if (ts.isRegularExpressionLiteral(node)) fixed = fixedTextsOf(node.text.slice(1, node.text.lastIndexOf("/")));
-    if (fixed.some((one) => OWN_SCOPE.test(one))) places.push(node.getText(source).replace(/\s+/g, " "));
+    if (fixed.some((one) => OWN_SCOPE.test(one))) places.push(node.getText(source));
     ts.forEachChild(node, visit);
   };
   visit(source);

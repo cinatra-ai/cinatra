@@ -37,7 +37,10 @@ A piece is reported when it is one of these:
 
 The fixed texts of a regular expression are its runs of plain characters, read
 through its groups and choices. An open part (a class, `.`, an anchor, the end)
-closes a run. A part that can be absent is read with and without it.
+closes a run. A part that can be absent is read with and without it. What a look
+ahead holds is read on its own and together with the text before it; it does not
+close that text. What a look behind holds is read together with the text that
+follows it.
 
 These pieces are not its subject and pass:
 
@@ -48,8 +51,8 @@ These pieces are not its subject and pass:
 | another scope that starts alike | `"@cinatra-ai-labs/"` |
 | a longer text with the scope in the middle of it | `"extensions/cinatra-ai/"`, a sentence |
 
-An entry is the file and the piece as it is written, with the count of equal
-pieces in the file. A log line is read like any other place.
+An entry is the file and the piece as it is written, spaces included, with the
+count of equal pieces in the file. A log line is read like any other place.
 
 ## The list
 
