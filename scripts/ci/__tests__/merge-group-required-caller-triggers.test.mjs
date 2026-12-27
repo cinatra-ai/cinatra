@@ -15,8 +15,9 @@
 // `paths:` filter to a `merge_group` event, so each carries its changed-path
 // detection INSIDE the workflow and must end on a deterministic conclusion —
 // never a skipped required check.
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -24,6 +25,8 @@ import { describe, expect, it } from "vitest";
 import { parse as parseYaml } from "yaml";
 
 import { BUILD_ONLY_HEAD_CONDITION } from "../build-only-heads.mjs";
+import { selectCiImpact, withQueueReuse } from "../ci-impact.mjs";
+import { prerequisiteFailures } from "../ci-result-gate.mjs";
 import { parseTriggers } from "../merge-group-coverage-guard.mjs";
 import { decide } from "../merge-group-path-select.mjs";
 
@@ -193,4 +196,153 @@ describe("a gate's comparison base follows the event", () => {
       expect(baseFor(text, { before: SHA })).toBe(SHA);
     });
   }
+});
+
+// cinatra#6874: a push to main reuses the queue's test result. The decision
+// stands once, in the `detect` job. The conditions below are compared as whole
+// strings with what is recorded here; nothing evaluates them. A change to one of
+// them needs this record changed on purpose.
+describe("queue reuse in the main build", () => {
+  const { jobs } = parseYaml(read("build-image.yml"));
+  // Jobs with a condition of their own: the image path, the three jobs that
+  // start on every candidate and then follow a skip output step by step, and
+  // the release jobs.
+  const OWN_CONDITION = ["detect", "image", "build", "publish-nonrelease-image",
+    "chat-hitl-held-turn-e2e", "e2e-rbac", "rbac-authz-unit",
+    "create-release", "publish-release-image", "release-dispatch", "upgrade-proof"];
+  // Every other job carries one of these, each of which follows a skip output.
+  const FOLLOWS_A_SKIP_OUTPUT = [
+    "${{ needs.detect.outputs.skip != 'true' }}",
+    "${{ needs.detect.outputs.skip_unit != 'true' }}",
+    "${{ needs.detect.outputs.skip_feedback != 'true' }}",
+    "${{ needs.detect.outputs.skip_steps_browser != 'true' }}",
+    "${{ !cancelled() && (needs.detect.result != 'success' || needs.detect.outputs.skip != 'true') }}",
+    "${{ always() && (needs.detect.result != 'success' || needs.detect.outputs.skip != 'true') }}",
+    "${{ github.event_name != 'pull_request' && needs.detect.outputs.skip_runtime != 'true' }}",
+    "${{ always() && github.event_name != 'pull_request' && needs.detect.outputs.skip_runtime != 'true' }}",
+  ];
+  // The `if` and `env` of the jobs and steps the reuse touches, as they stand.
+  // Who else in the workflow reads the queue's answer is not checked here.
+  const RECORDED = {
+    "detect": {},
+    "detect / Select work from the complete changed-file inventory": { env: {
+      GITHUB_TOKEN: "${{ github.token }}",
+      CI_PR_DRAFT: "${{ github.event.pull_request.draft }}",
+      CI_PUSH_BEFORE: "${{ github.event.before }}",
+    } },
+    "image": {
+      if: "${{ !cancelled() && (needs.detect.result != 'success' || needs.detect.outputs.skip_image != 'true') }}",
+      env: { DOCKERHUB_AUTH_AVAILABLE: "${{ secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' }}" },
+    },
+    "image / Build image (load for prod-boot e2e)": {},
+    "image / Prod-boot e2e — boot the core without private extensions": { env: { IMAGE: "cinatra-prod-boot-e2e:ci" } },
+    "publish-nonrelease-image": {
+      if: "${{ !cancelled() && needs.build.result == 'success' && ((github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/v')) || github.event_name == 'workflow_dispatch') }}",
+    },
+    "schema-migration-gate / Compute diff base": {},
+    "perpetual-core-gates / Compute diff base": {},
+    "rbac-authz-unit / Docs-only stub": { if: "${{ needs.detect.outputs.skip == 'true' }}" },
+    "e2e-rbac / Docs-only stub": { if: "${{ needs.detect.outputs.skip_runtime == 'true' }}" },
+    "chat-hitl-held-turn-e2e / Docs-only stub": { if: "${{ needs.detect.outputs.skip_runtime == 'true' }}" },
+  };
+
+  const detectOutputs = (counted) => {
+    const outputs = withQueueReuse(selectCiImpact({ event: "push" }), { tested_in_group: counted, group_run: counted ? "17" : "" });
+    return Object.fromEntries(Object.entries(jobs.detect.outputs).map(([name, value]) => {
+      const key = /^\$\{\{ steps\.impact\.outputs\.(\w+) \}\}$/.exec(value)?.[1];
+      expect(key, name).toBeTruthy();
+      return [name, String(outputs[key])];
+    }));
+  };
+
+  it("gives every job without a condition of its own one that follows a skip output", () => {
+    for (const [id, job] of Object.entries(jobs)) {
+      if (!OWN_CONDITION.includes(id)) expect(FOLLOWS_A_SKIP_OUTPUT, id).toContain(job.if);
+    }
+  });
+
+  it("keeps the recorded conditions and environment of what this change touches", () => {
+    for (const [place, recorded] of Object.entries(RECORDED)) {
+      const [id, stepName] = place.split(" / ");
+      const found = stepName ? jobs[id].steps.filter((step) => step.name === stepName) : [jobs[id]];
+      expect(found, place).toHaveLength(1);
+      expect({ if: found[0].if, env: found[0].env }, place).toEqual({ if: recorded.if, env: recorded.env });
+    }
+    expect(jobs["publish-nonrelease-image"].needs).toBe("build");
+  });
+
+  it("the build job accepts the reused skips and no other failure", () => {
+    const needs = Object.fromEntries(jobs.build.needs.map((id) => [id, { result: "skipped" }]));
+    needs.detect = { result: "success", outputs: detectOutputs(true) };
+    needs.image.result = "success";
+    needs["chat-hitl-held-turn-e2e"].result = "success";
+    expect(prerequisiteFailures(needs)).toEqual([]);
+    for (const [id, result] of [["test", "failure"], ["chat-hitl-held-turn-e2e", "cancelled"], ["image", "skipped"], ["image", "failure"]]) {
+      expect(prerequisiteFailures({ ...needs, [id]: { result } }), `${id} ${result}`).not.toEqual([]);
+    }
+    expect(prerequisiteFailures({ ...needs, detect: { result: "success", outputs: detectOutputs(false) } })).not.toEqual([]);
+  });
+
+  it("a merge group run compares with its base or is red", () => {
+    const scripts = Object.values(jobs).flatMap((job) => (job.steps ?? []).filter((step) => step.id === "base").map((step) => step.run));
+    expect(scripts).toHaveLength(2);
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "ci-base-"));
+    try {
+      const git = (...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid",
+        "-c", "commit.gpgsign=false", ...args], { cwd: directory, encoding: "utf8" }).trim();
+      git("init", "-q");
+      git("commit", "-q", "--allow-empty", "-m", "base");
+      const present = git("rev-parse", "HEAD");
+      git("commit", "-q", "--allow-empty", "-m", "head");
+      const head = git("rev-parse", "HEAD");
+      const output = path.join(directory, "output");
+      const run = (script, event) => {
+        const values = { "github.event_name": event.name, "github.event.pull_request.base.ref": "",
+          "github.event.merge_group.base_sha": event.base ?? "", "github.event.before": event.before ?? "" };
+        const rendered = script.replace(/\$\{\{ ([\w.]+) \}\}/g, (all, name) => values[name] ?? all);
+        expect(rendered, "an expression this test does not know").not.toContain("${{");
+        fs.writeFileSync(output, "");
+        const done = spawnSync("bash", ["-e", "-c", rendered], { cwd: directory, encoding: "utf8",
+          env: { ...process.env, GITHUB_OUTPUT: output } });
+        return { status: done.status, output: fs.readFileSync(output, "utf8") };
+      };
+      // A `git` that finds the group's base once and fails to look it up again.
+      const realGit = execFileSync("bash", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+      const bin = fs.mkdtempSync(path.join(directory, "bin-"));
+      const count = path.join(bin, "count");
+      fs.writeFileSync(path.join(bin, "git"), [
+        "#!/usr/bin/env bash",
+        `if [[ "$*" == *"${present}^{commit}"* ]]; then`,
+        `  echo x >> "${count}"`,
+        `  [ "$(wc -l < "${count}")" -gt 1 ] && exit 1`,
+        "fi",
+        `exec "${realGit}" "$@"`,
+      ].join("\n"), { mode: 0o755 });
+      const searchPath = process.env.PATH;
+      for (const script of scripts) {
+        expect(run(script, { name: "merge_group", base: present })).toEqual({ status: 0, output: `base=${present}\n` });
+        for (const base of ["", "e".repeat(40)]) {
+          const refused = run(script, { name: "merge_group", base, before: present });
+          expect(refused.status, base).not.toBe(0);
+          expect(refused.output).toBe("");
+        }
+        // A lookup that fails on a second try never turns the base into HEAD.
+        fs.rmSync(count, { force: true });
+        process.env.PATH = `${bin}${path.delimiter}${searchPath}`;
+        let flaky;
+        try {
+          flaky = run(script, { name: "merge_group", base: present });
+        } finally {
+          process.env.PATH = searchPath;
+        }
+        expect(flaky.output, "compared with itself").not.toBe(`base=${head}\n`);
+        if (flaky.status === 0) expect(flaky.output).toBe(`base=${present}\n`);
+        // A push is as before: its base, or this commit when it cannot be found.
+        expect(run(script, { name: "push", before: present }).output).toBe(`base=${present}\n`);
+        expect(run(script, { name: "push", before: "e".repeat(40) }).output).toBe(`base=${head}\n`);
+      }
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
 });
