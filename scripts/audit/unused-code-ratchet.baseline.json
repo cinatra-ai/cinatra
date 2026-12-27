@@ -802,26 +802,6 @@
     ],
     [
       "exports",
-      "src/lib/lifecycle/__tests__/typed-schedule-adjust-redraw.setup.ts",
-      "setup"
-    ],
-    [
-      "exports",
-      "src/lib/lifecycle/__tests__/typed-schedule-adjust-redraw.setup.ts",
-      "teardown"
-    ],
-    [
-      "exports",
-      "src/lib/lifecycle/__tests__/widget-schedule-grant.setup.ts",
-      "setup"
-    ],
-    [
-      "exports",
-      "src/lib/lifecycle/__tests__/widget-schedule-grant.setup.ts",
-      "teardown"
-    ],
-    [
-      "exports",
       "src/lib/lifecycle/held-turn-card-contract.ts",
       "ANY_LIFECYCLE_MOUNT_PROBE_LIMIT"
     ],
