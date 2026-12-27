@@ -354,7 +354,7 @@ vi.mock("@cinatra-ai/skills", async () => {
     resolveDeclaredSkillEdgeForExtensionDir: async (dir: string) => (await resolver()).resolveDeclaredSkillEdgeForExtensionDir(dir),
     resolveDeclaredSkillEdgeForExtensionPackage: async (name: string) => (await resolver()).resolveDeclaredSkillEdgeForExtensionPackage(name),
     // The person's own personal skill for the agent: it takes a place too, ahead of an assignment.
-    getCustomSkillForCurrentUserAndAgent: async () => ({ id: "made-up-personal-skill", content: "PERSONAL-SKILL-TEXT", revisionId: "personal-rev-1" }),
+    getCustomSkillForCurrentUserAndAgent: async () => ({ id: "made-up-personal-skill", content: PERSONAL_BODY, revisionId: "personal-rev-1" }),
     registerExtensionSkill: async (input: { skillId: string; skillMdPath: string }) => ({ id: input.skillId, sourcePath: input.skillMdPath }),
     filterMatchRowsByVisibility,
     isRuntimeDeliverableLifecycleState,
@@ -621,6 +621,7 @@ const SNAPSHOT = { v: 1 as const, orgId: ORG, projectId: PROJECT, teamIds: [TEAM
 const actor: ActorContext = { principalType: "HumanUser", principalId: USER, organizationId: ORG, authSource: "ui", policyVersion: "v2" };
 
 // --- the made-up skills -----------------------------------------------------
+const PERSONAL_BODY = "PERSONAL-SKILL-TEXT";
 const ASSIGNED: Record<Scope, string> = Object.fromEntries(
   SCOPES.map((s) => [s, `@example/made-up-skill-pack:assigned-at-${s}`]),
 ) as Record<Scope, string>;
@@ -786,6 +787,13 @@ function assignedSkillIds(): string[] {
 
 /** (g) The person's assignment as rows: one skill at each scope. */
 const assignmentRows = () => SCOPES.map((s) => ({ skillId: ASSIGNED[s], scopeKind: s, scopeId: SCOPE_ID[s] }));
+const CHILD = "@example/made-up-child-agent";
+function assignParentAndChild() {
+  bridge.assigned = new Map([
+    [MADE_UP, [{ skillId: ASSIGNED.user, scopeKind: "user", scopeId: USER }]],
+    [CHILD, [{ skillId: ASSIGNED.team, scopeKind: "team", scopeId: TEAM }]],
+  ]);
+}
 /** (g) The extensions the route finds on disk; a folder of its own, never the checkout. */
 type ExtensionTree = { root: string };
 type TreePack = { name: string; pkg: unknown; skills: string[] };
@@ -990,6 +998,13 @@ async function mediaFinding(data: StepData, tree: ExtensionTree, setting: SkillS
   const [call] = bridge.mediaCalls;
   if (handed || bridge.mediaCalls.length !== 1 || call?.member !== media.member) {
     return `the route must call only adapter.${media.member} exactly once`;
+  }
+  if (setting.label === "assigned") {
+    const { agentId, result } = lookupStepAgent(data.agent_id, bridge.installed.map(agentIdentity), []);
+    if (!result.ok) return `the step names no unique installed agent (${agentId})`;
+    if (bridge.readFor.length !== 1 || bridge.readFor[0] !== result.packageName) {
+      return `the route read assignments for ${bridge.readFor.join(", ") || "no agent"} instead of ${result.packageName}`;
+    }
   }
   const lost = setting.expected.filter((id) => !call.system.includes(setting.body(id)));
   if (lost.length) return `the ${setting.label} skill(s) ${lost.map(slugOf).join(", ")} do not reach the step`;
@@ -1698,7 +1713,8 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
       for (const { provider, way, transport } of WAYS) {
         const call = await runChosen(provider, async () => set);
         const lost: string[] = [];
-        for (const id of Object.values(ASSIGNED)) if (!(await skillReached(call!, transport, id))) lost.push(id);
+        for (const id of [...declared, ...Object.values(ASSIGNED)]) if (!(await skillReached(call!, transport, id))) lost.push(id);
+        if (!call!.system?.includes(PERSONAL_BODY)) lost.push("made-up-personal-skill");
         expect(lost, `${way}: ${declared.length} declared`).toEqual(lostIds);
       }
     }
@@ -1716,10 +1732,7 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
     const childStep = modelStep("child__write", undefined, { agent_id: "made-up-child-agent" });
     const flow = flowOf([modelStep("own"), partOf("child", childStep)]);
     // Each agent has an assignment of its own, so each step shows whose it got.
-    bridge.assigned = new Map([
-      ["@example/made-up-agent", [{ skillId: ASSIGNED.user, scopeKind: "user", scopeId: USER }]],
-      ["@example/made-up-child-agent", [{ skillId: ASSIGNED.team, scopeKind: "team", scopeId: TEAM }]],
-    ]);
+    assignParentAndChild();
     const got: Record<string, unknown> = {};
     for (const [id, [data]] of modelStepData(flow)) {
       const handed = await throughRoute(data!, madeUpTree);
@@ -1743,6 +1756,31 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
     expect(r.findings).toEqual([
       `${MADE_UP}: ${FLOW_REL} child__write: the step names the agent "nobody", which is no installed agent, so no assigned skill reaches it`,
     ]);
+  }, 60_000);
+
+  // red-first-pin: (g) both media calls get the assignments of the agent the step names
+  it("(g) both media calls get the assignments of the agent the step names", async () => {
+    assignParentAndChild();
+    const data = { agent_id: "made-up-child-agent", cinatra_llm: { capabilityRequired: "media_input" } };
+    const setting = { ...ASSIGNED_SETTING, expected: [ASSIGNED.team] };
+    for (const media of MEDIA_CALLS) {
+      expect(await mediaFinding(data, madeUpTree, setting, media)).toBeUndefined();
+      expect(bridge.readFor).toEqual([CHILD]);
+      expect(bridge.mediaCalls[0]!.system).toContain(bodyOf(ASSIGNED.team));
+      expect(bridge.mediaCalls[0]!.system).not.toContain(bodyOf(ASSIGNED.user));
+
+      // Keep the child's rows but record a read for the parent.
+      const rows = bridge.assigned.get(CHILD);
+      const read = vi.spyOn(bridge.assigned, "get").mockImplementationOnce(() => {
+        bridge.readFor[0] = MADE_UP;
+        return rows;
+      });
+      try {
+        expect(await mediaFinding(data, madeUpTree, setting, media)).toBe(`the route read assignments for ${MADE_UP} instead of ${CHILD}`);
+      } finally {
+        read.mockRestore();
+      }
+    }
   }, 60_000);
 
   // red-first-pin: (g) a step that sends media but falls back to text is a finding
