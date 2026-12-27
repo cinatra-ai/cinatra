@@ -1463,14 +1463,15 @@ describe("a settled card's Save changes answers only to its own edits", () => {
    * for the SAME armed one-off, and each answers with a freshly derived `runAt`
    * — the drift `selectionsFromInstalled` produces when the installed row holds
    * no instant. The ARMED schedule has not changed at all — only the field the
-   * server re-derives does, which is exactly why the card may neither call it
-   * an edit nor draw it under the reader.
+   * server re-derives does, so the card may not call it an edit.
    */
   function driftingSettledTransport() {
     let resolves = 0;
+    let timezone = "Europe/Berlin";
     const fetchMock = vi.fn(async (_url: unknown, init?: RequestInit) => {
       const isDecision = typeof init?.body === "string" && init.body.includes('"op"');
       if (isDecision) {
+        timezone = JSON.parse(String(init?.body)).schedule.timezone;
         return new Response(JSON.stringify({ outcome: { kind: "saved" } }), {
           status: 200,
           headers: { "Content-Type": "application/json" },
@@ -1488,7 +1489,7 @@ describe("a settled card's Save changes answers only to its own edits", () => {
             schedule: {
               kind: "scheduled",
               runAt: `2026-08-21T09:0${resolves}`,
-              timezone: "Europe/Berlin",
+              timezone,
             },
           }),
         }),
@@ -1528,14 +1529,12 @@ describe("a settled card's Save changes answers only to its own edits", () => {
         true,
       ),
     );
-    // AND THE ROWS MUST NOT HAVE MOVED EITHER. The re-derived `runAt` the
-    // read-back answers with is clock-derived fallback, not a run time anybody
-    // armed, so it may not be drawn under a reader who is looking at the card.
-    // A fix that quietened the control by letting the refresh rewrite the draft
-    // would trade one wrong reading for another; this pins that it does not.
-    expect(
-      (container.querySelector('[data-field="schedule-run-at"]') as HTMLInputElement).value,
-    ).toBe(firstRunAt);
+    // AND THE ROWS FOLLOW THE ANSWER (cinatra#6981). The card cannot tell a
+    // re-derived time from one that was set in another tab, and its warning is
+    // about the answered schedule, so the rows of an untouched card are too.
+    const runAt = (container.querySelector('[data-field="schedule-run-at"]') as HTMLInputElement).value;
+    expect(runAt).not.toBe(firstRunAt);
+    expect(runAt).toBe(`2026-08-21T09:0${resolveCount()}`);
   });
 
   it("the reader's own unsaved edit survives a sibling run's refresh and keeps the control live", async () => {
@@ -1621,18 +1620,23 @@ describe("a settled card's Save changes answers only to its own edits", () => {
 
 describe("a settled one-off's Save changes: a refusal keeps the armed rows, a landed save says so", () => {
   /**
-   * The settled read-back of ONE armed one-off. Every resolve answers the same
-   * armed schedule and is counted; every decision POST is recorded as its parsed
+   * The settled read-back of ONE armed one-off. Every resolve answers the
+   * armed schedule, a saved one after a save, and is counted; every decision POST is recorded as its parsed
    * body and answered with the case's own answer.
    */
   function settledOneOffTransport(answer: () => Response) {
     let resolves = 0;
+    let schedule: ProposedSchedule = { kind: "scheduled", runAt: "2099-03-04T09:00", timezone: "Europe/Berlin" };
     const decisions: Record<string, unknown>[] = [];
     const fetchMock = vi.fn(async (_url: unknown, init?: RequestInit) => {
       const raw = typeof init?.body === "string" ? init.body : "";
       if (raw.includes('"op"')) {
         decisions.push(JSON.parse(raw) as Record<string, unknown>);
-        return answer();
+        const response = answer();
+        if (response.ok && (await response.clone().json()).outcome?.kind === "saved") {
+          schedule = decisions.at(-1)!.schedule as ProposedSchedule;
+        }
+        return response;
       }
       resolves += 1;
       return new Response(
@@ -1643,7 +1647,7 @@ describe("a settled one-off's Save changes: a refusal keeps the armed rows, a la
             triggerType: "scheduled",
             canCancel: false,
             scheduleCopy: "Once, at 2099-03-04 09:00",
-            schedule: { kind: "scheduled", runAt: "2099-03-04T09:00", timezone: "Europe/Berlin" },
+            schedule,
           }),
         }),
         { status: 200, headers: { "Content-Type": "application/json" } },

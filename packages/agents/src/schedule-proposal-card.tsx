@@ -1133,13 +1133,11 @@ function SettledPhase({
   // an untouched card drew **Save changes** at full strength: the card claiming
   // unsaved changes the reader never made.
   //
-  // The comparison is now against the card's OWN baseline: the reading this card
-  // opened on, moved by ONE thing only — this card's own landed save. Nothing
-  // that merely arrives in the thread can reach it, and a refresh is not allowed
-  // to rewrite the rows under the reader either: the draft is left exactly where
-  // it was, as it always has been on this phase, so a re-derived read-back can
-  // neither invent an edit nor churn a run time the reader is looking at
-  // (cinatra#3053 convergence).
+  // The comparison is now against the card's OWN baseline: the last schedule the
+  // server answered, or this card's own landed save. A new answer moves the
+  // baseline, and with it the rows of a card nobody has edited, so it can never
+  // invent an edit and never leaves an old time beside a line about the new one
+  // (cinatra#6981). Rows with an unsaved edit stay where the reader put them.
   const edited = useMemo(
     () => JSON.stringify(draft) !== JSON.stringify(baseline),
     [draft, baseline],
@@ -1232,7 +1230,13 @@ function SettledPhase({
   const [lastRead, setLastRead] = useState({ body, saved: false });
   if (lastRead.body !== body) {
     setLastRead({ body, saved: false });
-    if (readerRefusal) setSaved(false);
+    const changed = JSON.stringify(body.schedule) !== JSON.stringify(baseline);
+    if (changed) {
+      setBaseline(body.schedule);
+      if (!edited) setDraft(body.schedule);
+    }
+    // The first answer after this card's own save only confirms it.
+    if (readerRefusal || (changed && !lastRead.saved)) setSaved(false);
   }
   const warning = lastRead.saved ? null : readerRefusal;
 

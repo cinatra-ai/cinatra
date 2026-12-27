@@ -126,3 +126,67 @@ it("focus brings the warning and keeps the edit -6981", async () => {
   expect(card.field().value).toBe(next);
   expect(card.lines()).toEqual([sentence]);
 });
+
+it("two tabs: an untouched card follows a schedule set in the other tab, an edited one keeps its edit -6981", async () => {
+  vi.setSystemTime(new Date("2027-01-12T10:00Z"));
+  let armed = first;
+  const sent: string[] = [];
+  vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+    const request = JSON.parse(String(init.body));
+    if (!request.op) return reading(armed);
+    armed = request.schedule.runAt;
+    sent.push(armed);
+    return Response.json({ outcome: { kind: "saved", runId: "run-6981" } });
+  });
+  const tab = async () => {
+    const { container } = render(
+      <LifecycleCardSurfaceProvider host="run_card">
+        <ScheduleProposalCard view={{ viewType: "trigger_schedule_proposal", schemaVersion: 1, ref: "run-scoped-ref" }} />
+      </LifecycleCardSurfaceProvider>,
+    );
+    await vi.waitFor(() => expect(container.querySelector('[data-field="schedule-run-at"]')).not.toBeNull());
+    const field = () => container.querySelector<HTMLInputElement>('[data-field="schedule-run-at"]')!;
+    const button = () => container.querySelector<HTMLButtonElement>('[data-action="save-schedule-changes"]')!;
+    return {
+      edit: (value: string) => fireEvent.change(field(), { target: { value } }),
+      save: () => act(async () => { fireEvent.click(button()); }),
+      shows: () => ({
+        time: field().value,
+        lines: [...container.querySelectorAll('[data-conformance-id="schedule-proposal-floor"] p')].map((p) => p.textContent),
+        canSave: !button().disabled,
+      }),
+    };
+  };
+  const focus = () => act(async () => { window.dispatchEvent(new Event("focus")); });
+  const one = await tab();
+  const two = await tab();
+  expect(one.shows()).toEqual({ time: first, lines: [sentence], canSave: false });
+
+  // Nothing unsaved: the time and the line belong to the same schedule.
+  two.edit(next);
+  await two.save();
+  await focus();
+  expect(one.shows()).toEqual({ time: next, lines: [], canSave: false });
+  vi.setSystemTime(new Date("2027-01-12T12:05Z"));
+  await focus();
+  expect(one.shows()).toEqual({ time: next, lines: [sentence], canSave: false });
+
+  // An unsaved edit stays, and the line about the replaced schedule goes.
+  one.edit("2027-01-12T15:00");
+  two.edit("2027-01-12T14:00");
+  await two.save();
+  await focus();
+  expect(one.shows()).toEqual({ time: "2027-01-12T15:00", lines: [], canSave: true });
+  expect(two.shows()).toEqual({ time: "2027-01-12T14:00", lines: saved, canSave: false });
+
+  // The edit is measured against the schedule that stands now.
+  one.edit("2027-01-12T14:00");
+  expect(one.shows()).toMatchObject({ canSave: false });
+  one.edit(next);
+  expect(one.shows()).toMatchObject({ canSave: true });
+  one.edit("2027-01-12T16:00");
+  await one.save();
+  await focus();
+  expect(two.shows()).toEqual({ time: "2027-01-12T16:00", lines: [], canSave: false });
+  expect(sent).toEqual([next, "2027-01-12T14:00", "2027-01-12T16:00"]);
+});
