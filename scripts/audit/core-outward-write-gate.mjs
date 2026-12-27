@@ -2,42 +2,26 @@
 /**
  * Core puts nothing into an outside system itself (cinatra#7962, first stage; epic cinatra#7956).
  *
- * THE RULE. An agent puts something into an outside system: a step of its flow calls the
- * tool of a connector. Core asks the person, checks the right and the recorded decision,
- * and carries the call that the step makes. Core does not start such a call on its own,
- * from a background job, a server action or a helper.
+ * THE RULE. An agent puts something into an outside system: a step of its flow calls the tool of a
+ * connector, and core carries that call. Core does not start such a write on its own.
  *
- * WHAT IT READS. Tracked `.ts` and `.tsx` files under src/ and packages/, without tests,
- * parsed with the TypeScript parser. Two kinds of use, no words:
- *   (1) WRITERS: the functions of core that write outside. Every use of one as a value
- *       counts (a call, a hand-over, a shorthand property), also under an import's or a
- *       destructuring's other name. A use inside a writer's own body does not count: its
- *       callers are judged instead.
- *   (2) CONTRACTS: the writing members of the connector contracts. A call of such a
- *       member counts in a file that names the contract (its type, a function that hands
- *       out its client, or its capability id).
- * Both sets are fixed below. Each is anchored: a writer that its file no longer declares,
- * or a contract that no longer has a member, fails the check.
+ * WHAT IT JUDGES. Files, by what they import. A tracked `.ts` or `.tsx` file under src/ and
+ * packages/ (without tests) that imports a WRITER by value, or a CONTRACT as a type or a value,
+ * must stand on the list with that import. Both sets are fixed below. The check does not read calls.
+ * packages/sdk-extensions declares the contracts and is not read.
  *
- * THE LISTS (core-outward-write-gate.recorded.json). `roads`: the uses that are fine, each
- * with its kind and a reason. `recorded`: the places on main where core writes itself,
- * each with the issue that removes it. The key is file, function and write; `count` is the
- * number of uses (1 when absent). A use on none of the lists fails, a further use in a
- * listed function fails, a listed use that is gone fails until its entry is removed. Against
- * the base branch (lib/floor-base-guard.mjs, CORE_OUTWARD_WRITE_BASE, else the pull
- * request's base) a new `recorded` entry or a higher count fails. A new road is a reviewed
- * change of the list.
+ * THE LIST (core-outward-write-gate.recorded.json). `allowed`: files that may hold the import, each
+ * with a kind and a reason. `recorded`: files on main where core writes itself, each with the issue
+ * that removes it. An import that is not listed fails; a listed import that is gone fails until its
+ * entry is corrected. Against the base branch (lib/floor-base-guard.mjs, CORE_OUTWARD_WRITE_BASE,
+ * else the pull request's base) a new `recorded` import fails. Text: core-outward-write-gate.md.
  *
- * What is read and refused, with an example for each, and the limits:
- * scripts/audit/core-outward-write-gate.md.
- *
- * WHERE IT RUNS. In the root vitest suite (`pnpm test:root`) through its test of record
- * scripts/audit/__tests__/core-outward-write-gate.test.mjs, and on its own with
- * `node scripts/audit/core-outward-write-gate.mjs` (`--census` prints every use found).
+ * WHERE IT RUNS. In the root vitest suite through scripts/audit/__tests__/core-outward-write-gate.test.mjs,
+ * and with `node scripts/audit/core-outward-write-gate.mjs` (`--census` prints every import found).
  */
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import ts from "typescript";
@@ -46,13 +30,12 @@ import { compareFloorWithBase, readFileAtBase } from "./lib/floor-base-guard.mjs
 import { isReadFile } from "./outward-call-decision-road-gate.mjs";
 
 export const GATE = "core-outward-write";
-export const ISSUE = "cinatra#7962";
 export const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 export const GATE_REL = "scripts/audit/core-outward-write-gate.mjs";
 export const LIST_REL = "scripts/audit/core-outward-write-gate.recorded.json";
-export const BASE_VAR = "CORE_OUTWARD_WRITE_BASE";
-export const ROAD_KINDS = Object.freeze(["agent call", "tool list", "administrator", "account mail"]);
+export const KINDS = Object.freeze(["agent call", "core function", "administrator", "account mail", "hands out a client", "reads only"]);
 const TAG = `[${GATE}]`;
+const SDK = "packages/sdk-extensions/src";
 
 /** The functions of core that write to an outside system, each with the file that declares it. */
 export const WRITERS = Object.freeze({
@@ -66,210 +49,133 @@ export const WRITERS = Object.freeze({
   deliverOutbound: "packages/webhooks/src/outbound.ts",
 });
 
-const SDK = "packages/sdk-extensions/src";
-/**
- * The connector contracts with their writing members. `type` in `file` declares them; a file names
- * the contract when it holds the type or one of `names` as an identifier (a function that hands out
- * the client, the constant of the capability id) or `id` as a text.
- */
-export const CONTRACTS = Object.freeze([
-  { type: "EmailConnector", file: `${SDK}/email-connector-contract.ts`, id: "email-send", names: ["EMAIL_SEND_CAPABILITY", "resolveEmailSendProviders", "findEmailSendProvider"], writes: ["send"] },
-  { type: "EmailSystemProvider", file: `${SDK}/host-connector-services-contract.ts`, id: "email-system", names: ["EMAIL_SYSTEM_CAPABILITY"], writes: ["sendEmail"] },
-  { type: "HostWordPressContentService", file: `${SDK}/host-connector-services-contract.ts`, id: "@cinatra-ai/host:wordpress-content", names: ["requireWordPressContentClient", "resolveWordPressContentClient"], writes: ["createDraft", "deletePost", "uploadMedia", "updateDraftMeta", "updatePost"] },
-  { type: "HostLinkedInConnectionService", file: `${SDK}/host-connector-services-contract.ts`, id: "@cinatra-ai/host:linkedin-connection", names: ["LinkedInConnectionClient", "requireLinkedInConnectionClient", "resolveLinkedInConnectionClient"], writes: ["publishPost"] },
-  { type: "SocialMediaSystemProvider", file: `${SDK}/host-connector-services-contract.ts`, id: "social-media-system", names: ["SOCIAL_MEDIA_SYSTEM_CAPABILITY", "requireSocialMediaSystem", "resolveSocialMediaSystem"], writes: ["publishPost"] },
-  { type: "CrmConnector", file: `${SDK}/crm-connector-contract.ts`, id: "crm-provider", names: ["CRM_PROVIDER_CAPABILITY", "lookupCrmProvider", "listCrmProviders"], writes: ["createContact", "updateContact", "createAccount", "updateAccount", "createList", "addListMember", "removeListMember"] },
-  { type: "PmConnector", file: `${SDK}/pm-connector-contract.ts`, id: "pm-provider", names: ["PM_PROVIDER_CAPABILITY", "lookupPmProvider", "listPmProviders"], writes: ["upsertTriggerTask", "deleteTriggerTask"] },
-  { type: "PmWorkStore", file: `${SDK}/pm-work-store-contract.ts`, id: "pm-work-store", names: ["PM_WORK_STORE_CAPABILITY", "lookupPmWorkStore", "listPmWorkStores", "resolvePersistedPmWorkStore"], writes: ["createWorkItem", "updateWorkItem", "closeWorkItem", "addComment"] },
-  { type: "RepositoryClient", file: "src/lib/connector-client-providers.ts", id: "@cinatra-ai/host:github-connection", names: ["GitHubConnectionClient", "requireGitHubConnectionClient", "resolveGitHubConnectionClient", "getGitHubOctokit"], writes: ["createBlob", "createTree", "createCommit", "updateRef"] },
-]);
-
-export class ScannerError extends Error {}
-
-// ---------------------------------------------------------------------------
-// ONE FILE
+/** The connector contracts that can write: their types, their capability ids and the functions that hand out a client. */
+export const CONTRACTS = Object.freeze({
+  EmailConnector: `${SDK}/email-connector-contract.ts`,
+  EMAIL_SEND_CAPABILITY: `${SDK}/host-connector-services-contract.ts`,
+  resolveEmailSendProviders: "src/lib/email-send-providers.ts",
+  findEmailSendProvider: "src/lib/email-send-providers.ts",
+  EmailSystemProvider: `${SDK}/host-connector-services-contract.ts`,
+  EMAIL_SYSTEM_CAPABILITY: `${SDK}/host-connector-services-contract.ts`,
+  HostWordPressContentService: `${SDK}/host-connector-services-contract.ts`,
+  requireWordPressContentClient: "src/lib/connector-client-providers.ts",
+  HostLinkedInConnectionService: `${SDK}/host-connector-services-contract.ts`,
+  LinkedInConnectionClient: "src/lib/connector-client-providers.ts",
+  resolveLinkedInConnectionClient: "src/lib/connector-client-providers.ts",
+  requireLinkedInConnectionClient: "src/lib/connector-client-providers.ts",
+  SocialMediaSystemProvider: `${SDK}/host-connector-services-contract.ts`,
+  SOCIAL_MEDIA_SYSTEM_CAPABILITY: `${SDK}/host-connector-services-contract.ts`,
+  resolveSocialMediaSystem: "src/lib/social-media-system-provider.ts",
+  requireSocialMediaSystem: "src/lib/social-media-system-provider.ts",
+  CrmConnector: `${SDK}/crm-connector-contract.ts`,
+  CRM_PROVIDER_CAPABILITY: `${SDK}/host-connector-services-contract.ts`,
+  lookupCrmProvider: `${SDK}/crm-provider-registry-contract.ts`,
+  listCrmProviders: `${SDK}/crm-provider-registry-contract.ts`,
+  PmConnector: `${SDK}/pm-connector-contract.ts`,
+  PM_PROVIDER_CAPABILITY: `${SDK}/host-connector-services-contract.ts`,
+  lookupPmProvider: `${SDK}/pm-provider-registry-contract.ts`,
+  listPmProviders: `${SDK}/pm-provider-registry-contract.ts`,
+  PmWorkStore: `${SDK}/pm-work-store-contract.ts`,
+  PM_WORK_STORE_CAPABILITY: `${SDK}/host-connector-services-contract.ts`,
+  lookupPmWorkStore: `${SDK}/pm-work-store-registry-contract.ts`,
+  listPmWorkStores: `${SDK}/pm-work-store-registry-contract.ts`,
+  resolvePersistedPmWorkStore: "src/lib/pm-work-store-selection.ts",
+  GitHubConnectionClient: "src/lib/connector-client-providers.ts",
+  resolveGitHubConnectionClient: "src/lib/connector-client-providers.ts",
+  requireGitHubConnectionClient: "src/lib/connector-client-providers.ts",
+});
+const WATCHED = { ...CONTRACTS, ...WRITERS };
 
 const parse = (rel, text) => ts.createSourceFile(rel, text, ts.ScriptTarget.Latest, true, rel.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+const walk = (node, visit) => { visit(node); ts.forEachChild(node, (c) => walk(c, visit)); };
 
-function walk(node, visit) {
-  visit(node);
-  ts.forEachChild(node, (c) => walk(c, visit));
+/** True when a module specifier means the file `rel`: its base name, or the package that holds it (also a subpath of the contract package). */
+function means(specifier, rel) {
+  const pkg = /^packages\/([^/]+)\//.exec(rel)?.[1];
+  return specifier.split("/").pop() === basename(rel, ".ts") || (pkg && (specifier === `@cinatra-ai/${pkg}` || specifier === `@cinatra-ai/${pkg}/internal`));
 }
 
-function unwrap(n) {
-  while (n && (ts.isParenthesizedExpression(n) || ts.isNonNullExpression(n) || ts.isAsExpression(n) || ts.isSatisfiesExpression(n))) n = n.expression;
-  return n;
-}
-
-const keyText = (n) => (n && (ts.isIdentifier(n) || ts.isStringLiteralLike(n)) ? n.text : null);
-
-const isFunctionLike = (n) => ts.isFunctionDeclaration(n) || ts.isFunctionExpression(n) || ts.isArrowFunction(n) || ts.isMethodDeclaration(n) ||
-  ts.isGetAccessorDeclaration(n) || ts.isSetAccessorDeclaration(n) || ts.isConstructorDeclaration(n);
-
-/** The outermost function a node stands in, with the names of what holds it: `f`, or `TABLE.[JOBS.X].handle` for a method in a table. */
-function unitOf(node) {
-  const chain = [];
-  for (let p = node.parent; p; p = p.parent) chain.unshift(p);
-  const parts = [];
-  for (const p of chain) {
-    if (p.name && (ts.isVariableDeclaration(p) || ts.isPropertyAssignment(p) || ts.isClassDeclaration(p) || ts.isPropertyDeclaration(p) || isFunctionLike(p))) parts.push(p.name.getText());
-    if (isFunctionLike(p)) break;
-  }
-  return parts.join(".") || "(module)";
-}
-
-/** True inside the body of a writer: a top-level function of the file that declares it. */
-function insideWriter(rel, node) {
-  for (let p = node.parent; p; p = p.parent) {
-    if (ts.isFunctionDeclaration(p) && p.name && ts.isSourceFile(p.parent) && WRITERS[p.name.text] === rel) return true;
-  }
-  return false;
-}
-
-/** True when an identifier is a value in use: no declaration, no import name, no key, no type. An export under another name is a use, for its importers no longer name the writer. */
-function isValueUse(id) {
-  const p = id.parent;
-  if (ts.isExportSpecifier(p)) return p.propertyName === id;
-  if (ts.isImportSpecifier(p) || ts.isImportClause(p) || ts.isNamespaceImport(p)) return false;
-  if (ts.isBindingElement(p) && (p.name === id || p.propertyName === id)) return false;
-  if (ts.isShorthandPropertyAssignment(p) || ts.isPropertyAccessExpression(p)) return true;
-  return p.name !== id && !ts.isTypeNode(p) && !ts.isQualifiedName(p);
-}
-
-/** Every outward write a file holds: `[{ file, unit, write, line }]`. */
-export function readFile(rel, text) {
+/** The watched names a file imports, sorted. */
+export function watchedImports(rel, text) {
   const sf = parse(rel, text);
-  const uses = [];
-  const add = (node, write) => {
-    if (!insideWriter(rel, node)) uses.push({ file: rel, unit: unitOf(node), write, line: sf.getLineAndCharacterOfPosition(node.getStart()).line + 1 });
-  };
-
-  // What the file calls things: another name of a writer, something of its own under a writer's name, the contracts it names.
-  const local = new Map(Object.keys(WRITERS).map((w) => [w, w]));
-  const own = new Set();
+  const found = new Set();
+  const whole = []; // modules imported without names: `import * as m`, `import(...)`
   const named = new Set();
+  const take = (name, typeOnly) => { if (Object.hasOwn(CONTRACTS, name) || (Object.hasOwn(WRITERS, name) && !typeOnly)) found.add(name); };
   walk(sf, (n) => {
-    if (ts.isImportSpecifier(n) || ts.isBindingElement(n)) {
-      const from = keyText(n.propertyName);
-      if (from && Object.hasOwn(WRITERS, from) && ts.isIdentifier(n.name)) local.set(n.name.text, from);
-    }
-    if ((ts.isFunctionDeclaration(n) || ts.isVariableDeclaration(n) || ts.isParameter(n)) && n.name && ts.isIdentifier(n.name) && WRITERS[n.name.text] !== rel) own.add(n.name.text);
-    const word = keyText(n);
-    if (word) for (const c of CONTRACTS) if (ts.isIdentifier(n) ? c.type === word || c.names.includes(word) : c.id === word) named.add(c);
-  });
-  const writes = new Set([...named].flatMap((c) => c.writes));
-
-  walk(sf, (n) => {
-    if (ts.isIdentifier(n) && isValueUse(n)) {
-      if (ts.isPropertyAccessExpression(n.parent) && n.parent.name === n) {
-        if (Object.hasOwn(WRITERS, n.text)) add(n, n.text);
-      } else if (local.has(n.text) && !own.has(n.text)) add(n, local.get(n.text));
-    }
-    if (!writes.size) return;
-    if (ts.isCallExpression(n)) {
-      const callee = unwrap(n.expression);
-      const member = ts.isPropertyAccessExpression(callee) ? callee.name.text : ts.isElementAccessExpression(callee) ? keyText(callee.argumentExpression) : null;
-      if (member && writes.has(member)) add(callee, `.${member}`);
-    }
-    // `const { createWorkItem } = store`: the member leaves its client under a name of the file.
-    if (ts.isBindingElement(n) && ts.isObjectBindingPattern(n.parent)) {
-      const member = keyText(n.propertyName ?? n.name);
-      if (member && writes.has(member)) add(n, `.${member}`);
+    if (ts.isIdentifier(n) || ts.isStringLiteralLike(n)) named.add(n.text);
+    if (ts.isImportSpecifier(n)) take((n.propertyName ?? n.name).text, n.isTypeOnly || n.parent.parent.isTypeOnly);
+    if (ts.isNamespaceImport(n)) whole.push([n.parent.parent.moduleSpecifier.text, n.parent.isTypeOnly]);
+    if (ts.isImportTypeNode(n) && ts.isLiteralTypeNode(n.argument)) whole.push([n.argument.literal.text, true]);
+    if (ts.isCallExpression(n) && n.expression.kind === ts.SyntaxKind.ImportKeyword && n.arguments[0] && ts.isStringLiteralLike(n.arguments[0])) whole.push([n.arguments[0].text, false]);
+    if (ts.isExportDeclaration(n) && n.moduleSpecifier) {
+      if (n.exportClause && ts.isNamedExports(n.exportClause)) for (const e of n.exportClause.elements) take((e.propertyName ?? e.name).text, e.isTypeOnly || n.isTypeOnly);
+      else for (const [name, file] of Object.entries(WATCHED)) if (means(n.moduleSpecifier.text, file)) take(name, n.isTypeOnly);
     }
   });
-  return uses;
+  // A module taken as a whole counts for a watched name that the file also names.
+  for (const [specifier, typeOnly] of whole) for (const [name, file] of Object.entries(WATCHED)) if (named.has(name) && means(specifier, file)) take(name, typeOnly);
+  return [...found].sort();
 }
 
-// ---------------------------------------------------------------------------
-// THE TREE
-
-function readAnchor(repoRoot, rel, name) {
-  try {
-    return parse(rel, readFileSync(join(repoRoot, rel), "utf8"));
-  } catch {
-    throw new ScannerError(`${rel} cannot be read, and the check looks for \`${name}\` there; correct ${GATE_REL}`);
-  }
-}
-
-/** Each writer is declared in its file and each contract still has its writing members, else the check cannot judge. */
+/** Every watched name is still declared in its file, else the check cannot judge. */
 function readAnchors(repoRoot) {
-  for (const [fn, rel] of Object.entries(WRITERS)) {
-    const sf = readAnchor(repoRoot, rel, fn);
-    if (!sf.statements.some((s) => ts.isFunctionDeclaration(s) && s.name?.text === fn)) throw new ScannerError(`${rel} no longer declares \`${fn}\`; correct WRITERS in ${GATE_REL}`);
-  }
-  for (const c of CONTRACTS) {
-    const sf = readAnchor(repoRoot, c.file, c.type);
-    const decl = sf.statements.find((s) => (ts.isInterfaceDeclaration(s) || ts.isTypeAliasDeclaration(s)) && s.name.text === c.type);
-    const members = new Set();
-    if (decl) walk(decl, (n) => { if (ts.isMethodSignature(n) || ts.isPropertySignature(n)) members.add(keyText(n.name)); });
-    const gone = c.writes.filter((w) => !members.has(w));
-    if (gone.length) throw new ScannerError(`${c.file}: \`${c.type}\` no longer has ${gone.map((w) => `\`${w}\``).join(", ")}; correct CONTRACTS in ${GATE_REL}`);
+  for (const [name, rel] of Object.entries(WATCHED)) {
+    const at = join(repoRoot, rel);
+    const declared = existsSync(at) && parse(rel, readFileSync(at, "utf8")).statements.some((s) =>
+      ts.isVariableStatement(s) ? s.declarationList.declarations.some((d) => d.name.getText() === name) : s.name?.text === name);
+    if (!declared) throw new Error(`${rel} no longer declares \`${name}\`; correct WRITERS or CONTRACTS in ${GATE_REL}`);
   }
 }
 
-/** Every outward write in core. */
+/** Every watched import of core: `<file> <name>`. */
 export function scan(repoRoot = REPO_ROOT) {
   readAnchors(repoRoot);
   const out = execFileSync("git", ["ls-files", "-z", "--", "src", "packages"], { cwd: repoRoot, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
-  const files = out.split("\0").filter((f) => f && isReadFile(f) && existsSync(join(repoRoot, f))).sort();
-  const hints = [...Object.keys(WRITERS), ...CONTRACTS.flatMap((c) => [c.type, c.id, ...c.names])];
-  const uses = [];
-  for (const rel of files) {
-    const text = readFileSync(join(repoRoot, rel), "utf8");
-    if (hints.some((h) => text.includes(h))) uses.push(...readFile(rel, text));
-  }
-  return { uses, filesRead: files.length };
+  const files = out.split("\0").filter((f) => f && !f.startsWith("packages/sdk-extensions/") && isReadFile(f) && existsSync(join(repoRoot, f))).sort();
+  return { filesRead: files.length, imports: files.flatMap((rel) => watchedImports(rel, readFileSync(join(repoRoot, rel), "utf8")).map((name) => `${rel} ${name}`)) };
 }
 
-// ---------------------------------------------------------------------------
-// THE LISTS
-
-export const keyOf = (e) => `${e.file} ${e.unit} ${e.write}`;
-export const countOf = (e) => e.count ?? 1;
-const isPlainObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const isText = (v) => typeof v === "string" && v.trim() !== "";
+export const keysOf = (entries) => entries.flatMap((e) => e.imports.map((name) => `${e.file} ${name}`));
 
 export function listProblems(list) {
-  if (!isPlainObject(list) || !Array.isArray(list.roads) || !Array.isArray(list.recorded)) return ["the file needs the arrays `roads` and `recorded`"];
+  if (!Array.isArray(list?.allowed) || !Array.isArray(list?.recorded)) return ["the file needs the arrays `allowed` and `recorded`"];
   const out = [];
-  const seen = new Set();
-  for (const name of ["roads", "recorded"]) {
-    list[name].forEach((e, i) => {
-      const at = `${name}[${i}]`;
-      if (!isPlainObject(e) || !["file", "unit", "write"].every((k) => isText(e[k]))) { out.push(`${at} needs file, unit and write`); return; }
-      if (e.count !== undefined && (!Number.isInteger(e.count) || e.count < 1)) out.push(`${at} has a count that is no whole number of 1 or more`);
-      if (name === "recorded" && !/^cinatra#[1-9]\d*$/.test(e.issue ?? "")) out.push(`${at} names no issue (cinatra#<n>)`);
-      if (name === "roads" && !ROAD_KINDS.includes(e.kind)) out.push(`${at} names no kind of road (${ROAD_KINDS.join(", ")})`);
-      if (name === "roads" && !isText(e.reason)) out.push(`${at} gives no reason`);
-      if (seen.has(keyOf(e))) out.push(`${at} lists ${keyOf(e)} a second time`);
-      seen.add(keyOf(e));
+  for (const part of ["allowed", "recorded"]) {
+    list[part].forEach((e, i) => {
+      if (!isText(e?.file) || !Array.isArray(e.imports) || !e.imports.length || !e.imports.every(isText)) out.push(`${part}[${i}] needs file and imports`);
+      if (part === "recorded" && !/^cinatra#[1-9]\d*$/.test(e?.issue ?? "")) out.push(`${part}[${i}] names no issue (cinatra#<n>)`);
+      if (part === "allowed" && (!KINDS.includes(e?.kind) || !isText(e?.reason))) out.push(`${part}[${i}] needs a kind (${KINDS.join(", ")}) and a reason`);
     });
   }
-  return out;
+  if (out.length) return out;
+  const keys = keysOf([...list.allowed, ...list.recorded]);
+  return [...new Set(keys.filter((k, i) => keys.indexOf(k) !== i))].map((k) => `${k} is listed twice`);
 }
 
-/** The growth of `recorded` against the base's copy: an entry the base does not hold, or a higher count. */
+/** The recorded imports the base does not hold. */
 export function recordedGrowth(base, head) {
-  const have = new Map((base?.recorded ?? []).map((e) => [keyOf(e), countOf(e)]));
-  return (head?.recorded ?? []).filter((e) => countOf(e) > (have.get(keyOf(e)) ?? 0)).map((e) => `${keyOf(e)} (${have.get(keyOf(e)) ?? 0} -> ${countOf(e)})`).sort();
+  const have = new Set(keysOf(base?.recorded ?? []));
+  return keysOf(head?.recorded ?? []).filter((k) => !have.has(k)).sort();
 }
-
-const WHAT_TO_DO = "An agent does this: a step of its flow calls the tool of the connector, and core carries that call";
 
 /** Run the check. Returns `{ ok, lines }`; a failure starts with `[core-outward-write] FAIL`. */
 export function runCheck({ repoRoot = REPO_ROOT, env = process.env } = {}) {
   const lines = [];
   const fail = (title, items) => { if (items.length) lines.push(`${TAG} FAIL — ${title}:`, ...items.map((i) => `  ${i}`)); };
   let list;
+  let found;
   try {
     list = JSON.parse(readFileSync(join(repoRoot, LIST_REL), "utf8"));
+    fail(`${LIST_REL} is not well formed`, listProblems(list));
+    if (lines.length) return { ok: false, lines };
+    found = scan(repoRoot);
   } catch (e) {
-    return { ok: false, lines: [`${TAG} FAIL — ${LIST_REL} cannot be read: ${e?.message ?? e}`] };
+    return { ok: false, lines: [`${TAG} FAIL — the check cannot read what it needs: ${e?.message ?? e}`] };
   }
-  fail(`${LIST_REL} is not well formed`, listProblems(list));
-  if (lines.length) return { ok: false, lines };
 
-  const guard = compareFloorWithBase({ gate: GATE, envVar: BASE_VAR, floorPath: LIST_REL, headFloor: list, parse: (t) => JSON.parse(t), grown: recordedGrowth, repoRoot, env });
+  const guard = compareFloorWithBase({ gate: GATE, envVar: "CORE_OUTWARD_WRITE_BASE", floorPath: LIST_REL, headFloor: list, parse: (t) => JSON.parse(t), grown: recordedGrowth, repoRoot, env });
   let guardOk = guard.ok;
   if (!guard.ok && guard.status === "unreadable" && guard.ref) {
     const notOnBase = (path) => { const r = readFileAtBase(repoRoot, guard.ref, path); return !r.ok && r.reason.includes("is not on the base"); };
@@ -278,29 +184,18 @@ export function runCheck({ repoRoot = REPO_ROOT, env = process.env } = {}) {
   if (guard.ok || !guardOk) lines.push(...guard.lines);
   else lines.push(`${TAG} the base "${guard.ref}" does not hold this check yet (the change that introduces it); the list is not compared on this run.`);
 
-  let found;
-  try {
-    found = scan(repoRoot);
-  } catch (e) {
-    return { ok: false, lines: [...lines, `${TAG} FAIL — scanner error: ${e?.message ?? e}`] };
-  }
-  const uses = new Map();
-  for (const u of found.uses) (uses.get(keyOf(u)) ?? uses.set(keyOf(u), []).get(keyOf(u))).push(u.line);
-  const listed = new Map([...list.roads, ...list.recorded].map((e) => [keyOf(e), countOf(e)]));
-  const entries = [...uses];
-  fail(`core writes to an outside system itself, in a place that is on none of the lists. ${WHAT_TO_DO}`, entries.filter(([k]) => !listed.has(k)).map(([k, at]) => `+ ${k} (line ${at.join(", ")})`));
-  fail(`a listed place writes to an outside system more often than its entry says. ${WHAT_TO_DO}`, entries.filter(([k, at]) => listed.has(k) && at.length > listed.get(k)).map(([k, at]) => `+ ${k}: ${at.length} uses, listed ${listed.get(k)} (line ${at.join(", ")})`));
-  fail(`a listed place is gone or has fewer uses (remove its entry from ${LIST_REL} or lower its count)`, [...listed].filter(([k, n]) => (uses.get(k)?.length ?? 0) < n).map(([k, n]) => `- ${k}: ${uses.get(k)?.length ?? 0} uses, listed ${n}`));
-
+  const listed = new Set(keysOf([...list.allowed, ...list.recorded]));
+  const held = new Set(found.imports);
+  fail("a file of core imports what writes to an outside system and is not on the list. An agent does this: a step of its flow calls the tool of the connector, and core carries that call", found.imports.filter((k) => !listed.has(k)).map((k) => `+ ${k}`));
+  fail(`a listed import is gone (correct its entry in ${LIST_REL})`, [...listed].filter((k) => !held.has(k)).map((k) => `- ${k}`));
   const ok = guardOk && !lines.some((l) => l.startsWith(`${TAG} FAIL`));
-  lines.push(`${TAG} ${ok ? "OK" : "FAILED"} — files read ${found.filesRead}, outward writes ${found.uses.length}; roads ${list.roads.length}, recorded ${list.recorded.length}. See scripts/audit/core-outward-write-gate.md (${ISSUE}).`);
+  lines.push(`${TAG} ${ok ? "OK" : "FAILED"} — files read ${found.filesRead}, files with a watched import ${new Set(found.imports.map((k) => k.split(" ")[0])).size}; allowed ${list.allowed.length}, recorded ${list.recorded.length}. See scripts/audit/core-outward-write-gate.md (cinatra#7962).`);
   return { ok, lines };
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
-  if (process.argv.includes("--census")) {
-    for (const u of scan().uses) console.log(`${keyOf(u)} (line ${u.line})`);
-  } else {
+  if (process.argv.includes("--census")) console.log(scan().imports.join("\n"));
+  else {
     const r = runCheck();
     for (const l of r.lines) (r.ok ? console.log : console.error)(l);
     process.exit(r.ok ? 0 : 1);
