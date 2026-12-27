@@ -185,7 +185,7 @@ describe("validateConnectServerCredential (server-to-server cnx_ path)", () => {
         credential: CREDENTIAL,
         requestOrigin: "https://shop.example.com",
       }),
-    ).toEqual({
+    ).toStrictEqual({
       siteId: SITE_ID,
       client: "wordpress",
       widgetOrigin: "https://shop.example.com",

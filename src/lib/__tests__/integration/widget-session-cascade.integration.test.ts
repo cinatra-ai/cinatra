@@ -386,7 +386,7 @@ d("AC-7 — nothing about a live session's token changed", () => {
   });
 
   it("an EXPIRED session ends the token even though nobody deleted the row", async () => {
-    await seedSession("s-short", 1);
+    await seedSession("s-short", 60);
     const { token } = await mintTokenUnder("s-short");
     expect(turn(token).ok).toBe(true);
 
