@@ -32,7 +32,7 @@ function endNodeDoc(outputs: unknown[]): Record<string, unknown> {
 }
 
 const VALID_BINDING = {
-  extension: "@cinatra-ai/blog-post-artifact",
+  extension: "@example/field-note-artifact",
   contentFrom: "draft",
   declaredMime: "text/markdown",
   titleFrom: "title",
@@ -45,7 +45,7 @@ describe("artifactOutputBindingSchema", () => {
 
   it("accepts a mimeFrom binding", () => {
     const parsed = artifactOutputBindingSchema.safeParse({
-      extension: "@cinatra-ai/blog-post-artifact",
+      extension: "@example/field-note-artifact",
       contentFrom: "draft",
       mimeFrom: "mime",
       titleFrom: "title",
@@ -156,7 +156,7 @@ describe("collectArtifactBindingsFromOasDocument", () => {
     expect(denied.errors[0]).toContain("cinatra.produces");
 
     const allowed = collectArtifactBindingsFromOasDocument(doc, {
-      produces: ["@cinatra-ai/blog-post-artifact"],
+      produces: ["@example/field-note-artifact"],
     });
     expect(allowed.errors).toEqual([]);
     expect(allowed.bindings).toHaveLength(1);

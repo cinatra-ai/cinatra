@@ -3903,16 +3903,6 @@
     ],
     [
       "exports",
-      "src/lib/project-seam-mcp.ts",
-      "PROJECT_SEAM_AGENT_SUPPLIED"
-    ],
-    [
-      "exports",
-      "src/lib/project-seam-mcp.ts",
-      "PROJECT_SEAM_FORBIDDEN_FIELDS"
-    ],
-    [
-      "exports",
       "src/lib/project-writable.ts",
       "assertProjectWritableForRow"
     ],
