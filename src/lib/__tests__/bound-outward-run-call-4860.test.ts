@@ -164,7 +164,6 @@ describe("a bound outward run call gets its arguments from the released decision
   });
 
   // Before per-item use, the repeat of the item is refused as a used decision, with the other code.
-  // red-first-expect: expected [] to deeply equal [ Array(1) ]
   it("fills a call that carries only the item and its revision from the drawn rows and the revision text", async () => {
     const server = await buildServer();
     const result = await server.call(BOUND, runFrame(), { ...ITEM });
@@ -186,7 +185,6 @@ describe("a bound outward run call gets its arguments from the released decision
 
   // cinatra#4860: the boundary consumes a call the host filled per item (`perItem`), and a repeat for the item is
   // refused before the tool's code runs.
-  // red-first-expect: expected true to be falsy
   it("consumes a filled call per drawn item, and refuses a repeat for that item before the tool runs", async () => {
     const server = await buildServer();
     expect((await server.call(BOUND, runFrame(), { ...ITEM })).isError).toBeFalsy();
@@ -200,7 +198,6 @@ describe("a bound outward run call gets its arguments from the released decision
 
   // The reference is the single consumption: it commits before the tool runs and nothing gives it back. A tool that
   // fails after it leaves the item used, and a retry of the item is refused without running the tool again.
-  // red-first-expect: expected [] to have a length of 1 but got +0
   it("leaves the item used when the tool fails after the consumption, and refuses the retry before the tool runs", async () => {
     const server = await buildServer({ failBound: true });
     await server.call(BOUND, runFrame(), { ...ITEM }).catch(() => undefined);
@@ -211,7 +208,6 @@ describe("a bound outward run call gets its arguments from the released decision
     expect(store.consume).toHaveBeenCalledTimes(2);
   });
 
-  // red-first-expect: expected 'Authorization denied for example_boun…' to contain 'outward_effect_requires_recorded_deci…'
   it("consumes an unbound call whole, and a decision used one way refuses the other way", async () => {
     const server = await buildServer();
     const args = { ...ITEM, heading: "The model's own heading" };
@@ -228,7 +224,6 @@ describe("a bound outward run call gets its arguments from the released decision
 
   // Only the host's own filled arguments are consumed per item: an equal copy is not, and filled arguments under a
   // frame that names another decision are refused.
-  // red-first-expect: expected false to be true // Object.is equality
   it("consumes per item only the arguments the host filled, for the decision the frame names", async () => {
     const { checkOutwardRunAction } = await import("@/lib/extension-host-context");
     const owner = { kind: "host", packageName: "@cinatra-ai/host", version: "1.0.0" };
@@ -298,7 +293,6 @@ describe("a bound outward run call gets its arguments from the released decision
 
   // A list row's record at the item's position that names another item (a list built in another order than the items)
   // is refused by the store with its own code: nothing of the revision is read and the handler does not run.
-  // red-first-expect: expected null to be 'action_bound_record_not_item' // Object.is equality
   it("passes on the refusal of a record that names another item, before the revision is read", async () => {
     store.readBound.mockRejectedValue(new store.RunStepToolPolicyRefusal("action_bound_record_not_item"));
     expect(await prepareRefusal({ ...ITEM })).toBe("action_bound_record_not_item");

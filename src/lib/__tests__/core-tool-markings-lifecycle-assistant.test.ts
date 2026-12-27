@@ -8,7 +8,6 @@
  * registrations make them: a changed value, a missing `annotations` object or a new tool
  * of these registries fails until the table is changed with it.
  */
-// red-first-expect: to strictly equal
 // red-first-pin: a core tool's plan, and so its chat class, is the same with and without the markings
 import { describe, expect, it, vi } from "vitest";
 

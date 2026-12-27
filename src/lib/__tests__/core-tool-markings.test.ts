@@ -10,7 +10,6 @@
  * The last case pins that a marking on a core registration does not decide what the
  * delegated chat may call: core's chat class comes from the host's own declaration.
  */
-// red-first-expect: to strictly equal
 // red-first-pin: a core tool's plan, and so its chat class, is the same with and without the markings
 import { describe, expect, it } from "vitest";
 

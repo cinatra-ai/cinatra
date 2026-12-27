@@ -10,7 +10,6 @@
  * The publish and proposal tools get their markings here, so the second case pins all five
  * values of each of them.
  */
-// red-first-expect: to strictly equal
 // red-first-pin: a core tool's plan, and so its chat class, is the same with and without the markings
 import { beforeAll, describe, expect, it, vi } from "vitest";
 

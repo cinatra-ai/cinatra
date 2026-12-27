@@ -8,7 +8,6 @@
  * changed with it. The same registry also holds the agent definition and source tools; a
  * tool that is not in the table is not read here.
  */
-// red-first-expect: to strictly equal
 // red-first-pin: a core tool's plan, and so its chat class, is the same with and without the markings
 import { beforeAll, describe, expect, it, vi } from "vitest";
 

@@ -47,7 +47,7 @@ import {
   prepareDeclaredRunToolArguments,
   runActionRefusalClassCode,
 } from "@/lib/extension-host-context";
-// red-first-expect: readTrustedOptionalModelStep is not a function
+// red-first-expect: No "readTrustedOptionalStepToolLimit" export is defined
 
 const SOURCE = {
   contextId: "ctx-1", stepId: "step-1", executionAttemptId: "attempt-1",

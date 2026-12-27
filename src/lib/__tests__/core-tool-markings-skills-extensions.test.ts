@@ -11,7 +11,6 @@
  * action there writes never declares itself a read. The last case pins that a marking on a
  * core registration does not decide what the delegated chat may call.
  */
-// red-first-expect: to strictly equal
 // red-first-pin: a tool that core's classification table counts as a write does not declare itself a read
 // red-first-pin: a core tool's plan, and so its chat class, is the same with and without the markings
 import { describe, expect, it } from "vitest";
