@@ -89,7 +89,7 @@ export type ExternalMcpServerRecord = {
   /**
    * Layer B — catalog toolName allowlist.
    * Validates the `toolName` argument inside `execute_tool({toolName, arguments})`
-   * server-side via `src/lib/external-mcp/twenty-execute-tool-proxy.ts`. Twenty's
+   * server-side via `src/lib/external-mcp/catalog-tool-allowlist.ts`. Twenty's
    * 244-tool workspace catalog is the load case. `null` = no filter at the proxy
    * layer (no catalog-tool enforcement).
    */
