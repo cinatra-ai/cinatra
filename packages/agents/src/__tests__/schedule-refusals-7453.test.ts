@@ -79,6 +79,7 @@ const invalid: [string, Partial<RecurringConfig>, string, string, string?][] = [
   ["bad mode", { frequency: "monthly", monthlyMode: "other" as "date" }, "UTC", "The schedule has no valid kind of day."],
   ["bad anchor", { frequency: "quarterly", quarterAnchor: "other" as "end" }, "UTC", "The schedule has no valid start or end of the quarter."],
 ];
+const noWeek = "The schedule has no valid week of the month.";
 const noDate = "The schedule has no valid date.";
 const noSuchDays = ["2130-02-30", "2130-04-31", "2131-02-29"];
 
@@ -113,6 +114,10 @@ describe.each(roads)("%s 7453", (road) => {
   it.each(noSuchDays)("a one-off on %s 7453", async (day) => {
     expectRefused(await submit({ kind: "scheduled", runAt: `${day}T09:00`, timezone: "Europe/Berlin" }), noDate);
   });
+
+  it("a one-off in an unknown zone 7453", async () => {
+    expectRefused(await submit({ kind: "scheduled", runAt: "2130-02-28T09:00", timezone: "Unknown/Zone" }), zone);
+  });
 });
 
 describe("the weekday of the card 7453", () => {
@@ -134,6 +139,8 @@ describe("cron text 7453", () => {
     ["0 9 * * *", "", zone],
     ["0 9 31 2 *", "UTC", impossible],
     ["0 9 31 4,6,9,11 *", "UTC", impossible],
+    ["0 9 * * 2#5", "UTC", noWeek],
+    ["0 9 * 3 TUE#5", "Europe/Berlin", noWeek],
   ])("%s in %s 7453", async (cronExpression, timezone, error) => {
     expectRefused(await setRunTriggerForActor(actor, {
       runId: "run", triggerType: "recurring", cronExpression, timezone,
@@ -148,6 +155,12 @@ describe("one-off time 7453", () => {
         runId: "run", triggerType: "scheduled", scheduledAt: day + time, timezone: "UTC",
       }), noDate);
     }
+  });
+
+  it("is refused in an unknown zone 7453", async () => {
+    expectRefused(await setRunTriggerForActor(actor, {
+      runId: "run", triggerType: "scheduled", scheduledAt: "2130-02-28T09:00", timezone: "Unknown/Zone",
+    }), zone);
   });
 
   it("takes the 29th of February of a leap year 7453", () => {

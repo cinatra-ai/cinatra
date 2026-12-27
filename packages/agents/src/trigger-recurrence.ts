@@ -105,6 +105,17 @@ export function dateExists(day: number, month: number): boolean {
   return day <= monthLengths[month - 1];
 }
 
+/** The week a weekday field names, "2#5": the 5th. */
+export function nthWeekOf(dayOfWeek: string): number | null {
+  const nth = /#(\d+)$/.exec(dayOfWeek.trim());
+  return nth ? Number(nth[1]) : null;
+}
+
+/** The 1st to the 4th: a month need not have a 5th. The form, its reader and a cron text ask here. */
+export function nthWeekRefusal(week: number): string | null {
+  return NTH_LABELS[week - 1] ? null : "The schedule has no valid week of the month.";
+}
+
 /** A one-off time names a real day: `Date` turns the 30th of February into the 2nd of March. */
 export function oneOffDateRefusal(at: string): string | null {
   const day = /^\d{4}-\d{2}-\d{2}(?=T)/.exec(at)?.[0];
@@ -154,7 +165,8 @@ export function recurringRefusal(c: RecurringConfig, timezone: string): string |
     return "The schedule has no valid start or end of the quarter.";
   }
   if (c.monthlyMode === "weekday") {
-    if (!valid(c.nthWeek, 1, 4)) return "The schedule has no valid week of the month.";
+    const week = nthWeekRefusal(c.nthWeek);
+    if (week) return week;
     if (!valid(c.monthlyWeekday, 0, 6)) return "The schedule has no valid weekday.";
     return null;
   }
@@ -260,14 +272,14 @@ export function parseCronToRecurring(cron: string): Partial<RecurringConfig> | n
   if (isNaN(minute) || isNaN(hour)) return null;
 
   const singleMonth = /^\d+$/.test(monthStr) ? Number(monthStr) : NaN;
-  if (dowStr.includes("#")) {
-    const nth = /^([0-6])#([1-4])$/.exec(dowStr);
-    if (!nth || domStr !== "*") return null;
+  const nthWeek = nthWeekOf(dowStr);
+  if (nthWeek !== null) {
+    if (nthWeekRefusal(nthWeek) || !/^[0-6]#/.test(dowStr) || domStr !== "*") return null;
     const rows = {
       hour, minute, weekdays: [], dayOfMonth: 1,
       monthlyMode: "weekday" as const,
-      monthlyWeekday: Number(nth[1]),
-      nthWeek: Number(nth[2]) as RecurringConfig["nthWeek"],
+      monthlyWeekday: Number(dowStr[0]),
+      nthWeek: nthWeek as RecurringConfig["nthWeek"],
     };
     if (monthStr === "*") return { ...rows, frequency: "monthly", interval: 1 };
     if (monthStr === Q_START_MONTHS || monthStr === Q_END_MONTHS) {

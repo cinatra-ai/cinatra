@@ -54,6 +54,8 @@ import {
   buildCron,
   dateExists,
   IMPOSSIBLE_DATE,
+  nthWeekOf,
+  nthWeekRefusal,
   oneOffDateRefusal,
   scheduleRefusal,
   timezoneRefusal,
@@ -755,6 +757,9 @@ export async function setRunTriggerForActor(
       ) {
         return { ok: false, error: IMPOSSIBLE_DATE };
       }
+      const week = nthWeekOf(args.cronExpression);
+      const noSuchWeek = week === null ? null : nthWeekRefusal(week);
+      if (noSuchWeek) return { ok: false, error: noSuchWeek };
       parsed.next();
     } catch (err) {
       // The parser rejects an impossible single month before returning its fields.

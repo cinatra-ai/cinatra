@@ -163,8 +163,10 @@ describe("setRunTriggerForActor — recurring cron validation", () => {
 // red-first-pin: reachable dates 7453 accepts 0 9 28,31 2 * 7453
 // red-first-pin: reachable dates 7453 accepts 0 9 31 2,3 * 7453
 // red-first-pin: reachable dates 7453 accepts 0 9 31 2 2 7453
+// red-first-pin: reachable dates 7453 accepts 0 9 * * 2#4 7453
+// red-first-pin: reachable dates 7453 accepts 0 9 * * TUE#1 7453
 describe("reachable dates 7453", () => {
-  it.each(["0 9 28,31 2 *", "0 9 31 2,3 *", "0 9 31 2 2"])("accepts %s 7453", async (cron) => {
+  it.each(["0 9 28,31 2 *", "0 9 31 2,3 *", "0 9 31 2 2", "0 9 * * 2#4", "0 9 * * TUE#1"])("accepts %s 7453", async (cron) => {
     await expect(armRecurring(cron)).resolves.toMatchObject({ ok: true });
   });
 });
