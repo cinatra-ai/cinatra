@@ -11,7 +11,7 @@ import { dirname, join } from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { RECORDED_REL, REPO_ROOT, isLifecycleFile, recordedGrowth, runCheck } from "../lifecycle-content-gate.mjs";
+import { RECORDED_REL, REPO_ROOT, isLifecycleFile, placesIn, recordedGrowth, runCheck } from "../lifecycle-content-gate.mjs";
 import { requiredOnlyTree } from "../../ci/required-only-root-suite.mjs";
 import { envWithoutBase } from "./floor-base-fixture.mjs";
 
@@ -76,6 +76,29 @@ describe("what the check refuses in lifecycle code", () => {
     expect(typed.ok, text(typed)).toBe(true);
     const plain = check({ files: { [file]: 'import { PresentationHint } from "@/lib/artifacts/artifact-pinned-text";\n' } });
     expect(text(plain)).toContain("An import used only for types has to be written `import type`.");
+  });
+
+  it("each reader module in each import form, and each place it reads", () => {
+    const file = "src/lib/lifecycle/a.ts";
+    for (const module of ["artifact-representation-text", "artifact-pinned-text", "artifact-content-channel", "artifact-content-substance-reader"]) {
+      const path = `"@/lib/artifacts/${module}"`;
+      for (const source of [`import { r } from ${path};\n`, `export * from ${path};\n`, `export const r = () => import(${path});\n`]) {
+        expect(placesIn(source, file), source).toEqual(["import of an item content reader"]);
+      }
+    }
+    expect(placesIn('import { type A } from "@/lib/artifacts/artifact-pinned-text";\n', file)).toEqual([]);
+    expect(placesIn('import { CAPS } from "@cinatra-ai/sdk-extensions/artifact-content-channel";\n', file)).toEqual([]);
+    const names = ["publish-decision", "review", "agent-hitl", "agentic-run", "hitl", "run", "verification", "lifecycle", "a2ui", "schema-field"];
+    for (const read of [
+      ...names.map((n) => `packages/agents/src/${n}-x.tsx`),
+      "packages/agents/src/result-renderers/a/b.tsx",
+      "packages/chat/src/a/b.ts",
+      "src/app/agents/[slug]/review/page.tsx",
+      "src/app/lifecycle/a/page.tsx",
+      "src/lib/lifecycle/a.ts",
+    ]) {
+      expect(isLifecycleFile(read), read).toBe(true);
+    }
   });
 
   it("an import of a run result drawing", () => {
@@ -145,6 +168,33 @@ describe("the recorded list only shrinks", () => {
     const base = { ...EMPTY, code: [entry] };
     expect(recordedGrowth(base, base)).toEqual([]);
     expect(recordedGrowth(base, { ...EMPTY, code: [{ ...entry, count: 2 }], flows: [flowEntry] })).toHaveLength(2);
+  });
+});
+
+describe("what fails the run beside the places", () => {
+  it("growth of the list against the base", () => {
+    const at = makeRoot({});
+    git(at, "init", "-q");
+    git(at, "add", "-A");
+    git(at, "commit", "-qm", "base");
+    writeFile(join(at, CARD), "export const C = () => <Table />;\n");
+    writeFile(join(at, RECORDED_REL), { ...EMPTY, code: [{ file: CARD, what: "<Table>", count: 1, issue: "cinatra#1" }] });
+    const r = runCheck({ repoRoot: at, env: { ...envWithoutBase(), LIFECYCLE_CONTENT_BASE: "HEAD" } });
+    expect(r.ok).toBe(false);
+    expect(text(r)).toContain("0 on the base, 1 now");
+  });
+
+  it("a pinned pack that is not checked out", () => {
+    const at = makeRoot({});
+    const name = "@example-org/absent-agent";
+    writeFile(join(at, "cinatra-dev-extensions.lock.json"), { packages: [{ packageName: name, resolvedSha: "0".repeat(40) }] });
+    writeFile(join(at, "package.json"), {
+      name: "fixture-root",
+      cinatra: { devExtensions: { "@example-org/plain-agent": "https://example.invalid/x.git", [name]: "https://example.invalid/y.git" } },
+    });
+    const r = runCheck({ repoRoot: at, env: envWithoutBase() });
+    expect(r.ok, text(r)).toBe(false);
+    expect(text(r)).toContain(name);
   });
 });
 

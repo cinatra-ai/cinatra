@@ -56,6 +56,8 @@ const TEST_RE = /(^|\/)__tests__\/|\.test\.[jt]sx?$/;
 export const DRAWING_ELEMENTS = Object.freeze(new Set(["Table", "PaginatedTable", "table", "pre"]));
 /** The modules that read an item's content. */
 const CONTENT_READER_RE = /(^|\/)(artifact-representation-text|artifact-pinned-text|artifact-content-channel|artifact-content-substance-reader)(\.[jt]sx?)?$/;
+/** The SDK's channel module holds types and limits and reads no content. */
+const SDK_RE = /^@cinatra-ai\/sdk-extensions(\/|$)/;
 /** The drawings of rows, cards and text sections a run hands over. */
 const RESULT_DRAWING_RE = /(^|\/)result-renderers(\/|$)/;
 
@@ -84,7 +86,7 @@ export function placesIn(source, file) {
   const out = [];
   const imported = (specifier) => {
     if (!specifier || !ts.isStringLiteralLike(specifier)) return;
-    if (CONTENT_READER_RE.test(specifier.text)) out.push("import of an item content reader");
+    if (CONTENT_READER_RE.test(specifier.text) && !SDK_RE.test(specifier.text)) out.push("import of an item content reader");
     if (RESULT_DRAWING_RE.test(specifier.text)) out.push("import of a run result drawing");
   };
   const walk = (n) => {

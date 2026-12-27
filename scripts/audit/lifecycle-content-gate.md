@@ -34,7 +34,7 @@ that is not checked out fails the check.
 | a `<PaginatedTable>` element | lifecycle code |
 | a `<table>` element | lifecycle code |
 | a `<pre>` element | lifecycle code |
-| an import of `artifact-representation-text`, `artifact-pinned-text`, `artifact-content-channel` or `artifact-content-substance-reader` (static, with or without a file ending, dynamic `import()`, `require()`, `import x = require()` or re-export; an import written as type-only is not one, see below) | lifecycle code |
+| an import of `artifact-representation-text`, `artifact-pinned-text`, `artifact-content-channel` or `artifact-content-substance-reader`, the host modules of `src/lib/artifacts` (not the SDK module of the same name) (static, with or without a file ending, dynamic `import()`, `require()`, `import x = require()` or re-export; an import written as type-only is not one, see below) | lifecycle code |
 | an import whose path goes through `result-renderers` (same forms) | lifecycle code |
 | a `metadata.cinatra.publishRows` row of kind `list` | flow files |
 
@@ -43,15 +43,20 @@ name in the braces (with no default name). The check reads the line of the impor
 not the module it names, so a plain import of a name that is only a type is
 counted too; write it as `import type`.
 
+The check reads which module is imported and which element is written, not which
+name is taken or what the element shows.
+
 ## The recorded list
 
 `scripts/audit/lifecycle-content-gate.recorded.json` holds today's places, each
 with a count. It only shrinks: a new place or a higher count fails, a place that
 is gone fails until its entry is lowered or removed, and against the base branch
-(`LIFECYCLE_CONTENT_BASE`, else the pull request's base) growth fails. A run with
+(`LIFECYCLE_CONTENT_BASE`, else the merge group's base commit or the pull
+request's base) growth fails. A run with
 no base, such as a run on `main`, does not compare with one.
 The change that introduces the check is not compared, because its base holds
-neither the check nor the list. `--census` prints what the check finds.
+neither the check nor the list. A listed file that is renamed counts as a new place.
+`--census` prints what the check finds.
 
 ## Limits of this stage
 
