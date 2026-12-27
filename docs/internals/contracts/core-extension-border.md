@@ -1880,25 +1880,25 @@ names, `import x = require("…")`, `export … from`, and `import("…")` with 
 without a substitution, also as a type.
 The compiler chooses the package branch for each of these forms.
 
-The rule also reads calls to a loader and its `.resolve` method. The first argument must be a
-string literal or a template without a substitution. Parentheses, `as`, `satisfies` and `!`
-are transparent. TypeScript resolves every loader call in CommonJS mode.
+The rule also reads these calls to a loader. Each of them resolves from the file it stands in, in
+the compiler's CommonJS mode. Parentheses, `as`, `satisfies` and `!` around a part change nothing.
 
-- `require` resolves from the importing file when it has no declaration there or only ambient
-  declarations. So does `module.require` when `module` has no declaration there.
-- `createRequire(base)` supplies a loader directly or through a `const` initialized with that
-  call. The constant may be named `require`. The factory must come from `node:module` or
-  `module` as a named import (including a renamed one) or a member of a default or namespace import.
+| Written form | Result |
+| --- | --- |
+| `require("…")` | judged |
+| `module.require("…")` | judged |
+| `createRequire(import.meta.url)("…")` | judged |
+| `const load = createRequire(import.meta.url)` with `load("…")` | judged |
+| `.resolve("…")` of each loader above | judged |
+| `createRequire(…)` with any other base | refused as it stands |
+| `require` or `module` that the file declares itself | not read |
+| A `createRequire` that is not imported from `node:module` or `module` | not read |
+| A computed address | not read |
 
-The base sets the file from which the compiler resolves the address. It need not exist.
-A trailing slash denotes a folder.
-
-- `import.meta.url`, `import.meta.filename` and `__filename` name the importing file.
-- `new URL("<text>", import.meta.url)` resolves relative to that file. Its `.href` also counts.
-- `join(process.cwd(), "<text>", ...)` and `resolve(process.cwd(), "<text>", ...)` start at
-  the repository root. Each path part after `process.cwd()` must be literal. Both functions
-  also work as members of a path import. The result may be wrapped in `pathToFileURL(...)`
-  with or without `.href`.
+The first argument is a string or a template without a substitution. `createRequire` is an import by
+name, also a renamed one, or a member of a default or namespace import. A base other than
+`import.meta.url` is refused, because the check would have to compute where the loader starts.
+No file in core that this rule reads calls `createRequire` today.
 
 A file records an imported file once. The rule checks the imported file, its folders and the
 core package folder for the same whole word parts as above and skips names on the importer's
@@ -1907,9 +1907,9 @@ longest name, then plain string order. A place that another rule also records st
 lists, and goes from both when it is removed.
 
 Unresolved addresses are outside the rule. The next stage covers `import.meta.resolve`,
-`new URL` as an address, an address of `import(…)` in brackets, computed addresses, other bases,
-a loader passed on to another name or function, `declare module`, triple-slash references,
-JSDoc imports and imports past the first step.
+`new URL`, an address of `import(…)` in brackets, computed addresses, a loader passed on to another
+name or function, a `createRequire` taken from `require("module")`, `declare module`, triple-slash
+references, JSDoc imports and imports past the first step.
 
 ### `vendor-name-in-module-constant`
 

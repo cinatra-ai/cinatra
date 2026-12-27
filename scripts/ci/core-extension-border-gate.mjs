@@ -5897,9 +5897,9 @@ function vendorPackageFolders(repoRoot, combined, baselineKeys) {
   return out;
 }
 
-function vendorImportsOf(file, text, root, compilerOptions) {
+function vendorImportsOf(file, text, compilerOptions) {
   const imports = moduleSpecifiersOf({ file, text, compilerOptions });
-  if (compilerOptions) imports.push(...moduleLoaderCalls({ file, text, root, ts, singleFileChecker, unwrap }));
+  if (compilerOptions) imports.push(...moduleLoaderCalls({ file, text, ts, singleFileChecker, unwrap }));
   return imports;
 }
 
@@ -5918,14 +5918,19 @@ function vendorModuleImports({ repoRoot, options, importsByFile, definedNames, p
     for (const file of routeEntryFiles(root)) {
       if (importsByFile.has(file)) continue;
       const text = readFileSync(join(root, file), "utf8");
-      yield [file, vendorImportsOf(file, text, root, options)];
+      yield [file, vendorImportsOf(file, text, options)];
     }
   }
   for (const [file, imports] of importers()) {
     const own = nameWordParts(file);
     const seen = new Set();
-    for (const { specifier, line, mode, containingFile = join(root, file) } of imports) {
-      const resolved = ts.resolveModuleName(specifier, containingFile, options, ts.sys, cache, undefined, mode).resolvedModule;
+    for (const { specifier, line, mode, unreadBase } of imports) {
+      if (unreadBase) {
+        out.push(finding(VENDOR_MODULE_IMPORT_RULE, file, line, "makes a module loader from a base this check cannot read",
+          "write the base as `createRequire(import.meta.url)`, so the check can read what the loader takes"));
+        continue;
+      }
+      const resolved = ts.resolveModuleName(specifier, join(root, file), options, ts.sys, cache, undefined, mode).resolvedModule;
       if (!resolved) continue;
       const imported = relative(root, realpathSync(resolved.resolvedFileName)).split(sep).join("/");
       if (!importsByFile.has(imported) || seen.has(imported)) continue;
@@ -6505,7 +6510,6 @@ export function scanRepository({
   const knownPaths = new Set();
   const importsByFile = new Map();
   const compilerOptions = existsSync(join(repoRoot, "tsconfig.json")) ? productCompilerOptions(repoRoot) : undefined;
-  const importRoot = compilerOptions && realpathSync(repoRoot);
   if (keys.size) nameSets.push({ names: keys, known: [...knownNames.keys()], filed: (found) => found.map(asConnectionKeyFinding) });
   // cinatra#5481, stage 3: the short names `pack-short-name-set-in-core` reads, so a lookup on a set
   // that rule reports stays with it.
@@ -6532,7 +6536,7 @@ export function scanRepository({
       findings.push(...scanSinglePackageDeclarationReaders({ file, text, workspaceDirs, aliases }));
       if (vendors) {
         if (combined.size && (file.startsWith("src/") || /^packages\/[^/]+\/src\//.test(file))) {
-          if (!DECLARATION_FILE_RE.test(file)) importsByFile.set(file, vendorImportsOf(file, text, importRoot, compilerOptions));
+          if (!DECLARATION_FILE_RE.test(file)) importsByFile.set(file, vendorImportsOf(file, text, compilerOptions));
           positions.push(...vendorCodePositions(file, text, combined, baseline.keys));
         }
         const read = (names, readTags) => {

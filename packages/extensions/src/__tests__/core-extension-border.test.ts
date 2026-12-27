@@ -9432,7 +9432,7 @@ describe("core/extension border — five more vendor name positions", () => {
     ["src/lib/run.ts", 'import("@example-org/local")', "import"],
     ["src/lib/run.ts", 'import type X = require("@example-org/local")', "require"],
     ["src/lib/run.ts", 'require("@example-org/local")', "require"],
-    ["src/lib/run.ts", 'import { createRequire } from "module"; createRequire(__filename).resolve("@example-org/local")', "require"],
+    ["src/lib/run.ts", 'import { createRequire } from "module"; createRequire(import.meta.url).resolve("@example-org/local")', "require"],
     ["src/lib/run.ts", 'import type { X } from "@example-org/local" with { "resolution-mode": "require" }', "require"],
     ["src/lib/run.cts", 'import x from "@example-org/local"', "require"],
     ["src/lib/run.mts", 'import x from "@example-org/local"', "import"],
@@ -9448,43 +9448,65 @@ describe("core/extension border — five more vendor name positions", () => {
     expect(found(other, branch)).toEqual([]);
   });
 
-  it.each([
-    'require("./quill-sync")',
-    'require(`./quill-sync`)',
-    'require.resolve("./quill-sync")',
-    'module.require("./quill-sync")',
-    'declare const require: Loader; require("./quill-sync")',
-    'declare function require(id: string): unknown; require("./quill-sync")',
-    'import { createRequire } from "node:module"; createRequire(import.meta.url)("./quill-sync")',
-    'import { createRequire as make } from "module"; make(import.meta.filename)("./quill-sync")',
-    'import * as mod from "node:module"; mod.createRequire(__filename)("./quill-sync")',
-    'import mod from "module"; const load = mod.createRequire(import.meta.url); load("./quill-sync")',
-    'import { createRequire } from "module"; const require = createRequire(__filename); require("./quill-sync")',
-    'import { createRequire } from "module"; const load = createRequire(__filename); load.resolve("./quill-sync")',
-    'import { createRequire } from "module"; const load = (createRequire!(__filename) as Loader); (load satisfies Loader)!("./quill-sync" as const)',
-    'require("@/lib/quill-sync")',
-  ])("reads the loader call %s", (source) => {
-    const scanLoader = (text: string) => imports({ ...modules, [run]: text }, {}, { "@/*": ["./src/*"] });
-    expect(scanLoader(source)).toEqual([`${run}::imports src/lib/quill-sync.ts (file quill-sync carries quill)`]);
-    expect(scanLoader(source.replace("quill-sync", "local"))).toEqual([]);
+  // One entry per row of the border document's table: the texts, and what the rule makes of them.
+  const MAKE = 'import { createRequire } from "node:module"; ';
+  const UNREAD = "makes a module loader from a base this check cannot read";
+  const LOADER_ROWS: Record<string, [texts: string[], result: string]> = {
+    '`require("…")`': [
+      ['require("./quill-sync")', "require(`./quill-sync`)", 'require("@/lib/quill-sync")', '(require as Loader)("./quill-sync" as const)', 'declare const require: Loader; require("./quill-sync")', 'declare function require(id: string): unknown; require("./quill-sync")'],
+      "judged",
+    ],
+    '`module.require("…")`': [['module.require("./quill-sync")', '(module!).require("./quill-sync")'], "judged"],
+    '`createRequire(import.meta.url)("…")`': [
+      [`${MAKE}createRequire(import.meta.url)("./quill-sync")`, `${MAKE}createRequire!((import.meta.url as string))("./quill-sync")`, 'import { createRequire as make } from "module"; make(import.meta.url)("./quill-sync")', 'import * as mod from "node:module"; mod.createRequire(import.meta.url)("./quill-sync")', 'import mod from "module"; mod.createRequire(import.meta.url)("./quill-sync")'],
+      "judged",
+    ],
+    '`const load = createRequire(import.meta.url)` with `load("…")`': [
+      [`${MAKE}const load = createRequire(import.meta.url); load("./quill-sync")`, `${MAKE}const require = createRequire(import.meta.url); require("./quill-sync")`, `${MAKE}const load = (createRequire(import.meta.url) as Loader); (load satisfies Loader)!("./quill-sync")`],
+      "judged",
+    ],
+    '`.resolve("…")` of each loader above': [
+      ['require.resolve("./quill-sync")', 'module.require.resolve("./quill-sync")', `${MAKE}createRequire(import.meta.url).resolve("./quill-sync")`, `${MAKE}const load = createRequire(import.meta.url); load.resolve("./quill-sync")`],
+      "judged",
+    ],
+    "`createRequire(…)` with any other base": [
+      ["", "base", "__filename", "import.meta.filename", "import.meta.url + '/'", 'new URL("../other/", import.meta.url)', 'join(process.cwd(), "src", "other", "base.js")', 'path.resolve(process.cwd(), "src/other/")', '"/src/other/"'].flatMap((base) => [
+        `${MAKE}createRequire(${base})("./quill-sync")`,
+        `${MAKE}const load = createRequire(${base}); load("./local")`,
+      ]),
+      "refused as it stands",
+    ],
+    "`require` or `module` that the file declares itself": [
+      ['function require(id: string) {} require("./quill-sync")', 'function run(require: Loader) { require("./quill-sync") }', 'import require from "./local"; require("./quill-sync")', 'const require = local; require("./quill-sync")', 'const module = local; module.require("./quill-sync")'],
+      "not read",
+    ],
+    "A `createRequire` that is not imported from `node:module` or `module`": [
+      ['function createRequire(base: string) { return local } createRequire(base)("./quill-sync")', 'import { createRequire } from "./local"; createRequire(base)("./quill-sync")', 'import type { createRequire } from "node:module"; createRequire(base)("./quill-sync")'],
+      "not read",
+    ],
+    "A computed address": [['const at = "./quill-sync"; require(at)', 'require(`./quill-${at}`)'], "not read"],
+  };
+
+  it("has one entry here for each row of the border document's loader table", () => {
+    const doc = readFileSync(path.join(REPO_ROOT, "docs/internals/contracts/core-extension-border.md"), "utf8");
+    const section = doc.split("### `vendor-named-module-import`")[1].split("\n### ")[0];
+    const rows = section.split("\n").filter((line) => line.startsWith("| ")).slice(2).map((row) => row.split(" | "));
+    expect(rows.map(([form, result]) => [form.slice(2), result.replace(" |", "")])).toEqual(
+      Object.entries(LOADER_ROWS).map(([form, [, result]]) => [form, result]),
+    );
   });
 
-  it.each([
-    'new URL("../other/base.js", import.meta.url)',
-    'new URL("../other/", import.meta.url).href',
-    'join(process.cwd(), "src", "other", "base.js")',
-    'path.resolve(process.cwd(), "src/other/")',
-    'pathToFileURL(path.join(process.cwd(), "src/other/base.js")).href',
-    'pathToFileURL(resolve(process.cwd(), "src/other/base.js"))',
-  ])("resolves a loader from %s", (base) => {
-    const source = [
-      'import { createRequire } from "node:module"',
-      'import path, { join, resolve } from "node:path"',
-      'import { pathToFileURL } from "node:url"',
-      `const load = createRequire(${base}); load("./brisk")`,
-    ].join("\n");
-    expect(imports({ "src/other/brisk.ts": "export {}", [run]: source }))
-      .toEqual([`${run}::imports src/other/brisk.ts (file brisk carries brisk)`]);
+  it.each(Object.entries(LOADER_ROWS))("loader call: %s", (_form, [texts, result]) => {
+    const scanLoader = (text: string) => imports({ ...modules, [run]: text }, {}, { "@/*": ["./src/*"] });
+    const expected = {
+      judged: [`${run}::imports src/lib/quill-sync.ts (file quill-sync carries quill)`],
+      "refused as it stands": [`${run}::${UNREAD}`],
+      "not read": [],
+    }[result];
+    for (const text of texts) {
+      expect(scanLoader(text), text).toEqual(expected);
+      if (result === "judged") expect(scanLoader(text.replace("quill-sync", "local")), text).toEqual([]);
+    }
   });
 
   it.each(['import "../../lib/quill-sync"', 'require("../../lib/quill-sync")'])("reads a skipped page with %s", (source) => {
@@ -9500,17 +9522,9 @@ describe("core/extension border — five more vendor name positions", () => {
   it.each([
     'import "./quill-gone"', 'import "quill"', 'declare module "./quill-sync" {}', 'const at = "./quill-sync"; import(at)',
     'import(("./quill-sync"))',
-    'function require(id: string) {} require("./quill-sync")',
-    'function run(require: Loader) { require("./quill-sync") }',
-    'import require from "./local"; require("./quill-sync")',
-    'const require = local; require("./quill-sync")',
-    'const module = local; module.require("./quill-sync")',
-    'function createRequire(base: string) { return local } createRequire(__filename)("./quill-sync")',
-    'const at = "./quill-sync"; require(at)',
     '// require("./quill-sync")',
     'const text = `require("./quill-sync")`',
-    'import { createRequire } from "module"; createRequire(base)("./quill-sync")',
-    'import { createRequire } from "module"; const load = createRequire(__filename); const copy = load; copy("./quill-sync")',
+    'import { createRequire } from "module"; const load = createRequire(import.meta.url); const copy = load; copy("./quill-sync")',
   ])("does not read %s", (source) => {
     expect(imports({ ...modules, [run]: source })).toEqual([]);
   });
