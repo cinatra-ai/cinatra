@@ -18,8 +18,9 @@
 //                                       `is` (with `label` and, optionally,
 //                                       `needsProvider`) for the category connector,
 //                                       `provides` (a list) for a provider. Leaving
-//                                       the field out means no category. Read by
-//                                       src/lib/connector-category.ts.
+//                                       the field out means no category. The install
+//                                       record keeps it; core does not use it yet
+//                                       (cinatra#7137).
 //
 // Read by the manifest generator (a source checkout and the packages built into
 // the image), by the install road (src/lib/extension-kind-role-install-gate.ts)

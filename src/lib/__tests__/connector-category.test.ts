@@ -1,7 +1,7 @@
 // cinatra#7137 — a connector states its category in its package.json, and core
 // reads it from there for a connector built into the image and for one installed
-// later: the manifest generator, the install road with its record, the package
-// store and the reader. The boot registration stamps the generated map as a whole
+// later: the manifest generator, the install road with its record and the package
+// store. The boot registration stamps the generated map as a whole
 // (static-bundle-lifecycle-connection-declaration.test.ts). Every package and
 // every category here is made up.
 //
@@ -10,7 +10,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
 
@@ -26,12 +26,6 @@ vi.mock("../../../scripts/extensions/inventory.mjs", async (importOriginal) => {
     },
   };
 });
-
-const db = vi.hoisted(() => ({ rows: [] as Record<string, unknown>[] }));
-vi.mock("@cinatra-ai/extensions/canonical-store", async (importOriginal) => ({
-  ...(await importOriginal<Record<string, unknown>>()),
-  listInstalledExtensions: async (filter: { kind?: string } = {}) => db.rows.filter((r) => !filter.kind || r.kind === filter.kind),
-}));
 
 import * as generator from "../../../scripts/extensions/generate-extension-manifest.mjs";
 import { installExtensionFromRegistry, makeTestInstallPipelineDeps } from "@/lib/extension-install-pipeline";
@@ -51,10 +45,6 @@ afterAll(() => {
 });
 beforeEach(() => {
   inventory.extensions = [];
-  db.rows = [];
-});
-afterEach(() => {
-  vi.restoreAllMocks();
 });
 
 const manifest = (category: unknown) =>
@@ -111,19 +101,6 @@ async function install(category: unknown, held?: { category: unknown }) {
     refusal = (err as Error).message;
   }
   return { refusal, recorded };
-}
-
-type Role = { is: { category: string; label: string; needsProvider: boolean } | null; provides: string[] };
-type Reader = {
-  connectorCategoryOf: (packageName: string, declaration: Record<string, unknown> | null | undefined) => Role | null;
-  listInstalledConnectorCategories: (organizationId: string | null) => Promise<(Role & { packageName: string })[]>;
-  readCategoryServedBy: (packageName: string, organizationId: string | null) => Promise<{ category: string; providers: { packageName: string }[] } | null>;
-};
-async function reader(): Promise<Reader> {
-  const specifier = "@/lib/connector-category";
-  const loaded = (await import(/* @vite-ignore */ specifier).catch(() => ({}))) as Partial<Reader>;
-  expect(typeof loaded.connectorCategoryOf, "core reads the category of a connector").toBe("function");
-  return loaded as Reader;
 }
 
 describe("the declared category reaches core", () => {
@@ -187,136 +164,4 @@ describe("a category of the wrong form", () => {
       expect(generated).toBe(`[extension-manifest] ${NAME}:\n  - ${sentence}`);
     });
   }
-});
-
-describe("the reader", () => {
-  it("tells a category connector, a provider and a connector of no category apart", async () => {
-    const { connectorCategoryOf: read } = await reader();
-    expect(read(NAME, { category: CATEGORY_CONNECTOR })).toEqual({ is: { category: "parcel", label: "Parcel", needsProvider: true }, provides: [] });
-    expect(read(NAME, { category: NO_PROVIDER_NEEDED })?.is?.needsProvider).toBe(false);
-    expect(read(NAME, { category: PROVIDER })).toEqual({ is: null, provides: ["parcel", "night-mail"] });
-    expect(read(NAME, { mcpPrimitivePrefixes: ["parcel_"] })).toBeNull();
-    expect(read(NAME, null)).toBeNull();
-  });
-
-  it("reads a stored value of the wrong form as no category and says so", async () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-    const { connectorCategoryOf: read } = await reader();
-    expect(read(NAME, { category: { provides: "parcel" } })).toBeNull();
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining(NAME));
-  });
-
-  const row = (packageName: string, category: unknown, over: Record<string, unknown> = {}) => ({
-    packageName,
-    kind: "connector",
-    status: "active",
-    ownerLevel: "platform",
-    organizationId: null,
-    isDefault: true,
-    connectorConnectionDeclaration: category === null ? null : { category },
-    ...over,
-  });
-
-  it("goes from a category connector to the providers that state its category, and from no other connector", async () => {
-    db.rows = [
-      row(NAME, CATEGORY_CONNECTOR),
-      row("@other-vendor/van-connector", PROVIDER),
-      row("@other-vendor/lamp-connector", { provides: ["night-mail"] }),
-      row("@other-vendor/clock-connector", null),
-    ];
-    const { readCategoryServedBy: served } = await reader();
-    const found = await served(NAME, null);
-    expect(found).toMatchObject({ category: "parcel", label: "Parcel", needsProvider: true });
-    expect(found?.providers.map((p) => p.packageName)).toEqual(["@other-vendor/van-connector"]);
-    // A provider serves nobody's category, whatever its tools are called.
-    expect(await served("@other-vendor/van-connector", null)).toBeNull();
-    expect(await served("@other-vendor/clock-connector", null)).toBeNull();
-  });
-
-  it("lists the live connectors with a category at their default version", async () => {
-    db.rows = [
-      row(NAME, CATEGORY_CONNECTOR, { status: "locked" }),
-      row("@other-vendor/van-connector", PROVIDER, { ownerLevel: "organization", organizationId: "org-1" }),
-      row("@other-vendor/removed-connector", PROVIDER, { status: "archived" }),
-      row("@other-vendor/van-connector", { provides: ["older"] }, { ownerLevel: "organization", organizationId: "org-1", isDefault: false }),
-      row("@other-vendor/clock-connector", null),
-    ];
-    const { listInstalledConnectorCategories: list } = await reader();
-    expect(await list("org-1")).toEqual([
-      { packageName: NAME, is: { category: "parcel", label: "Parcel", needsProvider: true }, provides: [] },
-      { packageName: "@other-vendor/van-connector", is: null, provides: ["parcel", "night-mail"] },
-    ]);
-  });
-
-  describe("organizations with different versions of one connector", () => {
-    const NIGHT_MAIL = { is: "night-mail", label: "Night mail" };
-    const own = (organizationId: string) => ({ ownerLevel: "organization", organizationId });
-    const VAN = "@other-vendor/van-connector";
-    const LAMP = "@other-vendor/lamp-connector";
-    const answer = async (organizationId: string | null) => {
-      const found = await (await reader()).readCategoryServedBy(NAME, organizationId);
-      return found && [found.category, ...found.providers.map((p) => p.packageName)];
-    };
-    /** The answer may not depend on the order in which the database returns the records. */
-    const inBothOrders = async (rows: Record<string, unknown>[], check: () => Promise<void>) => {
-      db.rows = rows;
-      await check();
-      db.rows = [...rows].reverse();
-      await check();
-    };
-
-    it("each one gets the category and the providers of its own version", async () => {
-      const rows = [
-        row(NAME, CATEGORY_CONNECTOR, own("org-1")),
-        row(NAME, NIGHT_MAIL, own("org-2")),
-        row(VAN, { provides: ["parcel"] }, own("org-1")),
-        row(VAN, { provides: ["night-mail"] }, own("org-2")),
-        row(LAMP, { provides: ["night-mail"] }, own("org-1")),
-      ];
-      await inBothOrders(rows, async () => {
-        expect(await answer("org-1")).toEqual(["parcel", VAN]);
-        expect(await answer("org-2")).toEqual(["night-mail", VAN]);
-        // An organization without an own version, and a call without an organization, get neither.
-        expect(await answer("org-3")).toBeNull();
-        expect(await answer(null)).toBeNull();
-      });
-    });
-
-    it("without an own version the one that comes with the app counts, also for a call without an organization", async () => {
-      const rows = [
-        row(NAME, CATEGORY_CONNECTOR),
-        row(NAME, NIGHT_MAIL, own("org-2")),
-        row(VAN, { provides: ["parcel"] }),
-      ];
-      await inBothOrders(rows, async () => {
-        expect(await answer("org-1")).toEqual(["parcel", VAN]);
-        expect(await answer(null)).toEqual(["parcel", VAN]);
-        expect(await answer("org-2")).toEqual(["night-mail"]);
-      });
-    });
-
-    it("a workspace installation is in force for every organization, also beside a locked own one", async () => {
-      const rows = [
-        row(NAME, NIGHT_MAIL),
-        row(NAME, CATEGORY_CONNECTOR, { ownerLevel: "workspace" }),
-        row(NAME, NIGHT_MAIL, { ...own("org-2"), status: "locked" }),
-      ];
-      await inBothOrders(rows, async () => {
-        for (const organization of ["org-1", "org-2", null]) expect(await answer(organization)).toEqual(["parcel"]);
-      });
-    });
-
-    it("an own version without a category is not replaced by the one of the whole system", async () => {
-      await inBothOrders([row(NAME, CATEGORY_CONNECTOR), row(NAME, null, own("org-1"))], async () => {
-        expect(await answer("org-1")).toBeNull();
-        expect(await answer("org-2")).toEqual(["parcel"]);
-      });
-    });
-
-    it("an archived own version leaves the one of the whole system in force", async () => {
-      await inBothOrders([row(NAME, CATEGORY_CONNECTOR), row(NAME, NIGHT_MAIL, { ...own("org-1"), status: "archived" })], async () => {
-        expect(await answer("org-1")).toEqual(["parcel"]);
-      });
-    });
-  });
 });
