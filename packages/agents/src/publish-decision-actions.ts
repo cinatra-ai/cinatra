@@ -27,6 +27,7 @@ import {
   readOpenDecisionForRun,
   readRunBoundGraph,
   withRunRowLock,
+  type InsertParkedDecisionInput,
   type PublishDecisionRow,
   type PublishDecisionStatus,
   type PublishReleaseBasis,
@@ -42,6 +43,7 @@ import {
 import { resolveWayflowUrl } from "./wayflow-url";
 import type { SendFence } from "./run-status";
 import { isSendFenceLost } from "./run-send-fence";
+import { HELD_CALLS_GATE_NODE_PREFIX, waitingCallsAfterStep } from "./run-held-calls";
 import { claimPause, keepSenderAlive, releasePauseClaim, settlePauseSend } from "./run-pause-claim";
 import {
   CARD_NOT_ANSWERED,
@@ -77,6 +79,8 @@ export const PUBLISH_DECISION_TOO_LARGE = "publish_decision_too_large";
  *  equal). Read here as a literal so that no module that stubs the store reaches a missing export. */
 export const PUBLISH_SURFACED_VALUES_MAX_BYTES = 64 * 1024;
 const PUBLISH_DECISION_UNRECORDED_TEXT = "publish_decision_unrecorded: the publish decision could not be recorded";
+/** cinatra#6469: the run stopped for calls that wait, and none of them can be found. */
+export const HELD_CALLS_MISSING = "held_calls_missing";
 const PUBLISH_RESUME_FAILED = "publish_resume_failed";
 const SWEEP_PAGE = 50;
 
@@ -308,8 +312,9 @@ export async function holdRunAtPublishGate(args: {
     claim,
   });
   if (verified === null) {
-    let publishes: boolean | null = null;
-    try {
+    // cinatra#6469: no template declares the stop for held calls, so its claim alone says what the pause is.
+    let publishes: boolean | null = typeof claim?.node === "string" && claim.node.startsWith(HELD_CALLS_GATE_NODE_PREFIX) ? true : null;
+    if (publishes === null) try {
       const template = await readAgentTemplateById(run.templateId);
       if (template) publishes = (template.publishingSteps?.length ?? 0) > 0;
     } catch { /* unreadable: decided below, as a template that is not found */ }
@@ -317,6 +322,26 @@ export async function holdRunAtPublishGate(args: {
     publishes ??= typeof claim?.node === "string" && claim.node.startsWith(PUBLISH_GATE_NODE_PREFIX);
     if (!publishes) return false;
     await moveRun(run.id, fromStatus, "failed", { error: `${PUBLISH_GATE_UNVERIFIED}: the pause carries no verified step claim`, completedAt: new Date(), ...attempt }, authority);
+    return true;
+  }
+  const parkAt = (nodeId: string, surfacedValues: Record<string, unknown>, declaredRows: InsertParkedDecisionInput["declaredRows"]) =>
+    parkAtDecision({ run, fromStatus, taskId: task.id, contextId: contextId ?? null, authority, attempt, nodeId, surfacedValues, declaredRows });
+  if (verified.startsWith(HELD_CALLS_GATE_NODE_PREFIX)) {
+    // cinatra#6469: the run stopped after an AI step that left calls waiting. The decision names exactly those calls; what
+    // each would write stands in its own record only, so there are no card rows here. The decision keeps the gate's
+    // whole id: it is never read as the decision of a publishing step.
+    let error = `${HELD_CALLS_MISSING}: the calls this step left for a person could not be found`;
+    let heldCallIds: string[] = [];
+    try {
+      heldCallIds = await waitingCallsAfterStep(run.id, run.orgId, verified.slice(HELD_CALLS_GATE_NODE_PREFIX.length));
+      // The same stop told again after its answer: its calls no longer wait because they were answered.
+      if (heldCallIds.length === 0 && (await readLatestDecisionForRun(run.id))?.gateTaskId === task.id) return true;
+    } catch (err) {
+      console.warn(`[publish-decision] the held calls of a stop could not be read: ${nameOf(err)}`);
+      error = PUBLISH_DECISION_UNRECORDED_TEXT;
+    }
+    if (heldCallIds.length > 0) return parkAt(verified, { heldCallIds }, null);
+    await moveRun(run.id, fromStatus, "failed", { error, completedAt: new Date(), ...attempt, endParkedDecisions: true }, authority);
     return true;
   }
   if (!verified.startsWith(PUBLISH_GATE_NODE_PREFIX)) return false;
@@ -380,19 +405,36 @@ export async function holdRunAtPublishGate(args: {
     }, authority);
     return true;
   }
+  return parkAt(nodeId, surfacedValues, declaredRows);
+}
+
+/** Records the decision a stop waits for, then moves the run to pending_approval; a lost move closes the record. Always
+ *  true: the stop is handled. Shared by the publish gate and the stop for held calls (cinatra#6469). */
+async function parkAtDecision(input: {
+  run: AgentRunRecord;
+  fromStatus: AgentRunStatus;
+  taskId: string;
+  contextId: string | null;
+  authority: OrgWriteAuthority;
+  attempt: { attemptGeneration: number; sendFence?: SendFence };
+  nodeId: string;
+  surfacedValues: Record<string, unknown>;
+  declaredRows: InsertParkedDecisionInput["declaredRows"];
+}): Promise<true> {
+  const { run, fromStatus, taskId, contextId, authority, attempt, nodeId, surfacedValues, declaredRows } = input;
   let park: Awaited<ReturnType<typeof insertParkedDecision>>;
   try {
     park = await insertParkedDecision({
       orgId: run.orgId,
       runId: run.id,
       nodeId,
-      gateTaskId: task.id,
-      a2aContextId: contextId ?? null,
+      gateTaskId: taskId,
+      a2aContextId: contextId,
       surfacedValues,
       declaredRows,
       // cinatra#4762: the row is written only while the run is still at this attempt, in the insert's own transaction.
       attemptGeneration: attempt.attemptGeneration,
-      ...(sendFence ? { sendFence } : {}),
+      ...(attempt.sendFence ? { sendFence: attempt.sendFence } : {}),
     });
     // The stop belongs to an attempt that has ended: an existing row of an earlier reset generation, or a new row
     // stamped while the run was no longer held at a gate (its attempt failed and may have been reset meanwhile). It
@@ -415,7 +457,7 @@ export async function holdRunAtPublishGate(args: {
   try {
     // The pause records its own gate task in the compare-and-set that enters it (and raises its generation), so the
     // run row names this gate's task for exactly this pause (cinatra#4758).
-    moved = await moveRun(run.id, fromStatus, "pending_approval", { ...attempt, pauseTaskId: task.id }, authority);
+    moved = await moveRun(run.id, fromStatus, "pending_approval", { ...attempt, pauseTaskId: taskId }, authority);
   } catch (err) {
     // The dispatch records this attempt failed. A row left parked would read as the open stop of the run's next attempt
     // (a retry), so it is closed run_ended here, as a lost move closes it. A fault on that close does not hide the move's

@@ -1313,6 +1313,25 @@ export async function listPendingCallsForViewer(
   return rows.map(rowToPendingCallRecord);
 }
 
+/** The waiting calls of one AI step of an agent run, over all its visits, in the order they were made (cinatra#6469):
+ * what the run stops for after that step. Only calls of the generation and attempt the run is in now are answered,
+ * both read in the same statement. */
+export async function listWaitingRunCallsOfStep(
+  step: Pick<RunCallVisit, "orgId" | "runId" | "stepId">,
+  deps?: PendingCallStoreDeps,
+): Promise<ConnectorInstancePendingCallRecord[]> {
+  const { query, pendingCallTable, runsTable } = resolveDeps(deps);
+  const rows = await query<PendingCallRow>(
+    `SELECT ${PENDING_CALL_COLUMNS} FROM ${pendingCallTable}
+      WHERE run_id = $1 AND org_id = $2 AND run_step_id = $3 AND status = 'pending'
+        AND (run_generation, run_attempt_id) =
+          (SELECT reset_generation, execution_attempt_id FROM ${runsTable} WHERE id = $1 AND org_id = $2)
+      ORDER BY created_at, id`,
+    [step.runId, step.orgId, step.stepId],
+  );
+  return rows.map(rowToPendingCallRecord);
+}
+
 /** Point read by id, lazy-flipping the row first if stale. `null` when absent, and
  * for a held call of an agent run unless the caller names that run. */
 export async function readPendingCall(
