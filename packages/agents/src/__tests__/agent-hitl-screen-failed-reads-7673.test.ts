@@ -30,6 +30,8 @@ beforeEach(() => {
   template.mockReset().mockResolvedValue({ inputSchema: schema });
 });
 
+// Before the fix the failed read is answered as no screen.
+// red-first-expect: promise resolved
 it("reports the first failure for WayFlow while ordinary polling keeps its fallback", async () => {
   interrupt.mockRejectedValue(logError);
   durable.mockRejectedValue(rowError);
