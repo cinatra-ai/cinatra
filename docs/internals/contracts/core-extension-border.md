@@ -2015,6 +2015,8 @@ A connector is a pinned package whose manifest says `cinatra.kind: "connector"`.
 the same manifest declares: `cinatra.slug`, `cinatra.llmProvider.provider` and each of
 `cinatra.connectionKeys`. The spelling must be the same. A package name says neither that a package
 is a connector nor what it is called. An address that core serves itself is a finding too.
+A recorded place holds the complete address. Another address of the same connector is a new finding,
+and the recorded one is stale.
 
 The next stage covers templates, JSX text, addresses put together from separate texts, addresses in
 JSON and Markdown, and a short name that no manifest declares, such as `a2a-server`.

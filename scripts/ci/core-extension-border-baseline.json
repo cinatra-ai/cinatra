@@ -147,7 +147,7 @@
     },
     {
       "rule": "connector-short-name-in-core-address",
-      "key": "src/lib/auth-route-guard.ts::address /api/openai names openai",
+      "key": "src/lib/auth-route-guard.ts::address /api/openai/connection-status names openai",
       "reason": "cinatra#5114 removes the route of one provider that the route guard names."
     },
     {

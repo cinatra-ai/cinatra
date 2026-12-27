@@ -28,20 +28,17 @@ export function scanAddressShortNames(source, { names, occurrenceDetail }) {
     const [whole] = node.text.split("#", 1);
     const mark = whole.indexOf("?");
     const path = mark < 0 ? whole : whole.slice(0, mark);
-    const report = (place, name) => findings.push({
-      rule,
-      file: source.fileName,
-      line: source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1,
-      detail: occurrenceDetail(counts, rule, `address ${place} names ${name}`),
-      message: "Core writes one connector's name into an address, so read the address from the connector registry or the connector's declaration.",
-    });
-    const segments = path.split("/");
-    segments.forEach((part, i) => names.has(part) && report(segments.slice(0, i + 1).join("/"), part));
-    if (mark < 0) return;
-    for (const pair of whole.slice(mark + 1).split("&")) {
-      const equals = pair.indexOf("=");
-      const value = pair.slice(equals + 1);
-      if (equals >= 0 && names.has(value)) report(`${path}?${pair}`, value);
+    const pairs = mark < 0 ? [] : whole.slice(mark + 1).split("&").filter((pair) => pair.includes("="));
+    const parts = [...path.split("/"), ...pairs.map((pair) => pair.slice(pair.indexOf("=") + 1))];
+    // The detail holds the complete text, so another address of the same connector is another place.
+    for (const name of new Set(parts.filter((part) => names.has(part)))) {
+      findings.push({
+        rule,
+        file: source.fileName,
+        line: source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1,
+        detail: occurrenceDetail(counts, rule, `address ${node.text} names ${name}`),
+        message: "Core writes one connector's name into an address, so read the address from the connector registry or the connector's declaration.",
+      });
     }
   }
   function visit(node) {
