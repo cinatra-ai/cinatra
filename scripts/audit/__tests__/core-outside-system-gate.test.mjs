@@ -21,6 +21,7 @@ const HOST_RULE = "fixed-outside-host-in-call";
 const HOST_STAGE = "fixed-outside-host-in-call-stage";
 const ENDPOINT_FILES = "first-party-endpoint-files";
 const SCRIPT_RULE = "fixed-outside-host-in-script";
+const SHELL_RULE = "fixed-outside-host-in-shell-script";
 const INSTALL_RULE = "install-script-text";
 
 /** The line a rule fails with (the counts line names every rule). */
@@ -46,14 +47,14 @@ function tree(files) {
 /** A minimal core tree with its two data files. */
 function coreTree({
   rootDeps = {}, pkgs = {}, allowDeps = {}, recordedDeps = [], code = {}, recordedHosts = [], endpointFiles = {}, hostStage = 3,
-  recordedPaths = [], scripts = {}, tooling = [], recordedScripts = [], installScripts = [],
+  recordedPaths = [], scripts = {}, tooling = [], recordedScripts = [], recordedShell = [], installScripts = [],
 } = {}) {
   const files = {
     "package.json": { name: "core", dependencies: rootDeps, scripts },
     [ALLOW_REL]: { categories: CATEGORIES, dependencies: allowDeps, [ENDPOINT_FILES]: endpointFiles, "project-tooling-calls": tooling, "install-scripts": installScripts },
     [RECORDED_REL]: {
       dependencies: recordedDeps, [HOST_STAGE]: hostStage, [HOST_RULE]: recordedHosts,
-      "connected-address-path": recordedPaths, [SCRIPT_RULE]: recordedScripts,
+      "connected-address-path": recordedPaths, [SCRIPT_RULE]: recordedScripts, [SHELL_RULE]: recordedShell,
     },
     ...code,
   };
@@ -521,7 +522,7 @@ describe(SCRIPT_RULE, () => {
     expect(failText(r)).toContain(failed(SCRIPT_RULE));
   });
 
-  it("allows a tooling call only for this rule and requires a live match", () => {
+  it("allows a tooling call and requires a live match", () => {
     const tooling = [entry];
     expect(check(coreTree({ code, tooling })).ok).toBe(true);
     expect(failText(check(coreTree({ tooling })))).toContain("project-tooling-calls");
@@ -537,6 +538,112 @@ describe(SCRIPT_RULE, () => {
       { tooling: [entry, entry] }, { tooling: [{ ...entry, reason: "" }] }, { tooling: [entry], recordedScripts },
       { recordedScripts: null },
     ]) expect(check(coreTree(opts)).counts).toBeNull();
+  });
+});
+
+describe(SHELL_RULE, () => {
+  const file = "scripts/get.sh";
+  const host = "api.example.com";
+  const scan = (source, options) => check(coreTree({ code: { [file]: source }, ...options }));
+
+  it.each([
+    ["curl -fsS https://api.example.com/v1/items", 'curl -fsS "http://127.0.0.1:${PORT}/health"'],
+    ["wget 'https://api.example.com'", "wget '$URL'"],
+    ['curl "https://api.example.com"', 'curl "$URL"'],
+    ['X=$(wget https://api.example.com)', 'X=$(wget "$1")'],
+    ["X=`curl https://api.example.com`", "X=`curl $1`"],
+    ["echo a#b; curl https://api.example.com", "echo a#b; curl $1"],
+    ['URL=\\\n"https://api.example.com"\ncurl "$1"', 'URL=\\\n"$2"\ncurl "$1"'],
+    ['X="$(curl -s "https://api.example.com")"', 'X="$(curl -s http://localhost:8080)"'],
+    ['until curl -sf https://api.example.com; do :; done', 'echo "curl https://api.example.com"'],
+    ["curl -s \\\n  https://api.example.com", "curl -s \\\n  http://localhost"],
+    ['curl "https://api.example.com/${ID}"', 'curl "https://api.example.com${SUFFIX}"'],
+    ['curl "${URL:-https://api.example.com}"', 'curl "${URL:-http://localhost:8080}"'],
+    ['URL="https://api.example.com"\ncurl "$1"', 'URL="https://api.example.com"'],
+    ['URL="https://api.example.com/$ID"\nwget "$1"', 'URL="https://api.example.com$ID"\nwget "$1"'],
+    ['URL="${ANY:-https://api.example.com/v${V}/a.zip}"\ncurl "$1"', 'URL="${ANY:-http://localhost:8080}"\ncurl "$1"'],
+    ['URL=${ANY:-https://api.example.com/${V}}\ncurl "$1"', 'URL=${ANY:-https://api.example.com${V}}\ncurl "$1"'],
+    ...["local", "export", "readonly", "declare"].flatMap(cmd =>
+      ["https://api.example.com", "${URL:-https://api.example.com}"].map(value => [
+        `${cmd} a="$1" url="${value}"\ncurl "$1"`, `${cmd} a="$1" url="$2"\ncurl "$1"`,
+      ])),
+  ])("refuses %s and accepts %s", (source, accepted) => {
+    const r = scan(source);
+    expect(failText(r)).toContain(failed(SHELL_RULE));
+    const name = source.match(/\b(url|URL)=/)?.[1] ?? host;
+    const line = source.slice(0, source.indexOf("https:")).split("\n").length;
+    expect(r.shellFindings).toEqual([{ file, name, host, line }]);
+    expect(scan(accepted).ok).toBe(true);
+  });
+
+  it.each(["if", "elif", "while", "until", "then", "do", "else", "!", "{", "(", "get() {", "function get {", "case $X in a)", ": ;", ": &&", ": ||", ": |", ": &", "A=1 B=2"])
+    ("reads a command after %s", prefix => {
+      expect(failText(scan(`${prefix} curl https://api.example.com`))).toContain(failed(SHELL_RULE));
+    });
+
+  it.each([
+    "# curl https://api.example.com",
+    'printf "%s" "curl https://api.example.com"',
+    'echo URL=https://api.example.com; curl "$1"',
+    'a=(curl https://api.example.com)',
+    "URL=https://api.example.com\ndocker exec box curl https://api.example.com",
+    "cat <<X\ncurl https://api.example.com\nX",
+    "cat <<-X\n\tcurl https://api.example.com\n\tX",
+    "cat <<'X'\ncurl https://api.example.com\nX",
+    'cat <<"X"\ncurl https://api.example.com\nX',
+    ...["-H", "--header", "-d", "--data", "--data-raw", "--data-binary", "--data-urlencode", "--json",
+      "-e", "--referer", "-A", "--user-agent", "-x", "--proxy", "-F", "--form", "-b", "--cookie", "-u", "--user", "-sSH"]
+      .map(flag => `curl ${flag} https://api.example.com "$1"`),
+    ...["--header", "--referer", "--user-agent", "-U", "--post-data", "--body-data", "-e", "--execute"]
+      .map(flag => `wget ${flag} https://api.example.com "$1"`),
+  ])("ignores %s", source => {
+    const r = scan(source);
+    expect(r.ok, failText(r)).toBe(true);
+    expect(r.counts.shellFindings).toBe(0);
+  });
+
+  it.each(["-d", "-x"])("wget %s leaves the address in place", flag => {
+    expect(failText(scan(`wget ${flag} https://api.example.com`))).toContain(failed(SHELL_RULE));
+  });
+
+  it.each([
+    "echo a#b", "echo $#", "echo ${#X}", "echo ${X##*/}", "echo $((1 << 2))", "(( a = 1 << 2 ))",
+    "case $X in https://api.example.com/*) : ;; esac", "# don't", 'echo "a\\"b"', "echo `echo x`",
+    'echo "${A:-${B}}"', "echo $'a\\'b'", 'echo "$(echo "$X")"', 'cat <<<"$X"',
+    "cat <<X\n'\nX", "echo $(case $X in a) echo x ;; esac)",
+    "X=$(cat <<'END'\n) '\nEND\n)", 'read a < <(echo "$X")',
+    'a=(one two); a+=("$X")', "a=(\n  one # don't\n  'two'\n)", 'echo "${A:-don\'t}"', "[[ $X =~ ^(a|b)$ ]]", 'echo "$(((1 + ${N:-0}) / 2))"',
+  ])("still reads the next command after %s", before => {
+    const r = scan(before + "\ncurl https://api.example.com");
+    expect(r.shellFindings).toEqual([{ file, name: host, host, line: before.split("\n").length + 1 }]);
+    expect(failText(r)).toContain(failed(SHELL_RULE));
+  });
+
+  it.each(["echo 'x", 'echo "x', "echo `x", "echo $(x", "echo ${X", "echo $((1", "cat <<X\nbody"])
+    ("reports the opening line of %s", source => {
+      const r = scan("echo ok\n" + source + "\n");
+      expect(r.ok).toBe(false);
+      expect(failText(r)).toContain(file + ":2: unclosed");
+    });
+
+  const entry = { file, name: host, issue: "cinatra#1" };
+  it("accepts a live tooling allowance and rejects a stale one", () => {
+    const tooling = [{ file, name: host, reason: "Read example data" }];
+    expect(scan("curl https://api.example.com", { tooling }).ok).toBe(true);
+    expect(failText(scan("", { tooling }))).toContain("project-tooling-calls");
+  });
+
+  it("requires the array and rejects duplicate and gone records", () => {
+    expect(failText(scan("", { recordedShell: null }))).toContain(`"${SHELL_RULE}" must be an array`);
+    expect(failText(scan("", { recordedShell: [entry, entry] }))).toContain("appears twice");
+    expect(failText(scan("", { recordedShell: [entry] }))).toContain(`${SHELL_RULE}: a recorded finding is gone`);
+  });
+
+  it("skips tests, fixtures, mocks and stubs", () => {
+    const paths = ["a.test.sh", "a.spec.sh", ...["__tests__", "__fixtures__", "__mocks__", "__stubs__",
+      "test", "tests", "fixture", "fixtures", "mock", "mocks", "stub", "stubs"].map(dir => dir + "/a.sh")];
+    const code = Object.fromEntries(paths.map(path => ["scripts/" + path, "curl https://api.example.com"]));
+    expect(check(coreTree({ code })).counts.shellFilesRead).toBe(0);
   });
 });
 
@@ -588,10 +695,17 @@ describe(INSTALL_RULE, () => {
     expect(check(coreTree({ code: {}, scripts: {}, recordedScripts: [], installScripts: [] })).ok).toBe(true);
   });
 
-  it.each(["scripts/missing.js", "scripts/stubs/client.js", "scripts/write.sh", "src/write.ts"])(
+  it("accepts a shell script in starts", () => {
+    const path = "scripts/write.sh";
+    const command = "sh " + path;
+    expect(check(coreTree({ scripts: { postinstall: command }, code: { [path]: "echo ok" },
+      installScripts: [{ ...entry, text: command, starts: [path] }] })).ok).toBe(true);
+  });
+
+  it.each(["scripts/missing.js", "scripts/stubs/client.js", "scripts/write.txt", "src/write.ts"])(
     "rejects a starts path outside the scan: %s", path => {
       const r = check(coreTree({ scripts, installScripts: [{ ...entry, starts: [file, path] }],
-        code: { ...code, "scripts/stubs/client.js": "", "scripts/write.sh": "", "src/write.ts": "" } }));
+        code: { ...code, "scripts/stubs/client.js": "", "scripts/write.txt": "", "src/write.ts": "" } }));
       expect(failText(r)).toContain(failed(INSTALL_RULE));
       expect(failText(r)).toContain(path);
     },
@@ -631,6 +745,13 @@ describe("the real tree", () => {
       expect(r.counts.pathRecordedEntries).toBe(0);
       expect(r.counts.pathFindings).toBe(0);
       expect(r.counts.scriptRecordedEntries).toBeLessThanOrEqual(r.counts.scriptFindings);
+      const file = "scripts/wordpress-entrypoint.sh";
+      expect(r.counts).toMatchObject({ shellFindings: 3, shellRecordedEntries: 3 });
+      expect(r.shellFindings).toEqual([
+        { file, name: "MCP_ADAPTER_URL", host: "github.com", line: 44 },
+        { file, name: "EAFM_URL", host: "downloads.wordpress.org", line: 49 },
+        { file, name: "WP_CLI_URL", host: "github.com", line: 53 },
+      ]);
       expect(r.counts.installScriptsRecorded).toBe(r.counts.installScriptsRead);
       expect(r.counts.hostFilesRead).toBeGreaterThan(0);
     },

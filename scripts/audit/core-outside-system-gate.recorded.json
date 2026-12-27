@@ -15,6 +15,11 @@
       "issue": "cinatra#5320"
     }
   ],
+  "fixed-outside-host-in-shell-script": [
+    { "file": "scripts/wordpress-entrypoint.sh", "name": "MCP_ADAPTER_URL", "issue": "cinatra#5374" },
+    { "file": "scripts/wordpress-entrypoint.sh", "name": "EAFM_URL", "issue": "cinatra#5374" },
+    { "file": "scripts/wordpress-entrypoint.sh", "name": "WP_CLI_URL", "issue": "cinatra#5374" }
+  ],
   "fixed-outside-host-in-call-stage": 3,
   "fixed-outside-host-in-call": [
     {
