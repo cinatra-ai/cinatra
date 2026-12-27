@@ -148,8 +148,8 @@ export async function resolveCallerPlatformRole(
     // No request, or a failed session read: the stored role decides.
   }
   try {
-    const { readUserIsPlatformAdmin } = await import("@/lib/better-auth-db");
-    return (await readUserIsPlatformAdmin(userId)) ? "platform_admin" : "member";
+    const { lookupUserIsPlatformAdmin } = await import("@/lib/better-auth-db");
+    return (await lookupUserIsPlatformAdmin(userId)) ? "platform_admin" : "member";
   } catch {
     return undefined;
   }

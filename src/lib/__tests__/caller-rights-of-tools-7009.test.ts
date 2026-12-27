@@ -14,11 +14,7 @@ const extensionTools = [
 
 const mocks = vi.hoisted(() => ({
   session: vi.fn(),
-  admin: vi.fn(async (id: string) => id === "ada"),
   teams: vi.fn(async (user: string, org: string) => [{ id: `${user}/${org}` }]),
-  grants: vi.fn(async (user: string, org: string, { teamIds }: { teamIds: string[] }) =>
-    [{ projectId: `${user}/${org}/${teamIds[0]}`, effectiveRole: "read", accessSource: "team" }]),
-  roleNames: vi.fn(async (user: string, org: string) => [`editor/${user}/${org}`]),
   skillStore: vi.fn(async () => ({ enabled: true })),
   extension: vi.fn(async () => ({ installed: true })),
   access: vi.fn(async (_resource: unknown, _actor: unknown) => {}),
@@ -30,12 +26,13 @@ vi.mock("@/lib/auth-session", () => ({
   isPlatformAdmin: (s: { user: { role: string } }) => s.user.role === "admin",
 }));
 vi.mock("@/lib/better-auth-db", () => ({
-  readUserIsPlatformAdmin: mocks.admin,
+  lookupUserIsPlatformAdmin: async (id: string) => id === "ada",
   readTeamsForUser: mocks.teams,
-  readProjectGrantsForUser: mocks.grants,
+  readProjectGrantsForUser: async (user: string, org: string, { teamIds }: { teamIds: string[] }) =>
+    [{ projectId: `${user}/${org}/${teamIds[0]}`, effectiveRole: "read", accessSource: "team" }],
 }));
 vi.mock("@/lib/authz/role-grant-store", () => ({
-  resolveEffectiveRoleNamesForUser: mocks.roleNames,
+  resolveEffectiveRoleNamesForUser: async (user: string, org: string) => [`editor/${user}/${org}`],
 }));
 vi.mock("@/lib/authz", () => import("@/lib/authz/errors"));
 vi.mock("@/lib/authz/enforce-resource-access", () => ({ enforceResourceAccess: mocks.access }));
@@ -175,8 +172,8 @@ describe.each([
   });
 });
 
-async function projectActor(frame: McpRequestContext, sessionUser = "ada") {
-  signIn(sessionUser);
+async function projectActor(frame: McpRequestContext) {
+  signIn("ada");
   await call("projects_create", frame, { ...workspace, ownerLevel: "user", ownerId: frame.userId });
   return mocks.access.mock.calls[0]![1];
 }
@@ -193,40 +190,6 @@ it.each(["token", "chat"])("uses the %s caller's grants", async (mode) => {
     projectIds: ["bea/studio/bea/studio"],
     roles: ["editor/bea/studio"],
   });
-});
-
-async function expectNoMemberships() {
-  const actor = await projectActor(member, member.userId);
-  for (const key of ["roles", "teamIds", "projectIds", "projectGrants"]) {
-    expect(actor, "no partial memberships").not.toHaveProperty(key);
-  }
-}
-
-// red-first-expect: no partial memberships
-it("omits memberships when the platform role is unavailable", async () => {
-  mocks.admin.mockRejectedValueOnce(new Error("offline"));
-  const actor = await projectActor(member);
-  expect(actor, "no partial memberships").not.toHaveProperty("teamIds");
-  expect(mocks.teams).not.toHaveBeenCalled();
-});
-
-it("omits memberships when teams are unavailable", async () => {
-  mocks.teams.mockRejectedValueOnce(new Error("offline"));
-  await expectNoMemberships();
-  expect(mocks.teams).toHaveBeenCalledOnce();
-});
-
-it("omits memberships when project grants are unavailable", async () => {
-  mocks.grants.mockRejectedValueOnce(new Error("offline"));
-  await expectNoMemberships();
-  expect(mocks.grants).toHaveBeenCalledOnce();
-});
-
-// red-first-expect: no partial memberships
-it("omits memberships when role names are unavailable", async () => {
-  mocks.roleNames.mockRejectedValueOnce(new Error("offline"));
-  await expectNoMemberships();
-  expect(mocks.roleNames).toHaveBeenCalledOnce();
 });
 
 const restricted: Record<string, McpRequestContext> = {

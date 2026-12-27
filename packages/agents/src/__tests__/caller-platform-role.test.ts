@@ -30,7 +30,7 @@ vi.mock("@/lib/auth-session", () => ({
 vi.mock("@/lib/better-auth-db", () => ({
   readTeamsForUser: vi.fn(async () => []),
   readProjectGrantsForUser: vi.fn(async () => []),
-  readUserIsPlatformAdmin: vi.fn(async (userId: string) => {
+  lookupUserIsPlatformAdmin: vi.fn(async (userId: string) => {
     if (state.storeThrows) throw new Error("store read failed");
     return state.admins.has(userId);
   }),
