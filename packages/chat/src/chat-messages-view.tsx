@@ -109,7 +109,7 @@ import {
   correctRunStartSentenceForSetupWait,
   runIsWaitingForItsSchedule,
   RUN_START_STARTED_CLAUSE,
-  RUN_START_SETUP_WAIT_CLAUSE,
+  runStartSetupWaitSentence,
   RUN_START_SCHEDULE_WAIT_CLAUSE,
   RUN_START_SCHEDULE_CONFIRMED_SENTENCE,
   RUN_START_SCHEDULE_FIRED_RECURRING_SENTENCE,
@@ -360,6 +360,8 @@ function AgentRunTurnSlot({
   // until this container's own read has answered; `null` for a row with no
   // stamp. No second reader and no new poll.
   const [runStartedAt, setRunStartedAt] = useState<string | null | undefined>(undefined);
+  const scheduleTurn = useContext(ScheduleWaitContext);
+  const reportAgentName = scheduleTurn?.reportAgentName;
   const momentReader = useMemo<RunMomentCardReader | null>(() => {
     const request = runSeedRequest(credential, runId);
     // A host that cannot say who is asking reads NOTHING, and the turn keeps
@@ -378,12 +380,13 @@ function AgentRunTurnSlot({
       const body: unknown = await response.json();
       const card = parseRunMomentCard(body);
       if (card) {
-        const stamp = (body as { startedAt?: unknown }).startedAt;
+        const { startedAt: stamp, agentName } = body as { startedAt?: unknown; agentName?: unknown };
+        if (!signal.aborted) reportAgentName?.(runId, typeof agentName === "string" ? agentName.trim() : "");
         setRunStartedAt(typeof stamp === "string" && stamp.length > 0 ? stamp : null);
       }
       return card;
     };
-  }, [credential, runId]);
+  }, [credential, runId, reportAgentName]);
   const {
     card: momentCard,
     answered: momentAnswered,
@@ -679,7 +682,6 @@ function AgentRunTurnSlot({
   // A durable view without a producing-step stamp is drawn by the turn's
   // sibling view list. Associate it only through the admitted body's run ID,
   // never through its opaque reference or the first run in the transcript.
-  const scheduleTurn = useContext(ScheduleWaitContext);
   const turnLevelSettledSchedule = scheduleTurn !== null &&
     [...scheduleTurn.settledScheduleRuns.values()].includes(runId);
   const turnCarriesSettledSchedule = settledScheduleCards.size > 0 || turnLevelSettledSchedule;
@@ -1144,6 +1146,7 @@ function correctScheduleText(
   readings: readonly RunScheduleReading[],
   waiting: readonly string[],
   setup: readonly string[],
+  names?: ReadonlyMap<string, string>,
 ): string {
   const scheduleRunIds = [...readings.map(({ runId }) => runId), ...waiting, ...setup];
   for (const { runId, reading } of readings) {
@@ -1151,14 +1154,17 @@ function correctScheduleText(
     if (!sentence) continue;
     const matching = readings.filter((entry) => entry.reading === reading);
     text = correctRunStartSentenceForScheduleReading(
-      { text, runId, scheduleRunIds }, sentence, matching.map((entry) => entry.runId),
+      { text, runId, scheduleRunIds, agentName: names?.get(runId) }, sentence, matching.map((entry) => entry.runId),
     );
   }
   for (const runId of waiting) {
-    text = correctRunStartSentenceForScheduleWait({ text, runId, scheduleRunIds });
+    text = correctRunStartSentenceForScheduleWait({ text, runId, scheduleRunIds, agentName: names?.get(runId) });
   }
   for (const runId of setup) {
-    text = correctRunStartSentenceForSetupWait({ text, runId });
+    // Character references keep names literal through Markdown and subsequent corrections.
+    const name = names?.get(runId) ?? "";
+    const agentName = Array.from(name, (char) => `&#${char.codePointAt(0)};`).join("");
+    text = correctRunStartSentenceForSetupWait({ text, runId, agentName });
   }
   return text;
 }
@@ -1408,6 +1414,7 @@ function OrderedPartsSection({
   const runStandingLine = singleReading && standingScheduleLineFor(singleReading);
   const correctPlatformScheduleText = (text: string) => correctScheduleText(
     trimContent ? trimContent(text) : text, scheduleStandingReadings, scheduleWaitRunIds, setupRunIds,
+    scheduleSentences?.agentNames,
   );
   const firstRunStandingTextSlot = runStandingLine === null ? -1 : parts.findIndex(
     (part) => part.kind === "text" && correctPlatformScheduleText(part.content).includes(runStandingLine),
@@ -2226,6 +2233,8 @@ function MessageRenderableViews({
 // draws the card and read by the block that renders the prose.
 // ---------------------------------------------------------------------------
 const ScheduleWaitContext = createContext<{
+  agentNames: ReadonlyMap<string, string>;
+  reportAgentName: (runId: string, name: string) => void;
   setupRunIds: readonly string[];
   onSetupChange: (runId: string, open: boolean) => void;
   waitingRunIds: readonly string[];
@@ -2265,6 +2274,10 @@ function ScheduleWaitTurnBody({
       return next;
     });
   }, []);
+  const [agentNames, setAgentNames] = useState(() => new Map<string, string>());
+  const reportAgentName = useCallback((runId: string, name: string) => {
+    setAgentNames((prev) => (prev.get(runId) ?? "") === name ? prev : new Map(prev).set(runId, name));
+  }, []);
   const [setupRunIds, setSetupRunIds] = useState<readonly string[]>([]);
   const onSetupChange = useCallback((runId: string, open: boolean) => {
     setSetupRunIds((ids) => {
@@ -2290,6 +2303,8 @@ function ScheduleWaitTurnBody({
   }, []);
   const value = useMemo(
     () => ({
+      agentNames,
+      reportAgentName,
       setupRunIds,
       onSetupChange,
       waitingRunIds,
@@ -2305,6 +2320,8 @@ function ScheduleWaitTurnBody({
       setScreenContainer,
     }),
     [
+      agentNames,
+      reportAgentName,
       setupRunIds,
       onSetupChange,
       waitingRunIds,
@@ -2354,13 +2371,14 @@ function FlatAssistantContent({
   const waiting = scheduleSentences?.waitingRunIds ?? [];
   const setup = scheduleSentences?.setupRunIds ?? [];
   const content = streaming ? trimIncompleteEmbeds(message.content) : message.content;
-  const raw = correctScheduleText(content, readings, waiting, setup);
+  const raw = correctScheduleText(content, readings, waiting, setup, scheduleSentences?.agentNames);
   const singleReading = singleScheduleReading(readings, waiting, setup);
   if (singleReading) return <StandingScheduleLine reading={singleReading} />;
   // With multiple runs, preserve ambiguous platform lines. A model lead-in
   // still gives way to the first card in slot order.
   if (readings[0] && raw === content && ![
-    RUN_START_SETUP_WAIT_CLAUSE, RUN_START_SCHEDULE_WAIT_CLAUSE, RUN_START_SCHEDULE_CONFIRMED_SENTENCE,
+    runStartSetupWaitSentence(), RUN_START_SCHEDULE_WAIT_CLAUSE, RUN_START_SCHEDULE_CONFIRMED_SENTENCE,
+    ...readings.map(({ runId }) => runStartSetupWaitSentence(scheduleSentences?.agentNames.get(runId))),
   ].some((line) => content.includes(line))) {
     return <StandingScheduleLine reading={readings[0].reading} />;
   }

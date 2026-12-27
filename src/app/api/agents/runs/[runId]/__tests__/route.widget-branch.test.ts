@@ -153,7 +153,7 @@ function cookieRequest(): Request {
 beforeEach(() => {
   isPlatformAdmin.mockReturnValue(false);
   readAgentRunMessages.mockResolvedValue([]);
-  readAgentTemplateById.mockResolvedValue({ packageName: "@cinatra-ai/example-agent" });
+  readAgentTemplateById.mockResolvedValue({ name: "Content calendar", packageName: "@cinatra-ai/example-agent" });
   deriveRunHitlContext.mockResolvedValue(null);
   requireAuthSession.mockResolvedValue(SESSION);
   authenticateWidgetConversationRequest.mockResolvedValue(WIDGET_CALLER);
@@ -277,6 +277,11 @@ describe("every refusal on the widget branch is uniform", () => {
       expect(raw, `the refusal must not carry ${leaked}`).not.toContain(leaked);
     }
   });
+});
+
+it.each(["cookie", "widget"])("returns the template name to an authorized %s reader", async (surface) => {
+  const response = await GET(surface === "cookie" ? cookieRequest() : widgetRequest(), ctx(RUN));
+  expect(await response.json()).toMatchObject({ agentName: "Content calendar" });
 });
 
 describe("PRESERVATION CONTROL — the first-party branch is unchanged", () => {

@@ -192,6 +192,7 @@ async function seedResponse(
     startedAt: run.startedAt ? run.startedAt.toISOString() : null,
     completedAt: run.completedAt ? run.completedAt.toISOString() : null,
     templateId: run.templateId,
+    agentName: template?.name ?? null,
     agentPackageName: template?.packageName ?? null,
     agUiEnabled: run.agUiEnabled ?? null,
     taskId: run.a2aTaskId ?? null,

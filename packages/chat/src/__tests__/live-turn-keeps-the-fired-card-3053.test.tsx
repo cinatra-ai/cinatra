@@ -400,21 +400,42 @@ describe("the streamed turn under test really is the live road", () => {
 // THE MEASURED DEFECT
 // ---------------------------------------------------------------------------
 
+function setupScreen(runId: string) {
+  return {
+    ...HITL_SCREEN, runId, screenRef: `screen-${runId}`,
+    gate: {
+      ...HITL_SCREEN.gate, reviewTaskId: `setup-${runId}`,
+      xRenderer: GROUPED_SETUP_FORM_RENDERER_ID, fieldName: null,
+    },
+  };
+}
+
+it("keeps the names in dispatch order for two forms in one widget turn", async () => {
+  const messages = liveThread([RUN_ID]);
+  const second = streamedTurn(SECOND_RUN_ID, "a2");
+  messages[1]!.parts!.push(...second.parts!);
+  stub = installWidgetServiceStub({
+    runSeed: (id) => ({ ...RUN_WORKING, agentName: id === RUN_ID ? "Calendar" : "Draft" }),
+    hitlScreen: setupScreen,
+  });
+  const { container } = await mountSurface("widget", { messages });
+  await waitFor(() => {
+    const lines = Array.from(container.querySelectorAll("[data-embed-content]"), (node) => node.textContent?.trim());
+    expect(lines).toEqual(["Calendar needs your input.", "Draft needs your input."]);
+  });
+});
+
 describe.each(["chat", "widget"] as const)(
   "after the one-off fires, the LIVE conversation keeps its reading — %s",
   (surface) => {
-    it("replaces the dispatch line only for a setup form", async () => {
-      hitlReading.current = {
-        ...HITL_SCREEN,
-        gate: {
-          ...HITL_SCREEN.gate,
-          reviewTaskId: `setup-${RUN_ID}`,
-          xRenderer: GROUPED_SETUP_FORM_RENDERER_ID,
-          fieldName: null,
-        },
-      };
+    it.each([
+      [null, "This agent"],
+      ["Content calendar", "Content calendar"],
+    ] as const)("replaces the dispatch line only for a setup form (%s)", async (agentName, subject) => {
+      runReading.current = { ...RUN_WORKING, agentName, agentPackageName: PACKAGE };
+      hitlReading.current = setupScreen(RUN_ID);
       const { container } = await mountOn(surface);
-      await waitFor(() => expect(container.textContent).toContain("The run is waiting for your input."));
+      await waitFor(() => expect(container.textContent).toContain(`${subject} needs your input.`));
       expect(container.textContent).not.toContain("Dispatched");
       expect(container.textContent).not.toContain("The run is queued and will start on its own.");
     });

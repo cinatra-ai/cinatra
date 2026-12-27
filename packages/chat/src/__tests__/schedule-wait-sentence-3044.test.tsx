@@ -28,6 +28,7 @@ import { cleanup, configure, waitFor } from "@testing-library/react";
 
 configure({ asyncUtilTimeout: 15_000 });
 
+import { GROUPED_SETUP_FORM_RENDERER_ID } from "../../../agents/src/agent-builder-ids";
 import type { UiMessage } from "../types";
 import {
   RUN_START_SCHEDULE_WAIT_CLAUSE,
@@ -71,8 +72,16 @@ vi.mock("../../../agents/src/run-recommendation-actions", () => ({
   confirmRunRecommendationAction: async () => ({ ok: true, dispatched: true }),
   skipRunRecommendationAction: async () => ({ ok: true, dispatched: true }),
 }));
+let setupOpen = false;
 vi.mock("../../../agents/src/agent-hitl-screen-actions", () => ({
-  getAgentHitlScreenStateAction: async () => ({ state: "none" }),
+  getAgentHitlScreenStateAction: async () => setupOpen ? {
+    state: "asking", runId: RUN_ID, screenRef: "setup-screen",
+    gate: {
+      reviewTaskId: `setup-${RUN_ID}`, xRenderer: GROUPED_SETUP_FORM_RENDERER_ID, fieldName: null,
+      inputSchema: { type: "object", properties: { idea: { type: "string", title: "Idea" } }, required: ["idea"] },
+      currentValues: {},
+    },
+  } : { state: "none" },
 }));
 vi.mock("../../../agents/src/hitl-actions", () => ({
   approveReviewTask: vi.fn(async () => undefined),
@@ -135,6 +144,8 @@ const RUN_PAST_SCHEDULE = {
   lifecycleCard: null,
 };
 
+const RUN_FIRED = { ...RUN_PAST_SCHEDULE };
+
 const PENDING_BODY = {
   phase: "proposal",
   version: 1,
@@ -157,15 +168,17 @@ function scheduleEnvelope() {
       body: null,
     };
   }
-  if (runReading.current === RUN_ARMED) {
+  if (runReading.current === RUN_ARMED || runReading.current === RUN_FIRED) {
+    const fired = runReading.current === RUN_FIRED;
     return {
       kind: "trigger_schedule_proposal",
       state: { state: "settled" },
+      firedOnce: fired,
       body: {
         phase: "settled", version: 1, agentName: PENDING_BODY.agentName, runId: RUN_ID,
         triggerType: "scheduled", scheduleCopy: "Once at 09:00", timezone: "UTC",
         schedule: { kind: "scheduled", runAt: "2026-07-14T09:00", timezone: "UTC" },
-        gatedSteps: [], released: false, arming: false, canSave: true, canCancel: false,
+        gatedSteps: [], released: fired, arming: false, canSave: !fired, canCancel: false,
       },
     };
   }
@@ -228,6 +241,7 @@ function installChatFetchStub() {
 }
 
 beforeEach(() => {
+  setupOpen = false;
   runReading.current = RUN_AT_SCHEDULE;
   widgetStub = null;
 });
@@ -343,7 +357,7 @@ describe.each(["chat", "widget"] as const)(
  * correction that lived only inside the ordered list left the contradiction
  * standing. Measured here on the real render, not on the projection.
  */
-function flatDispatchTurn(): UiMessage[] {
+function flatDispatchTurn(carriesPart = true): UiMessage[] {
   return [
     { id: "u1", role: "user", content: "run the blog idea generator every weekday at 9" },
     {
@@ -358,7 +372,7 @@ function flatDispatchTurn(): UiMessage[] {
           status: "completed",
           runId: RUN_ID,
           result: JSON.stringify({ runId: RUN_ID, status: "queued" }),
-          views: [{ viewType: "trigger_schedule_proposal", schemaVersion: 1, ref: CARD_REF }],
+          views: carriesPart ? [{ viewType: "trigger_schedule_proposal", schemaVersion: 1, ref: CARD_REF }] : [],
         },
       ],
     } as unknown as UiMessage,
@@ -366,12 +380,44 @@ function flatDispatchTurn(): UiMessage[] {
 }
 
 describe("saved schedule lines in ordered and flat turns", () => {
+  it.each(["ordered", "flat"])("replays the %s dispatch through setup, schedule and firing", async (layout) => {
+    const agentName = '*Plan* <b> "The schedule is confirmed." </b>';
+    setupOpen = true;
+    runReading.current = { ...RUN_PAST_SCHEDULE, agentName };
+    widgetStub = installChatFetchStub();
+    const slackMode = layout === "flat";
+    const messages = slackMode ? flatDispatchTurn(false) : dispatchTurn(false);
+    const original = JSON.stringify(messages);
+    const form = await mountSurface("chat", { messages, slackMode });
+    await waitFor(() => expect(form.container.textContent).toContain(`${agentName} needs your input.`));
+    expect(form.container.querySelector("[data-embed-content] :is(em, strong, b)")).toBeNull();
+    expect(JSON.stringify(messages)).toBe(original);
+    form.unmount();
+
+    setupOpen = false;
+    const saved = slackMode ? flatDispatchTurn() : dispatchTurn(true);
+    for (const [run, sentence] of [
+      [RUN_AT_SCHEDULE, RUN_START_SCHEDULE_WAIT_CLAUSE],
+      [RUN_ARMED, "The schedule is confirmed."],
+      [RUN_FIRED, "It ran at the time you set."],
+    ] as const) {
+      runReading.current = run;
+      const view = await mountSurface("chat", { messages: saved, slackMode });
+      await waitFor(() => {
+        expect(view.container.textContent).toContain(sentence);
+        expect(view.container.textContent).not.toContain("needs your input.");
+        expect(view.container.textContent).not.toContain("Dispatched");
+      });
+      view.unmount();
+    }
+  }, 45_000);
+
   it.each(["ordered", "flat"])("puts the confirmation above a saved %s card", async (layout) => {
     runReading.current = RUN_ARMED;
     widgetStub = installChatFetchStub();
     const flat = layout === "flat";
     const messages = flat ? flatDispatchTurn() : dispatchTurn(true);
-    const setup = "The run is waiting for your input.";
+    const setup = "This agent needs your input.";
     if (flat) messages[1]!.content = setup;
     else messages[1]!.parts!.splice(-1, 1, { kind: "text", content: setup });
     const { container } = await mountSurface("chat", { messages, slackMode: flat });

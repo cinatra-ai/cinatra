@@ -1050,7 +1050,9 @@ export const RUN_START_SCHEDULE_WAIT_CLAUSE =
   "The run has not started: it is waiting for its schedule, and the card in " +
   "this conversation is where that schedule is decided.";
 
-export const RUN_START_SETUP_WAIT_CLAUSE = "The run is waiting for your input.";
+export function runStartSetupWaitSentence(agentName?: string | null): string {
+  return `${agentName?.trim() || "This agent"} needs your input.`;
+}
 
 export const RUN_START_SCHEDULE_CONFIRMED_SENTENCE = "The schedule is confirmed.";
 export const RUN_START_SCHEDULE_PROPOSAL_SENTENCE =
@@ -1260,8 +1262,9 @@ export function describeStartedRun(input: {
    */
   moment?: string | null;
   setupOpen?: boolean;
+  agentName?: string | null;
 }): string {
-  if (input.setupOpen) return RUN_START_SETUP_WAIT_CLAUSE;
+  if (input.setupOpen) return runStartSetupWaitSentence(input.agentName);
   // THE SENTENCE MAY NOT OUTRANK THE CARD BENEATH IT. A run waiting for its
   // schedule has not started and is not queued, so neither word is said and
   // the status token — the one that read `queued` over a card still asking
@@ -1424,7 +1427,6 @@ const PLATFORM_START_CLAUSES: readonly string[] = [
     RUN_START_NOT_STARTED_CLAUSE,
     RUN_START_PARKED_CLAUSE,
     RUN_START_SCHEDULE_WAIT_CLAUSE,
-    RUN_START_SETUP_WAIT_CLAUSE,
     RUN_START_SCHEDULE_CONFIRMED_SENTENCE,
   ]),
 ].sort((a, b) => b.length - a.length);
@@ -1558,8 +1560,11 @@ export function textCarriesRunStartSentence(text: string, runId: string): boolea
 function rewritePlatformStartSentence(input: {
   text: string;
   runId: string;
+  agentName?: string | null;
   replace: (packageName: string) => string;
 }): string {
+  // A display name can itself quote a dispatch.
+  if (input.agentName && input.text.trim() === runStartSetupWaitSentence(input.agentName)) return input.text;
   return input.text.replace(
     platformStartSentencePattern(input.runId),
     (
@@ -1599,26 +1604,22 @@ function rewritePlatformStartSentence(input: {
 export function correctRunStartSentenceForSetupWait(input: {
   text: string;
   runId: string;
+  agentName?: string | null;
 }): string {
   return rewritePlatformStartSentence({
     ...input,
-    replace: (packageName) => describeStartedRun({
-      packageName,
-      runId: input.runId,
-      status: "pending_approval",
-      setupOpen: true,
-    }),
+    replace: () => runStartSetupWaitSentence(input.agentName),
   });
 }
 
 export function correctRunStartSentenceForScheduleWait(input: {
   text: string;
   runId: string;
+  agentName?: string | null;
   scheduleRunIds?: readonly string[];
 }): string {
   const keyed = rewritePlatformStartSentence({
-    text: input.text,
-    runId: input.runId,
+    ...input,
     replace: (packageName) =>
       describeStartedRun({
         packageName,
@@ -1630,7 +1631,7 @@ export function correctRunStartSentenceForScheduleWait(input: {
   if (keyed !== input.text || !thisRunIsTheOnlyScheduleRun(input.runId, input.scheduleRunIds)) {
     return keyed;
   }
-  return rewriteStandingWaitClause(keyed, RUN_START_SCHEDULE_WAIT_CLAUSE);
+  return rewriteStandingWaitClause(keyed, RUN_START_SCHEDULE_WAIT_CLAUSE, input.agentName);
 }
 
 /**
@@ -1662,6 +1663,7 @@ export function correctRunStartSentenceForScheduleWait(input: {
 export function correctRunStartSentenceForFiredSchedule(input: {
   text: string;
   runId: string;
+  agentName?: string | null;
   /**
    * EVERY SCHEDULE RUN THIS TURN IS DRAWING A CARD FOR, this one included.
    *
@@ -1712,6 +1714,7 @@ export function correctRunStartSentenceForFiredSchedule(input: {
 export function correctRunStartSentenceForFiredRecurringSchedule(input: {
   text: string;
   runId: string;
+  agentName?: string | null;
   scheduleRunIds?: readonly string[];
   firedScheduleRunIds?: readonly string[];
 }): string {
@@ -1735,14 +1738,14 @@ export function correctRunStartSentenceForScheduleReading(
   input: {
     text: string;
     runId: string;
+    agentName?: string | null;
     scheduleRunIds?: readonly string[];
   },
   sentence: ScheduleSentence,
   matchingRunIds?: readonly string[],
 ): string {
   const keyed = rewritePlatformStartSentence({
-    text: input.text,
-    runId: input.runId,
+    ...input,
     replace: () => sentence,
   });
   if (keyed !== input.text) return keyed;
@@ -1750,7 +1753,7 @@ export function correctRunStartSentenceForScheduleReading(
   const ids = input.scheduleRunIds;
   const allAgree = ids && ids.length > 0 && ids.every((id) => matchingRunIds?.includes(id));
   if (!onlyThisRun && !allAgree) return input.text;
-  return rewriteStandingWaitClause(keyed, sentence, !onlyThisRun);
+  return rewriteStandingWaitClause(keyed, sentence, input.agentName, !onlyThisRun);
 }
 
 /**
@@ -1805,13 +1808,15 @@ function thisRunIsTheOnlyScheduleRun(
 function rewriteStandingWaitClause(
   text: string,
   sentence: string,
+  agentName?: string | null,
   all: boolean = false,
 ): string {
   const clause = [
     ...(sentence === RUN_START_SCHEDULE_STOPPED_RECURRING_SENTENCE
       ? [RUN_START_SCHEDULE_FIRED_RECURRING_SENTENCE] : []),
     RUN_START_SCHEDULE_WAIT_CLAUSE,
-    RUN_START_SETUP_WAIT_CLAUSE,
+    runStartSetupWaitSentence(agentName),
+    runStartSetupWaitSentence(),
     ...(sentence === RUN_START_SCHEDULE_WAIT_CLAUSE ? [] : [RUN_START_SCHEDULE_CONFIRMED_SENTENCE]),
   ]
     .map(escapeLiteral).join("|");

@@ -34,7 +34,6 @@ import {
   RUN_START_SCHEDULE_CONFIRMED_SENTENCE,
   RUN_START_SCHEDULE_FIRED_RECURRING_SENTENCE,
   RUN_START_SCHEDULE_STOPPED_RECURRING_SENTENCE,
-  RUN_START_SETUP_WAIT_CLAUSE,
   RUN_START_STARTED_CLAUSE,
   correctRunStartSentenceForScheduleReading,
   correctRunStartSentenceForSetupWait,
@@ -166,6 +165,23 @@ describe("the sentence over a fired one-off follows the drawing", () => {
 describe("schedule corrections after setup", () => {
   const owner = { runId: RUN.runId, scheduleRunIds: [RUN.runId] };
   const dispatch = describeStartedRun({ ...RUN, status: "queued" });
+  it.each(['*Plan* <b> "The schedule is confirmed." (v2)?', dispatch])(
+    "uses the whole agent name when advancing the setup line for %s", (agentName) => {
+      const run = { ...owner, agentName };
+      const setup = correctRunStartSentenceForSetupWait({ ...run, text: dispatch });
+      expect(setup).toBe(`${agentName} needs your input.`);
+      const wait = correctRunStartSentenceForScheduleWait({ ...run, text: setup });
+      expect(wait).toBe(RUN_START_SCHEDULE_WAIT_CLAUSE);
+      for (const text of [setup, wait]) {
+        const confirmed = correctRunStartSentenceForScheduleReading(
+          { ...run, text }, RUN_START_SCHEDULE_CONFIRMED_SENTENCE,
+        );
+        expect(confirmed).toBe("The schedule is confirmed.");
+        expect(correctRunStartSentenceForFiredSchedule({ ...run, text: confirmed })).toBe(DRAWN);
+      }
+    },
+  );
+
   it.each([
     RUN_START_STARTED_CLAUSE,
     RUN_START_SCHEDULE_FIRED_SENTENCE,
@@ -173,7 +189,7 @@ describe("schedule corrections after setup", () => {
     RUN_START_SCHEDULE_STOPPED_RECURRING_SENTENCE,
   ] as const)("replaces the confirmed line with %s", (sentence) => {
     const setup = correctRunStartSentenceForSetupWait({ ...owner, text: dispatch });
-    expect(setup).toBe(RUN_START_SETUP_WAIT_CLAUSE);
+    expect(setup).toBe("This agent needs your input.");
     const wait = correctRunStartSentenceForScheduleWait({ ...owner, text: setup });
     expect(wait).toBe(RUN_START_SCHEDULE_WAIT_CLAUSE);
     expect(correctRunStartSentenceForFiredSchedule({

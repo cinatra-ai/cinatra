@@ -70,7 +70,14 @@ test.describe("a run started in the chat :: cinatra#7454", () => {
 
     const next = form.getByRole("button", { name: "Continue", exact: true });
     await expect(next).toBeVisible(STEP);
-    await expect(page.getByText("The run is waiting for your input.")).toBeVisible();
+    const slot = page.locator("[data-agent-run-slot]").filter({ has: form });
+    const runId = await slot.getAttribute("data-agent-run-slot");
+    expect(runId).toBeTruthy();
+    const run = await page.request.get(`/api/agents/runs/${encodeURIComponent(runId!)}`);
+    expect(run.ok()).toBe(true);
+    const { agentName } = await run.json();
+    expect(agentName).toMatch(/\S/);
+    await expect(page.getByText(`${agentName.trim()} needs your input.`, { exact: true })).toBeVisible(STEP);
     await expect(schedule).toHaveCount(0);
     for (const [label, value] of GIVEN) {
       await expect(form.getByLabel(label)).toHaveValue(value);
