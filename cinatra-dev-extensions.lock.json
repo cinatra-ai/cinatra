@@ -190,7 +190,7 @@
     {
       "packageName": "@cinatra-ai/drupal-mcp-connector",
       "repo": "cinatra-ai/drupal-mcp-connector",
-      "resolvedSha": "677ce0a66daa99853fc067fc485e015f1a831968"
+      "resolvedSha": "be8bc264e09069170f4a0467afbe36653932ab4f"
     },
     {
       "packageName": "@cinatra-ai/drupal-widget-chat-skill",
@@ -230,7 +230,7 @@
     {
       "packageName": "@cinatra-ai/email-recipient-selection-agent",
       "repo": "cinatra-ai/email-recipient-selection-agent",
-      "resolvedSha": "43917d2eeb59a091e06ace7a277ec309b06a4cf1"
+      "resolvedSha": "aa4918cc9841ef2342ec445b6330980a784a1c48"
     },
     {
       "packageName": "@cinatra-ai/email-test-delivery-agent",
@@ -265,7 +265,7 @@
     {
       "packageName": "@cinatra-ai/google-oauth-connector",
       "repo": "cinatra-ai/google-oauth-connector",
-      "resolvedSha": "72b4827fb6fdb3e1684497a0e1283346e94cea0a"
+      "resolvedSha": "a9347fb154133446423131f00e7ed9ac46fc7b73"
     },
     {
       "packageName": "@cinatra-ai/linkedin-artifacts",
