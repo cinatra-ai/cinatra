@@ -138,7 +138,6 @@ it("reports a failed add and leaves the list empty", async () => {
   expect(stored.has(membership)).toBe(false);
 });
 
-// red-first-pin: adds the same person to the list on retry
 it("adds the same person to the list on retry", async () => {
   fail = true;
   await add();
@@ -154,7 +153,6 @@ it("reports a failed removal and keeps the person on the list", async () => {
   expect(stored.has(membership)).toBe(true);
 });
 
-// red-first-pin: removes the same person from the list on retry
 it("removes the same person from the list on retry", async () => {
   stored.set(membership, true);
   fail = true;

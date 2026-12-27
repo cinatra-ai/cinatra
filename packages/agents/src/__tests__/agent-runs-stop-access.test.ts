@@ -157,9 +157,11 @@ describe("agent_runs_stop follows each run's cancel access", { timeout: 30000 },
         runExecuteVisibility: ["org"], allowRunSharing: false,
       }),
     }));
+    const read = new Set<unknown>();
     select.mockImplementation(() => ({
       from: (table: unknown) => ({
         where: (condition: SQL) => {
+          read.add(table);
           if (table === extensionCoOwners) return { orderBy: async () => [] };
           const [id] = new PgDialect().sqlToQuery(condition).params;
           return runs.filter(run => run.id === id);
@@ -173,6 +175,8 @@ describe("agent_runs_stop follows each run's cancel access", { timeout: 30000 },
     expect(store.readStoppableRunIdsByTemplate).toHaveBeenCalledWith(templateId);
     expect(store.bulkStopAgentRuns).toHaveBeenCalledTimes(1);
     expect(store.bulkStopAgentRuns).toHaveBeenCalledWith(["read-org"], authority);
+    // The co-owners of a run are asked of the one list that holds them (cinatra#6973).
+    expect([...read].some((table) => table === extensionCoOwners)).toBe(true);
     const denied = audit.mock.calls.filter(([event]) => event.decision === "denied");
     expect(denied.map(([event]) => event)).toMatchObject([
       { operation: "stop", resourceId: "read-owner", deniedCooldown: "record_every" },
