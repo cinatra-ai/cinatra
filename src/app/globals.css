@@ -911,16 +911,30 @@ textarea:focus::placeholder {
 }
 
 /* Sidebar edge of the host. The dim ground of a dialog, an alert dialog and a
-   side panel starts beside the left sidebar, in each pack. The ground stands
-   outside the sidebar's wrapper, so it cannot read `--sidebar-width` or
-   `--sidebar-width-icon`. It takes the edge of the panel that is drawn with
-   them, and so follows it when the sidebar opens or folds. Where no sidebar is
-   drawn (a phone, a page without one) the ground has the full width. */
-[data-slot="sidebar-container"]:where([data-side="left"]) {
-  anchor-name: --app-sidebar;
+   side panel starts beside the sidebar of the app shell, in each pack, and
+   moves with it when it opens or folds. The ground stands outside the wrapper
+   of the sidebar, so the two widths of the shell are values of the root: the
+   app shell gives them to its sidebar (`--sidebar-width`,
+   `--sidebar-width-icon`), and the ground reads the same values. Where no
+   sidebar is drawn (a phone, a page without one) the ground has the full
+   width. */
+@layer base {
+  :where(:root) {
+    --app-sidebar-width: 16rem;
+    --app-sidebar-width-icon: 3rem;
+  }
+}
+@media (width >= 48rem) {
+  :root:has([data-slot="sidebar"][data-state="expanded"] + [data-slot="sidebar-inset"]) {
+    --app-sidebar-edge: var(--app-sidebar-width);
+  }
+  :root:has([data-slot="sidebar"][data-state="collapsed"] + [data-slot="sidebar-inset"]) {
+    --app-sidebar-edge: var(--app-sidebar-width-icon);
+  }
 }
 [data-slot="dialog-overlay"],
 [data-slot="alert-dialog-overlay"],
 [data-slot="sheet-overlay"] {
-  left: anchor(--app-sidebar right, 0px);
+  left: var(--app-sidebar-edge, 0px);
+  transition: left 200ms linear;
 }

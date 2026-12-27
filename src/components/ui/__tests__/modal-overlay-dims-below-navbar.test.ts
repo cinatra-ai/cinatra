@@ -81,7 +81,7 @@ function withHostRules(classes: string, slot: string): string {
   let out = classes;
   if (layer) out = out.replace(/(^|\s)z-50(?=\s|$)/, `$1z-[${layer[1]}]`);
   if (band) out = out.replace(/(^|\s)inset-0(?=\s|$)/, "$1inset-x-0 bottom-0 top-16");
-  const beside = [...css.matchAll(/\n((?:\[data-slot="[a-z-]+"\],?\s)+)\{\s*left: anchor\(--app-sidebar right, 0px\);\s*\}/g)]
+  const beside = [...css.matchAll(/\n((?:\[data-slot="[a-z-]+"\],?\s)+)\{\s*left: var\(--app-sidebar-edge, 0px\);[^}]*\}/g)]
     .some((rule) => rule[1].includes(`[data-slot="${slot}"]`));
   if (beside) out = out.replace(/(^|\s)inset-x-0(?=\s|$)/, "$1right-0 beside-the-sidebar");
   return out;

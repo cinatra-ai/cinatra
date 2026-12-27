@@ -42,16 +42,21 @@ function edges(page: Page, kind: (typeof KINDS)[number]) {
 }
 
 async function expectBesideSidebar(page: Page, kind: (typeof KINDS)[number], sidebar: "open" | "folded") {
-  // The sidebar changes its width in a short transition. Wait for its end and
+  // The sidebar and the ground move in a short transition. Wait for its end and
   // for two frames after it, then read once: an edge that stays behind fails.
   await expect(page.locator('[data-slot="sidebar"][data-state]')).toHaveAttribute(
     "data-state",
     sidebar === "open" ? "expanded" : "collapsed",
   );
-  await page.locator('[data-slot="sidebar-container"]').evaluate(async (panel) => {
-    await Promise.allSettled(panel.getAnimations().map((animation) => animation.finished));
-    await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
-  });
+  await page.evaluate(async (slot) => {
+    const twoFrames = () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+    const moving = [`[data-slot="${slot}-overlay"]`, '[data-slot="sidebar-container"]'];
+    await twoFrames();
+    await Promise.allSettled(
+      moving.flatMap((one) => document.querySelector(one)?.getAnimations() ?? []).map((animation) => animation.finished),
+    );
+    await twoFrames();
+  }, kind);
   const read = await edges(page, kind);
   expect(read, `${kind}, sidebar ${sidebar}`).toMatchObject({
     left: read.sidebarRight,

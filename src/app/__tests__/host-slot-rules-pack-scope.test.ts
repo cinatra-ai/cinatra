@@ -81,11 +81,11 @@ const HEADER_BAND = [
 const BANNER = '[data-slot="sidebar-container"]:where([data-side])';
 
 /**
- * The sidebar edge of the host: the panel of the left sidebar names its edge,
- * and the scrims start at it. That is geometry of the application, so it holds
- * in each pack.
+ * The sidebar edge of the host: the state of the shell's sidebar sets the edge
+ * on the root, and the scrims start at it. That is geometry of the application,
+ * so it holds in each pack.
  */
-const SIDEBAR_EDGE = '[data-slot="sidebar-container"]:where([data-side="left"])';
+const SIDEBAR_EDGE = (state: string) => `:root:has([data-slot="sidebar"][data-state="${state}"] + [data-slot="sidebar-inset"])`;
 const SCRIMS = '[data-slot="dialog-overlay"], [data-slot="alert-dialog-overlay"], [data-slot="sheet-overlay"]';
 
 /**
@@ -173,7 +173,7 @@ describe("a host rule outside a layer on a component slot", () => {
     for (const part of parts(selector)) {
       if (part.includes('[data-theme="retro"]')) continue;
       if (REGIONS.some((region) => part.startsWith(`${region} `) || part.startsWith(`${region}\n`))) continue;
-      if (part === BANNER || part === SIDEBAR_EDGE) continue;
+      if (part === BANNER) continue;
       if (part.includes(PLACED)) continue;
       if (LAYERS.includes(part) || HEADER_BAND.some((rule) => rule.split(/,\s*(?![^(]*\))/).includes(part))) continue;
       for (const slot of positive(part).matchAll(/\[data-slot=["']([a-z-]+)["']\]/g)) {
@@ -248,13 +248,14 @@ describe("a host rule outside a layer on a component slot", () => {
   });
 
   // red-first-expect: holds no rule for
-  it("the sidebar edge rules of the host hold the name of the edge and the left offset, and nothing more", () => {
+  it("the sidebar edge rules of the host hold the edge and the left offset, and nothing more", () => {
     const css = read(HOST).replace(/\/\*[\s\S]*?\*\//g, "").replace(/\s+/g, " ");
     for (const [rule, body] of [
-      [SIDEBAR_EDGE, "anchor-name: --app-sidebar;"],
-      [SCRIMS, "left: anchor(--app-sidebar right, 0px);"],
+      [SIDEBAR_EDGE("expanded"), "--app-sidebar-edge: var(--app-sidebar-width);"],
+      [SIDEBAR_EDGE("collapsed"), "--app-sidebar-edge: var(--app-sidebar-width-icon);"],
+      [SCRIMS, "left: var(--app-sidebar-edge, 0px); transition: left 200ms linear;"],
     ]) {
-      expect(css, `${HOST} holds no rule for ${rule}`).toContain(`} ${rule} { ${body} }`);
+      expect(css, `${HOST} holds no rule for ${rule}`).toContain(` ${rule} { ${body} }`);
     }
   });
 
