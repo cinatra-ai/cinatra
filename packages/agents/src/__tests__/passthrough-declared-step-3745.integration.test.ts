@@ -342,6 +342,16 @@ describe.skipIf(!HAS_DB)("a tool declared \"publishing\"", () => {
     expect(h.calls[0]!.input).toEqual({ ...REACHED, kind: "draft", fieldsJson: JSON.stringify({ page: "7", fields: FIELDS }) });
   });
 
+  it("refuses the code step's fields when the reviewed snapshot was replaced", async () => {
+    const run = await seedRun();
+    const decision = await card(run, "write_page");
+    await admin.query(`INSERT INTO ${S}.representation (id, org_id, artifact_id, resource_id, revision, form)
+      SELECT $1, org_id, artifact_id, resource_id, revision + 1, form FROM ${S}.representation
+      WHERE created_by_run_id = $2`, [randomUUID(), run.id]);
+    await expectRefused(run, await call(run, { step: "write_page", tool: "example_page_write", decision }),
+      "passthrough_step_argument_not_shown");
+  });
+
   it("refuses a value the card did not show unless a code step read it beside a shown item", async () => {
     for (const [id, over] of [
       // From a model step, and from a step that echoes its input.

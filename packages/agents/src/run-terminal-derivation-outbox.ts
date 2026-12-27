@@ -70,6 +70,7 @@ async function commitTerminalTransitionWithOutbox(
   // the claim.
   const updates: Partial<typeof agentRuns.$inferInsert> = {
     status: to,
+    executionSecondsLeft: null,
     pauseClaimToken: null,
     pauseClaimPhase: null,
     pauseClaimExpiresAt: null,

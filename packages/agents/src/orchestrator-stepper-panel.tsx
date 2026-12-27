@@ -117,7 +117,7 @@ import { ensureOrCheckRunNameAction } from "./run-name-actions";
 import { approveReviewTask } from "./hitl-actions";
 // cinatra#6267: the one mount of a paused step's A2UI choice surface.
 import { GateSurfaceMount, selectGateSurface, type GateSurfaceSend } from "./agent-hitl-screen-card";
-import { GateBoxContext, GateContinueHoldContext, readGateBox, RendererFloorReportContext, SchemaOnlyFloorRenderer, useGateBoxSlot, useGateRendererFloor } from "./schema-field-renderer";
+import { GateBoxContext, GateContinueHoldContext, readGateBox, SchemaOnlyFloorRenderer, useGateBoxSlot } from "./schema-field-renderer";
 // Wrap the legacy `userResponse` text with the WayFlow `user_envelope`
 // shape when paperclip attachments are pending. Refs persist attachments
 // captured at Suggest time; consumed at gate Continue.
@@ -127,7 +127,8 @@ import { applyAttachmentEnvelope } from "./attachment-envelope-payload";
 // #817 context-selector envelope synthesis are shared with
 // agentic-run-panel so both surfaces submit byte-identical payloads.
 import {
-  applyRendererApprovalNote,
+  CHOICE_STOP_RESUME_REFUSAL,
+  DECISION_STOP_RESUME_REFUSAL,
   createGateValidityStore,
   buildSchemaFieldGatePayload,
   carryGateAnswer,
@@ -151,6 +152,7 @@ import {
   type GateValidityStore,
   readSchemaFieldGate,
 } from "./hitl-gate-submit";
+import { readPassthroughStepRefusal } from "./run-status";
 // `resolveFieldLabel` joins it for cinatra#3532 fix leg 3: the answered step
 // reads back under the SAME label the field was asked under, and it comes from
 // the module this file already imports the placeholder token from — no new
@@ -169,7 +171,7 @@ import {
 } from "./run-surface-status";
 import { useRunRowWatch } from "./use-run-row-watch";
 import type { LlmAttachmentRef } from "@cinatra-ai/llm";
-import { continueAwaitsAPick, fieldRendererRegistry } from "./field-renderer-registry";
+import { fieldRendererRegistry } from "./field-renderer-registry";
 import type { FieldRendererContext, FieldRendererProps } from "./field-renderer-registry";
 import {
   ARTIFACT_REVIEW_REDIRECT_RENDERER_ID,
@@ -801,9 +803,6 @@ function HitlApprovalCard({
   // only for non-null keys, so a transient null changes nothing.
   const bufferKey =
     interruptContext != null ? hitlGateIdentityKey(interruptContext) : null;
-  // cinatra#3035: the mounted gate renderer reports here when it settles on the
-  // floor, for this gate only: a later gate reads its own hold from its first frame.
-  const [rendererFloored, setRendererFloored] = useGateRendererFloor(bufferKey);
   const [prevBufferKey, setPrevBufferKey] = useState<string | null>(null);
   if (bufferKey !== null && bufferKey !== prevBufferKey) {
     setPrevBufferKey(bufferKey);
@@ -873,7 +872,6 @@ function HitlApprovalCard({
     interruptContext
       ? carryGateAnswer({
           reviewTaskId: interruptContext.reviewTaskId,
-          xRenderer: interruptContext.xRenderer,
           schema: interruptContext.schema,
           payload,
         })
@@ -905,14 +903,6 @@ function HitlApprovalCard({
   // state via useEffect([aiSuggestions]). Only changes when the user submits
   // the bottom prompt — not on every poll tick.
   const [aiSuggestions, setAiSuggestions] = useState<Record<string, unknown> | undefined>(undefined);
-  // Live data the active renderer publishes via onHitlContextChange. Merged
-  // into the fill road's own reading of the screen so the assistant sees the current
-  // array (e.g. recipients) rather than the empty interrupt payload that would
-  // otherwise be sent.
-  const [rendererHitlContext, setRendererHitlContext] = useState<Record<string, unknown>>({});
-  const handleHitlContextChange = useCallback((ctx: Record<string, unknown>) => {
-    setRendererHitlContext(ctx);
-  }, []);
   const [promptPending, setPromptPending] = useState(false);
   // Conversation history for the AI-assist portal — user prompts + assistant replies.
   // Conversation overlay open-state, refs, outside-click handler, auto-scroll,
@@ -1112,23 +1102,15 @@ function HitlApprovalCard({
       approvedAt: new Date().toISOString(),
     };
     nextBuffered = withAnswer(nextBuffered) as Record<string, unknown>;
-    // Renderer-specific approvalNote lifts (list-picker / setup-form /
+    // Renderer-specific approvalNote lifts (setup-form /
     // scrape-schema-review / final-list-review) — snapshot exactly what was
     // approved at this gate for the downstream continuation. Shared with
     // agentic-run-panel via ./hitl-gate-submit.
-    // A lifted list-step note is the resume text (cinatra#3562): the server
-    // sends a nonblank `userResponse` before the note, so the list step's
-    // lift removes any `userResponse` from the payload. The attachment
-    // envelope below wraps the note (`applyAttachmentEnvelope`).
     const approvalNoteLift = liftRendererApprovalNote(
       interruptContext.xRenderer,
       answered,
     );
-    nextBuffered = applyRendererApprovalNote(
-      interruptContext.xRenderer,
-      nextBuffered,
-      approvalNoteLift,
-    );
+    nextBuffered = { ...nextBuffered, ...approvalNoteLift };
     // #817: context-selector gate — synthesize the selection envelope when the
     // renderer emitted none (zero-candidate slot; /api/context-finalize would
     // 422 on the non-JSON value). A real toggle already set
@@ -1298,8 +1280,8 @@ function HitlApprovalCard({
   // Outreach Agent's wizard is drawn HERE — not by the agentic panel the first
   // leg taught. Its setup-loop branch below submits ON CHANGE, because the
   // renderer's own button was the send. A renderer that declares no submit
-  // control (`FieldRendererEntry.drawsOwnSubmit` absent — the pack-bound `cta`
-  // kind is the reported one) therefore offered the reader nothing to press:
+  // control (`FieldRendererEntry.drawsOwnSubmit` absent)
+  // therefore offered the reader nothing to press:
   // every keystroke went straight to the server and the field could not be
   // passed deliberately at all.
   //
@@ -1320,7 +1302,7 @@ function HitlApprovalCard({
     !isGroupedSetup &&
     entry?.drawsOwnSubmit !== true;
   // WHAT THE FIELD SHOWS WHILE ITS ANSWER IS STAGED. A field renderer is
-  // CONTROLLED by the `value` prop — CtaRenderer's textarea reads it and keeps
+  // CONTROLLED by the `value` prop — a controlled textarea reads it and keeps
   // no state of its own — so a staging path that changed nothing here would
   // clear the box after every keystroke and leave the Continue passing the last
   // character. Held as state, because it is drawn; keyed by the gate, so a
@@ -1578,7 +1560,6 @@ function HitlApprovalCard({
         {RendererComponent && !isGenericObjectSchema && !fallbackGateIsMalformed ? (
           <GateContinueHoldContext.Provider value={fallbackGateAsksForFields}>
           <GateBoxContext.Provider value={isSetupGateTaskId(interruptContext.reviewTaskId) ? null : putGateBox}>
-          <RendererFloorReportContext.Provider value={setRendererFloored}>
           <GateValidityOwner
             renderer={RendererComponent}
             store={gateValidity}
@@ -1753,7 +1734,6 @@ function HitlApprovalCard({
               if (isGateOnScreen(rendererGateKey)) handleApply(suggestions);
             }}
             aiSuggestions={aiSuggestions}
-            onHitlContextChange={handleHitlContextChange}
             // cinatra#3532 — where the product owns the send, the renderer's own
             // submit is not drawn inside the field (the shared props contract
             // says a renderer that draws its own Continue must skip it), and the
@@ -1775,7 +1755,6 @@ function HitlApprovalCard({
                 : undefined
             }
           />
-          </RendererFloorReportContext.Provider>
           </GateBoxContext.Provider>
           </GateContinueHoldContext.Provider>
         ) : !isGenericObjectSchema ? (
@@ -1800,19 +1779,16 @@ function HitlApprovalCard({
 
         {showContinueButton && (
           <div className="flex justify-end pt-2 border-t border-line">
-            {/* cinatra#3380: held while the gate's declared renderer value is unwritten.
-                cinatra#3035: held while a gate whose kind declares the hold has no pick. */}
+            {/* cinatra#3380: held while the gate's declared renderer value is unwritten. */}
             <Button
               size="sm"
               // Unavailable while the gate's renderer reports its value
               // unsendable (cinatra#3562), while the gate's declared renderer
-              // value is unwritten (cinatra#3380), or while a gate whose kind
-              // declares the hold has no pick (cinatra#3035).
+              // value is unwritten (cinatra#3380).
               disabled={
                 isApproving ||
                 gateReportedInvalid ||
-                continueAwaitsRendererValue ||
-                (!rendererFloored && continueAwaitsAPick(entry, bufferedHitlValue))
+                continueAwaitsRendererValue
               }
               onClick={handleContinue}
               className="gap-1.5"
@@ -1898,6 +1874,12 @@ function FailedCard({
 // CancelledCard — Stopped state (hard cancel, not user-paused)
 // ---------------------------------------------------------------------------
 
+function resumeErrorMessage(error: string): string {
+  return error === CHOICE_STOP_RESUME_REFUSAL || error === DECISION_STOP_RESUME_REFUSAL
+    ? error
+    : "Could not resume this run. Try again or start fresh.";
+}
+
 function CancelledCard({
   runId,
   agentId,
@@ -1927,7 +1909,7 @@ function CancelledCard({
               "This run can't be resumed. Start a fresh run instead.",
             );
           } else {
-            toast.error("Could not resume this run. Try again or start fresh.");
+            toast.error(resumeErrorMessage(r.error));
           }
         }
       } catch {
@@ -2619,7 +2601,8 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
     rowStatus,
   });
   const interruptContext = stream.interruptContext;
-  const runError = stream.error ?? _initialError;
+  const rawError = stream.error ?? _initialError;
+  const runError = (rawError && readPassthroughStepRefusal(rawError)?.sentence) ?? rawError;
 
   // Review consensus #3: belt-and-suspenders against stale SSE interrupt data.
   // When the run is stopped, suppress any lingering interruptContext so the
@@ -3044,7 +3027,7 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
           if (r.error === "no-context") {
             toast.error("This run can't be resumed — no checkpoint found.");
           } else {
-            toast.error("Could not resume this run. Try again or start fresh.");
+            toast.error(resumeErrorMessage(r.error));
           }
         } else {
           setIsPaused(false);

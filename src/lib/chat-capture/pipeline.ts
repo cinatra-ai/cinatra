@@ -201,6 +201,11 @@ export async function runChatCaptureDetectionJob(
         instruction,
         provenance: { threadId, turnId },
       });
+      if (!skill) {
+        console.warn("[chat-capture] Instruction was not saved because the chat skill is not private or was changed.", { threadId, turnId });
+        finalize("skipped_missing", { detail: "skill-not-private-or-changed" });
+        return;
+      }
 
       // 9. Provenance: the revision the write moved the active pointer to.
       let revisionId: string | null = null;

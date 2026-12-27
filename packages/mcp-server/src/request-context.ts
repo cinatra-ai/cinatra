@@ -214,11 +214,17 @@ export type McpRequestContext = {
    * platform_admin hint on the actor envelope so admin-gated handlers can
    * authorise the call without re-reading cookies. Set to `"member"` when a
    * session is present but the user is not admin; left undefined for
-   * cookieless transports (Bearer-only Claude Code, A2A) — those continue
-   * to fall back to the existing session lookup, which returns null in
-   * those contexts and correctly denies elevation.
+   * cookieless transports (Bearer-only Claude Code, A2A), where the stored
+   * role of the caller's own user id decides (see `userIsCaller`).
    */
   platformRole?: "platform_admin" | "member";
+  /**
+   * False when `userId` above is not the caller's own: a service account
+   * carries its creator's id and the local development fallback the first
+   * administrator's. Such a caller holds no platform role of that user, so the
+   * registries that look a role up by user id state `member` for it.
+   */
+  userIsCaller?: boolean;
   /**
    * The caller's role in the active organization (`orgId` above), resolved
    * ONCE at transport context-build time from the better-auth membership row

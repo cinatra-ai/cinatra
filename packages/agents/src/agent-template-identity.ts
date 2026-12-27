@@ -459,44 +459,6 @@ export async function updateAgentTemplateOrigin(
 }
 
 /**
- * Updates the visibility field on the origin JSONB of an agent_templates row
- * after a successful promotion.
- *
- * Preserves all other origin fields (importedFrom, version, scope, etc.).
- * Current behavior supports only private→public. Callers are responsible for
- * enforcing that direction; this helper does NOT guard direction.
- *
- * Called exclusively by promoteExtensionToPublicAction after a successful
- * registry publish.
- */
-export async function updateAgentTemplateVisibility(
-  packageName: string,
-  visibility: "public" | "private",
-  registryUrl: string,
-  claim: AgentTemplateIdentityClaim,
-): Promise<void> {
-  const existing = await readAgentTemplateOrigin(packageName);
-  if (!existing) {
-    throw new Error(`No origin row found for package ${packageName}`);
-  }
-  const updated: ExtensionOrigin = {
-    ...existing,
-    visibility,
-    // When promoting to public, clear the private destinationId; it is no
-    // longer the routing destination. When demoting (future), callers must
-    // supply the destinationId explicitly.
-    destinationId: visibility === "private" ? existing.destinationId : null,
-    registryUrl,
-  };
-  const written = await db
-    .update(agentTemplates)
-    .set({ origin: updated })
-    .where(claimedByPackageName(packageName, claim))
-    .returning({ id: agentTemplates.id });
-  if (written.length === 0) await assertRowMissingOrThrowConflict(packageName);
-}
-
-/**
  * Zero rows matched a claim-guarded write keyed on package_name. Classify:
  * the row is GONE (a concurrent uninstall — nothing to write, and the caller's
  * own error handling owns that) or it is FOREIGN (the identity moved under us).

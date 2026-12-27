@@ -1,12 +1,9 @@
 // cinatra#6600: the bounded body read and the answer projection of
 // POST /api/cli/extensions/submit.
-// red-first-expect: Cannot find
 import { beforeEach, describe, expect, it } from "vitest";
 
 type SubmitModule = typeof import("../extension-submit");
 
-// Loaded in beforeEach (not a static import), so the test file still loads
-// where the module does not exist yet.
 let describeSubmitFailure: SubmitModule["describeSubmitFailure"];
 let projectSubmitResult: SubmitModule["projectSubmitResult"];
 let readBodyWithinLimit: SubmitModule["readBodyWithinLimit"];
@@ -155,7 +152,31 @@ describe("projectSubmitResult: notices", () => {
 describe("describeSubmitFailure", () => {
   it("names the class and status only, never the message", () => {
     const err = Object.assign(new Error("refused for Basic ZmFrZTpmYWtl"), { httpStatus: 502 });
-    expect(describeSubmitFailure(err)).toEqual({ status: 502, label: "Error (HTTP 502)" });
+    expect(describeSubmitFailure(err)).toMatchObject({ status: 502, label: "Error (HTTP 502)" });
     expect(describeSubmitFailure(new TypeError("fetch failed Basic ZmFrZTpmYWtl")).label).toBe("TypeError");
+  });
+
+  // red-first-expect: checked dependency sentence
+  it("prioritizes missing exact versions, then self references, then malformed identities", () => {
+    const message = (deps: unknown) =>
+      describeSubmitFailure({ refusal: { code: "cinatra.deps_invalid", deps } }).message;
+    const malformed = { dep: "bad", reason: "malformed_identity" };
+    const self = { dep: "@a/b@1.0.0", reason: "self_reference" };
+    const missing = (dep: string) => ({ dep, reason: "not_published_or_submitted" });
+    expect(message([malformed, self, missing("@a/c@2.0.0")]), "checked dependency sentence")
+      .toBe("Needed extensions that are neither published nor submitted: @a/c@2.0.0. Submit them first.");
+    expect(message([malformed, self])).toBe("This extension names itself as a needed extension.");
+    expect(message([malformed])).toBe("A needed extension is not named as an exact version.");
+    const fallback = "A needed extension is neither published nor submitted. Submit the needed extensions first.";
+    expect(message([null, missing("@a/b@^1.0.0"), missing("@a/b@1.0.0\n"),
+      missing("@a/" + "x".repeat(212) + "@1.0.0")])).toBe(fallback);
+    expect(message(Array(33).fill(self))).toBe(fallback);
+    expect(message("bad")).toBe(fallback);
+  });
+
+  it("ignores malformed and inherited lookup keys", () => {
+    for (const code of ["__proto__", "constructor", "cinatra.constructor", ["cinatra.license_missing"], null]) {
+      expect(describeSubmitFailure({ refusal: { code } }).message).toBe("The marketplace submit failed.");
+    }
   });
 });
