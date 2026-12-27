@@ -1682,6 +1682,31 @@ const namesItsComponent = (schema: unknown, xRenderer?: unknown): boolean => {
   return isText(named) && !isSchemaFieldFallbackRenderer(named);
 };
 
+/** What the button of a step that asks for exactly one text sends: the words themselves, with their files. Null for every other step. */
+export function buildSingleTextGatePayload(args: {
+  reviewTaskId: string;
+  xRenderer?: string;
+  schema: unknown;
+  shown: Record<string, unknown>;
+  attachments: ReadonlyArray<LlmAttachmentRef>;
+}): Record<string, unknown> | null {
+  const { schema, shown } = args;
+  if (isSetupGateTaskId(args.reviewTaskId) || namesItsComponent(schema, args.xRenderer)) return null;
+  if (!isPlainSchemaObject(schema)) return null;
+  // Count every declaration, including hidden fields and approval keys omitted from the form.
+  const properties = schema.properties;
+  if (!isPlainSchemaObject(properties) || Object.keys(properties).length !== 1) return null;
+  const reading = readSchemaFieldGate(schema);
+  if (reading.kind !== "fields") return null;
+  const name = reading.fields[0]!;
+  const field = properties[name] as Record<string, unknown>;
+  if (field.type !== "string" || isFactProperty(properties, name) || "oneOf" in field) return null;
+  const value = ownValue(shown, name);
+  if (!isText(value)) return null;
+  const payload = buildSchemaFieldGatePayload({ schema, next: { [name]: value } });
+  return applyAttachmentEnvelopeUserResponseOnly(payload, args.attachments);
+}
+
 /** Words that answer: text that is not blank and is not the approval marker (the resume text of a press with no answer). */
 const isAnswerText = (v: unknown): v is string => isText(v) && v.trim() !== APPROVAL_MARKER;
 
