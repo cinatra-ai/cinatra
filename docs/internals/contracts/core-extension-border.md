@@ -1903,8 +1903,32 @@ The name and the value each give at most one finding, with the whole word and le
 above. Both point to the name's line. This rule looks at no other rule: a place that another
 rule also records stands in both lists, and goes from both when it is removed.
 
-Later stages cover web links, migrations, call arguments, table names in raw SQL,
-local functions and schema values.
+Later stages cover web links, migrations, call arguments, table names in raw SQL and
+local functions.
+
+### `vendor-name-in-permitted-value`
+
+In the same product code roots, the gate reads the strings that a schema or a top-level constant
+list permits. A schema that takes its list by name, also from another file, is covered where the
+list stands. A `const` counts as in the rule above.
+
+| Written form | Read |
+| --- | --- |
+| `z.literal("quill")` and `z.literal(["quill"])` | yes |
+| `z.enum(["quill"])` | yes |
+| `.default("quill")` on a schema that starts with `z.` | yes |
+| `enum: ["quill"]` in a JSON schema | yes |
+| `const KINDS = ["quill"]` at the top level | yes |
+| `const KINDS = new Set(["quill"])` or `Object.freeze(["quill"])` at the top level | yes |
+| A list in a function or behind another call | no |
+| `let`, `var` and `declare const` | no |
+| An object or a list inside a list | no |
+| A template with a substitution, or a name in place of the string | no |
+| A text with whitespace or a web link | no |
+| `.describe("…")` and other texts of a schema | no |
+
+Parentheses, `as`, `satisfies` and `!` around a value change nothing. A value gives one place per
+list and file, and one per file for all its schemas, with the whole word and ledger rules above.
 
 ### Vendor names in stack files (cinatra#7328, stages 1 and 3–5)
 
