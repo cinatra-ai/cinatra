@@ -18,6 +18,7 @@ import {
   insertParkedDecision,
   listParkedOfEndedRuns,
   listSettledWithWaitingRun,
+  lockDecisionArtifacts,
   publishCardRowsOf,
   publishDecisionItemsShown,
   readDecisionForRunNode,
@@ -716,13 +717,15 @@ async function approveWith(enforce: DecisionAccess, input: DecideInput): Promise
       // it (CURRENT_ATTEMPT): it is approved under the run's own generation, never read as attempt 0.
       const answer = await withRunRowLock(run.id, async (tx, locked) => {
         if (locked?.resetGeneration !== generation || (target.runGeneration ?? generation) !== generation) return null;
+        const declared = publishCardRowsOf(target, template.publishRows);
+        await lockDecisionArtifacts(tx, { declaredRows: declared, surfacedValues: target.surfacedValues });
         // cinatra#5649: which rule of the fence holds for the card this Allow answers, with the person who answers it;
         // a decision released before keeps the basis it recorded.
         const basis = await reviewFenceBasis({
           runId: run.id, orgId: run.orgId, generation, executor: tx, releaseBasis: target.releaseBasis ?? null,
           items: {
             releaser: deciderId,
-            card: async () => ({ declared: publishCardRowsOf(target, template.publishRows), surfacedValues: target.surfacedValues }),
+            card: async () => ({ declared, surfacedValues: target.surfacedValues }),
           },
         });
         if (basis === null) return null;
@@ -733,14 +736,14 @@ async function approveWith(enforce: DecisionAccess, input: DecideInput): Promise
         const items = await publishDecisionItemsShown({
           run: { id: run.id, orgId: run.orgId },
           decision: target,
-          declared: publishCardRowsOf(target, template.publishRows),
+          declared,
           executor: tx,
           // Recheck the items as the decider under the same review basis as the fence.
           elsewhere: () => cardItemsAdmittedByEarlierReviews({
             runId: run.id, orgId: run.orgId, generation, executor: tx, requiredReview: basis,
             items: {
               releaser: deciderId,
-              card: async () => ({ declared: publishCardRowsOf(target, template.publishRows), surfacedValues: target.surfacedValues }),
+              card: async () => ({ declared, surfacedValues: target.surfacedValues }),
             },
           }),
         });
