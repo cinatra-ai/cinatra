@@ -274,7 +274,7 @@ const { bridge, installedGetMock, generateMock, revisionStore } = vi.hoisted(() 
     /** What the route handed the model orchestration. */
     handed: null as HandedCall | null,
     /** The calls the route makes directly for one media request. */
-    mediaCalls: [] as Array<{ member: MediaCall["member"]; system: string }>,
+    mediaCalls: [] as Array<{ member: MediaCall["member"]; system: string; sent: string }>,
   },
   installedGetMock: vi.fn(),
   generateMock: vi.fn(),
@@ -452,8 +452,8 @@ vi.mock("@cinatra-ai/agents", async () => {
   };
 });
 function recordMedia(member: MediaCall["member"]) {
-  return async ({ system }: { system?: string }) => {
-    bridge.mediaCalls.push({ member, system: system ?? "" });
+  return async (input: { system?: string }) => {
+    bridge.mediaCalls.push({ member, system: input.system ?? "", sent: JSON.stringify(input) });
     return { text: "ok" };
   };
 }
@@ -574,7 +574,6 @@ vi.mock("@/lib/agent-assigned-context-store", () => ({
 }));
 
 import { BUILTIN_TOOL_MODEL_FACING_NAMES, runSkillAwareDeterministicLlmTask } from "../../../packages/llm/src/index";
-import { createLocalSkillShellTool } from "../../../packages/llm/src/tools/skills";
 import { resetAnthropicSkillSyncMap, setAnthropicSkillSyncMap } from "../../../packages/llm/src/tools/anthropic-skill-sync-map";
 import { withActorContext } from "../../../packages/llm/src/actor-context";
 import type { GenerateInput, LlmResponse, LlmTool } from "../../../packages/llm/src/types";
@@ -646,7 +645,6 @@ const CHOSEN = ["chosen-recommended", "chosen-below-threshold", "chosen-adjusted
 /** (g) Declared skill dependencies that reach the run as members of its set, each taking a place of the cap. */
 const DECLARED = [1, 2, 3].map((n) => `${DEPENDENCY}-${n}`);
 const CATALOG = [...Object.values(ASSIGNED), ...DECLARED, ...CHOSEN];
-const OWN = "@example/made-up-agent-pack:own-skill";
 const slugOf = (id: string) => id.split(":")[1]!;
 const bodyOf = (id: string) => `BODY-OF-${slugOf(id)}`;
 /** (c) The revision the choice pinned, and the later revision the skill was revised to after the choice. */
@@ -680,18 +678,18 @@ const installedText = (id: string) => readFileSync(path.join(dirOf(id), "SKILL.m
 beforeAll(() => {
   // The route compares real paths; the temporary folder may stand behind a link.
   skillRoot = realpathSync(mkdtempSync(path.join(tmpdir(), "lifecycle-settings-6457-")));
-  for (const id of [...CATALOG, OWN]) {
+  for (const id of CATALOG) {
     mkdirSync(dirOf(id), { recursive: true });
     writeFileSync(path.join(dirOf(id), "SKILL.md"), `# ${slugOf(id)}\n${bodyOf(id)}\n`, "utf8");
   }
 });
 afterAll(() => rmSync(skillRoot, { recursive: true, force: true }));
 /** An agent pack whose manifest declares runtime skill dependencies, and one skill pack of one skill for each. */
-const declaring = (name: string, skillPacks: string[]): TreePack[] => [
+const declaring = (name: string, skillPacks: string[], files: TreePack["files"] = {}): TreePack[] => [
   {
     name,
     pkg: { name, cinatra: { kind: "agent", dependencies: skillPacks.map((packageName) => ({ packageName, kind: "skill", edgeType: "runtime", requirement: "required" })) } },
-    files: {},
+    files,
   },
   ...skillPacks.map((packageName) => {
     const slug = packageName.split("/")[1]!.replace(/-skill$/, "");
@@ -701,7 +699,8 @@ const declaring = (name: string, skillPacks: string[]): TreePack[] => [
 beforeAll(() => {
   vi.stubGlobal("fetch", async () => new Response(new Uint8Array(8), { headers: { "content-type": "audio/mpeg" } }));
   madeUpTree = writeTree(path.join(skillRoot, "instance"), [
-    ...declaring("@example/made-up-agent", ["@example/made-up-dependency-skill"]),
+    // This agent has a skill of its own, so the route itself hands its steps a skill reader, as for a pinned agent.
+    ...declaring("@example/made-up-agent", ["@example/made-up-dependency-skill"], { "skills/made-up-agent/SKILL.md": "# made-up-agent\nBODY-OF-made-up-agent\n" }),
     ...declaring("@example/made-up-child-agent", []),
     ...declaring("@example/made-up-many-agent", ["one", "two", "three", "four"].map((n) => `@example/made-up-${n}-skill`)),
   ]);
@@ -756,10 +755,6 @@ beforeEach(() => {
 });
 
 // --- (a) the assigned skill reaches every model step -----------------------
-const ownMount = () =>
-  createLocalSkillShellTool({
-    mountedSkills: [{ id: OWN, name: slugOf(OWN), slug: slugOf(OWN), description: "d", sourcePath: path.join(dirOf(OWN), "SKILL.md"), directoryPath: dirOf(OWN) }],
-  });
 const UNLISTED_ACTION = "made_up_action_the_list_does_not_name";
 /** Whether the run's MCP server serves a tool of this name to the agent (core's registration or a declared connector's). */
 type Served = (tool: string) => boolean;
@@ -790,6 +785,17 @@ async function skillReached(call: RecordedCall, transport: Transport, id: string
     }
   }
   return false;
+}
+
+/** Whether a call carries a skill on any way at all: its text, or its name in a container or a reader. */
+function deliveredAnyWay(call: RecordedCall, id: string, body = bodyOf(id)): boolean {
+  if ((call.system ?? "").includes(body)) return true;
+  return (call.tools ?? []).some((t) => {
+    if (t.type === "container_skills") return t.skills.some((s) => s.catalogSkillId === id);
+    if (t.type !== "shell") return false;
+    const skills = (t as { skills?: Array<{ id?: string; name?: string; slug?: string }> }).skills ?? [];
+    return skills.some((s) => s.id === id || s.name === slugOf(id) || s.slug === slugOf(id));
+  });
 }
 
 async function laterRevisionReached(call: GenerateInput, id: string) {
@@ -1125,7 +1131,6 @@ async function skillFindings(
         if (pack) installAgents(known);
       }
       const { injectedSkills, tools, call: handedCall } = handed;
-      const reader = tools.some((t) => t.type === "shell") ? [] : [ownMount()];
       for (const { provider, way, transport } of WAYS) {
         // A kept list can exclude the container or give a reader name to an action.
         const inline = (transport === "provider_container" && policy.kind === "declared" && !policy.tools.includes("container_skills")) ||
@@ -1137,18 +1142,21 @@ async function skillFindings(
             ...handedCall,
             provider,
             injectedSkills,
-            extraTools: [...reader, ...tools, mcpServer([...listed, UNLISTED_ACTION])],
+            extraTools: [...tools, mcpServer([...listed, UNLISTED_ACTION])],
             stepToolPolicy: policy as never,
           } as never),
         );
         const call = captured as GenerateInput | undefined;
+        // "Do not reach the step" is said only of a skill the call carries on no way at all.
         const lost: string[] = [];
+        const elsewhere: string[] = [];
         for (const id of setting.expected) {
-          if (!call || !(await skillReached(call, expected, id, setting.body(id), setting.upload?.(id)))) lost.push(id);
+          if (call && (await skillReached(call, expected, id, setting.body(id), setting.upload?.(id)))) continue;
+          (call && deliveredAnyWay(call, id, setting.body(id)) ? elsewhere : lost).push(id);
         }
-        if (lost.length > 0) {
-          findings.push(`${name}: ${FLOW_REL} ${stepId}: on the ${way} way${inline ? " (instruction text)" : ""} the ${setting.label} skill(s) ${lost.map(slugOf).join(", ")} do not reach the step`);
-        }
+        const where = `${name}: ${FLOW_REL} ${stepId}: on the ${way} way${inline ? " (instruction text)" : ""} the ${setting.label} skill(s)`;
+        if (lost.length > 0) findings.push(`${where} ${lost.map(slugOf).join(", ")} do not reach the step`);
+        if (elsewhere.length > 0) findings.push(`${where} ${elsewhere.map(slugOf).join(", ")} arrive in another form than this way delivers`);
       }
     }
   }
@@ -1765,12 +1773,15 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
     // Five assigned skills and the person's own personal skill need six of the places a call has.
     for (const [declared, lostIds] of [[DECLARED.slice(0, 2), []], [DECLARED, [ASSIGNED.workspace]]] as const) {
       const set = await withPorts([...declared]);
+      const kept = [...declared, ...Object.values(ASSIGNED)].filter((id) => !(lostIds as readonly string[]).includes(id));
+      expect(injectedSkillMembers(set).map((m) => m.skillId).sort()).toEqual(["made-up-personal-skill", ...kept].sort());
       for (const { provider, way, transport } of WAYS) {
         const call = await runChosen(provider, async () => set);
         const lost: string[] = [];
         for (const id of [...declared, ...Object.values(ASSIGNED)]) if (!(await skillReached(call!, transport, id))) lost.push(id);
         if (!call!.system?.includes(PERSONAL_BODY)) lost.push("made-up-personal-skill");
         expect(lost, `${way}: ${declared.length} declared`).toEqual(lostIds);
+        for (const id of lostIds) expect(deliveredAnyWay(call!, id), `${way}: ${slugOf(id)} on any way`).toBe(false);
       }
     }
   }, 60_000);
@@ -1818,6 +1829,7 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
     expect(asSent({ ...data, media }, MEDIA_CALLS[1]).media).toEqual({ ...media, url: MEDIA_CALLS[1].url });
     const { tools, call } = (await throughRoute(data, madeUpTree))!;
     expect(tools).toContainEqual({ type: "web_search" });
+    expect(tools.filter((t) => t.type === "shell")).toHaveLength(1);
     expect(call).toMatchObject({ system: data.system, user: data.user, maxSteps: 9, declaredToolboxIds: ["cinatra-mcp"], outputSchema: schema });
     expect(bridge.handed!.preferredModel).toBe("made-up-model");
     const r = await skillFindings(MADE_UP, flowOf([modelStep("write", undefined, data)]), () => false);
@@ -1888,7 +1900,7 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
       expect(await mediaFinding(data, madeUpTree, setting, media)).toBeUndefined();
       expect(bridge.readFor).toEqual([CHILD]);
       expect(bridge.mediaCalls[0]!.system).toContain(bodyOf(ASSIGNED.team));
-      expect(bridge.mediaCalls[0]!.system).not.toContain(bodyOf(ASSIGNED.user));
+      expect(bridge.mediaCalls[0]!.sent).not.toContain(bodyOf(ASSIGNED.user));
     }
 
     // Keep the child's rows but record a read for the parent.
@@ -2015,6 +2027,8 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
         expect(await skillReached(call!, transport, id, pinnedBodyOf(id), uploadOf(pinnedRevOf(id))), `${way}: ${slugOf(id)} at the pinned revision`).toBe(true);
         expect(await laterRevisionReached(call!, id), `${way}: ${slugOf(id)} at the later revision`).toBe(false);
       }
+      // The choice takes the place of the assignment: no way delivers an assigned skill.
+      for (const id of Object.values(ASSIGNED)) expect(deliveredAnyWay(call!, id), `${way}: ${slugOf(id)}`).toBe(false);
     }
   });
 
@@ -2026,7 +2040,10 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
     const asText = await runChosen("gemini");
     expect(asText!.system).toContain(guideOf(id, pinnedRevOf(id)));
     expect(asText!.system).not.toContain(guideOf(id, laterRevOf(id)));
-    const reader = ((await runChosen("openai"))!.tools as LlmTool[]).find((t) => t.type === "shell") as unknown as SkillReader;
+    expect((asText!.tools ?? []).filter((t) => t.type === "shell" || t.type === "container_skills")).toEqual([]);
+    const hosted = await runChosen("openai");
+    expect(hosted!.system ?? "").not.toContain(guideOf(id, laterRevOf(id)));
+    const reader = (hosted!.tools as LlmTool[]).find((t) => t.type === "shell") as unknown as SkillReader;
     const [read] = await reader.execute({ commands: [`cat /skills/${slugOf(id)}/${GUIDE}`] });
     expect(read!.stdout).toBe(guideOf(id, pinnedRevOf(id)));
   });
