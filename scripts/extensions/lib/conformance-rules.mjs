@@ -449,9 +449,8 @@ export function loadLiveRules(sdkRepoRoot) {
 // run (cinatra#2469, codex round-8). `npm pack --dry-run` is the only thing that
 // resolves the FULL rule stack — `files`, root and NESTED `.npmignore`, npm's
 // built-in ignores, glob semantics, symlink handling — none of which the
-// `isInScope` heuristic models. Two checks consume it now (`checkPacklist` and
-// `checkDeclaredLogo`), and `npm pack` is the slowest thing this gate does, so
-// the result is computed once.
+// `isInScope` heuristic models. The packaging, logo, hygiene and role checks
+// share the result because `npm pack` is the slowest thing this gate does.
 //
 // Returns `{ files: string[] }` on success or `{ files: null, error }` — never
 // throws. A failure is reported ONCE, by `checkPacklist`
