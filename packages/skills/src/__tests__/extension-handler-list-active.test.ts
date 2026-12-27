@@ -15,7 +15,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 
 vi.mock("server-only", () => ({}));
 
-vi.mock("../github", () => ({ installSkillPackageFromRepository: vi.fn() }));
+vi.mock("../github", () => ({ installSkillPackageFromGitHub: vi.fn() }));
 vi.mock("../verdaccio", () => ({ installSkillPackageFromVerdaccio: vi.fn() }));
 vi.mock("../skills-store", () => ({ uninstallSkillPackage: vi.fn() }));
 vi.mock("../skill-package-source", () => ({ resolveSkillPackageSource: vi.fn() }));

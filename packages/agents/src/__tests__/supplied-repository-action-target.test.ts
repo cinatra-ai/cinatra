@@ -9,7 +9,7 @@
  * directly, so the ONE thing neither of them sees is the step between: what the
  * repository action turns a pasted link into before it hands it down. That is
  * where a link's ref and its namespace can be lost, so it is measured here —
- * against the real `parseRepositoryArchiveLink` and the real URL builder, with only
+ * against the real `parseGitHubArchiveLink` and the real URL builder, with only
  * the session and the road itself replaced.
  */
 import { describe, expect, it, vi, beforeEach } from "vitest";

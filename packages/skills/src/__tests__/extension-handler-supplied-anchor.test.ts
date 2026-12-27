@@ -1,3 +1,4 @@
+// red-first-expect: No "installSkillPackageFromGitHub" export is defined on the "../github" mock
 /**
  * cinatra#3204 criterion 16, the SKILL half — a supplied skill install resolves
  * its finalized store payload at the anchor the OPERATOR chose, not at the

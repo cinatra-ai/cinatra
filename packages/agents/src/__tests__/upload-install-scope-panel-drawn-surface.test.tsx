@@ -1,3 +1,4 @@
+// red-first-expect: Element type is invalid
 // @vitest-environment jsdom
 /**
  * The resolved install panel of the Upload Extension screen, against its OWN

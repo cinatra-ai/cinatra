@@ -1,3 +1,4 @@
+// red-first-expect: parseRepositoryArchiveLink is not a function
 /**
  * Hermetic: the link parser only (no network, no store). Octokit and the store
  * layer are mocked so the module loads.

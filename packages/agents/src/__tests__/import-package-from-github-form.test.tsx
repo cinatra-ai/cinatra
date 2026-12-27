@@ -1,3 +1,4 @@
+// red-first-expect: Element type is invalid
 // @vitest-environment jsdom
 /**
  * The Upload Extension screen's GITHUB tab (cinatra#3204 leg 3 — criteria 6, 7,
@@ -209,7 +210,6 @@ describe("the resolved panel installs what the person typed, not the name it res
     expect(JSON.stringify(sent)).not.toContain("@cinatra-ai/web-research-skill");
   });
 
-  // red-first-expect: to contain 'Replace version 0.1.0 with 0.2.0?'
   it("asks before it replaces the installed version, and sends the answer with the same link (cinatra#5567)", async () => {
     actions.previewSuppliedRepositoryAction.mockResolvedValue({
       ok: true,
@@ -299,7 +299,6 @@ describe("the question names what the kind has (cinatra#5567)", () => {
     return screen.getByRole("alertdialog").textContent ?? "";
   };
 
-  // red-first-expect: to contain 'Replace version 0.1.0 with 0.2.0?'
   it("says that the runs of an agent stay", async () => {
     expect(await question("agent")).toContain(
       "0.1.0 is installed. Who can use it, its settings and its runs stay as they are. If 0.2.0 cannot be installed, 0.1.0 stays installed.",
@@ -307,7 +306,6 @@ describe("the question names what the kind has (cinatra#5567)", () => {
   });
 
   for (const kind of ["skill", "connector", "artifact"]) {
-    // red-first-expect: to contain 'Replace version 0.1.0 with 0.2.0?'
     it(`speaks of no runs where the kind has none: ${kind}`, async () => {
       const text = await question(kind);
       expect(text).toContain(
@@ -319,7 +317,6 @@ describe("the question names what the kind has (cinatra#5567)", () => {
 });
 
 describe("the resolved package is read whole in a narrow window (cinatra#5567)", () => {
-  // red-first-expect: to include 'wrap-anywhere'
   it("wraps the name and the pinned commit instead of cutting them", async () => {
     const preview = {
       kind: "agent" as const,

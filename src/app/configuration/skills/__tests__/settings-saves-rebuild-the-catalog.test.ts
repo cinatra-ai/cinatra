@@ -1,3 +1,4 @@
+// red-first-expect: No "cloneConfiguredGitHubSkillRepository" export is defined
 /**
  * cinatra#6471: the two settings saves that change WHICH skill files the catalog
  * describes bring the catalog up to date themselves. The skill read tools take

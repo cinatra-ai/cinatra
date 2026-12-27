@@ -1,3 +1,4 @@
+// red-first-expect: Element type is invalid
 // @vitest-environment jsdom
 /**
  * The conformance anchors of the Upload Extension screen (cinatra#3546, design

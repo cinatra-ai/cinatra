@@ -1,3 +1,4 @@
+// red-first-expect: Cannot read properties of undefined (reading 'git')
 /**
  * THE ROAD THE UPLOAD SCREEN TAKES (cinatra#3204 leg 3 — criteria 7, 8, 18, 19,
  * 20, 22 and the anchor half of 28).

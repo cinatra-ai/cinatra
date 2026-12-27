@@ -1,3 +1,4 @@
+// red-first-expect: previewRepositorySuppliedPackage) is not a function
 /**
  * THE REPOSITORY ROAD REACHES LEG 1's ENTRY (cinatra#3204 leg 2 — criteria 7,
  * 18, 19, 20 for the GitHub road).

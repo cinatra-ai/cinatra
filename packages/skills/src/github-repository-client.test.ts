@@ -1,3 +1,4 @@
+// red-first-expect: getRepositoryClient is not a function
 /**
  * cinatra#5069: the skill store and the repository install get their GitHub
  * REST client from the GitHub connector (`openRepositoryClient`), never from a

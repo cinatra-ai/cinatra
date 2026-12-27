@@ -1,3 +1,4 @@
+// red-first-expect: Element type is invalid
 // @vitest-environment jsdom
 /**
  * THE CONSENT QUESTION ON THE SCREEN, ON BOTH SUPPLIED ROADS

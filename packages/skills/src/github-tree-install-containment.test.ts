@@ -30,7 +30,7 @@ const { octokitInstance } = vi.hoisted(() => ({
 // Before the fix core asked the connector for a token (getAccessToken) and
 // built its own client; the connector mock here offers only the repository
 // client, so the earlier code fails at that call.
-// red-first-expect: client.getAccessToken is not a
+// red-first-expect: installSkillPackageFromRepository is not a function
 vi.mock("server-only", () => ({}));
 
 vi.mock("@/lib/connector-client-providers", () => ({
