@@ -6,7 +6,8 @@
 // are pre-journal (beginInstallOp never runs) and GC the just-materialized dir.
 // Pure DI tests — no registry, no DB, no filesystem.
 
-import { describe, it, expect } from "vitest";
+import { sampleDeclaration, samplePackage } from "./sample-assistant-fixture";
+import { describe, it, expect, vi } from "vitest";
 
 import {
   installExtensionFromRegistry,
@@ -149,5 +150,70 @@ describe("install pipeline × assistant pre-finalize gate (cinatra#1874 W1)", ()
     const { deps, calls } = harness();
     await installExtensionFromRegistry({ packageName: PKG, version: VER, orgId: "org-9" }, deps);
     expect(calls.begun).toHaveLength(1);
+  });
+});
+
+describe("assistant declaration at finalize", () => {
+  const prior = parseAssistantDeclaration({
+    formatVersion: 1,
+    assistant: { ...sampleDeclaration.block, persona: "Prior persona" },
+  }, { packageName: samplePackage })!;
+
+  function setup(update: boolean, declaration: typeof sampleDeclaration | null = sampleDeclaration) {
+    const persist = vi.fn<NonNullable<InstallPipelineDeps["persistAssistantDeclaration"]>>().mockResolvedValue(undefined);
+    const report = vi.fn();
+    const read = vi.fn(async () => ({ declaration, hasConnectorExecutor: false }));
+    const { deps } = harness({
+      readAssistantInstallSignals: read,
+      readInstallOp: async () => update ? { installOpId: "old", phase: "finalized", digest: "old" } : null,
+      readCurrentAssistantDeclaration: async () => prior,
+      persistAssistantDeclaration: persist,
+      emitOperationalEvent: report,
+    });
+    const run = () => installExtensionFromRegistry({ packageName: samplePackage, version: VER, orgId: null }, deps);
+    return { deps, run, persist, report, read };
+  }
+
+  it("writes the gate result once on a fresh install", async () => {
+    const { run, read, persist } = setup(false);
+    await run();
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(persist).toHaveBeenCalledTimes(1);
+    expect(persist).toHaveBeenCalledWith({ packageName: samplePackage, orgId: null, declaration: sampleDeclaration });
+  });
+
+  it.each([false, true])("skips a plain agent (update %s)", async (update) => {
+    const { deps, run, persist } = setup(update, null);
+    deps.readCurrentAssistantDeclaration = async () => null;
+    await run();
+    expect(persist).not.toHaveBeenCalled();
+  });
+
+  it.each([sampleDeclaration, null])("replaces or clears on update (%#)", async (next) => {
+    const { run, persist } = setup(true, next);
+    await run();
+    expect(persist.mock.calls.map(([p]) => p.declaration)).toEqual([next]);
+  });
+
+  it("restores after a finalize failure", async () => {
+    const { deps, run, persist } = setup(true, null);
+    deps.finalizeInstallOp = async () => { throw new Error("finalize failed"); };
+    await expect(run()).rejects.toThrow("finalize failed");
+    expect(persist.mock.calls.map(([p]) => p.declaration)).toEqual([null, prior]);
+  });
+
+  it.each([false, true])("restores after activation fails (restore failure %s)", async (fail) => {
+    const { deps, run, persist, report } = setup(true);
+    if (fail) persist.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("restore failed"));
+    deps.activateUpdateWithRollback = async ({ restoreDurableAnchor }) => ({
+      activated: false,
+      rolledBack: true,
+      rollbackComplete: (await restoreDurableAnchor()).complete,
+    });
+    expect(await run()).toMatchObject({ rolledBack: true, rollbackComplete: !fail });
+    expect(persist.mock.calls.map(([p]) => p.declaration)).toEqual([sampleDeclaration, prior]);
+    if (fail) expect(report).toHaveBeenCalledWith(expect.objectContaining({
+      step: "assistant-declaration", scope: "post-commit-rollback", reason: "restore failed",
+    }));
   });
 });

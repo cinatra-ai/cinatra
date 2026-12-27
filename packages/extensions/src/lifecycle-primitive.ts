@@ -15,6 +15,11 @@
 import "server-only";
 
 import {
+  safeParseAssistantDeclaration,
+  type ResolvedAssistantDeclaration,
+} from "@cinatra-ai/sdk-extensions/assistant-declaration";
+
+import {
   _internalDeleteInstalledExtension as deleteRow,
   _internalInsertInstalledExtension as insertRow,
   _internalReanchorInstallRowAtomic as reanchorRow,
@@ -1131,6 +1136,40 @@ export async function recordExtensionConnectorConnectionDeclaration(
   return _internalUpdateInstalledExtensionMetadata(id, {
     connectorConnectionDeclaration: declaration === null ? null : { ...declaration },
   });
+}
+
+/**
+ * Record what an agent package declares about the assistant it is (cinatra#1927).
+ * Called at install finalize and at boot for a package built into the image. A
+ * metadata write: it creates no user, handle or audience, so it shows nobody.
+ */
+export async function recordExtensionAssistantDeclaration(
+  id: string,
+  declaration: ResolvedAssistantDeclaration | null,
+  opts: TransitionOpts,
+): Promise<InstalledExtension> {
+  const ext = await readInstalledExtensionById(id);
+  if (!ext) throw new LifecycleTransitionError("EXT_NOT_FOUND", "Unknown installed extension " + id);
+
+  let assistantDeclaration: ResolvedAssistantDeclaration | null = null;
+  if (declaration !== null) {
+    if (ext.kind !== "agent") {
+      throw new LifecycleTransitionError("INVALID_INPUT", "Only agents can declare an assistant");
+    }
+    // Rebuild the projection so callers cannot supply a different sidecar.
+    const parsed = safeParseAssistantDeclaration(
+      { formatVersion: declaration?.formatVersion, assistant: declaration?.block },
+      { packageName: ext.packageName },
+    );
+    if (!parsed.ok || !parsed.declaration) {
+      throw new LifecycleTransitionError(
+        "INVALID_INPUT",
+        opts.reason + ": " + (parsed.ok ? "missing assistant block" : parsed.error),
+      );
+    }
+    assistantDeclaration = parsed.declaration;
+  }
+  return _internalUpdateInstalledExtensionMetadata(id, { assistantDeclaration });
 }
 
 /**

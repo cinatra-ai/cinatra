@@ -72,6 +72,10 @@ const ALLOWED_FILES = [
   // recordExtensionConnectorConnectionDeclaration's re-validation and the change
   // signal that follows each write. Never a real write.
   "packages/extensions/src/__tests__/record-connector-connection-declaration.test.ts",
+  // Assistant-declaration writer test (cinatra#1927) — the same fixture class:
+  // it mocks the canonical-store writers in vi.mock fixtures to pin
+  // recordExtensionAssistantDeclaration's re-validation. Never a real write.
+  "packages/extensions/src/__tests__/record-assistant-declaration.test.ts",
   // Teardown-cleanup test — mocks the canonical-store writers (incl.
   // _internalUpdateInstalledExtensionStatus) + builds fixture rows with a
   // `status` field; references the direct-writer symbols, like the test above.

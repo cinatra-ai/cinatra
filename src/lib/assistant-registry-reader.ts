@@ -4,7 +4,7 @@
 // of assistants a given actor may SEE:
 //
 //   installed_extension(kind='agent', status ∈ {active,locked}, assistant_declaration
-//     NOT NULL)                                        -- the installed assistants
+//     NOT NULL)                                        -- candidate installs
 //   ⋈ agent_templates(package_name, agent_kind='assistant')   -- the projected config + 1:1 principal link
 //   ⋈ assistant_handles(assistant_user_id)                    -- the mention handle (principal)
 //   ⋈ assistant_tag_alias(package_name)                       -- the flat-token aliases (0..n)
@@ -80,7 +80,7 @@ const RECOGNIZED_DECLARATION_FORMAT_VERSION = 1;
 
 /**
  * Project the delivery channel from a persisted `assistant_declaration` jsonb
- * value. The install-time parser validates + stamps the envelope
+ * value. Boot and install stamp the SDK-validated envelope
  * (`{ formatVersion, block, assistantConfig }`, fail-closed), so an installed row
  * carries a well-formed, versioned declaration. This reader is FAIL-SAFE and
  * DEFENSIVE for the hot read path: it honors an EXTERNAL delivery kind

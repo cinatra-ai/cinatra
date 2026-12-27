@@ -11,7 +11,7 @@
 // WIRING (read + prefix + fail-closed passthrough), not the schema (the gate's
 // own agreement matrix pins that against the authoritative zod parser).
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
-import { validateAgentAssistantDeclaration } from "../generate-extension-manifest.mjs";
+import { emitAssistantDeclarations, validateAgentAssistantDeclaration } from "../generate-extension-manifest.mjs";
 import { mkdirSync, writeFileSync, rmSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -32,6 +32,19 @@ const VALID_BLOCK = {
   launch: { kind: "local" },
   delivery: { kind: "host-runtime" },
 };
+
+// red-first-expect: emitAssistantDeclarations) is not a function
+it("emits only raw agent configs with an assistant block", () => {
+  const packageName = "@example-vendor/sample-assistant";
+  const assistantConfigRaw = { formatVersion: 1, assistant: VALID_BLOCK };
+  const body = emitAssistantDeclarations([
+    { kind: "agent", packageName, assistantConfigRaw },
+    { kind: "agent", packageName: "@example-vendor/plain", assistantConfigRaw: { formatVersion: 1 } },
+    { kind: "agent", packageName: "@example-vendor/absent", assistantConfigRaw: null },
+    { kind: "skill", packageName: "@example-vendor/skill", assistantConfigRaw },
+  ]);
+  expect(body).toBe(`  ${JSON.stringify(packageName)}: ${JSON.stringify(assistantConfigRaw)},\n`);
+});
 
 /** Write a `cinatra/config.json` into a fresh per-case relative dir; return the rel dir. */
 function fixture(slug, config) {

@@ -19,11 +19,14 @@
 // through this factory fails here rather than in a real install.
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
+import { samplePackage, sampleDeclaration } from "./sample-assistant-fixture";
+
 const BUNDLED_ROW_ID = "iext_bundled_anchor";
 const MARKETPLACE_ROW_ID = "iext_marketplace_override";
 const PKG = "@acme/two-version-connector";
 
 let rows: Array<Record<string, unknown>>;
+const recordExtensionAssistantDeclaration = vi.fn();
 const sourceSwitchExtension = vi.fn(async (..._args: unknown[]) => {});
 const recordExtensionDependencies = vi.fn(async (..._args: unknown[]) => {});
 const recordExtensionAccessDeclaration = vi.fn(async (..._args: unknown[]) => {});
@@ -33,6 +36,7 @@ vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
   readInstalledExtensionById: async (id: string) => rows.find((r) => r.id === id) ?? null,
 }));
 vi.mock("@cinatra-ai/extensions/lifecycle-primitive", () => ({
+  recordExtensionAssistantDeclaration,
   sourceSwitchExtension: (...args: unknown[]) => sourceSwitchExtension(...args),
   recordExtensionDependencies: (...args: unknown[]) => recordExtensionDependencies(...args),
   recordExtensionAccessDeclaration: (...args: unknown[]) =>
@@ -92,6 +96,16 @@ beforeEach(() => {
 });
 
 describe("the canonical-row writers resolve through source precedence", () => {
+  // red-first-expect: readCurrentAssistantDeclaration is not a function
+  it("captures and clears the declaration on the same marketplace agent row", async () => {
+    const agent = { packageName: samplePackage, kind: "agent" };
+    rows = [bundledAnchor(agent), marketplaceOverride({ ...agent, assistantDeclaration: sampleDeclaration })];
+    const canonical = deps();
+    expect(await canonical.readCurrentAssistantDeclaration!(samplePackage, null)).toEqual(sampleDeclaration);
+    await canonical.persistAssistantDeclaration!({ packageName: samplePackage, orgId: null, declaration: null });
+    expect(recordExtensionAssistantDeclaration).toHaveBeenCalledWith(MARKETPLACE_ROW_ID, null, expect.anything());
+  });
+
   it("recordProvenance targets the marketplace row, not the bundled anchor", async () => {
     rows = [bundledAnchor(), marketplaceOverride()];
     await deps().recordProvenance(provenanceInput);

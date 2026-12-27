@@ -413,9 +413,7 @@ export type InstallPipelineDeps = {
   // The access-declaration vertical slice (cinatra#951) lives in
   // connector-access-config-host.ts: readAccessDeclaration /
   // persistAccessDeclaration / readCurrentAccessDeclaration.
-  // The assistant-declaration install-gate slice (cinatra#1874 W1) lives in
-  // assistant-declaration-host.ts: readAssistantInstallSignals (pre-finalize
-  // XOR + platform-scope gate).
+  // assistant-declaration-host.ts defines the gate, capture and persistence hooks.
 } & ConnectorAccessDeclarationInstallDeps & AssistantDeclarationInstallDeps & SkillPackagingInstallDeps & OwnershipGrantInstallHooks & WidgetAuthTokenKeysInstallDeps & ConnectorConnectionDeclarationInstallDeps;
 
 /**
@@ -427,7 +425,7 @@ export type InstallDurableRestoreFailureEvent = {
   packageName: string;
   orgId: string | null;
   /** Which durable axis failed to restore. */
-  step: "provenance" | "grant" | "ownership-grant" | "dependencies" | "journal" | "access-declaration" | "widget-auth-token-keys" | "connection-declaration";
+  step: "provenance" | "grant" | "ownership-grant" | "dependencies" | "journal" | "access-declaration" | "widget-auth-token-keys" | "connection-declaration" | "assistant-declaration";
   /** Which unwind path raised it. */
   scope: "pre-finalize" | "post-commit-rollback";
   reason: string;

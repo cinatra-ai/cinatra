@@ -22,7 +22,7 @@ import {
   persistAccessDeclarationAtFinalize,
   restorePriorAccessDeclaration,
 } from "@/lib/connector-access-config-host";
-import { captureConnectorConnectionDeclaration, persistWidgetAuthTokenKeysAtFinalize, restorePriorWidgetAuthTokenKeys } from "@/lib/extension-install-canonical-row-deps";
+import { captureInstallDeclarations, persistWidgetAuthTokenKeysAtFinalize, restorePriorWidgetAuthTokenKeys } from "@/lib/extension-install-canonical-row-deps";
 import {
   enforceAssistantInstallGateInertly,
 } from "@/lib/assistant-declaration-host";
@@ -648,22 +648,8 @@ async function runInstallPipelineCore(
     priorOp?.phase === "finalized" && priorOp.digest === mat.digest,
   );
 
-  // ASSISTANT PRE-FINALIZE GATE (cinatra#1874 W1) — same EARLY placement +
-  // inertness/GC contract as the access read above. Reads the assistant install
-  // signals from the materialized (SRI-verified) shared config.json through the
-  // shared parser (agent-kind only; a malformed `assistant` block throws), then
-  // enforces the two pre-journal invariants BEFORE `beginInstallOp`:
-  //   - XOR (AC#2): an `assistant` block + connector-executor content (`access`
-  //     block / compilable OAS) are mutually exclusive;
-  //   - PLATFORM-SCOPE (AC#1): an assistant installs only at platform scope
-  //     (orgId === null) — an org/team/project target is refused with a
-  //     directing error.
-  // A non-assistant package is a no-op. A refusal here is fully inert (the just-
-  // materialized dir is GC'd; nothing durable has mutated). The read + gate + GC
-  // contract lives in assistant-declaration-host.ts (`enforceAssistantInstallGateInertly`);
-  // `isLiveDigest` is a thunk so it is evaluated at the SAME points the inlined
-  // gate evaluated it (reader, then constraint-catch).
-  await enforceAssistantInstallGateInertly(deps, {
+  // Check scope and executor exclusivity before journaling. Keep the verified value for finalize.
+  const assistantDeclaration = await enforceAssistantInstallGateInertly(deps, {
     storeDir: mat.storeDir,
     orgId: input.orgId,
     packageName: input.packageName,
@@ -988,7 +974,12 @@ async function runInstallPipelineCore(
   const priorWidgetAuthTokenKeys = isUpdate
     ? (await deps.readCurrentWidgetAuthTokenKeys?.(input.packageName, input.orgId)) ?? null
     : null;
-  const connectionDeclaration = await captureConnectorConnectionDeclaration(deps, { packageName: input.packageName, orgId: input.orgId, storeDir: mat.storeDir, isUpdate }); // (g) cinatra#5317: the declared connection fields + their prior, restored on BOTH unwind paths
+  const declarations = await captureInstallDeclarations(deps, {
+    packageName: input.packageName,
+    orgId: input.orgId,
+    storeDir: mat.storeDir,
+    isUpdate,
+  }, assistantDeclaration);
 
   let grantStatus: "approved" | "pending" = "pending";
   try {
@@ -1139,7 +1130,7 @@ async function runInstallPipelineCore(
       orgId: input.orgId,
       tokenKeys: declaredTokenKeys,
     });
-    await connectionDeclaration.persist(); // the declared connection fields (cinatra#5317), same finalize seam
+    await declarations.persist();
 
     // FORWARD INSTALL GATE (#180 item 5) — FRESH installs only: with the
     // candidate's edges persisted, refuse to finalize when an
@@ -1323,7 +1314,9 @@ async function runInstallPipelineCore(
             reason,
           }),
       );
-      await connectionDeclaration.restore((reason) => emitDurableRestoreFailure(deps, { packageName: input.packageName, orgId: input.orgId, step: "connection-declaration", scope: "pre-finalize", reason }));
+      await declarations.restore((step, reason) => emitDurableRestoreFailure(deps, {
+        packageName: input.packageName, orgId: input.orgId, step, scope: "pre-finalize", reason,
+      }));
     }
     throw err;
   }
@@ -1498,7 +1491,7 @@ async function runInstallPipelineCore(
         { packageName: input.packageName, orgId: input.orgId, accessDeclaration, isUpdate, prior: priorAccessDeclaration },
         (reason) => recordFailure("access-declaration", reason),
       );
-      await connectionDeclaration.restore((reason) => recordFailure("connection-declaration", reason));
+      await declarations.restore(recordFailure);
       return failedSteps.length === 0
         ? { complete: true }
         : { complete: false, reason: `failed restore steps: ${failedSteps.join(", ")}` };

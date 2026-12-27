@@ -1,5 +1,6 @@
 // Canonical extension manifest types.
 //
+import type { ResolvedAssistantDeclaration } from "@cinatra-ai/sdk-extensions/assistant-declaration";
 import type { ExtensionKind as DependencyEdgeKind } from "@cinatra-ai/sdk-extensions/dependencies";
 //
 // The single source of truth for "what extension is installed and from where".
@@ -523,6 +524,8 @@ export type InstalledExtension = {
    * and for rows written before the column. OPTIONAL on the type (additive).
    */
   connectorConnectionDeclaration?: Record<string, unknown> | null;
+  /** What an agent package declares about the assistant it is; `null` = it declares none. */
+  assistantDeclaration?: ResolvedAssistantDeclaration | null;
   createdAt: Date;
   updatedAt: Date;
 };

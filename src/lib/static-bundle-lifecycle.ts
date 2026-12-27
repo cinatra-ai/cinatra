@@ -170,6 +170,7 @@ export type StaticBundleLifecycleResult = {
    * and the record keeps its previous value.
    */
   connectionDeclarationFailed: string[];
+  assistantDeclarationFailed: string[];
   /**
    * Bundled AGENT packages for which the chat-resolvable `agent_templates` row
    * was created at boot (dev-fleet images only; empty on every required-fleet
@@ -204,6 +205,7 @@ export async function ensureStaticBundleLifecycleAnchors(): Promise<StaticBundle
     refreshFailed: [],
     accessDeclarationFailed: [],
     connectionDeclarationFailed: [],
+    assistantDeclarationFailed: [],
     seededAgentTemplates: [],
     agentTemplateFailed: [],
   };
@@ -319,6 +321,31 @@ export async function ensureStaticBundleLifecycleAnchors(): Promise<StaticBundle
     }
   };
 
+  const ensureAssistantDeclarationStamped = async (
+    rec: (typeof STATIC_EXTENSION_RECORDS)[number],
+    rowId: string,
+    current: InstalledExtension["assistantDeclaration"],
+  ): Promise<void> => {
+    if (rec.kind !== "agent") return;
+    try {
+      const { packageName } = rec;
+      const { GENERATED_ASSISTANT_DECLARATIONS: generated } = await import("@/lib/generated/extensions.server");
+      const { parseAssistantDeclaration } = await import("@cinatra-ai/sdk-extensions/assistant-declaration");
+      const declared = Object.hasOwn(generated, packageName)
+        ? parseAssistantDeclaration(generated[packageName], { packageName })
+        : null;
+      if (sameJsonValue(current ?? null, declared)) return;
+      const { recordExtensionAssistantDeclaration } = await import("@cinatra-ai/extensions/lifecycle-primitive");
+      await recordExtensionAssistantDeclaration(rowId, declared, {
+        actor: { source: "static-bundle-lifecycle" },
+        reason: "assistant declaration at boot",
+      });
+    } catch (err) {
+      result.assistantDeclarationFailed.push(rec.packageName);
+      console.error(`[static-bundle-lifecycle] failed to stamp assistant declaration for ${rec.packageName}`, err);
+    }
+  };
+
   // Base seed set: bundled serverEntry packages + bundled required-in-prod
   // packages (unchanged from PR #204) + EVERY bundled connector (cinatra#5317,
   // step 1: core learns of a connector only from its install record, so each
@@ -400,6 +427,7 @@ export async function ensureStaticBundleLifecycleAnchors(): Promise<StaticBundle
         // (drift-gated write — see ensureDeclarationCached).
         await ensureDeclarationCached(rec, anchored.id, anchored.accessDeclaration);
         await ensureConnectionDeclarationStamped(rec, anchored.id, anchored.connectorConnectionDeclaration);
+        await ensureAssistantDeclarationStamped(rec, anchored.id, anchored.assistantDeclaration);
         const versionDrift = src.version !== version;
         const digestDrift = digest !== undefined && src.digest !== digest;
         if (!versionDrift && !digestDrift) continue;
@@ -450,7 +478,10 @@ export async function ensureStaticBundleLifecycleAnchors(): Promise<StaticBundle
         await ensureDeclarationCached(rec, platformRow.id, platformRow.accessDeclaration);
         await ensureConnectionDeclarationStamped(rec, platformRow.id, platformRow.connectorConnectionDeclaration);
         const live = platformRow.status === "active" || platformRow.status === "locked";
-        if (live) liveAnchored.add(rec.packageName);
+        if (live) {
+          liveAnchored.add(rec.packageName);
+          await ensureAssistantDeclarationStamped(rec, platformRow.id, platformRow.assistantDeclaration);
+        }
         (live ? result.seededLive : result.seededArchived).push(rec.packageName);
         continue;
       }
@@ -494,7 +525,10 @@ export async function ensureStaticBundleLifecycleAnchors(): Promise<StaticBundle
       );
       await ensureDeclarationCached(rec, seededId, null);
       await ensureConnectionDeclarationStamped(rec, seededId, null);
-      if (!legacyRetired) liveAnchored.add(rec.packageName);
+      if (!legacyRetired) {
+        liveAnchored.add(rec.packageName);
+        await ensureAssistantDeclarationStamped(rec, seededId, null);
+      }
       (legacyRetired ? result.seededArchived : result.seededLive).push(rec.packageName);
     } catch (err) {
       // Concurrent boot may have anchored the package between our read and
@@ -509,6 +543,7 @@ export async function ensureStaticBundleLifecycleAnchors(): Promise<StaticBundle
           // an archived tombstone still establishes nothing.
           if (recovered.status === "active" || recovered.status === "locked") {
             liveAnchored.add(rec.packageName);
+            await ensureAssistantDeclarationStamped(rec, recovered.id, recovered.assistantDeclaration);
           }
           continue;
         }

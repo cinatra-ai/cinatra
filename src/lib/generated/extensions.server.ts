@@ -302,6 +302,9 @@ export const GENERATED_CONNECTOR_CONNECTION_DECLARATIONS: Record<string, Record<
   "@cinatra-ai/youtube-connector": {"mcpPrimitivePrefixes":["youtube_"],"connectionKeys":["youtube"]},
 };
 
+export const GENERATED_ASSISTANT_DECLARATIONS: Record<string, Record<string, unknown>> = {
+};
+
 // Every loader-map entry below carries the generator-owned presence
 // classification: resolution "required" (cinatra.systemExtensions member —
 // unguarded import, absence fails loudly) | "guardedOptional" (loader

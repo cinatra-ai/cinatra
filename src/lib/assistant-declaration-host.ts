@@ -26,7 +26,7 @@ import "server-only";
 // Both gates run in the pipeline's inert window with the same GC-on-refuse
 // contract as `readAccessDeclarationInertly`. The resolved declaration STAMPS
 // onto `installed_extension.assistant_declaration` at the LATE finalize seam
-// (a separate slice); this module owns only the read + the pre-journal gate.
+// using the value returned by this gate.
 // ---------------------------------------------------------------------------
 
 import {
@@ -86,6 +86,15 @@ export type AssistantDeclarationInstallDeps = {
    * (`readAssistantInstallSignalsFromStore`).
    */
   readAssistantInstallSignals?: (storeDir: string) => Promise<AssistantInstallSignals>;
+  persistAssistantDeclaration?: (input: {
+    packageName: string;
+    orgId: string | null;
+    declaration: ResolvedAssistantDeclaration | null;
+  }) => Promise<void>;
+  readCurrentAssistantDeclaration?: (
+    packageName: string,
+    orgId: string | null,
+  ) => Promise<ResolvedAssistantDeclaration | null>;
 };
 
 type AssistantSignalsReadDeps = AssistantDeclarationInstallDeps & {
@@ -181,15 +190,16 @@ export async function enforceAssistantInstallGateInertly(
     packageName: string;
     isLiveDigest: () => boolean;
   },
-): Promise<void> {
+): Promise<ResolvedAssistantDeclaration | null> {
   const signals = await readAssistantInstallSignalsInertly(deps, input.storeDir, input.isLiveDigest());
-  if (signals.declaration === null) return; // not an assistant — no gate.
+  if (signals.declaration === null) return null; // not an assistant — no gate.
   try {
     assertAssistantInstallConstraints({
       signals,
       orgId: input.orgId,
       packageName: input.packageName,
     });
+    return signals.declaration;
   } catch (err) {
     // A constraint refusal is a pre-journal throw; GC the just-materialized dir
     // (unless it IS the live install's dir) so the refusal leaves nothing behind

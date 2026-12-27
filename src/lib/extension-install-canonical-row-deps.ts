@@ -21,6 +21,7 @@ import "server-only";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 
+import type { ResolvedAssistantDeclaration } from "@/lib/assistant-declaration-host";
 import type { InstallPipelineDeps } from "@/lib/extension-install-pipeline";
 import { connectorConnectionDeclarationOf } from "../../scripts/extensions/lib/connector-connection-fields.mjs";
 
@@ -68,6 +69,8 @@ type CanonicalRowInstallDeps = Pick<
   | "readCurrentWidgetAuthTokenKeys"
   | "persistConnectorConnectionDeclaration"
   | "readCurrentConnectorConnectionDeclaration"
+  | "persistAssistantDeclaration"
+  | "readCurrentAssistantDeclaration"
 >;
 
 /**
@@ -286,6 +289,19 @@ export function makeCanonicalRowInstallDeps(opts: {
       const target = await resolveTarget(packageName, orgId);
       return target?.widgetAuthTokenKeys ?? null;
     },
+    readCurrentAssistantDeclaration: async (packageName, orgId) => {
+      const target = await resolveTarget(packageName, orgId);
+      return target?.assistantDeclaration ?? null;
+    },
+    persistAssistantDeclaration: async ({ packageName, orgId, declaration }) => {
+      const target = await resolveTarget(packageName, orgId);
+      if (!target) throw new Error(`Expected one active install for ${packageName} in ${orgId ?? "global"}`);
+      const { recordExtensionAssistantDeclaration } = await import("@cinatra-ai/extensions/lifecycle-primitive");
+      await recordExtensionAssistantDeclaration(target.id, declaration, {
+        actor: { source: "runtime-installer" },
+        reason: "assistant declaration at install",
+      });
+    },
     // THE DECLARED CONNECTION FIELDS at the finalize seam (cinatra#5317, step 1):
     // the connector's own declaration lands on the SAME single (package, org) row
     // the provenance write resolved; captured first and restored by both unwind
@@ -464,6 +480,38 @@ export async function captureConnectorConnectionDeclaration(
         });
       } catch (err) {
         onFailure(err instanceof Error ? err.message : String(err));
+      }
+    },
+  };
+}
+
+/** Keep each declaration's rollback independent so a failed restore cannot skip the other. */
+export async function captureInstallDeclarations(
+  deps: InstallPipelineDeps,
+  input: { packageName: string; orgId: string | null; storeDir: string; isUpdate: boolean },
+  declaration: ResolvedAssistantDeclaration | null,
+) {
+  const connection = await captureConnectorConnectionDeclaration(deps, input);
+  const { packageName, orgId, isUpdate } = input;
+  const persist = deps.persistAssistantDeclaration;
+  const prior = isUpdate && persist
+    ? (await deps.readCurrentAssistantDeclaration?.(packageName, orgId)) ?? null
+    : null;
+  let written = false;
+  return {
+    async persist() {
+      await connection.persist();
+      if (!persist || (declaration === null && prior === null)) return;
+      await persist({ packageName, orgId, declaration });
+      written = true;
+    },
+    async restore(report: (step: "connection-declaration" | "assistant-declaration", reason: string) => void) {
+      await connection.restore((reason) => report("connection-declaration", reason));
+      if (!written || !isUpdate || !persist) return;
+      try {
+        await persist({ packageName, orgId, declaration: prior });
+      } catch (err) {
+        report("assistant-declaration", err instanceof Error ? err.message : String(err));
       }
     },
   };

@@ -14,10 +14,7 @@
 // THROWS (never silently "no assistant"), so a torn on-disk package can never be
 // adopted with a half-understood declaration.
 //
-// The live boot / adoption caller (the agent-adoption saga that upserts
-// `agent_templates.assistant_config` + mints the principal) is the item-2
-// install-choreography consumer; this validation seam is landed + unit-tested
-// ahead of it, the same way the connector parse helpers preceded their callers.
+// Boot and install persist the declaration independently of agent adoption.
 
 import {
   parseAssistantDeclaration,

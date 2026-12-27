@@ -20,6 +20,7 @@
  */
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
 import { randomUUID } from "node:crypto";
+import { samplePackage, sampleDeclaration } from "../sample-assistant-fixture";
 import { Client } from "pg";
 import { assistantHandleSchemaQueries } from "@/lib/assistant-thread-schema";
 import { assistantRegistrySchemaQueries, assistantPauseSchemaQueries, BUILTIN_ASSISTANT_ALIAS } from "@/lib/assistant-registry-schema";
@@ -239,6 +240,16 @@ maybe("AC#5 — registry reader audience filter (live)", () => {
     const t = await admin.query(`SELECT 1 FROM "${schema}".agent_templates WHERE assistant_user_id=$1`, [principal]);
     expect(h.rowCount).toBe(1);
     expect(t.rowCount).toBe(1);
+  });
+
+  it("keeps a declared install invisible without an adopted principal or audience", async () => {
+    await admin.query(
+      `INSERT INTO "${schema}".installed_extension (id, package_name, kind, assistant_declaration)
+       VALUES ($1, $2, 'agent', $3)`,
+      [randomUUID(), samplePackage, JSON.stringify(sampleDeclaration)],
+    );
+    const entries = await reader.readAssistantRegistryForActor(ctx());
+    expect(entries.map((entry) => entry.packageName)).not.toContain(samplePackage);
   });
 
   it("an active install with a NULL declaration is not an assistant entry", async () => {

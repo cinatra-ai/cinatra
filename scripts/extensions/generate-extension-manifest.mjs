@@ -184,6 +184,13 @@ export function emitConnectorConnectionDeclarations(records) {
     .join("");
 }
 
+export function emitAssistantDeclarations(records) {
+  return records
+    .filter((r) => r.kind === "agent" && hasAssistantBlock(r.assistantConfigRaw))
+    .map((r) => `  ${JSON.stringify(r.packageName)}: ${JSON.stringify(r.assistantConfigRaw)},\n`)
+    .join("");
+}
+
 // The server-only dependencies a connector asks the host to keep external in
 // its Next server build (cinatra#5318): `cinatra.serverExternalPackages`, a list
 // of package names, each one a runtime dependency of the declaring connector
@@ -294,14 +301,8 @@ export function resolveVendor(cin) {
 }
 
 /**
- * Read a connector's RAW `cinatra/config.json` (cinatra#951) — parsed JSON
- * pass-through carried on the record as `accessConfig`; the HOST resolves +
- * validates it fail-closed through `@cinatra-ai/sdk-extensions/access-config`
- * at registration (static-bundle lifecycle) — the generator does not own the
- * schema. Absent file -> null (the host applies the absence rule). MALFORMED
- * JSON fails the generator loudly: a broken declaration would fail-closed at
- * every registration/install anyway, so the build is the earliest honest
- * failure point. Non-connector kinds never call this.
+ * Read the shared connector or agent config. Missing files are allowed,
+ * but a broken file must fail the build.
  */
 export function readConnectorAccessConfigRaw(dir) {
   const abs = join(REPO_ROOT, dir, "cinatra", "config.json");
@@ -337,7 +338,10 @@ export function readConnectorAccessConfigRaw(dir) {
  * @returns {string[]}
  */
 export function validateAgentAssistantDeclaration(dir, packageName) {
-  const parsed = readConnectorAccessConfigRaw(dir);
+  return assistantDeclarationProblems(readConnectorAccessConfigRaw(dir), packageName);
+}
+
+function assistantDeclarationProblems(parsed, packageName) {
   if (parsed === null || !hasAssistantBlock(parsed)) return [];
   return validateAssistantConfig(parsed, packageName).map(
     (e) => `${packageName} cinatra/config.json assistant block — ${e}`,
@@ -1485,6 +1489,7 @@ export async function buildManifest() {
       // above — emitted as their own core-side map
       // (GENERATED_CONNECTOR_CONNECTION_DECLARATIONS), never on the SDK record type.
       connectorConnectionDeclaration,
+      assistantConfigRaw: x.kind === "agent" ? readConnectorAccessConfigRaw(x.dir) : null,
       // The declared server externals (cinatra#5318), judged above — emitted as
       // src/lib/generated/server-external-packages.json, never on the SDK record type.
       serverExternalPackages: serverExternals.packages,
@@ -2061,7 +2066,7 @@ export async function buildManifest() {
     // mirror of the shared parser (AC#6, defense-in-depth alongside the audit
     // gate). A block-less / config-less agent contributes nothing.
     if (cin.kind === "agent") {
-      bindingErrors.push(...validateAgentAssistantDeclaration(r.sourceDir, r.packageName));
+      bindingErrors.push(...assistantDeclarationProblems(r.assistantConfigRaw, r.packageName));
     }
     // Self-describing logo gate (cinatra#1482, follow-up to #1325): an extension
     // that DECLARES `cinatra.logo` must resolve to a safe, in-package SVG. Not
@@ -2382,6 +2387,8 @@ function emitServer(records, connectorEntryModules, connectorMcpModules, connect
     `// src/lib/connector-connection-declaration.ts.\n` +
     `export const GENERATED_CONNECTOR_CONNECTION_DECLARATIONS: Record<string, Record<string, unknown>> = {\n` +
     `${emitConnectorConnectionDeclarations(records)}};\n\n` +
+    `export const GENERATED_ASSISTANT_DECLARATIONS: Record<string, Record<string, unknown>> = {\n` +
+    `${emitAssistantDeclarations(records)}};\n\n` +
     `// Every loader-map entry below carries the generator-owned presence\n` +
     `// classification: resolution "required" (cinatra.systemExtensions member —\n` +
     `// unguarded import, absence fails loudly) | "guardedOptional" (loader\n` +
