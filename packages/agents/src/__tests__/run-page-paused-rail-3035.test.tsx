@@ -33,7 +33,7 @@
  */
 import React from "react";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 
 import { ARTIFACT_REVIEW_REDIRECT_RENDERER_ID } from "../agent-builder-ids";
 import { ensureDefaultFieldRenderersRegistered, registerFieldRendererBindings } from "../register-default-renderers";
@@ -43,6 +43,7 @@ import {
 } from "../run-step-rail-extra-entry";
 import { buildRunStepRail } from "../run-step-rail";
 import { RunStepRailPanel } from "../run-step-rail-panel";
+import { canResumeStoppedOrchestratorAction, resumeStoppedOrchestratorAction } from "../orchestrator-actions";
 import { OrchestratorStepperPanel } from "../orchestrator-stepper-panel";
 
 // --- Test doubles (the panel harness gate-card-alone-in-the-run-frame uses) ----
@@ -82,6 +83,7 @@ vi.mock("next/navigation", () => ({
 
 vi.mock("../orchestrator-actions", () => ({
   cancelOrchestratorAction: vi.fn(async () => ({ ok: true })),
+  canResumeStoppedOrchestratorAction: vi.fn(async () => true),
   resumeStoppedOrchestratorAction: vi.fn(async () => ({ ok: true })),
 }));
 
@@ -571,4 +573,51 @@ describe("the paused step's own rail entry opens its card in the run detail (dep
     fireEvent.click(voiceTrigger);
     expect(select).toHaveBeenCalledWith("detail");
   });
+});
+
+it("7462 shows Resume on a fresh stopped flow mount without a thread", async () => {
+  const view = render(<OrchestratorStepperPanel {...panelProps({ initialStatus: "stopped", lgThreadId: null })} />);
+  await waitFor(() => expect(view.queryByRole("button", { name: "Resume" })).toBeTruthy());
+  expect(view.container.textContent).toContain("You stopped this run during review.");
+  expect(canResumeStoppedOrchestratorAction).toHaveBeenCalledWith("run-3035");
+});
+
+it.each([true, false])("7462 a live Pause uses the stopped read (allowed=%s)", async allowed => {
+  vi.mocked(canResumeStoppedOrchestratorAction).mockResolvedValueOnce(allowed);
+  const panel = (initialStatus: string) => (
+    <OrchestratorStepperPanel {...panelProps({ initialStatus, lgThreadId: "legacy" })} />
+  );
+  const view = render(panel("running"));
+  fireEvent.click(await view.findByRole("button", { name: "Pause" }));
+  await waitFor(() => expect(view.queryByRole("button", { name: "Pause" })).toBeNull());
+  await waitFor(() => expect(canResumeStoppedOrchestratorAction).toHaveBeenCalledWith("run-3035"));
+  // The stop frame has not arrived yet; the server's answer is enough.
+  if (allowed) await view.findByRole("button", { name: "Resume" });
+  else expect(view.queryByRole("button", { name: "Resume" })).toBeNull();
+  view.rerender(panel("stopped"));
+  expect(canResumeStoppedOrchestratorAction).toHaveBeenCalledTimes(1);
+  if (allowed) {
+    const button = await view.findByRole("button", { name: "Resume" });
+    expect(view.container.textContent).toContain("Agent paused at current step.");
+    fireEvent.click(button);
+    await waitFor(() => expect(resumeStoppedOrchestratorAction).toHaveBeenCalledWith("run-3035"));
+  } else {
+    expect(view.queryByRole("button", { name: "Resume" })).toBeNull();
+    expect(view.container.textContent).toContain("You stopped this run mid-execution.");
+  }
+});
+
+// red-first-pin: 7462 ignores a stopped read that resolves after the question reopens
+it("7462 ignores a stopped read that resolves after the question reopens", async () => {
+  const read = Promise.withResolvers<boolean>();
+  vi.mocked(canResumeStoppedOrchestratorAction).mockReturnValueOnce(read.promise);
+  const view = render(<OrchestratorStepperPanel {...panelProps({ initialStatus: "stopped" })} />);
+  expect(view.queryByRole("button", { name: "Resume" })).toBeNull();
+
+  view.rerender(<OrchestratorStepperPanel {...panelProps({ initialStatus: "pending_approval" })} />);
+  await act(async () => {
+    read.resolve(true);
+    await read.promise;
+  });
+  expect(view.queryByRole("button", { name: "Resume" })).toBeNull();
 });

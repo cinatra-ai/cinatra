@@ -68,6 +68,7 @@ vi.mock("next/navigation", () => ({
 
 vi.mock("../orchestrator-actions", () => ({
   cancelOrchestratorAction: vi.fn(async () => ({ ok: true })),
+  canResumeStoppedOrchestratorAction: vi.fn(async () => false),
   resumeStoppedOrchestratorAction: vi.fn(async () => ({ ok: true })),
 }));
 
@@ -129,7 +130,7 @@ vi.mock("../review-gate-card", () => ({
 }));
 
 import { toast } from "@/lib/cinatra-toast";
-import { resumeStoppedOrchestratorAction } from "../orchestrator-actions";
+import { canResumeStoppedOrchestratorAction, resumeStoppedOrchestratorAction } from "../orchestrator-actions";
 import { CHOICE_STOP_RESUME_REFUSAL, DECISION_STOP_RESUME_REFUSAL } from "../hitl-gate-submit";
 import { RunCompletionCard } from "../run-completion-affordances";
 import { OrchestratorStepperPanel, type OrchestratorStepperPanelProps } from "../orchestrator-stepper-panel";
@@ -326,6 +327,8 @@ describe.each(["stopped card", "inline pause"])("resume from the %s", (surface) 
     ["a step that waited for a pick", CHOICE_STOP_RESUME_REFUSAL, CHOICE_STOP_RESUME_REFUSAL],
     ["another error", "other error", "Could not resume this run. Try again or start fresh."],
   ])("shows the expected toast for %s", async (_stop, error, message) => {
+    // The run changes between the page's read and the press.
+    vi.mocked(canResumeStoppedOrchestratorAction).mockResolvedValueOnce(true);
     vi.mocked(resumeStoppedOrchestratorAction).mockResolvedValueOnce({ ok: false, error });
     const props = stepperProps({
       initialStatus: surface === "inline pause" ? "running" : "stopped",

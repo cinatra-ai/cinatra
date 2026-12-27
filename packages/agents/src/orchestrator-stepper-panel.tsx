@@ -77,6 +77,7 @@ import { useRunWindowConversation } from "./use-run-window-conversation";
 import { useAgUiRunStream } from "./use-ag-ui-run-stream";
 import {
   cancelOrchestratorAction,
+  canResumeStoppedOrchestratorAction,
   resumeStoppedOrchestratorAction,
 } from "./orchestrator-actions";
 import { startDevChildPreviewRun, buildSubmissionMapByStepIndex, type SubmissionMapEntry, type SubmissionMapEntries } from "./run-actions";
@@ -357,6 +358,7 @@ function SpinnerCard({
   onPause,
   onResume,
   isPaused,
+  canResume,
   isPausing,
   isResuming,
   status,
@@ -367,6 +369,7 @@ function SpinnerCard({
   onPause: () => void;
   onResume: () => void;
   isPaused: boolean;
+  canResume: boolean;
   isPausing: boolean;
   isResuming: boolean;
   status: string;
@@ -418,11 +421,11 @@ function SpinnerCard({
             >
               {isPausing ? "Pausing…" : "Pause"}
             </Button>
-          ) : (
+          ) : canResume ? (
             <Button size="sm" onClick={onResume}>
               Resume
             </Button>
-          )}
+          ) : null}
         </div>
       </CardContent>
     </Card>
@@ -1891,18 +1894,17 @@ function resumeErrorMessage(error: string): string {
 function CancelledCard({
   runId,
   agentId,
-  lgThreadId,
+  canResume,
   launchBase,
 }: {
   runId: string;
   agentId: string;
-  lgThreadId: string | null;
+  canResume: boolean;
   launchBase?: string | null;
 }) {
   const router = useRouter();
   const [isPending, startTransition] = useTransition();
 
-  const canResume = lgThreadId !== null;
   const description = canResume
     ? "You stopped this run during review. You can resume from the last checkpoint or start fresh."
     : "You stopped this run mid-execution. Start a fresh run to continue.";
@@ -2409,7 +2411,6 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
     inputParams,
     stepperSteps,
     agentId,
-    lgThreadId,
     templateId,
     templateName = "",
     embedMode = false,
@@ -2996,6 +2997,22 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
   // isPaused is local — survives only the current session; page refresh
   // shows CancelledCard for a stopped run regardless. Acceptable for v1.
   const [isPaused, setIsPaused] = useState(false);
+  // One read for both stopped cards. A finished Pause counts as the stop, so a
+  // late stop frame does not hold Resume back.
+  const isStopped = isPaused || status === "stopped";
+  const [resumableRun, setResumableRun] = useState<string | null>(null);
+  useEffect(() => {
+    if (!isStopped) return;
+    let active = true;
+    void canResumeStoppedOrchestratorAction(runId).then(allowed => {
+      if (active && allowed) setResumableRun(runId);
+    }).catch(() => undefined);
+    return () => {
+      active = false;
+      setResumableRun(null);
+    };
+  }, [runId, isStopped]);
+  const canResume = isStopped && resumableRun === runId;
 
   // When the user paused mid-run, cap the stepper's active step at the last
   // step actually reached so unexecuted steps don't render as completed.
@@ -3006,7 +3023,7 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
 
   // Reset isPaused when the run transitions back to running (after resume).
   useEffect(() => {
-    if (status === "running") setIsPaused(false);
+    if (status === "running" || status === "pending_approval") setIsPaused(false);
   }, [status]);
 
   const [isPausing, startPause] = useTransition();
@@ -3388,7 +3405,7 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
     );
   } else if (status === "failed") {
     stageCard = <FailedCard agentId={agentId} errorMessage={runError} launchBase={launchBase} />;
-  } else if (isPaused && status === "stopped") {
+  } else if (isPaused && canResume) {
     // User explicitly paused — show SpinnerCard in paused state so they can resume inline.
     stageCard = (
       <SpinnerCard
@@ -3398,6 +3415,7 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
         onPause={handlePause}
         onResume={handleResume}
         isPaused={true}
+        canResume={canResume}
         isPausing={isPausing}
         isResuming={isResuming}
         status={status}
@@ -3405,7 +3423,7 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
     );
   } else if (status === "stopped") {
     stageCard = (
-      <CancelledCard runId={runId} agentId={agentId} lgThreadId={lgThreadId} launchBase={launchBase} />
+      <CancelledCard runId={runId} agentId={agentId} canResume={canResume} launchBase={launchBase} />
     );
   } else if (
     status === "pending_approval" &&
@@ -3519,6 +3537,7 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
         // the user clicks Pause, before the SSE stream flips status to
         // "stopped".
         isPaused={isPaused}
+        canResume={canResume}
         isPausing={isPausing}
         isResuming={isResuming}
         status={status}

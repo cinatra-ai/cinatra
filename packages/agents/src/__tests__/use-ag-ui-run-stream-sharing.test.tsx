@@ -108,7 +108,6 @@ describe("run stream sharing", () => {
 
   it.each([
     [{ type: "RUN_FINISHED", status: "completed" }, "completed"],
-    [{ type: "RUN_FINISHED", status: "stopped" }, "stopped"],
     [{ type: "RUN_ERROR", message: "Run failed" }, "failed"],
   ])("delivers terminal event %j to every listener and closes only once", (event, status) => {
     const watcher = render(<Probe />);
@@ -118,6 +117,28 @@ describe("run stream sharing", () => {
     expect(watcher.container.querySelector('[data-testid="status"]')?.textContent).toBe(status);
     expect(panel.container.querySelector('[data-testid="status"]')?.textContent).toBe(status);
     expect(source.close).toHaveBeenCalledTimes(1);
+
+    const latePanel = render(<Probe />);
+    expect(EventSourceStub.sources).toHaveLength(1);
+    expect(latePanel.container.textContent).toBe(panel.container.textContent);
+    watcher.unmount();
+    panel.unmount();
+    latePanel.unmount();
+    expect(source.close).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the shared stream open for a reopened question after a stop", () => {
+    const watcher = render(<Probe />);
+    const panel = render(<Probe />);
+    const source = EventSourceStub.sources[0];
+    source.emit({ type: "RUN_FINISHED", status: "stopped" });
+    expect(watcher.container.textContent).toContain("stopped");
+    expect(panel.container.textContent).toContain("stopped");
+    expect(source.close).not.toHaveBeenCalled();
+
+    source.emit({ type: "INTERRUPT", schema: {}, values: {}, reviewTaskId: "task-moonbeam" });
+    expect(panel.container.textContent).toContain("pending_approval");
+    expect(watcher.container.textContent).toContain("task-moonbeam");
 
     const latePanel = render(<Probe />);
     expect(EventSourceStub.sources).toHaveLength(1);
