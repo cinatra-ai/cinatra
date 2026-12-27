@@ -50,7 +50,7 @@ export const dbTestLedger = {
 const OWN_STEPS = Object.freeze([
   "src/lib/__tests__/integration/anthropic-skill-upload-outbox.integration.test.ts",
   "src/lib/__tests__/integration/blog-pipeline-install-record-heal.integration.test.ts",
-  "src/lib/__tests__/integration/demote-optional-extension-anchors.test.ts",
+  "src/lib/__tests__/integration/demote-optional-extension-anchors.integration.test.ts",
   "src/lib/__tests__/integration/extension-declared-tables-boot-activation.integration.test.ts",
   "src/lib/__tests__/integration/install-batch-compensation-scope.integration.test.ts",
   "src/lib/__tests__/integration/org-write-archive-race.integration.test.ts",
