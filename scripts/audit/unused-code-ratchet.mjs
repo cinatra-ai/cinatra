@@ -1,5 +1,11 @@
 #!/usr/bin/env node
 // Compare Knip's report with the baseline and, when available, the base revision.
+// A second run in Knip's production mode has a record of its own: what only
+// tests use (cinatra#7808). It holds nothing the first run or record holds.
+// It reads files, exports, types and members, with the patterns knip.json marks
+// for production; a new program that is started and not imported is an entry
+// there. Not read: exports of a package's entry file, extensions, and what is
+// tagged @internal (kept for helpers that exist only for tests).
 // Failed reads, new unused findings and baseline growth fail the check. A Knip
 // version or knip.json change can allow additions for unchanged code.
 // Stale entries are printed. They fail only in a pull request that edits the baseline.
@@ -13,6 +19,11 @@ import { isDeepStrictEqual, stripVTControlCharacters } from "node:util";
 import { parse as parseYaml } from "yaml";
 
 const path = "scripts/audit/unused-code-ratchet.baseline.json";
+const testOnlyPath = "scripts/audit/unused-code-ratchet.test-only.baseline.json";
+const testOnlyStage = 1;
+const testOnlyKinds = ["files", "exports", "types", "enumMembers", "namespaceMembers"];
+const testOnlyHint = "Only tests use what follows. Remove it, or use it in production code. " +
+  "A helper that exists only for tests is tagged @internal.";
 const kinds = [
   "files", "dependencies", "devDependencies", "optionalPeerDependencies",
   "exports", "types", "enumMembers", "namespaceMembers",
@@ -20,8 +31,8 @@ const kinds = [
 const options = { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 };
 const nonempty = (value) => typeof value === "string" && value.length > 0;
 
-function runKnip() {
-  return spawnSync("pnpm", ["exec", "knip", "--no-exit-code", "--reporter", "json"], options);
+function runKnip(...extra) {
+  return spawnSync("pnpm", ["exec", "knip", ...extra, "--no-exit-code", "--reporter", "json"], options);
 }
 
 export function scan(source = runKnip) {
@@ -62,6 +73,21 @@ export function scan(source = runKnip) {
   return keys;
 }
 
+/** The production findings that are left after the first run and its record. */
+export function testOnly(production, all, doc) {
+  const read = [...production].filter((key) => testOnlyKinds.includes(JSON.parse(key)[0]));
+  return new Set(read).difference(all).difference(baselineKeys(doc));
+}
+
+/** A base record of another reading is not compared. */
+export function sameStage(base) {
+  if (base === null) return null;
+  if (!(Number.isInteger(base.stage) && base.stage <= testOnlyStage)) {
+    throw new Error(`${testOnlyPath} at the base has stage ${base.stage}`);
+  }
+  return base.stage === testOnlyStage ? base : null;
+}
+
 function baselineKeys(doc) {
   if (!Array.isArray(doc?.findings) || !kinds.every((kind) => nonempty(doc.reasons?.[kind]))) {
     throw new Error(`Invalid findings or reasons in ${path}`);
@@ -96,20 +122,20 @@ function readLocal(file) {
 
 const runGit = (args) => execFileSync("git", args, options);
 
-export function changesRecord(event, git = runGit) {
+export function changesRecord(event, git = runGit, record = path) {
   if (event !== "pull_request") return false;
   // The merge commit's first parent can be newer than the event's base.
-  return git(["diff", "--name-only", "HEAD^1", "--", path]) !== "";
+  return git(["diff", "--name-only", "HEAD^1", "--", record]) !== "";
 }
 
-export function readBase(ref, git = runGit, read = readLocal) {
+export function readBase(ref, git = runGit, read = readLocal, record = path) {
   if (!ref.trim()) throw new Error("Missing base ref");
   const commit = git(["rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`]).trim();
   const exists = (file) => git(["ls-tree", "--name-only", commit, "--", file]).trim() !== "";
   const show = (file) => git(["show", `${commit}:${file}`]);
-  if (!exists(path)) return null;
-  const doc = JSON.parse(show(path));
-  if (doc === null) throw new Error(`Invalid ${path} at ${ref}`);
+  if (!exists(record)) return null;
+  const doc = JSON.parse(show(record));
+  if (doc === null) throw new Error(`Invalid ${record} at ${ref}`);
   const changes = [];
   if (knipVersion(show) !== knipVersion(read)) changes.push("knip version");
   const config = exists("knip.json") ? JSON.parse(show("knip.json")) : null;
@@ -174,20 +200,29 @@ function main() {
   const [mode, ...rest] = process.argv.slice(2);
   if (rest.length || ![undefined, "--write", "--init"].includes(mode)) throw new Error("Unknown arguments");
   const doc = JSON.parse(readFileSync(path, "utf8"));
+  const second = JSON.parse(readFileSync(testOnlyPath, "utf8"));
+  if (second.stage !== testOnlyStage) throw new Error(`${testOnlyPath} needs stage ${testOnlyStage}`);
   const ref = process.env.UNUSED_CODE_RATCHET_BASE;
-  const base = ref === undefined ? null : readBase(ref);
-  const recordChanged = !mode && changesRecord(process.env.GITHUB_EVENT_NAME);
-  const { errors, findings, notice } = check(doc, scan(), base, mode, recordChanged);
-  if (notice) console.log(`[unused-code-ratchet] ${notice}`);
-  if (mode === "--write" || (mode === "--init" && !errors.length)) {
-    writeFileSync(path, JSON.stringify({ reasons: doc.reasons, findings }, null, 2) + "\n");
+  const baseOf = (record) => (ref === undefined ? null : readBase(ref, runGit, readLocal, record));
+  const changed = (record) => !mode && changesRecord(process.env.GITHUB_EVENT_NAME, runGit, record);
+  function judge(record, list, current, base, label, hint) {
+    const { errors, findings, notice } = check(list, current, base, mode, changed(record));
+    if (notice) console.log(`[${label}] ${notice}`);
+    if (mode === "--write" || (mode === "--init" && !errors.length)) {
+      writeFileSync(record, JSON.stringify({ stage: list.stage, reasons: list.reasons, findings }, null, 2) + "\n");
+    }
+    if (errors.length) {
+      console.error([...(hint ? [`[${label}] ${hint}`] : []), ...errors].join("\n"));
+      process.exitCode = 1;
+      return;
+    }
+    console.log(`[${label}] OK — ${findings.length} listed findings`);
   }
-  if (errors.length) {
-    console.error(errors.join("\n"));
-    process.exitCode = 1;
-    return;
-  }
-  console.log(`[unused-code-ratchet] OK — ${findings.length} listed findings`);
+
+  const all = scan();
+  judge(path, doc, all, baseOf(path), "unused-code-ratchet");
+  const left = testOnly(scan(() => runKnip("--production")), all, doc);
+  judge(testOnlyPath, second, left, sameStage(baseOf(testOnlyPath)), "unused-code-ratchet test-only", testOnlyHint);
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

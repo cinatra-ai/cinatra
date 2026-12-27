@@ -1,6 +1,10 @@
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { expect, test } from "vitest";
-import { changesRecord, check, readBase, scan } from "../unused-code-ratchet.mjs";
+import { changesRecord, check, readBase, sameStage, scan, testOnly } from "../unused-code-ratchet.mjs";
 
 const { reasons } = JSON.parse(readFileSync(
   new URL("../unused-code-ratchet.baseline.json", import.meta.url), "utf8",
@@ -260,3 +264,73 @@ test.each([
 ])("rejects unsuccessful or incomplete scans %j", (result) => {
   expect(() => scan(() => ({ ...clean, ...result }))).toThrow();
 });
+
+// The second run: what only tests use (cinatra#7808).
+
+const testOnlyRecord = "scripts/audit/unused-code-ratchet.test-only.baseline.json";
+const none = report();
+
+test("a finding of the production run alone is left to the second record", () => {
+  expect([...testOnly(current, none, list())]).toEqual([JSON.stringify(entry)]);
+});
+
+test.each([
+  ["the first run reports too", current, list()],
+  ["the first record lists", none, list(entry)],
+])("the second record leaves out what %s", (_, all, doc) => {
+  expect([...testOnly(current, all, doc)]).toEqual([]);
+});
+
+test("the second run reads no dependency kind", () => {
+  const findings = report({ file, dependencies: [{ name: "example" }], devDependencies: [{ name: "other" }] });
+  expect([...testOnly(findings, none, list())]).toEqual([]);
+});
+
+test("a base record of this stage is compared, one of an earlier stage is not", () => {
+  const same = { stage: 1, ...list() };
+  expect(check(list(entry), current, sameStage(same)).errors).toEqual([expect.stringContaining("Baseline grew")]);
+  expect(check(list(entry), current, sameStage({ stage: 0, ...list() })).errors).toEqual([]);
+  expect(sameStage(null)).toBeNull();
+});
+
+test.each([2, undefined])("a base record of stage %s is refused", (stage) => {
+  expect(() => sameStage({ stage, ...list() })).toThrow("at the base has stage");
+});
+
+test("the second record is read at the base and watched in a pull request by its own name", () => {
+  const commands = [];
+  const git = (args) => {
+    commands.push(args);
+    if (args[0] === "rev-parse") return "abc\n";
+    return args[0] === "diff" ? `${testOnlyRecord}\n` : "";
+  };
+  expect(readBase("base", git, undefined, testOnlyRecord)).toBeNull();
+  expect(changesRecord("pull_request", git, testOnlyRecord)).toBe(true);
+  expect(commands.filter((args) => args.includes(testOnlyRecord))).toHaveLength(2);
+});
+
+test("knip itself tells apart what only tests use, with the patterns of knip.json", () => {
+  const root = fileURLToPath(new URL("../../../", import.meta.url));
+  const config = JSON.parse(readFileSync(join(root, "knip.json"), "utf8"));
+  const dir = mkdtempSync(join(tmpdir(), "unused-code-ratchet-"));
+  const files = {
+    "package.json": '{"name":"example","type":"module"}',
+    "knip.json": JSON.stringify({ entry: ["src/main.ts!", "src/__tests__/lib.test.ts"], project: config.workspaces["."].project }),
+    "src/main.ts": 'import { used } from "./lib.ts";\nused();\n',
+    "src/lib.ts": "export function used() {}\nexport function lonely() {}\n/** @internal */\nexport function reset() {}\n",
+    "src/__tests__/lib.test.ts": 'import { lonely, reset, used } from "../lib.ts";\nused(); lonely(); reset();\n',
+  };
+  try {
+    for (const [name, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(dir, name)), { recursive: true });
+      writeFileSync(join(dir, name), text);
+    }
+    const run = (...extra) => scan(() => spawnSync(
+      join(root, "node_modules/.bin/knip"), [...extra, "--no-exit-code", "--reporter", "json"], { cwd: dir, encoding: "utf8" },
+    ));
+    expect([...run()].filter((key) => key.includes("lonely"))).toEqual([]);
+    expect([...testOnly(run("--production"), run(), list())]).toEqual([JSON.stringify(["exports", "src/lib.ts", "lonely"])]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 60_000);
