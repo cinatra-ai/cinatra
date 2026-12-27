@@ -4387,7 +4387,8 @@ export function unboundedHostServiceMemberFindings({ repoRoot }) {
           // own symbol. A generic type given type arguments, written or default, gives each named member
           // a new symbol, so none of them is read, also one that uses no type argument. An interface
           // that uses `this`, or extends a type alias, a class or another such interface, does the same
-          // to each member whose written types are not plain keywords or type names.
+          // to each member with any written type other than a keyword, a literal, a type name or a list
+          // of these (type arguments included), or without a return type.
           const [declared, second] = prop.declarations ?? [];
           if (!declared?.name || second || checker.getSymbolAtLocation(declared.name) !== prop) continue;
           for (const type of alternatives(typeOf(prop))) calls(type, declared);

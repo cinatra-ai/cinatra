@@ -821,7 +821,7 @@ the checker cannot resolve fails the check.
 | Object parameter | Literal, optional union with `null`, intersection, wired service parameter | Nested properties, pair split across union alternatives, library properties such as those of `Map`, arrays and tuples |
 | Named type | Local or merged interface, alias in another SDK file, named re-export, `export *`, local export list | A default of `number` even when the method declares a parameter of the same name |
 | Generic interface | The method's own type parameter passed as a type argument | An unrelated type parameter with the same spelling |
-| Returned service | Literal, imported interface, one layer of `Promise`, function type, member with an object parameter | A class; a service returned by a returned member; a named member of a generic interface or type alias given type arguments, written or default; a member that a mapped type computes; a member with more than one declaration; a member with an in-place object or function type of an interface that uses `this` or extends a type alias, a class or another such interface |
+| Returned service | Literal, imported interface, one layer of `Promise`, function type, member with an object parameter | A class; a service returned by a returned member; a named member of a generic interface or type alias given type arguments, written or default; a member that a mapped type computes; a member with more than one declaration; in an interface that uses `this` or extends a type alias, a class or another such interface, a member with any written type other than a keyword, a literal, a type name or a list of these, or without a return type |
 
 For each returned alternative, and each part of a returned intersection on its
 own, the rule checks every call signature of the value and its direct
@@ -829,8 +829,9 @@ repository properties. A property is read only when one declaration makes it and
 property is that declaration's own symbol. The checker gives each named member of a generic
 type given type arguments, written or default, a new symbol, so none of them is read, also a
 method that uses no type argument. In an interface that uses `this`, or extends a type alias,
-a class or another such interface, the checker does the same to each member whose written types
-are not plain keywords or type names. The pair can also occupy two different ordinary parameters of
+a class or another such interface, the checker does the same to each member with any written type
+other than a keyword, a literal, a type name or a list of these (type arguments included), or
+without a return type. The pair can also occupy two different ordinary parameters of
 a returned member. The returning signature's own unconstrained type parameters count here
 too. Two places with the same key, such as the same method in two alternatives of one
 returned union, are one record: a second one beside a recorded one passes.
@@ -871,7 +872,8 @@ A service with the same shape written in any of these forms passes today.
   declaration, such as an overloaded method.
 - For returned services, every named member of a generic type given type arguments, also one
   inherited from it. In an interface that uses `this`, or extends a type alias, a class or
-  another such interface, a member with an object type or a function type written in place.
+  another such interface, a member with any written type other than a keyword, a literal, a type
+  name or a list of these (type arguments included), or without a return type.
 - An inherited member of a host or wired service.
 - A library property that a mapped type makes without its declaration is not traced to its
   origin: it counts as the repository's own.

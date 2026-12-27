@@ -2569,6 +2569,8 @@ describe("host service members with a free name", () => {
     ["function property of a returned interface that uses this", `interface Ink { self(): this; run: ${fn} } ${host(open)}`],
     ["member with an object parameter of a returned interface that extends an alias",
       `type Base = { note(): void }; interface Ink extends Base { ${objectMethod} } ${host(open)}`],
+    ["member with a union parameter of a returned interface that extends an alias",
+      `type Base = { note(): void }; interface Ink extends Base { run(name: string, input: unknown, mode: "a" | "b"): void } ${host(open)}`],
     ["member of a returned generic type alias given type arguments",
       `type Ink<T> = { ${method}; other: T }; ${host("open(): Ink<number>")}`],
     ["overloaded returned member", `interface Ink { ${method}; run(id: number): void } ${host(open)}`],
