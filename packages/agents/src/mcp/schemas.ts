@@ -300,17 +300,17 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
   },
   "agent_source_list": {
     description:
-      "Exploration tool — use before starting the source-authoring pipeline. Lists all agent definition files (cinatra/oas.json) in the extension source directory. Returns items[], total, warnings[]. Each item includes path, packageName, packageVersion, name, description, and shadowed (null, or { by, note } when another directory with the same slug is the one agent_source_read selects). A source directory that is not at <vendor>/<slug>/cinatra/oas.json (an agent.json, or a flat <slug>/ directory) is not listed; its warnings[] entry names the directory, the file found and the exact place the definition must be.",
+      "Exploration tool — use before starting the source-authoring pipeline. Lists visible agent definition files (cinatra/oas.json) in the extension source directory. Returns items[], total, warnings[]. Each item includes path, packageName, packageVersion, name, description, and shadowed (null, or { by, note } when another directory with the same slug comes first in directory order). A source directory that is not at <vendor>/<slug>/cinatra/oas.json (an agent.json, or a flat <slug>/ directory) is not listed; its warnings[] entry names the directory, the file found and the exact place the definition must be.",
     inputSchema: z.object({}),
   },
   "agent_source_read": {
     description:
-      "Exploration tool — use before agent_source_write to inspect the current definition. Reads the OAS Flow file <vendor>/<packageSlug>/cinatra/oas.json from the extension source directory, in the operator's own vendor directory first, then in cinatra-ai. Only cinatra/oas.json is read: when the first directory that holds a definition file for the slug has only an old-layout file (cinatra/agent.json or agent.json), the call returns an error that names that file and the exact place to move it. Returns the parsed content and file path.",
+      "Exploration tool — use before agent_source_write to inspect the current definition. Reads the OAS Flow file <vendor>/<packageSlug>/cinatra/oas.json from the extension source directory, using the full package name when several visible packages share a short name. When the selected directory has only an old-layout file (cinatra/agent.json or agent.json), the call returns an error that names that file and the exact place to move it. Returns the parsed content and file path.",
     inputSchema: z.object({
       packageSlug: z
         .string()
         .describe(
-          "Package directory name under `extensions/<instance namespace>/` (e.g. 'email-outreach'). Must not contain path separators.",
+          "Use the short name or the full package name @vendor/name.",
         ),
     }),
   },
@@ -398,7 +398,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
         .string()
         .optional()
         .describe(
-          "Package directory name under `extensions/<instance namespace>/` (e.g. 'email-test-delivery-agent'). When provided without `content`, validate auto-loads the on-disk oas.json. Must not contain path separators.",
+          "Use the short name or the full package name @vendor/name.",
         ),
     }),
   },
@@ -649,7 +649,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
           .string()
           .optional()
           .describe(
-            "Package directory name under `extensions/<instance namespace>/<packageSlug>/`. Mutually exclusive with content.",
+            "Use the short name or the full package name @vendor/name.",
           ),
         content: z
           .string()

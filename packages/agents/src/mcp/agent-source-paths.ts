@@ -148,6 +148,80 @@ export function resolveAgentOasPathForRead(packageSlug: string): AgentOasRead | 
     vendors: safeVendorSegmentsForRead(),
     slug: packageSlug,
   });
+  return agentOasRead(found);
+}
+
+/**
+ * The definition of exactly this package: `<root>/<vendor>/<name>` only, never
+ * another vendor's directory. For non-admins, a package.json there must name the package too.
+ */
+function resolveSourcePackage(
+  packageName: string,
+  readsEvery: boolean,
+): AgentOasRead | { error: string } | null {
+  const id = parsePackageId(packageName);
+  if (!id?.vendor) return null;
+  const root = resolveDevExtensionSourceRoot();
+  const found = findAgentDefinition({ root, vendors: [id.vendor], slug: id.name });
+  if (!found) return null;
+  const dir = join(root, id.vendor, id.name);
+  // The by-slug finder also reports old flat directories.
+  if (found.kind === "old" && found.found !== join(dir, "cinatra", "agent.json")) return null;
+  // Administrators retain the by-slug reader's support for unfinished manifests.
+  return readsEvery || matchesSourceManifest(dir, packageName) ? agentOasRead(found) : null;
+}
+
+export function matchesSourceManifest(dir: string, packageName: string): boolean {
+  try {
+    const manifest = join(dir, "package.json");
+    return !lstatSync(manifest, { throwIfNoEntry: false }) ||
+      JSON.parse(readFileSync(manifest, "utf8"))?.name === packageName;
+  } catch {
+    return false;
+  }
+}
+
+export function invalidSourceSlug(slug: string): boolean {
+  if (slug.includes("..") || slug.includes("\\")) return true;
+  return slug.includes("/") && (slug.trim() !== slug || !parsePackageId(slug)?.vendor);
+}
+
+type SourcePath = AgentOasRead | { error: string };
+
+/** Resolve each vendor separately so only visible packages participate in selection. */
+export async function resolveVisibleAgentSource(
+  slug: string,
+  readsEvery: boolean,
+  check: (packageName: string, scan: boolean) => Promise<"allowed" | "unassigned" | "missing" | { error: string }>,
+): Promise<SourcePath | null> {
+  const full = slug.includes("/");
+  if (!full && !isSafePathSegment(slug)) return null;
+  const names = full ? [slug] : safeVendorSegmentsForRead().map(vendor => `@${vendor}/${slug}`);
+  const candidates: { name: string; source: SourcePath }[] = [];
+  for (const name of names) {
+    const source = resolveSourcePackage(name, readsEvery);
+    if (source) candidates.push({ name, source });
+  }
+  // Only short names have a legacy flat location.
+  if (!candidates.length) return readsEvery && !full ? resolveAgentOasPathForRead(slug) : null;
+
+  const visible: typeof candidates = [];
+  const scan = candidates.length > 1;
+  for (const candidate of candidates) {
+    const access = await check(candidate.name, scan);
+    if (access === "allowed" || (readsEvery && access === "unassigned")) {
+      visible.push(candidate);
+    } else if (!scan && typeof access === "object") {
+      return access;
+    }
+  }
+  if (visible.length > 1) {
+    return { error: `Use the full package name: ${visible.map(v => v.name).join(", ")}.` };
+  }
+  return visible[0]?.source ?? null;
+}
+
+function agentOasRead(found: ReturnType<typeof findAgentDefinition>): AgentOasRead | { error: string } | null {
   if (!found) return null;
   if (found.kind === "old") return { error: found.message };
   return { path: found.path, relPath: relative(process.cwd(), found.path), rootDir: found.rootDir };

@@ -70,6 +70,9 @@ import {
   resolveInstanceVendorSegment,
   safeVendorSegmentsForRead,
   resolveAgentOasPathForPackage,
+  resolveVisibleAgentSource,
+  invalidSourceSlug,
+  matchesSourceManifest,
   resolveAgentOasPathForRead,
   resolveAgentRootDirForRead,
   resolveAgentOasPathForWrite,
@@ -1155,17 +1158,18 @@ function templateRefusalText(
   return missing.template;
 }
 
-// Shared by agent_get, agent_update, agent_export and all four agent_version_* tools.
+// Shared by agent_get, agent_update, agent_export, source readers and all four agent_version_* tools.
 async function templateAccess(
   envelope: PrimitiveRequest["actor"],
   templateId: string,
   operation: "read" | "update" | "rollback",
+  options?: { auditDenial?: boolean },
 ) {
   const actor = envelope as PrimitiveActorContext;
   const orgId = await resolveOrgIdFromSession(actor);
   const isAdmin = await resolveIsPlatformAdminFromSession(actor);
   return operation === "read"
-    ? authorizeAgentTemplateRead(actor, templateId, orgId, isAdmin)
+    ? authorizeAgentTemplateRead(actor, templateId, orgId, isAdmin, options)
     : authorizeAgentTemplateChange(actor, templateId, orgId, isAdmin, operation);
 }
 
@@ -2548,16 +2552,33 @@ async function handleAgentBuilderVersionDiff(
 // agent_source_list
 // ---------------------------------------------------------------------------
 
+async function sourceAccess(actor: PrimitiveRequest["actor"], name: string, scan = false) {
+  const template = await readAgentTemplateByPackageName(name);
+  if (!template) return "unassigned" as const;
+  const access = await templateAccess(actor, template.id, "read", scan ? { auditDenial: false } : undefined);
+  if (!("reason" in access)) return "allowed" as const;
+  return access.reason === "unreadable" ? templateToolError(access, template.id) : "missing" as const;
+}
+
+// A platform administrator reads every source; a run with a ceiling is asked per agent.
+async function readsEverySource(envelope: PrimitiveRequest["actor"]) {
+  const actor = envelope as PrimitiveActorContext;
+  return !actor?.oboCeiling && await resolveIsPlatformAdminFromSession(actor);
+}
+
+async function visibleSource(actor: PrimitiveRequest["actor"], slug: string) {
+  return resolveVisibleAgentSource(slug, await readsEverySource(actor), (name, scan) => sourceAccess(actor, name, scan));
+}
+
 async function handleAgentBuilderGitList(
-  _request: PrimitiveRequest,
+  request: PrimitiveRequest,
 ): Promise<unknown> {
   // Every agent source directory under the source root is in one of two states
   // (cinatra#4920, ./agent-source-dirs): READ (<vendor>/<slug>/cinatra/oas.json,
   // for the operator's OWN vendor dir and the first-party "cinatra-ai" dir,
   // cinatra#537) is listed; REPORTED (an old-layout or flat directory) is named
   // in warnings[] with the directory, the file found and the place to move it.
-  // A directory a by-slug read does not select carries `shadowed` (the directory
-  // that read selects, and a note).
+  // The listing keeps directory order in `shadowed` when names coincide.
   const root = resolveDevExtensionSourceRoot();
   // The instance identity is read first and a failure of it escapes (it is not
   // an unreadable tree); only an unreadable source root lists nothing.
@@ -2596,7 +2617,21 @@ async function handleAgentBuilderGitList(
   } catch {
     /* root unreadable — what was collected so far is still listed */
   }
-  const sources = classifyAgentSourceDirs(looked, { root, vendors });
+  // Keep store reads outside the filesystem catches. A scan needs no per-directory refusal record.
+  const every = await readsEverySource(request.actor);
+  const visible: AgentSourceCandidate[] = [];
+  for (const candidate of looked) {
+    if (every) {
+      visible.push(candidate);
+      continue;
+    }
+    if (candidate.flat || !candidate.present.length) continue;
+    const name = `@${basename(dirname(candidate.dir))}/${basename(candidate.dir)}`;
+    if (matchesSourceManifest(candidate.dir, name) && await sourceAccess(request.actor, name, true) === "allowed") {
+      visible.push(candidate);
+    }
+  }
+  const sources = classifyAgentSourceDirs(visible, { root, vendors });
   const warnings = sources.flatMap((state) => (state.state === "reported" ? [agentSourceMessage(state)] : []));
 
   const items: unknown[] = [];
@@ -2627,8 +2662,7 @@ async function handleAgentBuilderGitList(
         packageVersion: cinatra?.packageVersion ?? content.packageVersion ?? siblingPkgVersion ?? null,
         name: content.name ?? null,
         description,
-        // A directory a by-slug read does not select (same slug as another one):
-        // `by` is the directory that read selects. Null for the selected one.
+        // `by` names the first visible directory for the slug. Null for that directory.
         shadowed: source.shadowedBy
           ? { by: relative(process.cwd(), source.shadowedBy.dir), note: agentSourceShadowNote(source) }
           : null,
@@ -2652,10 +2686,10 @@ async function handleAgentBuilderGitRead(
     return { error: "packageSlug is required." };
   }
   // Path traversal guard
-  if (packageSlug.includes("..") || packageSlug.includes("/") || packageSlug.includes("\\")) {
+  if (invalidSourceSlug(packageSlug)) {
     return { error: "packageSlug must not contain path separators or '..'." };
   }
-  const resolved = resolveAgentOasPathForRead(packageSlug);
+  const resolved = await visibleSource(request.actor, packageSlug);
   if (resolved && "error" in resolved) return { error: resolved.error };
   if (!resolved) {
     return { error: `Agent file not found: extensions/<instance namespace>/${packageSlug}/cinatra/oas.json` };
@@ -3119,10 +3153,10 @@ async function handleAgentBuilderGitValidate(
   // (which is a frequent failure mode — the LLM forgets `content` and
   // sends only `packageSlug`, getting "content is required").
   if (!content && typeof packageSlug === "string" && packageSlug.length > 0) {
-    if (packageSlug.includes("..") || packageSlug.includes("/") || packageSlug.includes("\\")) {
+    if (invalidSourceSlug(packageSlug)) {
       return { valid: false, errors: ["packageSlug must not contain path separators or '..'."] };
     }
-    const resolved = resolveAgentOasPathForRead(packageSlug);
+    const resolved = await visibleSource(request.actor, packageSlug);
     if (resolved && "error" in resolved) return { valid: false, errors: [resolved.error] };
     if (!resolved) {
       return {
@@ -3202,19 +3236,17 @@ async function handleAgentSourceReview(
 
   // ---- Load parsedOas from either packageSlug or content. -----------------
   let rawContent: string | undefined = content;
-  if (!rawContent && typeof packageSlug === "string" && packageSlug.length > 0) {
-    if (
-      packageSlug.includes("..") ||
-      packageSlug.includes("/") ||
-      packageSlug.includes("\\")
-) {
+  let agentRootForSiblingScan: string | undefined;
+  // Validate the package for sibling reads even when the caller supplies content.
+  // Guard against path-traversal regardless of caller.
+  if (typeof packageSlug === "string" && packageSlug.length > 0) {
+    if (invalidSourceSlug(packageSlug)) {
       return {
         blockers: [
           {
             code: "invalid_package_slug",
             severity: "blocker",
-            message:
-              "packageSlug must not contain path separators or '..'.",
+            message: "packageSlug must not contain path separators or '..'.",
             source: "deterministic",
           },
         ],
@@ -3223,34 +3255,20 @@ async function handleAgentSourceReview(
         ranAdvisoryAgents: [],
       };
     }
-    const resolved = resolveAgentOasPathForRead(packageSlug);
-    if (resolved && "error" in resolved) {
+    const resolved = await visibleSource(request.actor, packageSlug);
+    if (!resolved || "error" in resolved) {
+      const message = resolved?.error ??
+        `Agent file not found for slug "${packageSlug}". Use agent_source_write first, or pass content directly.`;
       return {
-        blockers: [
-          { code: "agent_not_found", severity: "blocker", message: resolved.error, source: "deterministic" },
-        ],
+        blockers: [{ code: "agent_not_found", severity: "blocker", message, source: "deterministic" }],
         warnings: [],
         suggestions: [],
         ranAdvisoryAgents: [],
       };
     }
-    if (!resolved) {
-      return {
-        blockers: [
-          {
-            code: "agent_not_found",
-            severity: "blocker",
-            message: `Agent file not found for slug "${packageSlug}". Use agent_source_write first, or pass content directly.`,
-            source: "deterministic",
-          },
-        ],
-        warnings: [],
-        suggestions: [],
-        ranAdvisoryAgents: [],
-      };
-    }
+    agentRootForSiblingScan = resolved.rootDir;
     try {
-      rawContent = (await readFile(resolved.path, "utf8")) as string;
+      rawContent ||= await readFile(resolved.path, "utf8");
     } catch (err) {
       return {
         blockers: [
@@ -3311,33 +3329,12 @@ async function handleAgentSourceReview(
   // agent_source_review is documented as the single authoring review
   // surface; if it stays OAS-only, users get clean output here but fail
   // at compile/publish.
-  if (packageSlug) {
-    //
-    // content), validate it before using it for FS access. Guard against
-    // path-traversal regardless of caller.
-    if (packageSlug.includes("..") || packageSlug.includes("/") || packageSlug.includes("\\")) {
-      return {
-        blockers: [
-          {
-            code: "invalid_package_slug",
-            severity: "blocker" as const,
-            message: "packageSlug must not contain path separators or ..\.",
-            source: "deterministic" as const,
-          },
-        ],
-        warnings: [],
-        suggestions: [],
-        ranAdvisoryAgents: [],
-      };
-    }
-    const agentRootForSiblingScan = resolveAgentRootDirForRead(packageSlug);
-    if (agentRootForSiblingScan) {
-      const siblingFindings = await scanPackageSiblingFilesForLiteralSecrets(agentRootForSiblingScan);
-      for (const f of siblingFindings) {
-        if (f.severity === "blocker") deterministic.blockers.push(f);
-        else if (f.severity === "warning") deterministic.warnings.push(f);
-        else deterministic.suggestions.push(f);
-      }
+  if (agentRootForSiblingScan) {
+    const siblingFindings = await scanPackageSiblingFilesForLiteralSecrets(agentRootForSiblingScan);
+    for (const f of siblingFindings) {
+      if (f.severity === "blocker") deterministic.blockers.push(f);
+      else if (f.severity === "warning") deterministic.warnings.push(f);
+      else deterministic.suggestions.push(f);
     }
   }
 

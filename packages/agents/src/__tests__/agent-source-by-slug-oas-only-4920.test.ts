@@ -416,6 +416,23 @@ describe("by-slug source handlers read cinatra/oas.json only (cinatra#4920)", ()
     await fs.rm(tmpRoot, { recursive: true, force: true });
   });
 
+  it("source readers keep the invalid package name message", async () => {
+    for (const h of HANDLERS.filter(h => ["agent_source_read", "agent_source_validate", "agent_source_review"].includes(h.name))) {
+      for (const packageSlug of ["vendor/name", "@vendor/name/extra", "@vendor/a..b", "@vendor/a\\b", "@/name"]) {
+        expect(h.texts(await run(h.name, { ...h.input, packageSlug }))).toEqual([
+          "packageSlug must not contain path separators or '..'.",
+        ]);
+      }
+    }
+  });
+
+  it("agent_source_read selects a full name outside the short name directories", async () => {
+    const canon = await putCanonical("vendor-three");
+    const result = await run("agent_source_read", { packageSlug: `@vendor-three/${SLUG}` });
+    expect(result.path).toBe(canon.rel);
+    expect(result.content.description).toBe(canon.marker);
+  });
+
   it("agent_export reads the named package when both vendors have a definition", async () => {
     identity.vendor = OPERATOR;
     await putManifest(OPERATOR);
@@ -477,9 +494,19 @@ describe("by-slug source handlers read cinatra/oas.json only (cinatra#4920)", ()
       });
 
       // Two vendors: the operator's directory is the first candidate, the
-      // first-party one the second. The first directory that holds ANY
-      // definition file decides, as on main (where the first match wins), with
-      // an old-layout match turned into the migration error.
+      // first-party one the second. Source readers ask for a full name when
+      // both vendors have a definition.
+      // The other handlers keep their directory order.
+      async function runWithBothVendors() {
+        if (!["agent_source_read", "agent_source_validate", "agent_source_review"].includes(h.name)) {
+          return run(h.name, h.input);
+        }
+        expect(h.texts(await run(h.name, h.input))).toEqual([
+          `Use the full package name: @${OPERATOR}/${SLUG}, @${FIRST_PARTY}/${SLUG}.`,
+        ]);
+        return run(h.name, { ...h.input, packageSlug: `@${OPERATOR}/${SLUG}` });
+      }
+
       describe("two vendors", () => {
         beforeEach(() => {
           identity.vendor = OPERATOR;
@@ -493,7 +520,7 @@ describe("by-slug source handlers read cinatra/oas.json only (cinatra#4920)", ()
           }
           await put(`${OPERATOR}/${SLUG}/cinatra/agent.json`, OLD_ONLY);
           await putCanonical(FIRST_PARTY);
-          const result = await run(h.name, h.input);
+          const result = await runWithBothVendors();
           expect(h.texts(result)).toContain(
             message(`${OPERATOR}/${SLUG}/cinatra/agent.json`, `${OPERATOR}/${SLUG}`, `${OPERATOR}/${SLUG}/cinatra/oas.json`),
           );
@@ -510,7 +537,7 @@ describe("by-slug source handlers read cinatra/oas.json only (cinatra#4920)", ()
           }
           const canon = await putCanonical(OPERATOR);
           await put(`${FIRST_PARTY}/${SLUG}/cinatra/agent.json`, OLD_ONLY);
-          const result = await run(h.name, h.input);
+          const result = await runWithBothVendors();
           h.processed(result, canon);
         });
 
@@ -671,10 +698,16 @@ describe("by-slug source handlers read cinatra/oas.json only (cinatra#4920)", ()
         if (shadowed[r.dir]) expect(warning).toContain(`is also shadowed: a read of slug`);
       }
 
-      // The by-slug read agrees with the listing, for every slug in the row.
+      // Check the listed directory by full name when the short name has two matches.
       for (const by of Object.values(shadowed)) expect(row.bySlug.map((e) => e.dir)).toContain(by);
       for (const { slug, dir } of row.bySlug) {
-        const read = await run("agent_source_read", { packageSlug: slug });
+        const both = dir === `${OP}/${slug}` && shadowed[`${V}/${slug}`] === dir;
+        if (both) {
+          expect(await run("agent_source_read", { packageSlug: slug })).toEqual({
+            error: `Use the full package name: @${OP}/${slug}, @${V}/${slug}.`,
+          });
+        }
+        const read = await run("agent_source_read", { packageSlug: both ? `@${dir}` : slug });
         if (dir === null) {
           expect(read.error).toBeDefined();
           expect(read.error).not.toContain("old layout");

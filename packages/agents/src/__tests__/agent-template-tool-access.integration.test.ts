@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readZipFiles } from "../zip-helpers";
@@ -37,9 +37,9 @@ let admin: Client;
 let root: string;
 const scope = randomUUID();
 
-async function stage(vendor: string, slug: string) {
+async function stage(vendor: string, slug: string, sourceRoot = root) {
   const name = `@${vendor}/${slug}`;
-  const dir = join(root, vendor, slug);
+  const dir = join(sourceRoot, vendor, slug);
   const files = {
     "cinatra/oas.json": JSON.stringify({ component_type: "Flow", name, metadata: { cinatra: { type: "flow" } } }),
     "package.json": JSON.stringify({ name }),
@@ -351,6 +351,147 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("template tools follow the stor
   async function setName(templateId: string, name: string) {
     await admin.query(`UPDATE "${schema}".agent_templates SET package_name = $2 WHERE id = $1`, [templateId, name]);
   }
+
+  it("reads, validates, reviews and lists only the sources visible to each person", async () => {
+    const mount = await import("../agent-runtime-mount");
+    const { DEFAULT_VENDOR_SEGMENT } = await import("../mcp/agent-source-paths");
+    const sourceRoot = await mkdtemp(join(root, "source-access-"));
+    const source = vi.mocked(mount.resolveDevExtensionSourceRoot).mockReturnValue(sourceRoot);
+    async function stageSource(slug: string, setting?: Setting, vendor: string = scope) {
+      const { name, dir, files } = await stage(vendor, slug, sourceRoot);
+      if (slug === "legacy") {
+        await rename(join(dir, "cinatra", "oas.json"), join(dir, "cinatra", "agent.json"));
+      }
+      const id = setting && (await seedAgent(setting)).templateId;
+      if (id) await setName(id, name);
+      return { id, name, dir, content: files["cinatra/oas.json"] };
+    }
+    const call = (person: Person, tool: string, packageSlug?: string, content?: string) => {
+      const primitiveName = `agent_source_${tool}`;
+      const input = {
+        ...(packageSlug && { packageSlug }), ...(content && { content }),
+        ...(tool === "review" && { reviewMode: "deterministic" }),
+      };
+      return handlers[primitiveName]({ primitiveName, input, actor: actorFor(person), mode: "deterministic" });
+    };
+    const tools = ["read", "validate", "review"];
+    async function missing(person: Person, tool: string, slug: string, content?: string) {
+      const absent = await call(person, tool, "absent", content);
+      expect(JSON.stringify(absent)).toContain("Agent file not found");
+      expect(JSON.stringify(await call(person, tool, slug, content)).replaceAll(slug, "absent")).toBe(JSON.stringify(absent));
+    }
+    try {
+      const restricted = await stageSource("restricted", "team");
+      const draft = await stageSource("draft");
+      const legacy = await stageSource("legacy", "team");
+      for (const person of ["teammate", "member", "former", "platformAdmin"] as const) {
+        const inside = person === "teammate" || person === "platformAdmin";
+        const items = inside ? [expect.objectContaining({ packageName: restricted.name })] : [];
+        if (person === "platformAdmin") items.push(expect.objectContaining({ packageName: draft.name }));
+        const list = await call(person, "list");
+        expect(list).toMatchObject({
+          total: items.length, items: expect.arrayContaining(items),
+          warnings: inside ? [expect.stringContaining("legacy")] : [],
+        });
+        expect(list).toHaveProperty("items.length", items.length);
+        for (const [slug, pkg, allowed] of [
+          ["restricted", restricted, inside], ["draft", draft, person === "platformAdmin"],
+        ] as const) {
+          if (!allowed) {
+            for (const tool of tools) await missing(person, tool, slug);
+            await missing(person, "review", slug, draft.content);
+            continue;
+          }
+          expect(await call(person, "read", slug)).toMatchObject({ content: JSON.parse(pkg.content) });
+          for (const tool of ["validate", "review"]) {
+            expect(await call(person, tool, slug)).toEqual(await call(person, tool, undefined, pkg.content));
+          }
+        }
+      }
+      // A run of a platform administrator stays inside its ceiling.
+      const actor = { ...actorFor("platformAdmin"), oboCeiling: [{ tier: "organization" as const, id: otherOrg }] };
+      const confined = (tool: string, input = {}) =>
+        handlers[`agent_source_${tool}`]({ primitiveName: `agent_source_${tool}`, input, actor, mode: "deterministic" });
+      expect(await confined("list")).toEqual({ items: [], total: 0, warnings: [] });
+      for (const packageSlug of ["restricted", "draft"]) {
+        expect(JSON.stringify(await confined("read", { packageSlug }))).toContain("Agent file not found");
+      }
+
+      const { rows } = await admin.query(
+        `SELECT resource_id FROM "${schema}".audit_events WHERE resource_id = $1 AND decision = 'denied'`,
+        [legacy.id],
+      );
+      expect(rows).toEqual([]);
+
+      for (const manifest of [JSON.stringify({ name: draft.name }), "invalid"]) {
+        await writeFile(join(restricted.dir, "package.json"), manifest);
+        for (const tool of tools) {
+          await missing("teammate", tool, "restricted");
+          expect(await call("platformAdmin", tool, "restricted")).toEqual(await call("platformAdmin", tool, restricted.name));
+        }
+        expect(await call("platformAdmin", "read", "restricted")).toMatchObject({ content: JSON.parse(restricted.content) });
+        expect(await call("teammate", "list")).toMatchObject({ total: 0, items: [], warnings: [expect.stringContaining("legacy")] });
+      }
+      await writeFile(join(restricted.dir, "package.json"), JSON.stringify({ name: restricted.name }));
+      await mkdir(join(sourceRoot, "flat"));
+      await writeFile(join(sourceRoot, "flat", "agent.json"), "{}");
+      for (const tool of tools) {
+        await missing("teammate", tool, "flat");
+        expect(JSON.stringify(await call("platformAdmin", tool, "flat"))).toContain("old layout");
+      }
+
+      const first = await stageSource("paired", "team");
+      const second = await stageSource("paired", "organization", DEFAULT_VENDOR_SEGMENT);
+      // The alphabet triggers the sibling scanner's entropy check without a credential.
+      const alphabet = "abcdefghijklmnopqrstuvwxyz";
+      await writeFile(join(first.dir, "private.md"), alphabet);
+      await writeFile(join(second.dir, "open.md"), alphabet);
+      for (const tool of tools) {
+        expect(await call("member", tool, "paired")).toEqual(await call("member", tool, second.name));
+        const ambiguous = JSON.stringify(await call("teammate", tool, "paired"));
+        for (const text of ["full package name", first.name, second.name]) expect(ambiguous).toContain(text);
+      }
+      expect(await call("member", "list")).toMatchObject({
+        total: 1, items: [{ packageName: second.name, shadowed: null }], warnings: [],
+      });
+      const filtered = await admin.query(
+        `SELECT resource_id FROM "${schema}".audit_events WHERE resource_id = $1 AND decision = 'denied'`,
+        [first.id],
+      );
+      expect(filtered.rows).toEqual([]);
+      for (const tool of tools) await missing("member", tool, first.name);
+      for (const [pkg, file] of [[first, "private.md"], [second, "open.md"]] as const) {
+        expect(await call("teammate", "read", pkg.name)).toMatchObject({ content: JSON.parse(pkg.content) });
+        expect(await call("teammate", "review", pkg.name, draft.content)).toMatchObject({
+          blockers: [{ code: "literal_credential_in_sibling_file", location: `${file}:1` }],
+        });
+      }
+      expect(await call("member", "review", "paired", draft.content)).toMatchObject({
+        blockers: [{ code: "literal_credential_in_sibling_file", location: "open.md:1" }],
+      });
+      await missing("member", "review", first.name, draft.content);
+      await admin.query(
+        `UPDATE "${schema}".extension_access_policy SET policy = 'null'::jsonb WHERE resource_id IN ($1, $2)`,
+        [restricted.id, first.id],
+      );
+      for (const tool of tools) {
+        for (const slug of ["restricted", first.name]) {
+          expect(JSON.stringify(await call("member", tool, slug))).toContain("The access setting of this agent cannot be read.");
+        }
+        expect(await call("member", tool, "paired")).toEqual(await call("member", tool, second.name));
+      }
+      const lookup = vi.spyOn(store, "readAgentTemplateByPackageName").mockRejectedValue(new Error("store unavailable"));
+      try {
+        for (const tool of [...tools, "list"]) {
+          await expect(call("member", tool, tool === "list" ? undefined : "restricted")).rejects.toThrow("store unavailable");
+        }
+      } finally {
+        lookup.mockRestore();
+      }
+    } finally {
+      source.mockReturnValue(root);
+    }
+  }, 90_000);
 
   it("exports only the authorized package when two vendors share a short name", async () => {
     const slug = randomUUID();
