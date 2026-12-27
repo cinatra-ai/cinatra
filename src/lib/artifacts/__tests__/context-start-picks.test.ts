@@ -19,7 +19,10 @@ vi.mock("@cinatra-ai/extensions/agent-context-slots-reader", () => ({
   ],
 }));
 
-import { checkStartPicks } from "../context-start-picks";
+// Loaded inside each case: where the module is not there yet, the cases fail one by one.
+// red-first-expect: context-start-picks
+const checkStartPicks = async (input: Parameters<typeof import("../context-start-picks").checkStartPicks>[0]) =>
+  (await import("../context-start-picks")).checkStartPicks(input);
 
 const candidate = (id: string) => ({
   artifactId: id,
