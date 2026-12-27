@@ -171,6 +171,10 @@ async function stored(id: string) {
   return rows[0];
 }
 
+function row(ownerLevel: string, ownerId: string, visibility: string, projectId: string | null = null) {
+  return { ownerLevel, ownerId, visibility, projectId };
+}
+
 async function counts() {
   const { rows } = await db.query(
     `SELECT (SELECT count(*) FROM "${schema}".objects) AS objects,
@@ -182,15 +186,15 @@ async function counts() {
 describe.skipIf(!hasDb)("run output scope", () => {
   describe.each(writers)("%s", writer => {
     it.each([
-      ["workspace", "workspace-1"],
-      ["organization", orgId],
-      ["team", "team-1"],
-      ["project", "project-a"],
-      ["user", "person-1"],
-    ] as const)("stores the scope of a run of an agent installed for: %s", async (level, owner) => {
+      ["workspace", "workspace-1", row("workspace", "workspace-1", "public")],
+      ["organization", orgId, row("organization", orgId, "organization")],
+      ["team", "team-1", row("team", "team-1", "team")],
+      ["project", "project-a", row("organization", orgId, "private", "project-a")],
+      ["user", "person-1", row("user", "person-1", "private")],
+    ] as const)("stores the scope of a run of an agent installed for: %s", async (level, owner, expected) => {
       const run = await seedRun(level, owner);
       const artifactId = await write(writer, run);
-      expect(await stored(artifactId)).toEqual(await materializer.resolveRunScopeOwnership(run));
+      expect(await stored(artifactId)).toEqual(expected);
       if (level === "team" || level === "project") {
         const member = level === "team" ? actor("member", [owner]) : actor("member", [], [owner]);
         const read = (viewer: ActorContext) => service.readArtifactForDetail({ orgId, artifactId, actor: viewer });
@@ -200,15 +204,15 @@ describe.skipIf(!hasDb)("run output scope", () => {
     });
 
     it.each([
-      ["project", "project-a"],
-      ["organization", orgId],
-    ] as const)("stores the scope of a run in project B of an agent installed for: %s", async (level, owner) => {
+      ["project", "project-a", row("organization", orgId, "private", "project-a")],
+      ["organization", orgId, row("organization", orgId, "organization", "project-b")],
+    ] as const)("stores the scope of a run in project B of an agent installed for: %s", async (level, owner, expected) => {
       const run = await seedRun(level, owner, "project-b");
       const { mcpRequestContextStorage } = await import("@cinatra-ai/mcp-server");
       const id = await mcpRequestContextStorage.run(
         { projectContext: { projectId: "project-b" } }, () => write(writer, run),
       );
-      expect(await stored(id)).toEqual(await materializer.resolveRunScopeOwnership(run));
+      expect(await stored(id)).toEqual(expected);
     });
 
     it("takes the project from the run's scope, not from the request frame", async () => {
@@ -217,7 +221,7 @@ describe.skipIf(!hasDb)("run output scope", () => {
       const id = await mcpRequestContextStorage.run(
         { projectContext: { projectId: "project-b" } }, () => write(writer, run),
       );
-      expect(await stored(id)).toEqual(await materializer.resolveRunScopeOwnership(run));
+      expect(await stored(id)).toEqual(row("organization", orgId, "organization"));
     });
 
     it("refuses an archived installation project without filing an artifact", async () => {
