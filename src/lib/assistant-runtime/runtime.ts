@@ -222,8 +222,10 @@ export type RunChatTurnArgs = {
    * which is every chat turn.
    */
   runFrame?: string;
-  /** Aborted when the client disconnects (#503) so the run stops LLM/MCP work
-   *  promptly instead of running to completion with nobody listening. */
+  /** Aborted when the answer is stopped or the client disconnects (#503). The
+   *  runtime then ends the turn itself, with every provider: no further model
+   *  step and no further tool that core runs. A tool that already runs is
+   *  finished first. */
   signal?: AbortSignal;
   /**
    * The assistant PRINCIPAL identity this turn runs as (cinatra#2091 S4) — the
@@ -1570,8 +1572,9 @@ export async function runAssistantTurn(
   //
   // On a trip it aborts through the EXISTING `signal` seam rather than a new
   // adapter contract — `AbortSignal.any` already composes the caller's signal
-  // with the 120s ceiling, so the guard is a third source on that same wire and
-  // every shipped adapter already honours it.
+  // with the 120s ceiling, so the guard is a third source on that same wire.
+  // Not every adapter passes it on while it streams, so the caller's signal is
+  // also obeyed in the callbacks below (`signal?.throwIfAborted()`).
   const turnCostGuard = createTurnCostGuard();
   const noProgressAbort = new AbortController();
   // A private sentinel carried as the abort REASON, so this runtime's own
@@ -1761,6 +1764,8 @@ export async function runAssistantTurn(
         },
       } : {}),
       onTextDelta: (delta) => {
+        // Leaving the adapter's read of the stream closes the request too.
+        signal?.throwIfAborted();
         // cinatra#2240 — provider engagement: this can only fire once the
         // request carrying these skills actually reached the provider.
         providerResponded = true;
@@ -1774,6 +1779,9 @@ export async function runAssistantTurn(
         send("text", { content: delta });
       },
       onToolCall: (call) => {
+        // A call with a server label already ran at the provider and is only
+        // reported here. Any other starts after this callback.
+        if (!call.serverLabel) signal?.throwIfAborted();
         // cinatra#2240 — provider engagement: this can only fire once the
         // request carrying these skills actually reached the provider.
         providerResponded = true;
@@ -1810,6 +1818,7 @@ export async function runAssistantTurn(
         });
       },
       onStepStart: (step) => {
+        signal?.throwIfAborted();
         // cinatra#2240 — a provider step is BEGINNING. Necessary but NOT
         // sufficient on its own; see the dispatch-boundary note above the try.
         providerStepStarted = true;
