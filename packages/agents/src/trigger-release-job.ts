@@ -35,7 +35,7 @@ import {
   readAgentTemplateById,
 } from "./store";
 import { runSetupIsOpen } from "./run-waits-for-schedule";
-import { firstScheduleId, rowNamesJob, scheduleIdOfJob } from "./trigger-job-id";
+import { firstScheduleId, newScheduleId, rowNamesJob, scheduleIdOfJob } from "./trigger-job-id";
 import {
   advanceAgentRun,
   clearRunLifecycleMoment,
@@ -738,10 +738,8 @@ async function agentRunConfigBlockForTrigger(run: {
 //   rescheduled → "skip" this tick — never fire the OLD tick after learning of a
 //       change (refresh-then-skip). RECURRING re-arms via scheduleTrigger/
 //       upsertJobScheduler with the PM cron + persists it. A scheduled ONE-SHOT
-//       in the FUTURE is NOT re-armed inline (the in-flight deterministic-id job
-//       is active + retained, so re-add would no-op/diverge); instead it PERSISTS
-//       the new instant + clears releasedAt + skips, and the reconcile loop
-//       (#318) re-arms the delayed job. now/past → fire.
+//       in the FUTURE gets a new job with an id of its own, then its row names
+//       that job (cinatra#7649). now/past → fire.
 //
 // FAIL-OPEN SIDE-EFFECTS: every local mutation here is wrapped — on ANY failure
 // we log and return "fire" so a transient local error never strands the run; the
@@ -931,8 +929,8 @@ async function checkPmStateBeforeFire(
           return "skip";
         }
 
-        // Scheduled one-shot: if the new instant is in the FUTURE, persist it +
-        // skip (reconcile #318 re-arms — see below); if now/past, fire this tick.
+        // Scheduled one-shot: if the new instant is in the FUTURE, move the
+        // schedule there + skip; if now/past, fire this tick.
         const newAtMs = pm.scheduledAt ? Date.parse(pm.scheduledAt) : NaN;
         if (!pm.scheduledAt || Number.isNaN(newAtMs)) {
           console.warn(
@@ -949,33 +947,33 @@ async function checkPmStateBeforeFire(
           );
           return "fire";
         }
-        // Scheduled ONE-SHOT moved to a FUTURE instant. We deliberately do NOT
-        // re-arm a BullMQ job inline here (codex#319): the in-flight job IS the
-        // deterministic-id one-shot (`trigger-release-{runId}`), it is ACTIVE and
-        // self-completes on this "skip", and BullMQ retains it (removeOnComplete:
-        // 200). Re-adding the SAME id now no-ops (HSETNX) and silently drops the
-        // reschedule; using a DIFFERENT id would diverge from the deterministic
-        // id the local reschedule path (setRunTriggerForActor → scheduleTrigger)
-        // reuses, leaving a retained completed job that later collides. Either
-        // inline re-arm is unsafe from within the firing job. So we PERSIST the
-        // new instant (and clear releasedAt) and SKIP — the run stays armed with
-        // the corrected time, and the reconcile loop (#318) re-arms the delayed
-        // job once this one-shot has completed and its id is free. This honors
-        // the reschedule (never fires the OLD tick) without any id hazard.
+        // Scheduled ONE-SHOT moved to a FUTURE instant. The new job gets an id
+        // of its own, because this job is still active and the queue keeps its
+        // id after it ends. The order is the one of every change of a schedule
+        // (./trigger-service): the job first, the row that names it last. So a
+        // failure needs no repair here. The catch below lets this start go on,
+        // the gate opens only while the row still names THIS job, and a new job
+        // the row does not name starts nothing.
         // UNDER THE CLAIM, for the same reason as the recurring refresh above.
         const persisted = await withTriggerClaim(runId, async (live) => {
           if (!live || live.stoppedAt) return false;
           if (triggerRevision(live) !== decisionRevision) return false;
+          const scheduledAt = new Date(newAtMs);
+          const { jobSchedulerId } = await scheduleTrigger({
+            runId,
+            triggerType: "scheduled",
+            scheduledAt,
+            timezone: trigger.timezone,
+            jobSchedulerId: newScheduleId(runId),
+          });
           await createOrUpdateRunTrigger({
             runId,
             triggerType: "scheduled",
-            scheduledAt: new Date(newAtMs),
+            scheduledAt,
             timezone: trigger.timezone,
             enabled: true,
-            // Keep the prior jobSchedulerId untouched; the in-flight one-shot is
-            // completing and #318 owns the deterministic re-arm. Clear releasedAt
-            // so the re-armed instant can open the gate.
-            jobSchedulerId: live.jobSchedulerId,
+            jobSchedulerId,
+            // Cleared, so the new instant can open the gate.
             releasedAt: null,
           });
           return true;
@@ -987,7 +985,7 @@ async function checkPmStateBeforeFire(
           return "skip";
         }
         console.log(
-          `[trigger-release] PM rescheduled scheduled run ${runId} to ${pm.scheduledAt} — persisted new instant + skipping this tick (reconcile #318 re-arms the delayed job)`,
+          `[trigger-release] PM rescheduled scheduled run ${runId} to ${pm.scheduledAt} — a job waits for the new instant, skipping this tick`,
         );
         return "skip";
       } catch (err) {
