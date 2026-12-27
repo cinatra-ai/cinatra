@@ -518,8 +518,8 @@ END $$` },
       END $$;` },
 
     // Connection identity (cinatra#950/#951): one row per saved external
-    // connection, OWNED by its creator (owner_user_id NOT NULL by contract —
-    // the core__0014 backfill resolves legacy owners, aborting over NULL).
+    // connection, OWNED by its creator (owner_user_id NOT NULL by contract:
+    // a row without an owner is never written).
     // The legacy Nango blob (metadata 'connector_config:nango_connections')
     // stays the TOKEN VAULT; the GRANT is a per-connection row in the
     // polymorphic extension_access_policy (the _v3 bump above), never a

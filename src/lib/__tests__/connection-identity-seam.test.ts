@@ -1,9 +1,8 @@
 // Save-seam contract tests (cinatra#952 W2, step A2): the foreign-row
 // HARD-FAIL (global non-org-qualified unique index), seed idempotency (a
 // reconnect never resets a widened policy), scope-aware seeding, the owner of
-// a connection key read from the installed connectors' declared keys (equal to
-// the W1 backfill map for each of its keys), and the revocation
-// helper's identity-FIRST ordering.
+// a connection key read from the installed connectors' declared keys, and the
+// revocation helper's identity-FIRST ordering.
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
@@ -81,8 +80,7 @@ import {
   connectorPackageForKey,
 } from "@/lib/connection-identity-seam";
 import { __resetInstalledConnectorViewForTests, loadInstalledConnectorView } from "@/lib/static-bundle-lifecycle";
-import { CONNECTOR_KEY_TO_PACKAGE } from "../../../migrations/core/core__0014_nango-connection-identity-backfill.mjs";
-import { STATIC_EXTENSION_MANIFEST } from "@/lib/generated/extensions.server";
+import { GENERATED_CONNECTOR_CONNECTION_DECLARATIONS } from "@/lib/generated/extensions.server";
 
 const baseRow = {
   id: "conn-uuid",
@@ -105,18 +103,18 @@ beforeEach(() => {
 
 // red-first-expect: connectorPackageForKey is not a function
 describe("the owner of a connection key is read from the installed connectors' declarations", () => {
-  // The W1 backfill's key -> package map holds the 16 keys of the hand list core
-  // kept before the connectors declared their keys, each with the same owner.
-  const TODAY = Object.entries(CONNECTOR_KEY_TO_PACKAGE);
-  /** Whether the connector is built into this tree (CI's required-only jobs remove the optional ones). */
-  const builtIn = (pkg: string) => Object.hasOwn(STATIC_EXTENSION_MANIFEST, pkg);
+  // Every key a built connector declares, with the package that declares it
+  // (CI's required-only jobs build fewer connectors).
+  const DECLARED = Object.entries(GENERATED_CONNECTOR_CONNECTION_DECLARATIONS).flatMap(([pkg, declaration]) =>
+    ((declaration.connectionKeys ?? []) as string[]).map((key) => [key, pkg] as const),
+  );
 
-  it("reads, for every one of the 16 keys, the owner the hand list named", async () => {
+  it("reads, for every key a built connector declares, that connector as the owner", async () => {
     installed.rows = null;
-    expect(TODAY).toHaveLength(16);
-    for (const [key, pkg] of TODAY) {
-      // A connector that is not in this tree is not installed, so its key has no owner.
-      expect(await connectorPackageForKey(key), key).toBe(builtIn(pkg) ? pkg : null);
+    expect(DECLARED.length).toBeGreaterThan(0);
+    expect(new Set(DECLARED.map(([key]) => key)).size).toBe(DECLARED.length);
+    for (const [key, pkg] of DECLARED) {
+      expect(await connectorPackageForKey(key), key).toBe(pkg);
     }
   });
 
