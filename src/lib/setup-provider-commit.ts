@@ -592,7 +592,8 @@ export type AdministrationProviderTransitionResult =
  *
  *   absent               → CREATE the commitment (provenance "administration")
  *   pending claim        → typed {@link SetupProviderCommitConflictError}
- *   committed, same      → idempotent no-op (no audit, no writes)
+ *   committed, same      → idempotent no-op (no audit, no writes) when the
+ *                          stored default is this provider too
  *   committed, different → fence (CAS move) + audited default write, with
  *                          byte-equal-restore compensation on failure
  *
@@ -626,7 +627,9 @@ export async function transitionDefaultProviderViaAdministration(input: {
   }
   if (
     snapshot.state.kind === "committed" &&
-    snapshot.state.commitment.provider === input.provider
+    snapshot.state.commitment.provider === input.provider &&
+    // Calls use the stored default. When it is another one, it has to be written.
+    readStoredDefault() === input.provider
   ) {
     // cinatra#2504: a second natural door to heal a legacy commitment whose
     // fingerprint was never captured (pre-openai-connector-0.1.9) — the

@@ -15,6 +15,7 @@ import { defaultModelIdFor } from "@cinatra-ai/agents/llm-provider-policy";
 import { buildKnownDefaultCapableProviders } from "@cinatra-ai/sdk-extensions/llm-provider-contract";
 import { Label } from "@/components/ui/label";
 import { readDefaultLlmProviderFromDatabase, readDefaultImageProviderFromDatabase, readAgentCreationLlmProviderFromDatabase, readAgentCreationModelFromDatabase, isAgentCreationPinActive } from "@/lib/database";
+import { DEFAULT_LLM_PROVIDER_NOT_ACTIVE_MESSAGE } from "@/lib/admin/default-llm-provider-not-active";
 import { isAppDevelopmentMode } from "@/lib/runtime-mode";
 import {
   OPENAI_PARTIAL_SAVE_NOTICE_CODE,
@@ -442,7 +443,7 @@ export default async function APIsPage({ searchParams }: APIsPageProps) {
                 {
                   param: "error",
                   value: "provider-not-active",
-                  message: "The provider was not changed: its connector is not installed or active.",
+                  message: DEFAULT_LLM_PROVIDER_NOT_ACTIVE_MESSAGE,
                   variant: "error" as const,
                 },
               ]}

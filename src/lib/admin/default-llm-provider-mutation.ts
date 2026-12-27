@@ -1,6 +1,7 @@
 import "server-only";
 
 import { randomUUID } from "node:crypto";
+import { DefaultLlmProviderNotActiveError } from "@/lib/admin/default-llm-provider-not-active";
 import { writeDefaultLlmProviderToDatabase } from "@/lib/database";
 import { logAuditEventStrict } from "@/lib/authz/audit";
 import { POLICY_VERSION, type ActorContext } from "@/lib/authz/actor-context";
@@ -48,7 +49,8 @@ export class DefaultLlmProviderAuditError extends Error {
  * Authorize (platform-admin), strict-audit, then write the global default LLM
  * provider. Throws `DefaultLlmProviderAuthzError` for a non-platform actor and
  * `DefaultLlmProviderAuditError` if the pre-write audit insert fails (the write
- * is NOT performed in either case).
+ * is NOT performed in either case). Throws `DefaultLlmProviderNotActiveError`
+ * when the connector stopped before the write.
  */
 export async function updateDefaultLlmProvider(args: {
   actor: ActorContext | undefined;
@@ -79,7 +81,9 @@ export async function updateDefaultLlmProvider(args: {
     throw new DefaultLlmProviderAuditError();
   }
 
-  writeDefaultLlmProviderToDatabase(provider);
+  if (writeDefaultLlmProviderToDatabase(provider) === false) {
+    throw new DefaultLlmProviderNotActiveError();
+  }
 }
 
 /**

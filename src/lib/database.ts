@@ -914,14 +914,16 @@ export function isGlobalDefaultLlmProviderEligible(provider: string): boolean {
 }
 
 // Check again at the point of writing. Activation can change after validation.
-export function writeDefaultLlmProviderToDatabase(provider: string) {
+// Returns false when it refused, so a caller can say why nothing changed.
+export function writeDefaultLlmProviderToDatabase(provider: string): boolean {
   if (!isGlobalDefaultLlmProviderEligible(provider)) {
     console.warn(
       `[writeDefaultLlmProviderToDatabase] Refusing "${provider}". An active connector must declare defaultCapable=true for this provider. Prior value preserved.`,
     );
-    return;
+    return false;
   }
   writeConnectorConfigToDatabase("llm_default_provider", provider);
+  return true;
 }
 
 /** Only for restoring a value read earlier in the same transition. */

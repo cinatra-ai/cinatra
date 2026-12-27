@@ -23,6 +23,7 @@ import {
 } from "@/lib/llm-provider-surfaces";
 import { requireAuthSession, requireAdminSession, isPlatformAdmin, resolveOrgRoleForSession, getActorContext } from "@/lib/auth-session";
 import { updateDefaultLlmProvider } from "@/lib/admin/default-llm-provider-mutation";
+import { DefaultLlmProviderNotActiveError } from "@/lib/admin/default-llm-provider-not-active";
 // S3 (cinatra#2388): every global default-provider writer routes through the
 // provider-commit machine's Administration transition.
 import {
@@ -221,7 +222,7 @@ export async function setDefaultLlmProviderAction(formData: FormData) {
   // the EXPLICIT Administration provider change — it routes through the
   // provider-commit state machine's Administration transition, which drives
   // the four-state matrix (absent → create the commitment; pending setup
-  // claim → typed classified conflict; committed-same → idempotent no-op;
+  // claim → typed classified conflict; committed-same and stored → idempotent no-op;
   // committed-different → fence + audited write + record move) and still
   // performs every default write through the shared audited chokepoint
   // (platform-admin authority + strict-before-mutation audit + the
@@ -244,6 +245,10 @@ export async function setDefaultLlmProviderAction(formData: FormData) {
       // CLASSIFIED conflict, surfaced as a flash code — never an unclassified
       // 500 error page.
       redirect("/configuration/llm?error=provider-change-conflict");
+    }
+    // The connector stopped while the change was running.
+    if (err instanceof DefaultLlmProviderNotActiveError) {
+      redirect("/configuration/llm?error=provider-not-active");
     }
     throw err;
   }

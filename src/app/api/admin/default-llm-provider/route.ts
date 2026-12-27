@@ -8,6 +8,7 @@ import {
   DefaultLlmProviderAuthzError,
   DefaultLlmProviderAuditError,
 } from "@/lib/admin/default-llm-provider-mutation";
+import { DefaultLlmProviderNotActiveError } from "@/lib/admin/default-llm-provider-not-active";
 import {
   SetupProviderCommitConflictError,
   transitionDefaultProviderViaAdministration,
@@ -40,23 +41,25 @@ export async function PUT(request: Request) {
 
   try {
     const body = await request.json();
-    const parsed = z.object({ provider: z.enum(defaultCapableProviders()) }).safeParse(body);
-    if (!parsed.success) {
+    const named = z.object({ provider: z.string().min(1) }).safeParse(body);
+    if (!named.success) {
       return NextResponse.json(
-        { error: parsed.error.issues[0]?.message ?? "Invalid provider value." },
+        { error: named.error.issues[0]?.message ?? "Invalid provider value." },
         { status: 400 },
       );
     }
+    const chosen = z.enum(defaultCapableProviders()).safeParse(named.data.provider);
+    if (!chosen.success) throw new DefaultLlmProviderNotActiveError();
 
     // S3 (cinatra#2388): the write routes through the provider-commit
     // machine's Administration transition (absent → create; pending setup
-    // claim → classified 409; committed-same → idempotent no-op;
+    // claim → classified 409; committed-same and stored → idempotent no-op;
     // committed-different → fenced move), which itself performs every default
     // write through the shared audited chokepoint (platform-admin authority +
     // strict-before-mutation audit) backing the LLM-settings server actions —
     // every write path stays gated and audited identically.
     await transitionDefaultProviderViaAdministration({
-      provider: parsed.data.provider,
+      provider: chosen.data,
       actorId: actor.principalId ?? null,
       writeAuditedDefault: (provider) =>
         updateDefaultLlmProvider({
@@ -65,7 +68,7 @@ export async function PUT(request: Request) {
           requestId: request.headers.get("x-request-id") ?? undefined,
         }),
     });
-    return NextResponse.json({ provider: parsed.data.provider });
+    return NextResponse.json({ provider: chosen.data });
   } catch (error) {
     if (error instanceof SetupProviderCommitConflictError) {
       // CLASSIFIED conflict — a pending setup claim (or a concurrent
@@ -74,6 +77,10 @@ export async function PUT(request: Request) {
         { error: error.message, conflict: error.conflict },
         { status: 409 },
       );
+    }
+    // The connector was not active, or stopped while the change was running.
+    if (error instanceof DefaultLlmProviderNotActiveError) {
+      return NextResponse.json({ error: error.message }, { status: 400 });
     }
     if (error instanceof DefaultLlmProviderAuthzError) {
       return NextResponse.json({ error: error.message }, { status: 403 });
