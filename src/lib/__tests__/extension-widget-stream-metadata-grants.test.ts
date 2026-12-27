@@ -520,6 +520,79 @@ describe("readWidgetStreamMetadataClaimsFromStore", () => {
     };
   }
 
+  const siteFacts = {
+    connectCallback: { path: "/answer", query: { action: "example_connect_callback" } },
+    remoteChatPath: "/",
+  };
+
+  async function siteClaims(facts: Record<string, unknown>) {
+    const dir = await writeStore({
+      name: "@example/examplesite-connector",
+      exports: { "./widget-chat-tool": "./dist/widget-chat-tool.js" },
+      cinatra: {
+        widgetStream: {
+          agentSlug: "examplesite-editor",
+          label: "Example site",
+          subjectNoun: "page",
+          skillCapability: "widget-chat.examplesite-editor",
+          relayAgentPackage: "@example/examplesite-agent",
+          factory: "createExampleWidgetChatTool",
+          contextFields: [{ key: "pageId", maxLength: 32 }],
+          auth: {
+            instancesConfigKey: "examplesite",
+            tokenConfigKey: "examplesite_widget_auth",
+            requiredInstanceFields: ["id"],
+          },
+          ...facts,
+        },
+      },
+    });
+    return readWidgetStreamMetadataClaimsFromStore(dir);
+  }
+
+  // red-first-pin: leaves both site members out of the canon when neither is declared
+  it("leaves both site members out of the canon when neither is declared", async () => {
+    const claims = await siteClaims({});
+    expect(claims).toHaveLength(1);
+    expect(claims[0]!.canon).not.toHaveProperty("connectCallback");
+    expect(claims[0]!.canon).not.toHaveProperty("remoteChatPath");
+  });
+
+  it("binds the declared callback path, query value and chat path into the approval hash", async () => {
+    const claims = await siteClaims(siteFacts);
+    expect(claims).toHaveLength(1);
+    const claim = claims[0]!;
+    expect(claim.canon).toMatchObject(siteFacts);
+    expect(claim.bindingHashV2).toBe(computeWidgetStreamBindingHashV2(claim.canon));
+    for (const facts of [
+      {},
+      { ...siteFacts, connectCallback: { ...siteFacts.connectCallback, path: "/other" } },
+      { ...siteFacts, connectCallback: { ...siteFacts.connectCallback, query: { action: "other" } } },
+      { ...siteFacts, remoteChatPath: "/chat" },
+    ]) {
+      const changed = await siteClaims(facts);
+      expect(changed).toHaveLength(1);
+      expect(changed[0]!.bindingHashV2).not.toBe(claim.bindingHashV2);
+    }
+  });
+
+  it.each([
+    ["a null chat path", { remoteChatPath: null }, "remoteChatPath: write a path on the site's own origin"],
+    ["a query in the path", { connectCallback: { path: "/x?a=b" } }, "connectCallback.path: write a path on the site's own origin"],
+    ["an empty query", { connectCallback: { path: "/", query: {} } }, "connectCallback.query: write an object with 1 to 8 query parameters."],
+    ["an extra callback key", { connectCallback: { path: "/", extra: true } }, "connectCallback: write an object with only path and optional query."],
+  ] as const)("refuses the whole widget declaration and explains %s", async (_, facts, advice) => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    expect(await siteClaims(facts)).toEqual([]);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining(advice));
+  });
+
+  it("refuses to hash an invalid site path supplied directly on the canon", async () => {
+    const [claim] = await siteClaims({});
+    expect(() => computeWidgetStreamBindingHashV2({ ...claim!.canon, remoteChatPath: "//other.example/x" }))
+      .toThrow("remoteChatPath: write a path on the site's own origin");
+  });
+
   it("builds a claim from a valid declaration — canon sorted/normalized, hash authoritative", async () => {
     const dir = await writeStore(manifest(declaration()));
     const claims = await readWidgetStreamMetadataClaimsFromStore(dir);

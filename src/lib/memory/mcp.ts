@@ -14,7 +14,8 @@ import "server-only";
 // (e.g. `conflict` = a request is already pending for this row).
 // ---------------------------------------------------------------------------
 
-import type { McpRuntimeToolServer } from "@cinatra-ai/mcp-server";
+import type { z } from "zod";
+import type { McpRuntimeToolServer, McpToolMarkings } from "@cinatra-ai/mcp-server";
 
 import { resolveScope } from "@/lib/mcp-tool-scope";
 import {
@@ -33,8 +34,9 @@ const TOOL_META = {
     description:
       "Request a scope promotion (widen) for one memory concept row the caller can see: `user/private` -> `team` (requires `targetTeamId`, a team in the active organization that the CALLER is a member of) or -> `organization`; a `team/team` row may be promoted to `organization`. No other move exists. Opens a PENDING request in the unified /notifications approvals feed (also listable via `approvals_list`) — it does NOT widen the row; only an admin approve there does, re-checked against the transition matrix and a fail-closed credential scan, and CAS-bound to the row version captured here (an edit after the request supersedes it). Structured refusals (`ok: false`) carry `code`: `not_found` (row absent, not a memory concept, OR not visible to the caller — deliberately indistinguishable) | `narrowing` (the target does not widen the current visibility) | `invalid_state` (team target without `targetTeamId`, a target team the caller is not a member of, or a move outside the matrix) | `conflict` (a pending request already exists for this row) | `not_authorized` (no attributable user principal).",
     inputSchema: promoteRequestSchema,
+    annotations: { title: "Request wider memory access", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   },
-} as const;
+} as const satisfies Record<string, { description: string; inputSchema: z.ZodType; annotations: McpToolMarkings }>;
 
 function envelope(payload: unknown) {
   const resolved = payload === undefined ? null : payload;

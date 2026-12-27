@@ -22,8 +22,8 @@ function crc32(buf: Buffer): number {
   return ((crc ^ 0xffffffff) >>> 0);
 }
 
-export function createZipBuffer(files: { name: string; content: string }[]): Buffer {
-  const encoded = files.map((f) => ({ name: Buffer.from(f.name, "utf8"), data: Buffer.from(f.content, "utf8") }));
+export function createZipBuffer(files: { name: string; content: string | Uint8Array }[]): Buffer {
+  const encoded = files.map((f) => ({ name: Buffer.from(f.name, "utf8"), data: Buffer.from(f.content as Uint8Array) }));
   const chunks: Buffer[] = [];
   const localOffsets: number[] = [];
   let offset = 0;
@@ -61,8 +61,18 @@ export function createZipBuffer(files: { name: string; content: string }[]): Buf
   return Buffer.concat(chunks);
 }
 
+/** The members of an archive as text. */
 export function readZipFiles(buf: Buffer): Map<string, string> {
-  const result = new Map<string, string>();
+  return new Map([...readZipBytes(buf)].map(([name, data]) => [name, data.toString("utf8")]));
+}
+
+/**
+ * The members of an archive byte for byte. Nothing is unpacked here, so a compressed
+ * member refuses the whole archive instead of passing on its packed bytes.
+ * A symlink member is left out: its content is a path, not the file.
+ */
+export function readZipBytes(buf: Buffer): Map<string, Buffer> {
+  const result = new Map<string, Buffer>();
   let eocdOffset = -1;
   for (let i = buf.length - 22; i >= 0; i--) {
     if (buf.readUInt32LE(i) === 0x06054b50) { eocdOffset = i; break; }
@@ -82,7 +92,15 @@ export function readZipFiles(buf: Buffer): Map<string, string> {
     const lfhFilenameLen = buf.readUInt16LE(localHeaderOffset + 26);
     const lfhExtraLen = buf.readUInt16LE(localHeaderOffset + 28);
     const dataOffset = localHeaderOffset + 30 + lfhFilenameLen + lfhExtraLen;
-    result.set(filename, buf.subarray(dataOffset, dataOffset + compressedSize).toString("utf8"));
+    const method = buf.readUInt16LE(pos + 10) || buf.readUInt16LE(localHeaderOffset + 8);
+    if (method !== 0) {
+      throw new Error(
+        `Invalid archive: ${JSON.stringify(filename)} is compressed (method ${method}${method === 8 ? ", deflate" : ""}). ` +
+          "Only files that are stored without compression can be read. Create the archive again without compression.",
+      );
+    }
+    const isSymlink = ((buf.readUInt32LE(pos + 38) >>> 16) & 0o170000) === 0o120000;
+    if (!isSymlink) result.set(filename, buf.subarray(dataOffset, dataOffset + compressedSize));
     pos += 46 + filenameLen + extraLen + commentLen;
   }
   return result;

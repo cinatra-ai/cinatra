@@ -181,7 +181,7 @@ describe("the boundary with a current loaded identity", () => {
   it("still refuses an outward call on a run frame", async () => {
     check(stamp());
     for (const req of [
-      { primitiveName: "email_send", declaresOutward: false },
+      { primitiveName: "agent_registry_publish", declaresOutward: true },
       { primitiveName: "mailer_send", declaresOutward: true },
     ]) {
       const d = await enforceMcpBoundary({

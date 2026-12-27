@@ -24,7 +24,11 @@ vi.mock("@cinatra-ai/extensions/permissions-store", () => ({
 }));
 
 const readInstalledExtensionsByPackageName = vi.fn();
+const readEffectiveStatusByPackageNames = vi.fn();
+// No connector declares a key here: every row stays with the package it names (cinatra#5317).
 vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
+  readEffectiveStatusByPackageNames: (...a: unknown[]) => readEffectiveStatusByPackageNames(...a),
+  listInstalledExtensions: async () => [],
   readInstalledExtensionsByPackageName: (...a: unknown[]) =>
     readInstalledExtensionsByPackageName(...a),
 }));
@@ -417,7 +421,17 @@ const googlePresence = vi.fn();
 const configurationProviders = vi.fn();
 const externalRows = vi.fn();
 const listSavedNangoConnections = vi.fn();
-vi.mock("@/lib/extension-capabilities-registry", () => ({ resolveCapabilityProviders: (...a: unknown[]) => configurationProviders(...a) }));
+vi.mock("@/lib/extension-capabilities-registry", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  resolveCapabilityProviders: (...a: unknown[]) => configurationProviders(...a),
+}));
+vi.mock("@/lib/background-jobs", () => ({
+  BACKGROUND_JOB_NAMES: { AGENT_BUILDER_EXECUTION: "AGENT_BUILDER_EXECUTION" },
+  enqueueBackgroundJob: vi.fn(),
+}));
+vi.mock("@/lib/connector-authority", () => ({ requireConnectorAuthority: async () => ({ allowed: true }) }));
+vi.mock("@/lib/connector-policy", () => ({ enforceConnectorPolicy: vi.fn() }));
+vi.mock("@/lib/connectors-registry.server", () => ({ getConnectorRegistryEntryByPackageId: () => ({}) }));
 vi.mock("@/lib/database-metadata", () => ({ readConnectorConfigurationForPreflight: (...a: unknown[]) => configRead(...a) }));
 vi.mock("@/lib/external-mcp-registry", () => ({ listExternalMcpServersForPreflight: (...a: unknown[]) => externalRows(...a), externalMcpKeylessConnectionId: (id: string) => "external-mcp-keyless-" + id }));
 vi.mock("@/lib/nango-system", () => ({
@@ -427,6 +441,7 @@ vi.mock("@/lib/nango-system", () => ({
   CINATRA_NANGO_PROVIDER_CONFIG_KEYS: { github: "cinatra-github" },
 }));
 import { hasRequiredConnectorConnectionForUse, ConnectionAvailabilityUnknownError, AmbiguousSharedConnectionError } from "@/lib/connection-use-gate";
+import { ConnectorNotConfiguredError, runConnectorPreflight } from "@/lib/agent-run-enqueue";
 import { resolveConnectionForUse, NoUsableConnectionError } from "@/lib/connection-credential-resolver";
 const ME = "user-me", OTHER_A = "user-a", OTHER_B = "user-b";
 function row(over: Partial<NangoConnectionIdentity>): NangoConnectionIdentity {
@@ -505,26 +520,72 @@ describe("configuration-only preflight resolves the activated owner", () => {
     configurationProviders.mockReturnValue([{ packageName: packageId, impl }]);
 
   beforeEach(() => {
-    configurationProviders.mockReset();
+    configurationProviders.mockReset().mockReturnValue([]);
+    readEffectiveStatusByPackageNames.mockReset().mockResolvedValue(new Map());
     googlePresence.mockReset().mockResolvedValue({ state: "present" });
   });
 
-  it("reports UNKNOWN when no configuration reader is registered", async () => {
-    configurationProviders.mockReturnValue([]);
-    googlePresence.mockResolvedValue({ state: "present" });
-    await expect(hasRequiredConnectorConnectionForUse({
-      packageId: "@cinatra-ai/google-oauth-connector", actor,
-    })).rejects.toBeInstanceOf(ConnectionAvailabilityUnknownError);
-    expect(googlePresence).not.toHaveBeenCalled();
-    expect(logDeniedAuditEventStrictWithCooldown).not.toHaveBeenCalled();
+  async function expectNotConfigured(preflight: Promise<boolean>) {
+    // A rejection is compared as a value, so that it fails as an assertion.
+    expect(await preflight.catch((error: unknown) => error)).toBe(false);
+    expect(logDeniedAuditEventStrictWithCooldown).toHaveBeenCalledTimes(1);
+    expect(logDeniedAuditEventStrictWithCooldown).toHaveBeenCalledWith(expect.objectContaining({
+      resourceId: `connector:${packageId}`, metadata: expect.objectContaining({ reason: "no_candidate" }),
+    }));
+  }
+
+  const start = () => runConnectorPreflight({ [packageId]: "*" }, actor, "use");
+
+  describe.each([
+    { state: "no install row", status: null },
+    { state: "archived", status: "archived" },
+  ])("no owner reader, $state", ({ status }) => {
+    beforeEach(() => {
+      readEffectiveStatusByPackageNames.mockResolvedValue(new Map(status ? [[packageId, status]] : []));
+    });
+
+    it("reports not configured when no configuration reader is registered", async () => {
+      await expectNotConfigured(use());
+      expect(googlePresence).not.toHaveBeenCalled();
+    });
+
+    it("blocks run start with no_usable_connection", async () => {
+      const error = await start().catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(ConnectorNotConfiguredError);
+      expect(error).toMatchObject({ packageId, reason: "no_usable_connection" });
+    });
   });
 
-  it("uses only the descriptor's package owner and never another reader", async () => {
+  describe("active owner without a reader", () => {
+    beforeEach(() => {
+      readEffectiveStatusByPackageNames.mockResolvedValue(new Map([[packageId, "active"]]));
+    });
+
+    it("reports unknown without auditing a missing connection", async () => {
+      await expect(use()).rejects.toBeInstanceOf(ConnectionAvailabilityUnknownError);
+      expect(readEffectiveStatusByPackageNames).toHaveBeenCalledWith([packageId]);
+      expect(logDeniedAuditEventStrictWithCooldown).not.toHaveBeenCalled();
+      expect(logAuditEvent).not.toHaveBeenCalled();
+    });
+
+    it("passes unknown through run start", async () => {
+      await expect(start()).rejects.toBeInstanceOf(ConnectionAvailabilityUnknownError);
+      expect(logDeniedAuditEventStrictWithCooldown).not.toHaveBeenCalled();
+    });
+  });
+
+  it("reports unknown without auditing when the install status read throws", async () => {
+    readEffectiveStatusByPackageNames.mockRejectedValue(new Error("status unavailable"));
+    await expect(use()).rejects.toBeInstanceOf(ConnectionAvailabilityUnknownError);
+    expect(logDeniedAuditEventStrictWithCooldown).not.toHaveBeenCalled();
+    expect(logAuditEvent).not.toHaveBeenCalled();
+  });
+
+  it("reports not configured when only a foreign reader is registered", async () => {
     const foreign = vi.fn().mockResolvedValue({ state: "present" });
     configurationProviders.mockReturnValue([{ packageName: "unrelated-connector", impl: { readPresence: foreign } }]);
-    await expect(use()).rejects.toBeInstanceOf(ConnectionAvailabilityUnknownError);
+    await expectNotConfigured(use());
     expect(foreign).not.toHaveBeenCalled();
-    expect(logDeniedAuditEventStrictWithCooldown).not.toHaveBeenCalled();
   });
 
   it("accepts registered presence without reading an account or credentials", async () => {
@@ -583,17 +644,20 @@ describe("configuration-only preflight resolves the activated owner", () => {
     googlePresence.mockResolvedValue({ state: "absent" });
     expect(await use()).toBe(false);
     configurationProviders.mockReturnValue([]);
-    await expect(use()).rejects.toBeInstanceOf(ConnectionAvailabilityUnknownError);
+    expect(await use().catch((error: unknown) => error)).toBe(false);
     expect(configurationProviders).toHaveBeenCalledTimes(3);
     expect(googlePresence).toHaveBeenCalledTimes(2);
   });
-  it("refuses ambiguous owner registrations rather than selecting one", async () => {
+  it("reports UNKNOWN with two owner readers and not configured after both are removed", async () => {
     configurationProviders.mockReturnValue([
       { packageName: packageId, impl: { readPresence: googlePresence } },
       { packageName: packageId, impl: { readPresence: googlePresence } },
     ]);
     await expect(use()).rejects.toBeInstanceOf(ConnectionAvailabilityUnknownError);
     expect(googlePresence).not.toHaveBeenCalled();
+    expect(logDeniedAuditEventStrictWithCooldown).not.toHaveBeenCalled();
+    configurationProviders.mockReturnValue([]);
+    await expectNotConfigured(use());
   });
 
   it.each(["present", "absent"])("refuses inherited state %s with an unrelated own key", async state => {

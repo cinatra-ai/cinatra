@@ -14,7 +14,6 @@ import {
   buildWriteMetadataQuery,
 } from "@/lib/drizzle-store";
 import type { ExtensionLifecycleAuditRow } from "@/lib/drizzle-store";
-import { DEFAULT_OPENAI_MODEL_ID } from "@cinatra-ai/agents/llm-provider-policy";
 // S6 un-fencing (cinatra#2093): global-default eligibility DERIVES from the ABI
 // v2 `defaultCapable` flag. Read from the SDK LEAF (not the agents policy leaf)
 // so this chokepoint and `packages/llm`'s two implicit-global resolvers — which
@@ -100,9 +99,9 @@ type ConnectorConfigCacheEntry = {
 
 declare global {
   var __cinatraConnectorConfigCache: Map<string, ConnectorConfigCacheEntry> | undefined;
-  var __cinatraStartupDatasetCache: { data: import("@/lib/types").StartupDataset; version: number } | undefined;
+  var __cinatraStartupDatasetCache: { data: StartupDataset; version: number } | undefined;
   var __cinatraSkillCatalogCache: { data: { skillPackages: Array<Record<string, unknown>>; skills: Array<Record<string, unknown>> }; token: string | null } | undefined;
-  var __cinatraStartupOverridesCache: { data: import("@/lib/types").StartupOverrideStore; version: number } | undefined;
+  var __cinatraStartupOverridesCache: { data: StartupOverrideStore; version: number } | undefined;
   // (__cinatraPostgresSchemaInitialized moved to postgres-schema-init.ts.)
   // Survives HMR — prevents a Worker thread burst from notifications polling
   // when the module-level cache is reset by Turbopack.
@@ -314,7 +313,7 @@ export function readOpenAIConnectionFromDatabase() {
   // regardless of runtime mode ("dev-off" ruling) instead of a hard `true`.
   const stored = readUnsealedOpenAIConnectionRow();
   return {
-    defaultModel: stored?.defaultModel ?? DEFAULT_OPENAI_MODEL_ID,
+    defaultModel: stored?.defaultModel, // or none: the connector applies its declared default (cinatra#5115)
     apiKey: typeof stored?.apiKey === "string" ? stored.apiKey : undefined,
     projectId: stored?.projectId,
     organizationId: stored?.organizationId,
@@ -408,7 +407,7 @@ export function replaceSkillCatalogInDatabase(input: {
   lifecycleWrites?: SkillLifecycleRevisionWrite[];
   /** cinatra#1364 (locked rebuild only): FIRST statement locks the lease row and
    * aborts unless it still carries `guardToken` — see buildCatalogWriteLeaseGuardQuery. */
-  writeGuard?: { guardKey: string; guardToken: string };
+  writeGuard?: { guardKey: string; guardToken: string }; rowGuard?: Array<{ text: string; values?: unknown[] }>; // rowGuard runs under the catalog lock and may abort (cinatra#6807)
   /** cinatra#2092 (S5): label the outbox row this write ALWAYS appends, and —
    * uninstall only — additionally schedule the delayed GC row due at
    * grace-window expiry. Post-commit enqueues are explicitly rejected as a
@@ -425,7 +424,7 @@ export function replaceSkillCatalogInDatabase(input: {
     // guard so that guard keeps its "first statement" contract. Without it a
     // catalog write and a concurrent revoke can each project from their own
     // pre-other snapshot and the later commit wins with a stale answer.
-    buildSkillUploadConsentLockQuery(postgresSchema),
+    buildSkillUploadConsentLockQuery(postgresSchema), ...(input.rowGuard ?? []),
     // Bump the cross-process generation token IN THIS transaction (#1364).
     buildBumpSkillCatalogGenerationQuery(postgresSchema),
     // UPSERT skill_packages with full identity columns set. The legacy
@@ -1388,13 +1387,6 @@ export async function readCampaignRecords(): Promise<Campaign[]> {
   return rows
     .map((row) => safeParseJson<Campaign | null>(row.payload, null))
     .filter((entry): entry is Campaign => entry !== null && entry !== undefined);
-}
-
-export async function getCampaignFromDatabase(campaignId: string): Promise<Campaign | null> {
-  const rows = readJsonRows("campaigns");
-  const row = rows.find((r) => r.id === campaignId);
-  if (!row) return null;
-  return safeParseJson<Campaign | null>(row.payload, null);
 }
 
 export function upsertCampaignInDatabase(campaign: Campaign): void {

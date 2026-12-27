@@ -13,10 +13,6 @@
  * and the instance identity (a made-up namespace).
  *
  *   pnpm exec vitest run packages/agents/src/__tests__/declarative-source-publish-record-6400.test.ts
- *
- * Tests that hold before and after the change for agent_registry_publish:
- * red-first-pin: agent_registry_publish: a member's call publishes nothing and records nothing
- * red-first-pin: agent_registry_publish: a version the registry already held is not recorded
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as path from "node:path";
@@ -379,8 +375,27 @@ describe("cinatra#6400: an agent version agent_registry_publish sends to the own
     expect(out.published).toBe(true);
     expect(out.notRecorded?.code).toBe("license_refused");
     expect(out.notRecorded?.error).toMatch(/not recorded/);
+    expect(out.notRecorded?.error).toContain("package.json names no license.");
     expect(state.metadata.size).toBe(0);
     expect(await judge(COURIER)).toBe("hidden");
+  });
+
+  it("agent_registry_publish: every type of license is recorded, except one that needs an acknowledgement and an unclear one (cinatra#6986)", async () => {
+    const answers: Record<string, string> = {};
+    for (const license of ["MIT OR Apache-2.0", "BUSL-1.1", "UNLICENSED", "Freeware", "GPL-3.0", "MIT OR UNLICENSED"]) {
+      state.agentPackage.license = license;
+      state.metadata.clear();
+      const out = (await publish()) as { notRecorded?: { error: string } };
+      answers[license] = state.metadata.size > 0 ? "recorded" : String(out.notRecorded?.error);
+    }
+    expect(answers).toEqual({
+      "MIT OR Apache-2.0": "recorded",
+      "BUSL-1.1": "recorded",
+      UNLICENSED: expect.stringContaining("holds no license text"),
+      "GPL-3.0": expect.stringContaining("needs no copyleft acknowledgement"),
+      Freeware: "recorded",
+      "MIT OR UNLICENSED": expect.stringContaining("is unclear"),
+    });
   });
 
   it("agent_registry_publish: a flow the deterministic review blocks is published but not recorded, and stays hidden", async () => {

@@ -37,7 +37,7 @@ function actorContextFromRequest(
   const userId = actor?.userId;
   if (!userId) return null;
   const role = (actor as { role?: string | null } | undefined)?.role ?? null;
-  return { userId, role, source: actor?.source ?? "mcp" };
+  return { userId, role, source: actor?.source ?? "mcp", caller: actor };
 }
 
 // ---------------------------------------------------------------------------

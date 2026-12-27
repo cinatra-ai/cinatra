@@ -30,6 +30,8 @@ export type ConnectorDescriptor = (typeof CONNECTOR_DESCRIPTORS)[number];
 
 export type ConnectorReadiness = {
   connected: boolean;
+  /** The check failed. The badge shows disconnected, but this cannot block a start. */
+  unknown?: true;
   connectedLabel?: string;
 };
 
@@ -228,7 +230,14 @@ function resolveSetupPageLoader(
   return getConnectorSetupPageLoader(slug);
 }
 
-const READINESS_PROBES: Record<string, ConnectorReadinessProbe> = {};
+// One registry per process. Next.js compiles the boot code, the routes and the
+// pages apart, so a plain module constant would hold the probes of one of them.
+const READINESS_PROBES_KEY = Symbol.for("@cinatra-ai/host:connector-readiness-probes/v1");
+const probesHolder = globalThis as unknown as {
+  [k: symbol]: Record<string, ConnectorReadinessProbe> | undefined;
+};
+const READINESS_PROBES: Record<string, ConnectorReadinessProbe> =
+  (probesHolder[READINESS_PROBES_KEY] ??= {});
 
 export function registerConnectorReadinessProbe(
   packageId: string,
@@ -259,6 +268,14 @@ export function hasConnectorReadinessProbe(packageId: string): boolean {
   return Object.prototype.hasOwnProperty.call(READINESS_PROBES, packageId);
 }
 
+function describeThrown(value: unknown): string {
+  try {
+    return String(value instanceof Error ? value.message : value);
+  } catch {
+    return "unknown error";
+  }
+}
+
 /**
  * The HOST-side connection state + count for a single connector, resolved
  * through the SAME readiness-probe pipeline that feeds the `/connectors` card
@@ -267,11 +284,9 @@ export function hasConnectorReadinessProbe(packageId: string): boolean {
  * lock-step because both read this probe.
  *
  * FAIL-SOFT (mirrors `resolveReadinessFailSoft` for the card grid): a connector
- * with no registered probe falls back to `DEFAULT_PROBE` ({connected:false}),
- * and a probe that THROWS (the connector's host deps were never registered, a
- * status read fails) degrades to "not connected" rather than 500-ing the setup
- * page. A runtime-only connector (no catalog descriptor, hence no built-in
- * probe) therefore renders a disconnected badge — exactly as its card does.
+ * with no registered probe falls back to `DEFAULT_PROBE` ({connected:false}). A
+ * probe that THROWS leaves the badge disconnected too, and the answer says that
+ * the connection is unknown.
  *
  * SECURITY: this is a READ-ONLY status read. It exposes nothing the card grid
  * does not already expose to the same actor, and it runs AFTER the dispatch
@@ -290,9 +305,9 @@ export async function resolveConnectorBadgeState(
       "[connectors-registry] setup-page readiness probe failed for \"%s\" " +
         "(rendering the badge as not connected):",
       packageId,
-      err instanceof Error ? err.message : err,
+      describeThrown(err),
     );
-    return { connected: false };
+    return { connected: false, unknown: true };
   }
 }
 
