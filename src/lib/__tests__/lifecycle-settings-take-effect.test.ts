@@ -948,7 +948,11 @@ function chosenSelectionRows() {
 }
 
 /** The run's stored selection: the route reads it in place of the assignments, each skill at its pinned revision. */
-const chosenInjectedSet = async () => (await throughRoute(MADE_UP_STEP, madeUpTree, chosenSelectionRows()))!.injectedSkills;
+const chosenInjectedSet = async () => {
+  const handed = await throughRoute(MADE_UP_STEP, madeUpTree, chosenSelectionRows());
+  expect(assignmentFinding(MADE_UP_STEP, CHOSEN_SETTING)).toBeUndefined();
+  return handed!.injectedSkills;
+};
 
 let chosenSetCache: ReturnType<typeof chosenInjectedSet> | undefined;
 const chosenSetPromise = () => (chosenSetCache ??= chosenInjectedSet());
@@ -993,19 +997,28 @@ async function runChosen(
   return captured;
 }
 
+function assignmentFinding(data: StepData, setting: SkillSetting): string | undefined {
+  if (setting.label === CHOSEN_SETTING.label) {
+    if (bridge.readFor.length) return `the route read assignments for ${bridge.readFor.join(", ")} instead of no agent`;
+    return;
+  }
+  const { result } = lookupStepAgent(data.agent_id, bridge.installed.map(agentIdentity), []);
+  if (!result.ok) {
+    return `the step names the agent ${JSON.stringify(data.agent_id ?? null)}, which is no installed agent, so no ${setting.label} skill reaches it`;
+  }
+  if (bridge.readFor.length !== 1 || bridge.readFor[0] !== result.packageName) {
+    return `the route read assignments for ${bridge.readFor.join(", ") || "no agent"} instead of ${result.packageName}`;
+  }
+}
+
 async function mediaFinding(data: StepData, tree: ExtensionTree, setting: SkillSetting, media: MediaCall) {
   const handed = await throughRoute(data, tree, setting.selected(), media);
   const [call] = bridge.mediaCalls;
   if (handed || bridge.mediaCalls.length !== 1 || call?.member !== media.member) {
     return `the route must call only adapter.${media.member} exactly once`;
   }
-  if (setting.label === "assigned") {
-    const { agentId, result } = lookupStepAgent(data.agent_id, bridge.installed.map(agentIdentity), []);
-    if (!result.ok) return `the step names no unique installed agent (${agentId})`;
-    if (bridge.readFor.length !== 1 || bridge.readFor[0] !== result.packageName) {
-      return `the route read assignments for ${bridge.readFor.join(", ") || "no agent"} instead of ${result.packageName}`;
-    }
-  }
+  const problem = assignmentFinding(data, setting);
+  if (problem) return problem;
   const lost = setting.expected.filter((id) => !call.system.includes(setting.body(id)));
   if (lost.length) return `the ${setting.label} skill(s) ${lost.map(slugOf).join(", ")} do not reach the step`;
 }
@@ -1058,16 +1071,17 @@ async function skillFindings(
           continue;
         }
         handed = await throughRoute(data, tree, setting.selected());
+        if (!handed) {
+          findings.push(`${name}: ${FLOW_REL} ${stepId}: the route does not call the model orchestration`);
+          continue;
+        }
+        const problem = assignmentFinding(data, setting);
+        if (problem) {
+          findings.push(`${name}: ${FLOW_REL} ${stepId}: ${problem}`);
+          continue;
+        }
       } finally {
         if (pack) installAgents(known);
-      }
-      if (!handed) {
-        findings.push(`${name}: ${FLOW_REL} ${stepId}: the route does not call the model orchestration`);
-        continue;
-      }
-      if (setting === ASSIGNED_SETTING && bridge.readFor.length === 0) {
-        findings.push(`${name}: ${FLOW_REL} ${stepId}: the step names the agent ${JSON.stringify(data.agent_id ?? null)}, which is no installed agent, so no ${setting.label} skill reaches it`);
-        continue;
       }
       const { injectedSkills, readSkillRevisionFiles, mounts } = handed;
       for (const { provider, way, transport } of WAYS) {
@@ -1613,6 +1627,7 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
     for (const { provider, transport, way } of WAYS.filter((w) => w.transport !== "provider_container")) {
       it(`${provider} delivers skills (${setting.label}) through ${way}`, async () => {
         const handed = await throughRoute(MADE_UP_STEP, madeUpTree, setting.selected());
+        expect(assignmentFinding(MADE_UP_STEP, setting)).toBeUndefined();
         const call = await runChosen(provider, async () => handed!.injectedSkills);
         expect(call).toBeDefined();
         for (const id of setting.expected) {
@@ -1768,18 +1783,24 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
       expect(bridge.readFor).toEqual([CHILD]);
       expect(bridge.mediaCalls[0]!.system).toContain(bodyOf(ASSIGNED.team));
       expect(bridge.mediaCalls[0]!.system).not.toContain(bodyOf(ASSIGNED.user));
+    }
 
-      // Keep the child's rows but record a read for the parent.
-      const rows = bridge.assigned.get(CHILD);
-      const read = vi.spyOn(bridge.assigned, "get").mockImplementationOnce(() => {
-        bridge.readFor[0] = MADE_UP;
-        return rows;
-      });
-      try {
-        expect(await mediaFinding(data, madeUpTree, setting, media)).toBe(`the route read assignments for ${MADE_UP} instead of ${CHILD}`);
-      } finally {
-        read.mockRestore();
+    // Keep the child's rows but record a read for the parent.
+    const rows = bridge.assigned.get(CHILD);
+    const read = vi.spyOn(bridge.assigned, "get").mockImplementation(() => {
+      bridge.readFor[0] = MADE_UP;
+      return rows;
+    });
+    try {
+      const problem = `the route read assignments for ${MADE_UP} instead of ${CHILD}`;
+      for (const media of MEDIA_CALLS) {
+        expect(await mediaFinding(data, madeUpTree, setting, media)).toBe(problem);
       }
+      const flow = flowOf([modelStep("write", undefined, { agent_id: data.agent_id })]);
+      const r = await skillFindings(MADE_UP, flow, () => false, setting);
+      expect(r.findings).toEqual([`${MADE_UP}: ${FLOW_REL} write: ${problem}`]);
+    } finally {
+      read.mockRestore();
     }
   }, 60_000);
 
