@@ -9105,7 +9105,7 @@ describe("client packages kept out of the app bundle", () => {
       nextTranspilePackages: [{ comment: "sable" }, { package: "brisk" }],
     }) });
     expect(result.violations).toMatchObject([
-      { rule: "vendor-name-in-docker-and-config-file", detail: "entry nextTranspilePackages[1] carries brisk" },
+      { rule: "vendor-name-in-docker-and-config-file", detail: "entry nextTranspilePackages[brisk] carries brisk" },
     ]);
   });
 
@@ -9124,7 +9124,7 @@ describe("vendor names in stack files", () => {
   const compose = "docker-compose.dev.yaml";
   const matrix = "config/upgrade/upgrade-matrix.json";
   const scan = (file: string, text: string) => {
-    const expected = file === matrix || !file.includes("/") ? rule : dockerAndConfig;
+    const expected = !file.includes("/") ? rule : dockerAndConfig;
     return inspectVendorPositions({ [file]: text }).violations.filter((f) => f.rule === expected).map((f) => [f.detail, f.line]);
   };
 
@@ -9215,37 +9215,49 @@ describe("vendor names in stack files", () => {
     });
   });
 
-  it("names matrix items by string id or index and reads keys even with whitespace", () => {
+  it("uses JSON text for unnamed items and reads keys even with whitespace", () => {
     expect(scan(matrix, JSON.stringify({ services: [{ id: "local", image: "quill-db" }, { "use sable": true }] })))
-      .toEqual([["entry services[local] carries quill", 1], ["entry services[1] carries sable", 1]]);
+      .toEqual([["entry services[local] carries quill", 1], [String.raw`entry services["{\"use sable\":true}"] carries sable`, 1]]);
     expect(scan(matrix, JSON.stringify({ services: [{ notes: "Move quill to local storage" }] }))).toEqual([]);
   });
 
-  it("counts YAML documents including empty ones", () => {
-    const first = "services: { worker: quill }\n---\n";
+  it.each([matrix, compose])("keeps list keys through insertions, reordering and removal in %s", (file) => {
+    const named = { id: 1, name: "worker", image: "quill", tool: "quill" };
+    const plain = "sable";
+    const keys = (services: unknown[]) => scan(file, JSON.stringify({ services })).map(([detail]) => detail).sort();
+    const expected = ["entry services[sable] carries sable", "entry services[worker] carries quill"];
+    for (const items of [
+      ["local", named, plain], [named, plain, "local"], [plain, "local", named], [named, plain],
+    ]) {
+      expect(keys(items)).toEqual(expected);
+    }
+    expect(keys([{ name: "worker" }, named, plain, { ...named, tool: "local" }, plain])).toEqual([
+      expected[0], expected[0] + " (occurrence 2)", expected[1], expected[1] + " (occurrence 2)",
+    ]);
+  });
+
+  it("counts only matching entries across YAML documents", () => {
+    const doc = "services: { worker: quill }";
     const key = `${compose}::entry services.worker carries quill`;
-    const inspect = (next: string) => inspectVendorPositions({ [compose]: first + next }, [{ rule, key }]);
-    expect(inspect("services: { worker: quill }")).toMatchObject({
-      violations: [{ rule, detail: "document 2 entry services.worker carries quill" }], stale: [],
+    const inspect = (text: string) => inspectVendorPositions({ [compose]: text }, [{ rule, key }]);
+    const other = "services: { worker: {} }\n---\n---\n";
+    expect(inspect(other + doc)).toMatchObject({ violations: [], stale: [] });
+    expect(inspect(doc + "\n---\n" + other + doc)).toMatchObject({
+      violations: [{ rule, detail: "entry services.worker carries quill (occurrence 2)" }], stale: [],
     });
-    expect(inspect("services: { worker: {} }")).toMatchObject({ violations: [], stale: [] });
-    expect(inspect("---\nservices: { worker: quill }").violations)
-      .toMatchObject([{ rule, detail: "document 3 entry services.worker carries quill" }]);
   });
 
   it.each([
     [compose, '"a.b": quill\na: { b: quill }', '"a.b"', "a.b"],
-    [compose, '"services[0]": quill\nservices: [quill]', '"services[0]"', "services[0]"],
+    [compose, '"services[quill]": quill\nservices: [quill]', '"services[quill]"', "services[quill]"],
     [compose, '1: quill\n"1": quill', "(1)", "1"],
-    [compose, '? [a]\n: quill\n"?1": quill', "?1", '"?1"'],
+    [compose, 'local: {}\n? [a]\n: quill\n"?1": quill', String.raw`?"[\"a\"]"`, '"?1"'],
     [compose, '"": quill\né: quill', '""', "é"],
-    [matrix, '{"services":["quill",{"id":"0","image":"quill"}]}', "services[0]", 'services["0"]'],
-    [matrix, '{"services":[{"id":"a","image":"quill"},{"id":"a","image":"quill"}]}', "services[a]", "services[a]#2"],
+    [matrix, '{"services":["quill",{"id":"0","image":"quill"}]}', "services[quill]", 'services["0"]'],
     [matrix, '{"services":[{"id":"a]","image":"quill"},{"id":"a","image":"quill"}]}', 'services["a]"]', "services[a]"],
   ])("distinguishes entries in %s with %s", (file, text, first, second) => {
-    const { violations } = inspectVendorPositions({ [file]: text });
-    expect(violations.filter((f) => f.rule === rule).map((f) => `${f.file}::${f.detail}`)).toEqual([
-      `${file}::entry ${first} carries quill`, `${file}::entry ${second} carries quill`,
+    expect(scan(file, text).map(([detail]) => detail)).toEqual([
+      `entry ${first} carries quill`, `entry ${second} carries quill`,
     ]);
   });
 

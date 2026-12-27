@@ -1747,10 +1747,9 @@ counts a `require()` only where the type checker resolves the name to the module
 ### `vendor-name-in-stack-file` and `vendor-name-in-docker-and-config-file` (cinatra#7328, stages 1 and 3)
 
 An extension brings its own service declaration. Stage 1 keeps `vendor-name-in-stack-file`
-for root Compose files, the root `Dockerfile` and `Makefile`, and
-`config/upgrade/upgrade-matrix.json`. Stage 3 uses `vendor-name-in-docker-and-config-file`
-for Dockerfiles and YAML under `docker/` and all other JSON under `config/` so the
-stage 1 ledger can only shrink.
+for root Compose files, the root `Dockerfile` and the `Makefile`.
+Stage 3 uses `vendor-name-in-docker-and-config-file` for Dockerfiles and YAML
+under `docker/` and all JSON under `config/`, including the upgrade matrix.
 
 Both rules use the same combined names and whole word comparison as the three positions above.
 
@@ -1772,17 +1771,18 @@ name gets its own ledger entry. For example, `quill-login` carries both `quill` 
 In YAML and JSON, a place is the first two levels of a path, such as
 `services.worker`. A top-level scalar has its own entry. Each name counts once
 per entry, including everything below it. The key is `<file>::entry <entry> carries <vendor>`.
-From the second YAML document on, it is `<file>::document <n> entry <entry> carries <vendor>`.
-Documents start at 1 in file order, including empty documents.
+When separate entries produce the same key, even across YAML documents, the
+second and later findings append ` (occurrence 2)`, ` (occurrence 3)` and so on.
+Unrelated entries and empty documents do not affect the count.
 
 - A nonempty string key made only of Unicode letters, decimal digits, `_` and `-`
   appears as written. Other strings use JSON quoting, including `""`. Numbers,
   booleans and null use parentheses, as in `(1)`. A list, map or alias key uses
-  `?<n>`, its position in the map starting at 1.
-- A list item uses its zero-based index, as in `services[0]`. A JSON list item with
-  a string `id` uses that string under the same quoting rules, with digits alone
-  always quoted, as in `services["0"]`. Repeated IDs in one list get a suffix
-  after the bracket, as in `services[a]#2` and `services[a]#3`.
+  `?` followed by its quoted JSON text.
+- A list item uses the first string field in this order — `id`, `name`, `case`,
+  `alias`, `package`, `file`. Otherwise it uses the string itself for a string
+  item or the item's JSON text. The identity goes in brackets under the same
+  quoting rules, with digits alone always quoted, as in `services["0"]`.
 
 The finding points to the entry line in YAML and line 1 in JSON. A parse error in
 either format produces a finding, including a duplicate service key in one YAML map.

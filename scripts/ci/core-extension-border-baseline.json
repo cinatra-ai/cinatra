@@ -2951,36 +2951,6 @@
     },
     {
       "rule": "vendor-name-in-stack-file",
-      "key": "config/upgrade/upgrade-matrix.json::entry caseExceptions[0] carries nango",
-      "reason": "The upgrade exception for the connection database. It stood in core when this rule landed (cinatra#7328). cinatra#5374 removes it."
-    },
-    {
-      "rule": "vendor-name-in-stack-file",
-      "key": "config/upgrade/upgrade-matrix.json::entry services[drupal-files] carries drupal",
-      "reason": "The upgrade record for the Drupal site files. It stood in core when this rule landed (cinatra#7328). cinatra#5374 removes it."
-    },
-    {
-      "rule": "vendor-name-in-stack-file",
-      "key": "config/upgrade/upgrade-matrix.json::entry services[drupal-mariadb] carries drupal",
-      "reason": "The upgrade record for the Drupal database. It stood in core when this rule landed (cinatra#7328). cinatra#5374 removes it."
-    },
-    {
-      "rule": "vendor-name-in-stack-file",
-      "key": "config/upgrade/upgrade-matrix.json::entry services[nango-postgres] carries nango",
-      "reason": "The upgrade record for the Nango database. It stood in core when this rule landed (cinatra#7328). cinatra#5374 removes it."
-    },
-    {
-      "rule": "vendor-name-in-stack-file",
-      "key": "config/upgrade/upgrade-matrix.json::entry services[wordpress-files] carries wordpress",
-      "reason": "The upgrade record for the WordPress site files. It stood in core when this rule landed (cinatra#7328). cinatra#5374 removes it."
-    },
-    {
-      "rule": "vendor-name-in-stack-file",
-      "key": "config/upgrade/upgrade-matrix.json::entry services[wordpress-mariadb] carries wordpress",
-      "reason": "The upgrade record for the WordPress database. It stood in core when this rule landed (cinatra#7328). cinatra#5374 removes it."
-    },
-    {
-      "rule": "vendor-name-in-stack-file",
       "key": "docker-compose.dev.yml::entry services.nango-db carries nango",
       "reason": "The development port mapping for the connection database. It stood in core when this rule landed (cinatra#7328). cinatra#5374 removes it."
     },
@@ -5421,33 +5391,63 @@
     },
     {
       "rule": "vendor-name-in-docker-and-config-file",
-      "key": "config/build-config.manifest.json::entry nextTranspilePackages[19] carries googleOAuth",
+      "key": "config/build-config.manifest.json::entry nextTranspilePackages[\"@cinatra-ai/google-oauth-connection\"] carries googleOAuth",
       "reason": "The build list names the core package that holds the connection logic of one connector. It stood in core when this stage landed (cinatra#7328). cinatra#4526 removes it."
     },
     {
       "rule": "vendor-name-in-docker-and-config-file",
-      "key": "config/build-config.manifest.json::entry tsconfigPaths[188] carries googleOAuth",
+      "key": "config/build-config.manifest.json::entry tsconfigPaths[\"@cinatra-ai/google-oauth-connection\"] carries googleOAuth",
       "reason": "The build list names the core package that holds the connection logic of one connector. It stood in core when this stage landed (cinatra#7328). cinatra#4526 removes it."
     },
     {
       "rule": "vendor-name-in-docker-and-config-file",
-      "key": "config/build-config.manifest.json::entry tsconfigPaths[189] carries googleOAuth",
+      "key": "config/build-config.manifest.json::entry tsconfigPaths[\"@cinatra-ai/google-oauth-connection/disconnect\"] carries googleOAuth",
       "reason": "The build list names the core package that holds the connection logic of one connector. It stood in core when this stage landed (cinatra#7328). cinatra#4526 removes it."
     },
     {
       "rule": "vendor-name-in-docker-and-config-file",
-      "key": "config/postgres-sync-inventory.json::entry callers[13] carries anthropic",
+      "key": "config/postgres-sync-inventory.json::entry callers[\"src/lib/anthropic-setup-consent-store.ts\"] carries anthropic",
       "reason": "The read record names core files of one provider's setup and skill sync. It stood in core when this stage landed (cinatra#7328). cinatra#5117 removes it."
     },
     {
       "rule": "vendor-name-in-docker-and-config-file",
-      "key": "config/postgres-sync-inventory.json::entry callers[14] carries anthropic",
+      "key": "config/postgres-sync-inventory.json::entry callers[\"src/lib/anthropic-skill-reconcile-service.ts\"] carries anthropic",
       "reason": "The read record names core files of one provider's setup and skill sync. It stood in core when this stage landed (cinatra#7328). cinatra#5117 removes it."
     },
     {
       "rule": "vendor-name-in-docker-and-config-file",
-      "key": "config/skills-catalog-read-inventory.json::entry sites[24] carries anthropic",
+      "key": "config/skills-catalog-read-inventory.json::entry sites[\"src/lib/anthropic-skill-sync-service.ts\"] carries anthropic",
       "reason": "The read record names core files of one provider's setup and skill sync. It stood in core when this stage landed (cinatra#7328). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "config/upgrade/upgrade-matrix.json::entry caseExceptions[nango-15-to-17] carries nango",
+      "reason": "The upgrade exception for the connection database. It stood in core when this rule landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "config/upgrade/upgrade-matrix.json::entry services[drupal-files] carries drupal",
+      "reason": "The upgrade record for the Drupal site files. It stood in core when this rule landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "config/upgrade/upgrade-matrix.json::entry services[drupal-mariadb] carries drupal",
+      "reason": "The upgrade record for the Drupal database. It stood in core when this rule landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "config/upgrade/upgrade-matrix.json::entry services[nango-postgres] carries nango",
+      "reason": "The upgrade record for the Nango database. It stood in core when this rule landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "config/upgrade/upgrade-matrix.json::entry services[wordpress-files] carries wordpress",
+      "reason": "The upgrade record for the WordPress site files. It stood in core when this rule landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "config/upgrade/upgrade-matrix.json::entry services[wordpress-mariadb] carries wordpress",
+      "reason": "The upgrade record for the WordPress database. It stood in core when this rule landed (cinatra#7328). cinatra#5374 removes it."
     },
     {
       "rule": "vendor-name-in-docker-and-config-file",

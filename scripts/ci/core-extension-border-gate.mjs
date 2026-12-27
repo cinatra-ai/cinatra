@@ -5667,14 +5667,25 @@ function isStackBuildFile(file) {
     (file.startsWith("docker/") && DOCKERFILE_NAME_RE.test(file.split("/").at(-1)));
 }
 
+function stackItemIdentity(item) {
+  if (isMap(item)) {
+    for (const field of ["id", "name", "case", "alias", "package", "file"]) {
+      const value = item.get(field);
+      if (typeof value === "string") return stackPart(value, true);
+    }
+  }
+  const text = isScalar(item) && typeof item.value === "string" ? item.value : JSON.stringify(item);
+  return stackPart(text, true);
+}
+
 function vendorStackPositions(file, text, combined) {
-  const rule = file.startsWith("docker/") || (file.startsWith("config/") && file !== "config/upgrade/upgrade-matrix.json")
+  const rule = file.startsWith("docker/") || file.startsWith("config/")
     ? "vendor-name-in-docker-and-config-file"
     : VENDOR_STACK_RULE;
   const message = "core's stack file names an outside system of an extension; the extension brings its own service declaration";
+  const counts = new Map();
+  const out = [];
   if (isStackBuildFile(file)) {
-    const counts = new Map();
-    const out = [];
     text.split(/\r?\n/).forEach((line, i) => {
       if (/^\s*#/.test(line)) return;
       for (const name of namesInText(line, combined)) {
@@ -5684,45 +5695,38 @@ function vendorStackPositions(file, text, combined) {
     return out;
   }
 
-  const found = new Map();
-  let prefix = "";
-  const matrix = file.endsWith(".json");
+  const json = file.endsWith(".json");
   const lineCounter = new LineCounter();
   const lineOf = (node) => node?.range ? lineCounter.linePos(node.range[0]).line : 1;
-  const visit = (node, entry = "", line = 1, depth = 0, key = false) => {
+  const visit = (node, entry = "", line = 1, depth = 0, key = false, seen = new Set()) => {
     if (!node || isAlias(node)) return;
     if (isScalar(node)) {
       const value = node.value;
-      if (typeof value === "string" && (key || !matrix || !/\s/.test(value))) {
+      if (typeof value === "string" && (key || !json || !/\s/.test(value))) {
         for (const name of namesInText(value, combined)) {
-          const detail = `${prefix}entry ${entry} carries ${name}`;
-          if (!found.has(detail)) found.set(detail, finding(rule, file, line, detail, message));
+          const detail = `entry ${entry} carries ${name}`;
+          if (seen.has(detail)) continue;
+          seen.add(detail);
+          out.push(finding(rule, file, line, occurrenceDetail(counts, rule, detail), message));
         }
       }
     } else if (isMap(node)) {
-      for (const [i, pair] of node.items.entries()) {
-        const name = isScalar(pair.key) ? stackPart(pair.key.value) : `?${i + 1}`;
+      for (const pair of node.items) {
+        const name = isScalar(pair.key) ? stackPart(pair.key.value) : `?${stackPart(JSON.stringify(pair.key))}`;
         const place = depth === 0 ? name : depth === 1 ? `${entry}.${name}` : entry;
         const at = depth < 2 ? lineOf(pair.key) : line;
-        visit(pair.key, place, at, depth + 1, true);
-        visit(pair.value, place, at, depth + 1);
+        const names = depth < 2 ? new Set() : seen;
+        visit(pair.key, place, at, depth + 1, true, names);
+        visit(pair.value, place, at, depth + 1, false, names);
       }
     } else if (isSeq(node)) {
-      const counts = new Map();
-      node.items.forEach((item, i) => {
-        if (depth >= 2) return visit(item, entry, line, depth + 1);
-        const id = matrix && isMap(item) ? item.get("id") : null;
-        let place = `${entry}[${i}]`;
-        if (typeof id === "string") {
-          const n = (counts.get(id) ?? 0) + 1;
-          counts.set(id, n);
-          place = `${entry}[${stackPart(id, true)}]${n > 1 ? `#${n}` : ""}`;
-        }
-        visit(item, place, lineOf(item), depth + 1);
-      });
+      for (const item of node.items) {
+        if (depth < 2) visit(item, `${entry}[${stackItemIdentity(item)}]`, lineOf(item), depth + 1);
+        else visit(item, entry, line, depth + 1, false, seen);
+      }
     }
   };
-  if (matrix) {
+  if (json) {
     const { doc, unread } = parseProductJson(file, text);
     if (unread !== null) return [finding(rule, file, 1, `form not read yet (the file does not parse as JSON: ${unread})`, message)];
     // Use the same node walk for the parsed JSON, with no source ranges.
@@ -5732,14 +5736,13 @@ function vendorStackPositions(file, text, combined) {
     }
     visit(document.contents);
   } else {
-    for (const [i, doc] of parseAllDocuments(text, { lineCounter }).entries()) {
+    for (const doc of parseAllDocuments(text, { lineCounter })) {
       const error = doc.errors[0];
       if (error) return [finding(rule, file, 1, `form not read yet (the file does not parse as YAML: ${compact(error.message)})`, message)];
-      prefix = i === 0 ? "" : `document ${i + 1} `;
       visit(doc.contents);
     }
   }
-  return [...found.values()];
+  return out;
 }
 
 function vendorBundleExternals(repoRoot, pinnedPacks, file, text) {
