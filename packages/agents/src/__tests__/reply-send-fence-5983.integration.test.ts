@@ -63,8 +63,8 @@ async function seedSendingRun(token: string, secondsLeft = 86_400): Promise<stri
   const id = `run-${randomUUID()}`;
   await pool(
     `INSERT INTO ${T("agent_runs")} (id, template_id, org_id, status, input_params, run_by, pause_generation,
-       pause_claim_token, pause_claim_phase, pause_claim_expires_at)
-     VALUES ($1, $2, $3, 'running', '{}', $4, 1, $5, 'sending', now() + make_interval(secs => $6::float8))`,
+       pause_claim_token, pause_claim_phase, pause_claim_expires_at, dispatch_publish_rows)
+     VALUES ($1, $2, $3, 'running', '{}', $4, 1, $5, 'sending', now() + make_interval(secs => $6::float8), '{}')`,
     [id, `tpl-${randomUUID()}`, ORG, USER, token, secondsLeft],
   );
   return id;
@@ -107,7 +107,7 @@ const decisionInput = (runId: string) => ({
   nodeId: "publish-node",
   gateTaskId: `task-${randomUUID()}`,
   a2aContextId: null,
-  surfacedValues: {},
+  surfacedValues: {}, declaredRows: [],
   attemptGeneration: 0,
 });
 
