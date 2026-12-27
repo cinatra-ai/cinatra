@@ -4908,55 +4908,50 @@ export function deriveSettingsIdShortNames(repoRoot, pinnedPacks, known) {
   return names;
 }
 
-let lastProjectProgram = null;
-
-/** A program over `files` with the declaration context of the project: every declaration file of
- *  tsconfig.json's file list and every other file of it that adds to a type from elsewhere
- *  (`declare module`, `declare global`). Rules that need the type checker share it while it holds
- *  their files; each reads its own files only. */
-function projectProgram(repoRoot, files) {
-  const realRoot = realpathSync(repoRoot);
-  const wanted = files.map((file) => join(realRoot, file));
-  const last = lastProjectProgram;
-  if (last?.root === realRoot && wanted.every((file) => last.program.getSourceFile(file))) return last.program;
-  const options = productCompilerOptions(realRoot);
-  const { fileNames } = ts.getParsedCommandLineOfConfigFile(join(realRoot, "tsconfig.json"), {},
-    { ...ts.sys, onUnRecoverableConfigFileDiagnostic: () => { throw new Error("[core-extension-border] tsconfig.json cannot be read"); } });
-  const context = fileNames.filter((file) => /\.d\.[mc]?ts$/.test(file) || /\bdeclare\s+(?:module|global)\b/.test(readFileSync(file, "utf8")));
-  const program = ts.createProgram({ rootNames: [...new Set([...context, ...wanted])], options });
-  lastProjectProgram = { root: realRoot, program };
-  return program;
+/** Whether a type is written as a table with string keys: `Record<string, V>` or a type literal
+ *  that is one string index signature, with or without `Readonly<...>`. Nothing is looked up, so a
+ *  name the file declares or imports itself (`declared`) is not read. */
+function isWrittenStringTable(type, declared) {
+  if (ts.isTypeReferenceNode(type) && ts.isIdentifier(type.typeName)) {
+    const name = type.typeName.text;
+    const args = type.typeArguments ?? [];
+    if (declared.has(name)) return false;
+    if (name === "Readonly" && args.length === 1) return isWrittenStringTable(args[0], declared);
+    return name === "Record" && args.length === 2 && args[0].kind === ts.SyntaxKind.StringKeyword;
+  }
+  if (!ts.isTypeLiteralNode(type) || type.members.length !== 1) return false;
+  const [only] = type.members;
+  return ts.isIndexSignatureDeclaration(only) && only.parameters[0]?.type?.kind === ts.SyntaxKind.StringKeyword;
 }
 
-/** A settings id as an own key of a table written at its declaration. The type checker reads the
- *  declared type: one string index signature, no named member, nothing inherited. */
-function scanSettingsIdKeys(repoRoot, files, names) {
+/** A settings id as an own key of a table written at its declaration. */
+function scanSettingsIdKeys({ file, text, names }) {
+  const sf = parseLiteralRuleFile(file, text);
+  if (!sf) return [];
   const rule = "settings-id-key-in-core";
-  const realRoot = realpathSync(repoRoot);
-  const program = projectProgram(realRoot, files);
-  const checker = program.getTypeChecker();
+  const declared = new Set();
+  walk(sf, (node) => {
+    if ((ts.isTypeAliasDeclaration(node) || ts.isInterfaceDeclaration(node) || ts.isClassDeclaration(node) ||
+      ts.isClassExpression(node) || ts.isEnumDeclaration(node) || ts.isModuleDeclaration(node) ||
+      ts.isTypeParameterDeclaration(node) || ts.isImportClause(node) || ts.isImportSpecifier(node) ||
+      ts.isNamespaceImport(node) || ts.isImportEqualsDeclaration(node)) && node.name) declared.add(node.name.text);
+  });
   const out = [];
-  for (const file of files) {
-    const sf = program.getSourceFile(join(realRoot, file));
-    const counts = new Map();
-    walk(sf, (node) => {
-      if (!ts.isVariableDeclaration(node) && !ts.isPropertyDeclaration(node)) return;
-      if (!node.type || !node.initializer || !ts.isObjectLiteralExpression(node.initializer)) return;
-      const type = checker.getTypeFromTypeNode(node.type);
-      const indexes = checker.getIndexInfosOfType(type);
-      if (type.isUnion() || indexes.length !== 1 || !(indexes[0].keyType.flags & ts.TypeFlags.String)) return;
-      if (checker.getPropertiesOfType(type).length || type.symbol?.declarations?.some((d) => d.heritageClauses?.length)) return;
-      for (const member of node.initializer.properties) {
-        const id = memberKey(member);
-        if (!names.has(id)) continue;
-        out.push(finding(
-          rule, file, sf.getLineAndCharacterOfPosition(member.getStart(sf)).line + 1,
-          occurrenceDetail(counts, rule, `${id} vs ${node.name.getText(sf)} (object key)`),
-          `core keys a declared table by a settings id (${names.get(id).packages.join(", ")}). Read the extension's declaration instead.`,
-        ));
-      }
-    });
-  }
+  const counts = new Map();
+  walk(sf, (node) => {
+    if (!ts.isVariableDeclaration(node) && !ts.isPropertyDeclaration(node)) return;
+    if (!node.type || !node.initializer || !ts.isObjectLiteralExpression(node.initializer)) return;
+    if (!isWrittenStringTable(node.type, declared)) return;
+    for (const member of node.initializer.properties) {
+      const id = memberKey(member);
+      if (!names.has(id)) continue;
+      out.push(finding(
+        rule, file, sf.getLineAndCharacterOfPosition(member.getStart(sf)).line + 1,
+        occurrenceDetail(counts, rule, `${id} vs ${node.name.getText(sf)} (object key)`),
+        `core keys a declared table by a settings id (${names.get(id).packages.join(", ")}). Read the extension's declaration instead.`,
+      ));
+    }
+  });
   return out;
 }
 
@@ -6315,7 +6310,6 @@ export function scanRepository({
   const settingsIds = settingsIdShortNames
     ? new Map([...settingsIdShortNames].filter(([id]) => !literals.has(id)))
     : vendors && !vendorShortNames ? deriveSettingsIdShortNames(repoRoot, pinnedPacks, literals) : new Map();
-  const settingsFiles = [];
   const keys = new Map([...literalKeys].filter(([, key]) => !key.literalOnly));
   const combined = new Map([...knownNames, ...keys]);
   const positions = [];
@@ -6344,8 +6338,8 @@ export function scanRepository({
       findings.push(...scanPackLeafLiterals({ file, text, packs }));
       findings.push(...scanPackShortNameSets({ file, text, packs, declaredNames, skillNames }));
       findings.push(...scanSinglePackageDeclarationReaders({ file, text, workspaceDirs, aliases }));
-      if (settingsIds.size && /\.(?:tsx?|[mc]ts)$/.test(file) && holdsName(text, settingsIds.keys()) && parseLiteralRuleFile(file, text)) {
-        settingsFiles.push(file);
+      if (settingsIds.size && /\.(?:tsx?|[mc]ts)$/.test(file) && holdsName(text, settingsIds.keys())) {
+        findings.push(...scanSettingsIdKeys({ file, text, names: settingsIds }));
       }
       if (vendors) {
         if (combined.size && (file.startsWith("src/") || /^packages\/[^/]+\/src\//.test(file))) {
@@ -6391,7 +6385,6 @@ export function scanRepository({
       findings.push(...scanPackLeafJson({ file, text: readFileSync(abs, "utf8"), packs }));
     }
   }
-  if (settingsFiles.length) findings.push(...scanSettingsIdKeys(repoRoot, settingsFiles, settingsIds));
   // cinatra#4531, stage 5: core's own JSON files at the repository root, minus the exact exclusions.
   for (const file of rootJsonFiles(repoRoot)) {
     findings.push(

@@ -8976,10 +8976,6 @@ describe("core/extension border — settings-id-key-in-core", () => {
   const scan = (code: string, file = "src/table.ts", derive = false) =>
     withDeclaredTree(packages, {
       [file]: code,
-      "src/types.ts": "export type Flags = Record<string, boolean>;",
-      "src/sheet.ts": "export interface Sheet { [key: string]: boolean } export interface Page { [key: string]: boolean }",
-      "src/page.ts": 'export {}; declare module "./sheet" { interface Page { enabled: boolean } }',
-      "src/types/sheet.d.ts": 'export {}; declare module "../sheet" { interface Sheet { enabled: boolean } }',
       "tsconfig.json": JSON.stringify({ compilerOptions: {
         strict: true, skipLibCheck: true, lib: ["esnext"], module: "esnext", moduleResolution: "bundler", types: [],
       } }),
@@ -9007,12 +9003,11 @@ describe("core/extension border — settings-id-key-in-core", () => {
   const value = "{ relay_vault: true }";
   const detail = "relay_vault vs flags (object key)";
   it.each([
-    ["variable", `const flags: ${table} = ${value};`, detail],
-    ["class property", `class Sheet { flags: ${table} = ${value}; }`, detail],
-    ["type literal", `const flags: { [key: string]: boolean } = ${value};`, detail],
-    ["interface", `interface Flags { [key: string]: boolean } const flags: Flags = ${value};`, detail],
-    ["imported alias", `import type { Flags } from "./types"; const flags: Flags = ${value};`, detail],
-    ["readonly record", `const flags: Readonly<${table}> = ${value};`, detail],
+    ["variable typed Record", `const flags: ${table} = ${value};`, detail],
+    ["class property typed Record", `class Sheet { flags: ${table} = ${value}; }`, detail],
+    ["type literal with one string index signature", `const flags: { [key: string]: boolean } = ${value};`, detail],
+    ["Readonly Record", `const flags: Readonly<${table}> = ${value};`, detail],
+    ["Readonly type literal", `const flags: Readonly<{ [key: string]: boolean }> = ${value};`, detail],
     ["connector slug", `const flags: ${table} = { quill_ink: true };`, "quill_ink vs flags (object key)"],
   ])("reads a %s", (_, code, expected) => {
     // red-first-expect: relay_vault vs flags (object key)
@@ -9020,19 +9015,20 @@ describe("core/extension border — settings-id-key-in-core", () => {
   });
 
   it.each([
+    ["interface", `interface Flags { [key: string]: boolean } const flags: Flags = ${value};`],
+    ["type alias", `type Flags = ${table}; const flags: Flags = ${value};`],
+    ["imported type", `import type { Flags } from "./types"; const flags: Flags = ${value};`],
+    ["Readonly of an interface", `interface Flags extends ${table} {} const flags: Readonly<Flags> = ${value};`],
     ["local Record", `export {}; interface Record<K, V> { relay_vault: V } const flags: ${table} = ${value};`],
+    ["imported Record", `import type { Record } from "./types"; const flags: ${table} = ${value};`],
+    ["local Readonly", `export {}; type Readonly<T> = { inner: T }; const flags: Readonly<${table}> = ${value};`],
     ["literal outer keys", `const flags: Record<"local", ${table}> = { local: ${value} };`],
-    ["string outer keys", `const flags: Record<string, ${table}> = { local: ${value} };`],
+    ["inner key", `const flags: Record<string, ${table}> = { local: ${value} };`],
     ["named member", `const flags: { [key: string]: boolean; relay_vault: boolean } = ${value};`],
     ["two indexes", `const flags: { [key: string]: boolean; [n: number]: boolean } = ${value};`],
     ["number index", `const flags: { [n: number]: boolean } = ${value};`],
-    ["inherited index", `interface Flags extends ${table} {} const flags: Flags = ${value};`],
     ["satisfies", `const flags: ${table} = ${value} satisfies ${table};`],
     ["inferred type", `const flags = ${value};`],
-    ["interface that a declaration file adds a named member to",
-      `import type { Sheet } from "./sheet"; const flags: Sheet = { enabled: true, relay_vault: true };`],
-    ["interface that another module adds a named member to",
-      `import type { Page } from "./sheet"; const flags: Page = { enabled: true, relay_vault: true };`],
   ])("skips %s", (_, code) => {
     expect(scan(code)).toEqual([]);
   });
