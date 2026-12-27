@@ -1075,7 +1075,6 @@ describe("the answer of a model step is recorded for the step that files it", ()
     runResolvedSkillAwareDeterministicLlmTaskMock.mockResolvedValue({ text: '{"draft":"the text"}', artifacts: [] });
   });
 
-  // red-first-expect: to be called with arguments
   it("hands over the context, the proven step, the bound source and the answer, and answers the step unchanged", async () => {
     const res = await POST(makeReq({ user: "hi" }, { ...RUN_BOUND, ...sourceHeaders() }));
     expect(res.status).toBe(200);
@@ -1136,7 +1135,6 @@ describe("the answer of a model step is recorded for the step that files it", ()
     expect(await res.json()).toEqual({ draft: "the text" });
   });
 
-  // red-first-expect: to be called with arguments
   it("records plain text under the output key the step receives", async () => {
     runResolvedSkillAwareDeterministicLlmTaskMock.mockResolvedValueOnce({ text: "plain text", artifacts: [] });
     const res = await POST(makeReq({ user: "hi" }, { ...RUN_BOUND, ...sourceHeaders() }));
@@ -1145,7 +1143,6 @@ describe("the answer of a model step is recorded for the step that files it", ()
     expect(rememberFiledAnswerMock).toHaveBeenCalledWith(expect.objectContaining({ answer }));
   });
 
-  // red-first-expect: to be called 1 times
   it.each([
     { withSkills: false, extra: {} },
     { withSkills: true, extra: { skillSelection: { droppedSkillIds: ["extra"], selectionReason: "limit" } } },
@@ -1163,7 +1160,6 @@ describe("the answer of a model step is recorded for the step that files it", ()
     expect(fields).toEqual(rest);
   });
 
-  // red-first-expect: to be called with arguments
   it.each([
     { text: '{"draft":1e400}', draft: null },
     { text: '{"draft":{"value":1e400}}', draft: { value: null } },
@@ -1175,7 +1171,6 @@ describe("the answer of a model step is recorded for the step that files it", ()
     expect(rememberFiledAnswerMock).toHaveBeenCalledWith(expect.objectContaining({ answer }));
   });
 
-  // red-first-expect: to be called with arguments
   it("records a non-object answer with the step's output and skill selection", async () => {
     const skillSelection = { droppedSkillIds: ["extra"], selectionReason: "limit" };
     const result = { text: '"the draft"', artifacts: [], skillSelection };
@@ -1190,7 +1185,6 @@ describe("the answer of a model step is recorded for the step that files it", ()
     type: "object", properties: { draft: { type: "object" } }, required: ["draft"], additionalProperties: false,
   };
 
-  // red-first-expect: to be called with arguments
   it("records the open output as returned after dropping undeclared fields", async () => {
     runResolvedSkillAwareDeterministicLlmTaskMock.mockResolvedValueOnce({
       text: '{"draft":{"title":"First"},"extra":1}', artifacts: [],
@@ -1211,7 +1205,6 @@ describe("the answer of a model step is recorded for the step that files it", ()
   });
 
   // Opening clears the answer. Only the call that opened last can fill it.
-  // red-first-expect: to deeply equal
   it.each(["fails", "answers"])("an older call opens after a newer answer and then %s", async (outcome) => {
     let current = 0;
     let stored: unknown;
@@ -1255,7 +1248,6 @@ describe("the answer of a model step is recorded for the step that files it", ()
       { ...RUN_BOUND, ...sourceHeaders() }));
     const record = { source: "bound-source-under-test", contextId: CTX, executionAttemptId: ATTEMPT, stepId: NODE };
 
-    // red-first-expect: to be called with arguments
     it("records the native-URL text after the model answers", async () => {
       const res = await ask(nativeUrl);
       expect(res.status).toBe(200);
@@ -1337,7 +1329,6 @@ describe("the answer of a model step is recorded for the step that files it", ()
         return { before: asked - start, after: end - asked };
       }
 
-      // red-first-expect: expected 0 to be greater than 0
       it.each(roads)("asks the model in time on the %s road when nobody files the answer", async (road) => {
         await listen("silent");
         filedAnswerOutputsMock.mockReturnValue([]);
@@ -1345,7 +1336,6 @@ describe("the answer of a model step is recorded for the step that files it", ()
         expect(sockets.length).toBeGreaterThan(0);
       });
 
-      // red-first-expect: expected 0 to be greater than 0
       it.each(roads)("refuses a filed step in time before any provider operation on the %s road", async (road) => {
         await listen("silent");
         const start = performance.now();
@@ -1357,7 +1347,6 @@ describe("the answer of a model step is recorded for the step that files it", ()
         for (const operation of operations) expect(operation).not.toHaveBeenCalled();
       });
 
-      // red-first-expect: to include 'EVAL'
       it.each(roads)("returns the %s answer in time when the store goes silent after opening", async (road) => {
         await listen("open");
         expect((await askAndTime(road)).after).toBeLessThanOrEqual(bound);
@@ -1365,7 +1354,6 @@ describe("the answer of a model step is recorded for the step that files it", ()
       });
     });
 
-    // red-first-expect: to be called 1 times
     it.each(roads)("opens once before checking the attempt on the %s road and fills that invocation", async (road) => {
       const res = await POST(request(road));
       expect(res.status).toBe(200);
@@ -1381,7 +1369,6 @@ describe("the answer of a model step is recorded for the step that files it", ()
       expect(rememberFiledAnswerMock).toHaveBeenCalledExactlyOnceWith({ ...record, invocation: "invocation-1", answer: await res.json() });
     });
 
-    // red-first-expect: expected 200 to be 503
     it.each(roads)("a failed opening stops the %s road before any provider operation", async (road) => {
       openModelStepAnswerMock.mockRejectedValue(new Error("store unavailable"));
       const res = await POST(request(road));
@@ -1391,7 +1378,6 @@ describe("the answer of a model step is recorded for the step that files it", ()
       expect(rememberFiledAnswerMock).not.toHaveBeenCalled();
     });
 
-    // red-first-expect: to be called with arguments
     it.each(roads)("a failed opening leaves the %s answer unchanged when nobody files it", async (road) => {
       filedAnswerOutputsMock.mockReturnValue([]);
       openModelStepAnswerMock.mockRejectedValue(new Error("store unavailable"));
@@ -1402,7 +1388,6 @@ describe("the answer of a model step is recorded for the step that files it", ()
       expect(rememberFiledAnswerMock).not.toHaveBeenCalled();
     });
 
-    // red-first-expect: expected 200 to be 403
     it.each(roads)("refuses the %s call if the attempt changes while the opening waits", async (road) => {
       openModelStepAnswerMock.mockImplementationOnce(async () => {
         await Promise.resolve();

@@ -324,7 +324,6 @@ describe("outward-effect tools on an agent run's frame", () => {
         .map((p) => p.primitiveName),
     );
 
-    // red-first-expect: states at its registration that it acts outward
     it.each(FORMER_MEMBERS)("%s states at its registration that it acts outward", async (name) => {
       const { declaresOutward } = await hostCallOf(name);
       expect(declaresOutward, `${name} states at its registration that it acts outward`).toBe(true);

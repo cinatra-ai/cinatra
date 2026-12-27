@@ -170,7 +170,6 @@ describe("the runtime server hands the boundary the outward declaration of the p
     expect(built.handled).toEqual([TOOL]);
   });
 
-  // red-first-expect: to be 'served'
   it("decides a tool of the host by what its registration states, not by its name", async () => {
     const hostTool = "agent_source_publish";
     const build = async (config: ExtensionMcpToolConfig) => {

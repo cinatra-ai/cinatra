@@ -1,4 +1,3 @@
-// red-first-expect: expected 403 to be 200
 /**
  * cinatra#3745 — the passthrough route serves a tool by its registration's own `passthroughStep` declaration.
  * Real: the route, the signed proofs, the declaration reader, the MCP boundary and the outward checks. Doubles: the run

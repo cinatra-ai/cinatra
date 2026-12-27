@@ -418,7 +418,6 @@ describe("the model bridge refuses a publish the decision does not let through",
     });
   });
 
-  // red-first-expect: to be 403
   it("cinatra#5983: a stopped run's publishing call is refused by the real call check: nothing claimed, no provider reached", async () => {
     const actual = await vi.importActual<typeof import("../../../../../packages/agents/src/publish-decision-actions")>(
       "../../../../../packages/agents/src/publish-decision-actions",

@@ -1329,7 +1329,6 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
     expect(r.findings).toEqual([]);
   }, 60_000);
 
-  // red-first-pin: (a) (c) two model steps sharing an id retain assigned and chosen skills
   it("(a) (c) two model steps sharing an id retain assigned and chosen skills", async () => {
     const flow = sharedIdCollision();
     expect(await modelPolicy(JSON.stringify(flow), "collision", madeUpServed)).toMatchObject({ kind: "declared", tools: [CONTEXT_READ_TOOL] });

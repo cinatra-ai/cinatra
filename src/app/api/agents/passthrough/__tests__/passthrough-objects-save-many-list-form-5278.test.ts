@@ -274,7 +274,6 @@ describe("objects_save_many, list form: what one call saves (cinatra#5278)", () 
 
   it("refuses an input that mixes ready-made records with the list form, before any read or write", async () => {
     const res = await POST(saveList({ ...STEP, items: [{ key: "a" }] }));
-    // red-first-expect: expected undefined to be
     expect(await errorOf(res)).toBe(
       "objects_save_many: input.items may not stand beside the list form; an input gives either ready-made records or the list form",
     );
@@ -285,7 +284,6 @@ describe("objects_save_many, list form: what one call saves (cinatra#5278)", () 
 
   it("saves one object per entry, in order, with the mapped fields, the constants and the bound run only", async () => {
     const res = await POST(saveList());
-    // red-first-expect: expected 403 to be 200
     expect(res.status).toBe(200);
     const body = (await res.json()) as { type: string; saved: { objectId: string; isNew: boolean }[] };
     expect(body.type).toBe(TYPE);
@@ -300,7 +298,6 @@ describe("objects_save_many, list form: what one call saves (cinatra#5278)", () 
 
   it("writes under the actor objects_save gets, in the run's anchored scope", async () => {
     expect((await POST(saveOne({ key: "a" }))).status).toBe(200);
-    // red-first-expect: expected 403 to be 200
     expect((await POST(saveList())).status).toBe(200);
     const [single, ...fromList] = h.handlerActors;
     expect(fromList).toHaveLength(2);
@@ -314,7 +311,6 @@ describe("objects_save_many, list form: what one call saves (cinatra#5278)", () 
 
   it("takes the run from the route, never from the step: a constant naming the run field is refused", async () => {
     const res = await POST(saveList({ ...STEP, listRunField: undefined, listConstants: { cinatraAgentRunId: "run-other" } }));
-    // red-first-expect: objects_save_many: `items` must be
     expect(await errorOf(res)).toBe(
       "objects_save_many: item 0: extension_tool: objects.save: `cinatraAgentRunId` is set by the host and may not stand anywhere in `data`",
     );
@@ -365,7 +361,6 @@ describe("objects_save_many, list form: every refusal comes before the first wri
   for (const [name, input, error] of refused) {
     it(`refuses ${name}`, async () => {
       const res = await POST(saveList(input()));
-      // red-first-expect: objects_save_many: `items` must be
       if (typeof error === "string") expect(await errorOf(res)).toBe(error);
       else expect(await errorOf(res)).toMatch(error);
       expect(res.status).toBe(403);
@@ -394,7 +389,6 @@ describe("objects_save_many, list form: every refusal comes before the first wri
     it(`refuses ${name}, and saves no entry before it`, async () => {
       listRows = rows;
       const res = await POST(saveList());
-      // red-first-expect: objects_save_many: `items` must be
       expect(await errorOf(res)).toBe(error);
       expect(res.status).toBe(403);
       expect(h.upsert).not.toHaveBeenCalled();
@@ -419,7 +413,6 @@ describe("objects_save_many, list form: a write that fails after the checks (cin
     vi.spyOn(console, "error").mockImplementation(() => {});
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const res = await POST(saveList());
-    // red-first-expect: expected 403 to be 500
     expect(res.status).toBe(500);
     const error = await errorOf(res);
     expect(error.startsWith("objects_save_many: item 1 was not saved, the 1 before it were: ")).toBe(true);
