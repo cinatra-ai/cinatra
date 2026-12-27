@@ -122,6 +122,7 @@ test.describe("a run started in the chat :: cinatra#7454", () => {
       await expect(schedule.locator("[data-field=recurring-minute]")).toHaveText(/^0?0/);
     }
     await expect(schedule).toHaveAttribute("data-schedule-reading", "first-shown");
+    await expect(page.getByText("Check the schedule on the card below, then confirm it.", { exact: true })).toBeVisible(STEP);
     await picture("3-schedule", schedule);
 
     await confirm.click();
@@ -134,7 +135,7 @@ test.describe("a run started in the chat :: cinatra#7454", () => {
     if (PREAMBLE) {
       await expect(page.locator("[data-embed-content] p").filter({ hasText: PREAMBLE })).toBeVisible(STEP);
     }
-    await expect(page.getByText(/waiting for its schedule|Schedule proposal is ready/)).toHaveCount(0);
+    await expect(page.getByText(/waiting for its schedule|Check the schedule on the card below/)).toHaveCount(0);
     await picture("4-confirmed", schedule);
   });
 });

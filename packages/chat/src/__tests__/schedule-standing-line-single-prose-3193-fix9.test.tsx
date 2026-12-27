@@ -115,7 +115,7 @@ const SPENT_ONE_OFF_SENTENCE =
 const STOPPED_RECURRING_SENTENCE =
   "The recurring schedule was stopped; its rows are no longer editable.";
 const PROPOSAL_SENTENCE =
-  "Schedule proposal is ready. Confirm it on the card below and I will arm it; change the rows first if it is not right.";
+  "Check the schedule on the card below, then confirm it.";
 
 const RUN_ID = "1d3a7c60-8b21-4f0e-9a55-6c2b4d0f7a13";
 const CARD_REF = "schedule-ref-3193-fix9";

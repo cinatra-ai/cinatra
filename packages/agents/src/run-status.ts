@@ -1056,8 +1056,7 @@ export function runStartSetupWaitSentence(agentName?: string | null): string {
 
 export const RUN_START_SCHEDULE_CONFIRMED_SENTENCE = "The schedule is confirmed.";
 export const RUN_START_SCHEDULE_PROPOSAL_SENTENCE =
-  "Schedule proposal is ready. Confirm it on the card below and I will arm it; " +
-  "change the rows first if it is not right.";
+  "Check the schedule on the card below, then confirm it.";
 
 /**
  * Is this reading of a run one of a run WAITING FOR ITS SCHEDULE?

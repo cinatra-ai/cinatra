@@ -105,7 +105,7 @@ import { chatSurfaceElement, mountSurface } from "./conversation-column-harness"
  * drawing's, so a constant edited in place cannot make this file pass.
  */
 const PROPOSAL_SENTENCE =
-  "Schedule proposal is ready. Confirm it on the card below and I will arm it; change the rows first if it is not right.";
+  "Check the schedule on the card below, then confirm it.";
 const FIRED_RECURRING_SENTENCE =
   "It is still recurring, so the rows below still take a change — it applies to the runs still to come.";
 const SPENT_ONE_OFF_SENTENCE =

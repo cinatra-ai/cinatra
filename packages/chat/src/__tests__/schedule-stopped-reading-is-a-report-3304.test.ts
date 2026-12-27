@@ -77,7 +77,7 @@ const SETTLED_READINGS = Object.keys(DRAWN_SENTENCE).sort();
 /** First shown and expired share the proposal line. */
 const NEVER_FIRED_READING = "never-fired";
 const DRAWN_PROPOSAL_SENTENCE =
-  "Schedule proposal is ready. Confirm it on the card below and I will arm it; change the rows first if it is not right.";
+  "Check the schedule on the card below, then confirm it.";
 const PROPOSAL_SENTENCE_NAME = "RUN_START_SCHEDULE_PROPOSAL_SENTENCE";
 
 /** Every reading the selection answers a sentence for, in one sorted list. */
