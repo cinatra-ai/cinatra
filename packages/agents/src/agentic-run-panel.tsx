@@ -3099,8 +3099,12 @@ export function AgenticRunPanel({
     );
   }
 
+  // The closed card stands above the box in which the run goes on and ends, as in a conversation (cinatra#7954).
+  const publishCardIsClosed = publishDecisionIsSettled(publishRead);
+
   return (
     <>
+    {publishCardIsClosed ? publishCard : null}
     <section
       className={
         railDrawsTheFrame
@@ -3157,8 +3161,8 @@ export function AgenticRunPanel({
           of what the panel still takes from that interaction, is above the
           review-screen mount. */}
 
-      {/* THE PUBLISH CARD (cinatra#4150): the one element above, open or settled, in this plate. */}
-      {publishCard}
+      {/* THE PUBLISH CARD (cinatra#4150): the one element above, open in this plate, closed above it. */}
+      {publishCardIsClosed ? null : publishCard}
 
       {parkedAtPublishGate ? (
         // The publish card above is this pause's one surface (cinatra#4150): no hitl screen and no generic approval

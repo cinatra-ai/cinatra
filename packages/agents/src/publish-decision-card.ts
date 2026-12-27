@@ -131,7 +131,8 @@ export type PublishDecisionCardState =
    *  was already allowed, but its run did not go on and still waits at this gate; only Allow is offered, and it resumes
    *  the run without a second decision. */
   | (PublishDecisionCardCommon & { state: "pending"; decisionId: string; mayDecide: boolean; resumeOnly?: true })
-  | (PublishDecisionCardCommon & { state: "approved"; deciderName: string | null })
+  /** `runningStepName`: the name of the step the run went on with, while the run is running and the step has a name. */
+  | (PublishDecisionCardCommon & { state: "approved"; deciderName: string | null; runningStepName?: string })
   | (PublishDecisionCardCommon & { state: "declined"; deciderName: string | null; reason: string | null })
   | (PublishDecisionCardCommon & { state: "expired" });
 
@@ -280,7 +281,9 @@ export function parsePublishDecisionCardState(data: unknown): PublishDecisionCar
         ? { state: "pending", ...common, decisionId: d.decisionId, mayDecide: d.mayDecide, ...(d.resumeOnly === true ? { resumeOnly: true as const } : {}) }
         : null;
     case "approved":
-      return isNameOrNull(d.deciderName) ? { state: "approved", ...common, deciderName: d.deciderName } : null;
+      return isNameOrNull(d.deciderName)
+        ? { state: "approved", ...common, deciderName: d.deciderName, ...(isText(d.runningStepName) ? { runningStepName: d.runningStepName } : {}) }
+        : null;
     case "declined":
       return isNameOrNull(d.deciderName) && isNameOrNull(d.reason)
         ? { state: "declined", ...common, deciderName: d.deciderName, reason: d.reason }

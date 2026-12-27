@@ -854,6 +854,18 @@ function indexComponents(document: FlowComponent): { byKey: Map<string, FlowComp
   return { byKey, byId };
 }
 
+/** The name the author gave step `stepId` of the graph the run is bound to (cinatra#7954), or null when the graph cannot be
+ *  read, more than one component carries the id, or the step has no name of its own beside its id. */
+export async function readRunStepName(runId: string, stepId: string): Promise<string | null> {
+  const source = await readRunBoundGraph(runId);
+  const document: unknown = source === null ? null : JSON.parse(source);
+  if (!isComponent(document)) return null;
+  const { byKey, byId } = indexComponents(document);
+  const [step, ...others] = new Set([...(byKey.get(stepId) ?? []), ...(byId.get(stepId) ?? [])]);
+  const name = others.length === 0 && typeof step?.name === "string" ? step.name.trim() : "";
+  return name && name !== stepId ? name : null;
+}
+
 /** The ids of every component inside `root` (the root's own included): each object's `id`, each key of a
  *  `$referenced_components` map, and every component a `$component_ref` names, followed. Over-reading is fail closed. */
 function idsInside(root: FlowComponent, byKey: Map<string, FlowComponent[]>): Set<string> {

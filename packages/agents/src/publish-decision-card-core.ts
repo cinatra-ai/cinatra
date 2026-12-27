@@ -37,6 +37,7 @@ import {
   declinePublishDecision,
   declinePublishDecisionAsWidgetReader,
   enforcePublishDecisionAccess,
+  readRunStepName,
   releasedPublishAwaitsResume,
   widgetReaderMayDecidePublish,
   type PublishApproveAnswer,
@@ -150,7 +151,13 @@ async function cardStateForRun(
         const mayDecide = await readMayDecide().catch(() => false);
         return { state: "pending", ...common, decisionId: decision.id, mayDecide, resumeOnly: true };
       }
-      return settled((deciderName) => ({ state: "approved", ...common, deciderName }));
+      const stepName = run.status === "running" ? await readRunStepName(run.id, decision.nodeId).catch(() => null) : null;
+      return settled((deciderName) => ({
+        state: "approved",
+        ...common,
+        deciderName,
+        ...(stepName ? { runningStepName: stepName } : {}),
+      }));
     }
     case "declined":
       return settled((deciderName) => ({ state: "declined", ...common, deciderName, reason: decision.decisionNote }));

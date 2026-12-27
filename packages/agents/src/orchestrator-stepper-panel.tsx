@@ -2978,10 +2978,6 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
     return activeStep;
   })();
 
-  const spinnerLabel =
-    stepperSteps.find((s) => s.index === spinnerStepIndex)?.label ??
-    `Step ${spinnerStepIndex}`;
-
   // ---------------------------------------------------------------------------
   // Pause / Resume wiring
   // ---------------------------------------------------------------------------
@@ -3323,6 +3319,12 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
   // The read alone decides it, never also this panel's status (the agentic panel's rule: the decision is written before
   // the run's status moves, so a `running` status beside a `pending` read is the same pause).
   const parkedAtPublishGate = publishGateIsOpen(publishRead, status);
+  // THE NAME OF THE STEP THAT RUNS, NEVER A NUMBER (cinatra#7954). After "Allow" it is the step the person allowed, which
+  // is no entry of the step list; a step without a name reads "Running".
+  const spinnerLabel =
+    (publishRead.state?.state === "approved"
+      ? publishRead.state.runningStepName
+      : stepperSteps.find((s) => s.index === spinnerStepIndex)?.label) || "Running";
   // THE DECIDE DOOR (cinatra#4758) for this panel's transport: Allow and Do not allow go live for a reader who may decide.
   const publishDecide = usePublishDecisionDecide(ambientLifecycleAuth);
   // Keyed by the run alone under this panel's own `run_card` declaration; it draws nothing with no decision.

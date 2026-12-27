@@ -391,6 +391,25 @@ describe("OrchestratorStepperPanel at a publish gate (cinatra#4150)", () => {
     // The settled record stands ABOVE the working surface, never in its place.
     expect(container.textContent).toContain(WORKING);
   });
+
+  // cinatra#7954: the card under the closed one names the step that runs, never its number.
+  it.each([
+    ["the step the person allowed", { state: "approved", runningStepName: "Create the list" }, "Create the list"],
+    ["a step without a name", { state: "approved" }, "Running"],
+    ["a run past its last listed step", { state: "none" }, "Running"],
+  ])("names %s", async (_case, answer, name) => {
+    row.status = "running";
+    streamState.status = "running";
+    publishStateMock.mockImplementation(async () => (answer.state === "none" ? answer : { ...PENDING, ...answer, deciderName: "Ana" }));
+    const { container } = await mountPanel({ initialStatus: "running", stepperSteps: [] });
+    const title = () => container.querySelector('[data-slot="card-title"]')?.textContent;
+    if (answer.state === "approved") {
+      await waitFor(() => expect(container.querySelector('[data-conformance-id="publish-card-approved"]')).not.toBeNull());
+    }
+    // red-first-expect: The running step is named by its name
+    expect(title(), "The running step is named by its name").toBe(name);
+    expect(container.textContent).toContain("Pause");
+  });
 });
 
 // cinatra#4758: THE DECIDE DOOR on the stepper panel (a publishing flow run on the run page).

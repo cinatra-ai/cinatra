@@ -386,6 +386,18 @@ describe("AgenticRunPanel at a publish gate (cinatra#4150)", () => {
     expect(SETTLED_CARD(mounted.container, "publish-card-declined")).toEqual({ card: 1, marker: 1 });
   });
 
+  // cinatra#7954: the closed card stands above the box that says how the run ended, not inside it.
+  it.each([["approved", "completed"], ["declined", "stopped"]])("a decision that reads %s stands above the box of the ended run", async (state, status) => {
+    publishStateMock.mockImplementation(async () => ({ ...PENDING, state, deciderName: "Ana", reason: null }));
+    const mounted = await mountPanel(undefined, undefined, status);
+    expect(SETTLED_CARD(mounted.container, `publish-card-${state}`)).toEqual({ card: 1, marker: 1 });
+    const card = mounted.container.querySelector('[data-lifecycle-card="publish_decision"]')!;
+    const box = mounted.container.querySelector("[data-run-progress-panel]")!;
+    // red-first-expect: The closed card stands inside the run's box
+    expect(box.contains(card), "The closed card stands inside the run's box").toBe(false);
+    expect(card.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
   it("a SETTLED declined decision keeps its record, once, after the run has ended", async () => {
     publishStateMock.mockImplementation(async () => ({ ...PENDING, state: "declined", deciderName: "Ana", reason: null }));
     const mounted = await mountPanel(undefined, undefined, "stopped");
