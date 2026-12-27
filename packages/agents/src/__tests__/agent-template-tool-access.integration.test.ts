@@ -1,4 +1,8 @@
 import { randomUUID } from "node:crypto";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { readZipFiles } from "../zip-helpers";
 import { AgentAuthPolicySchema } from "../auth-policy-types";
 import { Client } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -30,6 +34,28 @@ vi.mock("@cinatra-ai/objects", async (original) => ({
 }));
 
 let admin: Client;
+let root: string;
+const scope = randomUUID();
+
+async function stage(vendor: string, slug: string) {
+  const name = `@${vendor}/${slug}`;
+  const dir = join(root, vendor, slug);
+  const files = {
+    "cinatra/oas.json": JSON.stringify({ component_type: "Flow", name, metadata: { cinatra: { type: "flow" } } }),
+    "package.json": JSON.stringify({ name }),
+    LICENSE: `License for ${name}`,
+  };
+  await mkdir(join(dir, "cinatra"), { recursive: true });
+  for (const [file, text] of Object.entries(files)) await writeFile(join(dir, file), text);
+  return { dir, name, files };
+}
+
+function checkArchive(result: unknown, source: Awaited<ReturnType<typeof stage>>) {
+  const { zipBase64 } = result as { zipBase64: string };
+  const files = Object.fromEntries(readZipFiles(Buffer.from(zipBase64, "base64")));
+  expect(files).toEqual({ ...source.files, "manifest.json": expect.any(String) });
+  return files;
+}
 let store: typeof import("../store");
 let handlers: ReturnType<typeof import("../mcp/handlers").createAgentBuilderPrimitiveHandlers>;
 
@@ -81,9 +107,9 @@ async function seedAgent(
   await admin.query(
     `INSERT INTO "${schema}".agent_templates
        (id,package_name,org_id,owner_level,owner_id,creator_id,agent_auth_policy,name,source_nl,compiled_plan,input_schema,approval_policy)
-     VALUES ($1,$1,$2,$3,$4,$5,$6,'first','seed','[]','{}','{"steps":[]}')`,
+     VALUES ($1,$7,$2,$3,$4,$5,$6,'first','seed','[]','{}','{"steps":[]}')`,
     [templateId, org, setting === "team" ? "team" : "organization", setting === "team" ? team : org,
-      creatorId, policyFor(copy)],
+      creatorId, policyFor(copy), `@${scope}/${templateId}`],
   );
   await admin.query(
     `INSERT INTO "${schema}".extension_co_owners (resource_kind, resource_id, user_id, granted_by)
@@ -112,8 +138,9 @@ async function versionHistory(templateId: string) {
   return rows;
 }
 
-const tools = ["agent_get", "agent_version_list", "agent_version_get", "agent_version_diff", "agent_version_rollback"] as const;
+const tools = ["agent_get", "agent_export", "agent_version_list", "agent_version_get", "agent_version_diff", "agent_version_rollback", "agent_update"] as const;
 type Tool = typeof tools[number];
+const edits = (tool: Tool) => tool === "agent_update" || tool === "agent_version_rollback";
 type Ids = Awaited<ReturnType<typeof seedAgent>>;
 type Answer = "found" | "not found" | "cannot be read";
 
@@ -124,7 +151,7 @@ const expected = {
     platformAdmin: { readable: "found",     unreadable: "found",          missing: "found" },
     stranger:      { readable: "not found", unreadable: "not found",      missing: "not found" },
   },
-  rollback: {
+  edit: {
     member:        { readable: "not found", unreadable: "cannot be read", missing: "not found" },
     coOwner:       { readable: "found",     unreadable: "cannot be read", missing: "found" },
     platformAdmin: { readable: "found",     unreadable: "found",          missing: "found" },
@@ -142,6 +169,8 @@ async function checkTool(tool: Tool, person: Person, ids: Ids, answer: Answer) {
   const { templateId, fromVersionId, toVersionId } = ids;
   const inputs = {
     agent_get: { templateId },
+    agent_export: { templateId },
+    agent_update: { templateId, name: "third" },
     agent_version_list: { templateId },
     agent_version_get: { versionId: fromVersionId },
     agent_version_diff: ids,
@@ -149,15 +178,17 @@ async function checkTool(tool: Tool, person: Person, ids: Ids, answer: Answer) {
   };
   const found = {
     agent_get: { id: templateId, name: "second" },
+    agent_export: { templateId, zipBase64: expect.any(String) },
+    agent_update: { templateId, updated: true },
     agent_version_list: { total: 2, items: [{ id: toVersionId }, { id: fromVersionId }] },
     agent_version_get: { id: fromVersionId, templateId, snapshot: { name: "first" } },
     agent_version_diff: { from: { id: fromVersionId }, to: { id: toVersionId } },
     agent_version_rollback: { templateId, currentVersionId: fromVersionId },
   };
-  const rollback = tool === "agent_version_rollback";
-  const before = rollback ? await templateRow(templateId) : undefined;
-  const history = rollback ? await versionHistory(templateId) : undefined;
-  if (rollback) {
+  const source = tool === "agent_export" ? await stage(scope, templateId) : undefined;
+  const before = edits(tool) ? await templateRow(templateId) : undefined;
+  const history = edits(tool) ? await versionHistory(templateId) : undefined;
+  if (edits(tool)) {
     expect(before).toMatchObject({ name: "second", current_version_id: toVersionId });
     expect(history).toHaveLength(2);
   }
@@ -165,8 +196,20 @@ async function checkTool(tool: Tool, person: Person, ids: Ids, answer: Answer) {
     primitiveName: tool, input: inputs[tool], actor: actorFor(person), mode: "deterministic",
   });
   if (answer === "found") {
-    expect(await result).toMatchObject(found[tool]);
-    if (rollback) {
+    const response = await result;
+    expect(response).toMatchObject(found[tool]);
+    if (source) checkArchive(response, source);
+    if (tool === "agent_update") {
+      const updated = await store.readAgentTemplateById(templateId);
+      expect(updated?.name).toBe("third");
+      const versions = await versionHistory(templateId);
+      expect(versions).toHaveLength(3);
+      expect(versions[2].id).toBe(updated?.currentVersionId);
+      expect(await store.readAgentTemplateVersionById(versions[2].id)).toMatchObject({
+        templateId, snapshot: { name: "third" },
+      });
+    }
+    if (tool === "agent_version_rollback") {
       expect(await store.readAgentTemplateById(templateId)).toMatchObject({ name: "first", currentVersionId: fromVersionId });
     }
     return;
@@ -176,13 +219,13 @@ async function checkTool(tool: Tool, person: Person, ids: Ids, answer: Answer) {
     : `Template not found: ${templateId}`;
   if (tool === "agent_version_get") await expect(result).rejects.toThrow(new Error(error));
   else expect(await result).toEqual({ error });
-  if (rollback) {
+  if (edits(tool)) {
     expect(await templateRow(templateId)).toEqual(before);
     expect(await versionHistory(templateId)).toEqual(history);
   }
 }
 
-// Read covers get, version list, version get and diff. Edit adds rollback.
+// Read covers get, export, version list, version get and diff. Edit adds rollback and update.
 const access = [
   { person: "teammate",      team: "read", organization: "read", unset: "read" },
   { person: "member",        team: "none", organization: "read", unset: "read" },
@@ -216,6 +259,11 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("template tools follow the stor
     await replayStoreSchema(admin, buildCreateStoreSchemaQueries(schema));
     globalThis.__cinatraPostgresSchemaInitialized = true;
     await seedPeople();
+    root = await mkdtemp(join(tmpdir(), "agent-source-"));
+    vi.spyOn(await import("../agent-runtime-mount"), "resolveDevExtensionSourceRoot").mockReturnValue(root);
+    vi.spyOn(await import("@/lib/instance-identity-store"), "readInstanceIdentity").mockReturnValue({
+      instanceNamespace: scope, instanceDisplayName: scope, firstPublishedAt: null, createdAt: new Date().toISOString(),
+    });
     store = await import("../store");
     const { createAgentBuilderPrimitiveHandlers } = await import("../mcp/handlers");
     handlers = createAgentBuilderPrimitiveHandlers();
@@ -247,11 +295,13 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("template tools follow the stor
       if (previousSchema === undefined) delete process.env.SUPABASE_SCHEMA;
       else process.env.SUPABASE_SCHEMA = previousSchema;
       await admin.end();
+      vi.restoreAllMocks();
+      if (root) await rm(root, { recursive: true, force: true });
     }
   }, 90_000);
 
   for (const tool of tools) {
-    const kind = tool === "agent_version_rollback" ? "rollback" : "read";
+    const kind = edits(tool) ? "edit" : "read";
     for (const person of ["member", "coOwner", "platformAdmin", "stranger"] as const) {
       for (const setting of ["readable", "unreadable", "missing"] as const) {
         const answer = expected[kind][person][setting];
@@ -269,12 +319,13 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("template tools follow the stor
     }
   }
 
-  it("records one denied read and rollback per team agent for a member outside the team", async () => {
+  it("records one denied read, update and rollback per team agent for a member outside the team", async () => {
     const actor = actorFor("member");
     const agents = [await seedAgent("team"), await seedAgent("team")];
     const templateIds = agents.map(({ templateId }) => templateId);
     for (const ids of agents) {
       await checkTool("agent_get", "member", ids, "not found");
+      await checkTool("agent_update", "member", ids, "not found");
       await checkTool("agent_version_rollback", "member", ids, "not found");
     }
 
@@ -285,13 +336,72 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("template tools follow the stor
            AND decision = 'denied' AND resource_id = ANY($2)`,
         [actor.userId, templateIds],
       );
-      expect(rows).toHaveLength(4);
+      expect(rows).toHaveLength(6);
       for (const templateId of templateIds) {
         expect(rows).toContainEqual({ resource_id: templateId, operation: "read" });
+        expect(rows).toContainEqual({ resource_id: templateId, operation: "update" });
         expect(rows).toContainEqual({ resource_id: templateId, operation: "rollback" });
       }
     }, { timeout: 5_000 });
   }, 90_000);
+
+  const exportAgent = (templateId: string) => handlers.agent_export({
+    primitiveName: "agent_export", input: { templateId }, actor: actorFor("member"), mode: "deterministic",
+  });
+  async function setName(templateId: string, name: string) {
+    await admin.query(`UPDATE "${schema}".agent_templates SET package_name = $2 WHERE id = $1`, [templateId, name]);
+  }
+
+  it("exports only the authorized package when two vendors share a short name", async () => {
+    const slug = randomUUID();
+    const first = await stage(scope, slug);
+    const second = await stage(randomUUID(), slug);
+    const hidden = await seedAgent("team");
+    const visible = await seedAgent("organization");
+    await setName(hidden.templateId, first.name);
+    await setName(visible.templateId, second.name);
+    expect(await exportAgent(hidden.templateId)).toEqual({ error: `Template not found: ${hidden.templateId}` });
+    const files = checkArchive(await exportAgent(visible.templateId), second);
+    expect(JSON.stringify(files)).not.toContain(first.name);
+  }, 90_000);
+
+  for (const problem of [
+    "other directory only", "missing manifest", "invalid JSON", "no name", "different name", "symlink",
+    "leading space", "trailing space", "unscoped", "extra part",
+  ]) {
+    it(`agent_export reports a missing source package for ${problem}`, async () => {
+      const { templateId } = await seedAgent("organization");
+      const other = await stage(scope, templateId);
+      const vendor = randomUUID();
+      let name = `@${vendor}/${templateId}`;
+      if (problem !== "other directory only") {
+        const source = await stage(vendor, templateId);
+        const file = join(source.dir, "package.json");
+        switch (problem) {
+          case "missing manifest": await rm(file); break;
+          case "invalid JSON": await writeFile(file, "{"); break;
+          case "no name": await writeFile(file, "{}"); break;
+          case "different name": await writeFile(file, other.files["package.json"]); break;
+          case "symlink":
+            await writeFile(join(source.dir, "target"), source.files["package.json"]);
+            await rm(file);
+            await symlink("target", file);
+            break;
+          case "leading space": name = " " + name; break;
+          case "trailing space": name += " "; break;
+          case "unscoped": name = templateId; break;
+          case "extra part": name = `@${vendor}/extra/${templateId}`; break;
+        }
+      }
+      await setName(templateId, name);
+      expect(await exportAgent(templateId)).toEqual({
+        error: `Export unavailable: no on-disk OAS definition found for package ${name}. ` +
+          "The canonical source package is missing from this instance's extensions directory; " +
+          "re-create it (agent_source_write + agent_source_compile) or reinstall the package, " +
+          "then re-run agent_export.",
+      });
+    }, 90_000);
+  }
 
   it("reports a missing or foreign version on either side of a diff as not found", async () => {
     const ids = await seedAgent("team");
@@ -379,8 +489,10 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("template tools follow the stor
       it(label, async () => {
         const ids = await seedAgent(setting, creatorId, { stored, copy });
         for (const tool of tools) {
-          const allowed = tool === "agent_version_rollback" ? row[setting] === "edit" : row[setting] !== "none";
-          await checkTool(tool, row.person, ids, allowed ? "found" : "not found");
+          const allowed = edits(tool) ? row[setting] === "edit" : row[setting] !== "none";
+          // Give each successful edit its own copy of version two.
+          const target = tool === "agent_update" && allowed ? await seedAgent(setting, creatorId, { stored, copy }) : ids;
+          await checkTool(tool, row.person, target, allowed ? "found" : "not found");
         }
       }, 90_000);
     }

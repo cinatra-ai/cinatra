@@ -148,6 +148,13 @@ describe("handleAgentBuilderGet cross-org read gate", () => {
 
   beforeEach(async () => {
     vi.clearAllMocks();
+    // An answer that a test queued and did not use must not reach the next one.
+    const { listAccessibleOrgIdsForUser } = await import("@/lib/better-auth-db");
+    vi.mocked(listAccessibleOrgIdsForUser).mockReset().mockResolvedValue(["org-victim"]);
+    const { readStoredExtensionAccess } = await import("@cinatra-ai/extensions/permissions-store");
+    vi.mocked(readStoredExtensionAccess).mockReset().mockResolvedValue({ state: "none" });
+    const { agentTemplateHasPolicyText } = await import("../store-template-versions");
+    vi.mocked(agentTemplateHasPolicyText).mockReset().mockResolvedValue(false);
     const mod = await import("../mcp/handlers");
     handlers = mod.createAgentBuilderPrimitiveHandlers();
   });
@@ -231,6 +238,8 @@ describe("handleAgentBuilderGet cross-org read gate", () => {
   const templateId = VICTIM_TEMPLATE.id;
   it.each([
     { tool: "agent_get", input: { templateId } },
+    { tool: "agent_update", input: { templateId, name: "third" } },
+    { tool: "agent_export", input: { templateId } },
     { tool: "agent_version_list", input: { templateId } },
     { tool: "agent_version_get", input: { versionId: version.id } },
     { tool: "agent_version_diff", input: { templateId, fromVersionId: version.id, toVersionId: "version-2" } },
@@ -249,10 +258,11 @@ describe("handleAgentBuilderGet cross-org read gate", () => {
     else await expect(result).resolves.toEqual({ error });
   });
 
-  it.each([
-    { source: "stored", member: false },
-    { source: "copy", member: true },
-  ])("refuses an unreadable $source setting (current member: $member)", async ({ source, member }) => {
+  const unreadable = ["agent_get", "agent_update", "agent_export"].flatMap((tool) => [
+    { tool, source: "stored", member: false },
+    { tool, source: "copy", member: true },
+  ]);
+  it.each(unreadable)("$tool refuses an unreadable $source setting (current member: $member)", async ({ tool, source, member }) => {
     const { readAgentTemplateById } = await import("../store");
     const { readStoredExtensionAccess } = await import("@cinatra-ai/extensions/permissions-store");
     const { agentTemplateHasPolicyText } = await import("../store-template-versions");
@@ -265,11 +275,13 @@ describe("handleAgentBuilderGet cross-org read gate", () => {
     else vi.mocked(agentTemplateHasPolicyText).mockResolvedValueOnce(true);
     if (!member) vi.mocked(listAccessibleOrgIdsForUser).mockResolvedValueOnce([]);
 
-    expect(await handlers.agent_get(req({ templateId: VICTIM_TEMPLATE.id }, {
+    const input = tool === "agent_update" ? { templateId, name: "third" } : { templateId };
+    expect(await handlers[tool](req(input, {
       actorType: "model", source: "agent", userId: "member", orgId: VICTIM_TEMPLATE.orgId,
-    }))).toEqual({ error: member ? "The access setting of this agent cannot be read." : "Template not found: tpl-victim" });
+    }, tool))).toEqual({ error: member ? "The access setting of this agent cannot be read." : "Template not found: tpl-victim" });
     expect(logAuditEvent).toHaveBeenCalledWith(expect.objectContaining({
-      resourceId: VICTIM_TEMPLATE.id, operation: "read", decision: "denied", deniedCooldown: "record_every",
+      resourceId: templateId, operation: tool === "agent_update" ? "update" : "read",
+      decision: "denied", deniedCooldown: "record_every",
     }));
     expect(canEditExtension).not.toHaveBeenCalled();
     expect(mayEditInstalledAgent).not.toHaveBeenCalled();

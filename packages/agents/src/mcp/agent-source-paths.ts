@@ -6,12 +6,14 @@ import "server-only";
 // path-safety guard CALLS live both here (helper definitions) and at every
 // join site in handlers.ts; only the definitions moved.
 
+import { lstatSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { resolveDevExtensionSourceRoot } from "../agent-runtime-mount";
-import { findAgentDefinition } from "../agent-definition-order";
+import { findAgentDefinition, oldDefinitionFileMessage } from "../agent-definition-order";
 import { readInstanceIdentity } from "@/lib/instance-identity-store";
 import {
   isSafePathSegment,
+  parsePackageId,
   assertSafePathSegment,
   InstanceNamespaceNotConfiguredError,
   type VerdaccioConfig,
@@ -99,6 +101,35 @@ export function safeVendorSegmentsForRead(): string[] {
 }
 
 export type AgentOasRead = { path: string; relPath: string; rootDir: string };
+
+/** Export only the named package. Verify ownership before reporting even an old layout. */
+export function resolveAgentOasPathForPackage(packageName: string):
+  (AgentOasRead & { manifest: Buffer; license: unknown }) | { error: string } | null {
+  const id = parsePackageId(packageName);
+  if (!id?.vendor || `@${id.vendor}/${id.name}` !== packageName) return null;
+  const vendorDir = join(resolveDevExtensionSourceRoot(), id.vendor);
+  const rootDir = join(vendorDir, id.name);
+  const dir = join(rootDir, "cinatra");
+  const file = join(rootDir, "package.json");
+  try {
+    if (!lstatSync(vendorDir).isDirectory() || !lstatSync(rootDir).isDirectory()) return null;
+    if (!lstatSync(file).isFile()) return null;
+    const manifest = readFileSync(file);
+    const parsed = JSON.parse(manifest.toString("utf8"));
+    if (parsed?.name !== packageName || !lstatSync(dir).isDirectory()) return null;
+    const path = join(dir, "oas.json");
+    const definition = lstatSync(path, { throwIfNoEntry: false });
+    if (!definition) {
+      const old = join(dir, "agent.json");
+      return lstatSync(old).isFile() ? { error: oldDefinitionFileMessage(old, path) } : null;
+    }
+    // Keep the exporter's existing read error for a directory at oas.json.
+    if (!definition.isFile() && !definition.isDirectory()) return null;
+    return { path, relPath: relative(process.cwd(), path), rootDir, manifest, license: parsed.license };
+  } catch {
+    return null;
+  }
+}
 
 /**
  * By-slug read of an agent definition (cinatra#4920): `cinatra/oas.json` only.

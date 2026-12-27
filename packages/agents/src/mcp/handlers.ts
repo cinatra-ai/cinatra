@@ -69,6 +69,7 @@ import {
   originScopeOfPublishedAgent,
   resolveInstanceVendorSegment,
   safeVendorSegmentsForRead,
+  resolveAgentOasPathForPackage,
   resolveAgentOasPathForRead,
   resolveAgentRootDirForRead,
   resolveAgentOasPathForWrite,
@@ -1154,28 +1155,32 @@ function templateRefusalText(
   return missing.template;
 }
 
-// Shared by agent_get and all four agent_version_* tools.
+// Shared by agent_get, agent_update, agent_export and all four agent_version_* tools.
 async function templateAccess(
   envelope: PrimitiveRequest["actor"],
   templateId: string,
-  operation: "read" | "rollback",
+  operation: "read" | "update" | "rollback",
 ) {
   const actor = envelope as PrimitiveActorContext;
   const orgId = await resolveOrgIdFromSession(actor);
   const isAdmin = await resolveIsPlatformAdminFromSession(actor);
   return operation === "read"
     ? authorizeAgentTemplateRead(actor, templateId, orgId, isAdmin)
-    : authorizeAgentTemplateChange(actor, templateId, orgId, isAdmin);
+    : authorizeAgentTemplateChange(actor, templateId, orgId, isAdmin, operation);
 }
 
 async function authorizeTemplateTool(
   envelope: PrimitiveRequest["actor"],
   templateId: string,
-  operation: "read" | "rollback",
+  operation: "read" | "update" | "rollback",
 ) {
   const access = await templateAccess(envelope, templateId, operation);
   if (!("reason" in access)) return access;
-  return { error: templateRefusalText(access, { template: `Template not found: ${templateId}` }) };
+  return templateToolError(access, templateId);
+}
+
+function templateToolError(refusal: TemplateRefusal, templateId: string) {
+  return { error: templateRefusalText(refusal, { template: `Template not found: ${templateId}` }) };
 }
 
 // ---------------------------------------------------------------------------
@@ -1502,41 +1507,43 @@ async function handleAgentBuilderUpdate(
     agentDependencies?: Record<string, string>;
   }>,
 ): Promise<unknown> {
-  const { templateId, name, description, taskSpec, sourceNl, status, inputSchema, approvalPolicy, type, executionProvider, packageName, agentDependencies } = request.input;
+  const { templateId } = request.input;
   if (!templateId || typeof templateId !== "string") return { error: "templateId is required." };
 
-  const VALID_STATUSES = ["draft", "published", "archived"];
-  if (status !== undefined && !VALID_STATUSES.includes(status)) {
-    return { error: `Invalid status: ${status}. Must be one of: ${VALID_STATUSES.join(", ")}.` };
-  }
-
-  const VALID_TYPES = ["leaf", "proxy", "orchestrator", "parallel", "supervisor", "iterative", "flow", "node"];
-  if (type !== undefined && !VALID_TYPES.includes(type)) {
-    return { error: `Invalid type: ${type}. Must be one of: ${VALID_TYPES.join(", ")}.` };
-  }
-
-  const patch: Record<string, unknown> = {};
-  if (name !== undefined) patch.name = name;
-  if (description !== undefined) patch.description = description;
-  if (taskSpec !== undefined) patch.taskSpec = taskSpec;
-  if (sourceNl !== undefined) patch.sourceNl = sourceNl;
-  if (status !== undefined) patch.status = status;
-  if (inputSchema !== undefined) patch.inputSchema = inputSchema;
-  if (approvalPolicy !== undefined) patch.approvalPolicy = approvalPolicy;
-  if (type !== undefined) patch.type = type;
-  if (executionProvider !== undefined) patch.executionProvider = executionProvider;
-  if (agentDependencies !== undefined) patch.agentDependencies = agentDependencies;
-
-  // packageName is handled separately — setAgentTemplatePackageName guards immutability.
-  const hasPackageName = packageName !== undefined && typeof packageName === "string" && packageName.length > 0;
-
-  if (Object.keys(patch).length === 0 && !hasPackageName) return { error: "No fields to update provided." };
-
   try {
+    const current = await authorizeTemplateTool(request.actor, templateId, "update");
+    if ("error" in current) return current;
+    const { name, description, taskSpec, sourceNl, status, inputSchema, approvalPolicy, type, executionProvider, packageName, agentDependencies } = request.input;
+
+    const VALID_STATUSES = ["draft", "published", "archived"];
+    if (status !== undefined && !VALID_STATUSES.includes(status)) {
+      return { error: `Invalid status: ${status}. Must be one of: ${VALID_STATUSES.join(", ")}.` };
+    }
+
+    const VALID_TYPES = ["leaf", "proxy", "orchestrator", "parallel", "supervisor", "iterative", "flow", "node"];
+    if (type !== undefined && !VALID_TYPES.includes(type)) {
+      return { error: `Invalid type: ${type}. Must be one of: ${VALID_TYPES.join(", ")}.` };
+    }
+
+    const patch: Record<string, unknown> = {};
+    if (name !== undefined) patch.name = name;
+    if (description !== undefined) patch.description = description;
+    if (taskSpec !== undefined) patch.taskSpec = taskSpec;
+    if (sourceNl !== undefined) patch.sourceNl = sourceNl;
+    if (status !== undefined) patch.status = status;
+    if (inputSchema !== undefined) patch.inputSchema = inputSchema;
+    if (approvalPolicy !== undefined) patch.approvalPolicy = approvalPolicy;
+    if (type !== undefined) patch.type = type;
+    if (executionProvider !== undefined) patch.executionProvider = executionProvider;
+    if (agentDependencies !== undefined) patch.agentDependencies = agentDependencies;
+
+    // packageName is handled separately — setAgentTemplatePackageName guards immutability.
+    const hasPackageName = packageName !== undefined && typeof packageName === "string" && packageName.length > 0;
+
+    if (Object.keys(patch).length === 0 && !hasPackageName) return { error: "No fields to update provided." };
+
     // set packageName only when null; reject if already set.
     if (hasPackageName) {
-      const current = await readAgentTemplateById(templateId);
-      if (!current) return { error: `Template not found: ${templateId}` };
       if (current.packageName) {
         return {
           error: `packageName is immutable once assigned. Current value: '${current.packageName}'. Create a new template if you need a different package identity.`,
@@ -1550,7 +1557,7 @@ async function handleAgentBuilderUpdate(
     }
 
     const updated = await updateAgentTemplate(templateId, patch as Parameters<typeof updateAgentTemplate>[1]);
-    if (!updated) return { error: `Template not found: ${templateId}` };
+    if (!updated) return templateToolError({ reason: "missing" }, templateId);
 
     // Mirror the create path — re-save the updated
     // template through the Objects Layer so Graphiti reflects the latest state.
@@ -2299,8 +2306,8 @@ async function handleAgentBuilderExport(
   if (!templateId || typeof templateId !== "string") return { error: "templateId is required." };
 
   try {
-    const template = await readAgentTemplateById(templateId);
-    if (!template) return { error: `Template not found: ${templateId}` };
+    const template = await authorizeTemplateTool(request.actor, templateId, "read");
+    if ("error" in template) return template;
 
     // Exports read the canonical on-disk OAS Flow document. The DB row is a
     // derived cache (inputSchema / approvalPolicy / taskSpec are compiler
@@ -2319,8 +2326,7 @@ async function handleAgentBuilderExport(
       };
     }
 
-    const exportSlug = template.packageName.split("/").pop() ?? "";
-    const resolved = exportSlug ? resolveAgentOasPathForRead(exportSlug) : null;
+    const resolved = resolveAgentOasPathForPackage(template.packageName);
     if (resolved && "error" in resolved) return { error: `Export unavailable: ${resolved.error}` };
     if (!resolved) {
       return {
@@ -2367,13 +2373,9 @@ async function handleAgentBuilderExport(
       { name: "cinatra/oas.json", content: agentJson },
       { name: "manifest.json", content: manifestJson },
     ];
-    const { listPackageLicenseFiles, readLicenseFile } = await import("@cinatra-ai/extensions/license-files");
-    const licenseFiles = await listPackageLicenseFiles(resolved.rootDir);
-    try {
-      zipEntries.push({ name: "package.json", content: await readFile(join(/* turbopackIgnore: true */ resolved.rootDir, "package.json")) });
-    } catch {
-      // Absent on disk — skip it. One that cannot be read is refused above.
-    }
+    const { listLicenseFiles, readLicenseFile } = await import("@cinatra-ai/extensions/license-files");
+    const licenseFiles = await listLicenseFiles(resolved.rootDir, resolved.license);
+    zipEntries.push({ name: "package.json", content: resolved.manifest });
     for (const name of licenseFiles) zipEntries.push({ name, content: await readLicenseFile(resolved.rootDir, name) });
 
     const zipBuf = createZipBuffer(zipEntries);

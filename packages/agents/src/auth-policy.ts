@@ -1448,8 +1448,9 @@ export async function authorizeAgentTemplateChange(
   templateId: string,
   organizationId: string | undefined,
   isAdmin: boolean,
+  operation: "update" | "rollback",
 ): Promise<TemplateAccess> {
-  return authorizeAgentTemplate(actor, templateId, organizationId, isAdmin, "rollback");
+  return authorizeAgentTemplate(actor, templateId, organizationId, isAdmin, operation);
 }
 
 async function authorizeAgentTemplate(
@@ -1457,7 +1458,7 @@ async function authorizeAgentTemplate(
   templateId: string,
   organizationId: string | undefined,
   isAdmin: boolean,
-  operation: "read" | "rollback",
+  operation: "read" | "update" | "rollback",
 ): Promise<TemplateAccess> {
   function denied(reason: "missing" | "unreadable" = "missing"): TemplateRefusal {
     void logAuditEvent({

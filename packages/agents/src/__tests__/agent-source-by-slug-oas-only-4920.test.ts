@@ -13,9 +13,11 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as path from "node:path";
+import { readFileSync } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import { resolveDevExtensionSourceRoot } from "../agent-runtime-mount";
+import { resolveAgentOasPathForPackage } from "../mcp/agent-source-paths";
 
 // ---------------------------------------------------------------------------
 // vi.hoisted refs.
@@ -42,6 +44,11 @@ const {
   // The operator's vendor directory; null = identity unset (first-party only).
   identity: { vendor: null as string | null, failure: null as Error | null },
 }));
+
+vi.mock("node:fs", async (original) => {
+  const actual = await original<typeof import("node:fs")>();
+  return { ...actual, readFileSync: vi.fn(actual.readFileSync) };
+});
 
 // Observe which definition file a handler really opens: record each readFile path.
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -116,7 +123,10 @@ vi.mock("@cinatra-ai/skills", () => ({
   parseFrontmatter: vi.fn(),
   readLocalPackageSkillContent: vi.fn(),
 }));
-vi.mock("@cinatra-ai/registries", () => ({ isSafePathSegment: (s: unknown): boolean => typeof s === "string" && s !== "." && s !== ".." && /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9-])?$/.test(s), assertSafePathSegment: (s: unknown, label = "path segment"): void => { const ok = typeof s === "string" && s !== "." && s !== ".." && /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9-])?$/.test(s); if (!ok) throw new Error("unsafe " + label + ": " + JSON.stringify(s)); }, listAgentPackages: vi.fn() }));
+vi.mock("@cinatra-ai/registries", async (original) => {
+  const { parsePackageId, isSafePathSegment, assertSafePathSegment } = await original<typeof import("@cinatra-ai/registries")>();
+  return { parsePackageId, isSafePathSegment, assertSafePathSegment, listAgentPackages: vi.fn() };
+});
 vi.mock("@cinatra-ai/objects", () => ({
   createDeterministicObjectsClient: vi.fn(() => ({})),
 }));
@@ -190,6 +200,8 @@ vi.mock("@/lib/authz", () => ({
   },
 }));
 vi.mock("../auth-policy", () => ({
+  // Who may export is decided elsewhere; here every agent may be read.
+  authorizeAgentTemplateRead: vi.fn(async (_actor: unknown, id: string) => mockReadAgentTemplateById(id)),
   enforceRunAccess: vi.fn(async () => undefined),
   actorContextFromMcpRequest: vi.fn(() => null),
 }));
@@ -360,6 +372,14 @@ const HANDLERS: Handler[] = [
   },
 ];
 
+async function putManifest(vendor: string) {
+  await put(`${vendor}/${SLUG}/package.json`, JSON.stringify({ name: `@${vendor}/${SLUG}` }));
+}
+
+function exportFrom(vendor: string) {
+  mockReadAgentTemplateById.mockResolvedValue({ id: "template-1", name: "Export Agent", packageName: `@${vendor}/${SLUG}` });
+}
+
 const message = (found: string, dir: string, required: string) =>
   `Agent definition is in the old layout: found ${found} in ${dir}, which is no longer read. ` +
   `The definition must be at ${required}; move it there.`;
@@ -389,15 +409,35 @@ describe("by-slug source handlers read cinatra/oas.json only (cinatra#4920)", ()
     mockCreateZipBuffer.mockReset();
     mockCreateZipBuffer.mockReturnValue(Buffer.from("zip"));
     mockReadAgentTemplateById.mockReset();
-    mockReadAgentTemplateById.mockResolvedValue({ id: "template-1", name: "Export Agent", packageName: `@x/${SLUG}` });
+    exportFrom(FIRST_PARTY);
   });
   afterEach(async () => {
     process.chdir(originalCwd);
     await fs.rm(tmpRoot, { recursive: true, force: true });
   });
 
+  it("agent_export reads the named package when both vendors have a definition", async () => {
+    identity.vendor = OPERATOR;
+    await putManifest(OPERATOR);
+    await putManifest(FIRST_PARTY);
+    await putCanonical(OPERATOR);
+    const canon = await putCanonical(FIRST_PARTY);
+    const h = HANDLERS.find(({ name }) => name === "agent_export")!;
+    h.processed(await run(h.name, h.input), canon);
+  });
+
+  it("agent_export reports a missing package when only the other vendor has a definition", async () => {
+    identity.vendor = OPERATOR;
+    await putManifest(OPERATOR);
+    await putCanonical(OPERATOR);
+    expect(await run("agent_export", { templateId: "template-1" })).toEqual({
+      error: expect.stringMatching(/^Export unavailable: no on-disk OAS definition found/),
+    });
+  });
+
   for (const h of HANDLERS) {
     describe(h.name, () => {
+      if (h.name === "agent_export") beforeEach(() => putManifest(FIRST_PARTY));
       // The two old layouts the by-slug readers used to fall back to.
       const OLD_LAYOUTS = [
         { name: "cinatra/agent.json beside the vendor directory", file: `${FIRST_PARTY}/${SLUG}/cinatra/agent.json`, dir: `${FIRST_PARTY}/${SLUG}` },
@@ -405,6 +445,15 @@ describe("by-slug source handlers read cinatra/oas.json only (cinatra#4920)", ()
         { name: "a flat agent.json in the legacy directory", file: `${SLUG}/agent.json`, dir: SLUG },
       ];
       for (const layout of OLD_LAYOUTS) {
+        if (h.name === "agent_export" && layout.dir === SLUG) {
+          it(`ignores ${layout.name} outside the named package`, async () => {
+            await put(layout.file, OLD_ONLY);
+            expect(await run(h.name, h.input)).toEqual({
+              error: expect.stringMatching(/^Export unavailable: no on-disk OAS definition found/),
+            });
+          });
+          continue;
+        }
         it(`refuses ${layout.name} with the old-layout message`, async () => {
           await put(layout.file, OLD_ONLY);
           const result = await run(h.name, h.input);
@@ -436,7 +485,12 @@ describe("by-slug source handlers read cinatra/oas.json only (cinatra#4920)", ()
           identity.vendor = OPERATOR;
         });
 
+        // red-first-pin: operator old-layout + first-party canonical: the operator's migration error
         it("operator old-layout + first-party canonical: the operator's migration error", async () => {
+          if (h.name === "agent_export") {
+            exportFrom(OPERATOR);
+            await putManifest(OPERATOR);
+          }
           await put(`${OPERATOR}/${SLUG}/cinatra/agent.json`, OLD_ONLY);
           await putCanonical(FIRST_PARTY);
           const result = await run(h.name, h.input);
@@ -448,7 +502,12 @@ describe("by-slug source handlers read cinatra/oas.json only (cinatra#4920)", ()
           expect(mockCreateZipBuffer).not.toHaveBeenCalled();
         });
 
+        // red-first-pin: operator canonical + first-party old-layout: the operator's canonical file
         it("operator canonical + first-party old-layout: the operator's canonical file", async () => {
+          if (h.name === "agent_export") {
+            exportFrom(OPERATOR);
+            await putManifest(OPERATOR);
+          }
           const canon = await putCanonical(OPERATOR);
           await put(`${FIRST_PARTY}/${SLUG}/cinatra/agent.json`, OLD_ONLY);
           const result = await run(h.name, h.input);
@@ -471,6 +530,69 @@ describe("by-slug source handlers read cinatra/oas.json only (cinatra#4920)", ()
       });
     });
   }
+
+  describe("resolveAgentOasPathForPackage", () => {
+    const name = `@${FIRST_PARTY}/${SLUG}`;
+    const dir = `${FIRST_PARTY}/${SLUG}`;
+    const file = `${dir}/package.json`;
+
+    it("resolves only the named package when the operator has the same slug", async () => {
+      identity.vendor = OPERATOR;
+      await putManifest(OPERATOR);
+      await putCanonical(OPERATOR);
+      // red-first-expect: is not a function
+      expect(resolveAgentOasPathForPackage(name)).toBeNull();
+      await putManifest(FIRST_PARTY);
+      const canon = await putCanonical(FIRST_PARTY);
+      expect(resolveAgentOasPathForPackage(name)).toMatchObject({ rootDir: canon.dir, path: canon.abs });
+    });
+
+    it.each([` ${name}`, `${name} `, SLUG, `@${FIRST_PARTY}/extra/${SLUG}`])("refuses stored name %j", async (stored) => {
+      await putCanonical(FIRST_PARTY);
+      await put(file, JSON.stringify({ name: stored }));
+      // red-first-expect: is not a function
+      expect(resolveAgentOasPathForPackage(stored)).toBeNull();
+    });
+
+    it.each(["missing", "directory", "symlink", "not JSON", "no name", "different name"])(
+      "hides both layouts when package.json is %s", async (problem) => {
+        switch (problem) {
+          case "directory": await fs.mkdir(file, { recursive: true }); break;
+          case "symlink":
+            await put(`${dir}/target`, JSON.stringify({ name }));
+            await fs.symlink("target", file);
+            break;
+          case "not JSON": await put(file, "{"); break;
+          case "no name": await put(file, "{}"); break;
+          case "different name": await put(file, JSON.stringify({ name: `@${OPERATOR}/${SLUG}` })); break;
+        }
+        await put(`${dir}/cinatra/agent.json`, OLD_ONLY);
+        // red-first-expect: is not a function
+        expect(resolveAgentOasPathForPackage(name)).toBeNull();
+        await putCanonical(FIRST_PARTY);
+        expect(resolveAgentOasPathForPackage(name)).toBeNull();
+      },
+    );
+
+    it("refuses a regular manifest that cannot be read", async () => {
+      await putManifest(FIRST_PARTY);
+      await putCanonical(FIRST_PARTY);
+      vi.mocked(readFileSync).mockImplementationOnce(() => { throw new Error("EACCES"); });
+      // red-first-expect: is not a function
+      expect(resolveAgentOasPathForPackage(name)).toBeNull();
+    });
+
+    it("reports only the named package's old layout", async () => {
+      await putManifest(FIRST_PARTY);
+      await put(`${SLUG}/agent.json`, OLD_ONLY);
+      await put(`${SLUG}/cinatra/agent.json`, OLD_ONLY);
+      // red-first-expect: is not a function
+      expect(resolveAgentOasPathForPackage(name)).toBeNull();
+      const old = `${dir}/cinatra/agent.json`;
+      await put(old, OLD_ONLY);
+      expect(resolveAgentOasPathForPackage(name)).toEqual({ error: message(old, dir, `${dir}/cinatra/oas.json`) });
+    });
+  });
 
   // The listing walks every agent source directory (cinatra#4920): each one is
   // READ (listed) or REPORTED (a warnings[] message naming the directory, the
