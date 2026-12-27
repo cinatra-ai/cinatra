@@ -127,7 +127,6 @@ import { applyAttachmentEnvelope } from "./attachment-envelope-payload";
 // #817 context-selector envelope synthesis are shared with
 // agentic-run-panel so both surfaces submit byte-identical payloads.
 import {
-  applyRendererApprovalNote,
   createGateValidityStore,
   buildSchemaFieldGatePayload,
   carryGateAnswer,
@@ -875,7 +874,6 @@ function HitlApprovalCard({
     interruptContext
       ? carryGateAnswer({
           reviewTaskId: interruptContext.reviewTaskId,
-          xRenderer: interruptContext.xRenderer,
           schema: interruptContext.schema,
           payload,
         })
@@ -907,14 +905,6 @@ function HitlApprovalCard({
   // state via useEffect([aiSuggestions]). Only changes when the user submits
   // the bottom prompt — not on every poll tick.
   const [aiSuggestions, setAiSuggestions] = useState<Record<string, unknown> | undefined>(undefined);
-  // Live data the active renderer publishes via onHitlContextChange. Merged
-  // into the fill road's own reading of the screen so the assistant sees the current
-  // array (e.g. recipients) rather than the empty interrupt payload that would
-  // otherwise be sent.
-  const [rendererHitlContext, setRendererHitlContext] = useState<Record<string, unknown>>({});
-  const handleHitlContextChange = useCallback((ctx: Record<string, unknown>) => {
-    setRendererHitlContext(ctx);
-  }, []);
   const [promptPending, setPromptPending] = useState(false);
   // Conversation history for the AI-assist portal — user prompts + assistant replies.
   // Conversation overlay open-state, refs, outside-click handler, auto-scroll,
@@ -1114,23 +1104,15 @@ function HitlApprovalCard({
       approvedAt: new Date().toISOString(),
     };
     nextBuffered = withAnswer(nextBuffered) as Record<string, unknown>;
-    // Renderer-specific approvalNote lifts (list-picker / setup-form /
+    // Renderer-specific approvalNote lifts (setup-form /
     // scrape-schema-review / final-list-review) — snapshot exactly what was
     // approved at this gate for the downstream continuation. Shared with
     // agentic-run-panel via ./hitl-gate-submit.
-    // A lifted list-step note is the resume text (cinatra#3562): the server
-    // sends a nonblank `userResponse` before the note, so the list step's
-    // lift removes any `userResponse` from the payload. The attachment
-    // envelope below wraps the note (`applyAttachmentEnvelope`).
     const approvalNoteLift = liftRendererApprovalNote(
       interruptContext.xRenderer,
       answered,
     );
-    nextBuffered = applyRendererApprovalNote(
-      interruptContext.xRenderer,
-      nextBuffered,
-      approvalNoteLift,
-    );
+    nextBuffered = { ...nextBuffered, ...approvalNoteLift };
     // #817: context-selector gate — synthesize the selection envelope when the
     // renderer emitted none (zero-candidate slot; /api/context-finalize would
     // 422 on the non-JSON value). A real toggle already set
@@ -1760,7 +1742,6 @@ function HitlApprovalCard({
               if (isGateOnScreen(rendererGateKey)) handleApply(suggestions);
             }}
             aiSuggestions={aiSuggestions}
-            onHitlContextChange={handleHitlContextChange}
             // cinatra#3532 — where the product owns the send, the renderer's own
             // submit is not drawn inside the field (the shared props contract
             // says a renderer that draws its own Continue must skip it), and the

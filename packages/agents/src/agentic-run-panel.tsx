@@ -92,10 +92,8 @@ import { approveReviewTask, readListAgain } from "./hitl-actions";
 // discrimination, and the #817 context-selector envelope synthesis all
 // live in the pure module so this panel and the orchestrator stepper
 // submit byte-identical payloads.
-import { applyAttachmentEnvelope } from "./attachment-envelope-payload";
 import {
   applyAttachmentEnvelopeUserResponseOnly,
-  applyRendererApprovalNote,
   buildChatGateSubmitPayload,
   carryGateAnswer,
   GATE_ANSWER_MISSING_TEXT,
@@ -104,15 +102,12 @@ import {
   gateCarriesPresentationHint,
   gateDrawingHint,
   gateSubmitFailureText,
-  hasUsableListPick,
   hitlRendererFieldName,
   isAlreadyResolvedError,
   isGroupedSetupRenderer,
   hitlGateIdentityKey,
-  isMidRunListStepGate,
   fallbackGateFieldsSchema,
   isSetupGateTaskId,
-  liftRendererApprovalNote,
   midRunBooleanFieldHidesSubmit,
   readApproveOutcome,
   setupFieldRendererValue,
@@ -204,9 +199,7 @@ export type AgenticRunPanelProps = {
   // and DispatchRenderer is used.
   agentPackageName?: string;
   traceId?: string | null;    // OTel trace ID; when present, show "View trace" link
-  // Run inputParams forwarded into allFieldValues so mid-run HITL renderers
-  // (e.g. CampaignRecipientsReviewRenderer) can read setup values
-  // (senderEmail, offeringCompanyWebsite, etc.) when creating campaigns.
+  // Make setup values available to mid-run renderers through allFieldValues.
   inputParams?: Record<string, unknown>;
   // Agent template ID for HITL renderers POSTing to
   // the fill road (cinatra#2934). Threaded into the
@@ -756,8 +749,7 @@ export function AgenticRunPanel({
   // its own visible-state copy.
   const pendingAttachmentsRef = useRef<LlmAttachmentRef[]>([]);
   // State-backed so onApply merges trigger re-render, matching HitlApprovalCard.
-  // Accumulates renderer-produced values (e.g. campaignId from recipients renderer)
-  // so the Continue button can include them in the resume payload.
+  // Include values from the renderer when the user clicks Continue.
   const [bufferedHitlValue, setBufferedHitlValue] = useState<Record<string, unknown>>({});
   // The AI-assist prompt window's state.
   // aiSuggestions is the stable suggestion payload threaded into renderers — it
@@ -794,9 +786,7 @@ export function AgenticRunPanel({
   const handleApply = useCallback((suggestions: Record<string, unknown>) => {
     setBufferedHitlValue(prev => ({ ...prev, ...suggestions }));
   }, []);
-  // After clicking Approve/Reject, suppress re-showing the same HITL screen while the
-  // server processes the resume. Prevents "Loading recipients" loop caused by the poll
-  // returning pending_approval with the old context before the server advances the graph.
+  // While the server resumes, a poll can still return the gate just answered.
   // The suppression reads one answered-gate ledger (cinatra#3080,
   // answered-gate-ledger.ts), kept in this ref, not in React state. Its
   // `pair` is the gate of the last armed submit (renderer and review task,
@@ -1205,9 +1195,7 @@ export function AgenticRunPanel({
   }, [parkedOnProducedReview]);
 
 
-  // Suppress re-showing the same HITL screen after Approve/Reject while the server
-  // processes the resume. Prevents "Loading recipients" flash caused by the poll
-  // returning pending_approval with the stale context before the graph advances.
+  // Ignore stale polls for the gate just answered.
   // Clear the pair when a different xRenderer arrives (next step's HITL), or
   // the same renderer with a review task that names one gate, is not claimed
   // and differs from the armed one (cinatra#3080: two context gates in a
@@ -1372,7 +1360,6 @@ export function AgenticRunPanel({
       const asking = latestHitlContextRef.current;
       const sent = carryGateAnswer({
         reviewTaskId: args.reviewTaskId,
-        xRenderer: args.xRenderer,
         schema: asking?.reviewTaskId === args.reviewTaskId ? asking.inputSchema : undefined,
         payload: args.payload,
         attachments: pendingAttachmentsRef.current,
@@ -2166,7 +2153,7 @@ export function AgenticRunPanel({
     };
     const context: FieldRendererContext = {
       ...fieldRendererContext,
-      runId,  // lets HITL renderers resolve campaignId via DB lookup when absent from interrupt payload
+      runId,
       // inputParams (run setup values) come first so currentValues can override if needed.
       allFieldValues: { ...(inputParams ?? {}), ...(effectiveHitlContext.currentValues ?? {}) },
       templateId,
@@ -2197,21 +2184,6 @@ export function AgenticRunPanel({
   const hitlPresentationHint: PresentationHint | null = effectiveHitlContext
     ? (gateDrawingHint(effectiveHitlContext) as PresentationHint | null)
     : null;
-
-  // THE LIST STEP DRAWN AS A MID-RUN GATE (cinatra#3562): the gate's renderer
-  // is drawn (no presentation hint) and the gate is a list step that is not a
-  // setup gate (`isMidRunListStepGate`, the same reading `isMidRunHitl` uses
-  // below). Only then does the outer Continue lift the picks into the approval
-  // note, and send nothing while nothing is picked. The tool-call approval
-  // banner is drawn only when no renderer is, so its Approve is never this.
-  const drawsMidRunListStep =
-    Boolean(effectiveHitlContext) &&
-    hitlPresentationHint === null &&
-    Boolean(hitlRendererEntry?.entry) &&
-    isMidRunListStepGate(
-      effectiveHitlContext?.xRenderer ?? "",
-      effectiveHitlContext?.reviewTaskId ?? "",
-    );
 
   // Bottom-of-page prompt handler. Sends the message on the ONE ROAD and writes
   // the fill that comes back into
@@ -2366,11 +2338,6 @@ export function AgenticRunPanel({
           // Reported unsendable: the press sends nothing (the drawn state can
           // lag the report by one frame; the store cannot).
           if (gateValidity.isHeld(activeGateKey)) return;
-          // A LIST STEP WITH NOTHING PICKED (cinatra#3562) sends nothing: its
-          // snapshot would name no list (`listId: ""`). The list step reports
-          // nothing yet, so the Continue stays drawn, and a press is refused
-          // here, as the setup road refused it before (nothing staged).
-          if (drawsMidRunListStep && !hasUsableListPick(bufferedHitlValue)) return;
           // What stands in the drawn form goes with this press (cinatra#6168).
           let answered = bufferedHitlValue;
           if (gateBoxRef.current !== null) {
@@ -2400,43 +2367,18 @@ export function AgenticRunPanel({
             approved: true,
             approvedAt: new Date().toISOString(),
           };
-          // The list step's approvalNote lift (cinatra#3562): snapshot the
-          // picks exactly as approved at this gate, as the stepper's Continue
-          // does, through the same shared helper. The list step drawn as a
-          // mid-run gate (`drawsMidRunListStep`) buffers its picks for this
-          // Continue, and they leave in the note, the several ticked ids
-          // included. Only that list step is lifted here: a list step on a
-          // setup gate, and the helper's other renderers, keep the send they
-          // had on this panel.
-          //
-          // The note is what the run receives (cinatra#3562): the server sends
-          // a nonblank `userResponse` before the note, so the lift removes any
-          // `userResponse` the list step buffered (`applyRendererApprovalNote`),
-          // and the attachment envelope of a list step wraps the note
-          // (`applyAttachmentEnvelope`) and not the default text.
-          const approvalNoteLift = drawsMidRunListStep
-            ? liftRendererApprovalNote(effectiveHitlContext.xRenderer, answered)
-            : null;
           // cinatra#5649: the fields' answer goes in before the attachments are
           // wrapped around the text, or they would be wrapped around the marker.
           nextBuffered = carryGateAnswer({
             reviewTaskId: effectiveHitlContext.reviewTaskId,
-            xRenderer: effectiveHitlContext.xRenderer,
             schema: effectiveHitlContext.inputSchema,
             payload: nextBuffered,
           }) as Record<string, unknown>;
-          nextBuffered = applyRendererApprovalNote(
-            effectiveHitlContext.xRenderer,
-            nextBuffered,
-            approvalNoteLift,
-          );
           if (!isSetupGateTaskId(effectiveHitlContext.reviewTaskId)) {
-            nextBuffered = approvalNoteLift
-              ? applyAttachmentEnvelope(nextBuffered, pendingAttachmentsRef.current)
-              : applyAttachmentEnvelopeUserResponseOnly(
-                  nextBuffered,
-                  pendingAttachmentsRef.current,
-                );
+            nextBuffered = applyAttachmentEnvelopeUserResponseOnly(
+              nextBuffered,
+              pendingAttachmentsRef.current,
+            );
           }
           // #817: context-selector gate — synthesize the selection envelope
           // when the renderer emitted none (zero-candidate slot). A real
@@ -3340,21 +3282,9 @@ export function AgenticRunPanel({
                 // context-selector renderer also buffers selections for an outer
                 // Continue; route it through the same mid-run path. Mirrors the
                 // orchestrator-stepper-panel's classifyMidRunHitl entry for
-                // `:output`, `:list-picker` and the manifest flag.
+                // `:output` and the manifest flag.
                 const isMidRunHitl =
                   effectiveHitlContext.xRenderer.endsWith(":output") ||
-                  // A list step on a mid-run gate (cinatra#3562): its binding
-                  // declares no `midRunHitl` flag, and the stepper reads it by
-                  // this suffix. It buffers its picks for the outer Continue,
-                  // which lifts them into the approval note. On a SETUP gate
-                  // (`setup-<runId>`) it stays on the setup road below, where
-                  // its answer is sent under the gate's field name, the shape
-                  // the setup loop records. (The stepper classifies by the
-                  // suffix alone, on a setup gate too.)
-                  isMidRunListStepGate(
-                    effectiveHitlContext.xRenderer,
-                    effectiveHitlContext.reviewTaskId,
-                  ) ||
                   // Manifest-flagged mid-run gates (cinatra#151 Stage 5): a
                   // binding declaring `midRunHitl: true` (e.g. the
                   // context-selector) buffers into the outer Continue here

@@ -30,9 +30,7 @@ import {
 import {
   GENERATED_FIELD_RENDERER_BINDINGS,
 } from "@/lib/generated/agent-bindings";
-import { ListPickerRenderer } from "./list-picker-renderer";
 import { ContextSelectorRenderer } from "./context-selector-renderer";
-import { CampaignRecipientsReviewRenderer } from "./campaign-recipients-review-renderer";
 import {
   PersonalSkillRenderer,
   isPersonalSkillField,
@@ -118,10 +116,6 @@ const RENDERER_KIND_TABLE: Readonly<Record<
   // chooser keeps the step's Continue held until a pick is made. The floor
   // below commits no pick, so a binding it draws does not hold.
   "blog-idea-selection": { renderer: SchemaOnlyFloorRenderer, credentialSafe: true, drawsOwnSubmit: true, holdsContinueUntilPicked: true },
-  "campaign-recipients-review": {
-    renderer: CampaignRecipientsReviewRenderer,
-    bareAliases: ["campaign-recipients-review"],
-  },
   "context-selector": {
     renderer: ContextSelectorRenderer,
     bareAliases: ["context-selector"],
@@ -136,7 +130,6 @@ const RENDERER_KIND_TABLE: Readonly<Record<
   // binding of this kind (runtime-installed absent from the map) degrades to the
   // SchemaFieldRenderer floor here (AC4 never-blank), which is exactly this entry.
   "final-list-review": { renderer: SchemaOnlyFloorRenderer, credentialSafe: true, drawsOwnSubmit: true },
-  "list-picker": { renderer: ListPickerRenderer, bareAliases: ["list-picker"] },
   // See the final-list-review note above — the component migrated; the kind + its
   // floor stay host so the vocabulary holds and a not-in-build binding never blanks.
   "scrape-schema-review": { renderer: SchemaOnlyFloorRenderer, credentialSafe: true, drawsOwnSubmit: true },

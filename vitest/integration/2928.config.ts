@@ -54,6 +54,8 @@ export default defineConfig({
       // coordinator states now carries its card reference, and the host writer
       // this config already boots puts the card in the run’s own turn.
       "src/lib/__tests__/schedule-card-reaches-the-conversation.integration.test.ts",
+      // cinatra#7455 — the auditor names only skills delivered to the run.
+      "src/lib/__tests__/the-audit-names-delivered-skills-7455.integration.test.ts",
     ],
     exclude: ["**/node_modules/**"],
     env: {
