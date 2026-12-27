@@ -1,6 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as policy from "@cinatra-ai/agents/llm-provider-policy";
-import { wizardOfferedLlmProviders } from "../offered-llm-providers";
 
 const build = vi.hoisted(() => ({} as Record<string, unknown>));
 vi.mock("@/lib/generated/extensions.server", () => ({
@@ -8,6 +7,9 @@ vi.mock("@/lib/generated/extensions.server", () => ({
 }));
 
 const active = vi.spyOn(policy, "findActivatedLlmProviderDeclaration");
+
+// red-first-expect: Cannot find package '@/lib/offered-llm-providers'
+const offeredProviders = async () => (await import("@/lib/offered-llm-providers")).wizardOfferedLlmProviders();
 
 function block(provider: policy.LlmProvider, wizardEligible = true): policy.LlmProviderDeclaration {
   return {
@@ -26,50 +28,50 @@ beforeEach(() => {
 });
 
 describe("wizardOfferedLlmProviders", () => {
-  it("offers inactive build declarations in provider order", () => {
+  it("offers inactive build declarations in provider order", async () => {
     build.vellith = block("gemini");
     build.tavrin = block("anthropic");
     build.orlan = block("openai");
-    expect(wizardOfferedLlmProviders()).toEqual(["openai", "anthropic", "gemini"]);
+    expect(await offeredProviders()).toEqual(["openai", "anthropic", "gemini"]);
   });
 
-  it("reads active declarations on each call and lets them override either flag value", () => {
+  it("reads active declarations on each call and lets them override either flag value", async () => {
     build.vellith = block("openai");
     build.tavrin = block("gemini", false);
-    expect(wizardOfferedLlmProviders()).toEqual(["openai"]);
+    expect(await offeredProviders()).toEqual(["openai"]);
     active.mockImplementation((id) => {
       if (id === "openai") return block(id, false);
       if (id === "gemini") return block(id);
     });
-    expect(wizardOfferedLlmProviders()).toEqual(["gemini"]);
+    expect(await offeredProviders()).toEqual(["gemini"]);
   });
 
-  it("requires default capability even for an active declaration", () => {
+  it("requires default capability even for an active declaration", async () => {
     active.mockImplementation((id) => id === "openai" ? { ...block(id), defaultCapable: false } : undefined);
-    expect(wizardOfferedLlmProviders()).toEqual([]);
+    expect(await offeredProviders()).toEqual([]);
   });
 
-  it("omits a build declaration with wizard eligibility off", () => {
+  it("omits a build declaration with wizard eligibility off", async () => {
     build.vellith = block("openai", false);
-    expect(wizardOfferedLlmProviders()).toEqual([]);
+    expect(await offeredProviders()).toEqual([]);
   });
 
-  it("rejects a malformed block", () => {
+  it("rejects a malformed block", async () => {
     build.vellith = { ...block("openai"), models: null };
-    expect(wizardOfferedLlmProviders()).toEqual([]);
+    expect(await offeredProviders()).toEqual([]);
   });
 
-  it("rejects duplicate packages even when only one block parses", () => {
+  it("rejects duplicate packages even when only one block parses", async () => {
     build.vellith = block("openai");
     build.tavrin = block("openai");
-    expect(wizardOfferedLlmProviders()).toEqual([]);
+    expect(await offeredProviders()).toEqual([]);
     build.tavrin = { provider: "openai" };
-    expect(wizardOfferedLlmProviders()).toEqual([]);
+    expect(await offeredProviders()).toEqual([]);
   });
 
-  it("ignores ids outside the provider list", () => {
+  it("ignores ids outside the provider list", async () => {
     build.vellith = { ...block("openai"), provider: "vellith-provider" };
-    expect(wizardOfferedLlmProviders()).toEqual([]);
+    expect(await offeredProviders()).toEqual([]);
     expect(active).not.toHaveBeenCalledWith("vellith-provider");
   });
 });

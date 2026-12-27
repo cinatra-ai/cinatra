@@ -1,7 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, expect, it, vi } from "vitest";
 import * as policy from "@cinatra-ai/agents/llm-provider-policy";
-import { wizardOfferedLlmProviders } from "../../../../lib/offered-llm-providers";
 import SetupAiPage from "../page";
 import { continueSetupModelStepAction, selectSetupProviderAction } from "../actions";
 import { readSetupProviderSelection, SETUP_PROVIDER_SELECTION_CONFIG_KEY } from "../readiness-state";
@@ -63,7 +62,8 @@ beforeEach(() => {
   active.mockReturnValue(undefined);
 });
 
-it("offers the current cards in order from the committed build with nothing active", () => {
+it("offers the current cards in order from the committed build with nothing active", async () => {
+  const { wizardOfferedLlmProviders } = await import("@/lib/offered-llm-providers");
   expect(wizardOfferedLlmProviders()).toEqual(["openai", "anthropic"]);
 });
 

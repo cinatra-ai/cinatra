@@ -1265,7 +1265,6 @@ import {
   resolveCapabilityProviders,
 } from "@/lib/extension-capabilities-registry";
 import { buildToolboxProviderTools } from "@/lib/llm-toolbox-providers";
-import { wizardOfferedLlmProviders } from "../offered-llm-providers";
 import { getLlmProviderSurface, getLlmProviderAdapterSurface } from "@/lib/llm-provider-surfaces";
 // The root suite points the bare `@cinatra-ai/llm` barrel at one leaf, so the
 // registry is read by its path (the function every runtime caller mints an
@@ -3291,6 +3290,7 @@ const POINTS: Record<string, () => Promise<void>> = {
   // `cinatra.llmProvider` block with both setup flags on.
   // (1) Both the declaration-based wizard and the SDK default picker should offer it.
   "llm-provider.offered": async () => {
+    const { wizardOfferedLlmProviders } = await import("@/lib/offered-llm-providers");
     const yesNo = (list: readonly string[]) => (list.includes(PROVIDER_ID) ? "yes" : "no");
     expectObserved(
       `the setup wizard offers "${PROVIDER_ID}": ${yesNo(wizardOfferedLlmProviders())}; ` +
