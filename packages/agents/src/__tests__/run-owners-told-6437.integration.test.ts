@@ -290,6 +290,32 @@ describe.skipIf(!HAS_DB)("cinatra#6437 — every owner of a waiting run is told,
     expect(await told(byOutsider)).toEqual([CO_1]);
   });
 
+  it("only co-owners with a recognized role get the wait notice and carry over to the scheduled copy", async () => {
+    const { carryCoOwnersToScheduledRun } = await import("../scheduled-run-co-owners");
+    const scheduleRunId = await seedRun(STARTER, [CO_1, CO_2]);
+    const runId = await seedRun(STARTER, []);
+    const setRole = (userId: string, role: string) =>
+      c.query(`UPDATE public."member" SET role = $3 WHERE "organizationId" = $1 AND "userId" = $2`, [ORG, userId, role]);
+    try {
+      await setRole(CO_1, "guest, admin ,viewer");
+      await setRole(CO_2, "guest,nonmember");
+      await enter(scheduleRunId);
+      expect(await told(scheduleRunId)).toEqual([CO_1, STARTER].sort());
+
+      await carryCoOwnersToScheduledRun({ scheduleRunId, runId, orgId: ORG });
+      const own = await c.query(`SELECT user_id FROM ${OWN_LIST} WHERE run_id = $1`, [runId]);
+      const shared = await c.query(
+        `SELECT user_id FROM ${SHARED_LIST} WHERE resource_kind = 'agent_run' AND resource_id = $1`,
+        [runId],
+      );
+      expect(own.rows).toEqual([{ user_id: CO_1 }]);
+      expect(shared.rows).toEqual([{ user_id: CO_1 }]);
+    } finally {
+      await setRole(CO_1, "member");
+      await setRole(CO_2, "member");
+    }
+  });
+
   const REMOVALS: Array<[string, string]> = [
     ["is removed from the shared list", `DELETE FROM ${SHARED_LIST} WHERE resource_id = $1 AND user_id = '${CO_1}'`],
     ["is removed from the run's own list", `DELETE FROM ${OWN_LIST} WHERE run_id = $1 AND user_id = '${CO_1}'`],
