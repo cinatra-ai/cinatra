@@ -18,14 +18,14 @@ function neutralBlock(mode: "light" | "dark"): string {
   return TOKENS.slice(begin, end);
 }
 
-/** True for a yellow, amber or orange: an oklch hue from 40 to 110 with chroma, or a hex with red > green > blue. */
+/** True for a yellow, amber or orange: an oklch hue from 40 to 110 with any chroma, or a hex with red > green > blue. */
 function isAmber(value: string): boolean {
   const oklch = /oklch\(\s*[\d.]+%?\s+([\d.]+)\s+([\d.]+)/.exec(value);
-  if (oklch) return Number(oklch[1]) > 0.03 && Number(oklch[2]) >= 40 && Number(oklch[2]) <= 110;
+  if (oklch) return Number(oklch[1]) > 0 && Number(oklch[2]) >= 40 && Number(oklch[2]) <= 110;
   const hex = /#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})\b/i.exec(value);
   if (!hex) return false;
   const [r, g, b] = hex.slice(1).map((part) => Number.parseInt(part, 16));
-  return r > g && g > b && r - b > 50;
+  return r > g && g > b;
 }
 
 describe("the default theme holds no amber", () => {
@@ -36,10 +36,23 @@ describe("the default theme holds no amber", () => {
     expect(isAmber("#44657f")).toBe(false);
   });
 
+  it("the reading finds the former light warning ground", () => {
+    expect(isAmber("oklch(0.987 0.022 95.277)")).toBe(true);
+  });
+
   it.each(["light", "dark"] as const)("no token of the %s block is amber", (mode) => {
     const values = [...neutralBlock(mode).matchAll(/^\s*(--[\w-]+):\s*([^;]+);/gm)];
     expect(values.map((match) => match[1])).toEqual(expect.arrayContaining(["--warning", "--warning-soft", "--mustard-ink"]));
     expect(values.filter((match) => isAmber(match[2])).map((match) => match[1])).toEqual([]);
+  });
+
+  it.each(["light", "dark"] as const)("the warning tokens of the %s block are grey", (mode) => {
+    const names = ["--warning", "--warning-foreground", "--warning-soft", "--mustard-ink"];
+    const values = [...neutralBlock(mode).matchAll(/^\s*(--[\w-]+):\s*([^;]+);/gm)].filter((match) => names.includes(match[1]));
+    expect(values.map((match) => match[1]).sort()).toEqual([...names].sort());
+    // An oklch value with chroma 0; a var() reference or any other form fails.
+    const grey = /^oklch\(\s*[\d.]+%?\s+0(?:\.0+)?\s+[\d.]+(?:\s*\/\s*[\d.]+%?)?\s*\)$/;
+    expect(values.filter((match) => !grey.test(match[2].trim())).map((match) => `${match[1]}: ${match[2]}`)).toEqual([]);
   });
 });
 
