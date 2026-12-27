@@ -8977,6 +8977,9 @@ describe("core/extension border — settings-id-key-in-core", () => {
     withDeclaredTree(packages, {
       [file]: code,
       "src/types.ts": "export type Flags = Record<string, boolean>;",
+      "src/sheet.ts": "export interface Sheet { [key: string]: boolean } export interface Page { [key: string]: boolean }",
+      "src/page.ts": 'export {}; declare module "./sheet" { interface Page { enabled: boolean } }',
+      "src/types/sheet.d.ts": 'export {}; declare module "../sheet" { interface Sheet { enabled: boolean } }',
       "tsconfig.json": JSON.stringify({ compilerOptions: {
         strict: true, skipLibCheck: true, lib: ["esnext"], module: "esnext", moduleResolution: "bundler", types: [],
       } }),
@@ -9026,6 +9029,10 @@ describe("core/extension border — settings-id-key-in-core", () => {
     ["inherited index", `interface Flags extends ${table} {} const flags: Flags = ${value};`],
     ["satisfies", `const flags: ${table} = ${value} satisfies ${table};`],
     ["inferred type", `const flags = ${value};`],
+    ["interface that a declaration file adds a named member to",
+      `import type { Sheet } from "./sheet"; const flags: Sheet = { enabled: true, relay_vault: true };`],
+    ["interface that another module adds a named member to",
+      `import type { Page } from "./sheet"; const flags: Page = { enabled: true, relay_vault: true };`],
   ])("skips %s", (_, code) => {
     expect(scan(code)).toEqual([]);
   });

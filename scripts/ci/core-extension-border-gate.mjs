@@ -4908,13 +4908,32 @@ export function deriveSettingsIdShortNames(repoRoot, pinnedPacks, known) {
   return names;
 }
 
+let lastProjectProgram = null;
+
+/** A program over `files` with the declaration context of the project: every declaration file of
+ *  tsconfig.json's file list and every other file of it that adds to a type from elsewhere
+ *  (`declare module`, `declare global`). Rules that need the type checker share it while it holds
+ *  their files; each reads its own files only. */
+function projectProgram(repoRoot, files) {
+  const realRoot = realpathSync(repoRoot);
+  const wanted = files.map((file) => join(realRoot, file));
+  const last = lastProjectProgram;
+  if (last?.root === realRoot && wanted.every((file) => last.program.getSourceFile(file))) return last.program;
+  const options = productCompilerOptions(realRoot);
+  const { fileNames } = ts.getParsedCommandLineOfConfigFile(join(realRoot, "tsconfig.json"), {},
+    { ...ts.sys, onUnRecoverableConfigFileDiagnostic: () => { throw new Error("[core-extension-border] tsconfig.json cannot be read"); } });
+  const context = fileNames.filter((file) => /\.d\.[mc]?ts$/.test(file) || /\bdeclare\s+(?:module|global)\b/.test(readFileSync(file, "utf8")));
+  const program = ts.createProgram({ rootNames: [...new Set([...context, ...wanted])], options });
+  lastProjectProgram = { root: realRoot, program };
+  return program;
+}
+
 /** A settings id as an own key of a table written at its declaration. The type checker reads the
  *  declared type: one string index signature, no named member, nothing inherited. */
 function scanSettingsIdKeys(repoRoot, files, names) {
   const rule = "settings-id-key-in-core";
   const realRoot = realpathSync(repoRoot);
-  const rootNames = files.map((file) => join(realRoot, file));
-  const program = ts.createProgram({ rootNames, options: productCompilerOptions(realRoot) });
+  const program = projectProgram(realRoot, files);
   const checker = program.getTypeChecker();
   const out = [];
   for (const file of files) {

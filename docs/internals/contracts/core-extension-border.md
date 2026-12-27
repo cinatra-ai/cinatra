@@ -1745,6 +1745,8 @@ key names stay with their own rules.
 In product TypeScript under `src/` and `packages/`, the checker resolves the explicit type
 of a variable or class property. Only the direct object literal initializer's own keys count.
 The type must have one string index signature, no named members and no heritage clauses.
+The checker also reads the declaration files of `tsconfig.json` and its files with
+`declare module` or `declare global`, so a member that one of them adds to the type counts.
 
 | Form | Read or not read |
 |---|---|
@@ -1764,6 +1766,8 @@ The type must have one string index signature, no named members and no heritage 
 | Interface with an inherited index signature | Not read |
 | Literal wrapped in `satisfies` | Not read |
 | No explicit type | Not read |
+| Interface that a declaration file adds a named member to | Not read |
+| Interface that another module adds a named member to | Not read |
 | JavaScript with a JSDoc type | Not read |
 
 #### Next stage
@@ -1776,7 +1780,9 @@ The type must have one string index signature, no named members and no heritage 
 - Inherited index signatures
 - Keys in a table without an explicit type
 - Lookups by a computed key
-- Template and number keys
+- Index signatures with a number or template literal key type
+- A name written with unicode escapes, which the text prefilter does not see
+- A global type from a file without imports and exports that is no declaration file
 - A type the checker cannot resolve
 
 ### Three more positions of a vendor name (cinatra#7326, stage 1)
