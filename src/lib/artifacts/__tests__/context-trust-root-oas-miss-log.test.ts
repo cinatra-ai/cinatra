@@ -124,11 +124,12 @@ describe("context trust-root OAS miss — server-log legibility (cinatra#2297 AC
     const req = new Request("http://localhost/api/context-resolve", {
       headers: { "x-cinatra-run-token": "token", "x-cinatra-a2a-context-id": "ctx" },
     });
-    await expect(deriveContextRouteContext(
+    const error = await deriveContextRouteContext(
       req,
       { parentRunId: run.id, parentPackageName: "@example/child", slotId: "detail" },
       "resolve",
-    )).rejects.toMatchObject({ status: 403, code: "run_flow_missing" });
+    ).catch((e: unknown) => e);
+    expect(error).toMatchObject({ status: 403, code: "run_flow_missing" });
     expect(missLine()).toBe("");
   });
 

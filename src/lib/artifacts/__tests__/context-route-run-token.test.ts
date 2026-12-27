@@ -201,11 +201,12 @@ describe("deriveContextRouteContext — the run token is the ONLY identity (#119
     readAgentRunById.mockResolvedValue(fullRun());
     const failure = new Error("database unavailable");
     readRunStepToolPolicy.mockRejectedValueOnce(failure);
-    await expect(deriveContextRouteContext(
+    const error = await deriveContextRouteContext(
       req({ "x-cinatra-run-token": "t" }),
       leafBody({ parentPackageName: "@example/child" }),
       "resolve",
-    )).rejects.toBe(failure);
+    ).catch((e: unknown) => e);
+    expect(error).toBe(failure);
   });
 
   // --- #1193 RETIREMENT: the legacy serving channels are DELETED -------------
