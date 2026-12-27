@@ -173,6 +173,15 @@ export type AgentRunReadinessDeps = {
 };
 
 /**
+ * Who the connections are read for: the run's owner, in the run's organization.
+ * With both, the gate builds the owner's actor, so a connector is read as the
+ * version installed for them (as on the connector card).
+ */
+export type AgentRunReadinessContext = ConnectorReadinessContext & {
+  orgId?: string | null;
+};
+
+/**
  * Resolve + evaluate the run-readiness gate for one agent package.
  *
  * @returns `null` when the package MAY run — no package (untracked/legacy), no
@@ -187,7 +196,7 @@ export type AgentRunReadinessDeps = {
 export async function assertAgentRunReadyByPackage(
   packageName: string | null | undefined,
   agentIdentifier: string,
-  ctx: ConnectorReadinessContext,
+  ctx: AgentRunReadinessContext,
   deps: AgentRunReadinessDeps = {},
 ): Promise<AgentRunNotReadyError | null> {
   if (!packageName) return null; // no package → untracked/legacy → never blocked
@@ -200,6 +209,22 @@ export async function assertAgentRunReadyByPackage(
   const agentRow = rows.find((r) => r.kind === "agent");
   if (!agentRow) return null; // no agent-kind canonical row → out of scope
 
+  let reading: ConnectorReadinessContext = ctx;
+  if (!ctx.actor && ctx.userId && ctx.orgId) {
+    try {
+      const { buildActorContextFromRun } = await import("@/lib/authz/build-actor-context-from-run");
+      const run = { id: "readiness", runBy: ctx.userId, orgId: ctx.orgId };
+      reading = { userId: ctx.userId, actor: await buildActorContextFromRun(run) };
+    } catch (err) {
+      // A check that failed is unknown, and unknown refuses no start.
+      console.warn(
+        "[agent-run-readiness] the run owner could not be read (start not refused):",
+        err instanceof Error ? err.name : typeof err,
+      );
+      return null;
+    }
+  }
+
   const resolveNeeds =
     deps.resolveNeeds ??
     (await import("@/lib/configuration-needs.server")).resolveAgentConfigurationNeeds;
@@ -209,7 +234,7 @@ export async function assertAgentRunReadyByPackage(
       packageName: agentRow.packageName,
       dependencies: agentRow.dependencies,
     },
-    ctx,
+    reading,
   );
   // Fast path: runnable → no refusal, so skip the extra descriptor lookup below.
   if (isAgentRunnable(summary)) return null;

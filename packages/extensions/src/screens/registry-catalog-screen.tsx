@@ -1,6 +1,6 @@
 import { Package, Settings, Upload } from "lucide-react";
 import Link from "next/link";
-import { requireAdminSession } from "@/lib/auth-session";
+import { getActorContext, requireAdminSession } from "@/lib/auth-session";
 // "More details" opens the §V detail modal in place (cinatra#948 reopen, §VI
 // L902) — the full-page marketplace route is no longer this page's target, so
 // an installed-but-unlisted or unscoped package can never dead-end on a 404
@@ -176,26 +176,31 @@ export async function RegistryCatalogScreen({
   // never gates on configuration. User-scoped to the current viewer, so the
   // affordance reflects this operator's connection state. Best-effort: a
   // resolution failure degrades to no affordance, never blanking the list.
-  const configurationNeedsByPackage = await resolveConfigurationNeedsForAgents(
-    activeRows.flatMap((row) =>
-      row.kind === "agent" && row.canonical
-        ? [
-            {
-              packageName: row.packageName,
-              kind: row.kind,
-              dependencies: row.canonical.dependencies,
-            },
-          ]
-        : [],
-    ),
-    { userId: session.user?.id ?? null },
-  ).catch((err: unknown) => {
-    console.warn(
-      "[registry-catalog] could not resolve post-install configuration needs (affordance omitted):",
-      err instanceof Error ? err.message : err,
-    );
-    return {} as Record<string, never>;
-  });
+  const configurationNeedsByPackage = await getActorContext()
+    .then((actor) =>
+      resolveConfigurationNeedsForAgents(
+        activeRows.flatMap((row) =>
+          row.kind === "agent" && row.canonical
+            ? [
+                {
+                  packageName: row.packageName,
+                  kind: row.kind,
+                  dependencies: row.canonical.dependencies,
+                },
+              ]
+            : [],
+        ),
+        // The actor: the connector version installed for the viewer answers.
+        { userId: session.user?.id ?? null, actor },
+      ),
+    )
+    .catch((err: unknown) => {
+      console.warn(
+        "[registry-catalog] could not resolve post-install configuration needs (affordance omitted):",
+        err instanceof Error ? err.message : err,
+      );
+      return {} as Record<string, never>;
+    });
 
   // Reconcile the bell flyout's `Set up connections for "<name>":` entries
   // (cinatra #1057 ruling (c)) from the SAME per-connector derivation that

@@ -18,7 +18,7 @@ const { AGENT, state, row } = vi.hoisted(() => ({
 vi.mock("server-only", () => ({}));
 vi.mock("@cinatra-ai/connectors-catalog/descriptors.mjs", async (importOriginal) => {
   const real = await importOriginal<typeof import("@cinatra-ai/connectors-catalog/descriptors.mjs")>();
-  const descriptors = ["missing", "unreadable", "present", "silent", "late"].map((need) => {
+  const descriptors = ["missing", "unreadable", "present", "silent", "late", "versioned"].map((need) => {
     const slug = `${need}-connector`;
     return { packageId: `@example/${slug}`, slug, displayName: slug, connectionConfigurationOnly: true };
   });
@@ -105,6 +105,14 @@ vi.mock("@/lib/better-auth-db", async (importOriginal) => ({
   readProjectGrantsForUser: async () => [],
   readUserIsPlatformAdmin: async () => false,
 }));
+// One made-up connector has a version of its own installed for the run owner.
+vi.mock("@/lib/extension-install-resolution", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  resolveActiveInstallForActor: async (packageName: string, actor?: { principalId: string; organizationId?: string } | null) =>
+    packageName === "@example/versioned-connector" && actor?.principalId === "user-1" && actor.organizationId === "org-1"
+      ? { id: "install-2", isDefault: false, version: "2.0.0" }
+      : null,
+}));
 vi.mock("@/lib/connector-access-resolver", () => ({
   resolveConnectorCanonicalAccessSync: () => ({
     status: "found",
@@ -137,6 +145,7 @@ vi.mock("../../../packages/agents/src/agent-start-access", async (importOriginal
 }));
 
 import { registerCapabilityProvider } from "@/lib/extension-capabilities-registry";
+import { beginVersionKeyedRegistration } from "@/lib/extension-version-keyed-serving";
 import { registerConnectorReadinessProbe, resolveConnectorBadgeState } from "@/lib/connectors-registry.server";
 import { createAgentBuilderPrimitiveHandlers } from "../../../packages/agents/src/mcp/handlers";
 import { runAgentRunTriggerReleaseJob } from "../../../packages/agents/src/trigger-release-job";
@@ -159,6 +168,11 @@ connector("present", async () => ({ connected: true }), present);
 connector("unreadable", unreadable, unreadable);
 connector("silent", silent, silent);
 connector("late", unreadable, present);
+connector("versioned", async () => ({ connected: true }), present);
+registerCapabilityProvider("connector-readiness", { packageName: "@example/versioned-connector", impl: { read: async () => ({ connected: true }) } });
+const second = beginVersionKeyedRegistration("@example/versioned-connector", "2.0.0");
+second.retainCapabilityProvider("connector-readiness", { packageName: "@example/versioned-connector", impl: { read: async () => ({ connected: false }) } });
+second.commit();
 
 /** Each road, and what it says when it refuses. */
 const ROADS: Record<string, () => Promise<string>> = {
@@ -209,6 +223,13 @@ it("a check that throws is not readable, one that says no is missing -6981", asy
   for (const need of ["unreadable", "silent", "late"]) expect(await read(need)).toEqual({ connected: false, unknown: true });
   expect(await read("missing")).toEqual({ connected: false });
   expect(await read("present")).toEqual({ connected: true });
+});
+
+it.each(Object.keys(ROADS))("%s reads the connector version installed for the run owner -4518", async (road) => {
+  state.needs = ["versioned"];
+  const said = await ROADS[road]!();
+  expect(state.started).toEqual([]);
+  expect(said).toContain("versioned-connector");
 });
 
 // red-first-pin: the release job 'missing beside present is refused' -6981

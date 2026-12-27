@@ -310,7 +310,8 @@ function errorName(err: unknown): string {
  *   - `provider`: the provider record of the version that answers;
  *   - `none`: that version registered no provider (the built-in probe, if
  *     any, answers);
- *   - `unreadable`: the install could not be read (a failed check).
+ *   - `unreadable`: the install or its version could not be resolved (a failed
+ *     check).
  */
 type ReadinessProviderLookup =
   | { kind: "provider"; provider: unknown }
@@ -321,9 +322,10 @@ type ReadinessProviderLookup =
  * The provider of the version INSTALLED for the actor. A non-default install
  * is served its own version's provider from the version-keyed registrations
  * (`resolveVersionKeyedCapabilityProviders`); when that version registered
- * none (or is not servable), the answer is `none`, never the default
- * version's provider. A default install, or no actor, reads the default
- * registry. The log names the package and the error NAME only.
+ * none, the answer is `none`, never the default version's provider; when the
+ * version cannot be served, it is `unreadable`. A default install, or no
+ * actor, reads the default registry. The log names the package and the error
+ * NAME or the refusal code only.
  */
 async function lookupReadinessProvider(
   packageId: string,
@@ -338,6 +340,15 @@ async function lookupReadinessProvider(
           install.version,
           CONNECTOR_READINESS_CAPABILITY_ID,
         );
+        if (served.kind === "refuse" && served.code !== "NO_SUCH_HANDLER") {
+          console.warn(
+            "[connectors-registry] the installed version of \"%s\" cannot be served " +
+              "(reading not connected):",
+            packageId,
+            served.code,
+          );
+          return { kind: "unreadable" };
+        }
         if (served.kind !== "serve" || served.value.length === 0) return { kind: "none" };
         return { kind: "provider", provider: served.value[0] };
       }

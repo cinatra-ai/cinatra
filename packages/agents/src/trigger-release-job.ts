@@ -672,7 +672,7 @@ async function agentRunConfigBlockForTrigger(run: {
     const block = await assertAgentRunReadyByPackage(
       template.packageName,
       template.packageName,
-      { userId: run.runBy ?? null },
+      { userId: run.runBy ?? null, orgId: run.orgId },
     );
     if (!block) return null;
 
