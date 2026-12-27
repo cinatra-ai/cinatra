@@ -324,6 +324,25 @@ describe("the record and live-config readers stay unconditional", () => {
   }
 });
 
+describe("the small checks that had jobs of their own run inside the gate jobs", () => {
+  it("has no workflow of their own any more and runs each in gates or gates-pnpm", () => {
+    for (const removed of ["doc-code-value-gate.yml", "mcp-route-gate.yml"]) {
+      expect(fs.existsSync(path.join(WORKFLOWS_DIR, removed)), removed).toBe(false);
+    }
+    const { jobs } = parseYaml(fs.readFileSync(path.join(WORKFLOWS_DIR, "gates.yml"), "utf8"));
+    const runs = (id) => jobs[id].steps.map((step) => step.run ?? "").join("\n");
+    for (const script of [
+      "scripts/audit/actions-pinned-gate.mjs",
+      "scripts/audit/__tests__/actions-pinned-gate.test.mjs",
+      "scripts/ci/__tests__/ci-impact.test.mjs",
+      "scripts/audit/administration-mcp-machine-flow-banned.mjs",
+    ]) {
+      expect(runs("gates"), script).toContain(script);
+    }
+    expect(runs("gates-pnpm")).toContain("src/__tests__/advertised-url-routes.test.ts");
+  });
+});
+
 describe("changed-path detection uses one pinned action", () => {
   it("every paths-filter in .github/workflows is the repository's own pin", () => {
     const offenders = [];
