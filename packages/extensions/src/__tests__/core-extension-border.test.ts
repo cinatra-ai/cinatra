@@ -4837,7 +4837,7 @@ describe("core/extension border — pack-flow-shape-in-core", () => {
   const QUILL = "@example-org/quill-agent";
   const MAPLE = "@example-org/maple-agent";
   describe("single-family-field-name-in-core", () => {
-    const flow = JSON.stringify({ properties: { ink: {}, length: {} } });
+    const flow = JSON.stringify({ inputs: [{ title: "ink" }, { title: "length" }] });
     const read = (core: string, missing = "", source: string | null = flow) =>
       findingsOf({ [QUILL]: { flow: source } }, core, true, missing);
 
@@ -4876,6 +4876,50 @@ describe("core/extension border — pack-flow-shape-in-core", () => {
 
     it("accepts a quoted key in a named interface", () => {
       expect(read('interface Note { "ink": number } declare const note: Note; note.ink;')).toEqual([]);
+    });
+
+    const object = (properties: object) => ({ type: "object", properties });
+    const ink = { ink: { type: "string" } };
+    const list = { type: "array", items: object(ink) };
+    it.each<[string, object]>([
+      ["an input title", { inputs: [{ title: "ink" }] }],
+      ["an output title", { outputs: [{ title: "ink" }] }],
+      ["an input's properties", { inputs: [{ title: "card", ...object(ink) }] }],
+      ["an input's items", { inputs: [{ title: "card", ...list }] }],
+      ["an input's JSON schema", { inputs: [{ title: "card", json_schema: object(ink) }] }],
+      ["an input's schema", { inputs: [{ title: "card", schema: object(ink) }] }],
+      ["an output's JSON schema", { outputs: [{ title: "card", json_schema: object(ink) }] }],
+      ["an input message schema", { metadata: { cinatra: { inputMessageSchema: object(ink) } } }],
+      ["a deeper property", { inputs: [{ title: "card", json_schema: object({ lid: object(ink) }) }] }],
+      ["the items of a deeper list", { inputs: [{ title: "card", json_schema: object({ rows: list }) }] }],
+      ["a referenced component", { $referenced_components: { step: { inputs: [{ title: "ink" }] } } }],
+      ["a subflow", { $referenced_components: { step: { subflow: { $referenced_components: { leaf: { outputs: [{ title: "ink" }] } } } } } }],
+      ["an inline node", { nodes: [{ inputs: [{ title: "ink" }] }] }],
+    ])("takes a field name from %s", (_, source) => {
+      expect(read("declare const x: any; x.ink;", "", JSON.stringify(source))).toEqual([`${submitFile}:1 ink`]);
+    });
+
+    it.each<[string, object]>([
+      ["additional properties", { type: "object", additionalProperties: object(ink) }],
+      ["a combined schema", { allOf: [object(ink)] }],
+      ["a definition", { $defs: { lid: object(ink) } }],
+    ])("takes no field name from %s", (_, schema) => {
+      const source = { inputs: [{ title: "card", json_schema: schema }] };
+      expect(read("declare const x: any; x.ink;", "", JSON.stringify(source))).toEqual([]);
+    });
+
+    it("takes no field name from a map of the same name elsewhere", () => {
+      const source = { data: { properties: ink, inputs: [{ title: "ink" }] } };
+      expect(read("declare const x: any; x.ink;", "", JSON.stringify(source))).toEqual([]);
+    });
+
+    const named = { properties: { type: "string", minLength: 1 } };
+    it.each<[string, object]>([
+      ["the first level", object(named)],
+      ["a deeper level", object({ lid: object(named) })],
+    ])("takes no field name from the keywords of a field called properties at %s", (_, schema) => {
+      const source = { inputs: [{ title: "card", json_schema: schema }] };
+      expect(read("declare const x: any; x.minLength;", "", JSON.stringify(source))).toEqual([]);
     });
 
     it("accepts a property of a global declaration file that nothing imports", () => {

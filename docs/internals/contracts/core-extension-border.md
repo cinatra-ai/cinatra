@@ -1123,8 +1123,20 @@ Next stage.
 
 ### `single-family-field-name-in-core` (stage 1)
 
-The gate collects `properties` keys and `inputs` and `outputs` entry titles at any depth
-in pinned flows. It skips names containing `{{` and keeps names declared by exactly one
+The gate collects field names from the components of a pinned flow (the flow itself, its
+`$referenced_components`, subflows and inline nodes), by position and never by a key name
+found somewhere:
+
+| Position | Read |
+|---|---|
+| Title of an entry of `inputs` or `outputs` | yes |
+| `properties.<field>` and `items` of such an entry, of its `json_schema` and of its `schema` | yes |
+| The same in `metadata.cinatra.inputMessageSchema` | yes |
+| `properties.<field>` and `items` at any depth below these | yes |
+| Any other schema keyword (`additionalProperties`, `allOf`, `$defs`, and so on) | no |
+| A map called `properties` anywhere else in the file | no |
+
+It skips names containing `{{` and keeps names declared by exactly one
 family under the step-kind rule's dependency test.
 
 One TypeScript program over the project as `tsconfig.json` defines it checks seven files. Under `packages/agents/src/` these are
@@ -1181,6 +1193,8 @@ Stated limits.
 - It refuses even valid properties without declarations, such as those created by mapped types.
 - An inline type written elsewhere passes (`const a = raw as { name: string }; a.name`).
 - A name declared by two unrelated families passes.
+- Next stage: every other schema keyword, and the field of an input message that the
+  compiler derives from an output's id when it has no title.
 
 ### `pack-named-core-tool-table` (cinatra#5354)
 

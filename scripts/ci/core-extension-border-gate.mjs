@@ -1468,14 +1468,32 @@ function singleFamilyFields(repoRoot) {
       if (!users.has(field)) users.set(field, new Set());
       users.get(field).add(name);
     };
-    const visit = (value) => {
-      if (!value || typeof value !== "object") return;
-      const { properties, inputs, outputs } = value;
-      if (properties && typeof properties === "object" && !Array.isArray(properties)) Object.keys(properties).forEach(add);
-      for (const list of [inputs, outputs]) {
-        if (Array.isArray(list)) for (const entry of list) add(entry?.title);
+    // A field is read by its position in the flow, never by a key name found somewhere:
+    // the titles of a component's inputs and outputs, and in their schemas the keys of
+    // `properties`, followed through `properties.<field>` and `items`. No other schema
+    // keyword is followed.
+    const readSchema = (schema) => {
+      if (!schema || typeof schema !== "object") return;
+      const { properties, items } = schema;
+      if (properties && typeof properties === "object" && !Array.isArray(properties)) {
+        for (const [field, inner] of Object.entries(properties)) {
+          add(field);
+          readSchema(inner);
+        }
       }
-      Object.values(value).forEach(visit);
+      readSchema(items);
+    };
+    const visit = (component) => {
+      if (!component || typeof component !== "object") return;
+      const { inputs, outputs, metadata, nodes, subflow, flow: inner, $referenced_components: referenced } = component;
+      for (const list of [inputs, outputs]) {
+        for (const entry of Array.isArray(list) ? list : []) {
+          add(entry?.title);
+          [entry, entry?.json_schema, entry?.schema].forEach(readSchema);
+        }
+      }
+      readSchema(metadata?.cinatra?.inputMessageSchema);
+      [subflow, inner, ...(Array.isArray(nodes) ? nodes : []), ...Object.values(referenced ?? {})].forEach(visit);
     };
     visit(flow);
   }
