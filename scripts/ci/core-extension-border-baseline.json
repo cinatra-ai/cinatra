@@ -22,6 +22,7 @@
     "pack-table-literal",
     "pack-type-id-in-core",
     "port-shape",
+    "single-family-field-name-in-core",
     "single-family-step-kind-in-core",
     "single-package-declaration-reader",
     "skill-legacy-exception",
@@ -1777,6 +1778,16 @@
       "rule": "pack-type-id-in-core",
       "key": "src/lib/register-email-providers.ts::@cinatra-ai/email:sent-email",
       "reason": "standing debt: provider registration names pack-declared type ids while the host owns the provider wiring. cinatra#4523 removes it."
+    },
+    {
+      "rule": "single-family-field-name-in-core",
+      "key": "packages/agents/src/hitl-gate-submit.ts::listName",
+      "reason": "No pinned agent declares the final list review screen; its removal is the next step, and whoever lands second drops this entry."
+    },
+    {
+      "rule": "single-family-field-name-in-core",
+      "key": "packages/agents/src/hitl-gate-submit.ts::memberCount",
+      "reason": "No pinned agent declares the final list review screen; its removal is the next step, and whoever lands second drops this entry."
     },
     {
       "rule": "unbounded-host-service-member",
