@@ -62,9 +62,33 @@ function countReadiness(count: number, labelSuffix = ""): ConnectorReadiness {
   };
 }
 
-function userConnections(ctx: ConnectorReadinessContext) {
-  if (!ctx.userId) return null;
-  return getPrimarySavedNangoConnections({ scope: "user", userId: ctx.userId });
+/**
+ * Is there an account for the person? Their own saved one, or, when a run asks, the
+ * account that run would use (cinatra#7883): the same actor and the same reading as at
+ * the start, so exactly one shared account counts and several do not. An account that
+ * cannot be read throws, which leaves the answer unknown.
+ */
+async function accountReadiness(
+  ctx: ConnectorReadinessContext,
+  slug: string,
+  account: "gmail" | "googleCalendar" | "linkedin" | "youtube",
+): Promise<ConnectorReadiness> {
+  if (!ctx.userId) return connectedWhen(false);
+  if (getPrimarySavedNangoConnections({ scope: "user", userId: ctx.userId })[account]) {
+    return connectedWhen(true);
+  }
+  const packageId = getConnectorDescriptorBySlug(slug)?.packageId;
+  if (!ctx.runOrganizationId || !packageId) return connectedWhen(false);
+  const [{ buildActorContextFromRun }, { readRequiredConnectorConnection }] = await Promise.all([
+    import("@/lib/authz/build-actor-context-from-run"),
+    import("@/lib/connection-use-gate"),
+  ]);
+  const actor = await buildActorContextFromRun({
+    id: "connector-readiness",
+    runBy: ctx.userId,
+    orgId: ctx.runOrganizationId,
+  });
+  return connectedWhen((await readRequiredConnectorConnection({ packageId, actor })).state === "usable");
 }
 
 // Probes keyed by connector SLUG. Each probe states the export shape it
@@ -110,13 +134,13 @@ const BUILT_IN_PROBES: Record<string, ConnectorReadinessProbe> = {
   // Inbound MCP-client readiness is a host-owned signal (the Better Auth
   // oauthClient table), so the probe needs nothing from the extension.
   "mcp-client-connector": async () => countReadiness(await countExternalMcpOAuthClients()),
-  "gmail-connector": async (ctx) => connectedWhen(Boolean(userConnections(ctx)?.gmail)),
+  "gmail-connector": (ctx) => accountReadiness(ctx, "gmail-connector", "gmail"),
   // PURE NANGO since cinatra#2367: appointment schedules left this connector
   // (they are their own connector below), so the calendar card's connection
   // signal is exactly the saved Google Calendar Nango connection — nothing
   // else. The old "N appt" label went with the schedules.
-  "google-calendar-connector": async (ctx) =>
-    connectedWhen(Boolean(userConnections(ctx)?.googleCalendar)),
+  "google-calendar-connector": (ctx) =>
+    accountReadiness(ctx, "google-calendar-connector", "googleCalendar"),
   // Appointment schedules (cinatra#2367): connected ⇔ the viewer has at least
   // one SAVED schedule. Without this entry the new card would read
   // "Not connected" forever — the connector holds no Nango connection of its
@@ -132,8 +156,8 @@ const BUILT_IN_PROBES: Record<string, ConnectorReadinessProbe> = {
       mod?.getStoredGoogleAppointmentSchedules(ctx.userId).schedules.length ?? 0,
     );
   },
-  "linkedin-connector": async (ctx) => connectedWhen(Boolean(userConnections(ctx)?.linkedin)),
-  "youtube-connector": async (ctx) => connectedWhen(Boolean(userConnections(ctx)?.youtube)),
+  "linkedin-connector": (ctx) => accountReadiness(ctx, "linkedin-connector", "linkedin"),
+  "youtube-connector": (ctx) => accountReadiness(ctx, "youtube-connector", "youtube"),
   "wordpress-mcp-connector": async () =>
     countReadiness(resolveWordPressInstanceAdmin()?.getAPISettings().instances.length ?? 0),
   // The WordPress widget connector's OWN readiness is whether its widget

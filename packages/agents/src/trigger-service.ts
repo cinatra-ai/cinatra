@@ -329,6 +329,7 @@ function isOwnerOrAdmin(
 async function immediateTriggerConfigBlock(
   templateId: string,
   runOwnerUserId: string | null,
+  runOrganizationId: string | null,
 ): Promise<string | null> {
   try {
     const template = await readAgentTemplateById(templateId);
@@ -339,7 +340,7 @@ async function immediateTriggerConfigBlock(
     const block = await assertAgentRunReadyByPackage(
       template.packageName,
       template.packageName,
-      { userId: runOwnerUserId ?? null },
+      { userId: runOwnerUserId ?? null, runOrganizationId },
     );
     return block ? block.error : null;
   } catch (err) {
@@ -703,7 +704,7 @@ export async function setRunTriggerForActor(
   // gated at arm time — a connection may be configured before the future fire,
   // which the fire path (trigger-release-job) re-checks.
   if (args.triggerType === "immediate") {
-    const notReady = await immediateTriggerConfigBlock(run.templateId, run.runBy ?? null);
+    const notReady = await immediateTriggerConfigBlock(run.templateId, run.runBy ?? null, run.orgId ?? null);
     if (notReady) return { ok: false, error: notReady };
   }
 

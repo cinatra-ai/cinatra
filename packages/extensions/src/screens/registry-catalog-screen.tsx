@@ -188,7 +188,7 @@ export async function RegistryCatalogScreen({
           ]
         : [],
     ),
-    { userId: session.user?.id ?? null },
+    { userId: session.user?.id ?? null, runOrganizationId: scope.organizationId },
   ).catch((err: unknown) => {
     console.warn(
       "[registry-catalog] could not resolve post-install configuration needs (affordance omitted):",

@@ -37,6 +37,12 @@ export type ConnectorReadiness = {
 
 export type ConnectorReadinessContext = {
   userId: string | null;
+  /**
+   * The organization of the person's run that asks (cinatra#7883). With it, the one
+   * shared account that run would use counts too. Without it only the person's own
+   * account counts, which is what the Connectors page and the setup pages show.
+   */
+  runOrganizationId?: string | null;
 };
 
 export type ConnectorReadinessProbe = (

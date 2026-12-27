@@ -640,13 +640,21 @@ export class ConnectionAvailabilityUnknownError extends Error {
   constructor() { super("Connection availability could not be confirmed. Try again later."); }
 }
 
-/** Required start predicate, separate from token fetching. Caller has already
- * authorized the connector PACKAGE. Discovery uses trusted human/runAs and the
- * existing grant/ceiling predicate, before any provider metadata query. */
-export async function hasRequiredConnectorConnectionForUse(input: {packageId:string;actor:ActorContext}): Promise<boolean> {
+/** What a start would find for one needed connector. `identity` is null for a
+ * connector whose setup is a configuration and not an account. */
+export type RequiredConnectorConnection =
+  | { state: "usable"; identity: NangoConnectionIdentity | null }
+  | { state: "missing" }
+  | { state: "ambiguous"; packageId: string; candidateCount: number };
+
+/** The connection a start would use, only read: nothing is used and no audit row
+ * is written, so a card or a list may ask often (cinatra#7883). Discovery uses
+ * trusted human/runAs and the existing grant/ceiling predicate, before any
+ * provider metadata query. Throws when the connection cannot be read. */
+export async function readRequiredConnectorConnection(input: {packageId:string;actor:ActorContext}): Promise<RequiredConnectorConnection> {
   const { actor } = input;
   const subjectUserId = connectionSubjectUserId(actor);
-  const missing = async () => { await auditSentinelDeny({connectorKey:input.packageId,actor,subjectUserId,reason:"no_candidate"}); return false; };
+  const missing = { state: "missing" } as const;
   try {
     const catalog = await import("@cinatra-ai/connectors-catalog/descriptors.mjs");
     let descriptor = catalog.getConnectorDescriptorByPackageId(input.packageId);
@@ -673,7 +681,7 @@ export async function hasRequiredConnectorConnectionForUse(input: {packageId:str
           if (statuses.get(ownerPackageId) === "active") {
             throw new ConnectionAvailabilityUnknownError();
           }
-          return await missing();
+          return missing;
         }
         if (owners.length > 1) throw new ConnectionAvailabilityUnknownError();
         const impl = owners[0].impl;
@@ -694,7 +702,7 @@ export async function hasRequiredConnectorConnectionForUse(input: {packageId:str
         // unavailable evidence is UNKNOWN, never an echoed error or absence.
         throw new ConnectionAvailabilityUnknownError();
       }
-      return state === "present" ? true : await missing();
+      return state === "present" ? { state: "usable", identity: null } : missing;
     }
     const packageId = descriptor?.packageId ?? input.packageId;
     const { listNangoConnectionsForScopeFilter } = await import("@cinatra-ai/extensions/connection-identity-store");
@@ -708,14 +716,13 @@ export async function hasRequiredConnectorConnectionForUse(input: {packageId:str
       const decision = await decideConnectionUse({identity:row,actor,subjectUserId});
       if (decision.allowed) authorized.push(row);
     }
-    if (!authorized.length) return await missing();
+    if (!authorized.length) return missing;
     const authorizedOwn = authorized.filter(row => subjectUserId && row.ownerUserId === subjectUserId);
     const authorizedShared = authorized.filter(row => row.ownerUserId !== subjectUserId && row.organizationId != null && row.organizationId === actor.organizationId);
     // Match canonical resolution BEFORE provider presence can prune an
     // ambiguous grant set into an apparent single usable connection.
     if (!authorizedOwn.length && authorizedShared.length > 1) {
-      await auditSentinelDeny({connectorKey:packageId,actor,subjectUserId,reason:"ambiguous_shared_candidates",candidateCount:authorizedShared.length});
-      throw new AmbiguousSharedConnectionError({statusCode:403,reason:"forbidden",message:"More than one shared connection is available. Ask its owners to narrow the grants."});
+      return { state: "ambiguous", packageId, candidateCount: authorizedShared.length };
     }
     let ownPrimary = authorizedOwn[0];
     const existing: NangoConnectionIdentity[] = [];
@@ -761,12 +768,34 @@ export async function hasRequiredConnectorConnectionForUse(input: {packageId:str
       }
     }
     const selected = ownPrimary ?? authorizedShared[0];
-    if (selected && !existing.some(row => row.id === selected.id)) return await missing();
-    if (!selected) return await missing();
-    await enforceConnectionUse({identity:selected,actor,subjectUserId,source:"required-run-start"});
-    return true;
+    if (selected && !existing.some(row => row.id === selected.id)) return missing;
+    if (!selected) return missing;
+    return { state: "usable", identity: selected };
   } catch (error) {
     if (error instanceof AuthzError || error instanceof ConnectionAvailabilityUnknownError) throw error;
+    throw new ConnectionAvailabilityUnknownError();
+  }
+}
+
+/** Required start predicate, separate from token fetching. Caller has already
+ * authorized the connector PACKAGE. The decision is audited. */
+export async function hasRequiredConnectorConnectionForUse(input: {packageId:string;actor:ActorContext}): Promise<boolean> {
+  const { actor } = input;
+  const subjectUserId = connectionSubjectUserId(actor);
+  const found = await readRequiredConnectorConnection(input);
+  try {
+    if (found.state === "missing") {
+      await auditSentinelDeny({connectorKey:input.packageId,actor,subjectUserId,reason:"no_candidate"});
+      return false;
+    }
+    if (found.state === "ambiguous") {
+      await auditSentinelDeny({connectorKey:found.packageId,actor,subjectUserId,reason:"ambiguous_shared_candidates",candidateCount:found.candidateCount});
+      throw new AmbiguousSharedConnectionError({statusCode:403,reason:"forbidden",message:"More than one shared connection is available. Ask its owners to narrow the grants."});
+    }
+    if (found.identity) await enforceConnectionUse({identity:found.identity,actor,subjectUserId,source:"required-run-start"});
+    return true;
+  } catch (error) {
+    if (error instanceof AuthzError) throw error;
     throw new ConnectionAvailabilityUnknownError();
   }
 }
