@@ -65,6 +65,7 @@ vi.mock("@cinatra-ai/agents", () => ({
   readAgentTemplateByPackageName: (pkg: string) => readAgentTemplateByPackageName(pkg),
   readLatestAgentVersionIdForTemplate: (id: string) => readLatestAgentVersionIdForTemplate(id),
   transitionRunStatus: (...a: unknown[]) => transitionRunStatus(...a),
+  runStartedByFromFrame: () => null,
 }));
 
 // #3745 explicit storage/selected-source ports: no operational PostgreSQL or loader request.
@@ -81,13 +82,6 @@ vi.mock("@cinatra-ai/agents/store",()=>({
  selectWayflowRunStepToolPolicy:(input:{contextId:string})=>selectSourcePolicy(input),
  bindRunStepToolPolicy:(input:unknown)=>bindSourcePolicy(input),
  CINATRA_EXPECTED_SOURCE_MESSAGE_KEY:"__cinatra_expected_source__",
-}));
-
-// The per-install identity resolver MUST NOT be reached on the widget path.
-const resolveContentEditorIdentityForInstance = vi.fn();
-vi.mock("@/lib/content-editor-run-identity", () => ({
-  resolveContentEditorIdentityForInstance: (...a: unknown[]) =>
-    resolveContentEditorIdentityForInstance(...a),
 }));
 
 // --- the trusted widget-frame reader + membership re-check (host seams) -------
@@ -162,7 +156,6 @@ describe("host content-editor dispatch — S5 delegated-widget", () => {
       }),
     ).rejects.toThrow(/public_site_widget delegation is active/);
     expect(createCarrierRun).not.toHaveBeenCalled();
-    expect(resolveContentEditorIdentityForInstance).not.toHaveBeenCalled();
   });
 
   it("ATOMICITY: override that does NOT match the frame actor → fail loud, no run", async () => {
@@ -196,8 +189,6 @@ describe("host content-editor dispatch — S5 delegated-widget", () => {
     expect(run.orgId).toBe("org-9");
     expect(run.sourceType).toBe("public_site_widget");
     expect(lastSentText()).toContain("cinatra_run_id");
-    // NEVER the install/single-tenant resolver on the widget path (no downgrade).
-    expect(resolveContentEditorIdentityForInstance).not.toHaveBeenCalled();
   });
 
   // cinatra#3745: the widget's carrier run binds the loader's selected source before the send,
@@ -255,16 +246,17 @@ describe("host content-editor dispatch — S5 delegated-widget", () => {
     expect(createCarrierRun).not.toHaveBeenCalled();
   });
 
-  it("no widget frame + no override → normal path (guard inert, install identity)", async () => {
+  it("no widget frame + no override + no run → refused, no run, nothing sent (cinatra#7789)", async () => {
     frameActor = null;
-    resolveContentEditorIdentityForInstance.mockResolvedValue({ orgId: "org_1", runBy: "u_admin" });
-    await dispatchContentEditorViaA2A({
-      agentUrl: "http://agent",
-      payload: { instanceId: "site-1" },
-      timeoutMs: 1000,
-      packageName: "@cinatra-ai/wordpress-agent",
-    });
-    expect(resolveContentEditorIdentityForInstance).toHaveBeenCalledTimes(1);
-    expect(lastRunInput().sourceType).toBe("content_editor_dispatch");
+    await expect(
+      dispatchContentEditorViaA2A({
+        agentUrl: "http://agent",
+        payload: { instanceId: "site-1" },
+        timeoutMs: 1000,
+        packageName: "@cinatra-ai/wordpress-agent",
+      }),
+    ).rejects.toMatchObject({ code: "CONTENT_EDITOR_SIGN_IN_REQUIRED" });
+    expect(createCarrierRun).not.toHaveBeenCalled();
+    expect(sendTask).not.toHaveBeenCalled();
   });
 });

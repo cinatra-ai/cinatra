@@ -403,6 +403,8 @@ export {
   BUILT_IN_DRUPAL_ASSISTANT_TEMPLATE_ID,
   BUILT_IN_DRUPAL_ASSISTANT_PACKAGE_NAME,
 } from "./store";
+// cinatra#7789: the content-edit dispatch starts a run under the verified run that asks for it.
+export { runStartedByFromFrame, starterRunCeiling } from "./agent-run-serde";
 export { readHitlPromptsForRun, updateHitlPromptExcluded, readNonExcludedAgentIdsForRun, readAllHitlPromptsForRun } from "./store";
 export { runSkillAutosaveOnRunCompletion } from "./skill-autosave";
 export type { HitlPromptRecord } from "./store";

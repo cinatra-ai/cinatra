@@ -161,9 +161,9 @@ describe("the road list equals the product sendTask call sites", () => {
     const named = [...message.matchAll(/contextId\s*:\s*([A-Za-z_$][\w$.]*)/g)].map((m) => m[1]);
     expect(named).toEqual(["mintedContextId"]);
     expect(message).not.toContain("a2aContextId");
-    const dispatch = src.slice(at(src, "let mintedContextId"), send);
+    const dispatch = src.slice(at(src, "const run = await readAgentRunById(runId);"), send);
     const refused = at(dispatch, 'if (run.a2aContextId) throw new Error("step_tool_dispatch_context_present");');
-    const minted = at(dispatch, "mintedContextId = randomUUID();");
+    const minted = at(dispatch, "const mintedContextId = randomUUID();");
     expect(refused).toBeLessThan(minted);
     expect(dispatch.match(/mintedContextId\s*=[^=]/g)).toHaveLength(1);
   });

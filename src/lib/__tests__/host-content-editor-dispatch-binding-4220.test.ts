@@ -9,6 +9,16 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+// cinatra#7789 — a run that asks for an edit: the verified run on the request frame and its row.
+const CALLING_CEILING = [{ tier: "organization", id: "org_1" }];
+const callingRun = {
+  id: "run_caller",
+  orgId: "org_1",
+  runBy: "u_admin",
+  projectId: "project_1",
+  launchScopeAnchor: { base: "team" },
+};
+
 // --- A2A + LLM runtime edges -------------------------------------------------
 const sendTask = vi.fn();
 const createExternalA2AClient = vi.fn(async () => ({ sendTask }));
@@ -51,6 +61,17 @@ vi.mock("@cinatra-ai/agents", () => ({
   transitionRunStatus: (...a: unknown[]) => transitionRunStatus(...a),
   setAgentRunConnectorInstanceBinding: (runId: string, binding: unknown) =>
     setAgentRunConnectorInstanceBinding(runId, binding),
+  // cinatra#7789: the verified starter on the frame; the real reading is agent-run-serde's own suite.
+  runStartedByFromFrame: (frame: { delegatedActor?: { delegation: string; runId?: string } } | undefined) =>
+    frame?.delegatedActor?.delegation === "agent_run" ? frame.delegatedActor.runId : null,
+  starterRunCeiling: async () => CALLING_CEILING,
+}));
+vi.mock("@/lib/authz/build-actor-context-from-run", () => ({
+  buildActorContextFromRun: async (run: { runBy: string | null; orgId: string }) => ({
+    principalType: "HumanUser",
+    principalId: run.runBy,
+    organizationId: run.orgId,
+  }),
 }));
 
 // cinatra#3745: a carrier run binds the loader's selected source before its first send. Explicit
@@ -64,7 +85,7 @@ const bindSourcePolicy = vi.fn(async (input: unknown) => {
   void input;
 });
 vi.mock("@cinatra-ai/agents/store", () => ({
-  readAgentRunById: () => readSourceRun(),
+  readAgentRunById: async (id: string) => (id === callingRun.id ? callingRun : readSourceRun()),
   updateAgentRunA2AContextId: vi.fn(async () => undefined),
   selectWayflowRunStepToolPolicy: async (input: { contextId: string }) => ({
     version: 1, contextId: input.contextId, source: "{}",
@@ -81,13 +102,10 @@ vi.mock("@/lib/connector-instance-write-authority", () => ({
 }));
 
 // --- identity seams -----------------------------------------------------------
-const resolveContentEditorIdentityForInstance = vi.fn();
-vi.mock("@/lib/content-editor-run-identity", () => ({
-  resolveContentEditorIdentityForInstance: (...a: unknown[]) => resolveContentEditorIdentityForInstance(...a),
-}));
 vi.mock("@/lib/widget-actor-frame", () => ({ resolveWidgetActorFromFrame: () => null }));
 vi.mock("@/lib/auth-session", () => ({ resolveOrgRoleForUser: vi.fn(async () => "member") }));
 
+import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
 import { dispatchContentEditorViaA2A } from "@/lib/host-content-editor-dispatch";
 
 const OVERRIDE = {
@@ -104,13 +122,10 @@ const KINDS: Array<{ kind: Kind; runBy: string; orgId: string; instanceId: strin
 ];
 
 function dispatchFor(kind: Kind, payload: Record<string, unknown>) {
-  return dispatchContentEditorViaA2A({
-    agentUrl: "http://agent",
-    payload,
-    timeoutMs: 1000,
-    packageName: "@cinatra-ai/wordpress-agent",
-    ...(kind === "public_site_widget" ? { actorOverride: OVERRIDE } : {}),
-  });
+  const input = { agentUrl: "http://agent", payload, timeoutMs: 1000, packageName: "@cinatra-ai/wordpress-agent" };
+  if (kind === "public_site_widget") return dispatchContentEditorViaA2A({ ...input, actorOverride: OVERRIDE });
+  const frame = { delegatedActor: { delegation: "agent_run", runId: callingRun.id } };
+  return mcpRequestContextStorage.run(frame as never, () => dispatchContentEditorViaA2A(input));
 }
 
 function createdRunId(): string {
@@ -121,7 +136,6 @@ beforeEach(() => {
   vi.clearAllMocks();
   buildA2aBearerToken.mockResolvedValue("bearer-token");
   createExternalA2AClient.mockResolvedValue({ sendTask });
-  resolveContentEditorIdentityForInstance.mockResolvedValue({ orgId: "org_1", runBy: "u_admin" });
   readAgentTemplateByPackageName.mockResolvedValue({ id: "tmpl_wp" });
   readLatestAgentVersionIdForTemplate.mockResolvedValue("ver_1");
   createCarrierRun.mockImplementation(async (input: { id: string }) => ({ id: input.id, inputParams: {} }));

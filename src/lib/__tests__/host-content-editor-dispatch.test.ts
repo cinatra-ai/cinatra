@@ -1,15 +1,23 @@
 // cinatra#246 — host content-editor A2A dispatch carries a REAL agent_run OBO
 // identity to /api/mcp (production OBO path, NOT the dev-admin bypass).
 //
-// Asserts:
-//  - dispatch pre-creates an agent_run bound to the resolved {orgId, runBy}
-//    with the template resolved from packageName,
+// Asserts (cinatra#7789: an edit starts for a signed-in person or for a run):
+//  - without a signed-in person and without a run nothing starts and nothing is sent,
+//  - an edit called by a run carries that run's person, organization, project and ceiling,
 //  - cinatra_run_id is injected into the A2A message text (mirrors execution.ts),
-//  - the carrier run is driven queued→running→completed inline (never enqueued),
-//  - absent packageName / unresolved identity / non-object payload all fall back
-//    to anonymous dispatch (no run, no id) — fail-closed, never elevate.
+//  - the carrier run is driven queued→running→completed inline (never enqueued).
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+// cinatra#7789 — a run that asks for an edit: the verified run on the request frame and its row.
+const CALLING_CEILING = [{ tier: "organization", id: "org_1" }];
+const callingRun = {
+  id: "run_caller",
+  orgId: "org_1",
+  runBy: "u_admin",
+  projectId: "project_1",
+  launchScopeAnchor: { base: "team" },
+};
 
 // --- A2A + LLM runtime edges -------------------------------------------------
 const sendTask = vi.fn();
@@ -67,6 +75,17 @@ vi.mock("@cinatra-ai/agents", () => ({
   readAgentTemplateByPackageName: (pkg: string) => readAgentTemplateByPackageName(pkg),
   readLatestAgentVersionIdForTemplate: (id: string) => readLatestAgentVersionIdForTemplate(id),
   transitionRunStatus: (...a: unknown[]) => transitionRunStatus(...a),
+  // cinatra#7789: the verified starter on the frame; the real reading is agent-run-serde's own suite.
+  runStartedByFromFrame: (frame: { delegatedActor?: { delegation: string; runId?: string } } | undefined) =>
+    frame?.delegatedActor?.delegation === "agent_run" ? frame.delegatedActor.runId : null,
+  starterRunCeiling: async () => CALLING_CEILING,
+}));
+vi.mock("@/lib/authz/build-actor-context-from-run", () => ({
+  buildActorContextFromRun: async (run: { runBy: string | null; orgId: string }) => ({
+    principalType: "HumanUser",
+    principalId: run.runBy,
+    organizationId: run.orgId,
+  }),
 }));
 
 // #3745 explicit storage/selected-source ports: no operational PostgreSQL or loader request.
@@ -80,21 +99,11 @@ const selectSourcePolicy=vi.fn(async (input:{contextId:string})=>({version:1,con
 const bindSourcePolicy=vi.fn(async (input:unknown)=>{void input;});
 const updateRunContextId=vi.fn(async (runId:string,contextId:string)=>{void runId;void contextId;});
 vi.mock("@cinatra-ai/agents/store",()=>({
- readAgentRunById:()=>readSourceRun(),
+ readAgentRunById:async(id:string)=>id===callingRun.id?callingRun:readSourceRun(),
  updateAgentRunA2AContextId:(runId:string,contextId:string)=>updateRunContextId(runId,contextId),
  selectWayflowRunStepToolPolicy:(input:{contextId:string})=>selectSourcePolicy(input),
  bindRunStepToolPolicy:(input:unknown)=>bindSourcePolicy(input),
  CINATRA_EXPECTED_SOURCE_MESSAGE_KEY:"__cinatra_expected_source__",
-}));
-
-// --- per-instance (cinatra#274) identity resolver ----------------------------
-// The dispatcher resolves identity through the per-install resolver, which
-// internally falls back to single-tenant. We mock the per-install resolver and
-// assert the install→org anchors (instancesConfigKey/origin/instanceId) reach it.
-const resolveContentEditorIdentityForInstance = vi.fn();
-vi.mock("@/lib/content-editor-run-identity", () => ({
-  resolveContentEditorIdentityForInstance: (...a: unknown[]) =>
-    resolveContentEditorIdentityForInstance(...a),
 }));
 
 // cinatra#4220 — the carrier run's connector-instance derivation (pinned by
@@ -104,11 +113,18 @@ vi.mock("@/lib/connector-instance-write-authority", () => ({
   deriveAgentRunConnectorInstanceBinding: async () => null,
 }));
 
+import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
 import { dispatchContentEditorViaA2A } from "@/lib/host-content-editor-dispatch";
 // Real (unmocked) — used to construct the exact rejection shape the guarded
 // createCarrierRun throws under an archived org, and to assert the typed
 // refusal it must become (cinatra#1940 P3, Decision 1 content-editor row).
 import { OrgWriteRefusedError } from "@cinatra-ai/org-write-kernel";
+
+/** The dispatch as a verified agent run asks for it (the frame the transport stamps). */
+function dispatchByRun(input: Parameters<typeof dispatchContentEditorViaA2A>[0]) {
+  const frame = { delegatedActor: { delegation: "agent_run", runId: callingRun.id, userId: callingRun.runBy, orgId: callingRun.orgId } };
+  return mcpRequestContextStorage.run(frame as never, () => dispatchContentEditorViaA2A(input));
+}
 
 function lastSentText(): string {
   const call = sendTask.mock.calls.at(-1)?.[0] as {
@@ -119,13 +135,9 @@ function lastSentText(): string {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  // Default happy-path: a resolved identity + installed template + agent reply.
+  // Default happy-path: a calling run + installed template + agent reply.
   buildA2aBearerToken.mockResolvedValue("bearer-token");
   createExternalA2AClient.mockResolvedValue({ sendTask });
-  resolveContentEditorIdentityForInstance.mockResolvedValue({
-    orgId: "org_1",
-    runBy: "u_admin",
-  });
   readAgentTemplateByPackageName.mockResolvedValue({ id: "tmpl_wp" });
   readLatestAgentVersionIdForTemplate.mockResolvedValue("ver_1");
   createCarrierRun.mockImplementation(async (input: { id: string }) => ({
@@ -144,9 +156,37 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-describe("dispatchContentEditorViaA2A — production OBO identity (cinatra#246)", () => {
-  it("creates an agent_run bound to {orgId, runBy} + template, and injects cinatra_run_id", async () => {
-    const reply = await dispatchContentEditorViaA2A({
+describe("dispatchContentEditorViaA2A — without a signed-in person and without a run (cinatra#7789)", () => {
+  // Only a verified run counts: a plain request, a chat turn and a run id that is not verified are none.
+  it.each([
+    ["no request frame", undefined],
+    ["a frame that names nobody", {}],
+    ["a run id that is not verified", { runId: "run_caller", orgId: "org_1", userId: "u_admin" }],
+    ["a chat delegation", { delegatedActor: { delegation: "chat", userId: "u_admin", orgId: "org_1", platformRole: "member" } }],
+  ])("creates no run, sends nothing and says that a sign-in is needed: %s", async (_what, frame) => {
+    await expect(
+      mcpRequestContextStorage.run(frame as never, () =>
+        dispatchContentEditorViaA2A({
+          agentUrl: "http://localhost:3021",
+          payload: { instanceId: "wp1", postId: "7", instructions: "do it" },
+          timeoutMs: 300_000,
+          packageName: "@cinatra-ai/wordpress-agent",
+        }),
+      ),
+    ).rejects.toMatchObject({
+      code: "CONTENT_EDITOR_SIGN_IN_REQUIRED",
+      message: expect.stringContaining("Sign in to Cinatra"),
+    });
+    expect(createCarrierRun).not.toHaveBeenCalled();
+    expect(buildA2aBearerToken).not.toHaveBeenCalled();
+    expect(createExternalA2AClient).not.toHaveBeenCalled();
+    expect(sendTask).not.toHaveBeenCalled();
+  });
+});
+
+describe("dispatchContentEditorViaA2A — an edit called by a run (cinatra#246, cinatra#7789)", () => {
+  it("creates an agent_run with the calling run's person, organization, project and ceiling, and injects cinatra_run_id", async () => {
+    const reply = await dispatchByRun({
       agentUrl: "http://localhost:3021",
       payload: { instanceId: "wp1", postId: "7", instructions: "do it" },
       timeoutMs: 300_000,
@@ -161,6 +201,12 @@ describe("dispatchContentEditorViaA2A — production OBO identity (cinatra#246)"
     expect(runArg.templateId).toBe("tmpl_wp");
     expect(runArg.versionId).toBe("ver_1");
     expect(runArg.sourceType).toBe("content_editor_dispatch");
+    expect(runArg).toMatchObject({
+      projectId: "project_1",
+      startedByRunId: "run_caller",
+      parentOboCeiling: CALLING_CEILING,
+      scopeActor: { principalId: "u_admin", organizationId: "org_1" },
+    });
     expect(runArg.inputParams).toMatchObject({ instanceId: "wp1", postId: "7" });
 
     // cinatra_run_id injected into the A2A message text (alongside the payload).
@@ -178,7 +224,7 @@ describe("dispatchContentEditorViaA2A — production OBO identity (cinatra#246)"
 
   it("parses a pre-serialized (Drupal) string payload and still injects cinatra_run_id", async () => {
     readAgentTemplateByPackageName.mockResolvedValue({ id: "tmpl_drupal" });
-    await dispatchContentEditorViaA2A({
+    await dispatchByRun({
       agentUrl: "http://localhost:3020",
       payload: JSON.stringify({ instanceId: "d1", nodeId: "42" }),
       timeoutMs: 300_000,
@@ -190,87 +236,30 @@ describe("dispatchContentEditorViaA2A — production OBO identity (cinatra#246)"
     expect(typeof sent.cinatra_run_id).toBe("string");
   });
 
-  it("falls back to anonymous dispatch (no run) when packageName is absent", async () => {
-    await dispatchContentEditorViaA2A({
-      agentUrl: "http://localhost:3021",
-      payload: { postId: "7" },
-      timeoutMs: 300_000,
-      // packageName omitted (pre-#246 connector)
-    });
+  it.each([
+    ["no package name", { packageName: undefined }, true],
+    ["a payload that is not an object", { payload: "edit it" }, true],
+    ["no installed agent template", {}, false],
+  ])("starts nothing and sends nothing with %s", async (_what, change, installed) => {
+    if (!installed) readAgentTemplateByPackageName.mockResolvedValue(null);
+    await expect(
+      dispatchByRun({
+        agentUrl: "http://localhost:3021",
+        payload: { postId: "7" },
+        timeoutMs: 300_000,
+        packageName: "@cinatra-ai/wordpress-agent",
+        ...change,
+      }),
+    ).rejects.toThrow(/nothing was started/);
     expect(createCarrierRun).not.toHaveBeenCalled();
-    expect(transitionRunStatus).not.toHaveBeenCalled();
-    const sent = JSON.parse(lastSentText());
-    expect(sent.cinatra_run_id).toBeUndefined();
-  });
-
-  it("falls back to anonymous dispatch when identity cannot be resolved", async () => {
-    resolveContentEditorIdentityForInstance.mockResolvedValue(null);
-    await dispatchContentEditorViaA2A({
-      agentUrl: "http://localhost:3021",
-      payload: { postId: "7" },
-      timeoutMs: 300_000,
-      packageName: "@cinatra-ai/wordpress-agent",
-    });
-    expect(createCarrierRun).not.toHaveBeenCalled();
-  });
-
-  it("threads the install→org anchors (instancesConfigKey/origin/instanceId) into the per-install resolver (cinatra#274)", async () => {
-    // A per-install binding resolves to a NON-default org/user.
-    resolveContentEditorIdentityForInstance.mockResolvedValue({
-      orgId: "org_tenantB",
-      runBy: "u_tenantB_admin",
-    });
-    await dispatchContentEditorViaA2A({
-      agentUrl: "http://localhost:3021",
-      payload: { instanceId: "wp-b", postId: "7", instructions: "edit" },
-      timeoutMs: 300_000,
-      packageName: "@cinatra-ai/wordpress-agent",
-      instancesConfigKey: "wordpress",
-      origin: "https://tenant-b.example",
-      instanceId: "wp-b",
-    });
-
-    expect(resolveContentEditorIdentityForInstance).toHaveBeenCalledWith({
-      instancesConfigKey: "wordpress",
-      origin: "https://tenant-b.example",
-      instanceId: "wp-b",
-    });
-    // The carrier run binds to THIS install's org/user, not the default.
-    const runArg = createCarrierRun.mock.calls[0][0] as Record<string, unknown>;
-    expect(runArg.orgId).toBe("org_tenantB");
-    expect(runArg.runBy).toBe("u_tenantB_admin");
-  });
-
-  it("passes empty anchors when the connector-side path supplies no install context (back-compat)", async () => {
-    await dispatchContentEditorViaA2A({
-      agentUrl: "http://localhost:3021",
-      payload: { postId: "7" },
-      timeoutMs: 300_000,
-      packageName: "@cinatra-ai/wordpress-agent",
-      // no instancesConfigKey / origin / instanceId — single-tenant behavior.
-    });
-    expect(resolveContentEditorIdentityForInstance).toHaveBeenCalledWith({
-      instancesConfigKey: "",
-      origin: undefined,
-      instanceId: undefined,
-    });
-  });
-
-  it("falls back to anonymous dispatch when the template is not installed", async () => {
-    readAgentTemplateByPackageName.mockResolvedValue(null);
-    await dispatchContentEditorViaA2A({
-      agentUrl: "http://localhost:3021",
-      payload: { postId: "7" },
-      timeoutMs: 300_000,
-      packageName: "@cinatra-ai/wordpress-agent",
-    });
-    expect(createCarrierRun).not.toHaveBeenCalled();
+    expect(createExternalA2AClient).not.toHaveBeenCalled();
+    expect(sendTask).not.toHaveBeenCalled();
   });
 
   it("marks the carrier run failed when the A2A dispatch throws", async () => {
     sendTask.mockRejectedValue(new Error("a2a boom"));
     await expect(
-      dispatchContentEditorViaA2A({
+      dispatchByRun({
         agentUrl: "http://localhost:3021",
         payload: { postId: "7" },
         timeoutMs: 300_000,
@@ -287,7 +276,7 @@ describe("dispatchContentEditorViaA2A — production OBO identity (cinatra#246)"
     // transitioned →failed before the error propagates — never left orphaned.
     createExternalA2AClient.mockRejectedValue(new Error("card fetch boom"));
     await expect(
-      dispatchContentEditorViaA2A({
+      dispatchByRun({
         agentUrl: "http://localhost:3021",
         payload: { postId: "7" },
         timeoutMs: 300_000,
@@ -306,7 +295,7 @@ describe("dispatchContentEditorViaA2A — production OBO identity (cinatra#246)"
   it("marks the carrier run queued→failed when token-build throws", async () => {
     buildA2aBearerToken.mockRejectedValue(new Error("token mint boom"));
     await expect(
-      dispatchContentEditorViaA2A({
+      dispatchByRun({
         agentUrl: "http://localhost:3021",
         payload: { postId: "7" },
         timeoutMs: 300_000,
@@ -321,16 +310,12 @@ describe("dispatchContentEditorViaA2A — production OBO identity (cinatra#246)"
 });
 
 describe("dispatchContentEditorViaA2A — per-user actorOverride (cinatra#408)", () => {
-  it("uses the override {runBy, orgId, sourceType} and SKIPS the install resolver entirely", async () => {
+  it("uses the override {runBy, orgId, sourceType}", async () => {
     const reply = await dispatchContentEditorViaA2A({
       agentUrl: "http://localhost:3021",
       payload: { instanceId: "wp-1", postId: "7", instructions: "edit" },
       timeoutMs: 300_000,
       packageName: "@cinatra-ai/wordpress-agent",
-      // The route passes the install anchors AND the override; the override wins.
-      instancesConfigKey: "wordpress",
-      origin: "https://wp.test",
-      instanceId: "wp-1",
       actorOverride: {
         runBy: "u_enduser",
         orgId: "org_1",
@@ -338,9 +323,6 @@ describe("dispatchContentEditorViaA2A — per-user actorOverride (cinatra#408)",
         sourceType: "public_site_widget",
       },
     });
-
-    // The install/single-tenant resolver MUST NOT be consulted on this path.
-    expect(resolveContentEditorIdentityForInstance).not.toHaveBeenCalled();
 
     expect(createCarrierRun).toHaveBeenCalledTimes(1);
     const runArg = createCarrierRun.mock.calls[0][0] as Record<string, unknown>;
@@ -371,39 +353,9 @@ describe("dispatchContentEditorViaA2A — per-user actorOverride (cinatra#408)",
         },
       }),
     ).rejects.toThrow(/no agent template installed/);
-    // No carrier run, but crucially NO anonymous dispatch either.
+    // No carrier run and no dispatch either.
     expect(createCarrierRun).not.toHaveBeenCalled();
-    expect(resolveContentEditorIdentityForInstance).not.toHaveBeenCalled();
-  });
-
-  it("HEADLESS path (cinatra#405): NO actorOverride / NO user token is still ALLOWED under install identity", async () => {
-    // Regression guard for the #408 fail-closed-by-default route change: that
-    // change lives ONLY in the widget-stream ROUTE. The headless content-editor
-    // dispatch (cinatra#405 cinatra_run_id/agent_run_id) is host-initiated and
-    // calls THIS helper directly (via the contentEditorDispatch service), with
-    // NO actorOverride and NO user token — it legitimately runs under the
-    // install/single-tenant identity and MUST NOT be denied. Proves the route
-    // fail-closed default did not leak into / regress this path.
-    const reply = await dispatchContentEditorViaA2A({
-      agentUrl: "http://localhost:3021",
-      payload: { instanceId: "wp1", postId: "7", instructions: "headless edit" },
-      timeoutMs: 300_000,
-      packageName: "@cinatra-ai/wordpress-agent",
-      // NOTE: no actorOverride — this is the headless install-identity path.
-    });
-
-    // The install resolver IS consulted (no override), and a carrier run is
-    // created under the install identity with the content_editor_dispatch
-    // discriminator (NOT public_site_widget) — i.e. allowed, not denied.
-    expect(resolveContentEditorIdentityForInstance).toHaveBeenCalledTimes(1);
-    expect(createCarrierRun).toHaveBeenCalledTimes(1);
-    const runArg = createCarrierRun.mock.calls[0][0] as Record<string, unknown>;
-    expect(runArg.runBy).toBe("u_admin");
-    expect(runArg.orgId).toBe("org_1");
-    expect(runArg.sourceType).toBe("content_editor_dispatch");
-    const sent = JSON.parse(lastSentText());
-    expect(sent.cinatra_run_id).toBe(runArg.id);
-    expect(reply).toBe('{"postId":"7"}');
+    expect(sendTask).not.toHaveBeenCalled();
   });
 });
 
@@ -461,16 +413,14 @@ describe("dispatchContentEditorViaA2A — preCreateAuthorize at the run-creation
     expect(createCarrierRun).not.toHaveBeenCalled();
   });
 
-  it("guards the install-identity path's run creation too", async () => {
+  it("guards a calling run's run creation too", async () => {
     const preCreateAuthorize = vi.fn(async () => false);
     await expect(
-      dispatchContentEditorViaA2A({
+      dispatchByRun({
         agentUrl: "http://localhost:3021",
         payload: { postId: "7" },
         timeoutMs: 300_000,
         packageName: "@cinatra-ai/wordpress-agent",
-        instancesConfigKey: "wordpress",
-        origin: "https://wp.test",
         preCreateAuthorize,
       }),
     ).rejects.toThrow(/point-of-use authorization re-assert failed/);
@@ -484,17 +434,14 @@ describe("dispatchContentEditorViaA2A — preCreateAuthorize at the run-creation
 });
 
 // cinatra#1940 P3 (Decision 1, content-editor row; Decision 8 acceptance
-// map) — the archived-org typed refusal. CRITICAL semantics: this must NOT
-// degrade to the anonymous fallback — anonymous dispatch would still fire
-// the A2A task against the CMS agent (real external work) with the write
-// only failing later, silently, at the MCP boundary. Both creation sites
-// (actorOverride + install-identity) wrap the guarded create and re-throw a
+// map) — the archived-org typed refusal: nothing is created and nothing is
+// sent. Both creation sites (a signed-in person + a calling run) wrap the guarded create and re-throw a
 // typed `OrganizationArchivedDispatchError`, fail-loud to the connector.
 describe("dispatchContentEditorViaA2A — archived-org typed refusal (cinatra#1940 P3)", () => {
-  it("install-identity path: an archived-org capability-denied refusal becomes OrganizationArchivedDispatchError — NO anonymous fallback, NO A2A client opened", async () => {
+  it("calling-run path: an archived-org capability-denied refusal becomes OrganizationArchivedDispatchError — NO A2A client opened", async () => {
     createCarrierRun.mockRejectedValue(new OrgWriteRefusedError("capability-denied"));
     await expect(
-      dispatchContentEditorViaA2A({
+      dispatchByRun({
         agentUrl: "http://localhost:3021",
         payload: { instanceId: "wp1", postId: "7", instructions: "do it" },
         timeoutMs: 300_000,
@@ -510,7 +457,7 @@ describe("dispatchContentEditorViaA2A — archived-org typed refusal (cinatra#19
     expect(buildA2aBearerToken).not.toHaveBeenCalled();
   });
 
-  it("actorOverride (per-user widget) path: the same typed refusal, no anonymous fallback", async () => {
+  it("actorOverride (per-user widget) path: the same typed refusal", async () => {
     createCarrierRun.mockRejectedValue(new OrgWriteRefusedError("capability-denied"));
     await expect(
       dispatchContentEditorViaA2A({
@@ -536,7 +483,7 @@ describe("dispatchContentEditorViaA2A — archived-org typed refusal (cinatra#19
   it("a non-archive createCarrierRun failure is NOT reinterpreted as an archive refusal (only capability-denied maps)", async () => {
     createCarrierRun.mockRejectedValue(new Error("db connection reset"));
     await expect(
-      dispatchContentEditorViaA2A({
+      dispatchByRun({
         agentUrl: "http://localhost:3021",
         payload: { postId: "7" },
         timeoutMs: 300_000,
@@ -546,7 +493,7 @@ describe("dispatchContentEditorViaA2A — archived-org typed refusal (cinatra#19
   });
 
   it("threads a real authority (not undefined) into createCarrierRun for both creation sites", async () => {
-    await dispatchContentEditorViaA2A({
+    await dispatchByRun({
       agentUrl: "http://localhost:3021",
       payload: { instanceId: "wp1", postId: "7", instructions: "do it" },
       timeoutMs: 300_000,
@@ -562,7 +509,7 @@ describe("dispatchContentEditorViaA2A — archived-org typed refusal (cinatra#19
 describe("#3745 selected-source binding before content-editor effects",()=>{
  const input=()=>({agentUrl:"http://agent",packageName:"@cinatra-ai/wordpress-agent",payload:{postId:"7"},timeoutMs:1000});
  it("binds exact carrier attempt/org/context under real minted authority before sending",async()=>{
-  await dispatchContentEditorViaA2A(input());
+  await dispatchByRun(input());
   const run=createCarrierRun.mock.calls.at(-1)![0];
   // The dispatch mints the context id in this call and records it on the run before it binds.
   expect(updateRunContextId).toHaveBeenCalledTimes(1);
@@ -576,7 +523,7 @@ describe("#3745 selected-source binding before content-editor effects",()=>{
  });
  // cinatra#3745 pre-1 finding 1: the runtime signs the attempt its task's message names.
  it("names the attempt it bound in the message metadata, and only that",async()=>{
-  await dispatchContentEditorViaA2A(input());
+  await dispatchByRun(input());
   const sent=sendTask.mock.calls.at(-1)?.[0] as {message:{metadata?:Record<string,unknown>;parts:Array<{text:string}>}};
   expect(sent.message.metadata).toEqual({__cinatra_execution_attempt__:"attempt"});
   expect(bindSourcePolicy).toHaveBeenCalledWith(expect.objectContaining({executionAttemptId:"attempt"}));
@@ -585,7 +532,7 @@ describe("#3745 selected-source binding before content-editor effects",()=>{
  });
  it("refuses a carrier run that already names a context before any bind or send (cinatra#4150)",async()=>{
   readSourceRun.mockResolvedValueOnce({orgId:"org_1",executionAttemptId:"attempt",a2aContextId:"existing-context"});
-  await expect(dispatchContentEditorViaA2A(input())).rejects.toThrow("step_tool_dispatch_context_present");
+  await expect(dispatchByRun(input())).rejects.toThrow("step_tool_dispatch_context_present");
   expect(sendTask).toHaveBeenCalledTimes(0);
   expect(bindSourcePolicy).not.toHaveBeenCalled();
   expect(selectSourcePolicy).not.toHaveBeenCalled();
@@ -593,18 +540,18 @@ describe("#3745 selected-source binding before content-editor effects",()=>{
  });
  it("refuses an absent durable attempt before any external task effect",async()=>{
   readSourceRun.mockResolvedValueOnce({orgId:"org_1",executionAttemptId:"",a2aContextId:null});
-  await expect(dispatchContentEditorViaA2A(input())).rejects.toThrow("step_tool_dispatch_attempt_missing");
+  await expect(dispatchByRun(input())).rejects.toThrow("step_tool_dispatch_attempt_missing");
   expect(sendTask).not.toHaveBeenCalled();expect(bindSourcePolicy).not.toHaveBeenCalled();
  });
  it("does not send when the trusted declaration ABI or immutable binding refuses",async()=>{
   selectSourcePolicy.mockRejectedValueOnce(Error("step_tool_reader_unavailable"));
-  await expect(dispatchContentEditorViaA2A(input())).rejects.toThrow("step_tool_reader_unavailable");expect(sendTask).not.toHaveBeenCalled();
+  await expect(dispatchByRun(input())).rejects.toThrow("step_tool_reader_unavailable");expect(sendTask).not.toHaveBeenCalled();
   bindSourcePolicy.mockRejectedValueOnce(Error("step_tool_dispatch_rebind_refused"));
-  await expect(dispatchContentEditorViaA2A(input())).rejects.toThrow("step_tool_dispatch_rebind_refused");expect(sendTask).not.toHaveBeenCalled();
+  await expect(dispatchByRun(input())).rejects.toThrow("step_tool_dispatch_rebind_refused");expect(sendTask).not.toHaveBeenCalled();
  });
  // cinatra#3745 dispatch fence: the loader's mount that receives the task runs it only for the source bound here.
  it("names the bound source's three digests in the message it sends",async()=>{
-  await dispatchContentEditorViaA2A(input());
+  await dispatchByRun(input());
   const sent=JSON.parse(lastSentText());
   expect(sent.__cinatra_expected_source__).toEqual({sourceSha256:"a".repeat(64),executedSourceSha256:"b".repeat(64),declarationSourceSha256:"c".repeat(64)});
   expect(sent.postId).toBe("7");
@@ -612,7 +559,7 @@ describe("#3745 selected-source binding before content-editor effects",()=>{
  it("a queued -> running claim that fails sends nothing and fails the still-queued carrier run",async()=>{
   transitionRunStatus.mockImplementation(async (...a:unknown[])=>{if(a[1]==="queued"&&a[2]==="running")throw Error("claim_failed_before_commit");});
   try{
-   await expect(dispatchContentEditorViaA2A(input())).rejects.toThrow("claim_failed_before_commit");
+   await expect(dispatchByRun(input())).rejects.toThrow("claim_failed_before_commit");
    const run=createCarrierRun.mock.calls.at(-1)![0];
    expect(sendTask).not.toHaveBeenCalled();
    expect(selectSourcePolicy).not.toHaveBeenCalled();
@@ -627,7 +574,7 @@ describe("#3745 selected-source binding before content-editor effects",()=>{
   history:[{role:"agent",parts:[{kind:"text",text:'{"postId":"7"}'}]}]});
  it.each(["failed","input-required","canceled","working",undefined])("a resolved Task in state %s fails the carrier run running -> failed and never completes it",async(state)=>{
   sendTask.mockResolvedValueOnce(resolvedTask(state));
-  await expect(dispatchContentEditorViaA2A(input())).rejects.toThrow("content_editor_task_not_completed");
+  await expect(dispatchByRun(input())).rejects.toThrow("content_editor_task_not_completed");
   const run=createCarrierRun.mock.calls.at(-1)![0];
   expect(sendTask).toHaveBeenCalledTimes(1);
   expect(transitionRunStatus).toHaveBeenCalledWith(run.id,"running","failed",expect.objectContaining({error:expect.stringContaining("content_editor_task_not_completed")}),expect.anything());
@@ -635,15 +582,9 @@ describe("#3745 selected-source binding before content-editor effects",()=>{
  });
  it("a resolved completed Task completes the carrier run and returns the agent's reply",async()=>{
   sendTask.mockResolvedValueOnce(resolvedTask("completed"));
-  await expect(dispatchContentEditorViaA2A(input())).resolves.toBe('{"postId":"7"}');
+  await expect(dispatchByRun(input())).resolves.toBe('{"postId":"7"}');
   const run=createCarrierRun.mock.calls.at(-1)![0];
   expect(transitionRunStatus).toHaveBeenCalledWith(run.id,"running","completed",expect.anything(),expect.anything());
   expect(transitionRunStatus).not.toHaveBeenCalledWith(run.id,"running","failed",expect.anything(),expect.anything());
- });
- it("an anonymous dispatch (no carrier run) keeps returning the reply of a resolved Task in any state",async()=>{
-  sendTask.mockResolvedValueOnce(resolvedTask("failed"));
-  await expect(dispatchContentEditorViaA2A({agentUrl:"http://agent",payload:{postId:"7"},timeoutMs:1000})).resolves.toBe('{"postId":"7"}');
-  expect(createCarrierRun).not.toHaveBeenCalled();
-  expect(transitionRunStatus).not.toHaveBeenCalled();
  });
 });

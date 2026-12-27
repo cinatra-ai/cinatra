@@ -22,6 +22,15 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 
 const ORG = "org-2929";
 const RUN_BY = "user-2929";
+// cinatra#7789 — a run that asks for an edit: the verified run on the request frame and its row.
+const CALLING_CEILING = [{ tier: "organization", id: ORG }];
+const callingRun = {
+  id: "run_caller",
+  orgId: ORG,
+  runBy: RUN_BY,
+  projectId: "project_1",
+  launchScopeAnchor: { base: "team" },
+};
 
 const launchAgentRun = vi.fn();
 const transitionRunStatus = vi.fn(async () => undefined);
@@ -41,6 +50,17 @@ vi.mock("@cinatra-ai/agents", () => ({
   readAgentTemplateByPackageName: vi.fn(async () => ({ id: "tmpl-cms" })),
   readLatestAgentVersionIdForTemplate: vi.fn(async () => "ver-cms"),
   transitionRunStatus: (...a: unknown[]) => transitionRunStatus(...(a as [])),
+  // cinatra#7789: the verified starter on the frame; the real reading is agent-run-serde's own suite.
+  runStartedByFromFrame: (frame: { delegatedActor?: { delegation: string; runId?: string } } | undefined) =>
+    frame?.delegatedActor?.delegation === "agent_run" ? frame.delegatedActor.runId : null,
+  starterRunCeiling: async () => CALLING_CEILING,
+}));
+vi.mock("@/lib/authz/build-actor-context-from-run", () => ({
+  buildActorContextFromRun: async (run: { runBy: string | null; orgId: string }) => ({
+    principalType: "HumanUser",
+    principalId: run.runBy,
+    organizationId: run.orgId,
+  }),
 }));
 vi.mock("@cinatra-ai/llm", () => ({ buildA2aBearerToken: vi.fn(async () => null) }));
 // The run's selected flow source is bound before the task is sent (cinatra#3745):
@@ -64,7 +84,7 @@ const bindSourcePolicy = vi.fn(async (input: unknown) => {
   void input;
 });
 vi.mock("@cinatra-ai/agents/store", () => ({
-  readAgentRunById: () => readSourceRun(),
+  readAgentRunById: async (id: string) => (id === callingRun.id ? callingRun : readSourceRun()),
   updateAgentRunA2AContextId: vi.fn(),
   selectWayflowRunStepToolPolicy: (input: { contextId: string }) => selectSourcePolicy(input),
   bindRunStepToolPolicy: (input: unknown) => bindSourcePolicy(input),
@@ -72,9 +92,6 @@ vi.mock("@cinatra-ai/agents/store", () => ({
 }));
 vi.mock("@cinatra-ai/a2a", () => ({
   createExternalA2AClient: (...a: unknown[]) => createExternalA2AClient(...(a as [])),
-}));
-vi.mock("@/lib/content-editor-run-identity", () => ({
-  resolveContentEditorIdentityForInstance: vi.fn(async () => ({ orgId: ORG, runBy: RUN_BY })),
 }));
 vi.mock("@/lib/widget-actor-frame", () => ({ resolveWidgetActorFromFrame: vi.fn(() => null) }));
 vi.mock("@/lib/auth-session", () => ({ resolveOrgRoleForUser: vi.fn(async () => "member") }));
@@ -97,6 +114,7 @@ vi.mock("@/lib/connector-instance-write-authority", () => ({
   deriveAgentRunConnectorInstanceBinding: async () => null,
 }));
 
+import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
 import { dispatchContentEditorViaA2A } from "../host-content-editor-dispatch";
 
 const TIMEOUT_MS = 300_000;
@@ -107,11 +125,14 @@ function input(overrides: Record<string, unknown> = {}) {
     payload: { action: "update", title: "A draft" },
     timeoutMs: TIMEOUT_MS,
     packageName: "@cinatra-ai/wordpress-agent",
-    instancesConfigKey: "wordpress",
-    origin: "https://site.test",
-    instanceId: "inst-1",
     ...overrides,
   } as Parameters<typeof dispatchContentEditorViaA2A>[0];
+}
+
+/** The dispatch as a verified agent run asks for it (the frame the transport stamps). */
+function dispatchByRun(input: Parameters<typeof dispatchContentEditorViaA2A>[0]) {
+  const frame = { delegatedActor: { delegation: "agent_run", runId: callingRun.id, userId: callingRun.runBy, orgId: callingRun.orgId } };
+  return mcpRequestContextStorage.run(frame as never, () => dispatchContentEditorViaA2A(input));
 }
 
 beforeEach(() => {
@@ -135,7 +156,7 @@ beforeEach(() => {
 
 describe("the widget's content-edit run", () => {
   it("is created through the coordinator, never around it", async () => {
-    await dispatchContentEditorViaA2A(input());
+    await dispatchByRun(input());
 
     expect(createAgentRun).not.toHaveBeenCalled();
     expect(launchAgentRun).toHaveBeenCalledTimes(1);
@@ -156,6 +177,8 @@ describe("the widget's content-edit run", () => {
       runBy: RUN_BY,
       sourceType: "content_editor_dispatch",
     });
+    // cinatra#7789: a run's child belongs to the place that run was launched from.
+    expect(launchAgentRun.mock.calls[0]![0]).toMatchObject({ launchScopeAnchor: callingRun.launchScopeAnchor });
   });
 
   it("HOLDS ITS BLOCKING REPLY WITHIN THE TIMEOUT", async () => {
@@ -167,7 +190,7 @@ describe("the widget's content-edit run", () => {
       timer = setTimeout(() => resolve(timedOut), TIMEOUT_MS);
     });
 
-    const winner = await Promise.race([dispatchContentEditorViaA2A(input()), budget]);
+    const winner = await Promise.race([dispatchByRun(input()), budget]);
     if (timer) clearTimeout(timer);
 
     expect(winner).not.toBe(timedOut);
@@ -182,7 +205,7 @@ describe("the widget's content-edit run", () => {
   });
 
   it("drives the carrier's lifecycle inline, because nothing enqueues it", async () => {
-    await dispatchContentEditorViaA2A(input());
+    await dispatchByRun(input());
     const runId = (launchAgentRun.mock.calls[0]![0] as { create: { input: { id: string } } })
       .create.input.id;
 
@@ -203,7 +226,7 @@ describe("the widget's content-edit run", () => {
   });
 
   it("injects the launched run's own id into the message the agent receives", async () => {
-    await dispatchContentEditorViaA2A(input());
+    await dispatchByRun(input());
     const runId = (launchAgentRun.mock.calls[0]![0] as { create: { input: { id: string } } })
       .create.input.id;
 
@@ -242,7 +265,7 @@ describe("the widget's content-edit run", () => {
   // cinatra#3745: the launched carrier run binds the loader's selected source before the send,
   // and the message carries the context the bind recorded and the bound source's digests.
   it("binds the loader's selected source to the launched run before it sends (cinatra#3745)", async () => {
-    await dispatchContentEditorViaA2A(input());
+    await dispatchByRun(input());
     const runId = (launchAgentRun.mock.calls[0]![0] as { create: { input: { id: string } } })
       .create.input.id;
 
@@ -265,7 +288,7 @@ describe("the widget's content-edit run", () => {
 
   it("a dispatch failure still lands the carrier, never leaving it queued with no job", async () => {
     sendTask.mockRejectedValue(new Error("peer unreachable"));
-    await expect(dispatchContentEditorViaA2A(input())).rejects.toThrow("peer unreachable");
+    await expect(dispatchByRun(input())).rejects.toThrow("peer unreachable");
     const runId = (launchAgentRun.mock.calls[0]![0] as { create: { input: { id: string } } })
       .create.input.id;
     expect(transitionRunStatus).toHaveBeenCalledWith(

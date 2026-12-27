@@ -10,9 +10,12 @@ import {
   buildInitialMessagePayloadWithRunToken,
   readAgentTemplateByPackageName,
   readLatestAgentVersionIdForTemplate,
+  runStartedByFromFrame,
   setAgentRunConnectorInstanceBinding,
+  starterRunCeiling,
   transitionRunStatus,
 } from "@cinatra-ai/agents";
+import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
 // cinatra#2929 (epic #2926 W2b) — THE WORKER-BACKED ADAPTER. This dispatch used
 // to create its OBO-carrier run directly, which is why the creation fence
 // carried this file as owed. It now launches through the coordinator and keeps
@@ -29,7 +32,6 @@ import {
 // timeout. So the run is created `queued`, exactly as before, and the inline
 // queued -> running -> completed ladder below is unchanged.
 import { launchAgentRun } from "@cinatra-ai/agents/lifecycle-coordinator";
-import { resolveContentEditorIdentityForInstance } from "@/lib/content-editor-run-identity";
 import { resolveWidgetActorFromFrame } from "@/lib/widget-actor-frame";
 import { resolveOrgRoleForUser } from "@/lib/auth-session";
 // cinatra#1939 wave 2 (§2b / D-HOST): the host-driven content-editor dispatch has
@@ -39,9 +41,7 @@ import { resolveOrgRoleForUser } from "@/lib/auth-session";
 import { mintContentEditorDispatchAuthority } from "@/lib/org-write/agent-run-authority-mint";
 // cinatra#1940 P3 (Decision 1, content-editor row): the creation perimeter is
 // now guarded; an archived-org refusal here must fail LOUD to the connector,
-// never degrade to the anonymous fallback (anonymous dispatch would still
-// fire the A2A task against the CMS agent — real external work — with the
-// write only failing later, silently, at the MCP boundary).
+// nothing is created and nothing is sent.
 import { OrgWriteRefusedError } from "@cinatra-ai/org-write-kernel";
 import { OrganizationArchivedDispatchError } from "@/lib/org-write/dispatch-freeze";
 
@@ -59,24 +59,25 @@ import { OrganizationArchivedDispatchError } from "@/lib/org-write/dispatch-free
 // NotImplementedError on artifact reads) for the last agent/assistant message and
 // return its concatenated text.
 //
-// PRODUCTION-IDENTITY OBO (cinatra#246): unlike a normal agent run dispatched by
-// the worker (packages/agents/src/execution.ts), this host-initiated dispatch has
-// NO session. To authorize the downstream `/api/mcp` CMS write through the REAL
-// agent-run OBO path (NOT the dev-admin bypass), we pre-create a real `agent_run`
-// row bound to a concrete {orgId, runBy} (resolved PER-INSTALL from the
-// connector config's persisted install→org binding, origin-authoritative —
-// cinatra#274 — falling back to single-tenant; see content-editor-run-identity.ts)
-// and inject `cinatra_run_id: run.id` into the
-// A2A message text. The agent_loader.py alias (cinatra_run_id → agent_run_id)
-// plus each agent's OAS DataFlowEdge forward that id into the `/api/llm-bridge`
-// ApiNode body as `agent_run_id`; the bridge resolves the run and mints the OBO
-// actor token via resolveAgentRunMcpActor → buildLlmMcpServerToolForAgentRun.
-// This synthetic run is NEVER enqueued for worker execution — it exists solely
-// to carry the OBO identity — so we drive its lifecycle inline
+// FOR WHOM AN EDIT RUNS (cinatra#7789). An edit starts for a signed-in person or
+// for a run, and for nobody else:
+//   • a signed-in person: `actorOverride`, checked against the verified widget
+//     frame when one is active;
+//   • a run: the verified run on the request frame. The edit is that run's child:
+//     person, organization, project and launch place come from its own row, and
+//     its scope ceiling bounds the edit, as for a run the `agent_run` tool starts.
+// Without either, `ContentEditorSignInRequiredError` is thrown: no run is created
+// and nothing is sent. The connection of a website is never read to answer this.
+//
+// The edit is carried by a real `agent_run` (cinatra#246): we pre-create the row
+// and inject `cinatra_run_id: run.id` into the A2A message text. The
+// agent_loader.py alias (cinatra_run_id → agent_run_id) plus each agent's OAS
+// DataFlowEdge forward that id into the `/api/llm-bridge` ApiNode body as
+// `agent_run_id`; the bridge resolves the run and mints the OBO actor token via
+// resolveAgentRunMcpActor → buildLlmMcpServerToolForAgentRun. This run is NEVER
+// enqueued for worker execution, so we drive its lifecycle inline
 // (queued→running before dispatch, →completed/→failed after) to keep it off the
-// "stuck queued run" surfaces. If identity/template can't be resolved, we FALL
-// BACK to the pre-fix anonymous dispatch (no run, no id) — the write then fails
-// closed at the MCP boundary exactly as before, never elevated.
+// "stuck queued run" surfaces.
 
 export type ContentEditorDispatchInput = {
   /** Resolved A2A endpoint for the content-editor agent. */
@@ -96,43 +97,16 @@ export type ContentEditorDispatchInput = {
    * (`@cinatra-ai/wordpress-agent` | `@cinatra-ai/drupal-agent`). Used to
    * resolve the agent_templates row whose id satisfies the agent_runs
    * NOT-NULL template FK when pre-creating the OBO-carrier run. The two
-   * connectors pass their own package name.
-   *
-   * OPTIONAL for backward compatibility: a connector release that predates
-   * cinatra#246 omits it. When absent we cannot resolve the right template,
-   * so we skip the OBO run and fall back to anonymous dispatch (the CMS write
-   * then fails closed at the MCP boundary, exactly as before this fix). The
-   * production OBO path requires the up-to-date connectors that pass it.
+   * connectors pass their own package name. Without it nothing starts.
    */
   packageName?: string;
   /**
-   * Multi-tenant install→org resolution anchors (cinatra#274). Supplied by the
-   * widget-stream route so the OBO identity binds to THIS install's persisted
-   * {orgId, runBy} rather than the single-tenant default:
-   *   • instancesConfigKey — `connector_config` key holding the install rows
-   *     ("wordpress" | "drupal"), from the widget-stream agent's `auth`.
-   *   • origin — the token-bound, SERVER-VERIFIED site origin (authoritative).
-   *   • instanceId — the client-supplied (sanitized) instance id; used ONLY to
-   *     disambiguate among origin-matched rows, never to outrank the origin.
-   * All OPTIONAL: the connector-side `deps.dispatchContentEditor` path carries
-   * no install context, so it omits these and keeps single-tenant behavior.
-   */
-  instancesConfigKey?: string;
-  origin?: string | null;
-  instanceId?: string | null;
-  /**
    * cinatra#408 — EXPLICIT per-user OBO identity override (the interactive
-   * widget path). When present, the install/single-tenant identity resolver is
-   * SKIPPED ENTIRELY and the carrier `agent_run` is created with exactly this
-   * `{runBy, orgId, sourceType}`. The stream route builds this from a validated
+   * widget path). When present, the carrier `agent_run` is created with exactly
+   * this `{runBy, orgId, sourceType}`. The stream route builds this from a validated
    * `cwu_` user token AFTER all fail-closed checks (token consume, origin/org/
    * instance agreement, live membership), so `runBy` is the authenticated END
-   * USER, never the install's configured service identity.
-   *
-   * There is NO anonymous fallback when an override is present: a bad override
-   * is a server bug, not a license to downgrade to site identity. (The route
-   * guarantees a present override is fully validated; an unresolvable template
-   * still throws rather than silently dropping to anonymous.)
+   * USER. A bad override is a server bug and throws; nothing is sent.
    *
    * `sourceType` is pinned to `"public_site_widget"` so the downstream bridge
    * resolver suppresses the platform-admin bypass for ONLY this path.
@@ -154,6 +128,15 @@ export type ContentEditorDispatchInput = {
    */
   preCreateAuthorize?: () => Promise<boolean>;
 };
+
+/** Thrown when an edit is asked for without a signed-in person and without a run. */
+export class ContentEditorSignInRequiredError extends Error {
+  readonly code = "CONTENT_EDITOR_SIGN_IN_REQUIRED";
+  constructor() {
+    super("Sign in to Cinatra to edit content on this website. Nothing was started.");
+    this.name = "ContentEditorSignInRequiredError";
+  }
+}
 
 /** Thrown when `preCreateAuthorize` refuses at the run-creation boundary. */
 export class ContentEditorDispatchRefusedError extends Error {
@@ -256,23 +239,36 @@ async function bindCarrierRunConnectorInstance(args: {
 }
 
 /**
- * Resolve the A2A message text. When we can establish a production OBO
- * identity + template, this also creates the carrier `agent_run` and injects
- * `cinatra_run_id` into the (object) payload. Returns the text plus the
- * created run id (null when no OBO run was created — anonymous fallback).
+ * The run that asks for this edit, or null when no run does. Only a verified run
+ * counts (`runStartedByFromFrame`: the signed agent-run delegation or the trusted
+ * run-bound seam, never a header or tool input). Its row is read server-side.
+ */
+async function readCallingRun() {
+  const frame = mcpRequestContextStorage.getStore();
+  const callingRunId = runStartedByFromFrame(frame);
+  if (!callingRunId) return null;
+  const run = await readAgentRunById(callingRunId);
+  if (!run?.orgId) {
+    throw new Error("[content-editor-dispatch] the calling run could not be read; nothing was started.");
+  }
+  return { run, orgId: run.orgId, frameCeiling: frame?.oboCeiling };
+}
+
+/**
+ * Create the carrier `agent_run` for the signed-in person or the calling run and
+ * return the A2A message text that names it (`cinatra_run_id`). Throws, with
+ * nothing created and nothing sent, when neither is there.
  */
 async function prepareDispatch(
   input: ContentEditorDispatchInput,
-): Promise<{ text: string; runId: string | null; orgId: string | null }> {
+): Promise<{ text: string; runId: string; orgId: string }> {
   // S5-W1 §5 ATOMICITY GUARD (host-side, fail-loud). When the active MCP frame
   // carries a verified `public_site_widget` delegation, the content-editor
   // dispatch MUST run AS THE END USER — i.e. the connector MUST have resolved
   // the trusted widget actor and passed a matching `actorOverride`. If a widget
   // delegation is present but NO override arrived (a connector that shipped the
   // `public_site_widget` delegation without binding `resolveWidgetActor` — the
-  // exact parity gap the contract forbids), we REFUSE rather than silently fall
-  // through to install/single-tenant identity: a silent downgrade would let a
-  // widget user's edit run under a different (broader) principal, defeating G4/G5.
+  // exact parity gap the contract forbids), we REFUSE.
   // Fail loud so the gap is caught, never masked. Bound entirely by the host —
   // it does not depend on any connector correctly binding the resolver.
   const widgetFrameActor = resolveWidgetActorFromFrame();
@@ -281,8 +277,8 @@ async function prepareDispatch(
       throw new Error(
         "[content-editor-dispatch] a public_site_widget delegation is active on the MCP " +
           "request frame but no actorOverride was supplied (the connector did not bind " +
-          "resolveWidgetActor / reconstruct the pinned override). Refusing to dispatch " +
-          "under install identity — fail closed to avoid a silent per-user OBO parity gap.",
+          "resolveWidgetActor / reconstruct the pinned override). Refusing to dispatch — " +
+          "fail closed to avoid a silent per-user OBO parity gap.",
       );
     }
     // The SERVER-VERIFIED frame actor is authoritative: the
@@ -308,8 +304,8 @@ async function prepareDispatch(
   // Normalize payload to an object so we can splice in cinatra_run_id. The
   // drupal connector pre-serializes to a JSON string; parse it back. If the
   // payload is a non-string non-object, or parses to a non-object, we cannot
-  // safely add a top-level key, so we skip OBO injection (codex#246 note 4):
-  // the loader filters undeclared keys and would drop a wrapped `payload`.
+  // safely add a top-level key, so nothing starts (codex#246 note 4): the
+  // loader filters undeclared keys and would drop a wrapped `payload`.
   let payloadObject: Record<string, unknown> | null = null;
   if (typeof input.payload === "string") {
     try {
@@ -328,33 +324,17 @@ async function prepareDispatch(
     payloadObject = input.payload as Record<string, unknown>;
   }
 
-  // Anonymous-fallback text (pre-#246 behavior): never `[object Object]`.
-  const anonymousText =
-    typeof input.payload === "string"
-      ? input.payload
-      : JSON.stringify(input.payload);
-
   if (!payloadObject) {
-    // cinatra#408 — when a validated per-user override is present we must NOT
-    // dispatch anonymously (that would silently downgrade the authenticated
-    // user to a no-identity write the boundary then denies, masking a server
-    // bug). A non-object payload here is a programming error on the override
-    // path; surface it loudly instead of a silent anonymous fallback.
-    if (input.actorOverride) {
-      throw new Error(
-        "[content-editor-dispatch] actorOverride present but payload is not an injectable object; " +
-          "refusing anonymous fallback for a per-user widget dispatch.",
-      );
-    }
-    return { text: anonymousText, runId: null, orgId: null };
+    throw new Error(
+      "[content-editor-dispatch] payload is not an injectable object; nothing was started.",
+    );
   }
 
   // cinatra#408 — EXPLICIT per-user identity override (interactive widget path).
   // The stream route has already fail-closed-validated the `cwu_` user token,
   // the two-token origin/org/instance agreement, and live org membership BEFORE
   // calling here, so we trust this `{runBy, orgId}` and create the carrier run
-  // directly — SKIPPING `resolveContentEditorIdentityForInstance` (and its
-  // single-tenant / install-admin fallback) entirely. No anonymous fallback.
+  // directly.
   if (input.actorOverride) {
     if (!input.packageName) {
       // The widget path always supplies packageName (the relay's package); its
@@ -368,7 +348,7 @@ async function prepareDispatch(
     if (!template) {
       throw new Error(
         `[content-editor-dispatch] actorOverride present but no agent template installed for ${input.packageName}; ` +
-          "refusing anonymous fallback for a per-user widget dispatch.",
+          "nothing was started.",
       );
     }
     const latestVersionId =
@@ -413,6 +393,8 @@ async function prepareDispatch(
             // The discriminator the bridge resolver keys on to suppress the
             // platform-admin bypass for ONLY this per-user widget path (cinatra#408).
             sourceType: input.actorOverride.sourceType,
+            // A signed-in person's own start: no run above it to compose from.
+            parentOboCeiling: null,
           },
         },
       });
@@ -446,43 +428,27 @@ async function prepareDispatch(
     return { text: overrideText, runId: overrideRun.id, orgId: input.actorOverride.orgId };
   }
 
-  // A connector release predating cinatra#246 omits packageName. Without it we
-  // cannot resolve the right agent template, so fall back to anonymous (the
-  // production OBO path needs the up-to-date connectors that pass it).
+  // No signed-in person: only a run may ask. Neither: nothing starts.
+  const calling = await readCallingRun();
+  if (!calling) throw new ContentEditorSignInRequiredError();
+  const { run: callingRun, orgId, frameCeiling } = calling;
   if (!input.packageName) {
-    console.warn(
-      "[content-editor-dispatch] no packageName supplied (pre-#246 connector); " +
-        "dispatching anonymously (CMS write will fail closed at the MCP boundary).",
-    );
-    return { text: anonymousText, runId: null, orgId: null };
+    throw new Error("[content-editor-dispatch] no packageName supplied; nothing was started.");
   }
-
-  // Resolve the OBO identity: PREFER this install's persisted {orgId, runBy}
-  // (cinatra#274), origin-authoritative; FALL BACK to single-tenant when the
-  // install has no binding (pre-#274 rows) or no match. The single-tenant
-  // fallback lives inside the per-instance resolver, so this one call covers
-  // both. A null result (neither available) → anonymous dispatch.
-  const identity = await resolveContentEditorIdentityForInstance({
-    instancesConfigKey: input.instancesConfigKey ?? "",
-    origin: input.origin,
-    instanceId: input.instanceId,
-  });
-  if (!identity) {
-    console.warn(
-      `[content-editor-dispatch] no content-editor identity resolved for ${input.packageName}; ` +
-        `dispatching anonymously (CMS write will fail closed at the MCP boundary).`,
-    );
-    return { text: anonymousText, runId: null, orgId: null };
-  }
-
   const template = await readAgentTemplateByPackageName(input.packageName);
   if (!template) {
-    console.warn(
-      `[content-editor-dispatch] agent template not installed for ${input.packageName}; ` +
-        `dispatching anonymously (CMS write will fail closed at the MCP boundary).`,
+    throw new Error(
+      `[content-editor-dispatch] no agent template installed for ${input.packageName}; nothing was started.`,
     );
-    return { text: anonymousText, runId: null, orgId: null };
   }
+  // The calling run's own actor and ceiling, resolved as project dispatch does.
+  const { buildActorContextFromRun } = await import("@/lib/authz/build-actor-context-from-run");
+  const scopeActor = await buildActorContextFromRun({
+    id: callingRun.id,
+    runBy: callingRun.runBy ?? null,
+    orgId,
+  });
+  const parentOboCeiling = await starterRunCeiling(callingRun.id, orgId, frameCeiling);
 
   // Pin the run to the latest published version snapshot (mirrors the
   // agent_run MCP handler + workflow-agent-executor).
@@ -495,13 +461,15 @@ async function prepareDispatch(
   const runId = `run_${randomUUID()}`;
   // cinatra#1940 P3: mint BEFORE the guarded create — see the actorOverride
   // branch above for the same rationale.
-  const identityAuthority = mintContentEditorDispatchAuthority(identity.orgId);
+  const callingAuthority = mintContentEditorDispatchAuthority(orgId);
   let run;
   try {
     const launched = await launchAgentRun({
       producer: "widget_content_edit",
       frame: null,
-      authority: identityAuthority,
+      authority: callingAuthority,
+      // A run's child belongs to the place the run was launched from.
+      launchScopeAnchor: callingRun.launchScopeAnchor ?? null,
       dispatch: {
         kind: "caller_dispatches",
         why: "the carrier run is never worker-executed; this dispatch drives its lifecycle inline and returns the blocking reply",
@@ -513,8 +481,12 @@ async function prepareDispatch(
           templateId: template.id,
           versionId: latestVersionId,
           inputParams: payloadObject,
-          runBy: identity.runBy,
-          orgId: identity.orgId,
+          runBy: callingRun.runBy ?? undefined,
+          orgId,
+          projectId: callingRun.projectId ?? null,
+          scopeActor,
+          startedByRunId: callingRun.id,
+          parentOboCeiling,
           // Distinct discriminator: this run carries OBO identity for a host-side
           // blocking A2A dispatch; it is NOT a worker-executed agent_builder run and
           // is never enqueued.
@@ -528,7 +500,7 @@ async function prepareDispatch(
     run = launched.carrier.run;
   } catch (err) {
     if (err instanceof OrgWriteRefusedError && err.reason === "capability-denied") {
-      throw new OrganizationArchivedDispatchError(identity.orgId, "content-editor");
+      throw new OrganizationArchivedDispatchError(orgId, "content-editor");
     }
     throw err;
   }
@@ -537,8 +509,9 @@ async function prepareDispatch(
   // token is minted and before anything is sent (as on the override path).
   await bindCarrierRunConnectorInstance({
     runId: run.id,
-    runBy: identity.runBy,
-    orgId: identity.orgId,
+    // Without a person the instance gate refuses (`no_trusted_actor`).
+    runBy: callingRun.runBy ?? "",
+    orgId,
     inputParams: payloadObject,
   });
 
@@ -548,7 +521,7 @@ async function prepareDispatch(
   const text = JSON.stringify(
     await buildInitialMessagePayloadWithRunToken(payloadObject, run.id),
   );
-  return { text, runId: run.id, orgId: identity.orgId };
+  return { text, runId: run.id, orgId };
 }
 
 export async function dispatchContentEditorViaA2A(
@@ -564,10 +537,7 @@ export async function dispatchContentEditorViaA2A(
   // The message text; a bound dispatch adds the dispatch fence to it (cinatra#3745, below).
   let text = preparedText;
   // D-HOST: one SYSTEM dispatch authority for the carrier run's whole lifecycle.
-  // runId present ⟺ a real OBO-carrier run was created ⟺ orgId present, so the
-  // authority is non-null exactly when the transitions below run.
-  const dispatchAuthority =
-    runId !== null && orgId !== null ? mintContentEditorDispatchAuthority(orgId) : null;
+  const dispatchAuthority = mintContentEditorDispatchAuthority(orgId);
 
   // Token-build + client-creation happen AFTER the carrier run is created (in
   // prepareDispatch), and either can throw — buildA2aBearerToken on a mint
@@ -586,15 +556,13 @@ export async function dispatchContentEditorViaA2A(
       timeoutMs: input.timeoutMs,
     });
   } catch (err) {
-    if (runId && dispatchAuthority) {
-      try {
-        await transitionRunStatus(runId, "queued", "failed", {
-          error: err instanceof Error ? err.message : String(err),
-          completedAt: new Date(),
-        }, dispatchAuthority);
-      } catch (txErr) {
-        console.warn(`[content-editor-dispatch] run ${runId} queued→failed failed:`, txErr);
-      }
+    try {
+      await transitionRunStatus(runId, "queued", "failed", {
+        error: err instanceof Error ? err.message : String(err),
+        completedAt: new Date(),
+      }, dispatchAuthority);
+    } catch (txErr) {
+      console.warn(`[content-editor-dispatch] run ${runId} queued→failed failed:`, txErr);
     }
     throw err;
   }
@@ -607,55 +575,48 @@ export async function dispatchContentEditorViaA2A(
   // under the attempt this claim mints, so a failed claim sends nothing, fails
   // the still-queued carrier run (or, when the claim did commit, the running
   // one) and rethrows.
-  if (runId && dispatchAuthority) {
-    try {
-      await transitionRunStatus(runId, "queued", "running", {
-        startedAt: new Date(),
-        dispatch: { attemptId: randomUUID() },
-      }, dispatchAuthority);
-    } catch (err) {
-      const failed = { error: err instanceof Error ? err.message : String(err), completedAt: new Date() };
-      await transitionRunStatus(runId, "queued", "failed", failed, dispatchAuthority)
-        .catch(() => transitionRunStatus(runId, "running", "failed", failed, dispatchAuthority))
-        .catch((txErr) => console.warn(`[content-editor-dispatch] run ${runId} failed claim not recorded:`, txErr));
-      throw err;
-    }
+  try {
+    await transitionRunStatus(runId, "queued", "running", {
+      startedAt: new Date(),
+      dispatch: { attemptId: randomUUID() },
+    }, dispatchAuthority);
+  } catch (err) {
+    const failed = { error: err instanceof Error ? err.message : String(err), completedAt: new Date() };
+    await transitionRunStatus(runId, "queued", "failed", failed, dispatchAuthority)
+      .catch(() => transitionRunStatus(runId, "running", "failed", failed, dispatchAuthority))
+      .catch((txErr) => console.warn(`[content-editor-dispatch] run ${runId} failed claim not recorded:`, txErr));
+    throw err;
   }
 
   let task: Task;
   try {
-    let mintedContextId: string | undefined;
-    let dispatchMetadata: Record<string, string> | undefined;
-    if (runId) {
-      if (!dispatchAuthority) throw new Error("step_tool_dispatch_authority_missing");
-      const run = await readAgentRunById(runId);
-      if (!run?.orgId || !run.executionAttemptId) throw new Error("step_tool_dispatch_attempt_missing");
-      // cinatra#4150: never send into a context that already exists. The carrier run was created
-      // above and names no context; one that does is refused before any bind or send.
-      if (run.a2aContextId) throw new Error("step_tool_dispatch_context_present");
-      // The send carries only the id minted here, recorded on the run and bound in its policy first.
-      mintedContextId = randomUUID();
-      await updateAgentRunA2AContextId(runId, mintedContextId);
-      const policy = await selectWayflowRunStepToolPolicy({ agentUrl: input.agentUrl, contextId: mintedContextId });
-      // cinatra#3745 dispatch fence: the message names the selected source, which the bind below binds or refuses;
-      // the loader's mount runs the task only when that source is its own, so a reload between the select and the
-      // send fails the task.
-      text = JSON.stringify({ ...(JSON.parse(text) as Record<string, unknown>), [CINATRA_EXPECTED_SOURCE_MESSAGE_KEY]: {
-        sourceSha256: policy.sourceSha256, executedSourceSha256: policy.executedSourceSha256,
-        declarationSourceSha256: policy.declarationSourceSha256 } });
-      await bindRunStepToolPolicy({ runId, orgId: run.orgId, executionAttemptId: run.executionAttemptId,
-        policy, authority: dispatchAuthority });
-      // cinatra#3745: the task's message names the attempt just bound; the runtime signs it.
-      dispatchMetadata = { [CINATRA_EXECUTION_ATTEMPT_MESSAGE_KEY]: run.executionAttemptId };
-    }
+    const run = await readAgentRunById(runId);
+    if (!run?.orgId || !run.executionAttemptId) throw new Error("step_tool_dispatch_attempt_missing");
+    // cinatra#4150: never send into a context that already exists. The carrier run was created
+    // above and names no context; one that does is refused before any bind or send.
+    if (run.a2aContextId) throw new Error("step_tool_dispatch_context_present");
+    // The send carries only the id minted here, recorded on the run and bound in its policy first.
+    const mintedContextId = randomUUID();
+    await updateAgentRunA2AContextId(runId, mintedContextId);
+    const policy = await selectWayflowRunStepToolPolicy({ agentUrl: input.agentUrl, contextId: mintedContextId });
+    // cinatra#3745 dispatch fence: the message names the selected source, which the bind below binds or refuses;
+    // the loader's mount runs the task only when that source is its own, so a reload between the select and the
+    // send fails the task.
+    text = JSON.stringify({ ...(JSON.parse(text) as Record<string, unknown>), [CINATRA_EXPECTED_SOURCE_MESSAGE_KEY]: {
+      sourceSha256: policy.sourceSha256, executedSourceSha256: policy.executedSourceSha256,
+      declarationSourceSha256: policy.declarationSourceSha256 } });
+    await bindRunStepToolPolicy({ runId, orgId: run.orgId, executionAttemptId: run.executionAttemptId,
+      policy, authority: dispatchAuthority });
+    // cinatra#3745: the task's message names the attempt just bound; the runtime signs it.
+    const dispatchMetadata = { [CINATRA_EXECUTION_ATTEMPT_MESSAGE_KEY]: run.executionAttemptId };
     task = await client.sendTask({
       message: {
         role: "user",
         kind: "message",
         messageId: randomUUID(),
-        ...(mintedContextId ? { contextId: mintedContextId } : {}),
+        contextId: mintedContextId,
         parts: [{ kind: "text", text }],
-        ...(dispatchMetadata ? { metadata: dispatchMetadata } : {}),
+        metadata: dispatchMetadata,
       },
       configuration: { acceptedOutputModes: ["text"] },
     });
@@ -663,30 +624,26 @@ export async function dispatchContentEditorViaA2A(
     // its own, before any step runs). A carrier run completes only for a completed Task; any other state throws here,
     // so the catch below records running -> failed.
     const state: unknown = task.status?.state;
-    if (runId && state !== "completed") {
+    if (state !== "completed") {
       const named = typeof state === "string" && /^[a-z-]{1,32}$/.test(state) ? state : "unknown";
       throw new Error(`content_editor_task_not_completed (state: ${named})`);
     }
   } catch (err) {
-    if (runId && dispatchAuthority) {
-      try {
-        await transitionRunStatus(runId, "running", "failed", {
-          error: err instanceof Error ? err.message : String(err),
-          completedAt: new Date(),
-        }, dispatchAuthority);
-      } catch (txErr) {
-        console.warn(`[content-editor-dispatch] run ${runId} running→failed failed:`, txErr);
-      }
+    try {
+      await transitionRunStatus(runId, "running", "failed", {
+        error: err instanceof Error ? err.message : String(err),
+        completedAt: new Date(),
+      }, dispatchAuthority);
+    } catch (txErr) {
+      console.warn(`[content-editor-dispatch] run ${runId} running→failed failed:`, txErr);
     }
     throw err;
   }
 
-  if (runId && dispatchAuthority) {
-    try {
-      await transitionRunStatus(runId, "running", "completed", { completedAt: new Date() }, dispatchAuthority);
-    } catch (err) {
-      console.warn(`[content-editor-dispatch] run ${runId} running→completed failed:`, err);
-    }
+  try {
+    await transitionRunStatus(runId, "running", "completed", { completedAt: new Date() }, dispatchAuthority);
+  } catch (err) {
+    console.warn(`[content-editor-dispatch] run ${runId} running→completed failed:`, err);
   }
 
   // A2A spec roles are "user" | "agent"; historical Cinatra runs may carry
