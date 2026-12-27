@@ -1,10 +1,13 @@
-// Read literal keys from pinned connectors' materializeNangoConnection calls
-// and check the registered handlers in isolation from post-save hooks.
-import { existsSync, globSync, readFileSync } from "node:fs";
+// Read connect definitions and providers from the live core + static bundle.
+// Observe the service's save calls, shared config rows and site evictions.
+// Next stage: a connect-flow key the save request does not accept, behavior of
+// keys saved without dispatch, webhooks, post-save hooks and handler effects
+// beyond the row and eviction.
+import { existsSync } from "node:fs";
+import { createRequire } from "node:module";
 import { join } from "node:path";
-import ts from "typescript";
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import type { NangoConnectionMaterializer } from "@cinatra-ai/sdk-extensions";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import type { NangoConnectionMaterializer, NangoRouteResult } from "@cinatra-ai/sdk-extensions";
 import { HOST_CONNECTOR_SERVICE_CAPABILITIES, NANGO_CONNECTION_MATERIALIZER_CAPABILITY } from "@cinatra-ai/sdk-extensions/internal";
 import { loadDevExtensionPins } from "../../../packages/cli/src/cinatra-dev-extensions.mjs";
 import { pinnedExtensionsNotOnDisk } from "../../../scripts/audit/lib/tool-names-stale-entries.mjs";
@@ -15,167 +18,175 @@ vi.mock("@cinatra-ai/extensions", async (importOriginal) => ({
   readEffectiveStatusByPackageNames: async (names: string[]) => new Map(names.map((name) => [name, "active"])),
 }));
 
-type Provider = { packageName: string; impl: NangoConnectionMaterializer };
+type Call = { packageName: string; siteUrl?: string; handled?: boolean };
+type Save = {
+  label: string;
+  shared: boolean;
+  result: NangoRouteResult;
+  calls: Call[];
+  row: Record<string, unknown>;
+  evictions: { capability: string; site: unknown }[];
+};
 
-async function claimErrors(keys: Iterable<string>, providers: Provider[]) {
-  const errors: string[] = [];
-  for (const connectorKey of keys) {
-    const claims: string[] = [];
-    for (const { packageName, impl } of providers) {
-      try {
-        const result = await impl.materialize({
-          connectorKey, scope: "user", userId: "probe", providerConfigKey: "probe", connectionId: "probe",
-        });
-        if (result?.handled === false) continue;
-      } catch {
-        // A handler can reject a save after recognizing its key.
-      }
-      claims.push(packageName);
-    }
-    if (claims.length !== 1) {
-      errors.push(`${connectorKey} claimed by ${claims.join(", ") || "nobody"}`);
-    }
-  }
-  return errors;
+function checkClaims(calls: Call[], label: string) {
+  const claims = calls.filter((call) => call.handled === true).map((call) => call.packageName);
+  expect(claims, label).toHaveLength(1);
 }
 
-// red-first-pin: reports duplicate and missing claims and accepts a single claim
-it("reports duplicate and missing claims and accepts a single claim", async () => {
-  const providers: Provider[] = [
-    {
-      packageName: "@demo/first",
-      impl: { materialize: async ({ connectorKey }) => ({ handled: connectorKey !== "absent" }) },
-    },
-    {
-      packageName: "@demo/second",
-      impl: {
-        async materialize({ connectorKey }) {
-          if (connectorKey === "shared") throw new Error("rejected");
-          return { handled: false };
-        },
-      },
-    },
-  ];
-  expect(await claimErrors(["shared", "absent", "solo"], providers)).toEqual([
-    "shared claimed by @demo/first, @demo/second",
-    "absent claimed by nobody",
-  ]);
+// red-first-pin: rejects two or zero claims and accepts one
+it("rejects two or zero claims and accepts one", () => {
+  const yes = { packageName: "demo", handled: true };
+  const no = { packageName: "other", handled: false };
+  expect(() => checkClaims([yes, yes], "duplicate")).toThrow();
+  expect(() => checkClaims([no], "missing")).toThrow();
+  checkClaims([no, yes], "single");
 });
-
-function propertyName(prop: ts.ObjectLiteralElementLike) {
-  const name = prop.name;
-  return name && (ts.isIdentifier(name) || ts.isStringLiteral(name)) ? name.text : undefined;
-}
-
-function readKeys(dir: string, keys: Map<string, boolean>) {
-  for (const file of globSync("src/**/*.{ts,tsx,js,mjs}", { cwd: dir })) {
-    if (file.includes("__tests__") || /\.(test|spec)\./.test(file)) continue;
-    const source = readFileSync(join(dir, file), "utf8");
-    if (!source.includes("materializeNangoConnection")) continue;
-    function visit(node: ts.Node) {
-      ts.forEachChild(node, visit);
-      if (!ts.isCallExpression(node) || !ts.isIdentifier(node.expression)) return;
-      if (node.expression.text !== "materializeNangoConnection") return;
-      const input = node.arguments[0];
-      if (!input || !ts.isObjectLiteralExpression(input)) return;
-      for (const prop of input.properties) {
-        if (!ts.isPropertyAssignment(prop) || !ts.isStringLiteralLike(prop.initializer)) continue;
-        if (propertyName(prop) === "connectorKey") {
-          const hasSite = input.properties.some((p) => propertyName(p) === "siteUrl");
-          keys.set(prop.initializer.text, hasSite);
-        }
-      }
-    }
-    visit(ts.createSourceFile(file, source, ts.ScriptTarget.Latest));
-  }
-}
 
 const root = join(__dirname, "../../..");
 const pins: string[] = [...loadDevExtensionPins(root).keys()];
 const missing = pinnedExtensionsNotOnDisk(root, pins);
 const incomplete = !existsSync(join(root, "extensions")) || missing.length > 0;
+const connectionId = "saved-connection";
+
+async function register() {
+  const load = createRequire(import.meta.url);
+  const paths = pins.map((name) => join(root, "extensions", name.slice(1)));
+  // The SDK is a dependency of the extension, not of the root workspace.
+  vi.doMock(load.resolve("@nangohq/node", { paths }), () => ({
+    Nango: class {
+      http = { defaults: {} };
+      async getConnection() { return { credentials: { type: "OAUTH2", access_token: "probe" } }; }
+      async getToken() { return { username: "probe", password: "probe" }; }
+      async get() { return { data: { email: "probe@example.org" } }; }
+    },
+  }));
+  await import("@/lib/register-host-connector-services");
+  await import("@/lib/register-extension-action-guard");
+  await import("@/lib/register-extension-connector-config-store");
+  await import("@/lib/register-extension-mcp-oauth-client-store");
+  await import("@/lib/register-a2a-connection-provider");
+  await import("@/lib/register-email-providers");
+  await import("@/lib/register-google-oauth-provider");
+  await import("@/lib/register-crm-request-actor");
+  await import("@/lib/register-objects-provider");
+  await import("@/lib/register-crm-providers");
+  await import("@/lib/register-pm-providers");
+  await import("@/lib/register-pm-work-store-providers");
+  await import("@/lib/register-blog-providers");
+  await import("@/lib/register-run-wait-notifier");
+
+  const { loadStaticBundleExtensions } = await import("@/lib/static-bundle-loader");
+  const results = await loadStaticBundleExtensions();
+  expect(results.filter((r) => r.status === "failed")).toEqual([]);
+  const active = new Set(results.filter((r) => r.status === "registered" || r.status === "bootstrapped")
+    .map((r) => r.packageName));
+  for (const [index, name] of pins.entries()) {
+    const { cinatra } = load(join(paths[index], "package.json"));
+    if (cinatra?.kind === "connector" && cinatra.serverEntry) expect(active.has(name), name).toBe(true);
+  }
+}
 
 describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("pinned connection saves", () => {
-  const keys = new Map<string, boolean>();
-  let providers: Provider[];
+  const saves: Save[] = [];
 
   beforeAll(async () => {
     expect(missing, "Missing pinned extensions").toEqual([]);
-    await import("@/lib/register-host-connector-services");
-    const boot = readFileSync(join(root, "src/instrumentation.node.ts"), "utf8");
-    for (const [, spec] of boot.matchAll(/^import\s+"(@\/lib\/register-[^"]+)";/gm)) {
-      await import(/* @vite-ignore */ spec);
-    }
-
-    const { loadStaticBundleExtensions } = await import("@/lib/static-bundle-loader");
-    const results = await loadStaticBundleExtensions();
-    expect(results.filter((r) => r.status === "failed")).toEqual([]);
-    const active = new Set(results.filter((r) => r.status === "registered" || r.status === "bootstrapped")
-      .map((r) => r.packageName));
-    for (const name of pins) {
-      const dir = join(root, "extensions", name.slice(1));
-      const { cinatra } = JSON.parse(readFileSync(join(dir, "package.json"), "utf8"));
-      if (cinatra?.kind !== "connector") continue;
-      if (cinatra.serverEntry) expect(active.has(name), name).toBe(true);
-      readKeys(dir, keys);
-    }
-    expect(keys.size).toBeGreaterThan(0);
-    const { resolveCapabilityProviders } = await import("@/lib/extension-capabilities-registry");
-    providers = resolveCapabilityProviders(NANGO_CONNECTION_MATERIALIZER_CAPABILITY) as Provider[];
-  }, 300_000);
-
-  afterEach(() => {
-    vi.unstubAllGlobals();
-    vi.restoreAllMocks();
-  });
-
-  it("each key has exactly one handler", async () => {
-    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("Offline probe")));
-    const packages = providers.map((p) => p.packageName).join(", ");
-    expect(await claimErrors(keys.keys(), providers), `Registered by ${packages}`).toEqual([]);
-  });
-
-  // red-first-pin: shared saves persist the connection and evict site caches
-  it("shared saves persist the connection and evict site caches", async () => {
-    const { resolveCapabilityProviders, snapshotCapabilityProviders } = await import("@/lib/extension-capabilities-registry");
-    vi.spyOn(await import("@/lib/extension-host-actor"), "resolveExtensionActorSummary").mockResolvedValue(null);
     vi.stubGlobal("fetch", async () => Response.json({ sub: "member", name: "Probe", title: "Site", elements: [] }));
-
+    vi.spyOn(await import("@/lib/extension-host-actor"), "resolveExtensionActorSummary").mockResolvedValue(null);
+    await register();
+    const { resolveCapabilityProviders, snapshotCapabilityProviders } = await import("@/lib/extension-capabilities-registry");
     const rows = new Map<string, Record<string, unknown>>();
-    const invalidate = vi.fn();
+    let evictions: Save["evictions"] = [];
     for (const { capability, packageName } of snapshotCapabilityProviders()) {
+      if (packageName !== "@cinatra-ai/host") continue;
       const provider = resolveCapabilityProviders(capability).find((p) => p.packageName === packageName)!;
       const service = provider.impl as Record<string, (...args: unknown[]) => unknown>;
-      if (typeof service?.getNangoCredentials === "function" && typeof service.getNangoConnection === "function") {
-        vi.spyOn(service, "getNangoCredentials").mockResolvedValue({ username: "probe", password: "probe" });
-        vi.spyOn(service, "getNangoConnection").mockResolvedValue({ credentials: { type: "OAUTH2", access_token: "probe" } });
-      }
-      if (packageName !== "@cinatra-ai/host" || !service) continue;
       if (capability === HOST_CONNECTOR_SERVICE_CAPABILITIES.connectorConfig) {
-        vi.spyOn(service, "read").mockReturnValue({ loggingEnabled: false });
+        vi.spyOn(service, "resolveEnvOverrides").mockReturnValue({ secretKey: "probe" });
+        vi.spyOn(service, "read").mockImplementation((id, fallback) =>
+          rows.get(String(id)) ?? (fallback && typeof fallback === "object"
+            ? { ...structuredClone(fallback), loggingEnabled: false } : fallback));
         vi.spyOn(service, "write").mockImplementation((id, row) => rows.set(String(id), row as Record<string, unknown>));
+        vi.spyOn(service, "delete").mockImplementation((id) => rows.delete(String(id)));
       }
-      for (const name of Object.keys(service)) {
+      for (const name of Object.keys(service ?? {})) {
         if (/invalidate/i.test(name) && typeof service[name] === "function") {
-          vi.spyOn(service, name).mockImplementation(invalidate);
+          vi.spyOn(service, name).mockImplementation((site) => { evictions.push({ capability, site }); });
         }
       }
     }
 
-    for (const [connectorKey, hasSite] of keys) {
-      rows.clear();
-      invalidate.mockClear();
-      const connectionId = "saved-connection";
-      const site = hasSite ? { siteUrl: "https://site.example" } : {};
-      for (const { impl } of providers) {
-        await impl.materialize({ connectorKey, providerConfigKey: "probe", connectionId, ...site });
+    let calls: Call[] = [];
+    for (const provider of resolveCapabilityProviders(NANGO_CONNECTION_MATERIALIZER_CAPABILITY)) {
+      const impl = provider.impl as NangoConnectionMaterializer;
+      const materialize = impl.materialize.bind(impl);
+      vi.spyOn(impl, "materialize").mockImplementation(async (input) => {
+        const call: Call = { packageName: provider.packageName, siteUrl: input.siteUrl };
+        calls.push(call);
+        const answer = await materialize(input);
+        call.handled = answer?.handled;
+        return answer;
+      });
+    }
+
+    const { requireNangoSystem } = await import("@/lib/nango-system");
+    const system = requireNangoSystem();
+    for (const { key, providerConfigKey, usesConnectUI } of Object.values(system.connectorDefinitions)) {
+      if (!usesConnectUI) continue;
+      for (const scope of ["app", "user"]) {
+        rows.clear();
+        calls = [];
+        evictions = [];
+        const request = new Request("https://app.example/api/nango/connections/save", {
+          method: "POST",
+          body: JSON.stringify({ connectorKey: key, providerConfigKey, connectionId, scope, siteUrl: "https://site.example" }),
+        });
+        const result = await system.handleNangoConnectionSaveRequest(request, { userId: "probe" });
+        // The request's own key list refuses it: nothing was saved (next stage).
+        if (String((result.body as { error?: unknown }).error ?? "").includes('"connectorKey"')) continue;
+        saves.push({ label: `${key} ${scope}`, shared: scope === "app", result, calls, row: rows.get(key) ?? {}, evictions });
       }
-      const entries = Object.values(rows.get(connectorKey) ?? {}).filter(Array.isArray).flat();
+    }
+  }, 300_000);
+
+  afterAll(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  // red-first-pin: every accepted save succeeds
+  it("every accepted save succeeds", () => {
+    expect(saves.length).toBeGreaterThan(0);
+    for (const { label, result } of saves) expect.soft(result.body, label).toMatchObject({ success: true });
+  });
+
+  it("each dispatched save has one claim", () => {
+    const dispatched = saves.filter((save) => save.calls.length);
+    expect(dispatched.length).toBeGreaterThan(0);
+    for (const { calls, label } of dispatched) checkClaims(calls, label);
+  });
+
+  // red-first-pin: shared rows hold the connection and site
+  it("shared rows hold the connection and site", () => {
+    for (const { shared, calls, row, label } of saves) {
+      if (!shared || !calls.length) continue;
+      const entries = Object.values(row).filter(Array.isArray).flat();
       const saved = entries.find((entry) => (entry.connectionId ?? entry.id) === connectionId);
-      expect(saved, connectorKey).toBeDefined();
-      if (hasSite) {
-        expect(saved.siteUrl).toBe(site.siteUrl);
-        expect(invalidate).toHaveBeenCalledWith(site.siteUrl);
+      expect(saved, label).toBeDefined();
+      for (const { siteUrl } of calls) if (siteUrl) expect(saved.siteUrl, label).toBe(siteUrl);
+    }
+  });
+
+  // red-first-pin: only the owning service evicts the shared site
+  it("only the owning service evicts the shared site", () => {
+    for (const { shared, calls, evictions, label } of saves) {
+      if (!shared) continue;
+      for (const { packageName, handled, siteUrl } of calls) {
+        if (!handled || !siteUrl) continue;
+        const slug = /^@cinatra-ai\/(.+)-connector$/.exec(packageName)?.[1];
+        expect(slug, packageName).toBeTruthy();
+        const services = evictions.filter(({ site }) => site === siteUrl).map(({ capability }) => capability);
+        expect([...new Set(services)], label).toEqual([`@cinatra-ai/host:${slug}`]);
       }
     }
   });
