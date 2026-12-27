@@ -182,12 +182,7 @@ export function ThreadRow({
  *   - `transcript` — AgenticRunPanel renders the message thread below the card.
  *   - `steps`      — The card shows the final response below it, if present.
  *                    Step results stay on the rail.
- *   - `no-steps`   — same step-result evidence as `steps`, but the host has no
- *                    step rail to point at (`stepperSteps.length === 0`, e.g.
- *                    an immediate-trigger run with no declared steps). Naming
- *                    a "select a completed step" affordance that doesn't exist
- *                    on the page is a dead pointer — coderabbit finding on
- *                    cinatra#2519 (orchestrator-stepper-panel.tsx:1819).
+ *   - `no-steps`   — The card shows the same answer without a step rail.
  */
 export type RunOutputHint = "transcript" | "steps" | "no-steps";
 
@@ -245,7 +240,7 @@ export function RunCompletionCard({
     read: "pending" | "settled";
   }>({ runId, evidence: initialEvidence ?? null, read: "pending" });
 
-  const includeFinalResponse = outputHint === "steps";
+  const includeFinalResponse = outputHint === "steps" || outputHint === "no-steps";
   useEffect(() => {
     if (initialEvidence !== undefined) return;
     let cancelled = false;

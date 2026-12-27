@@ -258,6 +258,24 @@ describe("OrchestratorStepperPanel — terminal completed stage card (cinatra#24
     expect(readRunOutputEvidenceMock).not.toHaveBeenCalled();
   });
 
+  it("shows the stored answer for a flow without declared steps", async () => {
+    readRunOutputEvidenceMock.mockResolvedValueOnce({
+      ok: true, outputs: [], hasTranscript: true, hasStepResults: false, finalResponse: "Done.",
+    });
+    const { OrchestratorStepperPanel } = await import("../orchestrator-stepper-panel");
+    render(<OrchestratorStepperPanel {...baseProps({ stepperSteps: [] })} />);
+
+    const row = (await screen.findByText("Done.")).closest('[data-run-transcript-row="final"]');
+    expect(readRunOutputEvidenceMock).toHaveBeenCalledWith({
+      runId: "run-2482", includeFinalResponse: true,
+    });
+    const card = document.querySelector("[data-run-completion]")!;
+    expect(card.textContent).toContain("This run finished. Its output is in the run transcript below.");
+    expect(row).not.toBeNull();
+    expect(card.nextElementSibling).toBe(row);
+    expect(screen.getByText("Final response")).toBeTruthy();
+  });
+
   it("does not point at a step rail that isn't rendered — zero stepperSteps with step-result evidence (coderabbit finding, cinatra#2519)", async () => {
     // hasStepResults: true with no linked outputs takes the "steps" branch of
     // resolveRunTerminalOutcome (outputRenderedBelow), which is exactly the

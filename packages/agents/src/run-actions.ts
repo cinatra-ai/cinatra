@@ -34,6 +34,7 @@ import {
   deriveProducedOutputTitle,
   hasAnswerText,
   hasTranscriptEvidence,
+  isRunOutputMessage,
   type RunOutputEvidence,
   type RunProducedOutput,
 } from "./run-status";
@@ -1066,14 +1067,12 @@ export async function readRunOutputEvidence(args: {
   const hasStreamedText = hasAnswerText(run.streamedText);
   const messages = hasStreamedText && !args.includeFinalResponse
     ? []
-    : (await readAgentRunMessages(run.id)).filter(
-        ({ messageType, body }) =>
-          messageType !== "final" || (body.messageType === "final" && hasAnswerText(body.text)),
-      );
-  const last = args.includeFinalResponse
-    ? messages.findLast((message) => message.messageType === "final")?.body
+    : (await readAgentRunMessages(run.id)).map(({ body }) => body).filter(isRunOutputMessage);
+  const finalResponse = args.includeFinalResponse
+    ? messages.findLast((body) => body.messageType === "final")?.text ??
+      messages.at(-1)?.text ??
+      (hasStreamedText ? run.streamedText : undefined)
     : undefined;
-  const finalResponse = last?.messageType === "final" ? last.text : undefined;
   const hasTranscript = hasTranscriptEvidence({
     streamedText: run.streamedText,
     messageCount: messages.length,

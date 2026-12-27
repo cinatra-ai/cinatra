@@ -90,6 +90,7 @@ vi.mock("next/navigation", () => ({
 const hookState = {
   streamedText: "",
   hasTranscript: true,
+  artifact: false,
   dataPartFrames: [] as unknown[],
 };
 vi.mock("../use-ag-ui-run-stream", () => ({
@@ -114,7 +115,7 @@ vi.mock("../run-actions", () => ({
   // Stream-only answers can appear before the evidence read finds a transcript.
   readRunOutputEvidence: vi.fn(async () => ({
     ok: true,
-    outputs: [],
+    outputs: hookState.artifact ? [{ id: "saved", title: "Report", type: "blog_post" }] : [],
     hasTranscript: hookState.hasTranscript,
     hasStepResults: false,
     outputsUnavailable: false,
@@ -142,6 +143,16 @@ function finalTranscriptRow(text = FINAL_ANSWER): SerializedAgentRunMessage {
     toolName: null,
     body: { messageType: "final" as const, role: "assistant" as const, text },
     createdAt: "2026-09-04T01:32:09.185Z",
+  };
+}
+
+function textRow(text: string, role: "assistant" | "system" = "assistant"): SerializedAgentRunMessage {
+  return {
+    ...finalTranscriptRow(),
+    id: role,
+    role,
+    messageType: "text",
+    body: { messageType: "text", role, text },
   };
 }
 
@@ -210,6 +221,7 @@ function runPageProps(overrides: Partial<WatcherProps> = {}): WatcherProps {
 beforeEach(() => {
   hookState.streamedText = "";
   hookState.hasTranscript = true;
+  hookState.artifact = false;
   hookState.dataPartFrames = [];
   routerPush.mockClear();
   vi.stubGlobal(
@@ -241,6 +253,41 @@ async function renderRunPage(overrides: Partial<WatcherProps> = {}) {
     expect(screen.queryByText(/could not be loaded here/i)).toBeNull(),
   );
 }
+
+describe("completed transcript rows", () => {
+  const transcript = "This run finished. Its output is in the run transcript below.";
+  const empty = "This run reached the end of its steps but produced no output — nothing was returned and nothing was saved. Start a new run to try again.";
+  const saved = "This run finished and saved its output.";
+
+  it.each<[string, SerializedAgentRunMessage[], string, boolean, string, [string, string][]]>([
+    ["final", [finalTranscriptRow()], "", false, transcript, [["Final response", FINAL_ANSWER]]],
+    ["assistant text", [textRow("Reply")], "", false, transcript, [["Assistant", "Reply"]]],
+    ["blank final", [finalTranscriptRow(" \n")], "", false, empty, []],
+    ["blank assistant text", [textRow("\t")], "", false, empty, []],
+    ["stream", [], "Stream", false, transcript, [["Final response", "Stream"]]],
+    ["blank stream", [], " \n", false, empty, []],
+    ["artifact", [], "", true, saved, []],
+    ["artifact and final", [finalTranscriptRow()], "", true, saved, [["Final response", FINAL_ANSWER]]],
+    ["reader", [readerTurnRow()], "", false, empty, [["Input", "any update?"]]],
+    ["nothing", [], "", false, empty, []],
+    ["system", [textRow("Context", "system")], "", false, empty, [["System", "Context"]]],
+    ["tool", [toolTranscriptRow()], "", false, empty, [["Tool result: read_file", '{\n  "path": "a.ts"\n}']]],
+  ])("%s", async (_, messages, streamedText, artifact, sentence, rows) => {
+    hookState.streamedText = streamedText;
+    hookState.artifact = artifact;
+    hookState.hasTranscript = false;
+    await renderRunPage({ initialMessages: messages });
+
+    const card = document.querySelector("[data-run-completion]")!;
+    await waitFor(() => expect(card.textContent).toContain(sentence));
+    expect(Array.from(card.querySelectorAll("[data-run-output-link]"), (el) => el.getAttribute("href")))
+      .toEqual(artifact ? ["/artifacts/saved"] : []);
+    expect(Array.from(document.querySelectorAll("[data-run-transcript-row]"), (row) => [
+      row.querySelector("[data-run-transcript-label]")?.textContent,
+      row.querySelector("[data-run-transcript-body]")?.textContent,
+    ])).toEqual(rows);
+  });
+});
 
 describe("the run's own page — the completion card and the transcript pointer (cinatra#3002 acceptance 1)", () => {
   it("draws the card's title and the drawing's sentence verbatim, and stays on the run page", async () => {

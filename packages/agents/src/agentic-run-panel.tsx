@@ -25,7 +25,7 @@ import {
 } from "./agent-error-display";
 import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
-import { hasAnswerText } from "./run-status";
+import { hasAnswerText, isRunOutputMessage } from "./run-status";
 import { StartNewRunButton, RunCompletionCard, ThreadRow } from "./run-completion-affordances";
 import { resetAgentRun } from "./run-actions";
 import { useRunWindowScreen, useRunWindowShown } from "./run-window-screen-context";
@@ -2408,13 +2408,9 @@ export function AgenticRunPanel({
 
   // Reader turns and tool activity can precede a stream-only answer.
   const visibleMessages = messages.filter(
-    ({ body }) => body.messageType !== "final" || hasAnswerText(body.text),
+    ({ body }) => !("text" in body) || hasAnswerText(body.text),
   );
-  const transcriptCarriesTheRunsOutput = visibleMessages.some(
-    ({ body }) =>
-      body.messageType === "final" ||
-      (body.messageType === "text" && body.role !== "user" && hasAnswerText(body.text)),
-  );
+  const transcriptCarriesTheRunsOutput = visibleMessages.some(({ body }) => isRunOutputMessage(body));
   const hasStreamedAnswer = hasAnswerText(streamedText);
   const showStreamedFinal =
     showCompletionCard && !transcriptCarriesTheRunsOutput && hasStreamedAnswer;

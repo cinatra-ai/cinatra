@@ -636,26 +636,16 @@ export function hasAnswerText(text: string | null | undefined): boolean {
   return !!text?.trim();
 }
 
-/**
- * Evidence the run left behind, read fresh at card-mount time rather than
- * captured at SSR — a run that completes while the user watches would otherwise
- * be judged on a snapshot taken while it was still `queued`.
- */
-/**
- * DOES THIS RUN HAVE A TRANSCRIPT? (cinatra#3002)
- *
- * The one rule, in one place. A run page shows a transcript when the run
- * accumulated non-blank streamed text (the external-peer proxy path writes
- * `agent_runs.streamed_text`) or when `agent_run_messages` holds visible rows for it
- * (every other path, including the receipt a completed runtime-executed run
- * writes). `readRunOutputEvidence` reads the two facts from the database and
- * asks this; `deriveRunOutcome` below turns the answer into the reading the
- * completion card draws.
- *
- * It lives here, in the pure domain, because a test that proves the joined
- * path — a completed run writes its row, the card then names a transcript —
- * must apply the PRODUCT's rule rather than restate it (convergence finding).
- */
+export function isRunOutputMessage<T extends { messageType: string; role: string; text?: string }>(
+  body: T,
+): body is T & { messageType: "final" | "text"; role: "assistant"; text: string } {
+  return (
+    (body.messageType === "final" || (body.messageType === "text" && body.role === "assistant")) &&
+    hasAnswerText(body.text)
+  );
+}
+
+/** Count only stored messages that carry the run's answer. */
 export function hasTranscriptEvidence(input: {
   streamedText: string | null | undefined;
   messageCount: number;
@@ -666,7 +656,7 @@ export function hasTranscriptEvidence(input: {
 export type RunOutputEvidence = {
   /** Provenance-linked output objects, newest first. */
   outputs: readonly RunProducedOutput[];
-  /** Persisted run messages or accumulated streamed text exist. */
+  /** A stored answer or non-blank streamed text exists. */
   hasTranscript: boolean;
   finalResponse?: string;
   /** `agent_runs.step_results` is a non-empty array. */
