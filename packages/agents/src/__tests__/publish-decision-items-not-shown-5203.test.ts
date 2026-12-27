@@ -91,6 +91,9 @@ const ITEMS_NOT_SHOWN = {
   message: "The items of this change could not be shown, so it cannot be allowed. You can still choose Do not allow.",
 };
 
+// An allowed change has no Do not allow on its card, so its refusal does not name it.
+const ITEMS_NOT_SHOWN_AGAIN = { ...ITEMS_NOT_SHOWN, message: "The items of this change could not be shown, so it cannot be allowed." };
+
 const reviewSeam = { listReviews: vi.fn(), hasPendingProducedReview: vi.fn() };
 const seamSlot = globalThis as { __cinatraArtifactReviewGateSeam?: unknown };
 const previousSeam = seamSlot.__cinatraArtifactReviewGateSeam;
@@ -202,7 +205,7 @@ describe("Allow again after a failed resume", () => {
 
   it("gives back the claim without resuming when an item was replaced", async () => {
     revs.current = revs.current.slice(0, 1);
-    expect(await approvePublishDecision(input)).toEqual(ITEMS_NOT_SHOWN);
+    expect(await approvePublishDecision(input)).toEqual(ITEMS_NOT_SHOWN_AGAIN);
     expect(sendWayflowResume).not.toHaveBeenCalled();
     expect(storeMock.transitionRunStatus).not.toHaveBeenCalled();
     expect(decisions.decide).not.toHaveBeenCalled();
@@ -215,7 +218,7 @@ describe("Allow again after a failed resume", () => {
     }));
     storeMock.readAgentTemplateById.mockResolvedValue({ ...TEMPLATE, publishRows: { publish: [] } });
     revs.current = revs.current.slice(0, 1);
-    expect(await approvePublishDecision(input)).toEqual(ITEMS_NOT_SHOWN);
+    expect(await approvePublishDecision(input)).toEqual(ITEMS_NOT_SHOWN_AGAIN);
     expect(sendWayflowResume).not.toHaveBeenCalled();
     expect(storeMock.transitionRunStatus).not.toHaveBeenCalled();
     expect(decisions.decide).not.toHaveBeenCalled();
