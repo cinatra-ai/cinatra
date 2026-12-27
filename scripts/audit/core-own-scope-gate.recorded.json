@@ -1,0 +1,107 @@
+{
+  "note": "Places where core's product code decides on its own package scope or cuts it from a name (cinatra#7871), each with the reason it stands. Shrink-only: no place is added against the base branch, and a place that is gone leaves the list.",
+  "places": [
+    {
+      "file": "packages/agents/src/agent-source-dirs.ts",
+      "code": "v !== FIRST_PARTY_VENDOR",
+      "count": 1,
+      "reason": "Two source folders can hold the same agent; the folder of core's own packages is the last one tried."
+    },
+    {
+      "file": "packages/agents/src/ensure-agent-package.ts",
+      "code": "packageName.startsWith(\"@cinatra-ai/\")",
+      "count": 1,
+      "reason": "The licence acknowledgement of core's own build counts only for a package that lies in core's own source folder."
+    },
+    {
+      "file": "packages/agents/src/oas-compiler.ts",
+      "code": "operator === \"cinatra-ai\"",
+      "count": 1,
+      "reason": "The compiler looks in the instance's own source folder first and in core's folder last."
+    },
+    {
+      "file": "packages/agents/src/package-name-alias.ts",
+      "code": "scope === \"cinatra-ai\"",
+      "count": 1,
+      "reason": "A name in core's own scope needs no alias: it is the name the instance's scope is mapped to."
+    },
+    {
+      "file": "packages/agents/src/reserved-workspace-slugs.ts",
+      "code": "/^@cinatra-ai\\/([a-z0-9][a-z0-9-]*)$/",
+      "count": 1,
+      "reason": "Core's own packages/ folders are published in this scope, so only a name in it can collide with one."
+    },
+    {
+      "file": "packages/llm/src/scripted-test-provider.ts",
+      "code": "/(?<![\\w/.:@+%=])@cinatra-ai\\/([a-z0-9][a-z0-9-]*)(?![\\w/-])/i",
+      "count": 1,
+      "reason": "The scripted provider of the test runs reads the agent's name from the sentence."
+    },
+    {
+      "file": "packages/sdk-extensions/src/registry-contract.ts",
+      "code": "canonicalNamespaceToken(ns) === HOST_NAMESPACE",
+      "count": 1,
+      "reason": "The reserved namespace of the host: no vendor can take it."
+    },
+    {
+      "file": "packages/skills/src/extension-skill-resolver.ts",
+      "code": "pkgName === `${CHAT_NAMESPACE_VENDOR_SCOPE}${pkgDirName}`",
+      "count": 1,
+      "reason": "Four named chat skill packages of core's own scope get the reserved chat namespace; no other package can take it."
+    },
+    {
+      "file": "src/app/api/llm-bridge/route.ts",
+      "code": "e.name !== \"cinatra-ai\"",
+      "count": 1,
+      "reason": "A skill file is looked up in core's own source folder first and in each other vendor's folder after it."
+    },
+    {
+      "file": "src/lib/artifacts/artifact-authoring.ts",
+      "code": "/^@cinatra-ai\\//",
+      "count": 1,
+      "reason": "The name of an artifact extension in the search and in its details; it goes with cinatra#7871."
+    },
+    {
+      "file": "src/lib/artifacts/artifact-template.ts",
+      "code": "/^@cinatra-ai\\//",
+      "count": 1,
+      "reason": "The default title of an artifact made from a template; it goes with cinatra#7871."
+    },
+    {
+      "file": "src/lib/artifacts/artifact-template.ts",
+      "code": "ext.startsWith(\"@cinatra-ai/\")",
+      "count": 1,
+      "reason": "The default title of an artifact made from a template; it goes with cinatra#7871."
+    },
+    {
+      "file": "src/lib/boot/phases/extension-activation.ts",
+      "code": "a.packageName.replace(\"@cinatra-ai/\", \"\")",
+      "count": 1,
+      "reason": "A log line of the start: the short name is written to the log and decides nothing."
+    },
+    {
+      "file": "src/lib/boot/phases/extension-activation.ts",
+      "code": "o.packageName.replace(\"@cinatra-ai/\", \"\")",
+      "count": 2,
+      "reason": "A log line of the start: the short name is written to the log and decides nothing."
+    },
+    {
+      "file": "src/lib/boot/phases/extension-activation.ts",
+      "code": "p.replace(\"@cinatra-ai/\", \"\")",
+      "count": 1,
+      "reason": "A log line of the start: the short name is written to the log and decides nothing."
+    },
+    {
+      "file": "src/lib/boot/phases/extension-activation.ts",
+      "code": "r.packageName.replace(\"@cinatra-ai/\", \"\")",
+      "count": 2,
+      "reason": "A log line of the start: the short name is written to the log and decides nothing."
+    },
+    {
+      "file": "src/lib/extension-trust-config.ts",
+      "code": "`@${segment}` === FIRST_PARTY_PACKAGE_SCOPE",
+      "count": 1,
+      "reason": "A package published by this instance is trusted for its own scope only; core's scope never is one."
+    }
+  ]
+}

@@ -188,6 +188,15 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      also be absent from the base jobs. The list requires stage 2.
      A stage 1 base compares only model ids and tool prefixes.
      See `scripts/audit/core-declared-value-gate.md` for pin rules and limits.
+   - `scripts/audit/core-own-scope-gate.mjs` (cinatra#7871). It reads the
+     comparisons, text tests, cuts and patterns in core's product code that
+     work on core's own package scope. It runs as a unit test in the job
+     "Perpetual core invariants (loops, ratchets, unit tiers)"; it has no
+     workflow step of its own. List:
+     `scripts/audit/core-own-scope-gate.recorded.json`, with a reason for each
+     place; the list is compared with the base. See
+     [core-own-scope-gate.md](core-own-scope-gate.md) for what it reads and
+     its limits.
    - `scripts/audit/identity-coupling-gate.mjs`, job "Perpetual core
      invariants (loops, ratchets, unit tiers)". It reads public-route
      exemptions that name an extension and capability id literals that core
