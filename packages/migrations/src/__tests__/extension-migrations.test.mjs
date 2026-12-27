@@ -130,6 +130,24 @@ describe("the proxy's two rewrites and the role switch", () => {
     ]);
   });
 
+  it("asks before every write, the commit included, and lets only a rollback through", async () => {
+    const run = [];
+    const proxy = createExtensionRoleClient({
+      raw: { query: async (sql) => { run.push(String(sql)); return { rows: [] }; } },
+      roleName: "ext_acme_note",
+      ledger,
+      pendingNames: newPending(),
+      markedAsRun: [],
+      beforeWrite: async () => { throw new Error("lost"); },
+    });
+    for (const sql of ["BEGIN;", "INSERT INTO t VALUES (1)", ledger.markAsRun("ext_acme_note__0001_seed"), "COMMIT;", "ROLLBACK; DELETE FROM t"]) {
+      await expect(proxy.query(sql)).rejects.toThrow("lost");
+    }
+    expect(run).toEqual([]);
+    await proxy.query("ROLLBACK;");
+    expect(run).toEqual(["ROLLBACK;"]);
+  });
+
   it("resets the role even when the extension's statement raises", async () => {
     const raw = recordingClient();
     const inner = raw.query.bind(raw);

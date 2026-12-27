@@ -1925,7 +1925,8 @@ export async function installExtensionWithDependencies(
           detail: cause instanceof Error ? cause.message : String(cause),
         })
         .catch(stopIfLockLost);
-      await deps.ledger.setPhase(batch!.batchId, "failed").catch(stopIfLockLost);
+      // The phase stays active until the undo is through. When the undo is
+      // interrupted, the start of a server finds the batch and finishes it.
 
       const compensated: string[] = [];
       const failures: string[] = [];
@@ -2247,8 +2248,11 @@ export async function sweepStaleInstallBatches(
     );
     const candidates = [...batch.members]
       .reverse()
-      .filter((m) => m.status === "installed" || m.status === "installing");
-    let failures = 0;
+      .filter((m) => m.status === "installed" || m.status === "installing" ||
+        // An interrupted undo can leave the rows of the member that failed.
+        // Without preRowIds its installation never began.
+        (m.status === "failed" && m.preRowIds != null));
+    let failures = batch.members.filter((m) => m.status === "compensation-failed").length;
     for (const m of candidates) {
       await assertExtensionLifecycleLockHeld();
       const decision = decideMemberCompensation(m.action, m);
@@ -2313,7 +2317,7 @@ export async function sweepStaleInstallBatches(
             compensationActor,
           );
         }
-        await updateMember(batch.batchId, m.packageName, { status: "compensated" });
+        await updateMember(batch.batchId, m.packageName, m.status === "failed" ? {} : { status: "compensated" });
       } catch (err) {
         await stopIfLockLost(err);
         failures += 1;

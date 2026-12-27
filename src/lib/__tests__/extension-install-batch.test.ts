@@ -1775,6 +1775,28 @@ describe("sweepStaleInstallBatches — boot recovery (compensate-never-resume)",
     expect(phases).toEqual(["compensated"]);
   });
 
+  it("finishes an interrupted undo: the failed member's rows go, an earlier failed undo stays reported", async () => {
+    const uninstalled: string[] = [];
+    const phases: string[] = [];
+    const members = (dep: InstallBatchMember["status"]): InstallBatchMember[] => [
+      { packageName: "@cinatra-ai/dep-a", version: "1.0.0", typeId: "connector", status: dep, preState: { present: false }, preRowIds: [], createdRowIds: ["iext_a"] },
+      { packageName: "@cinatra-ai/dep-b", version: "1.0.0", typeId: "connector", status: "failed", preState: { present: false } },
+      { packageName: ROOT, version: "1.0.0", typeId: "connector", status: "failed", preState: { present: false }, preRowIds: [], createdRowIds: ["iext_root"] },
+    ];
+    for (const status of ["installed", "compensation-failed"] as const) {
+      const batch = staleBatch(members(status));
+      await sweepStaleInstallBatches({ olderThanMs: 1000 }, {
+        listStale: async () => [batch],
+        setPhase: async (_id, phase) => { phases.push(phase); return batch; },
+        updateMember: async () => batch,
+        isMemberProtected: async () => false,
+        uninstallMemberRowScoped: async (m) => { uninstalled.push(m.packageName); },
+      });
+    }
+    expect(uninstalled).toEqual([ROOT, "@cinatra-ai/dep-a", ROOT]);
+    expect(phases).toEqual(["compensated", "failed"]);
+  });
+
   it("cinatra#2415: boot recovery uses the SAME row-scoped inverse, gets the LEDGER's provenance + batch scope, and a role-less actor", async () => {
     const calls: { member: unknown; actor: Actor }[] = [];
     const batch: InstallBatch = {

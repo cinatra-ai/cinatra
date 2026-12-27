@@ -664,14 +664,20 @@ export function assertExtensionStatementKeepsItsRole(sql) {
  * @param {ReturnType<typeof ledgerStatementSet>} input.ledger
  * @param {Set<string>} input.pendingNames the run's pending modules in order (mutated)
  * @param {string[]} input.markedAsRun mutated: names the host wrote a ledger row for
+ * @param {() => Promise<void>} [input.beforeWrite] throws when the caller may not write any more
  */
-export function createExtensionRoleClient({ raw, roleName, ledger, pendingNames, markedAsRun }) {
+export function createExtensionRoleClient({
+  raw, roleName, ledger, pendingNames, markedAsRun, beforeWrite = async () => {},
+}) {
   const role = quoteIdent(roleName);
   return {
     async query(textOrConfig, values) {
       const text =
         typeof textOrConfig === "string" ? textOrConfig : String(textOrConfig?.text ?? "");
       const verdict = classifyExtensionMigrationStatement(text, { ledger, pendingNames });
+      // Asked before COMMIT too, so a caller that lost its right commits nothing. A rollback always runs.
+      const undoes = verdict.kind === "host" && /^rollback/i.test(text.trim());
+      if (verdict.kind !== "run-names-select" && !undoes) await beforeWrite();
       if (verdict.kind === "host") {
         return raw.query(textOrConfig, values);
       }
@@ -717,8 +723,9 @@ export function createExtensionRoleClient({ raw, roleName, ledger, pendingNames,
  * `applied`). The operator-upgrade twin is `core__0098`.
  * @param {{query: Function}} raw
  * @param {string} schemaName
+ * @param {() => Promise<void>} [beforeWrite]
  */
-export async function ensureExtensionLedgerStateColumns(raw, schemaName) {
+export async function ensureExtensionLedgerStateColumns(raw, schemaName, beforeWrite = async () => {}) {
   const full = `${quoteIdent(schemaName)}.${quoteIdent(CORE_MIGRATIONS_TABLE)}`;
   // The ledger is created here rather than left to node-pg-migrate's own
   // `ensureMigrationsTable`, which runs INSIDE the runner — after which the
@@ -727,11 +734,15 @@ export async function ensureExtensionLedgerStateColumns(raw, schemaName) {
   // own DDL (`dist/legacy/runner.js`), so a database that already has the table
   // sees a no-op and one that does not lands on exactly the shape the library
   // would have made.
+  await beforeWrite();
   await raw.query(`CREATE SCHEMA IF NOT EXISTS ${quoteIdent(schemaName)}`);
+  await beforeWrite();
   await raw.query(
     `CREATE TABLE IF NOT EXISTS ${full} (id SERIAL PRIMARY KEY, name varchar(255) NOT NULL, run_on timestamp NOT NULL)`,
   );
+  await beforeWrite();
   await raw.query(`ALTER TABLE ${full} ADD COLUMN IF NOT EXISTS state text`);
+  await beforeWrite();
   await raw.query(`ALTER TABLE ${full} ADD COLUMN IF NOT EXISTS refused_reason text`);
 }
 
@@ -744,6 +755,7 @@ export async function ensureExtensionLedgerStateColumns(raw, schemaName) {
  * @param {string} input.dirAbs
  * @param {string} input.namespace per-source ledger namespace incl. trailing `__`
  * @param {string} input.roleName the extension's own database role (must exist)
+ * @param {() => Promise<void>} [input.beforeWrite] throws when the caller may not write any more
  * @param {(msg:string)=>void} [input.log]
  * @returns {Promise<{ranNames: string[]}>}
  */
@@ -753,6 +765,7 @@ export async function runExtensionMigrationsUnderRole({
   dirAbs,
   namespace,
   roleName,
+  beforeWrite = async () => {},
   log = console.log,
 }) {
   if (!connectionString) throw new Error("[ext-migrations] connectionString is required");
@@ -796,7 +809,7 @@ export async function runExtensionMigrationsUnderRole({
       );
     }
 
-    await ensureExtensionLedgerStateColumns(raw, schemaName);
+    await ensureExtensionLedgerStateColumns(raw, schemaName, beforeWrite);
 
     // The PENDING set for THIS run: the declared modules the ledger does not
     // already carry as applied. It is what the mark-as-run interception is
@@ -818,6 +831,7 @@ export async function runExtensionMigrationsUnderRole({
       ledger,
       pendingNames,
       markedAsRun,
+      beforeWrite,
     });
 
     try {
@@ -849,6 +863,7 @@ export async function runExtensionMigrationsUnderRole({
       const reason = error instanceof Error ? error.message : String(error);
       const refusedName = pending.find((n) => !markedAsRun.includes(n)) ?? null;
       if (refusedName) {
+        await beforeWrite();
         await raw
           .query(
             `INSERT INTO ${ledger.full} (name, run_on, state, refused_reason) VALUES ($1, NOW(), $2, $3)`,

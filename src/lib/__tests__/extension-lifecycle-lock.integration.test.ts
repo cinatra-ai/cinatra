@@ -640,39 +640,88 @@ if (job) {
       }
     });
 
-    it.each(["matching", "migration"])("stops before dispatching %s", async (step) => {
+    it("stops before dispatching matching", async () => {
       const guard = await import("@cinatra-ai/agents/extension-lifecycle-database-lock");
-      const packageName = "@x7108/dispatch";
-      let dispatch: () => Promise<unknown>;
-      const run = vi.fn();
-      let write: { mockClear(): unknown } = run;
-      if (step === "matching") {
-        const skills = await import("@cinatra-ai/skills");
-        write = vi.mocked((await import("@/lib/background-jobs")).enqueueBackgroundJob);
-        dispatch = () => skills.enqueueInlineForAgent(packageName);
-      } else {
-        const { applyExtensionMigrationsFromStore } = await import("@/lib/extension-migration-host");
-        const { extensionMigrationNamespace } = await import("@cinatra-ai/migrations");
-        const storeDir = await mkdtemp(path.join(work, "host-"));
-        await mkdir(path.join(storeDir, "migrations"));
-        await writeFile(path.join(storeDir, "package.json"), JSON.stringify({ name: packageName, cinatra: { migrationsDir: "migrations" } }));
-        await writeFile(path.join(storeDir, "migrations", extensionMigrationNamespace(packageName) + "0001_fixture.mjs"), "export function up() {}");
-        dispatch = () => applyExtensionMigrationsFromStore({ storeDir, packageName }, { ensureDatabaseObjects: async () => {}, run });
-      }
+      const skills = await import("@cinatra-ai/skills");
+      const write = vi.mocked((await import("@/lib/background-jobs")).enqueueBackgroundJob);
       write.mockClear();
       const check = guard.assertExtensionLifecycleLockHeld;
       const spy = vi.spyOn(guard, "assertExtensionLifecycleLockHeld").mockImplementation(async () => {
-        const pid = await waitForLock(db, true);
-        expect((await db.query("SELECT pg_terminate_backend($1, 3000) AS killed", [pid])).rows[0].killed).toBe(true);
+        await disconnect();
         await check();
       });
       try {
-        await expect((await lock())(dispatch)).rejects.toBeInstanceOf(guard.ExtensionLockLost);
+        await expect((await lock())(() => skills.enqueueInlineForAgent("@x7108/dispatch")))
+          .rejects.toBeInstanceOf(guard.ExtensionLockLost);
         expect(write).not.toHaveBeenCalled();
       } finally {
         spy.mockRestore();
         vi.restoreAllMocks();
       }
+    });
+
+    it("migrates nothing when the lock is lost while the runner waits for its own", async () => {
+      const guard = await import("@cinatra-ai/agents/extension-lifecycle-database-lock");
+      const { applyExtensionMigrationsFromStore } = await import("@/lib/extension-migration-host");
+      const { CORE_MIGRATION_LOCK_KEY, extensionMigrationNamespace } = await import("@cinatra-ai/migrations");
+      const { extensionDatabaseRoleName } = await import("@cinatra-ai/sdk-extensions/manifest");
+      const packageName = "@x7108/migrate-" + randomUUID().slice(0, 8);
+      const role = extensionDatabaseRoleName(packageName);
+      const name = extensionMigrationNamespace(packageName) + "0001_fixture";
+      const storeDir = await mkdtemp(path.join(work, "host-"));
+      await mkdir(path.join(storeDir, "migrations"));
+      await writeFile(path.join(storeDir, "package.json"), JSON.stringify({ name: packageName, cinatra: { migrationsDir: "migrations" } }));
+      await writeFile(path.join(storeDir, "migrations", name + ".mjs"), "export function up() {}");
+      const apply = () => applyExtensionMigrationsFromStore({ storeDir, packageName, schema });
+      const marked = async () => {
+        const { rows: [{ found }] } = await db.query("SELECT to_regclass($1) AS found", [`"${schema}".pgmigrations`]);
+        return found ? (await db.query(`SELECT 1 FROM "${schema}".pgmigrations WHERE name = $1`, [name])).rowCount : 0;
+      };
+      try {
+        await db.query("SELECT pg_advisory_lock(hashtext($1))", [CORE_MIGRATION_LOCK_KEY]);
+        const lost = expect((await lock())(apply)).rejects.toBeInstanceOf(guard.ExtensionLockLost);
+        try {
+          await vi.waitFor(async () => expect((await db.query(`SELECT 1 FROM pg_stat_activity
+            WHERE wait_event_type = 'Lock' AND query LIKE 'SELECT pg_advisory_lock(hashtext%'`)).rowCount).toBe(1), 20_000);
+          await disconnect();
+        } finally {
+          await db.query("SELECT pg_advisory_unlock(hashtext($1))", [CORE_MIGRATION_LOCK_KEY]);
+        }
+        await lost;
+        expect(await marked()).toBe(0);
+        await (await lock())(apply);
+        expect(await marked()).toBe(1);
+      } finally {
+        await db.query(`DROP OWNED BY "${role}"`).catch(() => undefined);
+        await db.query(`DROP ROLE IF EXISTS "${role}"`);
+      }
+    });
+
+    it("finishes the undo of a failed batch at the next start when the lock is lost during it", async () => {
+      const guard = await import("@cinatra-ai/agents/extension-lifecycle-database-lock");
+      const { installExtensionWithDependencies, makeDefaultInstallBatchSagaDeps, sweepStaleInstallBatches } =
+        await import("@/lib/extension-install-batch");
+      const dep = await publish("@x7108/undo-dep");
+      const { packageName } = await publish("@x7108/undo-root", [dep.packageName]);
+      const deps = await makeDefaultInstallBatchSagaDeps();
+      const { installMember } = deps;
+      deps.installMember = async (member, who) => {
+        await installMember(member, who);
+        if (member.packageName === packageName) throw new Error("activation failed");
+      };
+      deps.uninstallMemberRowScoped = async () => (await lock())(async () => {
+        await disconnect();
+        await guard.assertExtensionLifecycleLockHeld();
+      });
+      await expect(installExtensionWithDependencies({ packageName, version: "1.0.0", actor }, deps))
+        .rejects.toMatchObject({ code: "EXTENSION_LOCK_LOST" });
+      expect(await ledger(packageName)).toMatchObject({ phase: "installing", members: [{ status: "installed" }, { status: "failed" }] });
+      expect(await rows(dep.packageName)).toHaveLength(1);
+      expect(await rows(packageName)).toHaveLength(1);
+      await sweepStaleInstallBatches({ olderThanMs: 0 });
+      expect(await rows(dep.packageName)).toEqual([]);
+      expect(await rows(packageName)).toEqual([]);
+      expect(await ledger(packageName)).toMatchObject({ phase: "compensated", members: [{ status: "compensated" }, { status: "failed" }] });
     });
 
     it("stops run teardown after the backend disappears between jobs", async () => {
@@ -1039,8 +1088,13 @@ if (job) {
       }
       vi.stubEnv("TMPDIR", root);
       // The private staging folders of the operation are not part of the state.
-      const snapshot = async () => (await readdir(root, { recursive: true }))
-        .filter((file) => !/\/(\.staging|\.tmp-|\.current\.tmp-)/.test("/" + file)).sort();
+      const snapshot = async () => {
+        const files = (await readdir(root, { recursive: true, withFileTypes: true }))
+          .map((entry) => ({ entry, file: path.join(entry.parentPath, entry.name) }))
+          .filter(({ file }) => !/\/(\.staging|\.tmp-|\.current\.tmp-)/.test(file));
+        return (await Promise.all(files.map(async ({ entry, file }) =>
+          file + (entry.isFile() ? " " + createHash("sha256").update(await readFile(file)).digest("hex") : "")))).sort();
+      };
       const check = guard.assertExtensionLifecycleLockHeld;
       let calls = 0;
       let before: string[] | undefined;

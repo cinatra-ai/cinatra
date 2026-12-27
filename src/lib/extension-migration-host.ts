@@ -335,13 +335,14 @@ export async function applyExtensionMigrationsFromStore(
   if (!preflight) return { applied: [] };
 
   const run = deps.run ?? runExtensionMigrationsUnderRole;
-  await assertExtensionLifecycleLockHeld();
   const result = await run({
     connectionString,
     schemaName,
     dirAbs: preflight.dirAbs,
     namespace: preflight.namespace,
     roleName,
+    // The runner waits for a lock of its own first, so it asks before each write.
+    beforeWrite: () => assertExtensionLifecycleLockHeld(),
     direction: "up",
     log: (msg: string) => console.log(msg),
   } as Parameters<typeof runExtensionMigrationsUnderRole>[0]);
