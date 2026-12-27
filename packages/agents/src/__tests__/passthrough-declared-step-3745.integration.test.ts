@@ -75,8 +75,13 @@ const READ = { site: "{{ site }}" };
 // The form the flows write: a comment that names the input, then the value as JSON text.
 const WRITE = { site: "{{ site }}", page: "{{ page }}",
   fieldsJson: "{# input hint (do not remove): {{ fields }} {{ snapshot }} #}{{ fields | tojson }}" };
+const outputs = (...titles: string[]) => titles.map((title) => ({ title }));
+const key = (id: string) => `node-${id}`;
+const ref = (id: string) => ({ $component_ref: key(id) });
+const components = (nodes: Record<string, object>) =>
+  Object.fromEntries(Object.entries(nodes).map(([id, node]) => [key(id), node]));
 const edge = (from: string, output: string, to: string, input: string) => ({ component_type: "DataFlowEdge", name: `${from}-${to}-${input}`,
-  source_node: { $component_ref: from }, source_output: output, destination_node: { $component_ref: to }, destination_input: input });
+  source_node: ref(from), source_output: output, destination_node: ref(to), destination_input: input });
 const WRITING: Record<string, { tool: string; input: unknown; fieldsFrom: string }> = {
   write_page: { tool: "example_page_write", input: WRITE, fieldsFrom: "read_reviewed" },
   publish_page: { tool: "example_page_publish", input: WRITE, fieldsFrom: "read_reviewed" },
@@ -90,10 +95,12 @@ const WRITING: Record<string, { tool: string; input: unknown; fieldsFrom: string
 };
 const NODES: Record<string, object> = {
   start: { component_type: "StartNode", id: "start", name: "start" },
-  ask_model: { component_type: "ApiNode", id: "ask_model", name: "ask_model", url: "{{CINATRA_BASE_URL}}/api/llm-bridge", data: {} },
-  read_page: step("read_page", "example_page_read", READ),
-  read_reviewed: step("read_reviewed", "extension_tool", { name: "example" }),
-  echo: step("echo", "extension_tool", { name: "example" }, { data: { tool: "extension_tool", input: {}, result_input_passthrough: true } }),
+  ask_model: { component_type: "ApiNode", id: "ask_model", name: "ask_model", outputs: outputs("fields"),
+    url: "{{CINATRA_BASE_URL}}/api/llm-bridge", data: {} },
+  read_page: step("read_page", "example_page_read", READ, { outputs: outputs("site", "page") }),
+  read_reviewed: step("read_reviewed", "extension_tool", { name: "example" }, { outputs: outputs("fields", "snapshot") }),
+  echo: step("echo", "extension_tool", { name: "example" }, { outputs: outputs("fields"),
+    data: { tool: "extension_tool", input: {}, result_input_passthrough: true } }),
   silent: step("silent", "example_page_silent", WRITE),
   outward_read: step("outward_read", "example_outward_read", READ),
   unreviewed_write: step("unreviewed_write", "example_page_write", WRITE),
@@ -102,11 +109,11 @@ const NODES: Record<string, object> = {
   end: { component_type: "EndNode", id: "end", name: "end" },
 };
 const FLOW = JSON.stringify({ component_type: "Flow", agentspec_version: "26.1.0", id: "flow", name: "flow",
-  start_node: { $component_ref: "start" }, nodes: Object.keys(NODES).map((id) => ({ $component_ref: id })),
+  start_node: ref("start"), nodes: Object.keys(NODES).map(ref),
   control_flow_connections: [], data_flow_connections: Object.entries(WRITING).flatMap(([id, w]) => [
     edge("read_page", "site", id, "site"), edge("read_page", "page", id, "page"),
     edge(w.fieldsFrom, "fields", id, "fields"), edge("read_reviewed", "snapshot", id, "snapshot")]),
-  $referenced_components: NODES });
+  $referenced_components: components(NODES) });
 
 const FIELDS = { title: "A new title", body: "<p>It's reviewed</p>", tags: [1, 2] };
 /** The text the flow service renders for `{{ fields | tojson }}`: other spaces, and html escapes. */
@@ -122,40 +129,48 @@ let gates: typeof import("../artifact-review-gate-store");
 let dbMod: typeof import("../db");
 let POST: (req: Request) => Promise<Response>;
 
-type Run = { id: string; ctx: string; attempt: string };
-async function seedRun(flow = FLOW): Promise<Run> {
+type Item = { artifactId: string; representationRevisionId: string };
+type Run = { id: string; ctx: string; attempt: string; snapshot: Item[] };
+async function seedRun(flow = FLOW, items: (runId: string) => Promise<Item[]> = seedItem): Promise<Run> {
   const run = { id: `run-${randomUUID()}`, ctx: `ctx-${randomUUID()}`, attempt: randomUUID() };
   await admin.query(`INSERT INTO ${S}."agent_runs" (id, template_id, org_id, status, input_params, run_by, execution_attempt_id, a2a_context_id, execution_deadline_at)
     VALUES ($1, 'tpl-3745-step', $2, 'running', '{}', $3, $4, $5, now() + interval '1 hour')`, [run.id, ORG, USER, run.attempt, run.ctx]);
   await serde.bindRunStepToolPolicy({ orgId: ORG, runId: run.id, executionAttemptId: run.attempt, authority: AUTHORITY,
     policy: serde.createRunStepToolPolicy({ contextId: run.ctx, rawSource: flow }) });
-  // The review a person approved earlier in this attempt: every external write needs one (cinatra#4762).
-  await approve(run.id, [{ artifactId: `art-${randomUUID()}`, representationRevisionId: `rev-${randomUUID()}` }]);
-  return run;
+  // The reviews a person approved earlier in this attempt, one for each item: every external write needs one (cinatra#4762).
+  const snapshot = await items(run.id);
+  for (const item of snapshot) await approve(run.id, item);
+  return { ...run, snapshot };
 }
 
-async function approve(runId: string, targets: Array<{ artifactId: string; representationRevisionId: string }>) {
-  const { gateId } = await gates.emitArtifactReviewGate({ runId, orgId: ORG, reviewTaskId: `review-${randomUUID()}`, runGeneration: 0, targets });
+async function approve(runId: string, item: Item) {
+  const { gateId } = await gates.emitArtifactReviewGate({ runId, orgId: ORG, reviewTaskId: `review-${randomUUID()}`, runGeneration: 0,
+    targets: [item] });
   await admin.query(`UPDATE ${S}."artifact_review_gates" SET status = 'resolved', disposition = 'approve', fingerprint = $2,
     resolved_by = 'person-1', resolved_at = now() WHERE id = $1`, [gateId, createHmac("sha256", KEY).update(gateId).digest("hex")]);
 }
 
 /** An item the run made, as the review row of the card shows it. */
-async function seedItem(runId: string): Promise<Array<{ artifactId: string; representationRevisionId: string }>> {
-  const [artifactId, revisionId, resourceId] = [`art-${randomUUID()}`, `rev-${randomUUID()}`, `res-${randomUUID()}`];
-  await admin.query(`INSERT INTO ${S}."objects" (id, type, data, org_id) VALUES ($1, '@example/page:snapshot', '{}'::jsonb, $2)`, [artifactId, ORG]);
+async function seedItem(runId: string, previous?: Item): Promise<Item[]> {
+  const artifactId = previous?.artifactId ?? `art-${randomUUID()}`;
+  const revisionId = `rev-${randomUUID()}`;
+  const resourceId = `res-${randomUUID()}`;
+  if (!previous) await admin.query(`INSERT INTO ${S}."objects" (id, type, data, org_id)
+    VALUES ($1, '@example/page:snapshot', '{}'::jsonb, $2)`, [artifactId, ORG]);
   await admin.query(`INSERT INTO ${S}."resource" (id, org_id, kind, substance_key, mime, size_bytes, created_by, metadata)
-    VALUES ($1, $2, 'blob', $3, 'application/json', 1, NULL, '{}'::jsonb)`, [resourceId, ORG, `blob:${artifactId}`]);
+    VALUES ($1, $2, 'blob', $3, 'application/json', 1, NULL, '{}'::jsonb)`, [resourceId, ORG, `blob:${revisionId}`]);
   await admin.query(`INSERT INTO ${S}."representation" (id, org_id, artifact_id, resource_id, revision, form, created_by_run_id)
-    VALUES ($1, $2, $3, $4, 1, 'file', $5)`, [revisionId, ORG, artifactId, resourceId, runId]);
+    VALUES ($1, $2, $3, $4, $5, 'file', $6)`, [revisionId, ORG, artifactId, resourceId, previous ? 2 : 1, runId]);
   return [{ artifactId, representationRevisionId: revisionId }];
 }
 
 /** The card in front of a publishing step, answered by a person (or left open). */
-async function card(run: Run, nodeId: string, over: { to?: "released" | "declined" | null; rows?: unknown; surfaced?: Record<string, unknown> } = {}) {
-  const { decision } = await decisions.insertParkedDecision({ orgId: ORG, runId: run.id, nodeId, gateTaskId: `task-${randomUUID()}`,
+async function card(run: Run, stepId: string, over: {
+  to?: "released" | "declined" | null; rows?: unknown; surfaced?: Record<string, unknown> } = {}) {
+  const { decision } = await decisions.insertParkedDecision({ orgId: ORG, runId: run.id, nodeId: key(stepId),
+    gateTaskId: `task-${randomUUID()}`,
     a2aContextId: run.ctx, declaredRows: (over.rows ?? ROWS) as never,
-    surfacedValues: { site: "site-1", page: "7", fields: FIELDS, snapshot: await seedItem(run.id), ...over.surfaced } });
+    surfacedValues: { site: "site-1", page: "7", fields: FIELDS, snapshot: run.snapshot, ...over.surfaced } });
   const to = over.to === undefined ? "released" : over.to;
   if (to) await decisions.decide(decision.id, { from: "parked", to, actor: "person-1" } as never);
   return decision.id;
@@ -208,7 +223,8 @@ beforeAll(async () => {
     await admin.query(`INSERT INTO public."organization" (id, name, slug, "createdAt") VALUES ($1, $1, $1, now()) ON CONFLICT (id) DO NOTHING`, [org]);
   }
   await admin.query(`INSERT INTO ${S}."agent_templates" (id, name, package_name, source_nl, compiled_plan, input_schema, output_schema, approval_policy, org_id, publishing_steps)
-    VALUES ('tpl-3745-step', 'Example page agent', '@example/page-agent', '', '[]', '{}', '{}', '{}', $1, $2)`, [ORG, JSON.stringify(Object.keys(WRITING))]);
+    VALUES ('tpl-3745-step', 'Example page agent', '@example/page-agent', '', '[]', '{}', '{}', '{}', $1, $2)`,
+    [ORG, JSON.stringify(Object.keys(WRITING).map(key))]);
   serde = await import("../agent-run-serde");
   decisions = await import("../publish-decision-store");
   gates = await import("../artifact-review-gate-store");
@@ -269,7 +285,7 @@ describe.skipIf(!HAS_DB)("a tool that opens no such road", () => {
 });
 
 describe.skipIf(!HAS_DB)("a tool declared \"publishing\"", () => {
-  it("is served once under the release of its own step, with the arguments the host built from the released values", async () => {
+  it("serves the runtime id once under the step key with the arguments built from the released values", async () => {
     for (const [id, tool] of [["write_page", "example_page_write"], ["publish_page", "example_page_publish"]] as const) {
       h.calls.length = 0;
       const run = await seedRun();
@@ -278,55 +294,64 @@ describe.skipIf(!HAS_DB)("a tool declared \"publishing\"", () => {
       expect(first.status, id).toBe(200);
       expect(h.calls).toEqual([{ tool, input: REACHED }]);
       expect(await uses(run.id)).toEqual([{ gate_id: `publish_decision:${decision}`, step_id: id,
-        tool_identity: expect.objectContaining({ toolName: tool, decisionNodeId: id, passthroughStep: true }) }]);
+        tool_identity: expect.objectContaining({ toolName: tool, decisionNodeId: key(id), passthroughStep: true }) }]);
       const second = await call(run, { step: id, tool, decision });
       expect(second).toEqual({ status: 403, body: { error: expect.stringContaining("already used"), code: "action_person_decision_already_consumed" } });
       expect(h.calls).toHaveLength(1);
     }
   });
 
-  it("serves the extract value once for one shown item, and refuses two items or a rewritten one without using the release", async () => {
+  describe("a value from the extract that made the reviewed item", () => {
     const nodes = {
       start: NODES.start, read_page: NODES.read_page, write_page: NODES.write_page, end: NODES.end,
-      make: { id: "make", name: "make", component_type: "PluginExtractNode" },
+      make: { id: "make", name: "make", component_type: "PluginExtractNode", outputs: outputs("drafts", "fields") },
       file: step("file", "artifact_materialize", { content: "{{ drafts | tojson }}",
-        memberContentField: "body", memberTitleField: "title" }),
+        memberContentField: "body", memberTitleField: "title" }, { outputs: outputs("reviewTargets") }),
       review: { id: "review", name: "review", component_type: "InputMessageNode",
         metadata: { cinatra: { artifactReview: { targetsInput: "items" } } } },
     };
-    const flow = JSON.stringify({ ...JSON.parse(FLOW), nodes: Object.keys(nodes).map((id) => ({ $component_ref: id })),
-      $referenced_components: nodes, data_flow_connections: [
+    const flow = JSON.stringify({ ...JSON.parse(FLOW), nodes: Object.keys(nodes).map(ref),
+      $referenced_components: components(nodes), data_flow_connections: [
         edge("read_page", "site", "write_page", "site"), edge("read_page", "page", "write_page", "page"),
         edge("make", "drafts", "file", "drafts"), edge("file", "reviewTargets", "review", "items"),
         edge("file", "reviewTargets", "write_page", "snapshot"), edge("make", "fields", "write_page", "fields"),
       ] });
     const stepCall = { flow, step: "write_page", tool: "example_page_write" };
-    // A run whose review approved the item it made.
-    const reviewed = async () => {
+    it("serves the value once for the one item filed, approved and shown", async () => {
       const run = await seedRun(flow);
-      const made = await seedItem(run.id);
-      await admin.query(`UPDATE ${S}."artifact_review_gates" SET pinned_targets = $2 WHERE run_id = $1`, [run.id, JSON.stringify(made)]);
-      return { run, made };
-    };
-    const { run, made } = await reviewed();
-    const decision = await card(run, stepCall.step, { surfaced: { snapshot: made } });
-    expect((await call(run, { ...stepCall, decision })).status).toBe(200);
-    expect((await call(run, { ...stepCall, decision })).body.code).toBe("action_person_decision_already_consumed");
-    expect(h.calls).toEqual([{ tool: stepCall.tool, input: REACHED }]);
-    expect(await uses(run.id)).toHaveLength(1);
+      const decision = await card(run, stepCall.step);
+      expect((await call(run, { ...stepCall, decision })).status).toBe(200);
+      expect((await call(run, { ...stepCall, decision })).body.code).toBe("action_person_decision_already_consumed");
+      expect(h.calls).toEqual([{ tool: stepCall.tool, input: REACHED }]);
+      expect(await uses(run.id)).toHaveLength(1);
+    });
 
-    h.calls.length = 0;
-    const pair = await seedRun(flow);
-    const snapshot = [...await seedItem(pair.id), ...await seedItem(pair.id)];
-    const two = await card(pair, stepCall.step, { surfaced: { snapshot } });
-    await expectRefused(pair, await call(pair, { ...stepCall, decision: two }), "passthrough_step_argument_not_shown");
+    async function refused(run: Run, snapshot = run.snapshot) {
+      const decision = await card(run, stepCall.step, { surfaced: { snapshot } });
+      await expectRefused(run, await call(run, { ...stepCall, decision }), "passthrough_step_argument_not_shown");
+    }
 
-    // The card shows the rewritten item, and the flow still holds the values of the first one.
-    const rewritten = await reviewed();
-    const second = await seedItem(rewritten.run.id);
-    await approve(rewritten.run.id, second);
-    const later = await card(rewritten.run, stepCall.step, { surfaced: { snapshot: second } });
-    await expectRefused(rewritten.run, await call(rewritten.run, { ...stepCall, decision: later }), "passthrough_step_argument_not_shown");
+    it("refuses two items approved and shown", async () => {
+      await refused(await seedRun(flow, async (id) => [...await seedItem(id), ...await seedItem(id)]));
+    });
+
+    it("refuses a shown item the run made when the person approved another", async () => {
+      const run = await seedRun(flow);
+      await refused(run, await seedItem(run.id));
+    });
+
+    it("refuses a rewrite when both revisions were reviewed", async () => {
+      const run = await seedRun(flow);
+      // The card shows the rewritten item, and the flow still holds the values of the first one.
+      const [second] = await seedItem(run.id, run.snapshot[0]!);
+      await approve(run.id, second!);
+      await refused(run, [second!]);
+    });
+
+    it("refuses an approved item another run made", async () => {
+      const other = await seedRun(flow);
+      await refused(await seedRun(flow, async () => other.snapshot));
+    });
   });
 
   it("two calls at once under one release: one runs", async () => {
@@ -393,14 +418,19 @@ describe.skipIf(!HAS_DB)("a tool declared \"publishing\"", () => {
     for (const [id, over] of [
       // From a model step, and from a step that echoes its input.
       ["write_model", {}], ["write_echo", {}],
-      // No row of stored items, a row whose item the run did not make, and a text value with no row of its own.
+      // No row of stored items and a text value with no row of its own.
       ["write_page", { rows: ROWS.slice(0, 2) }],
-      ["write_page", { surfaced: { snapshot: [{ artifactId: "art-x", representationRevisionId: "rev-x" }] } }],
     ] as const) {
       const run = await seedRun();
       const decision = await card(run, id, over);
       await expectRefused(run, await call(run, { step: id, tool: "example_page_write", decision }), "passthrough_step_argument_not_shown");
     }
+    // A row whose item the run did not make.
+    const other = await seedRun();
+    const run = await seedRun(FLOW, async () => other.snapshot);
+    const decision = await card(run, "write_page");
+    await expectRefused(run, await call(run, { step: "write_page", tool: "example_page_write", decision }),
+      "passthrough_step_argument_not_shown");
   });
 
   it("refuses an argument written in a form the host cannot read, and a tool the host would have to fill", async () => {

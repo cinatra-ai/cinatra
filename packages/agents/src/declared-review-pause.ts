@@ -302,13 +302,20 @@ export async function cardItemsAdmittedByEarlierReviews(input: {
   }
 }
 
-/** True when every review of the attempt pins exactly this revision. After a rewrite the reviews name two revisions, and
- *  the values the paused flow still holds belong to the first one. */
-export async function onlyVersionReviewed(input: { runId: string; generation: number; target: string; executor?: unknown }):
-  Promise<boolean> {
+/** The single item approved in this attempt. After a rewrite the reviews name two revisions,
+ *  and the values the paused flow still holds belong to the first one. */
+export async function approvedItemOfAttempt(input: { runId: string; generation: number; executor?: unknown }):
+  Promise<ArtifactReviewTarget | null> {
   const reviews = attemptReviews(await reviewSeam().listReviews(input.runId, ...via(input.executor)), input.generation);
-  return reviews.length > 0 && reviews.every((g) => {
-    const read = normalizeReviewTargets(g.targets);
-    return read.ok && read.targets.every((t) => reviewTargetKey(t) === input.target);
-  });
+  if (!approvedSet(reviews)) return null;
+  let item: ArtifactReviewTarget | null = null;
+  for (const review of reviews) {
+    const read = normalizeReviewTargets(review.targets);
+    if (!read.ok) return null;
+    for (const target of read.targets) {
+      if (item && reviewTargetKey(item) !== reviewTargetKey(target)) return null;
+      item = target;
+    }
+  }
+  return item;
 }

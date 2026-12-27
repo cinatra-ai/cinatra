@@ -349,23 +349,24 @@ describe("POST /api/agents/passthrough — the list form of artifact_materialize
     });
     const url = "{{CINATRA_BASE_URL}}/api/agents/passthrough";
     const nodes = {
-      make: { id: "make", component_type: "PluginExtractNode" },
-      persist_draft: { id: "persist_draft", component_type: "ApiNode", url,
+      make: { id: "step-make", component_type: "PluginExtractNode", outputs: [{ title: "draft" }, { title: "text" }] },
+      file: { id: "persist_draft", component_type: "ApiNode", url, outputs: [{ title: output }],
         data: { ...body, input: { ...(body.input as object), content: "{{ draft | tojson }}" } } },
-      review: { id: "review", component_type: "InputMessageNode",
+      review: { id: "step-review", component_type: "InputMessageNode",
         metadata: { cinatra: { artifactReview: { targetsInput: "items" } } } },
-      write: { id: "write", component_type: "ApiNode", url, data: { tool: "write", input: { text: "{{ text }}" } } },
+      write: { id: "step-write", component_type: "ApiNode", url, metadata: { cinatra: { publishes: true } },
+        data: { tool: "write", input: { text: "{{ text }}" } } },
     };
     const source = JSON.stringify({ component_type: "Flow", nodes: Object.keys(nodes).map(ref),
       $referenced_components: nodes, data_flow_connections: [
-        edge("make", "draft", "persist_draft", "draft"),
-        edge("persist_draft", output!, "review", "items"),
+        edge("make", "draft", "file", "draft"),
+        edge("file", output!, "review", "items"),
         edge("make", "text", "write", "text"),
       ] });
     const sent = { text: ITEMS[0]!.text };
-    const publish = () => reviewedStepArguments({ source, stepId: "write", toolName: "write", sent,
+    const publish = () => reviewedStepArguments({ source, stepId: "step-write", toolName: "write", sent,
       declared: [{ kind: "artifacts", input: "items", label: "Items" }],
-      surfaced: { ...sent, items: targets }, itemsShown: targets.length > 0, oneItemShown: targets.length === 1 });
+      surfaced: { ...sent, items: targets }, itemsShown: targets.length > 0, approvedItemShown: targets.length === 1 });
     if (count === 1) expect(publish()).toEqual(sent);
     else expect(publish).toThrow("passthrough_step_argument_not_shown");
   });

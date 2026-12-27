@@ -72,8 +72,9 @@ import {
   agentRuns,
   artifactReviewActionConsumptions,
 } from "./schema";
-import { CURRENT_ATTEMPT, decodeStoredPublishDecision, publishDecisionItemsShown, publishRowItemsShown, type PublishDecisionRow } from "./publish-decision-store";
-import { cardItemsAdmittedByEarlierReviews, onlyVersionReviewed } from "./declared-review-pause";
+import { CURRENT_ATTEMPT, decodeStoredPublishDecision, publishDecisionItemsShown, publishRowItemsShown,
+  readRevisionsMadeByRun, type PublishDecisionRow } from "./publish-decision-store";
+import { approvedItemOfAttempt, cardItemsAdmittedByEarlierReviews } from "./declared-review-pause";
 import { isDeepStrictEqual } from "node:util";
 import { ARTIFACT_MATERIALIZE_TOOL, isHostPassthroughUrl, readArtifactReviewTargetsInput } from "./artifact-binding";
 import { findOptionalDeclarationOnPath, findPublishingAncestor, forEachRunStep } from "./validate-oas-runtime-invariants";
@@ -212,11 +213,20 @@ function rowsReleasingSubject(decision: PublishDecisionRow, subject: RunActionSu
   return inputs;
 }
 
+/** The name the flow's edges and the decision use for a publishing step: its key in the root components. The call names
+ *  the step by its runtime id. Null when the step is not itself the one top-level publishing node. */
+function publishingStepKey(document: unknown, stepId: string,
+  ancestor = findPublishingAncestor(document, stepId)): string | null {
+  if (ancestor.kind !== "resolved" || !isRecord(document) || !isRecord(document.$referenced_components)) return null;
+  const node = ownValue(document.$referenced_components, ancestor.nodeId);
+  return isRecord(node) && node.id === stepId ? ancestor.nodeId : null;
+}
+
 /** The top-level publishing node of the bound graph whose decision covers the step; refused when there is none, more
  *  than one, or it declares no publication, and when the step declares `metadata.cinatra.optional` or sits inside a node
  *  that does (cinatra#6415: a step that acts outward is never one a run may carry on past when it fails; the compile
  *  refuses such a flow, and this is the call's own refusal of a bound graph that still holds one). */
-function readDecisionNode(source: string, stepId: string): string {
+function readDecisionNode(source: string, stepId: string, passthroughStep?: boolean): string {
   let document: unknown;
   try { document = JSON.parse(source); } catch { return refuse("action_decision_node_unresolved"); }
   const ancestor = findPublishingAncestor(document, stepId);
@@ -224,6 +234,9 @@ function readDecisionNode(source: string, stepId: string): string {
   if (ancestor.kind === "not_publishing") return refuse("action_decision_node_not_publishing");
   if (ancestor.kind !== "resolved" || !fieldValid(ancestor.nodeId)) return refuse("action_decision_node_unresolved");
   if (findOptionalDeclarationOnPath(document, stepId).kind === "declared") return refuse("action_decision_node_not_publishing");
+  if (passthroughStep === true && publishingStepKey(document, stepId, ancestor) === null) {
+    return refuse("passthrough_step_not_publishing");
+  }
   return ancestor.nodeId;
 }
 
@@ -265,8 +278,7 @@ async function readCallDecision(tx: RunActionPolicyTx, input: { orgId: string; r
     executedSourceSha256: p.executedSourceSha256, stepId: p.stepId, toolName });
   if (input.passthroughStep === true) assertPassthroughStepTool(policy.source, p.stepId, toolName);
   else if (reading.kind !== "declared") refuse("action_decision_step_undeclared");
-  const decisionNodeId = readDecisionNode(policy.source, p.stepId);
-  if (input.passthroughStep === true && decisionNodeId !== p.stepId) refuse("passthrough_step_not_publishing");
+  const decisionNodeId = readDecisionNode(policy.source, p.stepId, input.passthroughStep);
 
   // Every decision of exactly that node in the run's current attempt, newest first as the database orders them: the
   // store's own current-attempt predicate (a row with no generation, written by an older node, is current until a
@@ -644,12 +656,12 @@ export function assertPassthroughStepTool(source: string, stepId: string, toolNa
 
 /** True when every data edge into this input of the top-level step comes from a step that calls the host's passthrough
  *  route and does not echo its own input. */
-function comesFromCodeSteps(flow: Json, stepId: string, input: string): boolean {
+function comesFromCodeSteps(flow: Json, stepKey: string, input: string): boolean {
   const refs = isRecord(flow.$referenced_components) ? flow.$referenced_components : {};
   const edges = Array.isArray(flow.data_flow_connections) ? flow.data_flow_connections : [];
   // An edge this cannot read could be one into the input, so it counts against it.
   const into = edges.filter((e) => !isRecord(e) || refOf(e.destination_node) === null ||
-    (refOf(e.destination_node) === stepId && e.destination_input === input));
+    (refOf(e.destination_node) === stepKey && e.destination_input === input));
   return into.length > 0 && into.every((e) => {
     const from = isRecord(e) ? refOf(e.source_node) : null;
     const node = from === null ? undefined : ownValue(refs, from);
@@ -668,18 +680,22 @@ function inputSource(flow: Json, step: string, input: string, output?: string): 
     const from = refOf(edge.source_node);
     if (!to || !from || typeof edge.destination_input !== "string" || !edge.destination_input) return null;
     if (to !== step || edge.destination_input !== input) continue;
-    if (typeof edge.source_output !== "string" || !edge.source_output) return null;
+    if (typeof edge.source_output !== "string" || !edge.source_output.trim()) return null;
+    const refs = flow.$referenced_components;
+    const node = isRecord(refs) ? ownValue(refs, from) : undefined;
+    if (!isRecord(node) || !Array.isArray(node.outputs) ||
+        node.outputs.filter((entry) => isRecord(entry) && entry.title === edge.source_output).length !== 1) return null;
     if ((source !== null && source !== from) || (output !== undefined && edge.source_output !== output)) return null;
     source = from;
   }
   return source;
 }
 
-function comesFromReviewedExtract(flow: Json, stepId: string, input: string): boolean {
+function comesFromReviewedExtract(flow: Json, stepKey: string, input: string): boolean {
   const refs = flow.$referenced_components;
   if (!isRecord(refs) || !Array.isArray(flow.nodes)) return false;
   // Edges name registry keys. A nested flow can have its own entry under the same key.
-  const source = inputSource(flow, stepId, input);
+  const source = inputSource(flow, stepKey, input);
   if (!source) return false;
   const extract = ownValue(refs, source);
   if (!isRecord(extract) || extract.component_type !== "PluginExtractNode" || extract.llm_config != null) return false;
@@ -771,23 +787,26 @@ function reviewedValue(written: unknown, sent: unknown, take: (name: string) => 
 /**
  * The arguments of a publishing call, built by the host from the bound flow's written step and the released decision's
  * frozen values (see the module note). `itemsShown`: the card shows every stored item it releases, at least one.
- * `oneItemShown`: it shows them all, they are one artifact revision, and no other was reviewed in this attempt. Left
- * out, no value of an extract step is served.
+ * `approvedItemShown`: the card shows only the revision this run made and the person approved in this attempt.
+ * Without it, no value of an extract step is served.
  * Refuses with `passthrough_step_argument_unreadable` (a form this cannot read), `passthrough_step_argument_not_released`
  * (an argument differs, is missing, is extra, or the card froze no value for it) or `passthrough_step_argument_not_shown`.
  */
 export function reviewedStepArguments(input: { source: string; stepId: string; toolName: string; sent: unknown;
-  declared: readonly PublishRowDeclaration[]; surfaced: Record<string, unknown>; itemsShown: boolean; oneItemShown?: boolean }): Json {
-  const { stepId, declared, surfaced, itemsShown, oneItemShown } = input;
+  declared: readonly PublishRowDeclaration[]; surfaced: Record<string, unknown>;
+  itemsShown: boolean; approvedItemShown?: boolean }): Json {
+  const { stepId, declared, surfaced, itemsShown, approvedItemShown } = input;
   const { flow, data } = assertPassthroughStepTool(input.source, stepId, input.toolName);
+  const key = publishingStepKey(flow, stepId);
+  if (key === null) return refuse("passthrough_step_not_publishing");
   if (!isRecord(data.input)) return refuse("passthrough_step_argument_unreadable");
   return reviewedValue(data.input, input.sent, (name) => {
     const value = ownValue(surfaced, name);
     if (value === undefined) return refuse("passthrough_step_argument_not_released");
     const drawn = declared.some((row) => row.input === name && publishRowKind(row) === "text") &&
       (drawnPublishText(value) ?? "").trim() !== "";
-    if (!drawn && !(itemsShown && comesFromCodeSteps(flow, stepId, name)) &&
-        !(oneItemShown === true && comesFromReviewedExtract(flow, stepId, name))) {
+    if (!drawn && !(itemsShown && comesFromCodeSteps(flow, key, name)) &&
+        !(approvedItemShown === true && comesFromReviewedExtract(flow, key, name))) {
       refuse("passthrough_step_argument_not_shown");
     }
     return value;
@@ -829,11 +848,14 @@ export async function readReviewedStepArguments(input: { orgId: string; runId: s
           for (const target of list.targets) targets.add(reviewTargetKey(target));
         }
       }
-      const [only] = targets;
-      const oneItemShown = targets.size === 1 && !!only &&
-        await onlyVersionReviewed({ runId, generation: runGeneration, target: only, executor: tx });
+      const approved = targets.size === 1
+        ? await approvedItemOfAttempt({ runId, generation: runGeneration, executor: tx }) : null;
+      // comesFromReviewedExtract proves the only review takes items from the only filing step,
+      // so the revision this run made and approved there came from that step.
+      const approvedItemShown = approved !== null && targets.has(reviewTargetKey(approved)) &&
+        await readRevisionsMadeByRun({ orgId, runId, targets: [approved], executor: tx });
       return reviewedStepArguments({ source, stepId: proof.stepId, toolName, sent, declared, surfaced,
-        itemsShown: targets.size > 0, oneItemShown });
+        itemsShown: targets.size > 0, approvedItemShown });
     });
   } catch (err) {
     if (err instanceof RunStepToolPolicyRefusal) throw err;
