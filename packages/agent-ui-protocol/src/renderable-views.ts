@@ -1,7 +1,7 @@
 // ---------------------------------------------------------------------------
 // Renderable-view extension points (cinatra#1217, epic #1216 S1).
 //
-// Assistant-specific views (the CMS change-diff, artifact previews, …) are
+// Assistant-specific views (artifact previews, change history, …) are
 // carried as typed `DATA_PART` payloads on the one wire, discriminated by a
 // namespaced `viewType`. This module is the SEAM S4 fills: a later stage
 // registers a concrete view payload type by DECLARATION-MERGING into
@@ -10,26 +10,22 @@
 // renderer, S3/S4) a component keyed by the same `viewType`; neither touches
 // this contract module.
 //
-// Example — how S4 registers the change-diff (the frozen `changes` frame's
-// successor) without a contract fork:
+// Example — how S4 registers the change history without a contract fork:
 //
-//   // (in S4, e.g. packages/chat/src/renderable-views/content-change-proposal.ts)
+//   // (in S4, e.g. packages/agent-ui-protocol/src/renderable-views/change-history.ts)
 //   import type { RenderableViewBase } from "@cinatra-ai/agent-ui-protocol";
-//   export type ContentChangeProposalView = RenderableViewBase & {
-//     viewType: "content_change_proposal";
-//     fields: Array<{ field: string; before: string; after: string }>;
-//     nodeId?: string;
-//     postId?: string;
-//     rich: boolean;
+//   export type ChangeHistoryView = RenderableViewBase & {
+//     viewType: "change_history";
+//     entries: Array<{ runId: string; label: string; undoable: boolean }>;
 //   };
 //   declare module "@cinatra-ai/agent-ui-protocol" {
 //     interface RenderableViewRegistry {
-//       content_change_proposal: ContentChangeProposalView;
+//       change_history: ChangeHistoryView;
 //     }
 //   }
 //
-// After that augmentation `isRenderableViewOfType(data, "content_change_proposal")`
-// narrows `data` to `ContentChangeProposalView` at every call site.
+// After that augmentation `isRenderableViewOfType(data, "change_history")`
+// narrows `data` to `ChangeHistoryView` at every call site.
 //
 // Tier-neutral: types + pure guards only. No server-only constraint.
 // ---------------------------------------------------------------------------
@@ -43,7 +39,7 @@ import type { DataPartEvent } from "./events";
  */
 export type RenderableViewBase = {
   /**
-   * Namespaced view discriminator, e.g. `"content_change_proposal"`. The key of
+   * Namespaced view discriminator, e.g. `"change_history"`. The key of
    * the corresponding `RenderableViewRegistry` entry MUST equal this literal.
    */
   viewType: string;

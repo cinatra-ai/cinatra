@@ -4,8 +4,9 @@
  *
  * The runtime server plans every registration once, and its call-time wrapper
  * hands the boundary `declaresOutward` from that planned entry. On an agent
- * run's frame the boundary then holds a declared tool exactly as it holds a
- * tool of its name list, and the tool's handler is not invoked.
+ * run's frame the boundary then holds the declared tool, and the tool's handler
+ * is not invoked. The registration alone decides, for a tool of the host as for
+ * any other (cinatra#6473).
  *
  * These cases drive the real `createMcpRuntimeServer` choke point, the real
  * capability plan and the real `enforceMcpBoundary`. Only the audit writer,
@@ -26,7 +27,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ExtensionMcpToolConfig } from "@cinatra-ai/sdk-extensions/mcp-contract";
 import * as auditModule from "@/lib/authz/audit";
 import * as augmentModule from "@/lib/authz/inventory-augment";
-import { OUTWARD_EFFECT_TOOL_NAMES } from "@/lib/authz/mcp-boundary";
 import * as extensionRegistryModule from "@/lib/extension-mcp-registry";
 import { createMcpRuntimeServer } from "../../../packages/mcp-server/src/runtime-server";
 import {
@@ -41,7 +41,7 @@ import {
 
 const REASON = "outward_effect_requires_recorded_decision";
 
-// An invented tool name outside the rule's name list.
+// An invented tool name.
 const TOOL = "example_outward_tool";
 
 const FIXTURE_CLASSIFICATION = { resourceType: "agent_run", action: "execute", status: "enforced" } as const;
@@ -170,35 +170,40 @@ describe("the runtime server hands the boundary the outward declaration of the p
     expect(built.handled).toEqual([TOOL]);
   });
 
-  // red-first-pin: holds a tool the host names itself on a run's frame although its registration states that it does not act outward
-  it("holds a tool the host names itself on a run's frame although its registration states that it does not act outward", async () => {
-    const hostNamed = "agent_source_publish";
-    expect(OUTWARD_EFFECT_TOOL_NAMES.has(hostNamed)).toBe(true);
-    const handled: string[] = [];
-    const config = { title: hostNamed, description: hostNamed, outward: "none" } satisfies ExtensionMcpToolConfig;
-    const runtime = await createMcpRuntimeServer({
-      name: "outward-statement-host-named-test",
-      version: "0.0.0",
-      registerCapabilities: (toolServer) => {
-        (toolServer.registerTool as unknown as (n: string, c: unknown, h: () => unknown) => unknown)(
-          hostNamed,
-          config,
-          async () => {
-            handled.push(hostNamed);
-            return { content: [{ type: "text", text: "served" }] };
-          },
-        );
-      },
-    });
-    const entry = (
-      runtime as unknown as {
-        _registeredTools: Record<string, { handler: (...a: unknown[]) => unknown }>;
-      }
-    )._registeredTools[hostNamed];
-    const result = (await mcpRequestContextStorage.run(runMemberFrame(), () => entry.handler({}, {}))) as ToolResult;
-    expect(result.isError).toBe(true);
-    expect(result.content?.[0]?.text).toContain(REASON);
-    expect(handled).toEqual([]);
+  // red-first-expect: to be 'served'
+  it("decides a tool of the host by what its registration states, not by its name", async () => {
+    const hostTool = "agent_source_publish";
+    const build = async (config: ExtensionMcpToolConfig) => {
+      const handled: string[] = [];
+      const runtime = await createMcpRuntimeServer({
+        name: "outward-statement-host-tool-test",
+        version: "0.0.0",
+        registerCapabilities: (toolServer) => {
+          (toolServer.registerTool as unknown as (n: string, c: unknown, h: () => unknown) => unknown)(
+            hostTool,
+            config,
+            async () => {
+              handled.push(hostTool);
+              return { content: [{ type: "text", text: "served" }] };
+            },
+          );
+        },
+      });
+      const entry = (
+        runtime as unknown as {
+          _registeredTools: Record<string, { handler: (...a: unknown[]) => unknown }>;
+        }
+      )._registeredTools[hostTool];
+      const result = (await mcpRequestContextStorage.run(runMemberFrame(), () => entry.handler({}, {}))) as ToolResult;
+      return { result, handled };
+    };
+    const states = await build({ title: hostTool, description: hostTool, outward: {} });
+    expect(states.result.isError).toBe(true);
+    expect(states.result.content?.[0]?.text).toContain(REASON);
+    expect(states.handled).toEqual([]);
+    const statesNot = await build({ title: hostTool, description: hostTool, outward: "none" });
+    expect(statesNot.result.content?.[0]?.text).toBe("served");
+    expect(statesNot.handled).toEqual([hostTool]);
   });
 
   it("answers a tool whose registration declares a value the host cannot read with the named reason on a run's frame", async () => {

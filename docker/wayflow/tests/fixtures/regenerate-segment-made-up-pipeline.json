@@ -1,0 +1,118 @@
+{
+  "agentspec_version": "26.1.0",
+  "component_type": "Flow",
+  "id": "made-up-segment-pipeline",
+  "name": "Made-up segment pipeline",
+  "description": "A made-up pipeline for the segment tests: an idea is taken, a draft is written and filed, then a picture of it is made and filed. No pack ships it.",
+  "metadata": {"madeUpFlow": true},
+  "inputs": [{"title": "tone", "type": "string", "default": ""}, {"title": "note", "type": "string", "default": ""}, {"title": "prompt", "type": "string", "default": ""}, {"title": "cinatra_run_id", "type": "string", "default": ""}],
+  "outputs": [{"title": "artifactId", "type": "string", "default": ""}],
+  "start_node": {"$component_ref": "start"},
+  "nodes": [{"$component_ref": "start"}, {"$component_ref": "reserve_idea"}, {"$component_ref": "draft_flow"}, {"$component_ref": "write_draft"}, {"$component_ref": "image_flow"}, {"$component_ref": "file_image"}, {"$component_ref": "end"}],
+  "control_flow_connections": [
+    {"component_type": "ControlFlowEdge", "id": "start->reserve_idea", "name": "start->reserve_idea", "from_node": {"$component_ref": "start"}, "from_branch": null, "to_node": {"$component_ref": "reserve_idea"}},
+    {"component_type": "ControlFlowEdge", "id": "reserve_idea->draft_flow", "name": "reserve_idea->draft_flow", "from_node": {"$component_ref": "reserve_idea"}, "from_branch": null, "to_node": {"$component_ref": "draft_flow"}},
+    {"component_type": "ControlFlowEdge", "id": "draft_flow->write_draft", "name": "draft_flow->write_draft", "from_node": {"$component_ref": "draft_flow"}, "from_branch": null, "to_node": {"$component_ref": "write_draft"}},
+    {"component_type": "ControlFlowEdge", "id": "write_draft->image_flow", "name": "write_draft->image_flow", "from_node": {"$component_ref": "write_draft"}, "from_branch": null, "to_node": {"$component_ref": "image_flow"}},
+    {"component_type": "ControlFlowEdge", "id": "image_flow->file_image", "name": "image_flow->file_image", "from_node": {"$component_ref": "image_flow"}, "from_branch": null, "to_node": {"$component_ref": "file_image"}},
+    {"component_type": "ControlFlowEdge", "id": "file_image->end", "name": "file_image->end", "from_node": {"$component_ref": "file_image"}, "from_branch": null, "to_node": {"$component_ref": "end"}}
+  ],
+  "data_flow_connections": [
+    {"component_type": "DataFlowEdge", "id": "cinatra_run_id:start->reserve_idea.cinatra_run_id", "name": "cinatra_run_id:start->reserve_idea.cinatra_run_id", "source_node": {"$component_ref": "start"}, "source_output": "cinatra_run_id", "destination_node": {"$component_ref": "reserve_idea"}, "destination_input": "cinatra_run_id"},
+    {"component_type": "DataFlowEdge", "id": "idea:reserve_idea->draft_flow.idea", "name": "idea:reserve_idea->draft_flow.idea", "source_node": {"$component_ref": "reserve_idea"}, "source_output": "idea", "destination_node": {"$component_ref": "draft_flow"}, "destination_input": "idea"},
+    {"component_type": "DataFlowEdge", "id": "tone:start->draft_flow.tone", "name": "tone:start->draft_flow.tone", "source_node": {"$component_ref": "start"}, "source_output": "tone", "destination_node": {"$component_ref": "draft_flow"}, "destination_input": "tone"},
+    {"component_type": "DataFlowEdge", "id": "note:start->draft_flow.note", "name": "note:start->draft_flow.note", "source_node": {"$component_ref": "start"}, "source_output": "note", "destination_node": {"$component_ref": "draft_flow"}, "destination_input": "note"},
+    {"component_type": "DataFlowEdge", "id": "cinatra_run_id:start->draft_flow.cinatra_run_id", "name": "cinatra_run_id:start->draft_flow.cinatra_run_id", "source_node": {"$component_ref": "start"}, "source_output": "cinatra_run_id", "destination_node": {"$component_ref": "draft_flow"}, "destination_input": "cinatra_run_id"},
+    {"component_type": "DataFlowEdge", "id": "title:draft_flow->write_draft.title", "name": "title:draft_flow->write_draft.title", "source_node": {"$component_ref": "draft_flow"}, "source_output": "title", "destination_node": {"$component_ref": "write_draft"}, "destination_input": "title"},
+    {"component_type": "DataFlowEdge", "id": "content:draft_flow->write_draft.content", "name": "content:draft_flow->write_draft.content", "source_node": {"$component_ref": "draft_flow"}, "source_output": "content", "destination_node": {"$component_ref": "write_draft"}, "destination_input": "content"},
+    {"component_type": "DataFlowEdge", "id": "cinatra_run_id:start->write_draft.cinatra_run_id", "name": "cinatra_run_id:start->write_draft.cinatra_run_id", "source_node": {"$component_ref": "start"}, "source_output": "cinatra_run_id", "destination_node": {"$component_ref": "write_draft"}, "destination_input": "cinatra_run_id"},
+    {"component_type": "DataFlowEdge", "id": "content:draft_flow->image_flow.post", "name": "content:draft_flow->image_flow.post", "source_node": {"$component_ref": "draft_flow"}, "source_output": "content", "destination_node": {"$component_ref": "image_flow"}, "destination_input": "post"},
+    {"component_type": "DataFlowEdge", "id": "prompt:start->image_flow.prompt", "name": "prompt:start->image_flow.prompt", "source_node": {"$component_ref": "start"}, "source_output": "prompt", "destination_node": {"$component_ref": "image_flow"}, "destination_input": "prompt"},
+    {"component_type": "DataFlowEdge", "id": "cinatra_run_id:start->image_flow.cinatra_run_id", "name": "cinatra_run_id:start->image_flow.cinatra_run_id", "source_node": {"$component_ref": "start"}, "source_output": "cinatra_run_id", "destination_node": {"$component_ref": "image_flow"}, "destination_input": "cinatra_run_id"},
+    {"component_type": "DataFlowEdge", "id": "title:draft_flow->file_image.title", "name": "title:draft_flow->file_image.title", "source_node": {"$component_ref": "draft_flow"}, "source_output": "title", "destination_node": {"$component_ref": "file_image"}, "destination_input": "title"},
+    {"component_type": "DataFlowEdge", "id": "image:image_flow->file_image.image", "name": "image:image_flow->file_image.image", "source_node": {"$component_ref": "image_flow"}, "source_output": "image", "destination_node": {"$component_ref": "file_image"}, "destination_input": "image"},
+    {"component_type": "DataFlowEdge", "id": "artifactId:write_draft->file_image.postArtifactId", "name": "artifactId:write_draft->file_image.postArtifactId", "source_node": {"$component_ref": "write_draft"}, "source_output": "artifactId", "destination_node": {"$component_ref": "file_image"}, "destination_input": "postArtifactId"},
+    {"component_type": "DataFlowEdge", "id": "cinatra_run_id:start->file_image.cinatra_run_id", "name": "cinatra_run_id:start->file_image.cinatra_run_id", "source_node": {"$component_ref": "start"}, "source_output": "cinatra_run_id", "destination_node": {"$component_ref": "file_image"}, "destination_input": "cinatra_run_id"},
+    {"component_type": "DataFlowEdge", "id": "artifactId:file_image->end.artifactId", "name": "artifactId:file_image->end.artifactId", "source_node": {"$component_ref": "file_image"}, "source_output": "artifactId", "destination_node": {"$component_ref": "end"}, "destination_input": "artifactId"}
+  ],
+  "$referenced_components": {
+    "start": {
+      "component_type": "StartNode",
+      "id": "start",
+      "name": "Inputs",
+      "inputs": [{"title": "tone", "type": "string", "default": ""}, {"title": "note", "type": "string", "default": ""}, {"title": "prompt", "type": "string", "default": ""}, {"title": "cinatra_run_id", "type": "string", "default": ""}]
+    },
+    "reserve_idea": {
+      "component_type": "ApiNode",
+      "id": "reserve_idea",
+      "name": "Take one idea",
+      "url": "{{CINATRA_BASE_URL}}/api/agents/passthrough",
+      "http_method": "POST",
+      "data": {"tool": "made_up_reserve", "input": {}, "agent_run_id": "{{ cinatra_run_id }}"},
+      "inputs": [{"title": "cinatra_run_id", "type": "string", "default": ""}],
+      "outputs": [{"title": "idea", "type": "string"}]
+    },
+    "draft_flow": {
+      "component_type": "FlowNode",
+      "id": "draft_flow",
+      "name": "Draft",
+      "subflow": {"$component_ref": "draft-maker-subflow"}
+    },
+    "write_draft": {
+      "component_type": "ApiNode",
+      "id": "write_draft",
+      "name": "File the draft",
+      "url": "{{CINATRA_BASE_URL}}/api/agents/passthrough",
+      "http_method": "POST",
+      "data": {"tool": "made_up_file_text", "input": {"title": "{{ title }}", "content": "{{ content }}"}, "agent_run_id": "{{ cinatra_run_id }}"},
+      "inputs": [{"title": "title", "type": "string", "default": ""}, {"title": "content", "type": "string", "default": ""}, {"title": "cinatra_run_id", "type": "string", "default": ""}],
+      "outputs": [{"title": "artifactId", "type": "string"}, {"title": "representationRevisionId", "type": "string"}]
+    },
+    "image_flow": {
+      "component_type": "FlowNode",
+      "id": "image_flow",
+      "name": "Picture",
+      "subflow": {"$component_ref": "picture-maker-subflow"}
+    },
+    "file_image": {
+      "component_type": "ApiNode",
+      "id": "file_image",
+      "name": "File the picture",
+      "url": "{{CINATRA_BASE_URL}}/api/agents/passthrough",
+      "http_method": "POST",
+      "data": {"tool": "made_up_file_picture", "input": {"title": "{{ title }}", "image": "{{ image }}", "postArtifactId": "{{ postArtifactId }}"}, "agent_run_id": "{{ cinatra_run_id }}"},
+      "inputs": [{"title": "title", "type": "string", "default": ""}, {"title": "image", "type": "object", "json_schema": {"type": "object", "properties": {"placement": {"type": "string"}, "prompt": {"type": "string"}}, "required": ["placement", "prompt"]}}, {"title": "postArtifactId", "type": "string", "default": ""}, {"title": "cinatra_run_id", "type": "string", "default": ""}],
+      "outputs": [{"title": "artifactId", "type": "string"}, {"title": "representationRevisionId", "type": "string"}]
+    },
+    "end": {
+      "component_type": "EndNode",
+      "id": "end",
+      "name": "End",
+      "outputs": [{"title": "artifactId", "type": "string", "default": ""}]
+    },
+    "draft-maker-subflow": {
+      "component_type": "Flow",
+      "id": "draft-maker-subflow",
+      "name": "Draft maker",
+      "inputs": [{"title": "idea", "type": "string", "default": ""}, {"title": "tone", "type": "string", "default": ""}, {"title": "note", "type": "string", "default": ""}, {"title": "cinatra_run_id", "type": "string", "default": ""}],
+      "outputs": [{"title": "title", "type": "string"}, {"title": "content", "type": "string"}],
+      "start_node": {"$component_ref": "draft-maker-subflow__start"},
+      "nodes": [{"$component_ref": "draft-maker-subflow__start"}, {"$component_ref": "draft-maker-subflow__end"}],
+      "control_flow_connections": [{"component_type": "ControlFlowEdge", "id": "draft-maker-subflow__start->draft-maker-subflow__end", "name": "draft-maker-subflow__start->draft-maker-subflow__end", "from_node": {"$component_ref": "draft-maker-subflow__start"}, "from_branch": null, "to_node": {"$component_ref": "draft-maker-subflow__end"}}],
+      "data_flow_connections": [],
+      "$referenced_components": {"draft-maker-subflow__start": {"component_type": "StartNode", "id": "draft-maker-subflow__start", "name": "draft-maker-subflow__start", "inputs": [{"title": "idea", "type": "string", "default": ""}, {"title": "tone", "type": "string", "default": ""}, {"title": "note", "type": "string", "default": ""}, {"title": "cinatra_run_id", "type": "string", "default": ""}]}, "draft-maker-subflow__end": {"component_type": "EndNode", "id": "draft-maker-subflow__end", "name": "draft-maker-subflow__end", "outputs": [{"title": "title", "type": "string"}, {"title": "content", "type": "string"}]}}
+    },
+    "picture-maker-subflow": {
+      "component_type": "Flow",
+      "id": "picture-maker-subflow",
+      "name": "Picture maker",
+      "inputs": [{"title": "post", "type": "string", "default": ""}, {"title": "placement", "type": "string", "default": "featured"}, {"title": "prompt", "type": "string", "default": ""}, {"title": "cinatra_run_id", "type": "string", "default": ""}],
+      "outputs": [{"title": "image", "type": "object", "json_schema": {"type": "object", "properties": {"placement": {"type": "string"}, "prompt": {"type": "string"}}, "required": ["placement", "prompt"]}}],
+      "start_node": {"$component_ref": "picture-maker-subflow__start"},
+      "nodes": [{"$component_ref": "picture-maker-subflow__start"}, {"$component_ref": "picture-maker-subflow__end"}],
+      "control_flow_connections": [{"component_type": "ControlFlowEdge", "id": "picture-maker-subflow__start->picture-maker-subflow__end", "name": "picture-maker-subflow__start->picture-maker-subflow__end", "from_node": {"$component_ref": "picture-maker-subflow__start"}, "from_branch": null, "to_node": {"$component_ref": "picture-maker-subflow__end"}}],
+      "data_flow_connections": [],
+      "$referenced_components": {"picture-maker-subflow__start": {"component_type": "StartNode", "id": "picture-maker-subflow__start", "name": "picture-maker-subflow__start", "inputs": [{"title": "post", "type": "string", "default": ""}, {"title": "placement", "type": "string", "default": "featured"}, {"title": "prompt", "type": "string", "default": ""}, {"title": "cinatra_run_id", "type": "string", "default": ""}]}, "picture-maker-subflow__end": {"component_type": "EndNode", "id": "picture-maker-subflow__end", "name": "picture-maker-subflow__end", "outputs": [{"title": "image", "type": "object", "json_schema": {"type": "object", "properties": {"placement": {"type": "string"}, "prompt": {"type": "string"}}, "required": ["placement", "prompt"]}}]}}
+    }
+  }
+}

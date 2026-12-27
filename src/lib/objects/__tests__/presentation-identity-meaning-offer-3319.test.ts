@@ -43,7 +43,7 @@ import {
 const ORG = "org-1";
 const BASE = "@cinatra-ai/markdown-artifact:artifact";
 const IDEA = "@cinatra-ai/blog-idea-artifact";
-const POST = "@cinatra-ai/blog-post-artifact";
+const POST = "@example/field-note-artifact";
 
 type Row = Record<string, unknown>;
 

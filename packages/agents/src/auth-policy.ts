@@ -30,8 +30,9 @@ import {
   readProjectGrantsForUser,
   type ProjectGrant,
 } from "@/lib/better-auth-db";
-import { getAuthSession, isPlatformAdmin, resolveOrgRoleForUser } from "@/lib/auth-session";
+import { isPlatformAdmin, resolveOrgRoleForUser } from "@/lib/auth-session";
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
+import { resolveCallerPlatformRole } from "./frame-role-hints";
 // OBO scope-ceiling helpers (pure zero-dep subpath — never the heavy facade).
 //  - `resourceWithinCeiling` + `CeilingResource`: facet form used by the skills
 //    gate (`requireResourceAccess`, #1052) AND the agent-template rows
@@ -573,22 +574,9 @@ export async function actorContextFromMcpRequest(
     });
   }
 
-  // Populate platformRole from the Better Auth session so admin users are
-  // not silently denied on the MCP path. Without this, the kernel's
-  // `platform_admin` check inside requireResourceAccess always evaluates
-  // false because actor.platformRole was never set.
-  // Use the same comma-split pattern as resolveIsPlatformAdminFromSession()
-  // in packages/agent-builder/src/mcp/handlers.ts.
-  let platformRole: "platform_admin" | "member" | undefined;
-  try {
-    const session = await getAuthSession();
-    if (session) {
-      platformRole = isPlatformAdmin(session) ? "platform_admin" : "member";
-    }
-  } catch {
-    // Session lookup failure: leave platformRole undefined.
-    // The kernel will still deny system-level resources without admin role.
-  }
+  // The caller's own platform role: without it the kernel's `platform_admin`
+  // check inside requireResourceAccess never passes for an administrator.
+  const platformRole = await resolveCallerPlatformRole(actor);
 
   // Use the orgRole carried natively on the MCP request context (resolved
   // once at transport context-build time) instead of re-resolving the
@@ -1574,7 +1562,9 @@ export type AgentTemplateScopeDenyReason =
   /** project scope, actor holds no grant on the owning project. */
   | "not_project_member"
   /** organization scope, actor is not a member of the owning org. */
-  | "not_org_member";
+  | "not_org_member"
+  /** The access a person set on the agent does not name the actor (./agent-start-access). */
+  | "not_in_access_setting";
 
 /** How an allowed decision was reached (audit/diagnostic detail). */
 export type AgentTemplateScopeGrant =
@@ -1624,6 +1614,9 @@ export type AgentTemplateScopeDecision =
 export const AGENT_TEMPLATE_SCOPE_START_REFUSAL =
   "You can't start this agent. Nothing was started.";
 
+/** What a person without a membership in the organization reads when a start is refused. */
+export const AGENT_START_NO_AUTHORITY = "no run-creation authority for this organization";
+
 /**
  * The person-facing sentence for a thrown start refusal, or null when the
  * failure is not one.
@@ -1635,9 +1628,13 @@ export const AGENT_TEMPLATE_SCOPE_START_REFUSAL =
  *
  * Anything that is NOT a scope denial answers null: a transport or store fault
  * is not a decision, and this function may not invent a reason for one.
+ *
+ * A person who is not a member of the organization has no authority to create a
+ * run there (`verifySessionAuthority`): that is a decision too, known by its name.
  */
 export function agentStartRefusalSentence(err: unknown): string | null {
-  const code = (err as { code?: unknown } | null | undefined)?.code;
+  const { code, name } = (err as { code?: unknown; name?: unknown } | null | undefined) ?? {};
+  if (name === "OrgWriteAuthorityError") return AGENT_START_NO_AUTHORITY;
   return code === "AGENT_TEMPLATE_SCOPE_DENIED" ? AGENT_TEMPLATE_SCOPE_START_REFUSAL : null;
 }
 

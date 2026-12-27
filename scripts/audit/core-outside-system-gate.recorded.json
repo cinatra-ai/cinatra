@@ -1,16 +1,44 @@
 {
-  "note": "The vendor SDKs on main when the check landed (cinatra#5059), each with its manifest and the issue that removes it. This list only shrinks: a new entry fails against the base branch. When the dependency goes, its entry goes. fixed-outside-host-in-call: the core network calls with a fixed outside URL on main when the host rule landed, one entry per file and name (the const that holds the URL, else the enclosing function), each with the issue that removes it. The same rules apply. fixed-outside-host-in-call-stage: the stage of the host rule the check reads; a base with a lower stage is the change that introduces the stage, and its host entries are not compared on that run.",
-  "dependencies": [
+  "note": "The vendor SDKs on main when the check landed (cinatra#5059), each with its manifest and the issue that removes it. This list only shrinks: a new entry fails against the base branch. When the dependency goes, its entry goes. fixed-outside-host-in-call: the core network calls with a fixed outside URL on main when the host rule landed, one entry per file and name (the const that holds the URL, else the enclosing function), each with the issue that removes it. The same rules apply. fixed-outside-host-in-call-stage: the stage of the host rule the check reads; a base with a lower stage is the change that introduces the stage, and its host entries are not compared on that run. fixed-outside-host-in-script: the same for a call in scripts/ (cinatra#7425).",
+  "dependencies": [],
+  "connected-address-path-stage": 3,
+  "connected-address-path": [
     {
-      "name": "@nangohq/frontend",
-      "manifest": "packages/sdk-ui/package.json",
-      "issue": "cinatra#5067"
+      "file": "src/lib/assistant-remote-target.ts",
+      "name": "buildRemoteChatHref",
+      "path": "/wp-admin/",
+      "issue": "cinatra#4520"
     },
     {
-      "name": "octokit",
-      "manifest": "packages/skills/package.json",
-      "issue": "cinatra#5069"
+      "file": "src/lib/blog/wordpress.ts",
+      "name": "buildWordPressAdminEditUrl",
+      "path": "/wp-admin/post.php",
+      "issue": "cinatra#4520"
+    },
+    {
+      "file": "src/lib/wordpress-mcp-connection.ts",
+      "name": "resolveWordPressMcpEndpoint",
+      "path": "/wp-json",
+      "issue": "cinatra#4520"
+    },
+    {
+      "file": "src/lib/wordpress-mcp-connection.ts",
+      "name": "resolveWordPressMcpFallbackEndpoint",
+      "path": "/index.php",
+      "issue": "cinatra#4520"
     }
+  ],
+  "fixed-outside-host-in-script": [
+    {
+      "file": "scripts/vendor-anthropic-skills.mjs",
+      "name": "url",
+      "issue": "cinatra#5320"
+    }
+  ],
+  "fixed-outside-host-in-shell-script": [
+    { "file": "scripts/ci/works-after/graphiti.sh", "name": "api.openai.com", "issue": "cinatra#5114" },
+    { "file": "scripts/wordpress-entrypoint.sh", "name": "github.com", "issue": "cinatra#5374" },
+    { "file": "scripts/wordpress-entrypoint.sh", "name": "downloads.wordpress.org", "issue": "cinatra#5374" }
   ],
   "fixed-outside-host-in-call-stage": 3,
   "fixed-outside-host-in-call": [

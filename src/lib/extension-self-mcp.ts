@@ -81,7 +81,8 @@ type CapturedHostPrimitive = {
 //
 // A Promise so concurrent first-callers share one build; the
 // `{ generation, promise }` pairing lets a concurrent caller that started a
-// build for an OLD generation be superseded.
+// build for an OLD generation be superseded. A build that FAILS is not kept: the
+// callers that waited for it get its error, and the next caller builds again.
 let cached: { generation: number; promise: Promise<Map<string, CapturedHostPrimitive>> } | null =
   null;
 
@@ -93,8 +94,18 @@ async function getHandlers(): Promise<Map<string, CapturedHostPrimitive>> {
       promise: import("@/lib/mcp-server").then((m) => m.buildHostSelfPrimitiveHandlers()),
     };
   }
-  const startedAt = cached.generation;
-  const handlers = await cached.promise;
+  const build = cached;
+  const startedAt = build.generation;
+  let handlers: Map<string, CapturedHostPrimitive>;
+  try {
+    handlers = await build.promise;
+  } catch (error) {
+    // Only this build is dropped, never a newer one that another caller started.
+    if (cached === build) cached = null;
+    // It read an older generation: its failure says nothing about the current one.
+    if (getActivationGeneration() !== startedAt) return getHandlers();
+    throw error;
+  }
   // Re-check after the await: a transition during the build may have bumped the
   // generation, so the resolved map is stale. Rebuild against the current
   // generation rather than returning the stale map (closes the in-flight window).
@@ -180,6 +191,27 @@ export async function readCallerBoundToolPlan(primitiveName: string): Promise<{
   const identity = await resolveCallerBoundIdentity(captured.planned);
   if (!identity?.dispatchTarget) return null;
   return { dispatchTarget: identity.dispatchTarget, declaredOutward: identity.declaredOutward };
+}
+
+/**
+ * True when the registration served under `primitiveName` states that its tool
+ * acts outward (cinatra#6473): the same planned entry the MCP boundary's callers
+ * read. False for a registration that does not state it, and for a name no
+ * registration has. A registration pass that fails throws, so a caller never
+ * reads a failure as "does not act outward".
+ */
+export async function readStatesOutward(primitiveName: string): Promise<boolean> {
+  const planned = (await getHandlers()).get(primitiveName)?.planned;
+  return planned !== undefined && planned.declaredOutward !== null;
+}
+
+/**
+ * The names of every tool, of core and of the installed extensions, whose
+ * registration states that it acts outward (cinatra#6473), from the same planned
+ * entries. A registration pass that fails throws.
+ */
+export async function readOutwardToolNames(): Promise<ReadonlySet<string>> {
+  return new Set([...(await getHandlers())].filter(([, tool]) => tool.planned.declaredOutward !== null).map(([name]) => name));
 }
 
 /**

@@ -77,7 +77,7 @@ export type HostSettingsPort = {
    * The database compares JSON content. It cannot read a zero character or
    * half of a surrogate pair. If the expected or stored value contains either,
    * the call rejects and changes nothing.
-   * Check for this method or declare an `sdkAbiRange` starting at 2.18.0 or later.
+   * Check for this method or declare an `sdkAbiRange` starting at 2.27.0 or later.
    * `get` may return an environment override, so stop if the same read leads to a second refusal.
    */
   compareAndSet?(key: string, expected: JsonValue, next: JsonValue): Promise<boolean>;

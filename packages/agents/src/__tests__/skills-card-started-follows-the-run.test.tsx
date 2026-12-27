@@ -65,7 +65,7 @@ import { RecommendationHoldCard } from "../run-recommendation-chip-row";
 import { resetDrawnRecommendationReadings } from "../run-recommendation-reading-register";
 
 const RUN_ID = "run-3062-started";
-const PKG = "@cinatra-ai/blog-draft-writer-agent";
+const PKG = "@example/draft-writer-agent";
 const HOLD_REF = "hold-ref-3062-started";
 
 const HELD = {

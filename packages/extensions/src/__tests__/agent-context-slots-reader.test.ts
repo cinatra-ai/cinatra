@@ -32,7 +32,7 @@ function oasWithSlots(slots: unknown) {
 const VALID_SLOT: AgentContextSlot = {
   slotId: "offeringContext",
   acceptedArtifactExtensions: [
-    "@cinatra-ai/marketing-icp-artifact",
+    "@example/buyer-profile-artifact",
     "@cinatra-ai/marketing-strategy-artifact",
     "@cinatra-ai/product-portfolio-artifact",
   ],
@@ -53,7 +53,7 @@ describe("readAgentContextSlotsFromOas — happy path", () => {
   it("returns ALL declared slots when multiple are present", () => {
     const second: AgentContextSlot = {
       slotId: "audienceContext",
-      acceptedArtifactExtensions: ["@cinatra-ai/marketing-icp-artifact"],
+      acceptedArtifactExtensions: ["@example/buyer-profile-artifact"],
       selectionMode: "autonomous",
       resolutionMode: "override",
     };
@@ -68,7 +68,7 @@ describe("readAgentContextSlotsFromOas — happy path", () => {
   it("omits optional fields when absent", () => {
     const minimal: AgentContextSlot = {
       slotId: "x",
-      acceptedArtifactExtensions: ["@cinatra-ai/marketing-icp-artifact"],
+      acceptedArtifactExtensions: ["@example/buyer-profile-artifact"],
       selectionMode: "interactive",
       resolutionMode: "override",
     };
@@ -200,7 +200,7 @@ describe("schema-level invariants", () => {
   it("acceptedArtifactExtensions strings must be non-empty", () => {
     const parsed = __test.contextSlotSchema.safeParse({
       ...VALID_SLOT,
-      acceptedArtifactExtensions: ["@cinatra-ai/marketing-icp-artifact", ""],
+      acceptedArtifactExtensions: ["@example/buyer-profile-artifact", ""],
     });
     expect(parsed.success).toBe(false);
   });

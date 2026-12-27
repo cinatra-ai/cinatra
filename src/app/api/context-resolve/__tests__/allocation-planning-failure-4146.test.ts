@@ -56,7 +56,7 @@ const { getContextRouteCounterSnapshot, resetContextRouteCountersForTest } =
 
 const RUN_ID = "run-4146";
 const SLOT_ID = "draftContext";
-const PACKAGE = "@cinatra-ai/blog-draft-writer-agent";
+const PACKAGE = "@example/draft-writer-agent";
 const PLANNER_FAULT = "the installed OAS could not be read";
 
 function slot(): AgentContextSlot {
