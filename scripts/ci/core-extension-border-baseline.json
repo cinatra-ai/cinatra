@@ -27,6 +27,7 @@
     "single-package-declaration-reader",
     "skill-legacy-exception",
     "unbounded-port-member",
+    "unused-step-kind",
     "unbounded-host-service-member",
     "unbounded-injected-service-member",
     "vendor-short-name-in-core-job",
@@ -1726,11 +1727,6 @@
       "reason": "The vendored skill-creator bundle is bound to one agent pack by its package name (matchWhen.agent_id), so core names the pack that may use a vendored skill. It stood in core when this rule landed. cinatra#5320 removes it."
     },
     {
-      "rule": "pack-step-kind-in-core",
-      "key": "packages/agents/src/register-default-renderers.ts::blog-idea-selection (@cinatra-ai/blog-connector, @cinatra-ai/blog-idea-artifact, @cinatra-ai/blog-idea-authoring-skill, @cinatra-ai/blog-idea-generator-agent, @cinatra-ai/blog-idea-matcher-skill)",
-      "reason": "A step-screen kind named after one pack's step that stood in the core kind table when this rule landed. cinatra#3470 removes it: the agent declares its screen with a generic kind and the key leaves the table."
-    },
-    {
       "rule": "pack-type-id-in-core",
       "key": "packages/objects/src/integration/register-types.ts::@cinatra-ai/email:body",
       "reason": "standing debt: the host objects registry restates a type id the pack declares, so a pack that is not installed still has its representation known here. cinatra#4523 removes it."
@@ -1829,6 +1825,21 @@
       "rule": "unbounded-port-member",
       "key": "packages/sdk-extensions/src/host-context.ts::settings.set",
       "reason": "The settings port stores a value of a caller-chosen generic type under a free key string. It stood in the SDK when this rule landed. cinatra#5346 removes it."
+    },
+    {
+      "rule": "unused-step-kind",
+      "key": "packages/agents/src/register-default-renderers.ts::final-list-review",
+      "reason": "No pinned agent declares this kind any more; its screen and submit handling stay until a later change removes them. cinatra#5849."
+    },
+    {
+      "rule": "unused-step-kind",
+      "key": "packages/agents/src/register-default-renderers.ts::scrape-schema-review",
+      "reason": "No pinned agent declares this kind any more; its screen and submit handling stay until a later change removes them. cinatra#5849."
+    },
+    {
+      "rule": "unused-step-kind",
+      "key": "packages/agents/src/register-default-renderers.ts::wayflow-setup-form",
+      "reason": "Agents installed at runtime declare this kind so the host can recognize setup forms. cinatra#5849."
     },
     {
       "rule": "vendor-connection-key-name-in-core",
