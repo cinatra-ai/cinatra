@@ -29,8 +29,7 @@ import {
   SetupProviderCommitConflictError,
   transitionDefaultProviderViaAdministration,
 } from "@/lib/setup-provider-commit";
-import { buildKnownDefaultCapableProviders } from "@cinatra-ai/sdk-extensions/llm-provider-contract";
-import type { LlmProvider } from "@cinatra-ai/agents/llm-provider-policy";
+import { defaultCapableProviders } from "@cinatra-ai/llm/activated-provider-declarations";
 import {
   getExternalMcpServerByIdFresh,
   insertExternalMcpServerStrict,
@@ -227,14 +226,12 @@ export async function setDefaultLlmProviderAction(formData: FormData) {
   // performs every default write through the shared audited chokepoint
   // (platform-admin authority + strict-before-mutation audit + the
   // authoritative fail-closed sink).
-  //
-  // S6 (cinatra#2093): the accepted set is DERIVED from the ABI v2
-  // `defaultCapable` flag instead of the hardcoded ["openai","gemini"] literal
-  // that barred Anthropic.
   await requireAdminSession();
-  const provider = z
-    .enum(buildKnownDefaultCapableProviders() as [string, ...string[]])
-    .parse(formData.get("provider")) as LlmProvider;
+  // The page also lists providers whose connector is not active. Choosing one
+  // changes nothing and says so.
+  const parsed = z.enum(defaultCapableProviders()).safeParse(formData.get("provider"));
+  if (!parsed.success) redirect("/configuration/llm?error=provider-not-active");
+  const provider = parsed.data;
   const actor = await getActorContext();
   try {
     await transitionDefaultProviderViaAdministration({

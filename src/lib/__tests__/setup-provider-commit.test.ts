@@ -46,7 +46,9 @@ vi.mock("@/lib/database", () => ({
     return true;
   },
   readDefaultLlmProviderFromDatabase: () => defaultProvider.value,
-  writeDefaultLlmProviderToDatabase: (p: string) => {
+  // Only compensation can put an inactive prior provider back.
+  writeDefaultLlmProviderToDatabase: vi.fn(),
+  restoreDefaultLlmProviderToDatabase: (p: string) => {
     defaultProvider.value = p;
   },
 }));
@@ -322,6 +324,26 @@ describe("commitSetupProviderClaim — the fenced setup sink", () => {
     expect(result).toMatchObject({ ok: false, refusal: "default-write-failed" });
     expect(readSetupProviderCommitState().kind).toBe("absent");
     expect(defaultProvider.value).toBe("openai");
+  });
+
+  it("restores an inactive prior default when the audited write lands and then throws", async () => {
+    defaultProvider.value = "made-up-offline";
+    const begun = beginSetupProviderClaim({
+      provider: "anthropic",
+      actorId: "a",
+      startingCredentialFingerprint: null,
+    });
+    if (!begun.ok) throw new Error("claim failed");
+    const result = await commitSetupProviderClaim({
+      nonce: begun.claim.nonce,
+      credentialFingerprint: null,
+      writeAuditedDefault: async (provider) => {
+        await auditedWrite(provider);
+        throw new Error("failure after write");
+      },
+    });
+    expect(result.ok).toBe(false);
+    expect(defaultProvider.value).toBe("made-up-offline");
   });
 
   it("a write that silently did NOT land (ineligible provider preserved the prior value) is compensated too", async () => {

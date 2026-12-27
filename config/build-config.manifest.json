@@ -275,6 +275,7 @@
     { "alias": "@cinatra-ai/llm", "target": "./packages/llm/src/index.ts" },
     { "alias": "@cinatra-ai/llm/attachment-capability", "target": "./packages/llm/src/attachments/resolve-attachments.ts" },
     { "alias": "@cinatra-ai/llm/actor-context", "target": "./packages/llm/src/actor-context.ts" },
+    { "alias": "@cinatra-ai/llm/activated-provider-declarations", "target": "./packages/llm/src/activated-provider-declarations.ts" },
     { "alias": "@cinatra-ai/llm/scripted-test-provider", "target": "./packages/llm/src/scripted-test-provider.ts" },
     { "alias": "@cinatra-ai/llm/execution-plane", "target": "./packages/llm/src/execution-plane/index.ts" },
     { "alias": "@cinatra-ai/llm/mcp-access", "target": "./packages/llm/src/mcp-access.ts" },

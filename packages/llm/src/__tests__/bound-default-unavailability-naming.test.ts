@@ -18,6 +18,9 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { activateDefaults } from "../../tests/active-defaults";
+
+const requested: string[] = [];
 let storedProvider = "anthropic";
 let failoverPolicy: "exact" | "ordered" = "exact";
 /** Providers whose connector-registered adapter surface resolves an adapter. */
@@ -25,10 +28,12 @@ let availableProviders = new Set<string>();
 
 vi.mock("@/lib/llm-provider-surfaces", () => ({
   getLlmProviderSurface: () => null,
-  getLlmProviderAdapterSurface: (provider: string) =>
-    availableProviders.has(provider)
+  getLlmProviderAdapterSurface: (provider: string) => {
+    requested.push(provider);
+    return availableProviders.has(provider)
       ? { createAdapter: async () => ({ provider }) }
-      : null,
+      : null;
+  },
 }));
 vi.mock("@/lib/database", () => ({
   readDefaultLlmProviderFromDatabase: () => storedProvider,
@@ -53,6 +58,8 @@ vi.mock("../mcp-access", () => ({
 
 import {
   BoundDefaultProviderUnavailableError,
+  resolveImplicitGlobalProviderOrder,
+  resolveBoundDefaultAdapter,
   describeLlmRuntimeUnavailability,
   hasConfiguredLlmRuntime,
 } from "../registry";
@@ -64,6 +71,8 @@ beforeEach(() => {
   storedProvider = "anthropic";
   failoverPolicy = "exact";
   availableProviders = new Set<string>();
+  requested.length = 0;
+  return activateDefaults(["openai"]);
 });
 afterEach(() => {
   if (ORIG_FLAG === undefined) delete process.env.CINATRA_TEST_LLM_PROVIDER;
@@ -71,6 +80,19 @@ afterEach(() => {
 });
 
 describe("describeLlmRuntimeUnavailability — F10 provider naming", () => {
+  it("tries only the stored id unless ordered failover allows an active alternative", async () => {
+    storedProvider = "made-up-offline";
+    availableProviders.add("openai");
+    expect(resolveImplicitGlobalProviderOrder().providers).toEqual([storedProvider]);
+    await expect(resolveBoundDefaultAdapter()).rejects.toThrow(storedProvider);
+    expect(requested).toEqual([storedProvider]);
+
+    failoverPolicy = "ordered";
+    expect(resolveImplicitGlobalProviderOrder().providers).toEqual([storedProvider, "openai"]);
+    storedProvider = "openai";
+    expect(resolveImplicitGlobalProviderOrder().providers).toEqual(["openai"]);
+  });
+
   it("NAMES the stored provider when it is the unavailable one", async () => {
     // The S7 block-C arrangement exactly: stored default anthropic with no
     // Anthropic adapter, and a perfectly usable OpenAI left in place as a

@@ -58,6 +58,10 @@ export default defineConfig({
       // `@cinatra-ai/llm/actor-context` hits the stub directly
       // instead of being rewritten to `<stub>.ts/actor-context`.
       "@cinatra-ai/llm/actor-context": llmStub,
+      "@cinatra-ai/llm/activated-provider-declarations": path.join(
+        __dirname,
+        "../llm/src/activated-provider-declarations.ts",
+      ),
       "@cinatra-ai/llm": llmStub,
       // Ensure @a2a-js/sdk sub-path exports resolve correctly in worktree runs
       // where the local node_modules is empty.

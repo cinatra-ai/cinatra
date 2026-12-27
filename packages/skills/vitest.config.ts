@@ -47,6 +47,10 @@ export default defineConfig({
               find: "@cinatra-ai/llm/structured-json",
               replacement: path.join(__dirname, "../llm/src/structured-json.ts"),
             },
+            {
+              find: "@cinatra-ai/llm/activated-provider-declarations",
+              replacement: path.join(__dirname, "../llm/src/activated-provider-declarations.ts"),
+            },
             { find: "@cinatra-ai/llm", replacement: llmStub },
           ]
         : []),

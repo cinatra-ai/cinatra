@@ -61,7 +61,7 @@ import {
   compareAndSwapMetadataValueFromDatabase,
   readDefaultLlmProviderFromDatabase,
   readRawMetadataStringFromDatabase,
-  writeDefaultLlmProviderToDatabase,
+  restoreDefaultLlmProviderToDatabase,
   writeMetadataValueIfAbsentToDatabase,
 } from "@/lib/database";
 import {
@@ -404,7 +404,6 @@ export async function commitSetupProviderClaim(input: {
   const now = input.now ?? new Date();
   const readStoredDefault =
     input.readStoredDefault ?? readDefaultLlmProviderFromDatabase;
-  const restoreDefault = input.restoreDefault ?? writeDefaultLlmProviderToDatabase;
 
   // --- Nonce guard -----------------------------------------------------
   const raw = readRawMetadataStringFromDatabase(SETUP_PROVIDER_COMMIT_METADATA_KEY);
@@ -477,6 +476,7 @@ export async function commitSetupProviderClaim(input: {
     // only if the failed write actually moved it.
     try {
       if (readStoredDefault() === record.provider && record.priorDefault !== record.provider) {
+        const restoreDefault = input.restoreDefault ?? restoreDefaultLlmProviderToDatabase;
         restoreDefault(record.priorDefault);
       }
     } catch (err) {
@@ -526,7 +526,6 @@ export function compensateOwnedSetupCommitment(input: {
 }): boolean {
   const readStoredDefault =
     input.readStoredDefault ?? readDefaultLlmProviderFromDatabase;
-  const restoreDefault = input.restoreDefault ?? writeDefaultLlmProviderToDatabase;
   const tombstoned = compareAndSwapMetadataValueFromDatabase(
     SETUP_PROVIDER_COMMIT_METADATA_KEY,
     null,
@@ -537,6 +536,7 @@ export function compensateOwnedSetupCommitment(input: {
     readStoredDefault() === input.committedProvider &&
     input.priorDefault !== input.committedProvider
   ) {
+    const restoreDefault = input.restoreDefault ?? restoreDefaultLlmProviderToDatabase;
     restoreDefault(input.priorDefault);
   }
   return true;

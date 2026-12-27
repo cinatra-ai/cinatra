@@ -14,12 +14,7 @@ import {
   buildWriteMetadataQuery,
 } from "@/lib/drizzle-store";
 import type { ExtensionLifecycleAuditRow } from "@/lib/drizzle-store";
-// S6 un-fencing (cinatra#2093): global-default eligibility DERIVES from the ABI
-// v2 `defaultCapable` flag. Read from the SDK LEAF (not the agents policy leaf)
-// so this chokepoint and `packages/llm`'s two implicit-global resolvers — which
-// cannot import `@cinatra-ai/agents` without inverting the layering — share ONE
-// authority.
-import { buildKnownDefaultCapableProviders } from "@cinatra-ai/sdk-extensions/llm-provider-contract";
+import { defaultCapableProviders } from "@cinatra-ai/llm/activated-provider-declarations";
 import type {
   Campaign,
   OpenAIServiceTier,
@@ -908,39 +903,31 @@ export function readAnthropicLoggingEnabledFromDatabase(): boolean {
   return config.enabled !== false;
 }
 
-export function readDefaultLlmProviderFromDatabase() {
-  const stored = readConnectorConfigFromDatabase<string>("llm_default_provider", "openai");
-  // Still sanitized on read: the WRITE chokepoint cannot heal values persisted
-  // by an older build or an out-of-band edit, and this is read FIRST by both
-  // implicit-global resolvers. S6 (cinatra#2093) changed the SET, not the
-  // discipline — trustworthy iff `defaultCapable`. Anthropic now qualifies; an
-  // undeclared provider still coerces back to OpenAI.
-  return isGlobalDefaultLlmProviderEligible(stored) ? stored : "openai";
+// A connector can go offline without changing the operator's choice.
+export function readDefaultLlmProviderFromDatabase(): string {
+  const stored = readConnectorConfigFromDatabase<unknown>("llm_default_provider", null);
+  return typeof stored === "string" && stored.length > 0 ? stored : "openai";
 }
 
-/**
- * Pure predicate: is `provider` allowed to be the resolved GLOBAL default?
- *
- * S6 UN-FENCING (cinatra#2093): was a hardcoded `Set(["openai","gemini"])` —
- * one of FOUR sites that architecturally barred Anthropic. All four now DERIVE
- * from the ABI v2 `defaultCapable` flag, so the eligible set is DECLARED by
- * connectors rather than kept as a list here.
- *
- * Still the AUTHORITATIVE single sink: rather than guard each writer
- * (setDefaultLlmProviderAction, setDefaultProvidersAction, the admin route, the
- * S6 saga's commit), a non-default-capable provider is refused here and the
- * prior value preserved. Exported so the invariant is unit-testable.
- */
 export function isGlobalDefaultLlmProviderEligible(provider: string): boolean {
-  return (buildKnownDefaultCapableProviders() as readonly string[]).includes(provider);
+  return defaultCapableProviders().some((id) => id === provider);
 }
 
+// Check again at the point of writing. Activation can change after validation.
 export function writeDefaultLlmProviderToDatabase(provider: string) {
   if (!isGlobalDefaultLlmProviderEligible(provider)) {
     console.warn(
-      `[writeDefaultLlmProviderToDatabase] refusing to set global default LLM provider to "${provider}" — only providers whose cinatra.llmProvider declaration sets defaultCapable may be the global default (currently: ${buildKnownDefaultCapableProviders().join(", ")}). Prior value preserved.`,
+      `[writeDefaultLlmProviderToDatabase] Refusing "${provider}". An active connector must declare defaultCapable=true for this provider. Prior value preserved.`,
     );
     return;
+  }
+  writeConnectorConfigToDatabase("llm_default_provider", provider);
+}
+
+/** Only for restoring a value read earlier in the same transition. */
+export function restoreDefaultLlmProviderToDatabase(provider: string) {
+  if (typeof provider !== "string" || provider.length === 0) {
+    throw new Error("Cannot restore an empty default LLM provider.");
   }
   writeConnectorConfigToDatabase("llm_default_provider", provider);
 }
@@ -974,8 +961,7 @@ export function writeLlmProviderFailoverPolicyToDatabase(policy: LlmProviderFail
 // ---------------------------------------------------------------------------
 // Agent-creation per-purpose provider/model override.
 //
-// These are an EXPLICIT per-purpose override, NOT the global default (which
-// stays OpenAI; see writeDefaultLlmProviderToDatabase above). The values are
+// This override is independent of the global default. The values are
 // plumbing only while `isAgentCreationPinActive()` returns false. That function
 // is the single chokepoint that keeps this per-purpose path inert until the
 // required governance and skill-sync readiness checks are available.

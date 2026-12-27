@@ -12,32 +12,20 @@ import "server-only";
  *   - src/app/api/llm-bridge/route.ts              — selects the provider/model
  *     when fulfilling a bridge call.
  *
- * Do NOT import from `@cinatra-ai/llm` here — the orchestration
- * package depends on `@cinatra-ai/agents`, so the reverse direction would create
- * a circular dependency (cf. agents → orchestration is forbidden per the
- * package layering rule).
+ * Keep the orchestration entry point out of the route graph.
  */
 import { z } from "zod";
+import { findActivatedLlmProviderDeclaration } from "@cinatra-ai/llm/activated-provider-declarations";
 
-// ===========================================================================
-// llm-providers S1 (#1712, epic #1711) — the versioned LLM-provider
-// *declaration* model.
-//
-// The capability matrix and model catalogs are *declared* data: each LLM
-// connector ships its own `cinatra.llmProvider` manifest block conforming to
-// `LlmProviderDeclarationSchema`. Core keeps only the vocabulary, the
-// declaration schema, the store of the ACTIVATED declarations (recorded by the
-// host when a connector activates, cinatra#5115) with the readers that answer
-// from it, a fail-closed LIVE resolver, and enforcement. Core keeps no
-// hand-written copy of the declarations.
-//
-// This declaration model lives HERE in `llm-provider-policy.ts` — already the
-// pure, dependency-light, server-only policy leaf (it MUST NOT import
-// `@cinatra-ai/llm` or any connector package: that would invert the
-// orchestration → agents layering). Keeping it in this one module (rather than a
-// second file) keeps it out of the `/sign-in` route's reachable first-party
-// graph budget.
-// ===========================================================================
+export {
+  clearActivatedLlmProviderDeclarationForPackage,
+  defaultCapableProviders,
+  findActivatedLlmProviderDeclaration,
+  findSkillDeliveryTransportDeclaration,
+  recordActivatedLlmProviderDeclaration,
+  recordRefusedSkillDeliveryTransport,
+  type SkillDeliveryTransportDeclaration,
+} from "@cinatra-ai/llm/activated-provider-declarations";
 
 // ---------------------------------------------------------------------------
 // Provider + capability vocabulary — the closed sets the platform supports.
@@ -171,27 +159,6 @@ export type LlmProviderCapabilities = z.infer<typeof LlmProviderCapabilitiesSche
 export type LlmProviderModels = z.infer<typeof LlmProviderModelsSchema>;
 export type LlmProviderDeclaration = z.infer<typeof LlmProviderDeclarationSchema>;
 
-// ---------------------------------------------------------------------------
-// Deep freeze. The activated declarations (below) are stored deep-frozen: the
-// declared capability truth — including nested `capabilities.native_mcp.status`
-// and the `models.allowed` arrays — must not be mutable by a typed consumer
-// after it is recorded (e.g. flip `native_mcp` on).
-//
-// cinatra#5115: core no longer keeps a hand-written copy of the provider
-// declarations. Every reader below answers from the declarations the host
-// recorded when each LLM provider connector ACTIVATED.
-// ---------------------------------------------------------------------------
-function deepFreeze<T>(value: T): T {
-  if (value !== null && typeof value === "object" && !Object.isFrozen(value)) {
-    Object.freeze(value);
-    for (const key of Object.keys(value as Record<string, unknown>)) {
-      deepFreeze((value as Record<string, unknown>)[key]);
-    }
-  }
-  return value;
-}
-
-
 /**
  * Does `declaration` (as-declared, ignoring live activation) satisfy
  * `capability`? Fail-closed on native_mcp: only status "native" qualifies —
@@ -213,28 +180,6 @@ export function declarationSatisfiesCapability(
       // Defense-in-depth: any future enum member is unsatisfied until declared.
       return false;
   }
-}
-
-// ---------------------------------------------------------------------------
-// v2 flag projections (cinatra#2093, epic #2086 S6) — the host-side mirror of
-// the leaf's `providersWithDefaultCapable` / `providersWithWizardEligible`.
-//
-// These answer the two setup-time questions off the ACTIVATED declarations
-// (cinatra#5115) rather than off a re-listed provider-id set; a provider whose
-// connector is not active is in neither list:
-//   defaultCapableProviders() — who may be stored in `llm_default_provider`
-//   wizardEligibleProviders() — who `/setup/model` may offer as the first-run pick
-//
-// The RUNTIME un-fencing chokepoints (`src/lib/database.ts`'s eligibility
-// predicate and `packages/llm`'s two implicit-global resolvers) deliberately
-// read the SDK LEAF's projection instead of these — `@cinatra-ai/agents`
-// depends on `@cinatra-ai/llm`, so those layers cannot import this module. The
-// SDK leaf keeps its own flag copy (`BUILD_KNOWN_LLM_PROVIDER_FLAGS`).
-// ---------------------------------------------------------------------------
-
-/** Providers whose declaration permits them to be the resolved GLOBAL default. */
-export function defaultCapableProviders(): LlmProvider[] {
-  return LLM_PROVIDERS.filter((p) => findActivatedLlmProviderDeclaration(p)?.defaultCapable === true);
 }
 
 /**
@@ -449,129 +394,3 @@ export const OasCinatraLlmSchema = z
   .optional();
 
 export type OasCinatraLlm = z.infer<typeof OasCinatraLlmSchema>;
-
-// ---------------------------------------------------------------------------
-// The ACTIVATED declarations (cinatra#5115) — the `cinatra.llmProvider` block of
-// each LLM provider connector that is live in this process.
-//
-// The host records a connector's declaration when that connector registers its
-// LLM provider adapter (src/lib/extension-host-context.ts `registerProvider`),
-// and clears it when the connector's capability providers are torn down
-// (`invalidateProvidersForPackage`, src/lib/extension-capabilities-registry.ts).
-// The source is the declaration of the connector that is ACTIVATED, so a
-// connector installed at run time (no rebuild) counts the same as a bundled one.
-//
-// One store per process (`Symbol.for`, like the capability registry it follows),
-// keyed by package name. The lookup is FAIL CLOSED, as the adapter registry is:
-// it returns a declaration only when EXACTLY ONE recorded package declares the
-// provider. The capability readers above read it.
-// ---------------------------------------------------------------------------
-
-const ACTIVATED_LLM_PROVIDER_DECLARATIONS_KEY = Symbol.for(
-  "@cinatra-ai/host:activated-llm-provider-declarations/v1",
-);
-
-function activatedLlmProviderDeclarations(): Map<string, LlmProviderDeclaration> {
-  const g = globalThis as unknown as Record<symbol, Map<string, LlmProviderDeclaration> | undefined>;
-  let store = g[ACTIVATED_LLM_PROVIDER_DECLARATIONS_KEY];
-  if (!store) {
-    store = new Map();
-    g[ACTIVATED_LLM_PROVIDER_DECLARATIONS_KEY] = store;
-  }
-  return store;
-}
-
-/** Record the parsed `cinatra.llmProvider` declaration of an activated package
- *  (replaces an earlier record of the same package). The stored copy is frozen. */
-export function recordActivatedLlmProviderDeclaration(
-  packageName: string,
-  declaration: LlmProviderDeclaration,
-): void {
-  activatedLlmProviderDeclarations().set(packageName, deepFreeze(structuredClone(declaration)));
-  refusedSkillDeliveryTransports().delete(packageName);
-}
-
-/** Forget what a package recorded: its declaration, or its refused transport (a no-op when none). */
-export function clearActivatedLlmProviderDeclarationForPackage(packageName: string): void {
-  activatedLlmProviderDeclarations().delete(packageName);
-  refusedSkillDeliveryTransports().delete(packageName);
-}
-
-// ---------------------------------------------------------------------------
-// Refused skill delivery transports (cinatra#5112). A package whose block
-// CARRIES the `skillDeliveryTransport` key but was not recorded (the block did
-// not parse, named another provider than its adapter serves, or could not be
-// read) is recorded here, keyed by package name, with the provider its adapter
-// serves. The transport reader answers "refused" for that provider, so skill
-// delivery fails closed instead of falling back to core's provider map. A block
-// WITHOUT the key that is refused records nothing here: that case keeps its
-// behaviour from before the key existed. Cleared with the package's declaration.
-// ---------------------------------------------------------------------------
-
-const REFUSED_SKILL_DELIVERY_TRANSPORTS_KEY = Symbol.for(
-  "@cinatra-ai/host:refused-skill-delivery-transports",
-);
-
-function refusedSkillDeliveryTransports(): Map<string, string> {
-  const g = globalThis as unknown as Record<symbol, Map<string, string> | undefined>;
-  let store = g[REFUSED_SKILL_DELIVERY_TRANSPORTS_KEY];
-  if (!store) {
-    store = new Map();
-    g[REFUSED_SKILL_DELIVERY_TRANSPORTS_KEY] = store;
-  }
-  return store;
-}
-
-/** Record that `packageName`, serving `provider`, declared a skill delivery transport in a refused block. */
-export function recordRefusedSkillDeliveryTransport(packageName: string, provider: string): void {
-  refusedSkillDeliveryTransports().set(packageName, provider);
-}
-
-/** What the active packages say about a provider's skill delivery transport (cinatra#5112). */
-export type SkillDeliveryTransportDeclaration =
-  | { readonly kind: "declared"; readonly transport: LlmSkillDeliveryTransport }
-  | { readonly kind: "none" }
-  | { readonly kind: "refused"; readonly reason: string };
-
-/**
- * The provider's skill delivery transport, three ways:
- *  - "refused" when an active package serving the provider declared a transport
- *    in a block the host refused, or when several active packages declare the
- *    provider and one of them declares a transport (no single owner);
- *  - "declared" when exactly one active package declares the provider and it
- *    declares a transport;
- *  - "none" otherwise: no transport is declared, and core's map decides.
- */
-export function findSkillDeliveryTransportDeclaration(provider: string): SkillDeliveryTransportDeclaration {
-  for (const [packageName, refusedProvider] of refusedSkillDeliveryTransports()) {
-    if (refusedProvider !== provider) continue;
-    return {
-      kind: "refused",
-      reason: `the cinatra.llmProvider block of "${packageName}" declares a skill delivery transport and was refused`,
-    };
-  }
-  const declaring = [...activatedLlmProviderDeclarations().values()].filter((d) => d.provider === provider);
-  if (declaring.length > 1 && declaring.some((d) => d.skillDeliveryTransport !== undefined)) {
-    return {
-      kind: "refused",
-      reason: `several active packages declare provider "${provider}" and one of them declares a skill delivery transport`,
-    };
-  }
-  const transport = declaring.length === 1 ? declaring[0].skillDeliveryTransport : undefined;
-  return transport === undefined ? { kind: "none" } : { kind: "declared", transport };
-}
-
-/**
- * The activated declaration for `provider`: the declaration when EXACTLY ONE
- * recorded package declares that provider, `undefined` when none or several do.
- */
-export function findActivatedLlmProviderDeclaration(provider: string): LlmProviderDeclaration | undefined {
-  let found: LlmProviderDeclaration | undefined;
-  let count = 0;
-  for (const declaration of activatedLlmProviderDeclarations().values()) {
-    if (declaration.provider !== provider) continue;
-    count += 1;
-    found = declaration;
-  }
-  return count === 1 ? found : undefined;
-}

@@ -164,19 +164,21 @@ Provider capabilities are **declaration-driven**. The epic's target state is
 extension-contributed: each LLM connector ships a top-level
 `cinatra.llmProvider` manifest block declaring its own capability matrix and
 model catalog. The host records a connector's block when the connector
-registers its LLM provider adapter and clears it at teardown (cinatra#5115);
-the readers in `packages/agents/src/llm-provider-policy.ts`
-(`canProviderSatisfyCapability`, `providersForCapability`,
-`describeCapabilityRequirement`, `allowedModelIdsFor` / `ALLOWED_MODEL_IDS`,
-`defaultCapableProviders`, `wizardEligibleProviders`) answer from those
-ACTIVATED declarations. Core keeps no hand-written copy: a provider whose
-connector is not active satisfies nothing, and agent JSON validation skips its
-model check (OAS-LLM-002) for such a provider. The model:
+registers its LLM provider adapter and clears it at teardown (cinatra#5115).
+`packages/llm/src/activated-provider-declarations.ts` owns the store and
+`defaultCapableProviders()`. The admin route, campaign action and database
+check new choices against active declarations in `LLM_PROVIDERS` order.
+Reads and setup rollback preserve the stored ID even when its connector is
+inactive. Only ordered failover tries other eligible providers after that ID.
+Setup and configuration pages still use the SDK flags for their option lists.
 
-- Leaf schema (the single shared authority for connectors + the publish gate):
-  `packages/sdk-extensions/src/llm-provider-contract.ts`. Host-side byte-mirror
-  (schema + activated-declaration store + resolvers + enforcement):
-  `packages/agents/src/llm-provider-policy.ts`.
+`packages/agents/src/llm-provider-policy.ts` re-exports the store operations
+and reads the same declarations for capabilities, models and wizard eligibility.
+An inactive connector satisfies no capability. Agent JSON validation skips
+its model check (OAS-LLM-002) for that provider.
+
+- The SDK schema lives in `packages/sdk-extensions/src/llm-provider-contract.ts`.
+  The agents policy mirrors it.
 - `capabilities.native_mcp.status` ∈ `"native" | "unsupported" | "dormant"`.
   Only `"native"` satisfies `native_mcp`; `"dormant"` means the translator code
   ships ahead of the declaration flip (the dormant-Gemini ordering) and is

@@ -1,6 +1,6 @@
 // Regression locks for standing provider-selection invariants:
 //
-//   1. Only a provider whose `cinatra.llmProvider` ABI v2 declaration sets
+//   1. Only a provider whose active connector declaration sets
 //      `defaultCapable` may be the resolved GLOBAL default LLM provider —
 //      enforced at the `writeDefaultLlmProviderToDatabase` chokepoint via
 //      `isGlobalDefaultLlmProviderEligible`. (Pre-S6 this was a hardcoded
@@ -15,7 +15,8 @@
 // stubs `@/lib/database` to a no-op shim (same pattern as
 // derive-skill-package-identity.test.ts).
 
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
+import { activateDefaults } from "../../../packages/llm/tests/active-defaults";
 
 // Relative import bypasses the @/lib/database alias stub.
 // eslint-disable-next-line @typescript-eslint/no-restricted-imports
@@ -25,6 +26,17 @@ import {
 } from "../database";
 
 describe("standing invariant — the global default is declaration-derived", () => {
+  let deactivate: () => void;
+  beforeEach(() => {
+    deactivate = activateDefaults();
+    return deactivate;
+  });
+
+  it("refuses a provider after its connector stops", () => {
+    deactivate();
+    expect(isGlobalDefaultLlmProviderEligible("openai")).toBe(false);
+  });
+
   it("openai is eligible to be the global default LLM provider", () => {
     expect(isGlobalDefaultLlmProviderEligible("openai")).toBe(true);
   });

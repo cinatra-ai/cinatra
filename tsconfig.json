@@ -383,6 +383,7 @@
       "@cinatra-ai/llm": ["./packages/llm/src/index.ts"],
       "@cinatra-ai/llm/attachment-capability": ["./packages/llm/src/attachments/resolve-attachments.ts"],
       "@cinatra-ai/llm/actor-context": ["./packages/llm/src/actor-context.ts"],
+      "@cinatra-ai/llm/activated-provider-declarations": ["./packages/llm/src/activated-provider-declarations.ts"],
       "@cinatra-ai/llm/scripted-test-provider": ["./packages/llm/src/scripted-test-provider.ts"],
       "@cinatra-ai/llm/execution-plane": ["./packages/llm/src/execution-plane/index.ts"],
       "@cinatra-ai/llm/mcp-access": ["./packages/llm/src/mcp-access.ts"],

@@ -26,6 +26,7 @@ import { getLlmProviderSurface } from "@/lib/llm-provider-surfaces";
 import {
   readAnthropicSkillSyncEnabledFromDatabase,
   readDefaultLlmProviderFromDatabase,
+  restoreDefaultLlmProviderToDatabase,
   writeDefaultLlmProviderToDatabase,
 } from "@/lib/database";
 import {
@@ -211,10 +212,7 @@ export function createSetupReadinessPorts(options?: {
     },
 
     async restoreDefaultProvider(provider) {
-      // The chokepoint refuses anything non-default-capable, so a prior value
-      // that is no longer eligible simply does not restore — which is the
-      // correct fail-closed outcome, not a silent downgrade.
-      writeDefaultLlmProviderToDatabase(provider);
+      restoreDefaultLlmProviderToDatabase(provider);
     },
 
     readStoredDefaultProvider() {

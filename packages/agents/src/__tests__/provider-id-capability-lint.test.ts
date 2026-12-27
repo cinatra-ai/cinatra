@@ -70,15 +70,10 @@ describe("provider-id capability-decision ledger (#1712 AC5)", () => {
   });
 
   it("RESOLVED — global-default eligibility is now DERIVED from the ABI v2 declaration, not a provider-id list", () => {
-    // cinatra#2093 (epic #2086 S6) closed the first half of this exemption.
-    // The implicit-global resolution ORDER used to be the hardcoded
-    // `["openai", "gemini"]` literal that architecturally barred Anthropic; it
-    // now derives from the `defaultCapable` flag via the SDK leaf (which
-    // `@cinatra-ai/llm` MAY import — the cycle that forced the exemption only
-    // applies to the `@cinatra-ai/agents` catalog).
+    // Ordered failover reads the shared activation store.
     const registry = read("packages/llm/src/registry.ts");
     expect(registry).not.toContain('const globalEligible: LlmProvider[] = ["openai", "gemini"]');
-    expect(registry).toContain("buildKnownDefaultCapableProviders()");
+    expect(stripComments(registry)).toContain("defaultCapableProviders()");
 
     const llmIndex = read("packages/llm/src/index.ts");
     // The SECOND implicit-global resolver derives from the SAME helper rather

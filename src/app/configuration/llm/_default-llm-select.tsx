@@ -81,7 +81,7 @@ export function DefaultProvidersCard({
   const imageLockedValue = imageConnectedProviders[0] ?? "openai";
 
   const [llmValue, setLlmValue] = useState(
-    llmOptions.includes(defaultLlmProvider) ? defaultLlmProvider : llmOptions[0],
+    llmOptions.includes(defaultLlmProvider) ? defaultLlmProvider : "",
   );
   const [imageValue, setImageValue] = useState(imageLocked ? imageLockedValue : defaultImageProvider);
 
@@ -142,7 +142,7 @@ export function DefaultProvidersCard({
   };
   const IMAGE_PROVIDER_LABELS = PROVIDER_LABELS;
 
-  const providerDirty = llmValue !== defaultLlmProvider;
+  const providerDirty = llmValue !== "" && llmValue !== defaultLlmProvider;
 
   return (
     <>
@@ -159,7 +159,7 @@ export function DefaultProvidersCard({
         <div className="flex items-center gap-2">
           <Select value={llmValue} onValueChange={setLlmValue}>
             <SelectTrigger className="w-48" data-testid="default-llm-provider-select">
-              <SelectValue />
+              <SelectValue placeholder={defaultLlmProvider} />
             </SelectTrigger>
             <BoundedSelectContent>
               {llmOptions.map((p) => (
@@ -216,7 +216,7 @@ export function DefaultProvidersCard({
           not see a control that silently does nothing. The row and its write
           path (gated on the same flag in handleSave + campaigns/actions.ts)
           light up together when the readiness gate flips. It NEVER changes the
-          global default (Row 1 stays OpenAI). */}
+          global default. */}
       {agentCreationPinActive && (
         <>
           <Separator className="my-4" />

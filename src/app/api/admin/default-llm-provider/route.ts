@@ -12,22 +12,7 @@ import {
   SetupProviderCommitConflictError,
   transitionDefaultProviderViaAdministration,
 } from "@/lib/setup-provider-commit";
-import { buildKnownDefaultCapableProviders } from "@cinatra-ai/sdk-extensions/llm-provider-contract";
-import type { LlmProvider } from "@cinatra-ai/agents/llm-provider-policy";
-
-// Standing invariant: the GLOBAL default LLM provider may only be a provider
-// whose `cinatra.llmProvider` ABI v2 declaration sets `defaultCapable`.
-// `writeDefaultLlmProviderToDatabase` is the authoritative fail-closed gate;
-// this enum is defense-in-depth so a bad request is rejected with a clear 400
-// before it ever reaches the sink.
-//
-// S6 (cinatra#2093) replaced the hardcoded `["openai","gemini"]` literal here —
-// one of the four sites that architecturally barred Anthropic — with the
-// DERIVED set, so the un-fencing lands in every gate at once rather than
-// leaving this route rejecting a provider the sink would have accepted.
-const providerSchema = z.object({
-  provider: z.enum(buildKnownDefaultCapableProviders() as [string, ...string[]]),
-});
+import { defaultCapableProviders } from "@cinatra-ai/llm/activated-provider-declarations";
 
 export async function GET() {
   try {
@@ -55,7 +40,7 @@ export async function PUT(request: Request) {
 
   try {
     const body = await request.json();
-    const parsed = providerSchema.safeParse(body);
+    const parsed = z.object({ provider: z.enum(defaultCapableProviders()) }).safeParse(body);
     if (!parsed.success) {
       return NextResponse.json(
         { error: parsed.error.issues[0]?.message ?? "Invalid provider value." },
@@ -71,7 +56,7 @@ export async function PUT(request: Request) {
     // strict-before-mutation audit) backing the LLM-settings server actions —
     // every write path stays gated and audited identically.
     await transitionDefaultProviderViaAdministration({
-      provider: parsed.data.provider as LlmProvider,
+      provider: parsed.data.provider,
       actorId: actor.principalId ?? null,
       writeAuditedDefault: (provider) =>
         updateDefaultLlmProvider({

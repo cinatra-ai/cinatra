@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { activateDefaults } from "../../../../../../packages/llm/tests/active-defaults";
 import type { ActorContext } from "@/lib/authz/actor-context";
 
 const getActorContext = vi.fn<() => Promise<ActorContext | undefined>>();
@@ -100,13 +101,30 @@ function putReq(body: unknown, headers?: Record<string, string>): Request {
 }
 
 describe("default-llm-provider PUT", () => {
+  let deactivate: () => void;
   beforeEach(() => {
     logAuditEventStrict.mockResolvedValue({ id: "audit-1" });
     storedDefault.value = "openai";
     metadataStore.clear();
+    deactivate = activateDefaults();
+    return deactivate;
   });
   afterEach(() => {
     vi.clearAllMocks();
+  });
+
+  it("checks activation on each PUT and preserves an offline id on GET", async () => {
+    const { PUT, GET } = await import("../route");
+    getActorContext.mockResolvedValue(platformAdmin());
+    storedDefault.value = "made-up-offline";
+    deactivate();
+    expect(await (await GET()).json()).toEqual({ provider: "made-up-offline" });
+    const body = { provider: "gemini" };
+    expect((await PUT(putReq(body))).status).toBe(400);
+    expect(writeDefaultLlmProviderToDatabase).not.toHaveBeenCalled();
+    activateDefaults(["gemini"]);
+    expect((await PUT(putReq(body))).status).toBe(200);
+    expect(storedDefault.value).toBe(body.provider);
   });
 
   it("401 when unauthenticated", async () => {

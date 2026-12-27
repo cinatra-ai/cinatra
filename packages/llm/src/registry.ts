@@ -29,11 +29,7 @@ import {
   readDefaultImageProviderFromDatabase,
   readLlmProviderFailoverPolicyFromDatabase,
 } from "@/lib/database";
-// S6 un-fencing (cinatra#2093): the implicit-global eligible set derives from
-// the ABI v2 `defaultCapable` flag. Same authority as `src/lib/database.ts`'s
-// storage chokepoint — read from the SDK leaf because `packages/llm` cannot
-// import `@cinatra-ai/agents` (agents → llm, not the reverse).
-import { buildKnownDefaultCapableProviders } from "@cinatra-ai/sdk-extensions/llm-provider-contract";
+import { defaultCapableProviders } from "./activated-provider-declarations";
 import {
   buildRegisteredExternalMcpServerTools,
   buildSingleExternalMcpTool,
@@ -306,40 +302,20 @@ export async function resolveProviderAdapter(provider: LlmProvider): Promise<Llm
 }
 
 /**
- * The IMPLICIT-GLOBAL resolution ORDER — the single place `packages/llm` turns
- * "no explicit caller preference" into a concrete provider list.
- *
- * S6 EXACT BINDING (cinatra#2093, epic #2086). Before S6 this was a hardcoded
- * `[dbDefault, ...["openai","gemini"].filter(...)]`: Anthropic was excluded
- * architecturally, and every OTHER provider silently failed over. Both halves
- * change:
- *
- *  - the eligible set DERIVES from the ABI v2 `defaultCapable` declaration flag
- *    (`buildKnownDefaultCapableProviders`) — the same authority
- *    `isGlobalDefaultLlmProviderEligible` uses at the storage chokepoint, so
- *    Anthropic is un-fenced in ONE coherent move rather than four;
- *  - the DEFAULT is now EXACT: the list is `[storedProvider]` and nothing else.
- *    An unavailable stored provider resolves `null`, which the callers that must
- *    fail visibly turn into a named error (`resolveBoundDefaultAdapter`).
- *    Falling through to another provider happens ONLY under the explicit stored
- *    admin policy `llm_provider_failover_policy === "ordered"`.
- *
- * Exported for the S6 unit tests, which drive the order directly rather than
- * inferring it from whichever adapter happened to be registered.
+ * Exact binding tries only the stored provider, even if it is offline.
+ * Ordered failover then tries active default-capable providers in vocabulary order.
  */
 export function resolveImplicitGlobalProviderOrder(): {
   providers: LlmProvider[];
   storedProvider: LlmProvider;
   policy: "exact" | "ordered";
 } {
-  // Already sanitized on read to a default-capable provider (or coerced back to
-  // openai), so it can be trusted as the head of the list.
   const storedProvider = readDefaultLlmProviderFromDatabase() as LlmProvider;
   const policy = readLlmProviderFailoverPolicyFromDatabase();
   if (policy !== "ordered") {
     return { providers: [storedProvider], storedProvider, policy: "exact" };
   }
-  const eligible = buildKnownDefaultCapableProviders();
+  const eligible = defaultCapableProviders();
   return {
     providers: [storedProvider, ...eligible.filter((p) => p !== storedProvider)],
     storedProvider,

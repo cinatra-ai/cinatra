@@ -62,7 +62,6 @@ import {
   readConnectorConfigFromDatabase,
   writeConnectorConfigToDatabase,
   readDefaultLlmProviderFromDatabase,
-  writeDefaultLlmProviderToDatabase,
   isGlobalDefaultLlmProviderEligible,
   readSkillCatalogFromDatabase,
 } from "@/lib/database";

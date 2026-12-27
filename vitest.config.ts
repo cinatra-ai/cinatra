@@ -186,6 +186,10 @@ export default defineConfig({
           "packages/llm/src/anthropic-logging-state.ts",
         ),
       },
+      {
+        find: "@cinatra-ai/llm/activated-provider-declarations",
+        replacement: path.join(__dirname, "packages/llm/src/activated-provider-declarations.ts"),
+      },
       // Dependency-light deterministic UAT provider leaf (node:crypto + a type
       // import only). Imported by src/app/api/agents/[agentSlug]/stream/route.ts
       // (the widget relay's dev-only scripted stand-in) and its route test;

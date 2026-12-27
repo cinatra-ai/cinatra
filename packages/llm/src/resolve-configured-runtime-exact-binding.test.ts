@@ -88,6 +88,7 @@ vi.mock("@cinatra-ai/metric-usage-api", () => ({
   emitUsageEvent: vi.fn(),
 }));
 
+import { activateDefaults } from "../tests/active-defaults";
 import { resolveConfiguredLlmRuntime } from "./index";
 import { loadConnectorModule } from "@/lib/connector-modules.server";
 import { getLlmProviderAdapterSurface } from "@/lib/llm-provider-surfaces";
@@ -111,11 +112,14 @@ function configure(opts: {
   availability.anthropic = Boolean(opts.anthropic);
 }
 
+let deactivate: () => void;
 beforeEach(() => {
+  deactivate = activateDefaults();
   vi.clearAllMocks();
   availability.openai = false;
   availability.gemini = false;
   availability.anthropic = false;
+  return deactivate;
 });
 
 describe("resolveConfiguredLlmRuntime — exact binding to the stored provider (cinatra#2093)", () => {
@@ -154,6 +158,14 @@ describe("resolveConfiguredLlmRuntime — exact binding to the stored provider (
 });
 
 describe("resolveConfiguredLlmRuntime — the explicit 'ordered' failover admin policy (cinatra#2093)", () => {
+  it("skips a fallback whose declaration is no longer active", async () => {
+    configure({ dbDefault: "openai", failover: "ordered", anthropic: true });
+    deactivate();
+    expect(await resolveConfiguredLlmRuntime()).toBeNull();
+    expect(getLlmProviderAdapterSurface).toHaveBeenCalledTimes(1);
+    expect(getLlmProviderAdapterSurface).toHaveBeenCalledWith("openai");
+  });
+
   it("falls through to the next default-capable provider ONLY under the stored ordered policy", async () => {
     configure({ dbDefault: "openai", failover: "ordered", openai: false, gemini: true, anthropic: true });
     expect(await resolveConfiguredLlmRuntime()).toEqual({ provider: "anthropic", model: "anthropic-configured-default" });
