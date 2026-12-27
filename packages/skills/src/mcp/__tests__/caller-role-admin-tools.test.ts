@@ -37,7 +37,7 @@ vi.mock("../../skills-store", () => ({
   deleteCustomSkill: vi.fn(),
   listCustomSkillsForAgent: vi.fn(async () => []),
 }));
-vi.mock("../../github", () => ({ installSkillPackageFromGitHub: work.install }));
+vi.mock("../../github", () => ({ installSkillPackageFromRepository: work.install }));
 vi.mock("@/lib/anthropic-skill-config-service", () => ({ snapshotSkillPackageIds: () => [] }));
 vi.mock("../../personal-skills", () => ({
   createOrUpdateCustomSkillForAgent: vi.fn(),

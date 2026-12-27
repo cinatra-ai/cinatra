@@ -52,6 +52,7 @@
     "vendor-short-name-key-in-core",
     "vendor-short-name-type-in-core",
     "brand-icon-import-in-core",
+    "connector-short-name-in-core-address",
     "vendor-provider-name-in-core",
     "vendor-connection-key-name-in-core",
     "vendor-name-in-sdk-member",
@@ -124,6 +125,41 @@
       "rule": "brand-icon-import-in-core",
       "key": "src/components/connector-brand-icons.tsx::SiYoutube (@icons-pack/react-simple-icons)",
       "reason": "The connector brand icon map imports the vendor's mark. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
+      "rule": "connector-short-name-in-core-address",
+      "key": "packages/agents/src/agent-error-display.ts::address /configuration/llm?modal=openai names openai",
+      "reason": "cinatra#5114 removes the hardcoded connector address from the agent error display."
+    },
+    {
+      "rule": "connector-short-name-in-core-address",
+      "key": "packages/chat/src/chat-error-display.tsx::address /configuration/llm?modal=openai names openai",
+      "reason": "cinatra#5114 removes the hardcoded connector address from the chat error display."
+    },
+    {
+      "rule": "connector-short-name-in-core-address",
+      "key": "src/app/configuration/llm/apis-page.tsx::address /configuration/llm?modal=openai names openai",
+      "reason": "cinatra#4519 removes the hardcoded connector address from the API settings redirect."
+    },
+    {
+      "rule": "connector-short-name-in-core-address",
+      "key": "src/app/configuration/page.tsx::address /configuration/llm?modal=openai names openai",
+      "reason": "cinatra#4519 removes the hardcoded connector address from the API key settings link."
+    },
+    {
+      "rule": "connector-short-name-in-core-address",
+      "key": "src/lib/auth-route-guard.ts::address /api/openai/connection-status names openai",
+      "reason": "cinatra#5114 removes the route of one provider that the route guard names."
+    },
+    {
+      "rule": "connector-short-name-in-core-address",
+      "key": "src/lib/auth-route-guard.ts::address /configuration/apps/openai names openai",
+      "reason": "cinatra#4519 removes the hardcoded connector address from the app settings route guard."
+    },
+    {
+      "rule": "connector-short-name-in-core-address",
+      "key": "src/lib/auth-route-guard.ts::address /configuration/llm/openai names openai",
+      "reason": "cinatra#4519 removes the hardcoded connector address from the LLM settings route guard."
     },
     {
       "rule": "core-app-file-imports-vendor-named-module",
@@ -3294,31 +3330,6 @@
     },
     {
       "rule": "vendor-name-in-module-constant",
-      "key": "packages/skills/src/mcp/handlers.ts::constant installFromGitHubSchema carries github",
-      "reason": "A constant of the client of one source host. It stood in core when this rule landed (cinatra#7326). cinatra#5069 removes it."
-    },
-    {
-      "rule": "vendor-name-in-module-constant",
-      "key": "packages/skills/src/repository-package-intake.ts::constant GITHUB_INTAKE_ENTRY_BYTES_CAP carries github",
-      "reason": "A constant of the client of one source host. It stood in core when this rule landed (cinatra#7326). cinatra#5069 removes it."
-    },
-    {
-      "rule": "vendor-name-in-module-constant",
-      "key": "packages/skills/src/repository-package-intake.ts::constant GITHUB_INTAKE_ENTRY_CAP carries github",
-      "reason": "A constant of the client of one source host. It stood in core when this rule landed (cinatra#7326). cinatra#5069 removes it."
-    },
-    {
-      "rule": "vendor-name-in-module-constant",
-      "key": "packages/skills/src/repository-package-intake.ts::constant GITHUB_INTAKE_KINDS carries github",
-      "reason": "A constant of the client of one source host. It stood in core when this rule landed (cinatra#7326). cinatra#5069 removes it."
-    },
-    {
-      "rule": "vendor-name-in-module-constant",
-      "key": "packages/skills/src/repository-package-intake.ts::constant GITHUB_INTAKE_TOTAL_BYTES_CAP carries github",
-      "reason": "A constant of the client of one source host. It stood in core when this rule landed (cinatra#7326). cinatra#5069 removes it."
-    },
-    {
-      "rule": "vendor-name-in-module-constant",
       "key": "packages/skills/src/repository-package-intake.ts::constant GITHUB_ROAD_HOST carries github",
       "reason": "The host a package installed from a public repository link is recorded with. It stays in core: the download of public archives (cinatra#5069)."
     },
@@ -4449,28 +4460,8 @@
     },
     {
       "rule": "vendor-short-name-in-core-export",
-      "key": "packages/agents/src/upload-repository-link-form.tsx::export ImportPackageFromGitHubForm carries github",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5069 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "packages/agents/src/upload-repository-link-form.tsx::export ImportPackageFromGitHubFormProps carries github",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5069 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "packages/agents/src/upload-repository-link-form.tsx::export UploadGitHubFormHarness carries github",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5069 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
       "key": "packages/chat/src/chat-error-display.tsx::export isOpenAiKeyError carries openai",
       "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5114 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "packages/cli/src/dev-repo-sync.mjs::export normalizeGitHubRemote carries github",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5069 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
@@ -5344,117 +5335,7 @@
     },
     {
       "rule": "vendor-short-name-in-core-export",
-      "key": "packages/skills/src/github.ts::export cloneConfiguredGitHubSkillRepository carries github",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5069 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "packages/skills/src/github.ts::export getGitHubOctokit carries github",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5069 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "packages/skills/src/github.ts::export GitHubArchiveLink carries github",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5069 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "packages/skills/src/github.ts::export gitHubArchiveZipUrl carries github",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5069 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "packages/skills/src/github.ts::export GitHubConnectionStatus carries github",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5069 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "packages/skills/src/github.ts::export GitHubRepositoryReference carries github",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5069 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "packages/skills/src/github.ts::export installSkillPackageFromGitHub carries github",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5069 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "packages/skills/src/github.ts::export parseGitHubArchiveLink carries github",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5069 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "packages/skills/src/github.ts::export parseGitHubRepositoryReference carries github",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5069 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
       "key": "packages/skills/src/github.ts::export pushSkillStoreToGitHub carries github",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5069 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "packages/skills/src/mcp/handlers.ts::export installFromGitHubSchema carries github",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5069 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "packages/skills/src/repository-package-intake.ts::export fetchGitHubSuppliedPackageAtPin carries github",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5069 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "packages/skills/src/repository-package-intake.ts::export GITHUB_INTAKE_ENTRY_BYTES_CAP carries github",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5069 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "packages/skills/src/repository-package-intake.ts::export GITHUB_INTAKE_ENTRY_CAP carries github",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5069 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "packages/skills/src/repository-package-intake.ts::export GITHUB_INTAKE_KINDS carries github",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5069 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "packages/skills/src/repository-package-intake.ts::export GITHUB_INTAKE_TOTAL_BYTES_CAP carries github",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5069 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "packages/skills/src/repository-package-intake.ts::export GitHubCommitPin carries github",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5069 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "packages/skills/src/repository-package-intake.ts::export GitHubStagedRepositoryTree carries github",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5069 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "packages/skills/src/repository-package-intake.ts::export GitHubSuppliedPackagePreview carries github",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5069 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "packages/skills/src/repository-package-intake.ts::export GitHubTreeClient carries github",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5069 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "packages/skills/src/repository-package-intake.ts::export previewGitHubSuppliedPackage carries github",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5069 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "packages/skills/src/repository-package-intake.ts::export resolveGitHubCommitSha carries github",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5069 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "packages/skills/src/repository-package-intake.ts::export stageGitHubRepositoryTree carries github",
       "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5069 removes it."
     },
     {
