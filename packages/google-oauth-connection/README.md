@@ -14,7 +14,7 @@ YouTube, user info).
 - `clearGoogleOAuthConnection()` — disconnect the instance connection
 - `clearUserGoogleOAuthConnection(userId)` — disconnect a user's connection
 - `refreshGoogleOAuthAccessTokenIfNeeded(input?)` — force-refresh and return tokens
-- `googleApiFetch(input, options?)` — call a Google API endpoint with a bearer token
+- `googleApiFetch(input, options?)` — call a Google API endpoint with a bearer token. For non-OK responses, the error carries the numeric HTTP status in `status`.
 
 ## Usage
 
