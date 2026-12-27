@@ -376,7 +376,7 @@ describe("createArtifactFromTemplate", () => {
     const { createArtifactFromTemplate: liveCreate } = await import(
       "../library-import-actions"
     );
-    const res = await liveCreate("@cinatra-ai/marketing-icp-artifact");
+    const res = await liveCreate("@example/buyer-profile-artifact");
     expect(res.ok).toBe(true);
     if (!res.ok) return;
     expect(res.artifactId).toBe("art-test-123");
@@ -440,7 +440,7 @@ describe("createArtifactFromTemplate", () => {
     const { createArtifactFromTemplate: liveCreate } = await import(
       "../library-import-actions"
     );
-    const res = await liveCreate("@cinatra-ai/marketing-icp-artifact");
+    const res = await liveCreate("@example/buyer-profile-artifact");
     expect(res.ok).toBe(false);
     if (res.ok) return;
     expect(res.reason).toBe("access-denied");
@@ -455,7 +455,7 @@ describe("createArtifactFromTemplate", () => {
     const { createArtifactFromTemplate: liveCreate } = await import(
       "../library-import-actions"
     );
-    const res = await liveCreate("@cinatra-ai/marketing-icp-artifact");
+    const res = await liveCreate("@example/buyer-profile-artifact");
     expect(res.ok).toBe(false);
     if (res.ok) return;
     expect(res.reason).toBe("auth-required");

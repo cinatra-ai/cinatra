@@ -141,8 +141,8 @@ describe("resolveProducerAssertionPlan", () => {
     stageTemplateRow({ package_name: "@vendor/the-agent" });
     getAgentPackageMock.mockResolvedValue({ manifest: { cinatra: {} } });
     readProducesMock.mockReturnValue([
-      { extension: "@cinatra-ai/marketing-icp-artifact" },
-      { extension: "@cinatra-ai/marketing-icp-artifact" }, // dup
+      { extension: "@example/buyer-profile-artifact" },
+      { extension: "@example/buyer-profile-artifact" }, // dup
       { extension: "@vendor/brand-voice-artifact" },
     ]);
     const plan = await resolveProducerAssertionPlan({
@@ -151,7 +151,7 @@ describe("resolveProducerAssertionPlan", () => {
     });
     expect(plan.validatedRunId).toBe("run-x");
     expect(plan.produces).toEqual([
-      "@cinatra-ai/marketing-icp-artifact",
+      "@example/buyer-profile-artifact",
       "@vendor/brand-voice-artifact",
     ]);
     // cinatra#1454: the resolved VerdaccioConfig is threaded as the 2nd arg.
@@ -169,7 +169,7 @@ describe("resolveProducerAssertionPlan", () => {
     stageTemplateRow({ package_name: "@vendor/the-agent" });
     getAgentPackageMock.mockResolvedValue({ manifest: { cinatra: {} } });
     readProducesMock.mockReturnValue([
-      { extension: "@cinatra-ai/marketing-icp-artifact" }, // active
+      { extension: "@example/buyer-profile-artifact" }, // active
       { extension: "@vendor/archived-artifact" }, // archived → dropped
     ]);
     writeAllowedMock.mockImplementation(async (ext: string) => ext !== "@vendor/archived-artifact");
@@ -180,7 +180,7 @@ describe("resolveProducerAssertionPlan", () => {
     });
     expect(plan.validatedRunId).toBe("run-x");
     // The archived artifact extension is NOT asserted onto the new artifact.
-    expect(plan.produces).toEqual(["@cinatra-ai/marketing-icp-artifact"]);
+    expect(plan.produces).toEqual(["@example/buyer-profile-artifact"]);
   });
 
   it("null package_version → getAgentPackage called with undefined (dist-tag default)", async () => {
