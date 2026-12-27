@@ -364,7 +364,12 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      The gate checks for a job-level `if:` key on the job that calls the
      shared conformance workflow. Only a caller job without that key can
      enforce. Any `if:` key on that job gives it the `not-enforcing` gap,
-     even if the value is `true` or empty.
+     even if the value is `true` or empty. The gate counts only jobs in
+     workflows that run on every pull request and every push to the default
+     branch. A package passes if at least one such caller job has no `if:`
+     key, sets `enforce: true`, and uses a current pin, even if another
+     caller job has an `if:` key. If none of the counted callers passes,
+     the gate reports the gaps of the caller with the fewest gaps.
 
      A caller workflow whose `on:` lacks `pull_request` or `push`
      to the default branch (for example only `workflow_dispatch` or a

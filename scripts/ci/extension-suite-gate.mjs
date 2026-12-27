@@ -98,9 +98,9 @@
 // `pull_request` and on `push` to the default branch (`main`), for EVERY pull request and EVERY
 // push: the workflow's `pull_request` trigger has no `paths` and no `paths-ignore` filter and no
 // `types` list that leaves out one of the default types (`opened`, `synchronize`, `reopened`); its
-// `push` trigger has no `paths` and no `paths-ignore` filter. A workflow with such a filter is not a
-// caller (GitHub skips it for other pull requests and pushes): the pack is `no-caller`, and the run's
-// report says which filter. The caller must also:
+// `push` trigger has no `paths` and no `paths-ignore` filter. Jobs in a filtered workflow do not
+// count, and the gate reports `no-caller` with the filter reason only if no other workflow
+// supplies a caller. The caller must also:
 //   - set `with.enforce` to the boolean `true` (the YAML value `true`; a string, an expression, an
 //     absent key and `false` are "not-enforcing" — the reusable workflow's own default is not
 //     relied on);

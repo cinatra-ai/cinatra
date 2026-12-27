@@ -556,8 +556,8 @@ describe("the caller job must omit the `if:` key", () => {
     expect(r.packs[0].gaps).toEqual(["not-enforcing"]);
   });
 
-  // red-first-pin: a pack with a skipped caller job and an enforcing one takes the best caller
-  it("a pack with a skipped caller job and an enforcing one takes the best caller", () => {
+  // red-first-pin: a pack is enforced by its unconditional caller even when another caller is skipped
+  it("a pack is enforced by its unconditional caller even when another caller is skipped", () => {
     const text = `name: conformance\n${ON_BOTH}jobs:\n${callerJobText("skipped", "if: false")}${callerJobText("runs", null)}`;
     const r = judgeIt([pack("lever-agent", "agent", [text])]);
     expect(r.findings).toEqual([]);
