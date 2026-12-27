@@ -1,5 +1,6 @@
-// red-first-pin: only the verdict ok leads to the recipients review
-// red-first-pin: the two refusal steps call run_refuse
+// red-first-pin: the whole graph of the flow is the one stated here
+// red-first-pin: only the two model steps declare tools, and no retired primitive is named
+// red-first-pin: a changed step or connection is told apart
 /**
  * email-recipient-selection-agent: list-only scope.
  *
@@ -407,134 +408,129 @@ describe("the pinned flow compiles both gates as choices", () => {
 });
 
 describe("the recipient selection agent writes its exclusions through objects_update, read from its pinned flow", () => {
-  function callOf(steps: ReturnType<typeof refsOf>, id: string) {
-    const { component_type, url, http_method, data } = steps[id];
-    return { component_type, url, http_method, tool: (data as { tool?: string } | undefined)?.tool };
+  const pinnedFlow = oas as {
+    start_node: FlowRef;
+    nodes: FlowRef[];
+    $referenced_components: Record<string, Record<string, unknown> & {
+      data?: Record<string, unknown>;
+      metadata?: { cinatra?: { tools?: unknown } };
+    }>;
+    control_flow_connections: ControlEdge[];
+    data_flow_connections: DataEdge[];
+  };
+
+  function graphOf(flow: typeof pinnedFlow) {
+    const refs = flow.$referenced_components;
+    const ids = flow.nodes.map((node) => node.$component_ref).sort();
+    expect(ids).toStrictEqual(Object.keys(refs).sort());
+
+    const omitted = [
+      "id", "name", "metadata", "inputs", "outputs", "branches", "message", "llm_config",
+      "retry", "output_values", "component_plugin_name", "component_plugin_version",
+    ];
+    const steps = Object.fromEntries(Object.entries(refs).map(([id, node]) => {
+      const fields = Object.fromEntries(Object.entries(node).filter(([key, value]) => {
+        if (omitted.includes(key)) return false;
+        return !((key === "input_mapping" || key === "output_mapping") && JSON.stringify(value) === "{}");
+      }));
+      if (id === "fetch_lists" || id === "generate") {
+        fields.data = Object.fromEntries(Object.entries(node.data ?? {}).filter(
+          ([key]) => !["system", "user", "cinatra_llm"].includes(key),
+        ));
+      }
+      const next = flow.control_flow_connections
+        .filter((edge) => edge.from_node.$component_ref === id)
+        .map(({ from_branch, to_node }) => from_branch ? `${from_branch} -> ${to_node.$component_ref}` : to_node.$component_ref)
+        .sort();
+      const reads = flow.data_flow_connections
+        .filter((edge) => edge.destination_node.$component_ref === id)
+        .map((edge) => `${edge.destination_input} <- ${edge.source_node.$component_ref}.${edge.source_output}`)
+        .sort();
+      return [id, { ...fields, next, reads }];
+    }));
+    return { start: flow.start_node.$component_ref, steps };
   }
 
-  it("the two refusal steps call run_refuse", () => {
-    const steps = refsOf();
-    const expected = {
-      component_type: "ApiNode",
-      url: "{{CINATRA_BASE_URL}}/api/agents/passthrough",
-      http_method: "POST",
-      tool: "run_refuse",
-    };
-    for (const [id, check, end] of [
-      ["review_refuse", "review_rows", "review_refused"],
-      ["apply_refuse", "apply_pick", "apply_refused"],
-    ]) {
-      const step = steps[id];
-      const data = step.data as Record<string, unknown>;
-      expect(callOf(steps, id), id).toEqual(expected);
-      expect(data, id).toEqual({
-        tool: "run_refuse",
-        input: { sentence: "{{ sentence }}" },
-        agent_run_id: "{{ agent_run_id }}",
-      });
-      expect(dataEdgesInto(id)).toEqual([`${check}.sentence->sentence`, "start.agent_run_id->agent_run_id"]);
-      expect(controlEdges().filter((e) => e.startsWith(`${id}->`) || e.startsWith(`${id}[`))).toEqual([`${id}->${end}`]);
+  const passthrough = { component_type: "ApiNode", url: "{{CINATRA_BASE_URL}}/api/agents/passthrough", http_method: "POST" };
+  const bridge = { component_type: "ApiNode", url: "{{CINATRA_BASE_URL}}/api/llm-bridge", http_method: "POST" };
+  const runId = { agent_run_id: "{{ agent_run_id }}" };
 
-      for (const copy of [
-        { ...step, data: { ...data, tool: "objects_read" } },
-        { ...step, url: "{{CINATRA_BASE_URL}}/api/other" },
-        { ...step, component_type: "PluginTemplateNode" },
-      ]) {
-        expect(callOf({ [id]: copy }, id), id).not.toEqual(expected);
-      }
-    }
+  // Compare the start, every step, its calls and templates, and all control and data connections.
+  // Leave out prompt and message texts, jq programs, declared inputs and outputs, and provider choice.
+  // When a new pin changes the flow, update this statement of the graph deliberately.
+  const statedGraph = {
+    start: "start",
+    steps: {
+      start: { component_type: "StartNode", next: ["fetch_lists"], reads: [] },
+      fetch_lists: { ...bridge, data: { agent_id: "email-recipient-selection-agent", ...runId },
+        next: ["read_branch"], reads: ["agent_run_id <- start.agent_run_id"] },
+      read_branch: { component_type: "BranchingNode", mapping: { ok: "ok" },
+        next: ["default -> lists_refuse", "ok -> scope_gate"], reads: ["listsRead <- fetch_lists.listsRead"] },
+      lists_refuse: { ...passthrough, data: { tool: "run_refuse", input: { sentence: "The lists in your CRM could not be read, so no recipients were selected and nothing was added to the campaign." }, ...runId },
+        next: ["lists_refused"], reads: ["agent_run_id <- start.agent_run_id"] },
+      lists_refused: { component_type: "OutputMessageNode", next: ["end"], reads: [] },
+      scope_gate: { component_type: "InputMessageNode", next: ["generate"], reads: ["lists <- fetch_lists.lists"] },
+      generate: { ...bridge, data: { agent_id: "email-recipient-selection-agent", ...runId },
+        next: ["review_ref_wrap"], reads: ["accountScope <- scope_gate.accountScope", "agent_run_id <- start.agent_run_id"] },
+      review_ref_wrap: { component_type: "PluginTemplateNode", template: "{\"recipientsRef\": {{ confirmedRecipientsRef | tojson | replace('`', '\\\\u0060') }}}",
+        next: ["review_ref"], reads: ["confirmedRecipientsRef <- generate.confirmedRecipientsRef"] },
+      review_ref: { component_type: "PluginExtractNode",
+        next: ["review_ref_branch"], reads: ["text <- review_ref_wrap.output"] },
+      review_ref_branch: { component_type: "BranchingNode", mapping: { ok: "ok" },
+        next: ["default -> selection_summary", "ok -> read_recipients"], reads: ["verdict <- review_ref.verdict"] },
+      read_recipients: { ...passthrough, data: { tool: "objects_read", input: { objectId: "{{ listRef }}" }, ...runId },
+        next: ["review_rows_wrap"], reads: ["agent_run_id <- start.agent_run_id", "listRef <- review_ref.listRef"] },
+      review_rows_wrap: { component_type: "PluginTemplateNode", template: "{\"type\": {{ type | tojson | replace('`', '\\\\u0060') }}, \"data\": {{ data | tojson | replace('`', '\\\\u0060') }}, \"cap\": 200}",
+        next: ["review_rows"], reads: ["data <- read_recipients.data", "type <- read_recipients.type"] },
+      review_rows: { component_type: "PluginExtractNode",
+        next: ["review_rows_branch"], reads: ["text <- review_rows_wrap.output"] },
+      review_rows_branch: { component_type: "BranchingNode", mapping: { none: "none", ok: "ok", over: "over" },
+        next: ["default -> review_refuse", "none -> apply_wrap", "ok -> approval_gate", "over -> apply_wrap"], reads: ["verdict <- review_rows.verdict"] },
+      review_refuse: { ...passthrough, data: { tool: "run_refuse", input: { sentence: "{{ sentence }}" }, ...runId },
+        next: ["review_refused"], reads: ["agent_run_id <- start.agent_run_id", "sentence <- review_rows.sentence"] },
+      review_refused: { component_type: "OutputMessageNode", next: ["end"], reads: ["sentence <- review_rows.sentence"] },
+      approval_gate: { component_type: "InputMessageNode", next: ["apply_wrap"], reads: ["rows <- review_rows.rows"] },
+      apply_wrap: { component_type: "PluginTemplateNode", template: "{\"data\": {{ data | tojson | replace('`', '\\\\u0060') }}, \"review\": {{ review | tojson | replace('`', '\\\\u0060') }}, \"answer\": {{ userResponse | tojson | replace('`', '\\\\u0060') }}}",
+        next: ["apply_pick"], reads: ["data <- read_recipients.data", "review <- review_rows.verdict", "userResponse <- approval_gate.userResponse"] },
+      apply_pick: { component_type: "PluginExtractNode", next: ["apply_branch"], reads: ["text <- apply_wrap.output"] },
+      apply_branch: { component_type: "BranchingNode", mapping: { ok: "ok", unchanged: "unchanged" },
+        next: ["default -> apply_refuse", "ok -> apply", "unchanged -> selection_summary"], reads: ["verdict <- apply_pick.verdict"] },
+      apply_refuse: { ...passthrough, data: { tool: "run_refuse", input: { sentence: "{{ sentence }}" }, ...runId },
+        next: ["apply_refused"], reads: ["agent_run_id <- start.agent_run_id", "sentence <- apply_pick.sentence"] },
+      apply_refused: { component_type: "OutputMessageNode", next: ["end"], reads: ["sentence <- apply_pick.sentence"] },
+      apply: { ...passthrough, data: { tool: "objects_update", input: { objectId: "{{ listRef }}", data: "{{ patch }}" }, ...runId },
+        next: ["selection_summary"], reads: ["agent_run_id <- start.agent_run_id", "listRef <- review_ref.listRef", "patch <- apply_pick.patch"] },
+      selection_summary: { component_type: "OutputMessageNode",
+        next: ["end"], reads: ["overCount <- review_rows.overCount", "proposedCount <- generate.recipientCount", "recipientCount <- apply_pick.keptCount", "reviewCap <- review_rows.cap"] },
+      end: { component_type: "EndNode",
+        next: [], reads: ["campaignId <- start.campaignId", "confirmedRecipients <- apply_pick.kept", "confirmedRecipientsRef <- generate.confirmedRecipientsRef", "recipientCount <- apply_pick.keptCount", "userResponse <- approval_gate.userResponse"] },
+    },
+  };
+
+  it("the whole graph of the flow is the one stated here", () => {
+    expect(graphOf(pinnedFlow)).toEqual(statedGraph);
   });
 
-  it("its apply step is the one write of the flow: a passthrough call of objects_update on the list the agent saved", () => {
-    const steps = refsOf() as Record<string, {
-      component_type: string;
-      metadata?: { cinatra?: { tools?: unknown } };
-      data?: { tool?: string; input?: Record<string, unknown> };
-    }>;
-    const toolSteps = Object.keys(steps).filter((id) => steps[id].metadata?.cinatra?.tools !== undefined);
+  it("only the two model steps declare tools, and no retired primitive is named", () => {
+    const refs = pinnedFlow.$referenced_components;
+    const toolSteps = Object.keys(refs).filter((id) => refs[id].metadata?.cinatra?.tools !== undefined);
     expect(toolSteps.sort()).toEqual(["fetch_lists", "generate"]);
-    const passthroughTools = Object.entries(steps)
-      // The refusal steps call run_refuse, which fails the run and writes nothing.
-      .filter(([, node]) => node.component_type === "ApiNode" && typeof node.data?.tool === "string" && node.data.tool !== "run_refuse")
-      .map(([id, node]) => id + ":" + node.data!.tool)
-      .sort();
-    // Besides the read of the saved list and the refusal steps, the one passthrough step is the write, and it names objects_update.
-    expect(passthroughTools).toEqual(["apply:objects_update", "read_recipients:objects_read"]);
-    expect(steps.apply.data?.input).toEqual({ objectId: "{{ listRef }}", data: "{{ patch }}" });
+    expect(JSON.stringify(pinnedFlow)).not.toContain("email_outreach_recipients_update");
   });
 
-  it("writes the list the run saved with a patch from the review answer", () => {
-    const steps = refsOf();
-    expect(dataEdgesInto("review_ref_wrap")).toEqual(["generate.confirmedRecipientsRef->confirmedRecipientsRef"]);
-    expect(dataEdgesInto("review_ref")).toEqual(["review_ref_wrap.output->text"]);
-    expect(dataEdgesInto("read_recipients")).toEqual([
-      "review_ref.listRef->listRef",
-      "start.agent_run_id->agent_run_id",
-    ]);
-    expect(dataEdgesInto("review_rows_wrap")).toEqual(["read_recipients.data->data", "read_recipients.type->type"]);
-    expect(dataEdgesInto("review_rows")).toEqual(["review_rows_wrap.output->text"]);
-    expect(dataEdgesInto("apply_wrap")).toEqual([
-      "approval_gate.userResponse->userResponse",
-      "read_recipients.data->data",
-      "review_rows.verdict->review",
-    ]);
-    expect(dataEdgesInto("apply_pick")).toEqual(["apply_wrap.output->text"]);
-    expect(dataEdgesInto("apply")).toEqual([
-      "apply_pick.patch->patch",
-      "review_ref.listRef->listRef",
-      "start.agent_run_id->agent_run_id",
-    ]);
+  it("a changed step or connection is told apart", () => {
+    const missingRunId = structuredClone(pinnedFlow);
+    delete missingRunId.$referenced_components.apply.data!.agent_run_id;
+    expect(graphOf(missingRunId)).not.toEqual(statedGraph);
 
-    function templateInputs(id: string) {
-      const step = steps[id];
-      expect(step.component_type, id).toBe("PluginTemplateNode");
-      const pairs = (step.template as string).matchAll(/"([^"]+)"\s*:\s*\{\{\s*(\w+)/g);
-      return Array.from(pairs, ([, key, input]) => [key, input]).sort();
-    }
-    expect(templateInputs("review_ref_wrap")).toEqual([["recipientsRef", "confirmedRecipientsRef"]]);
-    expect(templateInputs("review_rows_wrap")).toEqual([["data", "data"], ["type", "type"]]);
-    expect(templateInputs("apply_wrap")).toEqual([
-      ["answer", "userResponse"],
-      ["data", "data"],
-      ["review", "review"],
-    ]);
+    const redirected = structuredClone(pinnedFlow);
+    const edge = redirected.control_flow_connections.find((e) => e.from_node.$component_ref === "review_refused")!;
+    edge.to_node.$component_ref = "selection_summary";
+    expect(graphOf(redirected)).not.toEqual(statedGraph);
 
-    const passthrough = { url: "{{CINATRA_BASE_URL}}/api/agents/passthrough", http_method: "POST" };
-    expect(steps.read_recipients).toMatchObject(passthrough);
-    expect((steps.read_recipients.data as { input: unknown }).input).toEqual({ objectId: "{{ listRef }}" });
-    expect(steps.apply).toMatchObject(passthrough);
-  });
-
-  it("only the verdict ok leads to the recipients review", () => {
-    expect(dataEdgesInto("review_rows_branch")).toEqual(["review_rows.verdict->verdict"]);
-    expect(refsOf().review_rows_branch.mapping).toEqual({ none: "none", ok: "ok", over: "over" });
-    const edges = controlEdges();
-    expect(edges.filter((e) => e.startsWith("review_rows_branch[")).sort()).toEqual([
-      "review_rows_branch[default]->review_refuse",
-      "review_rows_branch[none]->apply_wrap",
-      "review_rows_branch[ok]->approval_gate",
-      "review_rows_branch[over]->apply_wrap",
-    ]);
-    expect(edges.filter((e) => e.endsWith("->approval_gate"))).toEqual(["review_rows_branch[ok]->approval_gate"]);
-  });
-
-  it("the write is reached from the recipients review through the apply branch, and the flow names no retired primitive", () => {
-    expect(dataEdgesInto("apply_branch")).toEqual(["apply_pick.verdict->verdict"]);
-    expect(refsOf().apply_branch.mapping).toEqual({ ok: "ok", unchanged: "unchanged" });
-    const edges = controlEdges();
-    const from = (id: string) => edges.filter((e) => e.startsWith(`${id}->`) || e.startsWith(`${id}[`)).sort();
-    expect(from("approval_gate")).toEqual(["approval_gate->apply_wrap"]);
-    expect(from("apply_wrap")).toEqual(["apply_wrap->apply_pick"]);
-    expect(from("apply_pick")).toEqual(["apply_pick->apply_branch"]);
-    expect(from("apply_branch")).toEqual([
-      "apply_branch[default]->apply_refuse",
-      "apply_branch[ok]->apply",
-      "apply_branch[unchanged]->selection_summary",
-    ]);
-    expect(edges.filter((e) => e.endsWith("->apply_pick"))).toEqual(["apply_wrap->apply_pick"]);
-    expect(edges.filter((e) => e.endsWith("->apply_branch"))).toEqual(["apply_pick->apply_branch"]);
-    expect(edges.filter((e) => e.endsWith("->apply"))).toEqual(["apply_branch[ok]->apply"]);
-    expect(JSON.stringify(oas)).not.toContain("email_outreach_recipients_update");
+    const changedTool = structuredClone(pinnedFlow);
+    changedTool.$referenced_components.apply_refuse.data!.tool = "objects_read";
+    expect(graphOf(changedTool)).not.toEqual(statedGraph);
   });
 });
 
