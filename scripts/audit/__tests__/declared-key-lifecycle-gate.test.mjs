@@ -114,10 +114,9 @@ describe("a declared key core reads is on the list", () => {
     }
   });
 
-  // red-first-pin: an enum in a block of the same function hides the const
   it("an enum in a block of the same function hides the const", async () => {
     const text = `function f() { const c = node.metadata.cinatra; if (ok) { enum c { newKey } return c.newKey; } }`;
-    expect((await run({ [NEW]: text })).text).toContain("OK");
+    expect((await run({ [NEW]: text })).text, "declared-key-lifecycle-gate leaves a local enum alone").toContain("OK");
   });
 
   it("a TSX file is read, and a test, a fixture, a declaration file and a package's other folders are not", async () => {
