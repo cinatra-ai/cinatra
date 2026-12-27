@@ -482,7 +482,7 @@ export type AgentHitlScreenCarrier = { current: AgentHitlScreenCarry | null };
 const HITL_READ_RETRY_MS = 3_000;
 const HITL_READ_MAX_RETRIES = 5;
 
-/** Retry while the signal is present. Keep the last authorized state on failure. */
+/** Retry while the signal is present, at most five times for one signal. Keep the last authorized state on failure. */
 export function useAgentHitlScreenState(params: {
   runId: string;
   wireRef: string | null;
@@ -511,9 +511,15 @@ export function useAgentHitlScreenState(params: {
     return () => window.removeEventListener("focus", onFocus);
   }, []);
 
+  // The further reads this signal has used. They belong to the signal, so a focus,
+  // a reload or a renewed credential does not give it new ones.
+  const retries = useRef({ runId, wireRef, used: 0 });
+
   useEffect(() => {
     if (!runId) return;
-    let retries = 0;
+    if (retries.current.runId !== runId || retries.current.wireRef !== wireRef) {
+      retries.current = { runId, wireRef, used: 0 };
+    }
     let timer: ReturnType<typeof setTimeout> | undefined;
     // Ends a broker read's wait across the host's renewal (cinatra#4217 fold 3)
     // when this read goes stale.
@@ -527,9 +533,12 @@ export function useAgentHitlScreenState(params: {
         setResolved({ runId, state });
         onResolved?.(state);
       }
-      if (wireRef !== null && state?.state !== "asking" && retries < HITL_READ_MAX_RETRIES) {
-        retries += 1;
-        timer = setTimeout(start, HITL_READ_RETRY_MS);
+      if (wireRef !== null && state?.state !== "asking" && retries.current.used < HITL_READ_MAX_RETRIES) {
+        // Counted when it starts: a focus before that takes its place.
+        timer = setTimeout(() => {
+          retries.current.used += 1;
+          start();
+        }, HITL_READ_RETRY_MS);
       }
     }
     function start() {
