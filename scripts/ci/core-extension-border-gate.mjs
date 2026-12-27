@@ -3277,14 +3277,8 @@ function lookedUpDeclarations(file, text, isTag) {
       // Only a bare literal is fixed: an assertion around it can name any key.
       const key = n.argumentExpression;
       if (ts.isStringLiteral(key) || ts.isNoSubstitutionTemplateLiteral(key) || ts.isNumericLiteral(key)) return;
-      // A plain write and a delete read nothing; `+=` and `++` read first.
-      const use = ts.walkUpParenthesizedExpressions(n.parent);
-      if (ts.isDeleteExpression(use)) return;
-      const updates =
-        (ts.isBinaryExpression(use) && use.operatorToken.kind !== ts.SyntaxKind.EqualsToken) ||
-        ts.isPrefixUnaryExpression(use) ||
-        ts.isPostfixUnaryExpression(use);
-      if (!updates && ts.isWriteOnlyAccess(n)) return;
+      // A plain write and a delete read nothing. `+=` and `++` read first, and are not write-only.
+      if (ts.isDeleteExpression(ts.walkUpParenthesizedExpressions(n.parent)) || ts.isWriteOnlyAccess(n)) return;
       for (const member of members) out.add(`${member.getStart(sf)}:${member.end}`);
       return;
     }
