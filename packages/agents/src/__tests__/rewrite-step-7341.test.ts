@@ -68,6 +68,18 @@ describe("rewriteStep", () => {
       edge("draft", "file", "bundle"),
     ]))).toEqual({ ok: true });
   });
+  it.each(["{{- draft }}", "{{{ draft }}"])("reads %s and ignores a commented variable", (expression) => {
+    const input = { content: "{# {{ other }} #}" + expression };
+    const filing = { ...file, data: { ...file.data, input } };
+    const build = (port: string) => flow([draft, filing], [edge("draft", "file", port)]);
+    expect(checkRewriteSteps(build("draft"))).toEqual({ ok: true });
+    expect(checkRewriteSteps(build("other"))).toEqual(invalid);
+  });
+  it.each(["{{#", "{{ a "])("finishes with 200000 unclosed %s openers", (opener) => {
+    const input = { content: opener.repeat(200_000) };
+    const doc = flow([draft, { ...file, data: { ...file.data, input } }]);
+    expect(() => checkRewriteSteps(doc)).not.toThrow();
+  });
   it("reads the image prompt and ignores commented hints", () => {
     const build = (prompt: string) => flow([draft, {
       ...file, data: { tool: "artifact_image_generate", input: { prompt } },

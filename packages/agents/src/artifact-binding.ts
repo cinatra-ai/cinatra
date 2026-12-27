@@ -979,6 +979,42 @@ export function resolveHeldComponent(value: unknown, scopes: readonly Record<str
   return isPlainObject(held) ? held : null;
 }
 
+function* filingInputNames(content: string): Generator<string> {
+  // Remove complete comments first, since their removal can join parts of a name.
+  const parts: string[] = [];
+  let cursor = 0;
+  while (true) {
+    const open = content.indexOf("{#", cursor);
+    if (open === -1) break;
+    const close = content.indexOf("#}", open + 2);
+    if (close === -1) break;
+    parts.push(content.slice(cursor, open));
+    cursor = close + 2;
+  }
+  parts.push(content.slice(cursor));
+  const template = parts.join("");
+
+  // Every part after the first follows one "{{". A pack writes this text, so it
+  // is read part by part, never searched again from the start.
+  let waiting: string | null = null; // a name whose "}}" has not come yet
+  for (const part of template.split("{{").slice(1)) {
+    if (waiting !== null) {
+      if (part.includes("}}")) {
+        yield waiting;
+        waiting = null;
+      }
+      continue;
+    }
+    // In "{{{ name }}" the placeholder starts one brace later.
+    let body = part.startsWith("{") ? part.slice(1) : part;
+    if (body.startsWith("-")) body = body.slice(1);
+    const name = /^[A-Za-z_]\w*/.exec(body.trimStart())?.[0];
+    if (name === undefined) continue;
+    if (body.includes("}}")) yield name;
+    else waiting = name;
+  }
+}
+
 /** Check rewriteStep against the graph of node occurrences. A shared flow has
  * no unique enclosing input mapping, so never expand it a second time. */
 export function checkRewriteSteps(
@@ -1112,10 +1148,7 @@ export function checkRewriteSteps(
     const stack: [Step, string, boolean][] = [];
     const content = isPlainObject(data.input) ? data.input[field] : undefined;
     if (typeof content === "string") {
-      const template = content.replace(/{#[\s\S]*?#}/g, "");
-      for (const match of template.matchAll(/{{-?\s*([A-Za-z_]\w*)[\s\S]*?}}/g)) {
-        stack.push([filing, match[1], false]);
-      }
+      for (const name of filingInputNames(content)) stack.push([filing, name, false]);
     }
     // Each incoming edge list identifies one (step, input) port. Ordinary
     // steps depend on all inputs, so expand them only once per path state.
