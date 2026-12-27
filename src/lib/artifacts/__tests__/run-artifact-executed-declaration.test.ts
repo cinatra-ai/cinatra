@@ -111,8 +111,8 @@ import {
 
 const PKG = "@cinatra-ai/blog-idea-generator-agent";
 const PKG_VERSION = "1.4.0";
-const EXT = "@cinatra-ai/blog-idea-artifact";
-const OBJECT_TYPE_ID = "@cinatra-ai/blog-idea-artifact:blog-idea";
+const EXT = "@example/topic-idea-artifact";
+const OBJECT_TYPE_ID = "@example/topic-idea-artifact:blog-idea";
 
 /**
  * The declaration the pinned package (and therefore the run) actually executes,

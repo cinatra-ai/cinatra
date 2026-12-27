@@ -130,9 +130,9 @@ describe("resolveBoundArtifactTarget — @cinatra-ai/email-artifacts → email:b
   it("prefers a self-registered def's isArtifact.accepts over the pack manifest", async () => {
     const res = await resolveBoundArtifactTarget({
       orgId: "org-a",
-      extension: "@cinatra-ai/blog-post-artifact",
+      extension: "@example/field-note-artifact",
       deps: {
-        readEffectiveArtifactSafeTypeIds: () => ["@cinatra-ai/blog-post-artifact:post"],
+        readEffectiveArtifactSafeTypeIds: () => ["@example/field-note-artifact:post"],
         readExtensionPackAcceptedMimeTypes: async () => {
           throw new Error("should not read the pack manifest for a self-registered def");
         },
@@ -141,7 +141,7 @@ describe("resolveBoundArtifactTarget — @cinatra-ai/email-artifacts → email:b
     });
     expect(res).toEqual({
       ok: true,
-      target: { objectTypeId: "@cinatra-ai/blog-post-artifact:post", acceptedFileMimeTypes: ["text/markdown"] },
+      target: { objectTypeId: "@example/field-note-artifact:post", acceptedFileMimeTypes: ["text/markdown"] },
     });
   });
 

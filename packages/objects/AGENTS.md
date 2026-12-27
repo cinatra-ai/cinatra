@@ -458,6 +458,9 @@ gives the id the save mints for an identity in an organisation. The flow-step re
 `objects_read` with `{ type, identity }` uses it and then reads the row through
 `objects_get` under the run's actor (`src/lib/extension-objects-port.ts`). The id
 grants nothing; every read goes through the same access checks.
+Both reads return `objectId`, `type`, `version` and `data`. A flow can pass that
+`version` as `expectedVersion` to `objects_update` to refuse a stale write
+(cinatra#7580).
 
 ## Memory sync — the ingest gates and the preflight (cinatra#1378, epic #1373)
 
