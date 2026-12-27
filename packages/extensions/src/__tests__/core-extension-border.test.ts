@@ -9200,6 +9200,25 @@ describe("core/extension border — four more vendor name positions", () => {
   });
 
   it.each([
+    ["src/lib/run.ts", 'import x from "@example-org/local"', "import"],
+    ["src/lib/run.ts", 'import("@example-org/local")', "import"],
+    ["src/lib/run.ts", 'import type X = require("@example-org/local")', "require"],
+    ["src/lib/run.ts", 'import type { X } from "@example-org/local" with { "resolution-mode": "require" }', "require"],
+    ["src/lib/run.cts", 'import x from "@example-org/local"', "require"],
+    ["src/lib/run.mts", 'import x from "@example-org/local"', "import"],
+  ])("takes the branch of a package the compiler takes in %s for %s", (file, source, branch) => {
+    const other = branch === "import" ? "require" : "import";
+    const found = (vendorBranch: string, localBranch: string) => imports({
+      "packages/local/package.json": JSON.stringify({
+        name: "@example-org/local", exports: { ".": { [vendorBranch]: "./src/quill.ts", [localBranch]: "./src/local.ts" } },
+      }),
+      "packages/local/src/quill.ts": "export {}", "packages/local/src/local.ts": "export {}", [file]: source,
+    }, { "node_modules/@example-org/local": "packages/local" });
+    expect(found(branch, other)).toEqual([`${file}::imports packages/local/src/quill.ts (file quill carries quill)`]);
+    expect(found(other, branch)).toEqual([]);
+  });
+
+  it.each([
     'import "./quill-gone"', 'import "quill"', 'declare module "./quill-sync" {}', 'const at = "./quill-sync"; import(at)',
     'import(("./quill-sync"))', 'require("./quill-sync")', 'require.resolve("./quill-sync")',
     'import { createRequire } from "node:module"; createRequire(import.meta.url)("./quill-sync")',

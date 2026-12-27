@@ -446,7 +446,7 @@ let lastParsed = { file: null, text: null, sf: null };
  *  file's tree is kept, so the readings of one file share one parse. */
 function parseSource(file, text) {
   if (lastParsed.file !== file || lastParsed.text !== text) {
-    lastParsed = { file, text, sf: ts.createSourceFile(file, text, ts.ScriptTarget.Latest, /*setParentNodes*/ false, scriptKindOf(file)) };
+    lastParsed = { file, text, sf: ts.createSourceFile(file, text, ts.ScriptTarget.Latest, /*setParentNodes*/ true, scriptKindOf(file)) };
   }
   return lastParsed.sf;
 }
@@ -5021,8 +5021,8 @@ export function routeEntryFiles(repoRoot) {
  *  `import("…")` type node. A call of a function named `require` is not read: it is a call of an
  *  identifier, which a local binding can shadow, not module syntax. Only the file's syntax is
  *  visited: a type named inside a JSDoc comment is not read. A file the parser cannot read fails
- *  closed. */
-export function moduleSpecifiersOf({ file, text }) {
+ *  closed. With `compilerOptions`, each one also carries the compiler's resolution mode of its place. */
+export function moduleSpecifiersOf({ file, text, compilerOptions }) {
   const sf = parseSource(file, text);
   const broken = (sf.parseDiagnostics ?? [])[0];
   if (broken) {
@@ -5031,10 +5031,15 @@ export function moduleSpecifiersOf({ file, text }) {
         `the ${PAGE_IMPORT_RULE} rule fails closed rather than skipping the file`,
     );
   }
+  if (compilerOptions) sf.impliedNodeFormat = ts.getImpliedNodeFormatForFile(file, undefined, ts.sys, compilerOptions);
   const out = [];
   const add = (lit) => {
     if (lit && (ts.isStringLiteral(lit) || ts.isNoSubstitutionTemplateLiteral(lit))) {
-      out.push({ specifier: lit.text, line: sf.getLineAndCharacterOfPosition(lit.getStart(sf)).line + 1 });
+      out.push({
+        specifier: lit.text,
+        line: sf.getLineAndCharacterOfPosition(lit.getStart(sf)).line + 1,
+        ...(compilerOptions && { mode: ts.getModeForUsageLocation(sf, lit, compilerOptions) }),
+      });
     }
   };
   const visit = (n) => {
@@ -5689,13 +5694,13 @@ function vendorPackageFolders(repoRoot, combined, baselineKeys) {
   return out;
 }
 
-/** `importsByFile` holds every file this rule reads, with its imports (moduleSpecifiersOf). An import is judged when the compiler, with the
- *  options of the product's tsconfig.json, resolves it to one of these files. A tree without a
- *  tsconfig.json is a fixture tree and has no resolution. */
-function vendorModuleImports({ repoRoot, importsByFile, definedNames, packageFolders, combined, baselineKeys }) {
-  if (!existsSync(join(repoRoot, "tsconfig.json"))) return [];
+/** `importsByFile` holds every file this rule reads, with its imports (moduleSpecifiersOf). An import
+ *  is judged when the compiler, with the options of the product's tsconfig.json and the mode of the
+ *  import's place, resolves it to one of these files. A tree without a tsconfig.json is a fixture tree
+ *  and has no resolution. */
+function vendorModuleImports({ repoRoot, options, importsByFile, definedNames, packageFolders, combined, baselineKeys }) {
+  if (!options) return [];
   const root = realpathSync(repoRoot);
-  const options = productCompilerOptions(root);
   const cache = ts.createModuleResolutionCache(root, (name) => name, options);
   const named = new Map(definedNames.map((part) => [part.file, part]));
   for (const { file } of packageFolders) named.set(file, { kind: "package folder", name: posix.basename(file) });
@@ -5703,8 +5708,8 @@ function vendorModuleImports({ repoRoot, importsByFile, definedNames, packageFol
   for (const [file, imports] of importsByFile) {
     const own = nameWordParts(file);
     const seen = new Set();
-    for (const { specifier, line } of imports) {
-      const resolved = ts.resolveModuleName(specifier, join(root, file), options, ts.sys, cache).resolvedModule;
+    for (const { specifier, line, mode } of imports) {
+      const resolved = ts.resolveModuleName(specifier, join(root, file), options, ts.sys, cache, undefined, mode).resolvedModule;
       if (!resolved) continue;
       const imported = relative(root, realpathSync(resolved.resolvedFileName)).split(sep).join("/");
       if (!importsByFile.has(imported) || seen.has(imported)) continue;
@@ -6215,6 +6220,7 @@ export function scanRepository({
   const positions = [];
   const knownPaths = new Set();
   const importsByFile = new Map();
+  const compilerOptions = existsSync(join(repoRoot, "tsconfig.json")) ? productCompilerOptions(repoRoot) : undefined;
   if (keys.size) nameSets.push({ names: keys, known: [...knownNames.keys()], filed: (found) => found.map(asConnectionKeyFinding) });
   // cinatra#5481, stage 3: the short names `pack-short-name-set-in-core` reads, so a lookup on a set
   // that rule reports stays with it.
@@ -6241,7 +6247,7 @@ export function scanRepository({
       findings.push(...scanSinglePackageDeclarationReaders({ file, text, workspaceDirs, aliases }));
       if (vendors) {
         if (combined.size && (file.startsWith("src/") || /^packages\/[^/]+\/src\//.test(file))) {
-          if (!DECLARATION_FILE_RE.test(file)) importsByFile.set(file, moduleSpecifiersOf({ file, text }));
+          if (!DECLARATION_FILE_RE.test(file)) importsByFile.set(file, moduleSpecifiersOf({ file, text, compilerOptions }));
           positions.push(...vendorCodePositions(file, text, combined, baseline.keys));
         }
         const read = (names, readTags) => {
@@ -6408,7 +6414,7 @@ export function scanRepository({
   if (vendors && combined.size) {
     const packageFolders = vendorPackageFolders(repoRoot, combined, baseline.keys);
     findings.push(...positions, ...packageFolders);
-    findings.push(...vendorModuleImports({ repoRoot, importsByFile, definedNames, packageFolders, combined, baselineKeys: baseline.keys }));
+    findings.push(...vendorModuleImports({ repoRoot, options: compilerOptions, importsByFile, definedNames, packageFolders, combined, baselineKeys: baseline.keys }));
   }
   findings.push(...packShapedDomainFindings({ repoRoot, entries: baseline.entries }));
 

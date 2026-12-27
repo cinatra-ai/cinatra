@@ -1773,7 +1773,8 @@ holds a dot is quoted, so owner and member stay apart. Repetitions share a place
 An import is judged when the TypeScript compiler, with the options of `tsconfig.json`, resolves
 it to a file this rule reads. It reads the product code in `src/` and `packages/<name>/src/`:
 no test or tooling file, no declaration file, no generated map and nothing in a folder the walk
-skips. The rule resolves no path itself.
+skips. The rule resolves no path itself, and the compiler also says whether a place takes the
+`import` or the `require` branch of a package.
 
 It takes the import forms the app rules read: `import … from`, `import type`, an import without
 names, `import x = require("…")`, `export … from`, and `import("…")` with a string or a template
@@ -1787,8 +1788,7 @@ lists, and goes from both when it is removed.
 
 What the compiler does not resolve is not read. The next stage covers an address in brackets,
 `require()` and every other form of the module loader, `declare module`, `import.meta.resolve`,
-`new URL`, computed addresses, the `resolution-mode` attribute, triple-slash references, JSDoc
-imports, imports past the first step, and raw SQL table names.
+`new URL`, computed addresses, triple-slash references, JSDoc imports, imports past the first step, and raw SQL table names.
 
 ### `vendor-name-in-stack-file` (cinatra#7328, stage 1)
 
