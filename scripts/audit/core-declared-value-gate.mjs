@@ -23,7 +23,7 @@ export const RECORDED_REL = "scripts/audit/core-declared-value-gate.recorded.jso
 export const GATE_REL = "scripts/audit/core-declared-value-gate.mjs";
 const REQUIRED_LOCK = "cinatra-required-extensions.lock.json";
 const TAG = "[core-declared-value]";
-const STAGE = 3;
+const STAGE = 4;
 const keyOf = ({ kind, file, value }) => `${kind} :: ${file} :: ${value}`;
 const nonempty = (s) => typeof s === "string" && s.length > 0;
 const nonblank = (s) => nonempty(s) && s.trim() !== "";
@@ -153,6 +153,10 @@ function wordPlaces(text, ids) {
   });
 }
 
+/** What stands for a substitution beside a fixed part of a template: a letter, because the
+ * value may go on there. No id holds this letter. */
+const SUBSTITUTION = "\u3400";
+
 function modelReader(models, entries) {
   const extra = new Map();
   for (const { kind, file, value } of entries) {
@@ -166,10 +170,14 @@ function modelReader(models, entries) {
   return function* (file, pieces) {
     const recorded = extra.get(file);
     const ids = recorded ? words([...models.keys(), ...recorded]) : declared;
-    for (const { value, line, multiline, written } of pieces) {
+    for (const { value, line, multiline, written, part } of pieces) {
       const trimmed = value.trim();
       const lineAt = (i) => multiline ? line + value.slice(0, i).split(/\r\n?|\n/).length - 1 : line;
-      if (!written) {
+      if (part) {
+        const before = part.before ? SUBSTITUTION : "";
+        const places = written ? wordPlaces(before + value + (part.after ? SUBSTITUTION : ""), ids) : [];
+        for (const place of places) yield { value: place.value, line: lineAt(place.index - before.length) };
+      } else if (!written) {
         // A tagged template not written as it reads counts only as its whole text, untrimmed.
         if (models.has(value) || recorded?.has(value)) yield { value, line };
       } else if ((models.has(trimmed) || recorded?.has(trimmed)) && plain.test(trimmed)) {
@@ -221,12 +229,13 @@ function scanFiles(root, entries, declared) {
       add("model id", file, value, line, models.get(value));
     }
     if (file.endsWith(".json")) continue;
-    for (const { value, line } of pieces) {
+    const whole = pieces.filter((piece) => !piece.part);
+    for (const { value, line } of whole) {
       if (!jobs.has(value)) add("skill name", file, value, line, skills.get(value));
       for (const match of matchingPersonas(value)) add("persona", file, match, line, declared.personas.get(match));
     }
     for (const { value, owners } of tools.get(file) ?? []) {
-      add("tool prefix", file, value, pieces.find((t) => t.value === value)?.line ?? 1, owners);
+      add("tool prefix", file, value, whole.find((t) => t.value === value)?.line ?? 1, owners);
     }
     tools.delete(file);
   }

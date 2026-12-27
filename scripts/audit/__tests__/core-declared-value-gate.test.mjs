@@ -40,7 +40,7 @@ const TOOL = "examplemail_send";
 const code = (...values) => `const values = ${JSON.stringify(values)};\n`;
 const row = (primitiveName, road = "mcp") => ({ primitiveName, file: FILE, road });
 const entry = (count = 1, value = MODEL, kind = "model id") => ({ kind, file: FILE, value, count, issue: "cinatra#1" });
-const list = (entries) => ({ stage: 3, note: "fixture", entries });
+const list = (entries) => ({ stage: 4, note: "fixture", entries });
 const text = (result) => result.lines.join("\n");
 const unrelated = { mcpPrimitivePrefixes: ["exampleother_"] };
 const manifest = {
@@ -202,6 +202,11 @@ describe("model ids", () => {
     ["whole template", "const x = `ID`;"],
     ["longer template", "const x = `Use ID.`;"],
     ["tagged template written as read", "const x = tag`Use ID.`;"],
+    ["head of a template with a substitution", "const x = `Use ID or ${a}`;"],
+    ["middle of a template with a substitution", "const x = `${a} ID ${b}`;"],
+    ["tail of a template with a substitution", "const x = `${a}('ID')`;"],
+    ["part of a tagged template written as read", "const x = tag`Use ID or ${a}`;"],
+    ["part of a template type", "type X = `Use ID or ${string}`;"],
     ["JSX text", "const x = <p>Use ID.</p>;"],
     ["JSX attribute", 'const x = <p title="Use ID." />;'],
     ["JSON value", '{"items":["Use ID."]}', "packages/example/data.json"],
@@ -213,9 +218,12 @@ describe("model ids", () => {
   });
 
   it.each([
-    ["the head of a template with a substitution", "const x = `ID ${a}`;"],
-    ["the middle of a template with a substitution", "const x = `${a} ID ${b}`;"],
-    ["the end of a template with a substitution", "const x = `${a} ID`;"],
+    ["an id with a substitution directly after it", "const x = `ID${a}`;"],
+    ["an id with a substitution directly before it", "const x = `${a}ID`;"],
+    ["an id with a point and a substitution after it", "const x = `ID.${a}`;"],
+    ["an id with a substitution and a point before it", "const x = `${a}.ID`;"],
+    ["an id between two substitutions", "const x = `${a}ID${b}`;"],
+    ["a part of a tagged template written another way than read", "const x = String.raw`a\\u0020ID ${a}`;"],
     ["a tagged template written another way than read", "const x = String.raw`a\\models\\ID`;"],
   ])("does not read %s", (_, template) =>
     passes({ files: { "src/example.tsx": template.replace("ID", MODEL) } }));
@@ -274,6 +282,13 @@ describe("model ids", () => {
   it("counts both occurrences in one template on their own lines", () =>
     refuses({ source: "const x = `Use\n" + MODEL + " or\n" + MODEL + ".`;", entries: [entry()] },
       `(count 1 -> 2) at ${FILE}:2,3`));
+
+  it("counts an id in two parts of one template on their own lines", () =>
+    refuses({ source: "const x = `" + MODEL + " ${a}\nUse " + MODEL + " ${b}`;", entries: [entry()] },
+      `(count 1 -> 2) at ${FILE}:1,2`));
+
+  it("does not read an id of letters and digits alone in a part of a template", () =>
+    passes({ source: "const x = `example5 ${a} example5`;", cinatra: declares("example5") }));
 
   it("counts two occurrences in one sentence", () =>
     refuses({ source: code(`Use ${MODEL} or ${MODEL}.`), entries: [entry()] }, `(count 1 -> 2) at ${FILE}:1,1`));
@@ -494,6 +509,10 @@ describe("tool prefixes", () => {
     if (match) expect(text(r)).toContain(`tool prefix :: ${FILE} :: ${TOOL} at ${FILE}:2 (${PACK})`);
   });
 
+  it("gives the line of the whole literal, not of a part of a template", () =>
+    refuses({ source: "const x = `" + TOOL + "${a}`;\n" + code(TOOL), rows: [row(TOOL)] },
+      `tool prefix :: ${FILE} :: ${TOOL} at ${FILE}:2 (${PACK})`));
+
   it("keeps a recorded tool while its row stands without the prefix", () =>
     passes({ rows: [row(TOOL)], entries: [entry(1, TOOL, "tool prefix")], cinatra: unrelated }));
 });
@@ -546,7 +565,7 @@ it.each([
 });
 
 describe("reading errors", () => {
-  it.each([undefined, 1, 2, 4])("refuses head stage %s", (stage) =>
+  it.each([undefined, 1, 2, 3, 5])("refuses head stage %s", (stage) =>
     refuses({ files: { [LIST]: { stage, entries: [] } } }, "is not well formed: stage"));
 
   it("refuses malformed entries", () =>
@@ -619,7 +638,7 @@ describe("against the base branch", () => {
     expect(r.counts.skillNames).toBe(0);
   });
 
-  it.each([undefined, 1, 2])("compares no entry with a base list of stage %s", async (stage) => {
+  it.each([undefined, 1, 2, 3])("compares no entry with a base list of stage %s", async (stage) => {
     const source = code(SKILL, MODEL, MODEL);
     const base = { ...floor(source), [LIST]: { stage, entries: [entry()] } };
     const r = await check({ base, source, entries: [skill, entry(2)], change: "unchanged" });
@@ -631,7 +650,7 @@ describe("against the base branch", () => {
     refuses({ base: { ...floor(head.source), [LIST]: { stage: 2, entries: [] } }, source: head.source }, `${MODEL} at ${FILE}:1`));
 
   it.each([
-    ["of a later stage", { stage: 4, entries: [] }, "stage must be"],
+    ["of a later stage", { stage: 5, entries: [] }, "stage must be"],
     ["of this stage with a bad entry", list([entry(0)]), "positive whole count"],
   ])("refuses a base list %s", (_, doc, message) =>
     refuses({ base: { [LIST]: doc } }, message));
@@ -647,6 +666,10 @@ describe("against the base branch", () => {
       base: { ...floor(sourceSkill), [LIST]: { entries: [] } }, main: { [LIST]: list([skill]) },
       source: sourceSkill, cinatra: unrelated, change: "unchanged",
     }, `skill name :: ${FILE} :: ${SKILL}. The base records this value`));
+
+  it("does not take a part of a template at the base for a whole skill name", () =>
+    refuses({ base: floor("const x = `" + SKILL + "${a}`;"), source: sourceSkill, entries: [skill], change: "moved" },
+      `skill name :: ${FILE} :: ${SKILL} (new)`));
 
   it("refuses a new entry in a new file", () =>
     refuses({ base: { [LIST]: list([]) }, ...head }, `${MODEL} (new)`));

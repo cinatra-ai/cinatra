@@ -1963,12 +1963,14 @@ function parseLiteralRuleFile(file, text) {
  *  scanPackLeafLiterals. The literal spans of a template with a substitution, regular expressions
  *  and identifiers are not tokens of this reading. */
 export function exactStringLiterals(source) {
-  return fixedTextPieces(source).map(({ value, jsxText, line }) => ({ value, jsxText, line }));
+  return fixedTextPieces(source).filter((piece) => !piece.part).map(({ value, jsxText, line }) => ({ value, jsxText, line }));
 }
 
 /** The same tokens with what a reading inside the text needs: `written` is false
  *  for a tagged template whose written text differs from its cooked text, and
- *  line offsets in multiline text are reliable when it matches the source. */
+ *  line offsets in multiline text are reliable when it matches the source.
+ *  The fixed parts of a template with a substitution (head, middles, tail) come
+ *  too. Each has a `part` that says on which sides a substitution stands. */
 export function fixedTextPieces({ file, text }) {
   const sf = parseLiteralRuleFile(file, text);
   if (!sf) return [];
@@ -1978,13 +1980,16 @@ export function fixedTextPieces({ file, text }) {
     const jsxText = ts.isJsxText(n);
     if (ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) value = n.text;
     else if (jsxText) value = n.text.trim();
+    else if (isTemplateSpanLiteral(n)) value = n.text;
     if (!value) return;
+    const part = isTemplateSpanLiteral(n) ? { before: !ts.isTemplateHead(n), after: !ts.isTemplateTail(n) } : undefined;
+    const template = !part ? n : part.before ? n.parent.parent : n.parent;
     const start = n.getStart(sf);
     const line = sf.getLineAndCharacterOfPosition(start).line + 1;
     const multiline = /[\r\n]/.test(value) && text.startsWith(value, start + (jsxText ? 0 : 1));
-    const tagged = ts.isTaggedTemplateExpression(n.parent) && n.parent.template === n;
-    const written = !tagged || text.slice(start + 1, n.end - 1) === value;
-    out.push({ value, jsxText, line, multiline, written });
+    const tagged = ts.isTaggedTemplateExpression(template.parent) && template.parent.template === template;
+    const written = !tagged || text.slice(start + 1, n.end - (part?.after ? 2 : 1)) === value;
+    out.push({ value, jsxText, line, multiline, written, part });
   });
   return out;
 }

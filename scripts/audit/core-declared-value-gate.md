@@ -72,12 +72,12 @@ reads JSON with comments, including `tsconfig.json`.
 
 ## What counts
 
-The check looks for model ids as whole words in these texts. It does not read
-templates with substitutions. A tagged template whose written text differs from
-its cooked text counts only as a whole text.
+The check looks for model ids as whole words in these texts. A tagged template
+whose written text differs from its cooked text counts only as a whole text.
 
 - String literals, including sentences, SQL, quoted keys and JSX attributes.
 - Templates without substitutions.
+- The fixed parts of a template with substitutions, as the table below says.
 - JSX text.
 - JSON keys and string values. JSON supplies model matches only.
 
@@ -92,6 +92,24 @@ count.
 Two occurrences in one sentence count twice. The report gives
 the line of each match, or the start of the piece if escapes change the text.
 The base and current files use the same rules.
+
+The TypeScript parser gives the fixed parts of a template with substitutions:
+the head, each middle and the tail. The check reads each part by itself, in an
+expression, a tagged template and a template type. A substitution counts as a
+letter, because its value can continue the word.
+
+| Text, with the declared id `example-5` | Outcome |
+|---|---|
+| Head: `` `Use example-5 or ${a}` `` | Reports the id. |
+| Middle: `` `${a} example-5 ${b}` `` | Reports the id. |
+| Tail: `` `${a}('example-5')` `` | Reports the id. |
+| Tagged template written as read: `` tag`Use example-5 or ${a}` `` | Reports the id. |
+| Template type: `` type X = `Use example-5 or ${string}` `` | Reports the id. |
+| The id in two parts of one template | Counts two, each with its line. |
+| A substitution touches the id: `` `example-5${a}` ``, `` `${a}example-5` ``, `` `${a}example-5${b}` `` | Ignores it. |
+| Only a point stands between them: `` `example-5.${a}` ``, `` `${a}.example-5` `` | Ignores it. |
+| Tagged template part written another way than read | Ignores it. |
+| An id of letters and digits alone in a part | Ignores it. |
 
 A skill name counts only as a whole string literal, a whole template
 without substitutions or a whole trimmed JSX text node. A quoted key counts.
@@ -151,7 +169,7 @@ model and skill scan. Each unlisted match fails the check.
 `core-declared-value-gate.recorded.json` records a count and an issue for
 each kind, file and value. For a tool, the value is its full name.
 
-The list must say `"stage": 3`. It may be empty.
+The list must say `"stage": 4`. It may be empty.
 Every match needs an entry with the exact count.
 Lower the count as matches disappear. Remove an entry only when its last
 match leaves the file. This holds even if the pack or declaration goes away.
@@ -196,8 +214,9 @@ the base comparison.
 
 The check skips comments, regular expressions and unquoted property names.
 It does not assemble ids at run time, as in `"example-" + n` or
-`example-${n}`. It reads no part of a template with substitutions. An id made
-of letters and digits alone counts only as the whole piece after trimming.
+`example-${n}`. In a template with substitutions it reads model ids only, and
+no id that touches a substitution. An id made of letters and digits alone
+counts only as a whole text after trimming.
 Skill names count only as a whole literal. Only persona lines also match inside
 longer text for that kind.
 
@@ -226,6 +245,5 @@ check therefore compares the two pins, not the two manifests.
 
 ## Next stage
 
-- Read model ids in templates with substitutions, by their written text.
 - Check skill names in templates with substitutions.
 - Check persona lines in templates with substitutions.
