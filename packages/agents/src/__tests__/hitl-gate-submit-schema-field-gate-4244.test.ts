@@ -201,11 +201,41 @@ describe("readSchemaFieldGate - fold2 admission (cinatra#4244)", () => {
 });
 
 describe("buildSchemaFieldGatePayload (cinatra#4244)", () => {
-  it("names userResponse", () => {
+  // red-first-expect: name the plain userResponse
+  it("names userResponse only when carrying a plain field", () => {
     const schema = { type: "object", properties: { userResponse: { type: "string" } } };
-    expect(payload({ schema, next: { userResponse: "hello" } }).userResponseFieldName).toBe("userResponse");
-    const sent = { approved: true, userResponse: "hello" };
-    expect(gateSubmit.carryGateAnswer({ reviewTaskId: "task", schema, xRenderer: "@example/pkg:picker", payload: sent })).toEqual(sent);
+    const sent = payload({ schema, next: { userResponse: "hello" }, now: NOW });
+    expect(sent).toEqual({ approved: true, approvedAt: NOW, userResponse: "hello" });
+    const args = { reviewTaskId: "task", schema, payload: sent };
+    expect(gateSubmit.carryGateAnswer({ ...args, xRenderer: "@example/pkg:picker" })).toEqual(sent);
+    expect(gateSubmit.carryGateAnswer(args), "name the plain userResponse")
+      .toEqual({ ...sent, userResponseFieldName: "userResponse" });
+  });
+
+  const city = { type: "string", readOnly: true };
+  const text = { type: "string" };
+  it.each([
+    {
+      name: "response with city", properties: { city, userResponse: text },
+      given: { userResponse: "hello" }, expected: { userResponse: "hello" },
+    },
+    {
+      name: "note with city", properties: { city, approvalNote: text },
+      given: { approvalNote: "hello" }, expected: { approvalNote: "hello" },
+    },
+    {
+      name: "field name with city", properties: { city, userResponseFieldName: text },
+      given: { userResponseFieldName: "hello" },
+      expected: { approved: true, approvedAt: NOW, userResponse: "hello", userResponseFieldName: "hello" },
+    },
+    {
+      name: "approval marker", properties: { userResponse: text },
+      given: { userResponse: "[Approved by operator]" }, expected: { userResponse: "[Approved by operator]" },
+    },
+  ])("carries $name unchanged", ({ properties, given, expected }) => {
+    const schema = { type: "object", properties };
+    expect(gateSubmit.carryGateAnswer({ reviewTaskId: "task", schema, payload: given, now: NOW }))
+      .toStrictEqual(expected);
   });
 
   it("keeps both fields", () => {

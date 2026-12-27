@@ -1299,16 +1299,6 @@ export function readSchemaFieldGateForm(gate: {
   };
 }
 
-function singleTextField(gate: SchemaFieldGateReading) {
-  if (gate.kind !== "fields") return null;
-  const { properties } = gate.renderSchema;
-  const asked = gate.fields.filter((name) => !isFactProperty(properties, name));
-  if (asked.length !== 1 || !isPlainSchemaObject(properties)) return null;
-  const name = asked[0]!;
-  const field = ownValue(properties, name);
-  return isPlainSchemaObject(field) && field.type === "string" ? { name, field } : null;
-}
-
 /**
  * The approval payload for a non-setup gate whose fields the schema-field
  * fallback draws (cinatra#4244).
@@ -1337,8 +1327,7 @@ function singleTextField(gate: SchemaFieldGateReading) {
  *    flow as `null`): the payload is refused with `NonFiniteAnswerError`.
  *  - No declared field answered: no resume text, so the flow receives the
  *    approval marker, as the Continue-only card sent for this gate.
- *  - An existing `userResponse` keeps its text and gains the field name
- *    when it is itself the single text field of a gate without its own component.
+ *  - A `userResponse` the answer already carries is kept as it is.
  *  - A schema that is not read as `fields` adds no resume text.
  */
 export function buildSchemaFieldGatePayload(args: {
@@ -1352,16 +1341,13 @@ export function buildSchemaFieldGatePayload(args: {
     approved: true,
     approvedAt: args.now ?? new Date().toISOString(),
   };
+  if (typeof answer.userResponse === "string") return payload;
   const reading = readSchemaFieldGate(args.schema);
   if (reading.kind !== "fields") return payload;
-  const single = singleTextField(reading);
-  if (typeof answer.userResponse === "string") {
-    if (single?.name === "userResponse" && isText(answer.userResponse) && !namesItsComponent(args.schema, undefined)) payload.userResponseFieldName = single.name;
-    return payload;
-  }
+  // A read-only fact is shown, never asked: it is no answer and does not count as a field the gate asks for.
+  const asked = reading.fields.filter((name) => !isFactProperty(reading.renderSchema.properties, name));
   const answered = Object.create(null) as Record<string, unknown>;
-  for (const name of reading.fields) {
-    if (isFactProperty(reading.renderSchema.properties, name)) continue;
+  for (const name of asked) {
     const value = ownValue(answer, name);
     if (value === undefined || value === null) continue;
     if (typeof value === "string" && value.trim() === "") continue;
@@ -1371,10 +1357,17 @@ export function buildSchemaFieldGatePayload(args: {
   }
   const names = Object.keys(answered);
   if (names.length === 0) return payload;
-  if (single && typeof answered[single.name] === "string") {
-    payload.userResponse = answered[single.name];
-    payload.userResponseFieldName = single.name;
-    return payload;
+  if (asked.length === 1) {
+    const only = asked[0]!;
+    const declared = ownValue(reading.renderSchema.properties as Record<string, unknown>, only) as
+      | { type?: unknown }
+      | undefined;
+    const value = ownValue(answered, only);
+    if (declared?.type === "string" && typeof value === "string") {
+      payload.userResponse = value;
+      payload.userResponseFieldName = only;
+      return payload;
+    }
   }
   payload.userResponse = JSON.stringify(answered);
   return payload;
@@ -1589,6 +1582,23 @@ const namesItsComponent = (schema: unknown, xRenderer?: unknown): boolean => {
   return isText(named) && !isSchemaFieldFallbackRenderer(named);
 };
 
+/**
+ * The name of the question's text field when that is all the question declares,
+ * else null. Decided from the question alone. Every declared property counts,
+ * hidden fields, read-only facts and the approval's own names included.
+ */
+function soleTextField(schema: unknown, xRenderer?: unknown): string | null {
+  if (namesItsComponent(schema, xRenderer) || readSchemaFieldGate(schema).kind !== "fields") return null;
+  if (!isPlainSchemaObject(schema) || !isPlainSchemaObject(schema.properties)) return null;
+  const { properties } = schema;
+  const names = Object.keys(properties);
+  if (names.length !== 1) return null;
+  const name = names[0]!;
+  const field = ownValue(properties, name);
+  if (!isPlainSchemaObject(field) || field.type !== "string" || hasAnyKey(field, ["enum", "oneOf"])) return null;
+  return isFactProperty(properties, name) || isDecisionProperty(properties, name) ? null : name;
+}
+
 /** Words that answer: text that is not blank and is not the approval marker (the resume text of a press with no answer). */
 const isAnswerText = (v: unknown): v is string => isText(v) && v.trim() !== APPROVAL_MARKER;
 
@@ -1625,14 +1635,17 @@ export function withGateBoxAnswer(buffered: Record<string, unknown>, answer: Gat
  * `userResponse` the run would receive the approval marker in place of a
  * chosen "reject" or a typed value.
  *
- *  - Setup payloads pass through. An existing `userResponse` gains its name
- *    if it is the single text field and the gate names no component. An `approvalNote` supplies ready words
- *    only when it is not that field.
+ *  - A setup question, and a payload that already carries its words
+ *    (`userResponse`, or an `approvalNote`), is returned as it is.
  *  - A value that is not an object, given to a question that asks for one value
  *    or declares no field, is the answer itself: a typed text word for word.
  *  - Any other payload keeps its keys and gains the approval with the answer of
  *    the fields the question declares (`buildSchemaFieldGatePayload`).
  *  - Nothing answered: the payload as it is.
+ *  - A question whose only field is a text named like one of the approval's own
+ *    keys (`soleTextField`) keeps both: an answer in `userResponse` gains the
+ *    field's name, one in `approvalNote` is put into words, and one in
+ *    `userResponseFieldName` does not replace the name.
  *
  * `attachments` join an answer that is put into words here. A payload that
  * cannot be put into words (a number that is not finite) is returned as it is,
@@ -1649,11 +1662,12 @@ export function carryGateAnswer(args: {
   const { reviewTaskId, schema, payload, attachments = [] } = args;
   if (isSetupGateTaskId(reviewTaskId)) return payload;
   const given = isPlainSchemaObject(payload) ? payload : {};
-  if (isText(given.userResponse) || isText(given.approvalNote)) {
-    const name = singleTextField(readSchemaFieldGate(schema))?.name;
-    if (isText(given.userResponse)) return name === "userResponse" && !namesItsComponent(schema, args.xRenderer) ? { ...given, userResponseFieldName: name } : payload;
-    if (name !== "approvalNote") return payload;
+  const sole = soleTextField(schema, args.xRenderer);
+  if (isText(given.userResponse)) {
+    return sole === "userResponse" && isAnswerText(given.userResponse)
+      ? { ...given, userResponseFieldName: sole } : payload;
   }
+  if (isText(given.approvalNote) && sole !== "approvalNote") return payload;
   const attach = (sent: Record<string, unknown>, words: string): Record<string, unknown> =>
     attachments.length === 0 ? sent : { ...sent, userResponse: wrapUserResponseWithAttachments(words, attachments).userResponse };
   if (asksForOneValue(schema) || declaresNoField(schema)) {
@@ -1669,8 +1683,8 @@ export function carryGateAnswer(args: {
   } catch {
     return payload;
   }
-  // Keep the builder's field name, even when the answer used that key.
-  delete answer.userResponseFieldName;
+  // What the payload already holds is kept, a declared `approved` included.
+  if (sole === "userResponseFieldName") delete answer.userResponseFieldName;
   return isText(built.userResponse) ? attach({ ...built, ...answer }, built.userResponse) : payload;
 }
 
@@ -1727,21 +1741,20 @@ export function requireGivenAnswer(schema: unknown, values: unknown, xRenderer?:
   return { ...given, userResponse: wrapUserResponseWithAttachments("{}", envelope?.attachments).userResponse };
 }
 
-/** Use Continue's answer only for a single plain text field. */
+/** Use Continue's format only for a non-JSON answer to the sole plain text field. */
 export function askedTextPayload(
   reviewTaskId: string, xRenderer: unknown, schema: unknown, value: Record<string, unknown>,
 ): Record<string, unknown> | null {
-  if (isSetupGateTaskId(reviewTaskId) || namesItsComponent(schema, xRenderer)) return null;
-  const single = singleTextField(readSchemaFieldGate(schema));
-  if (!single || "enum" in single.field || "oneOf" in single.field) return null;
-  const { name } = single;
+  if (isSetupGateTaskId(reviewTaskId)) return null;
+  const name = soleTextField(schema, xRenderer);
+  if (name === null || Object.keys(value).length !== 1) return null;
   const text = ownValue(value, name);
-  if (Object.keys(value).length !== 1 || typeof text !== "string") return null;
+  if (!isAnswerText(text)) return null;
   try { JSON.parse(text); return null; } catch { /* Plain text. */ }
-  const payload = carryGateAnswer({ reviewTaskId, schema, xRenderer: isText(xRenderer) ? xRenderer : null, payload: value });
-  if (!isPlainSchemaObject(payload) || typeof payload.userResponse !== "string") return null;
-  try { requireGivenAnswer(schema, payload, xRenderer); } catch { return null; }
-  return payload;
+  return {
+    [name]: text, approved: true, approvedAt: new Date().toISOString(),
+    userResponse: text, userResponseFieldName: name,
+  };
 }
 
 // ---------------------------------------------------------------------------

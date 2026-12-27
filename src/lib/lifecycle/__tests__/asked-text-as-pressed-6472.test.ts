@@ -2,10 +2,10 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { SQL } from "drizzle-orm";
 import type { McpRuntimeToolServer } from "@cinatra-ai/mcp-server";
 import { SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "@cinatra-ai/agents/agent-builder-ids";
-import { buildSchemaFieldGatePayload, carryGateAnswer } from "@cinatra-ai/agents/hitl-gate-submit";
+import { buildChatGateSubmitPayload, buildSchemaFieldGatePayload, carryGateAnswer } from "@cinatra-ai/agents/hitl-gate-submit";
 import { approveReviewTaskInternal } from "@cinatra-ai/agents/review-task-actions";
 import { registerBoundScreenFillPrimitive } from "../bound-screen-fill-mcp";
-import { registerLentActionPrimitive } from "../lent-action-mcp";
+import { buildScreenSubmitValues, registerLentActionPrimitive } from "../lent-action-mcp";
 import { mintLentActionGrant } from "../lent-action-grant";
 import { encodeLifecycleGateRef } from "../lifecycle-card-ref";
 
@@ -16,7 +16,7 @@ const run = {
   runBy: person.userId, orgId: person.orgId, a2aContextId: "ctx-1",
 };
 const file = {
-  artifactId: "a", representationRevisionId: "r", digest: "d", mime: "text/plain", originKind: "upload",
+  artifactId: "a", representationRevisionId: "r", digest: "d", mime: "text/plain", originKind: "upload" as const,
 };
 const { readScreen, readGate, capture, send, setup, append, attachments, template } = vi.hoisted(() => ({
   readScreen: vi.fn(),
@@ -121,8 +121,8 @@ beforeEach(() => {
 });
 afterEach(() => { vi.unstubAllEnvs(); });
 
-function park(inputSchema = question(), xRenderer = SCHEMA_FIELD_FALLBACK_RENDERER_ID, reviewTaskId = "wayflow-task-1") {
-  const gate = { runId: run.id, reviewTaskId, inputSchema, xRenderer, values: {} };
+function park(inputSchema = question(), xRenderer = SCHEMA_FIELD_FALLBACK_RENDERER_ID, reviewTaskId = "wayflow-task-1", values = {}) {
+  const gate = { runId: run.id, reviewTaskId, inputSchema, xRenderer, values };
   readScreen.mockResolvedValue(gate);
   readGate.mockResolvedValue(gate);
   template.mockResolvedValue({
@@ -155,14 +155,17 @@ async function ask(gate: ReturnType<typeof park>, values: Record<string, unknown
   expect(readScreen).toHaveBeenCalledTimes(1);
 }
 
-// red-first-expect: asking should match Continue
-it.each([
+const plain = [
   { name: "word", text: "hello" },
   { name: "lines", text: "one\ntwo\nthree" },
   { name: "quotes", text: 'say "hello"' },
   { name: "spaces", text: "  hello  " },
   { name: "optional", text: "hello", optional: true },
-])("$name", async ({ text, optional }) => {
+];
+const reserved = ["userResponseFieldName", "approvalNote", "userResponse", "stepNumber"];
+
+// red-first-expect: asking should match Continue
+it.each(plain)("$name", async ({ text, optional }) => {
   const gate = park(question(undefined, optional ? [] : ["address"]));
   const values = { address: text };
   const { reviewTaskId, inputSchema: schema } = gate;
@@ -176,7 +179,7 @@ it.each([
 });
 
 // red-first-expect: keep the named answer
-it.each(["userResponseFieldName", "approvalNote", "userResponse", "stepNumber"])("keeps %s", async (name) => {
+it.each(reserved)("keeps %s", async (name) => {
   const text = "  hello  ";
   const values = { [name]: text };
   const gate = park(question({ [name]: textField }));
@@ -192,6 +195,26 @@ it.each(["userResponseFieldName", "approvalNote", "userResponse", "stepNumber"])
   expect(result(), "keep the named answer").toEqual(expected);
 });
 
+// red-first-expect: match Continue's answer fields
+it.each([
+  ...plain.map(row => ({ ...row, field: "address" })),
+  ...reserved.map(field => ({ name: field, field, text: "  hello  ", optional: false })),
+])("answer fields: $name", async ({ field, text, optional }) => {
+  const schema = question({ [field]: textField }, optional ? [] : [field]);
+  const next = { [field]: text };
+  const reviewTaskId = "wayflow-task-1";
+  const xRenderer = SCHEMA_FIELD_FALLBACK_RENDERER_ID;
+  const pressed = carryGateAnswer({
+    reviewTaskId, schema, xRenderer, payload: buildSchemaFieldGatePayload({ schema, next }),
+  }) as Record<string, unknown>;
+  const asked = await buildScreenSubmitValues({
+    reviewTaskId, schema, xRenderer, fieldName: undefined, current: {}, fills: [next], attachments: [],
+  });
+  expect(asked, "match Continue's answer fields").toMatchObject({
+    userResponse: pressed.userResponse, userResponseFieldName: pressed.userResponseFieldName,
+  });
+});
+
 const withFile = { text: '{"address":"x"}', attachments: [file] };
 const envelope = JSON.stringify({ text: "x", attachments: [file] });
 const address = (extra: Record<string, unknown>) => question({ address: { ...textField, ...extra } });
@@ -199,6 +222,7 @@ const address = (extra: Record<string, unknown>) => question({ address: { ...tex
 type MainCase = {
   name: string;
   values: Record<string, string>;
+  current?: Record<string, string>;
   schema?: ReturnType<typeof question>;
   renderer?: string;
   files?: typeof file[];
@@ -206,7 +230,82 @@ type MainCase = {
   merge?: string;
 };
 
+const withCity = question({ address: textField, city: { ...textField, readOnly: true } }, ["address"]);
+const optionalResponse = question({ userResponse: textField }, []);
+const optionalNote = question({ approvalNote: textField }, []);
+const optionalName = question({ userResponseFieldName: textField }, []);
+const response = question({ userResponse: textField });
+
 const unchanged: MainCase[] = [
+  { name: "read-only city", schema: withCity, values: { address: "x" }, sent: '{"address":"x"}' },
+  {
+    name: "current city", schema: withCity, current: { city: "Paris" }, values: { address: "x" },
+    sent: '{"city":"Paris","address":"x"}',
+  },
+  {
+    name: "hidden city", schema: question({ address: textField, city: { ...textField, "x-hidden": true } }, ["address"]),
+    values: { address: "x" }, sent: '{"address":"x"}',
+  },
+  {
+    name: "declared approvedAt", schema: question({ address: textField, approvedAt: textField }, ["address"]),
+    values: { address: "x" }, sent: '{"address":"x"}',
+  },
+  {
+    name: "optionalResponse blanks", schema: optionalResponse, values: { userResponse: "   " },
+    sent: '{"userResponse":"   "}',
+  },
+  {
+    name: "optionalResponse empty", schema: optionalResponse, values: { userResponse: "" },
+    sent: '{"userResponse":""}',
+  },
+  {
+    name: "optionalResponse marker", schema: optionalResponse, values: { userResponse: "[Approved by operator]" },
+    sent: '{"userResponse":"[Approved by operator]"}',
+  },
+  {
+    name: "optionalNote blanks", schema: optionalNote, values: { approvalNote: "   " },
+    sent: '{"approvalNote":"   "}',
+  },
+  {
+    name: "optionalNote empty", schema: optionalNote, values: { approvalNote: "" },
+    sent: '{"approvalNote":""}',
+  },
+  {
+    name: "optionalNote marker", schema: optionalNote, values: { approvalNote: "[Approved by operator]" },
+    sent: '{"approvalNote":"[Approved by operator]"}',
+  },
+  {
+    name: "optionalName blanks", schema: optionalName, values: { userResponseFieldName: "   " },
+    sent: '{"userResponseFieldName":"   "}',
+  },
+  {
+    name: "optionalName empty", schema: optionalName, values: { userResponseFieldName: "" },
+    sent: '{"userResponseFieldName":""}',
+  },
+  {
+    name: "optionalName marker", schema: optionalName, values: { userResponseFieldName: "[Approved by operator]" },
+    sent: '{"userResponseFieldName":"[Approved by operator]"}',
+  },
+  {
+    name: "response marker", schema: response, values: { userResponse: "[Approved by operator]" },
+    sent: '{"userResponse":"[Approved by operator]"}',
+  },
+  {
+    name: "response number", schema: response, values: { userResponse: "42" },
+    sent: '{"userResponse":"42"}',
+  },
+  {
+    name: "response object", schema: response, values: { userResponse: "{\"text\":\"x\"}" },
+    sent: '{"userResponse":"{\\"text\\":\\"x\\"}"}',
+  },
+  {
+    name: "userResponse enum", schema: question({ userResponse: { ...textField, enum: ["x", "y"] } }),
+    values: { userResponse: "x" }, sent: '{"userResponse":"x"}',
+  },
+  {
+    name: "userResponse component", schema: response, renderer: "custom",
+    values: { userResponse: "x" }, sent: '{"userResponse":"x"}',
+  },
   { name: "marker", values: { address: "[Approved by operator]" }, sent: '{"address":"[Approved by operator]"}' },
   { name: "envelope", values: { address: '{"text":"x"}' }, sent: '{"address":"{\\"text\\":\\"x\\"}"}' },
   { name: "envelope with file", values: { address: envelope }, sent: JSON.stringify({ address: envelope }) },
@@ -243,8 +342,8 @@ const unchanged: MainCase[] = [
   { name: "setup", values: { address: "x" }, sent: null, merge: '{"address":"x"}' },
 ];
 
-it.each(unchanged)("unchanged: $name", async ({ schema, renderer, values, files, sent, merge }) => {
-  await ask(park(schema, renderer, merge ? "setup-" + run.id : undefined), values, files);
+it.each(unchanged)("unchanged: $name", async ({ schema, renderer, current, values, files, sent, merge }) => {
+  await ask(park(schema, renderer, merge ? "setup-" + run.id : undefined, current), values, files);
   if (sent === null) {
     expect(setup).toHaveBeenCalledTimes(1);
     expect(setup.mock.calls[0]![1].queryChunks).toContain(merge);
@@ -253,6 +352,25 @@ it.each(unchanged)("unchanged: $name", async ({ schema, renderer, values, files,
     return;
   }
   expect(result()).toEqual({ text: sent, submittedValues: JSON.parse(sent) });
+});
+
+it.each(unchanged)("same payload: $name", async ({
+  schema = question(), renderer = SCHEMA_FIELD_FALLBACK_RENDERER_ID, current = {}, values, files = [], merge,
+}) => {
+  const reviewTaskId = merge ? "setup-" + run.id : "wayflow-task-1";
+  const fieldName = undefined;
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    const asked = await buildScreenSubmitValues({
+      reviewTaskId, schema, xRenderer: renderer, fieldName, current, fills: [values], attachments: files,
+    });
+    const { payload } = buildChatGateSubmitPayload({
+      reviewTaskId, fieldName, value: { ...current, ...values }, buffered: {}, pendingAttachments: files,
+    });
+    expect(asked).toStrictEqual(payload);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 // red-first-expect: asking should survive a failed gate read
