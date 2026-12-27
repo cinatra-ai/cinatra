@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useForm, useWatch, Controller } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import type { ZodType } from "zod";
@@ -213,7 +213,7 @@ export function GroupedSetupFormRenderer(props: FieldRendererProps & { schemaOnl
               );
               const SubRenderer = props.schemaOnly ? SchemaOnlyFloorRenderer : matched?.renderer ?? SchemaFieldRenderer;
 
-              const fieldBlock = (
+              return (
                 <div key={fieldName} className={props.conversationInset}>
                   {!conversation && idx > 0 && <Separator className="mb-4" />}
                   <Controller
@@ -242,9 +242,6 @@ export function GroupedSetupFormRenderer(props: FieldRendererProps & { schemaOnl
                   />
                 </div>
               );
-              return conversation && idx > 0
-                ? <Fragment key={fieldName}><Separator />{fieldBlock}</Fragment>
-                : fieldBlock;
             })}
 
             {submitError && (

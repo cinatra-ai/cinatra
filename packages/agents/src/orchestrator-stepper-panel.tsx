@@ -610,7 +610,6 @@ function SetupFieldContinue({
   return (
     <div className="flex justify-end items-center gap-2 pt-2 border-t border-line">
       <Button
-        size="sm"
         className="gap-1.5"
         data-action="submit-hitl-screen"
         disabled={busy || blocked}
@@ -1781,7 +1780,6 @@ function HitlApprovalCard({
           <div className="flex justify-end pt-2 border-t border-line">
             {/* cinatra#3380: held while the gate's declared renderer value is unwritten. */}
             <Button
-              size="sm"
               // Unavailable while the gate's renderer reports its value
               // unsendable (cinatra#3562), while the gate's declared renderer
               // value is unwritten (cinatra#3380).

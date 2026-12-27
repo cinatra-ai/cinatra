@@ -652,6 +652,42 @@ describe("the broker submit", () => {
     expect(approveMock).not.toHaveBeenCalled();
   });
 
+  it("the form in the chat draws one line, above its button #7454", async () => {
+    fieldRendererRegistry.register({
+      id: GROUPED_SETUP_FORM_RENDERER_ID, priority: 50, condition: isGroupedSetupFormField,
+      renderer: GroupedSetupFormRenderer, drawsOwnSubmit: true,
+    });
+    screenStateMock.mockImplementation(async () => ({
+      ...ASKING,
+      gate: {
+        reviewTaskId: `setup-${RUN_ID}`, xRenderer: GROUPED_SETUP_FORM_RENDERER_ID,
+        inputSchema: {
+          type: "object", properties: { topic: { type: "string" }, tone: { type: "string" } },
+          required: ["topic", "tone"], "x-needs-schedule": true,
+        },
+        currentValues: { topic: "given", tone: "plain" },
+      },
+    }));
+    const mounted = mountOn("chat_thread");
+    const last = await mounted.findByDisplayValue("plain");
+    const lines = mounted.container.querySelectorAll('[data-slot="separator"]');
+    expect(lines).toHaveLength(1);
+    expect(last.compareDocumentPosition(lines[0]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("Continue has the default height on every host #7454", async () => {
+    for (const host of RECORDED_HOSTS) {
+      const mounted = mountOn(host);
+      const size = await waitFor(() => {
+        const button = mounted.container.querySelector('[data-action="submit-hitl-screen"]');
+        expect(button, host).not.toBeNull();
+        return button!.getAttribute("data-size");
+      });
+      expect(size, host).toBe("default");
+      cleanup();
+    }
+  });
+
   it("a renderer that talks on its OWN cookie is NOT mounted on the widget", async () => {
     // The hazard: the card's read and submit omit cookies, but a field renderer
     // that calls its own server action does not — and the embed frame is

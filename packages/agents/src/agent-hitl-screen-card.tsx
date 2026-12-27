@@ -897,7 +897,6 @@ function HitlContinueControl({
   return (
     <div className="flex justify-end items-center gap-2 pt-2 border-t border-line">
       <Button
-        size="sm"
         className="gap-1.5"
         data-action="submit-hitl-screen"
         disabled={submitting || blocked || held || awaitingRendererValue}

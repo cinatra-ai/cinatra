@@ -97,6 +97,18 @@ describe("every gate page draws the same control floor", () => {
     });
   }
 
+  const FORMS: typeof FIELDS = [
+    ...FIELDS,
+    ["a yes or no field", { type: "boolean", title: "Send" }, true],
+    ["a structured object field", { type: "object", properties: { city: { type: "string" } } }, {}],
+    ["an object field with one text",
+      { type: "object", properties: { text: { type: "string" } }, "x-object-text-property": "text" }, {}],
+  ];
+  it.each(FORMS)("the Continue has the default height on %s #7454", (_name, schema, value) => {
+    renderField(schema, value);
+    expect(screen.getByRole("button", { name: /Continue/i }).getAttribute("data-size")).toBe("default");
+  });
+
   it("draws no floor at all where the submit is hidden — the form owns one control", () => {
     render(
       <SchemaFieldRenderer

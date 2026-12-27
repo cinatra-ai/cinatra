@@ -863,7 +863,7 @@ export function SchemaFieldRenderer(props: Props) {
         {boxRow}
         {submitError ? <p className="text-xs text-destructive">{submitError}</p> : null}
         <GateControlFloor>
-          <Button className="gap-1.5" size="sm" disabled={disabled || submitting} onClick={() => void submitBoolean()}>
+          <Button className="gap-1.5" disabled={disabled || submitting} onClick={() => void submitBoolean()}>
             {submitting ? "Submitting…" : "Continue"}
             <ArrowRight className="h-3.5 w-3.5" />
           </Button>
@@ -937,7 +937,7 @@ export function SchemaFieldRenderer(props: Props) {
         {description ? <p className="text-xs text-muted-foreground">{description}</p> : null}
         {!hideSubmit && (
           <GateControlFloor>
-            <Button className="gap-1.5" size="sm" disabled={disabled || submitting || !!displayError || blankBarsSubmit} onClick={() => void submitNum()}>
+            <Button className="gap-1.5" disabled={disabled || submitting || !!displayError || blankBarsSubmit} onClick={() => void submitNum()}>
               {submitting ? "Submitting…" : "Continue"}
               <ArrowRight className="h-3.5 w-3.5" />
             </Button>
@@ -970,7 +970,7 @@ export function SchemaFieldRenderer(props: Props) {
         {submitError ? <p className="text-xs text-destructive">{submitError}</p> : null}
         {!hideSubmit && (
           <GateControlFloor>
-            <Button className="gap-1.5" size="sm" disabled={disabled || submitting || blankBarsSubmit} onClick={() => void handleSubmit(localValue.split("\n").map((s) => s.trim()).filter(Boolean))}>
+            <Button className="gap-1.5" disabled={disabled || submitting || blankBarsSubmit} onClick={() => void handleSubmit(localValue.split("\n").map((s) => s.trim()).filter(Boolean))}>
               {submitting ? "Submitting…" : "Continue"}
               <ArrowRight className="h-3.5 w-3.5" />
             </Button>
@@ -1008,7 +1008,7 @@ export function SchemaFieldRenderer(props: Props) {
         {description ? <FieldDescription>{description}</FieldDescription> : null}
         {!hideSubmit && (
           <GateControlFloor>
-            <Button className="gap-1.5" size="sm" disabled={disabled || submitting || !!displayError || blankBarsSubmit} onClick={() => void handleSubmit(localValue)}>
+            <Button className="gap-1.5" disabled={disabled || submitting || !!displayError || blankBarsSubmit} onClick={() => void handleSubmit(localValue)}>
               {submitting ? "Submitting…" : "Continue"}
               <ArrowRight className="h-3.5 w-3.5" />
             </Button>
@@ -1046,7 +1046,7 @@ export function SchemaFieldRenderer(props: Props) {
         {description ? <FieldDescription>{description}</FieldDescription> : null}
         {!hideSubmit && (
           <GateControlFloor>
-            <Button className="gap-1.5" size="sm" disabled={disabled || submitting || !!displayError || blankBarsSubmit} onClick={() => void handleSubmit(localValue)}>
+            <Button className="gap-1.5" disabled={disabled || submitting || !!displayError || blankBarsSubmit} onClick={() => void handleSubmit(localValue)}>
               {submitting ? "Submitting…" : "Continue"}
               <ArrowRight className="h-3.5 w-3.5" />
             </Button>
@@ -1077,7 +1077,7 @@ export function SchemaFieldRenderer(props: Props) {
         {submitError ? <p className="text-xs text-destructive">{submitError}</p> : null}
         {!hideSubmit && (
           <GateControlFloor>
-            <Button className="gap-1.5" size="sm" disabled={disabled || submitting || blankBarsSubmit || !!minLengthError} onClick={() => void handleSubmit(localValue)}>
+            <Button className="gap-1.5" disabled={disabled || submitting || blankBarsSubmit || !!minLengthError} onClick={() => void handleSubmit(localValue)}>
               {submitting ? "Submitting…" : "Continue"}
               <ArrowRight className="h-3.5 w-3.5" />
             </Button>
@@ -1103,7 +1103,7 @@ export function SchemaFieldRenderer(props: Props) {
       {submitError ? <p className="text-xs text-destructive">{submitError}</p> : null}
       {!hideSubmit && (
         <GateControlFloor>
-          <Button className="gap-1.5" size="sm" disabled={disabled || submitting || blankBarsSubmit || !!minLengthError} onClick={() => void handleSubmit(localValue)}>
+          <Button className="gap-1.5" disabled={disabled || submitting || blankBarsSubmit || !!minLengthError} onClick={() => void handleSubmit(localValue)}>
             {submitting ? "Submitting…" : "Continue"}
             <ArrowRight className="h-3.5 w-3.5" />
           </Button>
@@ -1333,7 +1333,7 @@ function SingleTextObjectField(props: ObjectFieldProps & { textProperty: string 
       {submitError ? <p className="text-xs text-destructive">{submitError}</p> : null}
       {!hideSubmit && (
         <GateControlFloor>
-          <Button className="gap-1.5" size="sm" disabled={disabled || submitting} onClick={() => void handleContinue()}>
+          <Button className="gap-1.5" disabled={disabled || submitting} onClick={() => void handleContinue()}>
             {submitting ? "Submitting…" : "Continue"}
             <ArrowRight className="h-3.5 w-3.5" />
           </Button>
@@ -1841,7 +1841,7 @@ function StructuredObjectField(props: ObjectFieldProps) {
       {submitError ? <p className="text-xs text-destructive">{submitError}</p> : null}
       {!hideSubmit && (
         <GateControlFloor>
-          <Button className="gap-1.5" size="sm" disabled={disabled || submitting || held} onClick={() => void handleContinue()}>
+          <Button className="gap-1.5" disabled={disabled || submitting || held} onClick={() => void handleContinue()}>
             {submitting ? "Submitting…" : "Continue"}
             <ArrowRight className="h-3.5 w-3.5" />
           </Button>
@@ -2031,7 +2031,6 @@ function JsonObjectField(props: ObjectFieldProps) {
       {!hideSubmit && (
         <GateControlFloor>
           <Button className="gap-1.5"
-            size="sm"
             disabled={disabled || submitting || !!shapeError}
             onClick={() => void handleContinue()}
           >

@@ -960,7 +960,6 @@ function ProposalPhase({
         ) : null}
         <Button
           type="button"
-          size="sm"
           data-action="confirm-schedule -> scheduled"
           disabled={!canConfirm || pending}
           onClick={confirm}
@@ -1037,7 +1036,6 @@ function ExpiredPhase({
         ) : null}
         <Button
           type="button"
-          size="sm"
           data-action="confirm-schedule -> scheduled"
           disabled={pending}
           onClick={repropose}
@@ -1357,7 +1355,6 @@ function SettledPhase({
           ) : null}
           <Button
             type="button"
-            size="sm"
             data-action="save-schedule-changes"
             disabled={!body.canSave || !edited || pending !== null}
             onClick={save}
@@ -1380,7 +1377,6 @@ function SettledPhase({
               <Button
                 type="button"
                 variant="secondary"
-                size="sm"
                 data-action="cancel-trigger-schedule"
                 disabled={pending !== null}
               >

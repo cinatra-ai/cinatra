@@ -281,3 +281,23 @@ it("reports the resolved schedule to the turn and freezes both spent one-offs", 
     unmount();
   }
 });
+
+it("draws the buttons under the schedule at the default height #7454", async () => {
+  const cases: [Reading, string[]][] = [
+    [BODIES.firstShown, ["confirm-schedule -> scheduled"]],
+    [BODIES.expired, ["confirm-schedule -> scheduled"]],
+    [BODIES.firedRecurring, ["save-schedule-changes", "cancel-trigger-schedule"]],
+  ];
+  for (const [fixture, actions] of cases) {
+    const { container, unmount } = mount(fixture);
+    for (const action of actions) {
+      const size = await waitFor(() => {
+        const button = container.querySelector(`[data-action="${action}"]`);
+        expect(button).not.toBeNull();
+        return button!.getAttribute("data-size");
+      });
+      expect(size, action).toBe("default");
+    }
+    unmount();
+  }
+});
