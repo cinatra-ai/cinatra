@@ -13,10 +13,8 @@ it("is an entry of the check package", () => {
 });
 
 const token = (mark = "") => ["g", "h", "p", "_", (mark + "a8Zq1R".repeat(6)).slice(0, 36)].join("");
-const key = (body) => {
-  const edge = (word) => ["-".repeat(5), word, " PRIVATE ", "KEY", "-".repeat(5)].join("");
-  return [edge("BEGIN"), body, edge("END")].join("\n");
-};
+const edge = (word) => ["-".repeat(5), word, " PRIVATE ", "KEY", "-".repeat(5)].join("");
+const key = (body) => [edge("BEGIN"), body, edge("END")].join("\n");
 const file = (path, data) => ({ path, bytes: Buffer.from(data) });
 const scan = async (path, data) => (await checkSubmissionFiles([file(path, data)])).findings;
 const secret = (file, line) => expect.objectContaining({ rule: "secrets.key-in-package", file, line, severity: "error" });
@@ -65,9 +63,32 @@ it("skips a shortened private key in a README and reports it elsewhere", async (
   expect(await scan("docs/setup.md", data)).toEqual([secret("docs/setup.md", 1)]);
 });
 
-it.each(["short", "...", "<value>"])("skips a private key example with %s in its body", async (mark) => {
-  const body = ["M", "I", mark, "Ab7".repeat(mark === "short" ? 5 : 42)].join("");
+it("reports a key whose body is wrapped over short lines", async () => {
+  const body = short("MC4C");
+  const data = key([body.slice(0, 32), body.slice(32)].join("\n"));
+  for (const path of ["README.md", "tests/key.pem", "key.pem"]) {
+    expect(await scan(path, data)).toEqual([secret(path, 1)]);
+  }
+  expect(await scan("a.js", JSON.stringify(data))).toEqual([secret("a.js", 1)]);
+});
+
+it.each([
+  ["two constants", `const a = "${edge("BEGIN")}", b = "${edge("END")}";`],
+  ["a sentence", `A key starts with ${edge("BEGIN")} and ends with ${edge("END")}`],
+  ["a form hint", key("...")],
+])("reports nothing where no key body stands between the two lines: %s", async (_name, data) => {
+  expect(await scan("src/main.ts", data)).toEqual([]);
+});
+
+const cutOff = (mark) => ["M", "I", "Ab7".repeat(14), mark, "Ab7".repeat(14)].join("");
+
+it.each([
+  ["a body shorter than any key", "MIshort" + "Ab7".repeat(5)],
+  ["dots in its body", cutOff("...")],
+  ["a placeholder in its body", cutOff("<value>")],
+])("exempts a private key example with %s in a README only", async (_name, body) => {
   expect(await scan("README.md", key(body))).toEqual([]);
+  expect(await scan("docs/setup.md", key(body))).toEqual([secret("docs/setup.md", 1)]);
 });
 
 it.each(["README.md", "docs/readme", "__tests__/data", "tests/a", "x/test/b", "a.test.ts", "b.spec.js"])(
@@ -82,10 +103,22 @@ it.each(["example", "fake", "sample", "placeholder", "XxXx", "7".repeat(8)])("li
   expect(await scan("src/tester.js", token(mark))).toEqual([secret("src/tester.js", 1)]);
 });
 
-it.each(["127.0.0.1", "sub.example.net"])("limits example addresses at %s to documentation and tests", async (host) => {
-  const address = ["https://", "reader", ":", "q7B", "z93L", "@", host].join("");
-  expect(await scan("README.md", address)).toEqual([]);
-  expect(await scan("data", address)).toEqual([secret("data", 1)]);
+const address = (scheme, user, password, host) => [scheme, "://", user, ":", password, "@", host].join("");
+const password = ["q7B", "z93L"].join("");
+
+it.each([
+  ["https", "sampler", "sub.vendorless.net"],
+  ["https", "reader", "sub.example.net"],
+  ["https", "reader", "127.0.0.1"],
+  ["postgres", "sampler", "sub.example.net/db"],
+])("reports an unmarked password in a README: %s, user %s at %s", async (scheme, user, host) => {
+  expect(await scan("README.md", address(scheme, user, password, host))).toEqual([secret("README.md", 1)]);
+});
+
+it.each(["https", "postgres"])("skips a %s password marked as an example in a README only", async (scheme) => {
+  const data = address(scheme, "reader", "fake" + password, "sub.vendorless.net/db");
+  expect(await scan("README.md", data)).toEqual([]);
+  expect(await scan("data", data)).toEqual([secret("data", 1)]);
 });
 
 it.each(["le", "be"])("reads UTF-16%s with a BOM", async (order) => {
@@ -134,6 +167,7 @@ it.each([
   ["addon.NoDe", "text"],
   ["elf", Buffer.from("7f454c46", "hex")],
   ...["feedface", "feedfacf", "cefaedfe", "cffaedfe", "cafebabe", "cafebabf"].map((hex) => [hex, Buffer.from(hex, "hex")]),
+  ["module", Buffer.from("0061736d01000000", "hex")],
   ["program", pe],
   ["both.node", pe],
 ])("reports machine code once without a line for %s", async (path, data) => {

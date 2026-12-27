@@ -4,8 +4,9 @@
 // What is read, of the file list the caller gives:
 // - keys: every file whose bytes are text (UTF-8 without a NUL byte, or UTF-16
 //   with a byte order mark), with the detector's recommended rules and the
-//   private key block pattern below. A comment in a file switches nothing off.
-//   In a README or a test file, a value marked as an example is not reported.
+//   private key block patterns below. A comment in a file switches nothing off.
+//   In a README or a test file, a value marked as an example is not reported;
+//   in an address with a password, only the password can carry the mark.
 // - install scripts: `scripts.preinstall`, `install`, `postinstall` and
 //   `prepare` of every package.json.
 // - machine code: the name and the leading bytes of every file.
@@ -19,11 +20,19 @@ import { getBuiltinRule, recommendedRules } from "@secretlint/core/builtin";
 import { loadTypeScriptParser, ScannerError, SUBMISSION_RULES } from "./conformance-rules.mjs";
 
 // The detector's own private key rule knows long bodies with two beginnings
-// only, so short elliptic curve keys pass it. Its pattern rule covers every
-// block header that a first body line follows. A header line ends at a line
-// break, which keeps the match linear.
+// only. A key block is what its format says: a header line, body lines and an
+// end line, however long the body is and however it is wrapped. A second
+// pattern keeps a block without its end line, from a first run of the body.
+// Both may be written with escaped line breaks, and both are linear.
 const patternRule = getBuiltinRule("@secretlint/secretlint-rule-pattern");
-const privateKeyBlock = String.raw`/-{5}BEGIN (?:(?:RSA|DSA|EC|OPENSSH|PGP|ENCRYPTED) )?PRIVATE KEY(?: BLOCK)?-{5}(?:\s|\\[rn])*(?:[A-Za-z-]+: [^\r\n\\]*(?:\r?\n|(?:\\r)?\\n)\s*(?:\\[rn]\s*)*)*[A-Za-z0-9+\/]{40}/`;
+const header = String.raw`-{5}BEGIN (?:(?:RSA|DSA|EC|OPENSSH|PGP|ENCRYPTED) )?PRIVATE KEY(?: BLOCK)?-{5}`;
+const fields = String.raw`(?:\s|\\[rn])*(?:[A-Za-z-]+: [^\r\n\\]*(?:\r?\n|(?:\\r)?\\n)\s*(?:\\[rn]\s*)*)*`;
+const body = String.raw`[A-Za-z0-9+\/][A-Za-z0-9+\/=\s]*(?:\\[rnt\/][A-Za-z0-9+\/=\s]*)*`;
+const end = String.raw`-{5}END [A-Z ]*PRIVATE KEY(?: BLOCK)?-{5}`;
+const privateKeys = [
+  String.raw`/${header}(?=[ \t]*(?:[\r\n]|\\[rn]))${fields}${body}${end}/`,
+  String.raw`/${header}${fields}[A-Za-z0-9+\/]{40}/`,
+].map((pattern) => ({ name: "private key block", pattern, keywords: ["PRIVATE KEY"] }));
 
 // The recommended set, without its comment filter: a comment in a submitted
 // file must not be able to suppress a report.
@@ -35,7 +44,7 @@ const config = {
     {
       id: patternRule.meta.id,
       rule: patternRule,
-      options: { patterns: [{ name: "private key block", pattern: privateKeyBlock, keywords: ["PRIVATE KEY"] }] },
+      options: { patterns: privateKeys },
     },
   ],
 };
@@ -48,7 +57,8 @@ function decode(bytes) {
   return new TextDecoder(encoding).decode(bytes);
 }
 
-const magic = new Set([0x7f454c46, 0xfeedface, 0xfeedfacf, 0xcefaedfe, 0xcffaedfe, 0xcafebabe, 0xcafebabf]);
+// The first four bytes of ELF, Mach-O, Java class and WebAssembly files.
+const magic = new Set([0x0061736d, 0x7f454c46, 0xfeedface, 0xfeedfacf, 0xcefaedfe, 0xcffaedfe, 0xcafebabe, 0xcafebabf]);
 
 function machineCode(name, bytes) {
   if (name === "binding.gyp" || /\.node$/i.test(name)) return true;
@@ -79,9 +89,10 @@ function example(content, [start, stop]) {
     // The shortest real private key (Ed25519, X25519) has a body of 64.
     return body.length < 64 || /\.\.\.|[<>]/.test(body);
   }
-  return /example|dummy|fake|sample|placeholder|xxxx/i.test(match) ||
-    /(.)\1{7}/u.test(match) ||
-    /(?:^|@|\/\/)(?:localhost|127\.0\.0\.1)(?=[:/?#]|$)/i.test(match);
+  // An address with a password: nothing but the password marks it.
+  const password = /^(?:[a-z][a-z0-9+.-]*:)+\/\/[^\/\s:@]*:([^\/\s@]*)@/i.exec(match)?.[1];
+  const value = password ?? match;
+  return /example|dummy|fake|sample|placeholder|xxxx/i.test(value) || /(.)\1{7}/u.test(value);
 }
 
 async function secrets(file, content, findings) {
