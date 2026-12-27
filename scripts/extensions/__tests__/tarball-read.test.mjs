@@ -93,6 +93,25 @@ describe("reading a package tarball", () => {
     },
   );
 
+  // A name byte changed in a finished header block, with its checksum written again.
+  const renamed = (path, at, byte) => {
+    const bytes = Buffer.from(header(path));
+    bytes[at] = byte;
+    bytes.fill(" ", 148, 156);
+    bytes.write(`${bytes.reduce((sum, value) => sum + value, 0).toString(8).padStart(6, "0")}\0 `, 148);
+    return bytes;
+  };
+
+  it.each([
+    ["a letter that is not ASCII", header("package/\u00e9")],
+    ["a folder name that is not ASCII", folder("package/\u00e9/")],
+    ["a byte above ASCII that is no text", renamed("package/a", 8, 0xe9)],
+  ])("refuses %s in a plain header, and says what to do", async (_, entry) => {
+    const input = archive(good, entry);
+    await refuses(input, "name-not-ascii");
+    await expect(readPackageTarball(input)).rejects.toThrow("name in ASCII and pack again");
+  });
+
   it("requires the package prefix", async () => {
     await refuses(archive(header("elsewhere/a")), "outside-package", "elsewhere/a");
   });
@@ -131,6 +150,36 @@ describe("reading a package tarball", () => {
     ["an extended header without its entry", [extended({ path: long })]],
   ])("refuses %s", async (_, entries) => {
     await refuses(archive(good, ...entries), "extended-header");
+  });
+
+  const empty = (type) => header("PaxHeader/made-up", type, 0);
+  it.each(["ExtendedHeader", "OldExtendedHeader", "GlobalExtendedHeader", "NextFileHasLongPath", "OldGnuLongPath", "NextFileHasLongLinkpath"])(
+    "refuses an empty %s, before an entry and alone", async (type) => {
+      await refuses(archive(good, empty(type), short), "extended-header", "package/short");
+      await refuses(archive(good, empty(type)), "extended-header");
+    },
+  );
+
+  // The block after the two is damaged: the second is refused before it is read.
+  it.each([
+    ["two extended headers", () => extended({ path: long })],
+    ["two empty extended headers", () => empty("ExtendedHeader")],
+  ])("refuses the second of %s at once", async (_, one) => {
+    const damaged = header("package/bad");
+    damaged[100] ^= 1;
+    await refuses(archive(good, one(), one(), damaged), "extended-header");
+  });
+
+  it("counts a metadata header toward the header limit as it arrives", async () => {
+    const folders = Array.from({ length: limits.entries }, (_, i) => folder(`package/d${i}/`));
+    await refuses(archive(...folders, extended({ path: long }), good), "too-many-entries");
+  });
+
+  // The content of a file is never read as a header, whatever it looks like.
+  it("reads a file whose content looks like a metadata header", async () => {
+    const inner = Buffer.concat([extended({ path: long }), empty("ExtendedHeader"), empty("ExtendedHeader")]);
+    const [data] = await readPackageTarball(archive(file("package/inner.tar", inner)));
+    expect(Buffer.from(data.bytes).equals(inner)).toBe(true);
   });
 
   it("names the file the extended header belongs to, not the one before it", async () => {

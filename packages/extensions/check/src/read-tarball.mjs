@@ -1,10 +1,14 @@
 import { createGunzip } from "node:zlib";
-import { Parser } from "tar";
+import { Header, Parser } from "tar";
 import { FILE_LIST_LIMITS as limits, isPlainPath, PATH_PARTS_LIMIT } from "./list-limits.mjs";
 
 const BLOCK = 512;
 // Per entry one header and one block of padding; plus the two end blocks.
 const expandedLimit = limits.totalBytes + (2 * limits.entries + 2) * BLOCK;
+
+// An extended header or a long name block would replace what the next header
+// block says.
+const metadataTypes = new Set(["ExtendedHeader", "OldExtendedHeader", "GlobalExtendedHeader", "NextFileHasLongPath", "OldGnuLongPath", "NextFileHasLongLinkpath"]);
 
 // The library turns a file whose name ends in a slash into a folder, and reads
 // a folder as empty whatever its size field says. A folder therefore has to be
@@ -36,6 +40,10 @@ function noFiles() {
 function checkPath(name, directory, seen, parents) {
   const full = directory && name.endsWith("/") ? name.slice(0, -1) : name;
   if (!isPlainPath(full)) throw new TarballError("unsafe-path", "Unsafe entry path.", name);
+  // The library reads a name as UTF-8, so every byte above ASCII shows here.
+  if (/[^\x20-\x7e]/.test(full)) {
+    throw new TarballError("name-not-ascii", "A name is not in ASCII: give the file or folder a name in ASCII and pack again.", name);
+  }
   if (!(directory && full === "package") && !full.startsWith("package/")) {
     throw new TarballError("outside-package", "Entry is outside package/.", name);
   }
@@ -71,6 +79,8 @@ async function scan(input, collect) {
   let current;
   let pending = false;
   let block;
+  // Blocks after the last header block that are its content, still to come.
+  let body = 0;
 
   // A metadata block over the parser's own limit comes as an ignored entry.
   const parser = new Parser({ strict: true, zstd: false, brotli: false });
@@ -79,10 +89,19 @@ async function scan(input, collect) {
   parser.on("warn", (_code, _message, data) => invalid(data ?? {}));
   parser.on("nullBlock", () => { closing = true; });
   parser.on("eof", () => { eof = true; });
-  // An extended header or a long name block would replace what the next header
-  // block says. None is taken: the archive is refused, at the entry it belongs
-  // to so that the error can name that file.
-  parser.on("meta", () => { pending = true; });
+  // No metadata header is taken: the archive is refused, at the entry it belongs
+  // to so that the error can name that file. A second one in a row is refused at
+  // once. The type is read from each header block, as the parser gives no event
+  // for an empty one.
+  function headerBlock() {
+    const header = new Header(block);
+    if (header.nullBlock) return;
+    body = Math.ceil((header.size || 0) / BLOCK);
+    if (!metadataTypes.has(header.type)) return;
+    if (pending) throw extendedHeader();
+    if (++count > limits.entries) throw new TarballError("too-many-entries", "Too many entries.");
+    pending = true;
+  }
 
   function accept(entry) {
     const { path: name, size, type } = entry;
@@ -131,8 +150,15 @@ async function scan(input, collect) {
       for (; at + BLOCK <= data.length; at += BLOCK) {
         block = data.subarray(at, at + BLOCK);
         // The parser stops at the end blocks. Only zero padding may follow.
-        if (!eof) parser.write(block);
-        else if (block.some((byte) => byte !== 0)) throw broken();
+        if (eof) {
+          if (block.some((byte) => byte !== 0)) throw broken();
+          continue;
+        }
+        const content = body > 0;
+        if (content) body--;
+        parser.write(block);
+        // After the parser, which refuses a header block it cannot read.
+        if (!content) headerBlock();
       }
       rest = data.subarray(at);
     }
