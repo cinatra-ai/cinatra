@@ -1,5 +1,6 @@
 "use server";
 
+import { stopIfLockLost } from "@cinatra-ai/agents/extension-lifecycle-database-lock";
 import "./handler-bootstrap";
 import { redirect } from "next/navigation";
 import { getAgentPackage as _getAgentPackage } from "@cinatra-ai/registries";
@@ -1040,6 +1041,7 @@ export async function installExtensionPackageFormAction(input: {
           });
           return "installed";
         } catch (accessErr) {
+          await stopIfLockLost(accessErr);
           logMarketplaceFailureForOperator(
             "install-access",
             input.packageName,
@@ -1221,6 +1223,7 @@ export async function installExtensionPackageFormAction(input: {
             resolvedKind = rows[0]?.kind ?? "unknown";
           }
         } catch (resolveErr) {
+          await stopIfLockLost(resolveErr);
           // A post-install kind-resolution failure is fail-closed — we cannot
           // prove a non-access kind, so compensate below rather than proceed and
           // risk leaving an access-target kind at the broadest default.

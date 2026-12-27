@@ -1,4 +1,5 @@
 import "server-only";
+import { stopIfLockLost, assertExtensionLifecycleLockHeld } from "@cinatra-ai/agents/extension-lifecycle-database-lock";
 
 // Dependency-BATCH install saga (#180 PR-2, items 1/2/3/7).
 //
@@ -846,6 +847,7 @@ async function defaultUninstallMemberRowScoped(
         await advanceInstallOpPhase({ installOpId: op.installOpId, phase: "rolled_back" });
       }
     } catch (err) {
+      await stopIfLockLost(err);
       console.warn(
         "[extension-install-batch] terminalizing the install-op journal for %s (row-scoped compensation) failed:",
         member.packageName,
@@ -1274,7 +1276,8 @@ export async function installExtensionWithDependencies(
     ? resolution.authorize.resolvedVersion
     : (input.version ?? "latest");
 
-  const runBatch = async (): Promise<BatchInstallResult> => {
+  let batchOpen = false;
+  const driveBatch = async (): Promise<BatchInstallResult> => {
     // #157: fire the SINGLE agent-runtime reload iff at least one agent member
     // was installed this run. Best-effort — a reload failure is logged, never
     // fatal (the durable DB + disk writes already succeeded). Called once at the
@@ -1524,6 +1527,7 @@ export async function installExtensionWithDependencies(
         orgId,
         members,
       });
+      batchOpen = true;
       await deps.ledger.setPhase(batch.batchId, "installing");
       return { plan, batch, toInstall, alreadyInstalled };
     });
@@ -1639,6 +1643,7 @@ export async function installExtensionWithDependencies(
         const after = await deps.listScopedRowIds(member.packageName, memberScopeOf(member));
         createdRowIds = diffCreatedRowIds(before, after);
       } catch (readErr) {
+        await stopIfLockLost(readErr);
         // The capture READ failed, so we do not know what this member created.
         // `null` is NOT "created nothing": the member is left WITHOUT creation
         // provenance, which the compensation rule turns into a loud REFUSE
@@ -1655,7 +1660,7 @@ export async function installExtensionWithDependencies(
               "creation-provenance capture failed — compensation cannot prove what this member " +
               "created (cinatra#2415); reconcile from preRowIds",
           })
-          .catch(() => undefined);
+          .catch(stopIfLockLost);
         return null;
       }
       const lm = batch.members.find((x) => x.packageName === member.packageName);
@@ -1671,7 +1676,7 @@ export async function installExtensionWithDependencies(
               }
             : {}),
         })
-        .catch(() => undefined);
+        .catch(stopIfLockLost);
       return createdRowIds;
     };
     for (const member of toInstall) {
@@ -1729,6 +1734,7 @@ export async function installExtensionWithDependencies(
         // outside the lock would let an unrelated concurrent insert be
         // mis-attributed to this batch.
         await deps.withPackageInstallLock(member.packageName, async () => {
+          await assertExtensionLifecycleLockHeld();
           const memberScope = memberScopeOf(member);
           const preRowIds = await deps.listScopedRowIds(member.packageName, memberScope);
           {
@@ -1797,6 +1803,7 @@ export async function installExtensionWithDependencies(
                 : deps.installMember(member, input.actor),
             );
           } catch (installErr) {
+            await stopIfLockLost(installErr);
             // The install THREW. Capture the provenance anyway (still inside the
             // lock): a dispatcher that finalized a row and then threw leaves a
             // durable row this batch created, and the invariant says it must not
@@ -1816,6 +1823,7 @@ export async function installExtensionWithDependencies(
           // correctly (an install compensates; a committed update is skipped by the
           // pre-existing-member guard in compensation).
           installedThisBatch.push(member);
+          await assertExtensionLifecycleLockHeld();
           await captureCreatedRows(member, preRowIds, false);
           const op =
             member.action === "install-side-by-side"
@@ -1842,6 +1850,7 @@ export async function installExtensionWithDependencies(
 
     try {
       await deps.ledger.setPhase(batch.batchId, "finalized");
+      batchOpen = false;
     } catch (err) {
       // The batch is success IFF the ledger says `finalized` — a batch left
       // ACTIVE would be compensated by the boot sweeper later anyway, so
@@ -1909,13 +1918,14 @@ export async function installExtensionWithDependencies(
 
     // -- 4. abort + inverse-order compensation -----------------------------
     async function abortAndCompensate(failedMember: string, cause: unknown): Promise<never> {
+      await stopIfLockLost(cause);
       await deps.ledger
         .updateMember(batch!.batchId, failedMember, {
           status: "failed",
           detail: cause instanceof Error ? cause.message : String(cause),
         })
-        .catch(() => undefined);
-      await deps.ledger.setPhase(batch!.batchId, "failed").catch(() => undefined);
+        .catch(stopIfLockLost);
+      await deps.ledger.setPhase(batch!.batchId, "failed").catch(stopIfLockLost);
 
       const compensated: string[] = [];
       const failures: string[] = [];
@@ -1933,6 +1943,7 @@ export async function installExtensionWithDependencies(
         ...(failedMemberWithRows ? [failedMemberWithRows] : []),
       ].reverse();
       for (const m of compensationQueue) {
+        await assertExtensionLifecycleLockHeld();
         const isFailedMember = m === failedMemberWithRows;
         const ledgerMember = batch!.members.find((x) => x.packageName === m.packageName);
         const decision = decideMemberCompensation(m.action, ledgerMember);
@@ -1948,7 +1959,7 @@ export async function installExtensionWithDependencies(
               detail:
                 "compensation refused — no durable batch provenance (pre-cinatra#2415 ledger row)",
             })
-            .catch(() => undefined);
+            .catch(stopIfLockLost);
           console.error(
             `[extension-install-batch] compensation of ${m.packageName} REFUSED (batch ${batch!.batchId}): ` +
               `no durable provenance proves this batch created the row — left for manual review.`,
@@ -1966,7 +1977,7 @@ export async function installExtensionWithDependencies(
             .updateMember(batch!.batchId, m.packageName, {
               detail: "compensation skipped — protected-declaration (cinatra#1927)",
             })
-            .catch(() => undefined);
+            .catch(stopIfLockLost);
           console.warn(
             `[extension-install-batch] compensation of ${m.packageName} SKIPPED (batch ${batch!.batchId}): ` +
               `the extension declares itself protected — it is never uninstalled.`,
@@ -2014,13 +2025,14 @@ export async function installExtensionWithDependencies(
           );
           compensated.push(m.packageName);
         } catch (err) {
+          await stopIfLockLost(err);
           failures.push(m.packageName);
           await deps.ledger
             .updateMember(batch!.batchId, m.packageName, {
               status: "compensation-failed",
               detail: err instanceof Error ? err.message : String(err),
             })
-            .catch(() => undefined);
+            .catch(stopIfLockLost);
           console.error(
             `[extension-install-batch] compensation uninstall of ${m.packageName} failed (batch ${batch!.batchId}):`,
             err instanceof Error ? err.message : err,
@@ -2029,7 +2041,7 @@ export async function installExtensionWithDependencies(
       }
       await deps.ledger
         .setPhase(batch!.batchId, failures.length === 0 ? "compensated" : "failed")
-        .catch(() => undefined);
+        .catch(stopIfLockLost);
       // cinatra#4920: the packages whose rollback failed reach the caller on
       // EVERY exit below, the two raw rethrows included.
       const rollbackIncomplete = mergeRollbackIncomplete(failedMember, cause, failures);
@@ -2077,6 +2089,11 @@ export async function installExtensionWithDependencies(
   // context on the gatekept path — `resolveGatekeptInstallConfig` derives
   // every read from the root grant; authorize ran exactly once (here or in
   // the adopting caller).
+  const runBatch = () => driveBatch().catch(async (error) => {
+    if (batchOpen) await stopIfLockLost(error, true);
+    throw error;
+  });
+
   if (resolution) {
     // memberKinds are only known after planning; the context map is filled by
     // the planner via this wrapper (reads happen during/after planning).
@@ -2204,9 +2221,21 @@ export async function sweepStaleInstallBatches(
       });
     });
 
-  const stale = await listStale(olderThanMs);
+  const { withBootExtensionLock } = await import("@cinatra-ai/agents/materialize-agent-package");
+  const stale = await withBootExtensionLock(() => listStale(olderThanMs));
   let swept = 0;
-  for (const batch of stale) {
+  for (const snapshot of stale) {
+    await withBootExtensionLock(async () => {
+      const current = (await listStale(olderThanMs)).find((b) => b.batchId === snapshot.batchId);
+      if (!current || current.phase !== snapshot.phase ||
+          JSON.stringify(current.updatedAt) !== JSON.stringify(snapshot.updatedAt)) return;
+      await compensate(current);
+      swept += 1;
+    });
+  }
+  return { swept };
+
+  async function compensate(batch: InstallBatch) {
     // Inverse install order = reverse ledger order (the ledger is topo-ordered).
     // Which members are torn down is decided by the SAME pure rule the live
     // abort path uses (cinatra#2415): the durable per-member provenance
@@ -2221,6 +2250,7 @@ export async function sweepStaleInstallBatches(
       .filter((m) => m.status === "installed" || m.status === "installing");
     let failures = 0;
     for (const m of candidates) {
+      await assertExtensionLifecycleLockHeld();
       const decision = decideMemberCompensation(m.action, m);
       if (decision.kind === "skip") continue;
       if (decision.kind === "refuse") {
@@ -2231,7 +2261,7 @@ export async function sweepStaleInstallBatches(
           status: "compensation-failed",
           detail:
             "boot-sweep compensation refused — no durable batch provenance (pre-cinatra#2415 ledger row)",
-        }).catch(() => undefined);
+        }).catch(stopIfLockLost);
         console.error(
           `[extension-install-batch] boot sweep: compensation of ${m.packageName} REFUSED (batch ${batch.batchId}): ` +
             `no durable provenance proves this batch created the row — left for manual review.`,
@@ -2243,7 +2273,7 @@ export async function sweepStaleInstallBatches(
       if (await isMemberProtected(m.packageName)) {
         await updateMember(batch.batchId, m.packageName, {
           detail: "boot-sweep compensation skipped — protected-declaration (cinatra#1927)",
-        }).catch(() => undefined);
+        }).catch(stopIfLockLost);
         continue;
       }
       try {
@@ -2285,21 +2315,20 @@ export async function sweepStaleInstallBatches(
         }
         await updateMember(batch.batchId, m.packageName, { status: "compensated" });
       } catch (err) {
+        await stopIfLockLost(err);
         failures += 1;
         await updateMember(batch.batchId, m.packageName, {
           status: "compensation-failed",
           detail: err instanceof Error ? err.message : String(err),
-        }).catch(() => undefined);
+        }).catch(stopIfLockLost);
         console.error(
           `[extension-install-batch] boot sweep: compensation uninstall of ${m.packageName} failed (batch ${batch.batchId}):`,
           err instanceof Error ? err.message : err,
         );
       }
     }
-    await setPhase(batch.batchId, failures === 0 ? "compensated" : "failed").catch(() => undefined);
-    swept += 1;
+    await setPhase(batch.batchId, failures === 0 ? "compensated" : "failed").catch(stopIfLockLost);
   }
-  return { swept };
 }
 
 /**

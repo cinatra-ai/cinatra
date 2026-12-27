@@ -1,4 +1,5 @@
 import "server-only";
+import { assertExtensionLifecycleLockHeld } from "@cinatra-ai/agents/extension-lifecycle-database-lock";
 
 // ---------------------------------------------------------------------------
 // InstallPipelineDeps CONSTRUCTION — the DI-wiring vertical slice of the
@@ -261,6 +262,7 @@ export async function makeDefaultInstallPipelineDeps(): Promise<InstallPipelineD
     },
     gcStoreDir: async (storeDir) => {
       const { rm } = await import("node:fs/promises");
+      await assertExtensionLifecycleLockHeld();
       await rm(storeDir, { recursive: true, force: true });
       await rm(`${storeDir}.tgz`, { force: true }).catch(() => undefined);
     },

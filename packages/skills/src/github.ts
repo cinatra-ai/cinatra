@@ -1,3 +1,4 @@
+import { assertExtensionLifecycleLockHeld } from "@cinatra-ai/agents/extension-lifecycle-database-lock";
 import { chmod, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import path from "node:path";
@@ -53,6 +54,7 @@ async function writeGitHubSyncMarker(repositoryFullName: string): Promise<void> 
   if (!isEntryContainedInBase(skillsRoot, path.resolve(markerPath))) {
     return;
   }
+  await assertExtensionLifecycleLockHeld();
   await mkdir(path.dirname(markerPath), { recursive: true });
   // Dangling-write-leaf confinement (#300): the containment check above uses
   // existsSync (follows symlinks) so a pre-existing DANGLING symlink leaf would
@@ -63,6 +65,7 @@ async function writeGitHubSyncMarker(repositoryFullName: string): Promise<void> 
     console.warn(`[skills/github] refusing to write sync marker through symlink leaf: ${markerPath}`);
     return;
   }
+  await assertExtensionLifecycleLockHeld();
   await writeFile(markerPath, JSON.stringify({ repository: repositoryFullName, syncedAt: new Date().toISOString() }, null, 2));
 }
 
@@ -651,7 +654,9 @@ async function cloneGitHubRepoToDirectory(input: {
     "Refusing to sync: clone target escapes the skills data root.",
   );
 
+  await assertExtensionLifecycleLockHeld();
   await rm(targetDirectory, { recursive: true, force: true });
+  await assertExtensionLifecycleLockHeld();
   await mkdir(targetDirectory, { recursive: true });
 
   // Containment root for every materialized tree entry. Defense-in-depth: Git
@@ -681,6 +686,7 @@ async function cloneGitHubRepoToDirectory(input: {
     }
 
     if (entry.type === "tree") {
+      await assertExtensionLifecycleLockHeld();
       await mkdir(destinationPath, { recursive: true });
       continue;
     }
@@ -693,10 +699,13 @@ async function cloneGitHubRepoToDirectory(input: {
         ? Buffer.from(blobResponse.data.content, "base64")
         : Buffer.from(blobResponse.data.content, "utf8");
 
+    await assertExtensionLifecycleLockHeld();
     await mkdir(path.dirname(destinationPath), { recursive: true });
+    await assertExtensionLifecycleLockHeld();
     await writeFile(destinationPath, content);
 
     if (entry.mode === "100755") {
+      await assertExtensionLifecycleLockHeld();
       await chmod(destinationPath, 0o755);
     }
   }
@@ -891,6 +900,7 @@ export async function installSkillPackageFromGitHub(
       `Refusing to write the install marker for ${packageId}: marker leaf escapes the install target via symlink.`,
     );
   }
+  await assertExtensionLifecycleLockHeld();
   await writeFile(
     installMarkerPath,
     JSON.stringify({ packageId, repository: packageName, ref: ref ?? null, installedAt: new Date().toISOString() }, null, 2),

@@ -1,4 +1,5 @@
 import "server-only";
+import { assertExtensionLifecycleLockHeld } from "@cinatra-ai/agents/extension-lifecycle-database-lock";
 
 // Install-op JOURNAL store for the runtime extension installer (cinatra#158).
 //
@@ -28,7 +29,7 @@ import "server-only";
 // writers drained (a coordinated deploy, not a rolling one where pre-0005 and
 // post-0005 app processes write the journal concurrently). cinatra is a single
 // writable install region per deploy; the install path is additionally serialized
-// per-package in-process (`withInstallLock`).
+// across processes by `withInstallLock`.
 //
 // Reads/writes go through an INJECTED query so the store is unit-testable
 // without a DB. The default path is a lazy, globalThis-cached `pg.Pool` (NEVER a
@@ -311,6 +312,7 @@ export async function beginInstallOp(
       "beginInstallOp cannot begin at 'finalized' — finalize is the supersession seam (finalizeInstallOp)",
     );
   }
+  await assertExtensionLifecycleLockHeld();
   const rows = await query<InstallOpRow>(
     `INSERT INTO ${table} (install_op_id, package_name, org_id, phase, digest, version)
      VALUES ($1, $2, $3, $4, $5, $6)
@@ -355,6 +357,7 @@ export async function advanceInstallOpPhase(
   const values: unknown[] = setDigest
     ? [input.phase, input.digest, input.installOpId]
     : [input.phase, input.installOpId];
+  await assertExtensionLifecycleLockHeld();
   const rows = await query<InstallOpRow>(
     `UPDATE ${table}
        SET phase = $1,
@@ -415,6 +418,7 @@ export async function finalizeInstallOp(
       // behavior is unchanged; a version-scoped side-by-side finalize demotes
       // ONLY a prior finalized op of the SAME version — never the default
       // install's anchor.
+      await assertExtensionLifecycleLockHeld();
       await q(
         `UPDATE ${table}
            SET phase = 'superseded', updated_at = now()
@@ -426,6 +430,7 @@ export async function finalizeInstallOp(
         demoteValues,
       );
       // (2) PROMOTE self to finalized.
+      await assertExtensionLifecycleLockHeld();
       const promoted = await q<InstallOpRow>(
         `UPDATE ${table}
            SET phase = 'finalized', updated_at = now()

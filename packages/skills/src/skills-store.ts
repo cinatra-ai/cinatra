@@ -1,3 +1,4 @@
+import { assertExtensionLifecycleLockHeld } from "@cinatra-ai/agents/extension-lifecycle-database-lock";
 import { revalidatePath } from "next/cache";
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from "fs";
 import { mkdir, writeFile, rm } from "fs/promises";
@@ -1013,6 +1014,7 @@ export async function syncInstalledSkillsToDatabase(options?: { catalogWriteGuar
     })
   ) {
     const reconcileReason = options?.uploadReconcileReason ?? "catalog-sync";
+    await assertExtensionLifecycleLockHeld();
     replaceSkillCatalogInDatabase({
       skillPackages: mergedPackages,
       skills: mergedSkills,
@@ -1036,6 +1038,7 @@ export async function syncInstalledSkillsToDatabase(options?: { catalogWriteGuar
   if (skillsNeedingPrefill.length > 0) {
     try {
       const { enqueueBackgroundJob, BACKGROUND_JOB_NAMES } = await import("@/lib/background-jobs");
+      await assertExtensionLifecycleLockHeld();
       await enqueueBackgroundJob(
         BACKGROUND_JOB_NAMES.SKILL_PREFILL_GENERATION,
         { skillIds: skillsNeedingPrefill.map((entry) => entry.id) },
@@ -1360,18 +1363,23 @@ export async function upsertSkill(input: {
   // re-registration would re-record byte-identical authority (see the helper).
   const revision = buildUpsertRevisionWrite(skillRecord, isPersonal, input.ownerUserId, input.revisionSource, input.bundleFiles);
   const redundant = isRedundantSkillBundleWrite(skillId, revision.bundleFiles, input.bundleFiles != null);
-  replaceSkillCatalogInDatabase({ rowGuard: input.guardWrite && [...unmoved, ...(await input.guardWrite())],
+  const rowGuard = input.guardWrite && [...unmoved, ...(await input.guardWrite())];
+  await assertExtensionLifecycleLockHeld();
+  replaceSkillCatalogInDatabase({
+    rowGuard,
     skillPackages: nextCatalog.skillPackages,
     skills: nextCatalog.skills,
     lifecycleWrites: redundant ? [] : [revision],
   });
 
   // Write SKILL.md to disk so the local path is available to the LLM shell tool.
+  await assertExtensionLifecycleLockHeld();
   await mkdir(skillDiskDir, { recursive: true });
   // Dangling-write-leaf confinement (#300): the realpath checks above use
   // existsSync (follows symlinks) so a pre-existing DANGLING symlink leaf would
   // slip through and `writeFile` would create the SKILL.md at the outside
   // target. lstat catches the dangling symlink; throw rather than write through.
+  await assertExtensionLifecycleLockHeld();
   assertLeafNotSymlink(skillFilePath);
   await writeFile(skillFilePath, skillRecord.content, "utf8");
   commitSkillChange(`skill: save ${input.type} skill '${skillRecord.name}'`).catch(() => undefined);
@@ -2046,6 +2054,7 @@ export async function upsertRepositoryBackedSkillPackage(input: {
     };
   });
 
+  await assertExtensionLifecycleLockHeld();
   replaceSkillCatalogInDatabase({
     skillPackages: sortCatalog([
       ...existingCatalog.skillPackages.filter((entry) => entry.id !== input.packageId),
@@ -2120,6 +2129,7 @@ export async function deleteAgentSkillsForSlugs(
   });
 
   if (deletedIds.length > 0) {
+    await assertExtensionLifecycleLockHeld();
     replaceSkillCatalogInDatabase({
       skillPackages: catalog.skillPackages,
       skills: remainingSkills,
@@ -2169,6 +2179,7 @@ export async function deleteAgentSkillsForSlugs(
           isRealpathContained(skillDir, skillsRoot);
         if (skillDirStrictlyInside) {
           try {
+            await assertExtensionLifecycleLockHeld();
             await rm(skillDir, { recursive: true, force: true });
           } catch {
             // best-effort
@@ -2216,6 +2227,7 @@ export async function deleteAgentSkillsForSlugs(
       // Only remove if empty, to avoid clobbering siblings.
       const remaining = readdirSync(parentDir);
       if (remaining.length === 0) {
+        await assertExtensionLifecycleLockHeld();
         await rm(parentDir, { recursive: true, force: true });
       }
     } catch {
@@ -2309,6 +2321,7 @@ export async function uninstallSkillPackage(packageId: string) {
     const { deleteExtensionPermissions } = await import("@cinatra-ai/extensions/permissions-store");
     await deleteExtensionPermissions("skill_package", packageId);
 
+    await assertExtensionLifecycleLockHeld();
     replaceSkillCatalogInDatabase({
       skillPackages: existingCatalog.skillPackages.filter((p) => p.id !== packageId),
       skills: existingCatalog.skills.filter((s) => s.packageId !== packageId),
@@ -2321,6 +2334,7 @@ export async function uninstallSkillPackage(packageId: string) {
     // `startsWith(root + sep)`) AND realpath-confined, so a symlinked-ancestor
     // escape can never reach this `rm`.
     if (repositoryPathConfined && resolvedRepositoryPath) {
+      await assertExtensionLifecycleLockHeld();
       await rm(resolvedRepositoryPath, { recursive: true, force: true });
     }
 
@@ -2522,25 +2536,18 @@ export async function readSkillPackageAccessPolicy(
   return pkg?.accessPolicy ?? null;
 }
 
-export async function writeSkillPackageAccessPolicy(
-  packageId: string,
-  policy: SkillPackageAuthPolicy | null,
-): Promise<{ ok: boolean }> {
+export async function writeSkillPackageAccessPolicy(packageId: string, policy: SkillPackageAuthPolicy | null) {
+  return patchSkillPackage(packageId, { accessPolicy: policy });
+}
+
+async function patchSkillPackage(packageId: string, patch: Partial<PersistedSkillPackage>): Promise<{ ok: boolean }> {
   const catalog = await readSkillsCatalog();
-  const idx = catalog.skillPackages.findIndex(
-    (p) => p.packageId === packageId || p.id === packageId,
-  );
+  const idx = catalog.skillPackages.findIndex((p) => p.packageId === packageId || p.id === packageId);
   if (idx < 0) return { ok: false };
-  const updated: PersistedSkillPackage = {
-    ...catalog.skillPackages[idx]!,
-    accessPolicy: policy,
-  };
-  const next = [...catalog.skillPackages];
-  next[idx] = updated;
-  replaceSkillCatalogInDatabase({
-    skillPackages: next,
-    skills: catalog.skills,
-  });
+  const skillPackages = [...catalog.skillPackages];
+  skillPackages[idx] = { ...skillPackages[idx]!, ...patch };
+  await assertExtensionLifecycleLockHeld();
+  replaceSkillCatalogInDatabase({ skillPackages, skills: catalog.skills });
   return { ok: true };
 }
 
@@ -2552,26 +2559,8 @@ export async function readSkillPackageInstalledBy(
   return pkg?.installedByUserId ?? null;
 }
 
-export async function setSkillPackageInstalledBy(
-  packageId: string,
-  userId: string | null,
-): Promise<{ ok: boolean }> {
-  const catalog = await readSkillsCatalog();
-  const idx = catalog.skillPackages.findIndex(
-    (p) => p.packageId === packageId || p.id === packageId,
-  );
-  if (idx < 0) return { ok: false };
-  const updated: PersistedSkillPackage = {
-    ...catalog.skillPackages[idx]!,
-    installedByUserId: userId,
-  };
-  const next = [...catalog.skillPackages];
-  next[idx] = updated;
-  replaceSkillCatalogInDatabase({
-    skillPackages: next,
-    skills: catalog.skills,
-  });
-  return { ok: true };
+export async function setSkillPackageInstalledBy(packageId: string, userId: string | null) {
+  return patchSkillPackage(packageId, { installedByUserId: userId });
 }
 
 // ---------------------------------------------------------------------------

@@ -1,4 +1,5 @@
 import "server-only";
+import { assertExtensionLifecycleLockHeld } from "@cinatra-ai/agents/extension-lifecycle-database-lock";
 import { getPooledDb } from "@/lib/db/pooled";
 import type { RowOwnership } from "@/lib/extension-dependency-plan";
 
@@ -303,6 +304,7 @@ export async function beginInstallBatch(
   deps?: InstallBatchOpsDeps,
 ): Promise<InstallBatch> {
   const { query, schema } = await resolveDeps(deps);
+  await assertExtensionLifecycleLockHeld();
   const rows = await query<BatchRow>(
     `INSERT INTO ${qualifiedTable(schema)} (batch_id, root_package, org_id, phase, members)
      VALUES ($1, $2, $3, 'planning', $4::jsonb)
@@ -320,6 +322,7 @@ export async function setInstallBatchPhase(
   deps?: InstallBatchOpsDeps,
 ): Promise<InstallBatch> {
   const { query, schema } = await resolveDeps(deps);
+  await assertExtensionLifecycleLockHeld();
   const rows = await query<BatchRow>(
     `UPDATE ${qualifiedTable(schema)}
        SET phase = $1, updated_at = now()
@@ -354,6 +357,7 @@ export async function updateInstallBatchMember(
   const members = current.members.map((m) =>
     m.packageName === packageName ? { ...m, ...patch } : m,
   );
+  await assertExtensionLifecycleLockHeld();
   const rows = await query<BatchRow>(
     `UPDATE ${qualifiedTable(schema)}
        SET members = $1::jsonb, updated_at = now()

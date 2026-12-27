@@ -1414,3 +1414,28 @@ describe("listAllApprovedWidgetStreamMetadataGrants (cross-org, slice 5)", () =>
     expect(await listAllApprovedWidgetStreamMetadataGrants(depsFor(db))).toEqual([]);
   });
 });
+
+it.each(["request", "change", "restore insert", "restore update", "delete"])(
+  "preserves widget grants on lock loss before %s", async (step) => {
+    const lockModule = "@cinatra-ai/agents/extension-lifecycle-database-lock";
+    const guard = await import(lockModule).catch(() => undefined);
+    expect(guard).toBeDefined();
+    const db = fakeDb();
+    const claim = makeClaim();
+    if (step !== "request" && step !== "restore insert") await recordOk(db, claim);
+    const before = structuredClone(db.rows);
+    const target = { packageName: PKG, orgId: null, agentSlug: SLUG, bindingHashV2: claim.bindingHashV2 };
+    const spy = vi.spyOn(guard, "assertExtensionLifecycleLockHeld").mockRejectedValueOnce(new guard.ExtensionLockLost());
+    try {
+      const result = step === "delete" ? deleteUnapprovedWidgetStreamMetadataGrant(target, depsFor(db))
+        : step.startsWith("restore") ? restoreWidgetStreamMetadataGrant({
+            ...target, status: "approved", canonJson: claim.canonJson, approvedBy: "admin", revokedBy: null, revokedAt: null,
+          }, depsFor(db))
+        : recordOk(db, makeClaim({ label: "Changed" }));
+      await expect(result).rejects.toBeInstanceOf(guard.ExtensionLockLost);
+      expect(db.rows).toEqual(before);
+    } finally {
+      spy.mockRestore();
+    }
+  },
+);

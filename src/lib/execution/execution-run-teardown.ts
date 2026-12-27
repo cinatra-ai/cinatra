@@ -1,3 +1,4 @@
+import { assertExtensionLifecycleLockHeld } from "@cinatra-ai/agents/extension-lifecycle-database-lock";
 import "server-only";
 
 // The hard-removal RUN teardown participant (epic #1705 AC9).
@@ -74,6 +75,7 @@ export function createExecutionRunTeardownParticipant(
       try {
         // `removeWorkspace` is what turns this from "stop the work" into
         // "collect the workspace too" — the second half of the AC.
+        await assertExtensionLifecycleLockHeld();
         terminatedJobs += await deps.terminateJobsForRun(runId, {
           removeWorkspace: true,
         });

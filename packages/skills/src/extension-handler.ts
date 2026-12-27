@@ -1,4 +1,5 @@
 import "server-only";
+import { assertExtensionLifecycleLockHeld } from "@cinatra-ai/agents/extension-lifecycle-database-lock";
 import type {
   ExtensionTypeHandler,
   PackageRef,
@@ -263,6 +264,7 @@ export function createSkillExtensionHandler(): ExtensionTypeHandler {
         const { revokeSkillPackageUploadConsent } = await import(
           "@/lib/anthropic-skill-config-service"
         );
+        await assertExtensionLifecycleLockHeld();
         revokeSkillPackageUploadConsent({
           packageId: source.packageId,
           revokedBy: null,

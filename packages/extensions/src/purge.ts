@@ -1,3 +1,4 @@
+import { stopIfLockLost } from "@cinatra-ai/agents/extension-lifecycle-database-lock";
 import "server-only";
 import { createHash } from "node:crypto";
 import type { Actor } from "@cinatra-ai/extension-types";
@@ -562,7 +563,8 @@ export async function purgeExtension(
     // states (disk gone + DB intact) are reported as such with a manual-
     // recovery pointer. Defined BEFORE the disk step so a disk-delete/
     // reload failure rolls back too.
-    const rollbackDiskAndThrow = async (why: string): Promise<never> => {
+    const rollbackDiskAndThrow = async (cause: unknown, why: string): Promise<never> => {
+      await stopIfLockLost(cause);
       let diskState: string;
       if (!dirPresentAtStart) {
         diskState = "was absent at start (nothing to restore)";
@@ -584,6 +586,7 @@ export async function purgeExtension(
           });
           diskState = "restored from quarantine";
         } catch (restoreErr) {
+          await stopIfLockLost(restoreErr);
           diskState =
             `NOT restored (${
               restoreErr instanceof Error
@@ -592,6 +595,7 @@ export async function purgeExtension(
             }) — INCONSISTENT: disk gone, DB intact. MANUAL RECOVERY from ${quarantineDir}`;
         }
       }
+      await stopIfLockLost();
       await writeExtensionLifecycleAuditEntry({
         actor,
         operation: "purge_rolled_back",
@@ -619,6 +623,7 @@ export async function purgeExtension(
         await deps.strictDiskPurge(packageName, { reload: true });
       } catch (diskErr) {
         await rollbackDiskAndThrow(
+          diskErr,
           `disk delete/reload failed (${
             diskErr instanceof Error ? diskErr.message : String(diskErr)
           })`,
@@ -644,6 +649,7 @@ export async function purgeExtension(
     if (fresh.blocked) {
       if (removesDiskDb) {
         await rollbackDiskAndThrow(
+          undefined,
           `an active dependent appeared before DB delete (${fresh.activeDependents
             .map((d) => `${d.packageName} (${d.via})`)
             .join(", ")})`,
@@ -658,6 +664,7 @@ export async function purgeExtension(
     if (fresh.digest !== plan.digest) {
       if (removesDiskDb) {
         await rollbackDiskAndThrow(
+          undefined,
           `state changed before DB delete (digest ${plan.digest} -> ${fresh.digest})`,
         );
       }
@@ -689,6 +696,7 @@ export async function purgeExtension(
         }
       } catch (dbErr) {
         await rollbackDiskAndThrow(
+          dbErr,
           `DB delete failed (${
             dbErr instanceof Error ? dbErr.message : String(dbErr)
           })`,

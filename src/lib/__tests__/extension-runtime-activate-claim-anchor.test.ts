@@ -159,3 +159,17 @@ describe("runHostExtensionInstallAndActivate — claim-activation anchor (cinatr
     expect(runInstallAnchorClaimActivation).not.toHaveBeenCalled();
   });
 });
+
+it("does not activate install claims after a lost lock", async () => {
+  const lockModule = "@cinatra-ai/agents/extension-lifecycle-database-lock";
+  const guard = await import(lockModule).catch(() => undefined);
+  expect(guard).toBeDefined();
+  const spy = vi.spyOn(guard, "assertExtensionLifecycleLockHeld").mockRejectedValue(new guard.ExtensionLockLost());
+  try {
+    await runHostExtensionInstallAndActivate(PKG, "org-1").catch(() => undefined);
+    expect(spy).toHaveBeenCalled();
+    expect(runInstallAnchorClaimActivation).not.toHaveBeenCalled();
+  } finally {
+    spy.mockRestore();
+  }
+});

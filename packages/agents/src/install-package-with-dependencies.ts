@@ -37,6 +37,7 @@ import {
   type VerdaccioConfig,
 } from "@cinatra-ai/registries";
 import { buildRegistryAuthArgs } from "./verdaccio/cli-flags";
+import { assertExtensionLifecycleLockHeld } from "./extension-lifecycle-database-lock";
 import { withGlobalExtensionLifecycleLock } from "./materialize-agent-package";
 import {
   triggerWayflowReload,
@@ -670,6 +671,7 @@ async function _installAgentPackageWithDependenciesImpl(
       // path would have.
       if (template && template.packageVersion === member.version) continue;
     }
+    await assertExtensionLifecycleLockHeld();
     const res = await installAgentFromPackage(
       {
         packageName: member.packageName,

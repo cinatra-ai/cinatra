@@ -408,6 +408,18 @@ describe("purgeExtension saga — ordering + rollback + NO registry unpublish", 
     }
   });
 
+  // red-first-expect: to be Error: lost
+  it("passes a lost lock through without restoring or auditing a rollback", async () => {
+    const packageName = "@cinatra-ai/foo-agent";
+    const loss = Object.assign(new Error("lost"), { code: "EXTENSION_LOCK_LOST" });
+    const deps = makeDeps({ dbPurgeAtomic: async () => { throw loss; } });
+    const expectedDigest = await digestFor(packageName, deps);
+    await expect(purgeExtension({ packageName, expectedDigest, actor }, deps)).rejects.toBe(loss);
+    expect(calls).toContain("disk");
+    expect(calls).not.toContain("restore");
+    expect(calls).not.toContain("audit:purge_rolled_back");
+  });
+
   it("DB-delete failure → restore dir + audit purge_rolled_back + throw; Verdaccio untouched", async () => {
     const deps = makeDeps({
       dbPurgeAtomic: async () => {

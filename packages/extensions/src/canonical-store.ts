@@ -5,6 +5,7 @@
 // every status mutation goes through `transitionExtensionLifecycle`
 // (lifecycle-primitive.ts). Static checks enforce this boundary.
 import "server-only";
+import { assertExtensionLifecycleLockHeld } from "@cinatra-ai/agents/extension-lifecycle-database-lock";
 
 import { sql } from "drizzle-orm";
 import { satisfiesVersionRange } from "@cinatra-ai/registries";
@@ -397,10 +398,12 @@ async function replaceDependencyEdgesInTx(
   organizationId: string | null,
 ): Promise<void> {
   const resolved = await resolveDeclaredEdges(tx, dependencies, organizationId);
+  await assertExtensionLifecycleLockHeld();
   await tx
     .delete(extensionDependencyEdgeTable)
     .where(eq(extensionDependencyEdgeTable.dependentInstallId, dependentId));
   if (resolved.length > 0) {
+    await assertExtensionLifecycleLockHeld();
     await tx.insert(extensionDependencyEdgeTable).values(
       resolved.map((edge, index) => resolvedEdgeToRowValues(newEdgeId(), dependentId, edge, index)),
     );
@@ -582,6 +585,7 @@ export async function _internalInsertInstalledExtension(
   // failed edge write rolls the row back too, and the returned shape can never
   // interleave with a concurrent replace.
   return db.transaction(async (tx) => {
+    await assertExtensionLifecycleLockHeld();
     const result = await tx
       .insert(installedExtensionTable)
       .values({
@@ -619,6 +623,7 @@ export async function _internalUpdateInstalledExtensionStatus(
   // Update + hydration in one transaction: the returned edges are the ones
   // consistent with this write, never a concurrent replace's intermediate.
   return db.transaction(async (tx) => {
+    await assertExtensionLifecycleLockHeld();
     const result = await tx
       .update(installedExtensionTable)
       .set({ status, updatedAt: new Date() })
@@ -636,6 +641,7 @@ export async function _internalUpdateInstalledExtensionSource(
 ): Promise<InstalledExtension> {
   const db = await getDb();
   return db.transaction(async (tx) => {
+    await assertExtensionLifecycleLockHeld();
     const result = await tx
       .update(installedExtensionTable)
       .set({ source: source as unknown, ...(version ? { version } : {}), updatedAt: new Date() })
@@ -667,6 +673,7 @@ export async function _internalUpdateInstalledExtensionMetadata(
   // ONE transaction for the row patch + edge replacement + hydrated return
   // (cinatra#1040 S2): a failed edge write rolls the metadata patch back too.
   return db.transaction(async (tx) => {
+    await assertExtensionLifecycleLockHeld();
     const result = await tx
       .update(installedExtensionTable)
       .set(setClause)
@@ -729,6 +736,7 @@ export async function _internalDeleteSideBySideRowIfUnbound(
     if (bound.length > 0) {
       return { deleted: false, boundDependents: [...new Set(bound.map((b) => b.packageName))] };
     }
+    await assertExtensionLifecycleLockHeld();
     await tx.delete(installedExtensionTable).where(eq(installedExtensionTable.id, rowId));
     return { deleted: true, boundDependents: [] };
   });
@@ -893,6 +901,7 @@ export async function _internalReanchorInstallRowAtomic(args: {
             );
 
       // 5. THE ANCHOR MOVE — same row, same id; only the ownership tuple changes.
+      await assertExtensionLifecycleLockHeld();
       const movedRaw = await tx
         .update(installedExtensionTable)
         .set({
@@ -908,6 +917,7 @@ export async function _internalReanchorInstallRowAtomic(args: {
       // 6. SUPERSESSION (S4's rule, inside THIS transaction).
       let supersededRowIds: string[] = [];
       if (supersedeOrganizationRows) {
+        await assertExtensionLifecycleLockHeld();
         const archived = await tx
           .update(installedExtensionTable)
           .set({ status: "archived", updatedAt: new Date() })
@@ -968,6 +978,7 @@ export async function _internalReanchorInstallRowAtomic(args: {
       //    performs, executed on THIS transaction's connection so the audience
       //    and the anchor land together or not at all. `installed_by_user_id` is
       //    deliberately untouched: a re-anchor never transfers the installer.
+      await assertExtensionLifecycleLockHeld();
       await tx.execute(sql`
         INSERT INTO ${policyTable} (resource_kind, resource_id, policy, updated_at)
         VALUES (${policy.resourceKind}, ${rowId}, ${JSON.stringify(policy.value)}::jsonb, now())
@@ -995,6 +1006,7 @@ function platformizeOwnerIdForAnchor(anchor: InstallRowOwnership): string {
 
 export async function _internalDeleteInstalledExtension(id: string): Promise<void> {
   const db = await getDb();
+  await assertExtensionLifecycleLockHeld();
   await db.delete(installedExtensionTable).where(eq(installedExtensionTable.id, id));
 }
 
