@@ -54,18 +54,7 @@ export function mintExternalA2ADispatchAuthority(orgId: string): OrgWriteAuthori
 }
 
 /**
- * cinatra#1940 (P3) — a caller the design's caller matrix did not enumerate
- * (found while grounding P3 against live source, not present at the design's
- * `a728c95b` grounding commit's relevant paths). The PM dynamic-dispatch tick
- * (`src/lib/project-dispatch.ts`, cinatra#1032) creates a project worker run
- * with no session — same system-dispatcher shape as the three helpers above.
- */
-export function mintProjectDispatchAuthority(orgId: string): OrgWriteAuthority {
-  return mintSystemWriteAuthority("agent-run-dispatch", orgId);
-}
-
-/**
- * cinatra#1940 (P3) — a second caller the design's caller matrix did not
+ * cinatra#1940 (P3) — a caller the design's caller matrix did not
  * enumerate (found while grounding P3 against live source). The lifecycle-
  * repair delivery drain (`packages/agents/src/lifecycle-repair-dispatch-store.ts`,
  * cinatra#2047/#2037) creates a deterministic repair run with no session —
