@@ -5547,12 +5547,12 @@
     {
       "rule": "vendor-name-in-docker-and-config-file",
       "key": "docker/graphiti/Dockerfile::text carries github",
-      "reason": "The knowledge graph image is built from core and fetches its source from a code host. It stood in core when this stage landed (cinatra#7328). cinatra#5372 removes it."
+      "reason": "Source download address, no vendor logic. It stood in core when this stage landed (cinatra#7328). cinatra#5372 removes it."
     },
     {
       "rule": "vendor-name-in-docker-and-config-file",
       "key": "docker/graphiti/Dockerfile::text carries github (occurrence 2)",
-      "reason": "The knowledge graph image is built from core and fetches its source from a code host. It stood in core when this stage landed (cinatra#7328). cinatra#5372 removes it."
+      "reason": "Source download address, no vendor logic. It stood in core when this stage landed (cinatra#7328). cinatra#5372 removes it."
     },
     {
       "rule": "vendor-name-in-docker-and-config-file",
