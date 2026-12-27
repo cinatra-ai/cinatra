@@ -1798,14 +1798,15 @@ What the compiler does not resolve is not read. The next stage covers an address
 `require()` and every other form of the module loader, `declare module`, `import.meta.resolve`,
 `new URL`, computed addresses, triple-slash references, JSDoc imports, imports past the first step, and raw SQL table names.
 
-### `vendor-name-in-stack-file` and `vendor-name-in-docker-and-config-file` (cinatra#7328, stages 1 and 3)
+### Vendor names in stack files (cinatra#7328, stages 1 and 3–5)
 
 An extension brings its own service declaration. Stage 1 keeps `vendor-name-in-stack-file`
 for root Compose files, the root `Dockerfile` and the `Makefile`.
-Stage 3 uses `vendor-name-in-docker-and-config-file` for Dockerfiles and YAML
-under `docker/` and all JSON under `config/`, including the upgrade matrix.
+The `vendor-name-in-docker-and-config-file` rule covers Dockerfiles, YAML and
+JSON under `docker/` and all JSON under `config/`, including the upgrade matrix.
+Stage 5 adds `vendor-name-in-docker-lock-file` for files named exactly `pins.lock`.
 
-Both rules use the same combined names and whole word comparison as the three positions above.
+All three rules use the same combined names and whole word comparison as the three positions above.
 
 - In root `docker-compose*.yml` and `docker-compose*.yaml` files and every `.yml`
   and `.yaml` file at any depth under `docker/`, it reads all string
@@ -1815,8 +1816,10 @@ Both rules use the same combined names and whole word comparison as the three po
   it reads every key and each string value without whitespace. In
   `config/build-config.manifest.json` it skips the top-level `//` member and
   the `comment` members of items in `next*Packages` lists.
-- In `.json` files under `docker/`, outside folders named `tests`, it reads keys
-  and string values in the same way (cinatra#7328, stage 4).
+- At any depth under `docker/`, outside folders named `tests`, the rules read
+  `.json` files and `pins.lock` as JSON. Both use the same entry keys and parse
+  error findings and read every key and each string value without whitespace.
+  Other `.lock` files are outside the lock rule.
 
 Each rule splits each string or build line at every character except Unicode letters,
 decimal digits, `.`, `_` and `-`. It reads the text as written and again with
@@ -1843,18 +1846,19 @@ Unrelated entries and empty documents do not affect the count.
 The finding points to the entry line in YAML and line 1 in JSON. A parse error in
 either format produces a finding, including a duplicate service key in one YAML map.
 
-The rule covers the root `Dockerfile` and `Makefile` and, at any depth under `docker/`,
-`Dockerfile` and `Dockerfile.<name>` with a nonempty name (including `Dockerfile.template`).
-It skips filenames ending in `.Dockerfile`, `.dockerignore`, `.bak`, `.backup`, `.orig`,
-`.rej`, `.old`, `.tmp`, `.swp` or `~`. In each covered file, the applicable rule reads each line
-except those whose first nonblank character is `#`. This includes host names in download addresses.
+At any depth under `docker/`, `vendor-name-in-docker-and-config-file` reads
+`Dockerfile`, `Dockerfile.<name>` and `<name>.Dockerfile` with a nonempty name.
+It reads a file matching both patterns, such as `Dockerfile.dev.Dockerfile`, once.
+It skips filenames ending in `.dockerignore`, `.bak`, `.backup`, `.orig`,
+`.rej`, `.old`, `.tmp`, `.swp` or `~`. In these Dockerfiles and the root `Dockerfile` and
+`Makefile`, the applicable rule reads each line except those whose first nonblank
+character is `#`. This includes host names in download addresses.
 Each line is a place. A name counts once per line. Its first matching line gets
 `<file>::text carries <vendor>`. Later matching lines append ` (occurrence 2)`,
 ` (occurrence 3)` and so on.
 
 The next stage covers Python and PHP source files under `docker/`, read with a
-parser of the language, and the files named `pins.lock` and `<name>.Dockerfile`.
-No rule reads them yet, nor patches and README files.
+parser of the language. These rules also skip patches and README files.
 
 ### `vendor-client-in-bundle-externals` (cinatra#7328, stage 2)
 
