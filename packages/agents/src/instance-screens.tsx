@@ -1697,7 +1697,8 @@ export async function SetupScreen({
       // Whether THIS reader may open the connector's setup page is read here,
       // on the page: the run-start core is reachable from four ratchet-locked
       // routes (run-actions.ts), so the setup identity module stays off them and
-      // off this page's other roads, loaded lazily inside this branch only.
+      // off this page's other roads, loaded lazily inside this branch only. A
+      // connector outside the catalog with no such page links to all connectors.
       const refusal = result.connectorConfigurationRefusal;
       const route = connectorSetupRoute(refusal.packageId);
       let displayName = refusal.displayName;
@@ -1711,6 +1712,8 @@ export async function SetupScreen({
           if (identity.kind === "identity" && identity.packageId === refusal.packageId) {
             displayName = identity.displayName.trim() || displayName;
             settingsHref = route.settingsHref;
+          } else if (result.settingsHref === "/connectors") {
+            settingsHref = "/connectors";
           }
         }
       } catch {

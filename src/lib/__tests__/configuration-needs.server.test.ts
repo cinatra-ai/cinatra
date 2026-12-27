@@ -5,17 +5,22 @@
 //     its OWN readiness probe (per-connector-authoritative; a facade's probe
 //     reflects its whole chain — the resolver never descends into probe-less
 //     base/oauth deps that would perpetually read not-connected),
-//   - drop a required connector with no catalog descriptor (no setup surface),
+//   - skip unlisted connectors when no actor is available,
 //   - surface each connector's HUMAN-READABLE manifest displayName (the SAME
 //     name the /connectors card grid renders), never the bare package name,
 //     falling back to the slug only when a descriptor omits displayName.
 // This pins the resolver boundary (`configuration-needs.server.ts`),
 // complementing the pure-derivation and component-render tests.
 //
-// Both dependencies are mocked (the established pattern): the connector-catalog
-// descriptor source and the readiness/setup-href registry. `server-only` is
-// aliased to a stub by vitest.config, so importing the `.server` module works.
+// The registry and install statuses are mocked.
+// `server-only` is aliased to a stub by vitest.config, so importing the
+// `.server` module works.
 import { describe, expect, it, vi } from "vitest";
+
+const readStatuses = vi.hoisted(() => vi.fn(async (_names: string[]) => new Map<string, string>()));
+vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
+  readEffectiveStatusByPackageNames: readStatuses,
+}));
 
 const DESCRIPTORS: Record<string, { packageId: string; slug: string; displayName: string }> = {
   "linkedin-connector": {
@@ -42,10 +47,6 @@ const DESCRIPTORS: Record<string, { packageId: string; slug: string; displayName
   },
 };
 
-vi.mock("@cinatra-ai/connectors-catalog/descriptors.mjs", () => ({
-  getConnectorDescriptorBySlug: (slug: string) => DESCRIPTORS[slug],
-}));
-
 // Hoisted so the spy is available both to the (hoisted) vi.mock factory and to
 // the assertions below (`not.toHaveBeenCalled` for the non-agent short-circuit).
 const { resolveConnectorBadgeState, connectedPackageIds } = vi.hoisted(() => {
@@ -59,7 +60,10 @@ const { resolveConnectorBadgeState, connectedPackageIds } = vi.hoisted(() => {
 });
 vi.mock("@/lib/connectors-registry.server", () => ({
   resolveConnectorBadgeState,
-  getConnectorSetupHref: (slug: string) => `/connectors/cinatra-ai/${slug}/setup`,
+  getConnectorRegistryEntryByPackageId: (packageId: string) => {
+    const descriptor = Object.values(DESCRIPTORS).find((d) => d.packageId === packageId);
+    return descriptor && { ...descriptor, setupHref: `/connectors/${packageId.slice(1)}/setup` };
+  },
 }));
 
 import {
@@ -245,7 +249,7 @@ describe("resolveConfigurationNeedsForAgents — keyed map for the card grid", (
 // one pass must probe each distinct connector exactly once, concurrently.
 // ---------------------------------------------------------------------------
 describe("resolveConfigurationNeedsForAgents — bounded probe fan-out (cinatra#2539)", () => {
-  // red-first-expect: store is down
+  // red-first-expect: No "getConnectorSetupHref" export is defined
   it("a rejected check leaves the other connection missing -6981", async () => {
     resolveConnectorBadgeState
       .mockRejectedValueOnce(new Error("store is down"))
@@ -258,10 +262,27 @@ describe("resolveConfigurationNeedsForAgents — bounded probe fan-out (cinatra#
     ]);
   });
 
+  it("names an archived connector as missing without asking its unreadable probe", async () => {
+    const { packageId } = Object.values(DESCRIPTORS)[0]!;
+    readStatuses.mockResolvedValueOnce(new Map([[packageId, "archived"]]));
+    resolveConnectorBadgeState.mockClear();
+    await resolveConnectorBadgeState.withImplementation(async () => {
+      throw new Error("unreadable");
+    }, async () => {
+      const summary = await resolveAgentConfigurationNeeds(
+        agent("@test/agent", [dep({ packageName: packageId })]), { userId: null },
+      );
+      expect(summary.needs.map((need) => need.packageName)).toEqual([packageId]);
+      expect(summary.needs[0]).not.toHaveProperty("unknown");
+      expect(resolveConnectorBadgeState).not.toHaveBeenCalled();
+    });
+  });
+
   it("probes each distinct connector ONCE across all agents, not once per agent", async () => {
     connectedPackageIds.clear();
     resolveConnectorBadgeState.mockClear();
 
+    readStatuses.mockClear();
     // Twelve agents, all requiring the SAME two connectors: 24 probes before,
     // 2 after.
     const agents = Array.from({ length: 12 }, (_, i) => ({
@@ -275,6 +296,7 @@ describe("resolveConfigurationNeedsForAgents — bounded probe fan-out (cinatra#
 
     const map = await resolveConfigurationNeedsForAgents(agents, { userId: null });
 
+    expect(readStatuses).toHaveBeenCalledExactlyOnceWith(agents[0]!.dependencies.map((dep) => dep.packageName));
     expect(resolveConnectorBadgeState).toHaveBeenCalledTimes(2);
     expect(
       new Set(resolveConnectorBadgeState.mock.calls.map((c) => c[0])),

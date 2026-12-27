@@ -20,7 +20,7 @@ export type ActionablePreflightFailure = {
   code: string;
   /** Deep-link to the fix (connector/LLM settings), when the error carries one. */
   settingsHref?: string;
-  /** Canonical connector identity, accepted only with its matching local setup address. */
+  /** Canonical connector identity, accepted only with its setup address or the connectors list. */
   packageId?: string;
 };
 
@@ -39,7 +39,7 @@ export function asActionablePreflightError(err: unknown): ActionablePreflightFai
     error: typeof e.message === "string" ? e.message : "Agent run blocked",
     code,
     settingsHref: typeof e.settingsHref === "string" ? e.settingsHref : undefined,
-    ...(route && e.settingsHref === route.settingsHref ? { packageId: e.packageId as string } : {}),
+    ...(route && (e.settingsHref === route.settingsHref || e.settingsHref === "/connectors") ? { packageId: e.packageId as string } : {}),
   };
 }
 
@@ -48,7 +48,7 @@ export type ConnectorConfigurationRefusal = {
   packageId: string;
   /** Trusted declaration name, or its package identity when none is declared. */
   displayName: string;
-  /** Only present when this same reader may open the actual setup route. */
+  /** The permitted setup route or the connectors list for an unlisted package. */
   settingsHref: string | null;
 };
 

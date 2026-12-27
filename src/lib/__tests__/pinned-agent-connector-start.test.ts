@@ -7,7 +7,7 @@ import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 type Row = { id: string; status: string; organizationId: string | null; ownerId: string | null; ownerLevel: string; isDefault: boolean };
-const store = vi.hoisted(() => ({ rows: new Map<string, unknown[]>(), down: false }));
+const store = vi.hoisted(() => ({ rows: new Map<string, unknown[]>(), down: false, account: true }));
 vi.mock("@cinatra-ai/extensions/canonical-store", async (original) => ({
   ...(await original<object>()),
   readInstalledExtensionsByPackageName: async (name: string) => {
@@ -20,7 +20,7 @@ vi.mock("@/lib/authz/audit", () => ({ logAuditEvent: audit }));
 vi.mock("@/lib/connector-access-resolver", () => ({
   resolveConnectorCanonicalAccessSync: () => ({ status: "found", access: { resourceId: "r", owner: { ownerLevel: "workspace", ownerId: null, organizationId: null }, policy: null, coOwnerUserIds: [], installedByUserId: null, accessDeclaration: null } }),
 }));
-vi.mock("@/lib/connection-use-gate", () => ({ hasRequiredConnectorConnectionForUse: async () => true }));
+vi.mock("@/lib/connection-use-gate", () => ({ hasRequiredConnectorConnectionForUse: async () => store.account }));
 
 import { listConnectorDescriptors } from "@cinatra-ai/connectors-catalog/descriptors.mjs";
 import { asActionablePreflightError } from "../../../packages/agents/src/actionable-preflight-error";
@@ -44,6 +44,7 @@ async function refusalOf(deps: Record<string, unknown>, actor = person()): Promi
 beforeEach(() => {
   store.rows.clear();
   store.down = false;
+  store.account = true;
   audit.mockClear();
 });
 
@@ -80,7 +81,7 @@ describe("pinned agents that require a connector outside the catalog", () => {
 describe("a required connector outside the catalog", () => {
   const PKG = "@acme/letters-connector";
   const required = { [PKG]: { range: "*", requirement: "required" } };
-  const ACTIONABLE = { code: "CONNECTOR_NOT_CONFIGURED", packageId: PKG, settingsHref: "/connectors/acme/letters-connector/setup" };
+  const ACTIONABLE = { code: "CONNECTOR_NOT_CONFIGURED", packageId: PKG, settingsHref: "/connectors" };
 
   it.each([
     ["installed for everybody", [row()], person()],
@@ -116,5 +117,21 @@ describe("a required connector outside the catalog", () => {
     expect((await refusalOf({ [foreign]: "*" }))?.packageId).toBe(foreign);
     store.rows.set(foreign, [row()]);
     expect(await refusalOf({ [foreign]: "*" })).toBeNull();
+  });
+
+  it("does not take an installation row for a catalog connector's account", async () => {
+    const own = [...catalog][0]!;
+    store.rows.set(own, [row()]);
+    store.account = false;
+    expect(await refusalOf({ [own]: "*" }, person({ platformRole: "platform_admin" }))).toMatchObject({ packageId: own, reason: "no_usable_connection" });
+  });
+
+  it.each([
+    ["not installed", []],
+    ["installed", [row()]],
+  ])("is skipped and recorded, never refused, when the edge is optional: %s", async (_name, rows) => {
+    store.rows.set(PKG, rows);
+    const result = await runConnectorPreflight({ [PKG]: { range: "*", requirement: "optional" } }, person(), "use");
+    expect(result.skippedOptional).toEqual([{ packageId: PKG, reason: "unknown_connector" }]);
   });
 });

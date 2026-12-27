@@ -19,13 +19,22 @@ import {
   resolveConnectorBadgeState,
 } from "@/lib/connectors-registry.server";
 
-const NEEDED = ["test-failing-connector", "test-no-probe-connector", "test-missing-connector"];
+const NEEDED = vi.hoisted(() => ["test-failing-connector", "test-no-probe-connector", "test-missing-connector"]);
+
+vi.mock("@cinatra-ai/extensions/canonical-store", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  readEffectiveStatusByPackageNames: async () => new Map(),
+}));
 
 // Three made-up connectors beside the real catalog.
 vi.mock("@cinatra-ai/connectors-catalog/descriptors.mjs", async (importOriginal) => {
   const real = await importOriginal<typeof import("@cinatra-ai/connectors-catalog/descriptors.mjs")>();
   return {
     ...real,
+    getConnectorDescriptorByPackageId: (packageId: string) => {
+      const slug = NEEDED.find((name) => packageId === `@test/${name}`);
+      return slug ? { packageId, slug, displayName: slug } : real.getConnectorDescriptorByPackageId(packageId);
+    },
     getConnectorDescriptorBySlug: (slug: string) =>
       NEEDED.includes(slug)
         ? { packageId: `@test/${slug}`, slug, displayName: slug }

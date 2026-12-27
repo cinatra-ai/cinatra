@@ -13,7 +13,7 @@ import "server-only";
 // dependencies; every other kind, and every optional/peer connector edge, is
 // out of scope and carries no configuration-needs surface.
 //
-// DIRECT required connector deps, each by its OWN probe (ratified chaining, per-
+// DIRECT required catalog connectors, each by its OWN probe (ratified chaining, per-
 // connector-AUTHORITATIVE): the agent's card surfaces the connectors the agent
 // itself requires, each evaluated by that connector's OWN readiness probe — the
 // SAME probe the /connectors card grid and setup-page badge read. It does NOT
@@ -29,13 +29,14 @@ import "server-only";
 // unknown. Both are surfaced as a Configure affordance instead of crashing the
 // screen, but an unknown connection does not refuse a start.
 
+import type { ActorContext } from "@/lib/authz/actor-context";
 import {
-  getConnectorSetupHref,
+  getConnectorRegistryEntryByPackageId,
   resolveConnectorBadgeState,
   type ConnectorReadiness,
   type ConnectorReadinessContext,
 } from "@/lib/connectors-registry.server";
-import { getConnectorDescriptorBySlug } from "@cinatra-ai/connectors-catalog/descriptors.mjs";
+import { STATIC_EXTENSION_MANIFEST } from "@/lib/generated/extensions.server";
 import { connectorKeyFromPackageName } from "@/lib/connector-connection-declaration";
 import {
   summarizeConfigurationNeeds,
@@ -63,19 +64,18 @@ export type AgentConfigurationTarget = {
   dependencies: readonly ExtensionDependency[];
 };
 
+type ConfigurationNeedsContext = ConnectorReadinessContext & { actor?: ActorContext };
+
 /**
  * Resolve the "needs configuration" summary for one installed extension.
  *
  * Only an AGENT root is in scope: a non-agent kind short-circuits to an empty
- * summary without probing. For an agent, each DIRECT REQUIRED dependency that
- * resolves to a catalog CONNECTOR descriptor is probed exactly once (dedup by
- * packageId) through its own readiness probe; non-connector deps, optional/peer
- * edges, and any connector without a catalog descriptor (no setup surface) are
- * skipped. Returns the pure summary the card renders.
+ * summary without probing. Archived connectors are missing. For other required
+ * connectors, check the catalog probe or the actor's install if unlisted.
  */
 export async function resolveAgentConfigurationNeeds(
   target: AgentConfigurationTarget,
-  ctx: ConnectorReadinessContext,
+  ctx: ConfigurationNeedsContext,
 ): Promise<ConfigurationNeedsSummary> {
   const [summary] = await resolveConfigurationNeedsBatch([target], ctx);
   return summary!;
@@ -119,43 +119,50 @@ function probeOnce(
  * Resolve the summaries for a batch of roots against ONE shared probe cache,
  * with the probes issued concurrently (cinatra#2539).
  *
- * Behaviour is identical to the previous serialized shape — the same connectors
- * are probed, each row carries the same fields, and the declared dependency
- * order is preserved — but a page rendering N agents that share M connectors
- * now performs `|distinct connectors|` probes in parallel instead of `N × M`
- * probes one after another. `probeOnce` caches a rejection as unknown for
- * that connector alone.
+ * Share each check across agents and preserve declared dependency order.
+ * `probeOnce` caches a rejection as unknown for that connector alone.
  */
 async function resolveConfigurationNeedsBatch(
   targets: readonly AgentConfigurationTarget[],
-  ctx: ConnectorReadinessContext,
+  ctx: ConfigurationNeedsContext,
 ): Promise<ConfigurationNeedsSummary[]> {
   const cache: ProbeCache = new Map();
+  const connectors = new Map<string, {
+    slug: string; displayName: string; listed: boolean; settingsHref: string | null;
+  }>();
 
-  // Plan first (pure): which descriptor each root's required edges resolve to,
+  // Plan first (pure): which connectors each root requires,
   // in declared order, deduped WITHIN the root exactly as before.
   const plans = targets.map((target) => {
-    if (target.kind !== "agent") return { target, edges: [] as const };
-    const seen = new Set<string>();
-    const edges: { packageName: string; slug: string; packageId: string; displayName: string }[] = [];
+    const edges = new Set<string>();
+    if (target.kind !== "agent") return { target, edges };
     for (const dep of target.dependencies) {
       if (!isRequiredEdge(dep)) continue; // optional/peer never gates the agent
-      // Catalog packageIds are `<scope>/<slug>`, so the descriptor keyed by slug
-      // is recoverable from any dependency's package name.
-      const slug = connectorKeyFromPackageName(dep.packageName);
-      const descriptor = getConnectorDescriptorBySlug(slug);
-      if (!descriptor) continue; // not a catalog connector — no setup surface
-      if (seen.has(descriptor.packageId)) continue;
-      seen.add(descriptor.packageId);
-      edges.push({
-        packageName: dep.packageName,
-        slug,
-        packageId: descriptor.packageId,
-        // The connector's HUMAN-READABLE manifest name (the SAME `displayName`
-        // the /connectors card grid and setup header render) is the primary
-        // label — never the bare package name (cinatra #1234). Fall back to the
-        // slug only if a future descriptor ever omitted it.
-        displayName: descriptor.displayName || slug,
+      const { packageName } = dep;
+      const known = connectors.get(packageName);
+      if (known) {
+        if (known.listed || dep.kind === "connector") edges.add(packageName);
+        continue;
+      }
+      const entry = getConnectorRegistryEntryByPackageId(packageName);
+      if (!entry) {
+        if (dep.kind !== "connector" || !ctx.actor) continue;
+        const record = STATIC_EXTENSION_MANIFEST[packageName];
+        connectors.set(packageName, {
+          listed: false,
+          settingsHref: "/connectors",
+          slug: connectorKeyFromPackageName(packageName),
+          displayName: record?.kind === "connector" && record.displayName?.trim() ? record.displayName : packageName,
+        });
+        edges.add(packageName);
+        continue;
+      }
+      edges.add(packageName);
+      connectors.set(packageName, {
+        listed: true,
+        settingsHref: entry.setupHref,
+        slug: entry.slug,
+        displayName: entry.displayName || entry.slug,
       });
     }
     return { target, edges };
@@ -166,16 +173,27 @@ async function resolveConfigurationNeedsBatch(
   // the connection broker, and a catalog with many distinct connectors would
   // burst that many simultaneous calls. A small window keeps the fan-out
   // parallel without becoming a thundering herd.
-  const distinctPackageIds = [
-    ...new Set(plans.flatMap(({ edges }) => edges.map((edge) => edge.packageId))),
-  ];
+  const distinctPackageIds = [...connectors.keys()];
+  const statuses = distinctPackageIds.length
+    ? await import("@cinatra-ai/extensions/canonical-store")
+        .then((store) => store.readEffectiveStatusByPackageNames(distinctPackageIds))
+        .catch(() => undefined)
+    : undefined;
   let next = 0;
   const workers = Array.from(
     { length: Math.min(PROBE_CONCURRENCY, distinctPackageIds.length) },
     async () => {
       while (next < distinctPackageIds.length) {
         const packageId = distinctPackageIds[next++]!;
-        await probeOnce(cache, packageId, ctx);
+        if (statuses?.get(packageId) === "archived") {
+          cache.set(packageId, Promise.resolve({ connected: false }));
+        } else if (!connectors.get(packageId)!.listed && ctx.actor) {
+          const { isConnectorInstalledForOrganization } = await import("@/lib/extension-install-resolution");
+          const connected = await isConnectorInstalledForOrganization(packageId, ctx.actor);
+          cache.set(packageId, Promise.resolve({ connected }));
+        } else {
+          await probeOnce(cache, packageId, { userId: ctx.userId });
+        }
       }
     },
   );
@@ -184,15 +202,16 @@ async function resolveConfigurationNeedsBatch(
   return Promise.all(
     plans.map(async ({ target, edges }) => {
       const rows: ConnectorReadinessRow[] = [];
-      for (const edge of edges) {
-        const readiness = await probeOnce(cache, edge.packageId, ctx);
+      for (const packageName of edges) {
+        const readiness = await cache.get(packageName)!;
+        const { displayName, slug, settingsHref } = connectors.get(packageName)!;
         rows.push({
-          packageName: edge.packageName,
-          displayName: edge.displayName,
-          slug: edge.slug,
+          packageName,
+          displayName,
+          slug,
           connected: readiness.connected,
           ...(readiness.unknown && { unknown: readiness.unknown }),
-          settingsHref: getConnectorSetupHref(edge.slug),
+          settingsHref,
           required: true,
         });
       }
@@ -213,7 +232,7 @@ export type InstalledAgentConfigurationInput = AgentConfigurationTarget;
  */
 export async function resolveConfigurationNeedsForAgents(
   targets: readonly InstalledAgentConfigurationInput[],
-  ctx: ConnectorReadinessContext,
+  ctx: ConfigurationNeedsContext,
 ): Promise<Record<string, ConfigurationNeedsSummary>> {
   const out: Record<string, ConfigurationNeedsSummary> = {};
   // Non-agent roots are dropped before the batch so they are never probed.

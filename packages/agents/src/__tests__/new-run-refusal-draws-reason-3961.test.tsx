@@ -333,6 +333,17 @@ describe("a start missing a required connection (cinatra#4041, section IV.4)", (
     expect(panel.textContent).not.toContain("Set up connections first:");
     expect(panel.textContent).not.toContain("private policy read error");
   });
+  it("links a connector with no setup page to the page of all connectors", async () => {
+    const packageId = "@fixture-vendor/letters-connector";
+    mocks.createAndTriggerRunWithContext.mockResolvedValue({
+      ok: false, error: "blocked", code: "CONNECTOR_NOT_CONFIGURED", settingsHref: "/connectors",
+      connectorConfigurationRefusal: { packageId, displayName: "Letters" },
+    });
+    mocks.resolveConnectorRouteIdentity.mockResolvedValue({ kind: "refused", considerMarketplaceRedirect: true });
+    const panel = await drawn();
+    expect(panel.textContent).toContain("Set up connections first:");
+    expect(screen.getByRole("link", { name: "Letters" }).getAttribute("href")).toBe("/connectors");
+  });
   it("names a trusted runtime-only connector by the name its setup page carries", async () => {
     refuse(); mocks.resolveConnectorRouteIdentity.mockResolvedValue(identity(connector.packageId, "Runtime Apollo", false));
     const panel = await drawn();
