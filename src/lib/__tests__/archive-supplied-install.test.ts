@@ -67,6 +67,7 @@ function depsAgreeingWithDigest(digest: string, over: Record<string, unknown> = 
 
 describe("the File road reads every live kind (criteria 1, 2)", () => {
   for (const kind of ["agent", "skill", "connector", "artifact"] as const) {
+    // red-first-expect: instead of rejecting
     it(`refuses a ${kind} without a license at preview and preparation`, async () => {
       const archive = zipFor(kind, null);
       const stageSnapshot = vi.fn(async () => "never.tgz");

@@ -4233,6 +4233,7 @@ describe("a made-up extension of each kind installs through the run-time road", 
     expect(r?.finalized, JSON.stringify(r)).toBe(true);
   });
 
+  // red-first-expect: instead of rejecting
   it("refuses the made-up artifact without a license before staging", async () => {
     const archive = uploadZip(uploadedArtifactFiles());
     const stageSnapshot = vi.fn(async () => "never.tgz");

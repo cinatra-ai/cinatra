@@ -125,6 +125,7 @@ beforeEach(() => {
 });
 
 describe("the repository road re-reads AT THE PIN (criterion 7)", () => {
+  // red-first-expect: instead of rejecting
   it.each(SUPPLIED_PACKAGE_KINDS)("refuses a %s tree without a license before staging", async (kind) => {
     intake.fetchGitHubSuppliedPackageAtPin.mockResolvedValueOnce(stagedPackage({}, kind, false));
     const stageSnapshot = vi.fn(async () => "never.tgz");

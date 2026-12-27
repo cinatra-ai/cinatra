@@ -181,6 +181,7 @@ describe("a GitHub-supplied package of each kind reaches leg 1's entry (criteria
   // upload road is an activation origin of the same standing as the store, so
   // the connector reaches this entry and installs like the other three.
   for (const kind of ["agent", "skill", "artifact", "connector"] as const) {
+    // red-first-expect: instead of rejecting
     it(`refuses a ${kind} without a license before staging or materializing`, async () => {
       const client = makeClient(fixtureFor(kind, false));
       const source = { client, owner: "acme", repo: "pkg", ref: "main" };
