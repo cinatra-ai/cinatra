@@ -147,7 +147,17 @@ describe("canPublishToMarketplace (§V — one-way Publish)", () => {
   it("is not live when the instance is not a registered vendor", () => {
     expect(canPublishToMarketplace({ ...base, isRegisteredVendor: false })).toBe(false);
   });
-  it("is not live for non-agent kinds (the promote path is agent-only today)", () => {
+  it.each(["artifact", "skill"] as const)("allows a private own %s at an exact version", (kind) => {
+    expect(canPublishToMarketplace({ ...base, kind, isOwnScope: true, packageVersion: "1.2.3" })).toBe(true);
+  });
+  // red-first-pin: refuses a foreign or inexact artifact
+  // red-first-pin: refuses a foreign or inexact skill
+  it.each(["artifact", "skill"] as const)("refuses a foreign or inexact %s", (kind) => {
+    expect(canPublishToMarketplace({ ...base, kind, isOwnScope: false, packageVersion: "1.2.3" })).toBe(false);
+    expect(canPublishToMarketplace({ ...base, kind, isOwnScope: true, packageVersion: "=1.2.3" })).toBe(false);
+  });
+  // red-first-pin: is not live for connectors
+  it("is not live for connectors", () => {
     expect(canPublishToMarketplace({ ...base, kind: "connector" })).toBe(false);
   });
 });

@@ -9,14 +9,19 @@
  * before a reviewer approves the submission.
  *
  * The real settings loader (`ExtensionSettingsScreen`) is rendered over a
- * private agent row on a registered vendor instance (the live publish state).
+ * private extension row on a registered vendor instance.
  * Only the data seams and the two server actions are stubbed.
  */
+import { setExtensionInstallOpPhaseReader } from "../../../../../../packages/extensions/src/install-op-phase-hook";
+import { readLatestInstallOpPhase } from "@/lib/extension-install-ops";
 import type { ReactElement, ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 
 const mocks = vi.hoisted(() => ({
+  readRows: vi.fn(),
+  resolveIntegrity: vi.fn(),
+  resolveDestination: vi.fn(),
   loadInstalledCardRows: vi.fn(),
   readMarketplaceVendorStatus: vi.fn(),
   submitExtensionForReviewAction: vi.fn(),
@@ -120,7 +125,20 @@ vi.mock("@cinatra-ai/extensions/lifecycle-target-resolver", () => {
     lifecycleRowSelectorFor: () => null,
   };
 });
+vi.mock("../../../../../../packages/extensions/src/destination-resolver", () => ({
+  PublishDestinationNotConfiguredError: class extends Error {},
+  resolvePublishDestination: mocks.resolveDestination,
+}));
+vi.mock("@/lib/deployment-registry-config", () => ({
+  DeploymentRegistryConfigNotConfiguredError: class extends Error {},
+}));
+vi.mock("@cinatra-ai/registries", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@cinatra-ai/registries")>(),
+  CATALOG_PACKUMENT_TIMEOUT_MS: 8000,
+  resolveExtensionDistIntegrity: mocks.resolveIntegrity,
+}));
 vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
+  readInstalledExtensionsByPackageName: mocks.readRows,
   listInstalledExtensions: async () => [],
 }));
 vi.mock("@cinatra-ai/extensions/dependency-closure", () => ({
@@ -133,12 +151,14 @@ import type { InstalledCardRow } from "@cinatra-ai/extensions/screens/installed-
 const PACKAGE = "@acme/research-assistant-agent";
 const DISPLAY_NAME = "Research Assistant";
 const VERSION = "1.2.3";
+const MATCH = "sha512-matching";
+const OTHER = "sha512-other";
+const config = { packageScope: "@acme", registryUrl: "https://private.example.test" };
 const SUBMISSIONS_PATH = "/configuration/marketplace/submissions";
 
-/** A private agent of this instance at a known version: the live publish state. */
-function privateAgentRow(): InstalledCardRow {
+function privateRow(kind: InstalledCardRow["kind"]): InstalledCardRow {
   return {
-    kind: "agent",
+    kind,
     packageName: PACKAGE,
     displayName: DISPLAY_NAME,
     description: null,
@@ -148,15 +168,19 @@ function privateAgentRow(): InstalledCardRow {
     canonical: null,
     status: "active",
     requiredInProd: false,
-    settingsHref: `/configuration/extensions/settings/agent/${PACKAGE}`,
+    settingsHref: `/configuration/extensions/settings/${kind}/${PACKAGE}`,
     visibility: "private",
   } as InstalledCardRow;
 }
 
-async function loadPage(): Promise<ReactElement> {
-  mocks.loadInstalledCardRows.mockResolvedValue({ active: [privateAgentRow()], archived: [] });
+async function loadPage(
+  kind: InstalledCardRow["kind"] = "agent",
+  ownScope: string | null = "@acme",
+  rawVersion = VERSION,
+): Promise<ReactElement> {
+  mocks.loadInstalledCardRows.mockResolvedValue({ active: [{ ...privateRow(kind), rawVersion }], archived: [], ownScope });
   mocks.readMarketplaceVendorStatus.mockResolvedValue({ state: "approved" });
-  return ExtensionSettingsScreen({ kind: "agent", packageName: PACKAGE });
+  return ExtensionSettingsScreen({ kind, packageName: PACKAGE });
 }
 
 /** The bound publish server action the loader hands to the view. */
@@ -183,6 +207,9 @@ function publishActionOf(node: unknown): () => Promise<unknown> {
 }
 
 beforeEach(() => {
+  mocks.resolveDestination.mockReset().mockResolvedValue(config);
+  mocks.resolveIntegrity.mockReset().mockResolvedValue({ integrity: MATCH });
+  mocks.readRows.mockReset();
   vi.spyOn(console, "warn").mockImplementation(() => {});
 });
 
@@ -197,6 +224,147 @@ afterEach(() => {
 });
 
 describe("Publish on marketplace goes through review (cinatra#6601)", () => {
+  const query = vi.fn();
+  beforeEach(() => {
+    query.mockReset().mockImplementation((sql: string, values: string[]) => {
+      const expected = sql.includes("version = $2") ? [PACKAGE, "0.0.0", "org"] : [PACKAGE, "org"];
+      if (JSON.stringify(values) !== JSON.stringify(expected)) return { rows: [] };
+      return { rows: [{ phase: "finalized", digest: "current" }] };
+    });
+    vi.stubGlobal("__cinatraInstallOpsPool", { query });
+    setExtensionInstallOpPhaseReader(readLatestInstallOpPhase);
+  });
+  afterEach(() => {
+    setExtensionInstallOpPhaseReader(null);
+    vi.unstubAllGlobals();
+  });
+
+  function record(kind: string, integrity: string | undefined, activeDigest?: string) {
+    return {
+      packageName: PACKAGE, kind, status: "active", organizationId: "org",
+      source: { type: "verdaccio", version: VERSION, integrity, activeDigest },
+    };
+  }
+
+  async function live(kind: InstalledCardRow["kind"], rows: unknown[], scope = "@acme", version = VERSION) {
+    mocks.readRows.mockResolvedValue(rows);
+    render(await loadPage(kind, scope, version));
+    return !screen.getByRole<HTMLButtonElement>("button", { name: /Publish on marketplace/ }).disabled;
+  }
+
+  // red-first-pin: enables an imported agent without a checksum
+  it("enables an imported agent without a checksum", async () => {
+    const imported = { kind: "agent", status: "active", version: VERSION, source: { type: "local" } };
+    expect(await live("agent", [imported], "@other")).toBe(true);
+    expect(mocks.resolveIntegrity).not.toHaveBeenCalled();
+  });
+
+  it.each(["artifact", "skill"] as const)("%s with matching bytes", async (kind) => {
+    const matching = record(kind, MATCH);
+    expect(await live(kind, [matching])).toBe(true);
+    expect(mocks.resolveDestination).toHaveBeenCalledWith("private");
+    expect(mocks.resolveIntegrity).toHaveBeenCalledWith({ packageName: PACKAGE, packageVersion: VERSION }, config);
+  });
+
+  // red-first-pin: artifact with different bytes
+  // red-first-pin: skill with different bytes
+  it.each(["artifact", "skill"] as const)("%s with different bytes", async (kind) => {
+    const other = record(kind, OTHER);
+    expect(await live(kind, [other])).toBe(false);
+  });
+
+  // red-first-pin: artifact with unfinished first install
+  // red-first-pin: skill with unfinished first install
+  it.each(["artifact", "skill"] as const)("%s with unfinished first install", async (kind) => {
+    query.mockResolvedValue({ rows: [{ phase: "writing" }] });
+    const matching = record(kind, MATCH);
+    expect(await live(kind, [matching])).toBe(false);
+  });
+
+  // red-first-pin: artifact with missing checksum
+  // red-first-pin: skill with missing checksum
+  it.each(["artifact", "skill"] as const)("%s with missing checksum", async (kind) => {
+    expect(await live(kind, [record(kind, undefined)])).toBe(false);
+  });
+
+  // red-first-pin: artifact with conflicting records
+  // red-first-pin: skill with conflicting records
+  it.each(["artifact", "skill"] as const)("%s with conflicting records", async (kind) => {
+    const matching = record(kind, MATCH);
+    const other = record(kind, OTHER);
+    expect(await live(kind, [matching, { ...other, organizationId: "second" }])).toBe(false);
+  });
+
+  // red-first-pin: artifact with archived record
+  // red-first-pin: skill with archived record
+  it.each(["artifact", "skill"] as const)("%s with archived record", async (kind) => {
+    const matching = record(kind, MATCH);
+    expect(await live(kind, [{ ...matching, status: "archived" }])).toBe(false);
+  });
+
+  // red-first-pin: artifact with crashed update
+  // red-first-pin: skill with crashed update
+  it.each(["artifact", "skill"] as const)("%s with crashed update", async (kind) => {
+    expect(await live(kind, [record(kind, MATCH, "new")])).toBe(false);
+  });
+
+  it.each(["artifact", "skill"] as const)("%s with confirmed update", async (kind) => {
+    expect(await live(kind, [record(kind, MATCH, "current")])).toBe(true);
+    expect(query).toHaveBeenCalledWith(expect.stringContaining("version = $2"), [PACKAGE, "0.0.0", "org"]);
+  });
+
+  // red-first-pin: artifact with unreadable journal
+  // red-first-pin: skill with unreadable journal
+  it.each(["artifact", "skill"] as const)("%s with unreadable journal", async (kind) => {
+    query.mockRejectedValue(new Error("offline"));
+    const matching = record(kind, MATCH);
+    expect(await live(kind, [matching])).toBe(false);
+  });
+
+  // red-first-pin: artifact with wrong scope
+  // red-first-pin: skill with wrong scope
+  it.each(["artifact", "skill"] as const)("%s with wrong scope", async (kind) => {
+    const matching = record(kind, MATCH);
+    expect(await live(kind, [matching], "@other")).toBe(false);
+  });
+
+  // red-first-pin: artifact with invalid version
+  // red-first-pin: skill with invalid version
+  it.each(["artifact", "skill"] as const)("%s with invalid version", async (kind) => {
+    const matching = record(kind, MATCH);
+    expect(await live(kind, [matching], "@acme", "=1.2.3")).toBe(false);
+  });
+
+  it("enables a version without a matching install record", async () => {
+    expect(await live("skill", [record("connector", undefined)])).toBe(true);
+  });
+
+  // red-first-pin: mutes publish on a failed install store read
+  it("mutes publish on a failed install store read", async () => {
+    mocks.readRows.mockRejectedValueOnce(new Error("offline"));
+    expect(await live("artifact", [])).toBe(false);
+  });
+
+  // red-first-pin: mutes publish on a failed registry read
+  it("mutes publish on a failed registry read", async () => {
+    mocks.resolveIntegrity.mockRejectedValue(new Error("offline"));
+    expect(await live("artifact", [record("artifact", MATCH)])).toBe(false);
+  });
+
+  // red-first-pin: mutes publish at the catalog timeout
+  it("mutes publish at the catalog timeout", async () => {
+    vi.useFakeTimers();
+    try {
+      mocks.resolveIntegrity.mockImplementation(() => {
+        vi.advanceTimersByTime(8000);
+        return new Promise(() => {});
+      });
+      expect(await live("skill", [record("skill", MATCH)])).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("pending: creates a pending submission of the installed version and opens My extension submissions", async () => {
     mocks.submitExtensionForReviewAction.mockResolvedValue({
       ok: true,
@@ -219,7 +387,6 @@ describe("Publish on marketplace goes through review (cinatra#6601)", () => {
     expect(mocks.redirect).toHaveBeenCalledWith(SUBMISSIONS_PATH);
   });
 
-  // red-first-expect: promise rejected "Error: The marketplace submission of
   it("a refused submission returns an error without redirecting or publishing directly", async () => {
     mocks.submitExtensionForReviewAction.mockResolvedValue({ ok: false, code: "credentials-missing" });
     const publish = publishActionOf(await loadPage());

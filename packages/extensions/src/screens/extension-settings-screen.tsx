@@ -53,6 +53,7 @@ import {
 // actions use. Nothing about the addressing rule is re-derived here or shipped
 // to the client.
 import { buildLifecycleActorFromSession } from "../lifecycle-actor";
+import { canSubmitInstalledContents } from "../marketplace-submit";
 import { submitExtensionForReviewAction } from "../marketplace-submit-action";
 import {
   describeLifecycleCapabilities,
@@ -75,7 +76,7 @@ export async function ExtensionSettingsScreen({
   if (!VALID_SETTINGS_KINDS.includes(kind as ExtensionKind)) notFound();
   const extKind = kind as ExtensionKind;
 
-  const { active, archived } = await loadInstalledCardRows(session);
+  const { active, archived, ownScope } = await loadInstalledCardRows(session);
   const row = [...active, ...archived].find(
     (r) => r.kind === extKind && r.packageName === packageName,
   );
@@ -363,7 +364,9 @@ export async function ExtensionSettingsScreen({
     isRegisteredVendor,
     kind: extKind,
     versionKnown,
-  });
+    packageVersion,
+    isOwnScope: ownScope != null && packageName.startsWith(`${ownScope}/`),
+  }) && (extKind === "agent" || await canSubmitInstalledContents({ packageName, packageVersion }));
 
   // Permissions control (connector / artifact / workflow — the canonical-row
   // access identity). Agent / skill manage access on their own surfaces.

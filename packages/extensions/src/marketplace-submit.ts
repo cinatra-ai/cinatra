@@ -9,11 +9,15 @@ import type { createMarketplaceClient } from "@/lib/approvals/sources/marketplac
 import { projectSubmitFailure } from "@/lib/marketplace-submit-failure";
 import { projectSubmitNotices, type SubmitNotice } from "@/lib/marketplace-submit-notices";
 import {
-  isExactVersion,
+  CATALOG_PACKUMENT_TIMEOUT_MS, resolveExtensionDistIntegrity, sha512SriMatchesRecord,
+} from "@cinatra-ai/registries";
+import {
   isValidVersionRange,
   maxSatisfyingVersion,
 } from "@cinatra-ai/registries/src/version-compare";
 import { isInstallBlockingEdge } from "./dependency-closure";
+import { isNonFinalizedLiveRowAware } from "./non-finalized-row";
+import { isPlainExactVersion } from "./screens/extension-settings-model";
 import { parseManifestDependencyEdges, versionConstraintToRange } from "./manifest-dependencies";
 
 /**
@@ -60,6 +64,7 @@ export type MarketplaceSubmitErrorCode =
   | "credentials-missing"
   | "registry-not-configured"
   | "tarball-unavailable"
+  | "installed-contents-unknown"
   | "submit-failed";
 
 export type MarketplaceSubmitResult =
@@ -85,6 +90,7 @@ export type MarketplaceSubmitRegistry =
       ok: true;
       /** The instance's own publish scope, e.g. "@acme". */
       ownScope: string;
+      resolveIntegrity: (input: MarketplaceSubmitInput) => Promise<string>;
       /** The exact tarball bytes of one version in the private registry. */
       fetchTarball: (input: { packageName: string; packageVersion: string }) => Promise<Buffer>;
     }
@@ -103,9 +109,45 @@ export type MarketplaceSubmitDeps = {
 
 const SCOPED_PACKAGE_NAME = /^@[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*$/;
 
-/** A concrete, strict semver version written without a prefix (no "v", no "="). */
-function isPlainExactVersion(version: string): boolean {
-  return /^[0-9]/.test(version) && isExactVersion(version);
+async function matchesInstalledContents(packageName: string, packageVersion: string, integrity: string) {
+  try {
+    const { readInstalledExtensionsByPackageName } = await import("./canonical-store");
+    for (const row of await readInstalledExtensionsByPackageName(packageName)) {
+      if (row.kind !== "artifact" && row.kind !== "skill") continue;
+      const { source, status } = row;
+      const version = source.type === "verdaccio" || source.type === "bundled" ? source.version : row.version;
+      if (version !== packageVersion) continue;
+      if (status !== "active" && status !== "locked") return false;
+      if (!("integrity" in source) || !sha512SriMatchesRecord(source.integrity, integrity)) return false;
+      if (await isNonFinalizedLiveRowAware(row, { strict: true })) return false;
+
+      // A prior finalized install can mask an interrupted update.
+      if ("activeDigest" in source && source.activeDigest != null) {
+        const { readInstallOpForVersion } = await import("@/lib/extension-install-ops");
+        const { selectActiveDigest } = await import("@/lib/extension-install-anchor");
+        const namespace = row.isDefault === false ? row.version : "0.0.0";
+        if (!namespace) return false;
+        const op = await readInstallOpForVersion(packageName, row.organizationId ?? null, namespace);
+        if (op?.phase !== "finalized") return false;
+        if (!selectActiveDigest({ activeDigest: source.activeDigest, journalDigest: op.digest }).ok) return false;
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function canSubmitInstalledContents(input: MarketplaceSubmitInput): Promise<boolean> {
+  const check = marketplaceSubmitDefaultDeps.resolveRegistry().then(async (registry) => {
+    if (!registry.ok || splitScopedPackageName(input.packageName)?.[0] !== registry.ownScope) return false;
+    return matchesInstalledContents(input.packageName, input.packageVersion, await registry.resolveIntegrity(input));
+  });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<false>((resolve) => {
+    timer = setTimeout(() => resolve(false), CATALOG_PACKUMENT_TIMEOUT_MS);
+  });
+  return Promise.race([check, timeout]).catch(() => false).finally(() => clearTimeout(timer));
 }
 
 /** `@acme/foo` -> `["@acme", "foo"]`; null when the name is not scoped. */
@@ -240,6 +282,7 @@ export const marketplaceSubmitDefaultDeps: MarketplaceSubmitDeps = {
     return {
       ok: true,
       ownScope: config.packageScope,
+      resolveIntegrity: async (input) => (await resolveExtensionDistIntegrity(input, config)).integrity,
       async fetchTarball(input) {
         const { fetchExtensionTarballBytes } = await import("@cinatra-ai/registries");
         const { bytes } = await fetchExtensionTarballBytes(input, config);
@@ -278,6 +321,10 @@ export async function submitExtensionForMarketplaceReview(
   } catch (err) {
     console.error("[marketplace-submit] tarball fetch failed:", errorCode(err));
     return { ok: false, code: "tarball-unavailable" };
+  }
+  const integrity = "sha512-" + createHash("sha512").update(bytes).digest("base64");
+  if (!await matchesInstalledContents(packageName, packageVersion, integrity)) {
+    return { ok: false, code: "installed-contents-unknown" };
   }
   const needed = await readNeededVersions(bytes, packageName).catch(() => null);
   if (!needed) return { ok: false, code: "invalid-manifest" };
