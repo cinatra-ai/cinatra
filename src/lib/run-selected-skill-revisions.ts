@@ -194,28 +194,22 @@ export function clearRunSelectedSkillRevisionsBeforeStart(input: {
   return result?.rowCount ?? 0;
 }
 
+// Hold the run row until both writes finish so dispatch cannot pass us.
+function lockRunForSkillChoice(runs: string, runId: string, preStart: readonly string[]) {
+  return {
+    text: `SELECT (started_at IS NULL
+                   AND human_wait_attempt_id IS NULL
+                   AND status = ANY($2::text[])) AS pre_start
+           FROM ${runs}
+           WHERE id = $1
+           FOR UPDATE`,
+    values: [runId, preStart],
+  };
+}
+
 /**
- * REPLACE the run's recommendation-sourced selection for one hold's offer, in
- * ONE transaction, and ONLY while the run has not started (cinatra#3047,
- * convergence finding 3).
- *
- * WHY A REPLACE AND NOT A CLEAR FOLLOWED BY A WRITE. The two statements were
- * separately guarded at first: the DELETE tested the run's status, the INSERT
- * did not, and nothing held them together. A dispatch landing between them left
- * two ways to be wrong — execution could materialize its ledger from a
- * half-deleted set, and the INSERT could then add rows to a run that had already
- * started. Both statements now test the SAME status inside ONE transaction, so
- * the write either lands whole on a pre-start run or does not land at all.
- *
- * THE STATUS TEST IS IN THE STATEMENTS, NOT IN THE CALLER. A caller that asks to
- * replace a started run's set writes NOTHING, whatever it believed about the run
- * when it asked, and it is TOLD so — the answer is `false`, not silence, so the
- * decision path can refuse rather than report a write that did not happen.
- *
- * SCOPED TO THE HOLD'S OWN OFFER. `scopeSkillIds` is the set this decision is
- * authoritative for; a selection written by another path for a skill this hold
- * never offered is untouched. Retained skills take the latest confirmed
- * revision, source and selection time.
+ * Replace only the offered skills. Throw for an invalid selection.
+ * Return false if the locked run is missing or no longer accepts changes.
  */
 export function replaceRunSelectedSkillRevisionsBeforeStart(input: {
   runId: string;
@@ -226,6 +220,10 @@ export function replaceRunSelectedSkillRevisionsBeforeStart(input: {
     selectionSource: SelectionSource | string;
   }>;
 }): boolean {
+  const scope = new Set(input.scopeSkillIds);
+  if (input.selections.some((s) => !scope.has(s.skillId))) {
+    throw new Error("Selection contains a skill outside the offer");
+  }
   const connectionString = getPostgresConnectionString();
   const schema = postgresSchema.replaceAll('"', '""');
   const table = `"${schema}"."run_selected_skill_revisions"`;
@@ -235,13 +233,7 @@ export function replaceRunSelectedSkillRevisionsBeforeStart(input: {
   const dropped = input.scopeSkillIds.filter((skillId) => !kept.has(skillId));
 
   const queries: Array<{ text: string; values: unknown[] }> = [
-    // 1. THE ANSWER THE CALLER GETS. Read inside the same transaction as the two
-    //    writes, so "it applied" is the transaction's own view and not a probe
-    //    taken a moment earlier.
-    {
-      text: `SELECT 1 FROM ${runs} WHERE id = $1 AND started_at IS NULL AND human_wait_attempt_id IS NULL AND status = ANY($2::text[])`,
-      values: [input.runId, preStart],
-    },
+    lockRunForSkillChoice(runs, input.runId, preStart),
   ];
   if (dropped.length > 0) {
     queries.push({
@@ -287,7 +279,7 @@ export function replaceRunSelectedSkillRevisionsBeforeStart(input: {
     });
   }
   const [probe] = runPostgresQueriesSync({ connectionString, transaction: true, queries });
-  return (probe?.rows?.length ?? 0) > 0;
+  return probe?.rows?.[0]?.pre_start === true;
 }
 
 /**

@@ -640,11 +640,10 @@ async function resolveBridgeSkillContent(
     (body.agent_id.includes("..") ||
       body.agent_id.includes("/") ||
       body.agent_id.includes("\\"));
-  // cinatra#5563: the verified run's full agent package name, when known.
-  const agentPackageName =
-    !body.skill_source_path && body.agent_id && !agentIdLooksLikePath
-      ? await readRunAgentPackageName(run, body.agent_id)
-      : undefined;
+  // An explicit path chooses the text. Assignments still use the run's package.
+  const agentPackageName = body.agent_id
+    ? await readRunAgentPackageName(run, body.agent_id)
+    : undefined;
   let candidateSkillPath = body.skill_source_path
     ? body.skill_source_path
     : body.agent_id && !agentIdLooksLikePath
@@ -2041,12 +2040,10 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
     (body.agent_id.includes("..") ||
       body.agent_id.includes("/") ||
       body.agent_id.includes("\\"));
-  // cinatra#5563: the verified run's full agent package name, when known — the
-  // step skill is then found by that identity, not by the bare slug alone.
-  const agentPackageName =
-    !body.skill_source_path && body.agent_id && !agentIdLooksLikePath
-      ? await readRunAgentPackageName(runFromToken, body.agent_id)
-      : undefined;
+  // An explicit path chooses the text. Assignments still use the run's package.
+  const agentPackageName = body.agent_id
+    ? await readRunAgentPackageName(runFromToken, body.agent_id)
+    : undefined;
   let candidateSkillPath = body.skill_source_path
     ? body.skill_source_path
     : body.agent_id && !agentIdLooksLikePath

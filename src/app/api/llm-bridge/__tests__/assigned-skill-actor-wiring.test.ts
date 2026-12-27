@@ -99,6 +99,7 @@ vi.mock("@cinatra-ai/llm", () => ({
 }));
 
 vi.mock("@cinatra-ai/skills", () => ({
+  readSkillsCatalog: async () => ({ skills: [] }),
   // cinatra#2090 S3: the declared-edge projection the route consults when a
   // co-located bundle probe misses. Null here = "no declared skill edge",
   // which keeps every case in this file on the co-located path.
@@ -266,6 +267,17 @@ describe("/api/llm-bridge assigned-skills actor wiring (#1401) — VERIFIED run"
     readAgentTemplateByIdMock.mockResolvedValue({ packageName: "@example/quill" });
     await POST(makeRequestH(
       { user: "hi", agent_id: "quill", ...(road === "media" ? media : {}) },
+      { "x-cinatra-run-token": RUN_TOKEN },
+    ));
+    expect(firstAssignedCall()[0]).toBe("@example/quill");
+  });
+
+  it.each(["text", "media"])("uses the verified package for %s assignments with an explicit skill path", async (road) => {
+    readAgentRunByTokenHashMock.mockResolvedValue(PROBE);
+    readAgentRunByIdMock.mockResolvedValue(VERIFIED_RUN);
+    readAgentTemplateByIdMock.mockResolvedValue({ packageName: "@example/quill" });
+    await POST(makeRequestH(
+      { user: "hi", agent_id: "quill", skill_source_path: "quill/SKILL.md", ...(road === "media" ? media : {}) },
       { "x-cinatra-run-token": RUN_TOKEN },
     ));
     expect(firstAssignedCall()[0]).toBe("@example/quill");
