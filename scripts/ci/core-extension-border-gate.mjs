@@ -4839,7 +4839,7 @@ export function deriveConnectionKeyShortNames(repoRoot, pinnedPacks, known, work
     const parts = nameWordParts(name);
     if (core.some((words) => words.length && words.every((word, i) => parts[i] === word))) continue;
     const key = { packages, host: "the connection key it declares" };
-    if (knownNames.some((s) => carriesShortName(parts, s))) key.literalOnly = true;
+    if (!known.has(name) && knownNames.some((s) => carriesShortName(parts, s))) key.literalOnly = true;
     names.set(name, key);
   }
   return names;
