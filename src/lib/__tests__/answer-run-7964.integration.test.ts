@@ -150,6 +150,40 @@ describe.skipIf(!RUN)("the chat endpoint, with an answer that the server owns", 
     ]);
   });
 
+  it("shows an error, and no second answer, when the server stood still and its answer was closed", async () => {
+    const threadId = await conversation();
+    const obeys: Producer = async (send, signal) => {
+      send("text", { content: "Before the pause" });
+      await new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
+      send("text", { content: "Too late" });
+    };
+    const one = await ask(threadId, obeys, "m-1");
+    // As after a pause that was longer than the lease: another message comes first.
+    await db.query(`UPDATE ${TURNS} SET lease_expires_at = now() - interval '1 second' WHERE thread_id = $1`, [threadId]);
+    const second = held("The second answer");
+    const two = await ask(threadId, second.producer, "m-2");
+    const seen = await one.text();
+    expect(seen).toContain("RUN_ERROR");
+    expect(seen).not.toContain("RUN_FINISHED");
+    second.release();
+    expect(await two.text()).toContain("The second answer");
+    expect(await turns(threadId)).toMatchObject([
+      { status: "error", end_reason: "lost", text: null },
+      { status: "completed", end_reason: "done", text: "The second answer" },
+    ]);
+  });
+
+  it("answers 404 when the conversation was deleted while the question waited", async () => {
+    const threadId = await conversation();
+    const page = new AbortController();
+    await ask(threadId, held("The first answer").producer, "m-1", page.signal);
+    const waiting = ask(threadId, held("no").producer, "m-2");
+    await delay(50);
+    await db.query(`DELETE FROM ${THREADS} WHERE id = $1`, [threadId]);
+    expect((await waiting).status).toBe(404);
+    page.abort();
+  });
+
   it("lets several assistants answer at the same time, also for a page that does not say so", async () => {
     const threadId = await conversation({ slackMode: true });
     const one = held("From the first assistant");

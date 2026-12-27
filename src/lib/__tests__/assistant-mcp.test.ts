@@ -567,6 +567,14 @@ describe("assistant_send", () => {
     expect(mocks.endAnswer).not.toHaveBeenCalled();
   });
 
+  it("404-hides a thread that was deleted during the send (cinatra#7964)", async () => {
+    mocks.getAssistantThread.mockReturnValue(thread());
+    mocks.claimAnswer.mockResolvedValue({ kind: "gone" });
+    const out = await call("assistant_send", { handle: "cinatra", threadId: "thread-1", message: "hi" }, memberFrame);
+    expect(out.code).toBe("NOT_FOUND");
+    expect(mocks.runAssistantTurn).not.toHaveBeenCalled();
+  });
+
   it("ends the work when its answer was closed by somebody else (cinatra#7964)", async () => {
     mocks.checkAnswer.mockResolvedValue("ended");
     let reason: unknown;

@@ -141,6 +141,9 @@ describe("the run of an answer", () => {
     await answer.ended;
     expect(signal?.aborted).toBe(true);
     expect(store.checkAnswer).toHaveBeenCalledTimes(1);
+    // The assistant returned without a word on its end. Its reader must not take
+    // the cut answer for a complete one.
+    expect(types().at(-1)).toBe("RUN_ERROR");
   });
 
   it("stores the text when the log breaks, and says that the log has no end", async () => {
@@ -155,11 +158,15 @@ describe("the run of an answer", () => {
     });
   });
 
-  it("tries once more to write the end, and never throws", async () => {
+  it("tries again to write the end, at last without the text, and never throws", async () => {
     store.endAnswer.mockRejectedValue(new Error("database away"));
-    const answer = await run(async (send) => send("done", {}));
+    const answer = await run(async (send) => {
+      send("text", { content: "All of it" });
+      send("done", {});
+    });
     await expect(answer.ended).resolves.toEqual({ logComplete: true });
-    expect(store.endAnswer).toHaveBeenCalledTimes(2);
+    const text = expect.objectContaining({ content: "All of it" });
+    expect(store.endAnswer.mock.calls.map(([end]) => end.content)).toEqual([text, text, null]);
   });
 
   it("tells a reader of another run when that answer is closed", async () => {

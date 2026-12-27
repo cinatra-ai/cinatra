@@ -86,17 +86,17 @@ export async function answerClosed(runId: string, signal: AbortSignal): Promise<
   await wait(ORDER_MS);
 }
 
-/** Write the end of an answer. Never rejects: what cannot be written ends with its lease. */
+/** Write the end of an answer, at last without its text: an answer that stays open
+ *  is worse. Never rejects: what cannot be written ends with its lease. */
 export async function closeAnswer(input: Parameters<typeof endAnswer>[0]): Promise<void> {
-  for (const last of [false, true]) {
+  for (const content of [input.content, input.content, null]) {
     try {
-      if (!(await endAnswer(input))) {
+      if (!(await endAnswer({ ...input, content }))) {
         console.warn(`[answer-run] run ${input.runId} was already closed; its end (${input.reason}) is not written`);
       }
       return;
     } catch (err) {
-      const text = err instanceof Error ? err.message : err;
-      console.error(`[answer-run] run ${input.runId} could not be closed${last ? "; its lease ends it" : ", trying again"}:`, text);
+      console.error(`[answer-run] the end of run ${input.runId} was not written:`, err instanceof Error ? err.message : err);
     }
   }
 }
@@ -150,6 +150,8 @@ export async function startAnswer(
     adapter.start();
     try {
       await produce(adapter.send, abort.signal, { turnId, runId });
+      // An assistant that was cut off and says nothing on its end did not finish.
+      if (!adapter.terminal) abort.signal.throwIfAborted();
       adapter.ensureTerminal();
     } catch (err) {
       // A throw of the producer (also one before the runtime's own handling, as in
