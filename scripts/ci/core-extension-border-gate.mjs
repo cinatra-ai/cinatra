@@ -112,11 +112,11 @@
 // parentheses and nested unions), the `case` labels of one switch, the compared strings of one
 // condition (the outermost expression built from `&&`, `||`, `!`, wrappers and parentheses; any other
 // operand is a border and is read as if it stood alone), and the
-// keys of an object literal (property, shorthand, method, getter, setter; an identifier, a string or a
-// bracketed string). Every member is read after unwrap (parentheses, `as`, `as const`, `satisfies`,
+// static keys of an object literal (memberKey). Every member is read after unwrap
+// (parentheses, `as`, `as const`, `satisfies`,
 // `<T>`, `!`), so an equivalent spelling gives the same finding. An object or array literal that is an
 // assignment target is a pattern and is not read. Stated limits: a single comparison, a set with one
-// short name, a bracketed key that is not a string (`[key]`), comparisons in separate statements (an
+// short name, a dynamic key (`[key]`), comparisons in separate statements (an
 // if/else-if chain, two `if`s), a ternary, a call argument (`list.includes("quill")`), a set built by
 // spreads or conditional spreads, and a short name joined to other text are not read; two short names
 // that are everyday words in one set are read. An entry-tuple table (`new Map([["quill", a], ...])`),
@@ -2198,15 +2198,13 @@ function unwrapType(t) {
   return n;
 }
 
-/** The written key of one object literal member (cinatra#5356), or null: a property, a shorthand
- *  property, a method, a getter or a setter, named by an identifier, a string, or a bracketed string
- *  (`["x"]`, after unwrap). A spread and a bracketed name that is not a string are not keys. */
+/** The static key of an object literal member, or null for a spread or dynamic key. */
 function memberKey(member) {
   const name = member.name;
   if (!name) return null;
-  if (ts.isIdentifier(name) || ts.isStringLiteral(name)) return name.text;
-  if (ts.isComputedPropertyName(name)) return stringValue(name.expression);
-  return null;
+  if (ts.isIdentifier(name)) return name.text;
+  const key = ts.isComputedPropertyName(name) ? unwrap(name.expression) : name;
+  return ts.isNumericLiteral(key) ? String(Number(key.text)) : stringValue(key);
 }
 
 /** The object and array literals that are an assignment TARGET (a destructuring pattern, not a value
@@ -2891,8 +2889,9 @@ function tableTypeResolver(file, text, sf) {
     })();
     const at = state.refs.get(`${ref.pos}:${ref.end}`);
     if (!at) return null;
-    const decls = state.checker.getSymbolAtLocation(at.typeName)?.declarations ?? [];
-    if (decls.length !== 1) return null;
+    const decls = state.checker.getSymbolAtLocation(at.typeName)?.declarations?.filter((d) =>
+      ts.isTypeAliasDeclaration(d) || ts.isInterfaceDeclaration(d) || ts.isClassDeclaration(d) || ts.isEnumDeclaration(d));
+    if (decls?.length !== 1) return null;
     const d = decls[0];
     if (ts.isTypeAliasDeclaration(d) && !d.typeParameters?.length) return d;
     if (ts.isInterfaceDeclaration(d) && !d.typeParameters?.length && !d.heritageClauses?.length) return d;
@@ -2900,19 +2899,27 @@ function tableTypeResolver(file, text, sf) {
   };
 }
 
-/** The table a declared type stands for (cinatra#5481, stages 6 and 7), or null, as
- *  `{ keys, signatures }`: `Record<K, V>` gives one signature `{ key: K, value: V }`, a type literal or
- *  an interface gives one per index signature it holds (`{ [n: number]: V; [id: string]: W }` gives
- *  both), and `keys` lists their key types. `Readonly<T>`, `Partial<T>`, `Required<T>`, parentheses and
- *  a table type name of this file (`resolve`, tableTypeResolver: `type M = Record<string, V>`) are read
- *  through. */
-function tableTypeOf(type, resolve = null, seen = new Set()) {
+function jsDocTableResolver(checker) {
+  return (ref) => {
+    const declarations = checker.getSymbolAtLocation(ref.typeName)?.declarations?.filter(ts.isJSDocTypedefTag);
+    if (declarations?.length !== 1) return null;
+    const d = declarations[0];
+    if (!d.typeExpression || !ts.isJSDocTypeExpression(d.typeExpression)) return null;
+    if (d.parent.tags?.some(ts.isJSDocTemplateTag)) return null;
+    return d;
+  };
+}
+
+/** Resolve a declared table through wrappers and local names. Settings tables need one signature. */
+function tableTypeOf(type, context, seen = new Set()) {
+  const { resolve, jsDoc } = context;
   let t = unwrapType(type);
   while (t && ts.isTypeReferenceNode(t) && ts.isIdentifier(t.typeName) && TABLE_TYPE_HOLDERS.has(t.typeName.text) && t.typeArguments?.length === 1) {
     t = unwrapType(t.typeArguments[0]);
   }
   if (!t) return null;
-  if (ts.isTypeReferenceNode(t) && ts.isIdentifier(t.typeName) && t.typeName.text === "Record" && t.typeArguments?.length === 2) {
+  if (ts.isTypeReferenceNode(t) && ts.isIdentifier(t.typeName) && t.typeArguments?.length === 2 &&
+      (t.typeName.text === "Record" || (jsDoc && t.typeName.text === "Object"))) {
     const key = unwrapType(t.typeArguments[0]);
     return { keys: [key], signatures: [{ key, value: t.typeArguments[1] }] };
   }
@@ -2920,33 +2927,32 @@ function tableTypeOf(type, resolve = null, seen = new Set()) {
     const d = resolve(t);
     if (!d) return null;
     const next = new Set(seen).add(t.typeName.text);
-    return ts.isTypeAliasDeclaration(d) ? tableTypeOf(d.type, resolve, next) : indexSignatureTable(d.members);
+    if (ts.isInterfaceDeclaration(d)) return indexSignatureTable(d.members, context.declaredOnly);
+    return tableTypeOf(ts.isJSDocTypedefTag(d) ? d.typeExpression.type : d.type, context, next);
   }
-  if (ts.isTypeLiteralNode(t)) return indexSignatureTable(t.members);
+  if (ts.isTypeLiteralNode(t)) return indexSignatureTable(t.members, context.declaredOnly);
   return null;
 }
 
-function indexSignatureTable(members) {
-  const signatures = members
-    .filter((m) => ts.isIndexSignatureDeclaration(m) && m.parameters[0]?.type)
+function indexSignatureTable(members, declaredOnly) {
+  const indexes = members.filter(ts.isIndexSignatureDeclaration);
+  if (declaredOnly && indexes.length !== 1) return null;
+  const signatures = indexes
+    .filter((m) => m.parameters[0]?.type)
     .map((m) => ({ key: unwrapType(m.parameters[0].type), value: m.type }));
   return signatures.length ? { keys: signatures.map((x) => x.key), signatures } : null;
 }
 
 /** The key types of a declared table type, empty when the type is no table type (tableTypeOf). */
-function tableKeyTypes(type, resolve = null) {
-  return tableTypeOf(type, resolve)?.keys ?? [];
+function tableKeyTypes(type, context) {
+  return tableTypeOf(type, context)?.keys ?? [];
 }
 
-/** The value type a table gives one member (cinatra#5481, stage 7), or null: a member named by a
- *  number (`0: ...`, `"0": ...`) takes the value of a `number` index signature when the table has one;
- *  any member takes the value of the first signature whose key type is no `number` and no `symbol`
- *  (a `string` key, an identity type, a union, `PropertyKey`), as TypeScript itself pairs them. */
+/** Canonical numeric keys prefer the number signature. */
 function memberValueType(table, member) {
   const kindOf = (t) => unwrapType(t)?.kind;
-  const name = member.name;
-  const numeric = !!name && (ts.isNumericLiteral(name) || (ts.isStringLiteral(name) && /^(?:0|[1-9]\d*)$/.test(name.text)));
-  if (numeric) {
+  const key = memberKey(member);
+  if (key !== null && String(Number(key)) === key) {
     const n = table.signatures.find((x) => kindOf(x.key) === ts.SyntaxKind.NumberKeyword);
     if (n) return n.value;
   }
@@ -2974,22 +2980,29 @@ function isIdentityKeyType(type) {
   return false;
 }
 
+function jsDocTableTypes(node) {
+  return [ts.getJSDocType(node), ts.getJSDocSatisfiesTag(node)?.typeExpression?.type].filter(Boolean);
+}
+
 /** The object literal an expression holds (cinatra#5481, stage 6), read down through parentheses, `!`,
  *  `as T`, `satisfies T`, `<T>` and an `Object.freeze(...)` call, with the types declared on the way
  *  (`as const` declares none), innermost first; null when the expression holds no object literal. */
-function heldObjectLiteral(expr, types) {
+function heldObjectLiteral(expr, types, jsDoc) {
   const n = expr;
   if (!n) return null;
   if (ts.isObjectLiteralExpression(n)) return { object: n, types };
-  if (ts.isParenthesizedExpression(n) || ts.isNonNullExpression(n)) return heldObjectLiteral(n.expression, types);
+  if (ts.isParenthesizedExpression(n) || ts.isNonNullExpression(n)) {
+    const cast = jsDoc && ts.isParenthesizedExpression(n) && jsDocTableTypes(n);
+    return heldObjectLiteral(n.expression, cast?.length ? [...cast, ...types] : types, jsDoc);
+  }
   if (ts.isAsExpression(n) || ts.isSatisfiesExpression(n) || ts.isTypeAssertionExpression(n)) {
     const isConst = ts.isTypeReferenceNode(n.type) && ts.isIdentifier(n.type.typeName) && n.type.typeName.text === "const";
-    return heldObjectLiteral(n.expression, isConst ? types : [n.type, ...types]);
+    return heldObjectLiteral(n.expression, isConst ? types : [n.type, ...types], jsDoc);
   }
   if (ts.isCallExpression(n) && n.arguments.length >= 1) {
     const callee = unwrap(n.expression);
     const owner = ts.isPropertyAccessExpression(callee) ? unwrap(callee.expression) : null;
-    if (owner && ts.isIdentifier(owner) && owner.text === "Object" && callee.name.text === "freeze") return heldObjectLiteral(n.arguments[0], types);
+    if (owner && ts.isIdentifier(owner) && owner.text === "Object" && callee.name.text === "freeze") return heldObjectLiteral(n.arguments[0], types, jsDoc);
   }
   return null;
 }
@@ -3004,26 +3017,29 @@ function heldObjectLiteral(expr, types) {
  *  gives that member a value type (tableTypeOf, memberValueType: the index signature that matches the
  *  member's key kind) is placed with that value type and the outer object's name, so the inner table of
  *  `Record<string, Record<string, V>>` is read as a table too. */
-function objectLiteralPlaces(sf, resolve = null) {
+function objectLiteralPlaces(sf, context) {
+  const { jsDoc } = context;
   const places = new Map();
   walk(sf, (n) => {
     if (ts.isObjectLiteralExpression(n) && places.has(n)) {
       const { types, name } = places.get(n);
-      const table = types.map((t) => tableTypeOf(t, resolve)).find((x) => x !== null);
+      const table = types.map((t) => tableTypeOf(t, context)).find((x) => x !== null);
       if (!table) return;
       for (const m of n.properties) {
         if (!ts.isPropertyAssignment(m)) continue;
         const value = memberValueType(table, m);
         if (!value) continue;
-        const held = heldObjectLiteral(m.initializer, [value]);
+        const held = heldObjectLiteral(m.initializer, [value], jsDoc);
         if (held && !places.has(held.object)) places.set(held.object, { types: held.types, name, decl: null });
       }
     } else if ((ts.isVariableDeclaration(n) || ts.isPropertyDeclaration(n)) && n.initializer) {
-      const held = heldObjectLiteral(n.initializer, n.type ? [n.type] : []);
+      const types = n.type ? [n.type] : jsDoc ? jsDocTableTypes(n) : [];
+      const held = heldObjectLiteral(n.initializer, types, jsDoc);
       const named = ts.isIdentifier(n.name) || ts.isPrivateIdentifier(n.name);
       if (held && !places.has(held.object)) places.set(held.object, { types: held.types, name: named ? n.name.text : null, decl: named ? n : null });
-    } else if (ts.isAsExpression(n) || ts.isSatisfiesExpression(n) || ts.isTypeAssertionExpression(n)) {
-      const held = heldObjectLiteral(n, []);
+    } else if (ts.isAsExpression(n) || ts.isSatisfiesExpression(n) || ts.isTypeAssertionExpression(n) ||
+               (jsDoc && ts.isParenthesizedExpression(n) && jsDocTableTypes(n).length)) {
+      const held = heldObjectLiteral(n, [], jsDoc);
       if (held && !places.has(held.object)) places.set(held.object, { types: held.types, name: null, decl: null });
     }
   });
@@ -3055,8 +3071,7 @@ function lookedUpDeclarations(file, text, isTag) {
 
 /** One vendor short name as a key of an object literal that is a lookup table, in a core product file
  *  of any source kind (cinatra#5481, stage 6). Read with the TypeScript parser, in the files the leaf
- *  rule reads. A key is a written key (memberKey: a property, a shorthand, a method, a getter or a
- *  setter, named by an identifier, a string or a bracketed string) equal to a short name of `vendors`
+ *  rule reads. A static key (memberKey) must equal a short name of `vendors`
  *  (deriveVendorShortNames). The object is a lookup table at one of two positions:
  *  - DECLARED: a type declared on the object (objectLiteralPlaces: `as`, `satisfies`, `<T>`, or the type
  *    of the `const` or class property it initializes, also through `Object.freeze(...)`) is a table type
@@ -3087,14 +3102,19 @@ function lookedUpDeclarations(file, text, isTag) {
  *  disguise. A table type name imported from another file, or with type parameters, is not read through.
  *  The type position is read by scanVendorTypePositions (stage 7). Next stage: the declared identity
  *  property of cinatra#5481. */
-export function scanVendorObjectKeys({ file, text, vendors, portNames = new Set(), shortNames = new Map(), readTags = false }) {
-  const sf = parseLiteralRuleFile(file, text);
-  if (!sf) return [];
+export function scanVendorObjectKeys({ file, text, vendors, portNames = new Set(), shortNames = new Map(), readTags = false, declaredOnly = false }) {
+  const parsed = parseLiteralRuleFile(file, text);
+  if (!parsed) return [];
+  // JSDoc needs parent pointers. Keep the shared parse unchanged.
+  const jsDoc = declaredOnly && /\.(?:[mc]?js|jsx)$/.test(file);
+  const checked = jsDoc ? singleFileChecker(file, text) : null;
+  const sf = checked?.sf ?? parsed;
   // The declarations this file reads by a computed key that is no string and no tag operand, resolved
   // only when an object without a declared table type needs them.
   let lookedUp = null;
-  const resolve = tableTypeResolver(file, text, sf);
-  const places = objectLiteralPlaces(sf, resolve);
+  const resolve = checked ? jsDocTableResolver(checked.checker) : tableTypeResolver(file, text, sf);
+  const context = { resolve, jsDoc, declaredOnly };
+  const places = objectLiteralPlaces(sf, context);
   const out = [];
   const counts = new Map();
   walk(sf, (n) => {
@@ -3103,13 +3123,13 @@ export function scanVendorObjectKeys({ file, text, vendors, portNames = new Set(
     if (!keys.some((k) => k !== null && vendors.has(k))) return;
     if (shortNameSetMembers(keys, shortNames)) return;
     const { types, name, decl } = places.get(n);
-    const declared = types.find((t) => tableKeyTypes(t, resolve).length > 0);
+    const declared = types.find((t) => tableKeyTypes(t, context).length > 0);
     let table = null;
     let lookup = false;
     if (declared) {
-      if (!tableKeyTypes(declared, resolve).some(isIdentityKeyType)) return;
+      if (!tableKeyTypes(declared, context).some(isIdentityKeyType)) return;
       table = name ?? declared.getText(sf);
-    } else if (decl !== null && (lookedUp ??= lookedUpDeclarations(file, text, readTags ? () => false : isTagOperand)).has(`${decl.getStart(sf)}:${decl.end}`)) {
+    } else if (!declaredOnly && decl !== null && (lookedUp ??= lookedUpDeclarations(file, text, readTags ? () => false : isTagOperand)).has(`${decl.getStart(sf)}:${decl.end}`)) {
       table = name;
       lookup = true;
     } else return;
@@ -4841,6 +4861,45 @@ function vendorFinding(name, ...args) {
 
 const asConnectionKeyFinding = (f) => ({ ...asProviderFinding(f), rule: VENDOR_CONNECTION_KEY_RULE });
 
+export const SETTINGS_ID_KEY_RULE = "settings-id-key-in-core";
+
+/** cinatra#7395. Take cinatra.secretSettingsFields object keys from every pinned extension's
+ *  package.json. For names ending in -connector or -connectors, strip scope and suffix and
+ *  replace all remaining hyphens with underscores if any remain. Leave exact vendor, provider
+ *  and connection-key names to their rules.
+ *
+ *  Only scanVendorObjectKeys runs on these ids, in product JS/TS under src/ and packages/
+ *  with the product walk and parseLiteralRuleFile exclusions. Match memberKey exactly.
+ *  Skip objects with at least two distinct pack short names spanning at least two packs.
+ *  Only the first recognized table type in objectLiteralPlaces counts, innermost first.
+ *  It must have at least one key accepted by isIdentityKeyType. Types come from assertions,
+ *  satisfies, variable or class property annotations, or an enclosing table's member value
+ *  type. In JavaScript, read JSDoc @type, @satisfies and local @typedef names. */
+export function deriveSettingsIdShortNames(repoRoot, pinnedPacks, known) {
+  const names = new Map();
+  for (const [pkg, manifest] of readPinnedManifests(repoRoot, pinnedPacks)) {
+    const leaf = pkg.replace(/^@[^/]+\//, "");
+    const fields = manifest?.cinatra?.secretSettingsFields;
+    const ids = new Set(fields && typeof fields === "object" && !Array.isArray(fields) ? Object.keys(fields) : []);
+    if (CONNECTOR_ROLE_RE.test(leaf)) {
+      const slug = leaf.replace(CONNECTOR_ROLE_RE, "");
+      if (slug.includes("-")) ids.add(slug.replaceAll("-", "_"));
+    }
+    for (const id of ids) {
+      if (known.has(id)) continue;
+      if (!names.has(id)) names.set(id, { packages: [] });
+      names.get(id).packages.push(pkg);
+    }
+  }
+  return names;
+}
+
+const asSettingsIdFinding = (f, names) => ({
+  ...f,
+  rule: SETTINGS_ID_KEY_RULE,
+  message: `core keys a declared table by a settings id (${names.get(f.shortName).packages.join(", ")}). Read the extension's declaration instead.`,
+});
+
 /** Whether `text` holds one of `names`, case and separators aside: a file without one holds no
  *  literal and no identifier of it. */
 const holdsName = (text, names) => {
@@ -5796,6 +5855,8 @@ export const KNOWN_RULES = new Set([
   "vendor-name-in-sdk-member",
   "vendor-name-in-host-service-id",
   "vendor-name-in-package-folder",
+  // cinatra#7395: a settings id as a declared table key.
+  "settings-id-key-in-core",
   // cinatra#7328, stage 1.
   "vendor-name-in-stack-file",
 ]);
@@ -6080,6 +6141,7 @@ export function scanRepository({
   vendorShortNames = null,
   providerShortNames = null,
   connectionKeyShortNames = null,
+  settingsIdShortNames = null,
   flowShapeRule = null,
 } = {}) {
   // `coreToolRegistrations` is passed only for a fixture tree without an authz inventory; the real run never sets it.
@@ -6123,6 +6185,9 @@ export function scanRepository({
     : deriveConnectionKeyShortNames(repoRoot, pinnedPacks, knownNames, workspacePackages));
   const combined = new Map([...knownNames, ...keys]);
   const positions = [];
+  const settingsIds = settingsIdShortNames
+    ? new Map([...settingsIdShortNames].filter(([id]) => !combined.has(id)))
+    : vendors && !vendorShortNames ? deriveSettingsIdShortNames(repoRoot, pinnedPacks, combined) : new Map();
   const knownPaths = new Set();
   if (keys.size) nameSets.push({ names: keys, known: [...knownNames.keys()], filed: (found) => found.map(asConnectionKeyFinding) });
   // cinatra#5481, stage 3: the short names `pack-short-name-set-in-core` reads, so a lookup on a set
@@ -6174,6 +6239,12 @@ export function scanRepository({
         // A mixed identity union needs the whole vocabulary. Only its connection keys belong here.
         if (keys.size && holdsName(text, keys.keys())) {
           findings.push(...read(combined, true).filter((f) => keys.has(f.shortName)).map(asConnectionKeyFinding));
+        }
+        if (settingsIds.size && holdsName(text, settingsIds.keys())) {
+          findings.push(...scanVendorObjectKeys({
+            file, text, vendors: settingsIds, shortNames, declaredOnly: true,
+          })
+            .map((f) => asSettingsIdFinding(f, settingsIds)));
         }
       }
       findings.push(...scanFlowShapeLiterals({ file, text, shapes }));

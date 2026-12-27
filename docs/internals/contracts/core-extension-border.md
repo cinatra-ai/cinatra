@@ -641,8 +641,9 @@ and 6, and the declared identity property of cinatra#5481.
 
 Stage 8 (cinatra#5481, stage 6, rule `vendor-short-name-key-in-core`) reads a vendor short name (the
 same derived set) as a key of an object literal that is a lookup table, in a product file of any
-source kind. A key is a written key: a property, a shorthand, a method, a getter or a setter, named by
-an identifier, a string or a bracketed string. The object is a lookup table at one of two positions:
+source kind. A property, shorthand, method, getter or setter can use an identifier, a string, a
+number, or a bracketed string, number or template without substitutions as its key.
+The object is a lookup table at one of two positions:
 
 - declared: a type declared on the object (`as T`, `satisfies T`, the angle-bracket cast, or the type
   of the `const` or class property it initializes, also through `Object.freeze(...)`) is a table type,
@@ -674,6 +675,73 @@ object's property), a key built at run time (`[QUILL]`, a template with a substi
 vendor set are not read. A table whose key type is named against its meaning takes a disguise.
 
 Next stage: the type position (`T["<name>"]`), and the declared identity property of cinatra#5481.
+
+The rule `settings-id-key-in-core` (cinatra#7395) checks object literal keys in product source
+under `src/` and `packages/` (`.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, `.cjs`).
+It uses the product walk's directory, generated path, fixture path and filename exclusions.
+The parser also skips declaration files and modules named `fixtures`, `conformance-fixtures` or
+`testing`.
+
+The required and development extension locks supply the pinned package names, excluding workspace
+packages. Every pinned extension contributes the keys of its own `package.json` object
+`cinatra.secretSettingsFields`. For package names ending in `-connector` or `-connectors`, the gate
+also removes the scope and suffix. If the remaining slug contains a hyphen, it contributes the
+slug with every hyphen replaced by an underscore. Exact matches in the vendor, declared provider
+or derived connection-key sets stay with those rules.
+
+In a qualifying table, the rule reports each member whose key matches an id exactly. Properties,
+shorthand properties, methods, getters and setters can supply keys. A key can be an identifier,
+a string, a number, or a bracketed string, number or template without substitutions. The rule unwraps
+parentheses, `!`, `as`, `<T>` and `satisfies` inside brackets. It skips the whole object when its
+keys include at least two distinct pack short names spanning at least two packs
+(`pack-short-name-set-in-core`).
+
+**A. Where the object literal stands**
+
+1. The initializer of a `const`, `let` or `var`.
+2. The initializer of a class property.
+3. An assertion or `satisfies` that initializes nothing, such as an argument or a returned
+   value. In JavaScript this is a JSDoc cast in parentheses.
+4. A member value of a table that the rule itself reads.
+
+The rule reads through parentheses, `!` and the first argument of `Object.freeze`.
+
+**B. Where the type is written**
+
+The first recognized table counts, starting with the innermost type.
+
+- In TypeScript files, the type is an annotation (1, 2), `as T`, `satisfies T` or `<T>`
+  (1, 2, 3), or the value type of the enclosing table (4). TypeScript files ignore JSDoc.
+- In JavaScript files, the type is JSDoc `@type {T}` or `@satisfies {T}` (1, 2, 3), or the
+  value type of the enclosing table (4). With both tags in one block, the rule takes the
+  first that is a table, trying `@type` first.
+
+**C. What T can be**
+
+- A type written in place, either `Record<K, V>` or a type literal with exactly one index signature.
+  JavaScript also allows `Object<K, V>` and `Object.<K, V>`. The rule reads through
+  `Readonly`, `Partial`, `Required` and parentheses.
+- An unqualified name declared in the same file. TypeScript allows one type alias or one
+  interface with exactly one index signature, without type parameters or `extends`. JavaScript
+  allows one `@typedef` without a template. A value with the same name does not matter.
+
+**Keys K that name an identity** are `string`, unqualified `PropertyKey`, a type name ending
+in `provider`, `connectorId`, `connectorKey`, `slug`, `vendor` or `packageName` (ignoring case),
+or a union that holds one of these.
+
+**Next stage (not read)**
+
+- A table declared only by a function's return or parameter type, including a parameter's default value.
+- An assignment after the declaration.
+- A member of an object without a table type.
+- An imported or generic type name.
+- An interface with `extends` or declared twice.
+- A table type with two or more index signatures.
+- A mapped type.
+- A union or intersection of table types.
+- Key types with other names, such as `SettingsId`.
+- Keys built at run time and escaped spellings.
+- A table without a declared type that is read by a computed key.
 
 Stage 9 (cinatra#5481, stage 7, rule `vendor-short-name-type-in-core`) reads a vendor short name (the
 same derived set) in a type position that picks or names one extension's entry, in a product file of
