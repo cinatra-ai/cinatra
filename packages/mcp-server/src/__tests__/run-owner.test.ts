@@ -13,6 +13,11 @@ const user = { v: 1, kind: "user", id: "u" };
 const none = { ownerLevel: null, ownerId: null, limitLevel: null, limitId: null };
 
 const cases = [
+  ["workspace", "w", workspace, null, null, null, null],
+  ["workspace", null, organization, "organization", "other-org", null, null],
+  ["workspace", null, team, "team", "t", null, null],
+  ["workspace", null, project, "project", "p", null, null],
+  ["workspace", null, user, "user", "u", null, null],
   ["organization", "org", workspace, "organization", "org", null, null],
   ["organization", "org", organization, "organization", "org", null, null],
   ["organization", "org", team, "team", "t", null, null],
@@ -48,7 +53,7 @@ for (const [ownerLevel, ownerId, startPlace, level, id, limitLevel, limitId] of 
       ownerLevel: level, ownerId: id, limitLevel, limitId,
     });
     expect(deriveRunOwner({ ...input, adminsOnly: true })).toEqual({
-      ownerLevel: level, ownerId: id, limitLevel: "workspace_admins", limitId: null,
+      ownerLevel: level, ownerId: id, limitLevel: level ? "workspace_admins" : null, limitId: null,
     });
   });
 }
@@ -70,7 +75,7 @@ it("leaves all four fields null without a valid start place", () => {
 
 it("leaves unsupported installations and missing owner ids unowned", () => {
   for (const [ownerLevel, ownerId] of [
-    ["workspace", "w"], ["unknown", "x"], ["team", null], ["project", ""], ["user", null],
+    ["unknown", "x"], ["team", null], ["project", ""], ["user", null],
   ] as const) {
     for (const adminsOnly of [false, true]) {
       expect(deriveRunOwner({

@@ -241,5 +241,19 @@ export function agentRunOwnerSchemaQueries(schemaName: string): { text: string }
     { text: `ALTER TABLE "${s}"."agent_runs" ADD COLUMN IF NOT EXISTS owner_id text` },
     { text: `ALTER TABLE "${s}"."agent_runs" ADD COLUMN IF NOT EXISTS limit_level text` },
     { text: `ALTER TABLE "${s}"."agent_runs" ADD COLUMN IF NOT EXISTS limit_id text` },
+    { text: `CREATE OR REPLACE FUNCTION "${s}"."fn_agent_run_owner_fixed"() RETURNS trigger LANGUAGE plpgsql AS $body$
+  BEGIN
+    RAISE EXCEPTION 'the owner and the limit of a run are fixed when it is created';
+  END;
+  $body$` },
+    { text: `DROP TRIGGER IF EXISTS trg_agent_run_owner_fixed ON "${s}"."agent_runs"` },
+    { text: `CREATE TRIGGER trg_agent_run_owner_fixed
+    BEFORE UPDATE OF owner_level, owner_id, limit_level, limit_id ON "${s}"."agent_runs"
+    FOR EACH ROW WHEN (
+      OLD.owner_level IS DISTINCT FROM NEW.owner_level OR
+      OLD.owner_id IS DISTINCT FROM NEW.owner_id OR
+      OLD.limit_level IS DISTINCT FROM NEW.limit_level OR
+      OLD.limit_id IS DISTINCT FROM NEW.limit_id
+    ) EXECUTE FUNCTION "${s}"."fn_agent_run_owner_fixed"()` },
   ];
 }

@@ -334,9 +334,25 @@ export async function deriveRunOboCeilingJson(input: RunScopeInput): Promise<str
   return (await deriveRunScope(input)).oboCeiling;
 }
 
+async function installationScope(packageName: string, ownerLevel: string | null, policy: AgentAuthPolicy | null) {
+  const { readInstalledExtensionsByPackageName } = await import("@cinatra-ai/extensions/canonical-store");
+  const { isWorkspaceAnchoredRow } = await import("@cinatra-ai/extensions/canonical-types");
+  const rows = await readInstalledExtensionsByPackageName(packageName);
+  if (rows.some(row => (row.status === "active" || row.status === "locked") && isWorkspaceAnchoredRow(row))) {
+    return { ownerLevel: "workspace", ownerId: null };
+  }
+  if (!policy || (ownerLevel ?? "organization") !== "organization") return;
+  const token = policy.runDataVisibility[0];
+  if (!token || ![policy.runListVisibility, policy.runDataVisibility, policy.runExecuteVisibility]
+    .every(field => field.length === 1 && field[0] === token)) return;
+  const match = /^(team|project):([^:\s]+)$/.exec(token);
+  if (match) return { ownerLevel: match[1], ownerId: match[2] };
+}
+
 export async function deriveRunScope(input: RunScopeInput & { startPlace?: unknown }) {
   const [tmpl] = await db
     .select({
+      packageName: agentTemplates.packageName,
       ownerLevel: agentTemplates.ownerLevel,
       ownerId: agentTemplates.ownerId,
       agentAuthPolicy: agentTemplates.agentAuthPolicy,
@@ -349,9 +365,15 @@ export async function deriveRunScope(input: RunScopeInput & { startPlace?: unkno
     ownerId: tmpl?.ownerId ?? null,
     orgId: input.orgId,
   };
-  const visibility = parseAuthPolicySafe(tmpl?.agentAuthPolicy ?? null)?.runDataVisibility;
+  const policy = parseAuthPolicySafe(tmpl?.agentAuthPolicy ?? null);
+  const visibility = policy?.runDataVisibility;
+  // Only run ownership follows the install target. OBO keeps the template anchor.
+  const target = input.startPlace != null && tmpl?.packageName
+    ? await installationScope(tmpl.packageName, installed.ownerLevel, policy)
+    : undefined;
   const owner = deriveRunOwner({
     ...installed,
+    ...target,
     startPlace: input.startPlace,
     adminsOnly: visibility?.length === 1 && visibility[0] === "admin",
   });

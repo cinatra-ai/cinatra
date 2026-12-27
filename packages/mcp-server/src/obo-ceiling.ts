@@ -229,6 +229,7 @@ export function deriveScopeOwnership(input: {
 
 /**
  * Installed → start places that change the owner (otherwise keep installed).
+ * Workspace → start place, except workspace itself leaves all fields null.
  * Organization → team, project or user. Team → project (team limit) or user.
  * Project → user. User always stays installed. Admins only replaces any limit.
  */
@@ -266,6 +267,13 @@ export function deriveRunOwner(input: {
   }
 
   const level = input.ownerLevel ?? "organization";
+  if (level === "workspace") {
+    if (kind === "workspace") return none;
+    return {
+      ownerLevel: kind, ownerId: startId,
+      limitLevel: input.adminsOnly ? "workspace_admins" : null, limitId: null,
+    };
+  }
   if (level !== "organization" && level !== "team" && level !== "project" && level !== "user") return none;
   const installedId = input.ownerId || (level === "organization" ? input.orgId : null);
   if (!installedId?.trim()) return none;

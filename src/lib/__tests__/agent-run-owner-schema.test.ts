@@ -13,8 +13,8 @@ it("matches bootstrap, Drizzle, migration and manifest for the run owner and lim
   const all = buildCreateStoreSchemaQueries('a"b');
   const anchor = all.findIndex(({ text }) => text.includes('"agent_runs" ADD COLUMN IF NOT EXISTS launch_scope_anchor'));
   expect(anchor).toBeGreaterThan(-1);
-  expect(all.slice(anchor + 1, anchor + 5)).toEqual(bootstrap);
-  expect(bootstrap).toEqual(names.map((name) => ({
+  expect(all.slice(anchor + 1, anchor + 1 + bootstrap.length)).toEqual(bootstrap);
+  expect(bootstrap.slice(0, 4)).toEqual(names.map((name) => ({
     text: `ALTER TABLE "a""b"."agent_runs" ADD COLUMN IF NOT EXISTS ${name} text`,
   })));
   const cols = getTableColumns(agentRuns);
@@ -30,10 +30,17 @@ it("matches bootstrap, Drizzle, migration and manifest for the run owner and lim
   });
   const migration = await import(`../../../migrations/core/${stem}.mjs`);
   const statements: string[] = [];
-  const pgm = { sql: (sql: string) => statements.push(...sql.trim().split(/;\s*/).filter(Boolean)) };
+  const normalize = (sql: string) => sql.trim().replace(/\s+/g, " ");
+  const pgm = { sql: (sql: string) => statements.push(normalize(sql)) };
   migration.up(pgm);
-  expect(statements).toEqual(names.map((name) => `ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS ${name} text`));
+  expect(bootstrap[6].text).toContain("CREATE TRIGGER trg_agent_run_owner_fixed");
+  const ddl = bootstrap.map(({ text }) => text.replaceAll(/"a""b"\."(\w+)"/g, "$1") + ";").join(" ");
+  expect(statements).toEqual([normalize(ddl)]);
   statements.length = 0;
   migration.down(pgm);
-  expect(statements.sort()).toEqual(names.map((name) => `ALTER TABLE agent_runs DROP COLUMN IF EXISTS ${name}`).sort());
+  expect(statements).toEqual([[
+    "DROP TRIGGER IF EXISTS trg_agent_run_owner_fixed ON agent_runs;",
+    "DROP FUNCTION IF EXISTS fn_agent_run_owner_fixed();",
+    ...names.reverse().map(name => `ALTER TABLE agent_runs DROP COLUMN IF EXISTS ${name};`),
+  ].join(" ")]);
 });
