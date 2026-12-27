@@ -11,7 +11,7 @@ it. An agent files an item and passes that item on.
 
 Lifecycle code, by repo-relative path: the `.ts`, `.tsx`, `.js` and `.jsx` files
 of the places below, tests (`__tests__/`, `*.test.` with one of those endings)
-excluded:
+excluded. Folders named `node_modules` are not read.
 
 - `packages/agents/src/` : files directly in it whose name starts with
   `publish-decision`, `review`, `agent-hitl`, `agentic-run`, `hitl`, `run`,
@@ -25,7 +25,8 @@ excluded:
 Flow files: `cinatra/*.json` (root a Flow) of every pinned pack, read at the
 pinned commit by the reader the other checks over pinned packs use. In a tree
 that holds only the required extensions, the flow files of the other packs are
-not read; the check names those packs.
+not read; the root suite names those packs there. Anywhere else a pinned pack
+that is not checked out fails the check.
 
 | What is refused, unless recorded | Where |
 | --- | --- |
@@ -33,9 +34,14 @@ not read; the check names those packs.
 | a `<PaginatedTable>` element | lifecycle code |
 | a `<table>` element | lifecycle code |
 | a `<pre>` element | lifecycle code |
-| an import of `artifact-representation-text`, `artifact-pinned-text`, `artifact-content-channel` or `artifact-content-substance-reader` (static, with or without a file ending, dynamic `import()`, `require()`, `import x = require()` or re-export; a type-only import is not one) | lifecycle code |
+| an import of `artifact-representation-text`, `artifact-pinned-text`, `artifact-content-channel` or `artifact-content-substance-reader` (static, with or without a file ending, dynamic `import()`, `require()`, `import x = require()` or re-export; an import written as type-only is not one, see below) | lifecycle code |
 | an import whose path goes through `result-renderers` (same forms) | lifecycle code |
 | a `metadata.cinatra.publishRows` row of kind `list` | flow files |
+
+Type-only means written so: `import type`, `export type`, or `type` before every
+name in the braces (with no default name). The check reads the line of the import,
+not the module it names, so a plain import of a name that is only a type is
+counted too; write it as `import type`.
 
 ## The recorded list
 
@@ -44,7 +50,8 @@ with a count. It only shrinks: a new place or a higher count fails, a place that
 is gone fails until its entry is lowered or removed, and against the base branch
 (`LIFECYCLE_CONTENT_BASE`, else the pull request's base) growth fails. A run with
 no base, such as a run on `main`, does not compare with one.
-`--census` prints what the check finds.
+The change that introduces the check is not compared, because its base holds
+neither the check nor the list. `--census` prints what the check finds.
 
 ## Limits of this stage
 

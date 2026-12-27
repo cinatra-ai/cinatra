@@ -74,6 +74,8 @@ describe("what the check refuses in lifecycle code", () => {
     expect(text(r)).toContain(`+ ${file} :: import of an item content reader (1 found, 0 listed)`);
     const typed = check({ files: { [file]: 'import type { X } from "@/lib/artifacts/artifact-pinned-text";\n' } });
     expect(typed.ok, text(typed)).toBe(true);
+    const plain = check({ files: { [file]: 'import { PresentationHint } from "@/lib/artifacts/artifact-pinned-text";\n' } });
+    expect(text(plain)).toContain("An import used only for types has to be written `import type`.");
   });
 
   it("an import of a run result drawing", () => {

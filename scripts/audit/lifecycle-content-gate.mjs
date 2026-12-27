@@ -61,7 +61,8 @@ const RESULT_DRAWING_RE = /(^|\/)result-renderers(\/|$)/;
 
 export const WHAT_TO_DO =
   "Carry the item and its revision and let the item's own view draw its content; " +
-  "an agent files an item and passes that item on instead of rows.";
+  "an agent files an item and passes that item on instead of rows. " +
+  "An import used only for types has to be written `import type`.";
 
 const isPlainObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 
