@@ -25,6 +25,7 @@ import path from "node:path";
 import * as pacoteImpl from "pacote";
 import { c as tarCreate } from "tar";
 import { requireVerdaccioToken, type VerdaccioConfig } from "./config";
+import { licenseEntryText } from "@cinatra-ai/extensions/license-detection";
 import { createRedactingPacote, ensureConfig, registryScopedAuthOptions } from "@cinatra-ai/registries";
 
 /**
@@ -772,10 +773,7 @@ export async function publishAgentPackageFromGitDir(
   // post-publish reinstall (which atomically replaces the source dir with the
   // materialized tarball contents) and breaks the NEXT publish with
   // "License could not be determined (missing)". Carry it through.
-  const license =
-    typeof gitPkgJson.license === "string" && gitPkgJson.license.trim().length > 0
-      ? gitPkgJson.license
-      : undefined;
+  const license = licenseEntryText(gitPkgJson.license) ?? undefined;
 
   // Carry the source `cinatra.logo` through the generated distribution manifest
   // (cinatra#2469). Same class of trap as `produces`/`consumes`/`license` above:
@@ -1004,12 +1002,9 @@ export async function publishAgentPackageFromGitDir(
       if (file.relPath === oasRelPath) {
         // The compiled bytes, never a second read of the source file.
         await writeFile(dstPath, compiledOasSource);
-      } else if (file.isBinary) {
-        // Preserve binary content verbatim (do not UTF-8-decode + re-encode).
-        const bytes = await readFile(file.absPath);
-        await writeFile(dstPath, bytes);
       } else {
-        await writeFile(dstPath, await readFile(file.absPath, "utf8"), "utf8");
+        // Every other file ships byte for byte, also a text that is not UTF-8.
+        await writeFile(dstPath, await readFile(file.absPath));
       }
     }
 
@@ -1142,8 +1137,7 @@ export async function publishExtensionPackageFromDir(
     return { packageName, packageVersion, registryUrl: resolvedConfig.registryUrl, published: false, alreadyPublished: true };
   }
 
-  const license =
-    typeof pkgJson.license === "string" && pkgJson.license.trim().length > 0 ? pkgJson.license : undefined;
+  const license = licenseEntryText(pkgJson.license) ?? undefined;
 
   // Distribution manifest carries the declarative `cinatra` block through
   // verbatim (kind + apiVersion are authoritative; additive fields such as
@@ -1195,11 +1189,7 @@ export async function publishExtensionPackageFromDir(
       if (!extShipsInTarball(file)) continue;
       const dstPath = path.join(tempDir, file.relPath);
       await mkdir(path.dirname(dstPath), { recursive: true });
-      if (file.isBinary) {
-        await writeFile(dstPath, await readFile(file.absPath));
-      } else {
-        await writeFile(dstPath, await readFile(file.absPath, "utf8"), "utf8");
-      }
+      await writeFile(dstPath, await readFile(file.absPath));
     }
     await writeFile(path.join(tempDir, "package.json"), JSON.stringify(distManifest, null, 2) + "\n", "utf8");
 

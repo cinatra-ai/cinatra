@@ -342,13 +342,6 @@ const nextConfig: NextConfig = {
     "@crawlee/core",
     "@crawlee/utils",
     "@crawlee/basic",
-    // LLM provider SDKs are server-only and large (openai: 13 MB, @google/genai: 14 MB,
-    // @anthropic-ai/sdk: 5 MB). Turbopack does not need to bundle these — keeping them
-    // external prevents a 32 MB ESM parse spike when any route that imports
-    // @/lib/mcp-server (or @cinatra-ai/llm) is compiled for the first time.
-    "openai",
-    "@anthropic-ai/sdk",
-    "@google/genai",
     // @modelcontextprotocol/* packages ship chunked dist bundles with their own
     // transitive deps (server@2.0.0 exact-pins @modelcontextprotocol/core). Keeping them
     // external lets Node.js resolve them from node_modules at runtime instead of
@@ -366,12 +359,6 @@ const nextConfig: NextConfig = {
     // keeps them out of the Turbopack module graph entirely.
     "bullmq",
     "ioredis",
-    // Octokit (GitHub SDK) is imported by @cinatra-ai/skills/github.ts for repo cloning.
-    // It resolves to 27 sub-packages (@octokit/*). Externalizing it prevents Turbopack
-    // from walking the full @octokit/* tree when compiling any route that imports skills.
-    "octokit",
-    "@octokit/core",
-    "@octokit/app",
     // fflate is used by @cinatra-ai/skills/github.ts to unzip downloaded archives.
     // It contains compiled WASM and large binary blobs that Turbopack should never bundle.
     "fflate",
@@ -417,6 +404,11 @@ const nextConfig: NextConfig = {
     // image (it is statically imported via @cinatra-ai/migrations, which the
     // host pulls in through src/lib/core-migrations.ts).
     "node-pg-migrate",
+    // Server-only dependencies the installed connectors declare (cinatra.serverExternalPackages),
+    // generated into src/lib/generated/server-external-packages.json: never add one by hand.
+    "@anthropic-ai/sdk",
+    "@google/genai",
+    "openai",
   ],
   transpilePackages: [
     // An extension package needs an entry here only when pnpm links it into
@@ -885,23 +877,6 @@ const nextConfig: NextConfig = {
         permanent: true,
       },
       // entity-skills-retire-allowlist-end
-      // connector-mcp-rename-allowlist-start
-      // The connectors-catalog descriptor slug change
-      // (`wordpress-connector` → `wordpress-mcp-connector`, same for
-      // drupal) means the dynamic-catch-all URL under the OLD slug 404s.
-      // Permanent 308 redirects preserve external bookmarks. Placed BEFORE
-      // any broader catch-all so the exact-prefix match wins.
-      {
-        source: "/connectors/cinatra-ai/wordpress-connector/:path*",
-        destination: "/connectors/cinatra-ai/wordpress-mcp-connector/:path*",
-        permanent: true,
-      },
-      {
-        source: "/connectors/cinatra-ai/drupal-connector/:path*",
-        destination: "/connectors/cinatra-ai/drupal-mcp-connector/:path*",
-        permanent: true,
-      },
-      // connector-mcp-rename-allowlist-end
       // cinatra#2502: the setup wizard's credential step was renamed
       // "Connections" → "Secrets" (the old label reused an established, distinct
       // Cinatra concept) and its route moved with the label, because a route

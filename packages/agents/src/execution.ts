@@ -621,6 +621,7 @@ import { stepFiresRendererGate, reviewGateNodeSteps, stepForVerifiedPause, ARTIF
 import { serializeArtifactBindingDeclaration } from "./artifact-binding";
 import {
   GATE_KEYS_NOT_FROM_RUN_INPUTS,
+  GATE_OF_REVIEW_STEP,
   readStoredKeyList,
   readTemplateGateKeys,
   withoutGateKeysList,
@@ -821,6 +822,9 @@ export function stripCinatraEndNodeOutputMessages(
 // ---------------------------------------------------------------------------
 
 export const CINATRA_GATE_NODE_METADATA_KEY = "cinatra_gate_node";
+/** The message id prefix of the message the runtime adds to a pause that has no
+ *  message of its own to carry the claim (a step that surfaces no value). */
+export const CINATRA_GATE_NODE_CARRIER_PREFIX = "cinatra-gate-node-";
 
 type GateNodeHistoryMessage = HistoryMessage & { metadata?: unknown };
 
@@ -848,15 +852,21 @@ export function extractCinatraGateNodeClaim(
 }
 
 /**
- * Return `history` with the pause claim removed from every message's metadata;
- * every message and its other metadata stay. A message without the claim is
+ * Return `history` with the pause claim removed from every message's metadata
+ * and without the runtime's carrier messages (cinatra#4860); every other
+ * message and its other metadata stay. A message without the claim is
  * returned as the same object. Applied before the run's step history is stored.
  */
 export function stripCinatraGateNodeClaims<T extends GateNodeHistoryMessage>(
   history: ReadonlyArray<T> | undefined,
 ): ReadonlyArray<T> | undefined {
   if (!history) return history;
-  return history.map((message) => {
+  const isCarrier = (message: T): boolean => {
+    const { messageId, message_id } = message as { messageId?: unknown; message_id?: unknown };
+    const id = messageId ?? message_id;
+    return typeof id === "string" && id.startsWith(CINATRA_GATE_NODE_CARRIER_PREFIX);
+  };
+  return history.filter((message) => !isCarrier(message)).map((message) => {
     const metadata = message?.metadata;
     if (
       !metadata ||
@@ -1978,12 +1988,6 @@ async function resolveWayflowXRenderer(
   //                  (the child's interrupt propagates up; the outer FlowNode must have
   //                  requiresApproval=false so no second orchestrator-level gate is added).
   // Steps can override gateCount explicitly (e.g. split child gates into separate steps).
-  //
-  // Example for email-recipients (Account scope gateCount=1, Recipients gateCount=1):
-  //   step "Account scope"  gateCount=1 → gate  1   shows list-picker
-  //   step "Recipients"     gateCount=1 → gate  2   shows recipients:output
-  // Example for email-drafts (child approval_gate only, outer requiresApproval=false):
-  //   step "Initial emails" gateCount=1 → gate  3   shows drafts:output
   let accumulated = 0;
   for (const step of childSteps) {
     const defaultGateCount = 1;
@@ -2661,19 +2665,8 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
     );
     const interruptPayload = ((task.metadata as { pendingApproval?: unknown } | undefined)?.pendingApproval ?? {}) as Record<string, unknown>;
     console.log(formatWayflowInterruptLog(runId, task, interruptPayload));
-    // HITL renderers resolve campaignId via context.runId (passed
-    // at agentic-run-panel.tsx:378) and a typed-object lookup. We no longer
-    // enrich the HITL SSE payload with a precomputed campaignId.
-    // Surface LLM output text for data-review renderers (e.g. confirmedRecipients).
-    // History is checked FIRST — the last agent/assistant message is the LLM's output
-    // (from the preceding ApiNode such as recipients-generate or drafts-generate).
-    // interruptPayload (task.metadata.pendingApproval) is used as a fallback only when
-    // history is empty. This order matters: InputMessageNode gates propagate StartNode
-    // DFE context inputs through pendingApproval (e.g. agent_run_id, accountScope) which
-    // must NOT override the LLM output text that data-review renderers need to parse.
-    // Checking interruptPayload first would cause the recipients review renderer to
-    // see {agent_run_id, accountScope} instead of the confirmedRecipients JSON, leaving
-    // the list empty even when objects_save also failed.
+    // Prefer the preceding model output. A pending approval can contain
+    // the initial inputs instead of the result of the preceding step.
     // The preceding ApiNode's LLM output (history-derived), if any. Tracked
     // separately (#839) from `interruptOutput` so the enrichedValues merge below
     // can tell whether a parsed `spreadFromOutput` came from history (a real
@@ -3506,7 +3499,13 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
             ? gateInputValues[stepDrawingHintFrom]
             : undefined;
     const stepDrawingHint = readDrawingHint(stepMessageHint);
-    const gateSchemaBase = withoutKeys(withoutGateKeysList(gateSchemaSource), [GATE_DRAWING_HINT]);
+    // cinatra#6437: the mark of a review step is the host's alone too. This gate asks
+    // for the review of such a step when no review could be opened for its work.
+    const isGateOfReviewStep = !pauseChoice && !gateAsksForContext && !!wayflowArtifactReviewTargetsInput;
+    const gateSchemaBase = {
+      ...withoutKeys(withoutGateKeysList(gateSchemaSource), [GATE_DRAWING_HINT, GATE_OF_REVIEW_STEP]),
+      ...(isGateOfReviewStep ? { [GATE_OF_REVIEW_STEP]: true } : {}),
+    };
     const enrichedValues: Record<string, unknown> = {
       ...withoutKeys(gateRunInputs, keysWithheldFromRunInputs),
       ...gateInputValues,

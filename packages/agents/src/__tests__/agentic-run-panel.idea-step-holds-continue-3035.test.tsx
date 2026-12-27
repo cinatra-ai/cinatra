@@ -4,8 +4,6 @@
 import React from "react";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import {
   translateChoiceStepToA2Ui,
   type ChoiceStepDeclaration,
@@ -179,18 +177,17 @@ describe("the conversation card's floor report belongs to the gate whose rendere
 });
 
 /*
- * THE PINNED PIPELINE'S IDEA STEP IS A ONE-PICK CHOICE THAT CINATRA DRAWS (cinatra#3035,
- * cinatra-ai/blog-pipeline-agent#97). The declaration is read from the pinned flow, so a flow
- * that stopped asking for one pick fails here. The conversation card draws the surface the
- * run published for the paused step, with core's one Continue: unavailable with zero picks,
- * available after one.
+ * A ONE-PICK CHOICE STEP IS DRAWN BY CINATRA (cinatra#3035). The conversation card draws the
+ * surface the run published for the paused step, with core's one Continue: unavailable with zero
+ * picks, available after one. The step here is made up; that a pack's own step asks for one pick is
+ * proved in that pack.
  */
-describe("the conversation card's idea step, as the pinned pipeline declares it", () => {
-  const PACK = join(__dirname, "..", "..", "..", "..", "extensions", "cinatra-ai", "blog-pipeline-agent");
-  const oas = JSON.parse(readFileSync(join(PACK, "cinatra", "oas.json"), "utf8")) as {
-    $referenced_components?: Record<string, { metadata?: { cinatra?: { choice?: ChoiceStepDeclaration } } }>;
+describe("the conversation card's idea step, declared as a one-pick choice", () => {
+  /** A made-up step: one row, at least one. */
+  const declaration: ChoiceStepDeclaration = {
+    rowsFrom: "ideas", selection: "one", minSelected: 1, question: "Which one?", submitLabel: "Continue",
+    emptyText: "There is nothing to pick.", errorText: "The rows could not be read.",
   };
-  const declaration = oas.$referenced_components?.idea_selection_gate?.metadata?.cinatra?.choice as ChoiceStepDeclaration;
   const RUN = "run-idea-3035";
   const TASK = "wayflow-task-idea-3035";
   const SURFACE_ID = a2uiGateSurfaceId(RUN, TASK);
@@ -198,10 +195,6 @@ describe("the conversation card's idea step, as the pinned pipeline declares it"
     { id: "idea-0", title: IDEAS[0]!.title, detail: "What a run should keep." },
     { id: "idea-1", title: IDEAS[1]!.title, detail: "One page per gate." },
   ];
-
-  it("the pinned flow declares one pick, at least one", () => {
-    expect(declaration).toMatchObject({ rowsFrom: "ideas", selection: "one", minSelected: 1 });
-  });
 
   it("zero picks: the one Continue is disabled; one press on a row makes it available", async () => {
     const frames = translateChoiceStepToA2Ui(SURFACE_ID, { declaration, rows: ROWS }).map((m) => readA2UiFrame(m, RUN));

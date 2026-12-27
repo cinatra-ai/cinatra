@@ -684,7 +684,9 @@ export async function projectObjectToGraphiti(input: {
   // creation — uploads included — persists source='route'; see the objects
   // INSERT in src/lib/artifacts/artifact-creation.ts). Data PULLED from
   // external systems by background sync (worker | scheduler) is NOT
-  // projected. Rows with source ∉ {agent, ui, route} are skipped terminally —
+  // projected, and neither is a write by an outside agent-to-agent caller
+  // (a2a). A run's own flow step also comes in over an a2a call, but its rows
+  // are stored as `agent` (cinatra#6464). Rows with source ∉ {agent, ui, route} are skipped terminally —
   // the outbox row is marked done (not failed), no retry. A `null` source
   // predates this gate and is treated as cinatra-originated to avoid
   // dropping legacy rows.

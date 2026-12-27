@@ -3,9 +3,8 @@
 // S4).
 //
 // Registers `/chat`'s `UndoActionChip` / `recentUndoableChangeSetForRunAction`
-// applied-change family as a first-class typed DATA_PART, reconciled with the
-// change-diff family: a `content_change_proposal` is a PROPOSED edit; a
-// `change_history` entry is an ALREADY-APPLIED changeset that may be undoable.
+// applied-change family as a first-class typed DATA_PART: a `change_history`
+// entry is an ALREADY-APPLIED changeset that may be undoable.
 //
 // SCOPE: display of the history + undoable flag only. Wiring an undo entry to an
 // authoritative reversing write is the same surface-registered apply capability

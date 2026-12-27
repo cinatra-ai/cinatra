@@ -12,7 +12,7 @@
   {
     "id": 8800000002,
     "run_id": 9910000001,
-    "name": "/design-fixtures pixel-diff + axe",
+    "name": "/design-fixtures pixel-diff + axe, shard 1 of 2",
     "conclusion": "failure",
     "steps": [
       { "number": 1, "name": "Set up job", "conclusion": "success" },

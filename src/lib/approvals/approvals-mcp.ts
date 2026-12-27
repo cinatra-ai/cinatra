@@ -95,12 +95,14 @@ const TOOL_META = {
     annotations: { title: "Read an approval", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   },
   approvals_decide: {
+    // The tool states that it acts outward: it gives a person's decision (cinatra#6473).
+    outward: {},
     description:
       "Approve or reject one approval AT ITS SOURCE. Input `{ sourceId, id, decision: 'approve'|'reject', reason?, expectedVersion?, accessTarget? }` — sourceId is REQUIRED so an unqualified id can never be routed to the wrong source. `accessTarget` ({ level: 'organization'|'team'|'project', id }) is REQUIRED to approve an agent-creation request (the install-equivalent moment — it refuses `access_scope_required` without it); other sources ignore it. Delegates to the source's own decision helper, so authorization, separation-of-duties (incl. the single-admin bypass), audit writes, and structured errors are IDENTICAL to the UI. `expectedVersion` is the `version` from `approvals_get`: a source that guards edit-after-view (agent creation requests) refuses `version_required` without it and `stale_snapshot` if it changed. A rejection requires `reason`. Returns `{ ok: true, ... }` or a structured `{ ok: false, error: { code, kind, message, httpStatus? } }` refusal (e.g. SoD, conflict) surfaced readably. NOT available to delegated chat.",
     inputSchema: decideSchema,
     annotations: { title: "Decide an approval", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   },
-} as const satisfies Record<string, { description: string; inputSchema: z.ZodType; annotations: McpToolMarkings }>;
+} as const satisfies Record<string, { description: string; inputSchema: z.ZodType; outward?: Record<string, never>; annotations: McpToolMarkings }>;
 
 // ── helpers ────────────────────────────────────────────────────────────────
 

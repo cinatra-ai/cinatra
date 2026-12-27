@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { defineConfig } from "vitest/config";
 import * as path from "node:path";
 
@@ -15,8 +16,8 @@ import * as path from "node:path";
 // stubbed one would agree with whatever the code said about it.
 //
 // The root config deliberately EXCLUDES `**/*.integration.test.ts`; this one
-// includes exactly one file. Point it at a scratch Postgres:
-//   SUPABASE_DB_URL=<your scratch-database DSN> pnpm test:typed-schedule-adjust
+// includes exactly one file. Every run needs scratch Postgres and its own Redis.
+//   SUPABASE_DB_URL=<scratch DSN> REDIS_URL=<dedicated Redis URL> pnpm test:typed-schedule-adjust
 // The suite self-skips without one, so any OTHER config that picks it up keeps
 // the ordinary skip. Mirrors the #3052 tier's shape and its reasoning.
 //
@@ -25,7 +26,9 @@ import * as path from "node:path";
 const root = path.resolve(__dirname, "..", "..");
 
 /** The throwaway schema this tier builds and drops. */
-const TEST_SCHEMA = "cinatra_x2853";
+const TEST_SCHEMA = `cinatra_x2853_${randomUUID().replaceAll("-", "")}`;
+// globalSetup runs in the config process, before test.env reaches workers.
+process.env.CINATRA_X2853_SCHEMA = TEST_SCHEMA;
 
 export default defineConfig({
   resolve: {
@@ -46,6 +49,7 @@ export default defineConfig({
     // The bound-card road's graph reads the Better Auth tables at IMPORT time,
     // so the scratch schema and the public floor have to exist before the suite
     // is loaded at all — which is what a global setup is and a hook is not.
+    setupFiles: ["src/lib/test-support/own-queue.ts"],
     globalSetup: ["src/lib/lifecycle/__tests__/typed-schedule-adjust-redraw.setup.ts"],
     include: [
       "src/lib/lifecycle/__tests__/typed-schedule-adjust-redraw.integration.test.ts",
@@ -57,6 +61,7 @@ export default defineConfig({
       // says "you are in the lane that exists to run these", turning a missing
       // SUPABASE_DB_URL from a quiet skip into a hard, self-describing throw.
       CINATRA_TYPED_SCHEDULE_ADJUST_REALDB: "1",
+      CINATRA_X2853_SCHEMA: TEST_SCHEMA,
       SUPABASE_SCHEMA: TEST_SCHEMA,
       // The grant this tier mints and verifies is minted and verified inside the
       // same process, against a throwaway schema. Nothing here is a credential

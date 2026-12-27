@@ -9,13 +9,29 @@
 //      the wp-assistant bundled-react branch the host-owned Connection status
 //      card in a right column (the ask-6 companion to the frozen extension).
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { evaluateAgentRunReadiness } from "@/lib/agent-run-readiness";
+import { resolveAgentConfigurationNeeds } from "@/lib/configuration-needs.server";
 import {
   registerConnectorReadinessProbe,
   resolveConnectorBadgeState,
 } from "@/lib/connectors-registry.server";
+
+const NEEDED = ["test-failing-connector", "test-no-probe-connector", "test-missing-connector"];
+
+// Three made-up connectors beside the real catalog.
+vi.mock("@cinatra-ai/connectors-catalog/descriptors.mjs", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@cinatra-ai/connectors-catalog/descriptors.mjs")>();
+  return {
+    ...real,
+    getConnectorDescriptorBySlug: (slug: string) =>
+      NEEDED.includes(slug)
+        ? { packageId: `@test/${slug}`, slug, displayName: slug }
+        : real.getConnectorDescriptorBySlug(slug),
+  };
+});
 
 describe("resolveConnectorBadgeState (host badge data)", () => {
   it("returns the registered probe's {connected,label}", async () => {
@@ -42,7 +58,7 @@ describe("resolveConnectorBadgeState (host badge data)", () => {
       throw new Error("status read blew up");
     });
     const state = await resolveConnectorBadgeState(pkg, { userId: "u-1" });
-    expect(state).toEqual({ connected: false });
+    expect(state).toEqual({ connected: false, unknown: true });
   });
 
   it("threads the readiness context (userId) through to the probe", async () => {
@@ -55,6 +71,38 @@ describe("resolveConnectorBadgeState (host badge data)", () => {
     await resolveConnectorBadgeState(pkg, { userId: "u-42" });
     expect(seenUserId).toBe("u-42");
   });
+});
+
+it("a check that fails is unknown and does not refuse the start -6981", async () => {
+  registerConnectorReadinessProbe("@test/test-failing-connector", async () => {
+    throw new Error("status read blew up");
+  });
+  registerConnectorReadinessProbe("@test/test-missing-connector", async () => ({ connected: false }));
+  const summary = await resolveAgentConfigurationNeeds(
+    {
+      kind: "agent",
+      packageName: "@test/some-agent",
+      dependencies: NEEDED.map((slug) => ({
+        packageName: `@test/${slug}`,
+        kind: "connector",
+        edgeType: "runtime",
+        versionConstraint: { kind: "semver-range", range: "*" },
+        requirement: "required",
+      })),
+    },
+    { userId: "u-1" },
+  );
+  expect(summary.needs.map((n) => [n.packageName, n.unknown])).toEqual([
+    ["@test/test-failing-connector", true],
+    ["@test/test-missing-connector", undefined],
+    ["@test/test-no-probe-connector", undefined],
+  ]);
+  const refusal = evaluateAgentRunReadiness({ agentIdentifier: "@test/some-agent", summary });
+  expect(refusal?.unconfiguredConnectors.map((c) => c.packageName)).toEqual([
+    "@test/test-missing-connector",
+    "@test/test-no-probe-connector",
+  ]);
+  expect(refusal?.error).not.toContain("test-failing-connector");
 });
 
 describe("dispatch route: no top-right badge; wp-assistant Setup-tab status card", () => {
