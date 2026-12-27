@@ -22,6 +22,7 @@
     "pack-table-literal",
     "pack-type-id-in-core",
     "port-shape",
+    "single-family-field-name-in-core",
     "single-family-step-kind-in-core",
     "single-package-declaration-reader",
     "skill-legacy-exception",
@@ -1730,11 +1731,6 @@
     },
     {
       "rule": "pack-type-id-in-core",
-      "key": "packages/objects/src/integration/register-types.ts::@cinatra-ai/drupal:node",
-      "reason": "retired tombstone: the pack moved its pointer type into its own namespace, and the host keeps the former id registered and read-only, so stored rows of it stay listed and fail closed on writes. cinatra#4523 removes it."
-    },
-    {
-      "rule": "pack-type-id-in-core",
       "key": "packages/objects/src/integration/register-types.ts::@cinatra-ai/email:body",
       "reason": "standing debt: the host objects registry restates a type id the pack declares, so a pack that is not installed still has its representation known here. cinatra#4523 removes it."
     },
@@ -1782,6 +1778,16 @@
       "rule": "pack-type-id-in-core",
       "key": "src/lib/register-email-providers.ts::@cinatra-ai/email:sent-email",
       "reason": "standing debt: provider registration names pack-declared type ids while the host owns the provider wiring. cinatra#4523 removes it."
+    },
+    {
+      "rule": "single-family-field-name-in-core",
+      "key": "packages/agents/src/hitl-gate-submit.ts::listName",
+      "reason": "No pinned agent declares the final list review screen; its removal is the next step, and whoever lands second drops this entry."
+    },
+    {
+      "rule": "single-family-field-name-in-core",
+      "key": "packages/agents/src/hitl-gate-submit.ts::memberCount",
+      "reason": "No pinned agent declares the final list review screen; its removal is the next step, and whoever lands second drops this entry."
     },
     {
       "rule": "unbounded-host-service-member",

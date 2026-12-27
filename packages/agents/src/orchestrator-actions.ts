@@ -295,8 +295,10 @@ async function checkStoppedResume(runId: string): Promise<
         run, taskId, templateSteps: template.approvalPolicy?.steps, afterStop: true, values: question.values,
       });
       if (choice !== null) return { ok: false, error: choice };
-      const { schemaDeclaresDecision } = await import("./hitl-gate-submit");
-      if (schemaDeclaresDecision(question.schema)) return { ok: false, error: "no-context" };
+      const { DECISION_STOP_RESUME_REFUSAL, decisionDeclarationFault, schemaDeclaresDecision } = await import("./hitl-gate-submit");
+      if (schemaDeclaresDecision(question.schema)) {
+        return { ok: false, error: decisionDeclarationFault(question.schema) === null ? DECISION_STOP_RESUME_REFUSAL : "no-context" };
+      }
     }
     return {
       ok: true, authority, actorUserId, taskId, executionAttemptId: run.executionAttemptId ?? null,

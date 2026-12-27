@@ -35,7 +35,14 @@ import { PAUSE_SEND_LEASE_SECONDS, RunTransitionError, TERMINAL_RUN_STATUSES, ty
 import { readAgentTemplateById, readRunPauseSteps, transitionRunStatus } from "./store";
 import { verifyGateNodeClaim } from "@/lib/agent-run-token";
 import { choiceAnswerRefusal, isContextSelectorInterruptPayload, readPausedStepChoice } from "./orchestrator-gate-predicate";
-import { declaredDecisionRefusal, pausedStepSchema, schemaDeclaresDecision } from "./hitl-gate-submit";
+import {
+  CHOICE_STOP_RESUME_REFUSAL,
+  declaredDecisionRefusal,
+  pausedStepSchema,
+  schemaDeclaresDecision,
+} from "./hitl-gate-submit";
+
+export { CHOICE_STOP_RESUME_REFUSAL };
 
 type ClaimRef = { runId: string; orgId: string; token: string };
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -43,9 +50,6 @@ const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 /** The refusal when the paused step cannot be identified, with what a person can do. */
 export const CHOICE_STEP_UNKNOWN_REFUSAL =
   "Choice answer rejected: the step this run waits at cannot be identified, so the answer cannot be checked against its choice. Start the run again.";
-/** The refusal of a resume after a stop at a step that still waits for a pick, with what a person can do. */
-export const CHOICE_STOP_RESUME_REFUSAL =
-  "This run was stopped while a step waited for a pick, and resuming it would answer that step with no pick. Start the run again to answer it.";
 
 /**
  * cinatra#5290 — why an answer does not fit the choice the paused step declares,

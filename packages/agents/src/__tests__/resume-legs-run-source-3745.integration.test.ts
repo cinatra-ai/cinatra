@@ -493,7 +493,7 @@ describe.skipIf(!HAS_DB)("reopening a stopped question", () => {
     ["flow review", "Resume", true, true, null],
     ["optional choice", "Resume", true, false, "choice"],
     ["required choice", "Resume", true, false, "choice"],
-    ["decision", "Resume", true, false, "no-context"],
+    ["decision", "Resume", true, false, "decision"],
     ["publish decision", "Resume", true, false, "publish_decision_required"],
     ["gate before parking", "Resume", false, false, "no-context"],
     ["finished output review", "Resume", false, false, "no-context"],
@@ -543,7 +543,9 @@ describe.skipIf(!HAS_DB)("reopening a stopped question", () => {
       if (event === "publication fails") h.publish.mockRejectedValueOnce(new Error("offline"));
       if (event === "two Resumes") await concurrentResumes();
       else {
-        const reason = error === "choice" ? (await import("../run-resume-under-claim")).CHOICE_STOP_RESUME_REFUSAL : error;
+        const { CHOICE_STOP_RESUME_REFUSAL, DECISION_STOP_RESUME_REFUSAL } = await import("../hitl-gate-submit");
+        const reason = error === "choice" ? CHOICE_STOP_RESUME_REFUSAL
+          : error === "decision" ? DECISION_STOP_RESUME_REFUSAL : error;
         expect(await reopen()).toEqual(reason ? { ok: false, error: reason } : { ok: true });
       }
       expect(await savedConversation()).toEqual(saved);

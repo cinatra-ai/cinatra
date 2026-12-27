@@ -1362,8 +1362,26 @@ const SHAPE_FIELDS = [
   ["result_shape"],
 ];
 
-function shapeRuleFailure(what) {
-  return new Error(`[core-extension-border] ${what} — the ${PACK_FLOW_SHAPE_RULE} rule fails closed rather than read nothing`);
+function flowRuleFailure(rule, what) {
+  return new Error(`[core-extension-border] ${what} — the ${rule} rule fails closed rather than read nothing`);
+}
+
+function* lockedFlows(repoRoot, manifests, rule) {
+  for (const [name, manifest] of manifests) {
+    const rel = `extensions/${name.replace(/^@/, "")}/${FLOW_FILE}`;
+    const abs = join(repoRoot, rel);
+    if (!existsSync(abs)) {
+      if (manifest?.cinatra?.kind === "agent") throw flowRuleFailure(rule, `the agent ${name} has no flow file ${rel}`);
+      continue;
+    }
+    let flow;
+    try {
+      flow = JSON.parse(readFileSync(abs, "utf8"));
+    } catch (e) {
+      throw flowRuleFailure(rule, `the flow file ${rel} does not parse (${e.message})`);
+    }
+    yield { name, rel, flow };
+  }
 }
 
 /** The shape values the flows of the pinned packages name (cinatra#5354), as Map<value, Set<package>>.
@@ -1381,19 +1399,7 @@ function shapeRuleFailure(what) {
  *  no shape. */
 export function flowShapeUsers(repoRoot, manifests) {
   const users = new Map();
-  for (const [name, manifest] of manifests) {
-    const rel = `extensions/${name.replace(/^@/, "")}/${FLOW_FILE}`;
-    const abs = join(repoRoot, rel);
-    if (!existsSync(abs)) {
-      if (manifest?.cinatra?.kind === "agent") throw shapeRuleFailure(`the agent ${name} has no flow file ${rel}`);
-      continue;
-    }
-    let flow;
-    try {
-      flow = JSON.parse(readFileSync(abs, "utf8"));
-    } catch (e) {
-      throw shapeRuleFailure(`the flow file ${rel} does not parse (${e.message})`);
-    }
+  for (const { name, rel, flow } of lockedFlows(repoRoot, manifests, PACK_FLOW_SHAPE_RULE)) {
     for (const step of collectPassthroughSteps(flow)) {
       if (!step.data) continue;
       for (const path of SHAPE_FIELDS) {
@@ -1404,7 +1410,7 @@ export function flowShapeUsers(repoRoot, manifests) {
         const value = holder[path.at(-1)];
         const field = `data.${path.join(".")}`;
         if (typeof value !== "string" || value === "" || value.includes("{{")) {
-          throw shapeRuleFailure(`${rel}: node "${step.nodeId}" has ${field} ${JSON.stringify(value)}, not a plain string value`);
+          throw flowRuleFailure(PACK_FLOW_SHAPE_RULE, `${rel}: node "${step.nodeId}" has ${field} ${JSON.stringify(value)}, not a plain string value`);
         }
         users.set(value, new Set([...(users.get(value) ?? []), name]));
       }
@@ -1440,6 +1446,133 @@ export function scanFlowShapeLiterals({ file, text, shapes }) {
     );
     f.packages = users;
     out.push(f);
+  }
+  return out;
+}
+
+const FIELD_RULE = "single-family-field-name-in-core";
+const NESTING_SOURCE = new URL("../../packages/agents/src/artifact-binding.ts", import.meta.url);
+
+/** The compiler's list of the keys through which a component holds other components. Its walker is
+ *  TypeScript that plain Node cannot load, so the list is read from its source. */
+function compilerNestingKeys() {
+  const source = ts.createSourceFile("artifact-binding.ts", readFileSync(NESTING_SOURCE, "utf8"), ts.ScriptTarget.Latest);
+  for (const statement of source.statements) {
+    for (const declaration of statement.declarationList?.declarations ?? []) {
+      let value = declaration.initializer;
+      while (value && ts.isAsExpression(value)) value = value.expression;
+      if (declaration.name.text === "NESTING_KEYS" && value && ts.isArrayLiteralExpression(value)
+        && value.elements.length && value.elements.every((element) => ts.isStringLiteral(element))) {
+        return value.elements.map((element) => element.text);
+      }
+    }
+  }
+  throw flowRuleFailure(FIELD_RULE, "the compiler's list NESTING_KEYS cannot be read");
+}
+const DECISION_FILES = [
+  "packages/agents/src/hitl-gate-submit.ts",
+  "packages/agents/src/review-task-actions.ts",
+  "packages/agents/src/run-resume-under-claim.ts",
+  "packages/agents/src/wayflow-user-response-envelope.ts",
+  "packages/agents/src/mcp/resume-message.ts",
+  "src/app/api/agents/passthrough/route.ts",
+  "src/app/api/lifecycle-views/decide/route.ts",
+];
+
+function singleFamilyFields(repoRoot) {
+  const nestingKeys = compilerNestingKeys();
+  const manifests = readLockedManifests(repoRoot, "the flows of the pinned extensions");
+  const users = new Map();
+  for (const { name, flow } of lockedFlows(repoRoot, manifests, FIELD_RULE)) {
+    const add = (field) => {
+      if (typeof field !== "string" || field.includes("{{")) return;
+      if (!users.has(field)) users.set(field, new Set());
+      users.get(field).add(name);
+    };
+    // A field is read by its position in the flow, never by a key name found somewhere:
+    // the titles of a component's inputs and outputs, and in their schemas the keys of
+    // `properties`, followed through `properties.<field>` and `items`. No other schema
+    // keyword is followed.
+    const readSchema = (schema) => {
+      if (!schema || typeof schema !== "object") return;
+      const { properties, items } = schema;
+      if (properties && typeof properties === "object" && !Array.isArray(properties)) {
+        for (const [field, inner] of Object.entries(properties)) {
+          add(field);
+          readSchema(inner);
+        }
+      }
+      readSchema(items);
+    };
+    // The walk is that of the compiler's forEachNestedObject.
+    const visit = (component) => {
+      if (Array.isArray(component)) return component.forEach(visit);
+      if (!component || typeof component !== "object") return;
+      const { inputs, outputs, metadata } = component;
+      for (const list of [inputs, outputs]) {
+        for (const entry of Array.isArray(list) ? list : []) {
+          add(entry?.title);
+          [entry, entry?.json_schema, entry?.schema].forEach(readSchema);
+        }
+      }
+      readSchema(metadata?.cinatra?.inputMessageSchema);
+      for (const key of nestingKeys) {
+        if (!Object.hasOwn(component, key)) continue;
+        visit(key === "$referenced_components" ? Object.values(component[key] ?? {}) : component[key]);
+      }
+    };
+    visit(flow);
+  }
+  return singleFamilyUsers(users, familyGraph(manifests));
+}
+
+function fieldNameFindings(repoRoot) {
+  const fields = singleFamilyFields(repoRoot);
+  // The program is the project as tsc sees it, so that global declarations are known.
+  // Only the checked files are read.
+  const options = productCompilerOptions(repoRoot);
+  const { fileNames } = ts.getParsedCommandLineOfConfigFile(join(repoRoot, "tsconfig.json"), {},
+    { ...ts.sys, onUnRecoverableConfigFileDiagnostic: () => { throw flowRuleFailure(FIELD_RULE, "tsconfig.json cannot be read"); } });
+  const program = ts.createProgram([...new Set([...fileNames, ...DECISION_FILES.map((file) => join(repoRoot, file))])], options);
+  const checker = program.getTypeChecker();
+  const out = [];
+  for (const file of DECISION_FILES) {
+    const sf = program.getSourceFile(join(repoRoot, file));
+    if (!sf) throw flowRuleFailure(FIELD_RULE, `missing ${file}`);
+    for (const spec of sf.imports) {
+      if (!checker.getSymbolAtLocation(spec) && !ts.resolveModuleName(spec.text, sf.fileName, options, ts.sys).resolvedModule) {
+        throw flowRuleFailure(FIELD_RULE, `${file} cannot resolve import "${spec.text}"`);
+      }
+    }
+    const counts = new Map();
+    walk(sf, (node) => {
+      if (!ts.isIdentifier(node)) return;
+      const users = fields.get(node.text);
+      if (!users) return;
+      const p = node.parent;
+      let symbol, source;
+      if (ts.isPropertyAccessExpression(p) && p.name === node) {
+        // The compiler says which access only writes; it has no write for `delete`.
+        if (ts.isWriteOnlyAccess(node) || ts.isDeleteExpression(ts.walkUpParenthesizedExpressions(p.parent))) return;
+        symbol = checker.getSymbolAtLocation(node);
+        source = p.expression;
+      } else if (ts.isBindingElement(p) && !p.dotDotDotToken && (p.propertyName ?? p.name) === node && ts.isObjectBindingPattern(p.parent)) {
+        const decl = p.parent.parent;
+        if (!ts.isParameter(decl) && !ts.isVariableDeclaration(decl)) return;
+        symbol = checker.getPropertyOfType(checker.getNonNullableType(checker.getTypeAtLocation(p.parent)), node.text);
+        // A `for of` binding has no initializer; what it reads is the list.
+        const loop = decl.parent?.parent;
+        source = loop && ts.isForOfStatement(loop) ? loop.expression : decl.initializer;
+      } else return;
+
+      if (symbol?.declarations?.some((d) =>
+        !source || !ts.isTypeLiteralNode(d.parent) ||
+        d.getSourceFile() !== sf || d.pos < source.pos || d.end > source.end
+      )) return;
+      const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
+      out.push(finding(FIELD_RULE, file, line, occurrenceDetail(counts, FIELD_RULE, node.text),
+        `core spells a field that only one extension family's flows name (${users.join(", ")})`));
+    });
   }
   return out;
 }
@@ -3641,7 +3774,7 @@ function collectFiles(repoRoot, dir, accept, out) {
   for (const e of readdirSync(join(repoRoot, dir), { withFileTypes: true })) {
     const rel = `${dir}/${e.name}`;
     if (e.isDirectory()) collectFiles(repoRoot, rel, accept, out);
-    else if (e.isFile() && accept(e.name)) out.push(rel);
+    else if (e.isFile() && accept(e.name, rel)) out.push(rel);
   }
 }
 
@@ -5752,11 +5885,13 @@ function stackPart(value, id = false) {
   return /^[\p{L}\p{Nd}_-]+$/u.test(value) ? value : JSON.stringify(value);
 }
 
-// Unlike the pack rules, this reading includes every directory and file name of these kinds.
+// Unlike the pack rules, this reading includes every directory and file name of these kinds,
+// except JSON in a folder of tests under docker/.
 function vendorStackDataFiles(repoRoot) {
   const files = [];
   collectFiles(repoRoot, CONFIG_JSON_DIR, (name) => name.endsWith(".json"), files);
-  collectFiles(repoRoot, YAML_DIR, (name) => YAML_NAME_RE.test(name), files);
+  collectFiles(repoRoot, YAML_DIR, (name, file) =>
+    YAML_NAME_RE.test(name) || (name.endsWith(".json") && !file.includes("/tests/")), files);
   return files.sort();
 }
 
@@ -5915,6 +6050,7 @@ export const KNOWN_RULES = new Set([
   "pack-skill-name-set-in-core",
   // cinatra#5354: shape values that one extension family's flows name.
   "pack-flow-shape-in-core",
+  "single-family-field-name-in-core",
   // cinatra#5354: the keys of core's tool tables.
   "pack-named-core-tool-table",
   "pack-identity-outside-product-roots",
@@ -6245,6 +6381,7 @@ export function scanRepository({
   providerShortNames = null,
   connectionKeyShortNames = null,
   flowShapeRule = null,
+  fieldNameRule = null,
 } = {}) {
   // `coreToolRegistrations` is passed only for a fixture tree without an authz inventory; the real run never sets it.
   const baseline = readBaseline(baselinePath);
@@ -6263,7 +6400,8 @@ export function scanRepository({
   // runs where the vendor rule runs (the real run, and a fixture tree that passes neither `ports:
   // false` nor `declaredTypeIds`); a fixture tree of this rule passes `flowShapeRule: true`.
   const shapes = (flowShapeRule ?? (ports && !declaredTypeIds)) ? loadSingleFamilyShapes(repoRoot) : new Map();
-  const findings = [];
+  // Like the shape rule, run on full scans and on fixtures that supply this rule's inputs.
+  const findings = (fieldNameRule ?? (ports && !declaredTypeIds)) ? fieldNameFindings(repoRoot) : [];
   let kindTables = 0;
   // cinatra#5354, `pack-named-core-tool-table`: the core files that hold `registerTool`, whose
   // registration loops name the tool tables.

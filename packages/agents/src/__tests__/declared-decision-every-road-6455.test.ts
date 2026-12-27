@@ -76,7 +76,7 @@ import { resumeStoppedOrchestratorAction } from "../orchestrator-actions";
 import * as resumeChecks from "../run-resume-under-claim";
 
 /** A made-up review step: two facts shown read-only, a required decision and a note. */
-function reviewSchema(): Record<string, unknown> {
+function reviewSchema() {
   return {
     type: "object",
     properties: {
@@ -128,12 +128,16 @@ beforeEach(() => {
 });
 
 describe("cinatra#6455 — a stopped decision cannot reopen", () => {
-  it("refuses a run stopped at a step that still waits for its decision, leaves it stopped and sends nothing", async () => {
-    useSteps(reviewSchema());
-    pause.gate = { inputSchema: reviewSchema(), values: { ...GIVEN, stepNumber: 2 } };
+  it.each([
+    { fields: "one optional field", schema: { type: "object", properties: { verdict: { ...reviewSchema().properties.verdict, "x-required": false } } } },
+    { fields: "one required field", schema: { type: "object", properties: { verdict: reviewSchema().properties.verdict } } },
+    { fields: "several fields", schema: reviewSchema() },
+  ])("leaves a run stopped at a decision with $fields stopped and sends nothing", async ({ schema }) => {
+    useSteps(schema);
+    pause.gate = { inputSchema: schema, values: { ...GIVEN, stepNumber: 2 } };
     const outcome = await resumeStoppedOrchestratorAction("run-1");
     expect(outcome.ok).toBe(false);
-    expect(outcome).toEqual({ ok: false, error: "no-context" });
+    expect((outcome as { error?: string }).error).toBe("This run was stopped while a step waited for a decision. Start a new run to answer it.");
     expect(sendTask).not.toHaveBeenCalled();
     expect(storeMock.resumeStoppedRun).not.toHaveBeenCalled();
   });
@@ -183,6 +187,11 @@ describe("cinatra#6455 — the one decision check every road calls reads the fac
   it("accepts a declared answer, with or without the facts sent back unchanged", async () => {
     expect(await check({ verdict: "keep", note: "fine" })).toBeNull();
     expect(await check({ ...GIVEN, verdict: "discard" })).toBeNull();
+  });
+
+  it("keeps the missing and invalid answer reasons outside a stop", async () => {
+    expect(await check({})).toBe('"verdict" has no answer');
+    expect(await check({ verdict: "other" })).toBe('"verdict" is not one of its declared answers');
   });
 
   it("refuses an answer that changes a fact shown read-only", async () => {

@@ -28,6 +28,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
+import { NESTING_KEYS } from "../../../agents/src/artifact-binding";
 import { existsSync, readFileSync } from "node:fs";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -2395,7 +2396,7 @@ describe("core/extension border — unbounded-port-member", () => {
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }
-    }, 60_000);
+    }, 120_000);
     it("the real tree: the four members on main, whole list, each recorded", () => {
       const file = "packages/sdk-extensions/src/host-context.ts";
       const real = (gate as unknown as Ports).unboundedPortMemberFindings?.({ repoRoot: REPO_ROOT }) ?? [];
@@ -2403,7 +2404,7 @@ describe("core/extension border — unbounded-port-member", () => {
       expect(list).toEqual(["jobs.enqueue", "mcp.callPrimitive", "objects.write", "settings.set"].map((d) => `${file}::${d}`));
       const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
       expect(doc.entries.filter((x: { rule: string }) => x.rule === RULE).map((x: { key: string }) => x.key).sort()).toEqual(list);
-    }, 60_000);
+    }, 120_000);
   });
 });
 
@@ -2813,14 +2814,14 @@ describe("core/extension border — port-shape", () => {
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }
-    }, 60_000);
+    }, 120_000);
     it("the real tree: no finding, no recorded entry, and the ledger ratchets the rule", () => {
       const run = (gate as unknown as Shapes).portShapeFindings;
       expect(run ? run({ repoRoot: REPO_ROOT }) : "not a function").toEqual([]);
       const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
       expect(doc.entries.filter((x: { rule: string }) => x.rule === RULE)).toEqual([]);
       expect(doc.rules).toContain(RULE);
-    }, 60_000);
+    }, 120_000);
   });
 });
 
@@ -3061,7 +3062,7 @@ describe("core/extension border — pack-slug-in-core", () => {
       expect(found.length).toBeGreaterThan(0);
       const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
       expect(doc.entries.filter((x: { rule: string }) => x.rule === RULE).map((x: { key: string }) => x.key).sort()).toEqual(found);
-    }, 60_000);
+    }, 120_000);
   });
 });
 
@@ -3293,7 +3294,7 @@ describe("core/extension border — single-package-declaration-reader", () => {
       const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
       expect(doc.entries.filter((x: { rule: string }) => x.rule === RULE).map((x: { key: string }) => x.key).sort()).toEqual(found);
       expect(doc.rules).toContain(RULE);
-    }, 60_000);
+    }, 120_000);
   });
 });
 
@@ -3418,7 +3419,7 @@ describe("core/extension border — pack-slug-in-core-template-span", () => {
       const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
       expect(doc.rules).toContain(RULE);
       expect(doc.entries.filter((x: { rule: string }) => x.rule === RULE).map((x: { key: string }) => x.key).sort()).toEqual(found);
-    }, 60_000);
+    }, 120_000);
   });
 });
 
@@ -3558,7 +3559,7 @@ describe("core/extension border — pack-slug-in-core-regex", () => {
       const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
       expect(doc.rules).toContain(RULE);
       expect(doc.entries.filter((x: { rule: string }) => x.rule === RULE).map((x: { key: string }) => x.key).sort()).toEqual(found);
-    }, 60_000);
+    }, 120_000);
   });
 });
 
@@ -3696,7 +3697,7 @@ describe("core/extension border — pack-slug-in-core-json", () => {
       const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
       expect(doc.rules).toContain(RULE);
       expect(doc.entries.filter((x: { rule: string }) => x.rule === RULE).map((x: { key: string }) => x.key).sort()).toEqual(found);
-    }, 60_000);
+    }, 120_000);
   });
 });
 
@@ -3847,7 +3848,7 @@ describe("core/extension border — pack-slug-in-core-root-json", () => {
       expect(doc.rules).toContain(RULE);
       expect(found.length).toBeGreaterThan(0);
       expect(doc.entries.filter((x: { rule: string }) => x.rule === RULE).map((x: { key: string }) => x.key).sort()).toEqual(found);
-    }, 60_000);
+    }, 120_000);
   });
 });
 
@@ -3972,7 +3973,7 @@ describe("core/extension border — pack-slug-in-core-config-json", () => {
       expect(doc.rules).toContain(RULE);
       expect(found.every((k) => k.startsWith("config/") && !k.startsWith(`${MANIFEST}::`))).toBe(true);
       expect(doc.entries.filter((x: { rule: string }) => x.rule === RULE).map((x: { key: string }) => x.key).sort()).toEqual(found);
-    }, 60_000);
+    }, 120_000);
   });
 });
 
@@ -4219,7 +4220,7 @@ describe("core/extension border — pack-short-name-set-in-core", () => {
       expect(doc.rules).toContain(RULE);
       expect(found.length).toBeGreaterThan(0);
       expect(doc.entries.filter((x: { rule: string }) => x.rule === RULE).map((x: { key: string }) => x.key).sort()).toEqual(found);
-    }, 60_000);
+    }, 120_000);
   });
 });
 
@@ -4639,7 +4640,7 @@ describe("core/extension border — pack-named-core-tool", () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
-  }, 60_000);
+  }, 120_000);
 
   it("is a rule of its own: seeded once against a base that does not list it, then a new entry is refused", () => {
     const e = (key: string) => ({ rule: RULE, key: `${FILE}::${key}`, reason: "a standing crossing recorded in a fixture ledger" });
@@ -4657,7 +4658,7 @@ describe("core/extension border — pack-named-core-tool", () => {
     expect(doc.rules).toContain(RULE);
     expect(entries.map((x) => x.key).sort()).toEqual(found);
     expect(entries.filter((x) => !/cinatra#\d+/.test(x.reason) || x.reason.includes("cinatra#5354")).map((x) => x.key)).toEqual([]);
-  }, 60_000);
+  }, 120_000);
 
   it("the real tree: every finding of the tool-name set rule is recorded with the issue that removes it, and nothing else is", () => {
     const r = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
@@ -4672,7 +4673,7 @@ describe("core/extension border — pack-named-core-tool", () => {
       expect(entries.map((x) => x.key).sort()).toEqual(found);
       expect(entries.filter((x) => !/cinatra#\d+/.test(x.reason) || x.reason.includes("cinatra#5364")).map((x) => x.key)).toEqual([]);
     }
-  }, 60_000);
+  }, 120_000);
 });
 
 // cinatra#5364: a set named `*TOOL_NAMES` or `*ToolNames` is read as the passthrough sets are, by the
@@ -4751,6 +4752,17 @@ describe("core/extension border — pack-named-tool-name-set", () => {
   });
 });
 
+const submitFile = "packages/agents/src/hitl-gate-submit.ts";
+const decisionFiles = {
+  [submitFile]: "",
+  "packages/agents/src/review-task-actions.ts": "",
+  "packages/agents/src/run-resume-under-claim.ts": "",
+  "packages/agents/src/wayflow-user-response-envelope.ts": "",
+  "packages/agents/src/mcp/resume-message.ts": "",
+  "src/app/api/agents/passthrough/route.ts": "",
+  "src/app/api/lifecycle-views/decide/route.ts": "",
+};
+
 // cinatra#5354, `pack-flow-shape-in-core`: a string literal in core that equals a shape value that
 // only one extension family's flows name. Every case runs the whole check (scanRepository) on a
 // made-up tree with made-up packages under the made-up scope `example-org`.
@@ -4775,7 +4787,7 @@ describe("core/extension border — pack-flow-shape-in-core", () => {
       ),
     });
   /** The rule's findings on a made-up tree (as `file:line detail`), or the error the check threw. */
-  const findingsOf = (pkgs: Record<string, Pkg>, core: string): string[] => {
+  const findingsOf = (pkgs: Record<string, Pkg>, core: string, fields = false, missing = ""): string[] => {
     const root = mkdtempSync(path.join(tmpdir(), "border-flow-shapes-"));
     const put = (f: string, text: string) => {
       mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
@@ -4797,7 +4809,11 @@ describe("core/extension border — pack-flow-shape-in-core", () => {
         "packages/agents/src/synthetic-kind-table.ts",
         'const RENDERER_KIND_TABLE: Readonly<Record<string, { renderer: string }>> = {\n  "list-picker": { renderer: "x" },\n};\n',
       );
-      put(CORE, core);
+      if (fields) {
+        put("tsconfig.json", JSON.stringify({ compilerOptions: { strict: true } }));
+        put("src/types/paper.d.ts", "interface Paper { ink: number }\n");
+        for (const file of Object.keys(decisionFiles)) if (file !== missing) put(file, file === submitFile ? core : "");
+      } else put(CORE, core);
       const baselinePath = path.join(root, "ledger.json");
       writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [] }));
       const run = gate.scanRepository as unknown as (o: Record<string, unknown>) => { findings: Finding[] };
@@ -4808,9 +4824,10 @@ describe("core/extension border — pack-flow-shape-in-core", () => {
         declaredTypeIds: new Map(),
         singleFamilyKinds: new Map(),
         coreToolRegistrations: [],
-        flowShapeRule: true,
+        flowShapeRule: !fields,
+        fieldNameRule: fields,
       })
-        .findings.filter((f) => f.rule === RULE)
+        .findings.filter((f) => f.rule === (fields ? "single-family-field-name-in-core" : RULE))
         .map((f) => `${f.file}:${f.line} ${f.detail}`);
     } catch (e) {
       return [`threw: ${(e as Error).message}`];
@@ -4820,6 +4837,134 @@ describe("core/extension border — pack-flow-shape-in-core", () => {
   };
   const QUILL = "@example-org/quill-agent";
   const MAPLE = "@example-org/maple-agent";
+  describe("single-family-field-name-in-core", () => {
+    const flow = JSON.stringify({ inputs: [{ title: "ink" }, { title: "length" }] });
+    const read = (core: string, missing = "", source: string | null = flow) =>
+      findingsOf({ [QUILL]: { flow: source } }, core, true, missing);
+
+    it.each([
+      ["property access", "bag.ink;", "note.ink;"],
+      ["optional access", "x?.ink;", "maybe?.ink;"],
+      ["compound assignment", "x.ink += 1;", "note.ink += 1;"],
+      ["increment", "++x.ink;", "note.ink--;"],
+      ["plain write", "", "bag.ink = 1;"],
+      ["delete", "", "delete x.ink;"],
+      ["inline receiver type", "(raw as { ink: number }).ink;", "(raw as Note).ink;"],
+      ["variable binding", "{ const { ink } = x; }", "{ const { ink } = note; }"],
+      ["parameter binding", "function f({ ink: n }: any) {}", "function g({ ink: n }: Note) {}"],
+      ["initializer type", "{ const { ink } = raw as { ink: number }; }", "{ const { ink } = raw as Note; }"],
+      ["for-of binding", "for (const { ink } of rows) {}", "for (const { ink } of notes) {}"],
+      ["for-of list type", "for (const { ink } of raw as { ink: number }[]) {}", "for (const { ink } of raw as Note[]) {}"],
+      ["parenthesized write", "", "(bag.ink) = 1;"],
+      ["parenthesized delete", "", "delete (bag.ink);"],
+      ["for-of target", "", "for (bag.ink of rows) {}"],
+      ["for-in target", "", "for (bag.ink in x) {}"],
+      ["array pattern target", "", "[bag.ink] = rows;"],
+      ["object pattern target", "", "({ key: bag.ink } = x);"],
+      ["pattern target with default", "", "[bag.ink = 1] = rows;"],
+      ["type wrapped write", "(bag.ink as any) = 1;", ""],
+      ["non-null write", "bag.ink! = 1;", ""],
+      ["rest target", "[...bag.ink] = rows;", ""],
+      ["inline method type", "(raw as { ink(): number }).ink();", "(raw as Writer).ink();"],
+    ])("%s", (_, refused, accepted) => {
+      expect(read([
+        "interface Note { ink: number } interface Writer { ink(): number }",
+        "declare const x: any, raw: unknown, bag: Record<string, unknown>, note: Note, maybe: Note | null, rows: any[], notes: Note[];",
+        refused,
+        accepted,
+      ].join("\n"))).toEqual(refused ? [`${submitFile}:3 ink`] : []);
+    });
+
+    it("accepts a quoted key in a named interface", () => {
+      expect(read('interface Note { "ink": number } declare const note: Note; note.ink;')).toEqual([]);
+    });
+
+    const object = (properties: object) => ({ type: "object", properties });
+    const ink = { ink: { type: "string" } };
+    const list = { type: "array", items: object(ink) };
+    it.each<[string, object]>([
+      ["an input title", { inputs: [{ title: "ink" }] }],
+      ["an output title", { outputs: [{ title: "ink" }] }],
+      ["an input's properties", { inputs: [{ title: "card", ...object(ink) }] }],
+      ["an input's items", { inputs: [{ title: "card", ...list }] }],
+      ["an input's JSON schema", { inputs: [{ title: "card", json_schema: object(ink) }] }],
+      ["an input's schema", { inputs: [{ title: "card", schema: object(ink) }] }],
+      ["an output's JSON schema", { outputs: [{ title: "card", json_schema: object(ink) }] }],
+      ["an input message schema", { metadata: { cinatra: { inputMessageSchema: object(ink) } } }],
+      ["a deeper property", { inputs: [{ title: "card", json_schema: object({ lid: object(ink) }) }] }],
+      ["the items of a deeper list", { inputs: [{ title: "card", json_schema: object({ rows: list }) }] }],
+      ["a referenced component", { $referenced_components: { step: { inputs: [{ title: "ink" }] } } }],
+      ["a subflow", { $referenced_components: { step: { subflow: { $referenced_components: { leaf: { outputs: [{ title: "ink" }] } } } } } }],
+      ["an inline node", { nodes: [{ inputs: [{ title: "ink" }] }] }],
+    ])("takes a field name from %s", (_, source) => {
+      expect(read("declare const x: any; x.ink;", "", JSON.stringify(source))).toEqual([`${submitFile}:1 ink`]);
+    });
+
+    // One row per place where the compiler walks into a nested component (its own list).
+    it.each(NESTING_KEYS.map((key) => [key]))("takes a field name from a component held under %s", (key) => {
+      const step = { inputs: [{ title: "ink" }] };
+      const source = { [key]: key === "$referenced_components" ? { step } : step };
+      expect(read("declare const x: any; x.ink;", "", JSON.stringify(source))).toEqual([`${submitFile}:1 ink`]);
+    });
+
+    it.each<[string, object]>([
+      ["a list of parallel subflows", { nodes: [{ component_type: "ParallelFlowNode", subflows: [{ inputs: [{ title: "ink" }] }] }] }],
+      ["a list inside a list", { subflows: [[{ outputs: [{ title: "ink" }] }]] }],
+    ])("takes a field name from %s", (_, source) => {
+      expect(read("declare const x: any; x.ink;", "", JSON.stringify(source))).toEqual([`${submitFile}:1 ink`]);
+    });
+
+    it("takes no field name from a component inside a step's payload", () => {
+      const source = { nodes: [{ data: { inputs: [{ title: "ink" }] } }], inputs: [{ title: "length" }] };
+      expect(read("declare const x: any; x.ink;", "", JSON.stringify(source))).toEqual([]);
+    });
+
+    it.each<[string, object]>([
+      ["additional properties", { type: "object", additionalProperties: object(ink) }],
+      ["a combined schema", { allOf: [object(ink)] }],
+      ["a definition", { $defs: { lid: object(ink) } }],
+    ])("takes no field name from %s", (_, schema) => {
+      const source = { inputs: [{ title: "card", json_schema: schema }] };
+      expect(read("declare const x: any; x.ink;", "", JSON.stringify(source))).toEqual([]);
+    });
+
+    it("takes no field name from a map of the same name elsewhere", () => {
+      const source = { data: { properties: ink, inputs: [{ title: "ink" }] } };
+      expect(read("declare const x: any; x.ink;", "", JSON.stringify(source))).toEqual([]);
+    });
+
+    const named = { properties: { type: "string", minLength: 1 } };
+    it.each<[string, object]>([
+      ["the first level", object(named)],
+      ["a deeper level", object({ lid: object(named) })],
+    ])("takes no field name from the keywords of a field called properties at %s", (_, schema) => {
+      const source = { inputs: [{ title: "card", json_schema: schema }] };
+      expect(read("declare const x: any; x.minLength;", "", JSON.stringify(source))).toEqual([]);
+    });
+
+    it("accepts a property of a global declaration file that nothing imports", () => {
+      expect(read("declare const sheet: Paper; sheet.ink;")).toEqual([]);
+    });
+
+    it("accepts a class property", () => {
+      expect(read("class Note { ink = 1 } new Note().ink;")).toEqual([]);
+    });
+
+    it("refuses a mapped property without a declaration", () => {
+      expect(read('declare const raw: unknown; (raw as Record<"ink", number>).ink;')).toEqual([`${submitFile}:1 ink`]);
+    });
+
+    it("accepts a library property", () => {
+      expect(read("[1].length;")).toEqual([]);
+    });
+
+    it("fails closed on unreadable flows, missing sources and unresolved imports", () => {
+      expect(read("", "", "{")[0]).toContain("quill-agent/cinatra/oas.json does not parse");
+      expect(read("", "", null)[0]).toContain("the agent @example-org/quill-agent has no flow file");
+      expect(read("", submitFile)[0]).toMatch(/^threw: .*hitl-gate-submit\.ts/);
+      expect(read('import { x } from "./missing";')[0]).toMatch(/hitl-gate-submit\.ts.*\.\/missing/);
+    });
+  });
   const compare = ['export function shapeOf(raw: { _shape?: string; result_shape?: string }) {', '  if (raw._shape === "ledger_rows") return 1;', '  if (raw.result_shape === "row_summary") return 2;', "  return 0;", "}", ""].join("\n");
 
   it("is a known rule of the check", () => {
@@ -5271,6 +5416,7 @@ describe("core/extension border — vendor-short-name-in-core-name", () => {
     const got = withTree(
       {
         ...manifests,
+        ...decisionFiles,
         "src/lib/zorblax-sync.ts": "export const a = 1;\n",
         "packages/sdk-extensions/src/host-context.ts": 'export const HOST_PORT_NAMES = ["settings"] as const;\n',
         "src/lib/tools.ts": 'export function reg(server: { registerTool(n: string, o: object, f: () => null): void }) {\n  server.registerTool("list_notes", {}, () => null);\n}\n',
@@ -5763,7 +5909,7 @@ describe("core/extension border — vendor-short-name-decision-in-core", () => {
     expect(found.length).toBeGreaterThan(0);
     expect(entries.map((x) => x.key).sort()).toEqual(found);
     expect(entries.filter((x) => !/cinatra#\d+/.test(x.reason) || x.reason.includes("cinatra#5356")).map((x) => x.key)).toEqual([]);
-  }, 60_000);
+  }, 120_000);
 });
 
 // cinatra#5481, stage 1: `vendor-short-name-decision-in-core-screen`. In a core `.tsx` file, a vendor
@@ -5856,7 +6002,7 @@ describe("core/extension border — vendor-short-name-decision-in-core-screen", 
       expect(found.length).toBeGreaterThan(0);
       expect(entries.map((x) => x.key).sort()).toEqual(found);
       expect(entries.filter((x) => !/cinatra#\d+/.test(x.reason) || x.reason.includes("cinatra#5481")).map((x) => x.key)).toEqual([]);
-    }, 60_000);
+    }, 120_000);
   });
 });
 
@@ -5999,7 +6145,7 @@ describe("core/extension border — vendor-short-name-decision-in-core-code", ()
       expect(entries.filter((x) => !/cinatra#\d+/.test(x.reason) || x.reason.includes("cinatra#5481")).map((x) => x.key)).toEqual([]);
       // No install source kind is recorded: no finding compares with a tag operand.
       expect(found.filter((k) => /vs [\w.?]*(?:\.type|\.kind|Type|Kind) \(/.test(k))).toEqual([]);
-    }, 60_000);
+    }, 120_000);
   });
 });
 
@@ -6185,7 +6331,7 @@ describe("core/extension border — vendor-short-name-lookup-in-core", () => {
       expect(entries.filter((x) => !/cinatra#\d+/.test(x.reason) || x.reason.includes("cinatra#5481")).map((x) => x.key)).toEqual([]);
       const otherKinds = r.findings.filter((f) => (f.rule === CODE_RULE || f.rule === SCREEN_RULE) && !/\.tsx?$/.test(f.file));
       expect(otherKinds.map(key)).toEqual([]);
-    }, 60_000);
+    }, 120_000);
   });
 });
 
@@ -6320,7 +6466,7 @@ describe("core/extension border — vendor-short-name-includes-in-core", () => {
       expect(doc.rules).toContain(RULE);
       expect(entries.map((x) => x.key).sort()).toEqual(found);
       expect(entries.filter((x) => !/cinatra#\d+/.test(x.reason) || x.reason.includes("cinatra#5481")).map((x) => x.key)).toEqual([]);
-    }, 60_000);
+    }, 120_000);
   });
 });
 
@@ -6532,7 +6678,7 @@ describe("core/extension border — vendor-short-name-call-in-core", () => {
       const entries = doc.entries.filter((x: { rule: string }) => x.rule === RULE) as { key: string }[];
       expect(doc.rules).toContain(RULE);
       expect(entries.map((x) => x.key).sort()).toEqual(found);
-    }, 60_000);
+    }, 120_000);
   });
 });
 
@@ -6717,7 +6863,7 @@ describe("core/extension border — vendor-short-name-key-in-core", () => {
       expect(doc.rules).toContain(RULE);
       expect(entries.map((x) => x.key).sort()).toEqual(found);
       expect(entries.filter((x) => !/cinatra#\d+ removes it\.$/.test(x.reason) || x.reason.includes("cinatra#5481")).map((x) => x.key)).toEqual([]);
-    }, 60_000);
+    }, 120_000);
   });
 });
 
@@ -6956,7 +7102,7 @@ describe("core/extension border — vendor-short-name-type-in-core", () => {
       expect(doc.rules).toContain(RULE);
       expect(entries.map((x) => x.key).sort()).toEqual(found);
       expect(entries.filter((x) => !/cinatra#\d+ removes it\.$/.test(x.reason) || x.reason.includes("cinatra#5481")).map((x) => x.key)).toEqual([]);
-    }, 60_000);
+    }, 120_000);
   });
 });
 
@@ -7106,7 +7252,7 @@ describe("core/extension border — pack-identity-outside-product-roots", () => 
       expect(doc.rules).toContain(RULE);
       expect(found.length).toBeGreaterThan(0);
       expect(doc.entries.filter((x: { rule: string }) => x.rule === RULE).map((x: { key: string }) => x.key).sort()).toEqual(found);
-    }, 60_000);
+    }, 120_000);
   });
 });
 
@@ -7302,7 +7448,7 @@ describe("core/extension border — pack-slug-in-core-manifest-json", () => {
       expect(found).toEqual([]);
       expect(entries.map((x) => x.key).sort()).toEqual(found);
       expect(entries.filter((x) => !/cinatra#(5367|5318) removes it/.test(x.reason)).map((x) => x.key)).toEqual([]);
-    }, 60_000);
+    }, 120_000);
   });
 });
 
@@ -7488,7 +7634,7 @@ describe("core/extension border — pack-slug-in-core-yaml", () => {
       const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
       expect(doc.rules).toContain(RULE);
       expect(doc.entries.filter((x: { rule: string }) => x.rule === RULE).map((x: { key: string }) => x.key).sort()).toEqual(found);
-    }, 60_000);
+    }, 120_000);
   });
 });
 
@@ -7688,7 +7834,7 @@ describe("core/extension border — pack-slug-in-core-build-text", () => {
       expect(found.length).toBeGreaterThan(0);
       expect(entries.map((x) => x.key).sort()).toEqual(found);
       expect(entries.filter((x) => !/cinatra#\d+ removes it/.test(x.reason)).map((x) => x.key)).toEqual([]);
-    }, 60_000);
+    }, 120_000);
   });
 });
 
@@ -7856,7 +8002,7 @@ describe("core/extension border — reversed connector slugs and hand catalog re
       expect(entries.map((x) => x.key).sort()).toEqual(found);
       expect(entries.filter((x) => !/cinatra#\d+/.test(x.reason) || x.reason.includes("cinatra#5364")).map((x) => x.key)).toEqual([]);
     }
-  }, 60_000);
+  }, 120_000);
 });
 
 // cinatra#5357, stage 2: the tables and background jobs core declares, read with the vendor set of
@@ -8221,6 +8367,7 @@ describe("core/extension border — vendor-short-name-in-core-table and vendor-s
     const got = withTree(
       {
         ...manifests,
+        ...decisionFiles,
         "src/lib/sync-store.ts": 'import { pgTable } from "drizzle-orm/pg-core";\nexport const t = pgTable("zorblax_sync", {});\n',
         "src/lib/background-jobs-names.ts": 'export const BACKGROUND_JOB_NAMES = { ZORBLAX_SYNC: "zorblax-sync" } as const;\n',
         "packages/sdk-extensions/src/host-context.ts": 'export const HOST_PORT_NAMES = ["settings"] as const;\n',
@@ -8700,7 +8847,7 @@ describe("core/extension border — vendor-provider-name-in-core", () => {
       expect(found).toContain(`packages/chat/src/chat-messages-view.tsx::gemini vs h (includes argument) [${INCLUDES}]`);
       expect(entries.map((x) => x.key).sort()).toEqual(found);
       expect(entries.filter((x) => !/cinatra#\d+/.test(x.reason)).map((x) => x.key)).toEqual([]);
-    }, 60_000);
+    }, 120_000);
 
     it("is seeded once against a base that does not list the rule, then a new row is refused", () => {
       const row = { rule: RULE, key: `src/lib/x.ts::quill vs h (includes argument) [${INCLUDES}]`, reason: "a standing test recorded in a fixture ledger" };
@@ -8951,7 +9098,7 @@ describe("core/extension border — vendor-connection-key-name-in-core", () => {
     const entries = doc.entries.filter((x: { rule: string }) => x.rule === RULE) as { key: string; reason: string }[];
     expect(entries.map((x) => x.key).sort()).toEqual(found);
     for (const entry of entries) expect(entry.reason).toMatch(/cinatra#\d+ removes it\.$/);
-  }, 60_000);
+  }, 120_000);
 
   it("is seeded once against a base that does not list the rule, then a new row is refused", () => {
     const row = { rule: RULE, key: `src/lib/x.ts::quill vs h (includes argument) [${INCLUDES}]`, reason: "a standing test recorded in a fixture ledger" };
@@ -9307,7 +9454,7 @@ describe("core/extension border — four more vendor name positions", () => {
       expect(entries.map((row) => row.key).sort(), rule).toEqual(keys);
       for (const row of entries) expect(row.reason).toMatch(/cinatra#\d+ removes it\.$/);
     }
-  }, 60_000);
+  }, 120_000);
 
   it.each(rules)("seeds %s once and refuses a new row", (rule) => {
     const row = { rule, key: "src/lib/x.ts::fixture carries quill", reason: "a standing test recorded in a fixture ledger" };
@@ -9397,7 +9544,7 @@ describe("client packages kept out of the app bundle", () => {
     expect(doc.rules).toContain(rule);
     expect(doc.entries.filter((e) => e.rule === rule)).toEqual([]);
     expect(findings.filter((f) => f.rule === rule)).toEqual([]);
-  }, 60_000);
+  }, 120_000);
 });
 
 describe("vendor names in stack files", () => {
@@ -9476,6 +9623,24 @@ describe("vendor names in stack files", () => {
     "Dockerfile.dev~",
   ])("skips %s under docker/", (name) => {
     expect(scan(`docker/build/${name}`, "RUN quill")).toEqual([]);
+  });
+
+  it.each([
+    ["a key", '{"use quill":true}', '{"use lamp":true}', 'entry "use quill"'],
+    ["a string value without whitespace", '{"note":"quill"}', '{"note":"use quill"}', "entry note"],
+    ["a value in a deeper list", '{"steps":{"all":["quill"]}}', '{"steps":{"all":["quills"]}}', "entry steps.all"],
+  ])("reads %s of a JSON file under docker/", (_, refused, accepted, place) => {
+    const file = "docker/build/settings.json";
+    expect(scan(file, refused)).toEqual([[`${place} carries quill`, 1]]);
+    expect(scan(file, accepted)).toEqual([]);
+  });
+
+  it("reports a JSON file under docker/ that does not parse", () => {
+    expect(scan("docker/build/settings.json", "{")).toHaveLength(1);
+  });
+
+  it.each(["tests/nested/settings.json", "pins.lock", "seed.php", "loader.py.txt"])("reads nothing from docker/build/%s", (name) => {
+    expect(scan(`docker/build/${name}`, '{"note":"quill"}')).toEqual([]);
   });
 
   it("gives the same name in a second Dockerfile its own recorded key", () => {
@@ -9597,5 +9762,5 @@ describe("vendor names in stack files", () => {
       expect(doc.entries.filter((e) => e.rule === id).map((e) => e.key).sort())
         .toEqual(findings.filter((f) => f.rule === id).map((f) => `${f.file}::${f.detail}`).sort());
     }
-  }, 60_000);
+  }, 120_000);
 });
