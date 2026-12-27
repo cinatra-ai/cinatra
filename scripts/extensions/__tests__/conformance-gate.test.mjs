@@ -1525,6 +1525,22 @@ describe("conformance-gate — the declared connection fields of a connector (ci
     }
   });
 
+  for (const outsideSystem of [
+    "probe", 7, false, null, [], {}, { name: 7 }, { name: "" }, { name: " \t" },
+    { name: "probe", ordinaryWord: "false" }, { name: "probe", ordinaryWord: null },
+    { name: "probe", extra: true },
+  ]) {
+    it(`refuses cinatra.outsideSystem ${JSON.stringify(outsideSystem)} with the shared sentence`, () => {
+      const pkgDir = writeFixture(connectorDeclaring({ outsideSystem }));
+      const result = runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT });
+      expect(result.conform).toBe(false);
+      expect(connectionFieldDetails(result)).toEqual([
+        `cinatra.outsideSystem must be {"name": a non-empty string, "ordinaryWord": true or false}, the second optional, such as {"name":"examplecrm"}; it is ${JSON.stringify(outsideSystem)}.`,
+      ]);
+      rmSync(pkgDir, { recursive: true, force: true });
+    });
+  }
+
   it("flags a wrong value of the other declared fields too", () => {
     const pkgDir = writeFixture(connectorDeclaring({ mcpPrimitivePrefixes: "probe_" }));
     const result = runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT });

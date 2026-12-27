@@ -67,7 +67,7 @@ const CARD_REF = "sched-run-ref-3044";
  *  reference each time it is minted -- and a run that re-enters its moment
  *  mints one. Two references, one schedule, one reading. */
 const REMINTED_CARD_REF = "sched-run-ref-3044-reminted";
-const PACKAGE = "@cinatra-ai/blog-draft-writer-agent";
+const PACKAGE = "@example/draft-writer-agent";
 
 // The transcript's other two run-addressed cards answer "nothing to draw", so
 // this file measures the schedule moment alone.

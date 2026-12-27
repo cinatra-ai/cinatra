@@ -17,6 +17,10 @@ privileged host capability through the injected `ctx` ports — never via a
   `capabilities`, and `telemetry`.
 - **Manifest + dependency contracts** — the `cinatra.*` package-manifest shape,
   the dependency-graph types, and the package-export contract.
+  Connectors can declare `cinatra.connectionKeys` and `cinatra.outsideSystem`.
+  The latter takes a non-blank `name` and an optional boolean `ordinaryWord`
+  (default `false`) indicating whether the name is also an ordinary word.
+  The host checks and records the declaration as written.
 - **Loader / registry types** — the shared activation driver and ABI-range check.
 
 ## ABI version
@@ -155,6 +159,7 @@ The ABI is semantic-versioned independently of the npm package version (see
   not known), the unit the service bills for and the quantity. The host stores
   the cost as given under the package name of the emitting extension; it drops
   a malformed event and counts it in its log (cinatra#5066).
+- **`2.18.0`** — added the optional connector manifest field `cinatra.outsideSystem` (cinatra#7560).
 - **`2.19.0`** — the `provider` field of `cinatra.llmProvider` accepts any id
   that matches `LLM_PROVIDER_ID_PATTERN`. On activation the host records a new
   provider's declaration and models. It does not yet offer or call that provider
