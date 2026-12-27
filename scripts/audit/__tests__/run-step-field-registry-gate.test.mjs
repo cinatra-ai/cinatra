@@ -1445,7 +1445,6 @@ function floorsAt(m, text, file = FLOOR_MODULE, moduleText = `export ${FLOOR_CON
   return scan.floors.findings.map((f) => f.replace(`${item}: `, ""));
 }
 
-// red-first-expect: two sends: the surface is drawn
 describe("the rule floor: a mount of the surface renderer is written in the one form", () => {
   const DISABLED = "disabled={p.busy}";
   const CONTINUE = "<HitlContinueControl held={held} onPress={press} />";
