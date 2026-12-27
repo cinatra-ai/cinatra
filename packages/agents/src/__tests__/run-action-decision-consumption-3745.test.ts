@@ -985,6 +985,49 @@ describe("the values a bound outward call takes from the released decision (cina
     h.revisionWhere = [];
   });
 
+  describe("a binding without an item", () => {
+    const rows = ROWS.slice(0, 2);
+    const fromRow = { heading: { input: "title" }, targets: { input: "people", field: "address" } };
+    const call = readInput({ subject: null, fromRow });
+
+    it("reads the drawn text and every address in order, then uses the whole decision once", async () => {
+      const people = Array.from({ length: 50 }, (_, i) => ({ address: `person-${50 - i}@example.test` }));
+      h.tables.set(agentRunPublishDecisions, [row({ title: 42, people }, rows)]);
+      expect(await readBound(call)).toEqual({ heading: "42", targets: people.map((p) => p.address) });
+      expect(consumptions()).toHaveLength(0);
+      const use = input({ proof: boundProof(), action: { ...action, toolName: BOUND_TOOL },
+        publishDecisionId: "decision-1", subject: null });
+      expect((await consume(use)).consumptionKey).toBe("publish_decision:decision-1");
+      await expect(consume(use)).rejects.toMatchObject({ code: "action_person_decision_already_consumed" });
+      expect(consumptions()).toHaveLength(1);
+    });
+
+    it("refuses the whole column for an empty list, a 51st record or one invalid cell", async () => {
+      const first = { address: "first@example.test" };
+      for (const people of [[], Array(51).fill(first), [first, null]]) {
+        h.tables.set(agentRunPublishDecisions, [row({ title: "Send", people }, rows)]);
+        expect(await refusal(call)).toBe("action_bound_list_mismatch");
+      }
+      for (const address of [undefined, "  ", 42, false, {}]) {
+        h.tables.set(agentRunPublishDecisions, [row({ title: "Send", people: [first, { address }] }, rows)]);
+        expect(await refusal(call)).toBe(typeof address === "string" || address === undefined
+          ? "action_bound_source_missing" : "action_bound_value_not_text");
+      }
+    });
+
+    it("refuses an undeclared column, an absent or duplicate row and undrawable text", async () => {
+      h.tables.set(agentRunPublishDecisions, [row(SURFACED, rows)]);
+      expect(await refusal(readInput({ subject: null, fromRow: { hidden: { input: "people", field: "item" } } })))
+        .toBe("action_bound_source_not_drawn");
+      h.tables.set(agentRunPublishDecisions, [row(SURFACED, rows.slice(1))]);
+      expect(await refusal(call)).toBe("action_bound_source_missing");
+      h.tables.set(agentRunPublishDecisions, [row(SURFACED, [...rows, rows[0]])]);
+      expect(await refusal(call)).toBe("action_bound_source_ambiguous");
+      h.tables.set(agentRunPublishDecisions, [row({ ...SURFACED, title: {} }, rows)]);
+      expect(await refusal(call)).toBe("action_bound_value_not_text");
+    });
+  });
+
   const belongsTo = { input: "reference" };
 
   // red-first-expect: expected undefined to be 'ref-2'

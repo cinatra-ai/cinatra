@@ -72,9 +72,10 @@ const runFrame = (over: Partial<Record<string, unknown>> = {}): McpRequestContex
 
 type ToolResult = { content?: Array<{ type?: string; text?: string }>; isError?: boolean };
 
-/** One runtime server with the made-up bound tool and the made-up subject-only tool (host built-ins). The server is
- *  loaded here, inside the case, so the preparation cases of this file run where its SDK is not installed. */
-async function buildServer(options: { failBound?: true } = {}) {
+const CARD_BIND = { fromRow: { heading: { input: "title" }, targets: { input: "people", field: "address" } } };
+
+/** Load the runtime server inside the case so preparation tests also run without its SDK. */
+async function buildServer(options: { failBound?: true; withoutItem?: true } = {}) {
   const { createMcpRuntimeServer } = await import("../../../packages/mcp-server/src/runtime-server");
   const received: Array<{ name: string; args: unknown }> = [];
   const runtime = await createMcpRuntimeServer({
@@ -82,7 +83,8 @@ async function buildServer(options: { failBound?: true } = {}) {
     version: "0.0.0",
     registerCapabilities: (toolServer) => {
       const register = toolServer.registerTool as unknown as (n: string, c: unknown, h: (...a: unknown[]) => unknown) => unknown;
-      for (const [name, outward] of [[BOUND, { subject: SUBJECT, bind: BIND }], [UNBOUND, { subject: SUBJECT }]] as const) {
+      const declaration = options.withoutItem ? { bind: CARD_BIND } : { subject: SUBJECT, bind: BIND };
+      for (const [name, outward] of [[BOUND, declaration], [UNBOUND, { subject: SUBJECT }]] as const) {
         register(name, { title: name, description: name, outward }, async (args: unknown) => {
           received.push({ name, args });
           if (options.failBound && name === BOUND) throw new Error("the provider refused the send");
@@ -131,7 +133,7 @@ describe("a bound outward run call gets its arguments from the released decision
     store.used = new Set<string>();
     store.consume.mockReset().mockImplementation(async (input: { proof: { stepId: string }; action: unknown;
       subject?: { artifactId: string; representationRevisionId: string } | null; perItem?: boolean }) => {
-      if (input.subject?.artifactId !== "item-2" || input.subject.representationRevisionId !== "rev-2") {
+      if (input.subject !== null && (input.subject?.artifactId !== "item-2" || input.subject.representationRevisionId !== "rev-2")) {
         throw new store.RunStepToolPolicyRefusal("action_subject_not_released");
       }
       const key = input.perItem === true ? `publish_decision:decision-1/item/["item-2","rev-2"]` : "publish_decision:decision-1";
@@ -153,6 +155,36 @@ describe("a bound outward run call gets its arguments from the released decision
 
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it("fills an empty call from the card and refuses a second use of its release", async () => {
+    const server = await buildServer({ withoutItem: true });
+    const values = { heading: "Send", targets: ["second@example.test", "first@example.test"] };
+    store.readBound.mockResolvedValue(values);
+    expect((await server.call(BOUND, runFrame(), {})).isError).toBeFalsy();
+    expect(store.readBound).toHaveBeenCalledWith(expect.objectContaining({
+      publishDecisionId: "decision-1", subject: null, fromRow: CARD_BIND.fromRow,
+    }));
+    expect(texts.read).not.toHaveBeenCalled();
+    expect(store.consume.mock.calls[0]![0]).toMatchObject({ subject: null, publishDecisionId: "decision-1" });
+    expect(store.consume.mock.calls[0]![0].perItem).toBeUndefined();
+    const repeat = await server.call(BOUND, runFrame(), {});
+    expect(repeat.content?.[0]?.text).toContain(`${REASON}:action_person_decision_already_consumed`);
+    expect(server.received).toEqual([{ name: BOUND, args: values }]);
+  });
+
+  it("refuses caller values before reading or using the decision for a call without an item", async () => {
+    const server = await buildServer({ withoutItem: true });
+    const outward = readDeclaredOutward({ outward: { bind: CARD_BIND } });
+    for (const args of [{ targets: ["hidden@example.test"] }, { heading: "Other" }, { extra: true }]) {
+      await expect(mcpRequestContextStorage.run(runFrame(), () =>
+        prepareDeclaredRunToolArguments(BOUND, args, { outward }))).rejects.toMatchObject({ code: "action_bound_argument_refused" });
+      const result = await server.call(BOUND, runFrame(), args);
+      expect(result.isError).toBe(true);
+    }
+    expect(store.readBound).not.toHaveBeenCalled();
+    expect(store.consume).not.toHaveBeenCalled();
+    expect(server.received).toEqual([]);
   });
 
   it("prepares a call that carries only the item and its revision as the filled, frozen arguments", async () => {

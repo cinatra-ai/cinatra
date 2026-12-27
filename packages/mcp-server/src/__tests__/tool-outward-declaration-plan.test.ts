@@ -199,7 +199,7 @@ describe("the outward declaration leaves the delegated-chat declaration as it is
 // ---------------------------------------------------------------------------
 // A tool whose host fills its arguments from the released decision (cinatra#4860).
 //
-// `outward.bind`, valid only beside `subject`, names which tool arguments the
+// `outward.bind` names which tool arguments the
 // host fills: `fromRow` maps an argument to a publish row the card draws (a
 // text row by its input, or one column of a list row), and `revisionText`
 // names the argument that receives the pinned revision's text. An optional
@@ -269,8 +269,18 @@ describe("the outward declaration's bind (cinatra#4860)", () => {
     ]) expect(readDeclaredOutward({ outward })).toEqual({ subject: MALFORMED_OUTWARD_SUBJECT });
   });
 
-  // red-first-pin: plans bind without a subject as a malformed subject
-  it("plans bind without a subject as a malformed subject", () => {
+  it("plans a text row and a whole column without a subject", () => {
+    const fromRow = { heading: { input: "title" }, targets: { input: "people", field: "address" } };
+    const plan = readDeclaredOutward({ outward: { bind: { fromRow } } });
+    expect(plan).toEqual({ subject: null, bind: { fromRow, revisionText: null } });
+    expect(Object.isFrozen(plan?.bind?.fromRow.targets)).toBe(true);
+    for (const bind of [{ fromRow: {} }, { fromRow: BIND.fromRow }, { fromRow, revisionText: "body" },
+      { fromRow, belongsTo: { input: "reference" } }]) {
+      expect(readDeclaredOutward({ outward: { bind } })).toEqual({ subject: MALFORMED_OUTWARD_SUBJECT });
+    }
+  });
+
+  it("refuses an item binding without a subject", () => {
     for (const outward of [{ bind: BIND }, { subject: null, bind: BIND }, { subject: undefined, bind: BIND }]) {
       expect(readDeclaredOutward({ outward })).toEqual({ subject: MALFORMED_OUTWARD_SUBJECT });
     }
@@ -318,7 +328,7 @@ describe("the outward declaration's bind (cinatra#4860)", () => {
 
   // A list row's column is taken from the record at the item's position only when that record's `key` field holds the
   // item's artifact id: a list source names its key, so pairing by position alone can never be declared.
-  it("plans a list-row source without a key as a malformed subject", () => {
+  it("refuses an item binding whose list source has no key", () => {
     const bound = (bind: unknown) => readDeclaredOutward({ outward: { subject: { ...SUBJECT_FIELDS }, bind } });
     expect(bound({ fromRow: { target: { input: "people", field: "address" } } })).toEqual({ subject: MALFORMED_OUTWARD_SUBJECT });
     expect(bound({ fromRow: { heading: { input: "title" }, target: { input: "people", field: "address" } } }))

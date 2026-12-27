@@ -468,10 +468,12 @@ export type PlannedOutwardDeclaration = {
     | typeof MALFORMED_OUTWARD_SUBJECT
     | null;
   /**
-   * cinatra#4860: present only beside a readable subject, when the tool declares
-   * that the HOST fills its arguments from the released publish decision. The
-   * call then carries only the two subject fields, and the item must be one the
-   * card's island drew (a revision this run made, in its organization).
+   * The host fills the arguments from the released publish decision. With a
+   * subject, the caller supplies only the two fields identifying a drawn item.
+   * Without a subject, the caller supplies no arguments and the call uses the
+   * release once for the whole decision. For example, declare
+   * `outward: { bind: { fromRow: { title: { input: "title" }, to: { input: "people", field: "email" } } } }`.
+   * Only item calls can declare `revisionText` or `belongsTo`.
    *
    * Limits, stated as they are today:
    * - The binding holds on a RUN FRAME only. A call outside a run is not
@@ -485,7 +487,7 @@ export type PlannedOutwardDeclaration = {
    *   connector must not export a handler of the same name there.
    * Note for tool authors: the tool server checks a call against the tool's
    * input schema BEFORE the host fills it, so a bound tool's schema must not
-   * make a bound argument required (declare only the two subject fields).
+   * make a bound argument required (declare only the subject fields, if any).
    */
   readonly bind?: PlannedOutwardBind;
 };
@@ -493,8 +495,10 @@ export type PlannedOutwardDeclaration = {
 /**
  * One bound source: a publish row the card draws, named by the row's input. A
  * source without `field` is a text row's value. A source with `field` is that
- * column of a list row and must name its `key`: the record's field that holds
- * the item's artifact id. The host takes the record at the item's position in
+ * column of a list row. Without a subject, omit `key` to take all 1–50
+ * nonblank strings in card order as an array. With a subject, supply `key`,
+ * the record field that holds the item's artifact id. The host takes the
+ * record at the item's position in
  * the decision's artifacts row AND refuses unless that record's `key` value is
  * the item's artifact id: same position and matching key, never a search, so a
  * shifted list is refused and never paired again silently. Pairing by position
@@ -503,6 +507,7 @@ export type PlannedOutwardDeclaration = {
  */
 export type PlannedOutwardRowSource =
   | { readonly input: string; readonly field?: never; readonly key?: never }
+  | { readonly input: string; readonly field: string; readonly key?: never }
   | { readonly input: string; readonly field: string; readonly key: string };
 
 export const OUTWARD_BELONGS_TO_ARGUMENT = "belongsTo";
@@ -825,9 +830,8 @@ function readDeclarationIsMalformed(config: unknown): boolean {
  * `Subject` or `item`), a function or other non-plain object as `outward`, and
  * any accessor that throws read as outward with a malformed subject
  * (`MALFORMED_OUTWARD_SUBJECT`), never as no subject.
- * cinatra#4860: the one other key is `bind`, read only beside a readable
- * subject (`readDeclaredOutwardBind`); a `bind` without one, or one the reader
- * cannot read, is a malformed subject too. Any key this reader does not know
+ * The other key is `bind`. An unreadable binding counts as a malformed
+ * subject too. Any key this reader does not know
  * stays malformed, so a host that predates a key refuses the tool rather than
  * ignoring what the key asks for.
  * Each property is read once.
@@ -868,7 +872,9 @@ function readPresentOutward(outward: unknown): PlannedOutwardDeclaration {
     const declaresBind = keys.includes("bind");
     const subject: unknown = (outward as { subject?: unknown }).subject;
     if (subject === undefined || subject === null) {
-      return declaresBind ? { subject: MALFORMED_OUTWARD_SUBJECT } : { subject: null };
+      if (!declaresBind) return { subject: null };
+      const bind = readDeclaredOutwardBind((outward as { bind?: unknown }).bind, []);
+      return bind ? { subject: null, bind } : { subject: MALFORMED_OUTWARD_SUBJECT };
     }
     if (!isPlainObject(subject)) return { subject: MALFORMED_OUTWARD_SUBJECT };
     const artifactId: unknown = (subject as { artifactId?: unknown }).artifactId;
@@ -941,10 +947,9 @@ export function readDeclaredChatStep(config: unknown): PlannedChatStep | null {
  * read. At least one argument must come from `fromRow` or `revisionText`,
  * even with `belongsTo`. `fromRow` is a plain object whose every own key is a tool
  * argument and whose every value is a plain object of exactly `{input}` (a text
- * row's value) or `{input, field, key}` (a list row's column, and the record
- * field that holds the item's artifact id): nothing else names a value the
- * publish card draws. A list source without `key` is unreadable, so pairing by
- * position alone is never declared; `key` is not `__proto__`, `constructor` or
+ * row's value), `{input, field}` (a whole column without a subject) or
+ * `{input, field, key}` (one item's cell). For item calls,
+ * `key` is not `__proto__`, `constructor` or
  * `prototype`, and two sources over one input name the same key.
  * `revisionText` is one argument name. No argument is a subject field,
  * `__proto__`, `constructor` or `prototype`, or named twice. The result is a
@@ -956,6 +961,8 @@ function readDeclaredOutwardBind(value: unknown, subjectFields: readonly string[
   const argument = (v: unknown): v is string => name(v) && !OUTWARD_BIND_RESERVED_NAMES.has(v);
   if (!isPlainObject(value)) return null;
   const keys = Reflect.ownKeys(value as object);
+  const hasSubject = subjectFields.length > 0;
+  if (!hasSubject && keys.some((key) => key !== "fromRow")) return null;
   if (keys.some((key) => key !== "fromRow" && key !== "revisionText" && key !== OUTWARD_BELONGS_TO_ARGUMENT)) return null;
   const used = new Set<string>(subjectFields);
   let belongsTo: PlannedOutwardBind["belongsTo"];
@@ -989,7 +996,11 @@ function readDeclaredOutwardBind(value: unknown, subjectFields: readonly string[
       if (!name(input)) return null;
       if (sourceKeys.length === 1 && sourceKeys[0] === "input") {
         fromRow[argumentName] = Object.freeze({ input });
-      } else if (sourceKeys.length === 3 && sourceKeys.includes("input") && sourceKeys.includes("field") &&
+      } else if (!hasSubject && sourceKeys.length === 2 && sourceKeys.includes("input") && sourceKeys.includes("field")) {
+        const field: unknown = (source as { field?: unknown }).field;
+        if (!name(field)) return null;
+        fromRow[argumentName] = Object.freeze({ input, field });
+      } else if (hasSubject && sourceKeys.length === 3 && sourceKeys.includes("input") && sourceKeys.includes("field") &&
           sourceKeys.includes("key")) {
         const field: unknown = (source as { field?: unknown }).field;
         const key: unknown = (source as { key?: unknown }).key;
