@@ -45,7 +45,7 @@
 // coverage/, __stubs__/, __snapshots__/ among them, wherever they stand under src/ and packages/),
 // and like the other literal readings they skip declaration files and the module names of
 // isTestOrToolingName and FIXTURE_OR_TEST_HELPER_MODULE_RE (fixtures, conformance-fixtures, testing,
-// *.fixture.*, vitest.*, vite.config.*); no product file stands in them today.
+// *.fixture.*, vitest.*, vite.config.*, playwright.config.*); no product file stands in them today.
 //
 // HOST PORTS AND SERVICES: unbounded-port-member checks the ports of register(ctx)
 // for a free name paired with an untyped value. unbounded-host-service-member
@@ -221,8 +221,9 @@
 //
 // REVERSED SLUGS AND HAND CATALOG READERS (cinatra#5364, rules `pack-slug-reversed-in-core` and
 // `hand-catalog-reader-in-core`): a pinned connector's reversed slug `connector-<stem>` in the stage 1
-// positions of `pack-slug-in-core`, and a core module that imports the hand catalog of connectors
-// (packages/connectors-catalog), one entry per file keyed by the file alone. The contract doc's sections state what is read and the limits.
+// positions of `pack-slug-in-core`, and a core module that reads the hand catalog of connectors
+// (packages/connectors-catalog) through a value import or re-export, or a literal `import()` or
+// `require()` call. Catalog readers have one entry per file keyed by the file alone.
 //
 // RETIRED WORD RULES (cinatra#5060): the five `registry-word-in-core*` rules matched host job
 // names, capability ids, capability id arguments and capability constants against a list of border
@@ -383,11 +384,11 @@ export const GENERATED_PATHS = new Set(["src/lib/generated", "src/lib/authz/__ge
 export const FIXTURE_PATHS = new Set(["src/app/design-fixtures"]);
 
 /** The file names no reading takes, whatever the extension: tests, specs, fixtures, stories and
- *  the test runner's own configuration. One predicate, so a reading added later cannot lack one. */
+ *  configuration for Vitest, Vite and Playwright. One predicate keeps the list together. */
 export function isTestOrToolingName(name) {
   if (/\.(test|spec)\./.test(name)) return true;
   if (/\.fixture\./.test(name) || /\.stories\./.test(name)) return true;
-  return /^vitest\./.test(name) || /^vite\.config\./.test(name);
+  return /^(?:vitest|vite\.config|playwright\.config)\./.test(name);
 }
 
 export function isProductFile(name) {
@@ -3983,24 +3984,31 @@ export const HAND_CATALOG_DIR = "packages/connectors-catalog";
 export const HAND_CATALOG_READER_DETAIL = "reads the hand catalog";
 
 /** A core module that reads the hand catalog (cinatra#5364): one finding per file, at its first
- *  read. Read with the TypeScript parser: an import or export declaration, an `import x =
- *  require(…)` or a dynamic `import()` with at least one VALUE read, as moduleValueReads decides
- *  (the same function the declaration reader uses): `import { type X }` alone, `import type` and
- *  `export type` are not reads; a default, namespace, side-effect or `require` import, a dynamic
- *  import and any specifier without its own `type` are. The package of the specifier
- *  (`specifierOwner`, as the declaration reader rule reads it) must be HAND_CATALOG_DIR. The
- *  catalog's own files, declaration files and fixture or test helper modules are not read. A file
- *  that reads the catalog only through another core module's re-export is found at the
- *  re-exporting file. The detail is HAND_CATALOG_READER_DETAIL; the message names every specifier. */
+ *  read. moduleValueReads identifies value imports and re-exports, including `import x =
+ *  require(…)` and dynamic `import()`. This rule also reads calls to the plain identifier
+ *  `require`, regardless of its binding. Even a local non-loader function named `require`
+ *  called with the exact catalog package name counts on purpose. For both calls the first
+ *  argument must be a string literal or a template without substitutions. specifierOwner
+ *  matches the package name, its subpaths and paths that resolve into HAND_CATALOG_DIR.
+ *  The rule skips the catalog's own files, declarations, tests, tooling and fixture modules.
+ *  A re-export counts only in the re-exporting file. The message names every specifier.
+ *
+ *  Next stage — The rule skips calls to `createRequire` results under other names or invoked
+ *  directly, aliases of `require` and property calls such as `module.require()` and
+ *  `require.resolve()`. Computed arguments stay unread. */
 export function scanHandCatalogReaders({ file, text, workspaceDirs = new Map(), aliases = [] }) {
+  if (isTestOrToolingName(posix.basename(file))) return [];
   if (DECLARATION_FILE_RE.test(file) || FIXTURE_OR_TEST_HELPER_MODULE_RE.test(file)) return [];
   if (ownerOfPath(file) === HAND_CATALOG_DIR) return [];
   const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, /*setParentNodes*/ true, scriptKindOf(file));
   let first = null;
   const specifiers = new Set();
   const visit = (n) => {
-    // One function decides what is a value read (moduleValueReads), as for the declaration reader.
-    const read = moduleValueReads(n);
+    let read = moduleValueReads(n);
+    if (!read && ts.isCallExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === "require") {
+      const specifier = stringValue(n.arguments[0]);
+      if (specifier !== null) read = { specifier, reads: [{ kind: "require", name: null, node: n }] };
+    }
     if (read && read.reads.length > 0 && specifierOwner(read.specifier, file, { workspaceDirs, aliases }) === HAND_CATALOG_DIR) {
       specifiers.add(read.specifier);
       const at = n.getStart(sf);
