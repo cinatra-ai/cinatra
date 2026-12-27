@@ -107,6 +107,22 @@ it("reads a key block with a long run of backslashes in linear time", async () =
   expect(performance.now() - start).toBeLessThan(5000);
 });
 
+// Three backslashes or more are a form that is not read: the block stays as it
+// is written and is no base64 body. Each ending the reader knows is tried.
+it.each([["n", 3], ["r", 3], ["/", 3], ["n", 200_000], ["r", 200_000], ["/", 200_000]])(
+  "reports nothing for a key block with %s after %i backslashes",
+  async (ending, run) => {
+    const backslashes = "\\".repeat(run);
+    const data = block(plain, ending === "/" ? body.replaceAll("/", backslashes + "/") : backslashes + ending + shortest);
+    expect(data).toContain("\\".repeat(3) + ending);
+    expect(await scan("data", data)).toEqual([]);
+  },
+);
+
+it.each([["\\n"], ["\\r"], ["\\\\n"], ["\\\\r"]])("reads a key body after %j", async (ending) => {
+  expect(await scan("data", block(plain, ending + shortest + ending))).toEqual([secret("data", 1)]);
+});
+
 it.each([
   ["line breaks", "\n", "\\\\n"],
   ["slashes", "/", "\\\\/"],
@@ -235,6 +251,20 @@ it("fails closed when the detector fails, without quoting it", async () => {
     const error = await fresh.checkSubmissionFiles([file("data", value)]).then(() => null, (reason) => reason);
     expect(error?.constructor.name).toBe("ScannerError");
     checkError(error, "data (TypeError)", value);
+  } finally {
+    vi.doUnmock("@secretlint/core");
+    vi.resetModules();
+  }
+});
+
+it("names no error by a name the detector made up", async () => {
+  const value = token();
+  vi.resetModules();
+  vi.doMock("@secretlint/core", () => ({ lintSource: async () => { throw Object.assign(new Error(value), { name: value }); } }));
+  try {
+    const fresh = await submission();
+    const error = await fresh.checkSubmissionFiles([file("data", value)]).then(() => null, (reason) => reason);
+    checkError(error, "data (Error)", value);
   } finally {
     vi.doUnmock("@secretlint/core");
     vi.resetModules();

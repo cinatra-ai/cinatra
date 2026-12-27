@@ -37,9 +37,10 @@ const keyBlock = `${marker("BEGIN")}([^-]*(?:-{1,4}[^-]+)*)${marker("END")}`;
 // The shortest private keys in use (Ed25519, X25519) have a body of 64.
 const shortestKeyBody = 64;
 
-// A line break or a slash written with backslashes, as in a text inside another,
-// is read as itself. The text is read once, part by part between backslashes, so
-// a long run of them costs no more than any other text.
+// A line break or a slash written with one or two backslashes, as in a text
+// inside another, is read as itself; a longer run is not read and stays as it is.
+// The text is read once, part by part between backslashes, so a long run of them
+// costs no more than any other text.
 function written(text) {
   const [first, ...parts] = text.split("\\");
   const out = [first];
@@ -47,8 +48,8 @@ function written(text) {
   for (const part of parts) {
     run++;
     if (!part) continue;
-    if (part[0] === "r" || part[0] === "n") out.push("\n", part.slice(1));
-    else if (part[0] === "/") out.push(part);
+    if (run <= 2 && (part[0] === "r" || part[0] === "n")) out.push("\n", part.slice(1));
+    else if (run <= 2 && part[0] === "/") out.push(part);
     else out.push("\\".repeat(run), part);
     run = 0;
   }
@@ -166,6 +167,10 @@ function lifecycle(file, content, findings) {
   }
 }
 
+// An error names itself by one of these or as "Error": a name is text a
+// detector could fill with what it read.
+const errorNames = new Set(["Error", "SyntaxError", "TypeError", "RangeError"]);
+
 const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0;
 
 export async function checkSubmissionFiles(files) {
@@ -185,7 +190,7 @@ export async function checkSubmissionFiles(files) {
       if (name === "package.json") lifecycle(file, content, findings);
       if (content !== null) await secrets(file, content, findings);
     } catch (error) {
-      throw new ScannerError(`${file} (${error?.name ?? "Error"})`);
+      throw new ScannerError(`${file} (${errorNames.has(error?.name) ? error.name : "Error"})`);
     }
   }
   findings.sort((a, b) => compare(a.file, b.file) || (a.line ?? 0) - (b.line ?? 0) || compare(a.rule, b.rule));
