@@ -2953,7 +2953,7 @@ SANCTIONED extension→host paths, each grant- or contract-guarded:
   no SDK type import is needed to compile against an older host.
 - **Frozen pure-data contract ids** (queue names, config keys): inlined
   connector-local constants documented as serialization contracts (e.g. the
-  `twenty-pointer-repair` job name), with the host registry
+  `crm-pointer-repair` job name), with the host registry
   (`BACKGROUND_JOB_NAMES`, …) staying the single authority.
 
 ## Scanner correctness (historical)
