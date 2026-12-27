@@ -1359,8 +1359,26 @@ const SHAPE_FIELDS = [
   ["result_shape"],
 ];
 
-function shapeRuleFailure(what) {
-  return new Error(`[core-extension-border] ${what} — the ${PACK_FLOW_SHAPE_RULE} rule fails closed rather than read nothing`);
+function flowRuleFailure(rule, what) {
+  return new Error(`[core-extension-border] ${what} — the ${rule} rule fails closed rather than read nothing`);
+}
+
+function* lockedFlows(repoRoot, manifests, rule) {
+  for (const [name, manifest] of manifests) {
+    const rel = `extensions/${name.replace(/^@/, "")}/${FLOW_FILE}`;
+    const abs = join(repoRoot, rel);
+    if (!existsSync(abs)) {
+      if (manifest?.cinatra?.kind === "agent") throw flowRuleFailure(rule, `the agent ${name} has no flow file ${rel}`);
+      continue;
+    }
+    let flow;
+    try {
+      flow = JSON.parse(readFileSync(abs, "utf8"));
+    } catch (e) {
+      throw flowRuleFailure(rule, `the flow file ${rel} does not parse (${e.message})`);
+    }
+    yield { name, rel, flow };
+  }
 }
 
 /** The shape values the flows of the pinned packages name (cinatra#5354), as Map<value, Set<package>>.
@@ -1378,19 +1396,7 @@ function shapeRuleFailure(what) {
  *  no shape. */
 export function flowShapeUsers(repoRoot, manifests) {
   const users = new Map();
-  for (const [name, manifest] of manifests) {
-    const rel = `extensions/${name.replace(/^@/, "")}/${FLOW_FILE}`;
-    const abs = join(repoRoot, rel);
-    if (!existsSync(abs)) {
-      if (manifest?.cinatra?.kind === "agent") throw shapeRuleFailure(`the agent ${name} has no flow file ${rel}`);
-      continue;
-    }
-    let flow;
-    try {
-      flow = JSON.parse(readFileSync(abs, "utf8"));
-    } catch (e) {
-      throw shapeRuleFailure(`the flow file ${rel} does not parse (${e.message})`);
-    }
+  for (const { name, rel, flow } of lockedFlows(repoRoot, manifests, PACK_FLOW_SHAPE_RULE)) {
     for (const step of collectPassthroughSteps(flow)) {
       if (!step.data) continue;
       for (const path of SHAPE_FIELDS) {
@@ -1401,7 +1407,7 @@ export function flowShapeUsers(repoRoot, manifests) {
         const value = holder[path.at(-1)];
         const field = `data.${path.join(".")}`;
         if (typeof value !== "string" || value === "" || value.includes("{{")) {
-          throw shapeRuleFailure(`${rel}: node "${step.nodeId}" has ${field} ${JSON.stringify(value)}, not a plain string value`);
+          throw flowRuleFailure(PACK_FLOW_SHAPE_RULE, `${rel}: node "${step.nodeId}" has ${field} ${JSON.stringify(value)}, not a plain string value`);
         }
         users.set(value, new Set([...(users.get(value) ?? []), name]));
       }
@@ -1437,6 +1443,86 @@ export function scanFlowShapeLiterals({ file, text, shapes }) {
     );
     f.packages = users;
     out.push(f);
+  }
+  return out;
+}
+
+const FIELD_RULE = "single-family-field-name-in-core";
+const DECISION_FILES = [
+  "packages/agents/src/hitl-gate-submit.ts",
+  "packages/agents/src/review-task-actions.ts",
+  "packages/agents/src/run-resume-under-claim.ts",
+  "packages/agents/src/wayflow-user-response-envelope.ts",
+  "packages/agents/src/mcp/resume-message.ts",
+  "src/app/api/agents/passthrough/route.ts",
+  "src/app/api/lifecycle-views/decide/route.ts",
+];
+
+function singleFamilyFields(repoRoot) {
+  const manifests = readLockedManifests(repoRoot, "the flows of the pinned extensions");
+  const users = new Map();
+  for (const { name, flow } of lockedFlows(repoRoot, manifests, FIELD_RULE)) {
+    const add = (field) => {
+      if (typeof field !== "string" || field.includes("{{")) return;
+      if (!users.has(field)) users.set(field, new Set());
+      users.get(field).add(name);
+    };
+    const visit = (value) => {
+      if (!value || typeof value !== "object") return;
+      const { properties, inputs, outputs } = value;
+      if (properties && typeof properties === "object" && !Array.isArray(properties)) Object.keys(properties).forEach(add);
+      for (const list of [inputs, outputs]) {
+        if (Array.isArray(list)) for (const entry of list) add(entry?.title);
+      }
+      Object.values(value).forEach(visit);
+    };
+    visit(flow);
+  }
+  return singleFamilyUsers(users, familyGraph(manifests));
+}
+
+function fieldNameFindings(repoRoot) {
+  const fields = singleFamilyFields(repoRoot);
+  const options = { ...productCompilerOptions(repoRoot), types: [] };
+  const program = ts.createProgram(DECISION_FILES.map((file) => join(repoRoot, file)), options);
+  const checker = program.getTypeChecker();
+  const out = [];
+  for (const file of DECISION_FILES) {
+    const sf = program.getSourceFile(join(repoRoot, file));
+    if (!sf) throw flowRuleFailure(FIELD_RULE, `missing ${file}`);
+    for (const spec of sf.imports) {
+      if (!checker.getSymbolAtLocation(spec) && !ts.resolveModuleName(spec.text, sf.fileName, options, ts.sys).resolvedModule) {
+        throw flowRuleFailure(FIELD_RULE, `${file} cannot resolve import "${spec.text}"`);
+      }
+    }
+    const counts = new Map();
+    walk(sf, (node) => {
+      if (!ts.isIdentifier(node)) return;
+      const users = fields.get(node.text);
+      if (!users) return;
+      const p = node.parent;
+      let symbol, source;
+      if (ts.isPropertyAccessExpression(p) && p.name === node) {
+        const parent = p.parent;
+        if (ts.isDeleteExpression(parent) ||
+            (ts.isBinaryExpression(parent) && parent.left === p && parent.operatorToken.kind === ts.SyntaxKind.EqualsToken)) return;
+        symbol = checker.getSymbolAtLocation(node);
+        source = p.expression;
+      } else if (ts.isBindingElement(p) && !p.dotDotDotToken && (p.propertyName ?? p.name) === node && ts.isObjectBindingPattern(p.parent)) {
+        const decl = p.parent.parent;
+        if (!ts.isParameter(decl) && !(ts.isVariableDeclaration(decl) && !ts.isForOfStatement(decl.parent.parent))) return;
+        symbol = checker.getPropertyOfType(checker.getNonNullableType(checker.getTypeAtLocation(p.parent)), node.text);
+        source = decl.initializer;
+      } else return;
+
+      if (symbol?.declarations?.some((d) =>
+        !source || !ts.isPropertySignature(d) || !ts.isTypeLiteralNode(d.parent) ||
+        d.getSourceFile() !== sf || d.pos < source.pos || d.end > source.end
+      )) return;
+      const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
+      out.push(finding(FIELD_RULE, file, line, occurrenceDetail(counts, FIELD_RULE, node.text),
+        `core spells a field that only one extension family's flows name (${users.join(", ")})`));
+    });
   }
   return out;
 }
@@ -5798,6 +5884,7 @@ export const KNOWN_RULES = new Set([
   "pack-skill-name-set-in-core",
   // cinatra#5354: shape values that one extension family's flows name.
   "pack-flow-shape-in-core",
+  "single-family-field-name-in-core",
   // cinatra#5354: the keys of core's tool tables.
   "pack-named-core-tool-table",
   "pack-identity-outside-product-roots",
@@ -6125,6 +6212,7 @@ export function scanRepository({
   providerShortNames = null,
   connectionKeyShortNames = null,
   flowShapeRule = null,
+  fieldNameRule = null,
 } = {}) {
   // `coreToolRegistrations` is passed only for a fixture tree without an authz inventory; the real run never sets it.
   const baseline = readBaseline(baselinePath);
@@ -6143,7 +6231,8 @@ export function scanRepository({
   // runs where the vendor rule runs (the real run, and a fixture tree that passes neither `ports:
   // false` nor `declaredTypeIds`); a fixture tree of this rule passes `flowShapeRule: true`.
   const shapes = (flowShapeRule ?? (ports && !declaredTypeIds)) ? loadSingleFamilyShapes(repoRoot) : new Map();
-  const findings = [];
+  // Like the shape rule, run on full scans and on fixtures that supply this rule's inputs.
+  const findings = (fieldNameRule ?? (ports && !declaredTypeIds)) ? fieldNameFindings(repoRoot) : [];
   let kindTables = 0;
   // cinatra#5354, `pack-named-core-tool-table`: the core files that hold `registerTool`, whose
   // registration loops name the tool tables.

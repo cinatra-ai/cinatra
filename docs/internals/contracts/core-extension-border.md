@@ -1113,6 +1113,51 @@ Next stage.
 - The three campaign type ids that only prompt text names (`@cinatra-ai/campaigns:recipients`,
   `:email-draft-bundle`, `:email-followup-bundle`): they have no exact reading on the extensions' side.
 
+### `single-family-field-name-in-core` (stage 1)
+
+The gate collects `properties` keys and `inputs` and `outputs` entry titles at any depth
+in pinned flows. It skips names containing `{{` and keeps names declared by exactly one
+family under the step-kind rule's dependency test.
+
+One TypeScript program checks seven files. Under `packages/agents/src/` these are
+`hitl-gate-submit.ts`, `review-task-actions.ts`, `run-resume-under-claim.ts`,
+`wayflow-user-response-envelope.ts` and `mcp/resume-message.ts`. Under `src/app/api/`
+they are `agents/passthrough/route.ts` and `lifecycle-views/decide/route.ts`.
+A malformed flow, an agent without a flow, a missing checked file or an unresolved
+import in a checked file fails the check.
+
+The gate reads dotted and optional property access except the left side of plain `=`
+and the operand of `delete`. It also reads identifier keys in top-level object bindings
+of variables and parameters, including renamed bindings and excluding rest elements.
+It asks TypeScript for the symbol at the property name or, for bindings, the property
+on the non-nullable type of the pattern. The symbol needs at least one declaration.
+Only property signatures of type literals inside the receiver or binding initializer
+are excluded. Reads from `any`, `unknown` or an index signature alone fail.
+
+Here `ink` belongs to one family, `x` is `any`, `raw` is `unknown` and `bag` has only a
+string index signature. `Note` declares `ink: number`, `note` is a `Note` and `maybe` is
+a nullable `Note`.
+
+| Form | Refused example | Accepted example |
+|---|---|---|
+| Property access | `bag.ink` | `note.ink` |
+| Optional access | `x?.ink` | `maybe?.ink` |
+| Compound assignment | `x.ink += 1` | `note.ink += 1` |
+| Increment | `++x.ink` | `note.ink--` |
+| Plain write | None | `bag.ink = 1` |
+| Delete | None | `delete x.ink` |
+| Inline receiver type | `(raw as { ink: number }).ink` | `(raw as Note).ink` |
+| Variable binding | `const { ink } = x` | `const { ink } = note` |
+| Parameter binding | `function f({ ink: n }: any) {}` | `function g({ ink: n }: Note) {}` |
+| Initializer type | `const { ink } = raw as { ink: number }` | `const { ink } = raw as Note` |
+
+Stated limits.
+
+- The gate skips strings, computed keys, element access, assignment and nested patterns, and `for of` bindings.
+- It refuses even valid properties without declarations, such as those created by mapped types.
+- An inline type written elsewhere passes (`const a = raw as { name: string }; a.name`).
+- A name declared by two unrelated families passes.
+
 ### `pack-named-core-tool-table` (cinatra#5354)
 
 Most core tools are registered from a table. The registry module loops over a handler map, looks
