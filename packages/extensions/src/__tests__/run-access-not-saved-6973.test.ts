@@ -46,6 +46,7 @@ vi.mock("@/lib/database", () => ({
 vi.mock("@cinatra-ai/agents/store", () => ({
   readAgentRunById: async (id: string) => id === "run" ? { id, runBy: owner, templateId: "template" } : null,
   readAgentTemplateById: async () => ({ creatorId: owner }),
+  updateAgentRunAuthPolicy: vi.fn(),
 }));
 vi.mock("@cinatra-ai/skills/store", () => ({ writeSkillAccessPolicy: vi.fn() }));
 vi.mock("@cinatra-ai/skills/skill-packages", () => ({

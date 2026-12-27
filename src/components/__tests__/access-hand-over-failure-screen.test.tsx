@@ -54,6 +54,7 @@ vi.mock("@/lib/postgres-sync", () => ({
 vi.mock("@cinatra-ai/agents/store", () => ({
   readAgentRunById: async () => ({ id: "run-1", runBy: OWNER, templateId: null }),
   readAgentTemplateById: async () => null,
+  updateAgentRunAuthPolicy: vi.fn(),
 }));
 
 import { ExtensionPermissionsClient } from "@/components/extension-permissions-client";
@@ -103,6 +104,7 @@ afterEach(() => {
 });
 
 describe("the access card of a run that cannot be written", () => {
+  // red-first-expect: internal detail
   it("asks the person to try again when removal and read-back both fail", async () => {
     run.canBeWritten = false;
     run.failRead = true;
@@ -113,7 +115,8 @@ describe("the access card of a run that cannot be written", () => {
     expect(toast.success).not.toHaveBeenCalled();
   });
 
-  // Red when the remove action answers success after a failed hand-over.
+  // Before cinatra#6973 the error of the write itself reached the screen.
+  // red-first-expect: internal detail
   it("does not say that a co-owner is removed", async () => {
     run.canBeWritten = false;
     drawAccessCard();
