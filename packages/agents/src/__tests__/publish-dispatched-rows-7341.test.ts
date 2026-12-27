@@ -57,7 +57,7 @@ vi.mock("../agent-run-serde", () => ({ assertAgentRunDispatchAuthorized: async (
 vi.mock("../wayflow-url", () => ({ resolveWayflowUrl: (pkg: string) => `http://wayflow.test/${pkg}` }));
 vi.mock("@cinatra-ai/a2a", () => ({ resolveLatestWayflowGateTaskId: async () => "task-1" }));
 
-import { approvePublishDecision, holdRunAtPublishGate, publishCallAllowed } from "../publish-decision-actions";
+import { approvePublishDecision, holdRunAtPublishGate, publishCallAllowed, PUBLISH_REVIEW_MISSING_REASON } from "../publish-decision-actions";
 
 const PERSON = "e".repeat(64);
 const TARGETS = [
@@ -65,12 +65,12 @@ const TARGETS = [
   { artifactId: "art-2", representationRevisionId: "rev-2" },
 ];
 const OWN = { id: "own-1", status: "resolved", disposition: "approve", runGeneration: 0, fingerprint: PERSON, resolvedBy: "user-reviewer" };
-const seam = { own: [] as unknown[], readable: new Set<string>() };
+const seam = { own: [] as unknown[], readable: new Set<string>(), itemsApproved: false };
 const reviewSeam = {
   listReviews: async () => seam.own,
   hasPendingProducedReview: async () => false,
   listReviewsOfRevisions: async (q: { targets: typeof TARGETS }) => q.targets.map((t) => ({ ...t,
-    reviews: [{ runId: "run-0", status: "resolved", disposition: "approve", fingerprint: PERSON, resolvedBy: "user-reviewer" }] })),
+    reviews: seam.itemsApproved ? [{ runId: "run-0", status: "resolved", disposition: "approve", fingerprint: PERSON, resolvedBy: "user-reviewer" }] : [] })),
   releaserMayReadArtifacts: async (q: { artifactIds: string[] }) => q.artifactIds.every((id) => seam.readable.has(id)),
 };
 const KEY = "test-context-attest-key-7341";
@@ -110,6 +110,7 @@ async function pause() {
 beforeEach(() => {
   vi.clearAllMocks();
   seam.own = [];
+  seam.itemsApproved = false;
   seam.readable = new Set(["art-1", "art-2"]);
   const run = { ...RUN };
   storeMock.readAgentRunById.mockImplementation(async () => ({ ...run }));
@@ -148,6 +149,7 @@ const cases = [
 ].flatMap((entry) => [true, false].map((live) => ({ ...entry, live })));
 
 it.each(cases)("snapshot $snapshot, live artifacts row $live", async ({ snapshot, rows, live }) => {
+  seam.itemsApproved = true;
   dispatch.rows = rows;
   storeMock.readAgentTemplateById.mockResolvedValue({ ...TEMPLATE, publishRows: live ? { publish: LIVE } : {} });
   // An empty card needs an approval in this run. Cards with items rely on the earlier approvals of those items.
@@ -179,4 +181,35 @@ it.each(cases)("snapshot $snapshot, live artifacts row $live", async ({ snapshot
     expect(await callAllowed()).toBe(false);
   }
   expect(decisions.claimPublishCall).toHaveBeenCalledTimes(1);
+});
+
+it("stops without a review when neither the dispatch nor the template supplies rows", async () => {
+  dispatch.rows = null;
+  storeMock.readAgentTemplateById.mockResolvedValue(TEMPLATE);
+  expect(await pause()).toBe(true);
+  expect(storeMock.transitionRunStatus).toHaveBeenCalledWith(RUN.id, "running", "stopped", expect.objectContaining({
+    error: PUBLISH_REVIEW_MISSING_REASON,
+  }), expect.anything());
+  expect(decisions.insertParkedDecision).not.toHaveBeenCalled();
+});
+
+it("fails with the run's own approval when neither the dispatch nor the template supplies rows", async () => {
+  dispatch.rows = null;
+  storeMock.readAgentTemplateById.mockResolvedValue(TEMPLATE);
+  seam.own = [OWN];
+  expect(await pause()).toBe(true);
+  expect(storeMock.transitionRunStatus).toHaveBeenCalledWith(RUN.id, "running", "failed", expect.objectContaining({
+    error: "publish_decision_unrecorded: the publish decision could not be recorded",
+  }), expect.anything());
+  expect(decisions.insertParkedDecision).not.toHaveBeenCalled();
+});
+
+it("fails even without a review when dispatch rows are absent and the template read rejects", async () => {
+  dispatch.rows = null;
+  storeMock.readAgentTemplateById.mockRejectedValue(new Error("template unreadable"));
+  expect(await pause()).toBe(true);
+  expect(storeMock.transitionRunStatus).toHaveBeenCalledWith(RUN.id, "running", "failed", expect.objectContaining({
+    error: "publish_decision_unrecorded: the publish decision could not be recorded",
+  }), expect.anything());
+  expect(decisions.insertParkedDecision).not.toHaveBeenCalled();
 });

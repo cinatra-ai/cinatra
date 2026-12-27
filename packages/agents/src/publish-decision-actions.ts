@@ -331,7 +331,7 @@ export async function holdRunAtPublishGate(args: {
   const endAttempt = { ...attempt, endParkedDecisions: true as const };
   let filed: Awaited<ReturnType<typeof readDecisionForRunNode>>;
   let surfacedValues: Record<string, unknown>;
-  let declaredRows: ReturnType<typeof declaredPublishRowsFor> | null;
+  let declaredRows: ReturnType<typeof declaredPublishRowsFor> | null | undefined;
   let reviewed: boolean;
   try {
     // A gate delivered again takes its rows and values from the decision filed for it, never from the delivery.
@@ -342,9 +342,9 @@ export async function holdRunAtPublishGate(args: {
       if (snapshot !== null) return snapshot;
       const map = (await readAgentTemplateById(run.templateId))?.publishRows;
       return map == null ? null : declaredPublishRowsFor(map, nodeId);
-    }).catch(() => null);
+    }).catch(() => undefined);
     // cinatra#5649: on redelivery, check earlier reviews against the items on the filed card.
-    reviewed = await reviewFenceHolds({
+    reviewed = declaredRows !== undefined && await reviewFenceHolds({
       runId: run.id, orgId: run.orgId, generation: attempt.attemptGeneration,
       items: {
         releaser: CARD_NOT_ANSWERED,
@@ -356,7 +356,8 @@ export async function holdRunAtPublishGate(args: {
     await moveRun(run.id, fromStatus, "failed", { error: "publish_review_unread: the review before the publish could not be read", completedAt: new Date(), ...endAttempt }, authority);
     return true;
   }
-  if (!filed && declaredRows === null) {
+  // A read error always fails. A missing rows map only blocks filing a new decision.
+  if (declaredRows === undefined || (reviewed && !filed && declaredRows === null)) {
     await moveRun(run.id, fromStatus, "failed", { error: PUBLISH_DECISION_UNRECORDED_TEXT, completedAt: new Date(), ...endAttempt }, authority);
     return true;
   }
