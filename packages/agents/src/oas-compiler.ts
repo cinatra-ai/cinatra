@@ -927,47 +927,6 @@ function definitionLookupByName(packageName: string): Parameters<typeof findAgen
 // Sibling package.json loader
 // ---------------------------------------------------------------------------
 
-// Read sibling `<agent>/cinatra.json` (next to package.json,
-// NOT inside the cinatra/ subdirectory which holds OAS files). The definition
-// is `<agent>/cinatra/oas.json`, so the file is one level above it; no other
-// location is probed (cinatra#4920).
-// Exported for unit testing — production callers should rely on the compiler
-// surfacing this via CompiledAgentOas.cinatraConfig.
-export async function readSiblingCinatraJson(
-  oasSourcePath: string,
-): Promise<CinatraAgentConfig | null> {
-  const cfgPath = join(dirname(oasSourcePath), "..", "cinatra.json");
-  try {
-    const raw = await readFile(cfgPath, "utf8");
-    const parsed = JSON.parse(raw) as CinatraAgentConfig;
-    // Defensive shape check — drop unknown roots, validate scalar types.
-    const out: CinatraAgentConfig = {};
-    if (parsed.limits && typeof parsed.limits === "object") {
-      const maxRecipients = parsed.limits.maxRecipients;
-      if (typeof maxRecipients === "number" && maxRecipients > 0) {
-        out.limits = { maxRecipients };
-      }
-    }
-    if (Array.isArray(parsed.requiredConnections)) {
-      const conns = parsed.requiredConnections.filter(
-        (c): c is { type: string; preferred?: string } =>
-          !!c && typeof c === "object" && typeof c.type === "string",
-      );
-      if (conns.length > 0) out.requiredConnections = conns;
-    }
-    if (parsed.defaults && typeof parsed.defaults === "object") {
-      const senderName = parsed.defaults.senderName;
-      if (typeof senderName === "string" || senderName === null) {
-        out.defaults = { senderName };
-      }
-    }
-    return out;
-  } catch {
-    // absent or unreadable: no sibling config
-  }
-  return null;
-}
-
 async function readSiblingPackageJson(
   oasSourcePath: string,
   /** cinatra#5630: the manifest text, read in place of the file beside the source. */
@@ -1519,19 +1478,6 @@ export type CompiledAgentOas = {
   // declaration is kept here; a root FlowNode's is on its compiled step (`optional`). Absent when
   // there is none, which leaves the compile byte-identical.
   optionalApiSteps?: Record<string, CompiledOptionalStep>;
-  // Sibling cinatra.json metadata: per-agent limits,
-  // required connection types, and authoring-time defaults. Operator-tunable
-  // overrides will land on agent_install_settings DB table in a follow-up.
-  // Null when no cinatra.json sits next to package.json.
-  cinatraConfig: CinatraAgentConfig | null;
-};
-
-// Sibling `<agent>/cinatra.json` schema (lives next to
-// package.json, NOT inside `<agent>/cinatra/` which holds OAS files).
-export type CinatraAgentConfig = {
-  limits?: { maxRecipients?: number };
-  requiredConnections?: Array<{ type: string; preferred?: string }>;
-  defaults?: { senderName?: string | null };
 };
 
 /** What the compile's own sibling `package.json` read found about
@@ -2168,7 +2114,7 @@ export async function compileOasAgentJson(opts: {
   oasSourcePath?: string;
   // cinatra#4264: the OAS source as bytes. When given, the compile reads these
   // bytes and never opens `oasSourcePath` for the flow itself; the path still
-  // locates the sibling package.json and cinatra.json. The direct publisher
+  // locates the sibling package.json. The direct publisher
   // passes the exact bytes it packages, so the compiled flow and the shipped
   // file cannot differ. Bytes that are not valid UTF-8 refuse the compile.
   oasSource?: Buffer;
@@ -3246,7 +3192,6 @@ export async function compileOasAgentJson(opts: {
 
   // 10. Load sibling package.json
   const sibling = await readSiblingPackageJson(oasSourcePath, opts.packageManifest);
-  const cinatraConfig = await readSiblingCinatraJson(oasSourcePath);
 
   // 10a. The produces MIRROR may not disagree with the manifest (cinatra#3095).
   // Checked BEFORE the binding/materialize parity below so a run of the two
@@ -3440,8 +3385,6 @@ export async function compileOasAgentJson(opts: {
       // cinatra#4150 — the publish card's rows per declared node.
       publishRows: publishRows.rows,
       ...(Object.keys(optionalApiSteps).length > 0 ? { optionalApiSteps } : {}),
-      // sibling cinatra.json
-      cinatraConfig,
     },
     ...(opts.reportSiblingLifecycle
       ? {

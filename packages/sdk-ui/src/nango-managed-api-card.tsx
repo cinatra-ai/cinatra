@@ -28,7 +28,10 @@ type NangoManagedApiCardProps = {
   reconnectConnectionId?: string;
   nangoFrontendConfig?: NangoFrontendConfig;
   connectionServiceReady?: boolean;
+  /** When set, connecting opens a "Setup required" dialog with this text instead. */
   prerequisiteErrorMessage?: string;
+  /** What must be set up first, and where: the caller names both, the card knows neither. */
+  prerequisite?: { title: string; href: string; linkLabel: string };
   children?: ReactNode;
   connectLabel?: string;
   reconnectLabel?: string;
@@ -179,20 +182,24 @@ export function NangoManagedApiCard(props: NangoManagedApiCardProps) {
         <div className="flex items-start gap-4">
           <div>
             <p className="font-mono text-xs uppercase tracking-[0.25em] text-muted-foreground">Setup required</p>
-            <h2 className="mt-2 text-2xl font-semibold tracking-tight text-foreground">Configure Google OAuth first</h2>
+            <h2 className="mt-2 text-2xl font-semibold tracking-tight text-foreground">
+              {props.prerequisite?.title ?? "Finish the setup first"}
+            </h2>
           </div>
         </div>
         <p className="mt-4 text-sm leading-6 text-muted-foreground">
           {props.prerequisiteErrorMessage}
         </p>
-        <div className="mt-6 flex justify-end gap-3">
-          <Link
-            href="/configuration/llm/gmail"
-            className="rounded-control bg-primary px-5 py-3 text-sm font-semibold text-primary-foreground transition hover:bg-primary/80"
-          >
-            Open Google OAuth
-          </Link>
-        </div>
+        {props.prerequisite ? (
+          <div className="mt-6 flex justify-end gap-3">
+            <Link
+              href={props.prerequisite.href}
+              className="rounded-control bg-primary px-5 py-3 text-sm font-semibold text-primary-foreground transition hover:bg-primary/80"
+            >
+              {props.prerequisite.linkLabel}
+            </Link>
+          </div>
+        ) : null}
       </AppDialog>
 
       <div className="flex flex-col gap-3">
