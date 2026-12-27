@@ -244,7 +244,7 @@ describe("a run that finishes in the conversation shows its artifact there", () 
         initialError={null}
         initialMessages={[]}
         agUiEnabled={false}
-        agentId="cinatra-ai/blog-draft-writer-agent"
+        agentId="example/draft-writer-agent"
         templateId="tmpl-2729"
         surface={surface}
       />,
@@ -308,7 +308,7 @@ const ARTIFACT_REVIEW_GATE = {
   currentValues: {
     reviewTaskId: "review-task-2729",
     reviewSurfaceUrl:
-      "/agents/cinatra-ai/blog-draft-writer-agent/run-2729/review/review-task-2729",
+      "/agents/example/draft-writer-agent/run-2729/review/review-task-2729",
     // The server-minted ref. The card is only ever addressed by this.
     lifecycleCardRef: "lcr-opaque-2729",
     targetCount: 1,
@@ -453,7 +453,7 @@ describe("the core's review lifecycle takes over in the conversation", () => {
 // proved in chat-origin-recommendation-hold.test.ts.
 const HELD_RECOMMENDATION = {
   state: "held" as const,
-  agentPackageName: "@cinatra-ai/blog-draft-writer-agent",
+  agentPackageName: "@example/draft-writer-agent",
   promptText: "draft a blog post",
   recommendations: [
     {
@@ -489,7 +489,7 @@ describe("the skill-recommendation screen is NOT drawn by this panel, on any hos
         initialMessages={[]}
         agUiEnabled={false}
         templateId="tmpl-2729"
-        agentPackageName="@cinatra-ai/blog-draft-writer-agent"
+        agentPackageName="@example/draft-writer-agent"
         surface={surface}
       />,
     );
@@ -636,7 +636,7 @@ describe("the panel draws no recommendation card, whatever host it is under", ()
         initialMessages={[]}
         agUiEnabled={false}
         templateId="tmpl-2729"
-        agentPackageName="@cinatra-ai/blog-draft-writer-agent"
+        agentPackageName="@example/draft-writer-agent"
         surface="chat"
       />
     );
