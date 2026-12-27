@@ -55,6 +55,7 @@ const fixture = vi.hoisted(() => ({
   canonicalRows: [] as Array<Record<string, unknown>>,
   activeByKind: {} as Record<string, unknown[]>,
   archivedByKind: {} as Record<string, unknown[]>,
+  readConfig: vi.fn(async () => ({ registryUrl: "http://registry.test" })),
   registryPackages: [] as unknown[],
   staticManifest: {} as Record<string, { displayName: string }>,
 }));
@@ -64,7 +65,7 @@ vi.mock("@/lib/register-all-object-types", () => ({
   registerAllObjectTypes: vi.fn(),
 }));
 vi.mock("@/lib/verdaccio-config", () => ({
-  loadVerdaccioConfigForReads: vi.fn(async () => ({ registryUrl: "http://registry.test" })),
+  loadVerdaccioConfigForReads: fixture.readConfig,
 }));
 vi.mock("@/lib/generated/extensions.server", () => ({ STATIC_EXTENSION_MANIFEST: fixture.staticManifest }));
 vi.mock("@/lib/instance-identity-store", () => ({
@@ -497,47 +498,111 @@ describe("an uploaded extension has the version that was installed (cinatra#5567
 });
 
 describe("installed marketplace visibility (cinatra#6601)", () => {
-  function install(kind: "artifact" | "skill", scope = "@acme", origin: { visibility: string } | null = null) {
+  function install(kind: "artifact" | "skill", {
+    scope = "@acme",
+    origin = null,
+    installed = "1.0.0",
+    listed = "1.0.0",
+    registryUrl = "http://local.test",
+    attached = false,
+  }: {
+    scope?: string;
+    origin?: { visibility: string } | null;
+    installed?: string;
+    listed?: string;
+    registryUrl?: string;
+    attached?: boolean;
+  } = {}) {
     const packageName = `${scope}/example-${kind}`;
+    fixture.readIdentity.mockReturnValueOnce({
+      instanceNamespace: "acme",
+      registries: { remote: { url: "http://registry.test" }, local: { url: "http://local.test" } },
+      consumerAttachment: attached ? {} : undefined,
+    });
+    fixture.readConfig.mockResolvedValueOnce({ registryUrl });
     setFixture({
-      rows: [installRow({ packageName, kind })],
+      rows: [installRow({
+        packageName, kind,
+        source: { type: "verdaccio", registryUrl, packageName, version: installed, integrity: "sha512-x" },
+      })],
       activeByKind: { [kind]: [{ packageName }] },
-      registry: [{ ...registryEntry(packageName, "Example", kind), origin }],
+      registry: [{ ...registryEntry(packageName, "Example", kind), packageVersion: listed, origin }],
     });
   }
 
-  // red-first-expect: expected undefined to be '@acme'
   it("returns the instance scope even without a viewer scope", async () => {
     expect((await load()).ownScope).toBe("@acme");
   });
 
-  // red-first-expect: expected undefined to be null
   it("returns no own scope without an identity", async () => {
     fixture.readIdentity.mockReturnValueOnce(null);
     expect((await load()).ownScope).toBeNull();
   });
 
+  const registryUrl = "http://REGISTRY.test/";
+
+  // red-first-pin: attached artifact with a resolved marketplace registry
+  it("reports an attached artifact with a resolved marketplace registry as public", async () => {
+    install("artifact", { attached: true, registryUrl });
+    expect((await load()).active[0]?.visibility).toBe("public");
+  });
+
+  // red-first-pin: attached skill with a resolved marketplace registry
+  it("reports an attached skill with a resolved marketplace registry as public", async () => {
+    install("skill", { attached: true, registryUrl });
+    expect((await load()).active[0]?.visibility).toBe("public");
+  });
+
   for (const kind of ["artifact", "skill"] as const) {
-    // red-first-expect: expected 'public' to be 'private'
     it(`keeps an own ${kind} private with only a local summary`, async () => {
       install(kind);
       expect((await load()).active[0]?.visibility).toBe("private");
     });
 
-    it(`treats an own ${kind} as public with a consumer attachment`, async () => {
-      install(kind);
-      fixture.readIdentity.mockReturnValueOnce({ instanceNamespace: "acme", consumerAttachment: {} });
-      expect((await load()).active[0]?.visibility).toBe("public");
+    // red-first-expect: expected 'public' to be 'private'
+    it(`keeps an own ${kind} private when a sanitized gatekept attachment resolves locally`, async () => {
+      install(kind, { attached: true });
+      expect((await load()).active[0]?.visibility).toBe("private");
     });
 
     it(`treats another vendor's ${kind} as public with a local summary`, async () => {
-      install(kind, "@acme-tools");
+      install(kind, { scope: "@acme-tools" });
       expect((await load()).active[0]?.visibility).toBe("public");
     });
 
-    it(`honors an explicit public origin on a local ${kind}`, async () => {
-      install(kind, "@acme", { visibility: "public" });
+    it(`ignores a public origin on a local own ${kind}`, async () => {
+      install(kind, { origin: { visibility: "public" } });
+      expect((await load()).active[0]?.visibility).toBe("private");
+    });
+
+    it(`keeps an own ${kind} newer than the marketplace listing private`, async () => {
+      install(kind, { attached: true, registryUrl, installed: "2.0.0" });
+      expect((await load()).active[0]?.visibility).toBe("private");
+    });
+
+    it(`ignores the public origin of an older marketplace ${kind}`, async () => {
+      install(kind, { registryUrl, installed: "2.0.0", origin: { visibility: "public" } });
+      expect((await load()).active[0]?.visibility).toBe("private");
+    });
+
+    it(`reports an own ${kind} at the listed marketplace version as public without an attachment`, async () => {
+      install(kind, { registryUrl });
       expect((await load()).active[0]?.visibility).toBe("public");
+    });
+
+    it(`reports an own ${kind} below the listed marketplace version as public without an attachment`, async () => {
+      install(kind, { registryUrl, listed: "2.0.0" });
+      expect((await load()).active[0]?.visibility).toBe("public");
+    });
+
+    it(`keeps an own ${kind} private with an unreadable installed version`, async () => {
+      install(kind, { attached: true, registryUrl, installed: "invalid" });
+      expect((await load()).active[0]?.visibility).toBe("private");
+    });
+
+    it(`keeps an own ${kind} private with an unreadable listed version`, async () => {
+      install(kind, { attached: true, registryUrl, listed: "invalid" });
+      expect((await load()).active[0]?.visibility).toBe("private");
     });
   }
 });

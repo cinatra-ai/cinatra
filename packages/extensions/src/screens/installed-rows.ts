@@ -35,6 +35,7 @@ import {
   CATALOG_HYDRATION_BUDGET_MS,
 } from "@cinatra-ai/registries";
 import type { AgentPackageSummary } from "@cinatra-ai/registries";
+import { comparePluginVersions, isExactVersion } from "@cinatra-ai/registries/src/version-compare";
 import {
   discoverActiveExtensionCapabilities,
   discoverArchivedExtensionCapabilities,
@@ -57,6 +58,7 @@ import { resolveInstalledDisplayName } from "./installed-display-name";
 // resolver that maps the instance-identity registry slots to the two
 // authoritative identities the classifier compares against.
 import {
+  classifyRegistryUrl,
   resolveConfiguredRegistryIdentities,
   type ConfiguredRegistryIdentities,
 } from "./extension-source-label";
@@ -177,6 +179,38 @@ type ArtifactDescriptorLike = {
   packageName?: string;
 };
 
+type CatalogContext = {
+  ownScope: string | null;
+  isMarketplace: boolean;
+};
+
+function isOwnPackage(catalog: CatalogContext, packageName: string): boolean {
+  return catalog.ownScope != null && packageName.startsWith(`${catalog.ownScope}/`);
+}
+
+// Only visibility needs proof of publication. Keep the full summary for display.
+function catalogVisibility(
+  catalog: CatalogContext,
+  packageName: string,
+  installed: string | null,
+  summary: AgentPackageSummary | undefined,
+  nativeVisibility: InstalledCardRow["visibility"] | null,
+): InstalledCardRow["visibility"] {
+  const listed = summary?.packageVersion;
+  const hasCatalogSummary = summary != null && (
+    !isOwnPackage(catalog, packageName) ||
+    (catalog.isMarketplace &&
+      installed != null && isExactVersion(installed) &&
+      listed != null && isExactVersion(listed) &&
+      comparePluginVersions(installed, listed) !== "installed-newer")
+  );
+  return resolveInstalledRowVisibility({
+    nativeVisibility,
+    origin: hasCatalogSummary ? summary?.origin : null,
+    hasCatalogSummary,
+  });
+}
+
 /**
  * Collapse a kind's native descriptors into per-package card rows, hydrating
  * display fields from descriptor + registry summary.
@@ -184,7 +218,7 @@ type ArtifactDescriptorLike = {
 function collapseKindRows(input: {
   kind: ExtensionKind;
   descriptors: unknown[];
-  localCatalogScope: string | null;
+  catalog: CatalogContext;
   status: "active" | "archived";
   availableByName: Map<string, AgentPackageSummary>;
   canonicalByKey: Map<string, { row: InstalledExtension; requiredInProd: boolean }>;
@@ -265,7 +299,6 @@ function collapseKindRows(input: {
 
     const settingsHref = settingsHrefFor(kind, packageName);
 
-    const origin = summary?.origin ?? null;
     byPackage.set(packageName, {
       kind,
       packageName,
@@ -289,16 +322,7 @@ function collapseKindRows(input: {
       status,
       requiredInProd: canonical?.requiredInProd ?? false,
       settingsHref,
-      // cinatra#3447: an ABSENT origin is not a public visibility — an
-      // extension nothing ever published has no marketplace publication to
-      // report, and the §V page draws the gated publish action for it.
-      visibility: resolveInstalledRowVisibility({
-        nativeVisibility,
-        origin,
-        // An own-scope entry in the local registry alone proves no marketplace publication.
-        hasCatalogSummary: summary != null &&
-          !(input.localCatalogScope && packageName.startsWith(`${input.localCatalogScope}/`)),
-      }),
+      visibility: catalogVisibility(input.catalog, packageName, rawVersion, summary, nativeVisibility),
     });
   }
 
@@ -317,6 +341,7 @@ function runtimeOnlyConnectorRows(input: {
   manifests: Awaited<ReturnType<typeof readActiveManifestsFromStore>>;
   status: "active" | "archived";
   catalogPackageIds: Set<string>;
+  catalog: CatalogContext;
   scope: ExtensionDiscoveryScope;
   availableByName: Map<string, AgentPackageSummary>;
   canonicalByKey: Map<string, { row: InstalledExtension; requiredInProd: boolean }>;
@@ -332,6 +357,7 @@ function runtimeOnlyConnectorRows(input: {
     const summary = input.availableByName.get(packageName);
     const canonical = input.canonicalByKey.get(rowKey("connector", packageName)) ?? null;
     const canonicalRow = canonical?.row ?? null;
+    const rawVersion = rawInstalledVersion(canonicalRow);
     const scopedMatch = /^@([^/]+)\/(.+)$/.exec(packageName);
     rows.push({
       kind: "connector",
@@ -339,7 +365,7 @@ function runtimeOnlyConnectorRows(input: {
       displayName: summary?.title ?? (scopedMatch ? scopedMatch[2] : packageName),
       description: summary?.description ?? null,
       versionLabel: canonicalRow ? sourceVersion(canonicalRow) : null,
-      rawVersion: rawInstalledVersion(canonicalRow),
+      rawVersion,
       vendor: vendorFor(summary, packageName),
       canonical: canonicalRow,
       status:
@@ -350,7 +376,9 @@ function runtimeOnlyConnectorRows(input: {
             : "active",
       requiredInProd: canonical?.requiredInProd ?? false,
       settingsHref: settingsHrefFor("connector", packageName),
-      visibility: summary?.origin?.visibility === "private" ? "private" : "public",
+      visibility: isOwnPackage(input.catalog, packageName)
+        ? catalogVisibility(input.catalog, packageName, rawVersion, summary, null)
+        : summary?.origin?.visibility === "private" ? "private" : "public",
     });
   }
   return rows;
@@ -453,7 +481,6 @@ export async function loadInstalledCardRows(
   // instanceNamespace, so an unapproved consumer can't impersonate a vendor.
   const identity = readInstanceIdentity();
   const ownScope = identity ? `@${identity.instanceNamespace}` : null;
-  const localCatalogScope = identity?.consumerAttachment === undefined ? ownScope : null;
   const vendorScope = getEffectiveViewerScope(identity);
 
   // §VI source indicator (cinatra#1572): resolve the two configured registry
@@ -470,6 +497,10 @@ export async function loadInstalledCardRows(
     remoteUrl: identity?.registries?.remote?.url ?? null,
     localUrl: identity?.registries?.local?.url ?? null,
   });
+  const catalog = {
+    ownScope,
+    isMarketplace: classifyRegistryUrl(verdaccioConfig?.registryUrl, registryIdentities) === "marketplace",
+  };
 
   // Resolve the per-actor discovery context once (session → actor + visibility
   // scope). Each per-kind reader facet applies this resolved scope.
@@ -758,7 +789,7 @@ export async function loadInstalledCardRows(
               ? activeSkillDescriptors
               : (discoveredActive.byKind[kind] ?? []),
         status: "active",
-        localCatalogScope,
+        catalog,
         availableByName,
         canonicalByKey,
       }),
@@ -767,6 +798,7 @@ export async function loadInstalledCardRows(
       manifests: activeManifests,
       status: "active",
       catalogPackageIds: catalogConnectorIds,
+      catalog,
       scope,
       availableByName,
       canonicalByKey,
@@ -787,7 +819,7 @@ export async function loadInstalledCardRows(
             ? archivedSkillDescriptors
             : (discoveredArchived.byKind[kind] ?? []),
         status: "archived",
-        localCatalogScope,
+        catalog,
         availableByName,
         canonicalByKey,
       }),
@@ -796,6 +828,7 @@ export async function loadInstalledCardRows(
       manifests: archivedManifests,
       status: "archived",
       catalogPackageIds: catalogConnectorIds,
+      catalog,
       scope,
       availableByName,
       canonicalByKey,

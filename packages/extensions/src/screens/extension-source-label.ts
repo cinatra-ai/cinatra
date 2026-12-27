@@ -173,6 +173,20 @@ export function resolveConfiguredRegistryIdentities(input: {
   return { marketplaceUrl: nonEmpty(input.remoteUrl), instanceUrl: nonEmpty(input.localUrl) };
 }
 
+export function classifyRegistryUrl(
+  registryUrl: string | null | undefined,
+  identities: ConfiguredRegistryIdentities,
+): "marketplace" | "instance" | "unknown" {
+  const normalized = normalizeRegistryUrl(registryUrl);
+  if (normalized === null) return "unknown";
+  const marketplace = normalizeRegistryUrl(identities.marketplaceUrl);
+  const instance = normalizeRegistryUrl(identities.instanceUrl);
+  if (marketplace === instance) return "unknown";
+  if (normalized === marketplace) return "marketplace";
+  if (normalized === instance) return "instance";
+  return "unknown";
+}
+
 /**
  * Classify a canonical row into its provenance label using ONLY real install
  * data. A missing canonical row, a malformed `registryUrl`, or a verdaccio row
@@ -189,23 +203,8 @@ export function classifyExtensionSource(
   if (!canonical) return labelFor("unknown");
   const source = canonical.source;
   switch (source.type) {
-    case "verdaccio": {
-      const normalized = normalizeRegistryUrl(source.registryUrl);
-      if (normalized === null) return labelFor("unknown");
-      const marketplace = normalizeRegistryUrl(identities.marketplaceUrl);
-      const instance = normalizeRegistryUrl(identities.instanceUrl);
-      const matchesMarketplace = marketplace !== null && normalized === marketplace;
-      const matchesInstance = instance !== null && normalized === instance;
-      // Fail-closed disambiguation (codex#1572): when the configured marketplace
-      // and instance identities coincide (a misconfiguration, or a legacy row
-      // that left the same URL in both slots), a row matching that URL is
-      // genuinely ambiguous — claim NEITHER; resolve to the neutral unknown
-      // rather than defaulting to a wrong "marketplace" claim.
-      if (matchesMarketplace && matchesInstance) return labelFor("unknown");
-      if (matchesMarketplace) return labelFor("marketplace");
-      if (matchesInstance) return labelFor("instance");
-      return labelFor("unknown");
-    }
+    case "verdaccio":
+      return labelFor(classifyRegistryUrl(source.registryUrl, identities));
     case "git":
       // A git row records its host (validators refuse one without). A row that
       // lost it is read as an unknown source, never as "from undefined".
