@@ -492,11 +492,11 @@ describe("the program file rule on a whole repository tree (cinatra#5421)", () =
     ["the main file", { main: "lib/index" }, { "lib/index.js": "1;\n" }, "lib/index.js"],
     ["a file an export names", { exports: { "./x": { import: "./lib/x.mjs" } } }, { "lib/x.mjs": "1;\n" }, "lib/x.mjs"],
     ["a file an export pattern names", { exports: { "./*": "./lib/*.mjs" } }, { "lib/x.mjs": "1;\n" }, "lib/x.mjs"],
-    ["a module a declared tool imports", TOOL, { "tools/tally.mjs": 'import "../lib/a.mjs";\n', "lib/a.mjs": "1;\n" }, "lib/a.mjs"],
-    ["a module two imports away, without its extension", TOOL, { "tools/tally.mjs": 'import "../data.json";\nimport "../lib/a";\n', "lib/a.ts": 'export * from "./b.js";\n', "lib/b.ts": "1;\n" }, "lib/a.ts lib/b.ts"],
-    ["a module a template names", TOOL, { "tools/tally.mjs": "export const load = (n) => import(`../lib/${n}.mjs`);\n", "lib/a.mjs": "1;\n" }, "lib/a.mjs"],
-    ["a script a declared tool starts by its name", TOOL, { "tools/tally.mjs": 'run(join(root, "scripts", "go.sh"));\n', "scripts/go.sh": "echo 1\n" }, "scripts/go.sh"],
-    ["a package a declared tool imports from a committed node_modules", TOOL, { "tools/tally.mjs": 'import "helper";\n', "node_modules/helper/index.js": "1;\n" }, "node_modules/helper/index.js"],
+    ["a module a declared tool imports", TOOL, { "tools/tally.mjs": 'import "../lib/a.mjs";\n', "lib/a.mjs": "1;\n" }, "lib/a.mjs tools/tally.mjs"],
+    ["a module two imports away, without its extension", TOOL, { "tools/tally.mjs": 'import "../data.json";\nimport "../lib/a";\n', "lib/a.ts": 'export * from "./b.js";\n', "lib/b.ts": "1;\n" }, "lib/a.ts lib/b.ts tools/tally.mjs"],
+    ["a module a template names", TOOL, { "tools/tally.mjs": "export const load = (n) => import(`../lib/${n}.mjs`);\n", "lib/a.mjs": "1;\n" }, "lib/a.mjs tools/tally.mjs"],
+    ["a script a declared tool starts by its name", TOOL, { "tools/tally.mjs": 'run(join(root, "scripts", "go.sh"));\n', "scripts/go.sh": "echo 1\n" }, "scripts/go.sh tools/tally.mjs"],
+    ["a package a declared tool imports from a committed node_modules", TOOL, { "tools/tally.mjs": 'import "helper";\n', "node_modules/helper/index.js": "1;\n" }, "node_modules/helper/index.js tools/tally.mjs"],
   ])("program code the product could reach is refused beside the tooling: %s", async (_what, manifest, tree, files) => {
     const r = await installTree(manifest, manifest.files === undefined && "files" in manifest ? tree : { ...TOOLING, ...tree });
     expect(r.refused.filter((f) => !(f in TOOLING)).join(" ")).toBe(files);

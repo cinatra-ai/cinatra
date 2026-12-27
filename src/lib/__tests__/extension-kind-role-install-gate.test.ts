@@ -190,6 +190,8 @@ describe("install road × kind role rules (cinatra#5304)", () => {
 // cinatra#3828: the agent role rules at install. Each crossing the rules read, in a made-up agent.
 const AGENT_CASES: { what: string; rule: string; cinatra: Record<string, unknown> }[] = [
   { what: "a server entry", rule: AGENT_ROLE_RULES.hostRunCode, cinatra: { serverEntry: "./register" } },
+  { what: "a tool module", rule: AGENT_ROLE_RULES.hostRunCode, cinatra: { tools: [{ name: "made_up", module: "./tools/made-up.mjs" }] } },
+  { what: "a renderer component", rule: AGENT_ROLE_RULES.hostRunCode, cinatra: { fieldRenderers: [{ id: "made-up:pick", kind: "made-up", component: { entry: "./src/pick", propsApiVersion: 1 } }] } },
   { what: "chat views", rule: AGENT_ROLE_RULES.hostRunCode, cinatra: { views: { abiVersion: 1, entries: [] } } },
   { what: "a migrations directory", rule: AGENT_ROLE_RULES.migrationsDir, cinatra: { migrationsDir: "./migrations" } },
 ];
@@ -210,16 +212,6 @@ describe("install road × agent role rules (cinatra#3828)", () => {
       expect(r.gced).toEqual([dir]);
     });
   }
-
-  it("not yet at install: an agent's tool module and its renderer component install, as the product still runs both (cinatra#5571, cinatra#5290)", async () => {
-    const cinatra = {
-      tools: [{ name: "made_up", module: "./tools/made-up.mjs" }],
-      fieldRenderers: [{ id: "made-up:pick", kind: "made-up", component: { entry: "./src/pick", propsApiVersion: 1 } }],
-    };
-    const r = await install(madeUpPackage(base(NAME, "agent", cinatra)), NAME);
-    expect(r.error).toBeNull();
-    expect(r.begun).toBe(1);
-  });
 
   it("installs the made-up agent with its definition and no host-run code", async () => {
     const r = await install(madeUpPackage(base(NAME, "agent", { fieldRenderers: [{ id: "made-up:pick", kind: "made-up" }] }), { "cinatra/oas.json": "{}\n" }), NAME);
@@ -318,18 +310,17 @@ describe("install road × the UI imports rule and the program file rule (cinatra
     expect(r.begun).toBe(0);
   });
 
-  it("the files a declared tool module and renderer component name install with them; another program file beside them is refused", async () => {
+  it("refuses the files a declared tool module and renderer component name, like any other program file", async () => {
     const cinatra = {
       tools: [{ name: "made_up", module: "./tools/tally.mjs" }],
       fieldRenderers: [{ id: "made-up:pick", kind: "made-up", component: { entry: "./renderers/pick", propsApiVersion: 1 } }],
     };
     const files = { "cinatra/oas.json": "{}\n", "tools/tally.mjs": "export const t = 1;\n", "renderers/pick.ts": "export default function P() { return null; }\n" };
-    const ok = await install(madeUpPackage({ ...base(NAME, "agent", cinatra), files: ["cinatra", "tools", "renderers"] }, files), NAME);
-    expect(ok.error).toBeNull();
-    expect(ok.begun).toBe(1);
-    const extra = await install(madeUpPackage({ ...base(NAME, "agent", cinatra), files: ["cinatra", "tools", "renderers"] }, { ...files, "tools/other.mjs": "export {};\n" }), NAME);
-    expect((extra.error as Error)?.message).toContain("[roles.program-file-in-agent] tools/other.mjs");
-    expect(extra.begun).toBe(0);
+    const r = await install(madeUpPackage({ ...base(NAME, "agent", cinatra), files: ["cinatra", "tools", "renderers"] }, files), NAME);
+    const message = (r.error as Error)?.message;
+    expect(message).toContain("[roles.program-file-in-agent] tools/tally.mjs");
+    expect(message).toContain("[roles.program-file-in-agent] renderers/pick.ts");
+    expect(r.begun).toBe(0);
   });
 
   it("a code file that does not parse refuses the install, never passes it", async () => {
@@ -340,8 +331,18 @@ describe("install road × the UI imports rule and the program file rule (cinatra
   });
 });
 
+const STEP_CALLS_A_MODULE = JSON.stringify({ steps: [{ id: "run", url: "x", data: { tool: "extension_tool", input: { name: "made_up" } } }] });
+
 // cinatra#5421: the sharing panels rule and the other role rules at install, one made-up package per kind.
 const REST_CASES: { kind: string; what: string; rule: string; file: string; faulty: () => string; clean: () => string }[] = [
+  {
+    kind: "agent",
+    what: "has a flow step that calls extension_tool",
+    rule: MORE_ROLE_RULES.extensionToolStep,
+    file: "cinatra/oas.json",
+    faulty: () => madeUpPackage(base(NAME, "agent"), { "cinatra/oas.json": STEP_CALLS_A_MODULE }),
+    clean: () => madeUpPackage(base(NAME, "agent"), { "cinatra/oas.json": "{}\n" }),
+  },
   ...["agent", "artifact", "connector", "skill", "workflow"].map((kind) => ({
     kind,
     what: "imports the sharing panels",
@@ -379,10 +380,10 @@ const REST_CASES: { kind: string; what: string; rule: string; file: string; faul
 ];
 
 describe("install road × the sharing panels rule and the other role rules (cinatra#5421)", () => {
-  // The two rules not refused at install yet: the pinned agents of cinatra#5107 still break them.
-  const NOT_YET: string[] = [MORE_ROLE_RULES.extensionToolStep, MORE_ROLE_RULES.uiDependency];
+  // The one rule not refused at install yet (cinatra#5107).
+  const NOT_YET: string[] = [MORE_ROLE_RULES.uiDependency];
 
-  it("covers every rule of the two sets, but the two not yet at install", () => {
+  it("covers every rule of the two sets, but the one not yet at install", () => {
     const all = [...Object.values(SHARING_PANELS_RULES), ...Object.values(MORE_ROLE_RULES)].filter((r) => !NOT_YET.includes(r));
     expect([...new Set(REST_CASES.map((c) => c.rule))].sort()).toEqual(all.sort());
   });
@@ -414,14 +415,8 @@ describe("install road × the sharing panels rule and the other role rules (cina
     }
   });
 
-  it("not yet at install: an agent with a step that calls extension_tool and a UI dependency installs (cinatra#5107)", async () => {
-    const dir = madeUpPackage(
-      { ...base(NAME, "agent", { tools: [{ name: "made_up", module: "./cinatra/tools/made-up.mjs" }] }), peerDependencies: { react: "*" } },
-      {
-        "cinatra/oas.json": JSON.stringify({ steps: [{ id: "run", url: "x", data: { tool: "extension_tool", input: { name: "made_up" } } }] }),
-        "cinatra/tools/made-up.mjs": "export default () => 1;\n",
-      },
-    );
+  it("not yet at install: an agent with a UI dependency installs (cinatra#5107)", async () => {
+    const dir = madeUpPackage({ ...base(NAME, "agent"), peerDependencies: { react: "*" } }, { "cinatra/oas.json": "{}\n" });
     const r = await install(dir, NAME);
     expect(r.error).toBeNull();
     expect(r.begun).toBe(1);
