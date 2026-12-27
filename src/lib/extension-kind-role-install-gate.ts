@@ -126,7 +126,7 @@ import {
   sharingPanelsImportFindings,
   uiImportFindings,
 } from "../../packages/extensions/check/src/index.mjs";
-import { forEachNestedObject } from "@cinatra-ai/agents/artifact-binding";
+import { forEachNestedObject, isHostPassthroughUrl } from "@cinatra-ai/agents/artifact-binding";
 import { CONNECTOR_ACCESS_CONFIG_FORMAT_VERSION } from "@cinatra-ai/sdk-extensions/access-config";
 import { HOST_DASHBOARD_COMPOSITION_MODULE, HOST_DESIGN_PRIMITIVES_MODULE } from "@cinatra-ai/sdk-extensions/artifact-client-bundle";
 import {
@@ -221,6 +221,18 @@ async function regularFilesUnder(storeDir: string, rel: string, sizes?: Map<stri
 }
 
 /**
+ * The calls of a flow that the step rule reads at install: the API steps among
+ * the components the compiler walks whose URL passes the compiler's own
+ * passthrough check. A request to another address and a payload are no call.
+ * The compiler refuses every other written form of that URL.
+ */
+function passthroughCalls(flow: unknown, visit: (step: Record<string, unknown>) => void): void {
+  forEachNestedObject(flow, (step) => {
+    if (step.component_type === "ApiNode" && isHostPassthroughUrl(step.url)) visit(step);
+  });
+}
+
+/**
  * The kind role findings of the package materialized at `storeDir`. A store
  * dir without a package.json has no manifest for these rules to read; the
  * skill-packaging verdict, which runs just before, refuses such a package.
@@ -267,8 +279,7 @@ export async function readKindRoleFindingsFromStore(storeDir: string, expectedKi
     ...checkAgentKindRoles(judged),
     ...uiImportFindings(judged, outsideModules, readText),
     ...sharingPanelsImportFindings(judged, outsideModules, readText, SHARING_PANELS_SPECIFIERS),
-    // The step rule reads the components the compiler runs, never a payload.
-    ...checkMoreRoleRules(judged, outsideModules, readText, { walkFlow: forEachNestedObject }).filter((f) => !RULES_NOT_YET_AT_INSTALL.has(f.rule)),
+    ...checkMoreRoleRules(judged, outsideModules, readText, { walkFlow: passthroughCalls }).filter((f) => !RULES_NOT_YET_AT_INSTALL.has(f.rule)),
     ...programFileInAgentFindings(judged, shipped.map((rel) => ({ rel, link: false }))),
   ];
 }

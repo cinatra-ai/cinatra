@@ -331,7 +331,9 @@ describe("install road × the UI imports rule and the program file rule (cinatra
   });
 });
 
-const STEP_CALLS_A_MODULE = JSON.stringify({ component_type: "Flow", nodes: [{ component_type: "ApiNode", id: "run", url: "x", data: { tool: "extension_tool", input: { name: "made_up" } } }] });
+const PASSTHROUGH = "{{CINATRA_BASE_URL}}/api/agents/passthrough";
+const flowWithRequest = (url: string, data: unknown) => JSON.stringify({ component_type: "Flow", nodes: [{ component_type: "ApiNode", id: "run", url, data }] });
+const STEP_CALLS_A_MODULE = flowWithRequest(PASSTHROUGH, { tool: "extension_tool", input: { name: "made_up" } });
 
 // cinatra#5421: the sharing panels rule and the other role rules at install, one made-up package per kind.
 const REST_CASES: { kind: string; what: string; rule: string; file: string; faulty: () => string; clean: () => string }[] = [
@@ -418,6 +420,16 @@ describe("install road × the sharing panels rule and the other role rules (cina
   it("installs an agent whose flow metadata only quotes a call of extension_tool: no step calls it", async () => {
     const flow = { component_type: "Flow", nodes: [], metadata: { cinatra: { example: { data: { tool: "extension_tool", input: { name: "made_up" } } } } } };
     const r = await install(madeUpPackage(base(NAME, "agent"), { "cinatra/oas.json": JSON.stringify(flow) }), NAME);
+    expect(r.error).toBeNull();
+    expect(r.begun).toBe(1);
+  });
+
+  it.each([
+    ["the same body", { tool: "extension_tool", input: { name: "made_up" } }],
+    ["a text body that is no JSON", "plain text"],
+  ])("installs an agent whose step sends %s to an address that is no passthrough", async (_, data) => {
+    const flow = flowWithRequest("https://api.example.com/v1/jobs", data);
+    const r = await install(madeUpPackage(base(NAME, "agent"), { "cinatra/oas.json": flow }), NAME);
     expect(r.error).toBeNull();
     expect(r.begun).toBe(1);
   });

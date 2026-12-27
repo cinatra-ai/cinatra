@@ -1917,9 +1917,9 @@ function everyObject(document, visit) {
 /**
  * The steps of one parsed flow that call `extension_tool`, and the API steps
  * whose call cannot be read, each as `{ id, what }`. `walkFlow(flow, visit)`
- * gives the objects that are read. A host that has the compiler passes the
- * compiler's walk over the components of a flow, so a payload is never read as
- * a step; without it every object of the document is read.
+ * gives the objects that are read. A host that has the compiler passes a walk
+ * over the passthrough calls of a flow, so neither a payload nor a request to
+ * another address is read as a step; without it every object is read.
  */
 export function extensionToolSteps(flow, walkFlow = everyObject) {
   const steps = [];
