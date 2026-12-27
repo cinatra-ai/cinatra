@@ -14,7 +14,7 @@ vi.mock("../trigger-gate", () => ({}));
 const { DEFAULT_RECURRING_CONFIG } = recurrence;
 type RecurringConfig = recurrence.RecurringConfig;
 // red-first-expect: is not a function
-const strategy = (ms: number, options: { pattern: string; tz: string }) =>
+const strategy = (ms: number, options: { pattern: string; tz?: string }) =>
   recurrence.makeRepeatStrategy(defaultRepeatStrategy)(ms, options);
 const ZONE = "Europe/Berlin";
 const SET_AT = Date.parse("2026-01-07T09:00:00Z");
@@ -120,17 +120,33 @@ it("starts counting in March for the 31st set in February -7453", async () => {
 });
 
 it("shifts gaps and takes only the first occurrence in a fold -7453", async () => {
-  for (const [zone, day, first, second] of [
-    [ZONE, "2026-03-29", "2026-03-29T01:30Z", "2026-03-30T00:30Z"],
-    [ZONE, "2026-10-25", "2026-10-25T00:30Z", "2026-10-26T01:30Z"],
-    ["America/New_York", "2026-03-08", "2026-03-08T07:30Z", "2026-03-09T06:30Z"],
+  for (const [zone, midnight, first, second] of [
+    [ZONE, "2026-03-29T00:00+01:00", "2026-03-29T01:30Z", "2026-03-31T00:30Z"],
+    [ZONE, "2026-10-25T00:00+02:00", "2026-10-25T00:30Z", "2026-10-27T01:30Z"],
+    ["America/New_York", "2026-03-08T00:00-05:00", "2026-03-08T07:30Z", "2026-03-10T06:30Z"],
   ]) {
-    const pattern = recurrence.recurrencePattern({
-      selection: { frequency: "daily", interval: 1, hour: 2, minute: 30 }, setOn: day,
-    });
-    const opts = { pattern, tz: zone };
-    expect(await strategy(Date.parse(day), opts)).toBe(Date.parse(first));
+    const now = Date.parse(midnight);
+    const selection = { frequency: "daily", interval: 2, hour: 2, minute: 30 };
+    const result = recurrence.judgeRecurrence({ selection }, zone, now);
+    if ("error" in result) throw new Error(result.error);
+    const schedule = recurrence.storedSchedule(result.recurrence, zone);
+    expect(schedule.recurrence).not.toBeNull();
+    const opts = { pattern: recurrence.recurrencePattern(schedule.recurrence!), tz: zone };
+    expect(await strategy(now, opts)).toBe(Date.parse(first));
     expect(await strategy(Date.parse(first), opts)).toBe(Date.parse(second));
+  }
+});
+
+it("refuses a stored choice without a time zone -7453", async () => {
+  const pattern = recurrence.recurrencePattern({
+    selection: { frequency: "daily", interval: 2, hour: 9, minute: 0 }, setOn: "2026-01-07",
+  });
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    expect(await strategy(SET_AT, { pattern })).toBeUndefined();
+    expect(log).toHaveBeenCalledWith("[trigger] cannot compute next repeat time");
+  } finally {
+    log.mockRestore();
   }
 });
 

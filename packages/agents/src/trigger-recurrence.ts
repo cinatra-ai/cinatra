@@ -843,9 +843,14 @@ export function storedRecurrenceError(row: {
   return readStoredRecurrence(row.recurrence, row.timezone, row.cronExpression).error;
 }
 
-export function assertSingleSchedule(row: { cronExpression?: string | null; recurrence?: StoredRecurrence }) {
+export function assertSingleSchedule(row: {
+  cronExpression?: string | null; recurrence?: StoredRecurrence; timezone?: string;
+}) {
   if (row.cronExpression != null && row.recurrence != null) {
     throw new Error(BOTH);
+  }
+  if (row.recurrence != null && !row.timezone) {
+    throw new Error("The schedule has no valid time zone.");
   }
 }
 
@@ -914,7 +919,7 @@ function instantAt(wall: number, local: (ms: number) => number) {
 
 export function nextRecurrenceStart(recurrence: Recurrence, timezone: string, afterMs: number): number | null {
   const valid = readRecurrence(recurrence);
-  if (!valid || !Number.isFinite(afterMs)) return null;
+  if (!valid || !timezone || !Number.isFinite(afterMs)) return null;
   const { setOn } = valid;
   const c: RecurringConfig = { ...DEFAULT_RECURRING_CONFIG, ...valid.selection };
   const anchor = Date.parse(setOn);
@@ -983,7 +988,7 @@ export function makeRepeatStrategy<T extends RepeatOptions>(
       let next: number | null | undefined;
       if (pattern?.startsWith(PREFIX)) {
         const recurrence = readRecurrencePattern(pattern);
-        next = recurrence && nextRecurrenceStart(recurrence, options.tz ?? "UTC", ms);
+        if (recurrence && options.tz) next = nextRecurrenceStart(recurrence, options.tz, ms);
       } else {
         next = await cron(ms, options, name);
       }

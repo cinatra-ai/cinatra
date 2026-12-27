@@ -108,14 +108,12 @@ export async function createOrUpdateRunTrigger(
     triggerType:    input.triggerType,
     scheduledAt:    input.scheduledAt ?? null,
     cronExpression: input.cronExpression ?? null,
+    recurrence:     input.recurrence ?? null,
     timezone:       input.timezone ?? "UTC",
     enabled:        input.enabled ?? true,
     jobSchedulerId: input.jobSchedulerId ?? null,
     updatedAt:      now,
   };
-
-  // A choice that cannot be read stays as it is in the row.
-  if (input.recurrence !== "unreadable") setValues.recurrence = input.recurrence ?? null;
 
   // Only include releasedAt in the SET clause when explicitly provided.
   // `input.releasedAt === null` is treated as an explicit clear; `undefined`
@@ -229,5 +227,12 @@ export async function stopRunTriggerInDb(runId: string): Promise<void> {
   await db
     .update(agentRunTriggers)
     .set({ stoppedAt: now, enabled: false, updatedAt: now })
+    .where(eq(agentRunTriggers.runId, runId));
+}
+
+export async function disableRunTriggerInDb(runId: string): Promise<void> {
+  await db
+    .update(agentRunTriggers)
+    .set({ enabled: false, updatedAt: new Date() })
     .where(eq(agentRunTriggers.runId, runId));
 }

@@ -5,7 +5,8 @@ import { createOrUpdateRunTrigger, readRunTriggerByRunId } from "../trigger-stor
 import { confirmTriggerScheduleProposal, selectionsFromInstalled } from "../trigger-schedule-proposal-service";
 import { runAgentRunTriggerReleaseJob } from "../trigger-release-job";
 import { AGENT_BUILDER_TOOL_META } from "../mcp/schemas";
-import { handleAgentRunTriggerGet, handleAgentRunTriggerSet } from "../mcp/handlers";
+import { handleAgentRunTriggerGet } from "../mcp/handlers";
+import * as triggerSchemas from "../../../trigger/src/mcp/schemas";
 import { createTriggerHandlers } from "../../../trigger/src/mcp/handlers";
 import { SCHEDULE_PROPOSAL_TOOL_META } from "@/lib/lifecycle/schedule-proposal-mcp";
 
@@ -23,6 +24,7 @@ const state = vi.hoisted(() => ({
     await create.input.withinCreateTx?.({ insert: () => ({ values: insert }) }, run);
     return { carrier: { kind: "run", run } };
   }),
+  enqueue: vi.fn(async () => undefined),
   upsert: vi.fn(async () => ({ id: "job" })),
 }));
 vi.mock("../db", () => ({
@@ -35,6 +37,13 @@ vi.mock("../db", () => ({
             return [state.row];
           },
         }),
+      }),
+    }),
+    update: () => ({
+      set: (values: object) => ({
+        where: () => {
+          if (state.row) state.row = { ...state.row, ...values };
+        },
       }),
     }),
     select: () => ({ from: () => ({ where: () => state.row ? [state.row] : [] }) }),
@@ -70,6 +79,7 @@ vi.mock("../trigger-gate", () => ({}));
 vi.mock("../recommendation-hold", () => ({}));
 vi.mock("@/lib/background-jobs", () => ({
   BACKGROUND_JOB_NAMES: { AGENT_RUN_TRIGGER_RELEASE: "release" },
+  enqueueBackgroundJob: state.enqueue,
   ensureBackgroundJobRuntime: async () => ({
     queue: { upsertJobScheduler: state.upsert, removeJobScheduler: state.remove, getJob: async () => null },
   }),
@@ -173,6 +183,35 @@ for (const [selection, cronExpression] of cases) {
   }
 }
 
+it("refuses a choice without a time zone at the tool, service and store -7453", async () => {
+  const error = "The schedule has no valid time zone.";
+  const input = { runId: "run", triggerType: "recurring" as const, selection: fortnight };
+  const parsed = triggerSchemas.triggerConfigSetSchema.safeParse(input);
+  if (!parsed.success) throw parsed.error;
+  expect(await triggerSet(parsed.data)).toEqual({ error });
+  expect(await setRunTriggerForActor(actor, input)).toEqual({ ok: false, error });
+  await expect(createOrUpdateRunTrigger({
+    runId: "run", triggerType: "recurring", recurrence: { selection: fortnight, setOn: "2026-01-07" },
+  })).rejects.toThrow(error);
+  expect(state.row).toBeNull();
+  expect(state.upsert).not.toHaveBeenCalled();
+  expect(state.enqueue).not.toHaveBeenCalled();
+});
+
+it("uses UTC for a cron without a time zone -7453", async () => {
+  const cronExpression = "0 9 * * *";
+  expect(await triggerSet({ runId: "run", triggerType: "recurring", cronExpression })).toMatchObject({ runId: "run" });
+  expect(state.row).toMatchObject({ cronExpression, timezone: "UTC" });
+  expect((state.upsert.mock.calls[0] as unknown[])[1]).toEqual({ pattern: cronExpression, tz: "UTC" });
+});
+
+it("uses UTC for a one-off time without a time zone -7453", async () => {
+  const input = { runId: "run", triggerType: "scheduled" as const, scheduledAt: "2026-01-08T09:00" };
+  expect(await setRunTriggerForActor(actor, input)).toMatchObject({ ok: true });
+  expect(state.row).toMatchObject({ scheduledAt: new Date("2026-01-08T09:00Z"), timezone: "UTC" });
+  expect(state.enqueue).toHaveBeenCalledTimes(1);
+});
+
 for (const [name, selection, timezone, error] of faults) {
   it(`${name} gives the same refusal everywhere -7453`, async () => {
     const schedule = { kind: "recurring", selection, timezone };
@@ -198,6 +237,19 @@ for (const [name, selection, timezone, error] of faults) {
     expect(state.remove).toHaveBeenCalledWith("job");
   });
 }
+
+it("disables a row with both schedules without changing either -7453", async () => {
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  state.row = { ...stored(fortnight), cronExpression: "0 9 * * *" };
+  const before = structuredClone(state.row);
+  vi.setSystemTime(new Date("2026-01-08T09:00Z"));
+  await tick();
+  expect(state.launch).not.toHaveBeenCalled();
+  expect(state.row).toStrictEqual({ ...before, enabled: false, updatedAt: new Date() });
+  expect(state.remove).toHaveBeenCalledWith("job");
+  expect(log).toHaveBeenCalledTimes(1);
+  expect(log).toHaveBeenCalledWith("[trigger-release]", "run", "A schedule cannot have both a cron expression and a recurrence.");
+});
 
 it("preserves a damaged anchor when disabling the schedule -7453", async () => {
   const damaged = { selection: fortnight, setOn: "2026-02-31" };
@@ -233,18 +285,21 @@ for (const selection of [fortnight, tuesday]) {
     expect(await save(selection)).toMatchObject({ ok: true });
     const saved = structuredClone(state.row);
     const request = { actor, input: { runId: "run" } } as never;
-    const runSet = (input: unknown) => handleAgentRunTriggerSet({
-      actor, input: AGENT_BUILDER_TOOL_META.agent_run_trigger_set!.inputSchema.parse(input),
-    } as never);
-    for (const [get, set] of [
-      [() => tools.trigger_config_get(request), triggerSet],
-      [() => handleAgentRunTriggerGet(request), runSet],
-    ] as const) {
-      const read = await get() as Record<string, unknown>;
-      expect(read).toMatchObject({ cronExpression: null, repeats: recurrence.describeRecurrence(selection) });
-      const input = Object.fromEntries(Object.entries(read).filter(([key, value]) => key !== "repeats" && value !== null));
-      expect(await set(input)).toEqual({ error: "cronExpression is required for recurring triggers" });
-      expect(state.row).toEqual(saved);
+    const expected = { cronExpression: null, repeats: recurrence.describeRecurrence(selection) };
+    const config = await tools.trigger_config_get(request);
+    expect(config).toMatchObject(expected);
+    const parsed = triggerSchemas.triggerConfigSetSchema.safeParse(config);
+    if (!parsed.success) throw parsed.error;
+    expect(await triggerSet(config)).toEqual({ error: "cronExpression is required for recurring triggers" });
+    expect(state.row).toStrictEqual(saved);
+
+    const run = await handleAgentRunTriggerGet(request);
+    expect(run).toMatchObject(expected);
+    const result = AGENT_BUILDER_TOOL_META.agent_run_trigger_set!.inputSchema.safeParse(run);
+    expect(result.error?.issues.map(issue => issue.path[0])).toContain("cronExpression");
+    expect(state.row).toStrictEqual(saved);
+
+    for (const get of [() => tools.trigger_config_get(request), () => handleAgentRunTriggerGet(request)]) {
       state.row = stored(impossible);
       expect(await get()).toMatchObject({ cronExpression: null, repeats: "On its recurring schedule" });
       state.row = structuredClone(saved);

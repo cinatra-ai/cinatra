@@ -28,7 +28,7 @@ export const triggerConfigSetSchema = z.object({
     hour: z.number().optional(),
     minute: z.number().optional(),
   }).optional(),
-  timezone: z.string().min(1).default("UTC"),
+  timezone: z.string().min(1).optional(),
   enabled: z.boolean().default(true),
 });
 

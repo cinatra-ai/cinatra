@@ -696,13 +696,14 @@ export async function setRunTriggerForActor(
 
   // Server-side validation — defence in depth + consistency between
   // server-action and MCP entry points.
-  const tz = args.timezone ?? "UTC";
   let choice: Recurrence | undefined;
   if (args.triggerType === "recurring" && args.selection !== undefined) {
-    const result = judgeRecurrence({ selection: args.selection }, tz, Date.now());
+    const result = judgeRecurrence({ selection: args.selection }, args.timezone, Date.now());
     if ("error" in result) return { ok: false, error: result.error };
     choice = result.recurrence;
-  } else if (args.triggerType === "recurring") {
+  }
+  const tz = args.timezone ?? "UTC";
+  if (args.triggerType === "recurring" && !choice) {
     if (!args.cronExpression) {
       return {
         ok: false,
@@ -729,7 +730,7 @@ export async function setRunTriggerForActor(
       if (!parser) {
         return { ok: false, error: "cron-parser unavailable" };
       }
-      const parsed = parser.parse(args.cronExpression, { tz: args.timezone ?? "UTC" });
+      const parsed = parser.parse(args.cronExpression, { tz });
       // Take ONE iteration step as part of validation. `parse()` alone accepts
       // an unknown IANA zone and defers the failure to the first iteration —
       // i.e. to the moment the schedule is due, long after this call returned
@@ -915,7 +916,7 @@ export async function setRunTriggerForActor(
 
         const schedule = choice ? storedSchedule(choice, tz, existing) : { cronExpression, recurrence: null };
         cronExpression = schedule.cronExpression;
-        const next: CreateOrUpdateTriggerInput = {
+        const next = {
           runId: args.runId,
           triggerType: args.triggerType,
           scheduledAt: args.scheduledAt ? new Date(naiveDatetimeToUtcMs(args.scheduledAt, tz)) : null,
@@ -1084,7 +1085,7 @@ type InstalledSchedule = { jobSchedulerId: string | null };
 
 /** Steps 1 to 4 for a one-off time or a recurring schedule. */
 async function installSchedule(
-  next: CreateOrUpdateTriggerInput,
+  next: CreateOrUpdateTriggerInput & { timezone: string },
   old: TriggerRecord | null,
   run: AskedRun,
   authority: Parameters<typeof transitionRunStatus>[4],
@@ -1101,7 +1102,7 @@ async function installSchedule(
       scheduledAt: next.scheduledAt ?? undefined,
       cronExpression: next.cronExpression ?? undefined,
       recurrence: next.recurrence,
-      timezone: next.timezone ?? "UTC",
+      timezone: next.timezone,
       jobSchedulerId: jobSchedulerId ?? undefined,
     }));
   } catch (err) {

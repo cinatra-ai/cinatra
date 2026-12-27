@@ -7,6 +7,7 @@ import { readRunTriggerPmState } from "@/lib/pm-integration-providers";
 import {
   readRunTriggerByRunId,
   createOrUpdateRunTrigger,
+  disableRunTriggerInDb,
   markTriggerFiredInDb,
   deleteRunTriggerByRunId,
   type TriggerRecord,
@@ -642,7 +643,7 @@ async function sourceOfRecurringStart(runId: string, stillLive: TriggerRecord | 
   }
   const problem = storedRecurrenceError(stillLive);
   if (problem) {
-    await createOrUpdateRunTrigger({ ...stillLive, cronExpression: null, recurrence: "unreadable", enabled: false });
+    await disableRunTriggerInDb(runId);
     console.error("[trigger-release]", runId, problem);
     return { disabledScheduler: stillLive.jobSchedulerId };
   }
