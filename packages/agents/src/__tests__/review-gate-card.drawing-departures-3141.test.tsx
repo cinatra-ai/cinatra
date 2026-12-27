@@ -2771,7 +2771,7 @@ describe("the aggregate header list keys each header apart, even where revision 
     facts: [],
   });
   const titlesIn = (container: HTMLElement) =>
-    Array.from(container.querySelectorAll('[data-conformance-id="review-target-header"] .font-bold')).map(
+    Array.from(container.querySelectorAll('[data-slot="review-target-title"]')).map(
       (node) => node.textContent,
     );
 
