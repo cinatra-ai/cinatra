@@ -63,8 +63,8 @@ const ownership: OwnershipLookup = (p) => OWNERS[p];
 describe("validateDependencyDeclarations — under-declaration (the core gap)", () => {
   it("CATCHES a deliberate under-declaration (consumes a connector primitive, declares [])", () => {
     const consumes: ConsumedPrimitiveInput[] = [
-      { primitive: "blog_post_publish_linkedin_publish", requirement: "required" },
       { primitive: "artifact_representation_get", requirement: "required" },
+      { primitive: "blog_post_publish_linkedin_publish", requirement: "required" },
     ];
     const result = validateDependencyDeclarations({
       packageName: "@cinatra-ai/blog-linkedin-publish-agent",
