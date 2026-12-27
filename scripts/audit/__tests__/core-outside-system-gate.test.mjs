@@ -53,7 +53,7 @@ function coreTree({
     [ALLOW_REL]: { categories: CATEGORIES, dependencies: allowDeps, [ENDPOINT_FILES]: endpointFiles, "project-tooling-calls": tooling, "install-scripts": installScripts },
     [RECORDED_REL]: {
       dependencies: recordedDeps, [HOST_STAGE]: hostStage, [HOST_RULE]: recordedHosts,
-      "connected-address-path-stage": 2, "connected-address-path": recordedPaths, [SCRIPT_RULE]: recordedScripts,
+      "connected-address-path-stage": 3, "connected-address-path": recordedPaths, [SCRIPT_RULE]: recordedScripts,
     },
     ...code,
   };
@@ -628,8 +628,8 @@ describe("the real tree", () => {
       expect(r.counts.dependenciesRead).toBeGreaterThan(0);
       expect(r.counts.dependenciesRecorded).toBe(1);
       expect(r.counts.hostRecordedEntries).toBe(3);
-      expect(r.counts.pathRecordedEntries).toBe(3);
-      expect(r.counts.pathFindings).toBe(3);
+      expect(r.counts.pathRecordedEntries).toBe(4);
+      expect(r.counts.pathFindings).toBe(4);
       expect(r.counts.scriptRecordedEntries).toBeLessThanOrEqual(r.counts.scriptFindings);
       expect(r.counts.installScriptsRecorded).toBe(r.counts.installScriptsRead);
       expect(r.counts.hostFilesRead).toBeGreaterThan(0);

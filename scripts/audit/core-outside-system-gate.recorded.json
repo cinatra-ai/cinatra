@@ -7,8 +7,14 @@
       "issue": "cinatra#5067"
     }
   ],
-  "connected-address-path-stage": 2,
+  "connected-address-path-stage": 3,
   "connected-address-path": [
+    {
+      "file": "src/lib/assistant-remote-target.ts",
+      "name": "buildRemoteChatHref",
+      "path": "/wp-admin/",
+      "issue": "cinatra#4520"
+    },
     {
       "file": "src/lib/blog/wordpress.ts",
       "name": "buildWordPressAdminEditUrl",

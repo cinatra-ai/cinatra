@@ -25,7 +25,7 @@ its manifest and the issue that removes it. The record can only shrink.
 | File | Holds |
 |---|---|
 | `core-outside-system-gate.allow.json` | `dependencies`: a package mapped to a category. Each category is named and explained in `categories`. `first-party-endpoint-files` maps a file to its reason for the host and address rules. `project-tooling-calls` lists `{ file, name, reason }` for scripts. `install-scripts` lists `{ manifest, script, text, starts, reason }`. |
-| `core-outside-system-gate.recorded.json` | `dependencies` holds `{ name, manifest, issue }`. `fixed-outside-host-in-call` holds `{ file, name, issue }`. `fixed-outside-host-in-call-stage` names the host rule stage (`HOST_RULE_STAGE`, now 3). `connected-address-path` holds `{ file, name, path, issue }`. `connected-address-path-stage` names the path rule stage (`PATH_RULE_STAGE`, now 2). `fixed-outside-host-in-script` holds `{ file, name, issue }`. |
+| `core-outside-system-gate.recorded.json` | `dependencies` holds `{ name, manifest, issue }`. `fixed-outside-host-in-call` holds `{ file, name, issue }`. `fixed-outside-host-in-call-stage` names the host rule stage (`HOST_RULE_STAGE`, now 3). `connected-address-path` holds `{ file, name, path, issue }`. `connected-address-path-stage` names the path rule stage (`PATH_RULE_STAGE`, now 3). `fixed-outside-host-in-script` holds `{ file, name, issue }`. |
 
 The recorded dependencies today:
 
@@ -152,12 +152,14 @@ counts as an address, however declared. Calling `replace`, `replaceAll`, `trim`
 or `trimEnd` on an address keeps it an address. Property and method reads use
 dot notation or brackets containing text.
 
-Stage 2 also follows these values in the same file. It reads no types.
+Stage 3 also follows these values in the same file. It reads no types.
 
 - A helper call counts if its first argument is an address and its function
   or method name starts with `trim`, `strip`, `normalize`, `normalise`,
   `canonicalize`, `canonicalise`, `parse` or `resolve`, or is exactly `String`.
 - For `??` and `||`, only the left operand decides.
+- Reading `origin` or `pathname` from any address gives another address.
+  This includes reads from a saved field, a helper result or a local constant.
 - For other names, the compiler resolves each use to a declaration in one file.
   The rule follows a plain `const name = initializer` only when the initializer
   is an address as described above, including another such constant. Cycles
@@ -172,6 +174,8 @@ The examples assume core serves only `/api/a2a`.
 |---|---|---|
 | Helper | `trimSlash(siteUrl) + "/kites/view"` | `cacheKey(siteUrl) + "/kites/view"` |
 | Local constant | `const base = serverUrl; new URL("/kites/view", base)` | `const base = other; new URL("/kites/view", base)` |
+| `origin` | `parseHttpUrl(siteUrl).origin + "/kites/view"` | `parseHttpUrl(other).origin + "/kites/view"` |
+| `pathname` | `siteUrl["pathname"] + "/kites/view"` | `other["pathname"] + "/kites/view"` |
 
 | Position | What the rule reads | Refused | Accepted |
 |---|---|---|---|
@@ -205,8 +209,9 @@ that core does not serve.
 
 ### Not read, next stage
 
-- `new URL(address)` with or without additional arguments, and the resulting
-  URL's `origin`, `href`, `pathname` and `toString()`, directly or through a constant.
+- `new URL(address)` with or without additional arguments, including reads of
+  its `origin` or `pathname`. No code in core joins a path to such a URL today.
+- `href`, `toString()` and other URL parts such as `hostname`.
 - Uses of a constant made by appending a path, query, fragment or suffix to
   an address with `+` or a template. This includes uses through a helper.
 - Tagged templates.
@@ -226,7 +231,6 @@ These paths remain in core. This stage does not find them.
 
 | File | Function or constant | Path |
 |---|---|---|
-| `src/lib/assistant-remote-target.ts` | `buildRemoteChatHref` | `/wp-admin/` |
 | `src/lib/connect-provisioning.ts` | `CLIENT_CALLBACK_CONTRACT` | `/wp-admin/admin-post.php` |
 | `src/lib/connect-provisioning.ts` | `CLIENT_CALLBACK_CONTRACT` | the Drupal CMS callback path |
 | `src/lib/connector-instance-server-enrollment.ts` | `reduceManualRouteInput` | `/wp-json/` |
@@ -340,7 +344,7 @@ Special cases:
 
 - A base without `connected-address-path` allows its initial entries. The
   head must always have that array, even when empty. Its
-  `connected-address-path-stage` must equal `PATH_RULE_STAGE` (2).
+  `connected-address-path-stage` must equal `PATH_RULE_STAGE` (3).
   A missing stage on the base means stage 1. When the base stage is lower,
   the guard prints one line and skips the path comparison for that run.
   At the same or a higher base stage, each new path entry fails.
