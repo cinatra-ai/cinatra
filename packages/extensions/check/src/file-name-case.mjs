@@ -19,7 +19,8 @@
 //     (any kind), src/, skills/ and cinatra/ of an agent, src/components/ui/ of an
 //     agent, a skill or a workflow. One finding per spelling of the folder.
 //
-// NOT A FINDING: a name beside the exact one. For a folder that is asked of each
+// NOT A FINDING: a name beside the exact file (a folder of that name is not the
+// file). For a folder that is asked of each
 // file: `Skills/a.md` is none where `skills/` holds that file too, in whatever
 // capitals. `otherSpellings` answers both.
 // LIMITS: not read are the names an import statement spells, the targets of a
@@ -65,11 +66,15 @@ function listing(files) {
   const lowerFiles = new Set(files.map(lower));
   return {
     files: [...fileSet].sort(),
-    has: (name) => names.has(name),
-    /** The spellings of `name` in the list; none when one of them is `place` or stands in the folder `place`. */
+    /**
+     * The other spellings of the file `name` in the list; none when one of them is
+     * a FILE that is `place` or stands in the folder `place`. A folder that bears
+     * the name of the file does not count as the file.
+     */
     otherSpellings: (name, place = name) => {
       const all = spellings.get(lower(name)) ?? [];
-      return all.some((spelled) => spelled === place || spelled.startsWith(`${place}/`)) ? [] : all;
+      const there = all.some((spelled) => fileSet.has(spelled) && (spelled === place || spelled.startsWith(`${place}/`)));
+      return there ? [] : all.filter((spelled) => spelled !== name);
     },
     exactTree: { isFile: (rel) => fileSet.has(rel), exists: (rel) => names.has(rel) },
     lowerTree: { isFile: (rel) => lowerFiles.has(rel), exists: (rel) => spellings.has(rel) },
@@ -120,7 +125,7 @@ function expectedNames(pkg, list, { isPublished, readme, license }) {
   const names = [["package.json", "the manifest"]];
   for (const name of AGENT_DEFINITION_PATHS) names.push([name, "the agent definition"]);
   if (kind === "agent" || kind === "connector") names.push(["cinatra/config.json", "the package configuration"]);
-  if (kind === "agent" && isPublished && !AGENT_DEFINITION_PATHS.some(list.has)) {
+  if (kind === "agent" && isPublished && !AGENT_DEFINITION_PATHS.some(list.exactTree.isFile)) {
     for (const name of OLD_AGENT_DEFINITIONS) names.push([name, "an old agent definition"]);
   }
   if (kind !== "connector") for (const name of SETUP_PAGE_FILES) names.push([name, "a setup page"]);

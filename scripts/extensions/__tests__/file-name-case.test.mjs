@@ -162,6 +162,46 @@ describe("a name that differs from an expected one only in capitals", () => {
   });
 });
 
+// Two names that differ only in capitals cannot stand in one folder on every
+// file system, so the package's files and its published files are given as lists.
+// Without the rule there is no such module, and so no finding.
+describe("the files of a package and its published files", () => {
+  const files = ["package.json", "cinatra/config.json", "cinatra/OAS.json"];
+  const exact = "cinatra/oas.json";
+  const of = async (all, published) => {
+    const { fileNameCaseFindings = () => [] } = await import("../../../packages/extensions/check/src/file-name-case.mjs").catch(() => ({}));
+    return named(fileNameCaseFindings({ cinatra: { kind: "agent" } }, all, { published }));
+  };
+
+  it("reports a published name where the exact one is not published", async () => {
+    expect(await of([...files, exact], files)).toEqual([["cinatra/OAS.json", exact]]);
+    expect(await of([...files, exact], [...files, exact])).toEqual([]);
+  });
+
+  it("reports a name that is not published", async () => {
+    expect(await of(files, ["package.json", "cinatra/config.json"])).toEqual([["cinatra/OAS.json", exact]]);
+  });
+});
+
+describe("a folder that bears the name of a file is not that file", () => {
+  it.each([
+    ["Agent.json", "agent.json", "agent", "cinatra/oas.json"],
+    ["cinatra/Agent.json", "cinatra/agent.json", "agent", "cinatra/oas.json"],
+    ["cinatra/OAS.json", "cinatra/oas.json", "skill", "cinatra/oas.json"],
+    ["cinatra/Config.json", "cinatra/config.json", "connector", "cinatra/config.json"],
+  ])("reports %s", (spelled, exact, kind, name) => {
+    const of = (there) => named(inList(packageOf(kind, { files: { ...(kind === "connector" ? { "cinatra/config.json": null } : {}), [spelled]: "{}", [there]: "{}" } })));
+    expect(of(`${name}/notes.md`)).toEqual([[spelled, exact]]);
+    expect(of(name)).toEqual([]);
+  });
+
+  it("reports a folder in other capitals where the exact one holds a folder of the file's name", () => {
+    const of = (there) => named(inList(packageOf("agent", { files: { "Skills/a.md": "", [there]: "" } })));
+    expect(of("skills/a.md/b.md")).toEqual([["Skills", "skills"]]);
+    expect(of("skills/a.md")).toEqual([]);
+  });
+});
+
 describe("the check of a folder", () => {
   it.each([
     ["cinatra/Config.json", "connector", { "cinatra/config.json": null }, "cinatra/config.json", ACCESS],
@@ -173,14 +213,6 @@ describe("the check of a folder", () => {
     expect(named(inFolder(packageOf(kind, { manifest, files: { ...files, [spelled]: text } })))).toEqual([[spelled, exact]]);
     expect(named(inFolder(packageOf(kind, { manifest, files: { ...files, [exact]: text } })))).toEqual([]);
   }, 60_000);
-
-  // npm publishes both spellings of a name in `files`; where it gives no list, the
-  // check reads the field itself, letter by letter.
-  it("reports a published name where the exact one stands in the folder but is not published", () => {
-    const files = (published) => packageOf("agent", { manifest: { files: published, workspaces: [] }, files: { "cinatra/oas.json": "{}", "cinatra/OAS.json": "{}" } });
-    expect(named(inFolder(files(["cinatra/config.json", "cinatra/OAS.json"])))).toEqual([["cinatra/OAS.json", "cinatra/oas.json"]]);
-    expect(named(inFolder(files(["cinatra"])))).toEqual([]);
-  });
 
   it("leaves an old agent definition alone that is not published", () => {
     const files = (published) => packageOf("agent", { manifest: { files: published }, files: { "tools.md": "", "Agent.json": "{}" } });
