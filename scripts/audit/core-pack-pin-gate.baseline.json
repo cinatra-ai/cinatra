@@ -1,5 +1,19 @@
 {
   "note": "Shrink-only list of findings in core tests and JSON fixtures: per file, the count of mentions of each pinned pack (cinatra#4853). Lower it with `node scripts/audit/core-pack-pin-gate.mjs --write-baseline`; never raise it.",
+  "reasons": {
+    "It reads the pinned connector's real source.": [
+      "src/app/campaigns/__tests__/a2a-actions-extension-gate.test.ts",
+      "src/app/campaigns/__tests__/anthropic-actions-extension-gate.test.ts",
+      "src/app/campaigns/__tests__/apollo-actions-extension-gate.test.ts",
+      "src/app/campaigns/__tests__/github-actions-extension-gate.test.ts",
+      "src/app/campaigns/__tests__/gmail-gcal-actions-extension-gate.test.ts",
+      "src/app/campaigns/__tests__/google-oauth-action-extension-gate.test.ts",
+      "src/app/campaigns/__tests__/linkedin-actions-extension-gate.test.ts",
+      "src/app/campaigns/__tests__/nango-actions-extension-gate.test.ts",
+      "src/app/campaigns/__tests__/openai-skills-action-extension-gate.test.ts",
+      "src/app/campaigns/__tests__/wordpress-delete-action-extension-gate.test.ts"
+    ]
+  },
   "files": {
     "docker/wayflow/tests/fixtures/hand_authored_context_subflow.json": {
       "@cinatra-ai/context-selection-agent": 1
