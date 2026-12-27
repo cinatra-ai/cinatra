@@ -69,6 +69,8 @@ describe("TWENTY_POINTER_REPAIR through the crm-pointer-writer capability", () =
   const payload = {
     type: "account" as const,
     externalId: "ext-1",
+    providerId: "@example/crm-one",
+    workspaceId: "ws-1",
     name: "Acme",
     orgId: "org-1",
     userId: "user-1",
@@ -91,6 +93,54 @@ describe("TWENTY_POINTER_REPAIR through the crm-pointer-writer capability", () =
     });
     await dispatchBackgroundJob(makeJob(BACKGROUND_JOB_NAMES.TWENTY_POINTER_REPAIR, payload));
     expect(writePointer).toHaveBeenCalledWith(payload);
+  });
+
+  // red-first-expect: promise resolved "undefined" instead of rejecting
+  it.each(["externalId", "providerId", "workspaceId"])("rejects blank %s before calling the writer", async (field) => {
+    const writePointer = vi.fn();
+    registerCapabilityProvider("crm-pointer-writer", {
+      packageName: "@v/crm-connector",
+      impl: { writePointer },
+    });
+    for (const value of [" ", ""]) {
+      await expect(
+        dispatchBackgroundJob(makeJob(BACKGROUND_JOB_NAMES.TWENTY_POINTER_REPAIR, { ...payload, [field]: value })),
+      ).rejects.toThrow(field);
+      expect(writePointer).not.toHaveBeenCalled();
+    }
+  });
+
+  // red-first-pin: passes a null workspace and preserves nonblank ids
+  it("passes a null workspace and preserves nonblank ids", async () => {
+    const writePointer = vi.fn();
+    registerCapabilityProvider("crm-pointer-writer", {
+      packageName: "@v/crm-connector",
+      impl: { writePointer },
+    });
+    const data = { ...payload, externalId: " ext-1 ", workspaceId: null };
+    await dispatchBackgroundJob(makeJob(BACKGROUND_JOB_NAMES.TWENTY_POINTER_REPAIR, data));
+    expect(writePointer).toHaveBeenCalledWith(data);
+  });
+
+  // red-first-expect: promise resolved "undefined" instead of rejecting
+  it("refuses a repair without CRM origin and logs only job metadata and field paths", async () => {
+    const writePointer = vi.fn(async () => {});
+    registerCapabilityProvider("crm-pointer-writer", {
+      packageName: "@v/crm-connector",
+      impl: { writePointer },
+    });
+    const { providerId: _providerId, workspaceId: _workspaceId, ...withoutCrm } = payload;
+    const job = makeJob(BACKGROUND_JOB_NAMES.TWENTY_POINTER_REPAIR, withoutCrm);
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await expect(dispatchBackgroundJob(job)).rejects.toThrow(`Invalid payload for background job "${job.name}":`);
+      expect(writePointer).not.toHaveBeenCalled();
+      expect(error.mock.calls).toEqual([
+        [`[background-jobs] refusing to dispatch "${job.name}" (id=${job.id}): invalid payload at providerId, workspaceId`],
+      ]);
+    } finally {
+      error.mockRestore();
+    }
   });
 
   it("a writer failure propagates (BullMQ attempts/backoff own transient retries)", async () => {
@@ -175,7 +225,9 @@ describe("GRAPHITI_PROJECTION_REPAIR runs no CRM sync bootstrap (cinatra#6463)",
 });
 
 describe("crm-pointer-repair", () => {
-  const fields = { type: "account", name: "Acme", orgId: "org-1", userId: "user-1" };
+  const fields = {
+    type: "account", name: "Acme", orgId: "org-1", userId: "user-1", providerId: "@v/crm-one", workspaceId: "ws-1",
+  };
   const payload = { ...fields, externalId: "ext-1" };
   function registerWriter() {
     const writePointer = vi.fn(async () => {});
@@ -186,7 +238,6 @@ describe("crm-pointer-repair", () => {
     return writePointer;
   }
 
-  // red-first-expect: Unsupported background job
   it("passes the payload to the registered writer", async () => {
     const writePointer = registerWriter();
     await dispatchBackgroundJob(makeJob("crm-pointer-repair", payload));

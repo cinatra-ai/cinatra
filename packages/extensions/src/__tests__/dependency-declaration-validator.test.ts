@@ -41,15 +41,15 @@ const OWNERS: Record<string, PrimitiveOwnership> = {
     owningPackage: "@cinatra-ai/linkedin-connector",
     kind: "connector",
   },
-  // blog-post-artifact-owned primitives
+  // field-note-artifact-owned primitives
   artifact_representation_get: {
     ownerType: "extension",
-    owningPackage: "@cinatra-ai/blog-post-artifact",
+    owningPackage: "@example/field-note-artifact",
     kind: "artifact",
   },
   artifact_authoring_emit: {
     ownerType: "extension",
-    owningPackage: "@cinatra-ai/blog-post-artifact",
+    owningPackage: "@example/field-note-artifact",
     kind: "artifact",
   },
   // host-injected primitive (no declared edge required)
@@ -63,8 +63,8 @@ const ownership: OwnershipLookup = (p) => OWNERS[p];
 describe("validateDependencyDeclarations — under-declaration (the core gap)", () => {
   it("CATCHES a deliberate under-declaration (consumes a connector primitive, declares [])", () => {
     const consumes: ConsumedPrimitiveInput[] = [
-      { primitive: "blog_post_publish_linkedin_publish", requirement: "required" },
       { primitive: "artifact_representation_get", requirement: "required" },
+      { primitive: "blog_post_publish_linkedin_publish", requirement: "required" },
     ];
     const result = validateDependencyDeclarations({
       packageName: "@cinatra-ai/blog-linkedin-publish-agent",
@@ -75,13 +75,13 @@ describe("validateDependencyDeclarations — under-declaration (the core gap)", 
     expect(result.ok).toBe(false);
     const missing = result.findings.filter((f) => f.code === "MISSING_REQUIRED_DECLARATION");
     expect(missing.map((f) => f.owningPackage).sort()).toEqual([
-      "@cinatra-ai/blog-post-artifact",
       "@cinatra-ai/linkedin-connector",
+      "@example/field-note-artifact",
     ]);
     // The expected required-owner set is surfaced for the sweep report.
     expect(result.expectedRequiredPackages).toEqual([
-      "@cinatra-ai/blog-post-artifact",
       "@cinatra-ai/linkedin-connector",
+      "@example/field-note-artifact",
     ]);
   });
 
@@ -97,7 +97,7 @@ describe("validateDependencyDeclarations — under-declaration (the core gap)", 
       consumes,
       declaredDependencies: [
         edge("@cinatra-ai/linkedin-connector", { kind: "connector" }),
-        edge("@cinatra-ai/blog-post-artifact", { kind: "artifact" }),
+        edge("@example/field-note-artifact", { kind: "artifact" }),
       ],
       ownership,
     });

@@ -25,7 +25,7 @@ function makeTemplate(overrides: Partial<AgentTemplateRecord> & { hitlScreens?: 
     executionMode: "agentic",
     type: "leaf",
     taskSpec: null,
-    packageName: "@cinatra-ai/email-outreach-agent",
+    packageName: "@example/outreach-agent",
     packageVersion: "1.2.0",
     currentVersionId: null,
     createdAt: new Date("2026-01-01T00:00:00Z"),
@@ -109,7 +109,7 @@ describe("buildAgentCard", () => {
     expect(skill.operativeVersion).toBe("1.2.0");
     expect(skill.supportedVersions).toEqual(["1.0.0", "1.1.0", "1.2.0"]);
     expect(skill.hitlScreens).toEqual([{ id: "@cinatra-ai/email-delivery-agent:send-confirmation", schema: {} }]);
-    expect(skill.packageName).toBe("@cinatra-ai/email-outreach-agent");
+    expect(skill.packageName).toBe("@example/outreach-agent");
     expect(skill.inputModes).toEqual(["text"]);
     expect(skill.outputModes).toEqual(["text"]);
   });
