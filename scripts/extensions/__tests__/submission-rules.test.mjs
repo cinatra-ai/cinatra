@@ -1,11 +1,15 @@
+import { readFileSync } from "node:fs";
 import { expect, it, vi } from "vitest";
-import { lintSource } from "@secretlint/core";
 import { ScannerError } from "../../../packages/extensions/check/src/index.mjs";
-import { checkSubmissionFiles } from "../../../packages/extensions/check/src/submission-rules.mjs";
 
-vi.mock("@secretlint/core", async (original) => {
-  const core = await original();
-  return { ...core, lintSource: vi.fn(core.lintSource) };
+// Loaded inside the tests: where the check is not there, the file still loads
+// and its tests fail one by one.
+const submission = () => import("../../../packages/extensions/check/src/submission-rules.mjs");
+const checkSubmissionFiles = async (files) => (await submission()).checkSubmissionFiles(files);
+
+it("is an entry of the check package", () => {
+  const manifest = JSON.parse(readFileSync(new URL("../../../packages/extensions/check/package.json", import.meta.url), "utf8"));
+  expect(manifest.exports["./submission"]).toBe("./src/submission-rules.mjs");
 });
 
 const token = (mark = "") => ["g", "h", "p", "_", (mark + "a8Zq1R".repeat(6)).slice(0, 36)].join("");
@@ -157,16 +161,30 @@ it("returns only a short rule name and remediation without token fragments", asy
   checkRedaction(JSON.stringify(findings), token());
 });
 
-it.each([
-  ["bad/package.json", "SyntaxError"],
-  ["data", "TypeError"],
-])("fails closed without quoting content for %s", async (path, name) => {
-  const value = token();
-  if (name === "TypeError") lintSource.mockRejectedValueOnce(new TypeError(value));
-  const result = scan(path, value);
-  await expect(result).rejects.toBeInstanceOf(ScannerError);
-  const error = await result.catch((reason) => reason);
-  expect(error.message).toBe(`${path} (${name})`);
+function checkError(error, message, value) {
+  expect(error.message).toBe(message);
   expect(error.cause).toBeUndefined();
   checkRedaction(error.stack + JSON.stringify(error), value);
+}
+
+it("fails closed on a package.json that does not parse, without quoting it", async () => {
+  const value = token();
+  const error = await scan("bad/package.json", value).then(() => null, (reason) => reason);
+  expect(error).toBeInstanceOf(ScannerError);
+  checkError(error, "bad/package.json (SyntaxError)", value);
+});
+
+it("fails closed when the detector fails, without quoting it", async () => {
+  const value = token();
+  vi.resetModules();
+  vi.doMock("@secretlint/core", () => ({ lintSource: async () => { throw new TypeError(value); } }));
+  try {
+    const fresh = await submission();
+    const error = await fresh.checkSubmissionFiles([file("data", value)]).then(() => null, (reason) => reason);
+    expect(error?.constructor.name).toBe("ScannerError");
+    checkError(error, "data (TypeError)", value);
+  } finally {
+    vi.doUnmock("@secretlint/core");
+    vi.resetModules();
+  }
 });
