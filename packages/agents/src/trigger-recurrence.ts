@@ -105,6 +105,15 @@ export function dateExists(day: number, month: number): boolean {
   return day <= monthLengths[month - 1];
 }
 
+/** A one-off time names a real day: `Date` turns the 30th of February into the 2nd of March. */
+export function oneOffDateRefusal(at: string): string | null {
+  const day = /^\d{4}-\d{2}-\d{2}(?=T)/.exec(at)?.[0];
+  const read = new Date(`${day}T00:00:00Z`);
+  return day && !Number.isNaN(read.getTime()) && read.toISOString().startsWith(day)
+    ? null
+    : "The schedule has no valid date.";
+}
+
 export function timezoneRefusal(timezone: string): string | null {
   if (typeof timezone === "string" && timezone) {
     try {
@@ -158,7 +167,7 @@ export function recurringRefusal(c: RecurringConfig, timezone: string): string |
 
 export function scheduleRefusal(schedule: ArmedScheduleSelection): string | null {
   if (schedule.kind === "recurring") return recurringRefusal(schedule.selection, schedule.timezone);
-  if (schedule.kind === "scheduled") return timezoneRefusal(schedule.timezone);
+  if (schedule.kind === "scheduled") return timezoneRefusal(schedule.timezone) ?? oneOffDateRefusal(schedule.runAt);
   return schedule.kind === "immediate" ? null : "The schedule has no valid kind.";
 }
 

@@ -4,6 +4,8 @@ import {
   describeRecurrence,
   parseCronToRecurring,
   recurringRefusal,
+  scheduleRefusal,
+  type ArmedScheduleSelection,
   type RecurringConfig,
 } from "../trigger-recurrence";
 import { submitScheduleDecision } from "../schedule-proposal-card";
@@ -77,6 +79,8 @@ const invalid: [string, Partial<RecurringConfig>, string, string, string?][] = [
   ["bad mode", { frequency: "monthly", monthlyMode: "other" as "date" }, "UTC", "The schedule has no valid kind of day."],
   ["bad anchor", { frequency: "quarterly", quarterAnchor: "other" as "end" }, "UTC", "The schedule has no valid start or end of the quarter."],
 ];
+const noDate = "The schedule has no valid date.";
+const noSuchDays = ["2130-02-30", "2130-04-31", "2131-02-29"];
 
 beforeEach(() => { vi.clearAllMocks(); });
 
@@ -87,21 +91,27 @@ function expectRefused(result: unknown, error: string) {
 
 const roads = ["Arm", "Save", "Confirm", "Adjust", "Expired", "Propose"] as const;
 describe.each(roads)("%s 7453", (road) => {
-  it.each(invalid)("%s 7453", async (_, fields, timezone, error, kind = "recurring") => {
-    const selection = { ...DEFAULT_RECURRING_CONFIG, weekdays: [1], ...fields };
-    const schedule = { kind: kind as "recurring", selection, timezone };
+  const submit = (schedule: ArmedScheduleSelection) => {
     const args = { runId: "run", schedule };
     const proposal = { ...actor, templateId: "template", schedule };
     verify.mockReturnValue({ ...proposal, nonce: "nonce" });
-    const submit = {
+    return {
       Arm: () => armRunScheduleForActor(actor, args),
       Save: () => updateRunTriggerScheduleForActor(actor, args),
       Confirm: () => confirmTriggerScheduleProposal(actor, "token"),
       Adjust: () => adjustTriggerSchedule({ ...actor, priorToken: "token", schedule }),
       Expired: () => reproposeExpiredSchedule({ ...actor, priorToken: "token", schedule }),
       Propose: () => proposeTriggerSchedule(proposal),
-    }[road];
-    expectRefused(await submit(), error);
+    }[road]();
+  };
+
+  it.each(invalid)("%s 7453", async (_, fields, timezone, error, kind = "recurring") => {
+    const selection = { ...DEFAULT_RECURRING_CONFIG, weekdays: [1], ...fields };
+    expectRefused(await submit({ kind: kind as "recurring", selection, timezone }), error);
+  });
+
+  it.each(noSuchDays)("a one-off on %s 7453", async (day) => {
+    expectRefused(await submit({ kind: "scheduled", runAt: `${day}T09:00`, timezone: "Europe/Berlin" }), noDate);
   });
 });
 
@@ -128,6 +138,20 @@ describe("cron text 7453", () => {
     expectRefused(await setRunTriggerForActor(actor, {
       runId: "run", triggerType: "recurring", cronExpression, timezone,
     }), error);
+  });
+});
+
+describe("one-off time 7453", () => {
+  it.each(noSuchDays)("%s is refused as a local time and as an instant 7453", async (day) => {
+    for (const time of ["T09:00", "T09:00:00.000Z"]) {
+      expectRefused(await setRunTriggerForActor(actor, {
+        runId: "run", triggerType: "scheduled", scheduledAt: day + time, timezone: "UTC",
+      }), noDate);
+    }
+  });
+
+  it("takes the 29th of February of a leap year 7453", () => {
+    expect(scheduleRefusal({ kind: "scheduled", runAt: "2132-02-29T09:00", timezone: "UTC" })).toBeNull();
   });
 });
 

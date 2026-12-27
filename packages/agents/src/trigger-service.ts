@@ -54,6 +54,7 @@ import {
   buildCron,
   dateExists,
   IMPOSSIBLE_DATE,
+  oneOffDateRefusal,
   scheduleRefusal,
   timezoneRefusal,
   SAVE_SCHEDULE_REFUSALS,
@@ -778,6 +779,8 @@ export async function setRunTriggerForActor(
     if (Number.isNaN(ts)) {
       return { ok: false, error: "scheduledAt is not a valid ISO datetime" };
     }
+    const noSuchDay = oneOffDateRefusal(args.scheduledAt);
+    if (noSuchDay) return { ok: false, error: noSuchDay };
     const refusedByTime = timeRefusal(ts);
     if (refusedByTime) return { ok: false, error: refusedByTime };
   }
