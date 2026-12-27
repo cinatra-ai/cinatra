@@ -1191,7 +1191,9 @@ async function handleAgentBuilderGet(
   const { templateId } = request.input;
   if (!templateId || typeof templateId !== "string") return { error: "templateId is required." };
   try {
-    return await authorizeTemplateTool(request.actor, templateId, "read");
+    const access = await authorizeTemplateTool(request.actor, templateId, "read");
+    if ("error" in access) return access;
+    return (await readAgentTemplateById(templateId)) ?? { error: `Template not found: ${templateId}` };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     return { error: `Get failed: ${message}` };

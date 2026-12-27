@@ -1416,9 +1416,13 @@ export function agentTemplateWithinOboCeiling(
 
 type TemplateActor = PrimitiveActorContext | undefined;
 export type TemplateRefusal = { reason: "unreadable" | "noOrganization" | "missing" };
-type TemplateAccess = import("./store").AgentTemplateRecord | TemplateRefusal;
+type TemplateAccess = import("./store-template-versions").AgentTemplateAccess | TemplateRefusal;
 
 /**
+ * Authorization reads only the template's access fields.
+ * A failed stored setting or membership lookup returns an error, not a refusal,
+ * and is not recorded in the audit.
+ *
  * `agent_get` returns a FULL agent template (including its agentAuthPolicy +
  * input schemas). Without the cross-org gate, any authenticated MCP caller
  * who knows (or guesses) a template id could read any template across orgs.
@@ -1480,9 +1484,9 @@ async function authorizeAgentTemplate(
     return versionFound ? denied("noOrganization") : { reason: "noOrganization" };
   }
   if (!templateId) return { reason: "missing" };
-  // Dynamic import avoids a static cycle with ./store, which also imports this module.
-  const { readAgentTemplateById } = await import("./store");
-  const template = await readAgentTemplateById(templateId);
+  // Load the reader lazily to keep the store out of this module's static imports.
+  const { readAgentTemplateAccess } = await import("./store-template-versions");
+  const template = await readAgentTemplateAccess(templateId);
   if (!template) return { reason: "missing" };
   if (!isAdmin && template.orgId !== organizationId) return denied();
   // Agent-run OBO scope-ceiling (W2/#1051): confine a delegated agent to
@@ -1501,8 +1505,7 @@ async function authorizeAgentTemplate(
   const policy = stored.state === "set" ? stored.policy : template.agentAuthPolicy;
   let unreadable = stored.state === "unreadable";
   if (stored.state === "none" && policy === null) {
-    const { agentTemplateHasPolicyText } = await import("./store-template-versions");
-    unreadable = await agentTemplateHasPolicyText(templateId);
+    unreadable = template.hasPolicyText;
     if (!unreadable && operation === "read") return template;
   }
   if (!actor?.userId || !organizationId) return denied();
@@ -1535,7 +1538,11 @@ async function authorizeAgentTemplate(
   }
 
   const { canEditExtension, getExtensionKindHooks } = await import("@cinatra-ai/extensions/permissions-kind-hooks");
-  if (await canEditExtension(kind, templateId, person, await getExtensionKindHooks(kind))) return template;
+  if (await canEditExtension(kind, templateId, person, {
+    ...await getExtensionKindHooks(kind),
+    // Reuse the creator so broken template content cannot block repairs.
+    extraEditors: async () => template.creatorId ? [template.creatorId] : [],
+  })) return template;
   const { mayEditInstalledAgent } = await import("./mcp/agent-creation-update");
   const mayEdit = await mayEditInstalledAgent(human, organizationId, {
     template: { ...template, agentAuthPolicy: policy },

@@ -11,6 +11,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
 import type { AgentAuthPolicy } from "../auth-policy-types";
+import { readAgentTemplateAccess } from "../store-template-versions";
 
 vi.mock("server-only", () => ({}));
 
@@ -85,7 +86,7 @@ vi.mock("@cinatra-ai/extensions/permissions-store", () => ({
 vi.mock("@cinatra-ai/extensions/permissions-kind-hooks", () => ({ canEditExtension: vi.fn().mockResolvedValue(false), getExtensionKindHooks: vi.fn() }));
 vi.mock("../mcp/agent-creation-update", () => ({ mayEditInstalledAgent: vi.fn().mockResolvedValue(false) }));
 
-vi.mock("../store-template-versions", () => ({ agentTemplateHasPolicyText: vi.fn().mockResolvedValue(false) }));
+vi.mock("../store-template-versions", () => ({ readAgentTemplateAccess: vi.fn() }));
 
 // Stub all other heavy deps that get pulled in via the handler module.
 vi.mock("@/lib/background-jobs", () => ({ enqueueBackgroundJob: vi.fn(), BACKGROUND_JOB_NAMES: {} }));
@@ -128,6 +129,17 @@ const VICTIM_TEMPLATE = {
   inputSchema: { type: "object" },
 };
 
+const access = {
+  id: VICTIM_TEMPLATE.id,
+  orgId: VICTIM_TEMPLATE.orgId,
+  ownerLevel: VICTIM_TEMPLATE.ownerLevel,
+  ownerId: VICTIM_TEMPLATE.ownerId,
+  creatorId: null,
+  agentAuthPolicy: VICTIM_TEMPLATE.agentAuthPolicy,
+  hasPolicyText: true,
+};
+const unset = { ...access, agentAuthPolicy: null, hasPolicyText: false };
+
 const version = {
   id: "version-1", templateId: VICTIM_TEMPLATE.id, createdAt: new Date(0), snapshot: { name: "first" },
 };
@@ -148,6 +160,9 @@ describe("handleAgentBuilderGet cross-org read gate", () => {
 
   beforeEach(async () => {
     vi.clearAllMocks();
+    vi.mocked(readAgentTemplateAccess).mockResolvedValue(access);
+    const { readAgentTemplateById } = await import("../store");
+    vi.mocked(readAgentTemplateById).mockResolvedValue(VICTIM_TEMPLATE as never);
     const mod = await import("../mcp/handlers");
     handlers = mod.createAgentBuilderPrimitiveHandlers();
   });
@@ -158,6 +173,7 @@ describe("handleAgentBuilderGet cross-org read gate", () => {
     const result = await handlers["agent_get"](req({ templateId: "tpl-victim" }, { userId: "u1", source: "mcp" }));
     expect(result).toEqual({ error: "Active organization required." });
     // The store is never touched — the boundary denies first.
+    expect(readAgentTemplateAccess).not.toHaveBeenCalled();
     expect(vi.mocked(readAgentTemplateById)).not.toHaveBeenCalled();
     const { logAuditEvent } = await import("@/lib/authz");
     expect(logAuditEvent).not.toHaveBeenCalled();
@@ -165,8 +181,6 @@ describe("handleAgentBuilderGet cross-org read gate", () => {
 
   // red-first-pin: DENIES a cross-org caller as not-found (no existence disclosure)
   it("DENIES a cross-org caller as not-found (no existence disclosure)", async () => {
-    const { readAgentTemplateById } = await import("../store");
-    vi.mocked(readAgentTemplateById).mockResolvedValue(VICTIM_TEMPLATE as never);
     const result = (await handlers["agent_get"](
       req({ templateId: "tpl-victim" }, { userId: "attacker", source: "mcp", orgId: "org-attacker" }),
     )) as { error?: string; id?: string; agentAuthPolicy?: unknown };
@@ -182,9 +196,7 @@ describe("handleAgentBuilderGet cross-org read gate", () => {
   });
 
   it("records a refused read by another member under the owner-only policy", async () => {
-    const { readAgentTemplateById } = await import("../store");
     const { logAuditEvent } = await import("@/lib/authz");
-    vi.mocked(readAgentTemplateById).mockResolvedValue(VICTIM_TEMPLATE as never);
     const result = await handlers.agent_get(req({ templateId: VICTIM_TEMPLATE.id }, {
       actorType: "model", source: "agent", userId: "member", orgId: VICTIM_TEMPLATE.orgId,
     }));
@@ -196,9 +208,8 @@ describe("handleAgentBuilderGet cross-org read gate", () => {
   });
 
   it("applies the stored owner-only setting when the template copy is empty", async () => {
-    const { readAgentTemplateById } = await import("../store");
     const { readStoredExtensionAccess } = await import("@cinatra-ai/extensions/permissions-store");
-    vi.mocked(readAgentTemplateById).mockResolvedValue({ ...VICTIM_TEMPLATE, agentAuthPolicy: null } as never);
+    vi.mocked(readAgentTemplateAccess).mockResolvedValue(unset);
     vi.mocked(readStoredExtensionAccess).mockResolvedValueOnce({ state: "set", policy: VICTIM_TEMPLATE.agentAuthPolicy });
     const result = await handlers.agent_get(req({ templateId: VICTIM_TEMPLATE.id }, {
       actorType: "model", source: "agent", userId: "member", orgId: VICTIM_TEMPLATE.orgId,
@@ -208,9 +219,8 @@ describe("handleAgentBuilderGet cross-org read gate", () => {
   });
 
   it("returns only an error when the stored setting cannot be read", async () => {
-    const { readAgentTemplateById } = await import("../store");
     const { readStoredExtensionAccess } = await import("@cinatra-ai/extensions/permissions-store");
-    vi.mocked(readAgentTemplateById).mockResolvedValue({ ...VICTIM_TEMPLATE, agentAuthPolicy: null } as never);
+    vi.mocked(readAgentTemplateAccess).mockResolvedValue(unset);
     vi.mocked(readStoredExtensionAccess).mockRejectedValueOnce(new Error("Policy lookup failed"));
     const result = await handlers.agent_get(req({ templateId: VICTIM_TEMPLATE.id }, {
       actorType: "model", source: "agent", userId: "member", orgId: VICTIM_TEMPLATE.orgId,
@@ -243,9 +253,8 @@ describe("handleAgentBuilderGet cross-org read gate", () => {
     { tool: "agent_version_diff", input: { templateId, fromVersionId: version.id, toVersionId: "version-2" } },
     { tool: "agent_version_rollback", input: { templateId, targetVersionId: version.id } },
   ])("$tool reports an unreadable stored setting to a current member", async ({ tool, input }) => {
-    const { readAgentTemplateById, readAgentTemplateVersionById } = await import("../store");
+    const { readAgentTemplateVersionById } = await import("../store");
     const { readStoredExtensionAccess } = await import("@cinatra-ai/extensions/permissions-store");
-    vi.mocked(readAgentTemplateById).mockResolvedValue(VICTIM_TEMPLATE as never);
     vi.mocked(readAgentTemplateVersionById).mockResolvedValue(version as never);
     vi.mocked(readStoredExtensionAccess).mockResolvedValueOnce({ state: "unreadable" });
     const result = handlers[tool](req(input, {
@@ -260,16 +269,13 @@ describe("handleAgentBuilderGet cross-org read gate", () => {
     { source: "stored", member: false },
     { source: "copy", member: true },
   ])("refuses an unreadable $source setting (current member: $member)", async ({ source, member }) => {
-    const { readAgentTemplateById } = await import("../store");
     const { readStoredExtensionAccess } = await import("@cinatra-ai/extensions/permissions-store");
-    const { agentTemplateHasPolicyText } = await import("../store-template-versions");
     const { listAccessibleOrgIdsForUser } = await import("@/lib/better-auth-db");
     const { logAuditEvent } = await import("@/lib/authz");
     const { canEditExtension } = await import("@cinatra-ai/extensions/permissions-kind-hooks");
     const { mayEditInstalledAgent } = await import("../mcp/agent-creation-update");
-    vi.mocked(readAgentTemplateById).mockResolvedValue({ ...VICTIM_TEMPLATE, agentAuthPolicy: null } as never);
+    vi.mocked(readAgentTemplateAccess).mockResolvedValue({ ...unset, hasPolicyText: source === "copy" });
     if (source === "stored") vi.mocked(readStoredExtensionAccess).mockResolvedValueOnce({ state: "unreadable" });
-    else vi.mocked(agentTemplateHasPolicyText).mockResolvedValueOnce(true);
     if (!member) vi.mocked(listAccessibleOrgIdsForUser).mockResolvedValueOnce([]);
 
     expect(await handlers.agent_get(req({ templateId: VICTIM_TEMPLATE.id }, {
@@ -283,10 +289,9 @@ describe("handleAgentBuilderGet cross-org read gate", () => {
   });
 
   it("reports a failed membership read for a stored policy", async () => {
-    const { readAgentTemplateById } = await import("../store");
     const { listAccessibleOrgIdsForUser } = await import("@/lib/better-auth-db");
     const { readStoredExtensionAccess } = await import("@cinatra-ai/extensions/permissions-store");
-    vi.mocked(readAgentTemplateById).mockResolvedValue({ ...VICTIM_TEMPLATE, agentAuthPolicy: null } as never);
+    vi.mocked(readAgentTemplateAccess).mockResolvedValue(unset);
     vi.mocked(readStoredExtensionAccess).mockResolvedValueOnce({ state: "set", policy: VICTIM_TEMPLATE.agentAuthPolicy });
     const failure = new Error("Membership lookup failed");
     vi.mocked(listAccessibleOrgIdsForUser).mockRejectedValueOnce(failure);
@@ -295,9 +300,29 @@ describe("handleAgentBuilderGet cross-org read gate", () => {
     }))).resolves.toEqual({ error: "Get failed: Membership lookup failed" });
   });
 
+  it("hides a broken template from another organization without reading its content", async () => {
+    const { readAgentTemplateById } = await import("../store");
+    vi.mocked(readAgentTemplateById).mockRejectedValue(new Error("Invalid JSON"));
+    expect(await handlers.agent_get(req({ templateId }, {
+      userId: "attacker", source: "mcp", orgId: "org-attacker",
+    }))).toEqual({ error: "Template not found: tpl-victim" });
+    expect(readAgentTemplateById).not.toHaveBeenCalled();
+  });
+
+  it("reports a template removed after authorization as missing", async () => {
+    const { readAgentTemplateById } = await import("../store");
+    vi.mocked(readAgentTemplateAccess).mockResolvedValue(unset);
+    vi.mocked(readAgentTemplateById).mockResolvedValue(null);
+    expect(await handlers.agent_get(req({ templateId }, {
+      userId: "member", source: "mcp", orgId: access.orgId,
+    }))).toEqual({ error: "Template not found: tpl-victim" });
+    expect(readAgentTemplateById).toHaveBeenCalledWith(templateId);
+  });
+
   // red-first-pin: ALLOWS a same-org caller (returns the full template)
   it("ALLOWS a same-org caller (returns the full template)", async () => {
     const { readAgentTemplateById } = await import("../store");
+    vi.mocked(readAgentTemplateAccess).mockResolvedValue(unset);
     vi.mocked(readAgentTemplateById).mockResolvedValue({ ...VICTIM_TEMPLATE, agentAuthPolicy: null } as never);
     const result = (await handlers["agent_get"](
       req({ templateId: "tpl-victim" }, { userId: "member", source: "mcp", orgId: "org-victim" }),
@@ -321,6 +346,7 @@ describe("handleAgentBuilderGet cross-org read gate", () => {
   it("returns 'Template not found' for a missing template (org gate passed)", async () => {
     const { readAgentTemplateById } = await import("../store");
     vi.mocked(readAgentTemplateById).mockResolvedValue(null as never);
+    vi.mocked(readAgentTemplateAccess).mockResolvedValue(null);
     const result = (await handlers["agent_get"](
       req({ templateId: "ghost" }, { userId: "member", source: "mcp", orgId: "org-victim" }),
     )) as { error?: string };

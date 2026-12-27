@@ -104,6 +104,14 @@ async function seedAgent(
   return { templateId, fromVersionId: from.version.id, toVersionId: to.version.id };
 }
 
+async function seedBrokenAgent(setting: Setting = "team") {
+  const ids = await seedAgent(setting);
+  await admin.query(
+    `UPDATE "${schema}".agent_templates SET compiled_plan = 'not json' WHERE id = $1`, [ids.templateId],
+  );
+  return ids;
+}
+
 async function versionHistory(templateId: string) {
   const { rows } = await admin.query(
     `SELECT * FROM "${schema}".agent_template_versions WHERE template_id = $1 ORDER BY version_number, id`,
@@ -249,6 +257,37 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("template tools follow the stor
       await admin.end();
     }
   }, 90_000);
+
+  describe("when the live compiled plan is invalid JSON", () => {
+    for (const person of ["creator", "coOwner", "orgAdmin", "platformAdmin"] as const) {
+      it(`lets ${person} restore a readable agent`, async () => {
+        const ids = await seedBrokenAgent(person === "orgAdmin" ? "organization" : "team");
+        await checkTool("agent_version_rollback", person, ids, "found");
+        expect(await handlers.agent_get({
+          primitiveName: "agent_get", input: { templateId: ids.templateId }, actor: actorFor(person), mode: "deterministic",
+        })).toMatchObject({ name: "first", compiledPlan: [], currentVersionId: ids.fromVersionId });
+      }, 90_000);
+    }
+
+    for (const tool of ["agent_version_list", "agent_version_get", "agent_version_diff"] as const) {
+      it(`lets a teammate use ${tool}`, async () => {
+        await checkTool(tool, "teammate", await seedBrokenAgent(), "found");
+      }, 90_000);
+    }
+
+    for (const tool of tools) {
+      it(`hides the agent from another organization in ${tool}`, async () => {
+        await checkTool(tool, "stranger", await seedBrokenAgent(), "not found");
+      }, 90_000);
+    }
+
+    it("reports a failed get to a teammate", async () => {
+      const { templateId } = await seedBrokenAgent();
+      expect(await handlers.agent_get({
+        primitiveName: "agent_get", input: { templateId }, actor: actorFor("teammate"), mode: "deterministic",
+      })).toEqual({ error: expect.stringMatching(/^Get failed: /) });
+    }, 90_000);
+  });
 
   for (const tool of tools) {
     const kind = tool === "agent_version_rollback" ? "rollback" : "read";

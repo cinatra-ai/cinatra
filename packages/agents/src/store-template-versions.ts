@@ -14,7 +14,7 @@
 // imports are the already-reachable ./db, ./schema, ./template-snapshot and
 // type-only ./store types.
 
-import { eq, and, desc, isNotNull, lt } from "drizzle-orm";
+import { eq, and, desc, lt } from "drizzle-orm";
 import { EXECUTION_ENVIRONMENT_INVALID_DECLARATION_KEY } from "@cinatra-ai/sdk-extensions";
 import type { AgentIOSpec } from "@cinatra-ai/objects";
 import type { ExtensionOrigin, ConnectorDependencyMap, AgentDependencyMap } from "./schema";
@@ -766,14 +766,19 @@ function parseStoredExecutionEnvironment(stored: string | null | undefined): unk
   }
 }
 
-/**
- * Does the template's row hold any access setting text? The record above reads
- * a text that cannot be parsed as null, the same as no setting.
- */
-export async function agentTemplateHasPolicyText(templateId: string): Promise<boolean> {
+export async function readAgentTemplateAccess(templateId: string) {
+  const { id, orgId, ownerLevel, ownerId, creatorId, agentAuthPolicy } = agentTemplates;
   const [row] = await db
-    .select({ present: isNotNull(agentTemplates.agentAuthPolicy) })
+    .select({ id, orgId, ownerLevel, ownerId, creatorId, agentAuthPolicy })
     .from(agentTemplates)
-    .where(eq(agentTemplates.id, templateId));
-  return row?.present === true;
+    .where(eq(id, templateId));
+  if (!row) return null;
+  return {
+    ...row,
+    agentAuthPolicy: parseAuthPolicySafe(row.agentAuthPolicy),
+    // An unreadable setting parses as null, just like an absent one.
+    hasPolicyText: row.agentAuthPolicy !== null,
+  };
 }
+
+export type AgentTemplateAccess = NonNullable<Awaited<ReturnType<typeof readAgentTemplateAccess>>>;
