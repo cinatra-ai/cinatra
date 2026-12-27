@@ -875,7 +875,7 @@ describe("the review fence, read again at Publish (cinatra#4762)", () => {
     }));
     reviewSeam.releaserMayReadArtifacts.mockRejectedValueOnce(new Error("read failed"));
     const answer = await approvePublishDecision({ runId: "run-1", actorContext: ACTOR });
-    // red-first-expect: Repeating Allow requires a successful item read
+    // red-first-expect: The publish decision could not be read or written.
     expect(answer, "Repeating Allow requires a successful item read").toMatchObject({ ok: false, code: "publish_decision_items_not_shown" });
     expect(reviewSeam.releaserMayReadArtifacts).toHaveBeenCalledWith({
       orgId: "org-1", runId: "run-1", userId: "user-a", artifactIds: ["a"],

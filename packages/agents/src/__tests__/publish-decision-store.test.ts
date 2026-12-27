@@ -989,7 +989,6 @@ describe("the decision keeps the rows its template declared at the park (review 
   const ROWS = [{ label: "Title", input: "title" }, { label: "Where", input: "channel" }];
 
   // Without the change the lock function does not exist.
-  // red-first-expect: lockDecisionArtifacts is not a function
   it("locks each recorded artifact once in id order across rows", async () => {
     const execute = vi.fn();
     const target = (artifactId: string) => ({ artifactId, representationRevisionId: "rev-" + artifactId });
