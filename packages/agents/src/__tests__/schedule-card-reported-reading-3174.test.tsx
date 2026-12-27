@@ -46,7 +46,7 @@ import type {
   TriggerScheduleProposalViewBody,
 } from "@cinatra-ai/agent-ui-protocol/renderable-views/trigger-schedule-proposal-view";
 
-import { LifecycleCardSurfaceProvider } from "../lifecycle-card-runtime";
+import { LifecycleCardSurfaceProvider, ScheduleReadingReport, type ScheduleCardReading } from "../lifecycle-card-runtime";
 import { ScheduleProposalCard } from "../schedule-proposal-card";
 
 afterEach(() => {
@@ -158,7 +158,7 @@ const BODIES: Record<string, Reading> = {
   },
 };
 
-function mount({ body, firedOnce }: Reading) {
+function mount({ body, firedOnce }: Reading, onReading: (value: ScheduleCardReading) => void = () => {}) {
   const state: LifecycleCardState =
     body.phase === "settled"
       ? { state: "settled" }
@@ -181,7 +181,9 @@ function mount({ body, firedOnce }: Reading) {
   ) as unknown as typeof fetch;
   return render(
     <LifecycleCardSurfaceProvider host="chat_thread">
-      <ScheduleProposalCard view={VIEW} />
+      <ScheduleReadingReport onReading={onReading}>
+        <ScheduleProposalCard view={VIEW} />
+      </ScheduleReadingReport>
     </LifecycleCardSurfaceProvider>,
   );
 }
@@ -253,4 +255,29 @@ describe("the card reports which of the section's five readings it is in", () =>
       cleanup();
     }
   });
+});
+
+it("reports the resolved schedule to the turn and freezes both spent one-offs", async () => {
+  const cases: [Reading, ScheduleCardReading][] = [
+    [BODIES.firstShown, "never-fired"],
+    [BODIES.expired, "never-fired"],
+    [BODIES.configured, "confirmed"],
+    [{ body: settled({ triggerType: "scheduled", schedule: ONE_OFF }) }, "confirmed"],
+    [BODIES.firedOneOff, "spent-one-off"],
+    [{ body: settled({ triggerType: "immediate", schedule: { kind: "immediate" },
+      released: true, canSave: false }), firedOnce: true }, "spent-immediate"],
+    [BODIES.firedRecurring, "fired-recurring"],
+    [BODIES.firedRecurringStopped, "stopped-recurring"],
+  ];
+  for (const [fixture, expected] of cases) {
+    const report = vi.fn();
+    const { container, unmount } = mount(fixture, report);
+    await waitFor(() => expect(report).toHaveBeenLastCalledWith(expected));
+    if (expected.startsWith("spent-")) {
+      const rows = container.querySelector('[data-conformance-id="schedule-option-rows"]');
+      expect(rows?.getAttribute("aria-readonly")).toBe("true");
+      expect(container.querySelector('[data-conformance-id="schedule-proposal-floor"]')).toBeNull();
+    }
+    unmount();
+  }
 });

@@ -114,9 +114,7 @@ const FIRED_RECURRING_SENTENCE =
   "It is still recurring, so the rows below still take a change — it applies to the runs still to come.";
 const STOPPED_RECURRING_SENTENCE =
   "The recurring schedule was stopped; its rows are no longer editable.";
-// Section VI gives the first shown, configured and expired readings this one sentence.
-const NEVER_FIRED_SENTENCE =
-  "Schedule proposal is ready. Confirm it on the card below and I will arm it; change the rows first if it is not right.";
+const CONFIRMED_SENTENCE = "The schedule is confirmed.";
 
 const RUN_ID = "7f1c9b24-5d08-4a6e-b3f1-92c4de0a5b77";
 const CARD_REF = "schedule-ref-3281";
@@ -218,10 +216,9 @@ const READINGS: readonly {
     firedOnce: true,
     sentence: STOPPED_RECURRING_SENTENCE,
   },
-  // `never-fired` is a schedule that has not fired — the drawing's first shown,
-  // configured and expired readings. `other` is a card that resolved no body —
-  // the server's `absent` answer — so it draws no card and no line.
-  { reading: "never-fired", body: RECURRING_BODY, firedOnce: false, sentence: NEVER_FIRED_SENTENCE },
+  { reading: "spent-immediate", body: { ...ONE_OFF_BODY, triggerType: "immediate", schedule: { kind: "immediate" } },
+    firedOnce: true, sentence: "The run started." },
+  { reading: "confirmed", body: RECURRING_BODY, firedOnce: false, sentence: CONFIRMED_SENTENCE },
   { reading: "other", body: null, firedOnce: false, sentence: null },
 ];
 
@@ -361,7 +358,8 @@ const CARD_ATTRIBUTE: Record<string, string | null> = {
   "fired-recurring": "fired-recurring",
   // A stopped recurring schedule is still a fired one to the card's own rows.
   "stopped-recurring": "fired-recurring",
-  "never-fired": "configured",
+  "confirmed": "configured",
+  "spent-immediate": "fired-one-off",
   // A card that resolved no body draws nothing, so it shows no attribute.
   other: null,
 };
@@ -539,7 +537,7 @@ it("keeps one flat proposal turn through first-shown, configured and spent readi
   };
   runReading = { ...runReading, status: "armed" };
   await act(async () => { window.dispatchEvent(new Event("focus")); });
-  await assertReading("configured", MODEL_LEAD_IN);
+  await assertReading("configured", CONFIRMED_SENTENCE);
   envelope = {
     kind: "trigger_schedule_proposal", state: { state: "settled" },
     body: ONE_OFF_BODY, firedOnce: true,
@@ -609,6 +607,17 @@ it.each(["one-off", "recurring"] as const)(
     expect(container.textContent).not.toContain(MODEL_LEAD_IN);
   },
 );
+
+it("keeps an unkeyed confirmation when two flat schedules disagree", async () => {
+  const { container, rerender, messages } = await mountTwoFlatScheduleSlots("one-off");
+  messages[1]!.content = "The schedule is confirmed.";
+  rerender(surfaceElement("chat", { messages, slackMode: true }));
+  await waitFor(() => {
+    const blocks = assistantProseBlocks(container);
+    expect(blocks).toHaveLength(1);
+    expect(blocks[0]?.textContent?.trim()).toBe("The schedule is confirmed.");
+  });
+});
 
 it("follows reordered flat schedule slots and withdraws the removed slot's reading", async () => {
   const { container, rerender, messages, assistant } = await mountTwoFlatScheduleSlots("one-off");
@@ -767,10 +776,11 @@ it("withdraws the old reading while a replacement reference resolves", async () 
   });
   await act(async () => { releaseReplacement(); });
   await waitFor(() => expect(view.container.querySelector('[data-conformance-id="schedule-proposal-card"]')?.getAttribute("data-schedule-reading")).toBe("configured"));
-  // The replacement resolves a configured schedule that has not fired, which
-  // section VI gives the proposal sentence; the lead-in stands only while
-  // nothing has resolved, which the wait above still pins.
-  await waitFor(() => { const last = assistantProseBlocks(view.container).at(-1); expect(last?.textContent).toBe(NEVER_FIRED_SENTENCE); expect(last?.getAttribute("data-schedule-standing-line")).toBe("never-fired"); });
+  await waitFor(() => {
+    const last = assistantProseBlocks(view.container).at(-1);
+    expect(last?.textContent).toBe(CONFIRMED_SENTENCE);
+    expect(last?.getAttribute("data-schedule-standing-line")).toBe("confirmed");
+  });
 });
 
 describe("cinatra#3281 — the line stands where section VI draws it, 8 px above its card", () => {

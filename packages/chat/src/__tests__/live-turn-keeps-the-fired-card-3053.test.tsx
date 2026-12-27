@@ -609,8 +609,7 @@ describe.each(["chat", "widget"] as const)(
   "the line above the fired reading follows the drawing — %s",
   (surface) => {
     it(
-      'reads "It ran at the time you set. A one-time schedule is spent once it fires, ' +
-        'so the rows below are the record of it and cannot be changed."',
+      "reports an immediate start without a time or dispatch head",
       async () => {
         const { container } = await mountOn(surface);
         runReading.current = runAtSchedule(CARD_REF);
@@ -636,14 +635,8 @@ describe.each(["chat", "widget"] as const)(
         await waitFor(
           () => {
             const text = container.textContent ?? "";
-            if (
-              !text.includes(
-                "It ran at the time you set. A one-time schedule is spent once it fires, " +
-                  "so the rows below are the record of it and cannot be changed.",
-              )
-            ) {
-              throw new Error("the drawing's sentence is not over the fired reading");
-            }
+            expect(text).toContain("The run started.");
+            expect(text).not.toContain("It ran at the time you set.");
           },
           { timeout: 20_000 },
         );
@@ -773,10 +766,21 @@ describe.each(["chat", "widget"] as const)(
         // a walk that fired the schedule before the answer landed would prove
         // nothing at all. TWO completed reads, because a read already in flight
         // when the row changed would carry the previous answer.
+        const later = {
+          ...firedBody(RUN_ID),
+          schedule: { kind: "scheduled", runAt: "2026-07-14T09:00", timezone: "UTC" },
+          triggerType: "scheduled",
+          scheduleCopy: "Once at 09:00",
+        };
+        cardReading.current = {
+          ...firedEnvelope(), firedOnce: false, body: { ...later, released: false, canSave: true },
+        };
+        window.dispatchEvent(new Event("focus"));
         const armedAt = runReads.current;
         runReading.current = runArmedAtSchedule(CARD_REF);
         await waitFor(
           () => {
+            expect(container.textContent).toContain("The schedule is confirmed.");
             if (runReads.current < armedAt + 2) {
               throw new Error("the surface never read the armed run");
             }
@@ -790,7 +794,7 @@ describe.each(["chat", "widget"] as const)(
         // THE INSTANT ARRIVES. The release job moves the run on and clears the
         // moment; nothing is reloaded and nothing is remounted.
         runReading.current = RUN_PAST_SCHEDULE;
-        cardReading.current = firedEnvelope();
+        cardReading.current = { ...firedEnvelope(), body: later };
 
         await waitFor(
           () => {

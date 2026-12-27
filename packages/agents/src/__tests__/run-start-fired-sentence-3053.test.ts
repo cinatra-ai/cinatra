@@ -31,6 +31,13 @@ import { describe, expect, it } from "vitest";
 
 import {
   RUN_START_QUEUED_CLAUSE,
+  RUN_START_SCHEDULE_CONFIRMED_SENTENCE,
+  RUN_START_SCHEDULE_FIRED_RECURRING_SENTENCE,
+  RUN_START_SCHEDULE_STOPPED_RECURRING_SENTENCE,
+  RUN_START_SETUP_WAIT_CLAUSE,
+  RUN_START_STARTED_CLAUSE,
+  correctRunStartSentenceForScheduleReading,
+  correctRunStartSentenceForSetupWait,
   RUN_START_SCHEDULE_FIRED_SENTENCE,
   RUN_START_SCHEDULE_WAIT_CLAUSE,
   correctRunStartSentenceForFiredSchedule,
@@ -153,5 +160,45 @@ describe("the sentence over a fired one-off follows the drawing", () => {
     expect(correctRunStartSentenceForFiredSchedule({ text: quoted, runId: RUN.runId })).toBe(
       quoted,
     );
+  });
+});
+
+describe("schedule corrections after setup", () => {
+  const owner = { runId: RUN.runId, scheduleRunIds: [RUN.runId] };
+  const dispatch = describeStartedRun({ ...RUN, status: "queued" });
+  it.each([
+    RUN_START_STARTED_CLAUSE,
+    RUN_START_SCHEDULE_FIRED_SENTENCE,
+    RUN_START_SCHEDULE_FIRED_RECURRING_SENTENCE,
+    RUN_START_SCHEDULE_STOPPED_RECURRING_SENTENCE,
+  ] as const)("replaces the confirmed line with %s", (sentence) => {
+    const setup = correctRunStartSentenceForSetupWait({ ...owner, text: dispatch });
+    expect(setup).toBe(RUN_START_SETUP_WAIT_CLAUSE);
+    const wait = correctRunStartSentenceForScheduleWait({ ...owner, text: setup });
+    expect(wait).toBe(RUN_START_SCHEDULE_WAIT_CLAUSE);
+    expect(correctRunStartSentenceForFiredSchedule({
+      ...owner, text: "The schedule is confirmed.",
+    })).toBe(DRAWN);
+    for (const text of [dispatch, setup, wait, "The schedule is confirmed."]) {
+      const confirmed = correctRunStartSentenceForScheduleReading(
+        { ...owner, text }, RUN_START_SCHEDULE_CONFIRMED_SENTENCE,
+      );
+      expect(confirmed).toBe("The schedule is confirmed.");
+    }
+    for (const text of [dispatch, "The schedule is confirmed.", sentence]) {
+      expect(correctRunStartSentenceForScheduleReading({ ...owner, text }, sentence)).toBe(sentence);
+    }
+  });
+
+  it("only changes the named run when two schedules disagree", () => {
+    const other = describeStartedRun({ ...RUN, runId: "second", status: "queued" });
+    const both = { runId: RUN.runId, scheduleRunIds: [RUN.runId, "second"] };
+    const text = [dispatch, other, RUN_START_SCHEDULE_WAIT_CLAUSE].join("\n");
+    expect(RUN_START_SCHEDULE_CONFIRMED_SENTENCE).toBe("The schedule is confirmed.");
+    const result = correctRunStartSentenceForScheduleReading(
+      { ...both, text }, RUN_START_SCHEDULE_CONFIRMED_SENTENCE,
+    );
+    expect(result).toBe(["The schedule is confirmed.", other, RUN_START_SCHEDULE_WAIT_CLAUSE].join("\n"));
+    expect(correctRunStartSentenceForScheduleReading({ ...both, text: result }, RUN_START_STARTED_CLAUSE)).toBe(result);
   });
 });

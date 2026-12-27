@@ -157,6 +157,18 @@ function scheduleEnvelope() {
       body: null,
     };
   }
+  if (runReading.current === RUN_ARMED) {
+    return {
+      kind: "trigger_schedule_proposal",
+      state: { state: "settled" },
+      body: {
+        phase: "settled", version: 1, agentName: PENDING_BODY.agentName, runId: RUN_ID,
+        triggerType: "scheduled", scheduleCopy: "Once at 09:00", timezone: "UTC",
+        schedule: { kind: "scheduled", runAt: "2026-07-14T09:00", timezone: "UTC" },
+        gatedSteps: [], released: false, arming: false, canSave: true, canCancel: false,
+      },
+    };
+  }
   return {
     kind: "trigger_schedule_proposal",
     state: { state: "pending", canDecide: true, canComment: true },
@@ -272,14 +284,14 @@ describe.each(["chat", "widget"] as const)(
       expect(container.textContent).toContain(PROSE);
     }, 30_000);
 
-    it("keeps saying it after ONE Confirm — an armed schedule has not started", async () => {
+    it("reports confirmation when the armed schedule resolves after reload", async () => {
       runReading.current = RUN_ARMED;
       const { container } = await mountOn(surface, { carriesPart: true });
 
       await waitFor(() => {
-        if (!container.textContent?.includes(RUN_START_SCHEDULE_WAIT_CLAUSE)) {
-          throw new Error("the settled card's turn fell back to the started sentence");
-        }
+        expect(container.textContent).toContain("The schedule is confirmed.");
+        expect(container.textContent).not.toContain(RUN_START_SCHEDULE_WAIT_CLAUSE);
+        expect(container.textContent).not.toContain("Dispatched");
       });
       expect(container.textContent).not.toContain(RUN_START_STARTED_CLAUSE);
     }, 30_000);
@@ -353,7 +365,27 @@ function flatDispatchTurn(): UiMessage[] {
   ];
 }
 
-describe("the turn whose prose is flat content beside the card — the Slack layout", () => {
+describe("saved schedule lines in ordered and flat turns", () => {
+  it.each(["ordered", "flat"])("puts the confirmation above a saved %s card", async (layout) => {
+    runReading.current = RUN_ARMED;
+    widgetStub = installChatFetchStub();
+    const flat = layout === "flat";
+    const messages = flat ? flatDispatchTurn() : dispatchTurn(true);
+    const setup = "The run is waiting for your input.";
+    if (flat) messages[1]!.content = setup;
+    else messages[1]!.parts!.splice(-1, 1, { kind: "text", content: setup });
+    const { container } = await mountSurface("chat", { messages, slackMode: flat });
+    await waitFor(() => {
+      expect(container.textContent).toContain("The schedule is confirmed.");
+      expect(container.textContent).not.toContain(setup);
+      const line = container.querySelector("[data-schedule-standing-line], [data-embed-content]");
+      expect(line?.textContent?.trim()).toBe("The schedule is confirmed.");
+      expect(line?.compareDocumentPosition(container.querySelector(CARD)!)).toBe(
+        window.Node.DOCUMENT_POSITION_FOLLOWING,
+      );
+    });
+  });
+
   it("says the run WAITS, and never `started` or `queued`", async () => {
     runReading.current = RUN_AT_SCHEDULE;
     widgetStub = installChatFetchStub();

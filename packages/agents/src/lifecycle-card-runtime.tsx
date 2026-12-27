@@ -1731,33 +1731,10 @@ export function useLifecycleCardResolve<K extends LifecycleDataPartViewType>(par
 // PASSIVE. A turn that provides no sink gets no report and the card behaves
 // exactly as it did before this seam existed.
 
-/**
- * The readings a schedule card's own body can settle into, for the questions
- * the turn's sentence turns on.
- *
- * A THIRD VALUE (cinatra#3174 fix leg 3, criterion 4). Section VI gives the
- * fired-recurring reading its own line above the card — "It is still recurring,
- * so the rows below still take a change — it applies to the runs still to
- * come." — and with two values that reading was reported as `other`, the same
- * answer a schedule that has never run gives, so the turn drew the never-fired
- * sentence over a schedule that had fired. The readings the turn has a sentence
- * for are named; everything else is still `other`.
- *
- * AND A FOURTH (cinatra#3174 fix leg 8, criterion 4). Section VI's Cancel
- * schedule "stops the recurring schedule and then leaves the rows no longer
- * editable", and that reading gets its own sentence too — see
- * `RUN_START_SCHEDULE_STOPPED_RECURRING_SENTENCE`. With three values a stopped
- * schedule was still reported as `fired-recurring`, because the firing that
- * elects that reading stays true after the stop, so the turn kept the
- * still-recurring claim standing over a card that had just gone read-only.
- *
- * AND A FIFTH (cinatra#2853 fix leg 2). The readings that have not fired —
- * first shown, configured and expired — are named too: section VI gives them
- * one sentence of their own, see `RUN_START_SCHEDULE_PROPOSAL_SENTENCE`, so a
- * card with a body that is neither stopped nor fired reports `never-fired`, and
- * `other` is left to a card with no reading at all.
- */
+/** The resolved schedule state used for conversation prose. */
 export type ScheduleCardReading =
+  | "confirmed"
+  | "spent-immediate"
   | "spent-one-off"
   | "fired-recurring"
   | "stopped-recurring"

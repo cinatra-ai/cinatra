@@ -437,10 +437,14 @@ describe.each<TurnRoad>(["ordered", "flat-views", "ordered-unpositioned"])(
       ["configured", RECURRING_BODY],
       ["configured", ONE_OFF_BODY],
       ["expired", EXPIRED_BODY],
-    ])("uses the drawn proposal line for %s", async (reading, body) => {
+    ])("uses the resolved line for %s", async (reading, body) => {
       serveReading(body, false);
       const { container } = await mountProposalTurn(reading, road);
-      await expectOneProseLine(container, PROPOSAL_SENTENCE, "never-fired");
+      if (reading === "configured") {
+        await expectOneProseLine(container, "The schedule is confirmed.", "confirmed");
+      } else {
+        await expectOneProseLine(container, PROPOSAL_SENTENCE, "never-fired");
+      }
     });
 
     it("waits for authorization and drops the previous reference's sentence", async () => {

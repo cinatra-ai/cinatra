@@ -105,6 +105,11 @@ test.describe("a run started in the chat :: cinatra#7454", () => {
     await confirm.click();
     await expect(schedule).not.toHaveAttribute("data-schedule-reading", "first-shown", STEP);
     await expect(confirm).toHaveCount(0);
+    const line = OPTION === "immediate"
+      ? /^(The run started|The schedule is confirmed)\.$/
+      : /^The schedule is confirmed\.$/;
+    await expect(page.getByText(line)).toBeVisible(STEP);
+    await expect(page.getByText(/waiting for its schedule|Schedule proposal is ready/)).toHaveCount(0);
     await picture("4-confirmed", schedule);
   });
 });

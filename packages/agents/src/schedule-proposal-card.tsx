@@ -211,6 +211,7 @@ import {
   useLifecycleCardSettleSignal,
   useReportSettledSchedule,
   useReportScheduleReading,
+  type ScheduleCardReading,
   type LifecycleCardAuth,
 } from "./lifecycle-card-runtime";
 import {
@@ -498,6 +499,19 @@ export function stoppedRecurringSchedule(body: TriggerScheduleProposalViewBody):
   return body.phase === "settled" && body.stopped === true && body.triggerType === "recurring";
 }
 
+function conversationReading(
+  body: TriggerScheduleProposalViewBody,
+  reading: ScheduleReading,
+): ScheduleCardReading {
+  if (body.phase !== "settled") return "never-fired";
+  if (stoppedRecurringSchedule(body)) return "stopped-recurring";
+  if (reading === "fired-recurring") return reading;
+  if (reading === "fired-one-off") {
+    return body.triggerType === "immediate" ? "spent-immediate" : "spent-one-off";
+  }
+  return "confirmed";
+}
+
 /**
  * §VI's card, on whichever host declared itself.
  *
@@ -613,55 +627,11 @@ export function ScheduleProposalCard({
     present && body !== null && body.phase === "settled",
     present && state?.state === "settled" && body?.phase === "settled" ? body.runId : null,
   );
-  // THE CARD TELLS THE TURN WHAT IT IS READING (cinatra#3044).
-  //
-  // The line above this card was minted at dispatch and frozen into the turn,
-  // and the ratified drawing's section VI gives the spent one-off its own
-  // words. Only this card can say the reading is that one, and it says it
-  // through the SAME election the rows and the floor are drawn from
-  // (cinatra#3174 fix leg 1) -- one call, so the sentence, the rows and the
-  // floor cannot come to three answers. What decides it is the server's durable
-  // reading, never the gate stamp: a gate that opened over a run that then
-  // failed is not a firing, and `triggerType` is what keeps a RECURRING
-  // schedule out -- it "is never spent by firing: its past runs are history and
-  // its runs still to come stay changeable".
-  //
-  // REPORTED IN EVERY STATE, including the ones that draw nothing, so the turn
-  // hears the neutral reading rather than keeping a stale one. Called before
-  // this component's own early returns for the ordinary reason: a hook may not
-  // be skipped.
-  //
-  // AND THE RECURRING HALF IS REPORTED TOO (cinatra#3174 fix leg 3, criterion
-  // 4). §VI gives the fired-recurring reading its OWN line above the card —
-  // "It is still recurring, so the rows below still take a change" — and the
-  // second graded round measured the never-fired sentence over it, because the
-  // report had only two values and this reading fell into the same bucket as a
-  // schedule that has never run. The election is the same one call; only the
-  // report it feeds got a third answer.
-  //
-  // AND THE STOP IS READ BEFORE THE FIRING (cinatra#3174 fix leg 8, criterion
-  // 4). Cancel schedule "stops the recurring schedule and then leaves the rows
-  // no longer editable", and §VI gives that reading its own sentence. The
-  // firing STAYS true across the stop — history does not un-happen, and it is
-  // the same `firedOnce` the card keeps drawing its own reading from — so a
-  // stopped schedule went on reporting `fired-recurring` and the turn went on
-  // saying "the rows below still take a change" over rows that take nothing.
-  // The signal is the body's own `stopped`, which is exactly what the rows
-  // freeze on below, so the sentence and the rows cannot come to two answers.
-  //
-  // The readings that have not fired are named (cinatra#2853 fix leg 2), so the
-  // turn can draw section VI's proposal sentence; a card with no body still
-  // reports `other`.
+  const reading = body && scheduleReadingOf(body, firedOnce);
   useReportScheduleReading(
-    !present || body === null || state === null || state.state === "absent"
-      ? "other"
-      : stoppedRecurringSchedule(body)
-        ? "stopped-recurring"
-        : scheduleReadingOf(body, firedOnce) === "fired-one-off"
-          ? "spent-one-off"
-          : scheduleReadingOf(body, firedOnce) === "fired-recurring"
-            ? "fired-recurring"
-            : "never-fired",
+    present && body && reading && state && state.state !== "absent"
+      ? conversationReading(body, reading)
+      : "other",
   );
 
   const refresh = useCallback(() => setReloadToken((n) => n + 1), []);

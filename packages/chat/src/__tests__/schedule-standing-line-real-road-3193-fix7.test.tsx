@@ -106,7 +106,6 @@ import { LIFECYCLE_VIEW_SCHEMA_VERSION } from "@cinatra-ai/agent-ui-protocol/ren
 import {
   RUN_START_SCHEDULE_FIRED_RECURRING_SENTENCE,
   RUN_START_SCHEDULE_FIRED_SENTENCE,
-  RUN_START_SCHEDULE_PROPOSAL_SENTENCE,
 } from "@cinatra-ai/agents/run-status";
 import { LIFECYCLE_VIEW_RESOLVE_PATH } from "../renderable-views/lifecycle-card";
 import { mountSurface } from "./conversation-column-harness";
@@ -299,20 +298,21 @@ describe("criterion 4 — a fired recurring schedule's turn says so, on the real
   });
 });
 
-describe("criterion 4 — the never-fired turn is not the fired turn", () => {
-  it("draws the section's proposal sentence, not the fired one, over a recurring schedule that has never fired", async () => {
-    serveReading(RECURRING_BODY, false);
-    const { container } = await mountProposalTurn("configured");
-    const line = await waitFor(() => {
-      const el = container.querySelector('[data-schedule-standing-line="never-fired"]');
-      if (el === null) throw new Error("the never-fired reading's own line never drew");
-      return el;
+describe("resolved schedule lines", () => {
+  it.each([
+    [RECURRING_BODY, false, "confirmed", "The schedule is confirmed."],
+    [{ ...ONE_OFF_BODY, released: false }, false, "confirmed", "The schedule is confirmed."],
+    [{ ...ONE_OFF_BODY, triggerType: "immediate", schedule: { kind: "immediate" } },
+      true, "spent-immediate", "The run started."],
+  ] as const)("reports %s after confirmation", async (body, fired, reading, sentence) => {
+    serveReading(body, fired);
+    const { container } = await mountProposalTurn(fired ? "fired-one-off" : "configured");
+    await waitFor(() => {
+      const line = container.querySelector("[data-schedule-standing-line]");
+      expect(line?.getAttribute("data-schedule-standing-line")).toBe(reading);
+      expect(line?.textContent).toBe(sentence);
     });
-    expect(line.textContent).toBe(RUN_START_SCHEDULE_PROPOSAL_SENTENCE);
     expect(visibleText(container)).not.toContain(RUN_START_SCHEDULE_FIRED_RECURRING_SENTENCE);
-    // And the two turns still do not read the same: the never-fired turn draws
-    // the section's proposal sentence in place of the model's lead-in, and the
-    // fired turn draws its own.
     expect(visibleText(container)).not.toContain(MODEL_LEAD_IN);
   });
 });

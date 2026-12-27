@@ -21,25 +21,7 @@
  * reading's own report, for EVERY settled reading. This file measures that
  * class rather than the one string, in two arms.
  *
- * THE FIRST ARM — THE WORDS. For each of the three settled readings the turn
- * has a sentence for, the exported sentence is the drawing's own words for that
- * reading, and not one of the three is a description of a control still to be
- * pressed. SECTION VI IS QUOTED HERE RATHER THAN IMPORTED, on purpose, exactly
- * as its two sibling suites quote it: the words are the drawing's, so this file
- * measures the drawing rather than measuring whatever constant the source
- * happens to hold.
- *
- * THE SECOND ARM — THE CENSUS. A settled reading given a sentence later must
- * not reach a picture round unmeasured, so this file reads the selection's own
- * module as TEXT and requires the set of readings it answers a sentence for to
- * be exactly these three, each through the constant this file has just checked.
- * A fourth settled reading given a line fails HERE rather than in a round. It
- * measures that twice over: once through the pairing of a reading with the
- * constant answered for it, which reads the one-line branch the selection is
- * written in, and once shape-independently over every reading name the body
- * compares against and every sentence identifier it returns - so a fourth
- * reading added in a braced branch, a switch arm or any other shape the pairing
- * would skip in silence still fails here.
+ * Check every sentence and the full set of branches that return one.
  *
  * IT READS ONLY. Nothing is mounted, no DOM is touched and no module of the
  * product is mocked, so this file mocks nothing to restore: it runs in the
@@ -52,17 +34,18 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 import {
+  RUN_START_SCHEDULE_CONFIRMED_SENTENCE,
+  RUN_START_STARTED_CLAUSE,
   RUN_START_SCHEDULE_FIRED_RECURRING_SENTENCE,
   RUN_START_SCHEDULE_FIRED_SENTENCE,
   RUN_START_SCHEDULE_PROPOSAL_SENTENCE,
   RUN_START_SCHEDULE_STOPPED_RECURRING_SENTENCE,
 } from "@cinatra-ai/agents/run-status";
 
-/**
- * SECTION VI'S OWN WORDS FOR THE THREE SETTLED READINGS, quoted from the
- * drawing at the revision above and never imported from the source under test.
- */
+/** Expected text is independent of the exported constants. */
 const DRAWN_SENTENCE = {
+  "confirmed": "The schedule is confirmed.",
+  "spent-immediate": "The run started.",
   "stopped-recurring": "The recurring schedule was stopped; its rows are no longer editable.",
   "fired-recurring":
     "It is still recurring, so the rows below still take a change — it applies to the runs still to come.",
@@ -72,6 +55,8 @@ const DRAWN_SENTENCE = {
 
 /** The constant each settled reading's sentence is exported as. */
 const EXPORTED_SENTENCE: Readonly<Record<keyof typeof DRAWN_SENTENCE, string>> = {
+  "confirmed": RUN_START_SCHEDULE_CONFIRMED_SENTENCE,
+  "spent-immediate": RUN_START_STARTED_CLAUSE,
   "stopped-recurring": RUN_START_SCHEDULE_STOPPED_RECURRING_SENTENCE,
   "fired-recurring": RUN_START_SCHEDULE_FIRED_RECURRING_SENTENCE,
   "spent-one-off": RUN_START_SCHEDULE_FIRED_SENTENCE,
@@ -79,6 +64,8 @@ const EXPORTED_SENTENCE: Readonly<Record<keyof typeof DRAWN_SENTENCE, string>> =
 
 /** The name the selection returns for each settled reading. */
 const EXPORTED_NAME: Readonly<Record<keyof typeof DRAWN_SENTENCE, string>> = {
+  "confirmed": "RUN_START_SCHEDULE_CONFIRMED_SENTENCE",
+  "spent-immediate": "RUN_START_STARTED_CLAUSE",
   "stopped-recurring": "RUN_START_SCHEDULE_STOPPED_RECURRING_SENTENCE",
   "fired-recurring": "RUN_START_SCHEDULE_FIRED_RECURRING_SENTENCE",
   "spent-one-off": "RUN_START_SCHEDULE_FIRED_SENTENCE",
@@ -87,13 +74,7 @@ const EXPORTED_NAME: Readonly<Record<keyof typeof DRAWN_SENTENCE, string>> = {
 /** The settled readings the turn has a sentence for, in one sorted list. */
 const SETTLED_READINGS = Object.keys(DRAWN_SENTENCE).sort();
 
-/**
- * THE ONE LINE OVER A SCHEDULE THAT HAS NOT FIRED (cinatra#2853). Section VI
- * gives the first shown, configured and expired readings one sentence of its
- * own, word for word, and the selection answers it for the never-fired reading.
- * It is not a settled reading, so the three settled words above do not hold it;
- * the census counts it beside them, through the constant measured below.
- */
+/** First shown and expired share the proposal line. */
 const NEVER_FIRED_READING = "never-fired";
 const DRAWN_PROPOSAL_SENTENCE =
   "Schedule proposal is ready. Confirm it on the card below and I will arm it; change the rows first if it is not right.";
@@ -147,15 +128,7 @@ function readingsGivenASentence(body: string): Map<string, string> {
   return answered;
 }
 
-/**
- * EVERY READING THE SELECTION NAMES AT ALL, whatever statement shape the branch
- * naming it uses. The pairing above reads the one-line `if (...) return CONST;`
- * form the selection is written in, so a branch written another way - a braced
- * body, a switch arm, a returned literal - would be skipped by it in silence
- * and the census would still read three. This reads the reading names and the
- * returned sentences on their own, so a fourth reading given a line fails here
- * whichever way its branch is written.
- */
+/** Include branches that do not return a named constant. */
 function readingsNamed(body: string): string[] {
   const named: string[] = [];
   const naming = /reading\s*===\s*"([a-z-]+)"/g;
@@ -193,7 +166,7 @@ describe("cinatra#3304 — a settled reading's line is the drawing's own report"
     }
   });
 
-  it("gives the three settled readings three different sentences", () => {
+  it("gives the five settled readings five different sentences", () => {
     const sentences = SETTLED_READINGS.map(
       (reading) => EXPORTED_SENTENCE[reading as keyof typeof DRAWN_SENTENCE],
     );
@@ -207,7 +180,7 @@ describe("cinatra#3304 — a settled reading's line is the drawing's own report"
 });
 
 describe("cinatra#3304 — the census over the settled-turn prose selection", () => {
-  it("answers a sentence for exactly the three settled readings and the never-fired one", () => {
+  it("answers a sentence for exactly the five settled readings and the never-fired one", () => {
     const answered = readingsGivenASentence(selectionBody(SELECTION_SOURCE));
     expect([...answered.keys()].sort()).toEqual(ANSWERED_READINGS);
   });
@@ -221,11 +194,11 @@ describe("cinatra#3304 — the census over the settled-turn prose selection", ()
     expect(answered.get(NEVER_FIRED_READING)).toBe(PROPOSAL_SENTENCE_NAME);
   });
 
-  it("names no reading beyond the three settled ones and the never-fired one, in any branch shape", () => {
+  it("names no reading beyond the five settled ones and the never-fired one, in any branch shape", () => {
     expect(readingsNamed(selectionBody(SELECTION_SOURCE))).toEqual(ANSWERED_READINGS);
   });
 
-  it("returns no sentence beyond the four constants this file measured", () => {
+  it("returns no sentence beyond the six constants this file measured", () => {
     const expected = [
       ...SETTLED_READINGS.map((reading) => EXPORTED_NAME[reading as keyof typeof DRAWN_SENTENCE]),
       PROPOSAL_SENTENCE_NAME,

@@ -21,10 +21,7 @@
  * primitive's own tool result, the real card, the real refetch seam). One block,
  * and it carries the drawn sentence.
  *
- * WHAT IT DOES NOT CHANGE: the transcript's own history. The reader's request
- * above the turn is untouched, and the readings that have not fired — first
- * shown, configured and expired — draw section VI's proposal sentence as their
- * one line in place of the model's lead-in.
+ * The reader's request stays unchanged.
  *
  * AND THE STOPPED READING'S ONE LINE IS ITS OWN PAST-TENSE REPORT
  * (cinatra#3304). Section VI says "Once it is stopped, the turn says so in the
@@ -411,17 +408,17 @@ describe("section VI — a settled schedule turn draws one prose line", () => {
   }, 60_000);
 });
 
-describe("section VI — a schedule that has not fired draws the section's proposal sentence", () => {
+describe("section VI — schedules before the first run", () => {
   it("draws only the proposal sentence over a first-shown schedule", async () => {
     serveReading(FIRST_SHOWN_BODY, false, { state: "pending", canDecide: true, canComment: false });
     const { container } = await mountProposalTurn("first-shown");
     await expectOneProseLine(container, PROPOSAL_SENTENCE, "never-fired");
   }, 60_000);
 
-  it("draws only the proposal sentence over a configured schedule that has never fired", async () => {
+  it("draws only the confirmation over a configured schedule", async () => {
     serveReading(RECURRING_BODY, false);
     const { container } = await mountProposalTurn("configured");
-    await expectOneProseLine(container, PROPOSAL_SENTENCE, "never-fired");
+    await expectOneProseLine(container, "The schedule is confirmed.", "confirmed");
   }, 60_000);
 
   it("draws only the proposal sentence over an expired schedule", async () => {
@@ -429,4 +426,42 @@ describe("section VI — a schedule that has not fired draws the section's propo
     const { container } = await mountProposalTurn("expired");
     await expectOneProseLine(container, PROPOSAL_SENTENCE, "never-fired");
   }, 60_000);
+});
+
+it("keeps the confirmed line when Save changes re-arms a recurring schedule", async () => {
+  let confirmed = false;
+  let timezone = RECURRING_BODY.timezone;
+  globalThis.fetch = async (input, init) => {
+    if (String(input) === LIFECYCLE_VIEW_DECIDE_PATH) {
+      const decision = JSON.parse(String(init?.body));
+      if (decision.op === "confirm") {
+        confirmed = true;
+        return jsonResponse({ outcome: { kind: "confirmed", runId: RUN_ID, alreadyConfirmed: false } });
+      }
+      if (decision.op === "save") {
+        timezone = decision.schedule.timezone;
+        return jsonResponse({ outcome: { kind: "saved", runId: RUN_ID } });
+      }
+    }
+    if (String(input) !== LIFECYCLE_VIEW_RESOLVE_PATH) return jsonResponse({}, 404);
+    return jsonResponse({
+      kind: "trigger_schedule_proposal",
+      state: confirmed ? { state: "settled" } : { state: "pending", canDecide: true, canComment: false },
+      body: confirmed
+        ? { ...RECURRING_BODY, timezone, schedule: { ...RECURRING_BODY.schedule, timezone } }
+        : FIRST_SHOWN_BODY,
+      firedOnce: false,
+    });
+  };
+  const { container } = await mountProposalTurn("first-shown");
+  await expectOneProseLine(container, PROPOSAL_SENTENCE, "never-fired");
+  fireEvent.click(container.querySelector('[data-action="confirm-schedule -> scheduled"]')!);
+  await expectOneProseLine(container, "The schedule is confirmed.", "confirmed");
+  fireEvent.change(container.querySelector('[data-field="recurring-timezone"]')!, {
+    target: { value: "Europe/Lisbon" },
+  });
+  fireEvent.click(container.querySelector('[data-action="save-schedule-changes"]')!);
+  await waitFor(() => expect(container.querySelector('[data-conformance-id="schedule-saved"]')).not.toBeNull());
+  expect(timezone).toBe("Europe/Lisbon");
+  await expectOneProseLine(container, "The schedule is confirmed.", "confirmed");
 });

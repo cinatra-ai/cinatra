@@ -1052,17 +1052,7 @@ export const RUN_START_SCHEDULE_WAIT_CLAUSE =
 
 export const RUN_START_SETUP_WAIT_CLAUSE = "The run is waiting for your input.";
 
-/**
- * The line the ratified drawing puts over a schedule that has not fired
- * (cinatra#2853 fix leg 2).
- *
- * Section VI gives a turn that carries a schedule card exactly one prose line,
- * and it is the section's own: "the first shown, configured and expired
- * readings drawn below all carry" this sentence word for word, in place of the
- * assistant's own lead-in. A schedule that has fired, or that was stopped,
- * carries its own sentence instead — see the fired and stopped sentences of
- * this file.
- */
+export const RUN_START_SCHEDULE_CONFIRMED_SENTENCE = "The schedule is confirmed.";
 export const RUN_START_SCHEDULE_PROPOSAL_SENTENCE =
   "Schedule proposal is ready. Confirm it on the card below and I will arm it; " +
   "change the rows first if it is not right.";
@@ -1435,6 +1425,7 @@ const PLATFORM_START_CLAUSES: readonly string[] = [
     RUN_START_PARKED_CLAUSE,
     RUN_START_SCHEDULE_WAIT_CLAUSE,
     RUN_START_SETUP_WAIT_CLAUSE,
+    RUN_START_SCHEDULE_CONFIRMED_SENTENCE,
   ]),
 ].sort((a, b) => b.length - a.length);
 
@@ -1695,7 +1686,9 @@ export function correctRunStartSentenceForFiredSchedule(input: {
    */
   firedScheduleRunIds?: readonly string[];
 }): string {
-  return correctRunStartSentenceForFiredReading(input, RUN_START_SCHEDULE_FIRED_SENTENCE);
+  return correctRunStartSentenceForScheduleReading(
+    input, RUN_START_SCHEDULE_FIRED_SENTENCE, input.firedScheduleRunIds,
+  );
 }
 
 /**
@@ -1722,21 +1715,30 @@ export function correctRunStartSentenceForFiredRecurringSchedule(input: {
   scheduleRunIds?: readonly string[];
   firedScheduleRunIds?: readonly string[];
 }): string {
-  return correctRunStartSentenceForFiredReading(
+  return correctRunStartSentenceForScheduleReading(
     input,
     RUN_START_SCHEDULE_FIRED_RECURRING_SENTENCE,
+    input.firedScheduleRunIds,
   );
 }
 
-/** The body both fired corrections share; only the drawing's sentence differs. */
-function correctRunStartSentenceForFiredReading(
+export type ScheduleSentence =
+  | typeof RUN_START_SCHEDULE_CONFIRMED_SENTENCE
+  | typeof RUN_START_STARTED_CLAUSE
+  | typeof RUN_START_SCHEDULE_FIRED_SENTENCE
+  | typeof RUN_START_SCHEDULE_FIRED_RECURRING_SENTENCE
+  | typeof RUN_START_SCHEDULE_STOPPED_RECURRING_SENTENCE
+  | typeof RUN_START_SCHEDULE_PROPOSAL_SENTENCE;
+
+/** Only replace unkeyed lines when all possible owners agree. */
+export function correctRunStartSentenceForScheduleReading(
   input: {
     text: string;
     runId: string;
     scheduleRunIds?: readonly string[];
-    firedScheduleRunIds?: readonly string[];
   },
-  sentence: string,
+  sentence: ScheduleSentence,
+  matchingRunIds?: readonly string[],
 ): string {
   const keyed = rewritePlatformStartSentence({
     text: input.text,
@@ -1745,31 +1747,10 @@ function correctRunStartSentenceForFiredReading(
   });
   if (keyed !== input.text) return keyed;
   const onlyThisRun = thisRunIsTheOnlyScheduleRun(input.runId, input.scheduleRunIds);
-  const everyRunFired = everyScheduleRunHasFired(
-    input.scheduleRunIds,
-    input.firedScheduleRunIds,
-  );
-  if (!onlyThisRun && !everyRunFired) return input.text;
-  return rewriteStandingWaitClause(keyed, sentence, everyRunFired && !onlyThisRun);
-}
-
-/**
- * IS EVERY SCHEDULE RUN IN THIS TURN PAST ITS SCHEDULE (converge round)?
- *
- * The second road to an unambiguous rewrite, and it does not need to tell the
- * clauses apart: where every schedule run the turn draws has fired, every
- * standing clause in it belongs to a fired run, and §VI gives them all one
- * sentence — so rewriting all of them says nothing about any run that is not
- * true of it. Unknown on either side refuses, and an empty turn is not a turn
- * whose runs have all fired.
- */
-function everyScheduleRunHasFired(
-  scheduleRunIds: readonly string[] | undefined,
-  firedScheduleRunIds: readonly string[] | undefined,
-): boolean {
-  if (scheduleRunIds === undefined || firedScheduleRunIds === undefined) return false;
-  if (scheduleRunIds.length === 0) return false;
-  return scheduleRunIds.every((id) => firedScheduleRunIds.includes(id));
+  const ids = input.scheduleRunIds;
+  const allAgree = ids && ids.length > 0 && ids.every((id) => matchingRunIds?.includes(id));
+  if (!onlyThisRun && !allAgree) return input.text;
+  return rewriteStandingWaitClause(keyed, sentence, !onlyThisRun);
 }
 
 /**
@@ -1826,7 +1807,13 @@ function rewriteStandingWaitClause(
   sentence: string,
   all: boolean = false,
 ): string {
-  const clause = [RUN_START_SCHEDULE_WAIT_CLAUSE, RUN_START_SETUP_WAIT_CLAUSE]
+  const clause = [
+    ...(sentence === RUN_START_SCHEDULE_STOPPED_RECURRING_SENTENCE
+      ? [RUN_START_SCHEDULE_FIRED_RECURRING_SENTENCE] : []),
+    RUN_START_SCHEDULE_WAIT_CLAUSE,
+    RUN_START_SETUP_WAIT_CLAUSE,
+    ...(sentence === RUN_START_SCHEDULE_WAIT_CLAUSE ? [] : [RUN_START_SCHEDULE_CONFIRMED_SENTENCE]),
+  ]
     .map(escapeLiteral).join("|");
   const standing = new RegExp("(?:^|\\n)[ \\t]*(" + clause + ")[ \\t]*(?=\\n|$)", "g");
   const hits = text.match(standing);
