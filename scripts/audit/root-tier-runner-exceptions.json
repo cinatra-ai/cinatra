@@ -5,7 +5,7 @@
     "`slice` is the issue whose work the tier IS \u2014 where wiring it belongs. It may be CLOSED, and that is exactly what",
     "this ledger records: the tier shipped and its runner did not. An entry for a tier that IS run, or for a config file",
     "that no longer exists, fails the gate, so this list can only shrink honestly.",
-    "`files` is the exact list Vitest gives for the config. It may not grow either: a new test goes to a tier that runs.",
+    "`files` is the exact list Vitest gives for the config, `[]` when it has none. It may not grow either: a new test goes to a tier that runs.",
     "Six tiers still need a runner."
   ],
   "exceptions": [

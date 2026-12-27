@@ -93,7 +93,7 @@ function listFiles(root, config) {
 export function auditDbTestRunners(root, tracked, { tiers, exempt }, list = listFiles, own = OWN_STEPS) {
   const files = new Set(tracked.filter(file => file.startsWith("src/") &&
     (/\.integration\.test\.tsx?$/.test(file) || /\/__tests__\/integration\/.*\.test\.tsx?$/.test(file))));
-  const recorded = new Map(exempt.map(e => [e.config, e.files ?? []]));
+  const recorded = new Map(exempt.map(e => [e.config, e.files]));
   const groups = { Vitest: new Set(), "own step": new Set(own), "recorded config": new Set(), "recorded file": new Set() };
   const findings = [];
   for (const config of tiers) {
@@ -101,8 +101,12 @@ export function auditDbTestRunners(root, tracked, { tiers, exempt }, list = list
     try {
       const listed = list(root, config);
       for (const file of listed) if (files.has(file)) group.add(file);
-      const known = recorded.get(config);
-      if (known) {
+      if (recorded.has(config)) {
+        const known = recorded.get(config);
+        if (!known) {
+          findings.push(`${config}: record its files, an empty list when it has none`);
+          continue;
+        }
         for (const file of listed) if (!known.includes(file)) findings.push(`${file}: no blocking step runs ${config}; add this test to a config that one runs`);
         for (const file of known) if (!listed.includes(file)) findings.push(`${file}: remove it from the files recorded for ${config}`);
       }

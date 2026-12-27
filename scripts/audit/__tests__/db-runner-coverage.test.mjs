@@ -65,6 +65,14 @@ it("names a file added to a config that no step runs, and a recorded one that le
   ]);
 });
 
+it("wants the files of a config that no step runs recorded, also when it lists none", () => {
+  const { root, write } = fixture([]);
+  write(config, `export default { test: { include: ["src/none.integration.test.ts"] } }`);
+  const check = files => audit(root, [], undefined, [], { tiers: [config], exempt: [{ config, files }] }).findings;
+  expect(check(undefined)).toEqual([`${config}: record its files, an empty list when it has none`]);
+  expect(check([])).toEqual([]);
+}, 20_000);
+
 it("names a file in no group", () => {
   const { root } = fixture([file]);
   expect(audit(root, [file], none).findings).toEqual([expect.stringContaining(`${file}: add`)]);
@@ -188,7 +196,10 @@ describe("database exceptions", () => {
     expect(compareTier([file], [file, gap])).toMatchObject({ ok: false, growth: [`${config}: ${gap}`] });
     expect(compareTier([file, gap], [gap])).toMatchObject({ ok: true, status: "held" });
     expect(compareTier(undefined, [file])).toMatchObject({ ok: true, status: "held" });
-    expect(compareTier([file], [])).toMatchObject({ ok: false, status: "unreadable" });
+    // The last file left: the empty record holds too, so no new file starts it again.
+    expect(compareTier([file], [])).toMatchObject({ ok: true, status: "held" });
+    expect(compareTier([], [file])).toMatchObject({ ok: false, growth: [`${config}: ${file}`] });
+    expect(compareTier([], [])).toMatchObject({ ok: true, status: "held" });
   });
 
   it("fails closed for an unresolved base and invalid base entries", () => {
