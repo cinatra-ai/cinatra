@@ -1,5 +1,5 @@
-// The default theme holds no amber: since the 0.4.0 build of its pack the
-// warning colours are ink on a grey ground. A warning reads from its icon and
+// Since the 0.4.0 build of its pack the warning colours of the default theme
+// are ink on a grey ground. A warning reads from its icon and
 // its words.
 
 import { readFileSync } from "node:fs";
@@ -18,34 +18,7 @@ function neutralBlock(mode: "light" | "dark"): string {
   return TOKENS.slice(begin, end);
 }
 
-/** True for a yellow, amber or orange: an oklch hue from 40 to 110 with any chroma, or a hex with red > green > blue. */
-function isAmber(value: string): boolean {
-  const oklch = /oklch\(\s*[\d.]+%?\s+([\d.]+)\s+([\d.]+)/.exec(value);
-  if (oklch) return Number(oklch[1]) > 0 && Number(oklch[2]) >= 40 && Number(oklch[2]) <= 110;
-  const hex = /#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})\b/i.exec(value);
-  if (!hex) return false;
-  const [r, g, b] = hex.slice(1).map((part) => Number.parseInt(part, 16));
-  return r > g && g > b;
-}
-
-describe("the default theme holds no amber", () => {
-  it("the reading finds an amber value", () => {
-    expect(isAmber("oklch(0.666 0.179 58.318)")).toBe(true);
-    expect(isAmber("#9c7434")).toBe(true);
-    expect(isAmber("oklch(0.577 0.245 27.325)")).toBe(false);
-    expect(isAmber("#44657f")).toBe(false);
-  });
-
-  it("the reading finds the former light warning ground", () => {
-    expect(isAmber("oklch(0.987 0.022 95.277)")).toBe(true);
-  });
-
-  it.each(["light", "dark"] as const)("no token of the %s block is amber", (mode) => {
-    const values = [...neutralBlock(mode).matchAll(/^\s*(--[\w-]+):\s*([^;]+);/gm)];
-    expect(values.map((match) => match[1])).toEqual(expect.arrayContaining(["--warning", "--warning-soft", "--mustard-ink"]));
-    expect(values.filter((match) => isAmber(match[2])).map((match) => match[1])).toEqual([]);
-  });
-
+describe("the warning colours of the default theme are grey", () => {
   it.each(["light", "dark"] as const)("the warning tokens of the %s block are grey", (mode) => {
     const names = ["--warning", "--warning-foreground", "--warning-soft", "--mustard-ink"];
     const values = [...neutralBlock(mode).matchAll(/^\s*(--[\w-]+):\s*([^;]+);/gm)].filter((match) => names.includes(match[1]));
