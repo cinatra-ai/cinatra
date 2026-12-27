@@ -17,6 +17,7 @@
 // the stepper (instance-screens.tsx) stay in lockstep. #824 excludes context
 // gates at RUNTIME by payload shape; this excludes phantom gateSteps at COMPILE
 // time by the same "only real runtime pauses consume a slot" invariant.
+import { readStepRows, type ChoiceRow } from "@cinatra-ai/agent-ui-protocol/choice-translator";
 import { z } from "zod";
 
 export interface RendererGateStepShape {
@@ -204,6 +205,25 @@ export const choiceDeclarationSchema = z
 
 export type CompiledChoiceDeclaration = z.infer<typeof choiceDeclarationSchema>;
 
+export function readChoiceRows(
+  message: unknown,
+  { rowsFrom, minSelected }: Pick<CompiledChoiceDeclaration, "rowsFrom" | "minSelected">,
+): { state: "rows"; rows: ChoiceRow[] } | { state: "empty" } | { state: "unread" } {
+  if (typeof message !== "string") return { state: "unread" };
+  let inputs: unknown;
+  try {
+    inputs = JSON.parse(message);
+  } catch {
+    return { state: "unread" };
+  }
+  if (!isPlainObject(inputs) || !Object.hasOwn(inputs, rowsFrom)) return { state: "unread" };
+  // The gate template writes null for an empty list.
+  const value = inputs[rowsFrom];
+  const rows = readStepRows(value === null ? [] : value, minSelected);
+  if (rows === null) return { state: "unread" };
+  return rows.length ? { state: "rows", rows } : { state: "empty" };
+}
+
 /**
  * cinatra#5666: the choice of the paused step, with the id of the gate node
  * that declares it: the step whose gate is the pause's verified node when there
@@ -354,19 +374,6 @@ function picksInResumeText(resumeText: string): TextPicks {
   return isPlainObject(inner) ? readAnswerJson(inner) : { kind: "none" };
 }
 
-/** The rows a step published, by id, when they are a list of rows with distinct ids; else null (not known). */
-function knownRows(rows: unknown): Map<string, string> | null {
-  if (!Array.isArray(rows)) return null;
-  const byId = new Map<string, string>();
-  for (const row of rows) {
-    if (!isPlainObject(row)) return null;
-    const { id, title } = row;
-    if (typeof id !== "string" || typeof title !== "string" || byId.has(id)) return null;
-    byId.set(id, title);
-  }
-  return byId;
-}
-
 /** The same picks, in the same order: each the same id and title. */
 function samePicks(a: unknown, b: unknown): boolean {
   if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
@@ -391,7 +398,7 @@ function samePicks(a: unknown, b: unknown): boolean {
 export function choiceAnswerRefusal(
   declaration: Pick<CompiledChoiceDeclaration, "selection" | "minSelected"> & { retryValue?: unknown },
   answer: { resumeText: string; values?: unknown },
-  rows?: unknown,
+  rows?: readonly ChoiceRow[],
 ): string | null {
   const text = picksInResumeText(answer.resumeText);
   const valuePicks = picksIn(answer.values);
@@ -413,7 +420,7 @@ export function choiceAnswerRefusal(
   }
   const picks = text.picks;
   if (!Array.isArray(picks)) return "the picks are not a list";
-  const published = knownRows(rows);
+  const published = rows ? new Map(rows.map(({ id, title }) => [id, title])) : null;
   const ids = new Set<string>();
   for (const pick of picks) {
     if (!isPlainObject(pick)) return "a pick is not a row";

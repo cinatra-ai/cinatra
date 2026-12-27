@@ -34,7 +34,8 @@ import { claimPause, keepSenderAlive, PauseClaimReleaseError, releasePauseClaim,
 import { PAUSE_SEND_LEASE_SECONDS, RunTransitionError, TERMINAL_RUN_STATUSES, type AgentRunStatus } from "./run-status";
 import { readAgentTemplateById, readRunPauseSteps, transitionRunStatus } from "./store";
 import { verifyGateNodeClaim } from "@/lib/agent-run-token";
-import { choiceAnswerRefusal, isContextSelectorInterruptPayload, readPausedStepChoice } from "./orchestrator-gate-predicate";
+import { choiceAnswerRefusal, isContextSelectorInterruptPayload, readChoiceRows, readPausedStepChoice } from "./orchestrator-gate-predicate";
+import { GATE_HAS_SIGNED_CHOICE_MESSAGE } from "./gate-keys-not-from-run-inputs";
 import { declaredDecisionRefusal, pausedStepSchema, schemaDeclaresDecision } from "./hitl-gate-submit";
 
 type ClaimRef = { runId: string; orgId: string; token: string };
@@ -63,6 +64,10 @@ async function verifiedPauseNode(run: ChoiceRun, taskId: string) {
 
 const CHOICE_AUTO_READ_MIN_AGE_MS = 30_000;
 
+function signedChoiceMessage(gate: Awaited<ReturnType<typeof readDurableHitlGateForContinue>>) {
+  return gate?.inputSchema?.[GATE_HAS_SIGNED_CHOICE_MESSAGE] === true ? gate.values.output : undefined;
+}
+
 /** Only an attested, empty list can ask the flow for another read. */
 export async function emptyListRetryValue(run: ChoiceRun, taskId: string, templateSteps: unknown) {
   const node = await verifiedPauseNode(run, taskId);
@@ -70,11 +75,10 @@ export async function emptyListRetryValue(run: ChoiceRun, taskId: string, templa
   const choice = readPausedStepChoice(await pausedChoiceSteps(run, templateSteps), { node });
   if (!choice?.declaration.retryValue) return null;
   const gate = await readDurableHitlGateForContinue(run.id, `wayflow-${taskId}`);
-  if (!gate?.values || !Object.hasOwn(gate.values, choice.declaration.rowsFrom)) return null;
+  if (!gate) return null;
   const age = Date.now() - Date.parse(gate.materializedAt);
   if (!Number.isFinite(age) || age < CHOICE_AUTO_READ_MIN_AGE_MS) return null;
-  const rows = gate.values[choice.declaration.rowsFrom];
-  return rows === null || (Array.isArray(rows) && rows.length === 0) ? choice.declaration.retryValue : null;
+  return readChoiceRows(signedChoiceMessage(gate), choice.declaration).state === "empty" ? choice.declaration.retryValue : null;
 }
 
 /**
@@ -91,10 +95,9 @@ export async function emptyListRetryValue(run: ChoiceRun, taskId: string, templa
  * logs a record it could not write), the pause may have shown a choice that
  * cannot be told now: the answer is refused, except at a context ask (core's
  * context step, which never shows a choice). A record that cannot be read
- * throws. The rows are those of the gate's own message, kept in its durable
- * values, and only when the verified node is the step's gate node (the pause's
- * own rule); else they are not known here, and the picks are checked against
- * the declaration only.
+ * throws. The rows are those of the gate's own signed message, read as the pause
+ * read them (readChoiceRows); without such a message they are not known here,
+ * and the picks are checked against the declaration only.
  *
  * `afterStop`: the resume of a stopped run, which answers whatever the run's
  * last task waits at. A task with no gate record never paused (a run stopped
@@ -132,12 +135,10 @@ export async function choiceAnswerRefusalForPause(input: {
     node !== null ? { node } : { stepNumber: recordedStep as number },
   );
   if (!choice) return null;
-  const gateValues = gate?.values;
-  const rowsFrom = choice.declaration.rowsFrom;
-  const rows =
-    node !== null && node === choice.gateNode && gateValues && Object.prototype.hasOwnProperty.call(gateValues, rowsFrom)
-      ? (gateValues[rowsFrom] ?? [])
-      : undefined;
+  const signed = node === choice.gateNode ? signedChoiceMessage(gate) : undefined;
+  const listed = readChoiceRows(signed, choice.declaration);
+  // A signed message without a readable list offered nothing, so no pick fits.
+  const rows = listed.state === "rows" ? listed.rows : signed === undefined ? undefined : [];
   const refusal = choiceAnswerRefusal(choice.declaration, { resumeText, values }, rows);
   if (refusal === null) return null;
   return input.afterStop ? CHOICE_STOP_RESUME_REFUSAL : `Choice answer rejected: ${refusal}.`;

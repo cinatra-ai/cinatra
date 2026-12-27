@@ -271,8 +271,8 @@ export const CHOICE_RETRY_LABEL = "Try again";
 const CHOICE_FAILED_READ_TEXT = "This list could not be read.";
 
 /** The rows of a step input, or null (a failed read) for anything but a list of rows with distinct ids. */
-function readStepRows(value: unknown): ChoiceRow[] | null {
-  if (!Array.isArray(value)) return null;
+export function readStepRows(value: unknown, minSelected: number): ChoiceRow[] | null {
+  if (!Array.isArray(value) || (value.length > 0 && value.length < minSelected)) return null;
   const rows: ChoiceRow[] = [];
   const ids = new Set<string>();
   for (const item of value) {
@@ -297,8 +297,7 @@ function readStepRows(value: unknown): ChoiceRow[] | null {
  */
 export function translateChoiceStepToA2Ui(surfaceId: string, pause: ChoiceStepPause): A2UiMessage[] {
   const { declaration } = pause;
-  const listed = readStepRows(pause.rows);
-  const rows = listed !== null && listed.length > 0 && declaration.minSelected > listed.length ? null : listed;
+  const rows = readStepRows(pause.rows, declaration.minSelected);
   return translateChoiceGateToA2Ui({
     surfaceId,
     question: declaration.question,

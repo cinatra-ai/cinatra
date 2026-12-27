@@ -39,7 +39,7 @@ const world = vi.hoisted(() => ({
   sent: [] as string[],
   answer: null as null | ((text: string) => unknown),
   // The gate records the park writes and the node claims it remembers, read back by the answer (cinatra#5290).
-  gates: {} as Record<string, { values?: Record<string, unknown> }>,
+  gates: {} as Record<string, { inputSchema?: Record<string, unknown>; values?: Record<string, unknown> }>,
   claims: {} as Record<string, unknown>,
 }));
 const publish = (name: "message" | "a2ui", payload: unknown) => {
@@ -177,7 +177,8 @@ import { SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "../agent-builder-ids";
 import { AgentHitlScreenCard } from "../agent-hitl-screen-card";
 import { LifecycleCardSurfaceProvider } from "../lifecycle-card-runtime";
 import { dispatchRunWaitTransition, setRunWaitNotifier } from "../run-wait-notifier";
-import { choiceRetryPayload, CHOICE_RETRY_RECORD_KEY, isChoiceRetryRecord } from "../orchestrator-gate-predicate";
+import { choiceRetryPayload, readChoiceRows, CHOICE_RETRY_RECORD_KEY, isChoiceRetryRecord } from "../orchestrator-gate-predicate";
+import { GATE_HAS_SIGNED_CHOICE_MESSAGE } from "../gate-keys-not-from-run-inputs";
 import { ensureDefaultFieldRenderersRegistered } from "../register-default-renderers";
 import type { AgentRunStatus } from "../run-status";
 import type { AgentRunRecord } from "../store";
@@ -187,7 +188,19 @@ configure({ asyncUtilTimeout: 10_000 });
 type Case = { name: string; reads: unknown[]; pauses: Array<Record<string, unknown>> };
 type FlowDoc = {
   control_flow_connections: Array<{ from_node: { $component_ref: string }; to_node: { $component_ref: string }; from_branch?: string }>;
-  $referenced_components: Record<string, { mapping?: Record<string, string>; metadata?: { cinatra?: { choice?: Record<string, unknown> } } }>;
+  data_flow_connections: Array<{ destination_input: string }>;
+  $referenced_components: Record<string, {
+    mapping?: Record<string, string>;
+    inputs?: Array<{ title: string }>;
+    metadata?: { cinatra?: { choice?: Record<string, unknown>; inputMessageSchema?: Record<string, unknown> } };
+  }>;
+};
+type PauseOptions = {
+  rowsFrom?: string;
+  pendingApproval?: Record<string, unknown>;
+  runInputs?: Record<string, unknown>;
+  noHistory?: boolean;
+  schema?: Record<string, unknown>;
 };
 const FIXTURE = path.resolve(__dirname, "fixtures/choice-retry-run.json");
 const fixture = JSON.parse(readFileSync(FIXTURE, "utf8")) as { flow: FlowDoc; cases: Case[] };
@@ -198,7 +211,7 @@ const CTX = "ctx-q-1";
 const KEY = "attest-key-under-test";
 
 /** The runtime's stand-in: each read gives the case's next pause, and an answer takes the branch the document maps it to. */
-function serveFlow(doc: FlowDoc, pauses: Case["pauses"]) {
+function serveFlow(doc: FlowDoc, pauses: Case["pauses"], opts: PauseOptions) {
   const steps = { reads: 0 };
   const read = () => {
     const taskId = `task-${++steps.reads}`;
@@ -207,9 +220,10 @@ function serveFlow(doc: FlowDoc, pauses: Case["pauses"]) {
       id: taskId,
       contextId: CTX,
       status: { state: "input-required", message: { parts: [] } },
-      history: [{
+      ...(opts.pendingApproval ? { metadata: { pendingApproval: opts.pendingApproval } } : {}),
+      history: opts.noHistory ? [] : [{
         role: "agent",
-        parts: [{ kind: "text", text: JSON.stringify(pauses[steps.reads - 1]) }],
+        parts: steps.reads > pauses.length ? [] : [{ kind: "text", text: JSON.stringify(pauses[steps.reads - 1]) }],
         metadata: { cinatra_gate_node: { node: "pick_quill", attestation: `g1:${sig}` } },
       }],
     };
@@ -236,9 +250,17 @@ async function compile(doc: FlowDoc) {
 }
 
 /** Start a run of the fixture's flow, up to its first pause, and draw its panel. */
-async function startRun(name: string, opts: { declared?: boolean; pauses?: Case["pauses"]; mount?: boolean } = {}) {
+async function startRun(name: string, opts: PauseOptions & { declared?: boolean; pauses?: Case["pauses"]; mount?: boolean } = {}) {
   const doc = structuredClone(fixture.flow);
-  const choice = doc.$referenced_components.pick_quill!.metadata!.cinatra!.choice!;
+  const gate = doc.$referenced_components.pick_quill!;
+  const choice = gate.metadata!.cinatra!.choice!;
+  if (opts.rowsFrom) {
+    gate.inputs![0]!.title = opts.rowsFrom;
+    choice.rowsFrom = opts.rowsFrom;
+    doc.data_flow_connections.find((edge) => edge.destination_input === "candidates")!.destination_input = opts.rowsFrom;
+  }
+  if (opts.schema) gate.metadata!.cinatra!.inputMessageSchema = opts.schema;
+  if (opts.runInputs) world.run.inputParams = opts.runInputs;
   if (opts.declared === false) delete choice.retryValue;
   let compiled = await compile(doc);
   if (!compiled.ok && opts.declared !== false) {
@@ -250,7 +272,7 @@ async function startRun(name: string, opts: { declared?: boolean; pauses?: Case[
   expect(compiled.ok, compiled.ok ? "" : compiled.error).toBe(true);
   if (!compiled.ok) throw new Error("unreachable");
   world.policy = compiled.value.approvalPolicy;
-  const served = serveFlow(doc, opts.pauses ?? caseOf(name).pauses);
+  const served = serveFlow(doc, opts.pauses ?? caseOf(name).pauses, opts);
   await handleWayflowTaskState({
     authority: { orgId: "org-1", can: () => true }, runId: RUN,
     run: { ...world.run } as unknown as AgentRunRecord, fromStatus: "running", task: served.read() as never,
@@ -476,8 +498,8 @@ describe("cinatra#7457: reading an empty list again", () => {
     setRunWaitNotifier(null);
   });
 
-  async function pause(pauses: Case["pauses"], declared = true) {
-    await startRun("empty", { pauses, declared, mount: false });
+  async function pause(pauses: Case["pauses"], declared = true, opts: PauseOptions = {}) {
+    await startRun("empty", { ...opts, pauses, declared, mount: false });
     Object.assign(world.gates[task]!, { materializedAt: new Date().toISOString() });
     expect(world.run.status).toBe("pending_approval");
   }
@@ -491,6 +513,112 @@ describe("cinatra#7457: reading an empty list again", () => {
       </LifecycleCardSurfaceProvider>
     ) : panel);
   }
+
+  const sources = [
+    { source: "ordinary", rowsFrom: "candidates" },
+    { source: "output", rowsFrom: "output" },
+    { source: "stepNumber", rowsFrom: "stepNumber" },
+    { source: "run input", rowsFrom: "candidates", runInputs: rows },
+    { source: "pending approval", rowsFrom: "candidates", pendingApproval: { candidates: [] } },
+  ];
+  const messages = [
+    { content: "rows", value: rows.candidates, expected: "rows" },
+    { content: "[]", value: [], expected: "empty" },
+    { content: "null", value: null, expected: "empty" },
+    { content: "missing", value: undefined, expected: "unread" },
+    { content: "text", value: "unreadable", expected: "unread" },
+  ];
+  const cases = sources.flatMap((source) => messages.flatMap((message) =>
+    ["screen", "automatic", "direct"].map((reader) => ({ ...source, ...message, reader })),
+  ));
+
+  it.each(cases)("$source / $content / $reader sees $expected", async (test) => {
+    const { rowsFrom, value, expected, reader } = test;
+    const message = value === undefined ? {} : { [rowsFrom]: value };
+    await pause([message, { [rowsFrom]: rows.candidates }], true, test);
+    const drawn = expected === "rows" ? "Swan" : expected === "empty" ? "No quill yet." : "This list could not be read.";
+    if (reader === "screen") {
+      open();
+      await waitFor(() => expect(region()?.textContent).toContain(drawn));
+      if (expected === "unread") expect(button("Try again")).toBeDefined();
+      return;
+    }
+    age();
+    const retry = expected === "empty";
+    if (reader === "direct") {
+      expect(await readListAgain(task)).toEqual({ ok: retry });
+    } else {
+      open();
+      await waitFor(() => expect(region()?.textContent).toContain(retry ? "Swan" : drawn));
+      await settle();
+    }
+    expect(world.sent).toEqual(retry ? [RETRY] : []);
+  });
+
+  it("shows a failed read and refuses pending approval alone without history", async () => {
+    await pause([], true, { noHistory: true, pendingApproval: { candidates: [] } });
+    expect(world.gates[task]?.inputSchema?.[GATE_HAS_SIGNED_CHOICE_MESSAGE]).toBe(false);
+    open();
+    await waitFor(() => expect(alertText()).toContain("This list could not be read."));
+    expect(button("Try again")).toBeDefined();
+    age();
+    expect(await readListAgain(task)).toEqual({ ok: false });
+    expect(world.sent).toEqual([]);
+  });
+
+  it("overwrites a true schema flag when the verified node has no message text", async () => {
+    await pause([], true, {
+      schema: { type: "object", [GATE_HAS_SIGNED_CHOICE_MESSAGE]: true },
+      pendingApproval: { candidates: [] },
+    });
+    expect(world.gates[task]?.inputSchema?.[GATE_HAS_SIGNED_CHOICE_MESSAGE]).toBe(false);
+    age();
+    expect(await readListAgain(task)).toEqual({ ok: false });
+    expect(world.sent).toEqual([]);
+  });
+
+  it("refuses a message whose node verifies only after the pause", async () => {
+    vi.stubEnv("CINATRA_CONTEXT_ATTEST_KEY", "wrong-at-pause");
+    await pause([{ candidates: [] }, rows]);
+    vi.stubEnv("CINATRA_CONTEXT_ATTEST_KEY", KEY);
+    expect(world.claims["task-1"]).toBeDefined();
+    expect(world.gates[task]?.inputSchema?.[GATE_HAS_SIGNED_CHOICE_MESSAGE]).toBe(false);
+    age();
+    expect(await readListAgain(task)).toEqual({ ok: false });
+    expect(world.sent).toEqual([]);
+  });
+
+  it.each(["unknown", "q-2"])("checks pick %s against the rows named output", async (id) => {
+    await pause([{ output: rows.candidates }], true, { rowsFrom: "output" });
+    world.answer = () => ({ id: "done", contextId: CTX, status: { state: "completed" }, history: [] });
+    const selected = [{ id, title: "Swan" }];
+    const userResponse = JSON.stringify({ selected });
+    const result = approveReviewTask(task, { approved: true, selected, userResponse });
+    if (id === "unknown") {
+      await expect(result).rejects.toThrow(/not one of the step's rows/);
+      expect(world.sent).toEqual([]);
+    } else {
+      expect(await result).toEqual({ ok: true });
+      expect(world.sent).toEqual([userResponse]);
+    }
+  });
+
+  it("refuses a pick when the signed message holds no readable list", async () => {
+    await pause([{ candidates: "unreadable" }]);
+    const selected = [{ id: "q-2", title: "Swan" }];
+    await expect(approveReviewTask(task, { approved: true, selected, userResponse: JSON.stringify({ selected }) })).rejects.toThrow(/not one of the step's rows/);
+    expect(world.sent).toEqual([]);
+  });
+
+  const row = { id: "q-2", title: "Swan" };
+  it.each([
+    { name: "array", message: "[[]]", rowsFrom: "0", minSelected: 1 },
+    { name: "invalid JSON", message: "no JSON", rowsFrom: "candidates", minSelected: 1 },
+    { name: "too few rows", message: JSON.stringify({ candidates: [row] }), rowsFrom: "candidates", minSelected: 2 },
+    { name: "duplicate row", message: JSON.stringify({ candidates: [row, row] }), rowsFrom: "candidates", minSelected: 1 },
+  ])("readChoiceRows reports $name as unread", ({ message, rowsFrom, minSelected }) => {
+    expect(readChoiceRows(message, { rowsFrom, minSelected })).toEqual({ state: "unread" });
+  });
 
   it.each(["chat", "run page"])("reload in the %s reads the new quill and sends the pick", async (host) => {
     const pauses = [empty];
@@ -679,7 +807,7 @@ describe("cinatra#7457: reading an empty list again", () => {
     expect(captureHitlPromptForContinue).not.toHaveBeenCalled();
   });
 
-  it("leaves the pause intact if the sender dies before the fence", async () => {
+  it("leaves the pause intact when the status change is rejected", async () => {
     await pause([empty, rows]);
     age();
     const calls = watchWait();

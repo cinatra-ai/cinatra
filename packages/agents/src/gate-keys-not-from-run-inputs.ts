@@ -45,6 +45,9 @@ export const GATE_KEYS_NOT_FROM_RUN_INPUTS = "x-gate-keys-not-from-run-inputs";
  */
 export const GATE_OF_REVIEW_STEP = "x-gate-of-review-step";
 
+/** Only the host knows whether values.output came from the choice's signed message. */
+export const GATE_HAS_SIGNED_CHOICE_MESSAGE = "x-gate-has-signed-choice-message";
+
 /** The string entries of a list, or none when the value is not a list. */
 export function readKeyList(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
