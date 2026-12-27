@@ -3251,9 +3251,18 @@ function lookedUpDeclarations(file, text, isTag) {
     // #7325: on a member, only a key written as one string or number literal is fixed.
     const member = plainLiteralMember(n.expression, checker);
     if (member) {
-      if (stringValue(n.argumentExpression) === null && !ts.isNumericLiteral(n.argumentExpression)) {
-        out.add(`${member.getStart(sf)}:${member.end}`);
-      }
+      // Only a bare literal is fixed: an assertion around it can name any key.
+      const key = n.argumentExpression;
+      if (ts.isStringLiteral(key) || ts.isNoSubstitutionTemplateLiteral(key) || ts.isNumericLiteral(key)) return;
+      // A plain write and a delete read nothing; `+=` and `++` read first.
+      const use = ts.walkUpParenthesizedExpressions(n.parent);
+      if (ts.isDeleteExpression(use)) return;
+      const updates =
+        (ts.isBinaryExpression(use) && use.operatorToken.kind !== ts.SyntaxKind.EqualsToken) ||
+        ts.isPrefixUnaryExpression(use) ||
+        ts.isPostfixUnaryExpression(use);
+      if (!updates && ts.isWriteOnlyAccess(n)) return;
+      out.add(`${member.getStart(sf)}:${member.end}`);
       return;
     }
     if (stringValue(n.argumentExpression) !== null || isTag(n.argumentExpression)) return;

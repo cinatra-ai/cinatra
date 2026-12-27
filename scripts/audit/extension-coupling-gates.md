@@ -123,9 +123,10 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      and the member is written there as an object literal as written. The
      table is named `NAME.inner`. On a table read by its own name, string
      literal indices and tag operands do not establish a vendor lookup. On the
-     member form only what is written at the place counts: one string or number
-     literal is a fixed key, every other key (a tag operand, a name of a number
-     or literal type, a calculation) is a computed read. Host port names stay
+     member form only what is written at the place counts: one bare string or
+     number literal is a fixed key, every other key (a tag operand, a name of a
+     number or literal type, an asserted literal, a calculation) is computed. A
+     plain write and a delete are no read; `+=` and `++` are. Host port names stay
      exempt on this path. `vendor-connection-key-name-in-core` reuses this
      reading for connection keys with its own tag handling.
      Next stage (cinatra#7325): a declared type or a wrapper on either object,

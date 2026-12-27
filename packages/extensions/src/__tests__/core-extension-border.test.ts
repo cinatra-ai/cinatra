@@ -6856,13 +6856,24 @@ describe("core/extension border — vendor-short-name-key-in-core", () => {
   });
 
   it.each([
-    ["a union of literal keys", "const r = { inner: { quill: 1 } }; function f(k: keyof typeof r.inner) { return r.inner[k]; }"],
+    ["a union of literal keys", "const r = { inner: { quill: 1, relay: 2 } }; function f(k: keyof typeof r.inner) { return r.inner[k]; }"],
     ["a calculation", "const r = { inner: { quill: 1 } }; r.inner[Math.floor(n)];"],
     ["a name of type number", "const r = { inner: { quill: 1 } }; function f(n: number) { return r.inner[n]; }"],
     ["a const holding a literal", 'const r = { inner: { quill: 1 } }; const k = "local"; r.inner[k];'],
     ["a tag operand", "const r = { inner: { quill: 1 } }; r.inner[source.type];"],
+    ["an asserted literal", 'const r = { inner: { quill: 1, relay: 2 } }; r.inner["quill" as keyof typeof r.inner];'],
+    ["a compound write", "const r = { inner: { quill: 1 } }; r.inner[id] += 1;"],
+    ["an increment", "const r = { inner: { quill: 1 } }; r.inner[id]++;"],
   ])("reports a read by %s", (_label, text) => {
     expect(read(text)).toEqual([`${RULE} 1 quill vs r.inner (object key)`]);
+  });
+
+  it.each([
+    ["a plain write", "const r = { inner: { quill: 1 } }; r.inner[id] = 2;"],
+    ["a destructuring target", "const r = { inner: { quill: 1 } }; [r.inner[id]] = next;"],
+    ["a delete", "const r = { inner: { quill: 1 } }; delete r.inner[id];"],
+  ])("does not take %s for a read", (_label, text) => {
+    expect(read(text)).toEqual([]);
   });
 
   it.each([
