@@ -815,6 +815,91 @@ def test_parent_supplied_slot_with_a_placed_step_still_asks():
     assert [s["slotId"] for s in records["ctx-b-resolve_context"]["slots"]] == ["a", "b", "c"]
 
 
+def _leaf_with(declared, placed, supplied=(), shared=None):
+    """A root with one embedded agent ``leaf``. ``shared`` says who else uses
+    the placed step ``b``: another embedded agent, the root, or nobody."""
+    doc = _slim_spec([_slot("outer")]) if supplied else _slim_spec([])
+    doc["metadata"]["cinatra"]["packageName"] = "@example-org/root"
+    if supplied:
+        doc["metadata"]["cinatra"]["parentSatisfiedContextSlots"] = [
+            {"parentSlotId": "outer", "childPackage": "@example-org/leaf", "childSlotId": s}
+            for s in supplied
+        ]
+
+    def child(name):
+        definition = _slim_spec(
+            [_slot(s) for s in declared], [f"{s}ContextSlotBindings" for s in declared]
+        )
+        definition["id"] = name
+        definition["metadata"]["cinatra"]["packageName"] = f"@example-org/{name}"
+        for slot_id in placed:
+            place(definition, slot_id)
+        doc["$referenced_components"][name] = definition
+        call = {
+            "component_type": "FlowNode",
+            "id": f"call-{name}",
+            "subflow": {"$component_ref": name},
+            "metadata": {"cinatra": {"packageName": f"@example-org/{name}"}},
+        }
+        doc["$referenced_components"][call["id"]] = call
+        doc["nodes"].append({"$component_ref": call["id"]})
+        return definition
+
+    def place(definition, slot_id):
+        marker = build_context_flow_node(slot_id)
+        marker["metadata"]["cinatra"]["purpose"] = f"author-placed-context-resolution-for-{slot_id}"
+        flow = build_context_subflow(slot_id)
+        # A placed step's flow stands beside the agents, so two can name it.
+        doc["$referenced_components"][flow["id"]] = flow
+        definition["nodes"].append({"$component_ref": marker["id"]})
+        if shared != "step in the root":
+            definition["$referenced_components"][marker["id"]] = marker
+        else:
+            doc["$referenced_components"][marker["id"]] = marker
+
+    child("leaf")
+    if shared == "another agent":
+        child("twin")
+    if shared == "the root":
+        place(doc, "b")
+    return doc
+
+
+@pytest.mark.parametrize(
+    "declared, placed, supplied, shared, outcome",
+    [
+        (["a", "b"], [], [], None, ["a", "b"]),
+        (["a", "b"], ["b"], [], None, ["a", "b"]),
+        (["a", "b"], ["a", "b"], [], None, ["a", "b"]),
+        (["a", "b"], ["b"], ["a"], None, ["b"]),
+        (["a", "b"], [], ["a"], None, ["b"]),
+        # A placed step asks also when a flow above supplies its slot.
+        (["a", "b"], ["b"], ["b"], None, ["a", "b"]),
+        # No slot declared: no record, the installed flow answers as before.
+        ([], ["b"], [], None, []),
+        ([], ["b"], [], "another agent", []),
+        (["c"], ["b"], [], None, "slot 'b' and does not declare it"),
+        (["a", "c"], ["a", "b"], [], None, "slot 'b' and does not declare it"),
+        (["a", "c"], ["b"], ["a"], None, "slot 'b' and does not declare it"),
+        (["b"], ["b"], [], "another agent", "slot 'b' is used by more than one definition"),
+        (["b"], ["b"], [], "the root", "slot 'b' is used by more than one definition"),
+        (["b"], ["b"], [], "step in the root", "slot 'b' that stands in another definition"),
+        (["c"], ["b"], [], "step in the root", "slot 'b' that stands in another definition"),
+    ],
+)
+def test_which_context_steps_of_an_embedded_agent_load(declared, placed, supplied, shared, outcome):
+    doc = _leaf_with(declared, placed, supplied, shared)
+    records = {}
+    if isinstance(outcome, str):
+        with pytest.raises(ContextInjectionError, match=outcome):
+            inject_context_subflows(doc, "t", records=records)
+        return
+    inject_context_subflows(doc, "t", records=records)
+    planned = [[s["slotId"] for s in r["slots"]] for r in records.values()]
+    assert {r["slotId"] for r in records.values()} == set(outcome)
+    assert planned == [outcome] * (3 * len(outcome))
+
+
 def test_placed_marker_refuses_ambiguous_subflow():
     row = next(r for r in _RECORDS["rows"] if r["name"] == "author placed")
     doc = copy.deepcopy(row["flow"])

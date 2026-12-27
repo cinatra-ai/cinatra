@@ -75,7 +75,7 @@ vi.mock("@/lib/agent-assigned-context-store", () => ({
 }));
 vi.mock("../run-context-selections-store", () => ({}));
 vi.mock("../ensure-artifact-registry", () => ({ ensureArtifactTypesRegistered: vi.fn() }));
-const finalizePins = vi.fn(() => []);
+const finalizePins = vi.fn((..._args: unknown[]): unknown[] => []);
 vi.mock("../context-selection-finalize", () => ({
   finalizeContextSelectionPinsAtomic: finalizePins,
 }));
@@ -381,10 +381,22 @@ describe("embedded context slots", () => {
         expect(answer.plannedRefs).toEqual([expect.objectContaining({ artifactId })]);
         answers.push({ slotId, answer });
       }
+      finalizePins.mockImplementation(rows => (rows as unknown[]).map(() => ({ selectionWritten: true })));
       for (const { slotId, answer } of answers) {
-        expect((await send(slotId, answer)).status).toBe(200);
+        const response = await send(slotId, answer);
+        expect(response.status).toBe(200);
+        expect(await response.json()).toMatchObject({ wrote: true });
       }
+      // What each step hands to the store: one row each, for two different items.
+      const stored = (slotId: string, artifactId: string) => [
+        [expect.objectContaining({
+          selection: expect.objectContaining({ parentRunId: RUN.id, slotId, artifactId }),
+        })],
+        expect.objectContaining({ parentRunId: RUN.id, slotId }),
+      ];
+      expect(finalizePins.mock.calls).toEqual([stored("b", "0"), stored("c", "1")]);
     } finally {
+      finalizePins.mockImplementation(() => []);
       resolveContextSlot.mockImplementation(() => candidates(5, slot.acceptedArtifactExtensions[0]));
       clock.mockRestore();
       vi.stubEnv("CINATRA_CONTEXT_ATTEST_KEY", KEY);

@@ -1238,6 +1238,54 @@ def _local_api_nodes(subflow: Dict[str, Any]) -> List[Dict[str, Any]]:
     ]
 
 
+def _subflow_users(doc: Dict[str, Any], ref: str) -> List[Dict[str, Any]]:
+    """Every Flow definition that holds a node calling the subflow ``ref``."""
+    users: List[Dict[str, Any]] = []
+
+    def walk(node: Any, owner: Dict[str, Any]) -> None:
+        if isinstance(node, list):
+            for item in node:
+                walk(item, owner)
+            return
+        if not isinstance(node, dict):
+            return
+        if _is_flow_definition(node):
+            owner = node
+        if _component_ref(node.get("subflow")) == ref and all(u is not owner for u in users):
+            users.append(owner)
+        for value in node.values():
+            walk(value, owner)
+
+    walk(doc, doc)
+    return users
+
+
+def _refuse_undeclared_placed_steps(
+    doc: Dict[str, Any],
+    definition: Dict[str, Any],
+    slots: List[Dict[str, Any]],
+    placed: Dict[str, List[Dict[str, Any]]],
+) -> None:
+    """An embedded agent that declares slots declares every slot it places a
+    context step for, and holds these steps in its own definition. A step left
+    out would be planned over another list than its siblings.
+    """
+    where = f"definition {definition.get('id')!r}"
+    for slot_id in sorted(set(placed) - {s["slotId"] for s in slots}):
+        raise ContextInjectionError(
+            f"{where} places a context step for slot {slot_id!r} and does not declare it. "
+            "An embedded agent declares all slots it places a context step for, or none."
+        )
+    own_ids = _collect_all_ids(definition)
+    listed = {_component_ref(n) for n in definition.get("nodes") or []} - own_ids - {None}
+    for marker, slot_id, _ in _markers_with_definitions(doc):
+        if marker.get("id") in listed:
+            raise ContextInjectionError(
+                f"{where} uses a context step for slot {slot_id!r} that stands in another "
+                "definition. An embedded agent holds its context steps itself."
+            )
+
+
 def _definition_records(
     doc: Dict[str, Any],
     definition: Dict[str, Any],
@@ -1249,6 +1297,7 @@ def _definition_records(
     """Share one ordered slot list across the embedded agent's context steps.
     A placed step still asks even when a parent supplies its slot.
     """
+    _refuse_undeclared_placed_steps(doc, definition, slots, placed)
     requested = [s for s in slots if s["slotId"] not in satisfied or s["slotId"] in placed]
     owner = _resolve_owner_package(doc, definition, f"definition '{definition.get('id')}'")
     records = {}
@@ -1267,6 +1316,12 @@ def _definition_records(
             subflow = _marker_subflow(doc, marker, strict=True)
             if subflow is None:
                 continue
+            ref = _component_ref(marker.get("subflow"))
+            if ref is not None and any(u is not definition for u in _subflow_users(doc, ref)):
+                raise ContextInjectionError(
+                    f"The context step for slot {slot_id!r} is used by more than one "
+                    "definition. Each embedded agent holds its own."
+                )
             for node in _local_api_nodes(subflow):
                 if not any(route in node["url"] for route in (_RESOLVE_ROUTE, _FINALIZE_ROUTE)):
                     continue
