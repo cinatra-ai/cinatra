@@ -26,7 +26,7 @@ export type {
 } from "./use-ag-ui-run-stream";
 
 // PresentationHint is the type of a run's results summary. The drawing itself
-// is not handed on from here: the lifecycle does not draw an item's content.
+// is not handed on from here: the lifecycle is not to draw an item's content.
 export type { PresentationHint } from "./result-renderers";
 
 // AgenticRunPanel is re-exported so the main chat thread

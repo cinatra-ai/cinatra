@@ -61,10 +61,10 @@ const text = (r) => r.lines.join("\n");
 
 describe("what the check refuses in lifecycle code", () => {
   for (const tag of ["Table", "PaginatedTable", "table", "pre"]) {
-    it(`a <${tag}> element`, () => {
-      const r = check({ files: { [CARD]: `export const C = () => <${tag}>x</${tag}>;\n` } });
+    it(`a <${tag}> element, also as a member`, () => {
+      const r = check({ files: { [CARD]: `export const C = () => <><${tag}>x</${tag}><Ui.${tag} /></>;\n` } });
       expect(r.ok).toBe(false);
-      expect(text(r)).toContain(`+ ${CARD} :: <${tag}> (1 found, 0 listed)`);
+      expect(text(r)).toContain(`+ ${CARD} :: <${tag}> (2 found, 0 listed)`);
     });
   }
 
@@ -106,15 +106,19 @@ describe("what the check refuses in lifecycle code", () => {
 
   it("each place the check reads", () => {
     const names = ["publish-decision", "review", "agent-hitl", "agentic-run", "hitl", "run", "verification", "lifecycle", "a2ui", "schema-field"];
-    for (const read of [
+    const places = [
       ...names.map((n) => `packages/agents/src/${n}-x.tsx`),
       "packages/agents/src/result-renderers/a/b.tsx",
       "packages/chat/src/a/b.ts",
       "src/app/agents/[slug]/review/page.tsx",
       "src/app/lifecycle/a/page.tsx",
       FILE,
-    ]) {
-      expect(isLifecycleFile(read), read).toBe(true);
+    ];
+    const source = `import { r } from "@/lib/artifacts/${READERS[0]}";\n`;
+    const r = check({ files: Object.fromEntries(places.map((place) => [place, source])) });
+    for (const place of places) {
+      expect(isLifecycleFile(place), place).toBe(true);
+      expect(text(r), place).toContain(`+ ${place} :: import of an item content reader (1 found, 0 listed)`);
     }
   });
 
@@ -122,6 +126,9 @@ describe("what the check refuses in lifecycle code", () => {
     const file = "packages/agents/src/agentic-run-panel.tsx";
     const r = check({ files: { [file]: 'import { DispatchRenderer } from "./result-renderers";\n' } });
     expect(text(r)).toContain(`+ ${file} :: import of a run result drawing (1 found, 0 listed)`);
+    for (const source of ['export * from "./result-renderers";', 'export const d = () => import("./result-renderers");', 'const d = require("./result-renderers");']) {
+      expect(placesIn(`${source}\n`, file), source).toEqual(["import of a run result drawing"]);
+    }
     expect(placesIn('import { T } from "./table-renderer";\n', "packages/agents/src/result-renderers/index.tsx")).toEqual([]);
     expect(placesIn('import { D } from "../../../agents/src/result-renderers";\n', "packages/chat/src/result-renderers/x.tsx")).toEqual(["import of a run result drawing"]);
   });
@@ -219,7 +226,7 @@ describe("what fails the run beside the places", () => {
 });
 
 describe("the real tree", () => {
-  it("passes over core and every pinned agent (the test of record)", () => {
+  it("passes over core and the pinned agents on disk, all of them in a full tree (the test of record)", () => {
     const requiredOnly = requiredOnlyTree();
     const r = runCheck({ repoRoot: REPO_ROOT, env: process.env, requiredOnly });
     expect(r.ok, text(r)).toBe(true);
