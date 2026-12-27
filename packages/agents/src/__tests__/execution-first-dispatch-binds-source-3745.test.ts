@@ -295,7 +295,7 @@ describe("cinatra#3745 - the first dispatch binds the executed source before it 
   it("stores and publishes only the host sentence for a refused passthrough step", async () => {
     const error = "The tool does not accept the arguments of this call.";
     const body = JSON.stringify({ error, code: "passthrough_step_arguments_invalid" });
-    const text = `error executing POST request to http://app.test:3000/api/agents/passthrough: 403, ${body}`;
+    const text = `error executing POST request to {{CINATRA_BASE_URL}}/api/agents/passthrough: 403, ${body}`;
     sendTask.mockImplementationOnce(async () => ({
       id: "task-1", contextId: "ctx-1", kind: "task",
       status: { state: "failed", message: { role: "agent", parts: [{ kind: "text", text }] } },

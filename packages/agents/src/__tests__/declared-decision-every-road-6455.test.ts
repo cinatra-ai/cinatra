@@ -79,7 +79,7 @@ import { resumeStoppedOrchestratorAction } from "../orchestrator-actions";
 import * as resumeChecks from "../run-resume-under-claim";
 
 /** A made-up review step: two facts shown read-only, a required decision and a note. */
-function reviewSchema(): Record<string, unknown> {
+function reviewSchema() {
   return {
     type: "object",
     properties: {
@@ -139,9 +139,12 @@ beforeEach(() => {
 const lastMove = () => storeMock.transitionRunStatus.mock.calls.map((c) => (c as unknown[]).slice(1, 3)).at(-1);
 
 describe("cinatra#6455 — the resume after a stop runs the decision check", () => {
-  it("refuses a run stopped at a step that still waits for its decision, puts it back to stopped and sends nothing", async () => {
-    useSteps(reviewSchema());
-    pause.gate = { inputSchema: reviewSchema(), values: { ...GIVEN, stepNumber: 2 } };
+  it.each([
+    { fields: "one field", schema: { type: "object", properties: { verdict: reviewSchema().properties.verdict } } },
+    { fields: "several fields", schema: reviewSchema() },
+  ])("returns a run stopped at a decision with $fields to stopped and sends nothing", async ({ schema }) => {
+    useSteps(schema);
+    pause.gate = { inputSchema: schema, values: { ...GIVEN, stepNumber: 2 } };
     const outcome = await resumeStoppedOrchestratorAction("run-1");
     expect(outcome.ok).toBe(false);
     expect((outcome as { error?: string }).error).toBe("This run was stopped while a step waited for a decision. Start a new run to answer it.");

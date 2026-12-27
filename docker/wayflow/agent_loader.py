@@ -1987,6 +1987,18 @@ def _patch_api_call_step_bridge_token() -> None:
                 "The step could not run: the service answered with an error.",
             )
 
+        # Identify this host refusal by the URL the flow wrote, before the base URL fill.
+        if (
+            _route == "passthrough"
+            and _is_internal
+            and getattr(resp, "status_code", None) == 403
+            and not getattr(self, "ignore_bad_http_requests", False)
+        ):
+            raise RuntimeError(
+                f"error executing {self.method} request to {HOST_PASSTHROUGH_URL}: "
+                f"403, {resp.content.decode(errors='replace')}"
+            )
+
         return resp
 
     _patched.__cinatra_patched__ = True  # type: ignore[attr-defined]

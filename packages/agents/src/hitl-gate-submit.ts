@@ -1595,7 +1595,7 @@ export const DECISION_STOP_RESUME_REFUSAL =
 /**
  * Why the text a road sends into a paused step does not answer the step's
  * declared decision, or null (cinatra#6390). `schema` is the gate's own stored
- * schema; `resumeText` is the text the flow receives.
+ * schema; `resumeText` is the text the flow receives, or null for a resume after a stop.
  *
  * It reads, in the schema, each field that declares answers
  * (`readDeclaredAnswers`), whatever screen draws the step. The text is

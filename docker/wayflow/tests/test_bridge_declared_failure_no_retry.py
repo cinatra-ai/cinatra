@@ -213,6 +213,50 @@ def _run_step(
         return asyncio.run(step._invoke_step_async({}, None))
 
 
+WRITTEN_PASSTHROUGH = "{{CINATRA_BASE_URL}}/api/agents/passthrough"
+FILLED_PASSTHROUGH = APP_BASE_URL + "/api/agents/passthrough"
+
+
+@pytest.mark.parametrize(
+    "written, status, token, expected_url",
+    [
+        (WRITTEN_PASSTHROUGH, 403, BRIDGE_TOKEN, WRITTEN_PASSTHROUGH),
+        ("https://other.test/api/agents/passthrough", 403, BRIDGE_TOKEN, "https://other.test/api/agents/passthrough"),
+        (FILLED_PASSTHROUGH, 403, BRIDGE_TOKEN, FILLED_PASSTHROUGH),
+        ("{{CINATRA_BASE_URL}}/api/llm-bridge", 403, BRIDGE_TOKEN, APP_BASE_URL + "/api/llm-bridge"),
+        (WRITTEN_PASSTHROUGH, 404, BRIDGE_TOKEN, FILLED_PASSTHROUGH),
+        (WRITTEN_PASSTHROUGH, 403, None, FILLED_PASSTHROUGH),
+    ],
+)
+def test_only_internal_passthrough_refusal_names_the_written_url(
+    monkeypatch: pytest.MonkeyPatch, bridge: _CountingBridge,
+    written: str, status: int, token: Optional[str], expected_url: str,
+) -> None:
+    import agent_loader
+
+    bridge.status = status
+    bridge.body = b'{"error":"refused","code":"example"}'
+    step_class = _patch_loader(monkeypatch, APP_BASE_URL, token)
+    step = _make_step(step_class, path=written.replace("{{CINATRA_BASE_URL}}", APP_BASE_URL), base_url="")
+    agent_loader._record_written_url(step, written)
+    with pytest.raises(RuntimeError) as raised:
+        asyncio.run(step._invoke_step_async({}, None))
+    assert str(raised.value) == (
+        f"error executing POST request to {expected_url}: {status}, "
+        '{"error":"refused","code":"example"}'
+    )
+
+
+def test_passthrough_step_can_take_its_own_403(
+    monkeypatch: pytest.MonkeyPatch, bridge: _CountingBridge
+) -> None:
+    bridge.status = 403
+    bridge.body = {"error": "refused"}
+    step_class = _patch_loader(monkeypatch, APP_BASE_URL)
+    _run_step(step_class, path="/api/agents/passthrough", ignore_bad_http_requests=True)
+    assert bridge.requests
+
+
 def test_declared_failure_is_requested_once_and_ends_with_the_bridge_sentence(
     monkeypatch: pytest.MonkeyPatch, bridge: _CountingBridge
 ) -> None:

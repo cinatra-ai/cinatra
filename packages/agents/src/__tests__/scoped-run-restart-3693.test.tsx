@@ -130,7 +130,7 @@ vi.mock("../review-gate-card", () => ({
 
 import { toast } from "@/lib/cinatra-toast";
 import { resumeStoppedOrchestratorAction } from "../orchestrator-actions";
-import { CHOICE_STOP_RESUME_REFUSAL, DECISION_STOP_RESUME_REFUSAL } from "../hitl-gate-submit";
+import { CHOICE_STOP_RESUME_REFUSAL, DECISION_STOP_RESUME_REFUSAL, declaredDecisionRefusal } from "../hitl-gate-submit";
 import { RunCompletionCard } from "../run-completion-affordances";
 import { OrchestratorStepperPanel, type OrchestratorStepperPanelProps } from "../orchestrator-stepper-panel";
 import { AgenticRunPanel } from "../agentic-run-panel";
@@ -321,8 +321,14 @@ describe("D3: a personal run's next run starts at the personal launcher (cinatra
 });
 
 describe.each(["stopped card", "inline pause"])("resume from the %s", (surface) => {
+  const verdict = {
+    type: "string", title: "Decision", "x-required": true,
+    oneOf: [{ const: "keep", title: "Keep" }, { const: "discard", title: "Discard" }],
+  };
+  const refusal = (properties: Record<string, unknown>) => declaredDecisionRefusal({ type: "object", properties }, null, undefined, DECISION_STOP_RESUME_REFUSAL)!;
   it.each([
-    ["a step that waited for a decision", DECISION_STOP_RESUME_REFUSAL, DECISION_STOP_RESUME_REFUSAL],
+    ["a decision alone", refusal({ verdict }), DECISION_STOP_RESUME_REFUSAL],
+    ["a decision with a note", refusal({ verdict, note: { type: "string", title: "Note" } }), DECISION_STOP_RESUME_REFUSAL],
     ["a step that waited for a pick", CHOICE_STOP_RESUME_REFUSAL, CHOICE_STOP_RESUME_REFUSAL],
     ["another error", "other error", "Could not resume this run. Try again or start fresh."],
   ])("shows the expected toast for %s", async (_stop, error, message) => {

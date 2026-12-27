@@ -318,8 +318,8 @@ export async function resumeStoppedOrchestratorAction(
   // the pause handler, and the step's surface left with the stopped run's
   // stream. A check that cannot be made refuses the same way.
   // cinatra#6455: a step that declares a decision is checked the same way, by
-  // the one decision check every other road calls, on the same fixed text,
-  // which answers no decision: a step that still waits for its decision, or
+  // the one decision check every other road calls, with no answer.
+  // A step that still waits for its decision, or
   // whose decision cannot be read, is refused with its reason.
   let choiceRefusal: string | null;
   try {

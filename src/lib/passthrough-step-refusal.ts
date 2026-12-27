@@ -24,15 +24,17 @@ export function passthroughStepRefusalText(code: string): string {
   return Object.prototype.hasOwnProperty.call(PASSTHROUGH_STEP_REFUSALS, code) ? PASSTHROUGH_STEP_REFUSALS[code]! : RUN_ACTION_REFUSED;
 }
 
+// Keep the server-side artifact binding module out of the browser graph.
+export const WRITTEN_PASSTHROUGH_URL = "{{CINATRA_BASE_URL}}/api/agents/passthrough";
+const refusalPrefix = `error executing POST request to ${WRITTEN_PASSTHROUGH_URL}: 403, `;
+
 /** Read a fixed host refusal from the runtime's failed POST message. */
 export function readPassthroughStepRefusal(text: string): { code: string; sentence: string } | null {
-  if (typeof text !== "string") return null;
-  const match = /^error executing POST request to (https?:\/\/[^\s?#\\]+\/api\/agents\/passthrough): 403, (\{.*\})$/.exec(text);
-  if (!match) return null;
+  if (typeof text !== "string" || !text.startsWith(refusalPrefix)) return null;
+  const payload = text.slice(refusalPrefix.length);
+  if (!/^\{.*\}$/.test(payload)) return null;
   try {
-    const url = new URL(match[1]!);
-    if (!url.pathname.endsWith("/api/agents/passthrough")) return null;
-    const body: Record<string, unknown> = JSON.parse(match[2]!);
+    const body: Record<string, unknown> = JSON.parse(payload);
     const { code } = body;
     if (typeof code !== "string" || !Object.hasOwn(PASSTHROUGH_STEP_REFUSALS, code)) return null;
     const sentence = PASSTHROUGH_STEP_REFUSALS[code]!;
