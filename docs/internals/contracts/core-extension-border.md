@@ -1136,6 +1136,12 @@ found somewhere:
 | Any other schema keyword (`additionalProperties`, `allOf`, `$defs`, and so on) | no |
 | A map called `properties` anywhere else in the file | no |
 
+Components are found by the compiler's walk (`forEachNestedObject`): the gate
+reads the key list `NESTING_KEYS` from `packages/agents/src/artifact-binding.ts`
+and enters each listed key, through lists of any nesting, and each entry of
+`$referenced_components`. A key added to that list is read without a gate change.
+A step's payload is not entered.
+
 It skips names containing `{{` and keeps names declared by exactly one
 family under the step-kind rule's dependency test.
 
