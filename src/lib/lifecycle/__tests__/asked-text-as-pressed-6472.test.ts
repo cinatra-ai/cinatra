@@ -155,13 +155,16 @@ async function ask(gate: ReturnType<typeof park>, values: Record<string, unknown
   expect(readScreen).toHaveBeenCalledTimes(1);
 }
 
-const plain = [
+const plain: { name: string; text: string; optional?: boolean; field?: string; stored?: Record<string, unknown> }[] = [
   { name: "word", text: "hello" },
   { name: "lines", text: "one\ntwo\nthree" },
   { name: "quotes", text: 'say "hello"' },
   { name: "spaces", text: "  hello  " },
   { name: "optional", text: "hello", optional: true },
   { name: "another field name", text: "hello", field: "stepNumber" },
+  { name: "a numbered step", text: "hello", stored: { stepNumber: 1 } },
+  { name: "values of the run beside the question", text: "hello", stored: { stepNumber: 1, city: "Paris", output: { a: 1 } } },
+  { name: "a stored answer that is changed", text: "hello", stored: { stepNumber: 1, address: "old" } },
 ];
 
 it("Continue: a question with userResponse and a city keeps the city", async () => {
@@ -177,9 +180,9 @@ it("Continue: a question with userResponse and a city keeps the city", async () 
 });
 
 // red-first-expect: asking should match Continue
-it.each(plain)("$name", async ({ text, optional, field = "address" }) => {
+it.each(plain)("$name", async ({ text, optional, field = "address", stored = {} }) => {
   const schema = question({ [field]: textField }, optional ? [] : [field]);
-  const gate = park(schema);
+  const gate = park(schema, undefined, undefined, stored);
   const values = { [field]: text };
   const { reviewTaskId, xRenderer } = gate;
   const payload = carryGateAnswer({ reviewTaskId, schema, payload: buildSchemaFieldGatePayload({ schema, next: values }) });
@@ -190,7 +193,7 @@ it.each(plain)("$name", async ({ text, optional, field = "address" }) => {
   await ask(gate, values);
   expect(result(), "asking should match Continue").toEqual(pressed);
   const asked = await buildScreenSubmitValues({
-    reviewTaskId, schema, xRenderer, fieldName: undefined, current: {}, fills: [values], attachments: [],
+    reviewTaskId, schema, xRenderer, fieldName: undefined, current: stored, fills: [values], attachments: [],
   });
   expect(asked).toEqual({ ...(payload as Record<string, unknown>), approvedAt: expect.any(String) });
 });

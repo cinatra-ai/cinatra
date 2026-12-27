@@ -1737,17 +1737,19 @@ function soleTextField(schema: unknown, xRenderer: unknown): string | null {
  * The payload of an answer sent by asking, as the page's Continue builds it, or
  * null when asking keeps its own form: the question is not one plain text field
  * alone (`soleTextField`), or the text is blank, the approval marker or JSON.
+ * The stored values also hold what the question does not declare (the number of
+ * the step, values of the run). That is no answer and is not sent.
  */
 export function askedTextPayload(
   reviewTaskId: string, xRenderer: unknown, schema: unknown, value: Record<string, unknown>,
 ): Record<string, unknown> | null {
   if (isSetupGateTaskId(reviewTaskId)) return null;
   const name = soleTextField(schema, xRenderer);
-  if (name === null || Object.keys(value).length !== 1) return null;
+  if (name === null) return null;
   const text = ownValue(value, name);
   if (!isAnswerText(text)) return null;
   try { JSON.parse(text); return null; } catch { /* Plain text. */ }
-  return buildSchemaFieldGatePayload({ schema, next: value });
+  return buildSchemaFieldGatePayload({ schema, next: { [name]: text } });
 }
 
 // ---------------------------------------------------------------------------
