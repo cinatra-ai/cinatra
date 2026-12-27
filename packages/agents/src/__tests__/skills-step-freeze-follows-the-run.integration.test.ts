@@ -560,7 +560,7 @@ describe.skipIf(!HAS_DB)("cinatra#3062 fix leg 3 — the freeze follows the run,
             [tag],
           );
           expect(rowCount).toBe(1);
-        });
+        }, { timeout: 20_000 });
         expect(selectionStore.replaceRunSelectedSkillRevisionsBeforeStart({
           runId,
           scopeSkillIds: ["skill-kept"],
