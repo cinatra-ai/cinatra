@@ -39,7 +39,7 @@ import { getActorContext } from "@/lib/auth-session";
 import { CONNECTOR_ACCESS_DENIED, guardConnectorAccess } from "@/lib/connectors-scope-guard";
 import { fetchWithTimeout } from "@/lib/fetch-with-timeout";
 import { isConnectionUseDeniedError } from "@/lib/instance-connection-actor";
-import { validateExecuteToolCall } from "@/lib/external-mcp/twenty-execute-tool-proxy";
+import { validateExecuteToolCall } from "@/lib/external-mcp/catalog-tool-allowlist";
 import {
   decideExternalMcpServerUse,
   type ExternalMcpServerRecord,
