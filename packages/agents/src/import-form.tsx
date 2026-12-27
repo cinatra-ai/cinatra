@@ -233,31 +233,33 @@ export function ImportAgentForm({ installScope }: ImportAgentFormProps) {
             <DropzoneFileListItem
               key={file.id}
               file={file}
-              className="soft-panel flex flex-col gap-3 rounded-card p-4"
+              className="gap-0 rounded-none bg-transparent p-0"
             >
-              <div className="flex items-center justify-between gap-4">
-                <div className="flex items-center gap-2 min-w-0">
-                  <FileIcon className="h-4 w-4 shrink-0 text-muted-foreground" />
-                  <p className="truncate text-sm font-medium text-foreground">{file.fileName}</p>
+              <div data-corner="box" className="soft-panel flex flex-col gap-3 rounded-xl p-4">
+                <div className="flex items-center justify-between gap-4">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <FileIcon className="h-4 w-4 shrink-0 text-muted-foreground" />
+                    <p className="truncate text-sm font-medium text-foreground">{file.fileName}</p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <DropzoneRemoveFile
+                      type="button"
+                      aria-label="Remove file"
+                      className="h-7 w-7 inline-flex items-center justify-center rounded-md hover:bg-muted"
+                    >
+                      <Trash2Icon className="h-3.5 w-3.5" />
+                    </DropzoneRemoveFile>
+                  </div>
                 </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  <DropzoneRemoveFile
-                    type="button"
-                    aria-label="Remove file"
-                    className="h-7 w-7 inline-flex items-center justify-center rounded-md hover:bg-muted"
-                  >
-                    <Trash2Icon className="h-3.5 w-3.5" />
-                  </DropzoneRemoveFile>
-                </div>
+                <InfiniteProgress status={file.status} />
+                {/* NO inline message here, by the design spec's own rule
+                    (Extensions §I.1: "Errors are a toast, never inline"). The
+                    drop handler has already sent the refusal to the toast
+                    surface; a card that repeats it draws the same sentence twice
+                    and puts one of the two copies exactly where the drawing says
+                    an error never goes. The card carries the file and its
+                    progress — what it IS, not why it failed. */}
               </div>
-              <InfiniteProgress status={file.status} />
-              {/* NO inline message here, by the design spec's own rule
-                  (Extensions §I.1: "Errors are a toast, never inline"). The
-                  drop handler has already sent the refusal to the toast
-                  surface; a card that repeats it draws the same sentence twice
-                  and puts one of the two copies exactly where the drawing says
-                  an error never goes. The card carries the file and its
-                  progress — what it IS, not why it failed. */}
             </DropzoneFileListItem>
           ))}
         </DropzoneFileList>
