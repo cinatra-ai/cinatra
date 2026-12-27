@@ -149,7 +149,7 @@ Like every reading of the gate, these readings skip the folders the walk skips (
 `coverage/`, `__stubs__/`, `__snapshots__/` and the test folders, wherever they stand), and
 like the other literal readings they skip declaration files and the modules named
 `fixtures`, `conformance-fixtures` or `testing` and `*.fixture.*`, `vitest.*`,
-`vite.config.*`; no product file stands in them today.
+`vite.config.*` and `playwright.config.*`. No product file stands in them today.
 
 ### `pack-slug-in-core`, `pack-slug-in-core-template-span`, `pack-slug-in-core-regex`, `pack-slug-in-core-json`, `pack-slug-in-core-root-json` and `pack-slug-in-core-config-json` (cinatra#4531)
 
@@ -372,12 +372,16 @@ words of core today (`agent-planner`, `artifact-contract`). A reversed slug in a
 regular expression or JSON is not read.
 
 Core readers of the hand catalog (cinatra#5364, rule `hand-catalog-reader-in-core`). A core module
-under `src/` or `packages/*/src`, outside `packages/connectors-catalog` itself, that imports that
+under `src/` or `packages/`, outside `packages/connectors-catalog` itself, that imports that
 package is a finding, one per file at its first read, with the package of the specifier resolved as
 the declaration reader rule resolves it. The shared `moduleValueReads` function counts a specifier
 without its own `type`, a default or namespace import, `export *`, a side-effect import `import "…"`,
 `import x = require("…")` and dynamic `import()`. This rule also counts direct calls to the identifier
-`require`. Both `import()` and `require()` take a string literal or a template without substitutions.
+`require` unless it names a parameter, a function declaration or a `const` initialized with an arrow
+or function expression. An undeclared `require` and a `const`, `let` or `var` named `require` initialized
+with `createRequire(import.meta.url)` still count. Both `import()` and `require()` take a string literal
+or a template without substitutions. The shared filename check skips runner configuration
+(`vitest.*`, `vite.config.*`, `playwright.config.*`).
 The rule skips `import type`, `export type`,
 `import type x = require("…")`, and braces whose every specifier is `type` (`import { type X }`).
 The key `<file>::reads the hand catalog` depends on the file alone. Adding, removing or reordering
@@ -1168,7 +1172,7 @@ The pinned extensions are the ones the check's existing lock reading yields; thi
 What the check reads: every file and folder name under `src/` and `packages/<name>/src` (route
 segments are the folders under `src/app`), except the test and tooling file names of the gate's
 shared predicate (`*.test.*`, `*.spec.*`, `*.fixture.*`, `*.stories.*`, `vitest.*`,
-`vite.config.*`), the folders the gate's walk skips (`node_modules`, `.git`, `.next`, `.turbo`,
+`vite.config.*`, `playwright.config.*`), the folders the gate's walk skips (`node_modules`, `.git`, `.next`, `.turbo`,
 `dist`, `build`, `coverage`, `__tests__`, `tests`, `__stubs__`, `__mocks__`, `__fixtures__`,
 `__snapshots__`), the generated map folders (`src/lib/generated`, `src/lib/authz/__generated__`,
 `src/lib/object-history/__generated__`) and the design fixture folder (`src/app/design-fixtures`),
@@ -1202,7 +1206,7 @@ In detail:
   `__snapshots__`, `build`, `dist`, `coverage`, `node_modules` and the like), the generated map
   folders, the design fixture folder, and file names that mark a test, spec, fixture, story or
   test runner config (`*.test.*`, `*.spec.*`, `*.fixture.*`, `*.stories.*`, `vitest.*`,
-  `vite.config.*`).
+  `vite.config.*`, `playwright.config.*`).
 - The matching. One splitter serves all three kinds of names and the short name itself. It splits on
   `-`, `_`, `/`, `.`, `:`, spaces and brackets, on camelCase and PascalCase borders, and on borders
   between letters and digits, so a short name written with `.` or `_` (`acme_cloud`) matches as one

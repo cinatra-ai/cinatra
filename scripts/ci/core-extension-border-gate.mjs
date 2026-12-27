@@ -45,7 +45,7 @@
 // coverage/, __stubs__/, __snapshots__/ among them, wherever they stand under src/ and packages/),
 // and like the other literal readings they skip declaration files and the module names of
 // isTestOrToolingName and FIXTURE_OR_TEST_HELPER_MODULE_RE (fixtures, conformance-fixtures, testing,
-// *.fixture.*, vitest.*, vite.config.*); no product file stands in them today.
+// *.fixture.*, vitest.*, vite.config.*, playwright.config.*); no product file stands in them today.
 //
 // HOST PORTS AND SERVICES: unbounded-port-member checks the ports of register(ctx)
 // for a free name paired with an untyped value. unbounded-host-service-member
@@ -384,11 +384,11 @@ export const GENERATED_PATHS = new Set(["src/lib/generated", "src/lib/authz/__ge
 export const FIXTURE_PATHS = new Set(["src/app/design-fixtures"]);
 
 /** The file names no reading takes, whatever the extension: tests, specs, fixtures, stories and
- *  the test runner's own configuration. One predicate, so a reading added later cannot lack one. */
+ *  configuration for Vitest, Vite and Playwright. One predicate keeps the list together. */
 export function isTestOrToolingName(name) {
   if (/\.(test|spec)\./.test(name)) return true;
   if (/\.fixture\./.test(name) || /\.stories\./.test(name)) return true;
-  return /^vitest\./.test(name) || /^vite\.config\./.test(name);
+  return /^(?:vitest|vite\.config|playwright\.config)\./.test(name);
 }
 
 export function isProductFile(name) {
@@ -877,12 +877,16 @@ function bindsName(node, name) {
 /** The declaration an identifier refers to, by the lexical scopes of its file: `{ kind: "const", decl }`
  *  for a `const` with a plain identifier name; `{ kind: "import", spec, imported }` for a named import;
  *  `{ kind: "other", what }` for any other binding (a parameter, a `let` or `var`, a destructured
- *  name, a default or namespace import, a function or a class); null when the file declares none. */
+ *  name, a default or namespace import, a function, class or enum); null when the file declares none.
+ *  Parameters, functions, classes and enums also carry their declaration in `decl`. */
 function declarationOf(id) {
   const name = id.text;
   let n = id.parent;
   while (n) {
-    if (ts.isFunctionLike(n) && n.parameters?.some((p) => bindsName(p.name, name))) return { kind: "other", what: "a parameter" };
+    if (ts.isFunctionLike(n)) {
+      const parameter = n.parameters?.find((p) => bindsName(p.name, name));
+      if (parameter) return { kind: "other", what: "a parameter", decl: parameter };
+    }
     if ((ts.isForOfStatement(n) || ts.isForInStatement(n) || ts.isForStatement(n)) && n.initializer && ts.isVariableDeclarationList(n.initializer)) {
       if (n.initializer.declarations.some((d) => bindsName(d.name, name))) return { kind: "other", what: "a loop variable" };
     }
@@ -896,7 +900,7 @@ function declarationOf(id) {
           if (bindsName(d.name, name)) return { kind: "other", what: "a destructured name" };
         }
       } else if ((ts.isFunctionDeclaration(st) || ts.isClassDeclaration(st) || ts.isEnumDeclaration(st)) && st.name?.text === name) {
-        return { kind: "other", what: "a function, class or enum" };
+        return { kind: "other", what: "a function, class or enum", decl: st };
       } else if (ts.isImportDeclaration(st) && st.importClause && ts.isStringLiteral(st.moduleSpecifier)) {
         const c = st.importClause;
         if (c.name?.text === name) return { kind: "other", what: "a default import" };
@@ -3986,13 +3990,16 @@ export const HAND_CATALOG_READER_DETAIL = "reads the hand catalog";
 /** A core module that reads the hand catalog (cinatra#5364): one finding per file, at its first
  *  read. moduleValueReads identifies value imports and re-exports, including `import x =
  *  require(…)` and dynamic `import()`. This rule also reads direct calls to the identifier
- *  `require`. Both calls take a string literal or a template without substitutions. Computed
+ *  `require` unless it names a parameter, a function declaration or a `const` initialized with
+ *  an arrow or function expression. An undeclared `require` and one bound by `createRequire`
+ *  still count. Both calls take a string literal or a template without substitutions. Computed
  *  arguments and calls through aliases of `require` are skipped. The package of the specifier
  *  (`specifierOwner`, as the declaration reader rule reads it) must be HAND_CATALOG_DIR. The
- *  catalog's own files, declaration files and fixture or test helper modules are not read. A file
- *  that reads the catalog only through another core module's re-export is found at the
- *  re-exporting file. The detail is HAND_CATALOG_READER_DETAIL; the message names every specifier. */
+ *  catalog's own files, declaration files, test and tooling names and fixture or test helper
+ *  modules are not read. A re-export counts only in the re-exporting file. The detail is
+ *  HAND_CATALOG_READER_DETAIL and the message names every specifier. */
 export function scanHandCatalogReaders({ file, text, workspaceDirs = new Map(), aliases = [] }) {
+  if (isTestOrToolingName(posix.basename(file))) return [];
   if (DECLARATION_FILE_RE.test(file) || FIXTURE_OR_TEST_HELPER_MODULE_RE.test(file)) return [];
   if (ownerOfPath(file) === HAND_CATALOG_DIR) return [];
   const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, /*setParentNodes*/ true, scriptKindOf(file));
@@ -4002,7 +4009,14 @@ export function scanHandCatalogReaders({ file, text, workspaceDirs = new Map(), 
     let read = moduleValueReads(n);
     if (!read && ts.isCallExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === "require") {
       const specifier = n.arguments[0] ? stringValue(n.arguments[0]) : null;
-      if (specifier !== null) read = { specifier, reads: [{ kind: "require", name: null, node: n }] };
+      if (specifier !== null) {
+        const binding = declarationOf(n.expression);
+        const decl = binding?.decl;
+        const init = binding?.kind === "const" ? unwrapExpression(decl.initializer) : null;
+        const localFunction =
+          (decl && (ts.isParameter(decl) || ts.isFunctionDeclaration(decl))) || (init && (ts.isArrowFunction(init) || ts.isFunctionExpression(init)));
+        if (!localFunction) read = { specifier, reads: [{ kind: "require", name: null, node: n }] };
+      }
     }
     if (read && read.reads.length > 0 && specifierOwner(read.specifier, file, { workspaceDirs, aliases }) === HAND_CATALOG_DIR) {
       specifiers.add(read.specifier);
