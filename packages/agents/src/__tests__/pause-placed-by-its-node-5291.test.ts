@@ -271,7 +271,6 @@ describe("cinatra#5291 — the compiler stamps each root gate's step with its no
   it("every root gate's step carries its own node id", async () => {
     const steps = await compileSteps(lanternFlow());
     expect(steps.map((s) => s.name)).toEqual(["ask_size", "ask_colour", "check_proofs"]);
-    // red-first-expect: expected [ undefined, undefined, undefined ] to deeply equal [ 'ask_size', 'ask_colour'
     expect(steps.map((s) => s.pauseNode)).toEqual(["ask_size", "ask_colour", "check_proofs"]);
   });
 
@@ -381,7 +380,6 @@ describe("cinatra#5291 — a pause is placed on the step of the node that paused
 
   it("the road that skips B: the second pause, signed by C, takes C's review marker", async () => {
     await pause(await compileSteps(lanternFlow()), signedClaim("check_proofs"), 1);
-    // red-first-expect: expected "vi.fn()" to be called at least once
     expect(emitSpy).toHaveBeenCalled();
     expect(routedToReview()).toBe(true);
   });
