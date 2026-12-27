@@ -23,6 +23,7 @@ vi.mock("@/lib/auth-session", () => ({
   requireAdminSession: async () => page.session,
   requireAuthSession: async () => page.session,
   resolveOrgRoleForSession: async () => page.orgRole,
+  getActorContext: async () => undefined,
 }));
 // The writer asks this right directly before its transaction, after every check:
 // a case can change the object at that moment.
@@ -59,7 +60,7 @@ const ways = [
   "artifact type confirmation",
   "tool undo update", "tool undo creation", "tool undo deletion", "tool version restore",
   "page undo update", "page undo creation", "page undo deletion", "page version restore",
-  "page restore link", "chat undo chip", "page freshness",
+  "page restore link", "chat undo chip", "page freshness", "page portlet",
   "tool change set", "tool eligibility", "tool object history", "tool freshness", "tool remote attempts",
 ] as const;
 /**
@@ -139,6 +140,11 @@ for (const { run, grant, outcome } of [
   { run: true, outcome: "refused" },
 ] as const satisfies Partial<Case>[]) {
   cases.push({ way: "tool version restore", person: owner, scope: "private", inProjectA: true, run, grant, outcome });
+}
+// Every member may create objects, but undoing a deletion also asks whether he knows this one.
+for (const scope of ["team", "project", "organization"]) {
+  cases.push({ way: "tool undo deletion", person: people[1], scope, outcome: scope === "organization" ? "allowed" : "hidden" });
+  cases.push({ way: "tool undo deletion", person: admin, scope, outcome: "allowed" });
 }
 // The object changes between the check and the write. Its version stays the same.
 for (const way of ways.filter((name) => /undo (update|creation|deletion)|version restore/.test(name))) {
@@ -352,6 +358,10 @@ describe.skipIf(!HAS_REAL_DB)("personal result writes (#7766)", () => {
       if (way === "page freshness") {
         const { freshnessCheckAction } = await import("@/components/data-safety/freshness-actions");
         return freshnessCheckAction({ changeSetId });
+      }
+      if (way === "page portlet") {
+        const { loadObjectVersionHistoryPortlet } = await import("@/lib/dashboards/portlet-loaders");
+        return { ok: (await loadObjectVersionHistoryPortlet({ objectId, parentObjectField: "title" })).length > 0 };
       }
       if (way === "page restore link") {
         const { loadAuthorizedTargetedRestore } = await import("@/lib/object-history/restore-eligibility");

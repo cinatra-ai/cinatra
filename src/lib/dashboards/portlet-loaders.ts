@@ -10,6 +10,7 @@
 import { listObjectsByFilter, getObjectById, type ObjectRecord } from "@/lib/objects-store";
 import { listArtifacts } from "@/lib/artifacts/artifact-service";
 import { listEventsForObject } from "@/lib/object-history/eligibility";
+import { enforceHistoryReadAccess } from "@/lib/object-history/restore-access";
 import { enforceResourceAccess } from "@/lib/authz/enforce-resource-access";
 import { resolvePortletAuthz, objectResourceCheck, canReadObject } from "@/lib/dashboards/portlet-authz";
 
@@ -105,7 +106,7 @@ export async function loadObjectVersionHistoryPortlet(args: {
   const row = getObjectById(args.objectId, { orgId: authz.orgId });
   if (!row) return [];
   try {
-    await enforceResourceAccess(objectResourceCheck(row), authz.primitiveActor, "object.read", authz.roleHints);
+    await enforceHistoryReadAccess(row.id, row, authz.primitiveActor, authz.roleHints);
   } catch {
     return [];
   }

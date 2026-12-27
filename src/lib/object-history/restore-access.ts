@@ -99,6 +99,19 @@ async function enforceWrite(
   }
 }
 
+/**
+ * The right to create is one for the whole organization and says nothing about
+ * this object. Whoever may neither change nor read it gets the answer of a missing one.
+ */
+async function enforceKnown(objectId: string, scope: Scope, actor: Actor, roleHints: RoleHints): Promise<void> {
+  try {
+    await enforceResourceAccess(objectResource(objectId, scope), actor, "object.update", roleHints);
+  } catch (error) {
+    if (!(error instanceof AuthzError)) throw error;
+    await enforceHistoryReadAccess(objectId, scope, actor, roleHints);
+  }
+}
+
 /** The scope the writer stores: the recorded values, and the present ones where none is recorded. */
 function restoredScope(snapshot: CanonicalSnapshot | null, present: Scope, withProject: boolean): Scope {
   const row = (snapshot?.payload ?? {}) as Record<string, string | null | undefined>;
@@ -177,6 +190,7 @@ export async function enforceUndoAccess(
         ? "object.create"
         : "object.update";
     await enforceWrite(objectId, present, actor, op, roleHints);
+    if (op === "object.create") await enforceKnown(objectId, present, actor, roleHints);
     if (operation === "update") {
       const restored = restoredScope(event.beforeSnapshot, present, true);
       await enforceDestination(objectId, present, restored, actor, roleHints);
@@ -198,11 +212,13 @@ export async function enforceVersionRestoreAccess(
     .find((event) => event.resultVersion === targetVersion);
   // Restoring to or from a deleted version keeps the scope of the object.
   if (present.deletedAt || !target || target.afterSnapshot?.payload.deleted_at) return present;
-  // The writer stores the project the request works in, and keeps the present one without it.
+  // The writer stores the project the request works in. Without one it keeps the present
+  // project, or takes the one that an earlier spelling of the visibility names.
   const frame = mcpRequestContextStorage.getStore()?.projectContext;
+  const recorded = restoredScope(target.afterSnapshot, present, false);
   const restored = {
-    ...restoredScope(target.afterSnapshot, present, false),
-    projectId: resolveProjectInheritanceForType(frame?.projectId, target.objectType) ?? present.projectId,
+    ...recorded,
+    projectId: resolveProjectInheritanceForType(frame?.projectId, target.objectType) ?? recorded.projectId,
   };
   await enforceDestination(objectId, present, restored, actor, roleHints);
   return present;

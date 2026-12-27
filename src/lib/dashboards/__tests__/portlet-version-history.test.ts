@@ -8,6 +8,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 
 const h = vi.hoisted(() => ({
   eventsSpy: vi.fn(() => [] as unknown[]),
+  readSpy: vi.fn(async () => undefined),
   getByIdSpy: vi.fn(() => ({ id: "obj1", data: {}, orgId: "sess-org", ownerLevel: "organization", ownerId: "sess-org", visibility: "organization" })),
 }));
 
@@ -25,6 +26,7 @@ vi.mock("@/lib/objects-store", () => ({ listObjectsByFilter: vi.fn(() => []), ge
 vi.mock("@/lib/artifacts/artifact-service", () => ({ listArtifacts: vi.fn(() => []), getArtifact: vi.fn(() => null) }));
 vi.mock("@/lib/object-history/eligibility", () => ({ listEventsForObject: h.eventsSpy }));
 vi.mock("@/lib/authz/enforce-resource-access", () => ({ enforceResourceAccess: vi.fn(async () => undefined) }));
+vi.mock("@/lib/object-history/restore-access", () => ({ enforceHistoryReadAccess: h.readSpy }));
 
 import { loadObjectVersionHistoryPortlet } from "../portlet-loaders";
 
@@ -53,6 +55,12 @@ describe("loadObjectVersionHistoryPortlet", () => {
     const out = await loadObjectVersionHistoryPortlet({ objectId: "obj1", parentObjectField: "body" });
     expect(out.map((e) => e.changeSetId)).toEqual(["c-changed"]);
     expect(out[0]!.fieldValue).toBe("art-2");
+  });
+
+  it("returns empty when the caller may not read the history of the object", async () => {
+    h.readSpy.mockRejectedValueOnce(new Error("Not found.") as never);
+    h.eventsSpy.mockReturnValue([ev({ afterSnapshot: { payload: { data: { body: "art-1" } } } })]);
+    expect(await loadObjectVersionHistoryPortlet({ objectId: "obj1", parentObjectField: "body" })).toEqual([]);
   });
 
   it("returns empty when the object cannot be found", async () => {

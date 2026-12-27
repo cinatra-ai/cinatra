@@ -132,6 +132,13 @@ describe("enforceVersionRestoreAccess", () => {
     expect(mocks.assertProjectWritable).toHaveBeenCalledWith(expect.objectContaining({ userId: "a1" }), "p_a", "write");
   });
 
+  it("asks the project that an earlier spelling of the visibility names", async () => {
+    const version = { payload: { visibility: "project:p_a" } };
+    mocks.listEventsForObject.mockReturnValue([{ resultVersion: 2, objectType: "t", afterSnapshot: version }]);
+    await restore({ ...org, deletedAt: null });
+    expect(mocks.assertProjectWritable).toHaveBeenCalledWith(expect.objectContaining({ userId: "a1" }), "p_a", "write");
+  });
+
   it("a deleted object or version keeps its present scope", async () => {
     mocks.listEventsForObject.mockReturnValue([{ resultVersion: 2, afterSnapshot: row(mine) }]);
     await expect(restore({ ...org, deletedAt: "2026-01-01" })).resolves.toBeDefined();
