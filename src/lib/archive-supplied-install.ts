@@ -4,8 +4,8 @@
 //
 // The repository road already has one (src/lib/repository-supplied-install.ts,
 // leg 2). This is its twin for a package the operator hands over as a FILE, and
-// it is deliberately the same three-part composition, adding nothing to the gate
-// set:
+// it is deliberately the same three-part composition. Its one added check is the
+// license of the delivered files, before packing. The three parts:
 //
 //   the READER (packages/agents/upload-archive, leg 1) — which reads the ZIP,
 //   refuses a traversing/absolute/symlink entry and an over-cap archive before
@@ -19,7 +19,7 @@
 //   gate set a registry install runs, re-verifies the digest over what actually
 //   landed, and records honest `local` provenance instead of a registry row.
 //
-// The two judgements this module makes are:
+// The server also enforces:
 //
 //   THE RE-READ. The server never trusts the browser's parse. The action hands
 //   over the archive BYTES; the tree, the kind, the identity and the digest are
@@ -37,6 +37,10 @@
 // compares strings and schemas, and the packer copies bytes.
 // ---------------------------------------------------------------------------
 
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { detectSpdxLicense, LicenseDetectionRejectedError } from "@cinatra-ai/extensions/license-detection";
 import {
   isSuppliedPackageProvenance,
   suppliedEntryNameRefusal,
@@ -143,11 +147,29 @@ function unwrapGeneratedRootFolder(
   return unwrapped.size > 0 ? { entries: unwrapped, root } : { entries, root: null };
 }
 
+/** Check new deliveries only. Stored snapshots must still activate on restart. */
+export async function checkSuppliedPackageLicense(entries: Map<string, Uint8Array>): Promise<void> {
+  const dir = await mkdtemp(join(tmpdir(), "cinatra-supplied-license-"));
+  try {
+    // Intake has validated the paths and removed any wrapper directory.
+    for (const [name, bytes] of entries) {
+      if (!name.includes("/")) {
+        await writeFile(join(/* turbopackIgnore: true */ dir, name), bytes, { flag: "wx" });
+      }
+    }
+    const result = await detectSpdxLicense(dir);
+    if (result.tier === "reject") {
+      throw new LicenseDetectionRejectedError(result.reason, result.message);
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
 /**
- * READ a supplied archive and say what it is. No writes, no network, no
- * execution — this is the preview both the screen and the install run, and the
- * install runs it AGAIN on the bytes it was handed rather than believing a
- * preview it did not perform.
+ * Read the archive and check its license. No durable writes, no network, no
+ * execution. The server runs this check on the supplied bytes for both
+ * server-side preview and installation, regardless of any browser preview.
  */
 export async function previewSuppliedArchive(
   archive: ArrayBuffer | Uint8Array,
@@ -164,6 +186,7 @@ export async function previewSuppliedArchive(
   const stripped =
     options?.unwrapGeneratedRootFolder === true ? unwrapGeneratedRootFolder(entries) : null;
   const resolved = await resolveSuppliedArchive(stripped ? stripped.entries : entries);
+  await checkSuppliedPackageLicense(resolved.deliveredEntries);
   return {
     ...resolved,
     ...(stripped?.root ? { generatedRootFolder: stripped.root } : {}),
@@ -263,9 +286,8 @@ export type PreparedSuppliedSnapshot = {
  * mutation, in one call, so both the pipeline-direct driver below and the
  * dispatcher-driven road the screen takes share ONE intake.
  *
- * Order is the contract: the archive is re-read here, the kind's own validator
- * runs on the parsed manifest, and only then is anything packed or staged. A
- * refusal at either step leaves no snapshot behind.
+ * Re-read the archive, check its license and run the kind's validator on the
+ * parsed manifest before packing or staging. A refusal leaves no snapshot.
  */
 export async function prepareSuppliedArchiveSnapshot(
   input: SuppliedArchiveInstallInput,

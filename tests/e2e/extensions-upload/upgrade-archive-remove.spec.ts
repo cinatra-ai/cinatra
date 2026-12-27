@@ -116,6 +116,7 @@ function agentZip(version: string, extra: { name: string; content: string }[] = 
       content: JSON.stringify({
         name: AGENT,
         version,
+        license: "MIT",
         cinatra: {
           kind: "agent",
           packageType: "agent",
@@ -143,7 +144,7 @@ function artifactZip(version: string): Buffer {
   return createZipBuffer([
     {
       name: "package.json",
-      content: JSON.stringify({ name: ARTIFACT, version, cinatra: { kind: "artifact", artifact } }),
+      content: JSON.stringify({ name: ARTIFACT, version, license: "MIT", cinatra: { kind: "artifact", artifact } }),
     },
     { name: "cinatra/artifact.json", content: JSON.stringify(artifact) },
   ]);

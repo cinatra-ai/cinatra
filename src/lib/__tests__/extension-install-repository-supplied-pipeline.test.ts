@@ -25,7 +25,7 @@ import { installGitHubSuppliedPackage } from "@/lib/repository-supplied-install"
 import { previewGitHubSuppliedPackage } from "@cinatra-ai/skills/repository-package-intake";
 import { buildNpmLayoutTarball } from "@/lib/supplied-package-tarball";
 import { makeTestSuppliedInstallPipelineDeps } from "@/lib/extension-install-pipeline-deps";
-import type { SuppliedInstallPipelineDeps } from "@/lib/extension-install-pipeline";
+import { installExtensionFromSuppliedSnapshot, type SuppliedInstallPipelineDeps } from "@/lib/extension-install-pipeline";
 
 const COMMIT = "9".repeat(40);
 const OTHER_COMMIT = "8".repeat(40);
@@ -33,10 +33,10 @@ const TREE = "7".repeat(40);
 
 type StubFile = { path: string; content: string };
 
-function fixtureFor(kind: string): StubFile[] {
+function fixtureFor(kind: string, licensed = true): StubFile[] {
   const manifest = (extra: Record<string, unknown>) => ({
     path: "package.json",
-    content: JSON.stringify({ name: `@acme/repo-${kind}`, version: "2.1.0", cinatra: { kind, ...extra } }),
+    content: JSON.stringify({ name: `@acme/repo-${kind}`, version: "2.1.0", ...(licensed ? { license: "MIT" } : {}), cinatra: { kind, ...extra } }),
   });
   if (kind === "agent") {
     return [manifest({ entrypoint: "cinatra/oas.json" }), { path: "cinatra/oas.json", content: '{"openapi":"3.1.0"}' }];
@@ -181,6 +181,19 @@ describe("a GitHub-supplied package of each kind reaches leg 1's entry (criteria
   // upload road is an activation origin of the same standing as the store, so
   // the connector reaches this entry and installs like the other three.
   for (const kind of ["agent", "skill", "artifact", "connector"] as const) {
+    it(`refuses a ${kind} without a license before staging or materializing`, async () => {
+      const client = makeClient(fixtureFor(kind, false));
+      const source = { client, owner: "acme", repo: "pkg", ref: "main" };
+      const pin = await previewGitHubSuppliedPackage(source);
+      const { deps, captured, writes } = realDigestDeps();
+      await expect(
+        installGitHubSuppliedPackage({ ...source, pin, stageSnapshot: stagedSnapshots.stage }, deps),
+      ).rejects.toMatchObject({ reason: "missing", message: expect.stringContaining("package.json names no license") });
+      expect(stagedSnapshots.entries).toHaveLength(0);
+      expect(captured.tarball).toBeUndefined();
+      expect(writes).toHaveLength(0);
+    });
+
     it(`installs a ${kind.toUpperCase()} repository with honest github provenance and the digest`, async () => {
       const { client, preview } = await previewOf(kind);
       const { deps, captured, writes } = realDigestDeps();
@@ -390,6 +403,23 @@ describe("a preview-to-install mismatch is refused (criterion 7)", () => {
 // ---------------------------------------------------------------------------
 
 describe("the packed tarball reproduces the previewed tree (criterion 20)", () => {
+  it("still activates a stored snapshot that predates the license requirement", async () => {
+    const client = makeClient(fixtureFor("skill", false));
+    const tree = await previewGitHubSuppliedPackage({ client, owner: "acme", repo: "pkg", ref: "main" });
+    const { deps } = realDigestDeps();
+    const result = await installExtensionFromSuppliedSnapshot({
+      packageName: tree.packageName,
+      version: tree.version,
+      orgId: null,
+      expectedKind: "skill",
+      supplied: {
+        tarball: buildNpmLayoutTarball(tree.deliveredEntries),
+        provenance: { type: "local", path: `${tree.contentDigest}.tgz`, contentDigest: tree.contentDigest },
+      },
+    }, deps);
+    expect(result.installed).toBe(true);
+  });
+
   it("extracts, under node-tar, to exactly the digest the intake declared", async () => {
     for (const kind of ["agent", "skill", "connector", "artifact"] as const) {
       const { preview } = await previewOf(kind);
@@ -419,7 +449,7 @@ describe("the program file rule on a whole repository tree (cinatra#5421)", () =
     const files: StubFile[] = [
       {
         path: "package.json",
-        content: JSON.stringify({ name: "@acme/made-up-agent", version: "1.0.0", files: ["cinatra"], ...rest, cinatra: { kind: "agent", ...cinatra } }),
+        content: JSON.stringify({ name: "@acme/made-up-agent", version: "1.0.0", license: "MIT", files: ["cinatra"], ...rest, cinatra: { kind: "agent", ...cinatra } }),
       },
       { path: "cinatra/oas.json", content: "{}" },
       ...Object.entries(tree).map(([at, content]) => ({ path: at, content })),

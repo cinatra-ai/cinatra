@@ -16,6 +16,7 @@ import { describe, expect, it, vi } from "vitest";
 import { buildStoredZip } from "@cinatra-ai/agents/upload-archive";
 import {
   installSuppliedArchivePackage,
+  prepareSuppliedArchiveSnapshot,
   previewSuppliedArchive,
   validateSuppliedPackageForKind,
 } from "@/lib/archive-supplied-install";
@@ -25,10 +26,11 @@ import { createArtifactExtensionHandler } from "@cinatra-ai/extensions/artifact-
 
 const OAS = JSON.stringify({ component_type: "Flow", agentspec_version: "26.1.0", name: "A" });
 
-function zipFor(kind: string): ArrayBuffer {
+function zipFor(kind: string, license: string | null = "MIT"): ArrayBuffer {
   const manifest: Record<string, unknown> = {
     name: `@acme/thing-${kind}`,
     version: "1.0.0",
+    ...(license === null ? {} : { license }),
     cinatra: { kind },
   };
   const files: { name: string; content: string }[] = [];
@@ -65,6 +67,17 @@ function depsAgreeingWithDigest(digest: string, over: Record<string, unknown> = 
 
 describe("the File road reads every live kind (criteria 1, 2)", () => {
   for (const kind of ["agent", "skill", "connector", "artifact"] as const) {
+    it(`refuses a ${kind} without a license at preview and preparation`, async () => {
+      const archive = zipFor(kind, null);
+      const stageSnapshot = vi.fn(async () => "never.tgz");
+      const refusal = { reason: "missing", message: expect.stringContaining("package.json names no license") };
+      await expect(previewSuppliedArchive(archive)).rejects.toMatchObject(refusal);
+      await expect(
+        prepareSuppliedArchiveSnapshot({ archive, stageSnapshot, resolveValidator: async () => null }),
+      ).rejects.toMatchObject(refusal);
+      expect(stageSnapshot).not.toHaveBeenCalled();
+    });
+
     it(`resolves a ${kind} archive and produces local provenance over its digest`, async () => {
       const preview = await previewSuppliedArchive(zipFor(kind));
       expect(preview.kind).toBe(kind);
@@ -77,6 +90,17 @@ describe("the File road reads every live kind (criteria 1, 2)", () => {
 });
 
 describe("the File road's refusals leave nothing written (criteria 1, 3)", () => {
+  it("names the missing license file even when a nested copy exists", async () => {
+    const archive = zipWith(
+      { name: "@acme/a", version: "1.0.0", license: "SEE LICENSE IN TERMS.txt", cinatra: { kind: "skill" } },
+      [{ name: "SKILL.md", content: "# A" }, { name: "docs/TERMS.txt", content: "Terms" }],
+    );
+    await expect(previewSuppliedArchive(archive)).rejects.toMatchObject({
+      reason: "no-text",
+      message: expect.stringContaining("TERMS.txt"),
+    });
+  });
+
   it("refuses the retired workflow kind by name", async () => {
     await expect(previewSuppliedArchive(zipWith({ name: "@acme/w", version: "1.0.0", cinatra: { kind: "workflow" } }))).rejects.toThrow(
       /retired extension kind/,
@@ -158,7 +182,7 @@ describe("the kind comes from the archive's manifest, never from the name ending
     for (const name of [`@example-org/vellith-${kind === "connector" ? "artifact" : "connector"}`, "@example-org/vellith"]) {
       it(`reads ${name} as the ${kind} its manifest declares and passes the ${kind} validator`, async () => {
         const preview = await previewSuppliedArchive(
-          zipWith({ name, version: "1.0.0", ...madeUp[kind] }, [{ name: "dist/server.js", content: "export function register() {}" }]),
+          zipWith({ name, version: "1.0.0", license: "MIT", ...madeUp[kind] }, [{ name: "dist/server.js", content: "export function register() {}" }]),
         );
         expect({ kind: preview.kind, packageName: preview.packageName }).toEqual({ kind, packageName: name });
         // A refusal is kept as its message, so a refused name shows the
@@ -198,6 +222,22 @@ describe("the kind comes from the archive's manifest, never from the name ending
 });
 
 describe("the File road feeds leg 1's pipeline entry (criteria 18, 20)", () => {
+  it.each(["BUSL-1.1", "UNLICENSED", "MIT OR Apache-2.0", "Acme Terms", "SEE LICENSE IN TERMS", "GPL-3.0-only"])(
+    "preserves %s without requiring acknowledgement",
+    async (license) => {
+      const archive = zipWith(
+        { name: "@acme/a", version: "1.0.0", license, cinatra: { kind: "skill" } },
+        [{ name: "SKILL.md", content: "# A" }, { name: license === "UNLICENSED" ? "LICENSE" : "TERMS", content: "Acme terms" }],
+      );
+      const prepared = await prepareSuppliedArchiveSnapshot({
+        archive,
+        resolveValidator: async () => null,
+        stageSnapshot: async (digest) => `${digest}.tgz`,
+      });
+      expect(JSON.parse(prepared.package.packageJson).license).toBe(license);
+    },
+  );
+
   it("installs a skill archive with honest local provenance and a staged snapshot", async () => {
     const preview = await previewSuppliedArchive(zipFor("skill"));
     const recorded: Record<string, unknown>[] = [];
@@ -245,6 +285,7 @@ describe("the read SAYS which generated wrapper folder it stripped (cinatra#3204
   const skill = {
     name: "@acme/thing-skill",
     version: "1.0.0",
+    license: "MIT",
     cinatra: { kind: "skill" },
   };
 

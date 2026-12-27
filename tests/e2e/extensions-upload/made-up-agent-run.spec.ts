@@ -150,6 +150,7 @@ function madeUpPackages(SLUG: string): { agentZip: () => Buffer; connectorZip: (
     const manifest = {
       name: AGENT,
       version: PACKAGE_VERSION,
+      license: "MIT",
       cinatra: {
         kind: "agent",
         packageType: "agent",
@@ -173,6 +174,7 @@ function madeUpPackages(SLUG: string): { agentZip: () => Buffer; connectorZip: (
     const manifest = {
       name: CONNECTOR,
       version: PACKAGE_VERSION,
+      license: "MIT",
       cinatra: {
         kind: "connector",
         serverEntry: "dist/server.js",

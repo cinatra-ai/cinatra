@@ -310,6 +310,7 @@ function packageZip(
   const manifest: Record<string, unknown> = {
     name: packageName(kind, tag),
     version: "1.0.0",
+    license: "MIT",
     cinatra: { kind } as Record<string, unknown>,
   };
   const files: { name: string; content: string }[] = [];
@@ -407,6 +408,7 @@ function undeclaredConnectorZip(): Buffer {
       content: JSON.stringify({
         name: UNDECLARED_CONNECTOR_NAME,
         version: "1.0.0",
+        license: "MIT",
         cinatra: { kind: "connector", serverEntry: "dist/server.js" },
       }),
     },
@@ -447,6 +449,7 @@ function hostPortConnectorZip(tag: string): Buffer {
       content: JSON.stringify({
         name: hostPortConnectorName(tag),
         version: "1.0.0",
+        license: "MIT",
         cinatra: {
           kind: "connector",
           serverEntry: "dist/server.js",
@@ -474,6 +477,7 @@ const RETIRED_ZIP = storedZip([
     content: JSON.stringify({
       name: `@${VENDOR}/upload-walk-retired`,
       version: "1.0.0",
+      license: "MIT",
       cinatra: { kind: "workflow" },
     }),
   },
@@ -913,7 +917,7 @@ for (const palette of PALETTES) {
       await openUpload(page, palette);
       await page.getByRole("tab", { name: "GitHub" }).click();
 
-      // A PUBLIC repository whose manifest declares one of the four kinds, so
+      // A PUBLIC repository with a license and one of the four kinds, so
       // the cell measures the road rather than the reader's refusal. Named here
       // as the default because a cell that quietly skips for want of an
       // environment variable is a cell nobody measured; `E2E_UPLOAD_GITHUB_REPO`

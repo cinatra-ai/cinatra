@@ -2,8 +2,7 @@
 // repository-supplied-install.ts — THE REPOSITORY ROAD'S DRIVER (cinatra#3204 leg 2,
 // criteria 7, 8, 18-20).
 //
-// It joins three things that already exist and adds nothing of its own to the
-// gate set:
+// It checks the delivered license between intake and packing:
 //
 //   the INTAKE (packages/skills/repository-package-intake) — which resolved the ref
 //   to one immutable commit sha, staged the tree at that sha under the
@@ -16,7 +15,7 @@
 //   gate set a registry install runs, verifies the digest over what actually
 //   landed, and records honest `git` provenance instead of a registry row.
 //
-// The one judgement this module makes is the PIN CHECK. An install carries the
+// The PIN CHECK precedes the license check. An install carries the
 // pin the preview produced, and the bytes are re-read AT THAT COMMIT — never by
 // re-resolving the ref, because re-resolving is precisely the window a moving
 // branch needs. A different sha, or the same sha delivering a different digest,
@@ -38,6 +37,7 @@ import {
 } from "@/lib/extension-install-pipeline";
 import type { ExtensionStoreKind } from "@/lib/extension-package-store-core";
 import { writeSuppliedSnapshot } from "@/lib/extension-package-store";
+import { checkSuppliedPackageLicense } from "@/lib/archive-supplied-install";
 import { buildNpmLayoutTarball } from "@/lib/supplied-package-tarball";
 
 export { previewGitHubSuppliedPackage } from "@cinatra-ai/skills/repository-package-intake";
@@ -171,6 +171,7 @@ export async function installGitHubSuppliedPackage(
     );
   }
 
+  await checkSuppliedPackageLicense(staged.deliveredEntries);
   const tarball = buildNpmLayoutTarball(staged.deliveredEntries);
 
   // STAGE THE SNAPSHOT, then record where it went. A `git` row whose

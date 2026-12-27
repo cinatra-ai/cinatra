@@ -2376,14 +2376,18 @@ function uploadedAgentFiles(): PackageFiles {
   };
 }
 
-// The road behind the upload screen's install button, for a workspace install: the archive
-// intake (re-read, the kind's validator, pack, stage), then the one dispatcher.
-async function upload({ manifest, files }: PackageFiles): Promise<void> {
-  const zip = buildStoredZip([
+function uploadZip({ manifest, files }: PackageFiles) {
+  return buildStoredZip([
     { name: "package.json", content: JSON.stringify(manifest) },
     ...files.map((f) => ({ name: f.name, content: String(f.content) })),
   ]);
-  const prepared = await prepareSuppliedArchiveSnapshot({ archive: zip });
+}
+
+// The road behind the upload screen's install button, for a workspace install: the archive
+// intake (re-read, license check, the kind's validator, pack, stage), then the one dispatcher.
+async function upload({ manifest, files }: PackageFiles): Promise<void> {
+  const archive = uploadZip({ manifest: { license: "MIT", ...manifest }, files });
+  const prepared = await prepareSuppliedArchiveSnapshot({ archive });
   await installSuppliedCandidate({
     candidate: candidateFromPreparedArchive(prepared),
     actor: { actorType: "human", source: "ui", userId: "user-made-up", orgId: MEMBER_ORG },
@@ -4227,6 +4231,17 @@ describe("a made-up extension of each kind installs through the run-time road", 
   it.each([CONNECTOR, AGENT, ARTIFACT, SKILL])("%s finalizes", (name) => {
     const r = installResults.get(name);
     expect(r?.finalized, JSON.stringify(r)).toBe(true);
+  });
+
+  it("refuses the made-up artifact without a license before staging", async () => {
+    const archive = uploadZip(uploadedArtifactFiles());
+    const stageSnapshot = vi.fn(async () => "never.tgz");
+    await expect(prepareSuppliedArchiveSnapshot({
+      archive,
+      resolveValidator: async () => null,
+      stageSnapshot,
+    })).rejects.toMatchObject({ reason: "missing", message: expect.stringContaining("package.json names no license") });
+    expect(stageSnapshot).not.toHaveBeenCalled();
   });
 
   it("the connector activates in process with its signed grant", () => {

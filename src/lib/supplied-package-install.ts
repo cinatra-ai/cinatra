@@ -39,6 +39,7 @@ import type { InstallRowOwnership } from "@cinatra-ai/extensions/canonical-types
 import type { GitHubTreeClient } from "@cinatra-ai/skills/repository-package-intake";
 import { MAX_ARCHIVE_TOTAL_BYTES, readZipArchiveComment } from "@cinatra-ai/agents/upload-archive";
 import {
+  checkSuppliedPackageLicense,
   prepareSuppliedArchiveSnapshot,
   previewSuppliedArchive,
   validateSuppliedPackageForKind,
@@ -124,6 +125,8 @@ export async function prepareSuppliedRepositorySnapshot(input: {
     );
   }
 
+  await checkSuppliedPackageLicense(staged.deliveredEntries);
+
   // CRITERION 4, on this road too: the kind's own validator, before the packer.
   const validation = await validateSuppliedPackageForKind({
     kind: staged.kind,
@@ -169,8 +172,8 @@ export async function prepareSuppliedRepositorySnapshot(input: {
 // public source archive the link names and then does the one thing that keeps
 // this honest: it hands those bytes to `prepareSuppliedArchiveSnapshot` - the
 // FILE road's own intake - unchanged. Same reader, same caps, same entry-name
-// and symlink refusals, same kind resolution, same validator, same packer, same
-// staging, same dispatcher. The only thing this module adds is where the bytes
+// and symlink refusals, same kind resolution, same license check, same validator,
+// same packer, same staging, same dispatcher. The only thing this module adds is where the bytes
 // came from and how that is recorded.
 //
 // THE PIN SURVIVES THE CHANGE. A generated archive carries the commit id of the
@@ -740,7 +743,7 @@ export type SuppliedRepositoryArchivePreview = SuppliedArchivePreview & {
 
 /**
  * PREVIEW a link: download the archive and read it with the FILE road's reader.
- * Writes nothing and stages nothing, exactly as the file tab's preview does.
+ * Checks the license without staging a snapshot, as the server does for a file.
  */
 export async function previewSuppliedRepositoryArchive(
   input: SuppliedRepositoryArchiveTarget & { fetchImpl?: typeof fetch },

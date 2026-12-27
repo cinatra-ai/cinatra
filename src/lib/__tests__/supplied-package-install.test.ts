@@ -74,6 +74,7 @@ import {
   previewSuppliedRepositoryArchive,
 } from "@/lib/supplied-package-install";
 import { validateExtensionSource } from "@cinatra-ai/extensions/canonical-types";
+import { SUPPLIED_PACKAGE_KINDS, type SuppliedPackageKind } from "@cinatra-ai/extension-types";
 import { buildStoredZip } from "@cinatra-ai/agents/upload-archive";
 import { SUPPLIED_PACKAGE_ORIGIN } from "@/lib/extension-install-pipeline";
 
@@ -81,26 +82,32 @@ const SHA = "b".repeat(40);
 const DIGEST = "a".repeat(64);
 const OTHER = "c".repeat(64);
 
-function stagedPackage(over: Record<string, unknown> = {}) {
-  return {
-    kind: "skill",
-    packageName: "@acme/thing-skill",
+function repositoryManifest(kind: string, licensed: boolean) {
+  return JSON.stringify({
+    name: `@acme/thing-${kind}`,
     version: "1.0.0",
-    packageJson: JSON.stringify({
-      name: "@acme/thing-skill",
-      version: "1.0.0",
-      cinatra: { kind: "skill" },
-    }),
+    ...(licensed ? { license: "MIT" } : {}),
+    cinatra: { kind, ...(kind === "connector" ? { serverEntry: "dist/server.js" } : {}) },
+  });
+}
+
+function stagedPackage(over: Record<string, unknown> = {}, kind = "skill", licensed = true) {
+  const packageJson = repositoryManifest(kind, licensed);
+  return {
+    kind,
+    packageName: `@acme/thing-${kind}`,
+    version: "1.0.0",
+    packageJson,
     payload: new Map(),
     contentDigest: DIGEST,
     strippedPrefix: null,
-    deliveredEntries: new Map([["package.json", new Uint8Array([123, 125])]]),
+    deliveredEntries: new Map([["package.json", new TextEncoder().encode(packageJson)]]),
     repo: "acme/thing",
     ref: "main",
     resolvedSha: SHA,
     treeSha: "t".repeat(40),
     entryCount: 1,
-    totalBytes: 2,
+    totalBytes: packageJson.length,
     provenance: {
       type: "git", host: "git.example.test",
       repo: "acme/thing",
@@ -118,6 +125,21 @@ beforeEach(() => {
 });
 
 describe("the repository road re-reads AT THE PIN (criterion 7)", () => {
+  it.each(SUPPLIED_PACKAGE_KINDS)("refuses a %s tree without a license before staging", async (kind) => {
+    intake.fetchGitHubSuppliedPackageAtPin.mockResolvedValueOnce(stagedPackage({}, kind, false));
+    const stageSnapshot = vi.fn(async () => "never.tgz");
+    await expect(prepareSuppliedRepositorySnapshot({
+      client: {} as never,
+      owner: "acme",
+      repo: "thing",
+      ref: "main",
+      pin: { resolvedSha: SHA, contentDigest: DIGEST },
+      resolveValidator: async () => null,
+      stageSnapshot,
+    })).rejects.toMatchObject({ reason: "missing", message: expect.stringContaining("package.json names no license") });
+    expect(stageSnapshot).not.toHaveBeenCalled();
+  });
+
   it("stages the snapshot and records github provenance carrying the pinned sha", async () => {
     const stageSnapshot = vi.fn(async (digest: string) => `${digest}.tgz`);
     const prepared = await prepareSuppliedRepositorySnapshot({
@@ -206,18 +228,18 @@ describe("the repository road re-reads AT THE PIN (criterion 7)", () => {
 
 /** A GitHub-shaped source archive: one generated wrapper folder, and the commit
  *  id GitHub stamps into the ZIP's archive comment. */
-function gitHubSourceArchive(over: { comment?: string; root?: string } = {}): Uint8Array {
+function gitHubSourceArchive(over: { comment?: string; root?: string; kind?: SuppliedPackageKind; licensed?: boolean } = {}): Uint8Array {
   const root = over.root ?? "thing-main";
+  const kind = over.kind ?? "skill";
+  const payload = {
+    agent: "cinatra/oas.json",
+    skill: "SKILL.md",
+    connector: "dist/server.js",
+    artifact: "cinatra/artifact.json",
+  }[kind];
   const zip = buildStoredZip([
-    {
-      name: `${root}/package.json`,
-      content: JSON.stringify({
-        name: "@acme/thing-skill",
-        version: "1.0.0",
-        cinatra: { kind: "skill" },
-      }),
-    },
-    { name: `${root}/SKILL.md`, content: "# thing\n" },
+    { name: `${root}/package.json`, content: repositoryManifest(kind, over.licensed ?? true) },
+    { name: `${root}/${payload}`, content: kind === "skill" ? "# thing\n" : "{}" },
   ]);
   const comment = new TextEncoder().encode(over.comment ?? SHA);
   // Rewrite the end-of-central-directory record's comment field.
@@ -239,6 +261,26 @@ function respondStatus(status: number, statusText = ""): typeof fetch {
 }
 
 describe("the GitHub tab's archive enters the FILE road's install path", () => {
+  it.each(SUPPLIED_PACKAGE_KINDS)("refuses a %s link without a license at preview and preparation", async (kind) => {
+    const target = {
+      owner: "acme",
+      repo: "thing",
+      ref: "main",
+      host: "git.example.test",
+      archiveUrl: "https://codeload.github.com/acme/thing/zip/main",
+      fetchImpl: respondWith(gitHubSourceArchive({ kind, licensed: false })),
+    };
+    const refusal = { reason: "missing", message: expect.stringContaining("package.json names no license") };
+    const stageSnapshot = vi.fn(async () => "never.tgz");
+    await expect(previewSuppliedRepositoryArchive(target)).rejects.toMatchObject(refusal);
+    await expect(prepareSuppliedRepositoryArchiveSnapshot({
+      ...target,
+      resolveValidator: async () => null,
+      stageSnapshot,
+    })).rejects.toMatchObject(refusal);
+    expect(stageSnapshot).not.toHaveBeenCalled();
+  });
+
   it("hands the downloaded ZIP to the file road's own intake and records github provenance", async () => {
     const archive = gitHubSourceArchive();
     const stageSnapshot = vi.fn(async (digest: string) => `${digest}.tgz`);
@@ -660,6 +702,7 @@ describe("the anonymous download is PINNED, BOUNDED and single-hosted", () => {
         content: JSON.stringify({
           name: "@acme/thing-skill",
           version: "1.0.0",
+          license: "MIT",
           cinatra: { kind: "skill" },
         }),
       },

@@ -11,7 +11,7 @@
 //     never evidence): the kind, the identity and the digest are resolved again —
 //     and since cinatra#3204's fix leg BOTH tabs re-read through the same reader,
 //     because the repository tab downloads the public archive the link names and
-//     hands those bytes to the file road's own intake;
+//     hands those bytes to the file road's own intake for the license check;
 //   - the chosen scope is VALIDATED and AUTHORIZED server-side through the same
 //     `assertCanInstallAtTarget` the store road uses — a target the actor lacks
 //     authority for is refused even when the client sends it;
@@ -1159,7 +1159,7 @@ function decodeBase64(text: string): Uint8Array {
   return new Uint8Array(Buffer.from(text, "base64"));
 }
 
-/** Read a supplied archive server-side and report what it is. Writes nothing. */
+/** Read a supplied archive server-side and check its license without staging a snapshot. */
 export async function previewSuppliedArchiveAction(
   zipBase64: string,
 ): Promise<SuppliedPreviewResult> {
