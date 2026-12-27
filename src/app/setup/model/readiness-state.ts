@@ -10,7 +10,7 @@ import "server-only";
 import {
   readConnectorConfigFromDatabase,
 } from "@/lib/database";
-import { buildKnownWizardEligibleProviders } from "@cinatra-ai/sdk-extensions/llm-provider-contract";
+import { wizardOfferedLlmProviders } from "@/lib/offered-llm-providers";
 import type { LlmProvider } from "@cinatra-ai/agents/llm-provider-policy";
 import type { SetupConnectionSaveResult } from "@/lib/setup-provider-connection-writer";
 
@@ -72,19 +72,13 @@ export type SetupReadinessFailureRecord = {
   at: string;
 };
 
-/**
- * The stored pick, filtered through the CURRENT wizard-eligible set: a pick
- * that is no longer eligible (the connector was removed, or its declaration
- * changed) reads as "no pick" rather than rendering a form for a provider the
- * wizard may not offer.
- */
+/** Ignore a stored pick once the wizard stops offering it. */
 export function readSetupProviderSelection(): LlmProvider | null {
   const stored = readConnectorConfigFromDatabase<string | null>(
     SETUP_PROVIDER_SELECTION_CONFIG_KEY,
     null,
   );
-  const eligible = buildKnownWizardEligibleProviders() as readonly string[];
-  return stored && eligible.includes(stored) ? (stored as LlmProvider) : null;
+  return wizardOfferedLlmProviders().find((provider) => provider === stored) ?? null;
 }
 
 export function readSetupReadinessFailure(): SetupReadinessFailureRecord | null {

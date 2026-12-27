@@ -29,9 +29,8 @@ vi.mock("next/navigation", () => ({
 vi.mock("@/lib/auth-session", () => ({
   requireAdminSession: async () => ({ user: { id: "user-1", role: "admin" } }),
 }));
-vi.mock("@cinatra-ai/sdk-extensions/llm-provider-contract", () => ({
-  buildKnownWizardEligibleProviders: () => ["openai", "anthropic"],
-}));
+import * as offered from "@/lib/offered-llm-providers";
+vi.spyOn(offered, "wizardOfferedLlmProviders").mockReturnValue(["openai", "anthropic"]);
 
 // Mutable per-test state for the seams the assertions vary.
 const surfaceState = {

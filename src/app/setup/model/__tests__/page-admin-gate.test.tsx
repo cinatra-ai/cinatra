@@ -24,9 +24,8 @@ vi.mock("next/navigation", () => ({
   },
   useRouter: () => ({ refresh: () => {} }),
 }));
-vi.mock("@cinatra-ai/sdk-extensions/llm-provider-contract", () => ({
-  buildKnownWizardEligibleProviders: () => ["openai", "anthropic"],
-}));
+import * as offered from "@/lib/offered-llm-providers";
+vi.spyOn(offered, "wizardOfferedLlmProviders").mockReturnValue(["openai", "anthropic"]);
 
 // The session under test. `requireAdminSession` reproduces the real
 // comma-separated role split and the `/not-authorized` redirect from

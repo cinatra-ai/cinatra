@@ -56,7 +56,7 @@
 //   family.llm-provider-adapter     expected failure, cinatra#5116 (the admin grant)
 //   llm-provider.offered            the made-up connector declares a made-up LLM provider in its
 //                                   `cinatra.llmProvider` block; the lists the setup screens offer
-//                                   (`buildKnownWizardEligibleProviders`, /setup/model;
+//                                   (`wizardOfferedLlmProviders`, /setup/model;
 //                                   `buildKnownDefaultCapableProviders`, /configuration/llm) hold it.
 //                                   Expected failure, cinatra#5115 (the closed provider list)
 //   llm-provider.default-choice     the default-provider sink's check (`isGlobalDefaultLlmProviderEligible`,
@@ -328,7 +328,6 @@ import {
   LLM_PROVIDERS,
   LLM_PROVIDER_ABI_VERSION,
   buildKnownDefaultCapableProviders,
-  buildKnownWizardEligibleProviders,
 } from "@cinatra-ai/sdk-extensions/llm-provider-contract";
 import {
   buildClientBundleSignaturePayload,
@@ -442,9 +441,8 @@ const EXPECTED_FAILURE_REASONS: Readonly<Record<string, RegExp>> = {
   // The ctx.capabilities port throws its own guard message: the made-up package
   // is not a first-party host-build extension (src/lib/extension-host-context.ts).
   "family.llm-provider-adapter": /not a first-party host-build extension\) may not register the host-internal system capability/,
-  // The two setup lists answer from a closed list of three provider ids
-  // (packages/sdk-extensions/src/llm-provider-contract.ts `LLM_PROVIDERS` and
-  // `BUILD_KNOWN_LLM_PROVIDER_FLAGS`); neither list holds the made-up id.
+  // The wizard checks declarations for known ids. The picker uses the SDK flags.
+  // Both exclude the made-up id.
   "llm-provider.offered": /^the setup wizard offers "vellith-provider": no; the default picker offers it: no \(wanted: /,
   // The sink's check reads the same closed list (src/lib/database.ts
   // `isGlobalDefaultLlmProviderEligible`); it answers false for the made-up id.
@@ -1267,6 +1265,7 @@ import {
   resolveCapabilityProviders,
 } from "@/lib/extension-capabilities-registry";
 import { buildToolboxProviderTools } from "@/lib/llm-toolbox-providers";
+import { wizardOfferedLlmProviders } from "@/lib/offered-llm-providers";
 import { getLlmProviderSurface, getLlmProviderAdapterSurface } from "@/lib/llm-provider-surfaces";
 // The root suite points the bare `@cinatra-ai/llm` barrel at one leaf, so the
 // registry is read by its path (the function every runtime caller mints an
@@ -3290,14 +3289,11 @@ const POINTS: Record<string, () => Promise<void>> = {
   },
   // The made-up LLM provider (cinatra#5358). The connector declares it in its
   // `cinatra.llmProvider` block with both setup flags on.
-  // (1) It is offered: the setup wizard (/setup/model page.tsx and its action's
-  // schema) offers `buildKnownWizardEligibleProviders()`; the default picker of
-  // /configuration/llm (apis-page.tsx) and the admin route's schema offer
-  // `buildKnownDefaultCapableProviders()`. Both lists must hold the made-up id.
+  // (1) Both the declaration-based wizard and the SDK default picker should offer it.
   "llm-provider.offered": async () => {
     const yesNo = (list: readonly string[]) => (list.includes(PROVIDER_ID) ? "yes" : "no");
     expectObserved(
-      `the setup wizard offers "${PROVIDER_ID}": ${yesNo(buildKnownWizardEligibleProviders())}; ` +
+      `the setup wizard offers "${PROVIDER_ID}": ${yesNo(wizardOfferedLlmProviders())}; ` +
         `the default picker offers it: ${yesNo(buildKnownDefaultCapableProviders())}`,
       `the setup wizard offers "${PROVIDER_ID}": yes; the default picker offers it: yes`,
     );

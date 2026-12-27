@@ -25,8 +25,6 @@
 // the provider lock, plus a fresh matching keyed credential fingerprint, plus
 // the provider-specific readiness inputs re-read live.
 //
-// Gemini is deliberately NOT offered here (`wizardEligible: false`): it is a
-// perfectly valid global default, but admin-configured after setup.
 //   5. cinatra#2502 item E — ONE PRIMARY ACTION. The separate Save/Change
 //      button is retired: the key field and the Anthropic consent live inside
 //      the Continue form, and one submit saves → consents → commits (design
@@ -40,7 +38,7 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 
-import { buildKnownWizardEligibleProviders } from "@cinatra-ai/sdk-extensions/llm-provider-contract";
+import { wizardOfferedLlmProviders } from "@/lib/offered-llm-providers";
 // The step is ADMINISTRATOR-ONLY. Every mutating action on this step
 // already calls `requireAdminSession()`; the page carries the same gate so
 // provider-readiness state is never derived for, or rendered to, a member.
@@ -126,7 +124,8 @@ export default async function SetupAiPage({ searchParams }: SetupAiPageProps) {
     Promise.resolve({} as Record<string, string | string[] | undefined>));
   const stay = pickSearchParam(resolvedSearchParams.stay) === "1";
 
-  const eligible = buildKnownWizardEligibleProviders();
+  // Build declarations keep inactive connectors visible as disabled cards.
+  const eligible = wizardOfferedLlmProviders();
   // S3 (cinatra#2388): the machine's state drives this page. This read also
   // performs the lazy receipt→commitment migration on configured instances.
   const aiState = await deriveSetupAiStepState();

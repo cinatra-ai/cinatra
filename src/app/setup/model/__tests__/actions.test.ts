@@ -152,9 +152,8 @@ vi.mock("@/lib/admin/default-llm-provider-mutation", () => ({
   updateDefaultLlmProvider: vi.fn(async () => undefined),
 }));
 
-vi.mock("@cinatra-ai/sdk-extensions/llm-provider-contract", () => ({
-  buildKnownWizardEligibleProviders: () => ["openai", "anthropic"],
-}));
+import * as offered from "@/lib/offered-llm-providers";
+vi.spyOn(offered, "wizardOfferedLlmProviders").mockReturnValue(["openai", "anthropic"]);
 
 import {
   enableAnthropicNativeSkillDeliveryAction,

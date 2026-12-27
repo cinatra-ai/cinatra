@@ -26,7 +26,7 @@ import { z } from "zod";
 
 import { getActorContext, requireAdminSession } from "@/lib/auth-session";
 import { updateDefaultLlmProvider } from "@/lib/admin/default-llm-provider-mutation";
-import { buildKnownWizardEligibleProviders } from "@cinatra-ai/sdk-extensions/llm-provider-contract";
+import { wizardOfferedLlmProviders } from "@/lib/offered-llm-providers";
 import type { LlmProvider } from "@cinatra-ai/agents/llm-provider-policy";
 import { writeConnectorConfigToDatabase } from "@/lib/database";
 import { grantSetupConsentWithWorkspaceOptInInDatabase } from "@/lib/anthropic-setup-consent-store";
@@ -101,9 +101,9 @@ function errorClass(err: unknown): string {
 }
 
 function providerSchema() {
-  // Built per call rather than at module scope so the eligible set is read from
-  // the live declaration projection at request time.
-  return z.enum(buildKnownWizardEligibleProviders() as [string, ...string[]]);
+  // Recheck the declarations on each submission.
+  const offered = wizardOfferedLlmProviders();
+  return offered.length ? z.enum(offered) : z.never();
 }
 
 export async function selectSetupProviderAction(formData: FormData) {
@@ -360,7 +360,7 @@ export async function continueSetupModelStepAction(
       sanitizedMessage: "Choose one of the offered AI providers, then press Continue.",
     };
   }
-  const provider = parsed.data as LlmProvider;
+  const provider = parsed.data;
   const actorUserId = session.user?.id ?? null;
 
   // --- The claim fence, PRE-FLIGHT ----------------------------------------
