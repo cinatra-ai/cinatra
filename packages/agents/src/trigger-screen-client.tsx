@@ -57,12 +57,11 @@ import {
   WEEKDAY_LABELS,
   type RecurringConfig,
   type RecurringFrequency,
+  withFormWeekday,
 } from "./trigger-recurrence";
 
 function formCron(selection: RecurringConfig): string {
-  return buildCron(selection.frequency === "weekly" && !selection.weekdays.length
-    ? { ...selection, weekdays: [1] }
-    : selection);
+  return buildCron(withFormWeekday(selection));
 }
 
 /**

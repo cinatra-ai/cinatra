@@ -162,6 +162,11 @@ export function scheduleRefusal(schedule: ArmedScheduleSelection): string | null
   return schedule.kind === "immediate" ? null : "The schedule has no valid kind.";
 }
 
+/** What the form and the card send for a weekly choice without a day: Monday. The server never fills it in. */
+export function withFormWeekday(c: RecurringConfig): RecurringConfig {
+  return c.frequency === "weekly" && !c.weekdays.length ? { ...c, weekdays: [1] } : c;
+}
+
 /** Selections → the 5-field cron expression the trigger row stores. */
 export function buildCron(c: RecurringConfig): string {
   const m = c.minute;

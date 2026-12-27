@@ -6,6 +6,7 @@ import {
   recurringRefusal,
   type RecurringConfig,
 } from "../trigger-recurrence";
+import { submitScheduleDecision } from "../schedule-proposal-card";
 import {
   armRunScheduleForActor,
   setRunTriggerForActor,
@@ -101,6 +102,19 @@ describe.each(roads)("%s 7453", (road) => {
       Propose: () => proposeTriggerSchedule(proposal),
     }[road];
     expectRefused(await submit(), error);
+  });
+});
+
+describe("the weekday of the card 7453", () => {
+  it.each(["save", "adjust", "confirm"] as const)("%s without a pressed day sends Monday 7453", async (op) => {
+    const send = vi.fn(async (_url: string, _init: RequestInit) => Response.json({ outcome: { kind: "saved" } }));
+    vi.stubGlobal("fetch", send);
+    await submitScheduleDecision({
+      ref: "ref", op, auth: null,
+      schedule: { kind: "recurring", timezone: "UTC", selection: { ...DEFAULT_RECURRING_CONFIG, weekdays: [] } },
+    });
+    vi.unstubAllGlobals();
+    expect(JSON.parse(String(send.mock.calls[0][1].body)).schedule.selection.weekdays).toEqual([1]);
   });
 });
 

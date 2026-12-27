@@ -219,6 +219,7 @@ import {
   WEEKDAY_LABELS,
   applyArmedScheduleFill,
   scheduleRefusal,
+  withFormWeekday,
   type RecurringConfig,
   // The SERVER'S OWN sentences for a schedule that can no longer be changed
   // (cinatra#2934), from the leaf both sides already share — so this card draws
@@ -366,6 +367,9 @@ export async function submitScheduleDecision(input: {
    *  same-origin with the ambient cookie, exactly as it always has. */
   auth: LifecycleCardAuth | null;
 }): Promise<ScheduleDecisionOutcome> {
+  const schedule = input.schedule?.kind === "recurring"
+    ? { ...input.schedule, selection: withFormWeekday(input.schedule.selection) }
+    : input.schedule;
   try {
     const response = await fetch(LIFECYCLE_VIEW_DECIDE_PATH, {
       method: "POST",
@@ -378,12 +382,12 @@ export async function submitScheduleDecision(input: {
         kind: "trigger_schedule_proposal",
         ref: input.ref,
         op: input.op,
-        ...(input.schedule ? { schedule: input.schedule } : {}),
+        ...(schedule ? { schedule } : {}),
       }),
     });
     // The request schema can reject a field before the service answers.
-    if (response.status === 400 && input.schedule) {
-      const message = scheduleRefusal(input.schedule);
+    if (response.status === 400 && schedule) {
+      const message = scheduleRefusal(schedule);
       if (message) return { kind: "error", message };
     }
     if (!response.ok) return TRANSPORT_REFUSAL;
