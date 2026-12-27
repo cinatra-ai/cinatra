@@ -200,6 +200,7 @@ https://api.example.com`, true],
   it.each([
     [" /items", true],
     ["http://localhost.", true],
+    ["http://app.localhost.", true],
     ["http://192.168.1.1.", true],
     ["https://api.example.com", false],
   ])("accepts %j (complete %s)", (text, complete) => {
@@ -546,89 +547,38 @@ describe(SHELL_RULE, () => {
   const host = "api.example.com";
   const scan = (source, options) => check(coreTree({ code: { [file]: source }, ...options }));
 
+  const name = "https://api.example.com";
   it.each([
-    ["curl -fsS https://api.example.com/v1/items", 'curl -fsS "http://127.0.0.1:${PORT}/health"'],
-    ["wget 'https://api.example.com'", "wget '$URL'"],
-    ['curl "https://api.example.com"', 'curl "$URL"'],
-    ['X=$(wget https://api.example.com)', 'X=$(wget "$1")'],
-    ["X=`curl https://api.example.com`", "X=`curl $1`"],
-    ["echo a#b; curl https://api.example.com", "echo a#b; curl $1"],
-    ['URL=\\\n"https://api.example.com"\ncurl "$1"', 'URL=\\\n"$2"\ncurl "$1"'],
-    ['X="$(curl -s "https://api.example.com")"', 'X="$(curl -s http://localhost:8080)"'],
-    ['until curl -sf https://api.example.com; do :; done', 'echo "curl https://api.example.com"'],
-    ["curl -s \\\n  https://api.example.com", "curl -s \\\n  http://localhost"],
-    ['curl "https://api.example.com/${ID}"', 'curl "https://api.example.com${SUFFIX}"'],
-    ['curl "${URL:-https://api.example.com}"', 'curl "${URL:-http://localhost:8080}"'],
-    ['URL="https://api.example.com"\ncurl "$1"', 'URL="https://api.example.com"'],
-    ['URL="https://api.example.com/$ID"\nwget "$1"', 'URL="https://api.example.com$ID"\nwget "$1"'],
-    ['URL="${ANY:-https://api.example.com/v${V}/a.zip}"\ncurl "$1"', 'URL="${ANY:-http://localhost:8080}"\ncurl "$1"'],
-    ['URL=${ANY:-https://api.example.com/${V}}\ncurl "$1"', 'URL=${ANY:-https://api.example.com${V}}\ncurl "$1"'],
-    ...["local", "export", "readonly", "declare"].flatMap(cmd =>
-      ["https://api.example.com", "${URL:-https://api.example.com}"].map(value => [
-        `${cmd} a="$1" url="${value}"\ncurl "$1"`, `${cmd} a="$1" url="$2"\ncurl "$1"`,
-      ])),
-  ])("refuses %s and accepts %s", (source, accepted) => {
+    [`curl ${name}`, "curl http://127.0.0.1& "],
+    [`git clone ${name}`, "git clone http://host.docker.internal:3000"],
+    [`echo "${name}"`, "echo http://stub.invalid/"],
+    [`URL=${name}`, "URL=http://localhost:3000"],
+    ["${URL:-https://api.example.com}", "${URL:-http://127.0.0.1}"],
+    [`cat <<EOF\n${name}\nEOF`, `# ${name}`],
+    [`echo ok # ${name}`, ` \t# ${name}`],
+    ["https://x:${TOKEN}@api.example.com/a", "https://api.v1.${DOMAIN}", [name + "/a"]],
+    ["https://api.example.com${SUFFIX}", "http://192.168.${N}"],
+    [`http://localhost:3000,${name}`, "https://api.v1.`domain`"],
+    [`${name} HTTP://api.example.com/b`, "http://[::1]", [name, "HTTP://api.example.com/b"]],
+    [`printf "${name}%s" "$1"`, 'printf "https://api.v1.%s" "$1"'],
+    [`http://localhost:3000/?next=${name}`, "http://localhost:3000/?next=/a"],
+  ])("refuses %s and accepts %s", (source, accepted, names = [name]) => {
     const r = scan(source);
     expect(failText(r)).toContain(failed(SHELL_RULE));
-    const name = source.match(/\b(url|URL)=/)?.[1] ?? host;
-    const line = source.slice(0, source.indexOf("https:")).split("\n").length;
-    expect(r.shellFindings).toEqual([{ file, name, host, line }]);
+    const line = source.includes("\n") ? 2 : 1;
+    expect(r.shellFindings).toEqual(names.map(name => ({ file, name, host, line })));
     expect(scan(accepted).ok).toBe(true);
   });
 
-  it.each(["if", "elif", "while", "until", "then", "do", "else", "!", "{", "(", "get() {", "function get {", "case $X in a)", ": ;", ": &&", ": ||", ": |", ": &", "A=1 B=2"])
-    ("reads a command after %s", prefix => {
-      expect(failText(scan(`${prefix} curl https://api.example.com`))).toContain(failed(SHELL_RULE));
-    });
-
-  it.each([
-    "# curl https://api.example.com",
-    'printf "%s" "curl https://api.example.com"',
-    'echo URL=https://api.example.com; curl "$1"',
-    'a=(curl https://api.example.com)',
-    "URL=https://api.example.com\ndocker exec box curl https://api.example.com",
-    "cat <<X\ncurl https://api.example.com\nX",
-    "cat <<-X\n\tcurl https://api.example.com\n\tX",
-    "cat <<'X'\ncurl https://api.example.com\nX",
-    'cat <<"X"\ncurl https://api.example.com\nX',
-    ...["-H", "--header", "-d", "--data", "--data-raw", "--data-binary", "--data-urlencode", "--json",
-      "-e", "--referer", "-A", "--user-agent", "-x", "--proxy", "-F", "--form", "-b", "--cookie", "-u", "--user", "-sSH"]
-      .map(flag => `curl ${flag} https://api.example.com "$1"`),
-    ...["--header", "--referer", "--user-agent", "-U", "--post-data", "--body-data", "-e", "--execute"]
-      .map(flag => `wget ${flag} https://api.example.com "$1"`),
-  ])("ignores %s", source => {
-    const r = scan(source);
-    expect(r.ok, failText(r)).toBe(true);
-    expect(r.counts.shellFindings).toBe(0);
+  const entry = { file, name, issue: "cinatra#1" };
+  it("counts both lines under one recorded key", () => {
+    const r = scan(`${name}\n${name}`, { recordedShell: [entry] });
+    expect(r.ok).toBe(true);
+    expect(r.shellFindings).toEqual([1, 2].map(line => ({ file, name, host, line })));
   });
 
-  it.each(["-d", "-x"])("wget %s leaves the address in place", flag => {
-    expect(failText(scan(`wget ${flag} https://api.example.com`))).toContain(failed(SHELL_RULE));
-  });
-
-  it.each([
-    "echo a#b", "echo $#", "echo ${#X}", "echo ${X##*/}", "echo $((1 << 2))", "(( a = 1 << 2 ))",
-    "case $X in https://api.example.com/*) : ;; esac", "# don't", 'echo "a\\"b"', "echo `echo x`",
-    'echo "${A:-${B}}"', "echo $'a\\'b'", 'echo "$(echo "$X")"', 'cat <<<"$X"',
-    "cat <<X\n'\nX", "echo $(case $X in a) echo x ;; esac)",
-    "X=$(cat <<'END'\n) '\nEND\n)", 'read a < <(echo "$X")',
-    'a=(one two); a+=("$X")', "a=(\n  one # don't\n  'two'\n)", 'echo "${A:-don\'t}"', "[[ $X =~ ^(a|b)$ ]]", 'echo "$(((1 + ${N:-0}) / 2))"',
-  ])("still reads the next command after %s", before => {
-    const r = scan(before + "\ncurl https://api.example.com");
-    expect(r.shellFindings).toEqual([{ file, name: host, host, line: before.split("\n").length + 1 }]);
-    expect(failText(r)).toContain(failed(SHELL_RULE));
-  });
-
-  it.each(["echo 'x", 'echo "x', "echo `x", "echo $(x", "echo ${X", "echo $((1", "cat <<X\nbody"])
-    ("reports the opening line of %s", source => {
-      const r = scan("echo ok\n" + source + "\n");
-      expect(r.ok).toBe(false);
-      expect(failText(r)).toContain(file + ":2: unclosed");
-    });
-
-  const entry = { file, name: host, issue: "cinatra#1" };
   it("accepts a live tooling allowance and rejects a stale one", () => {
-    const tooling = [{ file, name: host, reason: "Read example data" }];
+    const tooling = [{ file, name, reason: "Read example data" }];
     expect(scan("curl https://api.example.com", { tooling }).ok).toBe(true);
     expect(failText(scan("", { tooling }))).toContain("project-tooling-calls");
   });
@@ -746,11 +696,12 @@ describe("the real tree", () => {
       expect(r.counts.pathFindings).toBe(0);
       expect(r.counts.scriptRecordedEntries).toBeLessThanOrEqual(r.counts.scriptFindings);
       const file = "scripts/wordpress-entrypoint.sh";
-      expect(r.counts).toMatchObject({ shellFindings: 3, shellRecordedEntries: 3 });
+      expect(r.counts).toMatchObject({ shellFindings: 4, shellRecordedEntries: 4 });
       expect(r.shellFindings).toEqual([
-        { file, name: "MCP_ADAPTER_URL", host: "github.com", line: 44 },
-        { file, name: "EAFM_URL", host: "downloads.wordpress.org", line: 49 },
-        { file, name: "WP_CLI_URL", host: "github.com", line: 53 },
+        { file: "scripts/ci/works-after/graphiti.sh", name: "https://api.openai.com/", host: "api.openai.com", line: 374 },
+        { file, name: "https://github.com/WordPress/mcp-adapter/releases/download/v", host: "github.com", line: 44 },
+        { file, name: "https://downloads.wordpress.org/plugin/enable-abilities-for-mcp.", host: "downloads.wordpress.org", line: 49 },
+        { file, name: "https://github.com/wp-cli/wp-cli/releases/download/v", host: "github.com", line: 53 },
       ]);
       expect(r.counts.installScriptsRecorded).toBe(r.counts.installScriptsRead);
       expect(r.counts.hostFilesRead).toBeGreaterThan(0);

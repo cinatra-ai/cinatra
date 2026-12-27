@@ -16,9 +16,10 @@
     }
   ],
   "fixed-outside-host-in-shell-script": [
-    { "file": "scripts/wordpress-entrypoint.sh", "name": "MCP_ADAPTER_URL", "issue": "cinatra#5374" },
-    { "file": "scripts/wordpress-entrypoint.sh", "name": "EAFM_URL", "issue": "cinatra#5374" },
-    { "file": "scripts/wordpress-entrypoint.sh", "name": "WP_CLI_URL", "issue": "cinatra#5374" }
+    { "file": "scripts/ci/works-after/graphiti.sh", "name": "https://api.openai.com/", "issue": "cinatra#5114" },
+    { "file": "scripts/wordpress-entrypoint.sh", "name": "https://github.com/WordPress/mcp-adapter/releases/download/v", "issue": "cinatra#5374" },
+    { "file": "scripts/wordpress-entrypoint.sh", "name": "https://downloads.wordpress.org/plugin/enable-abilities-for-mcp.", "issue": "cinatra#5374" },
+    { "file": "scripts/wordpress-entrypoint.sh", "name": "https://github.com/wp-cli/wp-cli/releases/download/v", "issue": "cinatra#5374" }
   ],
   "fixed-outside-host-in-call-stage": 3,
   "fixed-outside-host-in-call": [

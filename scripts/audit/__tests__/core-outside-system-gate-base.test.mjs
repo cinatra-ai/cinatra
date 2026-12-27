@@ -38,7 +38,7 @@ function treeFor(recorded, { hosts = true } = {}) {
     code[h.file] = (code[h.file] ?? "") + `const ${h.name} = "https://api.example.com";\nexport const call${h.name} = () => fetch(${h.name});\n`;
   }
   for (const h of recorded[SHELL_RULE] ?? []) {
-    code[h.file] = (code[h.file] ?? "") + `${h.name}=https://api.example.com\ncurl "$1"\n`;
+    code[h.file] = (code[h.file] ?? "") + `${h.name}\n`;
   }
   const rootDeps = {};
   for (const d of recorded.dependencies) {
@@ -99,7 +99,7 @@ describe("recordedGrowth: the host rule", () => {
 describe("the recorded list against the base", () => {
   it.each([SCRIPT_RULE, SHELL_RULE])("rejects growth of %s after its introduction", rule => {
     const file = rule === SHELL_RULE ? "scripts/get.sh" : "scripts/get.mjs";
-    const head = treeFor({ ...BASE, [rule]: [host("BASE", file)] });
+    const head = treeFor({ ...BASE, [rule]: [host(rule === SHELL_RULE ? "https://api.example.com" : "BASE", file)] });
     const grown = run(treeFor(BASE), head);
     expect(grown.ok).toBe(false);
     expect(grown.lines.join("\n")).toContain(rule + " ");

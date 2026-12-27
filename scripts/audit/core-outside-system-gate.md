@@ -9,7 +9,7 @@ Six rules apply.
   into a network call.
 - The address rule (`connected-address-path`) keeps connected systems' paths in their connectors.
 - The script rule checks direct `fetch` calls for fixed outside URLs (`fixed-outside-host-in-script`).
-- The shell rule checks download commands and assignments (`fixed-outside-host-in-shell-script`).
+- The shell rule checks fixed outside addresses in `.sh` files under `scripts/` (`fixed-outside-host-in-shell-script`).
 - Core install scripts match reviewed text (`install-script-text`).
 
 ## The dependency rule
@@ -55,7 +55,8 @@ outside URL. The check names no host and holds no list of vendors or words. A UR
 outside when `new URL(text)` without a base parses it with protocol `http:` or
 `https:` and the resulting hostname, after removal of one final dot,
 
-- contains a dot, and
+- contains a dot,
+- has none of the reserved suffixes `.localhost`, `.invalid` or `.internal`, and
 - is not loopback (`localhost`, `127.0.0.0/8`, `[::1]`, `0.0.0.0`) and not a literal private
   IPv4 address (`10/8`, `172.16/12`, `192.168/16`, `169.254/16`).
 
@@ -285,39 +286,19 @@ Everything outside the listed forms is a next stage for the script rule.
 
 ## Shell scripts
 
-`fixed-outside-host-in-shell-script` reads `.sh` files under `scripts/`, with the
-same file list, folder exclusions and test names as the script rule.
-The reader splits a file into commands and words. It runs nothing and follows no name.
-`outsideHostOf` judges the address, as in the other rules.
+The rule reads every line of the `.sh` files under `scripts/` except a line that starts with `#` after its indentation.
+Every `http://` or `https://` address there whose host is written out and is an outside system is a finding, whatever command or text it stands in.
 
-| Position | Refused |
-|---|---|
-| A. A word of a `curl` or `wget` command, bare or quoted | `curl https://api.example.com` |
-| A in a command substitution, also inside double quotes | `X="$(curl "https://api.example.com")"` |
-| A after a control word, a separator, a group or an assignment | `until A=1 curl https://api.example.com; do :; done` |
-| A over a line that ends with a backslash | the next line starts with `https://api.example.com` |
-| A default written in the command | `curl "${URL:-https://api.example.com}"` |
-| B. The whole value of an assignment, in a file with such a command | `URL=https://api.example.com` |
-| C. An assignment whose whole value is a default, in such a file | `URL="${ANY:-https://api.example.com/v${V}/a.zip}"` |
-| B and C with `local`, `export`, `readonly` or `declare` | `local a="$1" url=https://api.example.com` |
-| In A, B and C, an address with a substitution after its host | `https://api.example.com/${ID}` |
+The file list is that of the script rule. The key is the file and the address as written, without a user part and up to the first variable.
 
-B and C are findings whether or not the file loads the address.
-A file that ends inside an open quote, substitution or here-document fails the
-check. The message names the file and the opening line.
+| File | Address | Issue |
+| --- | --- | --- |
+| `scripts/wordpress-entrypoint.sh` | `https://github.com/WordPress/mcp-adapter/releases/download/v` | cinatra#5374 |
+| `scripts/wordpress-entrypoint.sh` | `https://downloads.wordpress.org/plugin/enable-abilities-for-mcp.` | cinatra#5374 |
+| `scripts/wordpress-entrypoint.sh` | `https://github.com/wp-cli/wp-cli/releases/download/v` | cinatra#5374 |
+| `scripts/ci/works-after/graphiti.sh` | `https://api.openai.com/` | cinatra#5114 |
 
-The key is the file and host for A, or the file and assigned name for B and C.
-The shell record holds `MCP_ADAPTER_URL`, `EAFM_URL` and `WP_CLI_URL` in
-`scripts/wordpress-entrypoint.sh` (cinatra#5374).
-
-### Next stage
-
-- `curl` and `wget` started by another command, in `bash -c` text, in a
-  here-document or in an array.
-- Addresses joined from parts, in the other default forms, passed to a function
-  or given as `--url=`.
-- Other download tools, for example `git clone` and package managers.
-- Shell scripts outside `scripts/`.
+Next stage: shell files outside `scripts/`, and addresses in another form than `http://` or `https://`.
 
 ## Install scripts (`install-script-text`)
 

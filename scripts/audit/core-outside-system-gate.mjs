@@ -15,9 +15,8 @@
 // are recorded once, each with its manifest and the issue that removes it, and that
 // record only shrinks.
 //
-// THE HOST RULE. A network call in core takes no fixed outside URL. The check names no
-// host: an absolute http(s) URL whose host has a dot and is neither loopback nor a
-// literal private IPv4 address is outside. The product's own service endpoints (the
+// THE HOST RULE. A network call in core takes no fixed outside URL.
+// outsideHostOf defines outside hosts. The product's own service endpoints (the
 // instance's marketplace and registry) are exempt BY FILE: a URL held by a const declared
 // in a file of the allow list's `first-party-endpoint-files` is not a finding.
 //
@@ -66,8 +65,8 @@
 // or one uniquely declared plain const with such an initializer. The key is
 // file and name in project-tooling-calls or the recorded script list.
 //
-// SHELL RULE (`fixed-outside-host-in-shell-script`). Read direct curl and wget
-// commands in scripts/**/*.sh and address assignments in the same files.
+// SHELL RULE (`fixed-outside-host-in-shell-script`). Read fixed outside HTTP(S)
+// addresses in scripts/**/*.sh except on comment lines.
 // Both script rules share project-tooling-calls and record { file, name, issue }.
 //
 // INSTALL RULE (`install-script-text`). Compare selected manifest scripts with
@@ -116,7 +115,6 @@ import tsDefault from "typescript";
 import { appDirWalk, appEntryReading } from "./lib/app-entry-file.mjs";
 import { coreRoutes, readPaths } from "./lib/connected-address-paths.mjs";
 import { compareFloorWithBase, readFileAtBase } from "./lib/floor-base-guard.mjs";
-import { shellCommands } from "./lib/shell-downloads.mjs";
 
 const ts = tsDefault;
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -778,6 +776,7 @@ function isPrivateOrLoopbackIpv4(host) {
 /**
  * The outside host a resolved URL text names, or null. An absolute http(s) URL
  * whose host has a dot and is neither loopback nor a private IPv4 address.
+ * Names ending in .localhost, .invalid or .internal are reserved.
  * A complete string can end at the host. A template head must end the host
  * with a slash, backslash, question mark, hash, or port colon before substitution.
  */
@@ -796,7 +795,7 @@ export function outsideHostOf(text, hostComplete = true) {
     return null;
   }
   if (!host.includes(".")) return null;
-  if (host === "localhost" || isPrivateOrLoopbackIpv4(host)) return null;
+  if (/\.(localhost|invalid|internal)$/.test(host) || isPrivateOrLoopbackIpv4(host)) return null;
   return host;
 }
 
@@ -934,52 +933,22 @@ function scanScripts(repoRoot, files) {
   return { findings, filesRead };
 }
 
-const valueOptions = {
-  curl: /^(-[a-zA-Z0-9]*[HdeAxFbu]|--(header|data|data-raw|data-binary|data-urlencode|json|referer|user-agent|proxy|form|cookie|user))$/,
-  wget: /^(-[a-zA-Z0-9]*[Ue]|--(header|referer|user-agent|post-data|body-data|execute))$/,
-};
-
 function scanShell(repoRoot, files) {
-  const findings = [], errors = [];
+  const findings = [];
+  const address = /(https?:\/\/)(?:[^\s"'`/,?#@]*@)?((?:(?!https?:\/\/)[a-z0-9._~:/?#@+=-])+)/gi;
   for (const file of files) {
-    const assignments = [];
-    let downloads = false;
-    function inspect(word, name) {
-      const { head, complete, line } = word.fallback ?? word;
-      const host = outsideHostOf(head, complete);
-      if (host) findings.push({ file, name: name ?? host, host, line });
-    }
-    let commands;
-    try {
-      commands = shellCommands(readFileSync(join(repoRoot, file), "utf8"), file);
-    } catch (error) {
-      errors.push(error.message);
-      continue;
-    }
-    for (const words of commands) {
-      let i = 0;
-      while (words[i]?.complete && !words[i].name && /^(if|elif|while|until|then|do|else|!|\{|function)$/.test(words[i].head)) {
-        i += words[i].head === "function" ? 2 : 1;
-      }
-      while (words[i]?.name) assignments.push(words[i++]);
-      const command = words[i++];
-      if (!command?.complete) continue;
-      const tool = command.head;
-      if (["local", "export", "readonly", "declare"].includes(tool)) {
-        assignments.push(...words.slice(i).filter(w => w.name));
-      }
-      if (!Object.hasOwn(valueOptions, tool)) continue;
-      downloads = true;
-      for (; i < words.length; i++) {
-        const word = words[i];
-        if (word.name) continue;
-        if (word.complete && valueOptions[tool].test(word.head)) i++;
-        else inspect(word);
+    const lines = readFileSync(join(repoRoot, file), "utf8").split("\n");
+    for (const [i, line] of lines.entries()) {
+      if (/^[ \t]*#/.test(line)) continue;
+      for (const match of line.matchAll(address)) {
+        const name = match[1] + match[2];
+        const next = line[match.index + match[0].length];
+        const host = outsideHostOf(name, !(name.endsWith(".") && /[$`%]/.test(next ?? "")));
+        if (host) findings.push({ file, name, host, line: i + 1 });
       }
     }
-    if (downloads) for (const word of assignments) inspect(word, word.name);
   }
-  return { findings, filesRead: files.length, errors };
+  return { findings, filesRead: files.length };
 }
 
 function scriptScans(repoRoot) {
@@ -1128,11 +1097,10 @@ export function runCheck({ repoRoot = REPO_ROOT, env = process.env } = {}) {
   const c = verdict.counts;
   const summaries = [];
   for (const rule of SCRIPT_RULES) {
-    const { findings, filesRead, errors = [] } = scans[rule];
-    fail(`${rule}: cannot read script`, errors, "!");
+    const { findings, filesRead } = scans[rule];
     const result = judgeScripts(findings, recorded[rule], tooling);
     for (const f of findings) unused.delete(scriptKey(f));
-    fail(`${rule}: a script takes a fixed outside URL (take the address from the caller)`, result.added, "+");
+    fail(`${rule}: a script contains a fixed outside URL (take the address from the caller)`, result.added, "+");
     fail(`${rule}: a recorded finding is gone (remove its entry from ${RECORDED_REL})`, result.gone, "-");
     const prefix = rule === SCRIPT_RULE ? "script" : "shell";
     c[prefix + "FilesRead"] = filesRead;
@@ -1186,10 +1154,6 @@ function main() {
     const tooling = new Set(allow[TOOLING].map(scriptKey));
     const scans = scriptScans(REPO_ROOT);
     for (const rule of SCRIPT_RULES) {
-      for (const error of scans[rule].errors ?? []) {
-        console.error(`${TAG} FAIL — ${rule}: ${error}`);
-        process.exitCode = 1;
-      }
       for (const f of scans[rule].findings) {
         console.log(`${rule} ${scriptLine(f)}${tooling.has(scriptKey(f)) ? " (allowed)" : ""}`);
       }
