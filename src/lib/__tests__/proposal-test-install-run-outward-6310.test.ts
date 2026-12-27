@@ -50,12 +50,10 @@ describe("the allow-list of a run of a private test install (cinatra#6310)", () 
     vi.restoreAllMocks();
   });
 
-  // Core's own host tools that write, start or drive another run, a trigger, a project or a chat.
+  // Core's own host tools that write, start or drive another run, a trigger or a chat.
   const hostTools = [
     "trigger_config_set",
     "agent_run_trigger_set",
-    "project_dispatch_worker",
-    "project_instantiate",
     "agent_run",
     "agent_named_start",
     "assistant_send",
