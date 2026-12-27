@@ -64,6 +64,7 @@ function decision(overrides: Record<string, unknown> = {}) {
     gateTaskId: "task-1",
     a2aContextId: "ctx-1",
     status: "parked",
+    declaredRows: [{ label: "What", input: "what" }],
     surfacedValues: { what: "the post" },
     decidedBy: null,
     decidedAt: null,

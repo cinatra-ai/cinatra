@@ -214,15 +214,15 @@ describe.skipIf(!HAS_DB)("a running agent uses its release up with the authority
     }
   }, 15000);
 
-  it("checks listed revisions on a call without an item when no rows were recorded", async () => {
+  it("refuses a call without an item when no rows were recorded, even for a current revision", async () => {
     const replaced = await seedRun(ORG, "legacy");
     await replace(replaced);
     expect((await use("the call of a model step", replaced)).answer).toBe("action_bound_item_not_drawn");
     expect(await uses(replaced)).toBe(0);
 
     const current = await seedRun(ORG, "legacy");
-    expect((await use("the call of a model step", current)).answer).toBe("used");
-    expect(await uses(current)).toBe(1);
+    expect((await use("the call of a model step", current)).answer).toBe("action_bound_item_not_drawn");
+    expect(await uses(current)).toBe(0);
   });
 
   it("reports the original item and use time after replacement", async () => {

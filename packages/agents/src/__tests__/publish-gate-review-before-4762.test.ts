@@ -193,7 +193,7 @@ beforeEach(() => {
   hasPendingProducedReview.mockResolvedValue(false);
   storeMock.readAgentTemplateById.mockResolvedValue(template);
   storeMock.transitionRunStatus.mockResolvedValue(undefined);
-  decisions.insertParkedDecision.mockResolvedValue({ inserted: true, current: true, decision: { id: "dec-1", runId: "run-4762", nodeId: "publish", status: "parked" } });
+  decisions.insertParkedDecision.mockResolvedValue({ inserted: true, current: true, decision: { id: "dec-1", runId: "run-4762", nodeId: "publish", declaredRows: [{ label: "Title", input: "title" }], status: "parked" } });
   decisions.readDispatchedPublishRows.mockResolvedValue([{ label: "Title", input: "title" }]);
 });
 
@@ -327,7 +327,7 @@ describe("a publish card opens only after an approved review earlier in the same
         throw Object.assign(new Error("the attempt that reached this stop has ended"), { code: "stale-attempt" });
       }
       parkedRows.push({ runGeneration: 1 });
-      return { inserted: true, current: true, decision: { id: `dec-${parkedRows.length}`, runId: "run-4762", nodeId: "publish", status: "parked" } };
+      return { inserted: true, current: true, decision: { id: `dec-${parkedRows.length}`, runId: "run-4762", nodeId: "publish", declaredRows: [{ label: "Title", input: "title" }], status: "parked" } };
     }) as never);
     // Attempt A (generation 0) answers late: with no review of B, or with A's own approved review, it writes nothing:
     // no move of the run and no decision row.
@@ -542,7 +542,7 @@ describe("a publish card opens only after an approved review earlier in the same
     listReviews.mockResolvedValue([approved(5, "user-reviewer")]);
     await reachPublishGate();
     expect(transitions()).toEqual([{ from: "running", to: "pending_approval", error: undefined }]);
-    const parked = { id: "dec-1", runId: "run-4762", nodeId: "publish", status: "parked" };
+    const parked = { id: "dec-1", runId: "run-4762", nodeId: "publish", declaredRows: [{ label: "Title", input: "title" }], status: "parked" };
     expect(decisions.insertParkedDecision).toHaveBeenCalledTimes(1);
     // The run waits at the gate; its owner is user-a, the review was approved by user-reviewer, user-decider answers.
     storeMock.readAgentRunById.mockResolvedValue(makeRun({ status: "pending_approval" }));

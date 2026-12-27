@@ -63,6 +63,7 @@ const ACTOR_CTX = {
 };
 const OWN_RUN = { id: RUN_ID, templateId: "tmpl-blog", runBy: "user-widget", orgId: "org-widget", authPolicy: null, status: "pending_approval" };
 const PARKED = { id: "d1", runId: RUN_ID, nodeId: "post", gateTaskId: "task-1", status: "parked", surfacedValues: {},
+  declaredRows: [],
   decidedBy: null, decisionNote: null };
 
 function request(body: unknown, headers?: Record<string, string>): Request {

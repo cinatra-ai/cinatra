@@ -20,7 +20,6 @@ import {
   listParkedOfEndedRuns,
   listSettledWithWaitingRun,
   lockDecisionArtifacts,
-  publishCardRowsOf,
   publishDecisionItemsShown,
   readDecisionForRunNode,
   readDispatchedPublishRows,
@@ -44,7 +43,6 @@ import { resolveWayflowUrl } from "./wayflow-url";
 import type { SendFence } from "./run-status";
 import { isSendFenceLost } from "./run-send-fence";
 import { claimPause, keepSenderAlive, releasePauseClaim, settlePauseSend } from "./run-pause-claim";
-import { declaredPublishRowsFor } from "./publish-decision-card";
 import {
   CARD_NOT_ANSWERED,
   cardItemsAdmittedByEarlierReviews,
@@ -330,17 +328,21 @@ export async function holdRunAtPublishGate(args: {
   // of this attempt still parked (a gate redelivered after its row parked, before this rule): no parked row outlives
   // the attempt the move ends.
   const endAttempt = { ...attempt, endParkedDecisions: true as const };
+  // The rows of the dispatched plan are the card's only rows: without them no decision is written.
+  const declaredRows = await readDispatchedPublishRows(run.id, nodeId).catch(() => null);
+  if (declaredRows === null) {
+    await moveRun(run.id, fromStatus, "failed", { error: PUBLISH_DECISION_UNRECORDED_TEXT, completedAt: new Date(), ...endAttempt }, authority);
+    return true;
+  }
   let reviewed: boolean;
   try {
-    // cinatra#5649: a run with no review of its own may pass on the items of the card it is about to open (the rows of
-    // its dispatched plan, else the template's, and the values this stop surfaced, as the decision will record them).
+    // cinatra#5649: a run with no review of its own may pass on the items of the card it is about to open.
     reviewed = await reviewFenceHolds({
       runId: run.id, orgId: run.orgId, generation: attempt.attemptGeneration,
       items: {
         releaser: CARD_NOT_ANSWERED,
         card: async () => ({
-          declared: (await readDispatchedPublishRows(run.id, nodeId)) ??
-            declaredPublishRowsFor((await readAgentTemplateById(run.templateId))?.publishRows, nodeId),
+          declared: declaredRows,
           surfacedValues: surfacedValuesOf(task),
         }),
       },
@@ -387,7 +389,7 @@ export async function holdRunAtPublishGate(args: {
       gateTaskId: task.id,
       a2aContextId: contextId ?? null,
       surfacedValues,
-      declaredRows: await readDispatchedPublishRows(run.id, nodeId).catch(() => null),
+      declaredRows,
       // cinatra#4762: the row is written only while the run is still at this attempt, in the insert's own transaction.
       attemptGeneration: attempt.attemptGeneration,
       ...(sendFence ? { sendFence } : {}),
@@ -718,8 +720,9 @@ async function approveWith(enforce: DecisionAccess, input: DecideInput): Promise
       // it (CURRENT_ATTEMPT): it is approved under the run's own generation, never read as attempt 0.
       const answer = await withRunRowLock(run.id, async (tx, locked) => {
         if (locked?.resetGeneration !== generation || (target.runGeneration ?? generation) !== generation) return null;
-        const declared = publishCardRowsOf(target, template.publishRows);
-        await lockDecisionArtifacts(tx, { declaredRows: declared, surfacedValues: target.surfacedValues });
+        const declared = target.declaredRows;
+        if (!Array.isArray(declared)) return ITEMS_NOT_SHOWN;
+        await lockDecisionArtifacts(tx, target);
         // cinatra#5649: which rule of the fence holds for the card this Allow answers, with the person who answers it;
         // a decision released before keeps the basis it recorded.
         const basis = await reviewFenceBasis({
@@ -731,13 +734,11 @@ async function approveWith(enforce: DecisionAccess, input: DecideInput): Promise
         });
         if (basis === null) return null;
         if (!answerOn) {
-          const current = await decisionRevisionsCurrent(run.orgId, { ...target, declaredRows: [...declared] }, tx);
+          const current = await decisionRevisionsCurrent(run.orgId, target, tx);
           if (!current) return ITEMS_NOT_SHOWN;
           return { outcome: "won" as const };
         }
-        // cinatra#5203: no release of items the card could not show. The card's rows (the ones the decision kept at its
-        // park, else the template's current rows, as the card reads them) are asked the island's own answer, in this
-        // transaction; one artifacts row whose items are not shown refuses the Allow. The decision stays parked.
+        // Check the recorded rows with the same rules as the island.
         const items = await publishDecisionItemsShown({
           run: { id: run.id, orgId: run.orgId },
           decision: target,
@@ -1163,6 +1164,8 @@ export async function publishCallAllowed(
         const current = await readDecisionForRunNode(run.id, step, tx);
         if (!current || current.id !== row.id || current.status !== "released") return false;
         if (current.runGeneration != null && current.runGeneration !== locked.resetGeneration) return false;
+        const declared = current.declaredRows;
+        if (!Array.isArray(declared)) return false;
         if (!(await reviewFenceHolds({
           runId: run.id, orgId: locked.orgId, generation: current.runGeneration ?? locked.resetGeneration, executor: tx,
           // cinatra#5649: the released card this call is made under, the person who released it, and the basis its
@@ -1170,7 +1173,7 @@ export async function publishCallAllowed(
           releaseBasis: current.releaseBasis ?? null,
           items: {
             releaser: current.decidedBy,
-            card: async () => ({ declared: publishCardRowsOf(current, template?.publishRows), surfacedValues: current.surfacedValues }),
+            card: async () => ({ declared, surfacedValues: current.surfacedValues }),
           },
         }))) return false;
         return claimPublishCall(current.id, tx);

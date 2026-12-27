@@ -19,7 +19,6 @@ import { normalizeReviewTargets, type ArtifactReviewTarget } from "@/lib/artifac
 
 import { db } from "./db";
 import {
-  declaredPublishRowsFor,
   isPublishRowDeclaration,
   isPublishRowInput,
   publishDecisionCardRows,
@@ -28,7 +27,6 @@ import {
   PUBLISH_ROW_INPUT_MAX,
   publishRowKind,
   type PublishRowDeclaration,
-  type PublishRowsMap,
 } from "./publish-decision-card";
 import { agentRunOutwardActionPolicies, agentRunPublishDecisions, agentRuns } from "./schema";
 import type { SendFence } from "./run-status";
@@ -75,7 +73,7 @@ export interface PublishDecisionRow {
   a2aContextId: string | null;
   status: PublishDecisionStatus;
   surfacedValues: Record<string, unknown>;
-  /** The rows the template declared for this node at the park; null = not recorded (an older row). */
+  /** Rows recorded from the dispatched plan, or null if absent. */
   declaredRows: PublishDeclaredRow[] | null;
   /** The run's reset generation at the park; -1 = an ended attempt; null = a row older than the column (read as 0). */
   runGeneration: number | null;
@@ -860,22 +858,18 @@ type DecisionArtifacts = {
 
 function decisionTargets({ declaredRows, surfacedValues }: DecisionArtifacts) {
   const targets: ArtifactReviewTarget[] = [];
+  if (!Array.isArray(declaredRows)) return { targets, valid: false };
   let valid = true;
   function collect(raw: unknown) {
     if (Array.isArray(raw) && raw.length === 0) return;
     const parsed = normalizeReviewTargets(raw);
     if (parsed.ok) targets.push(...parsed.targets);
-    else if (declaredRows !== null) valid = false;
+    else valid = false;
   }
-  if (declaredRows === null) {
-    // Older decisions identify target lists only by their values.
-    Object.values(surfacedValues).forEach(collect);
-  } else {
-    publishDecisionCardRows(declaredRows, surfacedValues, (_row, raw) => {
-      collect(raw);
-      return null;
-    });
-  }
+  publishDecisionCardRows(declaredRows, surfacedValues, (_row, raw) => {
+    collect(raw);
+    return null;
+  });
   return { targets, valid };
 }
 
@@ -943,15 +937,6 @@ export async function readRevisionsMadeByRun(input: {
 // reader-bound checks (the run access door, the reader's organization, each target's own read access) stay with their
 // callers: the release action has proven its decider before it asks.
 // ---------------------------------------------------------------------------
-
-/** The rows the publish card draws for a decision: the rows it kept at its park, or, for a decision older than that
- *  record (declaredRows null), the template's current rows for the decision's node, as the card reads them. */
-export function publishCardRowsOf(
-  decision: { declaredRows: readonly PublishRowDeclaration[] | null; nodeId: string },
-  templateRows: PublishRowsMap | null | undefined,
-): readonly PublishRowDeclaration[] {
-  return decision.declaredRows ?? declaredPublishRowsFor(templateRows, decision.nodeId);
-}
 
 /** Why the card draws no items for an artifacts row. */
 export type PublishRowNotShownReason =
