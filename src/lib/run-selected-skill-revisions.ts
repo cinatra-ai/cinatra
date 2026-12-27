@@ -169,8 +169,10 @@ function lockRunForSkillChoice(runs: string, runId: string, preStart: readonly s
 }
 
 /**
- * A scope limits which unchecked skills are dropped. Kept skills take
- * the revision, source and time of the latest confirmation.
+ * A scope limits which skills are replaced; a selection outside it throws.
+ * Without a scope the whole choice is replaced. Kept skills take the
+ * revision, source and time of the latest confirmation.
+ * Return false if the locked run is missing or no longer accepts changes.
  */
 export function replaceRunSelectedSkillRevisionsBeforeStart(input: {
   runId: string;
@@ -181,6 +183,10 @@ export function replaceRunSelectedSkillRevisionsBeforeStart(input: {
     selectionSource: SelectionSource | string;
   }>;
 }): boolean {
+  const scope = input.scopeSkillIds && new Set(input.scopeSkillIds);
+  if (scope && input.selections.some((s) => !scope.has(s.skillId))) {
+    throw new Error("Selection contains a skill outside the offer");
+  }
   const connectionString = getPostgresConnectionString();
   const schema = postgresSchema.replaceAll('"', '""');
   const table = `"${schema}"."run_selected_skill_revisions"`;

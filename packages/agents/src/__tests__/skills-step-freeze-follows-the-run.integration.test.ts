@@ -460,6 +460,22 @@ describe.skipIf(!HAS_DB)("cinatra#3062 fix leg 3 — the freeze follows the run,
     }, 120_000);
   }
 
+  async function storedSelections(runId: string) {
+    const client = new Client({ connectionString: DB_URL });
+    await client.connect();
+    try {
+      const { rows } = await client.query(
+        `SELECT *, selected_at::text AS stamp
+         FROM "${q(TEST_SCHEMA)}".run_selected_skill_revisions
+         WHERE run_id = $1 ORDER BY skill_id`,
+        [runId],
+      );
+      return rows;
+    } finally {
+      await client.end();
+    }
+  }
+
   it("updates a retained skill only before start and leaves other offers alone", async () => {
     const runId = await insertRun("pending_approval", null);
     const replace = (skillRevisionId: string, selectionSource: string) =>
@@ -476,7 +492,11 @@ describe.skipIf(!HAS_DB)("cinatra#3062 fix leg 3 — the freeze follows the run,
     });
     const [outside] = selectionStore.readRunSelectedSkillRevisions(runId);
     expect(replace("skill-kept@1", "recommended_confirmed")).toBe(true);
+    const first = await storedSelections(runId);
+    await new Promise((resolve) => setTimeout(resolve, 20));
     expect(replace("skill-kept@2", "user_adjusted")).toBe(true);
+    const second = await storedSelections(runId);
+    expect(second[1].selected_at.getTime()).toBeGreaterThan(first[1].selected_at.getTime());
     const confirmed = selectionStore.readRunSelectedSkillRevisions(runId);
     expect(confirmed).toEqual([
       outside,
@@ -487,6 +507,63 @@ describe.skipIf(!HAS_DB)("cinatra#3062 fix leg 3 — the freeze follows the run,
     await stampTheStart(runId);
     expect(replace("skill-kept@3", "recommended_confirmed")).toBe(false);
     expect(selectionStore.readRunSelectedSkillRevisions(runId)).toEqual(confirmed);
+    expect(await storedSelections(runId)).toEqual(second);
+  }, 120_000);
+
+  it("rejects the whole confirmation if one skill is outside the offer", async () => {
+    const runId = await insertRun("pending_approval", null);
+    selectionStore.writeRunSelectedSkillRevisions({
+      runId,
+      selections: [{ skillId: "outside", skillRevisionId: "outside@1", selectionSource: "user_forced" }],
+    });
+    const before = await storedSelections(runId);
+    expect(before).toHaveLength(1);
+    expect(() => selectionStore.replaceRunSelectedSkillRevisionsBeforeStart({
+      runId,
+      scopeSkillIds: ["skill-kept"],
+      selections: [
+        { skillId: "skill-kept", skillRevisionId: "skill-kept@1", selectionSource: "user_adjusted" },
+        { skillId: "outside", skillRevisionId: "outside@2", selectionSource: "user_adjusted" },
+      ],
+    })).toThrow(/outside the offer/);
+    expect(await storedSelections(runId)).toEqual(before);
+  }, 120_000);
+
+  it("refuses a confirmation when dispatch already holds the run lock", async () => {
+    const runId = await insertRun("pending_approval", null);
+    const tag = randomUUID();
+    const dispatch = new Client({ connectionString: DB_URL, application_name: tag });
+    const watch = new Client({ connectionString: DB_URL });
+    try {
+      await dispatch.connect();
+      await watch.connect();
+      await dispatch.query("BEGIN");
+      await dispatch.query(
+        `UPDATE "${q(TEST_SCHEMA)}".agent_runs SET status = 'running', started_at = now() WHERE id = $1`,
+        [runId],
+      );
+      // Postgres must commit while the sync call blocks Node.
+      const commit = dispatch.query("SELECT pg_sleep(1); COMMIT");
+      try {
+        await vi.waitFor(async () => {
+          const { rowCount } = await watch.query(
+            `SELECT 1 FROM pg_stat_activity WHERE application_name = $1 AND wait_event = 'PgSleep'`,
+            [tag],
+          );
+          expect(rowCount).toBe(1);
+        });
+        expect(selectionStore.replaceRunSelectedSkillRevisionsBeforeStart({
+          runId,
+          scopeSkillIds: ["skill-kept"],
+          selections: [{ skillId: "skill-kept", skillRevisionId: "skill-kept@1", selectionSource: "user_adjusted" }],
+        })).toBe(false);
+      } finally {
+        await commit;
+      }
+      expect(await storedSelections(runId)).toEqual([]);
+    } finally {
+      await Promise.all([dispatch.end(), watch.end()]);
+    }
   }, 120_000);
 
   it("THE CHANGE THE DRAWING PROMISES ACTUALLY LANDS — the store's own guard reads the stamp too", async () => {

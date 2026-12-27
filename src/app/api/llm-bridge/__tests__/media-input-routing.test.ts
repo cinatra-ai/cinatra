@@ -1652,18 +1652,6 @@ describe("/api/llm-bridge media-input branch: the skills a person set", () => {
     });
   });
 
-  // red-first-pin: an explicit skill path keeps the short dispatch id on both roads
-  it("an explicit skill path keeps the short dispatch id on both roads", async () => {
-    const body = { agent_id: "run-agent", skill_source_path: SKILL_FIXTURE_PATH };
-    const req = makeReq({ user: "write", ...body });
-    req.headers.set("x-cinatra-run-token", "raw-run-token");
-    expect((await POST(req)).status).toBe(200);
-    expect(skillReads.assigned.mock.calls.at(-1)?.[0]).toBe("run-agent");
-    skillReads.assigned.mockClear();
-    expect((await post(ROADS[0]!.url, body)).status).toBe(200);
-    expect(skillReads.assigned.mock.calls.at(-1)?.[0]).toBe("run-agent");
-  });
-
   it("media without agent_id keeps the run's chosen revision", async () => {
     skillReads.assigned.mockImplementation(async (id) => id === "@example/run-agent" ? [CHOSEN] : []);
     skillReads.chosen.mockReturnValue([

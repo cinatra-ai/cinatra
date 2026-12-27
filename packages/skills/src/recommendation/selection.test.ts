@@ -288,6 +288,7 @@ describe("deriveSelectionFromOfferedSet (cinatra#2906)", () => {
   });
 });
 
+// red-first-expect: Cannot read properties of undefined (reading 'length')
 describe("resolveRunSkillDelivery (AC-2)", () => {
   it("a non-empty selected set WINS over the computed assignment (dedup, first-seen order)", () => {
     const out = resolveRunSkillDelivery({

@@ -643,11 +643,10 @@ async function resolveBridgeSkillContent(
     (body.agent_id.includes("..") ||
       body.agent_id.includes("/") ||
       body.agent_id.includes("\\"));
-  // cinatra#5563: the verified run's full agent package name, when known.
-  const agentPackageName =
-    !body.skill_source_path && body.agent_id && !agentIdLooksLikePath
-      ? await readRunAgentPackageName(run, body.agent_id)
-      : undefined;
+  // An explicit path chooses the text. Assignments still use the run's package.
+  const agentPackageName = body.agent_id
+    ? await readRunAgentPackageName(run, body.agent_id)
+    : undefined;
   let candidateSkillPath = body.skill_source_path
     ? body.skill_source_path
     : body.agent_id && !agentIdLooksLikePath
@@ -945,7 +944,6 @@ export function buildAgentRunInjectionPorts(
 export function bridgeAssignments(
   run: Awaited<ReturnType<typeof readAgentRunById>>,
   dispatchAgentId: string | undefined,
-  skillSourcePath?: string,
 ): AgentRunInjectionPortsInput["resolveAssignedSkillIds"] {
   let permitted: readonly string[] | undefined;
   return async (_actorUserId, scope) => {
@@ -954,7 +952,7 @@ export function bridgeAssignments(
     if (scope === "run") {
       const template = run?.templateId ? await readAgentTemplateById(run.templateId) : null;
       agentId = template?.packageName;
-    } else if (!skillSourcePath && !dispatchAgentId?.includes("..")) {
+    } else {
       agentId = (await readRunAgentPackageName(run, dispatchAgentId)) ?? dispatchAgentId;
     }
     // Both ports derive the owner from this same vetted run. No owner resolves actor-less.
@@ -1595,7 +1593,7 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
   // before any provider is reached. The run is the one the token proved, else the
   // one the context-id header names; the step is the verified step above, or none.
   const publishRun = runFromToken ?? runFromContextId;
-  const assignments = bridgeAssignments(runFromToken, body.agent_id, body.skill_source_path);
+  const assignments = bridgeAssignments(runFromToken, body.agent_id);
   let claimedDecisionId: string | undefined;
   if (publishRun && !(await publishCallAllowed(publishRun, verifiedStepId, (release, claim) => {
     holdRelease(release);
@@ -2035,12 +2033,10 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
     (body.agent_id.includes("..") ||
       body.agent_id.includes("/") ||
       body.agent_id.includes("\\"));
-  // cinatra#5563: the verified run's full agent package name, when known — the
-  // step skill is then found by that identity, not by the bare slug alone.
-  const agentPackageName =
-    !body.skill_source_path && body.agent_id && !agentIdLooksLikePath
-      ? await readRunAgentPackageName(runFromToken, body.agent_id)
-      : undefined;
+  // An explicit path chooses the text. Assignments still use the run's package.
+  const agentPackageName = body.agent_id
+    ? await readRunAgentPackageName(runFromToken, body.agent_id)
+    : undefined;
   let candidateSkillPath = body.skill_source_path
     ? body.skill_source_path
     : body.agent_id && !agentIdLooksLikePath
