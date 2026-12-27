@@ -164,7 +164,7 @@ export function ComponentSurfaceConformanceFixtures() {
       </div>
 
       <div data-surface-id="badge">
-        <Badge>Beta</Badge>
+        <Badge variant="secondary">Beta</Badge>
       </div>
 
       <div data-surface-id="tabs">

@@ -20,7 +20,7 @@ import { scanOasForArtifactParityFindings } from "../validate-oas-runtime-invari
 
 const IMAGE = "@cinatra-ai/blog-image-artifact";
 const IMAGE_TYPE = "@cinatra-ai/blog-image-artifact:blog-image";
-const OTHER = "@cinatra-ai/blog-post-artifact";
+const OTHER = "@example/field-note-artifact";
 
 const NODE_ID = "file_picture";
 

@@ -124,11 +124,11 @@ vi.mock("@cinatra-ai/registries", () => ({
     manifest: await registryRead(packageName),
   }),
   extractAgentPackage: async () => ({
-    packageName: "@cinatra-ai/blog-draft-writer-agent",
+    packageName: "@example/draft-writer-agent",
     packageVersion: "1.0.0",
     tempDir: EXTRACT_DIR,
     manifest: {
-      name: "@cinatra-ai/blog-draft-writer-agent",
+      name: "@example/draft-writer-agent",
       version: "1.0.0",
       cinatra: {
         packageType: "agent-package",
@@ -196,7 +196,7 @@ vi.mock("../oas-compiler", () => ({
       inputSchema: { type: "object", properties: {} },
       outputSchema: null,
       prompt: null,
-      packageName: "@cinatra-ai/blog-draft-writer-agent",
+      packageName: "@example/draft-writer-agent",
       packageVersion: "1.0.0",
       agentDependencies: {},
       type: "orchestrator",
@@ -234,7 +234,7 @@ vi.mock("../wayflow-reload-client", () => ({ triggerWayflowReload: async () => (
 import { installAgentFromPackage } from "../install-from-package";
 
 const install = (extra?: Record<string, unknown>) =>
-  installAgentFromPackage({ packageName: "@cinatra-ai/blog-draft-writer-agent", orgId: "org-1", ...extra });
+  installAgentFromPackage({ packageName: "@example/draft-writer-agent", orgId: "org-1", ...extra });
 
 beforeEach(async () => {
   EXTRACT_DIR = await mkdtemp(join(tmpdir(), "cinatra-typed-claim-extract-"));
@@ -334,7 +334,7 @@ describe("installAgentFromPackage — cinatra#1788 typed-production preflight", 
 });
 
 
-const ROOT_PACKAGE = "@cinatra-ai/blog-draft-writer-agent";
+const ROOT_PACKAGE = "@example/draft-writer-agent";
 const ROOT_DIGEST = "a".repeat(64);
 const ART_DIGEST = "b".repeat(64);
 const suppliedClaimContext = {
