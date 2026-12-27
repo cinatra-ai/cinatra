@@ -2536,26 +2536,18 @@ export async function readSkillPackageAccessPolicy(
   return pkg?.accessPolicy ?? null;
 }
 
-export async function writeSkillPackageAccessPolicy(
-  packageId: string,
-  policy: SkillPackageAuthPolicy | null,
-): Promise<{ ok: boolean }> {
+export async function writeSkillPackageAccessPolicy(packageId: string, policy: SkillPackageAuthPolicy | null) {
+  return patchSkillPackage(packageId, { accessPolicy: policy });
+}
+
+async function patchSkillPackage(packageId: string, patch: Partial<PersistedSkillPackage>): Promise<{ ok: boolean }> {
   const catalog = await readSkillsCatalog();
-  const idx = catalog.skillPackages.findIndex(
-    (p) => p.packageId === packageId || p.id === packageId,
-  );
+  const idx = catalog.skillPackages.findIndex((p) => p.packageId === packageId || p.id === packageId);
   if (idx < 0) return { ok: false };
-  const updated: PersistedSkillPackage = {
-    ...catalog.skillPackages[idx]!,
-    accessPolicy: policy,
-  };
-  const next = [...catalog.skillPackages];
-  next[idx] = updated;
+  const skillPackages = [...catalog.skillPackages];
+  skillPackages[idx] = { ...skillPackages[idx]!, ...patch };
   await assertExtensionLifecycleLockHeld();
-  replaceSkillCatalogInDatabase({
-    skillPackages: next,
-    skills: catalog.skills,
-  });
+  replaceSkillCatalogInDatabase({ skillPackages, skills: catalog.skills });
   return { ok: true };
 }
 
@@ -2567,27 +2559,8 @@ export async function readSkillPackageInstalledBy(
   return pkg?.installedByUserId ?? null;
 }
 
-export async function setSkillPackageInstalledBy(
-  packageId: string,
-  userId: string | null,
-): Promise<{ ok: boolean }> {
-  const catalog = await readSkillsCatalog();
-  const idx = catalog.skillPackages.findIndex(
-    (p) => p.packageId === packageId || p.id === packageId,
-  );
-  if (idx < 0) return { ok: false };
-  const updated: PersistedSkillPackage = {
-    ...catalog.skillPackages[idx]!,
-    installedByUserId: userId,
-  };
-  const next = [...catalog.skillPackages];
-  next[idx] = updated;
-  await assertExtensionLifecycleLockHeld();
-  replaceSkillCatalogInDatabase({
-    skillPackages: next,
-    skills: catalog.skills,
-  });
-  return { ok: true };
+export async function setSkillPackageInstalledBy(packageId: string, userId: string | null) {
+  return patchSkillPackage(packageId, { installedByUserId: userId });
 }
 
 // ---------------------------------------------------------------------------

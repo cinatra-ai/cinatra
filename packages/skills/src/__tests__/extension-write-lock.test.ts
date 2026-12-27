@@ -2,7 +2,6 @@ import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { tmpdir } from "node:os";
 import { expect, it, vi } from "vitest";
-import * as guard from "@cinatra-ai/agents/extension-lifecycle-database-lock";
 import { cloneConfiguredGitHubSkillRepository, installSkillPackageFromGitHub } from "../github";
 import {
   deleteAgentSkillsForSlugs, setSkillPackageInstalledBy, syncInstalledSkillsToDatabase, uninstallSkillPackage,
@@ -68,6 +67,9 @@ it.each([
   ["delete", "catalog", 1], ["delete", "skill directory", 2], ["delete", "empty parent", 3],
   ["agent", "replace catalog", 1], ["agent", "mkdir", 2], ["agent", "write SKILL.md", 3],
 ] as const)("%s stops before %s", async (source, _write, boundary) => {
+  const lockModule = "@cinatra-ai/agents/extension-lifecycle-database-lock";
+  const guard = await import(lockModule).catch(() => undefined);
+  expect(guard).toBeDefined();
   state.root = await mkdtemp(path.join(tmpdir(), "skill-lock-"));
   state.replace.mockClear();
   state.enqueue.mockClear();

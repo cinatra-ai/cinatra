@@ -140,7 +140,9 @@ describe("cinatra#6254 — a declared run column is bound to the run's own row",
 });
 
 it("stops before each role, table, run key and privilege statement on lock loss", async () => {
-  const guard = await import("@cinatra-ai/agents/extension-lifecycle-database-lock");
+  const lockModule = "@cinatra-ai/agents/extension-lifecycle-database-lock";
+  const guard = await import(lockModule).catch(() => undefined);
+  expect(guard).toBeDefined();
   const expected = await activate({ runColumn: "made_by" });
   for (let index = 0; index < expected.length; index++) {
     const issued: string[] = [];

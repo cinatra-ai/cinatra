@@ -1417,7 +1417,9 @@ describe("listAllApprovedWidgetStreamMetadataGrants (cross-org, slice 5)", () =>
 
 it.each(["request", "change", "restore insert", "restore update", "delete"])(
   "preserves widget grants on lock loss before %s", async (step) => {
-    const guard = await import("@cinatra-ai/agents/extension-lifecycle-database-lock");
+    const lockModule = "@cinatra-ai/agents/extension-lifecycle-database-lock";
+    const guard = await import(lockModule).catch(() => undefined);
+    expect(guard).toBeDefined();
     const db = fakeDb();
     const claim = makeClaim();
     if (step !== "request" && step !== "restore insert") await recordOk(db, claim);

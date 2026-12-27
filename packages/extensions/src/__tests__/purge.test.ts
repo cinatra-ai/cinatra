@@ -411,7 +411,9 @@ describe("purgeExtension saga — ordering + rollback + NO registry unpublish", 
   it.each([
     ["gap", 1], ["replacement", 0], ["removed template", 0],
   ] as const)("after a lost lock restores the dir only into a gap (%s)", async (state, restores) => {
-    const guard = await import("@cinatra-ai/agents/extension-lifecycle-database-lock");
+    const lockModule = "@cinatra-ai/agents/extension-lifecycle-database-lock";
+    const guard = await import(lockModule).catch(() => undefined);
+    expect(guard).toBeDefined();
     const packageName = "@cinatra-ai/foo-agent";
     let lost = false;
     const deps = makeDeps({
