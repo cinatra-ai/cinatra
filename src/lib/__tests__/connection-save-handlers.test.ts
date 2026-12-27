@@ -27,7 +27,7 @@ type Save = {
   result: NangoRouteResult;
   calls: Call[];
   row: Record<string, unknown>;
-  evictions: { capability: string; site: unknown }[];
+  evictions: { capability: string; method: string; site: unknown }[];
 };
 
 function checkClaims(calls: Call[], label: string) {
@@ -49,6 +49,8 @@ const pins: string[] = [...loadDevExtensionPins(root).keys()];
 const missing = pinnedExtensionsNotOnDisk(root, pins);
 const incomplete = !existsSync(join(root, "extensions")) || missing.length > 0;
 const connectionId = "saved-connection";
+// The site the save request names: what is stored and evicted is held against this, not against what was passed on.
+const SITE = "https://site.example";
 
 async function register() {
   const load = createRequire(import.meta.url);
@@ -127,7 +129,7 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("p
       }
       for (const name of Object.keys(host ?? {})) {
         if (/invalidate/i.test(name) && typeof host[name] === "function") {
-          vi.spyOn(host, name).mockImplementation((site) => { evictions.push({ capability, site }); });
+          vi.spyOn(host, name).mockImplementation((site) => { evictions.push({ capability, method: name, site }); });
         }
       }
     }
@@ -159,7 +161,7 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("p
           evictions = [];
           const request = new Request("https://app.example/api/nango/connections/save", {
             method: "POST",
-            body: JSON.stringify({ connectorKey: key, providerConfigKey, connectionId, scope, siteUrl: "https://site.example" }),
+            body: JSON.stringify({ connectorKey: key, providerConfigKey, connectionId, scope, siteUrl: SITE }),
           });
           result = await system.handleNangoConnectionSaveRequest(request, { userId: "probe" });
           if ((result.body as { success?: unknown }).success === true) break;
@@ -189,18 +191,19 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("p
     for (const { calls, label } of dispatched) checkClaims(calls, label);
   });
 
-  // red-first-pin: shared rows hold the connection and site
-  it("shared rows hold the connection and site", () => {
+  // red-first-pin: shared rows hold the connection and the request's site
+  it("shared rows hold the connection and the request's site", () => {
     for (const { shared, calls, row, label } of saves) {
       if (!shared || !calls.length) continue;
       const entries = Object.values(row).filter(Array.isArray).flat();
       const saved = entries.find((entry) => (entry.connectionId ?? entry.id) === connectionId);
       expect(saved, label).toBeDefined();
-      for (const { siteUrl } of calls) if (siteUrl) expect(saved.siteUrl, label).toBe(siteUrl);
+      const siteSave = saved.siteUrl !== undefined || calls.some((call) => call.siteUrl !== undefined);
+      if (siteSave) expect(saved.siteUrl, label).toBe(SITE);
     }
   });
 
-  it("only the owning service evicts the shared site", () => {
+  it("only the owning service evicts the request's site, by its site eviction", () => {
     let seen = 0;
     for (const { shared, calls, evictions, label } of saves) {
       if (!shared) continue;
@@ -209,8 +212,8 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("p
         seen += 1;
         const slug = /^@cinatra-ai\/(.+)-connector$/.exec(packageName)?.[1];
         expect(slug, packageName).toBeTruthy();
-        const services = evictions.filter(({ site }) => site === siteUrl).map(({ capability }) => capability);
-        expect([...new Set(services)], label).toEqual([`@cinatra-ai/host:${slug}`]);
+        const done = evictions.map(({ capability, method, site }) => `${capability}.${method}(${site})`);
+        expect([...new Set(done)], label).toEqual([`@cinatra-ai/host:${slug}.devInvalidateProbeCache(${SITE})`]);
       }
     }
     expect(seen).toBeGreaterThan(0);
