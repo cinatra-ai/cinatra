@@ -117,6 +117,7 @@ import {
   wrapPrimitiveSetupPayload,
   type GateValidityStore,
 } from "./hitl-gate-submit";
+import { readPassthroughStepRefusal } from "./run-status";
 import {
   applyJustSubmittedSuppression,
   mapInterruptToHitlContext,
@@ -3684,7 +3685,7 @@ export function AgenticRunPanel({
               break-all wrapping. Linkify provider URLs in the message so they are
               actionable, and link to the in-app key settings. (#498) */}
           <pre className="text-xs text-foreground whitespace-pre-wrap break-all">
-            {linkifyErrorText(error).map((seg, i) =>
+            {linkifyErrorText(readPassthroughStepRefusal(error)?.sentence ?? error).map((seg, i) =>
               seg.kind === "link" ? (
                 <Link
                   key={i}

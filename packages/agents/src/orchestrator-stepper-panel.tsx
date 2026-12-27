@@ -127,6 +127,8 @@ import { applyAttachmentEnvelope } from "./attachment-envelope-payload";
 // #817 context-selector envelope synthesis are shared with
 // agentic-run-panel so both surfaces submit byte-identical payloads.
 import {
+  CHOICE_STOP_RESUME_REFUSAL,
+  DECISION_STOP_RESUME_REFUSAL,
   createGateValidityStore,
   buildSchemaFieldGatePayload,
   carryGateAnswer,
@@ -150,6 +152,7 @@ import {
   type GateValidityStore,
   readSchemaFieldGate,
 } from "./hitl-gate-submit";
+import { readPassthroughStepRefusal } from "./run-status";
 // `resolveFieldLabel` joins it for cinatra#3532 fix leg 3: the answered step
 // reads back under the SAME label the field was asked under, and it comes from
 // the module this file already imports the placeholder token from — no new
@@ -1879,6 +1882,12 @@ function FailedCard({
 // CancelledCard — Stopped state (hard cancel, not user-paused)
 // ---------------------------------------------------------------------------
 
+function resumeErrorMessage(error: string): string {
+  return error === CHOICE_STOP_RESUME_REFUSAL || error === DECISION_STOP_RESUME_REFUSAL
+    ? error
+    : "Could not resume this run. Try again or start fresh.";
+}
+
 function CancelledCard({
   runId,
   agentId,
@@ -1908,7 +1917,7 @@ function CancelledCard({
               "This run can't be resumed. Start a fresh run instead.",
             );
           } else {
-            toast.error("Could not resume this run. Try again or start fresh.");
+            toast.error(resumeErrorMessage(r.error));
           }
         }
       } catch {
@@ -2600,7 +2609,8 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
     rowStatus,
   });
   const interruptContext = stream.interruptContext;
-  const runError = stream.error ?? _initialError;
+  const rawError = stream.error ?? _initialError;
+  const runError = (rawError && readPassthroughStepRefusal(rawError)?.sentence) ?? rawError;
 
   // Review consensus #3: belt-and-suspenders against stale SSE interrupt data.
   // When the run is stopped, suppress any lingering interruptContext so the
@@ -3025,7 +3035,7 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
           if (r.error === "no-context") {
             toast.error("This run can't be resumed — no checkpoint found.");
           } else {
-            toast.error("Could not resume this run. Try again or start fresh.");
+            toast.error(resumeErrorMessage(r.error));
           }
         } else {
           setIsPaused(false);
