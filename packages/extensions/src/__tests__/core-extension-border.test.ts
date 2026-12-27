@@ -383,11 +383,16 @@ describe("core/extension border — the repository itself", () => {
     const baseline = gate.readBaseline(BASELINE_PATH);
     const keys = [...baseline.keys].join("\n");
     expect(keys).toContain("src/lib/blog");
-    expect(keys).toContain("packages/agents/src/campaign-recipients-review-renderer.tsx");
   });
 
   it("records the drafts review screen no longer: the screen left core (cinatra#4852)", () => {
     const screen = "packages/agents/src/email-drafts-review-renderer.tsx";
+    expect(existsSync(path.join(REPO_ROOT, screen))).toBe(false);
+    expect([...gate.readBaseline(BASELINE_PATH).keys].join("\n")).not.toContain(screen);
+  });
+
+  it("records the recipients review screen no longer: the screen left core (cinatra#4852)", () => {
+    const screen = "packages/agents/src/campaign-recipients-review-renderer.tsx";
     expect(existsSync(path.join(REPO_ROOT, screen))).toBe(false);
     expect([...gate.readBaseline(BASELINE_PATH).keys].join("\n")).not.toContain(screen);
   });
@@ -1864,8 +1869,17 @@ describe("core/extension border — a step kind that one extension family uses",
     const found = r.findings.filter((f) => f.rule === RULE).map((f) => `${f.file}::${f.detail}`).sort();
     const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
     const recorded = doc.entries.filter((e: { rule: string }) => e.rule === RULE).map((e: { key: string }) => e.key).sort();
-    expect(recorded.length).toBeGreaterThan(0);
     expect(found).toEqual(recorded);
+    // The record can be empty. The rule still reads the product's own kind table:
+    // told that one made-up extension uses a kind of it, it reports that entry.
+    const probe = gate.scanRepository({
+      repoRoot: REPO_ROOT,
+      baselinePath: BASELINE_PATH,
+      singleFamilyKinds: new Map([["context-selector", ["@example-org/quill-agent"]]]),
+    });
+    expect(probe.findings.filter((f) => f.rule === RULE).map((f) => `${f.file}::${f.detail}`)).toEqual([
+      "packages/agents/src/register-default-renderers.ts::context-selector",
+    ]);
   });
 });
 
@@ -7783,6 +7797,34 @@ describe("core/extension border — reversed connector slugs and hand catalog re
     expect(readers("src/lib/f5.ts", `export const load = () => import(${C});\n`)).toEqual(one("src/lib/f5.ts"));
     expect(readers("src/lib/f6.ts", `export * from ${C};\n`)).toEqual(one("src/lib/f6.ts"));
     expect(readers("src/lib/f7.ts", `export * as catalog from ${C};\n`)).toEqual(one("src/lib/f7.ts"));
+  });
+
+  it.each([
+    ["package name", 'require("@cinatra-ai/connectors-catalog");', true],
+    ["template without substitutions", "require(`@cinatra-ai/connectors-catalog`);", true],
+    ["exported subpath", 'require("@cinatra-ai/connectors-catalog/descriptors.mjs");', true],
+    ["local function", 'function require(name: string) { return name; } require("@cinatra-ai/connectors-catalog");', true],
+    ["computed argument", 'const name = "@cinatra-ai/connectors-catalog"; require(name);', false],
+    ["renamed createRequire result", 'const load = createRequire(import.meta.url); load("@cinatra-ai/connectors-catalog");', false],
+    ["alias of require", 'const load = require; load("@cinatra-ai/connectors-catalog");', false],
+    ["module.require", 'module.require("@cinatra-ai/connectors-catalog");', false],
+    ["require.resolve", 'require.resolve("@cinatra-ai/connectors-catalog");', false],
+    ["another package", 'require("@cinatra-ai/extensions");', false],
+  ] as const)("catalog require calls — %s", (_label, text, flagged) => {
+    const file = "src/lib/reader.ts";
+    expect(readers(file, text)).toEqual(flagged ? [`${READER} ${file}:1 ${CATALOG_DETAIL}`] : []);
+  });
+
+  it("skips Playwright configuration but reads a product module named playwright.ts", () => {
+    const text = 'import "@cinatra-ai/connectors-catalog";\n';
+    expect(readers("packages/foo/playwright.config.ts", text)).toEqual([]);
+    expect(readers("packages/foo/src/playwright.ts", text)).toEqual([`${READER} packages/foo/src/playwright.ts:1 ${CATALOG_DETAIL}`]);
+  });
+
+  it("skips .mock. files but reads a product module named mock.ts", () => {
+    const text = 'require("@cinatra-ai/connectors-catalog");\n';
+    expect(readers("packages/foo/src/catalog.mock.ts", text)).toEqual([]);
+    expect(readers("packages/foo/src/mock.ts", text)).toEqual([`${READER} packages/foo/src/mock.ts:1 ${CATALOG_DETAIL}`]);
   });
 
   it("keys a file that imports the catalog root and a subpath by the file alone, in either import order", () => {
