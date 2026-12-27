@@ -598,9 +598,9 @@ describe.skipIf(!HAS_DB)("stopped question crossings", () => {
       stopping = stop();
       // Wait for PostgreSQL to observe the blocked writer, never for Stop itself.
       await vi.waitFor(async () => {
-        const waiting = await pool(`SELECT 1 FROM pg_locks
-          WHERE relation = '"${q(TEST_SCHEMA)}".agent_runs'::regclass
-            AND cardinality(pg_blocking_pids(pid)) > 0`);
+        // Stop may wait on the organization's write lock or on the row itself.
+        const waiting = await pool(`SELECT 1 FROM pg_stat_activity
+          WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0`);
         expect(waiting.rows.length).toBeGreaterThan(0);
       }, { timeout: 3000 });
       return recordEvent(id, event);
