@@ -184,7 +184,26 @@ function* packSources(root, name, sha) {
   }
 }
 
-function scan(root, wrappers) {
+/** The product files that import a file recorded as test-only, by that file. An import between two recorded files is left out. */
+function testOnlyImports(root, files, testOnly) {
+  const config = join(root, "tsconfig.json");
+  const options = existsSync(config)
+    ? ts.parseJsonConfigFileContent(ts.readConfigFile(config, ts.sys.readFile).config, ts.sys, root).options
+    : { moduleResolution: ts.ModuleResolutionKind.Bundler, module: ts.ModuleKind.ESNext, allowJs: true };
+  const cache = ts.createModuleResolutionCache(root, (name) => name, options);
+  const realRoot = ts.sys.realpath(root);
+  const importers = new Map([...testOnly.keys()].map((file) => [file, new Set()]));
+  for (const file of files) {
+    if (testOnly.has(file)) continue;
+    for (const { fileName } of ts.preProcessFile(read(root, file), true, true).importedFiles) {
+      const found = ts.resolveModuleName(fileName, join(root, file), options, ts.sys, cache).resolvedModule?.resolvedFileName;
+      if (found) importers.get(relative(realRoot, ts.sys.realpath(found)).split(sep).join("/"))?.add(file);
+    }
+  }
+  return importers;
+}
+
+function scan(root, { wrappers, testOnly }) {
   // Without the repository root the walk keeps core's generated folders: they are product code.
   const walked = PRODUCT_ROOTS.flatMap((dir) => walkProductFiles(join(root, dir))).map((path) => relative(root, path).split(sep).join("/"));
   const files = [...new Set([...walked, ...routeEntryFiles(root)])].filter(coreProduct);
@@ -196,7 +215,14 @@ function scan(root, wrappers) {
   const collect = (file, text) => {
     for (const id of lookups(parse(file, text), constants, names, wrappers, called)) used.add(id);
   };
-  for (const file of files) if (!file.startsWith(SDK)) collect(file, read(root, file));
+  for (const file of files) if (!file.startsWith(SDK) && !testOnly.has(file)) collect(file, read(root, file));
+  const problems = [];
+  for (const [file, importers] of testOnlyImports(root, files, testOnly)) {
+    const allowed = testOnly.get(file);
+    if (!files.includes(file)) problems.push(`Remove ${file} from testOnly in ${LIST} (no such product file)`);
+    for (const importer of importers) if (!allowed.has(importer)) problems.push(`${file} is recorded as test-only and ${importer} imports it`);
+    for (const importer of allowed) if (!importers.has(importer)) problems.push(`Remove ${importer} from testOnly in ${LIST} (it does not import ${file})`);
+  }
   const required = new Set(JSON.parse(read(root, "cinatra-required-extensions.lock.json")).packages.map((p) => p.packageName));
   const notRead = [];
   for (const { name, sha } of pinnedPacks(root)) {
@@ -206,11 +232,11 @@ function scan(root, wrappers) {
     }
     for (const [file, text] of packSources(root, name, sha)) collect(file, text);
   }
-  return { ids, used, called, notRead };
+  return { ids, used, called, notRead, problems };
 }
 
 function recorded(text, base = false) {
-  const { stage, entries, wrappers } = JSON.parse(text);
+  const { stage, entries, wrappers, testOnly = [] } = JSON.parse(text);
   if (base && Number.isSafeInteger(stage) && stage >= 0 && stage < STAGE) return { stage };
   if (stage !== STAGE || !Array.isArray(entries)) throw new Error(`${LIST} needs stage ${STAGE} and entries`);
   const ids = new Set();
@@ -228,7 +254,13 @@ function recorded(text, base = false) {
     if (!base && (typeof reason !== "string" || !reason.trim())) throw new Error(`Wrapper ${name} needs a reason`);
     byName.set(name, argument);
   }
-  return { stage, ids, wrappers: byName };
+  const files = new Map();
+  for (const { file, importedBy = [], reason } of base ? [] : testOnly) {
+    if (typeof file !== "string" || !file.trim() || files.has(file)) throw new Error(`Invalid or duplicate test-only file: ${file}`);
+    if (typeof reason !== "string" || !reason.trim()) throw new Error(`Test-only file ${file} needs a reason`);
+    files.set(file, new Set(importedBy));
+  }
+  return { stage, ids, wrappers: byName, testOnly: files };
 }
 
 export function runCheck({ repoRoot = ROOT, env = process.env } = {}) {
@@ -247,9 +279,8 @@ export function runCheck({ repoRoot = ROOT, env = process.env } = {}) {
       [GATE, LIST].every((file) => readBaseFloor(repoRoot, guard.ref, file, "object").absent === true);
     lines.push(...(first ? ["Introducing the capability lookup gate and list"] : guard.lines));
 
-    const { ids, used, called, notRead } = scan(repoRoot, head.wrappers);
+    const { ids, used, called, notRead, problems } = scan(repoRoot, head);
     if (notRead.length) lines.push(`Lookup coverage incomplete. Development packs not read: ${notRead.join(", ")}`);
-    const problems = [];
     for (const id of head.ids) {
       if (!ids.has(id) || used.has(id)) problems.push(`Remove ${id} from ${LIST} (${ids.has(id) ? "lookup found" : "absent from SDK"})`);
     }

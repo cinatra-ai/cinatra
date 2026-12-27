@@ -20,6 +20,15 @@ reader `scripts/audit/lib/app-entry-file.mjs` decides. A test double folder
 (`__tests__`, `__mocks__` and the like) and `src/app/design-fixtures` stay out.
 This exception is core's alone: in a pack every folder named above stays out.
 
+Some files of core serve only tests, and neither their folder nor their name says
+so. The list names them under `testOnly`, each with its reason, and a lookup in one
+of them gives no evidence. The entries were found by their imports: no product file
+outside the list imports the file, or it answers in a test run only and its entry
+names the product files that load it (`importedBy`). An import by any other product
+file fails, whatever its form, and so does an entry whose file or importer is gone. The gate
+reads the imports of core as TypeScript resolves them, with a written path; a path that is
+computed is not followed.
+
 ## What counts as a lookup
 
 An id counts as looked up in one place only: written as the argument of a lookup,
@@ -94,6 +103,9 @@ Next stage: a lookup function taken from an awaited `import(...)`. One place
 uses it, `src/lib/connection-use-gate.ts`, and the id it looks up
 (`connection-configuration-presence`) is no constant of the SDK, so this check
 does not judge it and the list holds no entry for it.
+
+Product code that nothing imports yet counts as product code: the unused code check
+watches it. Build and check scripts of a pack count too; none holds a lookup today.
 
 Missing required packs fail. The gate names missing development packs and
 defers conclusions that require proving absence. The full root suite requires

@@ -139,7 +139,7 @@ const LIST = "scripts/audit/capability-lookup-gate.recorded.json";
 const GATE = "scripts/audit/capability-lookup-gate.mjs";
 const PACK = "@example/pack";
 const entry = { id: "sample-id", issue: "cinatra#1", reason: "Nothing looks it up." };
-const list = (entries = [], stage = 1, wrappers = []) => ({ stage, entries, wrappers });
+const list = (entries = [], stage = 1, wrappers = [], testOnly = []) => ({ stage, entries, wrappers, testOnly });
 const lookup = 'ctx.capabilities.resolveProviders("sample-id")';
 
 function check({ base = { [LIST]: list([entry]) }, head = list(), core = "", pack = "", packFile = "src/index.ts", packLink, missing, dev = false, extra = {} } = {}) {
@@ -276,6 +276,47 @@ describe("pinned code and recorded ids", () => {
     ["no name", { argument: 1, reason: "r" }, "Invalid or duplicate wrapper"],
   ])("refuses a wrapper with %s", (_, wrapper, reason) => {
     refuses({ head: list([], 1, [wrapper]), core: lookup }, reason);
+  });
+
+  describe("a file recorded as test-only", () => {
+    const helper = "src/lib/helper.mjs";
+    const head = (more = {}) => list([], 1, [], [{ file: helper, reason: "A test loads it.", ...more }]);
+    const uses = 'import "./helper.mjs";';
+
+    it("gives no evidence for a lookup, and the same file does when it is not recorded", () => {
+      refuses({ head: head(), extra: { [helper]: lookup } }, "No lookup for sample-id");
+      expect(check({ extra: { [helper]: lookup } }).ok).toBe(true);
+    });
+
+    it.each([
+      ["an import", uses], ["a type import", 'import type { A } from "./helper.mjs";'], ["a re-export", 'export * from "./helper.mjs";'],
+      ["an awaited import", 'await import("./helper.mjs");'], ["a require", 'require("./helper.mjs");'],
+    ])("fails when a product file loads it with %s, and passes when a test does", (_, code) => {
+      const extra = { [helper]: "export const a = 1;" };
+      refuses({ core: lookup, head: head(), extra: { ...extra, "src/lib/other.ts": code } }, `${helper} is recorded as test-only and src/lib/other.ts imports it`);
+      expect(check({ core: lookup, head: head(), extra: { ...extra, "src/lib/other.test.ts": code } }).ok).toBe(true);
+    });
+
+    it("admits only the product files that its entry names, and drops one that no longer imports it", () => {
+      const named = head({ importedBy: ["src/lib/other.ts"] });
+      const extra = { [helper]: lookup, "src/lib/other.ts": uses };
+      expect(check({ core: lookup, head: named, extra }).ok).toBe(true);
+      refuses({ head: named, extra }, "No lookup for sample-id");
+      refuses({ core: lookup, head: named, extra: { ...extra, "src/lib/third.ts": uses } }, "src/lib/third.ts imports it");
+      refuses({ core: lookup, head: named, extra: { ...extra, "src/lib/other.ts": "" } }, "Remove src/lib/other.ts from testOnly");
+    });
+
+    it("admits an import by another file of the list", () => {
+      const both = list([], 1, [], [{ file: helper, reason: "r" }, { file: "src/lib/other.ts", reason: "r" }]);
+      expect(check({ core: lookup, head: both, extra: { [helper]: "", "src/lib/other.ts": uses } }).ok).toBe(true);
+    });
+
+    it("refuses a file that is gone, one named twice and one without a reason", () => {
+      refuses({ core: lookup, head: head() }, `Remove ${helper} from testOnly`);
+      const extra = { [helper]: "" };
+      refuses({ core: lookup, head: head({ reason: " " }), extra }, "needs a reason");
+      refuses({ core: lookup, head: list([], 1, [], [...head().testOnly, ...head().testOnly]), extra }, "duplicate test-only file");
+    });
   });
 
   it("admits introduction only when both files are absent", () => {
