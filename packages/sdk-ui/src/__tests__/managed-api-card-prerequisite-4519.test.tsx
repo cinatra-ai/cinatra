@@ -11,13 +11,16 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn(), refresh: vi.fn() }) }));
 vi.mock("@nangohq/frontend", () => ({ default: class {} }));
 
-import { NangoManagedApiCard } from "../nango-managed-api-card";
+// Held in a variable so that the file also loads where the module is not there,
+// and each test then fails on its own.
+const MODULE = "../managed-api-card";
 
 afterEach(cleanup);
 
-function openDialog(prerequisite?: { title: string; href: string; linkLabel: string }) {
+async function openDialog(prerequisite?: { title: string; href: string; linkLabel: string }) {
+  const { ManagedApiCard } = (await import(/* @vite-ignore */ MODULE)) as typeof import("../managed-api-card");
   render(
-    <NangoManagedApiCard
+    <ManagedApiCard
       connectorKey="some-connector"
       title="Some API"
       usesConnectUI
@@ -30,24 +33,21 @@ function openDialog(prerequisite?: { title: string; href: string; linkLabel: str
   expect(screen.getByText("Save the shared client first.")).toBeTruthy();
 }
 
-describe("NangoManagedApiCard: the setup-required dialog", () => {
-  // red-first-expect: Unable to find an element with the text: Set up the shared client
-  it("shows the title and the link the caller passes", () => {
-    openDialog({ title: "Set up the shared client", href: "/connectors/acme/shared/setup", linkLabel: "Open setup" });
+describe("ManagedApiCard: the setup-required dialog", () => {
+  it("shows the title and the link the caller passes", async () => {
+    await openDialog({ title: "Set up the shared client", href: "/connectors/acme/shared/setup", linkLabel: "Open setup" });
     expect(screen.getByText("Set up the shared client")).toBeTruthy();
     expect(screen.getByRole("link", { name: "Open setup" }).getAttribute("href")).toBe("/connectors/acme/shared/setup");
   });
 
-  // red-first-expect: Finish the setup first
-  it("shows no link when the caller passes none", () => {
-    openDialog();
+  it("shows no link when the caller passes none", async () => {
+    await openDialog();
     expect(screen.getByText("Finish the setup first")).toBeTruthy();
     expect(screen.queryByRole("link")).toBeNull();
   });
 
-  // red-first-expect: the card holds a configuration address
   it("holds no configuration address", () => {
-    const source = readFileSync(resolve(__dirname, "../nango-managed-api-card.tsx"), "utf8");
+    const source = readFileSync(resolve(__dirname, `${MODULE}.tsx`), "utf8");
     expect(source.includes("/configuration/"), "the card holds a configuration address").toBe(false);
   });
 });
