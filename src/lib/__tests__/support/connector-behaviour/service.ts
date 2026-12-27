@@ -1,3 +1,4 @@
+import { isUtf8 } from "node:buffer"
 import { once } from "node:events"
 import { createServer, type RequestListener } from "node:http"
 import { createServer as secureServer, type ServerOptions } from "node:https"
@@ -7,28 +8,13 @@ import { randomBytes } from "node:crypto"
 
 export const secretKey = "service_" + randomBytes(32).toString("hex")
 type Body = Record<string, unknown>
-type Parameter = string | null
 
-export function readJson<T = unknown>(text: string, record = true): T {
+export function readJson<T = unknown>(text: string): T {
   return JSON.parse(text, (_, value, context?: { source?: string }) => {
-    if (!record || typeof value !== "number") return value
+    if (typeof value !== "number") return value
     const source = context!.source
     return source === JSON.stringify(value) ? value : { number: source }
   })
-}
-
-export function query(raw: string) {
-  const groups = new Map<string, Parameter[]>()
-  for (const pair of raw.split("&")) {
-    const equal = pair.indexOf("=")
-    const key = equal < 0 ? pair : pair.slice(0, equal)
-    if (!groups.has(key)) groups.set(key, [])
-    groups.get(key)!.push(equal < 0 ? null : pair.slice(equal + 1))
-  }
-  return Object.fromEntries([...groups.keys()].sort().map(key => {
-    const values = groups.get(key)!
-    return [key, values.length === 1 ? values[0] : values]
-  }))
 }
 
 export function emptyState() {
@@ -36,7 +22,7 @@ export function emptyState() {
 }
 
 const ignored = new Set(["host", "connection", "content-length", "user-agent",
-  "accept-encoding", "accept-language", "sec-fetch-mode"])
+  "accept-encoding", "accept-language", "sec-fetch-mode", "transfer-encoding"])
 
 export async function serve(tls: ServerOptions, state = emptyState(), refuse = false) {
   const requests: Record<string, unknown>[] = []
@@ -87,28 +73,28 @@ export async function serve(tls: ServerOptions, state = emptyState(), refuse = f
 
   const handle: RequestListener = async (req, res) => {
     const method = req.method!
-    const [path, ...search] = req.url!.split("?")
     const protocol = req.socket instanceof TLSSocket ? "https" : "http"
-    const origin = protocol + "://" + req.headers.host
-    const address = origin + path
-    const headers = Object.fromEntries(Object.entries(req.headers).filter(([key]) => !ignored.has(key)))
-    const request = { method, address, query: search.length ? query(search.join("?")) : {}, headers, body: null as unknown }
+    const origin = protocol + "://" + req.headersDistinct.host?.[0]
+    const address = origin + req.url!
+    const headers = Object.fromEntries(Object.entries(req.headersDistinct).filter(([key, values]) =>
+      !ignored.has(key) && !(key === "accept" && values?.length === 1 &&
+        (values[0] === "*/*" || values[0] === "application/json, text/plain, */*"))))
+    const request = { method, address, headers, body: "" as string | { base64: string } }
     requests.push(request)
     try {
-      let raw = ""
-      for await (const chunk of req.setEncoding("utf8")) raw += chunk
-      if (raw) {
-        try { request.body = readJson(raw) }
-        catch { request.body = raw }
-      }
+      const chunks: Buffer[] = []
+      for await (const chunk of req) chunks.push(chunk)
+      const bytes = Buffer.concat(chunks)
+      request.body = isUtf8(bytes) ? bytes.toString() : { base64: bytes.toString("base64") }
       if (method === "GET" && address === "https://api.openai.com/v1/models") {
         res.writeHead(200, { "content-type": "application/json" })
         res.end(JSON.stringify({ data: [{ id: "gpt-5.5" }] }))
         return
       }
       if (origin !== "http://connection-service.invalid") throw new Error()
-      const authorized = headers.authorization === "Bearer " + secretKey
-      const [status, response] = answer(method, new URL(req.url!, origin), authorized, raw ? readJson<Body>(raw, false) : undefined)
+      const authorized = headers.authorization?.[0] === "Bearer " + secretKey
+      const body = typeof request.body === "string" && request.body ? JSON.parse(request.body) : undefined
+      const [status, response] = answer(method, new URL(address), authorized, body)
       if (!authorized) {
         res.writeHead(401).end()
         return

@@ -4,9 +4,17 @@ import { secretKey } from "./service"
 
 export const secrets = ["first", "second", "third"].map(label => label + "_" + randomBytes(32).toString("hex"))
 
-function forms(key: string) {
+export function forms(key: string) {
   const bytes = Buffer.from(key)
-  return [key, bytes.toString("base64"), bytes.toString("base64url"), bytes.toString("hex")]
+  const hex = bytes.toString("hex")
+  const result = [key, bytes.toString("base64"), bytes.toString("base64url"), hex, hex.toUpperCase()]
+  for (const n of [0, 1, 2]) {
+    const padded = Buffer.concat([Buffer.alloc(n), bytes])
+    for (const encoding of ["base64", "base64url"] as const) {
+      result.push(padded.toString(encoding).slice(n && n + 1, Math.floor((n + key.length) * 8 / 6)))
+    }
+  }
+  return result
 }
 
 const sensitive = [...secrets, secretKey, process.env.CINATRA_ENCRYPTION_KEY!,

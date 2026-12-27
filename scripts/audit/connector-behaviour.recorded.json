@@ -16,93 +16,80 @@
             {
               "method": "GET",
               "address": "https://api.openai.com/v1/models",
-              "query": {},
               "headers": {
-                "authorization": "Bearer <first key>",
-                "accept": "*/*",
-                "pragma": "no-cache",
-                "cache-control": "no-cache"
+                "authorization": [
+                  "Bearer <first key>"
+                ],
+                "pragma": [
+                  "no-cache"
+                ],
+                "cache-control": [
+                  "no-cache"
+                ]
               },
-              "body": null
+              "body": ""
             },
             {
               "method": "GET",
               "address": "http://connection-service.invalid/integrations",
-              "query": {},
               "headers": {
-                "accept": "application/json, text/plain, */*",
-                "authorization": "Bearer <service key>"
+                "authorization": [
+                  "Bearer <service key>"
+                ]
               },
-              "body": null
+              "body": ""
             },
             {
               "method": "POST",
               "address": "http://connection-service.invalid/integrations",
-              "query": {},
               "headers": {
-                "accept": "application/json, text/plain, */*",
-                "content-type": "application/json",
-                "authorization": "Bearer <service key>"
+                "content-type": [
+                  "application/json"
+                ],
+                "authorization": [
+                  "Bearer <service key>"
+                ]
               },
-              "body": {
-                "provider": "openai",
-                "unique_key": "cinatra-openai",
-                "display_name": "Cinatra OpenAI"
-              }
+              "body": "{\"provider\":\"openai\",\"unique_key\":\"cinatra-openai\",\"display_name\":\"Cinatra OpenAI\"}"
             },
             {
               "method": "POST",
               "address": "http://connection-service.invalid/connections",
-              "query": {},
               "headers": {
-                "accept": "application/json, text/plain, */*",
-                "content-type": "application/json",
-                "authorization": "Bearer <service key>"
+                "content-type": [
+                  "application/json"
+                ],
+                "authorization": [
+                  "Bearer <service key>"
+                ]
               },
-              "body": {
-                "provider_config_key": "cinatra-openai",
-                "connection_id": "cinatra-openai",
-                "credentials": {
-                  "type": "API_KEY",
-                  "apiKey": "<first key>"
-                },
-                "metadata": {
-                  "projectId": null,
-                  "organizationId": null
-                }
-              }
+              "body": "{\"provider_config_key\":\"cinatra-openai\",\"connection_id\":\"cinatra-openai\",\"credentials\":{\"type\":\"API_KEY\",\"apiKey\":\"<first key>\"},\"metadata\":{\"projectId\":null,\"organizationId\":null}}"
             },
             {
               "method": "GET",
-              "address": "http://connection-service.invalid/connections/cinatra-openai",
-              "query": {
-                "force_refresh": "true",
-                "provider_config_key": "cinatra-openai",
-                "refresh_github_app_jwt_token": "false",
-                "refresh_token": "false"
-              },
+              "address": "http://connection-service.invalid/connections/cinatra-openai?provider_config_key=cinatra-openai&force_refresh=true&refresh_token=false&refresh_github_app_jwt_token=false",
               "headers": {
-                "accept": "application/json, text/plain, */*",
-                "content-type": "application/json",
-                "authorization": "Bearer <service key>"
+                "content-type": [
+                  "application/json"
+                ],
+                "authorization": [
+                  "Bearer <service key>"
+                ]
               },
-              "body": null
+              "body": ""
             },
             {
               "method": "GET",
-              "address": "http://connection-service.invalid/connections/cinatra-openai",
-              "query": {
-                "force_refresh": "false",
-                "provider_config_key": "cinatra-openai",
-                "refresh_github_app_jwt_token": "false",
-                "refresh_token": "false"
-              },
+              "address": "http://connection-service.invalid/connections/cinatra-openai?provider_config_key=cinatra-openai&force_refresh=false&refresh_token=false&refresh_github_app_jwt_token=false",
               "headers": {
-                "accept": "application/json, text/plain, */*",
-                "content-type": "application/json",
-                "authorization": "Bearer <service key>"
+                "content-type": [
+                  "application/json"
+                ],
+                "authorization": [
+                  "Bearer <service key>"
+                ]
               },
-              "body": null
+              "body": ""
             }
           ],
           "database": [
@@ -240,91 +227,80 @@
             {
               "method": "GET",
               "address": "https://api.openai.com/v1/models",
-              "query": {},
               "headers": {
-                "authorization": "Bearer <second key>",
-                "accept": "*/*",
-                "pragma": "no-cache",
-                "cache-control": "no-cache"
+                "authorization": [
+                  "Bearer <second key>"
+                ],
+                "pragma": [
+                  "no-cache"
+                ],
+                "cache-control": [
+                  "no-cache"
+                ]
               },
-              "body": null
+              "body": ""
             },
             {
               "method": "GET",
               "address": "http://connection-service.invalid/integrations",
-              "query": {},
               "headers": {
-                "accept": "application/json, text/plain, */*",
-                "authorization": "Bearer <service key>"
+                "authorization": [
+                  "Bearer <service key>"
+                ]
               },
-              "body": null
+              "body": ""
             },
             {
               "method": "PATCH",
               "address": "http://connection-service.invalid/integrations/cinatra-openai",
-              "query": {},
               "headers": {
-                "accept": "application/json, text/plain, */*",
-                "content-type": "application/json",
-                "authorization": "Bearer <service key>"
+                "content-type": [
+                  "application/json"
+                ],
+                "authorization": [
+                  "Bearer <service key>"
+                ]
               },
-              "body": {
-                "display_name": "Cinatra OpenAI"
-              }
+              "body": "{\"display_name\":\"Cinatra OpenAI\"}"
             },
             {
               "method": "POST",
               "address": "http://connection-service.invalid/connections",
-              "query": {},
               "headers": {
-                "accept": "application/json, text/plain, */*",
-                "content-type": "application/json",
-                "authorization": "Bearer <service key>"
+                "content-type": [
+                  "application/json"
+                ],
+                "authorization": [
+                  "Bearer <service key>"
+                ]
               },
-              "body": {
-                "provider_config_key": "cinatra-openai",
-                "connection_id": "cinatra-openai",
-                "credentials": {
-                  "type": "API_KEY",
-                  "apiKey": "<second key>"
-                },
-                "metadata": {
-                  "projectId": null,
-                  "organizationId": null
-                }
-              }
+              "body": "{\"provider_config_key\":\"cinatra-openai\",\"connection_id\":\"cinatra-openai\",\"credentials\":{\"type\":\"API_KEY\",\"apiKey\":\"<second key>\"},\"metadata\":{\"projectId\":null,\"organizationId\":null}}"
             },
             {
               "method": "GET",
-              "address": "http://connection-service.invalid/connections/cinatra-openai",
-              "query": {
-                "force_refresh": "true",
-                "provider_config_key": "cinatra-openai",
-                "refresh_github_app_jwt_token": "false",
-                "refresh_token": "false"
-              },
+              "address": "http://connection-service.invalid/connections/cinatra-openai?provider_config_key=cinatra-openai&force_refresh=true&refresh_token=false&refresh_github_app_jwt_token=false",
               "headers": {
-                "accept": "application/json, text/plain, */*",
-                "content-type": "application/json",
-                "authorization": "Bearer <service key>"
+                "content-type": [
+                  "application/json"
+                ],
+                "authorization": [
+                  "Bearer <service key>"
+                ]
               },
-              "body": null
+              "body": ""
             },
             {
               "method": "GET",
-              "address": "http://connection-service.invalid/connections/cinatra-openai",
-              "query": {
-                "force_refresh": "false",
-                "provider_config_key": "cinatra-openai",
-                "refresh_github_app_jwt_token": "false",
-                "refresh_token": "false"
-              },
+              "address": "http://connection-service.invalid/connections/cinatra-openai?provider_config_key=cinatra-openai&force_refresh=false&refresh_token=false&refresh_github_app_jwt_token=false",
               "headers": {
-                "accept": "application/json, text/plain, */*",
-                "content-type": "application/json",
-                "authorization": "Bearer <service key>"
+                "content-type": [
+                  "application/json"
+                ],
+                "authorization": [
+                  "Bearer <service key>"
+                ]
               },
-              "body": null
+              "body": ""
             }
           ],
           "database": [
@@ -425,72 +401,67 @@
             {
               "method": "GET",
               "address": "https://api.openai.com/v1/models",
-              "query": {},
               "headers": {
-                "authorization": "Bearer <third key>",
-                "accept": "*/*",
-                "pragma": "no-cache",
-                "cache-control": "no-cache"
+                "authorization": [
+                  "Bearer <third key>"
+                ],
+                "pragma": [
+                  "no-cache"
+                ],
+                "cache-control": [
+                  "no-cache"
+                ]
               },
-              "body": null
+              "body": ""
             },
             {
               "method": "GET",
               "address": "http://connection-service.invalid/integrations",
-              "query": {},
               "headers": {
-                "accept": "application/json, text/plain, */*",
-                "authorization": "Bearer <service key>"
+                "authorization": [
+                  "Bearer <service key>"
+                ]
               },
-              "body": null
+              "body": ""
             },
             {
               "method": "PATCH",
               "address": "http://connection-service.invalid/integrations/cinatra-openai",
-              "query": {},
               "headers": {
-                "accept": "application/json, text/plain, */*",
-                "content-type": "application/json",
-                "authorization": "Bearer <service key>"
+                "content-type": [
+                  "application/json"
+                ],
+                "authorization": [
+                  "Bearer <service key>"
+                ]
               },
-              "body": {
-                "display_name": "Cinatra OpenAI"
-              }
+              "body": "{\"display_name\":\"Cinatra OpenAI\"}"
             },
             {
               "method": "POST",
               "address": "http://connection-service.invalid/connections",
-              "query": {},
               "headers": {
-                "accept": "application/json, text/plain, */*",
-                "content-type": "application/json",
-                "authorization": "Bearer <service key>"
+                "content-type": [
+                  "application/json"
+                ],
+                "authorization": [
+                  "Bearer <service key>"
+                ]
               },
-              "body": {
-                "provider_config_key": "cinatra-openai",
-                "connection_id": "cinatra-openai",
-                "credentials": {
-                  "type": "API_KEY",
-                  "apiKey": "<third key>"
-                },
-                "metadata": {
-                  "projectId": null,
-                  "organizationId": null
-                }
-              }
+              "body": "{\"provider_config_key\":\"cinatra-openai\",\"connection_id\":\"cinatra-openai\",\"credentials\":{\"type\":\"API_KEY\",\"apiKey\":\"<third key>\"},\"metadata\":{\"projectId\":null,\"organizationId\":null}}"
             },
             {
               "method": "DELETE",
-              "address": "http://connection-service.invalid/connections/cinatra-openai",
-              "query": {
-                "provider_config_key": "cinatra-openai"
-              },
+              "address": "http://connection-service.invalid/connections/cinatra-openai?provider_config_key=cinatra-openai",
               "headers": {
-                "accept": "application/json, text/plain, */*",
-                "content-type": "application/json",
-                "authorization": "Bearer <service key>"
+                "content-type": [
+                  "application/json"
+                ],
+                "authorization": [
+                  "Bearer <service key>"
+                ]
               },
-              "body": null
+              "body": ""
             }
           ],
           "database": [
@@ -605,16 +576,16 @@
           "requests": [
             {
               "method": "DELETE",
-              "address": "http://connection-service.invalid/connections/cinatra-openai",
-              "query": {
-                "provider_config_key": "cinatra-openai"
-              },
+              "address": "http://connection-service.invalid/connections/cinatra-openai?provider_config_key=cinatra-openai",
               "headers": {
-                "accept": "application/json, text/plain, */*",
-                "content-type": "application/json",
-                "authorization": "Bearer <service key>"
+                "content-type": [
+                  "application/json"
+                ],
+                "authorization": [
+                  "Bearer <service key>"
+                ]
               },
-              "body": null
+              "body": ""
             }
           ],
           "database": [

@@ -9,20 +9,21 @@
 // and run UPDATE_CONNECTOR_BEHAVIOUR=1 pnpm test:connector-behaviour.
 import type { Metafile } from "esbuild"
 import { readFileSync, writeFileSync } from "node:fs"
+import { request } from "node:http"
 import { afterAll, beforeAll, expect, it } from "vitest"
 import { ROOT_SUITE_PLACEHOLDER_DB_URL } from "../../../vitest.placeholder-db-url"
 import { sealOpenAIConnectionSecrets } from "../connector-config-secret-fields"
 import { checkInputs } from "./support/connector-behaviour/bundle"
 import { absent, compare, explain, type Rows } from "./support/connector-behaviour/comparison"
 import { adminUrl, changes, connect, freshDatabase } from "./support/connector-behaviour/database"
-import { checkSafe, mask as normalize, secrets } from "./support/connector-behaviour/markers"
+import { checkSafe, forms, mask as normalize, secrets } from "./support/connector-behaviour/markers"
 import { harness, type Connector } from "./support/connector-behaviour/run"
-import { query, readJson, secretKey } from "./support/connector-behaviour/service"
+import { readJson, secretKey, serve } from "./support/connector-behaviour/service"
 
 const file = "scripts/audit/connector-behaviour.recorded.json"
-const { "connection service": service, connectors } = readJson<{
+const { "connection service": service, connectors }: {
   "connection service": string; connectors: Record<string, Connector>
-}>(readFileSync("scripts/audit/connector-behaviour.connectors.json", "utf8"))
+} = JSON.parse(readFileSync("scripts/audit/connector-behaviour.connectors.json", "utf8"))
 const name = "@sample/ink-connector"
 const names = Object.keys(connectors)
 let run: ReturnType<typeof harness>
@@ -34,7 +35,7 @@ let observed: PromiseSettledResult<Awaited<ReturnType<typeof run.observe>>>[]
 function checkConnectors(list: string[], connectionService: string) {
   if (!list.length) throw new Error("Empty connector list")
   const pinned = ["cinatra-required-extensions.lock.json", "cinatra-dev-extensions.lock.json"].flatMap(path =>
-    readJson<{ packages: { packageName: string }[] }>(readFileSync(path, "utf8"), false).packages.map(row => row.packageName))
+    JSON.parse(readFileSync(path, "utf8")).packages.map((row: { packageName: string }) => row.packageName))
   for (const key of [...list, connectionService]) {
     if (!pinned.includes(key)) throw new Error("Unpinned connector: " + key)
   }
@@ -78,7 +79,7 @@ function checkNames(expected: string[], rows: Rows) {
 
 it("matches every listed connector and writes a new record only on request outside CI", () => {
   const update = process.env.UPDATE_CONNECTOR_BEHAVIOUR === "1" && process.env.CI === undefined
-  const recorded = readJson<{ note: string; connectors: Rows }>(readFileSync(file, "utf8"))
+  const recorded: { note: string; connectors: Rows } = JSON.parse(readFileSync(file, "utf8"))
   const actual = Object.fromEntries(names.map((key, index) => [key, value(observed[index])]))
   checkNames(names, actual)
   const text = JSON.stringify({ note: recorded.note, connectors: actual }, null, 2) + "\n"
@@ -103,13 +104,11 @@ it("records only Ink's writes in order on a normal run", () => {
   ])
 })
 
-it("keeps the answer, rows and requests equal after an extra read and native fetch, apart from client headers", () => {
-  function withoutHeaders(sample: Sample) {
-    expect(sample.answer.status).toBe(200)
-    expect(sample.requests).toHaveLength(3)
-    return { ...sample, requests: sample.requests.map(({ method, address, query, body }) => ({ method, address, query, body })) }
-  }
-  expect(withoutHeaders(value(samples[1]))).toEqual(withoutHeaders(value(samples[0])))
+it("keeps the answer, rows and requests equal after an extra read and native fetch", () => {
+  const normal = value(samples[0])
+  expect(normal.answer.status).toBe(200)
+  expect(normal.requests).toHaveLength(3)
+  expect(compare({ [name]: normal }, { [name]: value(samples[1]) })).toEqual([])
 })
 
 it("reports the changed answer, body, header, setting, JSON null and both delayed effects separately", () => {
@@ -120,8 +119,8 @@ it("reports the changed answer, body, header, setting, JSON null and both delaye
   const notification = normal.database.findIndex(change => change.table === "notifications" && change.row?.id === "ink") + 1
   const checks: [string, unknown, unknown][] = [
     ["answer: body: result: flag", false, "false"],
-    ["requests: 2: body: display_name", "Ink", "Paper"],
-    ["requests: 3: headers: x-ink", absent, "paper"],
+    ["requests: 2: body", expect.stringContaining('"display_name":"Ink"'), expect.stringContaining('"display_name":"Paper"')],
+    ["requests: 3: headers: x-ink", absent, ["paper"]],
     ["database: " + setting + ": row: value: draft", absent, true],
     ["database: " + notification + ": JSON null", absent, ["metadata"]],
     ["requests: 4", absent, expect.objectContaining({ method: "GET", address: "http://connection-service.invalid/integrations" })],
@@ -162,8 +161,48 @@ it("refuses a missing, malformed or mismatched database marker", () => {
   }
 })
 
-it("keeps query spelling and repeated values in order", () => {
-  expect(query("x=+&%78=%20&x&x=&y=a=b?c")).toEqual({ x: ["+", null, ""], "%78": "%20", y: "a=b?c" })
+async function record(headers: Record<string, string | string[]> = {}, body?: string | Buffer, path = "/connections") {
+  const server = await serve({})
+  try {
+    await new Promise<void>((resolve, reject) => {
+      request({
+        hostname: "127.0.0.1", port: server.plain, method: "POST", path,
+        headers: { host: "connection-service.invalid", ...headers },
+      }, response => {
+        response.on("end", resolve).on("error", reject).resume()
+      }).on("error", reject).end(body)
+    })
+    return server.requests[0]
+  } finally {
+    server.close()
+  }
+}
+
+it("records the address with its query as sent", async () => {
+  const path = "/connections?b=%78&a=+&a&b="
+  expect((await record({}, "", path)).address).toBe("http://connection-service.invalid" + path)
+})
+
+it("distinguishes no body, JSON null and non-UTF-8 bytes", async () => {
+  const records = await Promise.all([record(), record({}, "null"), record({}, Buffer.from([0xff]))])
+  expect(records.map(row => row.body)).toEqual(["", "null", { base64: "/w==" }])
+})
+
+it("records both authorization headers in order", async () => {
+  const row = await record({ authorization: ["first", "second"] })
+  expect(row.headers).toEqual({ authorization: ["first", "second"] })
+})
+
+it("records an unknown header", async () => {
+  expect((await record({ "x-unknown": "ink" })).headers).toEqual({ "x-unknown": ["ink"] })
+})
+
+it("records accept application/json", async () => {
+  expect((await record({ accept: "application/json" })).headers).toEqual({ accept: ["application/json"] })
+})
+
+it.each(["*/*", "application/json, text/plain, */*"])("omits the client default accept %s", async accept => {
+  expect((await record({ accept })).headers).toEqual({})
 })
 
 it.each(["1.0", "1e0", "9007199254740993"])("keeps the number %s as written", source => {
@@ -237,12 +276,16 @@ it("masks the sample keys, times and sealed fields", () => {
 it("rejects every test secret in plain and encoded forms", () => {
   for (const key of [...secrets, secretKey, process.env.CINATRA_ENCRYPTION_KEY!,
     process.env.BETTER_AUTH_SECRET!]) {
-    const bytes = Buffer.from(key)
-    for (const form of [key, bytes.toString("base64"), bytes.toString("base64url"), bytes.toString("hex")]) {
+    for (const form of forms(key)) {
       expect(() => checkSafe(JSON.stringify(form))).toThrow("test secret")
       expect(() => checkSafe(JSON.stringify(encodeURIComponent(form)))).toThrow("test secret")
     }
   }
+})
+
+it.each(["a", "ab", "abc"])("rejects a key in Basic authorization for user %s", user => {
+  const header = "Basic " + Buffer.from(user + ":" + secrets[0] + ":end").toString("base64")
+  expect(() => checkSafe(header)).toThrow("test secret")
 })
 
 it("allows ordinary words and the database address", () => {
