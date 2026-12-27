@@ -20,6 +20,7 @@ vi.mock("@/lib/auth-session", () => ({
 const writePolicy = vi.hoisted(() => vi.fn());
 vi.mock("../permissions-store", () => ({
   writeExtensionAccessPolicy: writePolicy,
+  readExtensionAccessPolicy: vi.fn(async () => null),
   readExtensionInstalledBy: vi.fn(async () => "user-1"),
 }));
 vi.mock("@cinatra-ai/agents/store", () => ({
