@@ -17,25 +17,27 @@ import type { ReviewFindingSeverity } from "./validate-agent-json";
 import type { ReviewReportNotice, ReviewReportView } from "./review-report-view";
 
 /**
- * An alert's status, as the design's Alert section draws it: the title stays
- * ink and the description stays muted, so the body reads as ordinary text; the
- * ground is tinted from the status colour, the border is the status colour at a
- * higher alpha, and the icon is drawn in the status colour. The stock alert in
- * its default variant draws the ink title and the muted description; the
- * ground, the border and the icon's colour are set here (the alert colours its
- * icons with the text colour, so the icon's colour is set as important).
+ * An alert's status, as the panel draws it. A warning is the stock Alert in its
+ * default variant: no ground, border or icon colour of its own, so the title and
+ * the icon take the text colour and the description stays muted. It reads from
+ * its icon and its words.
  *
- * The tint is as strong as the muted description allows: on the tinted ground
+ * Destructive and info add to the default variant: the ground is tinted from the
+ * status colour, the border is the status colour at a higher alpha, and the icon
+ * is drawn in the status colour (the alert colours its icons with the text
+ * colour, so the icon's colour is set as important). The title stays ink and the
+ * description stays muted.
+ *
+ * Their tint is as strong as the muted description allows: on the tinted ground
  * of the light neutral pack the description keeps at least 4.5:1 and the icon
- * at least 3:1 (warning /2: description 4.54:1, icon 18.98:1; info /3: 4.54:1,
- * 5.91:1; destructive /2: 4.57:1, 4.60:1). A stronger tint takes the muted
- * description below 4.5:1.
+ * at least 3:1 (info /3: 4.54:1, 5.91:1; destructive /2: 4.57:1, 4.60:1). A
+ * stronger tint takes the muted description below 4.5:1.
  */
 type Tone = "destructive" | "warning" | "info";
 
 const TONE_CLASSES: Record<Tone, { alert: string; icon: string }> = {
   destructive: { alert: "bg-destructive/2 border-destructive/30", icon: "text-destructive!" },
-  warning: { alert: "bg-warning/2 border-warning/30", icon: "text-warning!" },
+  warning: { alert: "", icon: "" },
   info: { alert: "bg-info/3 border-info/30", icon: "text-info!" },
 };
 

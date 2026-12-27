@@ -41,14 +41,11 @@ describe("ReviewReportPanel", () => {
     expect(container.querySelector("pre")).toBeNull();
   });
 
-  it("keeps the title ink and the description muted, and shows the status in the tinted ground, the border and the icon", () => {
+  it("keeps the title ink and the description muted, and shows a suggestion in the tinted ground, the border and the icon", () => {
     const { container } = render(
       <ReviewReportPanel view={readReviewReportView(storedReport, { packageName: "@acme/x" })} />,
     );
-    for (const [name, status, tint] of [
-      ["Warnings", "warning", "2"],
-      ["Suggestions", "info", "3"],
-    ] as const) {
+    for (const [name, status, tint] of [["Suggestions", "info", "3"]] as const) {
       const alert = screen.getByRole("group", { name });
       // The alert's own text colour is the card's ink, never the status colour.
       expect(alert.className).not.toMatch(new RegExp(`(^|\\s)text-${status}`));
@@ -67,6 +64,22 @@ describe("ReviewReportPanel", () => {
       expect(alert.querySelector("svg")!.getAttribute("class")).toContain(`text-${status}!`);
     }
     expect(container.querySelector('[data-tone]')).toBeNull();
+  });
+
+  it("draws a warning as the stock alert, with no colour of its own", () => {
+    render(<ReviewReportPanel view={readReviewReportView(storedReport, { packageName: "@acme/x" })} />);
+    const alert = screen.getByRole("group", { name: "Warnings" });
+    // Ground, border and text colour of the default variant, and nothing on top.
+    const colour = /(bg|border|text|fill|stroke)-(warning|info|destructive|mustard)/;
+    for (const element of [alert, ...alert.querySelectorAll('svg, [data-slot^="alert-"]')]) {
+      expect(element.getAttribute("class")).not.toMatch(colour);
+    }
+    expect(alert.className).toMatch(/(^|\s)bg-card(\s|$)/);
+    expect(alert.className).toContain("text-card-foreground");
+    expect(alert.querySelector('[data-slot="alert-description"]')!.getAttribute("class")).toContain(
+      "text-muted-foreground",
+    );
+    expect(alert.querySelector("svg")).not.toBeNull();
   });
 
   it("shows a review error as a sentence and no empty-report line", () => {
