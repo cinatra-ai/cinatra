@@ -2089,11 +2089,6 @@
     },
     {
       "rule": "vendor-connection-key-name-in-core",
-      "key": "src/app/campaigns/actions.ts::export saveWordPressInstanceAction carries wordpress [vendor-short-name-in-core-export]",
-      "reason": "A core action that saves the instance of one site connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
-    },
-    {
-      "rule": "vendor-connection-key-name-in-core",
       "key": "src/app/campaigns/actions.ts::export setDefaultClaudeModelAction carries claude [vendor-short-name-in-core-export]",
       "reason": "A settings action of one LLM provider that no longer does anything. It stood in core when this rule landed (cinatra#7325). cinatra#5114 removes it."
     },
@@ -3321,11 +3316,6 @@
       "rule": "vendor-name-in-module-constant",
       "key": "src/app/campaigns/actions.ts::constant anthropicConnectorSchema carries anthropic",
       "reason": "A constant for the connection of one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5114 removes it."
-    },
-    {
-      "rule": "vendor-name-in-module-constant",
-      "key": "src/app/campaigns/actions.ts::constant wordpressSchema carries wordpress",
-      "reason": "A constant for one outside system a connector serves. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
     },
     {
       "rule": "vendor-name-in-module-constant",
