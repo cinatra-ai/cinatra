@@ -159,10 +159,11 @@ Stage 2 also follows these values in the same file. It reads no types.
   An address keeps its status through `origin`, `href`, `pathname` and `toString()`.
   This excludes `hostname`, `host`, `search`, `port` and `protocol`.
 - For `??` and `||`, only the left operand decides.
-- For any other identifier, the nearest declaration wins. The rule follows a
-  simple `const` initialized with an address. It also follows a `const` whose
-  untagged template starts with an address substitution or whose `+` chain
-  starts with an address. Other bindings hide an outer constant. Cycles stop the read.
+- For other names, the compiler resolves each use to a declaration in one file.
+  Only a plain `const name = initializer` supplies a value. Cycles stop the read.
+  A constant carries the address's own path, including any text or segments
+  appended by a template or `+` chain. Saved fields start with an empty path.
+  The reads above keep the path except for `origin`, which clears it.
 
 Parentheses and type wrappers (`as`, `satisfies`, angle-bracket assertions and
 non-null assertions) around an expression do not change it.
@@ -184,10 +185,11 @@ Every template is checked independently against A, even at the start of an exclu
 B checks each left spine once. In A–C, an expression after a slash contributes
 one marker (shown as `${}`). Elsewhere it ends the read and leaves the prefix.
 
-The URL class normalizes the pathname. A and B require a leading `/` and append
-the prefix to `http://core.invalid`. C resolves against `http://core.invalid/`
-and keeps only same-origin results. A–C require a first nonempty segment that
-does not start with the marker.
+Before checking core routes, A and B join the own path and the added text and
+require a leading `/`. C resolves against the own path on `http://core.invalid`
+and keeps only same-origin results. The URL class normalizes the pathname.
+The first nonempty segment must not start with the marker. Adding nothing,
+only a query or only a fragment does not report the path again.
 
 Skip paths matched by a `src/app` page or route file in the host scan list (`.ts`, `.tsx`, `.js`,
 `.jsx`), client pages included. Ignore empty path segments, route groups and parallel slots. Static
@@ -200,6 +202,10 @@ The record key is file, name and pathname. The name comes from
 a stale record fails the gate.
 
 ### Limit
+
+If an expression before `?` or `#` does not follow a slash, the constant's own
+path is not known in full. Later uses are skipped unless the first argument
+to `new URL` starts with `/` and replaces that path.
 
 The check treats a page or route file inside a Next.js private folder (a folder
 whose name starts with an underscore) as a served route. This can exempt a path

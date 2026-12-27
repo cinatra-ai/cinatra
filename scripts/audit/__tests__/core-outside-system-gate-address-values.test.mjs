@@ -16,6 +16,10 @@ function tree(version, paths, source) {
       [stage]: version, [rule]: paths,
     },
     "src/app/api/flight/route.ts": "",
+    "src/app/api/health/route.ts": "",
+    "src/app/agents/page.tsx": "",
+    "src/app/agents/executions/page.tsx": "",
+    "src/app/wp-json/route.ts": "",
     [entry.file]: source,
   };
 }
@@ -50,8 +54,23 @@ describe("connected address values", () => {
       a + "/other"; self + "/other";`],
     ["template constant", 'const root = `${siteUrl ?? other}${suffix}`; new URL("/kites/view", root)',
       'const skip = tag`${siteUrl}`; skip + "/other"'],
-    ["addition constant", 'const root = (serverUrl || other) + suffix; root + "/kites/view"',
-      'const skip = other + siteUrl; skip + "/other"; (other ?? siteUrl) + "/other"'],
+    ["addition constant", 'const base = siteUrl + "/agents"; base + "/api/health"',
+      'base + "/executions"', "open /agents/api/health"],
+    ["path through a parsed address", 'const root = (serverUrl || other) + "/agents"; new URL(root).href + "/kites"',
+      'new URL(root).origin + "/api/health"', "open /agents/kites"],
+    ["template with a path", 'const root = `${siteUrl}/wp-json`; `${root}/kites`', "", "open /wp-json/kites"],
+    ["relative URL", 'const root = siteUrl + "/agents/executions"; new URL("kites", root)', "",
+      "open /agents/kites"],
+    ["limit on an unknown path", 'const root = (serverUrl || other) + suffix; root + "/kites/view"',
+      'const skip = other + siteUrl; skip + "/other"; (other ?? siteUrl) + "/other"', null],
+    ["computed method name", 'const base = siteUrl; class C { [base + "/kites/view"](base: string) {} }',
+      "", '[base + "/kites/view"] /kites/view'],
+    ["parameter default", 'const base = siteUrl; function read(x = base + "/kites/view") { const base = other }',
+      "", "read /kites/view"],
+    ["earlier parameter", 'const base = siteUrl; function read(base: string, x = base + "/kites/view") {}',
+      "", null],
+    ["query or fragment", 'const base = siteUrl + "/kites/view"',
+      'base + ""; base + "?q"; `${base}#top`; new URL("?q", base)'],
     ["parsed URL", 'new URL("/kites/view", new URL(siteUrl)["origin"])', `
       const parsed = new URL(siteUrl);
       parsed.hostname + "/other"; parsed.host + "/other"; parsed.search + "/other";
@@ -62,11 +81,11 @@ describe("connected address values", () => {
       'new URL("/other", base.hostname)'],
     ["string conversion", 'String(new URL(siteUrl).href).toString() + "/kites/view"',
       'StringKey(siteUrl) + "/other"'],
-  ])("reports only the outside path through a %s", (_, refused, accepted) => {
-    const r = check(`function open() { ${refused}; ${accepted} }`, 2, 2, []);
-    expect(r.lines.join("\n")).toContain("src/read.ts:1 open /kites/view");
-    expect(r.counts.pathFindings).toBe(1);
-    expect(r.ok).toBe(false);
+  ])("checks %s", (_, source, accepted, expected = "open /kites/view") => {
+    const r = check(`function open() { ${source}; ${accepted} }`, 2, 2, []);
+    if (expected) expect(r.lines.join("\n")).toContain(`src/read.ts:1 ${expected}`);
+    expect(r.counts.pathFindings).toBe(expected ? 1 : 0);
+    expect(r.ok).toBe(!expected);
   });
 });
 
