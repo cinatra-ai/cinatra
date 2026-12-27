@@ -815,6 +815,8 @@ export const artifactReviewAudit = cinatraSchema.table("artifact_review_audit", 
   rendererPackage:          text("renderer_package"),
   rendererDigest:           text("renderer_digest"),
   createdAt:                timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  // cinatra#7513 (core__0167): the reviewer's words; null = none written, or a row older than the column.
+  note:                     text("note"),
 }, (t) => ({
   rowUniq: uniqueIndex("artifact_review_audit_row_uniq")
     .on(t.gateId, t.decisionFingerprint, t.artifactId, t.representationRevisionId),

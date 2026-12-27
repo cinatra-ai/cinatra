@@ -394,19 +394,16 @@ describe.skipIf(!HAS_DB)("item 3 — Comment records the note and changes NOTHIN
     const plan = commentPlan(runId, reviewTaskId, [base]);
     await gateStore.commitReviewDecision(plan);
 
-    // THAT a comment was filed …
+    // THAT a comment was filed, with its words (cinatra#7513) …
     const audit = await client.query(
-      `SELECT disposition FROM "${q(TEST_SCHEMA)}"."artifact_review_audit"
+      `SELECT disposition, note FROM "${q(TEST_SCHEMA)}"."artifact_review_audit"
        WHERE decision_fingerprint = $1`,
       [plan.fingerprint],
     );
     expect(audit.rows).toHaveLength(1);
-    expect((audit.rows[0] as { disposition: string }).disposition).toBe("comment");
+    expect(audit.rows[0]).toEqual({ disposition: "comment", note: "please tighten the opening" });
 
-    // … and WHAT WAS WRITTEN. The audit row has no body column, so a test that
-    // stops at the disposition would pass with the reviewer's words discarded —
-    // which is exactly what happened once the Comment→changes_requested overload
-    // was removed. The note lives on the gate's advisory seam, decision-free.
+    // … and on the gate's advisory seam, decision-free.
     const gate = await gateRow(runId, reviewTaskId);
     const notes = await client.query(
       `SELECT body, author_id, idempotency_key FROM "${q(TEST_SCHEMA)}"."gate_advisory_comments"
@@ -496,6 +493,10 @@ describe.skipIf(!HAS_DB)("item 4 — Regenerate rides the change road's canonica
     // The EARLIER gate is settled in the change road's own representation.
     expect(after?.status).toBe("resolved");
     expect(after?.disposition).toBe("changes_requested");
+    // Its audit entry carries the reviewer's words (cinatra#7513).
+    expect(await gateStore.readGateAuditRows(after!.id)).toMatchObject([
+      { disposition: "changes_requested", note: "make the sky bluer" },
+    ]);
     // EXACTLY ONE successor lineage — never two, never none.
     expect(await repairRowsFor(after!.id)).toHaveLength(1);
     // … and no second REVIEW GATE was minted by this call: the run still holds

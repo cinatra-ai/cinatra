@@ -87,6 +87,7 @@ import {
   isVerificationReopenTaskId,
   repairSuccessorReviewTaskId,
 } from "@/lib/lifecycle/lifecycle-orchestration";
+import { readRegenerateNote } from "@/lib/lifecycle/lifecycle-policy";
 import { baseReviewTaskId, isDeclaredReviewLeg, isDeclaredReviewTaskId } from "@/lib/artifacts/artifact-review-target";
 import { createdAtMicrosSql, laterDeclaredPause } from "./declared-review-pause";
 import {
@@ -630,6 +631,7 @@ export async function recordChangesRequested(
         rendererKind: "floor",
         rendererPackage: null,
         rendererDigest: null,
+        note: readRegenerateNote(request.findings)?.trim() ?? null,
       })
       .onConflictDoNothing({
         target: [

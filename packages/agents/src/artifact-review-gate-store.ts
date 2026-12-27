@@ -1109,6 +1109,7 @@ export async function commitReviewDecision(
             rendererKind: r.rendererProvenance.kind,
             rendererPackage: r.rendererProvenance.packageName,
             rendererDigest: r.rendererProvenance.digest,
+            note: plan.comment?.trim() || null,
           })),
         )
         .onConflictDoNothing({
@@ -1122,9 +1123,8 @@ export async function commitReviewDecision(
     }
 
     // THE NOTE ITSELF (cinatra#3080: "Comment records the note and changes
-    // nothing else"). The audit row records THAT a comment was filed; it has no
-    // body column, so once the Comment→changes_requested overload is gone a note
-    // filed from the floor would land nowhere. It is recorded here, on the gate's
+    // nothing else"). The audit row keeps the words with the decision
+    // (cinatra#7513). A comment is also recorded here, on the gate's
     // own zero-authority advisory seam: gate-bound, provenance-stamped,
     // STRUCTURALLY decision-free (the table carries no disposition), idempotent
     // per (gate, key). The key IS the decision fingerprint, which already covers
@@ -1950,6 +1950,8 @@ export interface ReviewAuditRowRead {
   rendererKind: string;
   rendererPackage: string | null;
   rendererDigest: string | null;
+  /** The reviewer's note; null when none was written or the row is older than the column. */
+  note: string | null;
 }
 
 export async function readGateAuditRows(gateId: string): Promise<ReviewAuditRowRead[]> {
@@ -1968,6 +1970,7 @@ export async function readGateAuditRows(gateId: string): Promise<ReviewAuditRowR
     rendererKind: r.rendererKind,
     rendererPackage: r.rendererPackage,
     rendererDigest: r.rendererDigest,
+    note: r.note,
   }));
 }
 
