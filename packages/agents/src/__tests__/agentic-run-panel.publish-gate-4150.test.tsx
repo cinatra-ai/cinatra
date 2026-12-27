@@ -154,6 +154,40 @@ describe("AgenticRunPanel at a publish gate (cinatra#4150)", () => {
     expect(mounted.container.querySelector('[data-testid="hitl-recovery-state"]')).not.toBeNull();
   });
 
+  const loading = (container: HTMLElement) => container.querySelectorAll('[data-conformance-id="publish-state-loading"]').length;
+
+  it("a first read that has not answered draws the loading reading and NOT the general box (cinatra#7876)", async () => {
+    publishStateMock.mockImplementation(() => new Promise(() => {}));
+    const mounted = await mountPanel();
+    expect(loading(mounted.container)).toBe(1);
+    expect(screen.queryByRole("link", { name: "Review approval" })).toBeNull();
+    expect(mounted.container.querySelector('[data-testid="hitl-recovery-state"]')).toBeNull();
+    expect(mounted.container.textContent).not.toContain("awaiting human approval");
+    expect(screen.queryByRole("button", { name: "Re-check" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Allow" })).toBeNull();
+  });
+
+  it("a first read that answers no publish decision draws the general box and no loading reading", async () => {
+    let answer: (value: unknown) => void = () => {};
+    publishStateMock.mockImplementation(() => new Promise((resolve) => (answer = resolve)));
+    const mounted = await mountPanel();
+    expect(screen.queryByRole("link", { name: "Review approval" })).toBeNull();
+    answer({ state: "none" });
+    await flush();
+    expect(screen.queryByRole("link", { name: "Review approval" })).not.toBeNull();
+    expect(loading(mounted.container)).toBe(0);
+  });
+
+  it("a first read that fails draws the general box and no loading reading", async () => {
+    publishStateMock.mockImplementation(async () => {
+      throw new Error("unavailable");
+    });
+    const mounted = await mountPanel();
+    expect(screen.queryByRole("link", { name: "Review approval" })).not.toBeNull();
+    expect(mounted.container.querySelector('[data-testid="hitl-recovery-state"]')).not.toBeNull();
+    expect(loading(mounted.container)).toBe(0);
+  });
+
   // ONE READ DECIDES BOTH SURFACES. Successive reads disagree here (a transient fault reads as `none`), and every
   // later read fails, which keeps the last answer. Whatever the first answer is, exactly one surface draws.
   const surfaces = (container: HTMLElement) => ({
