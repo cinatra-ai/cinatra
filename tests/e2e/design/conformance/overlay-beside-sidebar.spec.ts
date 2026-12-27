@@ -42,13 +42,16 @@ function edges(page: Page, kind: (typeof KINDS)[number]) {
 }
 
 async function expectBesideSidebar(page: Page, kind: (typeof KINDS)[number], sidebar: "open" | "folded") {
-  // The sidebar changes its width in a short transition: wait for its end.
-  await expect
-    .poll(async () => {
-      const { sidebarWidth } = await edges(page, kind);
-      return sidebarWidth > 200 ? "open" : sidebarWidth > 0 && sidebarWidth < 100 ? "folded" : "moving";
-    })
-    .toBe(sidebar);
+  // The sidebar changes its width in a short transition. Wait for its end and
+  // for two frames after it, then read once: an edge that stays behind fails.
+  await expect(page.locator('[data-slot="sidebar"][data-state]')).toHaveAttribute(
+    "data-state",
+    sidebar === "open" ? "expanded" : "collapsed",
+  );
+  await page.locator('[data-slot="sidebar-container"]').evaluate(async (panel) => {
+    await Promise.allSettled(panel.getAnimations().map((animation) => animation.finished));
+    await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+  });
   const read = await edges(page, kind);
   expect(read, `${kind}, sidebar ${sidebar}`).toMatchObject({
     left: read.sidebarRight,
@@ -56,6 +59,7 @@ async function expectBesideSidebar(page: Page, kind: (typeof KINDS)[number], sid
     toRight: 0,
     toFloor: 0,
   });
+  expect(read.sidebarWidth > 100, `${kind}, sidebar ${sidebar}: its width`).toBe(sidebar === "open");
 }
 
 for (const pack of ["neutral", "retro"] as const) {
