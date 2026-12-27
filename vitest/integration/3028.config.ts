@@ -41,7 +41,7 @@ export default defineConfig({
     // Each file sets its own schema before loading the store.
     fileParallelism: false,
     include: [
-      "src/lib/__tests__/integration/personal-result-owner-decides-7766.test.ts",
+      "src/lib/__tests__/integration/personal-result-owner-decides-7766.integration.test.ts",
       "src/lib/artifacts/__tests__/lifecycle-c-w4-object-backed-and-promotion.integration.test.ts",
     ],
     exclude: ["**/node_modules/**"],
