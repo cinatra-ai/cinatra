@@ -8,6 +8,7 @@
  * Stand-ins too: the bridge token, the run binding, the run row, the owner's
  * facts and the executing-source proof.
  */
+import { inspect } from "node:util";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const h = vi.hoisted(() => ({
@@ -167,9 +168,9 @@ describe("agent_runs_start_later (cinatra#6834)", () => {
     log.mockRestore();
     expect(h.agentRun).toHaveBeenCalledTimes(3);
     expect(answer).toMatchObject({ status: 422, body: { runs: [
-      { idempotencyKey: "task-0", runId: "run-of-task-0" },
-      { idempotencyKey: "task-1", error: "The start could not be confirmed. Repeating the step with the same key is safe." },
-      { idempotencyKey: "task-2", runId: "run-of-task-2" },
+      { runId: "run-of-task-0" },
+      { error: "The start could not be confirmed. Repeating the step with the same key is safe." },
+      { runId: "run-of-task-2" },
     ] } });
     expect(JSON.stringify(answer.body)).not.toContain("agent_runs_pkey");
     expect(logged).toBe(1);
@@ -183,25 +184,38 @@ describe("agent_runs_start_later (cinatra#6834)", () => {
       const answer = await call({ starts: starts(2) });
       log.mockRestore();
       expect(answer).toMatchObject({ status: 422, body: { runs: [
-        { idempotencyKey: "task-0", error: expect.stringContaining("could not be confirmed") }, { runId: "run-of-task-1" },
+        { error: expect.stringContaining("could not be confirmed") }, { runId: "run-of-task-1" },
       ] } });
-      expect(Object.keys(answer.body.runs![0]!).sort()).toEqual(["error", "idempotencyKey"]);
+      expect(Object.keys(answer.body.runs![0]!).sort()).toEqual(["error"]);
     });
 
-  it("answers a refused start as a failure of the step, after it tried every start of the list", async () => {
-    h.agentRun.mockImplementation(async ({ input }: { input: { idempotencyKey: string } }) =>
-      input.idempotencyKey === "task-1" ? { error: "Template not found." } : { runId: `run-of-${input.idempotencyKey}`, status: "armed" });
-    expect(await call({ starts: starts(3) })).toEqual({
+  // Fails when a caller's key, which may hold a name of the caller's own, is in the answer of a failed step or in the log.
+  it("answers a refused start as a failure of the step, by its place in the list and without any key, after it tried every start", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const keys = ["order-of-customer-a", "order-of-customer-b", "order-of-customer-c", "order-of-customer-d"];
+    h.agentRun.mockImplementation(async ({ input }: { input: { idempotencyKey: string } }) => {
+      const n = keys.indexOf(input.idempotencyKey);
+      if (n === 2) throw new Error(`no answer for ${input.idempotencyKey}`);
+      return n === 1 ? { error: "Template not found." } : { runId: `run-${n}`, status: "armed" };
+    });
+    const answer = await call({ starts: keys.map((idempotencyKey, n) => start(n, { idempotencyKey })) });
+    const logged = inspect(log.mock.calls, { depth: null });
+    log.mockRestore();
+    expect(answer).toEqual({
       status: 422,
       body: {
-        error: '1 of 3 later starts were not made or not confirmed. The first one is "task-1": Template not found.',
+        error: "2 of 4 later starts were not made or not confirmed. The first one is starts.1: Template not found.",
         runs: [
-          { idempotencyKey: "task-0", runId: "run-of-task-0", status: "armed" },
-          { idempotencyKey: "task-1", error: "Template not found." },
-          { idempotencyKey: "task-2", runId: "run-of-task-2", status: "armed" },
+          { runId: "run-0", status: "armed" },
+          { error: "Template not found." },
+          { error: "The start could not be confirmed. Repeating the step with the same key is safe." },
+          { runId: "run-3", status: "armed" },
         ],
       },
     });
+    expect(JSON.stringify(answer)).not.toContain("order-of-customer");
+    expect(logged).toContain("a later start failed");
+    expect(logged).not.toContain("order-of-customer");
   });
 
   // red-first-pin: starts nothing for a run that is not the executing one, and agent_run itself stays outside the list

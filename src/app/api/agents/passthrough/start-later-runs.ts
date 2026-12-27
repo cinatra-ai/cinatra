@@ -97,9 +97,9 @@ export function laterStartsRefusal(
 
 const refused = (why: string) => new Error(`agent_runs_start_later: ${why}. Nothing was started.`);
 
-type StartedLater = { idempotencyKey: string; runId?: unknown; error?: unknown };
+type StartedLater = { runId?: unknown; error?: unknown };
 export type LaterRunsOutcome =
-  | { ok: true; result: { runs: StartedLater[] } }
+  | { ok: true; result: { runs: (StartedLater & { idempotencyKey: string })[] } }
   | { ok: false; error: string; runs: StartedLater[] };
 
 export const LATER_START_UNCONFIRMED =
@@ -109,6 +109,8 @@ export const LATER_START_UNCONFIRMED =
  * Make each start through `agent_run`, in order. One start without a run makes the
  * step's answer a failure, which names the own answer of every start. A throw is that
  * start's answer only: `unconfirmed` logs it and gives the text, never the error's own.
+ * A caller's key never reaches an error, so a failure names each start by its place in
+ * the list (`starts.<index>`, and the order of `runs`) and carries no key.
  */
 export async function startLaterRuns(
   starts: readonly LaterRunStart[],
@@ -125,14 +127,17 @@ export async function startLaterRuns(
     } catch (err) {
       answer = { error: unconfirmed(err) };
     }
-    runs.push({ ...answer, idempotencyKey: start.idempotencyKey });
+    runs.push({ ...answer });
   }
-  const failed = runs.filter((run) => typeof run.runId !== "string" || run.error !== undefined);
-  if (failed.length === 0) return { ok: true, result: { runs } };
-  const { idempotencyKey, error } = failed[0]!;
+  const isFailed = (run: StartedLater) => typeof run.runId !== "string" || run.error !== undefined;
+  const first = runs.findIndex(isFailed);
+  if (first === -1) {
+    return { ok: true, result: { runs: runs.map((run, index) => ({ ...run, idempotencyKey: starts[index]!.idempotencyKey })) } };
+  }
+  const { error } = runs[first]!;
   return {
     ok: false,
-    error: `${failed.length} of ${runs.length} later starts were not made or not confirmed. The first one is "${idempotencyKey}": ${typeof error === "string" ? error : "no run was named"}`,
+    error: `${runs.filter(isFailed).length} of ${runs.length} later starts were not made or not confirmed. The first one is starts.${first}: ${typeof error === "string" ? error : "no run was named"}`,
     runs,
   };
 }
