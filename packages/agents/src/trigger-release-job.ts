@@ -658,9 +658,9 @@ async function sourceOfRecurringStart(runId: string, stillLive: TriggerRecord | 
 // readiness) scoped to the run's OWNER (`runBy`). Returns the structured refusal
 // (naming each unconfigured connector) when the agent must NOT fire, else null.
 // On a determinate block it also emits a `denied` audit event (decision-record
-// of the skipped fire — "do not fire and audit why"). FAIL-OPEN on any thrown
-// infra error (returns null → fire) so a canonical-store / import glitch never
-// strands the run; the primitive-level gates are the backstop. Dynamic imports
+// of the skipped fire — "do not fire and audit why"). FAIL-OPEN on a connection
+// that could not be read and on any thrown infra error (returns null → fire) so
+// a glitch never strands the run; the primitive-level gates are the backstop. Dynamic imports
 // mirror the established @/lib boundary break used across this package.
 async function agentRunConfigBlockForTrigger(run: {
   id: string;

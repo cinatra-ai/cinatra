@@ -206,7 +206,10 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
 2. **Connectors own outside hosts, connected systems' paths and vendor SDKs.**
    - `scripts/audit/core-outside-system-gate.mjs`. It reads the dependencies of
      core's package manifests against an allow list, and the fixed outside
-     URLs in network calls in core's code. It runs as a unit test in the job
+     URLs in network calls in core's code. It also checks direct `fetch` calls
+     under `scripts/` (`fixed-outside-host-in-script`), fixed outside addresses
+     in `.sh` files there (`fixed-outside-host-in-shell-script`) and selected install
+     commands by exact text (`install-script-text`). It runs as a unit test in the job
      "Perpetual core invariants (loops, ratchets, unit tiers)"; it has no
      workflow step of its own. List:
      `scripts/audit/core-outside-system-gate.recorded.json`; each entry names
@@ -215,6 +218,8 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      `new URL` expressions for paths on `instanceUrl`, `serverUrl` or `siteUrl`.
      See “Connected system addresses” in
      [core-outside-system-gate.md](core-outside-system-gate.md).
+   - See [the gate page](core-outside-system-gate.md) for the files, calls,
+     address forms and install commands covered by each rule.
 3. **Every extension point works for an extension core does not know.**
    - `src/lib/__tests__/made-up-extension-border-proof.test.ts`. It installs
      made-up packages of four kinds through the install road and asks, for each
@@ -329,7 +334,7 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      match the change; the Presence-degraded contexts match every path.
      A failed, cancelled, timed-out or missing context fails it. `skippable`
      (all of them) accepts one other conclusion: `skipped`, which their `if:`
-     guard gives when the change needs no runtime jobs.
+     guard gives on every pull request or when the change needs no runtime jobs.
    - The merge road holds a merge on them, not GitHub: the DevOps merge
      waiter merges only on the CI controller's `GREEN`, and the controller
      answers `BLOCKED` for a failed or missing `merge-readiness /
@@ -893,8 +898,9 @@ with the TypeScript compiler API and refuses a new occurrence of:
 3. **Class 3 (`ceilings`)** — growth of a module the core border ledger
    (`scripts/ci/core-extension-border-baseline.json`) records under
    `pack-type-id-in-core`. Each such module carries a ceiling: its count of
-   top-level value declarations (the names of top-level functions, classes and
-   variables, exported or not). The set of ceilings is derived from that
+   top-level value declarations (the names of top-level functions, classes,
+   enums and variables, exported or not; a `declare` or `const enum`
+   declaration is not counted). The set of ceilings is derived from that
    ledger, not listed: every file it records under that rule which is
    application code in scope, not exempt and present. The floor holds exactly
    those keys. A missing key fails at any count (a module that measures 0 needs

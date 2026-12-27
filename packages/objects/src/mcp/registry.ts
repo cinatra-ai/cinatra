@@ -189,7 +189,7 @@ export function registerObjectsPrimitives(server: McpRuntimeToolServer) {
         // kernel `resolveRoles` returns [] for cookie-authenticated admins
         // on org-visibility objects, and `filterByAuthz` silently drops
         // every row in `objects_list` — including legitimately accessible
-        // lists that the list-picker UI then renders as "No lists yet."
+        // lists, which a caller then reads as "no lists".
         // Switch actorType to "human" when a session-derived platformRole
         // is present, otherwise keep "model" for in-process agent calls
         // (no session).

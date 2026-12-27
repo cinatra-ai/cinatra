@@ -16,6 +16,8 @@ afterEach(() => {
 // The host rule's names, written out (the file loads on a tree from before the rule).
 const HOST_RULE = "fixed-outside-host-in-call";
 const HOST_STAGE = "fixed-outside-host-in-call-stage";
+const SCRIPT_RULE = "fixed-outside-host-in-script";
+const SHELL_RULE = "fixed-outside-host-in-shell-script";
 const ALLOW = { categories: { own: "core itself" }, dependencies: {}, "first-party-endpoint-files": {} };
 const dep = (name, manifest) => ({ name, manifest, issue: "cinatra#1" });
 const host = (name, file) => ({ name, file, issue: "cinatra#1" });
@@ -28,11 +30,15 @@ const host = (name, file) => ({ name, file, issue: "cinatra#1" });
  * as on a base from before stage 2).
  */
 function treeFor(recorded, { hosts = true } = {}) {
+  recorded = { [SCRIPT_RULE]: [], [SHELL_RULE]: [], ...recorded };
   recorded = hosts ? { [HOST_STAGE]: 3, [HOST_RULE]: [], ...recorded } : recorded;
-  recorded = { "connected-address-path": [], ...recorded };
+  recorded = { "connected-address-path-stage": 2, "connected-address-path": [], ...recorded };
   const code = {};
-  for (const h of recorded[HOST_RULE] ?? []) {
-    code[h.file] = (code[h.file] ?? "") + `const ${h.name} = "https://api.vendor-zed.example";\nexport const call${h.name} = () => fetch(${h.name});\n`;
+  for (const h of [...(recorded[HOST_RULE] ?? []), ...(recorded[SCRIPT_RULE] ?? [])]) {
+    code[h.file] = (code[h.file] ?? "") + `const ${h.name} = "https://api.example.com";\nexport const call${h.name} = () => fetch(${h.name});\n`;
+  }
+  for (const h of recorded[SHELL_RULE] ?? []) {
+    code[h.file] = (code[h.file] ?? "") + `https://${h.name}\n`;
   }
   const rootDeps = {};
   for (const d of recorded.dependencies) {
@@ -40,7 +46,7 @@ function treeFor(recorded, { hosts = true } = {}) {
   }
   return {
     [GATE_REL]: "// the check\n",
-    [ALLOW_REL]: ALLOW,
+    [ALLOW_REL]: { ...ALLOW, "project-tooling-calls": [], "install-scripts": [] },
     [RECORDED_REL]: recorded,
     "package.json": { name: "core", dependencies: rootDeps },
     ...code,
@@ -91,6 +97,18 @@ describe("recordedGrowth: the host rule", () => {
 });
 
 describe("the recorded list against the base", () => {
+  it.each([SCRIPT_RULE, SHELL_RULE])("rejects growth of %s after its introduction", rule => {
+    const file = rule === SHELL_RULE ? "scripts/get.sh" : "scripts/get.mjs";
+    const head = treeFor({ ...BASE, [rule]: [host(rule === SHELL_RULE ? "api.example.com" : "BASE", file)] });
+    const grown = run(treeFor(BASE), head);
+    expect(grown.ok).toBe(false);
+    expect(grown.lines.join("\n")).toContain(rule + " ");
+    expect(grown.lines.join("\n")).toContain("(new)");
+    const introduced = run(treeFor({ ...BASE, [rule]: undefined }), head);
+    expect(introduced.ok, introduced.lines.join("\n")).toBe(true);
+    expect(introduced.lines.join("\n")).toContain(`has no "${rule}" key`);
+  });
+
   it("passes when the list holds", () => {
     const r = run(treeFor(BASE), treeFor(BASE));
     expect(r.ok, r.lines.join("\n")).toBe(true);

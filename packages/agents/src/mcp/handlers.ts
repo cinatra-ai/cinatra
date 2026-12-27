@@ -4281,7 +4281,7 @@ function actorContextFromRequest(
   if (!userId) return null;
   const role =
     (request.actor as { role?: string | null } | undefined)?.role ?? null;
-  return { userId, role, source: request.actor?.source ?? "mcp" };
+  return { userId, role, source: request.actor?.source ?? "mcp", caller: request.actor };
 }
 
 export async function handleAgentRunTriggerSet(
