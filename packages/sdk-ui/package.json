@@ -16,6 +16,8 @@
     "./connect-window": "./src/connect-window.tsx",
     "./connector-setup-page": "./src/connector-setup-page.tsx",
     "./connector-setup-columns": "./src/connector-setup-columns.tsx",
+    "./setup-page": "./src/setup-page.tsx",
+    "./setup-page-nodes": "./src/setup-page-nodes.ts",
     "./connection-status-badge": "./src/connection-status-badge.tsx",
     "./connection-status-card": "./src/connection-status-card.tsx",
     "./connections-list": "./src/connections-list.tsx",
