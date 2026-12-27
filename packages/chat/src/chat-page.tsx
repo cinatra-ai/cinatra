@@ -272,6 +272,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
   const { pendingAttachments, clearPendingAttachments, handleAttachmentsSelected, refusalNotice } =
     useChatAttachments(activeThreadIdRef);
   const externalReplyTimerRef = useRef<number | null>(null);
+  const externalWaitTailRef = useRef<string | undefined>(undefined); // the last message when the wait began
   // Tracks whether the user has manually renamed the active thread — prevents auto-title from overriding.
   const titleUserEditedRef = useRef(false);
   const hasMessages = messages.length > 0;
@@ -488,7 +489,8 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
   useEffect(() => {
     if (!pendingExternalHandle) return;
     const lastMsg = messages[messages.length - 1];
-    if (lastMsg?.role === "assistant") {
+    // The page's own "saved" message, after which the wait began, is no reply.
+    if (lastMsg?.role === "assistant" && lastMsg.id !== externalWaitTailRef.current) {
       setPendingExternalHandle(null);
       if (externalReplyTimerRef.current) {
         clearTimeout(externalReplyTimerRef.current);
@@ -725,13 +727,14 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
   }
 
   // A turn the page starts itself after a form was saved: it names nobody, so the
-  // assistant of the chat answers. Routing says whether it is paused, and who the
-  // author is.
+  // assistant of the chat answers. Routing says how, and who the author is.
   async function continueTurn(contextMessages: Message[]) {
     const threadId = activeThreadIdRef.current;
     const routing = await resolveMessageRouting("", threadId, undefined, { taggedAssistantUserIds: [], pausedParticipants, handleMap: {} }, chatTurnContainer(threadId)).catch(() => null);
     if (activeThreadIdRef.current !== threadId) return;
-    if (routing?.isBroadcast && !routing.shouldCallLlm) return; // paused
+    // An outside service answers: wait for it. Nobody to wait for: it is paused.
+    const waitedFor = routing?.externalMentions?.[0]?.handle;
+    if (routing && !routing.shouldCallLlm) return waitedFor ? waitForExternalReply(routing.activeHandle ?? waitedFor, contextMessages) : undefined;
     await streamResponse(contextMessages, undefined, undefined, routing?.hostRuntimeMention?.assistantUserId ?? routing?.hostAssistantUserId);
   }
 
@@ -793,6 +796,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
   // for, and let Cinatra take over when it stays silent.
   function waitForExternalReply(handle: string, contextMessages: Message[], anchorMessageId?: string, boundCard?: Parameters<typeof streamResponse>[6], settled?: () => void) {
     setPendingExternalHandle(handle);
+    externalWaitTailRef.current = contextMessages.at(-1)?.id;
     if (externalReplyTimerRef.current) clearTimeout(externalReplyTimerRef.current);
     externalReplyTimerRef.current = window.setTimeout(() => {
       externalReplyTimerRef.current = null;

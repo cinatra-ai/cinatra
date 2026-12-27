@@ -97,6 +97,7 @@ if (typeof window !== "undefined" && typeof window.localStorage?.getItem !== "fu
 }
 
 import { EXTERNAL_TAKEOVER_MS } from "../chat-routing";
+import type { WidgetManifest } from "@cinatra-ai/sdk-ui";
 
 const CONTAINER = { assistantPackage: "@acme/own-assistant", instanceId: null };
 const THREAD = "thr-own";
@@ -107,6 +108,16 @@ const mention = (handle: string) => ({ handle, assistantUserId: `id-${handle}`, 
 const OWN = {
   shouldCallLlm: true, activeHandle: "acme", chatEndpoint: "/api/assistants/chat", hostRuntimeMention: mention("acme"),
 };
+
+const FORM = {
+  wizard: {
+    steps: [],
+    confirmation: {
+      resourceType: "thing", buttonLabel: "Create thing",
+      activateEndpoint: "/api/things/{resourceId}/activate", successMessage: "Thing created.",
+    },
+  },
+} as unknown as WidgetManifest;
 
 const saves: Array<Record<string, unknown>> = [];
 
@@ -130,7 +141,7 @@ async function mount(threadId?: string, messages: unknown[] = []) {
   }));
   const { ChatPage } = await import("../chat-page");
   const view = render(
-    <ChatPage initialThreadId={threadId} initialAssistantPackage={CONTAINER.assistantPackage} userId="u-1" />,
+    <ChatPage initialThreadId={threadId} initialAssistantPackage={CONTAINER.assistantPackage} userId="u-1" widgetManifests={[FORM]} />,
   );
   await waitFor(() => expect(view.container.querySelector('[data-testid="chat-prompt-input"]')).not.toBeNull(), { timeout: 10_000 });
   // The directory of names, and the list module behind its lazy boundary.
@@ -222,5 +233,61 @@ describe("the page in the chat of another assistant", () => {
     expect(nameAt("answer one")).toMatch(/acme/i);
     expect(nameAt("answer two")).toMatch(/cinatra/i);
     expect(nameAt("answer two")).not.toMatch(/acme/i);
+  });
+});
+
+describe("the page goes on by itself after a form was saved", () => {
+  const EXTERNAL = { shouldCallLlm: false, activeHandle: "acme", externalMentions: [mention("acme")] };
+
+  async function saveForm() {
+    const view = await mount(THREAD, [
+      { id: "u1", role: "user", content: "make a thing" },
+      { id: "a1", role: "assistant", content: "Ready. [confirm-thing:0f0f4a25-6a0d-4c60-9d3a-2f1a1b1c9d20]", authorUserId: "id-acme" },
+    ]);
+    const button = await waitFor(() => view.getByRole("button", { name: "Create thing" }));
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    fireEvent.click(button);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    expect(view.getByText(/Thing created\./)).toBeTruthy();
+    expect(resolveMessageRouting.mock.calls.at(-1)?.[4]).toEqual(CONTAINER);
+    return view;
+  }
+  const afterTheWait = () =>
+    act(async () => {
+      await vi.advanceTimersByTimeAsync(EXTERNAL_TAKEOVER_MS + 100);
+    });
+
+  it("with the assistant of the chat", async () => {
+    await saveForm();
+    expect(drives).toHaveLength(1);
+    expect(drives[0]).toMatchObject({ authorUserId: "id-acme" });
+  });
+
+  it("waits for one that answers through an outside service, then Cinatra takes over by name", async () => {
+    resolveMessageRouting.mockResolvedValue(EXTERNAL);
+    await saveForm();
+    expect(drives).toHaveLength(0);
+    await afterTheWait();
+    expect(drives).toHaveLength(1);
+    expect(drives[0]).toMatchObject({ assistant: "cinatra", authorUserId: "id-host" });
+  });
+
+  it("waits in the same way when other assistants take part", async () => {
+    resolveMessageRouting.mockResolvedValue({
+      ...EXTERNAL, externalMentions: [mention("acme"), mention("helper")], isBroadcast: true,
+    });
+    await saveForm();
+    expect(drives).toHaveLength(0);
+    await afterTheWait();
+    expect(drives).toHaveLength(1);
+  });
+
+  it("sends nothing while the assistant of the chat is paused", async () => {
+    resolveMessageRouting.mockResolvedValue({ shouldCallLlm: false, isBroadcast: true });
+    await saveForm();
+    await afterTheWait();
+    expect(drives).toHaveLength(0);
   });
 });
