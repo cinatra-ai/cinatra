@@ -3638,7 +3638,7 @@ function collectFiles(repoRoot, dir, accept, out) {
   for (const e of readdirSync(join(repoRoot, dir), { withFileTypes: true })) {
     const rel = `${dir}/${e.name}`;
     if (e.isDirectory()) collectFiles(repoRoot, rel, accept, out);
-    else if (e.isFile() && accept(e.name)) out.push(rel);
+    else if (e.isFile() && accept(e.name, rel)) out.push(rel);
   }
 }
 
@@ -5698,19 +5698,26 @@ function stackPart(value, id = false) {
   return /^[\p{L}\p{Nd}_-]+$/u.test(value) ? value : JSON.stringify(value);
 }
 
-// Unlike the pack rules, this reading includes every directory and file name of these kinds.
+const NAMED_DOCKERFILE = /\/[^/]+\.Dockerfile$/;
+
 function vendorStackDataFiles(repoRoot) {
   const files = [];
   collectFiles(repoRoot, CONFIG_JSON_DIR, (name) => name.endsWith(".json"), files);
-  collectFiles(repoRoot, YAML_DIR, (name) => YAML_NAME_RE.test(name), files);
+  collectFiles(repoRoot, YAML_DIR, (name, file) => {
+    if (YAML_NAME_RE.test(name)) return true;
+    // buildTextFiles already supplies Dockerfile.* (including Dockerfile.dev.Dockerfile).
+    if (DOCKERFILE_NAME_RE.test(name) || file.includes("/tests/")) return false;
+    return /\.(?:py|php|json)$/.test(name) || name === "pins.lock" || isStackBuildFile(file);
+  }, files);
   return files.sort();
 }
 
 function isStackBuildFile(file) {
   if (!file.startsWith("docker/")) return file === "Dockerfile" || file === "Makefile";
   const name = file.split("/").at(-1);
+  if (NAMED_DOCKERFILE.test(file)) return !file.includes("/tests/");
   return /^Dockerfile(?:\..+)?$/.test(name) &&
-    !/(?:\.(?:Dockerfile|dockerignore|bak|backup|orig|rej|old|tmp|swp)|~)$/.test(name);
+    !/(?:\.(?:dockerignore|bak|backup|orig|rej|old|tmp|swp)|~)$/.test(name);
 }
 
 function stackItemIdentity(item) {
@@ -5725,15 +5732,23 @@ function stackItemIdentity(item) {
 }
 
 function vendorStackPositions(file, text, combined) {
-  const rule = file.startsWith("docker/") || file.startsWith("config/")
+  const build = isStackBuildFile(file);
+  const source = file.startsWith("docker/") && !build && /\.(?:py|php)$/.test(file);
+  const json = !build && (file.endsWith(".json") || file.endsWith("/pins.lock"));
+  const rule = file.startsWith("docker/") && (source || json || NAMED_DOCKERFILE.test(file))
+    ? "vendor-name-in-docker-source-file"
+    : file.startsWith("docker/") || file.startsWith("config/")
     ? "vendor-name-in-docker-and-config-file"
     : VENDOR_STACK_RULE;
   const message = "core's stack file names an outside system of an extension; the extension brings its own service declaration";
   const counts = new Map();
   const out = [];
-  if (isStackBuildFile(file)) {
+  if (build || source) {
     text.split(/\r?\n/).forEach((line, i) => {
-      if (/^\s*#/.test(line)) return;
+      if (source) {
+        if (/^\s*(?:#|\/\/|\*|\/\*)/.test(line)) return;
+        line = (line.match(/"[^"]*"|'[^']*'/g) ?? []).filter((s) => !/\s/.test(s)).join(" ");
+      } else if (/^\s*#/.test(line)) return;
       for (const name of namesInText(line, combined)) {
         out.push(finding(rule, file, i + 1, occurrenceDetail(counts, rule, `text carries ${name}`), message));
       }
@@ -5741,7 +5756,6 @@ function vendorStackPositions(file, text, combined) {
     return out;
   }
 
-  const json = file.endsWith(".json");
   const lineCounter = new LineCounter();
   const lineOf = (node) => node?.range ? lineCounter.linePos(node.range[0]).line : 1;
   const visit = (node, entry = "", line = 1, depth = 0, key = false, seen = new Set()) => {
@@ -5903,10 +5917,11 @@ export const KNOWN_RULES = new Set([
   "vendor-name-in-sdk-member",
   "vendor-name-in-host-service-id",
   "vendor-name-in-package-folder",
-  // cinatra#7328, stages 1 through 3.
+  // cinatra#7328, stages 1 through 4.
   "vendor-name-in-stack-file",
   "vendor-client-in-bundle-externals",
   "vendor-name-in-docker-and-config-file",
+  "vendor-name-in-docker-source-file",
 ]);
 
 /** Rules removed from the gate on purpose (cinatra#5060: the word-based rules). A base ledger that

@@ -1818,15 +1818,34 @@ either format produces a finding, including a duplicate service key in one YAML 
 
 The rule covers the root `Dockerfile` and `Makefile` and, at any depth under `docker/`,
 `Dockerfile` and `Dockerfile.<name>` with a nonempty name (including `Dockerfile.template`).
-It skips filenames ending in `.Dockerfile`, `.dockerignore`, `.bak`, `.backup`, `.orig`,
-`.rej`, `.old`, `.tmp`, `.swp` or `~`. In each covered file, the applicable rule reads each line
-except those whose first nonblank character is `#`. This includes host names in download addresses.
+Names ending in `.Dockerfile` with a nonempty prefix belong to stage 4, even
+when they also start with `Dockerfile.`; that replaces the earlier exclusion of these names.
+It skips filenames ending in `.dockerignore`, `.bak`, `.backup`, `.orig`, `.rej`, `.old`,
+`.tmp`, `.swp` or `~`. In each covered file, the applicable rule reads each line except those whose
+first nonblank character is `#`. This includes host names in download addresses.
 Each line is a place. A name counts once per line. Its first matching line gets
 `<file>::text carries <vendor>`. Later matching lines append ` (occurrence 2)`,
 ` (occurrence 3)` and so on.
 
-The next stage covers Python and other source files under `docker/`, patches and
-README files. Neither rule reads them yet.
+### `vendor-name-in-docker-source-file` (cinatra#7328, stage 4)
+
+Under `docker/`, this rule uses the same combined names, whole word comparison
+and occurrence counts as the stack rules above.
+
+- In `.py` and `.php` files it reads single- or double-quoted strings that fit
+  on one line and contain no whitespace. It skips lines beginning with `#`,
+  `//`, `*` or `/*` after indentation. Each name counts once per matching line
+  under `<file>::text carries <vendor>`.
+- It reads `.json` files and files named `pins.lock` as JSON, using the same
+  entry keys as for `config/`. It checks every key and each string value
+  without whitespace. A parse error produces a finding.
+- It reads `<name>.Dockerfile` line by line like the Dockerfiles above,
+  including `api.Dockerfile` and `Dockerfile.dev.Dockerfile`.
+
+The rule compares literals only. In Python and PHP it misses a name inside a
+longer command string such as `"run quill now"` and an unquoted name such as
+a PHP namespace. It skips folders named `tests`, documentation (`.md`, `.txt`),
+patches (`.patch`) and the backup and ignore-list endings above.
 
 ### `vendor-client-in-bundle-externals` (cinatra#7328, stage 2)
 

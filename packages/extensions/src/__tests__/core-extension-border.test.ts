@@ -8876,7 +8876,7 @@ describe("core/extension border — vendor-connection-key-name-in-core", () => {
   });
 
   it("records each word place once across all three groups in the real ledger", () => {
-    const stackRules = new Set(["vendor-name-in-stack-file", "vendor-name-in-docker-and-config-file"]);
+    const stackRules = new Set(["vendor-name-in-stack-file", "vendor-name-in-docker-and-config-file", "vendor-name-in-docker-source-file"]);
     const readings = new Set([
       "vendor-short-name-in-core-name", "vendor-short-name-in-core-table", "vendor-short-name-in-core-job", EXPORT,
       "core-page-imports-vendor-named-module", "core-page-imports-vendor-named-package-export",
@@ -9119,7 +9119,7 @@ describe("core/extension border — three more vendor name positions", () => {
     }
   }, 60_000);
 
-  it.each(rules)("seeds %s once and refuses a new row", (rule) => {
+  it.each([...rules, "vendor-name-in-docker-source-file"])("seeds %s once and refuses a new row", (rule) => {
     const row = { rule, key: "src/lib/x.ts::fixture carries quill", reason: "a standing test recorded in a fixture ledger" };
     const growth = (baseRules: string[]) => {
       const f = floorFixture.makeFloorRepo({
@@ -9213,6 +9213,7 @@ describe("client packages kept out of the app bundle", () => {
 describe("vendor names in stack files", () => {
   const rule = "vendor-name-in-stack-file";
   const dockerAndConfig = "vendor-name-in-docker-and-config-file";
+  const dockerSource = "vendor-name-in-docker-source-file";
   const compose = "docker-compose.dev.yaml";
   const matrix = "config/upgrade/upgrade-matrix.json";
   const scan = (file: string, text: string) => {
@@ -9272,8 +9273,6 @@ describe("vendor names in stack files", () => {
   });
 
   it.each([
-    "Dockerfile.dev.Dockerfile",
-    "api.Dockerfile",
     "Dockerfile.",
     "Dockerfile.dockerignore",
     "Dockerfile.dev.bak",
@@ -9286,6 +9285,35 @@ describe("vendor names in stack files", () => {
     "Dockerfile.dev~",
   ])("skips %s under docker/", (name) => {
     expect(scan(`docker/build/${name}`, "RUN quill")).toEqual([]);
+  });
+
+  it.each([
+    ["loader.py", 'name = "quill"', 'cmd = "run quill now"', "text"],
+    ["seed.php", "$data['quill'];", "namespace Quill;", "text"],
+    ["settings.json", '{"use quill":true}', '{"note":"use quill"}', 'entry "use quill"'],
+    ["pins.lock", '{"image":{"ref":"quill:1"}}', '{"image":{"ref":"quills:1"}}', "entry image.ref"],
+    ["api.Dockerfile", "FROM quill", "  # FROM quill", "text"],
+    ["Dockerfile.dev.Dockerfile", "RUN quill", "RUN quills", "text"],
+  ])("reads vendor names in docker/build/%s", (name, refused, accepted, place) => {
+    const file = `docker/build/${name}`;
+    expect(inspectVendorPositions({ [file]: refused }).violations).toMatchObject([
+      { rule: dockerSource, file, detail: `${place} carries quill`, line: 1 },
+    ]);
+    expect(inspectVendorPositions({ [file]: accepted }).violations).toEqual([]);
+  });
+
+  it("skips comment lines and counts each quoted name once per source line", () => {
+    const file = "docker/build/seed.php";
+    const text = ["  # 'quill'", " // 'quill'", " /* 'quill'", " * 'quill'", "['quill', 'quill']", "'quill'"].join("\n");
+    expect(inspectVendorPositions({ [file]: text }).violations).toMatchObject([
+      { rule: dockerSource, detail: "text carries quill", line: 5 },
+      { rule: dockerSource, detail: "text carries quill (occurrence 2)", line: 6 },
+    ]);
+  });
+
+  it.each(["Dockerfile.dockerignore", "Dockerfile.dev.bak", "tests/nested/loader.py", "tests/api.Dockerfile",
+    "notes.md", "notes.txt", "fix.patch"])("skips %s under docker/", (name) => {
+    expect(inspectVendorPositions({ [`docker/build/${name}`]: 'RUN "quill"' }).violations).toEqual([]);
   });
 
   it("gives the same name in a second Dockerfile its own recorded key", () => {
@@ -9402,7 +9430,7 @@ describe("vendor names in stack files", () => {
   it("matches the recorded places to the repository findings", () => {
     const { findings } = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
     const doc: { rules: string[]; entries: { rule: string; key: string }[] } = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
-    for (const id of [rule, dockerAndConfig]) {
+    for (const id of [rule, dockerAndConfig, dockerSource]) {
       expect(doc.rules).toContain(id);
       expect(doc.entries.filter((e) => e.rule === id).map((e) => e.key).sort())
         .toEqual(findings.filter((f) => f.rule === id).map((f) => `${f.file}::${f.detail}`).sort());
