@@ -15,15 +15,19 @@
 // `paths:` filter to a `merge_group` event, so each carries its changed-path
 // detection INSIDE the workflow and must end on a deterministic conclusion —
 // never a skipped required check.
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { runInNewContext } from "node:vm";
 
 import { describe, expect, it } from "vitest";
 import { parse as parseYaml } from "yaml";
 
 import { BUILD_ONLY_HEAD_CONDITION } from "../build-only-heads.mjs";
+import { selectCiImpact, withQueueReuse } from "../ci-impact.mjs";
+import { prerequisiteFailures } from "../ci-result-gate.mjs";
 import { parseTriggers } from "../merge-group-coverage-guard.mjs";
 import { decide } from "../merge-group-path-select.mjs";
 
@@ -193,4 +197,123 @@ describe("a gate's comparison base follows the event", () => {
       expect(baseFor(text, { before: SHA })).toBe(SHA);
     });
   }
+});
+
+// cinatra#6874: a push to main reuses the queue's test result. The decision
+// stands once, in the `detect` job; everything below reads the workflow with
+// the YAML parser.
+describe("queue reuse in the main build", () => {
+  const { jobs } = parseYaml(read("build-image.yml"));
+  // The only place of the workflow that names the queue's answer.
+  const NAMES_THE_ANSWER = ["detect.outputs.tested_in_group"];
+  // Jobs that start on every candidate; under reuse their steps only report it.
+  const START_AND_ONLY_REPORT = ["chat-hitl-held-turn-e2e", "e2e-rbac", "rbac-authz-unit"];
+  // Never switched off by the queue's answer.
+  const ALWAYS_WORK = ["detect", "image", "build", "publish-nonrelease-image"];
+  const RELEASE_ONLY = ["create-release", "publish-release-image", "release-dispatch", "upgrade-proof"];
+
+  const detectOutputs = (counted) => {
+    const outputs = withQueueReuse(selectCiImpact({ event: "push" }), { tested_in_group: counted, group_run: counted ? "17" : "" });
+    return Object.fromEntries(Object.entries(jobs.detect.outputs).map(([name, value]) => {
+      const key = /^\$\{\{ steps\.impact\.outputs\.(\w+) \}\}$/.exec(value)?.[1];
+      expect(key, name).toBeTruthy();
+      return [name, String(outputs[key])];
+    }));
+  };
+  const onMain = (counted) => ({
+    needs: { detect: { result: "success", outputs: detectOutputs(counted) }, build: { result: "success" } },
+    github: { event_name: "push", ref: "refs/heads/main", repository: "cinatra-ai/cinatra" },
+    steps: new Proxy({}, { get: () => ({ outcome: "success", outputs: {} }) }),
+    runner: { environment: "github-hosted" },
+    always: () => true,
+    cancelled: () => false,
+    startsWith: (text, prefix) => String(text).startsWith(prefix),
+  });
+  const holds = (condition, context) =>
+    condition === undefined || Boolean(runInNewContext(String(condition).trim().replace(/^\$\{\{|\}\}$/g, ""), context));
+  const started = (context) => Object.keys(jobs).filter((id) => holds(jobs[id].if, context)).sort();
+
+  it("names the queue's answer in one place only, never in a condition", () => {
+    const found = [];
+    const walk = (value, place) => {
+      if (typeof value === "string") {
+        if (value.includes("tested_in_group")) found.push(place);
+      } else if (value && typeof value === "object") {
+        for (const [key, inner] of Object.entries(value)) walk(inner, `${place}.${key}`);
+      }
+    };
+    for (const [id, job] of Object.entries(jobs)) walk(job, id);
+    expect(found).toEqual(NAMES_THE_ANSWER);
+  });
+
+  it("under counted evidence no job tests anything, and the image is still built", () => {
+    const context = onMain(true);
+    expect(started(context)).toEqual([...ALWAYS_WORK, ...START_AND_ONLY_REPORT].sort());
+    for (const id of START_AND_ONLY_REPORT) {
+      const running = jobs[id].steps.filter((step) => holds(step.if, context));
+      expect(running.map((step) => [step.uses, /^\s*echo /.test(step.run ?? "")]), id).toEqual([[undefined, true]]);
+      for (const service of Object.values(jobs[id].services ?? {})) {
+        expect(runInNewContext(String(service.image).replace(/^\$\{\{|\}\}$/g, ""), context), id).toBe("");
+      }
+    }
+    for (const step of jobs.image.steps.slice(1)) expect(String(step.if ?? "")).not.toContain("needs.detect.outputs");
+  });
+
+  it("without counted evidence every job of a push to main starts, the releases aside", () => {
+    expect(started(onMain(false))).toEqual(Object.keys(jobs).filter((id) => !RELEASE_ONLY.includes(id)).sort());
+  });
+
+  it("the build job accepts the reused skips, and only a successful build publishes", () => {
+    const needs = Object.fromEntries(jobs.build.needs.map((id) => [id, { result: "skipped" }]));
+    needs.detect = onMain(true).needs.detect;
+    needs.image.result = "success";
+    needs["chat-hitl-held-turn-e2e"].result = "success";
+    expect(prerequisiteFailures(needs)).toEqual([]);
+    for (const [id, result] of [["test", "failure"], ["chat-hitl-held-turn-e2e", "cancelled"], ["image", "skipped"], ["image", "failure"]]) {
+      expect(prerequisiteFailures({ ...needs, [id]: { result } }), `${id} ${result}`).not.toEqual([]);
+    }
+    expect(prerequisiteFailures({ ...needs, detect: onMain(false).needs.detect })).not.toEqual([]);
+    const publishes = (result) => holds(jobs["publish-nonrelease-image"].if, { ...onMain(true), needs: { build: { result } } });
+    expect(publishes("success")).toBe(true);
+    for (const result of ["failure", "cancelled", "skipped", undefined]) expect(publishes(result), String(result)).toBe(false);
+  });
+
+  it("a merge group run compares with its base or is red", () => {
+    const scripts = Object.values(jobs).flatMap((job) => (job.steps ?? []).filter((step) => step.id === "base").map((step) => step.run));
+    expect(scripts).toHaveLength(2);
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "ci-base-"));
+    try {
+      const git = (...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid",
+        "-c", "commit.gpgsign=false", ...args], { cwd: directory, encoding: "utf8" }).trim();
+      git("init", "-q");
+      git("commit", "-q", "--allow-empty", "-m", "base");
+      const present = git("rev-parse", "HEAD");
+      git("commit", "-q", "--allow-empty", "-m", "head");
+      const head = git("rev-parse", "HEAD");
+      const output = path.join(directory, "output");
+      const run = (script, event) => {
+        const values = { "github.event_name": event.name, "github.event.pull_request.base.ref": "",
+          "github.event.merge_group.base_sha": event.base ?? "", "github.event.before": event.before ?? "" };
+        const rendered = script.replace(/\$\{\{ ([\w.]+) \}\}/g, (all, name) => values[name] ?? all);
+        expect(rendered, "an expression this test does not know").not.toContain("${{");
+        fs.writeFileSync(output, "");
+        const done = spawnSync("bash", ["-e", "-c", rendered], { cwd: directory, encoding: "utf8",
+          env: { ...process.env, GITHUB_OUTPUT: output } });
+        return { status: done.status, output: fs.readFileSync(output, "utf8") };
+      };
+      for (const script of scripts) {
+        expect(run(script, { name: "merge_group", base: present })).toEqual({ status: 0, output: `base=${present}\n` });
+        for (const base of ["", "e".repeat(40)]) {
+          const refused = run(script, { name: "merge_group", base, before: present });
+          expect(refused.status, base).not.toBe(0);
+          expect(refused.output).toBe("");
+        }
+        // A push is as before: its base, or this commit when it cannot be found.
+        expect(run(script, { name: "push", before: present }).output).toBe(`base=${present}\n`);
+        expect(run(script, { name: "push", before: "e".repeat(40) }).output).toBe(`base=${head}\n`);
+      }
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
 });
