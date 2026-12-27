@@ -176,7 +176,7 @@ describe("the scheduling step's frequency selectors (cinatra#3189)", () => {
     expect(drawn(container)).toEqual(["mode", "week-of-month", "weekday"]);
     expect(byLabel(container, "Week of month")!.textContent).toBe("3rd");
     expect(byLabel(container, "Weekday")!.textContent).toBe("Thu");
-    expect(storedCron(container)).toBe("0 9 15-21 * 4");
+    expect(storedCron(container)).toBe("0 9 * * 4#3");
   });
 
   it("a changed day of month is the stored cron", async () => {
@@ -223,7 +223,7 @@ describe("the scheduling step's frequency selectors (cinatra#3189)", () => {
     const { container } = renderForm(stated({ frequency: "monthly", nthWeek: 2, monthlyWeekday: 1 }));
     await waitFor(() => expect(buttonNamed(container, "Weekday")).not.toBeNull());
     fireEvent.click(buttonNamed(container, "Weekday")!);
-    await waitFor(() => expect(storedCron(container)).toBe("0 9 8-14 * 1"));
+    await waitFor(() => expect(storedCron(container)).toBe("0 9 * * 1#2"));
   });
 
   it("draws a stated day of month past 28 — 31 is drawn, never blanked", async () => {
@@ -417,8 +417,8 @@ describe("a filled cron is a fill of the same rows (cinatra#4377)", () => {
   });
 
   it("a filled weekday cron (it names no day) moves the week and the weekday", async () => {
-    const container = await renderThenFill(10, { triggerType: "recurring", cronExpression: "0 9 8-14 * 1" });
-    await waitFor(() => expect(storedCron(container)).toBe("0 9 8-14 * 1"));
+    const container = await renderThenFill(10, { triggerType: "recurring", cronExpression: "0 9 * * 1#2" });
+    await waitFor(() => expect(storedCron(container)).toBe("0 9 * * 1#2"));
     expect(byLabel(container, "Week of month")!.textContent).toBe("2nd");
     expect(byLabel(container, "Weekday")!.textContent).toBe("Mon");
   });

@@ -31,6 +31,7 @@ import "server-only";
 // so the surface cannot be used to probe what exists.
 // ---------------------------------------------------------------------------
 
+import { scheduleRefusal, type ArmedScheduleSelection } from "@cinatra-ai/agents/trigger-recurrence";
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
 import type { ActorRoleHints } from "@cinatra-ai/agents";
 import type { LifecycleCardState } from "@cinatra-ai/agent-ui-protocol/renderable-views";
@@ -576,6 +577,13 @@ const NOT_PERMITTED: ScheduleDecisionOutcome = {
   message: SCHEDULE_DECISION_REFUSAL,
 };
 
+function invalidScheduleMessage(input: unknown, fallback: string): string {
+  if (!input || typeof input !== "object") return fallback;
+  const schedule = input as ArmedScheduleSelection;
+  if (schedule.kind === "recurring" && !schedule.selection) return fallback;
+  return scheduleRefusal(schedule) ?? fallback;
+}
+
 /**
  * Operate one schedule-proposal card for one reader. NEVER throws.
  *
@@ -676,7 +684,7 @@ export async function decideTriggerScheduleProposal(params: {
       }
       const parsed = proposedScheduleSchema.safeParse(params.schedule);
       if (!parsed.success) {
-        return { kind: "error", message: PROPOSAL_REFUSALS.invalid };
+        return { kind: "error", message: invalidScheduleMessage(params.schedule, PROPOSAL_REFUSALS.invalid) };
       }
       // TWO NAMED PATHS, EACH REFUSING EXACTLY WHAT IT SHOULD. The live card's
       // Adjust must keep treating an expired token as a refusal — widening it
@@ -694,7 +702,7 @@ export async function decideTriggerScheduleProposal(params: {
       });
       return proposed.ok
         ? { kind: "reproposed", ref: proposed.token, expiresAt: proposed.expiresAt }
-        : { kind: "error", message: PROPOSAL_REFUSALS.invalid };
+        : { kind: "error", message: proposed.error ?? PROPOSAL_REFUSALS.invalid };
     }
 
     // Save and Cancel both act on the RUN the card settled into — resolved
@@ -712,7 +720,7 @@ export async function decideTriggerScheduleProposal(params: {
         const { PROPOSAL_REFUSALS } = await import(
           "@cinatra-ai/agents/trigger-schedule-proposal-service"
         );
-        return { kind: "error", message: PROPOSAL_REFUSALS.invalid };
+        return { kind: "error", message: invalidScheduleMessage(params.schedule, PROPOSAL_REFUSALS.invalid) };
       }
       const { updateRunTriggerScheduleForActor } = await import(
         "@cinatra-ai/agents/trigger-service"
@@ -848,7 +856,7 @@ async function confirmScheduleForWaitingRun(params: {
           const parsed = proposedScheduleSchema.safeParse(params.schedule);
           return parsed.success ? parsed.data : null;
         })();
-  if (rows === null) return { kind: "error", message: PROPOSAL_REFUSALS.invalid };
+  if (rows === null) return { kind: "error", message: invalidScheduleMessage(params.schedule, PROPOSAL_REFUSALS.invalid) };
   const { armRunScheduleForActor } = await import("@cinatra-ai/agents/trigger-service");
   const result = await armRunScheduleForActor(
     { userId, role, source: "ui" },

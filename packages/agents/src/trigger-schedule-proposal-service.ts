@@ -44,6 +44,7 @@ import { durationCopyFor } from "./duration-copy";
 import { estimateRunDuration } from "./trigger-duration-estimate";
 import {
   buildCron,
+  scheduleRefusal,
   describeRecurrence,
   mayChangeRunSchedule,
   parseCronToRecurring,
@@ -190,6 +191,9 @@ export async function confirmTriggerScheduleProposal(
   // One answer for a forged token, an expired one, and one minted for someone
   // else — the reader learns only that this card can no longer be confirmed.
   if (!proposal) return { ok: false, error: PROPOSAL_REFUSALS.invalid };
+
+  const error = scheduleRefusal(proposal.schedule);
+  if (error) return { ok: false, error };
 
   const consumeKey = proposalConsumeKey(proposal.nonce);
 

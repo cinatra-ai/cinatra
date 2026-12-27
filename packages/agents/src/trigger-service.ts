@@ -52,6 +52,15 @@ import { clearTriggerReleased, openTriggerGateFlag } from "./trigger-gate";
 // a schedule saved from the card and one armed from the form cannot differ.
 import {
   buildCron,
+  dateExists,
+  IMPOSSIBLE_DATE,
+  DEFAULT_RECURRING_CONFIG,
+  parseCronToRecurring,
+  recurringRefusal,
+  nthWeekRefusal,
+  oneOffDateRefusal,
+  scheduleRefusal,
+  timezoneRefusal,
   SAVE_SCHEDULE_REFUSALS,
   mayChangeRunSchedule,
   type RecurringConfig,
@@ -227,9 +236,8 @@ export type DeleteTriggerForActorResult =
 
 /**
  * `cron-parser` module shapes the recurring-trigger validator accepts.
- * See the resolution note at the call site in {@link setRunTriggerForActor}.
  */
-type ParsedCronExpression = { next: () => unknown };
+type ParsedCronExpression = Pick<import("cron-parser").CronExpression, "fields" | "next">;
 type CronParser = {
   parse: (expression: string, options?: { tz?: string }) => ParsedCronExpression;
 };
@@ -238,7 +246,8 @@ type CronParserModule = {
   default?: Partial<CronParser> & { CronExpressionParser?: Partial<CronParser> };
 };
 
-function resolveCronParser(mod: CronParserModule): CronParser | null {
+async function resolveCronParser(): Promise<CronParser | null> {
+  const mod = (await import("cron-parser")) as unknown as CronParserModule;
   const candidates = [mod.CronExpressionParser, mod.default?.CronExpressionParser, mod.default];
   for (const candidate of candidates) {
     if (candidate && typeof candidate.parse === "function") {
@@ -246,6 +255,39 @@ function resolveCronParser(mod: CronParserModule): CronParser | null {
     }
   }
   return null;
+}
+
+function formCron(
+  cron: string,
+  parser: CronParser,
+  fields?: ParsedCronExpression["fields"],
+): string | null {
+  // H can land on a different value each time it is parsed.
+  if (/\bH\b/.test(cron)) return null;
+  const rows = parseCronToRecurring(cron);
+  if (!rows) return null;
+  const selection = { ...DEFAULT_RECURRING_CONFIG, ...rows };
+  if (recurringRefusal(selection, "UTC")) return null;
+  const rebuilt = buildCron(selection);
+  try {
+    const original = fields ?? parser.parse(cron).fields;
+    const candidate = parser.parse(rebuilt).fields;
+    if (original.dayOfWeek.nthDay !== candidate.dayOfWeek.nthDay) return null;
+    if (original.dayOfMonth.hasLastChar !== candidate.dayOfMonth.hasLastChar) return null;
+    // Two restricted days match independently.
+    if (!original.dayOfMonth.isWildcard && !original.dayOfWeek.isWildcard) return null;
+    for (const key of ["second", "minute", "hour", "dayOfMonth", "month", "dayOfWeek"] as const) {
+      // Ranges ending in Sunday include both 0 and 7.
+      const values = (field: typeof original) =>
+        field[key].values.filter((value) => key !== "dayOfWeek" || value !== 7);
+      const a = values(original);
+      const b = values(candidate);
+      if (a.length !== b.length || a.some((value, i) => value !== b[i])) return null;
+    }
+    return rebuilt;
+  } catch {
+    return null;
+  }
 }
 
 /** MCP supplies a UTC instant. The UI supplies a wall time in the selected timezone. */
@@ -709,6 +751,11 @@ export async function setRunTriggerForActor(
 
   // Server-side validation — defence in depth + consistency between
   // server-action and MCP entry points.
+  const tz = args.timezone ?? "UTC";
+  if (args.triggerType !== "immediate") {
+    const error = timezoneRefusal(tz);
+    if (error) return { ok: false, error };
+  }
   if (args.triggerType === "recurring") {
     if (!args.cronExpression) {
       return {
@@ -723,40 +770,35 @@ export async function setRunTriggerForActor(
       };
     }
     try {
-      // PARSER API. `cron-parser` exposes the parser as the
-      // `CronExpressionParser` class (also the module default); `parse` is a
-      // STATIC method, so it is called on the class and never detached. The
-      // resolution accepts the named export, a default-wrapped namespace
-      // (CJS/ESM interop), and a default that IS the class — the three shapes
-      // a bundler or interop wrapper can hand back for the same module. If
-      // none resolves we fail CLOSED rather than arm a schedule whose
-      // expression was never validated.
-      const mod = (await import("cron-parser")) as unknown as CronParserModule;
-      const parser = resolveCronParser(mod);
+      const parser = await resolveCronParser();
       if (!parser) {
         return { ok: false, error: "cron-parser unavailable" };
       }
-      const parsed = parser.parse(args.cronExpression, { tz: args.timezone ?? "UTC" });
-      // Take ONE iteration step as part of validation. `parse()` alone accepts
-      // an unknown IANA zone and defers the failure to the first iteration —
-      // i.e. to the moment the schedule is due, long after this call returned
-      // "ok". Stepping once refuses it at ARM time instead, which is the
-      // contract both call surfaces already assume.
-      //
-      // This is NOT a satisfiability guarantee: the parser's own
-      // iteration-limit check is unreliable, and an expression that can never
-      // match may return a non-matching date here rather than throwing. The
-      // step exists to surface the LAZY failures (bad zone, un-iterable field
-      // syntax), not to prove the schedule will ever fire.
+      const parsed = parser.parse(args.cronExpression, { tz });
+      // A restricted weekday can still match independently of the date.
+      const { dayOfMonth, dayOfWeek, month } = parsed.fields;
+      if (
+        dayOfWeek.isWildcard && !dayOfMonth.hasLastChar &&
+        !month.values.some((m) => dayOfMonth.values.some((d) => dateExists(Number(d), m)))
+      ) {
+        return { ok: false, error: IMPOSSIBLE_DATE };
+      }
+      const noSuchWeek = dayOfWeek.nthDay ? nthWeekRefusal(dayOfWeek.nthDay) : null;
+      if (noSuchWeek) return { ok: false, error: noSuchWeek };
       parsed.next();
+      const rebuilt = formCron(args.cronExpression, parser, parsed.fields);
+      if (rebuilt) args = { ...args, cronExpression: rebuilt };
     } catch (err) {
+      // The parser rejects an impossible single month before returning its fields.
+      if (err instanceof Error && err.message === "Invalid explicit day of month definition") {
+        return { ok: false, error: IMPOSSIBLE_DATE };
+      }
       return {
         ok: false,
         error: `invalid cron expression: ${(err as Error).message}`,
       };
     }
   }
-  const tz = args.timezone ?? "UTC";
 
   if (args.triggerType === "scheduled") {
     if (!args.scheduledAt) {
@@ -769,6 +811,8 @@ export async function setRunTriggerForActor(
     if (Number.isNaN(ts)) {
       return { ok: false, error: "scheduledAt is not a valid ISO datetime" };
     }
+    const noSuchDay = oneOffDateRefusal(args.scheduledAt);
+    if (noSuchDay) return { ok: false, error: noSuchDay };
     const refusedByTime = timeRefusal(ts);
     if (refusedByTime) return { ok: false, error: refusedByTime };
   }
@@ -1869,6 +1913,9 @@ export async function armRunScheduleForActor(
     return { ok: false, error: ARM_SCHEDULE_REFUSALS.movedOn };
   }
 
+  const error = scheduleRefusal(args.schedule);
+  if (error) return { ok: false, error };
+
   // BOTH REMAINING QUESTIONS ARE ASKED INSIDE THE CLAIM, AND NOWHERE ELSE
   // (a second convergence round).
   //
@@ -1941,6 +1988,16 @@ export async function armRunScheduleForActor(
   return { ok: false, error: result.error };
 }
 
+/** A save from the form never replaces a schedule the form cannot show. */
+export async function formSaveRefusal(trigger: TriggerRecord | null): Promise<string | null> {
+  const refusal = saveScheduleGuardRefusal(trigger);
+  if (refusal || trigger?.triggerType !== "recurring" || !trigger.cronExpression) return refusal;
+  const parser = await resolveCronParser();
+  return parser && formCron(trigger.cronExpression, parser)
+    ? null
+    : SAVE_SCHEDULE_REFUSALS.unsupported;
+}
+
 export async function updateRunTriggerScheduleForActor(
   actor: TriggerActorContext,
   args: UpdateTriggerScheduleArgs,
@@ -1957,16 +2014,19 @@ export async function updateRunTriggerScheduleForActor(
   // way to a refusal. This read is a SNAPSHOT: the authoritative re-ask happens
   // inside the setter, against the row the cancel and the upsert act on.
   const existing = await readRunTriggerByRunId(args.runId);
-  const guardRefusal = saveScheduleGuardRefusal(existing);
+  const guardRefusal = await formSaveRefusal(existing);
   if (guardRefusal) return { ok: false, error: guardRefusal };
   if (args.schedule.kind === "immediate") {
     return { ok: false, error: SAVE_SCHEDULE_REFUSALS.immediate };
   }
 
+  const error = scheduleRefusal(args.schedule);
+  if (error) return { ok: false, error };
+
   // The guard above is asked again on the row the setter acts on (cinatra#2788): a release
   // between the snapshot and the write is refused rather than overwritten.
   const strictness: SetTriggerReplaceStrictness = {
-    reverify: saveScheduleGuardRefusal,
+    reverify: formSaveRefusal,
   };
 
   const result =

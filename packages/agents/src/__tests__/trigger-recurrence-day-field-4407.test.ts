@@ -9,8 +9,7 @@
 // step's own count is no day) must be from 1 to 31, and an element that starts
 // with a `-` or `+` sign is no day, otherwise the cron is not read back. So
 // `0 9 1,-5 * *`, `0 9 5,-1 * *` and `0 9 +5 * *` are not read back, and
-// neither is `0 9 -5 * *`. A field whose day part has no digit (`*/4`, `L`,
-// `?`, `abc`) keeps the earlier reading as the 1st, which is pinned below.
+// neither is `0 9 -5 * *`. A field whose day part has no digit (`L`, `abc`) keeps the earlier reading as the 1st, which is pinned below.
 //
 // A day range on the quarter months with a day-of-week of `*` names no
 // weekday, so the range is the only day the cron names: it is CHECKED the same
@@ -103,20 +102,17 @@ describe("a date cron whose elements are all days is read as before (cinatra#440
     ["0 9 31,1 * *", "monthly", 31],
     ["0 9 1-31 * *", "monthly", 1],
     ["0 9 1-15/5 * *", "monthly", 1],
-    ["0 9 */4 * *", "monthly", 1],
     ["0 9 1,15 1,4,7,10 *", "quarterly", 1],
     ["0 9 10,20 6 *", "yearly", 10],
     // the count after a slash is a step, not a day: it is not held to 1-31
     // (a step of 45 or 0 names no day of its own)
-    ["0 9 */45 * *", "monthly", 1],
     ["0 9 1-20/45 * *", "monthly", 1],
     ["0 9 */0 * *", "monthly", 1],
     ["0 9 5/45 * *", "monthly", 5],
     // a field whose day part has no digit keeps the earlier reading as the 1st
-    // (pinned, not endorsed: `L` and `?` are not days the form can name)
+    // (pinned, not endorsed: `L` is not a day the form can name)
     ["0 9 abc * *", "monthly", 1],
     ["0 9 L * *", "monthly", 1],
-    ["0 9 ? * *", "monthly", 1],
     ["0 9 L 1,4,7,10 *", "quarterly", 1],
   ] as const) {
     it(`"${cron}" is read back as ${frequency} on day ${day}`, () => {
@@ -140,11 +136,9 @@ describe("a date cron whose elements are all days is read as before (cinatra#440
   });
 });
 
-// A legal day range on the quarter months with a day-of-week of `*` keeps its
-// reading: the range is checked, not reread.
-describe("a quarter-month day range with a day-of-week of `*` whose ends are days is read as before (cinatra#4407)", () => {
-  it("0 9 1-7 1,4,7,10 * reads as quarterly (start) on the 1st Sunday", () => {
-    expect(parseCronToRecurring("0 9 1-7 1,4,7,10 *")).toMatchObject({
+describe("quarterly weekday rows", () => {
+  it("0 9 * 1,4,7,10 0#1 reads as quarterly (start) on the 1st Sunday", () => {
+    expect(parseCronToRecurring("0 9 * 1,4,7,10 0#1")).toMatchObject({
       frequency: "quarterly",
       quarterAnchor: "start",
       monthlyMode: "weekday",
@@ -154,8 +148,8 @@ describe("a quarter-month day range with a day-of-week of `*` whose ends are day
     });
   });
 
-  it("0 9 22-28 3,6,9,12 * reads as quarterly (end) on the 4th Sunday", () => {
-    expect(parseCronToRecurring("0 9 22-28 3,6,9,12 *")).toMatchObject({
+  it("0 9 * 3,6,9,12 0#4 reads as quarterly (end) on the 4th Sunday", () => {
+    expect(parseCronToRecurring("0 9 * 3,6,9,12 0#4")).toMatchObject({
       frequency: "quarterly",
       quarterAnchor: "end",
       monthlyMode: "weekday",
@@ -184,35 +178,16 @@ describe("a cron with a day-of-week field: its day field is not checked, the pre
     expect(parsed!.dayOfMonth).toBeUndefined();
   });
 
-  it("0 9 32-40 * 1 reads as monthly on the 4th Monday (the range's start caps at the 4th week)", () => {
-    expect(parseCronToRecurring("0 9 32-40 * 1")).toMatchObject({
-      frequency: "monthly",
-      monthlyMode: "weekday",
-      nthWeek: 4,
-      monthlyWeekday: 1,
-      dayOfMonth: 1,
-    });
+  it("does not read 0 9 32-40 * 1 as an nth weekday 7453", () => {
+    expect(parseCronToRecurring("0 9 32-40 * 1")).toBeNull();
   });
 
-  it("0 9 0-5 * 1 reads as monthly on week 0, a week the select does not offer (pinned, not endorsed)", () => {
-    expect(parseCronToRecurring("0 9 0-5 * 1")).toMatchObject({
-      frequency: "monthly",
-      monthlyMode: "weekday",
-      nthWeek: 0,
-      monthlyWeekday: 1,
-      dayOfMonth: 1,
-    });
+  it("does not read 0 9 0-5 * 1 as an nth weekday 7453", () => {
+    expect(parseCronToRecurring("0 9 0-5 * 1")).toBeNull();
   });
 
-  it("0 9 0-5 6 1 reads as yearly in June on week 0, a week the select does not offer (pinned, not endorsed)", () => {
-    expect(parseCronToRecurring("0 9 0-5 6 1")).toMatchObject({
-      frequency: "yearly",
-      yearlyMonth: 6,
-      monthlyMode: "weekday",
-      nthWeek: 0,
-      monthlyWeekday: 1,
-      dayOfMonth: 1,
-    });
+  it("does not read 0 9 0-5 6 1 as an nth weekday 7453", () => {
+    expect(parseCronToRecurring("0 9 0-5 6 1")).toBeNull();
   });
 
   it("0 9 32 1 1 reads as daily", () => {
@@ -221,14 +196,7 @@ describe("a cron with a day-of-week field: its day field is not checked, the pre
     expect(parsed!.dayOfMonth).toBeUndefined();
   });
 
-  it("0 9 32-40 1,4,7,10 1 reads as quarterly (start) on the 4th Monday", () => {
-    expect(parseCronToRecurring("0 9 32-40 1,4,7,10 1")).toMatchObject({
-      frequency: "quarterly",
-      quarterAnchor: "start",
-      monthlyMode: "weekday",
-      nthWeek: 4,
-      monthlyWeekday: 1,
-      dayOfMonth: 1,
-    });
+  it("does not read 0 9 32-40 1,4,7,10 1 as an nth weekday 7453", () => {
+    expect(parseCronToRecurring("0 9 32-40 1,4,7,10 1")).toBeNull();
   });
 });

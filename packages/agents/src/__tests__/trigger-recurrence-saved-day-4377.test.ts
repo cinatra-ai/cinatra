@@ -38,8 +38,8 @@ describe("a saved cron's day of month is read back only when a month has it (cin
     });
   }
 
-  it("the every-N-days limit is unchanged: */4 still reads back as monthly", () => {
-    expect(parseCronToRecurring("15 7 */4 * *")!.frequency).toBe("monthly");
+  it("*/4 reads back as every four days 7453", () => {
+    expect(parseCronToRecurring("15 7 */4 * *")).toMatchObject({ frequency: "daily", interval: 4 });
   });
 
   // A list, a range or a step in the day field is read by its first number (the

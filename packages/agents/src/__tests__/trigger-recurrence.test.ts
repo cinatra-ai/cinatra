@@ -54,7 +54,7 @@ describe("selections → cron", () => {
       buildCron(
         cfg({ frequency: "monthly", monthlyMode: "weekday", nthWeek: 2, monthlyWeekday: 3 }),
       ),
-    ).toBe("0 9 8-14 * 3");
+    ).toBe("0 9 * * 3#2");
   });
 
   it("quarterly anchors to the start or the end months", () => {
@@ -105,23 +105,10 @@ describe("cron → selections round trip", () => {
     }
   });
 
-  // KNOWN LIMIT, pinned deliberately (cinatra#2569). `daily` with an interval
-  // builds `M H */N * *`, and the parser's monthly-by-date arm claims any
-  // non-`*` day-of-month with a `*` day-of-week — so it reads that expression
-  // back as MONTHLY, not as "every N days". This asymmetry PREDATES the
-  // extraction: the assertion below is the shipped client behaviour, byte for
-  // byte, and it is here so the extraction is provably faithful rather than
-  // quietly improved.
-  //
-  // It costs this slice nothing: a proposal carries SELECTIONS, never a cron,
-  // so the confirm path never parses one. Closing it would change what the
-  // scheduling form shows an existing user with such a schedule, which is a
-  // behaviour change with no issue behind it — so it is pinned, not fixed, and
-  // closing it later reds this test and forces the change to be deliberate.
-  it("KNOWN LIMIT: an every-N-days cron reads back as monthly (pre-existing; proposals never parse cron)", () => {
+  it("reads back the daily interval 7453", () => {
     const cron = buildCron(cfg({ frequency: "daily", interval: 4, hour: 7, minute: 15 }));
     expect(cron).toBe("15 7 */4 * *");
-    expect(parseCronToRecurring(cron)!.frequency).toBe("monthly");
+    expect(parseCronToRecurring(cron)).toMatchObject({ frequency: "daily", interval: 4 });
   });
 
   it("refuses a non-5-field expression", () => {

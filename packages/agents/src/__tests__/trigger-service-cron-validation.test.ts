@@ -27,8 +27,8 @@ const store = vi.hoisted(() => ({
   RunTransitionError: class RunTransitionError extends Error {},
 }));
 const triggerStore = vi.hoisted(() => ({
-  createOrUpdateRunTrigger: vi.fn(async () => undefined),
-  readRunTriggerByRunId: vi.fn(async () => null),
+  createOrUpdateRunTrigger: vi.fn(async (_row: { cronExpression: string }) => undefined),
+  readRunTriggerByRunId: vi.fn(async (): Promise<Record<string, unknown> | null> => null),
   deleteRunTriggerByRunId: vi.fn(async () => undefined),
 }));
 const schedule = vi.hoisted(() => ({
@@ -68,7 +68,8 @@ vi.mock("@/lib/pm-integration-providers", () => ({
   deleteRunTriggerPmTask: vi.fn(async () => undefined),
 }));
 
-import { setRunTriggerForActor } from "../trigger-service";
+import { DEFAULT_RECURRING_CONFIG, parseCronToRecurring } from "../trigger-recurrence";
+import { setRunTriggerForActor, updateRunTriggerScheduleForActor } from "../trigger-service";
 
 const actor = { userId: TEST_USER_ID, source: "mcp" as const };
 
@@ -123,7 +124,7 @@ describe("setRunTriggerForActor — recurring cron validation", () => {
     // schedule comes due.
     const result = await armRecurring("0 9 * * MON", "Not/AZone");
     expect(result.ok).toBe(false);
-    expect(result.ok === false && result.error).toMatch(/^invalid cron expression/);
+    expect(result.ok === false && result.error).toBe("The schedule has no valid time zone.");
     expect(schedule.scheduleTrigger).not.toHaveBeenCalled();
   });
 
@@ -158,4 +159,116 @@ describe("setRunTriggerForActor — recurring cron validation", () => {
     expect(triggerStore.createOrUpdateRunTrigger).not.toHaveBeenCalled();
     expect(schedule.scheduleTrigger).not.toHaveBeenCalled();
   });
+});
+
+// red-first-pin: reachable dates 7453 accepts 0 9 28,31 2 * 7453
+// red-first-pin: reachable dates 7453 accepts 0 9 31 2,3 * 7453
+// red-first-pin: reachable dates 7453 accepts 0 9 31 2 2 7453
+// red-first-pin: reachable dates 7453 accepts 0 9 * * 2#4 7453
+// red-first-pin: reachable dates 7453 accepts 0 9 * * TUE#1 7453
+describe("reachable dates 7453", () => {
+  it.each(["0 9 28,31 2 *", "0 9 31 2,3 *", "0 9 31 2 2", "0 9 * * 2#4", "0 9 * * TUE#1"])("accepts %s 7453", async (cron) => {
+    await expect(armRecurring(cron)).resolves.toMatchObject({ ok: true });
+  });
+});
+
+async function install(cron: string, expected: string) {
+  expect(await armRecurring(cron)).toMatchObject({ ok: true });
+  const row = triggerStore.createOrUpdateRunTrigger.mock.calls[0][0];
+  expect(row.cronExpression).toBe(expected);
+  expect(schedule.scheduleTrigger).toHaveBeenCalledWith(expect.objectContaining({ cronExpression: expected }));
+  triggerStore.readRunTriggerByRunId.mockResolvedValue(row);
+  vi.clearAllMocks();
+  return row.cronExpression;
+}
+
+function save(cron: string, changes: { hour?: number } = {}) {
+  const rows = parseCronToRecurring(cron);
+  expect(rows).not.toBeNull();
+  return updateRunTriggerScheduleForActor(actor, {
+    runId: TEST_RUN_ID,
+    schedule: {
+      kind: "recurring", timezone: "UTC",
+      selection: { ...DEFAULT_RECURRING_CONFIG, ...rows, ...changes },
+    },
+  });
+}
+
+describe("read back 7453", () => {
+  // red-first-pin: read back 7453 saves 0 9 * * 1,3,5 twice 7453
+  // red-first-pin: read back 7453 saves 0 9 2 1,4,7,10 * twice 7453
+  // red-first-pin: read back 7453 saves 0 9 2 3,6,9,12 * twice 7453
+  // red-first-pin: read back 7453 saves 0 9 25 12 * twice 7453
+  // red-first-pin: read back 7453 saves 0 9 15 * * twice 7453
+  // red-first-pin: read back 7453 saves 0 9 * * * twice 7453
+  // red-first-pin: read back 7453 saves 0 9 3 */2 * twice 7453
+  it.each([
+    ["0 9 * * MON", "0 9 * * 1"],
+    ["0 9 * * mon,fri", "0 9 * * 1,5"],
+    ["0 9 * * MON-FRI", "0 9 * * 1,2,3,4,5"],
+    ["0 9 * * 1-5", "0 9 * * 1,2,3,4,5"],
+    ["0 9 * * 5-7", "0 9 * * 0,5,6"],
+    ["0 9 * * 7", "0 9 * * 0"],
+    ["0 9 * * 1,3,5", "0 9 * * 1,3,5"],
+    ["0 9 ? * Thu", "0 9 * * 4"],
+    ["0 9 25 DEC ?", "0 9 25 12 *"],
+    ["0 9 2 jan,apr,jul,oct *", "0 9 2 1,4,7,10 *"],
+    ["@daily", "0 0 * * *"],
+    ["@weekly", "0 0 * * 0"],
+    ["@monthly", "0 0 1 * *"],
+    ["@yearly", "0 0 1 1 *"],
+    ["@annually", "0 0 1 1 *"],
+    ["0 9 2 1,4,7,10 *", "0 9 2 1,4,7,10 *"],
+    ["0 9 2 3,6,9,12 *", "0 9 2 3,6,9,12 *"],
+    ["0 9 25 12 *", "0 9 25 12 *"],
+    ["0 9 15 * *", "0 9 15 * *"],
+    ["0 9 * * *", "0 9 * * *"],
+    ["0 9 */3 * *", "0 9 */3 * *"],
+    ["0 9 */45 * *", "0 9 */45 * *"],
+    ["0 9 3 */2 *", "0 9 3 */2 *"],
+    ["00 09 * * 1", "0 9 * * 1"],
+    ["0 9 * MAR tue#2", "0 9 * 3 2#2"],
+    ["0 9 * 3,6,9,12 FRI#4", "0 9 * 3,6,9,12 5#4"],
+    ...[1, 2, 3, 4].flatMap((n) => ["2", "TUE"].map((day) => [
+      `0 9 * * ${day}#${n}`, `0 9 * * 2#${n}`,
+    ])),
+  ])("saves %s twice 7453", async (cron, expected) => {
+    const stored = await install(cron, expected);
+    expect(await save(stored)).toMatchObject({ ok: true });
+    expect(triggerStore.createOrUpdateRunTrigger.mock.calls[0][0].cronExpression).toBe(expected);
+    expect(schedule.scheduleTrigger).toHaveBeenCalledWith(expect.objectContaining({ cronExpression: expected }));
+  });
+
+  it("changes only the hour of the first Tuesday 7453", async () => {
+    const cron = "0 9 * * TUE#1";
+    triggerStore.readRunTriggerByRunId.mockResolvedValue({ triggerType: "recurring", cronExpression: cron });
+    expect(await save(cron, { hour: 10 })).toMatchObject({ ok: true });
+    expect(triggerStore.createOrUpdateRunTrigger.mock.calls[0][0].cronExpression).toBe("0 10 * * 2#1");
+  });
+});
+
+async function expectBlockedSave() {
+  expect(await save("0 9 * * 1")).toEqual({
+    ok: false, error: "This schedule can't be changed here. Change it in the chat.",
+  });
+  expect(triggerStore.createOrUpdateRunTrigger).not.toHaveBeenCalled();
+  expect(triggerStore.deleteRunTriggerByRunId).not.toHaveBeenCalled();
+  expect(schedule.scheduleTrigger).not.toHaveBeenCalled();
+  expect(schedule.cancelTriggerSchedule).not.toHaveBeenCalled();
+  expect(store.transitionRunStatus).not.toHaveBeenCalled();
+}
+
+it.each([
+  "*/15 * * * *", "0 * * * *", "0 9 1,15 * *", "0 9 L * *",
+  "30 0 9 * * *", "0 9 15 * 2", "0 9 8-14 * 2", "H 9 * * *",
+])("keeps %s verbatim and refuses a form save 7453", async (cron) => {
+  await install(cron, cron);
+  await expectBlockedSave();
+});
+
+it("checks the schedule again under the claim 7453", async () => {
+  await install("0 * * * *", "0 * * * *");
+  const prior = { triggerType: "recurring", cronExpression: "0 9 * * 1" };
+  triggerStore.readRunTriggerByRunId.mockResolvedValueOnce(prior).mockResolvedValueOnce(prior);
+  await expectBlockedSave();
 });
