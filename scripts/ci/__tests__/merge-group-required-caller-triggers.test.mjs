@@ -296,29 +296,31 @@ describe("queue reuse in the main build", () => {
       git("commit", "-q", "--allow-empty", "-m", "head");
       const head = git("rev-parse", "HEAD");
       const output = path.join(directory, "output");
-      const run = (script, event) => {
+      const run = (script, event, before = "") => {
         const values = { "github.event_name": event.name, "github.event.pull_request.base.ref": "",
           "github.event.merge_group.base_sha": event.base ?? "", "github.event.before": event.before ?? "" };
         const rendered = script.replace(/\$\{\{ ([\w.]+) \}\}/g, (all, name) => values[name] ?? all);
         expect(rendered, "an expression this test does not know").not.toContain("${{");
         fs.writeFileSync(output, "");
-        const done = spawnSync("bash", ["-e", "-c", rendered], { cwd: directory, encoding: "utf8",
+        const done = spawnSync("bash", ["-e", "-c", before + rendered], { cwd: directory, encoding: "utf8",
           env: { ...process.env, GITHUB_OUTPUT: output } });
         return { status: done.status, output: fs.readFileSync(output, "utf8") };
       };
       // A `git` that finds the group's base once and fails to look it up again.
-      const realGit = execFileSync("bash", ["-c", "command -v git"], { encoding: "utf8" }).trim();
-      const bin = fs.mkdtempSync(path.join(directory, "bin-"));
-      const count = path.join(bin, "count");
-      fs.writeFileSync(path.join(bin, "git"), [
-        "#!/usr/bin/env bash",
-        `if [[ "$*" == *"${present}^{commit}"* ]]; then`,
-        `  echo x >> "${count}"`,
-        `  [ "$(wc -l < "${count}")" -gt 1 ] && exit 1`,
-        "fi",
-        `exec "${realGit}" "$@"`,
-      ].join("\n"), { mode: 0o755 });
-      const searchPath = process.env.PATH;
+      // It is a shell function in front of the script, so nothing on disk has to
+      // be executable, and it notes each lookup so that the case cannot pass
+      // without having been used.
+      const lookups = path.join(directory, "lookups");
+      const flakyGit = [
+        "git() {",
+        `  if [[ "$*" == *"${present}^{commit}"* ]]; then`,
+        `    echo x >> "${lookups}"`,
+        `    [ "$(wc -l < "${lookups}")" -gt 1 ] && return 1`,
+        "  fi",
+        '  command git "$@"',
+        "}",
+        "",
+      ].join("\n");
       for (const script of scripts) {
         expect(run(script, { name: "merge_group", base: present })).toEqual({ status: 0, output: `base=${present}\n` });
         for (const base of ["", "e".repeat(40)]) {
@@ -327,16 +329,13 @@ describe("queue reuse in the main build", () => {
           expect(refused.output).toBe("");
         }
         // A lookup that fails on a second try never turns the base into HEAD.
-        fs.rmSync(count, { force: true });
-        process.env.PATH = `${bin}${path.delimiter}${searchPath}`;
-        let flaky;
-        try {
-          flaky = run(script, { name: "merge_group", base: present });
-        } finally {
-          process.env.PATH = searchPath;
-        }
+        fs.rmSync(lookups, { force: true });
+        const flaky = run(script, { name: "merge_group", base: present }, flakyGit);
+        expect(fs.existsSync(lookups), "the base was never looked up").toBe(true);
         expect(flaky.output, "compared with itself").not.toBe(`base=${head}\n`);
         if (flaky.status === 0) expect(flaky.output).toBe(`base=${present}\n`);
+        // Red counts only when the second lookup is what failed.
+        else expect(fs.readFileSync(lookups, "utf8").trim().split("\n").length).toBeGreaterThan(1);
         // A push is as before: its base, or this commit when it cannot be found.
         expect(run(script, { name: "push", before: present }).output).toBe(`base=${present}\n`);
         expect(run(script, { name: "push", before: "e".repeat(40) }).output).toBe(`base=${head}\n`);

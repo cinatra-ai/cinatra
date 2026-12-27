@@ -741,15 +741,15 @@ jobs:
             base="origin/main"
           fi
           # A push to main reuses a green queue run, so that run must really have
-          # compared with the group's base: there is no fallback in a merge group.
+          # compared with the group's base. In a merge group there is no fallback:
+          # the HEAD fallback below is the `elif` of this branch.
           if [ "${{ github.event_name }}" = "merge_group" ]; then
-            group_base="${{ github.event.merge_group.base_sha }}"
-            if [ -z "$group_base" ] || ! git rev-parse --verify --quiet "${group_base}^{commit}" >/dev/null 2>&1; then
-              echo "::error::merge group base '${group_base}' did not resolve; the gates cannot compare."
+            base="${{ github.event.merge_group.base_sha }}"
+            if [ -z "$base" ] || ! git rev-parse --verify --quiet "${base}^{commit}" >/dev/null 2>&1; then
+              echo "::error::merge group base '${base}' did not resolve; the gates cannot compare."
               exit 1
             fi
-          fi
-          if [ -n "$base" ] && ! git rev-parse --verify --quiet "${base}^{commit}" >/dev/null 2>&1; then
+          elif [ -n "$base" ] && ! git rev-parse --verify --quiet "${base}^{commit}" >/dev/null 2>&1; then
             head="$(git rev-parse --verify --quiet HEAD || true)"
             if [ -z "$head" ]; then
               echo "::error::diff base '${base}' did not resolve AND HEAD did not resolve — cannot anchor the schema-migration gate."
@@ -2036,17 +2036,17 @@ jobs:
             base="origin/main"
           fi
           # A push to main reuses a green queue run, so that run must really have
-          # compared with the group's base: there is no fallback in a merge group.
+          # compared with the group's base. In a merge group there is no fallback:
+          # the HEAD fallback below is the `elif` of this branch.
           if [ "${{ github.event_name }}" = "merge_group" ]; then
-            group_base="${{ github.event.merge_group.base_sha }}"
-            if [ -z "$group_base" ] || ! git rev-parse --verify --quiet "${group_base}^{commit}" >/dev/null 2>&1; then
-              echo "::error::merge group base '${group_base}' did not resolve; the gates cannot compare."
+            base="${{ github.event.merge_group.base_sha }}"
+            if [ -z "$base" ] || ! git rev-parse --verify --quiet "${base}^{commit}" >/dev/null 2>&1; then
+              echo "::error::merge group base '${base}' did not resolve; the gates cannot compare."
               exit 1
             fi
-          fi
           # Validate the base resolves to a commit. When `github.event.before`
           # points at a commit not present in the fetched history, the diff base
-          # has no shared anchor. (A merge group has already failed above.)
+          # has no shared anchor. (Never in a merge group.)
           # Fall back to HEAD (this commit) so every ratchet gate self-compares: the
           # baseline-growth guards see no growth (HEAD vs HEAD is an empty diff) and the
           # touch-ratchet gates see no added lines — both pass their absolute baseline
@@ -2055,7 +2055,7 @@ jobs:
           # silently re-resolve origin/main, diffing the whole tree against pre-existing
           # legacy references and failing. If HEAD itself cannot resolve (should never
           # happen in a real checkout), hard-fail rather than silently drop the guards.
-          if [ -n "$base" ] && ! git rev-parse --verify --quiet "${base}^{commit}" >/dev/null 2>&1; then
+          elif [ -n "$base" ] && ! git rev-parse --verify --quiet "${base}^{commit}" >/dev/null 2>&1; then
             head="$(git rev-parse --verify --quiet HEAD || true)"
             if [ -z "$head" ]; then
               echo "::error::diff base '${base}' did not resolve AND HEAD did not resolve — cannot anchor the ratchet gates; failing the build rather than dropping the guards."
