@@ -73,7 +73,6 @@ const SELF_HOSTED_BUDGETS = {
   // runners, rounded up to a minute.
   "gates.yml": { "gates-pnpm": 28 }, // 20 + 3 + 5
   "knip-report.yml": { "knip-report": 27 }, // 20 + 2 + 5
-  "mcp-route-gate.yml": { "mcp-route-gate": 26 }, // 20 + 1 + 5
 };
 
 // The jobs on the self-hosted classes whose budgets are NOT sized yet. Each

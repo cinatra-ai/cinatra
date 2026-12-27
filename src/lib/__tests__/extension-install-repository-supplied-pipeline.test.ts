@@ -21,7 +21,7 @@ import path from "node:path";
 import * as tar from "tar";
 
 import { computeContentDigest } from "@cinatra-ai/extension-types";
-import { installGitHubSuppliedPackage } from "@/lib/repository-supplied-install";
+import { installRepositorySuppliedPackage } from "@/lib/repository-supplied-install";
 import { previewGitHubSuppliedPackage } from "@cinatra-ai/skills/repository-package-intake";
 import { buildNpmLayoutTarball } from "@/lib/supplied-package-tarball";
 import { makeTestSuppliedInstallPipelineDeps } from "@/lib/extension-install-pipeline-deps";
@@ -185,7 +185,7 @@ describe("a GitHub-supplied package of each kind reaches leg 1's entry (criteria
       const { client, preview } = await previewOf(kind);
       const { deps, captured, writes } = realDigestDeps();
 
-      const { result, package: installed } = await installGitHubSuppliedPackage(
+      const { result, package: installed } = await installRepositorySuppliedPackage(
         {
           client,
           owner: "acme",
@@ -236,7 +236,7 @@ describe("a GitHub-supplied package of each kind reaches leg 1's entry (criteria
       allowMarketplaceBootstrapTrust: () => false,
     });
 
-    const { result, package: installed } = await installGitHubSuppliedPackage(
+    const { result, package: installed } = await installRepositorySuppliedPackage(
       {
         client,
         owner: "acme",
@@ -267,7 +267,7 @@ describe("a GitHub-supplied package of each kind reaches leg 1's entry (criteria
         approved = true;
       },
     });
-    const { result } = await installGitHubSuppliedPackage(
+    const { result } = await installRepositorySuppliedPackage(
       {
         client,
         owner: "acme",
@@ -294,7 +294,7 @@ describe("a preview-to-install mismatch is refused (criterion 7)", () => {
     const movedClient = makeClient(fixtureFor("skill"), { echoSha: OTHER_COMMIT });
     const { deps, captured } = realDigestDeps();
     await expect(
-      installGitHubSuppliedPackage(
+      installRepositorySuppliedPackage(
         {
           client: movedClient,
           owner: "acme",
@@ -313,7 +313,7 @@ describe("a preview-to-install mismatch is refused (criterion 7)", () => {
     const { client, preview } = await previewOf("skill");
     const { deps, captured } = realDigestDeps();
     await expect(
-      installGitHubSuppliedPackage(
+      installRepositorySuppliedPackage(
         {
           client,
           owner: "acme",
@@ -333,7 +333,7 @@ describe("a preview-to-install mismatch is refused (criterion 7)", () => {
     const { client, preview } = await previewOf("skill");
     const { deps, captured } = realDigestDeps();
     await expect(
-      installGitHubSuppliedPackage(
+      installRepositorySuppliedPackage(
         {
           client,
           owner: "acme",
@@ -352,7 +352,7 @@ describe("a preview-to-install mismatch is refused (criterion 7)", () => {
     const { client, preview } = await previewOf("skill");
     const { deps } = realDigestDeps();
     await expect(
-      installGitHubSuppliedPackage(
+      installRepositorySuppliedPackage(
         {
           client,
           owner: "acme",
@@ -370,7 +370,7 @@ describe("a preview-to-install mismatch is refused (criterion 7)", () => {
     const { client } = await previewOf("skill");
     const { deps } = realDigestDeps();
     await expect(
-      installGitHubSuppliedPackage(
+      installRepositorySuppliedPackage(
         {
           client,
           owner: "acme",
@@ -447,7 +447,7 @@ describe("the program file rule on a whole repository tree (cinatra#5421)", () =
     const preview = await previewGitHubSuppliedPackage({ client, owner: "acme", repo: "made-up-agent", ref: "main" });
     let message = "";
     try {
-      await installGitHubSuppliedPackage(
+      await installRepositorySuppliedPackage(
         {
           client,
           owner: "acme",

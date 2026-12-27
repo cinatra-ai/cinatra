@@ -22,11 +22,8 @@
 // `allowJs`, and tests).
 
 export const KNOWN_FIELD_RENDERER_KINDS = Object.freeze([
-  "blog-idea-selection",
-  "campaign-recipients-review",
   "context-selector",
   "final-list-review",
-  "list-picker",
   "scrape-schema-review",
   "wayflow-setup-form",
 ]);

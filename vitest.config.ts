@@ -43,6 +43,12 @@ export default defineConfig({
         find: "@cinatra-ai/a2a",
         replacement: path.join(__dirname, "tests/__stubs__/cinatra-a2a.ts"),
       },
+      // The model bridge keeps the model of a run in the database, which this
+      // suite does not have (cinatra#6978).
+      {
+        find: "@cinatra-ai/agents/run-model-store",
+        replacement: path.join(__dirname, "tests/__stubs__/run-model-store.ts"),
+      },
       // src/app/settings/agents/actions.ts imports @/lib/agents-store and
       // @cinatra-ai/skills via the refresh/match flows. Those entry points
       // pull @cinatra-ai/llm and other modules that aren't
@@ -466,7 +472,7 @@ export default defineConfig({
       // identity, advertised-URL/origin handling). The package HAS a full
       // suite and its own `pnpm test`, but no workflow ran it wholesale:
       // exactly two of its files were pinned anywhere in CI
-      // (`advertised-url-routes.test.ts` in mcp-route-gate.yml,
+      // (`advertised-url-routes.test.ts` in gates.yml,
       // `auth-plugins.test.ts` in build-image.yml), so the other 20 files —
       // including the revision-conformance suites added with the 2.0.0
       // inbound cutover (supported-revisions-inbound, tool-input-schema) —
@@ -541,7 +547,7 @@ export default defineConfig({
         : ["**/*.integration.test.ts"]),
       // node:test runner files (vitest reports "No test suite found"); each is
       // run via `node --test` by its own dedicated workflow or step
-      // (gatekept-install-no-direct-registry, actions-pin-gate,
+      // (gatekept-install-no-direct-registry, Parser and impact-selection tests,
       // workspace-phantom-deps, workspace-dep-cycles, file-size-ratchet,
       // route-graph-ratchet, crm-pointer-gate, schema-migration-gate,
       // sdk-abi-readme-gate), NOT as vitest tests.
