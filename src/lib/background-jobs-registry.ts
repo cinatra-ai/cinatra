@@ -1333,6 +1333,9 @@ export const BACKGROUND_JOB_REGISTRY: Record<BackgroundJobName, JobHandler> = {
       await writer.writePointer(payload);
     },
   },
+  get [BACKGROUND_JOB_NAMES.CRM_POINTER_REPAIR](): JobHandler {
+    return this[BACKGROUND_JOB_NAMES.TWENTY_POINTER_REPAIR];
+  },
   [BACKGROUND_JOB_NAMES.REGISTRY_POLL]: {
     // CAS-updates the singleton `metadata` row's registries slot
     // (instance-identity-store.ts); external registry HTTP + Nango. No org axis.
