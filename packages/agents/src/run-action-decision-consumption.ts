@@ -58,6 +58,7 @@
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import type { OrgWriteAuthority } from "@cinatra-ai/org-write-kernel";
 import { parseVerifiedExecutedRunSource, type VerifiedExecutedRunSource } from "@cinatra-ai/sdk-extensions";
+import { OUTWARD_BELONGS_TO_ARGUMENT } from "@cinatra-ai/mcp-server/capability-plan";
 
 import {
   RunStepToolPolicyRefusal,
@@ -72,7 +73,7 @@ import {
   agentRuns,
   artifactReviewActionConsumptions,
 } from "./schema";
-import { CURRENT_ATTEMPT, decodeStoredPublishDecision, publishDecisionItemsShown, publishRowItemsShown, type PublishDecisionRow } from "./publish-decision-store";
+import { CURRENT_ATTEMPT, decisionRevisionsCurrent, decodeStoredPublishDecision, lockDecisionArtifacts, publishDecisionItemsShown, publishRowItemsRecorded, publishRowItemsShown, type PublishDecisionRow } from "./publish-decision-store";
 import { cardItemsAdmittedByEarlierReviews } from "./declared-review-pause";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
@@ -370,6 +371,7 @@ export async function consumeRunActionDecision(input: ConsumeRunActionDecisionIn
     return await withRunActionPolicyTransaction({ orgId, runId, authority: input.authority, capability: "content.write" }, async (tx) => {
       const { decision, decisionNodeId, runGeneration } = await readCallDecision(tx, { orgId, runId, proof: p,
         toolName: action.toolName, bound, passthroughStep });
+      await lockDecisionArtifacts(tx, decision);
       // The call acts on the item and revision the person released, compared under the decision row's lock, in the
       // transaction that marks the decision used: a refusal here consumes nothing. A per-item call's item must be one
       // the card drew (the fill's own check, asked again here, in the transaction that uses the item up).
@@ -380,8 +382,14 @@ export async function consumeRunActionDecision(input: ConsumeRunActionDecisionIn
       const releasing = perItem || !subject ? [] : rowsReleasingSubject(decision, subject);
       if (!perItem && subject && releasing.length === 0) refuse("action_subject_not_released");
       if (!fromRevision) assertNotReleasedOnEarlierReviews(decision);
-      // A named whole-decision call must still be able to show every row releasing its item.
-      for (const rowInput of releasing) await assertRowDrawn(tx, { orgId, runId, decision, rowInput, runGeneration, fromRevision });
+      if (!subject) {
+        if (!(await decisionRevisionsCurrent(orgId, decision, tx))) refuse("action_bound_item_not_drawn");
+      } else {
+        // A named whole-decision call must still be able to show its item in every row releasing it.
+        for (const rowInput of releasing) {
+          await assertRowDrawn(tx, { orgId, runId, decision, subject, rowInput, runGeneration, fromRevision });
+        }
+      }
       // The decision's own key, and for a per-item call the item's key. Every consumption row of this decision is a row
       // of this run, so the run's rows are read and compared by key: the whole decision used, or one of its items.
       const decisionKey = `${PUBLISH_DECISION_CONSUMPTION_PREFIX}${decision.id}`;
@@ -419,7 +427,7 @@ export async function consumeRunActionDecision(input: ConsumeRunActionDecisionIn
 // The values a bound outward call takes from the released decision (cinatra#4860).
 //
 // A tool that declares `outward.bind` takes from the model only its item and revision; the host fills its other
-// arguments from what the person released. Each bound value is a value the publish card DRAWS to the person: a text
+// arguments from what the person released. Each fromRow value is a value the publish card DRAWS to the person: a text
 // row's value, or one column of a list row taken at the item's position in the artifacts row that holds the item, from
 // a record whose declared `key` field holds that item's artifact id (else refused, `action_bound_record_not_item`). A
 // member of an entry the card does not draw (an artifacts row's entry, a list column the row does not declare) is never
@@ -441,8 +449,9 @@ export type ReadBoundRunActionValuesInput = {
   readonly publishDecisionId: string | undefined;
   /** The call's item and revision. */
   readonly subject: RunActionSubject;
-  /** The tool argument each bound value goes to, and its source. */
+  /** The tool argument each drawn value goes to, and its source. */
   readonly fromRow: Readonly<Record<string, RunActionBoundRowSource>>;
+  readonly belongsTo?: { readonly input: string };
 };
 
 /** cinatra#5649: how the host fills the call. `contentFromRevision`: the text the call sends is read from the item's
@@ -524,15 +533,34 @@ function drawnValue(raw: unknown): string {
  *     item's position is past the records the card draws;
  *   - `action_bound_record_not_item`: the list source names no `key`, or the record at the item's position has no own
  *     value at `key` equal to the item's artifact id (missing, not a string, blank or another item's id);
- *   - `action_bound_value_not_text`: the value is not one the card draws as text (an object, a list).
+ *   - `action_bound_value_not_text`: the card cannot draw the value as text, or a present reference is not a string.
  */
 export function boundRunActionRowValues(decision: Pick<PublishDecisionRow, "declaredRows" | "surfacedValues">,
-  subject: RunActionSubject, fromRow: Readonly<Record<string, RunActionBoundRowSource>>): Readonly<Record<string, string>> {
+  subject: RunActionSubject, fromRow: Readonly<Record<string, RunActionBoundRowSource>>,
+  belongsTo?: ReadBoundRunActionValuesInput["belongsTo"]): Readonly<Record<string, string>> {
   const rows = Array.isArray(decision.declaredRows) ? decision.declaredRows : [];
   const surfaced = decision.surfacedValues;
   const item = locateBoundItem(rows, surfaced, subject);
+  const sources = readBoundSources(fromRow);
   const values: Record<string, string> = Object.create(null);
-  for (const [argumentName, source] of readBoundSources(fromRow)) {
+  // The card omits this reference. The run stored it with the decision when it stopped, before the person decided.
+  if (belongsTo !== undefined) {
+    if (!belongsTo || typeof belongsTo !== "object" || Object.hasOwn(fromRow, OUTWARD_BELONGS_TO_ARGUMENT)) {
+      return refuse("action_decision_input_invalid");
+    }
+    const proto = Object.getPrototypeOf(belongsTo);
+    const input = Object.getOwnPropertyDescriptor(belongsTo, "input");
+    if ((proto !== null && proto !== Object.prototype) || Reflect.ownKeys(belongsTo).length !== 1 ||
+        !input?.enumerable || !("value" in input) || !fieldValid(input.value)) {
+      return refuse("action_decision_input_invalid");
+    }
+    const raw = ownValue(surfaced, input.value);
+    if (raw !== undefined && raw !== null) {
+      if (typeof raw !== "string") return refuse("action_bound_value_not_text");
+      if (raw.trim()) values[OUTWARD_BELONGS_TO_ARGUMENT] = raw;
+    }
+  }
+  for (const [argumentName, source] of sources) {
     const over = rows.filter((row) => row.input === source.input);
     if (over.length === 0) refuse("action_bound_source_missing");
     if (over.length > 1) refuse("action_bound_source_ambiguous");
@@ -596,7 +624,11 @@ export async function readBoundRunActionValues(input: ReadBoundRunActionValuesIn
       const fromRevision = options?.contentFromRevision === true;
       await assertBoundItemDrawn(tx, { orgId, runId, decision, subject, runGeneration, fromRevision });
       if (!fromRevision) assertNotReleasedOnEarlierReviews(decision);
-      return boundRunActionRowValues(decision, subject, fromRow);
+      const source = Object.getOwnPropertyDescriptor(input, OUTWARD_BELONGS_TO_ARGUMENT);
+      if (source && (!source.enumerable || !("value" in source) || source.value === undefined)) {
+        return refuse("action_decision_input_invalid");
+      }
+      return boundRunActionRowValues(decision, subject, fromRow, source?.value);
     });
   } catch (err) {
     if (err instanceof RunStepToolPolicyRefusal) throw err;
@@ -840,11 +872,11 @@ async function assertBoundItemDrawn(tx: RunActionPolicyTx, input: { orgId: strin
 
 /** `publishRowItemsShown` for one artifacts row of the released decision, in the call's transaction. */
 async function assertRowDrawn(tx: RunActionPolicyTx, input: { orgId: string; runId: string;
-  decision: PublishDecisionRow; rowInput: string; runGeneration: number; fromRevision: boolean }): Promise<void> {
+  decision: PublishDecisionRow; subject: RunActionSubject; rowInput: string; runGeneration: number; fromRevision: boolean }): Promise<void> {
   const { orgId, runId, decision, rowInput, runGeneration, fromRevision } = input;
   const rows = Array.isArray(decision.declaredRows) ? decision.declaredRows : [];
   const shown = await publishRowItemsShown({ run: { id: runId, orgId }, decision, declared: rows,
-    input: rowInput, executor: tx,
+    input: rowInput, executor: tx, item: input.subject,
     // Without pinned text, both the release and the current approval must be the run's own.
     // Pinned text also permits earlier reviews, the only basis accepted for legacy releases.
     elsewhere: async () => {
@@ -899,8 +931,8 @@ type ItemsUsedReader = Pick<typeof db, "select">;
  *   - `run_decision_step_invalid`: the step id is not a name;
  *   - `run_decision_not_released`: the run's current attempt has no released decision of that step in the run's
  *     organization (a step that is not a publishing step has none).
- * The items are those of every artifacts row the card draws whose items are shown (`publishRowItemsShown`, the card's
- * and the release's one answer), over the decision's kept rows, at most the card's item cap per row.
+ * Read the released card in recorded order, including revisions replaced after use.
+ * The card's item cap applies to each row.
  */
 export async function readRunDecisionItemsUsed(input: { orgId: string; runId: string; stepId: unknown },
   executor: ItemsUsedReader = db): Promise<RunDecisionItemsUsed> {
@@ -925,9 +957,8 @@ export async function readRunDecisionItemsUsed(input: { orgId: string; runId: st
   const items: Array<{ artifactId: string; representationRevisionId: string; key: string }> = [];
   const seen = new Set<string>();
   for (const rowInput of drawn) {
-    const shown = await publishRowItemsShown({ run: { id: runId, orgId }, decision, declared, input: rowInput,
-      executor: executor as Parameters<typeof publishRowItemsShown>[0]["executor"],
-      // Report the items a pinned-text call could use under the stored release basis.
+    const shown = await publishRowItemsRecorded({ run: { id: runId, orgId }, decision, declared, input: rowInput,
+      executor: executor as Parameters<typeof publishRowItemsRecorded>[0]["executor"],
       elsewhere: () => cardItemsAdmittedByEarlierReviews({ runId, orgId, generation: decision.runGeneration, executor,
         requiredReview: decision.releaseBasis ?? "earlier_reviews",
         items: { releaser: decision.decidedBy, card: async () => ({ declared, surfacedValues: surfaced }) } }) });

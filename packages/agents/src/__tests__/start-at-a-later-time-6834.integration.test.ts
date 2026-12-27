@@ -349,6 +349,24 @@ describe.skipIf(!hasDb)("a run starts another agent's run at a later time (cinat
     expect(h.executed).toEqual([first.runId, second.runId]);
   }, 120_000);
 
+  // The stored run is read here by the port's own default read; the records are stand-ins.
+  it("each later run reads the record of its starter that its inputs name, and not the other run's", async () => {
+    const { starter, call } = await scene("record");
+    const t0 = Date.now();
+    const { createExtensionObjectsPort } = await import("@/lib/extension-objects-port");
+    const reads = async (runId: string, objectId: string) =>
+      createExtensionObjectsPort(
+        { packageName: LATER_AGENT, packageVersion: null, cinatra: { kind: "agent" }, run: { id: runId, orgId: ORG, runBy: PERSON }, actor: {} as never },
+        { readObject: (id) => ({ id, type: "record", data: { about: id }, runId: starter, orgId: ORG }), audit: async () => {} },
+      ).read({ objectId });
+    const first = await call(t0 + HOUR, { inputParams: { record: "record-1" }, key: "first" });
+    const second = await call(t0 + 2 * HOUR, { inputParams: { record: "record-2" }, key: "second" });
+    expect(await reads(first.runId!, "record-1")).toMatchObject({ data: { about: "record-1" } });
+    expect(await reads(second.runId!, "record-2")).toMatchObject({ data: { about: "record-2" } });
+    await expect(reads(first.runId!, "record-2")).rejects.toThrow("is not an object of this run");
+    await expect(reads(second.runId!, "record-1")).rejects.toThrow("is not an object of this run");
+  });
+
   it("a person who lost the access to the starter's project starts nothing in it, and starts again once it is granted", async () => {
     const { call, runs } = await scene("project");
     const at = Date.now() + HOUR;
