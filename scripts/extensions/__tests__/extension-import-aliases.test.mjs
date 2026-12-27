@@ -257,21 +257,6 @@ describe("a factory check reads the module the generated alias loads", () => {
         streams: { streams: [{ streamSlug: "run", label: "Run", handler: "./src/streams/run", factory: "createRunHandler" }] },
       },
     },
-    "widget tool": {
-      subpath: "widget-chat-tool",
-      file: "src/widget-chat-tool.ts",
-      source: "export function createMadeUpWidgetChatTool() {}\n",
-      cinatra: {
-        widgetStream: {
-          agentSlug: "made-up",
-          label: "Made up",
-          subjectNoun: "page",
-          skillCapability: "made-up",
-          contextFields: [{ key: "url", maxLength: 10 }],
-          auth: { tokenConfigKey: "token", instancesConfigKey: "instances", requiredInstanceFields: [] },
-        },
-      },
-    },
     "MCP module": {
       subpath: "mcp-module",
       file: "src/mcp/module.ts",
@@ -304,6 +289,34 @@ describe("a factory check reads the module the generated alias loads", () => {
     const { subpath, source } = SURFACES[surface];
     const { written, output } = generateSurface(SURFACES[surface], ELSEWHERE, source);
     expect(written?.extensionImportPaths ?? [], output).toContainEqual({ alias: `${NAME}/${subpath}`, file: ELSEWHERE });
+  });
+
+  // A widgetStream declaration is data only (cinatra#4530): the host imports no
+  // module of the connector for it.
+  it("a widgetStream declaration yields no widget-chat-tool alias, and that module is not read", () => {
+    const surface = {
+      subpath: "widget-chat-tool",
+      file: "src/widget-chat-tool.ts",
+      source: "export function createMadeUpWidgetChatTool() {}\n",
+      cinatra: {
+        widgetStream: {
+          agentSlug: "made-up",
+          label: "Made up",
+          subjectNoun: "page",
+          skillCapability: "made-up",
+          contextFields: [{ key: "url", maxLength: 10 }],
+          auth: { tokenConfigKey: "token", instancesConfigKey: "instances", requiredInstanceFields: [] },
+        },
+      },
+    };
+    // The module with the factory, then an exports entry that names a module
+    // without one, which a generator that read it would refuse.
+    for (const target of [surface.file, ELSEWHERE]) {
+      const { status, output, written } = generateSurface(surface, target);
+      expect(status, output).toBe(0);
+      const aliases = [...written.tsconfigPaths, ...written.extensionImportPaths].map((e) => e.alias);
+      expect(aliases).not.toContain(`${NAME}/${surface.subpath}`);
+    }
   });
 
   it("primitive handlers: a loaded module without the factory is no entry of that map", () => {
