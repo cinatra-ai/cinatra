@@ -15,7 +15,7 @@ import {
   resolveGitHubConnectionClient,
   type GitHubConnectionClient as GitHubClient,
 } from "@/lib/connector-client-providers";
-import type { GitHubTreeClient } from "./repository-package-intake";
+import type { RepositoryTreeClient } from "./repository-package-intake";
 
 /** The connector's repository client: the intake's reads plus the store's push. */
 type RepositoryClient = Awaited<ReturnType<GitHubClient["openRepositoryClient"]>>["client"];
@@ -69,7 +69,7 @@ async function writeGitHubSyncMarker(repositoryFullName: string): Promise<void> 
   await writeFile(markerPath, JSON.stringify({ repository: repositoryFullName, syncedAt: new Date().toISOString() }, null, 2));
 }
 
-export type GitHubRepositoryReference = {
+export type RepositoryReference = {
   owner: string;
   repo: string;
 };
@@ -220,7 +220,7 @@ function slugify(value: string) {
     .replace(/^-+|-+$/g, "");
 }
 
-export function parseGitHubRepositoryReference(value: string): GitHubRepositoryReference | null {
+export function parseRepositoryReference(value: string): RepositoryReference | null {
   const trimmed = value.trim();
   if (!trimmed) {
     return null;
@@ -270,12 +270,12 @@ export function parseGitHubRepositoryReference(value: string): GitHubRepositoryR
 // archive lives under `refs/tags/` - and the public endpoint the bytes come
 // from. Nothing here reaches the network, the filesystem or a credential.
 //
-// It lives beside `parseGitHubRepositoryReference` rather than in a module of
+// It lives beside `parseRepositoryReference` rather than in a module of
 // its own because the route-graph ratchet budgets MODULES on the routes this
 // barrel is reachable from, and a link parser is not worth a route budget.
 // ---------------------------------------------------------------------------
 
-export type GitHubArchiveLink = {
+export type RepositoryArchiveLink = {
   /**
    * The git host the link names, as the parser read it (cinatra#5070): the
    * site's own name, so `www.` and the archive endpoint's `codeload.` prefix
@@ -323,7 +323,7 @@ function archiveLink(
   repoRaw: string,
   ref: string | null,
   archive: "repository" | "release",
-): GitHubArchiveLink | null {
+): RepositoryArchiveLink | null {
   const repo = normalizeRepositoryName(repoRaw);
   if (!isSafeOwnerAndRepo(owner, repo)) return null;
   if (ref !== null && !isSafeArchiveRef(ref)) return null;
@@ -370,12 +370,12 @@ function refFromSegments(segments: string[]): string | null {
  * link - a shape this parser is not sure about is a link whose archive nobody
  * can name, and guessing would download the wrong bytes.
  *
- * Deliberately SEPARATE from `parseGitHubRepositoryReference`: that one answers
+ * Deliberately SEPARATE from `parseRepositoryReference`: that one answers
  * "which repository does the skills store own" and is fed by the connector's
  * `selectedRepositoryFullName` and by the skill-only install road, both of which
  * expect a bare owner/repo. Widening it would change what THEY accept.
  */
-export function parseGitHubArchiveLink(value: string): GitHubArchiveLink | null {
+export function parseRepositoryArchiveLink(value: string): RepositoryArchiveLink | null {
   const trimmed = value.trim();
   if (!trimmed) return null;
 
@@ -465,7 +465,7 @@ export function parseGitHubArchiveLink(value: string): GitHubArchiveLink | null 
  * lookup to resolve one - the archive GitHub generates says which commit it was
  * generated from, and that is the pin the install carries.
  */
-export function gitHubArchiveZipUrl(link: {
+export function repositoryArchiveZipUrl(link: {
   owner: string;
   repo: string;
   ref: string | null;
@@ -485,7 +485,7 @@ export function gitHubArchiveZipUrl(link: {
   return `https://codeload.github.com/${link.owner}/${link.repo}/zip/${path}`;
 }
 
-export type GitHubConnectionStatus = Awaited<ReturnType<GitHubClient["getStatus"]>>;
+export type RepositoryConnectionStatus = Awaited<ReturnType<GitHubClient["getStatus"]>>;
 
 /**
  * The repository client of the GitHub connector (github-connector#79): the
@@ -494,12 +494,12 @@ export type GitHubConnectionStatus = Awaited<ReturnType<GitHubClient["getStatus"
  * an empty one stands for "no connection named", as it did before, because the
  * connector refuses an empty id.
  */
-export async function getGitHubOctokit(input?: {
+export async function getRepositoryClient(input?: {
   connectionId?: string;
 }): Promise<{
   client: RepositoryClient;
   connection: unknown;
-  repository: GitHubRepositoryReference | null;
+  repository: RepositoryReference | null;
 }> {
   const connectionClient = requireGitHubConnectionClient();
   if (typeof connectionClient.openRepositoryClient !== "function") {
@@ -515,7 +515,7 @@ export async function getGitHubOctokit(input?: {
   // The stored selection is validated here as before (#291): only an owner and
   // a repository name core itself accepts reach a call.
   const selectedRepository = opened.repository
-    ? parseGitHubRepositoryReference(`${opened.repository.owner}/${opened.repository.repo}`)
+    ? parseRepositoryReference(`${opened.repository.owner}/${opened.repository.repo}`)
     : null;
 
   return {
@@ -550,7 +550,7 @@ function hasHttpStatus(err: unknown, status: number): boolean {
 }
 
 async function resolveCommitTreeSha(input: {
-  client: GitHubTreeClient;
+  client: RepositoryTreeClient;
   owner: string;
   repo: string;
   ref: string;
@@ -607,7 +607,7 @@ async function resolveCommitTreeSha(input: {
 }
 
 async function cloneGitHubRepoToDirectory(input: {
-  client: GitHubTreeClient;
+  client: RepositoryTreeClient;
   owner: string;
   repo: string;
   targetDirectory: string;
@@ -729,7 +729,7 @@ export async function ensureConfiguredRepositorySynced(): Promise<void> {
     return; // No repo configured — nothing to sync
   }
 
-  const repository = parseGitHubRepositoryReference(settings.selectedRepositoryFullName);
+  const repository = parseRepositoryReference(settings.selectedRepositoryFullName);
   if (!repository) {
     return;
   }
@@ -747,7 +747,7 @@ export async function ensureConfiguredRepositorySynced(): Promise<void> {
   // Clone the configured repository — it's a skills *store* (container of
   // packages), not a package itself. The third-party scanner will discover
   // individual sub-packages inside it automatically.
-  const { client } = await getGitHubOctokit();
+  const { client } = await getRepositoryClient();
 
   await cloneGitHubRepoToDirectory({
     client,
@@ -759,8 +759,8 @@ export async function ensureConfiguredRepositorySynced(): Promise<void> {
   await writeGitHubSyncMarker(repositoryFullName);
 }
 
-export async function cloneConfiguredGitHubSkillRepository() {
-  const { client, repository } = await getGitHubOctokit();
+export async function cloneConfiguredSkillRepository() {
+  const { client, repository } = await getRepositoryClient();
 
   if (!repository) {
     throw new Error("Choose a GitHub repository before syncing it into the skills package.");
@@ -789,7 +789,7 @@ export async function cloneConfiguredGitHubSkillRepository() {
  * object with `ref` (release tag, branch, or commit sha) and `connectionId`.
  * Existing call sites continue to compile unchanged.
  */
-export async function installSkillPackageFromGitHub(
+export async function installSkillPackageFromRepository(
   repoRef: string,
   connectionIdOrOptions?: string | { ref?: string; connectionId?: string },
 ) {
@@ -799,12 +799,12 @@ export async function installSkillPackageFromGitHub(
       : connectionIdOrOptions ?? {};
   const { ref, connectionId } = options;
 
-  const repository = parseGitHubRepositoryReference(repoRef);
+  const repository = parseRepositoryReference(repoRef);
   if (!repository) {
     throw new Error(`Invalid GitHub repository reference: "${repoRef}". Use "owner/repo" or a github.com URL.`);
   }
 
-  const { client } = await getGitHubOctokit({ connectionId });
+  const { client } = await getRepositoryClient({ connectionId });
 
   const packageSlug = slugify(`${repository.owner}-${repository.repo}`) || slugify(repository.repo) || "github-skills";
   const packageId = `github:${repository.owner}/${repository.repo}`;
@@ -956,7 +956,7 @@ export async function pushSkillStoreToGitHub(options?: { force?: boolean }): Pro
   repo: string;
   commitSha: string;
 }> {
-  const { client, repository } = await getGitHubOctokit();
+  const { client, repository } = await getRepositoryClient();
   if (!repository) {
     throw new Error("Choose a GitHub repository before pushing the skills store.");
   }

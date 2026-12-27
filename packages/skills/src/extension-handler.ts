@@ -11,7 +11,7 @@ import {
   visibleManifestPackageNames,
   isSuppliedPackageProvenance,
 } from "@cinatra-ai/extension-types";
-import { installSkillPackageFromGitHub } from "./github";
+import { installSkillPackageFromRepository } from "./github";
 import { installSkillPackageFromVerdaccio } from "./verdaccio";
 import { uninstallSkillPackage } from "./skills-store";
 // Explicit catalog rebuild at skill-extension lifecycle points (cinatra#1364).
@@ -193,7 +193,7 @@ export function createSkillExtensionHandler(): ExtensionTypeHandler {
     ): Promise<void> {
       const source = resolveSkillPackageSource(ref);
       if (takesLegacyGitHubRoad(ref, source.kind)) {
-        await installSkillPackageFromGitHub(ref.packageName);
+        await installSkillPackageFromRepository(ref.packageName);
       } else {
         // cinatra#793: the verdaccio installer consumes the FINALIZED unified-
         // store payload the dispatcher's pipeline just materialized — resolved
@@ -231,7 +231,7 @@ export function createSkillExtensionHandler(): ExtensionTypeHandler {
       // upsert semantics — same as install per source kind.
       const source = resolveSkillPackageSource(ref);
       if (takesLegacyGitHubRoad(ref, source.kind)) {
-        await installSkillPackageFromGitHub(ref.packageName);
+        await installSkillPackageFromRepository(ref.packageName);
       } else {
         await installSkillPackageFromVerdaccio({
           packageName: ref.packageName,

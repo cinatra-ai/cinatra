@@ -176,8 +176,10 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
    - `scripts/audit/core-declared-value-gate.mjs` (cinatra#7327). It reads
      model ids, skill names and tool prefixes from pinned extensions.
      For skills it skips names made of letters and digits alone and exact
-     job names from `BACKGROUND_JOB_NAMES`. It checks whole
-     strings in core and tool names in the registration inventory. It runs
+     job names from `BACKGROUND_JOB_NAMES`. It checks model ids as whole
+     words in source text without substitutions, JSON keys and JSON string values. Ids made
+     of letters and digits alone must fill the trimmed text. Skill names
+     must fill a whole source string. The inventory supplies tool names. It runs
      as a unit test in the job "Perpetual core invariants (loops, ratchets,
      unit tiers)". The list lives in
      `scripts/audit/core-declared-value-gate.recorded.json`. An unlisted
@@ -185,8 +187,8 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      rejects raised counts and new tool entries. A new model id or skill
      name needs at least as many matches in the same file at the base.
      Every declaring pack needs a new or moved pin. A skill name must
-     also be absent from the base jobs. The list requires stage 2.
-     A stage 1 base compares only model ids and tool prefixes.
+     also be absent from the base jobs. The list requires stage 3.
+     A base list of an earlier stage is not compared.
      See `scripts/audit/core-declared-value-gate.md` for pin rules and limits.
    - `scripts/audit/identity-coupling-gate.mjs`, job "Perpetual core
      invariants (loops, ratchets, unit tiers)". It reads public-route
@@ -1410,7 +1412,11 @@ and judged like any other file's.
 
 **The list.** `core-pack-pin-gate.baseline.json` holds, per file, the count of
 findings per pinned package (no positions, so moving lines does not change
-it). A count above the list fails, so a new mention in a listed file fails; a
+it). The optional `reasons` object pairs each sentence with a sorted list of
+files that have to name a pinned pack. Each file must be on the committed
+list and may have only one reason. A reason excuses no count and
+`--write-baseline` drops it when its last file goes.
+A count above the list fails, so a new mention in a listed file fails; a
 count below it fails until `--write-baseline` lowers it. The writer only
 shrinks: each count becomes the least of the live count, the committed list's
 and, when a base is named, the base list's; a live count above that is refused

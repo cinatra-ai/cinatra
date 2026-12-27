@@ -184,7 +184,7 @@ describe("withSkillAssignmentTeardown — lock span, ordering, fatality", () => 
           deleted.push(ids);
           return {
             removed: ids.map((skillId) => ({
-              agentPackageName: "@cinatra-ai/web-scrape-agent",
+              agentPackageName: "@example/page-scrape-agent",
               skillId,
             })),
           };

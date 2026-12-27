@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { tmpdir } from "node:os";
 import { expect, it, vi } from "vitest";
-import { cloneConfiguredGitHubSkillRepository, installSkillPackageFromGitHub } from "../github";
+import { cloneConfiguredSkillRepository, installSkillPackageFromRepository } from "../github";
 import {
   deleteAgentSkillsForSlugs, setSkillPackageInstalledBy, syncInstalledSkillsToDatabase, uninstallSkillPackage,
   upsertSkill, writeSkillPackageAccessPolicy,
@@ -109,8 +109,8 @@ it.each([
     throw new guard.ExtensionLockLost();
   });
   try {
-    const operation = source === "github" ? installSkillPackageFromGitHub("acme/example")
-      : source === "sync" ? cloneConfiguredGitHubSkillRepository()
+    const operation = source === "github" ? installSkillPackageFromRepository("acme/example")
+      : source === "sync" ? cloneConfiguredSkillRepository()
       : source === "scan" ? syncInstalledSkillsToDatabase()
       : source === "uninstall" ? uninstallSkillPackage("github:acme/example")
       : source === "consent" ? (await import("../extension-handler")).createSkillExtensionHandler().uninstall(

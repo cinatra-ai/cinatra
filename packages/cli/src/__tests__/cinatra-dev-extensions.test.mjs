@@ -140,12 +140,12 @@ describe("extensionEnvOverrideVarFor", () => {
 describe("parseDevExtensionFlags + selectEntries", () => {
   const config = {
     "@cinatra-ai/resend-connector": { url: "u1" },
-    "@cinatra-ai/email-outreach-agent": { url: "u2" },
+    "@example/outreach-agent": { url: "u2" },
     "@cinatra-ai/default-artifact": { url: "u3" },
   };
   it("--kind filters by derived kind", () => {
     const flags = parseDevExtensionFlags(["--kind", "connector,artifact"]);
-    const kinds = { "resend-connector": "connector", "email-outreach-agent": "agent", "default-artifact": "artifact" };
+    const kinds = { "resend-connector": "connector", "outreach-agent": "agent", "default-artifact": "artifact" };
     const readFile = (p) => JSON.stringify({ cinatra: { kind: kinds[path.basename(path.dirname(p))] } });
     const sel = selectEntries(config, flags, { targetRoot: "/repo", readFile }).map((e) => e.pkgName);
     expect(sel.sort()).toEqual(["@cinatra-ai/default-artifact", "@cinatra-ai/resend-connector"]);
@@ -155,9 +155,9 @@ describe("parseDevExtensionFlags + selectEntries", () => {
     expect(selectEntries(config, flags).map((e) => e.pkgName)).toEqual(["@cinatra-ai/resend-connector"]);
   });
   it("--exclude drops matches", () => {
-    const flags = parseDevExtensionFlags(["--exclude", "@cinatra-ai/email-outreach-agent"]);
+    const flags = parseDevExtensionFlags(["--exclude", "@example/outreach-agent"]);
     const sel = selectEntries(config, flags).map((e) => e.pkgName);
-    expect(sel).not.toContain("@cinatra-ai/email-outreach-agent");
+    expect(sel).not.toContain("@example/outreach-agent");
     expect(sel).toHaveLength(2);
   });
   it("--jobs parses to a positive int (default 1)", () => {
