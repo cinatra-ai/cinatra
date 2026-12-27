@@ -1362,6 +1362,7 @@ export function AgenticRunPanel({
       const sent = carryGateAnswer({
         reviewTaskId: args.reviewTaskId,
         schema: asking?.reviewTaskId === args.reviewTaskId ? asking.inputSchema : undefined,
+        xRenderer: args.xRenderer,
         payload: args.payload,
         attachments: pendingAttachmentsRef.current,
       });
@@ -2372,6 +2373,7 @@ export function AgenticRunPanel({
           nextBuffered = carryGateAnswer({
             reviewTaskId: effectiveHitlContext.reviewTaskId,
             schema: effectiveHitlContext.inputSchema,
+            xRenderer: effectiveHitlContext.xRenderer,
             payload: nextBuffered,
           }) as Record<string, unknown>;
           if (!isSetupGateTaskId(effectiveHitlContext.reviewTaskId)) {

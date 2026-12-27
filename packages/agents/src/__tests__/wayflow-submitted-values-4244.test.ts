@@ -34,6 +34,17 @@ async function reader(): Promise<Reader> {
 const STAMP = { approved: true, approvedAt: "2026-11-12T00:00:00.000Z" };
 
 describe("readWayflowSubmittedValues (cinatra#4244)", () => {
+  // red-first-expect: record the resume text
+  it.each(["userResponse", "userResponseFieldName"])("records %s", async (name) => {
+    const read = await reader();
+    const text = "  hello  ";
+    expect(read({ ...STAMP, userResponse: text, userResponseFieldName: name }), "record the resume text")
+      .toEqual({ [name]: text });
+    const envelope = { text, attachments: [] };
+    expect(read({ ...STAMP, userResponse: JSON.stringify(envelope), userResponseFieldName: name })).toEqual(envelope);
+    expect(read({ ...STAMP, userResponse: "42", userResponseFieldName: name })).toEqual({ [name]: "42" });
+  });
+
   it("records a named single text answer under its field, JSON-looking or not", async () => {
     const read = await reader();
     for (const text of ["42", '{"tone":"warm"}', "null", "Warm."]) {

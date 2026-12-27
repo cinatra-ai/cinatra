@@ -1342,6 +1342,7 @@ export function AgentHitlScreenCard({
       const payload = carryGateAnswer({
         reviewTaskId: gate.reviewTaskId,
         schema: gate.inputSchema,
+        xRenderer: gate.xRenderer,
         payload: handedOver,
       });
       setSubmitting(true);

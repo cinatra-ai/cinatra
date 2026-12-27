@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { SQL } from "drizzle-orm";
 import type { McpRuntimeToolServer } from "@cinatra-ai/mcp-server";
 import { SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "@cinatra-ai/agents/agent-builder-ids";
-import { carryGateAnswer } from "@cinatra-ai/agents/hitl-gate-submit";
+import { buildSchemaFieldGatePayload, carryGateAnswer } from "@cinatra-ai/agents/hitl-gate-submit";
 import { approveReviewTaskInternal } from "@cinatra-ai/agents/review-task-actions";
 import { registerBoundScreenFillPrimitive } from "../bound-screen-fill-mcp";
 import { registerLentActionPrimitive } from "../lent-action-mcp";
@@ -175,6 +175,23 @@ it.each([
   expect(result(), "asking should match Continue").toEqual(pressed);
 });
 
+// red-first-expect: keep the named answer
+it.each(["userResponseFieldName", "approvalNote", "userResponse", "stepNumber"])("keeps %s", async (name) => {
+  const text = "  hello  ";
+  const values = { [name]: text };
+  const gate = park(question({ [name]: textField }));
+  const { reviewTaskId, inputSchema: schema } = gate;
+  const expected = { text, submittedValues: values };
+  const built = buildSchemaFieldGatePayload({ schema, next: values });
+  for (const payload of [built, values]) {
+    await approveReviewTaskInternal(reviewTaskId, person.userId, carryGateAnswer({ reviewTaskId, schema, payload }));
+    expect(result(), "keep the named answer").toEqual(expected);
+    vi.clearAllMocks();
+  }
+  await ask(gate, values);
+  expect(result(), "keep the named answer").toEqual(expected);
+});
+
 const withFile = { text: '{"address":"x"}', attachments: [file] };
 const envelope = JSON.stringify({ text: "x", attachments: [file] });
 const address = (extra: Record<string, unknown>) => question({ address: { ...textField, ...extra } });
@@ -214,8 +231,12 @@ const unchanged: MainCase[] = [
     sent: '{"address":"x"}',
   },
   {
-    name: "userResponse", values: { userResponse: "x" }, schema: question({ userResponse: textField }),
-    sent: '{"userResponse":"x"}',
+    name: "approvedAt", values: { approvedAt: "x" }, schema: question({ approvedAt: textField }),
+    sent: '{"approvedAt":"x"}',
+  },
+  {
+    name: "choiceRetryRecord", values: { choiceRetryRecord: "x" }, schema: question({ choiceRetryRecord: textField }),
+    sent: '{"choiceRetryRecord":"x"}',
   },
   { name: "file", values: { address: "x" }, files: [file], sent: JSON.stringify(withFile) },
   { name: "component", values: { address: "x" }, renderer: "custom", sent: '{"address":"x"}' },

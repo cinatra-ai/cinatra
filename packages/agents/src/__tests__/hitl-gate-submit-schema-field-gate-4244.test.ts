@@ -201,6 +201,36 @@ describe("readSchemaFieldGate - fold2 admission (cinatra#4244)", () => {
 });
 
 describe("buildSchemaFieldGatePayload (cinatra#4244)", () => {
+  it("names userResponse", () => {
+    const schema = { type: "object", properties: { userResponse: { type: "string" } } };
+    expect(payload({ schema, next: { userResponse: "hello" } }).userResponseFieldName).toBe("userResponse");
+    const sent = { approved: true, userResponse: "hello" };
+    expect(gateSubmit.carryGateAnswer({ reviewTaskId: "task", schema, xRenderer: "@example/pkg:picker", payload: sent })).toEqual(sent);
+  });
+
+  it("keeps both fields", () => {
+    const schema = { type: "object", properties: { userResponseFieldName: { type: "string" }, city: { type: "string" } } };
+    const next = { userResponseFieldName: "hello", city: "Paris" };
+    const expected = { ...next, approved: true, approvedAt: NOW, userResponse: JSON.stringify(next) };
+    expect(payload({ schema, next, now: NOW })).toEqual(expected);
+    expect(gateSubmit.carryGateAnswer({ reviewTaskId: "task", schema, payload: next, now: NOW })).toEqual(expected);
+  });
+
+  // red-first-expect: carry the note and file
+  it("attaches a file to approvalNote", () => {
+    const schema = { type: "object", properties: { approvalNote: { type: "string" } } };
+    const text = "  hello  ";
+    const file = {
+      artifactId: "a", representationRevisionId: "r", digest: "d", mime: "text/plain", originKind: "upload",
+    } as const;
+    const sent = gateSubmit.carryGateAnswer({
+      reviewTaskId: "task", schema, payload: { approvalNote: text }, attachments: [file],
+    });
+    expect(sent, "carry the note and file").toMatchObject({
+      approvalNote: text, userResponseFieldName: "approvalNote", userResponse: JSON.stringify({ text, attachments: [file] }),
+    });
+  });
+
   it("sends the bare approval for a blank optional answer", () => {
     expect(payload({ schema: BRAND_SCHEMA, next: undefined, now: NOW })).toEqual({
       approved: true,
