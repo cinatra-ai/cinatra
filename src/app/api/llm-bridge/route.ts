@@ -940,7 +940,8 @@ export function buildAgentRunInjectionPorts(
 // RUN's own agent, whatever agent the request names; for a run nobody answered
 // the list of the agent the request names, so a step of a child agent keeps that
 // agent's own skills. The run's list is shared with the separately mounted own
-// skill and read only when needed.
+// skill and read only when needed. A read that fails stops the step of a run with
+// a choice: an unread assignment would drop a chosen skill without a word.
 export function bridgeAssignments(
   run: Awaited<ReturnType<typeof readAgentRunById>>,
   dispatchAgentId: string | undefined,
@@ -956,7 +957,7 @@ export function bridgeAssignments(
       agentId = (await readRunAgentPackageName(run, dispatchAgentId)) ?? dispatchAgentId;
     }
     // Both ports derive the owner from this same vetted run. No owner resolves actor-less.
-    const ids = agentId ? await resolveAssignedSkillIdsForRun(run, agentId) : [];
+    const ids = agentId ? await resolveAssignedSkillIdsForRun(run, agentId, { failOnReadError: scope === "run" }) : [];
     if (scope === "run") permitted = ids;
     return ids;
   };

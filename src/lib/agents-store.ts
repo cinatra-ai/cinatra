@@ -956,10 +956,11 @@ export async function writeManualSkillMatchRemove(args: {
  * rank-and-truncate-to-8 keep/drop set stays a pure function of the surviving
  * tiers.
  */
-function filterToRuntimeDeliverableSkillIds(ids: string[]): string[] {
+function filterToRuntimeDeliverableSkillIds(ids: string[], onUnread: (what: string) => void): string[] {
   if (ids.length === 0) return ids;
   const lifecycle = readSkillLifecycleStates(ids);
   if (!lifecycle.ok) {
+    onUnread("the skills' lifecycle states");
     console.warn(
       `[agents-store] lifecycle read failed while gating ${ids.length} assigned skill id(s) — fail-closed (withholding all).`,
     );
@@ -978,8 +979,13 @@ export async function getAssignedSkillIdsForAgent(
   runScope?: AssignedSkillDeliveryScope,
   // `snapshot: true` takes the persisted catalog as it is, so the resolution
   // writes no row and queues no job.
-  options: { snapshot?: boolean } = {},
+  // `failOnReadError: true` rejects when a source cannot be read, so a caller
+  // that checks a person's choice never takes an unread assignment for a missing one.
+  options: { snapshot?: boolean; failOnReadError?: boolean } = {},
 ) {
+  const onUnread = (what: string, cause?: unknown) => {
+    if (options.failOnReadError) throw new Error(`Assigned skills: ${what} could not be read.`, { cause });
+  };
   // cinatra#2815 S3 (epic #2812) — WHICH assigned skills this resolution
   // receives is decided by the scopes the run FROZE at creation. The surface
   // that holds the vetted run row passes that immutable payload; a caller with
@@ -1020,7 +1026,10 @@ export async function getAssignedSkillIdsForAgent(
   let systemGlobalIds: string[] = [];
   let installed: PersistedAgent[] | undefined;
   if (actor) {
-    installed = await readAgentsForSkillMatching({ throwOnError: true }).catch(() => undefined);
+    installed = await readAgentsForSkillMatching({ throwOnError: true }).catch((err) => {
+      onUnread("the installed agents", err);
+      return undefined;
+    });
     const full = agentId.includes("/");
     const short = full ? installed?.find((a) => a.packageId === agentId)?.id : agentId;
     const matches = installed?.filter((a) => a.id === short);
@@ -1054,6 +1063,7 @@ export async function getAssignedSkillIdsForAgent(
           });
         }
       } catch (err) {
+        onUnread("the custom assignments", err);
         console.warn("[agents-store] readCustomSkillAssignmentsForAgent failed", { agent: name }, err);
       }
     }
@@ -1063,6 +1073,7 @@ export async function getAssignedSkillIdsForAgent(
     try {
       systemGlobalIds = (await readSystemGlobalSkillIdsForAgent(agentId)) ?? [];
     } catch (err) {
+      onUnread("the system skills", err);
       console.warn(
         `[agents-store] readSystemGlobalSkillIdsForAgent failed (agent=${agentId}):`,
         err,
@@ -1102,9 +1113,10 @@ export async function getAssignedSkillIdsForAgent(
     // and skill_matches lookups miss rows keyed by packageId.
     [catalog, agents] = await Promise.all([
       (options.snapshot ? readSkillsCatalogSnapshot() : readSkillsCatalog()) as Promise<typeof catalog>,
-      installed ?? readAgentsForSkillMatching(),
+      installed ?? readAgentsForSkillMatching({ throwOnError: options.failOnReadError }),
     ]);
   } catch (err) {
+    onUnread("the skill catalog or the installed agents", err);
     console.warn(
       `[agents-store] catalog read failed in getAssignedSkillIdsForAgent (agent=${agentId}):`,
       err,
@@ -1128,6 +1140,7 @@ export async function getAssignedSkillIdsForAgent(
           ...degradedTier.customSkillIds,
         ]),
       ),
+      onUnread,
     );
   }
 
@@ -1162,6 +1175,7 @@ export async function getAssignedSkillIdsForAgent(
   try {
     matchRows = await skillMatchesStore.readSkillMatchesByAgent(canonicalPackageId);
   } catch (err) {
+    onUnread("the skill matches", err);
     console.warn(
       `[agents-store] readSkillMatchesByAgent failed (agent=${canonicalPackageId}):`,
       err,
@@ -1268,6 +1282,13 @@ export async function getAssignedSkillIdsForAgent(
   // chain and counted against one per-run cap, so what arrives here is at most
   // five distinct assigned skills whatever their source.
   const assignedTier = await assignedTierPromise;
+  if (
+    assignedTier.degraded === "assignment-read-failed" ||
+    assignedTier.degraded === "revalidation-failed" ||
+    assignedTier.withheld.some((skill) => skill.reason === "lifecycle-read-failed")
+  ) {
+    onUnread("the assigned skills");
+  }
   const assignedSkillIds = assignedTier.skillIds;
   const customAssignmentIds = assignedTier.customSkillIds;
 
@@ -1310,5 +1331,5 @@ export async function getAssignedSkillIdsForAgent(
   // Final lifecycle runtime-delivery gate across the whole deduped union — draft
   // /archived/unknown-state skills are withheld from EVERY tier (fail-closed);
   // derived (NULL) and active/deprecated skills pass.
-  return filterToRuntimeDeliverableSkillIds(result);
+  return filterToRuntimeDeliverableSkillIds(result, onUnread);
 }

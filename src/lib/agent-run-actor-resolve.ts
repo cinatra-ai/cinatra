@@ -200,17 +200,26 @@ export type VerifiedRunForAssignedSkills = {
   assignmentScopeSnapshot?: unknown;
 } | null | undefined;
 
-export async function resolveAssignedSkillIdsForRun(run: VerifiedRunForAssignedSkills, agentId: string) {
-  const actor = await resolveAssignedSkillsActorForRun(run);
+/**
+ * `failOnReadError` rejects when the person or an assignment cannot be read. A run
+ * with chosen skills asks for it, so an unread assignment never drops a choice.
+ */
+export async function resolveAssignedSkillIdsForRun(
+  run: VerifiedRunForAssignedSkills,
+  agentId: string,
+  options: { failOnReadError?: boolean } = {},
+) {
+  const actor = await resolveAssignedSkillsActorForRun(run, options);
   const { getAssignedSkillIdsForAgent } = await import("@/lib/agents-store");
   return getAssignedSkillIdsForAgent(agentId, actor, {
     snapshot: run?.assignmentScopeSnapshot ?? undefined,
     durableOrgId: run?.orgId ?? null,
-  });
+  }, options);
 }
 
 export async function resolveAssignedSkillsActorForRun(
   run: VerifiedRunForAssignedSkills,
+  options: { failOnReadError?: boolean } = {},
 ): Promise<ActorContext | undefined> {
   if (!run) return undefined;
   // A real human run owner is required: worker-originated runs (runBy === null)
@@ -260,6 +269,7 @@ export async function resolveAssignedSkillsActorForRun(
     // app (the #2574 parity criterion, assigned-skill leg).
     return { ...actor, platformRole: liveActor.platformRole };
   } catch (err) {
+    if (options.failOnReadError) throw err;
     // Fail-closed: a membership-resolution failure delivers only the actor-less
     // set, never a partial or guessed actor. Logged (not swallowed) so a
     // partial-outage signal survives.

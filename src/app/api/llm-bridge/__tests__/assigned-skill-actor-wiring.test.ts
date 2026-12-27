@@ -319,6 +319,7 @@ describe("/api/llm-bridge assigned-skills actor wiring (#1401) — VERIFIED run"
       "agent-x",
       SCOPED_ACTOR,
       { snapshot: undefined, durableOrgId: "org-1" },
+      { failOnReadError: false },
     ]);
   });
 
@@ -335,6 +336,7 @@ describe("/api/llm-bridge assigned-skills actor wiring (#1401) — VERIFIED run"
       "agent-x",
       undefined,
       { snapshot: undefined, durableOrgId: null },
+      { failOnReadError: false },
     ]);
   });
 });
@@ -350,6 +352,7 @@ describe("/api/llm-bridge assigned-skills actor wiring (#1401) — fail-closed /
       "agent-x",
       undefined,
       { snapshot: undefined, durableOrgId: "org-1" },
+      { failOnReadError: false },
     ]);
   });
 
@@ -364,6 +367,7 @@ describe("/api/llm-bridge assigned-skills actor wiring (#1401) — fail-closed /
       "agent-x",
       undefined,
       { snapshot: undefined, durableOrgId: null },
+      { failOnReadError: false },
     ]);
   });
 
@@ -395,6 +399,7 @@ describe("/api/llm-bridge assigned-skills actor wiring (#1401) — fail-closed /
       "agent-x",
       undefined,
       { snapshot: undefined, durableOrgId: null },
+      { failOnReadError: false },
     ]);
   });
 

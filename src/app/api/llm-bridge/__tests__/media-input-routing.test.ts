@@ -1645,7 +1645,7 @@ describe("/api/llm-bridge media-input branch: the skills a person set", () => {
     expect(skillReads.assigned).toHaveBeenCalledWith(AGENT, { ...ACTOR, platformRole: "member" }, {
       snapshot: RUN.assignmentScopeSnapshot,
       durableOrgId: RUN.orgId,
-    });
+    }, { failOnReadError: false });
     expect(skillLedger.exposure).toHaveBeenCalledWith({
       runId: RUN.id,
       exposures: [expect.objectContaining({ skillId: ASSIGNED, skillKind: "installed" })],
@@ -1709,6 +1709,9 @@ describe("/api/llm-bridge media-input branch: the skills a person set", () => {
     expect(system).toContain(`SKILL-TEXT(${CHOSEN}@rev-7)`);
     expect(system).not.toContain(ASSIGNED);
     expect(skillReads.chosen).toHaveBeenCalledWith(RUN.id);
+    // red-first-expect: an unread assignment stops the step of a run with a choice
+    expect(skillReads.assigned.mock.calls.at(-1)?.at(3), "an unread assignment stops the step of a run with a choice")
+      .toEqual({ failOnReadError: true });
   });
 
   it.each(ROADS)("$road: a call that proves no run gets neither", async ({ url, call }) => {

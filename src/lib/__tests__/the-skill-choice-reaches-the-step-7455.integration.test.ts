@@ -1,6 +1,7 @@
 //
 // Real Postgres, recommendation hold and skip, recurring release and model step resolver.
 // Only dispatch, the queue and its Redis flag are doubled in the delivery path.
+// The worker job is the real one.
 import { randomUUID } from "node:crypto";
 import { Client } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -158,15 +159,31 @@ async function step(runId: string) {
   return resolveInjectedSkillSet({ kind: "agent-run", agentId, runId, userId }, ports);
 }
 
+// Runs the real worker job. It records the run's skills and then fails the run on
+// an input of the wrong type, so no agent is called.
+async function recordedByTheWorker(runId: string) {
+  const { runAgentBuilderExecutionJob } = await import("../../../packages/agents/src/execution");
+  const { listSkillsUsedForRun } = await import("@/lib/agent-run-skills-used");
+  const { run } = await runAgent(runId);
+  const setInputs = (schemaText: string) => admin.query(
+    `UPDATE "${schema}".agent_templates SET input_schema = $1 WHERE id = $2`, [schemaText, run.templateId]);
+  await admin.query(`UPDATE "${schema}".agent_runs SET status = 'queued', input_params = $1 WHERE id = $2`,
+    [JSON.stringify({ topic: "plain text" }), runId]);
+  await setInputs(JSON.stringify({ type: "object", properties: { topic: { type: "object" } } }));
+  try {
+    await runAgentBuilderExecutionJob({ runId }, `test-${runId}`);
+  } finally {
+    await setInputs("{}");
+  }
+  const after = await store.readAgentRunById(runId);
+  expect(after).toMatchObject({ status: "failed", error: expect.stringContaining("Run cannot start") });
+  return listSkillsUsedForRun({ runId }).map((row) => row.skillId).sort();
+}
+
 async function expectDelivery(runId: string, expected: readonly string[]) {
-  const { resolveRunSkillDelivery } = await import("@cinatra-ai/skills/recommendation");
-  const computedAssignedIds = await workerAssignments(runId);
-  const { skillIds } = resolveRunSkillDelivery({
-    choice: choices.readRunSkillChoice(runId), computedAssignedIds,
-  });
-  expect(skillIds.filter((id) => computedAssignedIds.includes(id))).toEqual(expected);
   const delivered = await step(runId);
   expect(injectedCatalogSkillIds(delivered)).toEqual(expected);
+  expect(await recordedByTheWorker(runId)).toEqual([...expected].sort());
   return delivered;
 }
 
@@ -480,6 +497,20 @@ describe.skipIf(!HAS_DB)("Which skills reach the model step", () => {
 
   it("The step rejects a failed selection read -7455", async () => {
     await expectFailedRead("run_selected_skill_revisions");
+  });
+
+  it("The step of a run with a choice rejects a failed assignment read -7455", async () => {
+    const chosen = await newRun();
+    keep(chosen, [alpha]);
+    const unanswered = await newRun();
+    await admin.query(`ALTER TABLE "${schema}".custom_skill_assignments RENAME TO unavailable`);
+    try {
+      await expect(step(chosen)).rejects.toThrow("could not be read");
+      expect(injectedCatalogSkillIds(await step(unanswered))).toEqual([]);
+    } finally {
+      await admin.query(`ALTER TABLE "${schema}".unavailable RENAME TO custom_skill_assignments`);
+    }
+    expect(injectedCatalogSkillIds(await step(chosen))).toEqual([alpha]);
   });
 
   it("The step rejects a failed skip read -7455", async () => {

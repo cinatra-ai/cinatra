@@ -49,10 +49,14 @@ vi.mock("@/lib/database", () => ({
   readSystemGlobalSkillIdsForAgent: vi.fn(() => []),
   // A3 (cinatra#1363): lifecycle gate reads every resolved id as 'active'
   // (deliverable) so the scope-union assertions below are unaffected.
-  readSkillLifecycleStates: (ids: string[]) => ({
+  readSkillLifecycleStates: vi.fn((ids: string[]) => ({
     ok: true,
     states: new Map(ids.map((id) => [id, "active" as string | null])),
-  }),
+  })),
+}));
+
+vi.mock("@/lib/agent-assigned-skills-store", () => ({
+  readAssignedSkillsForAgentPackage: vi.fn(async () => []),
 }));
 
 vi.mock("@cinatra-ai/agents/store", () => ({
@@ -102,7 +106,13 @@ vi.mock("@cinatra-ai/skills", async () => {
 
 import { getAssignedSkillIdsForAgent } from "../agents-store";
 import { readInstalledAgentTemplates } from "@cinatra-ai/agents/store";
-import { readCustomSkillAssignmentsForAgent } from "@/lib/database";
+import {
+  readCustomSkillAssignmentsForAgent,
+  readSkillLifecycleStates,
+  readSystemGlobalSkillIdsForAgent,
+} from "@/lib/database";
+import { readAssignedSkillsForAgentPackage } from "@/lib/agent-assigned-skills-store";
+import { readSkillsCatalog, skillMatchesStore } from "@cinatra-ai/skills";
 
 const AGENT = "@cinatra-ai/email-recipient-selection-agent";
 
@@ -225,6 +235,48 @@ describe("personal assignments under either agent name", () => {
     seedAssignments([personal(full, "own"), personal(short, "unknown")]);
     expect(await getAssignedSkillIdsForAgent(full, WIDE_ACTOR, scope)).toEqual(["own"]);
     expect(readCustomSkillAssignmentsForAgent).toHaveBeenCalledOnce();
+  });
+});
+
+describe("a source that cannot be read", () => {
+  const unreadable = () => { throw new Error("unavailable"); };
+  const scope = { snapshot: snapshot({ originatingHumanUserId: "user-1" }) };
+  const sources: Array<[string, () => unknown]> = [
+    ["installed agents", () => vi.mocked(readInstalledAgentTemplates).mockRejectedValueOnce(new Error("unavailable"))],
+    ["custom assignments", () => vi.mocked(readCustomSkillAssignmentsForAgent).mockImplementationOnce(unreadable)],
+    ["system skills", () => vi.mocked(readSystemGlobalSkillIdsForAgent).mockImplementationOnce(unreadable)],
+    ["skill catalog", () => vi.mocked(readSkillsCatalog).mockRejectedValueOnce(new Error("unavailable"))],
+    ["skill matches", () => vi.mocked(skillMatchesStore.readSkillMatchesByAgent).mockRejectedValueOnce(new Error("unavailable"))],
+    ["assigned skills", () => vi.mocked(readAssignedSkillsForAgentPackage).mockRejectedValueOnce(new Error("unavailable"))],
+    ["lifecycle states", () => vi.mocked(readSkillLifecycleStates).mockReturnValueOnce({ ok: false } as never)],
+  ];
+  beforeEach(() => {
+    vi.mocked(readInstalledAgentTemplates).mockResolvedValueOnce([{ packageName: AGENT }] as never);
+    seedAssignments([assignment("sk-user", "user", "user-1")]);
+  });
+
+  it.each(sources)("rejects for a caller that checks a choice: %s", async (source, fail) => {
+    if (source === "installed agents") vi.mocked(readInstalledAgentTemplates).mockReset();
+    fail();
+    // red-first-expect: an unread source stops the resolution
+    await expect(
+      getAssignedSkillIdsForAgent(AGENT, WIDE_ACTOR, scope, { failOnReadError: true }),
+      "an unread source stops the resolution",
+    ).rejects.toThrow("could not be read");
+  });
+
+  // red-first-pin: resolves without it for every other caller: installed agents
+  // red-first-pin: resolves without it for every other caller: custom assignments
+  // red-first-pin: resolves without it for every other caller: system skills
+  // red-first-pin: resolves without it for every other caller: skill catalog
+  // red-first-pin: resolves without it for every other caller: skill matches
+  // red-first-pin: resolves without it for every other caller: assigned skills
+  // red-first-pin: resolves without it for every other caller: lifecycle states
+  it.each(sources)("resolves without it for every other caller: %s", async (source, fail) => {
+    if (source === "installed agents") vi.mocked(readInstalledAgentTemplates).mockReset();
+    fail();
+    const lost = source === "custom assignments" || source === "lifecycle states";
+    expect(await getAssignedSkillIdsForAgent(AGENT, WIDE_ACTOR, scope)).toEqual(lost ? [] : ["sk-user"]);
   });
 });
 
