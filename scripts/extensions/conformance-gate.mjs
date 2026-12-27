@@ -85,6 +85,7 @@ import {
   checkAgentKindRoles,
   extensionKindFindings,
   uiImportFindings,
+  connectorWorkFindings,
   AGENT_HOST_READ_DIRS,
   programFileInAgentFindings,
   AGENT_DEFINITION_PATHS,
@@ -1394,6 +1395,10 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
     // A definition behind a linked folder makes the package an agent for this rule too (cinatra#3828).
     const linkedDefinition = AGENT_DEFINITION_PATHS.filter((p) => !regularFiles.includes(p) && existsSync(join(packageDir, p)));
     findings.push(...uiImportFindings(pkg, [...regularFiles, ...linkedDefinition], readText));
+    const published = resolvePacklist(packageDir).files ?? inScope;
+    const packed = new Set(published);
+    const connectorFiles = regularFiles.filter((rel) => rel.startsWith("src/") || packed.has(rel));
+    findings.push(...connectorWorkFindings(pkg, connectorFiles, readText));
     // cinatra#3828: what the install or the loader refuses in any package (the manifest's
     // dependencies, ports, server entry, setup form, artifact descriptor; a host peer at run time).
     findings.push(...checkManifestShape(pkg, regularFiles, rules), ...hostPeerValueImportFindings(pkg, regularFiles, readText));
@@ -1402,7 +1407,7 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
     // declarations outside an agent, design primitive copies, screen files of a skill or workflow).
     findings.push(...checkMoreRoleRules(pkg, regularFiles, readText));
     // cinatra#3828: an agent ships no program file, declared or not.
-    findings.push(...programFileInAgentFindings(pkg, agentShippedFiles(packageDir, resolvePacklist(packageDir).files ?? inScope)));
+    findings.push(...programFileInAgentFindings(pkg, agentShippedFiles(packageDir, published)));
   } catch (err) {
     if (err instanceof ScannerError) return { infra: true, message: err.message };
     throw err;

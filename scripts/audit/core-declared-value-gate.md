@@ -1,6 +1,6 @@
-# Extension model ids, skill names and tool prefixes in core
+# Extension model ids, skill names, tool prefixes and personas in core
 
-Core must not repeat an extension model id or skill name. It must not
+Core must not repeat an extension model id, skill name or persona line. It must not
 register a tool whose name starts with an extension's prefix.
 The root test suite runs this check (cinatra#7327).
 
@@ -21,8 +21,8 @@ checkout of its own that holds the pinned commit.
 
 The check presumes a checkout whose files and folders can be read.
 
-A pack can declare any combination of model ids, skill names and tool
-prefixes. The check passes even when no pack declares any. It rejects a
+A pack can declare any combination of model ids, skill names, tool
+prefixes and personas. The check passes even when no pack declares any. It rejects a
 pack that breaks these rules.
 
 - Every pack must have a `cinatra` object. If present, `cinatra.llmProvider`
@@ -85,6 +85,40 @@ The check reads core tool registrations separately from
 Each row whose `primitiveName` starts with a declared prefix counts once.
 The report gives the first matching literal's line or line 1.
 
+## Assistant personas
+
+The check reads `assistant.persona` from `cinatra/config.json` at each
+package root. It splits the text at line breaks and trims each line.
+It uses the same product files, exclusions and literal parser as the
+model and skill scan. Each unlisted match fails the check.
+
+| Behaviour | What the check reads | Outcome |
+|---|---|---|
+| Required lock | A required pack's persona, regardless of pack kind | Reports the file and package for each match. |
+| Development lock | A checked-out development pack's persona | Reports the file and package for each match. |
+| Pinned config | The config at the locked commit | Ignores working tree edits. |
+| Whole line | A literal equal to a trimmed line | Reports the line. |
+| Longer literal | A literal containing a complete line | Reports the matching line alone. |
+| Multiline template | A template spanning several lines without substitutions | Reports each matching line. |
+| JSX text | A trimmed JSX text node | Reports each matching line. |
+| Joined array | Separate literals in an array passed to `.join()` | Reports complete lines in each literal. |
+| Line length | Characters after trimming | Skips 39 or fewer and checks 40 or more. |
+| Original text | A file with its own wording | Passes when no line matches. |
+| Tests and fixtures | Excluded test and fixture files | Never opens them. |
+| Comment | Quoted text in a comment | Ignores it. |
+| Template with substitutions | Template text around substitutions | Ignores it. |
+| Line assembled at runtime | Parts of a line in separate literals | Leaves the parts separate and reports no match. |
+| Display name | `assistant.displayName` | Ignores it. |
+| Missing config | No `cinatra/config.json` | Adds no lines. |
+| Missing assistant | Config without `assistant` | Adds no lines. |
+| Invalid JSON | Config that cannot be parsed as JSON | Fails the check. |
+| Invalid assistant | A present `assistant` that is null, an array or a primitive | Fails the check. |
+| Invalid persona | A missing, empty or non-string `assistant.persona` | Fails the check. |
+| Recorded count | A `persona` entry whose value is the trimmed line | Counts each containing literal once per line. Only the exact count passes. |
+| New entry | A persona entry absent from the base list | Fails even when the pin moved and core already held the line. |
+| Dropped entry | The recorded file after the declaration disappears | Rejects removal while a literal still contains the line. |
+| Missing development checkout | A development-only pack without a checkout | Names the pack and skips it. |
+
 ## The recorded list
 
 `core-declared-value-gate.recorded.json` records a count and an issue for
@@ -106,7 +140,7 @@ valid base commit fails at this step. Next comes `origin/<branch>` from
 alone if no base is set.
 
 A base list without a stage counts as stage 1. Stage 1 allows and compares
-only model ids and tool prefixes. Stage 2 compares all three kinds.
+only model ids and tool prefixes. Stage 2 compares all four kinds.
 Other stages fail.
 
 Git must confirm that both the gate and list were absent at introduction.
@@ -114,7 +148,7 @@ If the list grew against the base, the base moved and the branch left the
 list untouched, the check compares growth with the merge base. A merge
 group run always compares with its own base commit.
 
-Higher counts and new tool entries fail. A new model entry or a new
+Higher counts and new tool or persona entries fail. A new model entry or a new
 skill entry against stage 2 needs all of the following.
 
 - The base file and both base locks must parse.
@@ -132,8 +166,9 @@ the base comparison.
 
 ## Stated limits
 
-The literal scan excludes comments, unquoted property names, longer text
-and templates with substitutions. It does not evaluate expressions.
+The literal scan excludes comments, unquoted property names and templates
+with substitutions. Only persona lines match inside longer text.
+The scan does not evaluate expressions.
 The tool check covers only inventory registrations. A place can also
 appear in the border ledger.
 
@@ -160,5 +195,6 @@ check therefore compares the two pins, not the two manifests.
 ## Next stage
 
 - Read model ids inside longer text such as SQL statements (cinatra#5066).
-- Check templates with substitutions.
+- Check model ids and skill names in templates with substitutions.
+- Check persona lines in templates with substitutions.
 - Check core's JSON files.
