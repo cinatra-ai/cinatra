@@ -1,8 +1,9 @@
-import { LLM_PROVIDERS, type LlmProvider } from "@cinatra-ai/sdk-extensions/llm-provider-contract";
 import {
+  LLM_PROVIDERS,
   clearActivatedLlmProviderDeclarationForPackage,
   recordActivatedLlmProviderDeclaration,
-} from "../src/activated-provider-declarations";
+  type LlmProvider,
+} from "../../llm-provider-policy";
 
 export function activateDefaults(providers: readonly LlmProvider[] = LLM_PROVIDERS) {
   for (const provider of providers) {

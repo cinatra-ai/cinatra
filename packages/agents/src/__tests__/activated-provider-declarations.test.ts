@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import * as leaf from "@cinatra-ai/llm/activated-provider-declarations";
+import * as leaf from "../../../llm/src/activated-provider-declarations";
 import * as policy from "../llm-provider-policy";
 import { madeUpLlmProviderCatalog } from "./helpers/activated-llm-provider-declarations";
 

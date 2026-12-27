@@ -16,7 +16,7 @@
 // derive-skill-package-identity.test.ts).
 
 import { beforeEach, describe, expect, it } from "vitest";
-import { activateDefaults } from "../../../packages/llm/tests/active-defaults";
+import { activateDefaults } from "../../../packages/agents/src/__tests__/helpers/active-llm-defaults";
 
 // Relative import bypasses the @/lib/database alias stub.
 // eslint-disable-next-line @typescript-eslint/no-restricted-imports

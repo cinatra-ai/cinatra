@@ -18,7 +18,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { activateDefaults } from "../../tests/active-defaults";
+import { activateDefaults } from "../../../agents/src/__tests__/helpers/active-llm-defaults";
 
 const requested: string[] = [];
 let storedProvider = "anthropic";

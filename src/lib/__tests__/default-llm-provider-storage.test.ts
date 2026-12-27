@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { activateDefaults } from "../../../packages/llm/tests/active-defaults";
+import { activateDefaults } from "../../../packages/agents/src/__tests__/helpers/active-llm-defaults";
 import {
   deleteConnectorConfig,
   readDefaultLlmProviderFromDatabase,

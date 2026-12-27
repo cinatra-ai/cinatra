@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { activateDefaults } from "../../../../../../packages/llm/tests/active-defaults";
+import { activateDefaults } from "../../../../../../packages/agents/src/__tests__/helpers/active-llm-defaults";
 import type { ActorContext } from "@/lib/authz/actor-context";
 
 const getActorContext = vi.fn<() => Promise<ActorContext | undefined>>();

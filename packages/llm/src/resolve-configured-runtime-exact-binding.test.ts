@@ -88,7 +88,7 @@ vi.mock("@cinatra-ai/metric-usage-api", () => ({
   emitUsageEvent: vi.fn(),
 }));
 
-import { activateDefaults } from "../tests/active-defaults";
+import { activateDefaults } from "../../agents/src/__tests__/helpers/active-llm-defaults";
 import { resolveConfiguredLlmRuntime } from "./index";
 import { loadConnectorModule } from "@/lib/connector-modules.server";
 import { getLlmProviderAdapterSurface } from "@/lib/llm-provider-surfaces";
