@@ -15,12 +15,13 @@ import "server-only";
  * of the save, after the row went in. It fails when the save is out of date, and
  * the transaction takes everything back.
  *
- * VERSION 0 IS A CONVERSATION THAT NO SAVE HAS WRITTEN. Only the INSERT of a save
- * names it (`buildAssistantThreadMirrorUpsertQuery`); every other row starts at 1.
- * A page names 0 for a conversation that it has just made up. So a conversation
- * that was deleted meanwhile does not come back: the late save makes the row again
- * with 0, and fails here, because it started from 1 or later. One case is left: two
- * saves of a new conversation, sent before the first answer, with a delete between.
+ * VERSION 0 IS A CONVERSATION THAT THE PAGE HAS JUST MADE UP. A row starts at 1.
+ * A save from 0 goes in once, into a row that no save has written: the question of
+ * a new conversation can arrive before its first save and make the row.
+ *
+ * STILL TO COME, with the first caller: the INSERT of a save must write version 0.
+ * Then a conversation that was deleted meanwhile does not come back: the late save
+ * makes the row again with 0, and fails here, because it started from 1 or later.
  */
 
 /** What a save says about itself. */
@@ -52,13 +53,12 @@ export function buildThreadWriteVersionQuery(input: {
   const threads = `"${input.schemaName.replaceAll('"', '""')}"."assistant_threads"`;
   // A refused save changes no row. The ELSE is then text that is no number, so the
   // statement fails with that text in its message. The synchronous database road
-  // hands on nothing but the message.
-  // The question of a new conversation can arrive before its first save and make
-  // the row: version 1, and no writer.
+  // hands on nothing but the message. A save without a writer leaves the empty
+  // text, so that no later save from 0 takes the row for one that nobody wrote.
   return {
     text: `WITH saved AS (
              UPDATE ${threads}
-                SET write_version = write_version + 1, last_writer_id = $3::text, last_writer_seq = $4::bigint
+                SET write_version = write_version + 1, last_writer_id = COALESCE($3::text, ''), last_writer_seq = $4::bigint
               WHERE id = $1
                 AND ($2::bigint IS NULL
                   OR write_version = $2::bigint

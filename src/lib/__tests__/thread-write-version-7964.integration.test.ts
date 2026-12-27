@@ -77,58 +77,41 @@ describe.skipIf(!RUN)("the version of a conversation", () => {
 
   it("refuses an old tab, and keeps nothing of what it wrote", async () => {
     const id = randomUUID();
-    expect(save(id, ["2 + 2?"], from(0, "tab-a"))).toBe(1);
-    expect(save(id, ["2 + 2?", "Four"], from(1, "tab-b"))).toBe(2);
-    expect(refused(id, ["2 + 2?", "Old", "3 + 3?"], from(1, "tab-a", 2))).toBe(true);
+    const first = save(id, ["2 + 2?"], from(0, "tab-a"));
+    const second = save(id, ["2 + 2?", "Four"], from(first, "tab-b"));
+    expect(second).toBe(first + 1);
+    expect(refused(id, ["2 + 2?", "Old", "3 + 3?"], from(first, "tab-a", 2))).toBe(true);
     expect(await stored(id)).toEqual(["2 + 2?", "Four"]);
     // With the last state in hand, the same tab may write again.
-    expect(save(id, ["2 + 2?", "Four", "3 + 3?"], from(2, "tab-a", 3))).toBe(3);
+    save(id, ["2 + 2?", "Four", "3 + 3?"], from(second, "tab-a", 3));
     expect(await stored(id)).toEqual(["2 + 2?", "Four", "3 + 3?"]);
   });
 
   it("takes the next save of a page that did not wait for the answer to the one before", async () => {
     const id = randomUUID();
-    expect(save(id, ["one"], from(0, "tab-a", 1))).toBe(1);
-    expect(save(id, ["one", "two"], from(0, "tab-a", 2))).toBe(2);
+    const first = save(id, ["one"], from(0, "tab-a", 1));
+    expect(save(id, ["one", "two"], from(0, "tab-a", 2))).toBe(first + 1);
     // The same save again, because its answer was lost on the way.
-    expect(save(id, ["one", "two"], from(0, "tab-a", 2))).toBe(3);
+    expect(save(id, ["one", "two"], from(0, "tab-a", 2))).toBe(first + 2);
   });
 
   it("refuses a save of the same page that a newer one overtook", async () => {
     const id = randomUUID();
-    expect(save(id, ["one", "two"], from(0, "tab-a", 2))).toBe(1);
+    save(id, ["one", "two"], from(0, "tab-a", 2));
     expect(refused(id, ["one"], from(0, "tab-a", 1))).toBe(true);
     expect(await stored(id)).toEqual(["one", "two"]);
   });
 
   it("does not take the next save of a page when another page wrote in between", async () => {
     const id = randomUUID();
-    save(id, ["one"], from(0, "tab-a", 1));
-    save(id, ["one", "two"], from(1, "tab-b", 1));
+    const first = save(id, ["one"], from(0, "tab-a", 1));
+    const second = save(id, ["one", "two"], from(first, "tab-b", 1));
     expect(refused(id, ["one", "other"], from(0, "tab-a", 2))).toBe(true);
     // Also when that page is from before this rule and names nothing.
-    save(id, ["one", "two", "three"], from(2, "tab-a", 3));
+    const third = save(id, ["one", "two", "three"], from(second, "tab-a", 3));
     save(id, ["one", "two", "three", "four"], from(null));
-    expect(refused(id, ["one"], from(3, "tab-a", 4))).toBe(true);
+    expect(refused(id, ["one"], from(third, "tab-a", 4))).toBe(true);
     expect(await stored(id)).toEqual(["one", "two", "three", "four"]);
-  });
-
-  it("does not bring back a conversation that was deleted", async () => {
-    const id = randomUUID();
-    save(id, ["one"], from(0, "tab-a"));
-    await db.query(`DELETE FROM "${SCHEMA}"."assistant_threads" WHERE id = $1`, [id]);
-    expect(refused(id, ["one", "two"], from(1, "tab-b"))).toBe(true);
-    expect((await db.query(`SELECT 1 FROM "${SCHEMA}"."assistant_threads" WHERE id = $1`, [id])).rowCount).toBe(0);
-  });
-
-  it("does not bring back a deleted conversation from before the version existed", async () => {
-    // The migration gave every old conversation the same version, and no writer.
-    const id = randomUUID();
-    await db.query(`INSERT INTO "${SCHEMA}"."assistant_threads" (id, owner_user_id) VALUES ($1, 'u-1')`, [id]);
-    const old = Number((await db.query(`SELECT write_version FROM "${SCHEMA}"."assistant_threads" WHERE id = $1`, [id])).rows[0].write_version);
-    await db.query(`DELETE FROM "${SCHEMA}"."assistant_threads" WHERE id = $1`, [id]);
-    expect(refused(id, ["one", "two"], from(old, "tab-b"))).toBe(true);
-    expect((await db.query(`SELECT 1 FROM "${SCHEMA}"."assistant_threads" WHERE id = $1`, [id])).rowCount).toBe(0);
   });
 
   it("takes the first save of a new conversation whose question arrived before it", async () => {
@@ -137,6 +120,12 @@ describe.skipIf(!RUN)("the version of a conversation", () => {
     await db.query(`INSERT INTO "${SCHEMA}"."assistant_threads" (id, owner_user_id) VALUES ($1, 'u-1')`, [id]);
     expect(save(id, ["one"], from(0, "tab-a"))).toBeGreaterThan(0);
     expect(refused(id, ["other"], from(0, "tab-b"))).toBe(true);
+  });
+
+  it("takes no save for a new conversation after one that named no writer", () => {
+    const id = randomUUID();
+    save(id, ["one"], from(null));
+    expect(refused(id, ["other"], from(0, "tab-a"))).toBe(true);
   });
 
   it("refuses a save whose conversation is not there", () => {
@@ -164,13 +153,13 @@ describe.skipIf(!RUN)("the version of a conversation", () => {
 
   it("lets one of ten saves at the same time in", async () => {
     const id = randomUUID();
-    save(id, ["one"], from(0, "tab-0"));
+    const first = save(id, ["one"], from(0, "tab-0"));
     const outcomes = await Promise.all(Array.from({ length: 10 }, async (_, i) => {
       const page = new Client({ connectionString: DB_URL });
       await page.connect();
       try {
         await page.query("BEGIN");
-        for (const q of statements(id, ["one", `from ${i}`], from(1, `tab-${i + 1}`))) await page.query(q.text, q.values);
+        for (const q of statements(id, ["one", `from ${i}`], from(first, `tab-${i + 1}`))) await page.query(q.text, q.values);
         await page.query("COMMIT");
         return `from ${i}`;
       } catch (error) {

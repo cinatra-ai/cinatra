@@ -345,17 +345,29 @@ describe.skipIf(!RUN)("the running answer of a conversation", () => {
     expect(await store.endAnswer({ runId, reason: "done", content: { content: "Four" } })).toBe(false);
   });
 
-  it("claims in one transaction with other statements, all or nothing", async () => {
+  it("claims in one transaction with a statement that counts only for the winner", async () => {
     const threadId = await conversation();
-    const request = { threadId, assistantUserId: null, messageId: "m-1", promptMessageId: "p-1", slot: store.CONVERSATION_SLOT };
-    const { queries, read } = store.buildAnswerClaim(request);
-    const rename = { text: `UPDATE ${THREADS} SET title = $2 WHERE id = $1`, values: [threadId, "Sent"] };
-    const both = (last: { text: string; values: unknown[] }) =>
-      runPostgresQueriesSync({ connectionString: DB_URL, transaction: true, queries: [...queries, last] });
-    expect(() => both({ text: "SELECT 1 / 0", values: [] })).toThrow(/zero/);
+    const title = async () => (await db.query(`SELECT title FROM ${THREADS} WHERE id = $1`, [threadId])).rows[0].title;
+    const lock = { text: `SELECT 1 FROM ${THREADS} WHERE id = $1 FOR KEY SHARE`, values: [threadId] };
+    const send = (words: string, ...more: { text: string; values: unknown[] }[]) => {
+      const { turnId, queries, read } = store.buildAnswerClaim(
+        { threadId, assistantUserId: null, messageId: words, promptMessageId: "p-1", slot: store.CONVERSATION_SLOT });
+      const mark = {
+        text: `UPDATE ${THREADS} SET title = $2 WHERE id = $1 AND EXISTS (SELECT 1 FROM ${TURNS} WHERE id = $3)`,
+        values: [threadId, words, turnId],
+      };
+      const [, ...results] = runPostgresQueriesSync({
+        connectionString: DB_URL, transaction: true, queries: [lock, ...queries, mark, ...more],
+      });
+      return read(results);
+    };
+    expect(() => send("fails", { text: "SELECT 1 / 0", values: [] })).toThrow(/zero/);
     expect((await db.query(`SELECT 1 FROM ${TURNS} WHERE thread_id = $1`, [threadId])).rowCount).toBe(0);
-    expect(read(both(rename))).toMatchObject({ kind: "started" });
-    expect(store.buildAnswerClaim(request).read(both(rename))).toMatchObject({ kind: "held", sameMessage: true, running: true });
+    expect(send("first")).toMatchObject({ kind: "started" });
+    expect(send("second")).toMatchObject({ kind: "held", sameMessage: false, running: true });
+    expect(await title()).toBe("first");
+    await db.query(`DELETE FROM ${THREADS} WHERE id = $1`, [threadId]);
+    expect(() => send("third")).toThrow(/foreign key/);
   });
 
   it("stops waiting when nobody waits for the claim any more", async () => {
