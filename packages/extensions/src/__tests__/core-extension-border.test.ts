@@ -8799,7 +8799,7 @@ describe("core/extension border — vendor-connection-key-name-in-core", () => {
       "core-page-imports-vendor-named-module", "core-page-imports-vendor-named-package-export",
       "core-app-file-imports-vendor-named-module",
       "vendor-name-in-sdk-member", "vendor-name-in-host-service-id",
-      "vendor-name-in-package-folder",
+      "vendor-name-in-package-folder", "vendor-name-in-module-constant",
       "vendor-name-in-stack-file",
     ]);
     const places = new Set<string>();
@@ -8845,8 +8845,9 @@ describe("core/extension border — vendor-connection-key-name-in-core", () => {
   });
 });
 
-function inspectVendorPositions(files: Record<string, string>, entries: { rule: string; key: string }[] = []) {
-  const packages = ["@example-org/nib-connector"];
+function inspectVendorPositions(
+  files: Record<string, string>, entries: { rule: string; key: string }[] = [], packages = ["@example-org/nib-connector"],
+) {
   const names = (...keys: string[]) => new Map(keys.map((key) => [key, { packages, host: "fixture" }]));
   return withDeclaredTree(packages, files, (root) => {
     const baselinePath = path.join(root, "ledger.json");
@@ -8860,11 +8861,12 @@ function inspectVendorPositions(files: Record<string, string>, entries: { rule: 
   });
 }
 
-describe("core/extension border — three more vendor name positions", () => {
+describe("core/extension border — four more vendor name positions", () => {
   const MEMBER = "vendor-name-in-sdk-member";
   const HOST = "vendor-name-in-host-service-id";
   const FOLDER = "vendor-name-in-package-folder";
-  const rules = [MEMBER, HOST, FOLDER];
+  const CONSTANT = "vendor-name-in-module-constant";
+  const rules = [MEMBER, HOST, FOLDER, CONSTANT];
   const inspect = inspectVendorPositions;
   const scan = (rule: string, files: Record<string, string>) =>
     inspect(files).violations.filter((f) => f.rule === rule).map((f) => `${f.file}::${f.detail}`).sort();
@@ -9023,7 +9025,84 @@ describe("core/extension border — three more vendor name positions", () => {
     expect(scan(FOLDER, { "packages/local/README.md": "" })).toEqual([]);
   });
 
-  it("matches all three ledgers to one scan and records a removing issue for each row", () => {
+  const file = "src/lib/constants.ts";
+  const constants = (text: string) => scan(CONSTANT, { [file]: text });
+
+  it("reads whole word parts of a module constant name", () => {
+    expect(constants("const QUILL_KEY = 1; const LOCAL_KEY = 1")).toEqual([`${file}::constant QUILL_KEY carries quill`]);
+    expect(constants([
+      "const QUILLING_KEY = 1, quillterId = 2, QUILL_ING = 3;",
+      'const a = "quilling", b = "tranquill", c = "sables";',
+    ].join("\n"))).toEqual([`${file}::constant QUILL_ING carries quill`]);
+  });
+
+  it.each(['"quill"', "`quill`", '"quill" as const', '("quill" satisfies string)!'])("reads %s as a value", (value) => {
+    expect(constants(`const KEY = ${value}`)).toEqual([`${file}::value of constant KEY carries quill`]);
+    expect(constants(`const KEY = ${value.replace("quill", "local")}`)).toEqual([]);
+  });
+
+  it("reads a bare host name", () => {
+    expect(constants('const HOST = "api.quill.example"')).toEqual([`${file}::value of constant HOST carries quill`]);
+    expect(constants('const HOST = "api.local.example"')).toEqual([]);
+  });
+
+  it("leaves exported names to the export rule and reads distinct values", () => {
+    expect(constants('export const KEY = "quill"')).toEqual([`${file}::value of constant KEY carries quill`]);
+    expect(constants('export const QUILL_KEY = "quill"')).toEqual([]);
+    expect(constants('const QUILL_KEY = "quill";\nexport { QUILL_KEY }')).toEqual([]);
+    expect(constants('const QUILL_KEY = "quill"')).toEqual([`${file}::constant QUILL_KEY carries quill`]);
+    expect(constants('const QUILL_KEY = "sable"')).toEqual([
+      `${file}::constant QUILL_KEY carries quill`, `${file}::value of constant QUILL_KEY carries sable`,
+    ]);
+  });
+
+  it("leaves host ids and package names to the finding on the literal line", () => {
+    const host = inspect({ [file]: 'const KEY =\n  ("@cinatra-ai/host:quill-login" as const)' });
+    expect(host.violations.map((f) => f.rule)).toEqual([HOST]);
+    const pkg = "@cinatra-ai/quill-login";
+    const result = inspect({ [file]: `const KEY = "${pkg}"` }, [], [pkg]);
+    expect(result.violations.map((f) => f.rule)).toContain("pack-package-name-branch");
+    expect(result.violations.filter((f) => f.rule === CONSTANT)).toEqual([]);
+  });
+
+  it("drops only names reported on the relevant lines before choosing a match", () => {
+    const text = 'const id = "@cinatra-ai/host:quill-login", QUILL_LOGIN_BRISK = 1, KEY =\n "quill-login-sable";';
+    const found = inspect({ [file]: text }).violations.filter((f) => f.rule === CONSTANT);
+    expect(found.map((f) => [f.detail, f.line])).toEqual([
+      ["constant QUILL_LOGIN_BRISK carries brisk", 1], ["value of constant KEY carries sable", 1],
+    ]);
+    expect(constants('const id = "@cinatra-ai/host:quill";\nconst KEY = "quill"'))
+      .toEqual([`${file}::value of constant KEY carries quill`]);
+  });
+
+  it("leaves names in the file path to the path rule", () => {
+    const path = "packages/sample/src/quill.ts";
+    expect(scan(CONSTANT, { [path]: 'const QUILL_KEY = 1, KEY = "quill-sable"' }))
+      .toEqual([`${path}::value of constant KEY carries sable`]);
+  });
+
+  it("keeps a recorded shorter constant match when a longer name is declared", () => {
+    const files = { [file]: "const QUILL_LOGIN = 1" };
+    expect(scan(CONSTANT, files)).toEqual([`${file}::constant QUILL_LOGIN carries quillLogin`]);
+    const key = `${file}::constant QUILL_LOGIN carries quill`;
+    expect(inspect(files, [{ rule: CONSTANT, key }])).toMatchObject({ violations: [], stale: [] });
+  });
+
+  it("skips functions, other bindings, nested strings, links, prose and migrations", () => {
+    expect(scan(CONSTANT, {
+      [file]: [
+        "const quillArrow = (() => 1) satisfies () => number, sableFn = (function () {});",
+        'let QUILL_KEY = "quill"; var BRISK_KEY = "brisk";',
+        'function local() { const SABLE_KEY = "sable" }',
+        "const { quill } = data; declare const brisk: string;",
+        'const url = "https://quill.example", text = "use quill";',
+        'const obj = { key: "quill" }, list = ["sable"], dynamic = `brisk-${key}`;',
+      ].join("\n"),
+      "migrations/core/example.mjs": 'const QUILL_KEY = "sable"',
+    })).toEqual([]);
+  });
+
+  it("matches all four ledgers to one scan and records an issue for each row", () => {
     const { findings } = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
     const doc: { rules: string[]; entries: { rule: string; key: string; reason: string }[] } = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
     for (const rule of rules) {
@@ -9031,7 +9110,10 @@ describe("core/extension border — three more vendor name positions", () => {
       const entries = doc.entries.filter((row) => row.rule === rule);
       const keys = findings.filter((f) => f.rule === rule).map((f) => `${f.file}::${f.detail}`).sort();
       expect(entries.map((row) => row.key).sort(), rule).toEqual(keys);
-      for (const row of entries) expect(row.reason).toMatch(/cinatra#\d+ removes it\.$/);
+      // Three constants name the host of public archives, whose download stays in core.
+      const stays = entries.filter((row) => row.reason.endsWith("It stays in core: the download of public archives (cinatra#5069)."));
+      expect(stays).toHaveLength(rule === CONSTANT ? 3 : 0);
+      for (const row of entries) if (!stays.includes(row)) expect(row.reason).toMatch(/cinatra#\d+ removes it\.$/);
     }
   }, 60_000);
 

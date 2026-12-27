@@ -265,6 +265,7 @@
 // THREE MORE POSITIONS (cinatra#7326, stage 1): SDK members, host service ids and package
 // folders each keep their own rule and one matching name. Each file records a member once
 // per owner and an id once.
+// MODULE CONSTANTS (cinatra#7326): read top-level constant names and plain string values.
 //
 // COMMENTS ARE NOT CODE. Text scans use maskComments to preserve line numbers.
 // Syntax readings visit the parsed nodes directly.
@@ -5419,8 +5420,7 @@ export const VENDOR_EXPORT_RULE = "vendor-short-name-in-core-export";
  *  name and is read like a value export. The file is parsed by the check's literal-rule parser
  *  (parseLiteralRuleFile): a declaration file and a fixture or test helper module export nothing
  *  this reading reads. */
-export function exportedNamesOf({ file, text }) {
-  const sf = parseLiteralRuleFile(file, text);
+export function exportedNamesOf({ file, text, sf = parseLiteralRuleFile(file, text) }) {
   if (!sf) return [];
   const out = new Map();
   const at = (n) => sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1;
@@ -5498,6 +5498,7 @@ export function vendorDeclaredNameFindings({ rule, declared, vendors, known = []
 export const VENDOR_SDK_MEMBER_RULE = "vendor-name-in-sdk-member";
 export const VENDOR_HOST_SERVICE_ID_RULE = "vendor-name-in-host-service-id";
 export const VENDOR_PACKAGE_FOLDER_RULE = "vendor-name-in-package-folder";
+export const VENDOR_MODULE_CONSTANT_RULE = "vendor-name-in-module-constant";
 export const VENDOR_STACK_RULE = "vendor-name-in-stack-file";
 
 // A part that holds a dot is quoted, so two dotted keys never read alike.
@@ -5529,10 +5530,58 @@ function positionFinding({ rule, file, line, label, message }, names, baselineKe
   return candidates[0].f;
 }
 
+function moduleConstantReadings(file, sf, combined) {
+  const exported = new Set(exportedNamesOf({ sf }).map((x) => x.name));
+  const pathNames = new Set(positionMatches(file, combined));
+  const at = (node) => sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
+  const out = [];
+  for (const { decl } of moduleLevelConsts(sf)) {
+    const init = unwrap(decl.initializer);
+    if (init && (ts.isArrowFunction(init) || ts.isFunctionExpression(init))) continue;
+    const name = decl.name.text;
+    const line = at(decl.name);
+    const names = positionMatches(name, combined).filter((s) => !pathNames.has(s));
+    if (names.length && !exported.has(name)) out.push({ file, line, label: `constant ${name}`, names });
+
+    const value = plainStringValue(init);
+    if (value === null || /\s/.test(value) || endpointHostOf(value) !== null) continue;
+    const remaining = positionMatches(value, combined).filter((s) => !pathNames.has(s) && !names.includes(s));
+    if (remaining.length) out.push({
+      file, line, valueLine: at(init), label: `value of constant ${name}`, names: remaining,
+    });
+  }
+  return out;
+}
+
+// Only index lines a constant needs. Read all other rules before choosing a name.
+function moduleConstantFindings(readings, findings, combined, baselineKeys) {
+  const reported = new Map();
+  for (const { file, line, valueLine } of readings) {
+    reported.set(`${file}:${line}`, new Set());
+    if (valueLine) reported.set(`${file}:${valueLine}`, new Set());
+  }
+  for (const f of findings) {
+    const names = reported.get(`${f.file}:${f.line}`);
+    if (names) for (const name of namesInText(f.detail, combined)) names.add(name);
+  }
+  const out = [];
+  for (const { file, line, valueLine, label, names } of readings) {
+    const onName = reported.get(`${file}:${line}`);
+    const onValue = reported.get(`${file}:${valueLine}`);
+    const remaining = names.filter((s) => !onName.has(s) && !onValue?.has(s));
+    if (remaining.length) out.push(positionFinding({
+      rule: VENDOR_MODULE_CONSTANT_RULE, file, line, label,
+      message: "core names a constant after an outside vendor",
+    }, remaining, baselineKeys));
+  }
+  return out;
+}
+
 /** Read host ids throughout the file and SDK members in declarations and written types. */
-function vendorCodePositions(file, text, combined, baselineKeys) {
+function vendorCodePositions(file, text, combined, baselineKeys, constants) {
   const sf = parseLiteralRuleFile(file, text);
   if (!sf) return [];
+  constants.push(...moduleConstantReadings(file, sf, combined));
   const sdk = /^packages\/sdk-[^/]+\/src\//.test(file);
   const out = [];
   const seen = new Set();
@@ -5796,6 +5845,7 @@ export const KNOWN_RULES = new Set([
   "vendor-name-in-sdk-member",
   "vendor-name-in-host-service-id",
   "vendor-name-in-package-folder",
+  "vendor-name-in-module-constant",
   // cinatra#7328, stage 1.
   "vendor-name-in-stack-file",
 ]);
@@ -6123,6 +6173,7 @@ export function scanRepository({
     : deriveConnectionKeyShortNames(repoRoot, pinnedPacks, knownNames, workspacePackages));
   const combined = new Map([...knownNames, ...keys]);
   const positions = [];
+  const constants = [];
   const knownPaths = new Set();
   if (keys.size) nameSets.push({ names: keys, known: [...knownNames.keys()], filed: (found) => found.map(asConnectionKeyFinding) });
   // cinatra#5481, stage 3: the short names `pack-short-name-set-in-core` reads, so a lookup on a set
@@ -6150,7 +6201,7 @@ export function scanRepository({
       findings.push(...scanSinglePackageDeclarationReaders({ file, text, workspaceDirs, aliases }));
       if (vendors) {
         if (combined.size && (file.startsWith("src/") || /^packages\/[^/]+\/src\//.test(file))) {
-          positions.push(...vendorCodePositions(file, text, combined, baseline.keys));
+          positions.push(...vendorCodePositions(file, text, combined, baseline.keys, constants));
         }
         const read = (names, readTags) => {
           const input = { file, text, vendors: names, portNames, shortNames, readTags };
@@ -6314,6 +6365,7 @@ export function scanRepository({
     findings.push(...positions, ...vendorPackageFolders(repoRoot, combined, baseline.keys));
   }
   findings.push(...packShapedDomainFindings({ repoRoot, entries: baseline.entries }));
+  if (constants.length) findings.push(...moduleConstantFindings(constants, findings, combined, baseline.keys));
 
   const present = new Set(findings.map(keyOf));
   const stale = [...baseline.keys]

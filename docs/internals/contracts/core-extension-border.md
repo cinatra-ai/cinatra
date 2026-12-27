@@ -1744,6 +1744,23 @@ package from core code outside `src/app`. The import reading shares one resolver
 app rules above, prefers a recorded name over every other one on the imported path, and
 counts a `require()` only where the type checker resolves the name to the module loader.
 
+### `vendor-name-in-module-constant`
+
+In the same product code roots, the gate reads each top-level `const` with an identifier
+name. It skips `declare const`, destructuring, arrows and function expressions. It reads
+the name and any plain string or template without substitutions after removing wrappers.
+It skips values with whitespace, web links and strings inside objects or arrays. A bare
+host name such as `api.quill.example` counts.
+
+Each reading uses the whole word and ledger rules above. Both point to the name's line.
+The path and export rules keep names in the file path and exported identifiers. A vendor
+in the identifier never counts again in its value. If another rule names the same vendor
+on the identifier line, it takes priority for both readings. For the value, a finding on
+the literal line also takes priority. This includes host service ids and package names.
+
+Later stages cover web links, migrations, call arguments, table names in raw SQL,
+local functions and schema values.
+
 ### `vendor-name-in-stack-file` (cinatra#7328, stage 1)
 
 An extension brings its own service declaration. This rule uses the same combined names
@@ -1818,9 +1835,8 @@ string value in a JSON file is not read.
 
 A text scan reads what is written, so the border rules find a crossing through the
 thing that names a pack: a physical table prefix, a declared type id, a package name,
-a tool name. A duplicated declaration that keeps no such anchor — a bare value
-restated as a host constant — is indistinguishable from any other constant and is not
-caught; review carries that case. A name assembled at run time rather than written —
+a tool name or a vendor name. Review still has to catch a copied constant whose name
+and value carry no such clue. A name assembled at run time rather than written —
 `"ext_" + "cinatra_ai_" + suffix`, or a package name built by concatenation — is not a
 written name and is not caught; the rules read literals. A comment written inside a
 template expression is kept rather than masked, which can only ever report a crossing
