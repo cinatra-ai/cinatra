@@ -42,9 +42,9 @@ const NOTICE_MESSAGES = {
   too_large_for_zip:
     "Nobody can download this version as a ZIP file. Your submission is saved and waits for approval.",
   common_check_not_run:
-    "The common check could not run, so this version was not checked. Your submission is saved and waits for approval.",
+    "The check could not run, so this version was not checked. Your submission is saved and waits for approval.",
   common_check_findings:
-    "The common check found problems in this version. Your submission is saved and waits for approval.",
+    "The check found problems in this version. Your submission is saved and waits for approval.",
 };
 
 export const SUBMISSION_FLASH_TOASTS: SearchParamToastConfig[] = [
