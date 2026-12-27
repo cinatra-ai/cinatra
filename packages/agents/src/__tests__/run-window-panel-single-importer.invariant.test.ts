@@ -165,7 +165,11 @@ describe("E1 — the run-window panel has exactly one importer", () => {
       function visit(node: ts.Node) {
         if (ts.isJsxSelfClosingElement(node) || ts.isJsxOpeningElement(node)) {
           const tag = node.tagName.getText();
-          if (Object.hasOwn(mounts, tag)) mounts[tag]!.push(path.relative(REPO_ROOT, file));
+          const rel = path.relative(REPO_ROOT, file).split(path.sep).join("/");
+          // Other screens may draw a prompt field of their own. Only the fields
+          // of the panel are counted.
+          const counted = tag === "PromptField" ? rel === PANEL_MODULE : Object.hasOwn(mounts, tag);
+          if (counted) mounts[tag]!.push(rel);
         }
         ts.forEachChild(node, visit);
       }

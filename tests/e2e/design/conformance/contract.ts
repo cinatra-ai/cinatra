@@ -6874,7 +6874,7 @@ function reviewDecisionFloorReadiness(row: ReviewDecisionFloorRow): string {
   );
 }
 
-/** Three of the fifteen drivers run on the harness. Twelve await mounts. */
+/** Six of the fifteen drivers run on the harness. Nine await mounts. */
 const REVIEW_DECISION_FLOOR_DRIVERS: Record<string, SurfaceDriver> = Object.fromEntries(
   REVIEW_DECISION_FLOOR_ROWS.map((row) => {
     const driver = REVIEW_DECISION_FLOOR_EXTRAS[row.surface](reviewDecisionFloorDriver(row));
