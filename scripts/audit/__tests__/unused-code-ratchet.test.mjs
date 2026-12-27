@@ -73,7 +73,7 @@ test("--write retains matches, drops stale entries and still refuses additions",
 });
 
 test("the base permits shrinkage and refuses even an equal-size replacement", () => {
-  const other = ["types", file, "example"];
+  const other = ["types", file, "other"];
   expect(check(list(entry), current, list(entry, other)).errors).toEqual([]);
   expect(check(list(entry), current, list(other)).errors).toEqual([expect.stringContaining("Baseline grew")]);
   expect(check(list(), current, list(), "--init").errors).toHaveLength(1);
@@ -399,7 +399,8 @@ test("when production starts to use one export of such a file, the other export 
   }
 }, 120_000);
 
-test("an entry moves to the other record when a test is added or taken away, and the two do not grow", () => {
+// The rows: what stood on the base, the change, the answer.
+test("an entry that stood in a record moves with --write, and nothing else is added", () => {
   const project = madeUpProject();
   const git = (...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], { cwd: project.dir });
   const found = () => [project.read(record).findings, project.read(testOnlyRecord).findings];
@@ -408,35 +409,44 @@ test("an entry moves to the other record when a test is added or taken away, and
     return project.main(...mode);
   };
   const test = "src/__tests__/lib.test.ts";
+  const oneTested = 'import { first } from "../lib.ts";\nfirst();\n';
   try {
     project.write("pnpm-lock.yaml", inputs["pnpm-lock.yaml"]);
-    project.write("src/main.ts", 'import { second } from "./lib.ts";\nsecond();\n');
     project.write(test, "export {};\n");
-    project.write("src/idle.ts", "export function idle() {}\n");
     expect(project.main("--init").status).toBe(0);
     git("init", "-q");
     git("add", "-A");
     git("commit", "-qm", "base");
     const before = found();
-    expect(before[1]).toEqual([]);
+    // The base holds the file as a whole, unused.
+    expect(before).toEqual([[wholeFile], []]);
+    const shape = ["types", "src/lib.ts", "Shape"];
 
-    project.write(test, 'import * as lib from "../lib.ts";\nimport * as idle from "../idle.ts";\nObject.values(lib);\nObject.values(idle);\n');
-    expect(check().stderr).toContain("moves with node");
+    // A test for one export, without a base: nothing is added.
+    project.write(test, oneTested);
+    expect(project.main("--write").stderr).toContain(`New unused ${JSON.stringify(exported("first"))}`);
+    expect(found()[1]).toEqual([]);
+    git("checkout", "-q", "--", record, testOnlyRecord);
+
+    // The same with a base: it is refused until written, then the tested export has moved.
+    expect(check().stderr).toContain("with --write");
     expect(check("--write").stderr).toBe("");
     expect(check().status).toBe(0);
-    const idle = [["exports", "src/idle.ts", "idle"], ["files", "src/idle.ts", "idle.ts"]];
-    expect(found()).toEqual([[], [idle[0], exported("Shape"), exported("first"), idle[1]]]);
+    expect(found()).toEqual([[exported("second"), shape], [exported("first"), wholeFile]]);
 
-    // Back without the tests, from a base that holds the moved entries.
+    // The test is taken away again: it moves back.
     git("commit", "-qam", "tested");
     project.write(test, "export {};\n");
     expect(check("--write").stderr).toBe("");
     expect(check().status).toBe(0);
     expect(found()).toEqual(before);
 
-    // A new export comes along with no entry of the other record.
+    // A new export stood nowhere: refused, also with --write, beside the names that move.
+    project.write(test, oneTested);
     project.write("src/lib.ts", `${lib}export function fresh() {}\n`);
-    expect(check("--write").stderr).toContain(`New unused ${JSON.stringify(exported("fresh"))}`);
+    const refused = check("--write").stderr;
+    expect(refused).toContain(`New unused ${JSON.stringify(exported("fresh"))}`);
+    expect(found().flat()).not.toContainEqual(exported("fresh"));
   } finally {
     project.remove();
   }

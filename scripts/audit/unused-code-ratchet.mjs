@@ -4,8 +4,11 @@
 // tests use (cinatra#7808). It holds nothing the first run or record holds.
 // It reads files, exports and types, with the patterns knip.json marks
 // for production; a new program that is started and not imported is an entry
-// there. An entry may move from one record to the other, when a test is added or
-// taken away (--write moves it); the two together do not grow. Not read: members of enums and namespaces (a next stage), exports of a
+// there. An export may stand in either record when its name stood on the base:
+// one of the two records held it, or held its file as a whole and the change
+// leaves that file as it is. --write moves it there, and adds nothing without a
+// base. A type and an export of one name are one entry.
+// Not read: members of enums and namespaces (a next stage), exports of a
 // package's entry file, extensions, and what knip leaves out as tagged
 // @internal (kept for helpers that exist only for tests).
 // Of a file that only tests use as a whole, the record also holds each export
@@ -114,14 +117,6 @@ export function testOnly(production, all) {
   }));
 }
 
-const wholeFile = (file) => JSON.stringify(["files", file, basename(file)]);
-
-/** Whether `key` comes from the other record: `from` holds that record's entries, named as exports. */
-function comesFrom(from, key) {
-  const [kind, file] = JSON.parse(key);
-  return from.has(asExport(key)) || (kind === "exports" && from.has(wholeFile(file)));
-}
-
 /** A base record of another reading is not compared. */
 export function sameStage(base) {
   if (base === null) return null;
@@ -197,56 +192,62 @@ export function readBase(ref, git = runGit, read = readLocal, record = path) {
   return { ...doc, changes, canAdd };
 }
 
-/** What a record lists after this run. */
-function recorded(listed, current, mode, other = new Set()) {
-  if (mode === "--init") return current;
-  if (mode !== "--write") return listed;
-  const from = new Set([...other].map(asExport));
-  return listed.intersection(current).union(new Set([...current].filter((key) => comesFrom(from, key))));
-}
+const asNames = (keys) => new Set([...keys].map(asExport));
+const wholeFile = (file) => JSON.stringify(["files", file, basename(file)]);
 
-/** `other` is the other record: its entries in the base revision, as listed now, and what its run reports. */
-export function check(doc, current, base, mode, recordChanged = false, other = null) {
+/** `otherBase` is the other record in the base revision. */
+export function check(doc, current, base, mode, recordChanged = false, otherBase = null) {
   const listed = baselineKeys(doc);
-  const findings = recorded(listed, current, mode, other?.listed);
+  // What stood in one of the two records on the base. Without a base nothing did.
+  const stood = base === null ? new Set()
+    : asNames([...baselineKeys(base), ...(otherBase === null ? [] : baselineKeys(otherBase))]);
+  const stoodOnBase = (key) => {
+    const [kind, file] = JSON.parse(key);
+    if (stood.has(asExport(key))) return true;
+    return (kind === "exports" || kind === "types") && stood.has(wholeFile(file)) && base.canAdd(key);
+  };
+  const reported = asNames(current);
+  let findings = listed;
+  if (mode === "--init") findings = current;
+  if (mode === "--write") {
+    const have = asNames(listed);
+    findings = new Set([
+      ...[...listed].filter((key) => reported.has(asExport(key))),
+      ...[...current].filter((key) => !have.has(asExport(key)) && stoodOnBase(key)),
+    ]);
+  }
   const errors = [];
   const changes = base?.changes ?? [];
   const notices = [];
   if (base !== null) {
-    // An entry that leaves the other record may come here. The names of a file that moves as a whole
-    // come with it, unless the change touches the file.
-    const gone = other ? new Set([...other.base].map(asExport))
-      .difference(new Set([...recorded(other.listed, other.current, mode, listed)].map(asExport))) : new Set();
-    const moves = (key) => gone.has(asExport(key)) || (comesFrom(gone, key) && base.canAdd(key));
-    const added = findings.difference(baselineKeys(base));
+    const added = [...findings].filter((key) => !stoodOnBase(key));
     for (const key of added) {
-      if (moves(key)) continue;
       if (!changes.length) {
         errors.push(`Baseline grew ${key}. Only a change to the knip version or knip.json may add entries.`);
       } else if (!base.canAdd(key)) {
         errors.push(`Baseline grew with changed code or a new dependency ${key}. Remove it or use it.`);
       }
     }
-    if (added.size && !errors.length) {
-      notices.push(`Allowed ${added.size} baseline addition${added.size === 1 ? "" : "s"} because ${changes.join(" and ")} changed.`);
+    if (added.length && !errors.length) {
+      notices.push(`Allowed ${added.length} baseline addition${added.length === 1 ? "" : "s"} because ${changes.join(" and ")} changed.`);
     }
   }
-  const unlisted = current.difference(findings);
-  const known = new Set([...other?.listed ?? []].map(asExport));
-  if ([...unlisted].some((key) => comesFrom(known, key))) {
-    errors.push("An entry of the other record moves with node scripts/audit/unused-code-ratchet.mjs --write");
+  const held = asNames(findings);
+  const unlisted = [...current].filter((key) => !held.has(asExport(key)));
+  if (unlisted.some(stoodOnBase)) {
+    errors.push("An entry that stood in a record on the base is written with --write and UNUSED_CODE_RATCHET_BASE set");
   }
   for (const key of unlisted) {
     errors.push(`New unused ${key}. Remove it or use it.`);
   }
-  if (unlisted.size && changes.length && [...unlisted].every(base.canAdd)) {
+  if (unlisted.length && changes.length && unlisted.every(base.canAdd)) {
     errors.push("Run node scripts/audit/unused-code-ratchet.mjs --init to regenerate the list.");
   }
-  const stale = findings.difference(current);
+  const stale = [...findings].filter((key) => !reported.has(asExport(key)));
   if (recordChanged) {
     for (const key of stale) errors.push(`Strike stale entry ${key}.`);
-    if (stale.size) errors.push("Run node scripts/audit/unused-code-ratchet.mjs --write");
-  } else if (stale.size) {
+    if (stale.length) errors.push("Run node scripts/audit/unused-code-ratchet.mjs --write");
+  } else if (stale.length) {
     for (const key of stale) notices.push(`Stale entry ${key}.`);
     notices.push("Stale entries can be struck with --write when the baseline is next edited.");
   }
@@ -273,12 +274,7 @@ async function main() {
   };
 
   function judge({ record, list, current, base, label, hint }, pair) {
-    const other = {
-      base: pair.base === null ? new Set() : baselineKeys(pair.base),
-      listed: baselineKeys(pair.list),
-      current: pair.current,
-    };
-    const { errors, findings, notice } = check(list, current, base, mode, changed(record), other);
+    const { errors, findings, notice } = check(list, current, base, mode, changed(record), pair.base);
     if (notice) console.log(`[${label}] ${notice}`);
     if (mode === "--write" || (mode === "--init" && !errors.length)) {
       writeFileSync(record, JSON.stringify({ stage: list.stage, reasons: list.reasons, findings }, null, 2) + "\n");
