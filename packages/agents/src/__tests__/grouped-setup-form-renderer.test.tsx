@@ -156,7 +156,14 @@ vi.mock("lucide-react", () => {
   };
 });
 
-import { GroupedSetupFormRenderer } from "../grouped-setup-form-renderer";
+const readRow = vi.hoisted(() => vi.fn());
+vi.mock("../store", () => ({ readLatestDurableHitlGateArtifact: readRow }));
+vi.mock("@cinatra-ai/agent-ui-protocol/server", () => ({ readLatestAgUiInterrupt: async () => null }));
+
+import { deriveRunHitlContext } from "../hitl-context";
+import type { AgentRunRecord } from "../store";
+import { LifecycleCardSurfaceProvider } from "../lifecycle-card-runtime";
+import { GROUPED_SETUP_FORM_RENDERER_ID, GroupedSetupFormRenderer } from "../grouped-setup-form-renderer";
 import { fieldRendererRegistry } from "../field-renderer-registry";
 import { ensureDefaultFieldRenderersRegistered } from "../register-default-renderers";
 
@@ -176,6 +183,43 @@ afterEach(() => {
 // Core composition
 // ============================================================================
 describe("GroupedSetupFormRenderer — core composition", () => {
+  it.each([
+    [true, "Continue", "Continuing…"],
+    [false, "Save & start run", "Starting…"],
+  ] as const)("restores the form from the durable gate (schedule follows %s)", async (next, label, busy) => {
+    readRow.mockResolvedValue({
+      runId: "one",
+      reviewTaskId: "setup-one",
+      xRenderer: GROUPED_SETUP_FORM_RENDERER_ID,
+      inputSchema: {
+        type: "object",
+        properties: { topic: { type: "string", title: "Topic" } },
+        required: ["topic"],
+        ...(next ? { "x-needs-schedule": true } : {}),
+      },
+      values: { topic: "draft" },
+    });
+    const gate = await deriveRunHitlContext({ id: "one", status: "pending_approval" } as AgentRunRecord);
+    const onChange = vi.fn();
+    render(
+      <LifecycleCardSurfaceProvider host="chat_thread">
+        <GroupedSetupFormRenderer
+          fieldName="_grouped"
+          schema={gate!.inputSchema}
+          value={gate!.currentValues}
+          onChange={onChange}
+          label=""
+          context={BASE_CONTEXT}
+        />
+      </LifecycleCardSurfaceProvider>,
+    );
+    const button = screen.getByRole("button", { name: label });
+    expect(screen.getAllByRole("textbox")).toHaveLength(1);
+    fireEvent.click(button);
+    await waitFor(() => expect(onChange).toHaveBeenCalledWith({ topic: "draft" }));
+    expect(button.textContent).toBe(busy);
+  });
+
   // The grouped renderer exposes one outer submit button and suppresses
   // per-field "Continue" buttons.
   it("renders the grouped form with all visible fields and a single Save & start run button", () => {

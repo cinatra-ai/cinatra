@@ -1,6 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AGENT_BODY_INSET_MAX_WIDTH } from "./agent-body-width";
+import { useLifecycleCardHost } from "./lifecycle-card-runtime";
 import { useForm, useWatch, Controller } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import type { ZodType } from "zod";
@@ -67,6 +69,9 @@ export function GroupedSetupFormRenderer(props: FieldRendererProps & { schemaOnl
   const { schema, value, onChange, disabled, context, aiSuggestions, mode } = props;
   // An answered form is read, not sent (cinatra#5988).
   const reading = mode === "view";
+  const host = useLifecycleCardHost();
+  const conversation = host === "chat_thread" || host === "site_widget";
+  const needsSchedule = schema["x-needs-schedule"] === true;
 
   const properties = (schema.properties ?? {}) as Record<string, Record<string, unknown>>;
   const required = ((schema.required ?? []) as string[]);
@@ -216,9 +221,9 @@ export function GroupedSetupFormRenderer(props: FieldRendererProps & { schemaOnl
               );
               const SubRenderer = props.schemaOnly ? SchemaOnlyFloorRenderer : matched?.renderer ?? SchemaFieldRenderer;
 
-              return (
-                <div key={fieldName}>
-                  {idx > 0 && <Separator className="mb-4" />}
+              const fieldBlock = (
+                <div key={fieldName} className={conversation ? AGENT_BODY_INSET_MAX_WIDTH : undefined}>
+                  {!conversation && idx > 0 && <Separator className="mb-4" />}
                   <Controller
                     name={fieldName}
                     control={form.control}
@@ -245,6 +250,9 @@ export function GroupedSetupFormRenderer(props: FieldRendererProps & { schemaOnl
                   />
                 </div>
               );
+              return conversation && idx > 0
+                ? <Fragment key={fieldName}><Separator />{fieldBlock}</Fragment>
+                : fieldBlock;
             })}
 
             {submitError && (
@@ -255,7 +263,9 @@ export function GroupedSetupFormRenderer(props: FieldRendererProps & { schemaOnl
                 <Separator />
                 <div className="flex justify-end">
                   <Button type="submit" disabled={disabled || submitting} className="gap-1.5">
-                    {submitting ? "Starting…" : "Save & start run"}
+                    {needsSchedule
+                      ? submitting ? "Continuing…" : "Continue"
+                      : submitting ? "Starting…" : "Save & start run"}
                     <ArrowRight className="h-3.5 w-3.5" />
                   </Button>
                 </div>

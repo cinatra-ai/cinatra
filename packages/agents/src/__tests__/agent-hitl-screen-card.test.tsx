@@ -60,6 +60,7 @@ import { LifecycleCardSurfaceProvider } from "../lifecycle-card-runtime";
 import { fieldRendererRegistry } from "../field-renderer-registry";
 import { AgentHitlScreenCard } from "../agent-hitl-screen-card";
 
+import { AGENT_BODY_INSET_MAX_WIDTH } from "../agent-body-width";
 import { GROUPED_SETUP_FORM_RENDERER_ID, GroupedSetupFormRenderer, isGroupedSetupFormField } from "../grouped-setup-form-renderer";
 
 const RUN_ID = "run-2930";
@@ -633,13 +634,20 @@ describe("the broker submit", () => {
       ...ASKING,
       gate: {
         reviewTaskId: `setup-${RUN_ID}`, xRenderer: GROUPED_SETUP_FORM_RENDERER_ID,
-        inputSchema: { type: "object", properties: { topic: { type: "string" } }, required: ["topic"] },
+        inputSchema: {
+          type: "object", properties: { topic: { type: "string" } }, required: ["topic"],
+          "x-needs-schedule": true,
+        },
         currentValues: { topic: "given" },
       },
     };
     globalThis.fetch = async () => new Response(JSON.stringify(asking));
     const mounted = mountOn("site_widget");
-    expect(await mounted.findByDisplayValue("given")).toBeTruthy();
+    const field = await mounted.findByDisplayValue("given");
+    const inset = "." + AGENT_BODY_INSET_MAX_WIDTH;
+    expect(field.closest(inset)).toBeTruthy();
+    expect(field.closest('[data-lifecycle-card="agent_hitl_screen"]')!.closest(inset)).toBeNull();
+    expect(mounted.getByRole("button", { name: "Continue" }).closest(inset)).toBeNull();
     expect(mounted.queryByText(BOUND_MARKER)).toBeNull();
     expect(approveMock).not.toHaveBeenCalled();
   });

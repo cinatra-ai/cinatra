@@ -68,8 +68,8 @@ describe("the conversation slot's gate signal", () => {
     // person's half-typed reply across that move is pinned here beside the
     // signal, for the same reason the signal is: both are how this slot keeps a
     // screen answerable while the run moves underneath it.
-    expect(source).toContain(
-      "<AgentHitlScreenCard runId={runId} wireRef={gateSignal} carrier={screenCarrier} />",
+    expect(source.replace(/\s+/g, " ")).toContain(
+      "<AgentHitlScreenCard runId={runId} wireRef={gateSignal} carrier={screenCarrier} onSetupChange={scheduleTurn?.onSetupChange} />",
     );
     expect(source).toContain("onActiveGateChange?.(changedRunId, gate, instanceId);");
     expect(source).toContain("onActiveGateChange={onGateChange}");

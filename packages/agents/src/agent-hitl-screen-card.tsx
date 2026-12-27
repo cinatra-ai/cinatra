@@ -1088,8 +1088,10 @@ export function AgentHitlScreenCard({
   wireRef,
   screen,
   carrier,
+  onSetupChange,
 }: {
   runId: string;
+  onSetupChange?: (runId: string, open: boolean) => void;
   /**
    * The run's own wire ref for this moment, when the host has a stream. A pure
    * CHANGE SIGNAL: nothing is read out of it, and a forged one buys nothing,
@@ -1249,6 +1251,14 @@ export function AgentHitlScreenCard({
     () => (gate === null ? undefined : selectGateSurface({ runId, gate, surfaces: runSurfaces })),
     [gate, runId, runSurfaces],
   );
+
+  const setupOpen = gate !== null && gateSurface === undefined &&
+    isSetupGateTaskId(gate.reviewTaskId) && isGroupedSetupRenderer(gate.xRenderer);
+  useEffect(() => {
+    if (!setupOpen || !onSetupChange) return;
+    onSetupChange(runId, true);
+    return () => onSetupChange(runId, false);
+  }, [setupOpen, runId, onSetupChange]);
 
   // THE BUFFER BELONGS TO ONE GATE, AND ONLY TO IT.
   //

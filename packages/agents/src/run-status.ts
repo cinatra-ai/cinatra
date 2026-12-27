@@ -1050,6 +1050,8 @@ export const RUN_START_SCHEDULE_WAIT_CLAUSE =
   "The run has not started: it is waiting for its schedule, and the card in " +
   "this conversation is where that schedule is decided.";
 
+export const RUN_START_SETUP_WAIT_CLAUSE = "The run is waiting for your input.";
+
 /**
  * The line the ratified drawing puts over a schedule that has not fired
  * (cinatra#2853 fix leg 2).
@@ -1267,7 +1269,9 @@ export function describeStartedRun(input: {
    * reconciles the sentence with the card when it does.
    */
   moment?: string | null;
+  setupOpen?: boolean;
 }): string {
+  if (input.setupOpen) return RUN_START_SETUP_WAIT_CLAUSE;
   // THE SENTENCE MAY NOT OUTRANK THE CARD BENEATH IT. A run waiting for its
   // schedule has not started and is not queued, so neither word is said and
   // the status token — the one that read `queued` over a card still asking
@@ -1430,6 +1434,7 @@ const PLATFORM_START_CLAUSES: readonly string[] = [
     RUN_START_NOT_STARTED_CLAUSE,
     RUN_START_PARKED_CLAUSE,
     RUN_START_SCHEDULE_WAIT_CLAUSE,
+    RUN_START_SETUP_WAIT_CLAUSE,
   ]),
 ].sort((a, b) => b.length - a.length);
 
@@ -1600,11 +1605,27 @@ function rewritePlatformStartSentence(input: {
  * PURE, and in this leaf, so the surface that draws the card and the primitive
  * that mints the sentence say the same words without either pulling a graph.
  */
-export function correctRunStartSentenceForScheduleWait(input: {
+export function correctRunStartSentenceForSetupWait(input: {
   text: string;
   runId: string;
 }): string {
   return rewritePlatformStartSentence({
+    ...input,
+    replace: (packageName) => describeStartedRun({
+      packageName,
+      runId: input.runId,
+      status: "pending_approval",
+      setupOpen: true,
+    }),
+  });
+}
+
+export function correctRunStartSentenceForScheduleWait(input: {
+  text: string;
+  runId: string;
+  scheduleRunIds?: readonly string[];
+}): string {
+  const keyed = rewritePlatformStartSentence({
     text: input.text,
     runId: input.runId,
     replace: (packageName) =>
@@ -1615,6 +1636,10 @@ export function correctRunStartSentenceForScheduleWait(input: {
         moment: "schedule",
       }),
   });
+  if (keyed !== input.text || !thisRunIsTheOnlyScheduleRun(input.runId, input.scheduleRunIds)) {
+    return keyed;
+  }
+  return rewriteStandingWaitClause(keyed, RUN_START_SCHEDULE_WAIT_CLAUSE);
 }
 
 /**
@@ -1801,13 +1826,14 @@ function rewriteStandingWaitClause(
   sentence: string,
   all: boolean = false,
 ): string {
-  const clause = escapeLiteral(RUN_START_SCHEDULE_WAIT_CLAUSE);
-  const standing = new RegExp("(?:^|\\n)[ \\t]*" + clause + "[ \\t]*(?=\\n|$)", "g");
+  const clause = [RUN_START_SCHEDULE_WAIT_CLAUSE, RUN_START_SETUP_WAIT_CLAUSE]
+    .map(escapeLiteral).join("|");
+  const standing = new RegExp("(?:^|\\n)[ \\t]*(" + clause + ")[ \\t]*(?=\\n|$)", "g");
   const hits = text.match(standing);
   if (hits === null) return text;
   if (!all && hits.length !== 1) return text;
-  return text.replace(standing, (match) =>
-    match.replace(RUN_START_SCHEDULE_WAIT_CLAUSE, sentence),
+  return text.replace(standing, (match, wait: string) =>
+    match.replace(wait, sentence),
   );
 }
 

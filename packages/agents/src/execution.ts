@@ -5018,7 +5018,10 @@ async function runAgentBuilderExecutionJobInner(
       buildArtifact: async () => {
         return {
           // cinatra#5951: the outer agent's inputs carry no drawing hint.
-          schema: withoutDrawingHint(groupedSchema as unknown as Record<string, unknown>),
+          schema: withoutDrawingHint({
+            ...groupedSchema,
+            ...(needsSchedule ? { "x-needs-schedule": true } : {}),
+          }),
           xRenderer,
           values: review?.values ?? run.inputParams as Record<string, unknown>,
           reviewTaskId: syntheticId,

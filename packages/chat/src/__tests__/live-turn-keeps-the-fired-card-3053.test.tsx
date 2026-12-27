@@ -124,6 +124,7 @@ vi.mock("../inline-agent-run-card", () => ({
 import type { AgUiEvent } from "@cinatra-ai/agent-ui-protocol";
 import { reduceAgUiEvents } from "../renderer/ag-ui-reducer";
 import { projectConversationMessage } from "../ag-ui-chat-client";
+import { GROUPED_SETUP_FORM_RENDERER_ID } from "../../../agents/src/agent-builder-ids";
 import { describeStartedRun } from "@cinatra-ai/agents/run-status";
 import {
   installWidgetServiceStub,
@@ -402,6 +403,22 @@ describe("the streamed turn under test really is the live road", () => {
 describe.each(["chat", "widget"] as const)(
   "after the one-off fires, the LIVE conversation keeps its reading — %s",
   (surface) => {
+    it("replaces the dispatch line only for a setup form", async () => {
+      hitlReading.current = {
+        ...HITL_SCREEN,
+        gate: {
+          ...HITL_SCREEN.gate,
+          reviewTaskId: `setup-${RUN_ID}`,
+          xRenderer: GROUPED_SETUP_FORM_RENDERER_ID,
+          fieldName: null,
+        },
+      };
+      const { container } = await mountOn(surface);
+      await waitFor(() => expect(container.textContent).toContain("The run is waiting for your input."));
+      expect(container.textContent).not.toContain("Dispatched");
+      expect(container.textContent).not.toContain("The run is queued and will start on its own.");
+    });
+
     it(
       "the settled card STAYS when the run moves on, with no reload",
       async () => {

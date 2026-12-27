@@ -106,6 +106,7 @@ import {
   correctRunStartSentenceForFiredRecurringSchedule,
   correctRunStartSentenceForFiredSchedule,
   correctRunStartSentenceForScheduleWait,
+  correctRunStartSentenceForSetupWait,
   runIsWaitingForItsSchedule,
   RUN_START_SCHEDULE_FIRED_RECURRING_SENTENCE,
   RUN_START_SCHEDULE_FIRED_SENTENCE,
@@ -829,7 +830,12 @@ function AgentRunTurnSlot({
   // the publish card is the turn's only card. Any other publish reading (not landed, failed, `none`, settled) leaves
   // the screen exactly as it was. The screen is withheld, not blanked: its own stale-on-failed-refresh rule stands.
   const hitlScreen = publishGateIsOpen(publishRead) ? null : (
-    <AgentHitlScreenCard runId={runId} wireRef={gateSignal} carrier={screenCarrier} />
+    <AgentHitlScreenCard
+      runId={runId}
+      wireRef={gateSignal}
+      carrier={screenCarrier}
+      onSetupChange={scheduleTurn?.onSetupChange}
+    />
   );
 
   // THE RUN-PROGRESS PANEL, written once for the same reason.
@@ -1495,6 +1501,10 @@ function OrderedPartsSection({
     .find((line) => line !== null) ?? null;
   const correctPlatformScheduleText = (text: string): string => {
     let raw = trimContent ? trimContent(text) : text;
+    const setupRunIds = scheduleSentences?.setupRunIds ?? [];
+    const scheduleRunIds = [
+      ...scheduleFiredRunIds, ...scheduleFiredRecurringRunIds, ...scheduleWaitRunIds, ...setupRunIds,
+    ];
     // THE PLATFORM'S OWN SENTENCE, CORRECTED AT THE CARD. Narrow by
     // construction: only the sentence this platform minted, only for a
     // run this turn is drawing a schedule card for, and only while that
@@ -1509,11 +1519,7 @@ function OrderedPartsSection({
         runId: firedRunId,
         // THE TURN'S OWN SCHEDULE RUNS, so the headless fallback can tell
         // whether a standing clause is provably this run's line.
-        scheduleRunIds: [
-          ...scheduleFiredRunIds,
-          ...scheduleFiredRecurringRunIds,
-          ...scheduleWaitRunIds,
-        ],
+        scheduleRunIds,
         // AND WHICH OF THEM HAVE FIRED (converge round), so a turn whose
         // schedule runs have ALL fired is corrected rather than left
         // permanently saying that runs which have all started have not.
@@ -1528,16 +1534,15 @@ function OrderedPartsSection({
       raw = correctRunStartSentenceForFiredRecurringSchedule({
         text: raw,
         runId: firedRunId,
-        scheduleRunIds: [
-          ...scheduleFiredRunIds,
-          ...scheduleFiredRecurringRunIds,
-          ...scheduleWaitRunIds,
-        ],
+        scheduleRunIds,
         firedScheduleRunIds: scheduleFiredRecurringRunIds,
       });
     }
     for (const waitingRunId of scheduleWaitRunIds) {
-      raw = correctRunStartSentenceForScheduleWait({ text: raw, runId: waitingRunId });
+      raw = correctRunStartSentenceForScheduleWait({ text: raw, runId: waitingRunId, scheduleRunIds });
+    }
+    for (const runId of setupRunIds) {
+      raw = correctRunStartSentenceForSetupWait({ text: raw, runId });
     }
     return raw;
   };
@@ -2350,6 +2355,8 @@ function MessageRenderableViews({
 // draws the card and read by the block that renders the prose.
 // ---------------------------------------------------------------------------
 const ScheduleWaitContext = createContext<{
+  setupRunIds: readonly string[];
+  onSetupChange: (runId: string, open: boolean) => void;
   waitingRunIds: readonly string[];
   firedRunIds: readonly string[];
   firedRecurringRunIds: readonly string[];
@@ -2391,6 +2398,13 @@ function ScheduleWaitTurnBody({
       return next;
     });
   }, []);
+  const [setupRunIds, setSetupRunIds] = useState<readonly string[]>([]);
+  const onSetupChange = useCallback((runId: string, open: boolean) => {
+    setSetupRunIds((ids) => {
+      if (ids.includes(runId) === open) return ids;
+      return open ? [...ids, runId] : ids.filter((id) => id !== runId);
+    });
+  }, []);
   const [waitingRunIds, setWaitingRunIds] = useState<readonly string[]>([]);
   const [firedRunIds, setFiredRunIds] = useState<readonly string[]>([]);
   const [firedRecurringRunIds, setFiredRecurringRunIds] = useState<readonly string[]>([]);
@@ -2428,6 +2442,8 @@ function ScheduleWaitTurnBody({
   }, []);
   const value = useMemo(
     () => ({
+      setupRunIds,
+      onSetupChange,
       waitingRunIds,
       firedRunIds,
       firedRecurringRunIds,
@@ -2445,6 +2461,8 @@ function ScheduleWaitTurnBody({
       setScreenContainer,
     }),
     [
+      setupRunIds,
+      onSetupChange,
       waitingRunIds,
       firedRunIds,
       firedRecurringRunIds,
@@ -2518,17 +2536,19 @@ function FlatAssistantContent({
   // While streaming, trim incomplete embed prefixes so partial JSON/mermaid
   // never flashes as raw text in the markdown output.
   let raw = streaming ? trimIncompleteEmbeds(message.content) : message.content;
+  const scheduleRunIds = [
+    ...(scheduleSentences?.firedRunIds ?? []),
+    ...(scheduleSentences?.firedRecurringRunIds ?? []),
+    ...(scheduleSentences?.waitingRunIds ?? []),
+    ...(scheduleSentences?.setupRunIds ?? []),
+  ];
   // Same order as the trace's own correction, for the same reason.
   for (const runId of scheduleSentences?.firedRunIds ?? []) {
     raw = correctRunStartSentenceForFiredSchedule({
       text: raw,
       runId,
       // Same knowledge, same reason as the trace's own correction.
-      scheduleRunIds: [
-        ...(scheduleSentences?.firedRunIds ?? []),
-        ...(scheduleSentences?.firedRecurringRunIds ?? []),
-        ...(scheduleSentences?.waitingRunIds ?? []),
-      ],
+      scheduleRunIds,
       firedScheduleRunIds: scheduleSentences?.firedRunIds ?? [],
     });
   }
@@ -2536,16 +2556,15 @@ function FlatAssistantContent({
     raw = correctRunStartSentenceForFiredRecurringSchedule({
       text: raw,
       runId,
-      scheduleRunIds: [
-        ...(scheduleSentences?.firedRunIds ?? []),
-        ...(scheduleSentences?.firedRecurringRunIds ?? []),
-        ...(scheduleSentences?.waitingRunIds ?? []),
-      ],
+      scheduleRunIds,
       firedScheduleRunIds: scheduleSentences?.firedRecurringRunIds ?? [],
     });
   }
   for (const runId of scheduleSentences?.waitingRunIds ?? []) {
-    raw = correctRunStartSentenceForScheduleWait({ text: raw, runId });
+    raw = correctRunStartSentenceForScheduleWait({ text: raw, runId, scheduleRunIds });
+  }
+  for (const runId of scheduleSentences?.setupRunIds ?? []) {
+    raw = correctRunStartSentenceForSetupWait({ text: raw, runId });
   }
   return (
     <div

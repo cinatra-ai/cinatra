@@ -35,6 +35,9 @@ import {
   RUN_START_SCHEDULE_WAIT_CLAUSE,
   RUN_START_STARTED_CLAUSE,
   correctRunStartSentenceForScheduleWait,
+  correctRunStartSentenceForSetupWait,
+  correctRunStartSentenceForFiredSchedule,
+  RUN_START_SCHEDULE_FIRED_SENTENCE,
   describeStartedRun,
   runIsWaitingForItsSchedule,
 } from "../run-status";
@@ -46,6 +49,29 @@ const RUN = {
 
 /** The exact sentence the graded capture read above a pending schedule card. */
 const THE_SENTENCE_IN_THE_PICTURES = describeStartedRun({ ...RUN, status: "queued" });
+
+it("hands the setup line to the schedule and fired readings", () => {
+  const runId = RUN.runId;
+  const text = correctRunStartSentenceForSetupWait({ text: THE_SENTENCE_IN_THE_PICTURES, runId });
+  expect(text).toBe("The run is waiting for your input.");
+  const input = { text, runId, scheduleRunIds: [runId] };
+  expect(correctRunStartSentenceForScheduleWait(input)).toBe(RUN_START_SCHEDULE_WAIT_CLAUSE);
+  expect(correctRunStartSentenceForFiredSchedule(input)).toBe(RUN_START_SCHEDULE_FIRED_SENTENCE);
+});
+
+it("keeps the setup and schedule lines with their runs", () => {
+  const runId = "second";
+  const second = describeStartedRun({ packageName: "sample", runId, status: "queued" });
+  const text = correctRunStartSentenceForSetupWait({
+    text: THE_SENTENCE_IN_THE_PICTURES + "\n" + second, runId: RUN.runId,
+  });
+  const setup = "The run is waiting for your input.";
+  expect(text).toBe(setup + "\n" + second);
+  const runs = { runId, scheduleRunIds: [RUN.runId, runId] };
+  expect(correctRunStartSentenceForScheduleWait({ ...runs, text }))
+    .toBe(setup + "\n" + RUN_START_SCHEDULE_WAIT_CLAUSE);
+  expect(correctRunStartSentenceForScheduleWait({ ...runs, text: setup })).toBe(setup);
+});
 
 describe("the start's own sentence for a run that parks at its schedule", () => {
   it("says the run WAITS, and says neither `started` nor `queued`", () => {
