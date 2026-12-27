@@ -12,6 +12,10 @@ const mockCallTool = vi.fn();
 const mockConnect = vi.fn();
 const mockClose = vi.fn();
 
+const runPg = vi.fn();
+vi.mock("@/lib/postgres-sync", () => ({ runPostgresQueriesSync: (...args: unknown[]) => runPg(...args) }));
+vi.mock("@/lib/database", () => ({ getPostgresConnectionString: () => "postgres://test", postgresSchema: "cinatra" }));
+
 vi.mock("@modelcontextprotocol/client", () => ({
   Client: vi.fn().mockImplementation(function () {
     return { connect: mockConnect, callTool: mockCallTool, close: mockClose };
@@ -34,13 +38,28 @@ const EPISODE = {
   group_id: "cinatra-org-org-1",
 };
 
+/** What `add_memory` answers for EPISODE at the pinned indexer (docker/graphiti/Dockerfile). */
+const ACCEPTED = JSON.stringify({ message: "Episode 'Acme Corp' queued for processing in group 'cinatra-org-org-1'" });
+
+const ROW = {
+  id: "obj-1", type: "test", data: { name: "Acme Corp" }, version: 3, org_id: "org-1", run_id: null, agent_id: null,
+  graphiti_episode_uuid: null, graphiti_projected_version: null, source: "agent", created_at: "2026-01-01T00:00:00Z",
+};
+
+/** The statements that mark a row as projected. */
+function projectedMarks() {
+  return runPg.mock.calls.filter(([call]) => /SET\s+graphiti_sync_status = 'synced'/.test(call.queries[0].text));
+}
+
 const { addEpisode, deleteEpisode } = await import("../graphiti-client");
+const { projectObjectToGraphiti } = await import("../graphiti-projector");
 
 beforeEach(() => {
   emitUsageEvent.mockReset();
   mockConnect.mockReset().mockResolvedValue(undefined);
   mockClose.mockReset().mockResolvedValue(undefined);
-  mockCallTool.mockReset().mockResolvedValue(mcpText('{"message":"Episode added"}'));
+  mockCallTool.mockReset().mockResolvedValue(mcpText(ACCEPTED));
+  runPg.mockReset().mockReturnValue([{ rows: [ROW] }]);
 });
 
 describe("one episode = one usage row", () => {
@@ -83,32 +102,41 @@ describe("one episode = one usage row", () => {
     expect(emitUsageEvent).not.toHaveBeenCalled();
   });
 
-  it.each<[string, ToolAnswer | Error, number, boolean]>([
-    ["JSON message", mcpText('{"message":"Episode added"}'), 1, false],
-    ["plain text", mcpText("Episode added"), 1, true],
-    ["broken JSON", mcpText('{"message":'), 1, true],
-    ["empty text", mcpText(""), 1, true],
-    ["no content items", { content: [] }, 1, true],
-    ["wrong shape", mcpText('{"message":["wrong"]}'), 1, true],
-    ["MCP error with JSON", { ...mcpText('{"message":"private episode"}'), isError: true }, 0, true],
-    ["MCP error with text", { ...mcpText("private episode"), isError: true }, 0, true],
-    ["indexer error", mcpText('{"error":"Services not initialized"}'), 0, true],
-    ["transport error", new Error("connection refused"), 0, true],
-    ["time-out", new DOMException("Timed out", "TimeoutError"), 0, true],
-  ])("handles %s", async (_label, answer, count, rejects) => {
-    if (answer instanceof Error) mockCallTool.mockRejectedValueOnce(answer);
-    else mockCallTool.mockResolvedValueOnce(answer);
+  it.each<[string, ToolAnswer | Error]>([
+    ["the real acknowledgement", mcpText(ACCEPTED)],
+    ["an empty object", mcpText("{}")],
+    ["an unexpected object", mcpText('{"unexpected":["shape"]}')],
+    ["a message of the wrong type", mcpText('{"message":["wrong"]}')],
+    ["an empty message", mcpText('{"message":""}')],
+    ["a message beside an error", mcpText('{"message":"private episode","error":"failed"}')],
+    ["no object", mcpText("null")],
+    ["plain text", mcpText("Episode added")],
+    ["broken JSON", mcpText('{"message":')],
+    ["empty text", mcpText("")],
+    ["no content items", { content: [] }],
+    ["an MCP error with JSON", { ...mcpText(ACCEPTED), isError: true }],
+    ["an MCP error with text", { ...mcpText("private episode"), isError: true }],
+    ["the indexer's own refusal", mcpText('{"error":"private episode"}')],
+    ["a transport error", new Error("connection refused")],
+    ["a time-out", new DOMException("Timed out", "TimeoutError")],
+  ])("counts the episode and marks the row as projected only for the real acknowledgement: %s", async (label, answer) => {
+    mockCallTool.mockImplementation(async ({ name }: { name: string }) => {
+      if (name !== "add_memory") return mcpText('{"message":"ok","nodes":[],"edges":[]}');
+      if (answer instanceof Error) throw answer;
+      return answer;
+    });
+    const accepted = label === "the real acknowledgement";
 
-    const call = addEpisode(EPISODE);
-    if (!rejects) {
-      await expect(call).resolves.toBeDefined();
-    } else if (count === 0 && !(answer instanceof Error)) {
-      await expect(call).rejects.toMatchObject({ message: "Graphiti add_memory: request refused" });
-      await expect(call).rejects.not.toThrow(answer.content[0]!.text);
-    } else {
-      await expect(call).rejects.toThrow();
-    }
-    expect(emitUsageEvent).toHaveBeenCalledTimes(count);
+    const outcome = await projectObjectToGraphiti({ objectId: ROW.id, objectVersion: ROW.version, orgId: ROW.org_id })
+      .then(() => null, (error: unknown) => error as Error);
+
+    expect(mockCallTool.mock.calls.some(([call]) => call.name === "add_memory")).toBe(true);
+    expect(emitUsageEvent).toHaveBeenCalledTimes(accepted ? 1 : 0);
+    expect(projectedMarks()).toHaveLength(accepted ? 1 : 0);
+    if (accepted) expect(outcome).toBeNull();
+    else expect(outcome).toHaveProperty("message");
+    // An answer can repeat content of the episode; the error does not.
+    expect(outcome?.message ?? "").not.toContain("private episode");
   });
 
   it("rejects MCP errors for delete_episode", async () => {

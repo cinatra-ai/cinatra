@@ -147,7 +147,7 @@ const GRAPHITI_VERSION_NEGOTIATION: VersionNegotiationOptions = { mode: "legacy"
 // migration and a different constraint; nothing on this path shares it.)
 //
 // Refusals name only the tool because answers can echo episode content.
-// Unreadable answers keep their original format, JSON, or schema errors.
+// Unreadable answers keep their original format or JSON errors.
 // ---------------------------------------------------------------------------
 async function callMcp(toolName: string, args: Record<string, unknown>): Promise<unknown> {
   const baseUrl = getGraphitiUrl();
@@ -166,27 +166,16 @@ async function callMcp(toolName: string, args: Record<string, unknown>): Promise
     { name: "cinatra-objects", version: "1.0.0" },
     { versionNegotiation: GRAPHITI_VERSION_NEGOTIATION },
   );
-  let acceptedEpisode = false;
   try {
     await client.connect(transport);
     const result = await client.callTool({ name: toolName, arguments: args });
-    const refusal = `Graphiti ${toolName}: request refused`;
-    if (result.isError === true) throw new Error(refusal);
-
-    // Count unreadable answers unless the indexer explicitly refused the episode.
-    acceptedEpisode = toolName === "add_memory";
+    if (result.isError === true) throw new Error(`Graphiti ${toolName}: request refused`);
     const textItem = (result.content ?? []).find((c) => c.type === "text");
     if (!textItem || !("text" in textItem) || typeof textItem.text !== "string") {
       throw new Error(`Graphiti ${toolName}: unexpected response format (no text content)`);
     }
-    const answer = JSON.parse(textItem.text);
-    if (acceptedEpisode && typeof answer?.error === "string") {
-      acceptedEpisode = false;
-      throw new Error(refusal);
-    }
-    return answer;
+    return JSON.parse(textItem.text);
   } finally {
-    if (acceptedEpisode) recordEpisodeUsage();
     await client.close().catch(() => {});
   }
 }
@@ -215,11 +204,16 @@ export function identityHashToUuid(identityHash: string, groupId: string): strin
 export async function addEpisode(input: AddEpisodeInput): Promise<AddEpisodeResult> {
   // Tool is named "add_memory" in knowledge-graph-mcp 1.0.x (not "add_episode")
   const raw = await callMcp("add_memory", input as Record<string, unknown>);
-  return addEpisodeResultSchema.parse(raw);
+  // The indexer states its own refusals as `{ error }` without `isError`. Only its acknowledgement is an accepted
+  // episode; any other answer is neither counted nor marked as projected.
+  const accepted = addEpisodeResultSchema.safeParse(raw);
+  if (!accepted.success) throw new Error("Graphiti add_memory: the episode was not accepted");
+  recordEpisodeUsage();
+  return accepted.data;
 }
 
 // Emit one unpriced row per accepted episode. Metering failures must never
-// interrupt projection or mask an unreadable answer.
+// interrupt projection.
 function recordEpisodeUsage(): void {
   try {
     emitUsageEvent({

@@ -102,11 +102,11 @@ export const entityNodeSchema = z.object({
   group_id: z.string().optional(),
 }).passthrough();
 
+// `add_memory` answers `SuccessResponse` or `ErrorResponse` (mcp_server/src/models/response_types.py at
+// GRAPHITI_UPSTREAM_REF, docker/graphiti/Dockerfile). Success is exactly one `message`: the episode is queued.
 export const addEpisodeResultSchema = z.object({
-  episode_id: z.string().optional(),
-  episode: episodeNodeSchema.optional(),
-  message: z.string().optional(),
-}).passthrough();
+  message: z.string().min(1),
+}).strict();
 
 export const searchNodesResultSchema = z.object({
   nodes: z.array(entityNodeSchema),

@@ -40,7 +40,7 @@ describe("graphiti-client (MCP)", () => {
   });
 
   it("addEpisode resolves with result object", async () => {
-    mockCallTool.mockResolvedValue(mcpText({ message: "Episode added", episode_id: "ep-123" }));
+    mockCallTool.mockResolvedValue(mcpText({ message: "Episode 'Test Entity' queued for processing in group 'cinatra-default'" }));
     const { addEpisode } = await import("../graphiti-client");
     const result = await addEpisode({
       name: "Test Entity",
