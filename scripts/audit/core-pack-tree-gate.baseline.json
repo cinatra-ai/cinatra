@@ -12,7 +12,6 @@
     "packages/agents/src/__tests__/lifecycle-config-loader-path.integration.test.ts": 1,
     "packages/agents/src/__tests__/lifecycle-d-w6-fleet-declarations.test.ts": 17,
     "packages/agents/src/__tests__/lifecycle-repair-drupal-producer.integration.test.ts": 1,
-    "packages/agents/src/__tests__/oas-skill-free.test.ts": 2,
     "packages/agents/src/__tests__/repair-findings-input-road-4424.test.ts": 2,
     "packages/agents/src/__tests__/run-creation-call-sites.test.ts": 2,
     "packages/agents/src/__tests__/run-window-panel-single-importer.invariant.test.ts": 2,

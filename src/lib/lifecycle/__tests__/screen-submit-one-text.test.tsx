@@ -162,7 +162,7 @@ it.each(rows)("$name $title", async (row) => {
   world.schema = schema;
   world.files = row.files ?? [];
   const payload = carryGateAnswer({
-    schema, reviewTaskId: world.STEP, xRenderer: world.xRenderer, payload: row.values, attachments: row.files,
+    schema, reviewTaskId: world.STEP, payload: row.values, attachments: row.files,
   });
   const press = approveReviewTaskInternal(world.STEP, PERSON.userId, payload);
   if (row.refused) {
