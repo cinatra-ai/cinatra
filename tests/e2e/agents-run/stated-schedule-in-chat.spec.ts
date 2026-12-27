@@ -45,6 +45,7 @@ test.describe("a run started in the chat :: cinatra#7454", () => {
         (document.activeElement as HTMLElement | null)?.blur();
         document.querySelectorAll("nextjs-portal").forEach((node) => node.remove());
       });
+      await expect(page.getByText("Loading agent run…")).toHaveCount(0, STEP);
       await target.scrollIntoViewIfNeeded();
       await page.mouse.move(0, 0);
       await page.waitForTimeout(1_000);
