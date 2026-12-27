@@ -173,6 +173,8 @@ describe("restoreObjectToVersionAction", () => {
     expect(mocks.restoreObjectToVersion).not.toHaveBeenCalled();
   });
 
+  // The earlier action asked another function.
+  // red-first-expect: No "buildActorContextFromPrimitive" export is defined
   it("a hidden object gets the answer of a missing one", async () => {
     mocks.requireAdminSession.mockResolvedValue(SESSION_WITH_ORG);
     mocks.enforceVersionRestoreAccess.mockRejectedValue(

@@ -51,7 +51,7 @@ vi.mock("@/lib/object-history", () => ({
   resolveExternalFreshness: vi.fn(),
 }));
 vi.mock("@/lib/object-history/server-views", () => ({
-  enforceUndoAccess: vi.fn(),
+  assertChangeSetRestoreAccess: vi.fn(),
 }));
 vi.mock("@/lib/object-history/restore-eligibility", () => ({
   resolveSessionRestoreAuthz: mocks.resolveSessionRestoreAuthz,

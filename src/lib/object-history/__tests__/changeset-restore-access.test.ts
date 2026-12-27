@@ -14,7 +14,11 @@ vi.mock("@/lib/object-history", () => ({
 }));
 vi.mock("@/lib/project-writable", () => ({ assertProjectWritable: mocks.assertProjectWritable }));
 
-import { enforceUndoAccess, enforceVersionRestoreAccess } from "../restore-access";
+type RestoreAccess = typeof import("../restore-access");
+const enforceUndoAccess = async (...args: Parameters<RestoreAccess["enforceUndoAccess"]>) =>
+  (await import("../restore-access")).enforceUndoAccess(...args);
+const enforceVersionRestoreAccess = async (...args: Parameters<RestoreAccess["enforceVersionRestoreAccess"]>) =>
+  (await import("../restore-access")).enforceVersionRestoreAccess(...args);
 
 const org = { orgId: "org_1", ownerLevel: "organization", ownerId: "org_1", visibility: "organization", projectId: null };
 const team = { ...org, ownerLevel: "team", ownerId: "team_1", visibility: "team" };
