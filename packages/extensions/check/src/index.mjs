@@ -1,6 +1,7 @@
 // The shared extension rules over one package, given as a list of files.
 
 import { builtInRules } from "./constants.mjs";
+import { fileNameCaseFindings } from "./file-name-case.mjs";
 import { licenseDeclarationFindings } from "./license-declaration.mjs";
 import { fileListFindings } from "./list-limits.mjs";
 import { packageTree } from "./package-files.mjs";
@@ -24,6 +25,7 @@ import {
 
 export { builtInRules } from "./constants.mjs";
 export { FILE_LIST_LIMITS, fileListFindings, isPlainPath } from "./list-limits.mjs";
+export { fileNameCaseFindings } from "./file-name-case.mjs";
 export { licenseDeclarationFindings };
 export { packageTree } from "./package-files.mjs";
 export * from "./conformance-rules.mjs";
@@ -48,6 +50,9 @@ const outside = (name) => (rel) => !rel.split("/").includes(name);
  * path that is no plain path is answered with those findings alone, and no
  * other rule runs.
  *
+ * A list whose package.json is spelled with other capitals is answered with
+ * that finding alone (and those about the list).
+ *
  * A list the rules cannot read (no package.json, a code file that does not
  * parse) is a thrown ScannerError, never an empty result.
  */
@@ -59,7 +64,11 @@ export function checkExtensionFiles(files, { expectedKind, llmProviders, rules =
   if (listed.some((finding) => finding.rule === "files.unsafe-path")) return { findings: listed };
   const used = llmProviders === undefined ? rules : { ...rules, llmProviders: new Set(llmProviders) };
   const tree = packageTree(data);
-  if (!tree.isFile("package.json")) throw new ScannerError("the file list holds no package.json");
+  if (!tree.isFile("package.json")) {
+    const misnamed = fileNameCaseFindings({}, tree.paths).filter((finding) => finding.item === "package.json");
+    if (misnamed.length > 0) return { findings: [...listed, ...misnamed] };
+    throw new ScannerError("the file list holds no package.json");
+  }
   let pkg;
   try {
     pkg = JSON.parse(tree.readText("package.json"));
@@ -80,6 +89,7 @@ export function checkExtensionFiles(files, { expectedKind, llmProviders, rules =
   return {
     findings: [
       ...listed,
+      ...fileNameCaseFindings(pkg, tree.paths, { readme: true, license: true }),
       ...checkKindRoles(pkg, [...tree.paths, ...setupFolders].sort()),
       ...checkManifest(tree, hasManifest ? pkg : written, used),
       ...licenseDeclarationFindings(pkg, tree.paths, readText),

@@ -317,6 +317,9 @@ export const RULE_DAYS = Object.freeze({
     "connector.calls-chat-route",
     "connector.starts-agent",
   ],
+  "2026-12-28": [
+    "manifest.file-name-case",
+  ],
 });
 
 // ---------------------------------------------------------------------------
@@ -1118,6 +1121,8 @@ export const ROLE_KINDS = Object.freeze(["skill", "workflow"]);
  * `agent.json` and does not load it.
  */
 export const AGENT_DEFINITION_PATHS = Object.freeze(["cinatra/oas.json"]);
+/** A name that differs from an expected one only in capitals; the rule stands in ./file-name-case.mjs. */
+export const FILE_NAME_RULES = Object.freeze({ fileNameCase: "manifest.file-name-case" });
 
 /** Does one of `entries` (`{ rel }`) lie at, or below, the path `p`? */
 export function holdsPath(entries, p) {
@@ -3919,7 +3924,7 @@ function publishesDisplayAtGeneratorKey(tree, exportedSubpaths, entry, resolvedR
  * the generator adds (a name with a dot, `detail.v2`), and then the name without
  * its last part with a source extension. Null when nothing resolves.
  */
-function resolveDisplayEntry(tree, rel) {
+export function resolveDisplayEntry(tree, rel) {
   if (tree.isFile(rel)) return rel;
   if (tree.exists(rel)) return candidateFile(tree, rel);
   const whole = [`${rel}.ts`, `${rel}.tsx`].find((candidate) => tree.isFile(candidate));
@@ -4598,7 +4603,7 @@ function checkWebhooksDeclaration(pkg) {
 // Not checked here: the platform-scope rule (an assistant installs only at
 // platform scope) is a property of the install request, not of the package; the
 // install gate (assertAssistantInstallConstraints) enforces it.
-const OLD_AGENT_DEFINITIONS = ["cinatra/agent.json", "agent.json"];
+export const OLD_AGENT_DEFINITIONS = ["cinatra/agent.json", "agent.json"];
 
 // Whether `rel` ships in the published package: npm's packlist, or the `files`
 // heuristic when the dry run is unavailable (the same rule as checkDeclaredLogo).

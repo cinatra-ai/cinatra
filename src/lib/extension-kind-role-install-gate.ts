@@ -119,6 +119,7 @@ import {
   extensionKindFindings,
   checkMoreRoleRules,
   fileListFindings,
+  fileNameCaseFindings,
   isAgentPack,
   loadTypeScriptParser,
   MORE_ROLE_RULES,
@@ -262,6 +263,8 @@ export async function readKindRoleFindingsFromStore(storeDir: string, expectedKi
   const judgedAsAgent = isAgentPack(kind, files.map((rel) => ({ rel })));
   const shipped: string[] = wholeTree && judgedAsAgent ? agentFilesShippedFromTree(judged, files, readText) : files;
   return [
+    // cinatra#7010: a name that differs from an expected one only in capitals.
+    ...fileNameCaseFindings(judged, files),
     ...checkKindRoles(judged, published),
     // cinatra#5421: the manifest rules of the conformance check, the same code
     // (`checkManifest`, `checkManifestShape`, `extensionKindFindings`), over the
