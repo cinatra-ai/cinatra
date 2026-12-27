@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 //
-// A logo in a round picture takes two thirds of the circle (cinatra#7940).
+// A logo in a round picture takes two thirds of the circle, in the text colour
+// of the page (cinatra#7940).
 //
 //   pnpm exec vitest run src/components/__tests__/avatar-logo.test.tsx
 //
@@ -81,11 +82,17 @@ beforeAll(async () => {
   });
 });
 
-/** The width that one class gives, from the compiled stylesheet: px, or a share of the parent. */
-function widthOf(className: string): { px: number } | { share: number } | undefined {
+/** The value that one class gives a property, from the compiled stylesheet. */
+function valueOf(className: string, property: string): string | undefined {
   const css = compiled.build([className]);
   const at = css.indexOf(`.${className.replace(/[^\w-]/g, "\\$&")} {`);
-  const width = at < 0 ? undefined : /[\s;{]width:\s*([^;]+);/.exec(css.slice(at, css.indexOf("\n  }", at)))?.[1];
+  if (at < 0) return undefined;
+  return new RegExp(`[\\s;{]${property}:\\s*([^;]+);`).exec(css.slice(at, css.indexOf("\n  }", at)))?.[1];
+}
+
+/** The width that one class gives: px, or a share of the parent. */
+function widthOf(className: string): { px: number } | { share: number } | undefined {
+  const width = valueOf(className, "width");
   if (!width) return undefined;
   const steps = /^calc\(var\(--spacing\) \* ([\d.]+)\)$/.exec(width);
   if (steps) return { px: Number(steps[1]) * 4 };
@@ -116,6 +123,15 @@ function logoShare(avatar: Element): number {
   const width = [...fromLogo, ...fromFallback].filter((w) => w !== undefined).at(-1)
     ?? { px: Number(logo.getAttribute("width")) };
   return "share" in width ? width.share : width.px / diameterOf(avatar);
+}
+
+/** The colour that the fallback gives its logo, or its own colour when it gives none. */
+function logoColor(avatar: Element): string | undefined {
+  const fallback = avatar.querySelector('[data-slot="avatar-fallback"]')!;
+  const classes = [...fallback.classList];
+  const colors = (only: (c: string) => boolean) =>
+    classes.filter(only).map((c) => valueOf(c, "color")).filter((c) => c !== undefined);
+  return colors((c) => c.startsWith("[&>svg]:")).at(-1) ?? colors((c) => !c.includes(":")).at(-1);
 }
 
 /** The assistants of one conversation, by the id of the author of a message. */
@@ -179,6 +195,15 @@ describe("the logo in a round picture", () => {
         expect(logoShare(renderedLogos(isSlackMode).get(handle)!)).toBeCloseTo(SHARE, 5);
       },
     );
+
+    it.each([...ASSISTANTS.values()])(
+      `has the text colour of the page for %s in the ${isSlackMode ? "side-by-side" : "default"} layout of the chat`,
+      (handle) => {
+        const avatar = renderedLogos(isSlackMode).get(handle)!;
+        expect(avatar.querySelector("svg")!.getAttribute("fill")).toBe("currentColor");
+        expect(logoColor(avatar)).toBe(valueOf("text-foreground", "color"));
+      },
+    );
   }
 
   it.each([
@@ -197,6 +222,16 @@ describe("the logo in a round picture", () => {
     expect(diameterOf(avatar)).toBe(diameter);
     expect(logoShare(avatar) * diameter).toBeCloseTo(logo, 2);
   });
+});
+
+it("leaves the initials in the muted colour of the avatar", () => {
+  const { container } = render(
+    <Avatar size="sm">
+      <AvatarFallback className={AVATAR_LOGO_CLASS}>AB</AvatarFallback>
+    </Avatar>,
+  );
+  const own = [...container.querySelector('[data-slot="avatar-fallback"]')!.classList].filter((c) => !c.includes(":"));
+  expect(own.map((c) => valueOf(c, "color")).filter(Boolean)).toEqual([valueOf("text-muted-foreground", "color")]);
 });
 
 describe("each component of the application", () => {

@@ -99,7 +99,9 @@ export function avatarAccentProps(accent: ExtensionAccent | null | undefined): {
  * The class of an `AvatarFallback` that holds a logo in place of initials
  * (Cinatra, an AI provider, a sign-in provider): the logo takes two thirds of
  * the circle, in each size of the avatar (16px in 24, 21px in 32, 27px in 40;
- * cinatra#7940).
+ * cinatra#7940), and it is drawn in the text colour of the page, black in light
+ * and light in dark, not in the muted colour of the initials. A logo with
+ * colours of its own keeps them.
  *
  * It stands on the fallback and not on the logo. The fallback has the size of
  * the avatar, so the share follows that size, and the class wins over a size
@@ -107,4 +109,4 @@ export function avatarAccentProps(accent: ExtensionAccent | null | undefined): {
  * stock avatar file stays as it is, and initials keep the type it gives them.
  * `src/components/__tests__/avatar-logo.test.tsx` finds a logo without it.
  */
-export const AVATAR_LOGO_CLASS = "[&>svg]:size-2/3";
+export const AVATAR_LOGO_CLASS = "[&>svg]:size-2/3 [&>svg]:text-foreground";

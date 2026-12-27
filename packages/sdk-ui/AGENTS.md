@@ -24,7 +24,7 @@ What the application adds lives outside `src/ui`, at the call site or in a compo
 
 - A popover or a menu panel takes `collisionPadding={overlayCollisionPadding()}` at its call site, so that it stays out of the app header.
 - An avatar fallback takes its accent ground from `avatarAccentProps(...)` (`src/lib/user-avatar.ts`).
-- An avatar fallback that holds a logo takes `AVATAR_LOGO_CLASS` (the same module). It gives the logo two thirds of the circle, so the logo states no size.
+- An avatar fallback that holds a logo takes `AVATAR_LOGO_CLASS` (the same module). It gives the logo two thirds of the circle and the text colour of the page, so the logo states no size and no colour.
 - `TabsListRow` lives in `src/tabs.tsx`, the module of the `./tabs` subpath.
 
 ## Exports

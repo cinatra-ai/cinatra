@@ -2063,8 +2063,8 @@ function CinatraMark({ className, ariaLabel, decorative = false }: { className?:
   );
 }
 
-// The logo of an assistant for its avatar. No size here: AVATAR_LOGO_CLASS on
-// the AvatarFallback gives each logo two thirds of the circle.
+// The logo of an assistant for its avatar. No size and no colour here:
+// AVATAR_LOGO_CLASS on the AvatarFallback gives them.
 function getAssistantProviderIcon(handle: string | undefined): React.ReactNode | null {
   if (!handle) return null;
   const h = handle.toLowerCase();
