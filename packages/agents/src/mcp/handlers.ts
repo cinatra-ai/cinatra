@@ -496,8 +496,8 @@ async function handleAgentBuilderCompile(
     const toolNames = [...primitiveToolNames, ...externalToolNames];
     const result = await compileWorkflow(sourceNl, toolNames, {
       executionProvider: executionProvider ?? "wayflow",
+      orgId: await resolveOrgIdFromSession(request.actor as { orgId?: string | null }),
     });
-
     // compileWorkflow returns a single agentic result.
     // No narrowing needed — the fields below are always present.
     return {

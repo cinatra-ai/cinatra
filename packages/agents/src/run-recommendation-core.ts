@@ -28,6 +28,7 @@ import {
 } from "@/lib/run-selected-skill-revisions";
 
 import { enforceRunAccess, resolveEffectivePolicy } from "./auth-policy";
+import { missingRunSkillIds } from "@cinatra-ai/skills/run-skill";
 import { getRunRecommendations } from "./recommendation-interception";
 import {
   RECOMMENDATION_DECISION_REFUSAL,
@@ -382,6 +383,7 @@ async function resolveDecidedSkillNames(
       promptText = "";
     }
     const recs = await getRunRecommendations({
+      runOrgId: run.orgId ?? null,
       agentId: packageName,
       intent: { promptText },
       restrictToSkillIds: candidateSkillIds,
@@ -596,6 +598,7 @@ export async function resolveRecommendationHoldStateForActor(input: {
     promptText = "";
   }
   const recs = await getRunRecommendations({
+    runOrgId: run.orgId ?? null,
     agentId: packageName,
     intent: { promptText },
     restrictToSkillIds: assignedSkillIds,
@@ -683,6 +686,10 @@ export async function resolveRecommendationHoldStateForActor(input: {
   // narrower reader still never learns a wider one's scoped skill names, and a
   // scoring pass that fails can no longer widen or empty what they see.
   const entitled = new Set(assignedSkillIds);
+  // Recheck saved offers absent from the current scoring pass.
+  const unscored = offered.filter(o => entitled.has(o.skillId) && !presentation.has(o.skillId));
+  const missing = await missingRunSkillIds(unscored.map(o => ({ id: o.skillId })), run.orgId ?? null);
+  for (const id of missing) entitled.delete(id);
   const chips =
     offered.length > 0
       ? offered.flatMap((o) => {
@@ -1013,6 +1020,7 @@ export async function skipRecommendationForActor(input: {
         intentPromptText = "";
       }
       const recommendations = await getRunRecommendations({
+        runOrgId: run.orgId ?? null,
         agentId: packageName,
         intent: { promptText: intentPromptText },
         restrictToSkillIds: assignedSkillIds,
@@ -1731,6 +1739,7 @@ export async function writeRunSkillSelectionForActor(input: {
     }
 
     const result = await confirmRunSkillSelection({
+      runOrgId: run.orgId ?? null,
       runId: input.runId,
       agentId: agentPackageName,
       intent: {

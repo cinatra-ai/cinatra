@@ -4,7 +4,6 @@ import { eq, notInArray } from "drizzle-orm";
 // composition; real pg in extension-destinations-store.ts; enforced by postgres-sync-leaf-imports.test.ts).
 import { drizzle } from "drizzle-orm/pg-proxy";
 import { jsonb, pgSchema, text, timestamp } from "drizzle-orm/pg-core";
-
 import {
   capabilityOwnershipGrantSchemaQueries,
   dependencyEdgeSchemaQueries,
@@ -19,7 +18,7 @@ import { triggerScheduleProposalSchemaQueries } from "@/lib/trigger-schedule-pro
 import { assistantRegistrySchemaQueries, assistantPauseSchemaQueries } from "@/lib/assistant-registry-schema";
 import { orgWriteSchemaQueries } from "@/lib/org-write-schema";
 import { extensionUpdateReadModelSchemaQueries } from "@/lib/extension-update-read-model-schema"; import { connectorInstanceToolPolicySchemaQueries } from "@/lib/connector-instance-tool-policy-schema"; import { connectorInstanceServerSchemaQueries } from "@/lib/connector-instance-server-schema"; import { connectorInstancePendingCallSchemaQueries } from "@/lib/connector-instance-pending-call-schema"; import { connectorInstanceConfirmationPolicySchemaQueries } from "@/lib/connector-instance-confirmation-policy-schema"; import { connectorInstanceNativeInjectionSchemaQueries } from "@/lib/connector-instance-native-injection-schema"; import { reviewIslandGrantSchemaQueries } from "@/lib/review-island-grant-schema"; import { lentActionGrantSchemaQueries } from "@/lib/lent-action-grant-schema"; import { agentRunCreatedAtSchemaQueries, agentRunStartedBySchemaQueries, agentRunPauseClaimSchemaQueries, agentRunConnectorInstanceBindingSchemaQueries, agentRunPauseSendAliveSchemaQueries, agentRunExecutionSecondsLeftSchemaQueries, agentRunWaitingConversationSchemaQueries, agentRunOptionalStepFailureSchemaQueries, agentRunModelSchemaQueries } from "@/lib/agent-run-created-at-schema"; import { agentRunLifecycleMomentSchemaQueries } from "@/lib/agent-run-lifecycle-moment-schema"; import { memoryPromotionRequestSchemaQueries } from "@/lib/objects/memory-promotion-request-schema"; import { agentRunAssignmentScopeSchemaQueries, agentRunWriteConsentSchemaQueries } from "@/lib/assignment-scope"; import { agentAssignedContextSchemaQueries } from "@/lib/agent-assigned-context-schema"; import { agentTemplateRunGateSchemaQueries } from "@/lib/extension-grant-schema"; // cinatra#2754 — the island credential's NET-NEW single-use ledger, born in its leaf; the import RIDES this line because the file-size ratchet's ceiling may only shrink
-import { skillLifecycleSchemaQueries, skillEfficacySchemaQueries, skillBundleSchemaQueries, skillUploadConsentSchemaQueries, agentAssignedSkillsSchemaQueries, skillMatchRunContextDdl } from "@/lib/skill-lifecycle-schema";
+import { skillLifecycleSchemaQueries, skillInstallationSchemaQueries, skillEfficacySchemaQueries, skillBundleSchemaQueries, skillUploadConsentSchemaQueries, agentAssignedSkillsSchemaQueries, skillMatchRunContextDdl } from "@/lib/skill-lifecycle-schema";
 import { chatCaptureSchemaQueries } from "@/lib/chat-capture-schema";
 import {
   artifactClaimSchemaQueries,
@@ -358,7 +357,7 @@ END $$` },
     { text: `CREATE INDEX IF NOT EXISTS skills_lifecycle_state_idx ON "${schemaName.replaceAll('"', '""')}"."skills" (lifecycle_state) WHERE lifecycle_state IS NOT NULL` },
     // skill_revisions (append-only immutable history) + skill_lifecycle_audit +
     // the immutability trigger — the ADDITIVE half, in a sync leaf.
-    ...skillLifecycleSchemaQueries(schemaName),
+    ...skillLifecycleSchemaQueries(schemaName), ...skillInstallationSchemaQueries(schemaName),
     // active_revision_id → skill_revisions composite FK: the active-revision
     // pointer must reference a revision that BELONGS to this skill
     // (active_revision_id = skill_revisions.id AND skills.id = skill_revisions.skill_id).

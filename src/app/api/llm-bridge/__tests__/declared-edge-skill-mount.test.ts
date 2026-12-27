@@ -74,6 +74,13 @@ const {
   ),
 }));
 
+const entryQuery = vi.hoisted(() => vi.fn(async () => [{ rows: [] as unknown[] }]));
+vi.mock("@/lib/postgres-async", () => ({ runPostgresQueriesAsync: entryQuery }));
+vi.mock("@/lib/database", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  readSkillLifecycleStates: () => ({ ok: true, states: new Map() }),
+}));
+vi.mock("@cinatra-ai/skills/store", () => ({ assertSkillFilePathInsideRoot: vi.fn() }));
 vi.mock("server-only", () => ({}));
 
 vi.mock("@cinatra-ai/llm", () => ({
@@ -98,6 +105,7 @@ vi.mock("@/lib/a2a-auth", () => ({
 }));
 
 vi.mock("@cinatra-ai/skills", () => ({
+  isRuntimeDeliverableLifecycleState: () => true,
   resolveDeclaredSkillEdgeForExtensionDir: resolveDeclaredSkillEdgeMock,
   getCustomSkillForCurrentUserAndAgent: vi.fn(async () => null),
   registerExtensionSkill: registerExtensionSkillMock,
@@ -210,6 +218,27 @@ const PROVIDER_EDGE = {
 const registeredCall = () => registerExtensionSkillMock.mock.calls[0]?.[0];
 
 describe("declared-edge skill mount (cinatra#2090 S3)", () => {
+  it("stops a declared skill missing from the installation", async () => {
+    mountVendors(["cinatra-ai"]);
+    existOnly([PROVIDER_BUNDLE]);
+    resolveDeclaredSkillEdgeMock.mockResolvedValue(PROVIDER_EDGE);
+    entryQuery.mockResolvedValueOnce([{ rows: [{ idx: 1, workspace: null }] }]);
+    const response = await post({ agent_id: "web-research-agent" });
+    expect(response.status).toBe(422);
+    expect((await response.json()).error).toContain("is not installed for this organization.");
+  });
+
+  it("mounts the workspace entry for a declared edge without registering a copy", async () => {
+    const sourcePath = skillMd(MOUNT, "workspace", "skills", "web-research");
+    mountVendors(["cinatra-ai"]);
+    existOnly([PROVIDER_BUNDLE, sourcePath]);
+    resolveDeclaredSkillEdgeMock.mockResolvedValue(PROVIDER_EDGE);
+    entryQuery.mockResolvedValueOnce([{ rows: [{ idx: 1, has_null_entries: true, workspace: { sourcePath }, workspace_live: true }] }]);
+    expect((await post({ agent_id: "web-research-agent" })).status).toBe(200);
+    expect(createLocalSkillShellToolMock.mock.calls[0]?.[0]?.mountedSkills?.[0]?.sourcePath).toBe(sourcePath);
+    expect(registerExtensionSkillMock).not.toHaveBeenCalled();
+  });
+
   it("mounts the declared provider's bundle when the agent ships none", async () => {
     // The agent's own co-located probe misses; the provider's bundle exists.
     mountVendors(["cinatra-ai"]);

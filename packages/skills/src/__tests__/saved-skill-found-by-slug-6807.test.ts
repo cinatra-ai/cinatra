@@ -132,6 +132,7 @@ vi.mock("../llm-matching/skill-matches-store", async (orig) => ({
 }));
 
 import { runResolvedDeterministicLlmTask } from "@cinatra-ai/llm";
+import { runSkillOrganization } from "../run-skill";
 import { runSkillAutosaveOnRunCompletion } from "../../../agents/src/skill-autosave";
 import { createOrUpdateChatCaptureSkill, getCustomSkillForCurrentUserAndAgent } from "../personal-skills";
 import { upsertCustomSkill } from "../skills-store";
@@ -218,6 +219,16 @@ describe("the skill the person made on the skills page", () => {
   const personal = () => db.catalog.skills.filter((s) => s.id !== BASE);
   const row = (id: string) => personal().find((s) => s.id === id)!;
   const autosave = () => runSkillAutosaveOnRunCompletion("run-1");
+
+  it("uses the completed run's organization while generating a personal skill", async () => {
+    const seen: Array<string | null> = [];
+    vi.mocked(runResolvedDeterministicLlmTask).mockImplementationOnce(async () => {
+      seen.push(runSkillOrganization());
+      return { text: JSON.stringify({ name: "Note", description: "Note", content: "Short sentences." }) } as never;
+    });
+    await autosave();
+    expect(seen).toEqual(["org-1"]);
+  });
   const policy = (...grants: string[]) => ({
     runListVisibility: grants, runDataVisibility: ["owner"], runExecuteVisibility: ["owner"], allowRunSharing: false,
   });

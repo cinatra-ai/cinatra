@@ -43,6 +43,7 @@ const { installedGetMock, existsSyncMock } = vi.hoisted(() => ({
   existsSyncMock: vi.fn(),
 }));
 
+vi.mock("@cinatra-ai/skills/run-skill", () => ({ runSkillEntry: async () => null }));
 vi.mock("@cinatra-ai/skills/mcp-client", () => ({
   createDeterministicSkillsClient: () => ({
     installed: { get: installedGetMock },

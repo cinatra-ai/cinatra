@@ -149,6 +149,7 @@ export async function installSkillPackageFromVerdaccio(
     // an agent; without it the rows come out shaped like user-authored ones and
     // the assignability predicate refuses them (cinatra#3204).
     extensionRegistered: true,
+    installationOrgId: input.orgId ?? null,
   });
 }
 

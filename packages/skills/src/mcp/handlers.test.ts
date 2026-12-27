@@ -14,12 +14,17 @@
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
+const selectEntry = vi.hoisted(() => vi.fn(async (skill: { id: string }, orgId?: string) =>
+  skill.id === "p:s" ? { ...skill, content: orgId, sourcePath: "/test/SKILL.md" } : null,
+));
+vi.mock("../run-skill", async importOriginal => ({ ...await importOriginal<typeof import("../run-skill")>(), runSkillEntry: selectEntry }));
 vi.mock("server-only", () => ({}));
 
 // Mock the skills-store, personal-skills, skills-registry, github, and
 // the @/lib/* modules so handlers.ts can be imported without pulling in
 // any DB/network/server-only modules. Only `libraryListSchema` is exercised.
 vi.mock("../skills-store", () => ({
+  readSkillContent: async (skill: { content: string }) => skill.content,
   // Default-resolve to a shape with skillPackages so the W4 (#1073) effective-
   // policy resolution (`(await readSkillsCatalog()).skillPackages`) added to the
   // installed_list / installed_get / resolve_for_agent / upsert handlers doesn't
@@ -66,6 +71,7 @@ vi.mock("@/lib/mcp-pagination", () => ({
 // back the empty catalog these assertions have always been written against.
 vi.mock("@/lib/database", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/database")>()),
+  readSkillLifecycleStates: () => ({ ok: true, states: new Map() }),
   readSkillCatalogFromDatabase: vi.fn(() => ({ skillPackages: [], skills: [] })),
 }));
 
@@ -251,7 +257,47 @@ describe("skills_installed_list — visibility filter", () => {
   });
 });
 
+it("skills_installed_resolve_for_agent passes the run organization only inside a run", async () => {
+  const { withRunSkillOrganization } = await import("../run-skill");
+  const { getAssignedSkillIdsForAgent } = await import("@/lib/agents-store");
+  const { actorContextFromMcpRequest } = await import("@cinatra-ai/agents/auth-policy");
+  const { listInstalledSkills } = await import("../skills-registry");
+  const actor = { principalId: "person", organizationId: "actor-org" };
+  vi.mocked(actorContextFromMcpRequest).mockResolvedValue(actor as never);
+  vi.mocked(listInstalledSkills).mockResolvedValue([]);
+  const assigned = vi.mocked(getAssignedSkillIdsForAgent).mockClear().mockResolvedValue([]);
+  const handlers = createSkillsPrimitiveHandlers();
+  const resolve = () => handlers.skills_installed_resolve_for_agent({
+    input: { agentId: "agent-x" }, actor: { userId: "person", source: "ui", orgId: "actor-org" },
+  } as never);
+
+  await withRunSkillOrganization("run-org", resolve);
+  await withRunSkillOrganization(null, resolve);
+  await resolve();
+
+  expect(assigned.mock.calls).toStrictEqual([
+    ["agent-x", actor, undefined, { snapshot: true, runOrgId: "run-org" }],
+    ["agent-x", actor, undefined, { snapshot: true, runOrgId: null }],
+    ["agent-x", actor, undefined, { snapshot: true }],
+  ]);
+});
+
 describe("skills_installed_get — visibility filter", () => {
+  it.each([undefined, "actor-org"])("reads text for the actor or session (actor %s)", async orgId => {
+    const { requireResourceAccess, actorContextFromMcpRequest } = await import("@cinatra-ai/agents/auth-policy");
+    const { getInstalledSkillById, parseFrontmatter } = await import("../skills-registry");
+    const { getAuthSession } = await import("@/lib/auth-session");
+    vi.mocked(getInstalledSkillById).mockResolvedValue({ id: "p:s", level: "workspace", content: "shared" } as never);
+    vi.mocked(getAuthSession).mockResolvedValue({ session: { activeOrganizationId: "session-org" } } as never);
+    vi.mocked(actorContextFromMcpRequest).mockResolvedValue({ principalId: "person" } as never);
+    vi.mocked(requireResourceAccess).mockImplementation(() => undefined);
+    vi.mocked(parseFrontmatter).mockImplementation(body => ({ attributes: {}, body }));
+    const result = await createSkillsPrimitiveHandlers().skills_installed_get({
+      input: { skillId: "p:s", orgId: "input" }, actor: { userId: "person", source: "ui", orgId },
+    } as never);
+    expect(result).toMatchObject({ body: orgId ?? "session-org" });
+  });
+
   it("non-admin: system-level skill returns null (404 semantics)", async () => {
     const { requireResourceAccess, actorContextFromMcpRequest } = await import("@cinatra-ai/agents/auth-policy");
     const systemSkillRow = { id: "sys-1", name: "Sys", level: "system", scope: null, content: "# Sys", sourcePath: null, packageName: null, basedOnSkillId: null };

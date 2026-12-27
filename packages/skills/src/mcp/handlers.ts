@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isSkillNotInstalled, overlayRunSkill, runSkillEntry, runSkillOptions } from "../run-skill";
 import { decodeCursor, buildListPage } from "@/lib/mcp-pagination";
 import type { PrimitiveInvocationRequest } from "@cinatra-ai/mcp-client";
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
@@ -316,7 +317,7 @@ export const skillMatchBatchCancelSchema = z.object({
 // batch, and admin re-evaluate paths so all compute the same SkillForMatching
 // shape, including `matchWhenRaw`.
 
-export function createSkillsPrimitiveHandlers() {
+export function createSkillsPrimitiveHandlers(options?: { metadataOnly?: boolean }) {
   return {
     "skills_catalog_list": async (request: PrimitiveInvocationRequest<unknown>) => {
       try {
@@ -680,6 +681,7 @@ export function createSkillsPrimitiveHandlers() {
       let skill = await getInstalledSkillById(skillId, { snapshot: true });
       if (!skill) return null;
 
+      let installationEntry = false;
       // Gate on actor visibility before returning content.
       try {
         const orgId = await resolveOrgIdFromSession(
@@ -717,8 +719,21 @@ export function createSkillsPrimitiveHandlers() {
         if (!isMcpSkillRuntimeDeliverable(skill.id)) {
           requireResourceAccess(actorCtx, skillRef, "manage");
         }
+        if (options?.metadataOnly) {
+          const { id, name, slug, description, packageName } = skill;
+          return { id, name, slug, description, packageName };
+        }
+        const entry = await runSkillEntry(skill, orgId);
+        installationEntry = !!entry;
+        if (entry) {
+          if (!entry.sourcePath) throw new Error(`The installation of ${skill.name} has no skill file.`);
+          skill = overlayRunSkill(skill, entry);
+        }
       } catch (err) {
-        if (err instanceof AuthzError) return null; // 404 semantics — same wire shape as not-found
+        if (isSkillNotInstalled(err)) {
+          throw new PrimitiveInvocationError({ code: err.code, message: err.message, retryable: false });
+        }
+        if (err instanceof AuthzError) return null;
         throw err;
       }
 
@@ -737,7 +752,7 @@ export function createSkillsPrimitiveHandlers() {
           skill = { ...skill, content: diskContent };
         } catch (err) {
           const code = (err as NodeJS.ErrnoException)?.code;
-          if (code === "ENOENT") {
+          if (code === "ENOENT" && !installationEntry) {
             return {
               error: `Skill file missing at ${skill.sourcePath}. Re-create or update this skill to restore it.`,
             };
@@ -747,7 +762,7 @@ export function createSkillsPrimitiveHandlers() {
       }
 
       const { body } = parseFrontmatter(skill.content);
-      return { ...skill, body: body.trim() };
+      return { ...skill, body: body.trim(), ...(installationEntry ? { installationEntry } : {}) };
     },
 
     "skills_installed_list": async (request: PrimitiveInvocationRequest<unknown>) => {
@@ -850,6 +865,7 @@ export function createSkillsPrimitiveHandlers() {
       );
       const rawSkillIds = await getAssignedSkillIdsForAgent(agentId, actorCtx, undefined, {
         snapshot: true,
+        ...runSkillOptions(),
       });
       // getAssignedSkillIdsForAgent unconditionally unions all
       // `level === "system"` skill ids, so non-admin chat OBO callers could
@@ -912,6 +928,10 @@ export function createSkillsPrimitiveHandlers() {
             customSkillContent = skill.content;
           } catch {
             customSkillContent = undefined;
+          }
+          if (customSkillContent !== undefined) {
+            const entry = await runSkillEntry(skill, orgId);
+            if (entry) customSkillContent = entry.content;
           }
         }
       }

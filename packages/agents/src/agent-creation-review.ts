@@ -33,6 +33,7 @@ import "server-only";
  *    overwrites the source field on every finding before merging.
  */
 
+import { isSkillNotInstalled, withRunSkillOrganization } from "@cinatra-ai/skills/run-skill";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 
@@ -924,6 +925,7 @@ export function buildCreationReviewInjectionPorts(input: {
   candidateAgentRef: string;
   /** The lane THIS dispatch is, bound server-side by the fan-out. */
   boundReviewerLane: ReviewerLane;
+  orgId: string | null;
   /**
    * The lane's pre-resolved methodology skill ids. The fan-out resolves these
    * ONCE before dispatching (per-lane catalog re-resolution serializes the
@@ -958,9 +960,9 @@ export function buildCreationReviewInjectionPorts(input: {
       ) {
         return toRefs(input.preResolvedLaneSkillIds);
       }
-      const laneSets = await resolveRequiredCreationSkillIds([
-        reviewerLaneMethodologyPackage(reviewerLane),
-      ]);
+      const laneSets = await withRunSkillOrganization(input.orgId, () =>
+        resolveRequiredCreationSkillIds([reviewerLaneMethodologyPackage(reviewerLane)]),
+      );
       return toRefs(laneSets[0]?.skillIds ?? []);
     },
   };
@@ -971,6 +973,7 @@ async function dispatchLlmReviewer(
   kind: CreationReviewKind,
   vars: { packageSlug: string; reviewContext: string; oasJson: string; proposalFiles: string },
   actorContext: ReturnType<typeof buildActorContextFromPrimitive>,
+  orgId: string | null,
   /** Per-lane skill ids pre-resolved by `handleAgentCreationReview`'s
    *  strict catalog resolver. Passed through to `loadReviewerPrompt` so the
    *  per-lane `await import("@cinatra-ai/skills")` is skipped (preserves
@@ -1025,6 +1028,7 @@ async function dispatchLlmReviewer(
     buildCreationReviewInjectionPorts({
       candidateAgentRef: vars.packageSlug,
       boundReviewerLane: reviewerLane,
+      orgId,
       preResolvedLaneSkillIds: prompt.skillIds,
     }),
   );
@@ -1052,6 +1056,7 @@ async function dispatchLlmReviewer(
     if (
       err instanceof AgentCreationDispatchAbortError ||
       err instanceof AgentCreationPinConfigError ||
+      isSkillNotInstalled(err) ||
       isAnthropicSkillDeliveryError(err) ||
       err instanceof AuthorDraftExtractionError
     ) {
@@ -1256,13 +1261,16 @@ export async function handleAgentCreationReview(
   //     tests stay green).
   const { isAgentCreationPinActive: pinActiveCheck } = await import("@/lib/database");
   const pinActive = pinActiveCheck();
+  const orgId = actorOrgIdOf(request.actor);
+  const resolveLaneSkills = () =>
+    withRunSkillOrganization(orgId, () => resolveRequiredCreationSkillIds(lanePackages));
   let laneSkillSets: Awaited<ReturnType<typeof resolveRequiredCreationSkillIds>>;
   // Set when the tolerant (pin inactive) catalog read fails: each lane then
   // runs without its skills, and its report section says so (cinatra#6314).
   let catalogReadFailure: string | undefined;
   if (pinActive) {
     try {
-      laneSkillSets = await resolveRequiredCreationSkillIds(lanePackages);
+      laneSkillSets = await resolveLaneSkills();
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       return errorResult(
@@ -1308,7 +1316,7 @@ export async function handleAgentCreationReview(
     // behaviour AND keeps `loadReviewerPrompt` from doing per-lane
     // resolution that would serialize the parallel dispatch).
     try {
-      laneSkillSets = await resolveRequiredCreationSkillIds(lanePackages);
+      laneSkillSets = await resolveLaneSkills();
     } catch (err) {
       catalogReadFailure = errorReason(err);
       laneSkillSets = lanePackages.map((agentPackageName) => ({
@@ -1322,9 +1330,8 @@ export async function handleAgentCreationReview(
   // A copy equal to the installed agent at the version it records is named as
   // unchanged, and the rule check and the reviewer agents read only its
   // interface; every other step, a differing copy included, is reviewed.
-  const orgIdForCopies = actorOrgIdOf(request.actor);
   const readInstalled: ReadInstalledAgentFlow =
-    deps.readInstalledAgentFlow ?? (orgIdForCopies ? installedAgentFlowReader(orgIdForCopies) : async () => null);
+    deps.readInstalledAgentFlow ?? (orgId ? installedAgentFlowReader(orgId) : async () => null);
   const { copies: embeddedCopies, reviewed: reviewedOas } = flow
     ? await recognizeEmbeddedCopies(flow.parsed, readInstalled)
     : { copies: [], reviewed: null };
@@ -1461,23 +1468,25 @@ export async function handleAgentCreationReview(
 
   let advisoryFindings: ReviewFinding[][];
   try {
-    advisoryFindings = await Promise.all(
+    advisoryFindings = await withRunSkillOrganization(orgId, () => Promise.all(
       applicableReviewers.map((reviewer) =>
         dispatchLlmReviewer(
           reviewer,
           kind,
           vars,
           llmActorContext,
+          orgId,
           skillsForReviewer(reviewer),
           catalogReadFailure,
         ),
       ),
-    );
+    ));
   } catch (err) {
     // Sentinel rethrow path — config/sync/typed-artifact failure.
     if (
       err instanceof AgentCreationDispatchAbortError ||
       err instanceof AgentCreationPinConfigError ||
+      isSkillNotInstalled(err) ||
       isAnthropicSkillDeliveryError(err) ||
       err instanceof AuthorDraftExtractionError
     ) {

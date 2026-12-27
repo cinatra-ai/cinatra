@@ -1,4 +1,5 @@
 import { generate } from "@cinatra-ai/llm";
+import { isSkillNotInstalled, withRunSkillOrganization } from "@cinatra-ai/skills/run-skill";
 import { createDeterministicSkillsClient } from "@cinatra-ai/skills/mcp-client";
 import { agentIOSpecSchema, type AgentIOSpec } from "@cinatra-ai/objects";
 import type { CompiledStep } from "./store";
@@ -19,6 +20,7 @@ export type CompileAgenticWorkflowResult = {
 export type CompileWorkflowResult = CompileAgenticWorkflowResult;
 
 export type CompileWorkflowOptions = {
+  orgId?: string | null;
   /** WayFlow is the only execution provider. The field is accepted as
    *  `"wayflow"` so callers can record provenance; the dispatch path is unchanged. */
   executionProvider?: "wayflow";
@@ -28,9 +30,6 @@ export type CompileWorkflowOptions = {
 // LLM compilation helpers
 // ---------------------------------------------------------------------------
 
-// Module-level cache so repeated calls in a single process avoid re-reading disk
-let cachedAgenticSkillBody: string | null = null;
-
 async function loadSkillBodyById(skillId: string): Promise<string | null> {
   try {
     const client = createDeterministicSkillsClient({
@@ -39,15 +38,10 @@ async function loadSkillBodyById(skillId: string): Promise<string | null> {
     const skill = await client.installed.get(skillId);
     const body = skill?.body ?? skill?.content ?? null;
     return body && body.trim().length > 0 ? body : null;
-  } catch {
+  } catch (error) {
+    if (isSkillNotInstalled(error)) throw error;
     return null;
   }
-}
-
-async function loadAgenticSkillBody(): Promise<string | null> {
-  if (cachedAgenticSkillBody !== null) return cachedAgenticSkillBody;
-  cachedAgenticSkillBody = await loadSkillBodyById(COMPILER_AGENTIC_SKILL_ID);
-  return cachedAgenticSkillBody;
 }
 
 // ---------------------------------------------------------------------------
@@ -98,9 +92,11 @@ const VALID_AGENTIC_TYPES: readonly AgenticAgentType[] = [
 async function compileAgenticWorkflow(
   sourceNl: string,
   availableTools: string[],
-  _options: CompileWorkflowOptions,
+  options: CompileWorkflowOptions,
 ): Promise<CompileAgenticWorkflowResult> {
-  const skillBody = await loadAgenticSkillBody();
+  const skillBody = await withRunSkillOrganization(options.orgId, () =>
+    loadSkillBodyById(COMPILER_AGENTIC_SKILL_ID),
+  );
   const base = skillBody ?? MINIMAL_AGENTIC_FALLBACK_PROMPT;
 
   const systemPrompt = [

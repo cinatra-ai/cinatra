@@ -85,6 +85,7 @@ describe("installSkillPackageFromVerdaccio (unified store payload)", () => {
       expect.objectContaining({
         packageId: "verdaccio:@acme/skills",
         catalogSkillIdPrefix: "@acme/skills",
+        installationOrgId: "org-1",
         repositoryPath: storeDir,
         license: "MIT",
       }),

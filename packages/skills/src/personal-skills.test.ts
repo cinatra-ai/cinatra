@@ -113,6 +113,11 @@ vi.mock("@/lib/agents-store", () => ({
   getAssignedSkillIdsForAgent: getAssignedSkillIdsForAgentMock,
 }));
 
+vi.mock("./run-skill", async importOriginal => ({
+  ...await importOriginal<typeof import("./run-skill")>(),
+  runSkillEntry: async () => null,
+}));
+
 vi.mock("./skills-registry", () => ({
   listInstalledSkills: listInstalledSkillsMock,
   getInstalledSkillById: getInstalledSkillByIdMock,
@@ -192,6 +197,19 @@ describe("createOrUpdatePersonalSkillForAgent — prompt delta semantics", () =>
       },
     ]);
     listPersonalSkillsForCurrentUserAndAgentMock.mockResolvedValue([]);
+  });
+
+  it("resolves base skills for the run organization", async () => {
+    const { withRunSkillOrganization } = await import("./run-skill");
+    await withRunSkillOrganization("run-org", () => createOrUpdatePersonalSkillForAgent({
+      agentId: "agent-x",
+      promptEntries: [{ id: "p1", kind: "initial", prompt: "be concise", savedAt: new Date().toISOString() }],
+      skillName: "Test",
+    }));
+
+    expect(getAssignedSkillIdsForAgentMock).toHaveBeenCalledWith(
+      "agent-x", undefined, undefined, { runOrgId: "run-org" },
+    );
   });
 
   it("emits a system prompt that instructs delta-only output and forbids reproducing base content", async () => {

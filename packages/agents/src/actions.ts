@@ -1245,6 +1245,7 @@ export async function recompileAgentTemplate(
   // DO NOT catch here — let the error propagate to the calling form so the
   // user sees the message. redirect() is only reached on success.
   const result = await compileWorkflow(template.sourceNl, toolNames, {
+    orgId: getActiveOrganizationId(session),
     executionProvider: "wayflow",
   });
 

@@ -3,6 +3,7 @@
   "issue": "cinatra#1364",
   "updated": "2026-07-12",
   "sites": [
+    { "file": "packages/skills/src/run-skill.ts", "context": "Run-time lookup of installation entries and live installation scopes", "status": "pure-read" },
     { "file": "packages/skills/src/mcp/handlers.ts", "context": "skills_catalog_list handler", "status": "pure-read" },
     { "file": "packages/skills/src/mcp/handlers.ts", "context": "skills_packages_uninstall pre-uninstall skill-id enumeration", "status": "pure-read" },
     { "file": "packages/skills/src/mcp/handlers.ts", "context": "skills_installed_get / skills_installed_list / skills_installed_resolve_for_agent / skills_packages_list / skills_recommend_for_task handlers: every registry, assignment and recommendation read they make passes snapshot: true", "status": "pure-read" },

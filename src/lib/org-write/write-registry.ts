@@ -131,6 +131,16 @@ function dashboardsWriter(
 }
 
 export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
+  {
+    module: "packages/skills/src/run-skill.ts",
+    exportName: "installationQueries",
+    capability: "content.write",
+    orgIdExtractor: "change.orgId from the installation anchor, or all scopes on platform uninstall",
+    storageReferences: ["skill_installation_entries"],
+    cascadeOwnership: "app-furniture",
+    importBanned: true,
+    allowedImporters: ["src/lib/database.ts"],
+  },
   // — dashboards mutation service (17 writers; all pair with the artifact twin).
   //   R4 (wave 3, Stage A): the 12 writers whose callers are all in-repo are
   //   import-banned to their enumerated callers; the 3 extension-materializer
@@ -1764,6 +1774,7 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
  *  the exact reference set — values byte-identical to the prior array. */
 export const DECLARED_FKLESS_ORG_REFERENCES = [
   "dashboards.organization_id",
+  "skill_installation_entries.organization_id",
   "installed_extension.organization_id",
   "agent_templates.org_id",
   "projects.organization_id",
@@ -1854,6 +1865,12 @@ export const ORG_DELETE_TIME_RULING: Record<DeclaredOrgReference, DeleteRuling> 
     blockWhere: "is_default = false",
     blockerKey: "dashboards",
     note: "non-default dashboards block; the entity-anchored default Overview rows are furniture (deleted in-tx)",
+  },
+  "skill_installation_entries.organization_id": {
+    kind: "furniture",
+    table: "skill_installation_entries",
+    orgColumn: "organization_id",
+    note: "Delete the organization's skill entries with the organization.",
   },
   "installed_extension.organization_id": {
     kind: "block",

@@ -1,0 +1,7 @@
+{
+  "seq": "0158",
+  "file": "core/core__0158_skill-installation-entries.mjs",
+  "summary": "Store catalog rows for each skill package installation (cinatra#7281). Down drops the installation entries.",
+  "destructive": false,
+  "tables": ["skill_installation_entries"]
+}

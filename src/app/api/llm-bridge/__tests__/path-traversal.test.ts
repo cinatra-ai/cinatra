@@ -51,6 +51,8 @@ const {
 }));
 
 vi.mock("server-only", () => ({}));
+// No installation entry in this test: every skill is the shared one.
+vi.mock("@/lib/postgres-async", () => ({ runPostgresQueriesAsync: async () => [{ rows: [] }] }));
 
 vi.mock("@cinatra-ai/llm", () => ({
   runResolvedSkillAwareDeterministicLlmTask:

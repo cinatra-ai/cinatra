@@ -10,6 +10,7 @@
  *   - placeholder substitution in user templates
  */
 
+import { runSkillOrganization } from "@cinatra-ai/skills/run-skill";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 // Mock @cinatra-ai/llm so tests don't need a live LLM connection.
@@ -71,10 +72,14 @@ vi.mock("@cinatra-ai/llm", () => ({
 // transitively pulls in `@cinatra-ai/mcp-client-connector`; those
 // failed lookups are slow enough to break the "dispatches in PARALLEL" timing
 // assertion.
+const recordResolutionOrg = vi.fn();
 vi.mock("@cinatra-ai/skills", () => ({
   createDeterministicSkillsClient: () => ({
     installed: {
-      resolveForAgent: () => Promise.resolve({ skillIds: [] }),
+      resolveForAgent: async () => {
+        recordResolutionOrg(runSkillOrganization());
+        return { skillIds: [] };
+      },
     },
   }),
 }));
@@ -536,6 +541,27 @@ describe("reviewer-agent OAS shape contract", () => {
 // ---------------------------------------------------------------------------
 
 describe("agent_creation_review — dispatch contract", () => {
+  it("resolves reviewer skill IDs in the request actor's organization", async () => {
+    await handleAgentCreationReview({
+      actor: { actorType: "human", source: "ui", orgId: "review-org" } as never,
+      input: { oasJson: JSON.stringify(NON_TRIVIAL_OAS_WITH_HITL_GATE) },
+    }, "agent", { readInstalledAgentFlow: async () => null });
+    expect(new Set(recordResolutionOrg.mock.calls.map(([orgId]) => orgId))).toEqual(new Set(["review-org"]));
+  });
+
+  it("runs each reviewer in the actor's skill organization", async () => {
+    const seen: Array<string | null> = [];
+    mockLlmTask.mockImplementation(async () => {
+      seen.push(runSkillOrganization());
+      return { content: "[]" };
+    });
+    await handleAgentCreationReview({
+      actor: { actorType: "human", source: "ui", orgId: "review-org" } as never,
+      input: { oasJson: JSON.stringify(NON_TRIVIAL_OAS_WITH_HITL_GATE) },
+    }, "agent", { readInstalledAgentFlow: async () => null });
+    expect(new Set(seen)).toEqual(new Set(["review-org"]));
+  });
+
   it("DEFAULT: pin INACTIVE → each lane uses runDeterministicLlmTask with provider:openai + the default model the active openai connector declares (never base gpt-5)", async () => {
     // Default beforeEach: mockLlmTask returns "[]"; skill-aware mock unused.
     // Real @/lib/database: pin inactive + no stored openai_connection ⇒

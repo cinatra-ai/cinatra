@@ -21,6 +21,7 @@ import "server-only";
  *   - Per-agent failures are logged as warn but do not abort the loop.
  *   - Always resolves to void; never throws upward.
  */
+import { withRunSkillOrganization } from "@cinatra-ai/skills/run-skill";
 import { readSkillAutosaveConfig } from "@/lib/skill-autosave";
 import { resolveUserContextForUserId } from "@/lib/auth-session";
 import type { ActorContext } from "@/lib/authz";
@@ -140,7 +141,7 @@ export async function runSkillAutosaveOnRunCompletion(runId: string): Promise<vo
       );
       const actor = actorForCatalogRead(resolvedActor, run?.orgId ?? null);
 
-      const persisted = await createOrUpdateCustomSkillForAgent({
+      const persisted = await withRunSkillOrganization(run?.orgId, () => createOrUpdateCustomSkillForAgent({
         agentId,
         promptEntries,
         skillName,
@@ -148,7 +149,7 @@ export async function runSkillAutosaveOnRunCompletion(runId: string): Promise<vo
         updatePageSkill: true,
         userId: ownerUserId,
         actor,
-      });
+      }));
       console.log(
         `[skill-autosave] saved personal skill run=${runId} agent=${agentId} skillId=${persisted.id}`,
       );

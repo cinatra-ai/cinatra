@@ -1,3 +1,4 @@
+import { uploadEnabledIds } from "./run-skill";
 import { revalidatePath } from "next/cache";
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from "fs";
 import { mkdir, writeFile, rm } from "fs/promises";
@@ -1922,6 +1923,7 @@ export async function upsertRepositoryBackedSkillPackage(input: {
    * owner/repo road) does not pass it and is unchanged.
    */
   extensionRegistered?: boolean;
+  installationOrgId?: string | null;
 }) {
   const existingCatalog = await readSkillsCatalog();
 
@@ -1938,7 +1940,10 @@ export async function upsertRepositoryBackedSkillPackage(input: {
   const readmePath = path.join(repositoryPath, "README.md");
   const licensePath = path.join(repositoryPath, "LICENSE");
 
+  const previous = existingCatalog.skillPackages.find((p) => p.id === input.packageId);
   const packageRecord: PersistedSkillPackage = {
+    accessPolicy: previous?.accessPolicy,
+    installedByUserId: previous?.installedByUserId,
     id: input.packageId,
     packageId: input.packageId,
     name: input.name,
@@ -1964,22 +1969,7 @@ export async function upsertRepositoryBackedSkillPackage(input: {
     isCustom: true,
   };
 
-  // The per-skill Anthropic-upload flag is admin-set,
-  // DB-only, and NEVER from the repo/SKILL.md. A package reinstall replaces all
-  // of this package's skill rows with freshly scanned ones (which never carry
-  // the flag), so without this preservation a reinstall would silently clobber
-  // an admin's `allowAnthropicUpload=true` back to excluded. Carry only the
-  // strict primitive `true` forward (fail-closed otherwise).
-  const preservedAnthropicUploadSkillIds = new Set<string>();
-  for (const entry of existingCatalog.skills) {
-    if (
-      entry.packageId === input.packageId &&
-      (entry as { allowAnthropicUpload?: unknown }).allowAnthropicUpload === true &&
-      typeof entry.id === "string"
-    ) {
-      preservedAnthropicUploadSkillIds.add(entry.id);
-    }
-  }
+  const preservedAnthropicUploadSkillIds = uploadEnabledIds(existingCatalog.skills, input.packageId);
 
   // The catalog skill ID prefix defaults to packageId for backward-compat with
   // the GitHub backend (which
@@ -2004,8 +1994,11 @@ export async function upsertRepositoryBackedSkillPackage(input: {
     const description = attributes.description || `${name} skill from ${input.name}.`;
 
     const sourcePath = discoveredSkill.skillFilePath;
+    const id = `${catalogIdPrefix}:${discoveredSkill.slug}`;
+    const prior = existingCatalog.skills.find((s) => s.id === id && s.packageId === input.packageId);
     return {
-      id: `${catalogIdPrefix}:${discoveredSkill.slug}`,
+      id,
+      accessPolicy: prior?.accessPolicy,
       name,
       slug: discoveredSkill.slug,
       description,
@@ -2024,7 +2017,8 @@ export async function upsertRepositoryBackedSkillPackage(input: {
       ...(input.extensionRegistered === true
         ? {
             isCustom: false,
-            level: "workspace" as const,
+            level: prior?.level ?? "workspace",
+            scope: prior?.scope,
             source: buildSkillSourceForWrite({
               packageId: input.packageId,
               packageName: input.name,
@@ -2047,6 +2041,9 @@ export async function upsertRepositoryBackedSkillPackage(input: {
   });
 
   replaceSkillCatalogInDatabase({
+    installation: input.installationOrgId === undefined ? undefined : {
+      packageId: input.packageId, orgId: input.installationOrgId, skills: scannedSkills,
+    },
     skillPackages: sortCatalog([
       ...existingCatalog.skillPackages.filter((entry) => entry.id !== input.packageId),
       packageRecord,
@@ -2310,6 +2307,7 @@ export async function uninstallSkillPackage(packageId: string) {
     await deleteExtensionPermissions("skill_package", packageId);
 
     replaceSkillCatalogInDatabase({
+      installation: { packageId, remove: true },
       skillPackages: existingCatalog.skillPackages.filter((p) => p.id !== packageId),
       skills: existingCatalog.skills.filter((s) => s.packageId !== packageId),
     });

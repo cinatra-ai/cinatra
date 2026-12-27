@@ -63,6 +63,7 @@ const {
   ),
 }));
 
+vi.mock("@/lib/postgres-async", () => ({ runPostgresQueriesAsync: async () => [{ rows: [] }] }));
 vi.mock("server-only", () => ({}));
 
 vi.mock("@cinatra-ai/llm", () => ({

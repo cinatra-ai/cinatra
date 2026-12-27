@@ -28,6 +28,7 @@
 // then RESOLVING (what the OpenAI adapter does), and breaking the loop
 // silently.
 
+import { runSkillOrganization } from "@cinatra-ai/skills/run-skill";
 import { describe, expect, it, vi, beforeEach } from "vitest";
 
 import type { RunWindowMessage } from "@cinatra-ai/agents/run-window-conversation-store";
@@ -111,9 +112,15 @@ vi.mock("@/app/api/chat/chat-user-context", () => ({
 vi.mock("@/app/api/chat/extension-confirmation", () => ({
   buildExtensionImplementationConfirmationPolicy: () => CONFIRMATION_POLICY,
 }));
+const skillScopes: Array<string | null> = [];
 vi.mock("@cinatra-ai/skills/mcp-client", () => ({
   createDeterministicSkillsClient: () => ({
-    installed: { get: async () => ({ body: SYSTEM_BODY }) },
+    installed: {
+      get: async () => {
+        skillScopes.push(runSkillOrganization());
+        return { body: SYSTEM_BODY };
+      },
+    },
   }),
 }));
 vi.mock("@cinatra-ai/skills", () => ({
@@ -141,11 +148,14 @@ vi.mock("@cinatra-ai/llm", () => ({
   BoundDefaultProviderUnavailableError: class extends Error {},
   selectSkillDeliveryAdapter: vi.fn(() => ({
     provider: "openai",
-    deliver: vi.fn(async () => ({
-      tools: [{ type: "function", name: "shell" }],
-      systemContext: "",
-      exposure: [],
-    })),
+    deliver: vi.fn(async () => {
+      skillScopes.push(runSkillOrganization());
+      return {
+        tools: [{ type: "function", name: "shell" }],
+        systemContext: "",
+        exposure: [],
+      };
+    }),
   })),
   resolveChatExternalMcpTools: vi.fn(async () => []),
   buildLlmMcpServerToolForChat: vi.fn(async () => ({
@@ -446,6 +456,13 @@ describe("cinatra#2580 — the pre-existing failure paths still behave", () => {
 });
 
 describe("cinatra#2580 — the request envelope is unchanged", () => {
+  it("uses the session organization for delivery and the system skill", async () => {
+    stepScript = () => ({ text: "Hello" });
+    skillScopes.length = 0;
+    await runAssistantTurn(buildCinatraAssistantRuntimeConfig(), makeArgs(vi.fn(), { sessionOrgId: "session-org" }));
+    expect(skillScopes).toEqual(["session-org", "session-org"]);
+  });
+
   it("carries the same system assembly, tool array and flags as before the guard", async () => {
     stepScript = () => ({ text: "Hello" });
     const send = vi.fn();

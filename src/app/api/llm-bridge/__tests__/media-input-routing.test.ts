@@ -153,6 +153,7 @@ const {
 // vi.mock declarations
 // ---------------------------------------------------------------------------
 
+vi.mock("@/lib/postgres-async", () => ({ runPostgresQueriesAsync: async () => [{ rows: [] }] }));
 vi.mock("server-only", () => ({}));
 
 vi.mock("@cinatra-ai/llm", async () => ({
@@ -1622,7 +1623,14 @@ describe("/api/llm-bridge media-input branch: the skills a person set", () => {
   }
 
   it.each(ROADS)("$road: an assigned skill reaches the model, resolved for the run's own actor and scopes", async ({ url, call }) => {
+    const { runSkillOrganization } = await import("@cinatra-ai/skills/run-skill");
+    const seen: Array<string | null> = [];
+    skillReads.installed.mockImplementationOnce(async id => {
+      seen.push(runSkillOrganization());
+      return { id, body: `SKILL-TEXT(${id}@live)` };
+    });
     const res = await post(url, { system: "CALLER-SYSTEM", skill_source_path: SKILL_FIXTURE_PATH });
+    expect(seen).toEqual([RUN.orgId]);
     expect(res.status).toBe(200);
     const system = systemOf(call());
     expect(system).toContain(`SKILL-TEXT(${ASSIGNED}@live)`);

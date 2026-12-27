@@ -16,6 +16,7 @@
  */
 import { describe, it, expect, beforeEach, vi } from "vitest";
 
+vi.mock("@/lib/postgres-async", () => ({ runPostgresQueriesAsync: async () => [{ rows: [] }] }));
 vi.mock("../../../../../packages/llm/src/registry", () => ({}));
 vi.mock("../../../../../packages/llm/src/mcp-access", () => ({}));
 

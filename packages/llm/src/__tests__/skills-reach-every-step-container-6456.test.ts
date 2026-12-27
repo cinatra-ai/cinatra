@@ -49,6 +49,7 @@ vi.mock("@/lib/database", () => ({
 }));
 vi.mock("@cinatra-ai/metric-usage-api", () => ({ emitUsageEvent: vi.fn() }));
 vi.mock("@cinatra-ai/skills", () => ({ readSkillFileContent: (p: string) => fsp.readFile(p, "utf8") }));
+vi.mock("@cinatra-ai/skills/run-skill", () => ({ runSkillEntry: async () => null }));
 vi.mock("@cinatra-ai/skills/mcp-client", () => ({
   createDeterministicSkillsClient: () => ({ installed: { get: installedGetMock } }),
 }));

@@ -42,6 +42,7 @@ export type AnthropicSyncedSkillRef = {
    * revision (cinatra#6534).
    */
   revisionId?: string | null;
+  contentHash?: string | null;
 };
 
 /**
@@ -159,4 +160,18 @@ export function resetAnthropicSkillSyncMap(): void {
   delete (globalThis as unknown as Record<symbol, unknown>)[
     Symbol.for(ANTHROPIC_SYNC_MAP_REGISTERED_FLAG_KEY)
   ];
+}
+
+/** True when the uploaded version holds exactly the files of this installation's skill folder. */
+export async function uploadMatchesInstallation(sourcePath: string, ref: AnthropicSyncedSkillRef | null) {
+  if (!ref?.contentHash || ref.version === "latest") return false;
+  const { assertSkillFilePathInsideRoot } = await import("@cinatra-ai/skills");
+  assertSkillFilePathInsideRoot(sourcePath);
+  const { readSkillDirectoryAsBundleFiles } = await import("@/lib/skill-bundle-store");
+  const { computeSkillContentHash } = await import("./anthropic-skill-content-hash");
+  const files = await readSkillDirectoryAsBundleFiles(sourcePath);
+  const router = files.find(file => file.isRouter);
+  if (!router) return false;
+  const bundled = files.filter(file => file !== router).map(file => ({ relPath: file.path, bytes: file.bytes }));
+  return computeSkillContentHash(router.bytes, bundled) === ref.contentHash;
 }

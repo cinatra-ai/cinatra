@@ -7,6 +7,7 @@ import {
   getAssignedSkillIdsForAgent,
   readAgentsForSkillMatching,
 } from "@/lib/agents-store";
+import { overlayRunSkill, runSkillEntry, runSkillOrganization } from "./run-skill";
 import { resolveCanonicalAgentPackage } from "./agent-package-resolver";
 import { selectAttachableAgents } from "./attachable-agents";
 import type { CampaignStore } from "@/lib/types";
@@ -353,7 +354,9 @@ export async function createOrUpdateCustomSkillForAgent(input: {
     // Thread actor so the resolver's custom + workspace assignments resolve
     // under the actor's scope. Actor-less resolution is post-filtered below
     // so system-level skills are not exposed without authorization.
-    getAssignedSkillIdsForAgent(input.agentId, input.actor),
+    getAssignedSkillIdsForAgent(input.agentId, input.actor, undefined, {
+      runOrgId: runSkillOrganization(input.actor?.organizationId),
+    }),
     listInstalledSkills(),
     pageSkill
       ? Promise.resolve(pageSkill)
@@ -398,6 +401,10 @@ export async function createOrUpdateCustomSkillForAgent(input: {
       }
     });
   }
+  matchedSkills = await Promise.all(matchedSkills.map(async (skill) => {
+    const entry = await runSkillEntry(skill, input.actor?.organizationId);
+    return entry ? overlayRunSkill(skill, entry) : skill;
+  }));
   if (matchedSkills.length === 0) {
     throw new Error("No matched skills are assigned to this agent.");
   }

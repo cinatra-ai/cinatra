@@ -4677,7 +4677,9 @@ async function runAgentBuilderExecutionJobInner(
     // computed fallback the snapshot uses when no authoritative set exists.
     let assignedSkillIds: string[] = [];
     try {
-      assignedSkillIds = await getAssignedSkillIdsForAgent(template.packageName);
+      assignedSkillIds = await getAssignedSkillIdsForAgent(template.packageName, undefined, undefined, {
+        runOrgId: run.orgId ?? null,
+      });
     } catch (err) {
       console.warn(
         `[agent-builder] assigned-skill resolve failed for run ${runId}:`,

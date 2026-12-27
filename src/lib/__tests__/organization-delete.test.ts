@@ -235,6 +235,7 @@ describe("deleteOrganizationReferenceGuarded — the exclusive-fence statement s
     expect(texts.some((t) => t.includes('AS "teams"'))).toBe(true);
     // 5. Furniture: default dashboards + the two kernel tables + BA rows.
     expect(texts.some((t) => t.includes(`DELETE FROM "${SCHEMA}"."dashboards"`) && t.includes("is_default = true"))).toBe(true);
+    expect(texts.some((t) => t.includes(`DELETE FROM "${SCHEMA}"."skill_installation_entries"`))).toBe(true);
     expect(texts.some((t) => t.includes(`DELETE FROM "${SCHEMA}"."org_archive_lease"`))).toBe(true);
     expect(texts.some((t) => t.includes(`DELETE FROM "${SCHEMA}"."org_write_completion_ticket"`))).toBe(true);
     expect(texts.some((t) => t.includes('DELETE FROM public."invitation"'))).toBe(true);

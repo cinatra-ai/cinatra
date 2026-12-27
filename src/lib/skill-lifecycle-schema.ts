@@ -622,3 +622,14 @@ export function skillMatchRunContextDdl(schemaName: string): Array<{ text: strin
     },
   ];
 }
+
+export function skillInstallationSchemaQueries(schemaName: string) {
+  const installationSchema = schemaName.replaceAll('"', '""');
+  return [{ text: `CREATE TABLE IF NOT EXISTS "${installationSchema}"."skill_installation_entries" (
+  package_id text NOT NULL,
+  organization_id text,
+  skill_id text NOT NULL,
+  payload jsonb NOT NULL,
+  UNIQUE NULLS NOT DISTINCT (package_id, organization_id, skill_id)
+)` }];
+}

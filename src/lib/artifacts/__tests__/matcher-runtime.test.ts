@@ -88,6 +88,8 @@ vi.mock("@cinatra-ai/llm", () => ({
   resolveConfiguredLlmRuntime: resolveRuntimeMock,
   runResolvedDeterministicLlmTask: runLlmMock,
 }));
+const runEntry = vi.hoisted(() => vi.fn(async (): Promise<{ content: string } | null> => null));
+vi.mock("@cinatra-ai/skills/run-skill", () => ({ runSkillEntry: runEntry }));
 vi.mock("@cinatra-ai/skills", () => ({
   listInstalledSkills: listSkillsMock,
   parseFrontmatter: parseFrontmatterMock,
@@ -718,6 +720,17 @@ describe("runArtifactMatch", () => {
     batchedLlmMock(() => ({ matches: true, confidence: 0.95 }));
     assertSemanticTypeMock.mockResolvedValue({ ok: true });
   }
+
+  it("selects the matcher rubric in the job organization", async () => {
+    stageExtractedArtifact();
+    const packageName = "@v/pdf-matcher-skill";
+    resolveMatcherEdgeMock.mockResolvedValue({ skillId: EXTRACTED_SKILL_ID, packageName });
+    listSkillsMock.mockResolvedValue([{ id: EXTRACTED_SKILL_ID, packageName, packageSlug: "pdf", content: "shared" }]);
+    runEntry.mockResolvedValueOnce({ content: "job rubric" });
+    await runArtifactMatch(PAYLOAD, { actorContext: ACTOR });
+    expect(runEntry).toHaveBeenCalledWith(expect.objectContaining({ id: EXTRACTED_SKILL_ID }), PAYLOAD.orgId);
+    expect(runLlmMock.mock.calls[0][0].system).toContain("job rubric");
+  });
 
   it("declared matcher edge: a PROVIDER-owned skill is honoured (same-package ownership no longer required)", async () => {
     stageExtractedArtifact();

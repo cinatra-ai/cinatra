@@ -14,13 +14,14 @@ import * as path from "node:path";
 import { existsSync, promises as fsPromises } from "node:fs";
 import { createHash } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { readSkillFileContent, type SkillSource } from "@cinatra-ai/skills";
+import { parseFrontmatter, readSkillFileContent, type SkillSource } from "@cinatra-ai/skills";
 import {
   extractOneHopReferences,
   injectedSkillMembers,
   planInlineExpansion,
   resolveInlineSkillBudgetBytes,
   type InjectedSkillDrop,
+  type InjectedSkillMember,
   type InlineExpansionUnit,
   type ResolvedInjectedSkillSet,
 } from "@cinatra-ai/skills/injection";
@@ -302,16 +303,17 @@ async function resolveSkills(
   const skills: SkillSummary[] = [];
 
   for (const skillId of skillIds) {
+    // A catalog revision belongs to the shared row. Installation files have their own version.
+    const skill = await client.installed.get(skillId);
     // A mount reads the pinned revision of a chosen skill BEFORE the model is
     // called, so an unreadable pin fails the step here (cinatra#6534).
-    const pinned = options.pinnedRevisions
+    const pinned = options.pinnedRevisions && !skill?.installationEntry
       ? readPinnedSkillRevision(
           skillId,
           pinnedSkillRevisionFor(skillId),
           pinnedRevisionScope.getStore()?.readFiles,
         )
       : null;
-    const skill = await client.installed.get(skillId);
     if (skill) {
       // sourcePath is the SKILL.md file path from the skills package MCP primitive.
       // directoryPath is the containing folder — what the shell tool needs.
@@ -1092,13 +1094,13 @@ export async function readSkillContent(skillId: string): Promise<string | null> 
  */
 export async function resolveSkillInlineSource(
   skillId: string,
-): Promise<{ body: string | null; directoryPath: string | null }> {
+): Promise<{ body: string | null; directoryPath: string | null; installationEntry?: boolean }> {
   const client = await getSkillsClient();
   const skill = await client.installed.get(skillId);
   if (!skill) return { body: null, directoryPath: null };
   const body = skill.body ?? skill.content ?? null;
   const directoryPath = skill.sourcePath ? path.dirname(skill.sourcePath) : null;
-  return { body, directoryPath };
+  return { body, directoryPath, ...(skill.installationEntry ? { installationEntry: true } : {}) };
 }
 
 // ---------------------------------------------------------------------------
@@ -1294,13 +1296,23 @@ export async function deliverInjectedSkillsInline(input: {
   /** Reads a pinned revision's stored files; a pinned member cannot be delivered without it. */
   readSkillRevisionFiles?: SkillRevisionFilesReader;
 }): Promise<InlineSkillDeliveryResult> {
-  const members = injectedSkillMembers(input.set);
-  if (members.length === 0) {
-    return { systemContext: "", exposure: [], dropped: [] };
-  }
+  return expandInlineMembers(injectedSkillMembers(input.set), input.budgetBytes, undefined, input.readSkillRevisionFiles);
+}
 
-  const budgetBytes =
-    input.budgetBytes ?? resolveInlineSkillBudgetBytes(process.env);
+export function inlineInstallations(paths: ReadonlyMap<string, string>) {
+  const members = Array.from(paths.keys(), (skillId): InjectedSkillMember => ({
+    skillId, rank: "recommendation", deliveryMode: "catalog", revisionId: null,
+  }));
+  return expandInlineMembers(members, undefined, paths);
+}
+
+async function expandInlineMembers(
+  members: readonly InjectedSkillMember[],
+  budgetBytes = resolveInlineSkillBudgetBytes(process.env),
+  paths?: ReadonlyMap<string, string>,
+  readSkillRevisionFiles?: SkillRevisionFilesReader,
+): Promise<InlineSkillDeliveryResult> {
+  if (!members.length) return { systemContext: "", exposure: [], dropped: [] };
   const units: InlineExpansionUnit[] = [];
   for (const member of members) {
     if (member.deliveryMode === "inline") {
@@ -1313,10 +1325,18 @@ export async function deliverInjectedSkillsInline(input: {
       });
       continue;
     }
+    // Revision pins apply to shared skills.
+    const file = paths?.get(member.skillId);
+    const installed = file
+      ? {
+          body: parseFrontmatter(await readSkillFileContent(file)).body.trim(),
+          directoryPath: path.dirname(file),
+          installationEntry: true,
+        }
+      : await resolveSkillInlineSource(member.skillId);
     // A pinned chosen skill is delivered as its pinned revision's stored text
     // and files, active or not; an unreadable pin fails the step (cinatra#6534).
-    const pinned = readPinnedSkillRevision(member.skillId, member.revisionId, input.readSkillRevisionFiles);
-    const installed = await resolveSkillInlineSource(member.skillId);
+    const pinned = installed.installationEntry ? null : readPinnedSkillRevision(member.skillId, member.revisionId, readSkillRevisionFiles);
     const body = pinned?.body ?? installed.body;
     const referencesFrom = pinned ?? installed.directoryPath;
     const references: Array<{ path: string; content: string }> = [];

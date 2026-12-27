@@ -25,6 +25,7 @@
  * agent-stream, llm-bridge).
  */
 
+import { runSkillEntry } from "@cinatra-ai/skills/run-skill";
 import type {
   LlmProvider,
   LlmTool,
@@ -51,6 +52,7 @@ export type {
 };
 import {
   buildSkillTools,
+  inlineInstallations,
   pinnedRevisionState,
   pinnedSkillRevisionFor,
   readSkillContent,
@@ -74,6 +76,7 @@ import {
 } from "@/lib/llm-provider-surfaces";
 import {
   getAnthropicSkillSyncMap,
+  uploadMatchesInstallation,
   type AnthropicSyncedSkillRef,
 } from "./anthropic-skill-sync-map";
 import {
@@ -146,12 +149,8 @@ export class HostedShellSkillDelivery implements SkillDeliveryAdapter {
 // ---------------------------------------------------------------------------
 
 /**
- * Resolves each catalog skill id to its pre-synced Anthropic Custom Skill
- * reference, dedupes, caps at 8, and emits ONE `LlmContainerSkillsTool`. Any
- * unsynced id fails loud (`AnthropicSkillNotSyncedError`) — never a
- * function-tool fallback. The system context names the available skills
- * WITHOUT mentioning `read_skill` (which does not exist on this path and is
- * forbidden).
+ * Use a versioned upload when its bundle matches the installation.
+ * Otherwise send the installation's instructions in the prompt.
  */
 export class AnthropicContainerSkillDelivery implements SkillDeliveryAdapter {
   readonly provider = "anthropic" as const;
@@ -183,13 +182,22 @@ export class AnthropicContainerSkillDelivery implements SkillDeliveryAdapter {
       if (!firstSeenIndex.has(id)) firstSeenIndex.set(id, i);
     });
 
+    const installations = new Set<string>();
+    const inline = new Map<string, string>();
     const syncMap = getAnthropicSkillSyncMap();
     const refs: AnthropicSyncedSkillRef[] = [];
     const unsynced: string[] = [];
 
     for (const catalogSkillId of input.skillIds) {
+      const entry = await runSkillEntry({ id: catalogSkillId });
+      if (entry) {
+        if (!entry.sourcePath) throw new Error(`The installation of ${entry.name} has no skill file.`);
+        installations.add(catalogSkillId);
+      }
       const ref = await syncMap.resolve(catalogSkillId);
-      if (ref) {
+      if (entry?.sourcePath && !(await uploadMatchesInstallation(entry.sourcePath, ref))) {
+        inline.set(catalogSkillId, entry.sourcePath);
+      } else if (ref) {
         refs.push(ref);
       } else {
         unsynced.push(catalogSkillId);
@@ -209,6 +217,7 @@ export class AnthropicContainerSkillDelivery implements SkillDeliveryAdapter {
     // revision, or one that records no revision, fails the step, never falling
     // back to whatever bytes were uploaded last.
     for (const ref of refs) {
+      if (installations.has(ref.catalogSkillId)) continue;
       const pin = pinnedSkillRevisionFor(ref.catalogSkillId);
       if (pin === null || pinnedRevisionState(ref.catalogSkillId, pin) === "none") continue;
       if (!uploadMatchesPinnedRevision(ref.catalogSkillId, pin, ref.revisionId)) {
@@ -295,17 +304,17 @@ export class AnthropicContainerSkillDelivery implements SkillDeliveryAdapter {
     // actually in `container.skills`. Deliberately does NOT say "use the
     // read_skill tool" (false here; read_skill is forbidden on this path).
     const selectedIds = new Set(selected.map((r) => r.catalogSkillId));
-    const summaries = (await resolveSkillSummaries(input.skillIds)).filter((s) =>
+    const summaries = (await resolveSkillSummaries(input.skillIds.filter(id => !inline.has(id)))).filter((s) =>
       selectedIds.has(s.id),
     );
     const lines = summaries.length > 0
       ? summaries.map((s) => `- ${s.id}: ${s.description || s.name}`)
       : selected.map((r) => `- ${r.catalogSkillId}`);
-    const systemContext = [
+    const systemContext = selected.length ? [
       "The following skills are loaded into your code-execution container " +
         "and applied automatically — follow their instructions:",
       ...lines,
-    ].join("\n");
+    ].join("\n") : "";
 
     // Exposure = the SELECTED (post-truncation) skills only; a rank-and-truncate
     // drop was never delivered. Container skills apply automatically → invocation
@@ -316,13 +325,15 @@ export class AnthropicContainerSkillDelivery implements SkillDeliveryAdapter {
       invocationAttributable: false,
     }));
 
-    return { tools: [containerTool], systemContext, droppedSkillIds, selectionReason, exposure };
+    const expanded = inline.size ? await inlineInstallations(inline) : null;
+    if (expanded) exposure.push(...expanded.exposure);
+    return {
+      tools: selected.length ? [containerTool] : [],
+      systemContext: [systemContext, expanded?.systemContext].filter(Boolean).join("\n\n"),
+      droppedSkillIds, selectionReason, exposure,
+    };
   }
 }
-
-// ---------------------------------------------------------------------------
-// Factory
-// ---------------------------------------------------------------------------
 
 const anthropicDelivery = new AnthropicContainerSkillDelivery();
 

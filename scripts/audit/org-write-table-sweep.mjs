@@ -52,6 +52,7 @@ const ORG_AXIS_TABLES = [
   "object_change_event",
   "graphiti_projection_outbox",
   "agent_runs",
+  "skill_installation_entries",
   "org_archive_lease",
   "org_write_completion_ticket",
   // cinatra#1939 wave 3 edge-family sweep: org-axis tables the per-family
@@ -80,6 +81,7 @@ const COVERED_PREFIXES = [
   "src/lib/objects-store.ts",
   "src/lib/dashboards/dashboard-artifact-twin-writer.ts",
   "src/lib/organization-delete.ts",
+  "packages/skills/src/run-skill.ts",
   // cinatra#1939 wave 3 Stage D: registered (runResourceProjectMove /
   // runAgentRunMoveWithOutputs rows) + converted onto the kernel's guarded
   // fixed-batch — baseline entry removed (the ratchet shrinks).

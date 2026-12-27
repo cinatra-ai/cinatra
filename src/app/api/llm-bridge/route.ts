@@ -1,6 +1,7 @@
 import type { VerifiedExecutedRunSource } from "@cinatra-ai/sdk-extensions";
 import { openModelStepAnswer } from "@cinatra-ai/a2a";
 import { filedAnswerOutputs, rememberFiledAnswer, verifyRunExecutedSource, readCurrentRunStepToolPolicy, readTrustedOptionalStepToolLimit } from "@cinatra-ai/agents/store";
+import { SkillNotInstalledError, installedSkillAtPath, runSkillEntry, isSkillNotInstalled, withRunSkillOrganization } from "@cinatra-ai/skills/run-skill";
 import type { StepToolReading } from "@cinatra-ai/agents/store";
 import { keepRunModel, readRunModel } from "@cinatra-ai/agents/run-model-store";
 import "server-only";
@@ -513,6 +514,31 @@ function bridgeSkillIdentity(
   return { packageName, skillId: edge?.skillId ?? `${packageName}:${skillSlug}` };
 }
 
+async function bridgeInstallation(
+  candidate: string,
+  edge: Parameters<typeof bridgeSkillIdentity>[0],
+  explicit: boolean,
+) {
+  let resolved = path.resolve(candidate);
+  try { resolved = realpathSync(resolved); } catch { /* Missing files are checked before mounting. */ }
+  const matched = explicit ? await resolveBridgeCatalogSkillAtPath(resolved) : null;
+  const catalogSkillId = matched?.catalogSkillId ??
+    (explicit && resolved.includes(path.sep + "skill" + path.sep) ? await installedSkillAtPath(resolved) : null);
+  const id = catalogSkillId ?? bridgeSkillIdentity(edge, resolved).skillId;
+  const lookup = explicit ? catalogSkillId : edge || existsSync(resolved);
+  const entry = lookup ? await runSkillEntry({ id, packageId: matched?.packageId }) : null;
+  if (entry) {
+    const { assertSkillFilePathInsideRoot } = await import("@cinatra-ai/skills/store");
+    if (!entry.sourcePath) throw new SkillNotInstalledError(entry.name);
+    assertSkillFilePathInsideRoot(entry.sourcePath);
+  }
+  return {
+    entry,
+    catalogSkillId: catalogSkillId ?? null,
+    deliverable: (matched?.deliverable ?? true) && (!entry || isBridgeSkillRuntimeDeliverable(id)),
+  };
+}
+
 function isInsideBridgeSkillRoots(resolvedPath: string): boolean {
   const roots = [process.cwd(), resolveAgentRuntimeMountDir()];
   return roots.some((root) => {
@@ -552,7 +578,8 @@ function isBridgeSkillRuntimeDeliverable(skillId: string): boolean {
  */
 async function resolveBridgeCatalogSkillAtPath(
   resolvedPath: string,
-): Promise<{ deliverable: boolean; catalogSkillId: string | null }> {
+): Promise<{ deliverable: boolean; catalogSkillId: string | null; packageId?: string }> {
+  let packageId: string | undefined;
   let skillId: string | null = null;
   try {
     const catalog = await readSkillsCatalog();
@@ -562,7 +589,7 @@ async function resolveBridgeCatalogSkillAtPath(
     // the path is the authority: a non-null draft/archived state (custom of any
     // tier) is withheld; a NULL state (derived/extension) delivers. Classifying
     // "is it custom?" is unnecessary — the state column already encodes it.
-    for (const s of catalog.skills as Array<{ id: string; sourcePath?: string }>) {
+    for (const s of catalog.skills) {
       if (typeof s.sourcePath !== "string" || s.sourcePath.length === 0) continue;
       let sp: string;
       try {
@@ -572,6 +599,7 @@ async function resolveBridgeCatalogSkillAtPath(
       }
       if (sp === resolvedPath) {
         skillId = s.id;
+        packageId = s.packageId;
         break;
       }
     }
@@ -583,7 +611,7 @@ async function resolveBridgeCatalogSkillAtPath(
   if (!skillId) return { deliverable: true, catalogSkillId: null };
   // Otherwise gate on the owning skill's lifecycle_state (NULL/derived and
   // active/deprecated deliver; draft/archived/unknown are withheld, fail-closed).
-  return { deliverable: isBridgeSkillRuntimeDeliverable(skillId), catalogSkillId: skillId };
+  return { deliverable: isBridgeSkillRuntimeDeliverable(skillId), catalogSkillId: skillId, packageId };
 }
 
 /**
@@ -669,6 +697,9 @@ async function resolveBridgeSkillContent(
     declaredEdgeSkillId: edge?.skillId ?? null,
   };
   if (!candidateSkillPath) return undelivered;
+  const matched = await bridgeInstallation(candidateSkillPath, edge, !!body.skill_source_path);
+  if (!matched.deliverable) return undelivered;
+  candidateSkillPath = matched.entry?.sourcePath ?? candidateSkillPath;
 
   // Path-traversal guard: must resolve under an allowed skill root (the dev
   // tree OR the agent runtime mount) AND end with SKILL.md.
@@ -680,24 +711,15 @@ async function resolveBridgeSkillContent(
   }
   if (
     !candidateSkillPath.endsWith("SKILL.md") ||
-    !isInsideBridgeSkillRoots(resolvedPath) ||
+    (!matched.entry && !isInsideBridgeSkillRoots(resolvedPath)) ||
     !existsSync(resolvedPath)
   ) {
     return undelivered;
   }
 
-  // A3 (cinatra#1363): an EXPLICIT skill_source_path can resolve to a custom/
-  // personal skill's SKILL.md — withhold it when its lifecycle_state is not
-  // runtime-deliverable (archived/draft/unknown). Auto-discovered paths resolve
-  // only the extension/agent mount (derived) and skip the catalog lookup.
-  let catalogSkillId: string | null = null;
-  if (body.skill_source_path) {
-    const matched = await resolveBridgeCatalogSkillAtPath(resolvedPath);
-    if (!matched.deliverable) return undelivered;
-    catalogSkillId = matched.catalogSkillId;
-  }
+  const { catalogSkillId } = matched;
   const skillIds = ownSkillIds(catalogSkillId, bridgeSkillIdentity(edge, resolvedPath).skillId);
-  const chosen = await readChosenOwnSkill(run, skillIds);
+  const chosen = matched.entry ? null : await readChosenOwnSkill(run, skillIds);
 
   // Read the router + its ONE-HOP references. cinatra#2091 S4: the media branch
   // is the ONE place a skill reaches an INLINE-mechanism provider (Gemini) as
@@ -1325,6 +1347,9 @@ export async function POST(req: Request): Promise<Response> {
   const releases: Array<() => Promise<void>> = [];
   try {
     return await handleBridge(req, (release) => { releases.push(release); });
+  } catch (error) {
+    if (isSkillNotInstalled(error)) return NextResponse.json({ code: error.code, error: error.message }, { status: 422 });
+    throw error;
   } finally {
     for (const release of releases) await release();
   }
@@ -1676,6 +1701,7 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
   // When any gate fails, body.media is silently ignored — the legacy text
   // dispatch handles the request via body.user.
   // ---------------------------------------------------------------------------
+  const forRunSkills = <T>(work: () => T) => withRunSkillOrganization(runFromToken?.orgId, work);
   const wantsMediaInput =
     dispatch.kind === "dispatch" &&
     body.cinatra_llm?.capabilityRequired === "media_input" &&
@@ -1721,21 +1747,21 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
     // SKILL.md content reaches the provider via `system`. SKILL goes first
     // (it carries the agent's instructions); any caller-supplied body.system
     // is appended for supplementary context.
-    const ownSkill = await resolveBridgeSkillContent(body, runFromToken);
+    const ownSkill = await forRunSkills(() => resolveBridgeSkillContent(body, runFromToken));
     // cinatra#6800: the skills chosen at run start or assigned by a person, by
     // the text road's own resolution. A media call runs no tool loop and
     // `generateFromMediaFile` takes text only, so they arrive as instruction
     // text: the delivery the text road uses for an inline provider, within the
     // one per-request budget the agent's own skill has already drawn on.
-    const injectedSkills = await resolveBridgeInjectedSkills({
+    const injectedSkills = await forRunSkills(() => resolveBridgeInjectedSkills({
       agentId: body.agent_id,
       run: runFromToken,
       declaredEdgeSkillId: ownSkill.declaredEdgeSkillId,
       alreadyDeliveredSkillIds: new Set(ownSkill.skillIds),
-    });
+    }));
     const injected = isEmptyInjectedSkillSet(injectedSkills)
       ? null
-      : await deliverInjectedSkillsInline({
+      : await forRunSkills(() => deliverInjectedSkillsInline({
           set: injectedSkills,
           readSkillRevisionFiles: readRevisionBundleFromDatabase,
           budgetBytes: Math.max(
@@ -1743,7 +1769,7 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
             resolveInlineSkillBudgetBytes(process.env) -
               Buffer.byteLength(ownSkill.content, "utf8"),
           ),
-        });
+        }));
     const recordMediaSkillUse = () =>
       recordBridgeSkillUse({
         run: runFromToken,
@@ -2073,6 +2099,8 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
   }
 
   if (candidateSkillPath) {
+    const matched = await forRunSkills(() => bridgeInstallation(candidateSkillPath, declaredSkillEdge, !!body.skill_source_path));
+    candidateSkillPath = matched.entry?.sourcePath ?? candidateSkillPath;
     // Path traversal containment against the allowed skill roots (dev tree OR
     // the agent runtime mount — cinatra#793).
     // realpathSync resolves symlinks so a symlink inside a root pointing
@@ -2085,17 +2113,10 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
     } catch {
       resolvedPath = path.resolve(candidateSkillPath);
     }
-    // A3 (cinatra#1363): gate an EXPLICIT skill_source_path pointing at a
-    // custom/personal skill's SKILL.md — an archived/draft skill's bytes are
-    // never shell-injected. Auto-discovered mount paths are derived; the `||`
-    // short-circuits so the common path adds no catalog read.
-    const matched = body.skill_source_path
-      ? await resolveBridgeCatalogSkillAtPath(resolvedPath)
-      : { deliverable: true, catalogSkillId: null };
     if (
       matched.deliverable &&
       candidateSkillPath.endsWith("SKILL.md") &&
-      isInsideBridgeSkillRoots(resolvedPath) &&
+      (matched.entry || isInsideBridgeSkillRoots(resolvedPath)) &&
       existsSync(resolvedPath)
     ) {
       const skillDirPath = path.dirname(resolvedPath);
@@ -2126,25 +2147,27 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
         const { packageName, skillId } = bridgeSkillIdentity(declaredSkillEdge, resolvedPath);
         let mountedSourcePath = resolvedPath;
         let mountedDirectoryPath = skillDirPath;
-        try {
-          const registered = await registerExtensionSkill({
-            skillId,
-            packageName,
-            skillMdPath: resolvedPath,
-          });
-          mountedSourcePath = registered.sourcePath;
-          mountedDirectoryPath = path.dirname(registered.sourcePath);
-        } catch (err) {
-          console.warn(
-            `[bridge] registerExtensionSkill failed for ${skillId}; falling back to direct extension path:`,
-            (err as Error).message,
-          );
+        if (!matched.entry) {
+          try {
+            const registered = await registerExtensionSkill({
+              skillId,
+              packageName,
+              skillMdPath: resolvedPath,
+            });
+            mountedSourcePath = registered.sourcePath;
+            mountedDirectoryPath = path.dirname(registered.sourcePath);
+          } catch (err) {
+            console.warn(
+              `[bridge] registerExtensionSkill failed for ${skillId}; falling back to direct extension path:`,
+              (err as Error).message,
+            );
+          }
         }
         const mountedSkillIds = ownSkillIds(matched.catalogSkillId, skillId);
         for (const id of mountedSkillIds) bridgeMountedSkillIds.add(id);
         let chosen: PinnedSkillRevision | null;
         try {
-          chosen = await readChosenOwnSkill(runFromToken, mountedSkillIds);
+          chosen = matched.entry ? null : await readChosenOwnSkill(runFromToken, mountedSkillIds);
         } catch (err) {
           // The step stops and says why, as an unreadable injected skill does below.
           const detail = err instanceof Error ? err.message : "Internal server error";
@@ -2249,12 +2272,12 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
     // dispatcher-signed binding), so the personal delta and the scope-aware
     // assignment actor derive SOLELY from that vetted handle and an intent that
     // claims any other run is refused outright.
-    const injectedSkills = await resolveBridgeInjectedSkills({
+    const injectedSkills = await forRunSkills(() => resolveBridgeInjectedSkills({
       agentId: body.agent_id,
       run: runForPorts,
       declaredEdgeSkillId: declaredSkillEdge?.skillId ?? null,
       alreadyDeliveredSkillIds: bridgeMountedSkillIds,
-    });
+    }));
     // Structured drops (cap truncation + inline-budget overflow) land here and
     // are written to the exposure/efficacy ledger below.
     let injectionDrops: readonly InjectedSkillDrop[] = [];
@@ -2667,7 +2690,7 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
               read: (provider: LlmProvider) => readRunModel(runFromToken!.id, provider),
               keep: (provider: LlmProvider, currentDefault: string) => modelOfRun(provider, async () => currentDefault),
             };
-      result = await runResolvedSkillAwareDeterministicLlmTask({
+      result = await forRunSkills(() => runResolvedSkillAwareDeterministicLlmTask({
         runtime: resolvedRuntime,
         model: body.model_id,
         runModel: textRunModel,
@@ -2748,7 +2771,7 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
             }
           : {}),
         ...dispatchOverrides,
-      });
+      }));
     } catch (err) {
       // Preferred-provider unavailability surfaces as a 503 when a
       // capability gate is set; the helper has already returned an error
@@ -2846,6 +2869,7 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
     await recordFiledAnswer(verifiedExecutedSource, policyRead.filed, response);
     return response;
   } catch (err) {
+    if (isSkillNotInstalled(err)) throw err;
     const message = err instanceof Error ? err.message : "Internal server error";
     const stack = err instanceof Error ? err.stack : undefined;
     console.error("[llm-bridge] LLM task failed:", message, stack);

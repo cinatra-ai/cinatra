@@ -39,6 +39,7 @@ import "server-only";
 // Auth: bridge shared-secret OR requireAuthSession + run-ownership guard.
 // ---------------------------------------------------------------------------
 
+import { withRunSkillOrganization } from "@cinatra-ai/skills/run-skill";
 import { z } from "zod";
 import { isPlatformAdmin, requireAuthSession } from "@/lib/auth-session";
 import { isAuthorizedBridgeRequest } from "@/lib/wayflow-bridge-auth";
@@ -288,10 +289,12 @@ export async function POST(request: Request): Promise<Response> {
     if (parsed.skillIds && parsed.skillIds.length > 0) {
       skillIds = parsed.skillIds;
     } else {
-      const resolved = await callSkills<{ skillIds?: string[] }>(
-        "skills_installed_resolve_for_agent",
-        { agentId: parsed.parentPackageName },
-        actorUserId,
+      const resolved = await withRunSkillOrganization(run.orgId, () =>
+        callSkills<{ skillIds?: string[] }>(
+          "skills_installed_resolve_for_agent",
+          { agentId: parsed.parentPackageName },
+          actorUserId,
+        ),
       );
       skillIds = resolved.skillIds ?? [];
     }
@@ -356,7 +359,7 @@ export async function POST(request: Request): Promise<Response> {
       orgId: run.orgId,
     });
     const response = await withActorContext(alsActorContext, () =>
-      runSkillAwareDeterministicLlmTask({
+      withRunSkillOrganization(run.orgId, () => runSkillAwareDeterministicLlmTask({
         provider,
         system,
         user,
@@ -366,7 +369,7 @@ export async function POST(request: Request): Promise<Response> {
         logLabel: "auditor.run-skills",
         declaredToolboxIds: [],
         stepToolPolicy: AUDITOR_SKILL_TOOL_CEILING,
-      }),
+      })),
     );
 
     if (response.text) {

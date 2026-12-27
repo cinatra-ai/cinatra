@@ -18,6 +18,11 @@
  */
 import { describe, it, expect, beforeEach, vi } from "vitest";
 
+const query = vi.hoisted(() => vi.fn(async ({ queries }: { queries: { values: unknown[] }[] }) => {
+  const ids = queries[0].values[2] as string[];
+  return [{ rows: ids.map((_, i) => ({ idx: i + 1, own_live: true, own: null })) }];
+}));
+vi.mock("@/lib/postgres-async", () => ({ runPostgresQueriesAsync: query }));
 vi.mock("server-only", () => ({}));
 
 // The @cinatra-ai/skills barrel transitively imports personal-skills.ts →
@@ -227,6 +232,35 @@ beforeEach(() => {
   lifecycleReadOk = true;
   catalogReadError = null;
   matchRows = [];
+});
+
+it("filters automatic tiers only for runs and retains overlapping assignments", async () => {
+  const { readSystemGlobalSkillIdsForAgent, readCustomSkillAssignmentsForAgent } = await import("@/lib/database");
+  const self = `${AGENT_PKG}:self`;
+  const system = `${OTHER_PKG}:system`;
+  const global = `${OTHER_PKG}:global`;
+  const custom = `${OTHER_PKG}:custom`;
+  catalogSkills.push(
+    { ...skillRow(self, AGENT_PKG, "self"), level: "agent", agentId: AGENT_PKG },
+    { ...skillRow(system, OTHER_PKG, "system"), level: "system" },
+    skillRow(custom, OTHER_PKG, "custom"),
+  );
+  assignmentRows = [{ skillId: ASSIGNED }];
+  matchRows = [AUTO_ONLY, ASSIGNED, custom].map(skillId => ({ skillId, matched: true, status: "ok" }));
+  for (let i = 0; i < 3; i++) {
+    vi.mocked(readSystemGlobalSkillIdsForAgent).mockReturnValueOnce([global]);
+    vi.mocked(readCustomSkillAssignmentsForAgent).mockReturnValueOnce([{
+      skillId: custom, ownerType: "organization", ownerId: ACTOR.organizationId,
+      agentId: AGENT_PKG, createdBy: "admin",
+    }]);
+  }
+  expect(await getAssignedSkillIdsForAgent(AGENT_PKG, ACTOR)).toEqual([self, ASSIGNED, AUTO_ONLY, custom, system, global]);
+  expect(query).not.toHaveBeenCalled();
+  const scope = { durableOrgId: ACTOR.organizationId };
+  expect(await getAssignedSkillIdsForAgent(AGENT_PKG, ACTOR, scope)).toEqual([ASSIGNED, custom]);
+  expect(query).toHaveBeenCalledTimes(1);
+  expect(await getAssignedSkillIdsForAgent(AGENT_PKG, ACTOR, undefined, { runOrgId: "other" })).toEqual([ASSIGNED, custom]);
+  expect(query.mock.calls[1][0].queries[0].values[3]).toBe("other");
 });
 
 describe("union placement — after the agent's own skills, before automatic matches", () => {

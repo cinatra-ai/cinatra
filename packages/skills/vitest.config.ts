@@ -34,6 +34,7 @@ export default defineConfig({
     // win; tsconfigPaths only catches the subpaths that lack an explicit alias.
     tsconfigPaths: true,
     alias: [
+      { find: "@cinatra-ai/skills/run-skill", replacement: path.join(root, "packages/skills/src/run-skill.ts") },
       { find: "server-only", replacement: serverOnlyStub },
       ...(stubLlmOrchestration
         ? [

@@ -34,13 +34,13 @@ const storeRoot = path.join(tmpRoot, "skill-store");
 mkdirSync(dataRoot, { recursive: true });
 mkdirSync(storeRoot, { recursive: true });
 
-const written: { skillPackages: unknown[]; skills: unknown[] }[] = [];
+const written: { skillPackages: unknown[]; skills: unknown[]; installation?: unknown }[] = [];
 vi.mock("@/lib/database", () => ({
   readConnectorConfigFromDatabase: vi.fn(() => ({ dataPath: dataRoot, storePath: storeRoot })),
   writeConnectorConfigToDatabase: vi.fn(),
   readSkillCatalogFromDatabase: vi.fn(() => ({ skillPackages: [], skills: [] })),
   replaceSkillCatalogInDatabase: vi.fn((input: { skillPackages: unknown[]; skills: unknown[] }) => {
-    written.push({ skillPackages: input.skillPackages, skills: input.skills });
+    written.push(input);
   }),
   getPostgresConnectionString: vi.fn(() => ""),
   ensurePostgresSchema: vi.fn(async () => undefined),
@@ -110,7 +110,7 @@ describe("a skill EXTENSION's catalog rows are assignable", () => {
     expect(isGloballyVisibleCatalogRow(row!)).toBe(true);
   });
 
-  it("records the extension provenance the rebuild preserves the row by", async () => {
+  it.each(["org-1", null])("writes full extension rows in the catalog transaction for scope %s", async orgId => {
     const dir = makePackageDir("upload-walk-two");
     await upsertRepositoryBackedSkillPackage({
       packageId: "verdaccio:@acme/two-skill",
@@ -119,10 +119,13 @@ describe("a skill EXTENSION's catalog rows are assignable", () => {
       slug: "acme-two-skill",
       description: "d",
       repositoryUrl: "verdaccio:@acme/two-skill@1.0.0",
+      installationOrgId: orgId,
       repositoryPath: dir,
       extensionRegistered: true,
     });
 
+    const write = written[written.length - 1];
+    expect(write.installation).toEqual({ packageId: "verdaccio:@acme/two-skill", orgId, skills: write.skills });
     const row = persistedSkillRow("@acme/two-skill:upload-walk-two");
     expect(row?.isCustom).toBe(false);
     expect(row?.level).toBe("workspace");
@@ -141,6 +144,7 @@ describe("a skill EXTENSION's catalog rows are assignable", () => {
       repositoryPath: dir,
     });
 
+    expect(written[written.length - 1].installation).toBeUndefined();
     const row = persistedSkillRow("github:owner/repo:upload-walk-three");
     expect(row?.isCustom).toBe(true);
     expect(row?.level).toBe("organization");

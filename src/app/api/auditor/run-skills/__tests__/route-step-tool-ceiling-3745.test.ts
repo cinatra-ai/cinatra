@@ -14,6 +14,7 @@
  * Drives the real route; the run store, the auth checks, the skill-set
  * resolver and the model call are test doubles.
  */
+import { runSkillOrganization } from "@cinatra-ai/skills/run-skill";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const h = vi.hoisted(() => ({
@@ -44,7 +45,7 @@ vi.mock("@cinatra-ai/agents/auditor-apply", async () => {
 });
 vi.mock("@cinatra-ai/llm", () => ({
   runSkillAwareDeterministicLlmTask: vi.fn(async (input: Record<string, unknown>) => {
-    h.llmCalls.push(input);
+    h.llmCalls.push({ ...input, skillOrg: runSkillOrganization() });
     return {
       text: JSON.stringify({ suggestions: [], preview: { name: "", description: "", content: "" } }),
     };
@@ -106,6 +107,7 @@ describe("the auditor's run-bound model call gets a fixed skill-only tool ceilin
       const res = await POST(runPhaseRequest());
       expect(res.status).toBe(200);
       expect(h.llmCalls).toHaveLength(1);
+      expect(h.llmCalls[0].skillOrg).toBe("org-1");
       expect(h.llmCalls[0].stepToolPolicy).toEqual({
         kind: "declared",
         tools: [],
