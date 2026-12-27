@@ -1713,6 +1713,27 @@ export function requireGivenAnswer(schema: unknown, values: unknown, xRenderer?:
   return { ...given, userResponse: wrapUserResponseWithAttachments("{}", envelope?.attachments).userResponse };
 }
 
+/** Use Continue's answer only for a single plain text field. */
+export function askedTextPayload(
+  reviewTaskId: string, xRenderer: unknown, schema: unknown, value: Record<string, unknown>,
+): Record<string, unknown> | null {
+  if (isSetupGateTaskId(reviewTaskId) || namesItsComponent(schema, xRenderer)) return null;
+  const gate = readSchemaFieldGate(schema);
+  if (gate.kind !== "fields" || gate.fields.length !== 1) return null;
+  const name = gate.fields[0]!;
+  const { properties } = gate.renderSchema;
+  if (name === "userResponse" || isFactProperty(properties, name) || !isPlainSchemaObject(properties)) return null;
+  const field = ownValue(properties, name);
+  if (!isPlainSchemaObject(field) || field.type !== "string" || "enum" in field || "oneOf" in field) return null;
+  const text = ownValue(value, name);
+  if (Object.keys(value).length !== 1 || typeof text !== "string") return null;
+  try { JSON.parse(text); return null; } catch { /* Plain text. */ }
+  const payload = carryGateAnswer({ reviewTaskId, schema, payload: value });
+  if (!isPlainSchemaObject(payload) || typeof payload.userResponse !== "string") return null;
+  try { requireGivenAnswer(schema, payload, xRenderer); } catch { return null; }
+  return payload;
+}
+
 // ---------------------------------------------------------------------------
 // The values the WayFlow continue road records (cinatra#4244)
 // ---------------------------------------------------------------------------
