@@ -25,6 +25,10 @@ function broken(path) {
   return new TarballError("invalid-archive", "The gzip tar archive is damaged or incomplete.", path);
 }
 
+function extendedHeader(path) {
+  return new TarballError("extended-header", "The archive holds an extended header or a long name block, which is not read. A packer writes one for a file name that is too long or not in ASCII: give the file a shorter name in ASCII and pack again.", path);
+}
+
 function noFiles() {
   return new TarballError("no-files", "The archive contains no files.");
 }
@@ -65,6 +69,7 @@ async function scan(input, collect) {
   let closing = false;
   let eof = false;
   let current;
+  let pending = false;
   let block;
 
   // A metadata block over the parser's own limit comes as an ignored entry.
@@ -75,14 +80,14 @@ async function scan(input, collect) {
   parser.on("nullBlock", () => { closing = true; });
   parser.on("eof", () => { eof = true; });
   // An extended header or a long name block would replace what the next header
-  // block says. None is read: the parser reports each one before it applies it.
-  parser.on("meta", () => {
-    throw new TarballError("extended-header", "Extended headers and long name blocks are not read. Use shorter file names in ASCII.", current);
-  });
+  // block says. None is taken: the archive is refused, at the entry it belongs
+  // to so that the error can name that file.
+  parser.on("meta", () => { pending = true; });
 
   function accept(entry) {
     const { path: name, size, type } = entry;
     current = name;
+    if (pending) throw extendedHeader(name);
     if (closing) throw broken(name);
     if (++count > limits.entries) throw new TarballError("too-many-entries", "Too many entries.", name);
     const directory = type === "Directory";
@@ -131,6 +136,7 @@ async function scan(input, collect) {
       }
       rest = data.subarray(at);
     }
+    if (pending) throw extendedHeader();
     // Before `end`: the parser calls an archive without entries unrecognized.
     if (eof && !count) throw noFiles();
     parser.end();

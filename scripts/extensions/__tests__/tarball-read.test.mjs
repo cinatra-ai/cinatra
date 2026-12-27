@@ -133,6 +133,10 @@ describe("reading a package tarball", () => {
     await refuses(archive(good, ...entries), "extended-header");
   });
 
+  it("names the file the extended header belongs to, not the one before it", async () => {
+    await refuses(archive(good, extended({ path: long }), short), "extended-header", long);
+  });
+
   const nested = (parts) => `package/${"a/".repeat(parts - 1)}b`;
   it("reads a path with as many parts as the limit", async () => {
     const path = nested(PATH_PARTS_LIMIT);
@@ -198,8 +202,10 @@ describe("reading a package tarball", () => {
   it.each([
     ["too long for the header", "f".repeat(101)],
     ["not in ASCII", "\u00e9"],
-  ])("refuses what npm pack writes for a name %s", async (_, name) => {
-    await refuses(await packed([name, "package.json"]), "extended-header");
+  ])("refuses what npm pack writes for a name %s, naming the file and what to do", async (_, name) => {
+    const input = await packed([name, "package.json"]);
+    await refuses(input, "extended-header", `package/${name}`);
+    await expect(readPackageTarball(input)).rejects.toThrow("shorter name in ASCII");
   }, 60_000);
 
   it("refuses parser warnings", async () => {
