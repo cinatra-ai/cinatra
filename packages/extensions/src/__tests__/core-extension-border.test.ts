@@ -6630,49 +6630,52 @@ describe("core/extension border — vendor-short-name-key-in-core", () => {
     }
   });
 
-  it("names the full property path of a computed lookup and exempts port keys", () => {
+  it("reads a plain literal one level deep, by dot or quoted name, and exempts port keys", () => {
     expect(read([
-      'const registry = { senders: { "quill": 1, relay: 2 }, icons: { quill: 3 }, ui: { labels: { quill: 4 } } };',
-      "registry.senders[id]; registry.icons?.[id]; registry.ui.labels[id];",
+      'const registry = { senders: { "quill": 1, relay: 2 }, icons: { quill: 3 }, "mail-icons": { quill: 4 } };',
+      'registry.senders[id]; registry.icons?.[id]; registry["mail-icons"][id];',
     ].join("\n"))).toEqual([
       `${RULE} 1 quill vs registry.senders (object key)`,
       `${RULE} 1 quill vs registry.icons (object key)`,
-      `${RULE} 1 quill vs registry.ui.labels (object key)`,
+      `${RULE} 1 quill vs registry.mail-icons (object key)`,
     ]);
   });
 
-  it("skips unread properties, string lookups and tag operands beside a computed lookup", () => {
+  it("skips unread members, string lookups and tag operands beside a computed lookup", () => {
     expect(read([
       "const registry = { unused: { quill: 1 }, labels: { quill: 2 }, tags: { quill: 3 }, icons: { quill: 4 } };",
       'registry.labels["local"]; registry.tags[source.type]; registry.icons[id];',
     ].join("\n"))).toEqual([`${RULE} 1 quill vs registry.icons (object key)`]);
   });
 
-  it("resolves a property on its own object across parameter and local shadows", () => {
+  it("resolves a member on its own object across parameter and local shadows", () => {
     expect(read([
-      "const other = { inner: { quill: 1 } }; type Outer = typeof other;",
-      "function f(other: Outer) { return other.inner[id]; }",
+      "const other = { inner: { quill: 1 } };",
+      "function f(other) { return other.inner[id]; }",
       "function g() { const other = load(); return other.inner[id]; }",
       "const registry = { inner: { quill: 2 } }; registry.inner[id];",
     ].join("\n"))).toEqual([`${RULE} 4 quill vs registry.inner (object key)`]);
   });
 
   it.each([
-    ["an inner object under as const", "const r = { inner: { quill: 1 } as const }; r.inner[id];", "r.inner"],
-    ["a declared type on the outer object", "const r: { inner: { quill: number } } = { inner: { quill: 1 } }; r.inner[id];", "r.inner"],
-    ["a quoted receiver name", 'const r = { "mail-icons": { quill: 1 } }; r["mail-icons"][id];', "r.mail-icons"],
-  ])("reads the table of %s", (_label, text, table) => {
-    expect(read(text)).toEqual([`${RULE} 1 quill vs ${table} (object key)`]);
+    ["a number key", "const r = { inner: { 0: 1, quill: 2 } }; r.inner[0];"],
+    ["a key of type number", "const r = { inner: { quill: 1 } }; function f(n: number) { return r.inner[n]; }"],
+    ["a key of a literal type", 'const r = { inner: { quill: 1 } }; const k = "local"; r.inner[k];'],
+  ])("does not report %s", (_label, text) => {
+    expect(read(text)).toEqual([]);
   });
 
+  // Next stage (cinatra#7325): none of these is read yet.
   it.each([
-    ["a number key", "const r = { inner: { 0: 1, quill: 2 } }; r.inner[0];"],
-    ["a key of a literal type", 'const r = { inner: { quill: 1 } }; const k = "local"; r.inner[k];'],
+    ["a declared type on the outer object", "const r: { inner: { quill: number } } = { inner: { quill: 1 } }; r.inner[id];"],
+    ["a wrapper on the outer object", "const r = { inner: { quill: 1 } } as const; r.inner[id];"],
+    ["a wrapper on the inner object", "const r = { inner: { quill: 1 } as const }; r.inner[id];"],
+    ["a second level", "const r = { a: { b: { quill: 1 } } }; r.a.b[id];"],
     ["a spread object", "const base = { inner: { quill: 1 } }; const r = { ...base }; r.inner[id];"],
     ["an imported object", 'import { r } from "./r"; r.inner[id];'],
     ["an alias", "const r = { inner: { quill: 1 } }; const a = r.inner; a[id];"],
     ["a get or find call", "const r = { inner: { quill: 1 } }; r.inner.get(id); r.inner.find(id);"],
-  ])("does not read through %s", (_label, text) => {
+  ])("does not yet read through %s", (_label, text) => {
     expect(read(text)).toEqual([]);
   });
 

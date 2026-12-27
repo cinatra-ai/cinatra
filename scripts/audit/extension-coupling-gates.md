@@ -115,19 +115,18 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
 
      `vendor-short-name-key-in-core` reads vendor keys in declared identity
      tables. Without a declared table type, it looks for a computed read in
-     the same file, such as `NAME[id]`, `this.table[id]`, `NAME.inner[id]`
-     or `NAME.a.b?.[id]`. For `const registry = { senders: { quill: a } }`,
-     `registry.senders[id]` names the table `registry.senders`. The TypeScript
-     checker resolves the first name, and each member must be written directly
-     in the preceding literal, named by a dot or by a quoted name, so a
-     shadowing name does not count. A wrapper such as `as const` or a declared
-     type changes nothing. Keys of a string or number literal type and
-     tag operands do not establish a vendor lookup. Host port names stay
+     the same file, such as `NAME[id]` or `this.table[id]`, and for one member
+     level: `NAME.inner[id]` or `NAME["inner"][id]`, where NAME is a variable
+     without a declared type, its initializer is an object literal as written,
+     and the member is written there as an object literal as written. The
+     table is named `NAME.inner`. String literal indices and tag operands do not
+     establish a vendor lookup; on the member form a key of type number or of a
+     literal type does not either. Host port names stay
      exempt on this path. `vendor-connection-key-name-in-core` reuses this
      reading for connection keys with its own tag handling.
-     The property lookup does not follow spreads, imported objects, aliases,
-     `.get()` or `.find()`. Literal keys in type arguments are outside this
-     reading (cinatra#7325).
+     Next stage (cinatra#7325): a declared type or a wrapper on either object,
+     deeper levels, spreads, imported objects, aliases, `.get()`, `.find()` and
+     literal keys in type arguments.
 
      Its tests run in the job "Canonical
      extension invariants".

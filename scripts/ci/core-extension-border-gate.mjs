@@ -3010,9 +3010,9 @@ function heldObjectLiteral(expr, types) {
  *  `NAME = ...` or `#NAME = ...`), else null, and that declaration node, else null. A literal under
  *  `as`, `satisfies` or `<T>` that initializes no declaration gets those types and no name. A literal
  *  held by anything else (an argument, a return value, a member of another object) is not in the map,
- *  with two exceptions. A direct property assignment can hold a lookup table (#7325), with the
- *  assignment as decl and its dotted path as name. The other (stage 7) is the
- *  value of a member of a placed object whose declared table type
+ *  with two exceptions. One level deep, a plain literal written in a plain literal (#7325,
+ *  plainLiteralMember) is placed with the member as decl and `NAME.member` as name. The other
+ *  (stage 7) is the value of a member of a placed object whose declared table type
  *  gives that member a value type (tableTypeOf, memberValueType: the index signature that matches the
  *  member's key kind) is placed with that value type and the outer object's name, so the inner table of
  *  `Record<string, Record<string, V>>` is read as a table too. */
@@ -3025,9 +3025,11 @@ function objectLiteralPlaces(sf, resolve = null) {
       for (const m of n.properties) {
         if (!ts.isPropertyAssignment(m)) continue;
         if (!table) {
-          const held = decl ? heldObjectLiteral(m.initializer, []) : null;
+          // #7325, one level: a plain literal written in a plain literal (plainLiteralMember).
           const key = memberKey(m);
-          if (held && !held.types.length && key !== null && !places.has(held.object)) places.set(held.object, { types: [], name: `${name}.${key}`, decl: m });
+          if (key !== null && decl && ts.isVariableDeclaration(decl) && !decl.type && decl.initializer === n && ts.isObjectLiteralExpression(m.initializer)) {
+            places.set(m.initializer, { types: [], name: `${name}.${key}`, decl: m });
+          }
           continue;
         }
         const value = memberValueType(table, m);
@@ -3047,30 +3049,28 @@ function objectLiteralPlaces(sf, resolve = null) {
   return places;
 }
 
-/** The object literal that made the value an expression names, with the declaration that holds it,
- *  or null (#7325). A path starts at a variable the TypeScript checker resolves in this file and goes
- *  on through members written directly in the preceding literal, named by a dot or by a quoted name.
- *  Each value is read through heldObjectLiteral, so a wrapper or a declared type changes nothing. */
-function literalHeldByPath(expr, checker) {
-  const node = unwrap(expr);
-  let decl = null;
-  if (ts.isIdentifier(node)) {
-    decl = checker.getSymbolAtLocation(node)?.valueDeclaration;
-    if (!decl || !ts.isVariableDeclaration(decl)) return null;
-  } else {
-    const name = ts.isPropertyAccessExpression(node) ? node.name.text : ts.isElementAccessExpression(node) ? stringValue(node.argumentExpression) : null;
-    const owner = name === null ? null : literalHeldByPath(node.expression, checker);
-    decl = owner && [...owner.object.properties].reverse().find((m) => memberKey(m) === name);
-    if (!decl || !ts.isPropertyAssignment(decl)) return null;
-  }
-  const held = heldObjectLiteral(decl.initializer, []);
-  return held && { object: held.object, decl };
+/** The member a computed lookup's receiver names, one level deep (#7325): `NAME.inner` or
+ *  `NAME["inner"]`, where NAME is a variable without a declared type whose initializer is an object
+ *  literal as written, and the member is written in it as an object literal as written. Anything
+ *  else (a wrapper, a declared type, a deeper path) is null. */
+function plainLiteralMember(node, checker) {
+  const name = ts.isPropertyAccessExpression(node) ? node.name.text : ts.isElementAccessExpression(node) ? stringValue(node.argumentExpression) : null;
+  if (name === null || !ts.isIdentifier(node.expression)) return null;
+  const decl = checker.getSymbolAtLocation(node.expression)?.valueDeclaration;
+  if (!decl || !ts.isVariableDeclaration(decl) || decl.type || !decl.initializer || !ts.isObjectLiteralExpression(decl.initializer)) return null;
+  const member = [...decl.initializer.properties].reverse().find((m) => memberKey(m) === name);
+  return member && ts.isPropertyAssignment(member) && ts.isObjectLiteralExpression(member.initializer) ? member : null;
+}
+
+/** Whether a key's type holds only numbers and fixed strings, so it names no vendor. */
+function isNumberOrFixedKey(type) {
+  if (type.isUnion()) return type.types.every(isNumberOrFixedKey);
+  return (type.flags & (ts.TypeFlags.NumberLike | ts.TypeFlags.StringLiteral)) !== 0;
 }
 
 /** The declarations a file reads by a computed key that is no string and no tag operand
- *  (cinatra#5481, stage 6), as a Set of `<start>:<end>` of each declaration node. A key of a string or
- *  number literal type is no computed key. The receiver is a
- *  name (`NAME[id]`, also `?.[`), a literal path (`NAME.inner[id]`, `NAME["inner"][id]`) or a property of `this` (`this.table[id]`, `this.#table[id]`), and it
+ *  (cinatra#5481, stage 6), as a Set of `<start>:<end>` of each declaration node. The receiver is a
+ *  name (`NAME[id]`, also `?.[`), a plain member one level deep (`NAME.inner[id]`, plainLiteralMember) or a property of `this` (`this.table[id]`, `this.#table[id]`), and it
  *  is resolved to its declaration by the TypeScript checker over this file alone, so a parameter or
  *  local that shadows a table's name reads that parameter or local, and `this.table` reads the property
  *  of the class `this` stands for (not inside a nested `function`). */
@@ -3080,20 +3080,18 @@ function lookedUpDeclarations(file, text, isTag) {
   walk(sf, (n) => {
     if (!ts.isElementAccessExpression(n)) return;
     if (stringValue(n.argumentExpression) !== null || isTag(n.argumentExpression)) return;
-    // A key of a literal type (a string or a number) is a fixed read, not a lookup.
-    if (checker.getTypeAtLocation(n.argumentExpression).flags & (ts.TypeFlags.StringLiteral | ts.TypeFlags.NumberLiteral)) return;
     const receiver = unwrap(n.expression);
     let at = null;
     if (ts.isIdentifier(receiver)) at = receiver;
     else if (ts.isPropertyAccessExpression(receiver) && unwrap(receiver.expression).kind === ts.SyntaxKind.ThisKeyword) at = receiver.name;
     else {
-      const held = literalHeldByPath(receiver, checker);
-      if (held) out.add(`${held.decl.getStart(sf)}:${held.decl.end}`);
+      const member = plainLiteralMember(n.expression, checker);
+      if (member && !isNumberOrFixedKey(checker.getTypeAtLocation(n.argumentExpression))) out.add(`${member.getStart(sf)}:${member.end}`);
       return;
     }
     const symbol = checker.getSymbolAtLocation(at);
     for (const d of symbol?.declarations ?? []) {
-      // Only a checked literal path above can select an object member (not `this` in a method).
+      // Only plainLiteralMember above selects an object member (not `this` in a method).
       if (!ts.isPropertyAssignment(d)) out.add(`${d.getStart(sf)}:${d.end}`);
     }
   });
@@ -3117,7 +3115,7 @@ function lookedUpDeclarations(file, text, isTag) {
  *    `Record<string, Record<string, V>>`), named by the outer table.
  *  - LOOKED UP: no table type is declared on the object, it initializes a `const` or class property
  *    NAME, and the same file reads that declaration by a computed key that is no string and no tag
- *    operand (isTagOperand), as `NAME[<key>]`, `NAME.inner[<key>]` (also deeper literal paths)
+ *    operand (isTagOperand), as `NAME[<key>]`, `NAME.inner[<key>]` (one level, plain literals only)
  *    or, for a class property, `this.NAME[<key>]` (also `?.[`;
  *    lookedUpDeclarations resolves the receiver to its declaration, so a shadowing name reads its own). `<name> vs <NAME> (object key)`. A key that is one of the host port names
  *    the SDK declares (`portNames`, loadHostPortNames) is not read here: an object of port builders is
