@@ -19,7 +19,10 @@ import { contrastAgainst } from "@/lib/color-contrast";
 // because its destructive fill changes with the mode, cinatra#5902) and
 // `ring-background` (--background = the spec's --paper).
 //
-// The treatment lives at the CALL SITE, not as a Badge variant: badge.tsx is
+// The size of the pill and of the digits is the one of the shared CountBadge
+// (cinatra#7940): src/components/__tests__/count-badge.test.tsx holds it, and
+// calculates that the digits stand in the middle. The colours, the ring and
+// the place live at the CALL SITE, not as a Badge variant: badge.tsx is
 // a design-registry primitive vendored byte-for-byte into companion extension
 // repos (vendor-extension-primitives provenance gate), so changing it
 // obligates the multi-repo re-vendor choreography. This suite pins both the
@@ -61,7 +64,12 @@ const globalsSrc = [
   .map((rel) => readFileSync(path.join(__dirname, "../../../..", rel), "utf8"))
   .join("\n");
 
-const BELL_BADGE_CALL = /<Badge className="([^"]+)">/;
+const countBadgeSrc = readFileSync(
+  path.join(__dirname, "../../../components/count-badge.tsx"),
+  "utf8",
+);
+
+const BELL_BADGE_CALL = /<CountBadge className="(absolute [^"]+)">/;
 
 describe("NotificationsBellTrigger badge — steady-state count (spec §IV)", () => {
   const classes = providerSrc.match(BELL_BADGE_CALL)?.[1];
@@ -76,13 +84,14 @@ describe("NotificationsBellTrigger badge — steady-state count (spec §IV)", ()
     expect(classes).not.toContain("bg-primary");
   });
 
-  it("carries the §IV geometry + type: 16px pill, mono bold digits, 4px x-padding", () => {
-    expect(classes).toContain("h-4");
-    expect(classes).toContain("min-w-4");
-    expect(classes).toContain("px-1");
-    expect(classes).toContain("font-mono");
-    expect(classes).toContain("font-bold");
-    expect(classes).toContain("text-badge-xs");
+  it("takes the §IV geometry + type from the shared CountBadge: 16px pill, mono bold digits, 4px x-padding", () => {
+    const shared = countBadgeSrc.match(/cn\("([^"]+)", className\)/)?.[1]?.split(" ");
+    expect(shared).toEqual(
+      expect.arrayContaining(["h-4", "min-w-4", "px-1", "font-mono", "font-bold", "text-micro", "leading-4"]),
+    );
+    // The call site states no size of its own, so it cannot move the digits.
+    const own = classes!.split(" ").filter((c) => /^-?(h|min-h|w|min-w|size|p[xytrbl]?|m[xytrbl]?|text-badge|text-micro|leading|border|font)-/.test(c));
+    expect(own).toEqual([]);
   });
 
   it("carries the §IV ring: box-shadow 0 0 0 2px var(--paper) → ring-2 ring-background", () => {

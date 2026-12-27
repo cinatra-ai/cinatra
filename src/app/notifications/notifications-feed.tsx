@@ -60,6 +60,7 @@ import {
   getNotificationRunReference,
 } from "@cinatra-ai/notifications/client";
 
+import { CountBadge } from "@/components/count-badge";
 import { Button } from "@/components/ui/button";
 import {
   ApprovalPendingPill,
@@ -505,14 +506,14 @@ export function NotificationsFeed({
 function FilterCount({ value, active }: { value: number; active: boolean }): React.ReactElement | null {
   if (value <= 0) return null;
   return (
-    <span
+    <CountBadge
       className={cn(
-        "ml-1.5 rounded-full px-1.5 py-px font-mono text-badge-xs leading-none",
+        "ml-1.5 font-medium",
         active ? "bg-background/20 text-background" : "bg-surface-strong text-muted-foreground",
       )}
     >
       {value}
-    </span>
+    </CountBadge>
   );
 }
 

@@ -41,7 +41,7 @@ import {
   TriangleAlert,
 } from "lucide-react";
 
-import { Badge } from "@/components/ui/badge";
+import { CountBadge } from "@/components/count-badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { ApprovalPendingPill } from "@/lib/approvals/approval-pills";
@@ -363,9 +363,7 @@ function FilterChip({
     >
       {label}
       {typeof count === "number" && count > 0 ? (
-        <span className="rounded-full bg-surface-muted px-1.5 py-px font-mono text-badge-xs leading-none text-muted-foreground">
-          {count}
-        </span>
+        <CountBadge className="bg-surface-muted font-medium text-muted-foreground">{count}</CountBadge>
       ) : null}
     </Button>
   );
@@ -694,13 +692,13 @@ function NotificationsBellFixture() {
           className="relative inline-grid size-9 place-items-center rounded-full border border-line bg-surface-strong text-foreground"
         >
           <Bell className="h-5 w-5" aria-hidden />
-          {/* The REAL bell badge treatment — the same Badge call-site classes
+          {/* The REAL bell badge treatment — the same CountBadge call-site classes
               as NotificationsBellTrigger (spec §IV `.bell .badge`: solid red,
               ALWAYS-white text in both themes, mono bold, 2px paper ring),
               pinned identical by the bell-badge-spec-treatment parity test. */}
-          <Badge className="absolute -right-1 -top-1 h-4 min-w-4 bg-destructive px-1 font-mono text-badge-xs font-bold text-attention-foreground ring-2 ring-background [a]:hover:bg-destructive/80">
+          <CountBadge className="absolute -right-1 -top-1 bg-destructive text-attention-foreground ring-2 ring-background [a]:hover:bg-destructive/80">
             2
-          </Badge>
+          </CountBadge>
         </Link>
       </div>
 

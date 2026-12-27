@@ -1,0 +1,271 @@
+// @vitest-environment jsdom
+//
+// The digits of a count stand in the middle of their pill (cinatra#7940).
+//
+//   pnpm exec vitest run src/components/__tests__/count-badge.test.tsx
+//
+// jsdom lays nothing out. So this test calculates where the browser paints the
+// digits. It takes the height, the line height and the font size from the
+// compiled stylesheet of the application, for the classes of the real rendered
+// bell, and the metrics of the font from the font file.
+
+import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import path from "node:path";
+import { brotliDecompressSync } from "node:zlib";
+
+import { cleanup, render } from "@testing-library/react";
+import { compile } from "tailwindcss";
+import ts from "typescript";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+
+vi.mock("next/navigation", () => ({ usePathname: () => "/chat" }));
+
+import {
+  NotificationsBellTrigger,
+  NotificationsProvider,
+} from "../../../packages/notifications/src/notifications-provider";
+
+const ROOT = process.cwd();
+
+// The provider polls the server and opens an event stream.
+beforeAll(() => {
+  vi.stubGlobal("fetch", async () => new Response("[]", { status: 503 }));
+  vi.stubGlobal("EventSource", class {
+    addEventListener() {}
+    removeEventListener() {}
+    close() {}
+  });
+});
+afterEach(cleanup);
+
+// ---------------------------------------------------------------------------
+// The font
+// ---------------------------------------------------------------------------
+
+type Metrics = { ascent: number; descent: number; digit: number };
+
+/** The ascent, the descent and the height of a digit (the cap height), as shares of the font size. */
+function metricsOf(file: string): Metrics {
+  const woff = readFileSync(path.join(ROOT, file));
+  // The table directory of WOFF 2.0: a flag byte, a tag when the flag names no
+  // known one, the length, and the length in the stream when it differs.
+  const known: Record<number, string> = { 1: "head", 2: "hhea", 6: "OS/2" };
+  let at = 48;
+  const number = () => {
+    for (let value = 0; ; ) {
+      const byte = woff[at++]!;
+      value = value * 128 + (byte & 127);
+      if (byte < 128) return value;
+    }
+  };
+  const start: Record<string, number> = {};
+  let offset = 0;
+  for (let left = woff.readUInt16BE(12); left > 0; left -= 1) {
+    const flag = woff[at++]!;
+    const tag = flag & 63;
+    if (tag === 63) at += 4;
+    const isOutline = tag === 10 || tag === 11; // glyf and loca
+    const length = number();
+    const transformed = isOutline ? flag >> 6 !== 3 : flag >> 6 !== 0;
+    if (known[tag]) start[known[tag]!] = offset;
+    offset += transformed ? number() : length;
+  }
+  const tables = brotliDecompressSync(woff.subarray(at, at + woff.readUInt32BE(20)));
+  const unitsPerEm = tables.readUInt16BE(start.head! + 18);
+  return {
+    ascent: tables.readInt16BE(start.hhea! + 4) / unitsPerEm,
+    descent: -tables.readInt16BE(start.hhea! + 6) / unitsPerEm,
+    digit: tables.readInt16BE(start["OS/2"]! + 88) / unitsPerEm,
+  };
+}
+
+/** The face of `font-mono` in each pack (packages/design/src/fonts.css). */
+const MONO = {
+  neutral: "src/app/fonts/geist/GeistMono-Variable.woff2",
+  retro: "src/app/fonts/jetbrains-mono/jetbrains-mono-latin-wght-normal.woff2",
+};
+
+// ---------------------------------------------------------------------------
+// The stylesheet
+// ---------------------------------------------------------------------------
+
+let compiled: Awaited<ReturnType<typeof compile>>;
+
+beforeAll(async () => {
+  const stylesheet = path.join(ROOT, "src/app/globals.css");
+  const require = createRequire(path.join(ROOT, "package.json"));
+  compiled = await compile(readFileSync(stylesheet, "utf8"), {
+    base: path.dirname(stylesheet),
+    loadStylesheet: async (id, base) => {
+      if (!id.startsWith(".") && id !== "tailwindcss") return { path: id, base, content: "" };
+      const file = id.startsWith(".") ? path.resolve(base, id) : require.resolve(id, { paths: [base] });
+      return { path: file, base: path.dirname(file), content: readFileSync(file, "utf8") };
+    },
+  });
+});
+
+/** The value of `property` that one class sets on the element itself, or undefined. */
+function declared(css: string, className: string, property: string): string | undefined {
+  const rule = css.match(new RegExp(`\\n\\s*\\.${className.replace(/[^\w-]/g, "\\\\\\$&")} \\{([^{}]*)\\}`))?.[1];
+  return rule?.match(new RegExp(`(?:^|[;\\s])${property}:\\s*([^;]+);`))?.[1];
+}
+
+/** A length in px: numbers in px or rem, a unitless factor, var() and calc(). */
+function resolve(css: string, value: string): number {
+  let text = value;
+  for (let step = 0; text.includes("var("); step += 1) {
+    if (step > 20) throw new Error(`Unresolved: ${value}`);
+    text = text.replace(/var\((--[\w-]+)(?:,\s*((?:[^()]|\([^()]*\))*))?\)/, (_, name: string, fallback?: string) => {
+      const own = css.match(new RegExp(`\\n\\s*${name}:\\s*([^;]+);`))?.[1];
+      if (own === undefined && fallback === undefined) throw new Error(`No value for ${name}`);
+      return `(${own ?? fallback})`;
+    });
+  }
+  text = text.replace(/calc/g, "").replace(/([\d.]+)rem/g, (_, n: string) => String(Number(n) * 16)).replace(/px/g, "");
+  if (!/^[\d.\s()+*/-]+$/.test(text)) throw new Error(`Unsupported length: ${value}`);
+  return Number(new Function(`return ${text}`)());
+}
+
+/** The box and the line of a rendered pill, with the inherited line height. */
+function layoutOf(pill: Element) {
+  const all = [...pill.ownerDocument.querySelectorAll("*")].flatMap((el) => [...el.classList]);
+  const css = compiled.build(all);
+  const own = (el: Element, property: string, only = /./) => {
+    // The last class that sets the property; the merge leaves one of each kind.
+    const values = [...el.classList].filter((c) => only.test(c)).map((c) => declared(css, c, property));
+    return values.filter((v): v is string => v !== undefined).at(-1);
+  };
+  const px = (value: string | undefined) => resolve(css, value ?? "0px");
+  const fontSize = px(own(pill, "font-size"));
+  let line: string | undefined;
+  for (let el: Element | null = pill; el && line === undefined; el = el.parentElement) {
+    // A `leading-*` class wins over the line height that a `text-*` size brings.
+    line = own(el, "line-height", /^leading-/) ?? own(el, "line-height")?.replace("var(--tw-leading, ", "(").trim();
+  }
+  if (line === undefined) throw new Error("No line height on the pill or above it");
+  const value = resolve(css, line);
+  return {
+    height: px(own(pill, "height")),
+    fontSize,
+    // Without a unit the value is a factor of the font size of the pill.
+    lineHeight: value < 4 ? value * fontSize : value,
+  };
+}
+
+/**
+ * The middle of the digits minus the middle of the pill, in CSS px, on a
+ * screen of the given scale. The flex box centres the line, and the line may
+ * be higher than the box. The browser rounds the ascent and the descent to
+ * whole pixels and half of the space around them down to a whole pixel. It
+ * paints the baseline and the height of the digit on whole screen pixels.
+ */
+function offMiddle(layout: ReturnType<typeof layoutOf>, font: Metrics, scale: number): number {
+  const ascent = Math.round(font.ascent * layout.fontSize);
+  const descent = Math.round(font.descent * layout.fontSize);
+  const above = Math.floor((layout.lineHeight - ascent - descent) / 2);
+  const baseline = (layout.height - layout.lineHeight) / 2 + above + ascent;
+  const bottom = Math.round(baseline * scale);
+  const rows = Math.round(font.digit * layout.fontSize * scale);
+  return (bottom - rows / 2) / scale - layout.height / 2;
+}
+
+function renderBell(count: number): Element {
+  const { container } = render(
+    <NotificationsProvider approvalsNeedsActionCount={count}>
+      <NotificationsBellTrigger />
+    </NotificationsProvider>,
+  );
+  return container.querySelector('[data-slot="badge"]')!;
+}
+
+describe("the count on the bell", () => {
+  it.each([
+    [2, "2"],
+    [12, "12"],
+    [120, "99+"],
+  ])("a count of %i draws %s in a pill of 16px", (count, text) => {
+    const pill = renderBell(count);
+    expect(pill.textContent).toBe(text);
+    expect(layoutOf(pill).height).toBe(16);
+  });
+
+  it("keeps the line as high as the pill, so that no part of a pixel can lift the digits", () => {
+    const layout = layoutOf(renderBell(2));
+    expect(layout.lineHeight).toBe(layout.height);
+  });
+
+  for (const [pack, file] of Object.entries(MONO)) {
+    it.each([1, 2])(`stands exactly in the middle, ${pack} pack, on a screen of scale %i`, (scale) => {
+      expect(offMiddle(layoutOf(renderBell(2)), metricsOf(file), scale)).toBeCloseTo(0, 5);
+    });
+  }
+
+  it("the calculation sees the old error: 10px digits on the line of the button around them", () => {
+    // Painted pixels gave -0.50 and -0.75 (the round top of a digit adds a
+    // part of a pixel that the cap height does not hold).
+    const old = { height: 16, fontSize: 10, lineHeight: 10 * (1.25 / 0.875) };
+    expect(offMiddle(old, metricsOf(MONO.neutral), 1)).toBeCloseTo(-0.5, 5);
+    expect(offMiddle(old, metricsOf(MONO.neutral), 2)).toBeLessThan(-0.45);
+  });
+});
+
+describe("each count of the application", () => {
+  /** The elements of a file with their static class names. */
+  function elementsOf(file: string): { tag: string; classes: string[]; line: number }[] {
+    const source = ts.createSourceFile(file, readFileSync(path.join(ROOT, file), "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+    const found: ReturnType<typeof elementsOf> = [];
+    const visit = (node: ts.Node) => {
+      if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
+        const classes: string[] = [];
+        for (const attribute of node.attributes.properties) {
+          if (!ts.isJsxAttribute(attribute) || attribute.name.getText(source) !== "className") continue;
+          const strings = (part: ts.Node) => {
+            if (ts.isStringLiteralLike(part)) classes.push(...part.text.split(/\s+/));
+            ts.forEachChild(part, strings);
+          };
+          if (attribute.initializer) strings(attribute.initializer);
+        }
+        found.push({
+          tag: node.tagName.getText(source),
+          classes,
+          line: source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1,
+        });
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(source);
+    return found;
+  }
+
+  it("is a CountBadge: no call site builds a pill for a number by hand, or gives one a size", () => {
+    const files = execFileSync("git", ["ls-files", "--cached", "--others", "--exclude-standard", "src/*.tsx", "packages/*.tsx"], {
+      cwd: ROOT,
+      encoding: "utf8",
+    })
+      .split("\n")
+      .filter((file) => file && !/__tests__|\.test\.tsx$/.test(file) && file !== "src/components/count-badge.tsx");
+    expect(files.length).toBeGreaterThan(100);
+
+    const size = /^!?(h|min-h|size|py|pt|pb|leading|text-(micro|badge-xs|badge-2xs|xs|sm)|border)(-|$)/;
+    const findings: string[] = [];
+    let counts = 0;
+    for (const file of files) {
+      if (!/<(CountBadge|Badge)\b|rounded-full/.test(readFileSync(path.join(ROOT, file), "utf8"))) continue;
+      for (const { tag, classes, line } of elementsOf(file)) {
+        const at = `${file}:${line} <${tag} ${classes.join(" ")}>`;
+        if (tag === "CountBadge") {
+          counts += 1;
+          if (classes.some((c) => size.test(c))) findings.push(`${at} gives a CountBadge its own size`);
+        } else if (tag === "Badge" && classes.some((c) => /^h-/.test(c)) && classes.some((c) => /^min-w-|^font-mono$/.test(c))) {
+          findings.push(`${at} builds the pill of a number: use CountBadge`);
+        } else if (["rounded-full", "font-mono", "leading-none"].every((c) => classes.includes(c))) {
+          findings.push(`${at} builds the pill of a number: use CountBadge`);
+        }
+      }
+    }
+    expect(findings).toEqual([]);
+    expect(counts).toBeGreaterThanOrEqual(2);
+  });
+});
