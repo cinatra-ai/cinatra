@@ -706,6 +706,7 @@ async function runInstallPipelineCore(
   await enforceKindRoleRulesInertly(deps, {
     storeDir: mat.storeDir,
     packageName: input.packageName,
+    orgId: input.orgId,
     isLiveDigest: materializedDirIsLive,
     // cinatra#3828: judged by the kind the product treats the package as.
     ...(input.expectedKind ? { expectedKind: input.expectedKind } : {}),

@@ -129,6 +129,7 @@ import {
   sharingPanelsImportFindings,
   uiImportFindings,
 } from "../../packages/extensions/check/src/index.mjs";
+import { categoryTakenProblem } from "@cinatra-ai/extensions/connector-category";
 import { CONNECTOR_ACCESS_CONFIG_FORMAT_VERSION } from "@cinatra-ai/sdk-extensions/access-config";
 import { HOST_DASHBOARD_COMPOSITION_MODULE, HOST_DESIGN_PRIMITIVES_MODULE } from "@cinatra-ai/sdk-extensions/artifact-client-bundle";
 import {
@@ -149,6 +150,7 @@ import {
   NATIVE_MCP_STATUSES,
 } from "@cinatra-ai/sdk-extensions/llm-provider-contract";
 import { SDK_EXTENSIONS_ABI_VERSION } from "@cinatra-ai/sdk-extensions/register";
+import { readConnectorConnectionDeclarationFromStore } from "@/lib/extension-install-canonical-row-deps";
 
 export type KindRoleFinding = { rule: string; file: string; detail: string; item?: string };
 
@@ -383,12 +385,22 @@ const RULES_NOT_YET_AT_INSTALL: ReadonlySet<string> = new Set([MORE_ROLE_RULES.e
 /** Refuses the install on a kind role finding; GCs the store dir unless it is the live one. */
 export async function enforceKindRoleRulesInertly(
   deps: { gcStoreDir?: (storeDir: string) => Promise<void> },
-  input: { storeDir: string; packageName: string; isLiveDigest: () => boolean; expectedKind?: string; wholeTree?: boolean },
+  input: { storeDir: string; packageName: string; orgId: string | null; isLiveDigest: () => boolean; expectedKind?: string; wholeTree?: boolean },
 ): Promise<void> {
   let findings: KindRoleFinding[] = [];
   let failure: unknown = null;
   try {
     findings = await readKindRoleFindingsFromStore(input.storeDir, input.expectedKind, input.wholeTree);
+    // cinatra#7137: a category has one category connector. Read only for a package
+    // whose own form is right.
+    if (findings.length === 0) {
+      const detail = await categoryTakenProblem({
+        packageName: input.packageName,
+        organizationId: input.orgId,
+        declaration: await readConnectorConnectionDeclarationFromStore(input.storeDir),
+      });
+      if (detail) findings = [{ rule: "category.one-connector", file: "package.json", detail }];
+    }
   } catch (err) {
     failure = err;
   }

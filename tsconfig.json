@@ -34,6 +34,7 @@
       "@cinatra-ai/extensions/registry-policy": ["./packages/extensions/src/registry-policy.ts"],
       "@cinatra-ai/extensions/required-in-prod": ["./packages/extensions/src/required-in-prod.ts"],
       "@cinatra-ai/extensions/static-bundle-anchor": ["./packages/extensions/src/static-bundle-anchor.ts"],
+      "@cinatra-ai/extensions/connector-category": ["./packages/extensions/src/connector-category.ts"],
       "@cinatra-ai/extensions/dependency-closure": ["./packages/extensions/src/dependency-closure.ts"],
       "@cinatra-ai/extensions/removal-failure": ["./packages/extensions/src/removal-failure.ts"],
       "@cinatra-ai/extensions/manifest-dependencies": ["./packages/extensions/src/manifest-dependencies.ts"],

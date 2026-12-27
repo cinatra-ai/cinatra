@@ -1550,6 +1550,20 @@ export async function buildManifest() {
   });
   records.sort((a, b) => a.packageName.localeCompare(b.packageName));
 
+  // FAIL-CLOSED (cinatra#7137): a category has one category connector.
+  const categoryConnectors = new Map();
+  for (const r of records) {
+    const is = r.connectorConnectionDeclaration?.category?.is;
+    if (is === undefined) continue;
+    const first = categoryConnectors.get(is);
+    if (first) {
+      throw new Error(
+        `[extension-manifest] ${first} and ${r.packageName} both say that they are the category connector for "${is}" (cinatra.category.is), and a category has only one. Take the field out of one of them.`,
+      );
+    }
+    categoryConnectors.set(is, r.packageName);
+  }
+
   const connectorSetupPages = records
     .filter((r) => r.kind === "connector" && r.hasSetupPage)
     .map((r) => ({ slug: r.packageName.split("/")[1], packageName: r.packageName, resolution: r.resolution }))

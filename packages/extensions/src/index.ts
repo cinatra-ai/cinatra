@@ -1026,7 +1026,12 @@ async function syncCanonicalManifestInstall(
       let takeBack: (() => Promise<void>) | undefined;
       for (const row of existing) {
         if (row.status === "archived") {
-          if (suppliedSource) {
+          // cinatra#7137: this brings back what the record holds. A supplied install
+          // brings its own bytes; the pipeline judges those.
+          if (!suppliedSource) {
+            const { assertRestoredCategoryIsFree } = await import("./connector-category");
+            await assertRestoredCategoryIsFree(row);
+          } else {
             const { sourceSwitchExtension } = await import("./lifecycle-primitive");
             await sourceSwitchExtension(row.id, suppliedSource, {
               actor: { source: actor.source ?? "dispatcher", userId: actor.userId },
@@ -2477,6 +2482,9 @@ class ExtensionRegistryImpl {
       actor,
       options?.rowSelector,
     );
+    // cinatra#7137: one category connector for each category, also after a restore.
+    const { assertRestoredCategoryIsFree } = await import("./connector-category");
+    await assertRestoredCategoryIsFree(row);
     await this.resolve(typeId).restore(ref, actor);
     // cinatra#1837 R3: FAIL-CLOSED artifact claim REACTIVATION before the durable
     // `activate` transition — reactivate the retired `objectTypes` claims + re-

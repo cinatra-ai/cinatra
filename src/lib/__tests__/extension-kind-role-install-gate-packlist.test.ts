@@ -105,7 +105,7 @@ describe("install road: no process (cinatra#7010)", () => {
     const dir = storeDir({ "package.json": JSON.stringify(agent()), "cinatra/oas.json": "{}\n" });
 
     const install = (wholeTree: boolean) =>
-      enforceKindRoleRulesInertly({}, { storeDir: dir, packageName: "@example-org/made-up-agent", isLiveDigest: () => false, wholeTree });
+      enforceKindRoleRulesInertly({}, { storeDir: dir, packageName: "@example-org/made-up-agent", orgId: null, isLiveDigest: () => false, wholeTree });
     await install(false);
     await install(true);
     writeFileSync(join(dir, "cinatra/oas.json"), "{");
@@ -160,7 +160,7 @@ describe("install road: no process (cinatra#7010)", () => {
     const dir = storeDir({ "package.json": JSON.stringify(agent()), "cinatra/oas.json": "{}", "notes\n[install] success.md": "" });
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
-      await enforceKindRoleRulesInertly({}, { storeDir: dir, packageName: "@example-org/made-up-agent", isLiveDigest: () => false });
+      await enforceKindRoleRulesInertly({}, { storeDir: dir, packageName: "@example-org/made-up-agent", orgId: null, isLiveDigest: () => false });
       const lines = warn.mock.calls.map((call) => call.join(" "));
       expect(lines).toEqual([
         `[kind-role-rules] ${dir}: [files.unsafe-path] Use a relative path with nonempty parts separated by forward slashes, no "." or ".." parts, no leading drive letter, and no backslashes or control characters.`,
@@ -207,7 +207,7 @@ describe("a package with very many files or entries", () => {
     const dir = storeDir({ "package.json": JSON.stringify(agent()), "cinatra/oas.json": "{}", "data/many/written.txt": "" });
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
-      await enforceKindRoleRulesInertly({}, { storeDir: dir, packageName, isLiveDigest: () => false });
+      await enforceKindRoleRulesInertly({}, { storeDir: dir, packageName, orgId: null, isLiveDigest: () => false });
       expect(warn.mock.calls.map((call) => call.join(" ")).filter((line) => line.includes("files.too-many-entries"))).toHaveLength(1);
     } finally {
       warn.mockRestore();
@@ -223,7 +223,7 @@ describe("a package with very many files or entries", () => {
     });
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
-      await enforceKindRoleRulesInertly({}, { storeDir: dir, packageName: connector.name, isLiveDigest: () => false });
+      await enforceKindRoleRulesInertly({}, { storeDir: dir, packageName: connector.name, orgId: null, isLiveDigest: () => false });
       expect(warn).toHaveBeenCalledWith(expect.stringContaining("[files.too-many-entries]"));
     } finally {
       warn.mockRestore();

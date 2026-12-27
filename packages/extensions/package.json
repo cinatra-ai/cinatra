@@ -17,6 +17,7 @@
     "./registry-immutability": "./src/registry-immutability.ts",
     "./required-in-prod": "./src/required-in-prod.ts",
     "./static-bundle-anchor": "./src/static-bundle-anchor.ts",
+    "./connector-category": "./src/connector-category.ts",
     "./dependency-closure": "./src/dependency-closure.ts",
     "./removal-failure": "./src/removal-failure.ts",
     "./manifest-dependencies": "./src/manifest-dependencies.ts",

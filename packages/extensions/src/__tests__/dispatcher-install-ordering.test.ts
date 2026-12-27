@@ -111,6 +111,12 @@ vi.mock("../activate-hook", () => ({
   fireExtensionActivate: (...a: unknown[]) => fireExtensionActivate(...(a as [string, string | null])),
 }));
 
+// What the connectors built into the image declare (cinatra#7137).
+const generatedDeclarations = vi.hoisted(() => ({}) as Record<string, Record<string, unknown>>);
+vi.mock("@/lib/generated/extensions.server", () => ({
+  GENERATED_CONNECTOR_CONNECTION_DECLARATIONS: generatedDeclarations,
+}));
+
 import { extensionRegistry } from "../index";
 import { makeHandler, makeRef } from "./__mocks__/extension-handler";
 import type { Actor } from "../index";
@@ -130,6 +136,7 @@ beforeEach(() => {
   // Restore the closure-gate snapshot to its default (empty) after clearAllMocks,
   // so a per-test override never leaks into the next test.
   listInstalledExtensions.mockResolvedValue([]);
+  for (const name of Object.keys(generatedDeclarations)) delete generatedDeclarations[name];
 });
 
 describe("dispatcher host-install ordering + rollback", () => {
@@ -1119,5 +1126,59 @@ describe("dispatcher REQUIRED-PIN GATE (versioned cinatra.extensions)", () => {
 
     expect(handler.install).toHaveBeenCalledTimes(1);
     expect(fireExtensionActivate).toHaveBeenCalledWith("@v/ok-connector", "org-1", "1.0.0");
+  });
+});
+
+// cinatra#7137: a category has one category connector, also after a restore. The
+// packages and the category are made up. The test that holds without the rule too:
+// red-first-pin: beside a connector of another category it is restored
+describe("an archived category connector comes back only while its category is free", () => {
+  const ARCHIVED = "@v/parcel-connector";
+  const TAKEN = '@v/other-connector is already the category connector for Parcel (cinatra.category.is: "parcel")';
+  const declares = (is: string) => ({ category: { is, label: "Parcel", needsProvider: false } });
+  const record = (packageName: string, status: string, declaration: unknown, type = "verdaccio") => ({
+    id: `id-${packageName}`,
+    packageName,
+    kind: "connector",
+    status,
+    organizationId: "org-1",
+    source: { type, packageName, version: "1.0.0", integrity: "sha512-real" },
+    dependencies: [],
+    connectorConnectionDeclaration: declaration,
+  });
+  function seed(archived: ReturnType<typeof record>, other: ReturnType<typeof record>) {
+    rows = [archived];
+    listInstalledExtensions.mockResolvedValue([archived, other]);
+    const handler = makeHandler("connector");
+    extensionRegistry.register(handler);
+    fireExtensionActivate.mockResolvedValue({ finalized: true, activated: true });
+    return handler;
+  }
+
+  it("the restore is refused before anything changes", async () => {
+    const handler = seed(record(ARCHIVED, "archived", declares("parcel")), record("@v/other-connector", "active", declares("parcel")));
+    await expect(extensionRegistry.restore("connector", makeRef(ARCHIVED), orgActor)).rejects.toThrow(`Cannot restore ${ARCHIVED}: ${TAKEN}`);
+    expect(handler.restore).not.toHaveBeenCalled();
+    expect(transitionExtensionLifecycle).not.toHaveBeenCalled();
+    expect(fireExtensionActivate).not.toHaveBeenCalled();
+  });
+
+  it("installing it again is refused before its record is live", async () => {
+    seed(record(ARCHIVED, "archived", declares("parcel")), record("@v/other-connector", "active", declares("parcel")));
+    await expect(extensionRegistry.install("connector", makeRef(ARCHIVED), orgActor)).rejects.toThrow(TAKEN);
+    expect(transitionExtensionLifecycle).not.toHaveBeenCalled();
+    expect(fireExtensionActivate).not.toHaveBeenCalled();
+  });
+
+  it("a built-in one is judged by what this image ships, not by its old record", async () => {
+    generatedDeclarations[ARCHIVED] = declares("parcel");
+    seed(record(ARCHIVED, "archived", null, "bundled"), record("@v/other-connector", "active", declares("parcel")));
+    await expect(extensionRegistry.restore("connector", makeRef(ARCHIVED), orgActor)).rejects.toThrow(TAKEN);
+  });
+
+  it("beside a connector of another category it is restored", async () => {
+    seed(record(ARCHIVED, "archived", declares("parcel")), record("@v/other-connector", "active", declares("night-mail")));
+    await extensionRegistry.restore("connector", makeRef(ARCHIVED), orgActor);
+    expect(fireExtensionActivate).toHaveBeenCalledWith(ARCHIVED, "org-1", "1.0.0");
   });
 });

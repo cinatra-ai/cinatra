@@ -343,6 +343,10 @@ digits, with single hyphens between them. A connector cannot be the category con
 same category. A value of another form is refused at install and by the
 conformance check.
 
+A category has one category connector. A second one is refused at install and
+when an archived one is restored, unless the two are installed for different
+organizations only. Two of them built into one image stop the manifest generator.
+
 ## `cinatra.devServices` — the connector's development services (NOT part of the ABI)
 
 A connector MAY declare `cinatra.devServices`: the package-relative path of one

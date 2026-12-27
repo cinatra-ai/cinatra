@@ -20,8 +20,9 @@
 //                                       `needsProvider`) for the category connector,
 //                                       `provides` (a list) for a provider. Leaving
 //                                       the field out means no category. The install
-//                                       record keeps it; core does not use it yet
-//                                       (cinatra#7137).
+//                                       record keeps it. Core refuses a second category
+//                                       connector for one category; nothing else in
+//                                       core uses it yet (cinatra#7137).
 //   cinatra.outsideSystem               the name of the outside system this connector
 //                                       connects to. `ordinaryWord` says the name is
 //                                       also an ordinary word (default false).
