@@ -45,7 +45,7 @@ export const DRUPAL_ADMIN_PASS = process.env.UAT_DRUPAL_ADMIN_PASS ?? "cinatra";
 // Post-#87 (design#87): the live diff card is RETIRED — the unified
 // /api/assistants/chat AG-UI stream carries no field-level `changes` payload, so
 // there is no `.cw-diff*` selector to assert. The content-edit signal is the
-// `*_content_editor_run` TOOL_CALL on the stream (see trackContentEditRun).
+// `agent_named_start` TOOL_CALL_START on the stream (see trackContentEditRun).
 export const SEL = {
   root: "#cinatra-root",
   circle: ".cw-circle",
@@ -611,7 +611,7 @@ export async function sendPrompt(page: Page, text: string): Promise<void> {
  * write, never `window.location.reload()`) — runs ONLY on the renderer's EXPLICIT
  * apply gesture. The renderer NEVER auto-emits `apply_intent` on `RUN_FINISHED`,
  * and the edit scenarios deliberately do NOT click the apply affordance (scope
- * held from #1924: they assert the `*_content_editor_run` round-trip streamed +
+ * held from #1924: they assert the `agent_named_start` request streamed +
  * no direct egress, not the parent draft refresh). So no async parent handler
  * runs after this fence — `RUN_FINISHED` is the full terminal of the edit
  * round-trip's client processing, and the only CMS-adjacent call in the entire
@@ -822,24 +822,10 @@ export function trackFrameAuthPath(page: Page): { verify: () => void } {
  * Post-#87 content-edit signal (wordpress-plugin / drupal-module #87 — the
  * OWNER-APPROVED design#87 endpoint move + diff-card retirement).
  *
- * The migration cut the widget to the unified `/api/assistants/chat` AG-UI
- * stream, which deliberately carries NO field-level `changes` diff payload — so
- * the live diff card (`.cw-diff*`) is GONE and can no longer be asserted. After
- * the S5 iframe cutover the embed page (`/embed/assistant`) renders the turn and
- * the `*_content_editor_run` `TOOL_CALL_START` frame is the content-edit signal
- * (the parent shell keys its in-place apply refresh on the frame's apply_intent
- * uplink). This tracker asserts the SAME signal at the wire — the faithful
- * post-#87 replacement for the retired diff-card round-trip assertion:
- *   - the sanctioned chat TURN POST fired (`/api/assistants/chat` exactly), AND
- *   - its AG-UI stream carried a `TOOL_CALL_START` whose `toolCallName` is the
- *     bound kind's `*_content_editor_run` (wordpress_/drupal_).
- *
- * Positive control is intrinsic: an absent/empty stream, or a turn that streams
- * no content-editor tool call, FAILS — the assertion cannot pass merely because
- * the round-trip did not happen. It observes the SAME server-verified widget
- * OBO edit round-trip the #1214 no-direct-egress guard polices; the two are
- * asserted together in test 5 (this = the edit HAPPENED; egress = it took the
- * sanctioned MCP path, never a direct browser CMS write).
+ * Both sites request their declared agent through `agent_named_start`.
+ * Require the sanctioned chat POST and its TOOL_CALL_START frame. A text-only
+ * turn cannot pass. This verifies the request, not completion of the edit.
+ * Test 5 separately checks for direct browser writes.
  *
  * DETERMINISTIC CAPTURE (why a route TEE, not a `page.on('response')` body read):
  * the embed iframe consumes the SSE through its OWN stream reader, and the server
@@ -859,8 +845,7 @@ export async function trackContentEditRun(
   page: Page,
   cms: "wordpress" | "drupal",
 ): Promise<{ verify: () => Promise<void> }> {
-  const expectedTool =
-    cms === "wordpress" ? "wordpress_content_editor_run" : "drupal_content_editor_run";
+  const expectedTool = "agent_named_start";
   let sawEditToolCall = false;
   let turnIntercepted = false;
   let routeError: string | null = null;
@@ -905,9 +890,7 @@ export async function trackContentEditRun(
       ).toBe(true);
       expect(
         sawEditToolCall,
-        `the ${cms} edit round-trip must stream a ${expectedTool} TOOL_CALL_START — the post-#87 ` +
-          `content-edit signal (wordpress-plugin/drupal-module #87 retired the field-level diff ` +
-          `card; the embed renders it and the parent shell keys its in-place apply refresh on it).`,
+        `the ${cms} edit turn must stream a ${expectedTool} TOOL_CALL_START`,
       ).toBe(true);
     },
   };

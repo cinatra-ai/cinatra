@@ -604,6 +604,19 @@ export async function resolveWidgetStreamAgentUnion(
   );
 }
 
+/** The page-editing agent declared by the bound widget, if available. */
+export async function widgetSiteAgentPackage(
+  agentSlug: string,
+  deps?: WidgetStreamRuntimeResolveDeps,
+): Promise<string | null> {
+  try {
+    const resolved = await resolveWidgetStreamAgentUnion(agentSlug, deps);
+    return resolved?.entry.relayAgentPackage?.trim() || null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * The shared live-authorization re-check behind every point of use: the grant
  * row must STILL be `approved` at the EXACT pinned hash and rowVersion (any

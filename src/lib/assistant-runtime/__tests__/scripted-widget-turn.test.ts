@@ -1,9 +1,8 @@
 // Scripted-test-provider short-circuit for the public-site widget path
 // (cinatra#1919 AC3). Proves `runAssistantTurn`:
 //   1. REAL SEAM — under the deterministic provider + a widget principal, it
-//      streams the deterministic content-editor reply (sentinel text; an edit
-//      intent adds a `*_content_editor_run` tool_call + tool_result) through the
-//      SAME `send` sink the real turn uses, WITHOUT resolving an adapter — so the
+//      streams the sentinel and dispatches a named start for the site's agent
+//      through the real turn's `send` sink without resolving an adapter, so the
 //      widget renders its answer instead of "No LLM provider configured.".
 //   2. PROD-MODE CONFORMANCE PIN — with the flag OFF, the widget path is
 //      UNCHANGED: it still resolves the default adapter and (when none) fails with
@@ -22,9 +21,7 @@
 //      through a browser.
 //
 // The heavy import graph is mocked; the REAL `@cinatra-ai/llm/scripted-test-provider`
-// seam runs (not mocked) so this is a genuine seam test. The widget dispatcher is
-// real too — only the CHAT dispatcher is replaced, because its transport is the
-// one thing a unit test cannot stand up (a live self-MCP server).
+// seam runs (not mocked). Dispatcher spies capture calls without a live server.
 
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 
@@ -108,9 +105,11 @@ vi.mock("@cinatra-ai/llm", () => ({
   buildLlmMcpServerToolForWidget: vi.fn(async () => ({ type: "mcp", name: "cinatra" })),
 }));
 
-// The CHAT dispatcher, replaced. Its widget twin stays REAL (the module is
-// imported for real and only this one export is swapped), so the widget scenarios
-// below keep constructing the shipped dispatcher exactly as they did.
+const { widgetDispatch, widgetSiteAgentPackage } = vi.hoisted(() => ({
+  widgetDispatch: vi.fn(async () => "{}"),
+  widgetSiteAgentPackage: vi.fn(async (): Promise<string | null> => "@cinatra-ai/site-agent"),
+}));
+vi.mock("@/lib/widget-stream-agents.server", () => ({ widgetSiteAgentPackage }));
 const { chatDispatchScript, createChatDispatchSpy } = vi.hoisted(() => {
   const chatDispatchScript = {
     /** What the "real" primitive answers, keyed by tool name. */
@@ -136,8 +135,8 @@ const { chatDispatchScript, createChatDispatchSpy } = vi.hoisted(() => {
   );
   return { chatDispatchScript, createChatDispatchSpy };
 });
-vi.mock("../scripted-self-mcp-dispatch", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../scripted-self-mcp-dispatch")>()),
+vi.mock("../scripted-self-mcp-dispatch", () => ({
+  createScriptedSelfMcpDispatch: () => widgetDispatch,
   createScriptedChatSelfMcpDispatch: (p: { onDispatched?: (t: string) => void }) =>
     createChatDispatchSpy(p),
 }));
@@ -215,9 +214,11 @@ describe("runAssistantTurn scripted-provider short-circuit (widget path)", () =>
     resolveDefaultAdapter.mockClear();
     resolveBoundDefaultAdapter.mockClear();
     stream.mockClear();
+    widgetDispatch.mockClear();
+    widgetSiteAgentPackage.mockClear();
   });
 
-  it("REAL SEAM: streams the deterministic sentinel + content-editor tool_call, never resolving an adapter", async () => {
+  it("dispatches the bound site's named start without resolving an adapter", async () => {
     process.env.CINATRA_TEST_LLM_PROVIDER = "scripted";
     process.env.CINATRA_RUNTIME_MODE = "development";
 
@@ -236,24 +237,34 @@ describe("runAssistantTurn scripted-provider short-circuit (widget path)", () =>
     expect(text).toContain(UAT_SENTINEL);
     // No "No LLM provider configured." error frame.
     expect(frames.some((f) => f.event === "error")).toBe(false);
-    // An edit intent emits a `*_content_editor_run` tool_call (the widget's content-edit key).
-    const toolCall = frames.find((f) => f.event === "tool_call");
-    expect((toolCall?.data as { name: string } | undefined)?.name).toBe("wordpress_content_editor_run");
-    expect(frames.some((f) => f.event === "tool_result")).toBe(true);
+    expect(widgetSiteAgentPackage).toHaveBeenCalledWith("wordpress-content-editor");
+    expect(widgetDispatch).toHaveBeenCalledExactlyOnceWith({
+      name: "agent_named_start",
+      args: { packageName: "@cinatra-ai/site-agent", inputParams: "{}" },
+    });
+    expect(frames.filter((f) => f.event.startsWith("tool_"))).toMatchObject([
+      { event: "tool_call", data: { name: "agent_named_start" } },
+      { event: "tool_result", data: { name: "agent_named_start", result: "{}" } },
+    ]);
   });
 
-  it("a plain widget prompt streams the sentinel with NO tool_call", async () => {
+  it.each([
+    { prompt: "Hello, what can you do here?", sitePackage: "@cinatra-ai/site-agent" },
+    { prompt: "Rewrite the title.", sitePackage: null },
+  ])("streams only text for $prompt with site package $sitePackage", async ({ prompt, sitePackage }) => {
+    widgetSiteAgentPackage.mockResolvedValueOnce(sitePackage);
     process.env.CINATRA_TEST_LLM_PROVIDER = "scripted";
     process.env.CINATRA_RUNTIME_MODE = "development";
 
     const frames: Array<{ event: string; data: unknown }> = [];
     await runAssistantTurn(
       buildCinatraAssistantRuntimeConfig(),
-      argsWith((e, d) => frames.push({ event: e, data: d }), wpPrincipal, "Hello, what can you do here?"),
+      argsWith((e, d) => frames.push({ event: e, data: d }), wpPrincipal, prompt),
     );
     const text = frames.filter((f) => f.event === "text").map((f) => (f.data as { content: string }).content).join("");
     expect(text).toContain(UAT_SENTINEL);
-    expect(frames.some((f) => f.event === "tool_call")).toBe(false);
+    expect(widgetDispatch).not.toHaveBeenCalled();
+    expect(frames.some((f) => f.event.startsWith("tool_"))).toBe(false);
     expect(resolveDefaultAdapter).not.toHaveBeenCalled();
   });
 

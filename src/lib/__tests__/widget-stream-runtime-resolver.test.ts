@@ -32,6 +32,7 @@ import {
   reassertWidgetStreamGrantBeforeOboRun,
   resolveWidgetStreamAgent,
   resolveWidgetStreamAgentUnion,
+  widgetSiteAgentPackage,
   type ResolvedWidgetStreamAgent,
   type WidgetStreamRuntimeResolveDeps,
 } from "@/lib/widget-stream-agents.server";
@@ -220,6 +221,13 @@ function makeHarness(overrides?: {
 // ---------------------------------------------------------------------------
 // Union resolver — build arm precedence + the runtime serve-time matrix
 // ---------------------------------------------------------------------------
+
+it("reads the site agent from build and approved runtime bindings only", async () => {
+  const { deps } = makeHarness();
+  expect(await widgetSiteAgentPackage(BUILD_SLUG, deps)).toBe(RELAY);
+  expect(await widgetSiteAgentPackage(SLUG, deps)).toBe(RELAY);
+  expect(await widgetSiteAgentPackage(SLUG, makeHarness({ rows: [] }).deps)).toBeNull();
+});
 
 describe("resolveWidgetStreamAgentUnion — build-time arm", () => {
   it("returns the build entry with grant:null (baked trust, no runtime lookups)", async () => {

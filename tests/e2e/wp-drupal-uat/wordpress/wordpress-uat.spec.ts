@@ -20,7 +20,7 @@ import {
 //
 // Uses the deterministic scripted provider (CINATRA_TEST_LLM_PROVIDER=scripted),
 // so the assistant reply carries the CINATRA_UAT_OK sentinel and an edit prompt
-// streams a wordpress_content_editor_run tool call — post-#87 (design#87) the
+// streams an agent_named_start tool call — post-#87 (design#87) the
 // unified /api/assistants/chat stream carries no `changes` diff card — no live
 // LLM keys.
 
@@ -74,7 +74,7 @@ test.describe("WordPress assistant UAT", () => {
     auth.verify();
   });
 
-  test("5. an edit prompt streams a *_content_editor_run round-trip against the seeded page — with NO direct-egress (cinatra#1214)", async ({ page }) => {
+  test("5. an edit prompt requests agent_named_start for the seeded page — with NO direct-egress (cinatra#1214)", async ({ page }) => {
     const seed = readSeed();
     await page.goto(`${WP_BASE}${seed.wordpress.editUrl}`);
     const frame = await openWidget(page);
@@ -83,7 +83,7 @@ test.describe("WordPress assistant UAT", () => {
     const egress = trackNoDirectCmsEgress(page, "wordpress");
     // Post-#87 (design#87): the unified /api/assistants/chat AG-UI stream carries
     // no field-level `changes` diff payload — the live diff card was retired — so
-    // the content-edit signal is the wordpress_content_editor_run TOOL_CALL on the
+    // we check for the agent_named_start TOOL_CALL_START on the
     // wire (route TEE, unaffected by the iframe's own consumption timing).
     const edit = await trackContentEditRun(page, "wordpress");
     await sendPrompt(page, "Please rewrite the title to be punchier.");

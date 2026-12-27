@@ -64,7 +64,7 @@ test.describe("Drupal assistant UAT", () => {
     auth.verify();
   });
 
-  test("5. an edit prompt streams a *_content_editor_run round-trip against the seeded node — with NO direct-egress (cinatra#1214)", async ({ page }) => {
+  test("5. an edit prompt requests agent_named_start for the seeded node — with NO direct-egress (cinatra#1214)", async ({ page }) => {
     const seed = readSeed();
     await page.goto(`${DRUPAL_BASE}${seed.drupal.viewUrl}`);
     const frame = await openWidget(page);
@@ -73,7 +73,7 @@ test.describe("Drupal assistant UAT", () => {
     const egress = trackNoDirectCmsEgress(page, "drupal");
     // Post-#87 (design#87): the unified /api/assistants/chat AG-UI stream carries
     // no field-level `changes` diff payload — the live diff card was retired — so
-    // the content-edit signal is the drupal_content_editor_run TOOL_CALL on the
+    // we check for the agent_named_start TOOL_CALL_START on the
     // wire (route TEE, unaffected by the iframe's own consumption timing).
     const edit = await trackContentEditRun(page, "drupal");
     await sendPrompt(page, "Please add a short summary.");

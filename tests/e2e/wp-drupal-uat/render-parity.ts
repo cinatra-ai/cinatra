@@ -61,7 +61,7 @@
 //
 // READ-ONLY RENDER LEG. This leg drives NO edit turn, so it is NOT the #1214
 // no-direct-egress positive control — that assertion stays where it already is,
-// fenced on the REAL `*_content_editor_run` edit turn in the existing WP/Drupal
+// fenced on the `agent_named_start` edit turn in the existing WP/Drupal
 // scenario 5 (a read-only render corpus cannot serve as the egress control).
 //
 // HONEST GATING. Gated behind the explicit opt-in `E2E_EMBED_PARITY_LIVE=1` on a

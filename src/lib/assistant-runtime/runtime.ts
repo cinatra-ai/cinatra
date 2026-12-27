@@ -111,6 +111,7 @@ import {
   type ChatSystemPromptFragments,
 } from "./chat-system-prefix";
 import { issueWidgetMcpActorToken } from "@/lib/widget-mcp-actor-token";
+import { resolveAssistantWidgetBinding } from "@/lib/assistant-widget-handles";
 // The scripted widget turn's REAL self-MCP dispatcher (cinatra#2683). Imported
 // unconditionally (a module, not a side effect); CONSTRUCTED only inside the
 // scripted branch, which is fenced to an explicit development runtime.
@@ -884,9 +885,8 @@ export async function runAssistantTurn(
   // can answer (the endpoint's pre-stream availability gate — today
   // `describeLlmRuntimeUnavailability` — shares the blind spot; fixed in
   // registry.ts). When the deterministic provider is enabled, stream
-  // the deterministic content-editor reply directly through the SAME `send` sink
-  // the real turn uses — text → sentinel; an edit intent → a
-  // `*_content_editor_run` tool_call + tool_result — then finish.
+  // the sentinel through the same sink as a real turn. Edits request a named
+  // start for the agent declared by the verified widget binding.
   //
   // SCOPE. The CMS stand-in above stays gated to the widget path
   // (`widgetPrincipal` present); the cookie-session `@cinatra` chat-mcp e2e —
@@ -930,9 +930,8 @@ export async function runAssistantTurn(
     // the sink's recognizer, so it may only ride a result this frame KNOWS came
     // back from the cinatra self-MCP. `dispatchedResults` is that knowledge:
     // every string the dispatcher actually returned, recorded by the dispatcher
-    // itself. A result the provider composed — the content-editor stand-in, or a
-    // hypothetical invented envelope — is not in that set and is emitted with NO
-    // label, so `recognizeLifecycleViewEnvelope` refuses it and no card mints.
+    // itself. Any result outside that set gets no producer label, so
+    // `recognizeLifecycleViewEnvelope` refuses it and no card mints.
     // The anti-fabrication property is therefore structural: the provider cannot
     // put a lifecycle card on screen, only the producer can.
     const dispatchedResults = new Set<string>();
@@ -946,7 +945,14 @@ export async function runAssistantTurn(
       turnRunId: args.turnIdentity.runId,
       onDispatched: (resultText) => dispatchedResults.add(resultText),
     });
+    const binding = resolveAssistantWidgetBinding(widgetPrincipal.assistantHandle);
+    const siteAgentPackage = binding
+      ? await import("@/lib/widget-stream-agents.server")
+          .then(({ widgetSiteAgentPackage }) => widgetSiteAgentPackage(binding.agentSlug))
+          .catch(() => null)
+      : null;
     await runScriptedWidgetAssistantTurn({
+      siteAgentPackage,
       instructions,
       assistantHandle: widgetPrincipal.assistantHandle,
       callSelfMcpTool,

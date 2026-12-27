@@ -171,7 +171,7 @@ describe("scripted widget turn — the lifecycle pull", () => {
     expect(s.text.join("")).toContain(UAT_SENTINEL);
   });
 
-  it("keeps the CONTENT-EDITOR stand-in unchanged for an edit instruction", async () => {
+  it("an edit without a site agent dispatches and emits no tools", async () => {
     const s = sink();
     const callSelfMcpTool = vi.fn(async () => JSON.stringify({ refs: [] }));
 
@@ -184,10 +184,10 @@ describe("scripted widget turn — the lifecycle pull", () => {
       onToolResult: s.onToolResult,
     });
 
-    // No lifecycle word in the instruction ⇒ the pull never fires and the twelve
-    // existing WP/Drupal scenarios are byte-unaffected by this extension.
     expect(callSelfMcpTool).not.toHaveBeenCalled();
-    expect(s.calls.map((c) => c.name)).toEqual(["wordpress_content_editor_run"]);
+    expect(s.calls).toEqual([]);
+    expect(s.results).toEqual([]);
+    expect(s.text.join("")).toContain(UAT_SENTINEL);
   });
 });
 
@@ -314,17 +314,19 @@ describe("scripted widget turn — the agent-run reference", () => {
     expect(s.calls.map((c) => c.name)).not.toContain(SCRIPTED_AGENT_RUN_TOOL);
   });
 
-  it("the CMS stand-in still wins for an ordinary edit, and the pull still wins over both", async () => {
-    // The twelve UAT scenarios say "rewrite the title" and name no run: unchanged.
+  it("an edit without a dispatcher stays text-only and a pull takes precedence over a run reference", async () => {
     const edit = sink();
     await runScriptedWidgetAssistantTurn({
       instructions: "Please rewrite the title",
+      siteAgentPackage: "@cinatra-ai/example-agent",
       assistantHandle: "wordpress",
       onText: edit.onText,
       onToolCall: edit.onToolCall,
       onToolResult: edit.onToolResult,
     });
-    expect(edit.calls.map((c) => c.name)).toEqual(["wordpress_content_editor_run"]);
+    expect(edit.calls).toEqual([]);
+    expect(edit.results).toEqual([]);
+    expect(edit.text.join("")).toContain(UAT_SENTINEL);
 
     // A turn that is BOTH a lifecycle question and names a run is a lifecycle
     // question — the narrower reading, and the one with a dispatcher behind it.
