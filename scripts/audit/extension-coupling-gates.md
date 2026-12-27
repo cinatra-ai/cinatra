@@ -189,8 +189,8 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      A stage 1 base compares only model ids and tool prefixes.
      See `scripts/audit/core-declared-value-gate.md` for pin rules and limits.
    - `scripts/audit/core-own-scope-gate.mjs` (cinatra#7871). It reads the
-     comparisons, text tests, cuts and patterns in core's product code that
-     work on core's own package scope. It runs as a unit test in the job
+     string literals, template pieces and regular expressions in core's product
+     code that are core's own package scope or an open name in it. It runs as a unit test in the job
      "Perpetual core invariants (loops, ratchets, unit tiers)"; it has no
      workflow step of its own. List:
      `scripts/audit/core-own-scope-gate.recorded.json`, with a reason for each

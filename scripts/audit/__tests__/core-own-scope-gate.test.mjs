@@ -36,8 +36,8 @@ function tree(files) {
 }
 
 const listOf = (...places) => JSON.stringify({ places: places.map(([file, code, count = 1, reason = "a made-up reason"]) => ({ file, code, count, reason })) });
-const CUT = 'name.replace("@cinatra-ai/", "")';
-const CUT_FILE = `export const short = (name) => ${CUT};\n`;
+const CUT = '"@cinatra-ai/"';
+const CUT_FILE = `export const short = (name) => name.replace(${CUT}, "");\n`;
 
 function run(m, root, env = {}) {
   const lines = [];
@@ -46,46 +46,60 @@ function run(m, root, env = {}) {
   return { code, text: lines.join("\n") };
 }
 
-describe("the forms the check reads", () => {
+describe("the pieces the check reads", () => {
+  const T = "`";
+  // One case per row of the first table of core-own-scope-gate.md.
   it.each([
-    ["a comparison", 'if (scope === "cinatra-ai") go();', 'scope === "cinatra-ai"'],
-    ["a comparison with the scope in front of an open name", "if (name !== `@cinatra-ai/${slug}`) go();", "name !== `@cinatra-ai/${slug}`"],
-    ["a comparison with a chain", 'const own = name === "@cinatra-ai/" + slug;', 'name === "@cinatra-ai/" + slug'],
-    ["a case", 'switch (scope) { case "@cinatra-ai": go(); }', 'case "@cinatra-ai"'],
-    ["a text test", 'name.startsWith("@cinatra-ai/")', 'name.startsWith("@cinatra-ai/")'],
-    ["a cut", CUT, CUT],
-    ["a split", 'name.split("@cinatra-ai/")', 'name.split("@cinatra-ai/")'],
-    ["a pattern", 'name.replace(/^@cinatra-ai\\//, "")', "/^@cinatra-ai\\//"],
-    ["a pattern with an open name", "/^@cinatra-ai\\/([a-z0-9-]+)$/.exec(name)", "/^@cinatra-ai\\/([a-z0-9-]+)$/"],
-    ["a pattern given as text", 'new RegExp("^@cinatra-ai/")', 'new RegExp("^@cinatra-ai/")'],
-    ["a list", '["@cinatra-ai", "@acme"].includes(scope)', '["@cinatra-ai", "@acme"].includes(scope)'],
-    ["a set in a const", 'const OWN = new Set(["cinatra-ai"]); OWN.has(scope);', "OWN.has(scope)"],
-    ["a const", 'const OWN = "@cinatra-ai"; name.startsWith(`${OWN}/`);', "name.startsWith(`${OWN}/`)"],
-  ])("finds %s", async (_form, code, place) => {
-    expect((await gate()).scanSource("src/lib/made-up.ts", code)).toEqual([place]);
-  });
-
-  it.each([
-    ["a package name in the scope", 'name === "@cinatra-ai/host"; name.startsWith("@cinatra-ai/host/");'],
-    ["a pattern for one package", "/^@cinatra-ai\\/host$/.test(name)"],
-    ["a longer scope", '/^@cinatra-ai-labs\\//.test(name); scope === "cinatra-ai-labs";'],
-    ["every scope alike", 'name.replace(/^@[^/]+\\//, "")'],
-    ["the scope as a default", 'const scope = vendor ? `@${vendor}` : "@cinatra-ai";'],
-    ["the scope in a path", 'join(root, "cinatra-ai", slug)'],
-    ["a comment", '// name.replace("@cinatra-ai/", "")\nexport {};'],
-    ["a parameter with the name of a const", 'const OWN = "@cinatra-ai"; export const f = (OWN, name) => name === OWN;'],
-  ])("passes %s", async (_form, code) => {
-    expect((await gate()).scanSource("src/lib/made-up.ts", code)).toEqual([]);
-  });
-
-  it("follows a scope constant that another core file exports, also under a local name", async () => {
+    ["a string or a template piece that is the bare scope", {
+      '"cinatra-ai"': ['"cinatra-ai"'],
+      "'@cinatra-ai'": ["'@cinatra-ai'"],
+      [`${T}@cinatra-ai${T}`]: [`${T}@cinatra-ai${T}`],
+      [`${T}@cinatra-ai\${rest}${T}`]: [`${T}@cinatra-ai\${`],
+      [`${T}\${root}cinatra-ai\${rest}${T}`]: ["}cinatra-ai${"],
+      [`${T}\${root}@cinatra-ai${T}`]: [`}@cinatra-ai${T}`],
+    }],
+    ["a string or a template piece that ends in an open name", {
+      '"@cinatra-ai/"': ['"@cinatra-ai/"'],
+      '"npm:@cinatra-ai/"': ['"npm:@cinatra-ai/"'],
+      [`${T}@cinatra-ai/\${slug}${T}`]: [`${T}@cinatra-ai/\${`],
+      [`${T}\${kind}:@cinatra-ai/\${slug}${T}`]: ["}:@cinatra-ai/${"],
+    }],
+    ["a regular expression with the bare scope", Object.fromEntries([
+      "/^@cinatra-ai$/i", "/cinatra-ai/", "/^@(?:cinatra-ai|acme)$/", "/^@?cinatra-ai$/", "/(?<![\\w-])cinatra-ai(?!-)/", "/^@cinatra-ai(?:-labs)?$/",
+    ].map((one) => [one, [one]]))],
+    ["a regular expression with an open name", Object.fromEntries([
+      "/^@cinatra-ai\\//", "/^@cinatra-ai\\/([a-z0-9-]+)$/", "/^@cinatra-ai[/]./", "/^@(?:cinatra-ai|acme)\\//", "/^@cinatra-ai\\/(?:agents|[a-z]+)$/",
+      "/^@cinatra-ai\\/(?:agents)?/", "/^@cinatra-ai\\/(?!host)\\w+/", "/^(?!@cinatra-ai\\/)/", "/^@cinatra-ai\\/(?:x-){0,2}[a-z]+/",
+    ].map((one) => [one, [one]]))],
+  ])("reports %s", async (_row, cases) => {
     const m = await gate();
-    const root = tree({
-      "packages/made-up/src/scope.ts": 'export const OWN_SCOPE = "@cinatra-ai";\n',
-      "src/lib/a.ts": 'import { OWN_SCOPE } from "@cinatra-ai/made-up";\nexport const own = (s) => s === OWN_SCOPE;\n',
-      "src/lib/b.ts": 'import { OWN_SCOPE as MINE } from "@cinatra-ai/made-up";\nexport const own = (s) => s !== MINE;\n',
-    });
-    expect(m.scanTree(root)).toEqual({ "src/lib/a.ts: s === OWN_SCOPE": 1, "src/lib/b.ts: s !== MINE": 1 });
+    for (const [code, places] of Object.entries(cases)) expect(m.scanSource("src/lib/made-up.ts", `use(${code});`), code).toEqual(places);
+  });
+
+  // One case per row of the second table.
+  it.each([
+    ["a full package name", ['"@cinatra-ai/host"', `${T}@cinatra-ai/host/\${path}${T}`, `${T}\${kind}:@cinatra-ai/host${T}`]],
+    ["a regular expression that names packages in full", [
+      "/^@cinatra-ai\\/host$/", "/^@cinatra-ai\\/(?:agents|skills)$/", "/^@cinatra-ai\\/(agents|skills)\\/.+/", "/^(?:@cinatra-ai|@acme)\\/host$/",
+      "/^(?:@cinatra-ai\\/)?host$/", "/^@cinatra-ai\\/dynamic:[a-z]+$/", "/^@cinatra-ai[/]host$/",
+    ]],
+    ["another scope that starts alike", ['"@cinatra-ai-labs/"', '"cinatra-ai-labs"', "/^@cinatra-ai-labs\\//", '"@not-cinatra-ai"']],
+    ["a longer text with the scope in the middle of it", ['"extensions/cinatra-ai/"', '"a package of @cinatra-ai/ is meant"', "/extensions\\/cinatra-ai\\//"]],
+    ["what is no string piece", ["/* @cinatra-ai/ */ name", "cinatra - ai"]],
+    ["every scope alike", ["/^@[^/]+\\//", '"@"']],
+  ])("passes %s", async (_row, cases) => {
+    const m = await gate();
+    for (const code of cases) expect(m.scanSource("src/lib/made-up.ts", `use(${code});`), code).toEqual([]);
+  });
+
+  it("reads the scope wherever it stands and whatever is done with it", async () => {
+    const m = await gate();
+    const O = '"@cinatra-ai"';
+    for (const code of [
+      `if (scope === ${O}) go();`, `switch (scope) { case ${O}: go(); }`, `const OWN = ${O}; export { OWN };`, `new Set([${O}]).has(scope);`,
+      `const f = (scope = ${O}) => scope;`, `join(root, ${O}, slug);`, `const x = { scope: ${O} };`, `type Own = ${O};`, `const x = { ${O}: 1 };`,
+    ]) expect(m.scanSource("src/lib/made-up.ts", code), code).toEqual([O]);
+    expect(m.scanSource("src/lib/made-up.tsx", `const x = <Part scope=${O} />;`)).toEqual([O]);
   });
 
   it("reads product code only, and a page also in a folder named test", async () => {
@@ -113,7 +127,7 @@ describe("the recorded list", () => {
 
   it("fails for a second equal place in a recorded file", async () => {
     const m = await gate();
-    const root = tree({ "src/lib/a.ts": `${CUT_FILE}export const again = (name) => ${CUT};\n`, [LIST]: listOf(["src/lib/a.ts", CUT]) });
+    const root = tree({ "src/lib/a.ts": `${CUT_FILE}export const again = (name) => name.split(${CUT});\n`, [LIST]: listOf(["src/lib/a.ts", CUT]) });
     expect(run(m, root).text).toContain(`+ src/lib/a.ts: ${CUT} (1 -> 2)`);
   });
 

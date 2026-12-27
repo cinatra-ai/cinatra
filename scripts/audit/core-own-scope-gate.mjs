@@ -2,8 +2,8 @@
  * Own package scope check (cinatra#7871, part of cinatra#5056).
  *
  * THE RULE. Core treats a package the same whoever made it. So core's product
- * code does not decide on core's own package scope, and does not cut that scope
- * from a name.
+ * code does not write core's own package scope on its own, and no open name in
+ * it. It reads what is written, not what is done with it.
  *
  * What the check reads, its limits and its list: core-own-scope-gate.md.
  *
@@ -26,26 +26,13 @@ export const LIST_REL = "scripts/audit/core-own-scope-gate.recorded.json";
 export const BASE_VAR = "CORE_OWN_SCOPE_BASE";
 export const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
-/** Core's own package scope standing alone: no package name follows it. */
-const SCOPE_TEXT = /^@?cinatra-ai\/?$/;
-/** The same inside a pattern: the scope, and no fixed name right behind it. */
-const SCOPE_IN_PATTERN = /(?:^|[^\w-])cinatra-ai(?!-|\w)(?!\/[\w-])/;
+/** The one test. A fixed text that is core's own package scope, or that ends in it with an open name behind it. */
+const OWN_SCOPE = /^@?cinatra-ai$|@cinatra-ai\/$/;
 
 const CODE_FILE = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
 const NOT_PRODUCT_FILE = /\.(?:test|spec|stories)\.[a-z]+$|\.d\.[cm]?ts$/;
 const SKIPPED_DIRS = new Set(["node_modules", ".next", "dist", "__tests__", "__fixtures__", "__mocks__", "__stubs__"]);
 const SKIPPED_PATHS = new Set(["src/lib/generated", "src/app/design-fixtures"]);
-
-const COMPARISONS = new Set([
-  ts.SyntaxKind.EqualsEqualsEqualsToken,
-  ts.SyntaxKind.EqualsEqualsToken,
-  ts.SyntaxKind.ExclamationEqualsEqualsToken,
-  ts.SyntaxKind.ExclamationEqualsToken,
-]);
-/** Methods that ask a text about the scope, or cut it. */
-const TEXT_METHODS = new Set(["startsWith", "endsWith", "includes", "indexOf", "lastIndexOf", "replace", "replaceAll", "split"]);
-/** Methods that ask a list or a set for a scope. */
-const LIST_METHODS = new Set(["includes", "indexOf", "has"]);
 
 /** The product code files of core, repo-relative and sorted. */
 export function coreFiles(repoRoot) {
@@ -73,138 +60,81 @@ export function coreFiles(repoRoot) {
 const sourceOf = (rel, text) =>
   ts.createSourceFile(rel, text, ts.ScriptTarget.Latest, true, /x$/.test(rel) ? ts.ScriptKind.TSX : /\.[cm]?js$/.test(rel) ? ts.ScriptKind.JS : ts.ScriptKind.TS);
 
-function bare(node) {
-  let at = node;
-  while (at && (ts.isParenthesizedExpression(at) || ts.isAsExpression(at) || ts.isSatisfiesExpression(at) || ts.isNonNullExpression(at))) at = at.expression;
-  return at;
-}
-
-/** The fixed text of an expression, or undefined. `textOf` gives the text of a name. */
-function fixedText(node, textOf) {
-  const at = bare(node);
-  if (!at) return undefined;
-  if (ts.isStringLiteralLike(at)) return at.text;
-  if (ts.isIdentifier(at)) return textOf(at.text);
-  if (ts.isTemplateExpression(at)) {
-    let text = at.head.text;
-    for (const span of at.templateSpans) {
-      const part = fixedText(span.expression, textOf);
-      if (part === undefined) return undefined;
-      text += part + span.literal.text;
-    }
-    return text;
-  }
-  if (ts.isBinaryExpression(at) && at.operatorToken.kind === ts.SyntaxKind.PlusToken) {
-    const left = fixedText(at.left, textOf);
-    const right = fixedText(at.right, textOf);
-    return left === undefined || right === undefined ? undefined : left + right;
-  }
-  return undefined;
-}
-
-/** The fixed text an expression starts with, up to its first open part. */
-function headText(node, textOf) {
-  const whole = fixedText(node, textOf);
-  if (whole !== undefined) return whole;
-  const at = bare(node);
-  if (at && ts.isBinaryExpression(at) && at.operatorToken.kind === ts.SyntaxKind.PlusToken) {
-    const left = fixedText(at.left, textOf);
-    return left === undefined ? headText(at.left, textOf) : left + headText(at.right, textOf);
-  }
-  if (!at || !ts.isTemplateExpression(at)) return "";
-  let text = at.head.text;
-  for (const span of at.templateSpans) {
-    const part = fixedText(span.expression, textOf);
-    if (part === undefined) return text;
-    text += part + span.literal.text;
-  }
-  return text;
-}
-
-/** `const` declarations of a file: name -> initializer (undefined when a name stands for more than one value). */
-function constants(source) {
-  const found = new Map();
-  const visit = (node) => {
-    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) {
-      const fixed = node.initializer && node.parent.flags & ts.NodeFlags.Const;
-      found.set(node.name.text, fixed && !found.has(node.name.text) ? node.initializer : undefined);
-    } else if (ts.isParameter(node) && ts.isIdentifier(node.name)) {
-      found.set(node.name.text, undefined);
-    }
-    ts.forEachChild(node, visit);
+/**
+ * The fixed texts of a regular expression. Each way through the pattern is read
+ * from left to right; the plain characters that follow each other are one text,
+ * and an open part (a class, `.`, an anchor, the end) closes it. So a group is
+ * read with what stands before and behind it. A text is kept to its last 12
+ * characters: more than the test needs, and it bounds the work.
+ */
+export function fixedTextsOf(pattern) {
+  const texts = new Set();
+  let at = 0;
+  const close = (open) => {
+    for (const text of open) texts.add(text);
+    return new Set([""]);
   };
-  visit(source);
-  return found;
-}
-
-/** A reader of names for one file: its own constants, else the scope constants other files export. */
-function nameReader(own, exported) {
-  const textOf = (name, open = new Set()) => {
-    if (!own.has(name)) return exported.get(name);
-    if (open.has(name)) return undefined;
-    return fixedText(own.get(name), (other) => textOf(other, new Set([...open, name])));
+  const alternatives = (before) => {
+    const after = new Set();
+    let open = before;
+    while (at < pattern.length && pattern[at] !== ")") {
+      if (pattern[at] === "|") {
+        at += 1;
+        for (const text of open) after.add(text);
+        open = before;
+      } else open = part(open);
+    }
+    for (const text of open) after.add(text);
+    return after;
   };
-  return textOf;
+  const one = (before) => {
+    const char = pattern[at++];
+    const plain = (text) => new Set([...before].map((fixed) => (fixed + text).slice(-12)));
+    if (char === "(") {
+      const head = /^\?(?:<?[=!]|<[^>]*>|[a-z-]*:)/.exec(pattern.slice(at))?.[0] ?? "";
+      at += head.length;
+      const after = alternatives(head.startsWith("?<") && /[=!]$/.test(head) ? new Set([""]) : before);
+      at += 1;
+      if (!/[=!]$/.test(head)) return after;
+      // A look ahead or behind takes no characters: the text goes on as before it.
+      close(after);
+      return before;
+    }
+    if (char === "[") {
+      const body = /^(?:\\.|[^\]\\])*/.exec(pattern.slice(at))[0];
+      at += body.length + 1;
+      const single = /^\\?([^\w\\^]|(?<!\\)\w)$/.exec(body);
+      return single ? plain(single[1]) : close(before);
+    }
+    if (char === "\\") {
+      const next = pattern[at++];
+      if (!/\w/.test(next)) return plain(next);
+      at += /^(?:\{[^}]*\}|<[^>]*>)?/.exec(pattern.slice(at))[0].length;
+      return close(before);
+    }
+    return /[.^$]/.test(char) ? close(before) : plain(char);
+  };
+  const part = (before) => {
+    const after = one(before);
+    const times = /^(?:[*+?]|\{(\d+)(?:,\d*)?\})\??/.exec(pattern.slice(at));
+    if (!times) return after;
+    at += times[0].length;
+    const canBeAbsent = /^[*?]/.test(times[0]) || Number(times[1]) === 0;
+    return canBeAbsent ? new Set([...before, ...after]) : after;
+  };
+  close(alternatives(new Set([""])));
+  return [...texts];
 }
 
-/** Names of the constants a file exports whose value is the scope alone: name -> value. */
-export function exportedScopes(rel, text) {
+/** The written pieces of one file that are core's own scope or an open name in it: their code, one entry per piece. */
+export function scanSource(rel, text) {
   const source = sourceOf(rel, text);
-  const textOf = nameReader(constants(source), new Map());
-  const found = new Map();
-  for (const statement of source.statements) {
-    if (!ts.isVariableStatement(statement) || !statement.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)) continue;
-    for (const { name } of statement.declarationList.declarations) {
-      const value = ts.isIdentifier(name) ? textOf(name.text) : undefined;
-      if (value !== undefined && SCOPE_TEXT.test(value)) found.set(name.text, value);
-    }
-  }
-  return found;
-}
-
-/** The places of one file that decide on core's own scope or cut it: their code, one entry per place. */
-export function scanSource(rel, text, exported = new Map()) {
-  const source = sourceOf(rel, text);
-  const own = constants(source);
-  // `import { SCOPE as OTHER }`: the exported name counts under its local name.
-  const imported = new Map(exported);
-  for (const statement of source.statements) {
-    const names = ts.isImportDeclaration(statement) && statement.importClause?.namedBindings;
-    if (!names || !ts.isNamedImports(names)) continue;
-    for (const one of names.elements) {
-      const value = exported.get((one.propertyName ?? one.name).text);
-      if (value === undefined) imported.delete(one.name.text);
-      else imported.set(one.name.text, value);
-    }
-  }
-  const textOf = nameReader(own, imported);
-  const isScope = (node) => SCOPE_TEXT.test(fixedText(node, textOf) ?? "");
-  // The scope in front of an open name: `@cinatra-ai/${slug}`.
-  const startsWithScope = (node) => isScope(node) || /^@cinatra-ai\/$/.test(headText(node, textOf));
-  const holdsScope = (node) => {
-    let at = bare(node);
-    if (at && ts.isIdentifier(at)) at = bare(own.get(at.text));
-    if (at && ts.isNewExpression(at) && at.expression.getText(source) === "Set") at = bare(at.arguments?.[0]);
-    return Boolean(at && ts.isArrayLiteralExpression(at) && at.elements.some(isScope));
-  };
-
   const places = [];
-  const add = (node) => places.push(node.getText(source).replace(/\s+/g, " "));
   const visit = (node) => {
-    if (ts.isRegularExpressionLiteral(node)) {
-      if (SCOPE_IN_PATTERN.test(node.text.replace(/\\\//g, "/"))) add(node);
-    } else if (ts.isBinaryExpression(node) && COMPARISONS.has(node.operatorToken.kind)) {
-      if (startsWithScope(node.left) || startsWithScope(node.right)) add(node);
-    } else if (ts.isCaseClause(node)) {
-      if (isScope(node.expression)) places.push(`case ${node.expression.getText(source)}`);
-    } else if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
-      const method = node.expression.name.text;
-      if (TEXT_METHODS.has(method) && node.arguments[0] && isScope(node.arguments[0])) add(node);
-      else if (LIST_METHODS.has(method) && holdsScope(node.expression.expression)) add(node);
-    } else if ((ts.isNewExpression(node) || ts.isCallExpression(node)) && node.expression.getText(source) === "RegExp") {
-      const pattern = node.arguments?.[0] && fixedText(node.arguments[0], textOf);
-      if (pattern !== undefined && SCOPE_IN_PATTERN.test(pattern)) add(node);
-    }
+    let fixed = [];
+    if (ts.isStringLiteralLike(node) || ts.isTemplateHead(node) || ts.isTemplateMiddleOrTemplateTail(node)) fixed = [node.text];
+    else if (ts.isRegularExpressionLiteral(node)) fixed = fixedTextsOf(node.text.slice(1, node.text.lastIndexOf("/")));
+    if (fixed.some((one) => OWN_SCOPE.test(one))) places.push(node.getText(source).replace(/\s+/g, " "));
     ts.forEachChild(node, visit);
   };
   visit(source);
@@ -213,16 +143,11 @@ export function scanSource(rel, text, exported = new Map()) {
 
 /** Every place of the tree, as `file: code` -> count. */
 export function scanTree(repoRoot = REPO_ROOT) {
-  const texts = coreFiles(repoRoot).map((rel) => [rel, readFileSync(join(repoRoot, rel), "utf8")]);
-  const exported = new Map();
-  for (const [rel, text] of texts) {
-    if (text.includes("cinatra-ai")) for (const [name, value] of exportedScopes(rel, text)) exported.set(name, value);
-  }
-  const named = [...exported.keys()];
   const found = {};
-  for (const [rel, text] of texts) {
-    if (!text.includes("cinatra-ai") && !named.some((name) => text.includes(name))) continue;
-    for (const code of scanSource(rel, text, exported)) found[`${rel}: ${code}`] = (found[`${rel}: ${code}`] ?? 0) + 1;
+  for (const rel of coreFiles(repoRoot)) {
+    const text = readFileSync(join(repoRoot, rel), "utf8");
+    if (!text.includes("cinatra-ai")) continue;
+    for (const code of scanSource(rel, text)) found[`${rel}: ${code}`] = (found[`${rel}: ${code}`] ?? 0) + 1;
   }
   return found;
 }
@@ -270,7 +195,7 @@ export function main(argv = process.argv.slice(2), { repoRoot = REPO_ROOT, env =
   const gone = raisedCounts(found, list);
   if (fresh.length > 0) {
     ok = false;
-    out.error(`[${GATE}] FAIL: core decides on its own package scope, or cuts it from a name, in a new place (recorded -> found):`);
+    out.error(`[${GATE}] FAIL: core writes its own package scope, or an open name in it, in a new place (recorded -> found):`);
     for (const line of fresh) out.error(`  + ${line}`);
     out.error(`[${GATE}] Treat every package alike. A name for a person comes from src/lib/artifacts/artifact-kind-label.ts or from what the package declares.`);
   }

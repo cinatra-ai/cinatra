@@ -1,11 +1,12 @@
-# Core does not decide on its own package scope
+# Core does not write its own package scope
 
 Check: `scripts/audit/core-own-scope-gate.mjs` (cinatra#7871, part of cinatra#5056).
 List: `scripts/audit/core-own-scope-gate.recorded.json`.
 Tests: `scripts/audit/__tests__/core-own-scope-gate.test.mjs`.
 
 Core treats a package the same whoever made it. So core's product code does not
-decide on core's own package scope, and does not cut that scope from a name.
+write core's own package scope on its own, and no open name in that scope. The
+check reads what is written, wherever it stands and whatever is done with it.
 The places that stand on main when the check lands are recorded once, each with
 its reason. The list only shrinks.
 
@@ -21,30 +22,34 @@ Code files (`.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, `.cjs`) under
 tests, specs, stories, `.d.ts`, `__tests__/`, `__fixtures__/`, `__mocks__/`,
 `__stubs__/`, `src/lib/generated/` and `src/app/design-fixtures/`.
 
-## What counts as the scope
+## What it reads
 
-A fixed text that is the scope alone: `cinatra-ai`, `@cinatra-ai` or
-`@cinatra-ai/`. A package name in that scope (`@cinatra-ai/host`) is not the
-scope alone and is not read here.
+Every written piece of a file: a string literal, a piece of a template (the
+fixed text before, between and behind the `${}` parts) and a regular expression.
+A piece is reported when it is one of these:
 
-The text can be a string, a template or a `+` chain of fixed parts, or a
-`const`: of the same file, or a scope constant that another core file exports,
-read by its name.
-
-## Forms read
-
-| Form | Example |
+| Written piece | Reported |
 |---|---|
-| a comparison (`===`, `==`, `!==`, `!=`, `case`) with the scope, or with the scope in front of an open name | `scope === "cinatra-ai"`, `` name === `@cinatra-ai/${slug}` `` |
-| a text method that gets the scope as its first argument: `startsWith`, `endsWith`, `includes`, `indexOf`, `lastIndexOf`, `replace`, `replaceAll`, `split` | `name.replace("@cinatra-ai/", "")` |
-| `includes`, `indexOf` or `has` on a list or a `Set` of fixed values that holds the scope, written in place or as a `const` of the same file | `OWN.has(scope)` |
-| a regular expression literal, or a fixed pattern given to `RegExp`, that holds the scope with no fixed name behind it | `/^@cinatra-ai\//` |
+| a string or a template piece that is the bare scope | `"cinatra-ai"`, `"@cinatra-ai"`, `` `@cinatra-ai` `` |
+| a string or a template piece that ends in an open name: `@cinatra-ai/` with nothing fixed behind it | `"@cinatra-ai/"`, `` `@cinatra-ai/${slug}` `` |
+| a regular expression with the bare scope as one of its fixed texts | `/^@cinatra-ai$/`, `/^@(?:cinatra-ai\|acme)$/` |
+| a regular expression with an open name as one of its fixed texts | `/^@cinatra-ai\//`, `/^@cinatra-ai\/([a-z-]+)$/` |
 
-Each place is one entry: the file and the code of the form, with the count of
-equal places in the file.
+The fixed texts of a regular expression are its runs of plain characters, read
+through its groups and choices. An open part (a class, `.`, an anchor, the end)
+closes a run. A part that can be absent is read with and without it.
 
-A log line is read like any other place. The log lines that stand today are
-recorded.
+These pieces are not its subject and pass:
+
+| Written piece | Example |
+|---|---|
+| a full package name | `"@cinatra-ai/host"`, `` `@cinatra-ai/host/${path}` `` |
+| a regular expression that names packages in full, also with a fixed group | `/^@cinatra-ai\/(?:agents\|skills)$/` |
+| another scope that starts alike | `"@cinatra-ai-labs/"` |
+| a longer text with the scope in the middle of it | `"extensions/cinatra-ai/"`, a sentence |
+
+An entry is the file and the piece as it is written, with the count of equal
+pieces in the file. A log line is read like any other place.
 
 ## The list
 
@@ -55,10 +60,12 @@ with the base: a new entry or a raised count fails.
 
 ## Limits
 
-- The scope as a default value (`scope ?? "@cinatra-ai"`), as a part of a path
-  or of a query, or as a value of a field is not a decision and is not read.
-- A value that a function returns, a `let`, an object field and an environment
-  value are not followed.
-- A scope constant that is exported again under another name is not followed.
+- No value is followed. A constant that holds the scope is one place, where it
+  is written; its uses are not read.
+- A piece that takes the place of an equal one in the same file keeps the count
+  and is not seen.
+- A regular expression that is written as a string is read as a string.
+- Comments and the text between JSX tags are no string pieces.
+- A spelling with escapes or in parts (`"cinatra" + "-ai"`) is not read.
 - Other languages (SQL, shell, Python) and files outside the two roots are not
   read.
