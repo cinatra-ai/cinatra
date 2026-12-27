@@ -1,5 +1,7 @@
 #!/usr/bin/env node
-// CI guard, three directions over the SAME run-block parser:
+// CI guard, six directions. The first five read the SAME run blocks. The sixth
+// (lib/db-runner-coverage.mjs) compares the database tests under src/ with the
+// files Vitest lists for the configs that direction 4 finds wired.
 //
 // WHERE A COMMAND CAN STAND (cinatra#5528).
 // Reads: the `run` of every block-style step of every block-style job.
@@ -226,6 +228,7 @@ import { fileURLToPath } from "node:url";
 import { dirname, join, posix } from "node:path";
 import { isAlias, isMap, isScalar, isSeq, LineCounter, parseDocument } from "yaml";
 import { compareFloorWithBase, newKeys, reportFloorGuard } from "./lib/floor-base-guard.mjs";
+import { dbTestLedger, reportDbTestRunners } from "./lib/db-runner-coverage.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = join(__dirname, "..", "..");
@@ -2989,8 +2992,8 @@ export function readRootTierExceptions(repoRoot = REPO_ROOT, text) {
 export const LEDGER_BASE_VAR = "CI_PINNED_TESTS_BASE";
 
 /**
- * The floor base guard over both exception files (cinatra#3832): growth is an
- * item (a `file` in direction 3's file, a `config` in direction 4's) that the
+ * The floor base guard over the exception files (cinatra#3832): growth is an
+ * item (a `file` in directions 3 and 6, a `config` in direction 4) that the
  * base branch's copy does not hold. Each file is read, in the checkout and at
  * the base, by its own validating reader; a checkout copy that does not
  * validate fails the guard with the reader's reason. Returns one guard result
@@ -3000,6 +3003,7 @@ export function checkLedgersAgainstBase({ repoRoot = REPO_ROOT, env = process.en
   const ledgers = [
     { file: PACKAGE_EXCEPTIONS_FILE, keys: (text) => readPackageSuiteExceptions(repoRoot, text).map((e) => e.file) },
     { file: ROOT_TIER_EXCEPTIONS_FILE, keys: (text) => readRootTierExceptions(repoRoot, text).map((e) => e.config) },
+    dbTestLedger,
   ];
   return ledgers.map(({ file, keys }) => {
     let head;
@@ -3291,7 +3295,7 @@ export function auditSection6Gates(repoRoot = REPO_ROOT, workflowDir = WORKFLOW_
   return { gates, enforced, unwired };
 }
 
-// Run as a CLI gate — all five directions, all findings reported before
+// Run as a CLI gate — all six directions, all findings reported before
 // exiting so one run tells the whole truth.
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   let failed = false;
@@ -3502,6 +3506,8 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
         `${suites} suite${suites === 1 ? "" : "s"})`,
     );
   }
+
+  if (!reportDbTestRunners(REPO_ROOT, trackedTestPaths(), tier)) failed = true;
 
   if (failed) process.exit(1);
 }
