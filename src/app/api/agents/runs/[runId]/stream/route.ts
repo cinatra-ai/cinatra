@@ -224,11 +224,29 @@ export async function GET(request: Request, context: RouteContext) {
             encoder.encode(`data: ${JSON.stringify(snapshotFrame)}\n\n`),
           );
         }
-        const gen = subscribeToRunStreamWithId(decodedRunId, {
-          signal: abortController.signal,
-          fromId,
-        });
-        for await (const item of gen) {
+        async function* currentFrames() {
+          let readFrom = fromId;
+          subscribe: while (!closed) {
+            const gen = subscribeToRunStreamWithId(decodedRunId, {
+              signal: abortController.signal,
+              fromId: readFrom,
+            });
+            for await (const item of gen) {
+              if (closed) return;
+              if ("event" in item && item.event.type === "RUN_FINISHED" && item.event.status === "stopped") {
+                const current = await readAgentRunById(decodedRunId, actor, roles);
+                if (current?.status !== "stopped") {
+                  // The subscriber ends at each stop, even one the run has left.
+                  readFrom = item.id;
+                  continue subscribe;
+                }
+              }
+              yield item;
+            }
+            return;
+          }
+        }
+        for await (const item of currentFrames()) {
           if (closed) break;
           if ("a2ui" in item) {
             // The run's A2UI frames (cinatra#5650) come off the same per-run

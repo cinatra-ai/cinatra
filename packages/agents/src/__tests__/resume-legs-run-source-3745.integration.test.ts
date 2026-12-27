@@ -387,6 +387,101 @@ describe.skipIf(!HAS_DB)("reopening a stopped question", () => {
     return cancelOrchestratorAction(h.runId);
   }
 
+  async function seedChild() {
+    const id = randomUUID();
+    await pool(`INSERT INTO ${schema}.agent_runs (id, template_id, org_id, status, input_params, run_by, parent_run_id)
+      VALUES ($1, 'tpl-3745', $2, 'running', '{}', $3, $4)`, [id, ORG, USER, h.runId]);
+    return id;
+  }
+
+  it("refuses a child stop between the initial check and the transaction", async () => {
+    await seedDispatchedRun("stopped");
+    const child = await seedChild();
+    const { canResumeStoppedOrchestratorAction } = await import("../orchestrator-actions");
+    expect(await canResumeStoppedOrchestratorAction(h.runId)).toBe(true);
+    vi.mocked(serde.assertAgentRunDispatchAuthorized)
+      .mockResolvedValueOnce(undefined)
+      .mockImplementationOnce(async () => {
+        await pool(`UPDATE ${schema}.agent_runs SET status = 'stopped' WHERE id = $1`, [child]);
+      });
+    expect(await reopen()).toEqual({ ok: false, error: "no-context" });
+    expect((await rows()).status).toBe("stopped");
+    expect(h.publish).not.toHaveBeenCalled();
+    expect(await canResumeStoppedOrchestratorAction(h.runId)).toBe(false);
+  });
+
+  it("blocks a child stop until Resume commits", async () => {
+    await seedDispatchedRun("stopped");
+    const child = await seedChild();
+    await pool(`CREATE FUNCTION ${schema}.pause_park() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN PERFORM pg_advisory_xact_lock(3745, 7462); RETURN NEW; END; $$;
+      CREATE TRIGGER pause_park BEFORE UPDATE ON ${schema}.agent_runs FOR EACH ROW
+      WHEN (NEW.status = 'pending_approval') EXECUTE FUNCTION ${schema}.pause_park()`);
+    try {
+      await admin(async holder => {
+        await holder.query("SELECT pg_advisory_lock(3745, 7462)");
+        const resumed = reopen();
+        let stopping: ReturnType<typeof pool> | undefined;
+        try {
+          const parked = await vi.waitFor(async () => {
+            const waiting = await holder.query(`SELECT pid FROM pg_stat_activity
+              WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid)) AND query ILIKE 'update %agent_runs%'`);
+            expect(waiting.rows).toHaveLength(1);
+            return waiting.rows[0].pid;
+          }, { timeout: 3000 });
+          const update = `UPDATE ${schema}.agent_runs SET status = 'stopped' WHERE id = $1`;
+          stopping = pool(update, [child]);
+          await vi.waitFor(async () => {
+            const blocked = await holder.query(`SELECT pid FROM pg_stat_activity
+              WHERE $1::int = ANY(pg_blocking_pids(pid)) AND query = $2`, [parked, update]);
+            expect(blocked.rows).toHaveLength(1);
+          }, { timeout: 3000 });
+        } finally {
+          await holder.query("SELECT pg_advisory_unlock(3745, 7462)");
+          expect(await resumed).toEqual({ ok: true });
+          if (stopping) expect((await stopping).rowCount).toBe(1);
+        }
+      });
+    } finally {
+      await pool(`DROP TRIGGER pause_park ON ${schema}.agent_runs; DROP FUNCTION ${schema}.pause_park()`);
+    }
+    expect((await rows()).status).toBe("pending_approval");
+    expect(h.events).toMatchObject([question()]);
+  }, 10_000);
+
+  it("preserves the ended leg through Stop, Resume, Stop and starts one leg for the answer", async () => {
+    const { runExecutionIsOver } = await import("../run-status");
+    const { claimPause } = await import("../run-pause-claim");
+    await seedDispatchedRun("pending_approval");
+    await storeQuestion();
+    await pool(`UPDATE ${schema}.agent_runs SET execution_leg = 4, execution_leg_ended_at = now()
+      WHERE id = $1`, [h.runId]);
+    async function readLeg() {
+      const result = await pool(`SELECT status, execution_attempt_id AS "executionAttemptId",
+        execution_leg AS "executionLeg", execution_leg_ended_at AS "executionLegEndedAt",
+        pause_generation AS generation FROM ${schema}.agent_runs WHERE id = $1`, [h.runId]);
+      return result.rows[0];
+    }
+    expect(await stop()).toEqual({ ok: true });
+    const before = await readLeg();
+    const ended = { executionLeg: 4, executionLegEndedAt: before.executionLegEndedAt };
+    expect(ended.executionLegEndedAt).not.toBeNull();
+    expect(await reopen()).toEqual({ ok: true });
+    expect(await readLeg()).toMatchObject({ status: "pending_approval", ...ended });
+    expect(await stop()).toEqual({ ok: true });
+    const stopped = await readLeg();
+    expect(stopped).toMatchObject({ status: "stopped", ...ended });
+    expect(runExecutionIsOver({ ...stopped, parkedOnItsOwnWork: false })).toBe(true);
+
+    expect(await reopen()).toEqual({ ok: true });
+    const generation = Number((await readLeg()).generation);
+    const claim = await claimPause({ runId: h.runId, orgId: ORG, generation }, AUTHORITY as never);
+    if (claim.kind !== "claimed") throw new Error(claim.reason);
+    await transitions.transitionRunStatus(h.runId, "pending_approval", "running",
+      { pauseFence: { token: claim.token, generation } }, AUTHORITY as never);
+    expect(await readLeg()).toMatchObject({ status: "running", executionLeg: 5, executionLegEndedAt: null });
+  });
+
   it("publishes the Continue record exactly once after commit", async () => {
     const prior = await seedDispatchedRun("stopped");
     const saved = await saveConversation();

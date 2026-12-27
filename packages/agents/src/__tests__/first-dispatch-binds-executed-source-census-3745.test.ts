@@ -124,6 +124,6 @@ describe("T-P1a-census: every direct first-task send to WayFlow binds the execut
     expect(sends(writer)).toEqual([]);
     expect(writer).toContain('["queued", "running"]');
     expect(writer).toContain("carryRunStepToolPolicyInTx(tx, { orgId, runId, executionAttemptId: attemptId })");
-    expect(writer).toContain('to === "running" ? { attemptId, carryBoundStepToolPolicy: true }');
+    expect(writer).toContain('to === "running" ? { attemptId, carryBoundStepToolPolicy: true, startsNoLeg: true }');
   });
 });

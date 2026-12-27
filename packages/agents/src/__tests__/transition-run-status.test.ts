@@ -89,10 +89,6 @@ vi.mock("../db", async () => {
       },
     }),
   });
-  const tx = wrapTxWithOrgWriteKernel(
-    { update, insert, execute: async () => ({ rows: [] }) },
-    shared.kernelAnswers,
-  );
   // cinatra#2485 C: the `→queued` dispatch edge now asserts the run's install
   // scope before the org-write guard runs, so the fake answers the guard's two
   // reads — the run row and its org-scoped template.
@@ -117,6 +113,10 @@ vi.mock("../db", async () => {
       }),
     }),
   });
+  const tx = wrapTxWithOrgWriteKernel(
+    { select, update, insert, execute: async () => ({ rows: [] }) },
+    shared.kernelAnswers,
+  );
   return {
     db: {
       select,
@@ -279,6 +279,12 @@ describe("transitionRunStatus — POST-COMMIT side-effects (§1b, codex #2/#13, 
     expect(cas.status).toBe("running");
     expect(cas.executionAttemptId).toBe("att-xyz");
     expect(cas.executionDeadlineAt).toBeDefined();
+  });
+
+  it("keeps a stopped question's log as long as its conversation and uses normal expiry for a running stop", async () => {
+    await transitionRunStatus(RUN, "pending_approval", "stopped", undefined, SESSION);
+    await transitionRunStatus(RUN, "running", "stopped", undefined, SESSION);
+    expect(expireRunStream.mock.calls).toEqual([[RUN, 30 * 24 * 3600], [RUN]]);
   });
 
   it("success terminal (non-derivation) fires expireRunStream AND dispatchRunWaitTransition once each", async () => {

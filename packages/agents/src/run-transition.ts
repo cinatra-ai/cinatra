@@ -296,6 +296,8 @@ export async function updateAgentRunStatusConditional(
       sql`SELECT id FROM ${agentRuns} WHERE id = ${id} AND org_id = ${orgId} FOR NO KEY UPDATE`,
     );
   }
+  // Reopening a question passes through running without dispatching work.
+  const startsLeg = nextStatus === "running" && !dispatch?.startsNoLeg;
   const result = await dtx
     .update(agentRuns)
     .set({
@@ -351,10 +353,10 @@ export async function updateAgentRunStatusConditional(
       ...pauseClaimSet(nextStatus, pause),
       // cinatra#4150: a retry's reset starts a new attempt: the generation it read, plus 1.
       ...(resetGeneration !== undefined ? { resetGeneration: resetGeneration + 1 } : {}),
-      // cinatra#5961: every edge into `running` starts a leg of the run's
-      // execution. Its number is raised here, in the CAS itself, and the record
-      // that the previous leg ended is cleared, so no leg starts without both.
-      ...(nextStatus === "running"
+      // cinatra#5961: every edge into `running` that starts work starts a leg of
+      // the run's execution. Its number is raised here, in the CAS itself, and the
+      // record that the previous leg ended is cleared, so no leg starts without both.
+      ...(startsLeg
         ? { executionLeg: sql`COALESCE(${agentRuns.executionLeg}, 0) + 1`, executionLegEndedAt: null }
         : {}),
     })
@@ -390,7 +392,7 @@ export async function updateAgentRunStatusConditional(
     )
     .returning({ id: agentRuns.id, executionLeg: agentRuns.executionLeg });
   // cinatra#5961: the leg this edge started, handed to the caller that drives it.
-  if (result.length === 1 && nextStatus === "running" && onLegStarted) {
+  if (result.length === 1 && startsLeg && onLegStarted) {
     onLegStarted(Number(result[0]!.executionLeg));
   }
   return result.length === 1;
@@ -596,6 +598,8 @@ export type AgentRunDispatchFields = {
   attemptId: string;
   /** cinatra#3745: a resume's dispatch carries the run's bound step-tool graph to `attemptId` in THIS transaction (carryRunStepToolPolicyInTx). */
   carryBoundStepToolPolicy?: true;
+  /** The edge reopens a question and dispatches nothing: the record of the last leg stays. */
+  startsNoLeg?: true;
   /** cinatra#4150: the publish rows map of the template object this dispatch runs, as JSON text (agent_runs.dispatch_publish_rows). */
   publishRows?: string;
 };
@@ -1299,7 +1303,12 @@ export async function transitionRunStatus(
   // thrown, so reaching here means the write is durable. `expireRunStream` is the
   // single terminal Redis-TTL hook (relocated up from updateAgentRunStatus);
   // `dispatchRunWaitTransition` is the run-wait notify (#1559/E9), best-effort.
-  if (isTerminal) void expireRunStream(runId).catch(() => { /* best-effort */ });
+  if (isTerminal) {
+    const expiry = from === "pending_approval" && to === "stopped"
+      ? expireRunStream(runId, WAITING_CONVERSATION_MAX_AGE_DAYS * 24 * 3600)
+      : expireRunStream(runId);
+    void expiry.catch(() => { /* best-effort */ });
+  }
   await dispatchRunWaitTransition({ runId, from, to, humanWaitGate: meta?.humanWaitGate === true });
 }
 
@@ -1324,7 +1333,7 @@ export async function resumeStoppedRun(
         await carryRunStepToolPolicyInTx(tx, { orgId, runId, executionAttemptId: attemptId });
       }
       const won = await updateAgentRunStatusConditional(
-        runId, from, to, to === "running" ? { attemptId, carryBoundStepToolPolicy: true } : undefined,
+        runId, from, to, to === "running" ? { attemptId, carryBoundStepToolPolicy: true, startsNoLeg: true } : undefined,
         orgId, tx, to === "pending_approval" ? { pauseTaskId: gate.a2aTaskId } : undefined,
         from === "running" ? { ...gate, executionAttemptId: attemptId } : gate,
       );

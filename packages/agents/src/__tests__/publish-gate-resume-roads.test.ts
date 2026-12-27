@@ -218,7 +218,6 @@ vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 const storeMock = vi.hoisted(() => ({
   readAgentRunById: vi.fn(),
   readRunPauseSteps: vi.fn(async () => null),
-  readAgentRunsByParent: vi.fn(async () => []),
   readAgentTemplateById: vi.fn(),
   readRunCoOwners: vi.fn(async () => []),
   resumeStoppedRun: vi.fn(async () => true),
@@ -231,6 +230,9 @@ vi.mock("../agent-run-hitl-prompts", async orig => ({
   ...(await orig<Record<string, unknown>>()),
   hasHitlPromptForStep: async () => false,
   readDurableHitlGateForContinue: async () => ({ reviewTaskId: "wayflow-task-1", inputSchema: {}, values: {}, xRenderer: "question" }),
+}));
+vi.mock("../db", () => ({
+  db: { select: () => ({ from: () => ({ where: async () => [] }) }) },
 }));
 vi.mock("../store", () => storeMock);
 vi.mock("../orchestrator-execution", () => ({ cancelOrchestratorRun: vi.fn() }));

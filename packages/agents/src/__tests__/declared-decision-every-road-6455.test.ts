@@ -22,7 +22,6 @@ vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 
 const storeMock = vi.hoisted(() => ({
   readAgentRunById: vi.fn(),
-  readAgentRunsByParent: vi.fn(async () => []),
   readAgentTemplateById: vi.fn(),
   readRunCoOwners: vi.fn(async () => []),
   readRunPauseSteps: vi.fn(async (): Promise<unknown> => null),
@@ -35,6 +34,9 @@ const storeMock = vi.hoisted(() => ({
 }));
 vi.mock("../agent-run-serde", () => ({ assertAgentRunDispatchAuthorized: vi.fn(), assertResumeBindingCurrent: vi.fn() }));
 vi.mock("../artifact-review-gate-store", () => ({ listReviewGatesForRun: vi.fn(async () => []) }));
+vi.mock("../db", () => ({
+  db: { select: () => ({ from: () => ({ where: async () => [] }) }) },
+}));
 vi.mock("../store", () => storeMock);
 vi.mock("../orchestrator-execution", () => ({ cancelOrchestratorRun: vi.fn() }));
 vi.mock("../regenerate-segment", async (orig) => ({

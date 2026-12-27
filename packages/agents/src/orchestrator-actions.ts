@@ -19,7 +19,9 @@
 
 import type { InterruptEvent } from "@cinatra-ai/agent-ui-protocol";
 import { isDeepStrictEqual } from "node:util";
-import type { db } from "./db";
+import { eq } from "drizzle-orm";
+import { db } from "./db";
+import { agentRuns } from "./schema";
 import { revalidatePath } from "next/cache";
 import { getAuthSession, isPlatformAdmin, resolveOrgRoleForUser } from "@/lib/auth-session";
 // cinatra#1939 wave 2: run-management transitions are grounded on the acting
@@ -244,7 +246,7 @@ async function checkStoppedResume(runId: string): Promise<
     return { ok: false, error: PUBLISH_REVIEW_NOT_APPROVED };
   }
   const taskId = run.a2aTaskId;
-  if (!taskId || (await readAgentRunsByParent(runId)).some(child => child.status === "stopped")) {
+  if (!taskId) {
     return { ok: false, error: "no-context" };
   }
 
@@ -252,6 +254,11 @@ async function checkStoppedResume(runId: string): Promise<
     const { hasHitlPromptForStep, readDurableHitlGateForContinue } = await import("./agent-run-hitl-prompts");
     const key = `wayflow-${taskId}`;
     const readQuestion = async (tx?: typeof db): Promise<ReopenedGate | null> => {
+      const children = (tx ?? db).select({ status: agentRuns.status }).from(agentRuns)
+        .where(eq(agentRuns.parentRunId, runId));
+      // Keep a child Stop from passing the check before Resume commits.
+      const rows = await (tx ? children.for("share") : children);
+      if (rows.some(child => child.status === "stopped")) return null;
       if (await hasHitlPromptForStep(runId, taskId, tx)) return null;
       const gate = await readDurableHitlGateForContinue(runId, key, { tx });
       if (gate) {

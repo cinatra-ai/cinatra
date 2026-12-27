@@ -21,7 +21,7 @@ vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 
 const storeMock = vi.hoisted(() => ({
   readAgentRunById: vi.fn(),
-  readAgentRunsByParent: vi.fn(async (): Promise<{ status: string }[]> => []),
+  childStatuses: vi.fn(async (): Promise<{ status: string }[]> => []),
   readAgentTemplateById: vi.fn(),
   readRunCoOwners: vi.fn(async () => []),
   readRunPauseSteps: vi.fn(async (): Promise<unknown> => null),
@@ -31,6 +31,9 @@ const storeMock = vi.hoisted(() => ({
   RunTransitionError: class RunTransitionError extends Error {
     code = "stale_from_status";
   },
+}));
+vi.mock("../db", () => ({
+  db: { select: () => ({ from: () => ({ where: storeMock.childStatuses }) }) },
 }));
 vi.mock("../store", () => storeMock);
 vi.mock("../orchestrator-execution", () => ({ cancelOrchestratorRun: vi.fn() }));
@@ -182,7 +185,7 @@ describe("7462 stopped flow eligibility", () => {
     vi.mocked(listReviewGatesForRun).mockResolvedValue(kind === "c review" ? reviews as never : []);
     vi.mocked(readLatestDecisionForRun).mockResolvedValue(
       kind === "d parked" || kind === "d declined" ? { status: kind.slice(2) } as never : null);
-    storeMock.readAgentRunsByParent.mockResolvedValue(kind === "g stopped child" ? [{ status: "stopped" }] : []);
+    storeMock.childStatuses.mockResolvedValue(kind === "g stopped child" ? [{ status: "stopped" }] : []);
     const run = await storeMock.readAgentRunById();
     if (kind === "e armed then stopped") {
       const { __LEGAL_TRANSITIONS__ } = await import("../run-status");
@@ -209,7 +212,8 @@ describe("7462 stopped flow eligibility", () => {
       Parameters<typeof import("../run-transition").resumeStoppedRun>;
     expect(gate).toEqual({ a2aTaskId: "task-1", executionAttemptId: "attempt-1" });
     expect(actor).toBe("user-a");
-    expect(await readQuestion({} as never)).toMatchObject(kind === "c review"
+    const tx = { select: () => ({ from: () => ({ where: () => ({ for: storeMock.childStatuses }) }) }) };
+    expect(await readQuestion(tx as never)).toMatchObject(kind === "c review"
       ? { reviewTaskId: "wayflow-task-1#2", xRenderer: ARTIFACT_REVIEW_REDIRECT_RENDERER_ID,
           values: { lifecycleCardRef: expect.any(String), reviewTaskId: "wayflow-task-1#2" } }
       : { reviewTaskId: question.reviewTaskId, schema: question.inputSchema, values: question.values, xRenderer: question.xRenderer });

@@ -14,7 +14,6 @@ vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 const storeMock = vi.hoisted(() => ({
   readAgentRunById: vi.fn(),
   readRunPauseSteps: vi.fn(async () => null),
-  readAgentRunsByParent: vi.fn(async () => []),
   readAgentTemplateById: vi.fn(),
   readRunCoOwners: vi.fn(async () => []),
   transitionRunStatus: vi.fn(async () => undefined),
@@ -36,6 +35,9 @@ vi.mock("../agent-run-hitl-prompts", () => ({
   captureHitlPromptForContinue: async () => "captured",
 }));
 vi.mock("../execution", () => ({ handleResumedLegTaskState: vi.fn() }));
+vi.mock("../db", () => ({
+  db: { select: () => ({ from: () => ({ where: async () => [] }) }) },
+}));
 vi.mock("../store", () => storeMock);
 vi.mock("../orchestrator-execution", () => ({ cancelOrchestratorRun: vi.fn() }));
 // The carrier's two reads of the run's template and repair: neither applies to this run.
