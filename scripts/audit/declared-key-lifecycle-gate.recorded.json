@@ -192,8 +192,8 @@
           "function": "code-execution",
           "tests": [
             {
-              "file": "src/lib/__tests__/step-tool-list-not-read-6459.test.ts",
-              "name": "an optional model step keeps served reads, skill readers, web search and sandbox execution whatever it lists"
+              "file": "src/app/api/llm-bridge/__tests__/execution-switched-off.test.ts",
+              "name": "an optional model step gets the sandbox on each road until execution is switched off"
             }
           ]
         },

@@ -69,8 +69,8 @@
  *     Reading the assignment rows from the database is held by the bridge's
  *     own tests (src/app/api/llm-bridge/__tests__/).
  *   - The MCP server double models marked reads, including names shared
- *     with built-ins, and a write. Only application names distinct from
- *     built-in names enter the optional policy.
+ *     with built-ins, and a write. Core omits built-in names from its
+ *     reads. The connector keeps them for the offer filter.
  *
  * STAGE 2 adds, in the same form, over every pinned agent:
  *   (c) The SKILLS a person chooses at run start reach every model step on
@@ -227,6 +227,19 @@ vi.mock("../../../packages/llm/src/mcp-access", () => ({
   buildLlmMcpServerTool: vi.fn(async () => null),
   buildExternalMcpServerTools: vi.fn(async () => []),
 }));
+const connectorIds = vi.hoisted(() => new Set<string>());
+vi.mock("@/lib/extension-capabilities-registry", async (importOriginal) => {
+  const registry = await importOriginal<typeof import("@/lib/extension-capabilities-registry")>();
+  return {
+    ...registry,
+    resolveCapabilityProviders: (capability: string) =>
+      capability === "llm-toolbox" && connectorIds.size
+        ? [...connectorIds].map((toolboxId) => ({
+            impl: { toolboxId, build: async () => [{ ...mcpServer(connectorNames), serverLabel: toolboxId }] },
+          }))
+        : registry.resolveCapabilityProviders(capability),
+  };
+});
 vi.mock("@/lib/external-mcp-registry", () => ({
   buildRegisteredExternalMcpServerTools: vi.fn(async () => []),
   buildSingleExternalMcpTool: vi.fn(async () => null),
@@ -366,7 +379,7 @@ import { BUILTIN_TOOL_MODEL_FACING_NAMES, runSkillAwareDeterministicLlmTask } fr
 import { createLocalSkillShellTool } from "../../../packages/llm/src/tools/skills";
 import { resetAnthropicSkillSyncMap, setAnthropicSkillSyncMap } from "../../../packages/llm/src/tools/anthropic-skill-sync-map";
 import { withActorContext } from "../../../packages/llm/src/actor-context";
-import type { GenerateInput, LlmResponse, LlmTool } from "../../../packages/llm/src/types";
+import type { GenerateInput, LlmMcpServerTool, LlmResponse, LlmTool } from "../../../packages/llm/src/types";
 import { forEachRunStep, isModelBridgeApiNode } from "../../../packages/agents/src/validate-oas-runtime-invariants";
 import { readArtifactReviewTargetsInput } from "../../../packages/agents/src/artifact-binding";
 // red-first-expect: readTrustedOptionalModelStep is not a function
@@ -454,6 +467,7 @@ afterAll(() => rmSync(skillRoot, { recursive: true, force: true }));
 
 let captured: GenerateInput | undefined;
 beforeEach(() => {
+  connectorIds.clear();
   captured = undefined;
   // (c) Each chosen skill was offered at its pinned revision and revised after the choice.
   revisionStore.active.clear();
@@ -501,21 +515,28 @@ const ownMount = () =>
 const UNLISTED_ACTION = "made_up_action_the_list_does_not_name";
 /** Whether the run's MCP server serves a tool of this name to the agent (core's registration or a declared connector's). */
 type Served = (tool: string) => boolean;
+/** Core's MCP tool for reading a bound context ref. */
+const CONTEXT_READ_TOOL = "artifact_representation_get";
+const read = { annotations: { readOnlyHint: true } };
+const registrations = {
+  [CONTEXT_READ_TOOL]: read, made_up_records_list: read, bash: read, skill_file_read: read, container_skills: read,
+  made_up_post_publish: { annotations: { readOnlyHint: false } },
+};
+const connectorNames = ["made_up_records_list", "container_skills", "made_up_post_publish"];
+async function markedReads(served: Served) {
+  const { isMarkedReadOnly } = await import("../../../packages/mcp-server/src/delegated-chat-tool-policy");
+  return Object.entries(registrations)
+    .filter(([name, config]) => served(name) && isMarkedReadOnly(config))
+    .map(([name]) => name);
+}
 async function modelPolicy(source: string, stepId: string, served: Served) {
   const { readTrustedOptionalModelStep } = await import("../../../packages/agents/src/agent-run-serde");
   if (!readTrustedOptionalModelStep(source, stepId)) return { kind: "undeclared" } as const;
   const builtinTools = ["shell", "container_skills", "web_search", "sandbox_execution"] as const;
   const reserved = new Set(Object.values(BUILTIN_TOOL_MODEL_FACING_NAMES).flat());
-  const read = { annotations: { readOnlyHint: true } };
-  const { isMarkedReadOnly } = await import("../../../packages/mcp-server/src/delegated-chat-tool-policy");
-  const registrations = {
-    [CONTEXT_READ_TOOL]: read, made_up_records_list: read, bash: read, skill_file_read: read, container_skills: read,
-    made_up_post_publish: { annotations: { readOnlyHint: false } },
-  };
-  const tools = Object.entries(registrations)
-    .filter(([name, config]) => served(name) && isMarkedReadOnly(config) && !reserved.has(name))
-    .map(([name]) => name);
-  return { kind: "declared", tools, builtinTools, serverReads: async () => tools } as const;
+  const reads = await markedReads(served);
+  const tools = reads.filter((name) => !reserved.has(name));
+  return { kind: "declared", tools, builtinTools, serverReads: async () => reads } as const;
 }
 
 const mcpServer = (names: string[]) => ({
@@ -694,9 +715,10 @@ async function skillFindings(
   flow: unknown,
   served: Served,
   setting: SkillSetting = ASSIGNED_SETTING,
-): Promise<{ findings: string[]; steps: number; optionalSteps: string[] }> {
+): Promise<{ findings: string[]; steps: number; optionalSteps: string[]; collisions: string[] }> {
   const findings: string[] = [];
   const optionalSteps: string[] = [];
+  const collisions: string[] = [];
   const steps = modelStepIds(flow);
   const source = JSON.stringify(flow);
   for (const stepId of steps) {
@@ -709,7 +731,7 @@ async function skillFindings(
       continue;
     }
     if (policy.kind === "declared") optionalSteps.push(stepId);
-    const listed = policy.kind === "declared" ? policy.tools : [];
+    const listed = Object.keys(registrations).filter(served);
     for (const { provider, way } of WAYS) {
       captured = undefined;
       const injectedSkills = await setting.injected();
@@ -724,6 +746,15 @@ async function skillFindings(
         } as never),
       );
       const call = captured as GenerateInput | undefined;
+      if (provider === "anthropic" && policy.kind === "declared" && listed.includes("container_skills")) {
+        expect(await policy.serverReads()).toContain("container_skills");
+        const tools = (call?.tools ?? []) as LlmTool[];
+        expect(tools.some((tool) => tool.type === "container_skills")).toBe(true);
+        for (const tool of tools) {
+          if (tool.type === "mcp") expect(tool.allowedTools ?? []).not.toContain("container_skills");
+        }
+        collisions.push(stepId);
+      }
       const lost: string[] = [];
       for (const id of setting.expected) {
         if (!call || !(await skillReached(call, id, setting.body(id), setting.upload?.(id)))) lost.push(id);
@@ -733,7 +764,7 @@ async function skillFindings(
       }
     }
   }
-  return { findings, steps: steps.length, optionalSteps };
+  return { findings, steps: steps.length, optionalSteps, collisions };
 }
 
 // --- (b) the assigned context reaches its slot -----------------------------
@@ -1036,8 +1067,6 @@ function declaredReviewFindings(name: string, pkg: unknown, flow: unknown): { fi
 }
 
 // --- (f) the bound context reaches the model step that consumes it -----------
-/** Core's MCP tool through which a model step reads the content of a bound context ref. */
-const CONTEXT_READ_TOOL = "artifact_representation_get";
 type Json = Record<string, unknown>;
 const isObject = (v: unknown): v is Json => typeof v === "object" && v !== null && !Array.isArray(v);
 /** The loader's `_is_flow_definition`: an id, and a component map, a start node or a node list. */
@@ -1202,7 +1231,7 @@ const declaredReviewStep = (id: string, targetsInput: string) => ({
 });
 const MADE_UP = "@example/made-up-agent";
 /** The tools a made-up connector serves to the made-up agent. */
-const MADE_UP_SERVED = new Set(["made_up_records_list", "bash", "skill_file_read"]);
+const MADE_UP_SERVED = new Set(["made_up_records_list", "bash", "skill_file_read", "made_up_post_publish"]);
 /** The same step, declared optional (`metadata.cinatra.optional`) beside what it declares already. */
 const asOptionalStep = <T extends Record<string, unknown>>(step: T) => {
   const own = (step as { metadata?: { cinatra?: Record<string, unknown> } }).metadata?.cinatra ?? {};
@@ -1285,7 +1314,8 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
   }, 120_000);
 
   it("(a) a connector sharing a built-in name leaves the assigned skill available", async () => {
-    const r = await skillFindings(MADE_UP, collisionStep(), (t) => t === "container_skills");
+    const r = await skillFindings(MADE_UP, collisionStep(), SERVED_WITH_A_KIND_NAME);
+    expect(r.collisions).toEqual(["collision"]);
     expect(r.findings).toEqual([]);
   }, 60_000);
 
@@ -1293,7 +1323,8 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
     const flow = sharedIdCollision();
     expect(await modelPolicy(JSON.stringify(flow), "collision", SERVED_WITH_A_KIND_NAME)).toMatchObject({ kind: "declared", tools: ["made_up_records_list"] });
     for (const setting of [ASSIGNED_SETTING, CHOSEN_SETTING]) {
-      const r = await skillFindings(MADE_UP, flow, (t) => t === "container_skills", setting);
+      const r = await skillFindings(MADE_UP, flow, SERVED_WITH_A_KIND_NAME, setting);
+      expect(r.collisions).toEqual(["collision"]);
       expect(r.steps).toBe(1);
       expect(r.findings).toEqual([]);
     }
@@ -1357,7 +1388,8 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
     // Each chosen member carries the revision the person's choice pinned; every way delivers that revision's body.
     const members = injectedSkillMembers(set).filter((m) => CHOSEN.includes(m.skillId));
     expect(members.map((m) => [m.skillId, m.revisionId])).toEqual(CHOSEN.map((id) => [id, pinnedRevOf(id)]));
-    const r = await skillFindings(MADE_UP, collisionStep(), (t) => t === "container_skills", CHOSEN_SETTING);
+    const r = await skillFindings(MADE_UP, collisionStep(), SERVED_WITH_A_KIND_NAME, CHOSEN_SETTING);
+    expect(r.collisions).toEqual(["collision"]);
     expect(r.findings).toEqual([]);
   }, 60_000);
 
@@ -1825,8 +1857,18 @@ describe("every pinned agent: what a person sets on the scope assignment screen 
         optionalCount++;
         const ids = isObject(node.data) && Array.isArray(node.data.toolbox_ids) ? node.data.toolbox_ids : ["cinatra-mcp"];
         const needsSearch = JSON.stringify(((node.metadata as { cinatra?: { tools?: unknown } } | undefined)?.cinatra?.tools) ?? []).includes('"web_search"');
+        const declaredToolboxIds = ids.filter((id) => id !== "web_search");
+        connectorIds.clear();
+        for (const id of declaredToolboxIds) {
+          if (id === "cinatra-mcp") continue;
+          connectorIds.add(id);
+          findings.push(`${step}: unexpected toolbox ${id}`);
+        }
+        const own = mcpServer([CONTEXT_READ_TOOL, UNLISTED_ACTION]);
+        const ownReads = policy.tools;
+        const serverReads = async (server: LlmMcpServerTool) =>
+          server === own ? ownReads : markedReads((name) => connectorNames.includes(name));
         const extraTools: LlmTool[] = [ownMount()];
-        if (ids.includes("cinatra-mcp")) extraTools.push(mcpServer([CONTEXT_READ_TOOL, UNLISTED_ACTION]));
         if (ids.includes("web_search")) extraTools.push({ type: "web_search" });
         for (const { provider, way } of WAYS) {
           captured = undefined;
@@ -1838,15 +1880,19 @@ describe("every pinned agent: what a person sets on the scope assignment screen 
                 system: "BASE",
                 user: "u",
                 injectedSkills,
-                extraTools, declaredToolboxIds: [],
-                stepToolPolicy: policy,
+                extraTools, declaredToolboxIds,
+                cinatraMcpToolOverride: async () => own,
+                stepToolPolicy: { ...policy, serverReads },
               } as never),
             );
             const call = captured as GenerateInput | undefined;
             const tools = (call?.tools ?? []) as LlmTool[];
-            if (needsSearch && !tools.some((tool) => tool.type === "web_search")) findings.push(`${step}: missing web search on ${way}`);
+            expect(call).toBeDefined();
+            if ((needsSearch || ids.includes("web_search")) && !tools.some((tool) => tool.type === "web_search")) findings.push(`${step}: missing web search on ${way}`);
             expect(tools.filter((tool) => tool.type === "mcp")).toEqual(
-              ids.includes("cinatra-mcp") ? [expect.objectContaining(mcpServer([CONTEXT_READ_TOOL]))] : [],
+              provider === "gemini" ? [] : declaredToolboxIds.map((id) => expect.objectContaining(
+                id === "cinatra-mcp" ? mcpServer([CONTEXT_READ_TOOL]) : { serverLabel: id, allowedTools: ["made_up_records_list"] },
+              )),
             );
           } catch (e) {
             findings.push(`${step}: on the ${way} way ${e instanceof Error ? e.message : String(e)}`);
@@ -1863,6 +1909,15 @@ describe("every pinned agent: what a person sets on the scope assignment screen 
     expect(await offer()).toEqual({ findings: [], optionalCount: 1 });
     const { findings } = await offer(["web_search"]);
     expect(findings).toEqual(WAYS.map(({ way }) => expect.stringContaining(`missing web search on ${way}`)));
+  });
+
+  it("(a) an optional step gets only the connector read and reports the unexpected toolbox", async () => {
+    const step = { ...modelStep("made-up-step"), data: { toolbox_ids: ["cinatra-mcp", "records", "web_search"] } };
+    const flow = flowOf([asOptionalStep(step)]);
+    expect(await optionalOfferFindings([{ name: MADE_UP, flow, served: (name) => name === CONTEXT_READ_TOOL }])).toEqual({
+      findings: [`${MADE_UP}: ${FLOW_REL} made-up-step: unexpected toolbox records`],
+      optionalCount: 1,
+    });
   });
 
   it("(a) a model step inside an optional step of a pinned agent is offered what its toolboxes name, and of a server only its reads", async () => {
