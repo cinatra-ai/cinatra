@@ -15,11 +15,9 @@ import type { ContextCandidate } from "@/lib/artifacts/context-route-support";
 
 vi.mock("server-only", () => ({}));
 vi.mock("@cinatra-ai/agents/store", () => ({}));
+const readOffer = vi.fn();
 vi.mock("@cinatra-ai/agent-ui-protocol/server", () => ({
-  readLatestAgUiInterrupt: async () => ({
-    reviewTaskId: "wayflow-pause",
-    values: { slotMeta: { slotId: SLOT }, candidates: [answeredRef, otherRef] },
-  }),
+  readLatestAgUiInterrupt: () => readOffer(),
 }));
 
 const deriveContextRouteContext = vi.fn();
@@ -127,6 +125,11 @@ const TOKEN = "ContextAllocationTokenV1.repair";
 
 describe("/api/context-finalize — a repair's inherited selection", () => {
   beforeEach(() => {
+    readOffer.mockResolvedValue({
+      reviewTaskId: "wayflow-pause",
+      schema: { "x-gate-of-context-step": { pause: "wayflow-pause", slotId: SLOT } },
+      values: { slotMeta: { slotId: SLOT }, candidates: [answeredRef, otherRef] },
+    });
     for (const m of [
       deriveContextRouteContext,
       loadTrustedSlot,
@@ -302,6 +305,18 @@ describe("/api/context-finalize — a repair's inherited selection", () => {
     );
     expect(res.status).toBe(422);
     expect((await res.json()).error).toBe("selection_mode_mismatch");
+    expect(finalizeContextSelectionPinsAtomic).not.toHaveBeenCalled();
+  });
+
+  it("refuses an ordinary gate even when it carries both allocated refs -7456", async () => {
+    resolveInheritedContextSelection.mockReturnValue(null);
+    readOffer.mockResolvedValueOnce({
+      reviewTaskId: "wayflow-pause", schema: {},
+      values: { slotMeta: { slotId: SLOT }, candidates: [answeredRef, otherRef] },
+    });
+    const res = await POST(request({ selectionMode: "interactive", refs: [answeredRef] }));
+    // red-first-expect: expected 200 to be 409
+    expect(res.status).toBe(409);
     expect(finalizeContextSelectionPinsAtomic).not.toHaveBeenCalled();
   });
 

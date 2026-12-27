@@ -72,6 +72,7 @@ const CONTEXT_RENDERER = "@cinatra-ai/context-selection-agent:context-selector";
 const ANSWERED_CONTEXT_INTERRUPT = {
   xRenderer: CONTEXT_RENDERER,
   schema: {
+    "x-gate-of-context-step": { pause: "wayflow-task-3007-fx20", slotId: "draftContext" },
     type: "object",
     title: "Draft Context",
     properties: { selectedRefs: { type: "array" } },
@@ -157,7 +158,7 @@ describe("a run parked on the review of what it produced derives no question (ci
       runId: "run-3007-fx20",
       reviewTaskId: "wayflow-task-3007-fx20",
       xRenderer: CONTEXT_RENDERER,
-      inputSchema: { type: "object" },
+      inputSchema: ANSWERED_CONTEXT_INTERRUPT.schema,
       values: { stepNumber: 2 },
     });
     const context = await deriveRunHitlContext(run());
@@ -188,7 +189,7 @@ describe("a run parked on the review of what it produced derives no question (ci
       runId: "run-3007-fx20",
       reviewTaskId: "wayflow-earlier-task",
       xRenderer: CONTEXT_RENDERER,
-      inputSchema: { type: "object" },
+      inputSchema: { "x-gate-of-context-step": { pause: "wayflow-earlier-task", slotId: "draftContext" } },
       values: { candidates: ["earlier"] },
     });
     const context = await deriveRunHitlContext(run());

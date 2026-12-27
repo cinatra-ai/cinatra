@@ -14,8 +14,8 @@
 //      poll path cannot rely on the AG-UI SSE stream to deliver the INTERRUPT
 //      because navigation can happen AFTER the worker emitted it — SSE opens
 //      reading from "$" (only-new) and misses the past event.
-//   2. Fall back to the DURABLE gate row (cinatra#2748) when no interrupt is
-//      readable. The Redis log expires, and a paused run whose key is gone used
+//   2. Check the durable row when the interrupt is absent or names another
+//      pause. The event log expires, and a paused run whose key is gone used
 //      to lose its only answerable artifact permanently. The durable write
 //      can fail after verification, so a WayFlow fallback must match the pause.
 //   3. Fall back to a synthetic gate identity when neither is readable:
@@ -40,7 +40,9 @@ import {
 } from "./store";
 import { ARTIFACT_REVIEW_REDIRECT_RENDERER_ID, SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "./agent-builder-ids";
 import { isParkedOnProducedReview } from "./run-produced-review-hold";
-import { GATE_OF_REVIEW_STEP, runInputsForGate } from "./gate-keys-not-from-run-inputs";
+import { GATE_OF_CONTEXT_STEP, GATE_OF_REVIEW_STEP, readContextGateSlotId, runInputsForGate } from "./gate-keys-not-from-run-inputs";
+
+export { readContextGateSlotId };
 
 export type HitlContext = {
   xRenderer: string;
@@ -70,16 +72,17 @@ export async function readRunHitlGate(
 ) {
   const reviewTaskId = run.a2aTaskId ? `wayflow-${run.a2aTaskId}` : undefined;
   const interrupt = await readLatestAgUiInterrupt(run.id).catch(() => null);
-  // Only WayFlow context lists must match the pause. Reviews have their own ids.
-  const meta = interrupt?.values?.slotMeta;
-  const contextList = meta != null && typeof meta === "object" && !Array.isArray(meta);
-  if (interrupt && (!reviewTaskId || !contextList || interrupt.reviewTaskId === reviewTaskId)) {
-    return { source: "interrupt", gate: interrupt } as const;
-  }
+  const event = interrupt && { source: "interrupt" as const, gate: interrupt };
+  if (event && (!reviewTaskId || event.gate.reviewTaskId === reviewTaskId)) return event;
 
   const durable = await readLatestDurableHitlGateArtifact(run.id, { reviewTaskId }).catch(() => null);
-  if (!durable?.xRenderer || (reviewTaskId && durable.reviewTaskId !== reviewTaskId)) return null;
-  return { source: "durable", gate: durable } as const;
+  const review = !!interrupt?.reviewTaskId && !interrupt.reviewTaskId.startsWith("wayflow-");
+  if (durable?.xRenderer && (!reviewTaskId || durable.reviewTaskId === reviewTaskId)) {
+    const gate = { ...durable, schema: durable.inputSchema };
+    if (!review || readContextGateSlotId(gate) !== null) return { source: "durable", gate } as const;
+  }
+  // The list of a context step belongs to its own pause only.
+  return interrupt?.schema?.[GATE_OF_CONTEXT_STEP] === undefined ? event : null;
 }
 
 /**

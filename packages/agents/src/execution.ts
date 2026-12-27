@@ -622,6 +622,7 @@ import { serializeArtifactBindingDeclaration } from "./artifact-binding";
 import {
   GATE_KEYS_NOT_FROM_RUN_INPUTS,
   GATE_OF_REVIEW_STEP,
+  GATE_OF_CONTEXT_STEP,
   readStoredKeyList,
   readTemplateGateKeys,
   withoutGateKeysList,
@@ -2769,12 +2770,7 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
     // single-renderer-gate agent — the "never fallback for a sole-renderer gate"
     // guarantee holds even when the positional resolve throws (e.g. Redis fault).
     let soleRendererGate: { xRenderer: string; stepNumber: number | null; schema: Record<string, unknown> | null; artifactReviewTargetsInput: string | null; surfaceGateInputKeys: string[] | null } | null = null;
-    // IS THIS GATE THE AGENT ASKING FOR CONTEXT? (cinatra#3221, fix leg 6.)
-    //
-    // READ HERE, ABOVE THE RESOLVER, so the answer survives the catch below: the
-    // resolver can throw, and the park's own moment must not depend on whether
-    // the renderer resolved. The predicate is the same shape test the renderer
-    // branch already runs, asked once and kept.
+    // The pause keeps its identity even if the renderer lookup fails.
     const gateAsksForContext = isContextSelectorInterruptPayload(spreadFromOutput);
     const signedPauseNode = verifyGateNodeClaim({
       key: process.env.CINATRA_CONTEXT_ATTEST_KEY,
@@ -2782,6 +2778,8 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
       taskId: task.id,
       claim: gateNodeClaim,
     });
+    const stamped = placePauseByNode({ steps: pauseTemplate?.approvalPolicy?.steps, verifiedNode: signedPauseNode, positionalStepNumber: null });
+    const isStampedGate = stamped.kind === "matched";
     try {
       if (gateAsksForContext) {
         // cinatra#4457 — a context ask names no step, and a flagged gate can
@@ -2789,10 +2787,7 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
         // Read first and on its own, so that neither a template fault nor a
         // fault below lets a run input fill the gate (null stays).
         try {
-          const contextTmpl = pauseTemplate;
-          wayflowSurfaceGateInputKeys = contextTmpl
-            ? readTemplateGateKeys(contextTmpl.approvalPolicy?.steps ?? [])
-            : null;
+          if (pauseTemplate) wayflowSurfaceGateInputKeys = readTemplateGateKeys(pauseTemplate.approvalPolicy?.steps ?? []);
         } catch {
           wayflowSurfaceGateInputKeys = null;
         }
@@ -2822,7 +2817,6 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
         }
         // cinatra#6050: a pause signed with the node of one step is that step's
         // gate, so a repeat visit (Try again) keeps its place in the count.
-        const isStampedGate = placePauseByNode({ steps: policySteps, verifiedNode: signedPauseNode, positionalStepNumber: null }).kind === "matched";
         const resolved = await resolveWayflowXRenderer(runId, task.id, policySteps, isStampedGate ? signedPauseNode : null);
         ({ xRenderer: wayflowXRenderer, stepNumber: wayflowStepNumber, schema: wayflowSchema, artifactReviewTargetsInput: wayflowArtifactReviewTargetsInput } =
           resolved);
@@ -3519,9 +3513,16 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
     // cinatra#6437: the mark of a review step is the host's alone too. This gate asks
     // for the review of such a step when no review could be opened for its work.
     const isGateOfReviewStep = !pauseChoice && !gateAsksForContext && !!wayflowArtifactReviewTargetsInput;
+    const wayflowGateId = `wayflow-${task.id}`;
+    // A compiled step is a context step only when its agent declares it as one.
+    const isGateOfContextStep = gateAsksForContext && signedPauseNode !== null &&
+      (stamped.kind !== "matched" || stamped.step.xRenderer === resolveRendererIdForKind("context-selector"));
     const gateSchemaBase = {
-      ...withoutKeys(withoutGateKeysList(gateSchemaSource), [GATE_DRAWING_HINT, GATE_OF_REVIEW_STEP]),
+      ...withoutKeys(withoutGateKeysList(gateSchemaSource), [GATE_DRAWING_HINT, GATE_OF_REVIEW_STEP, GATE_OF_CONTEXT_STEP]),
       ...(isGateOfReviewStep ? { [GATE_OF_REVIEW_STEP]: true } : {}),
+      ...(isGateOfContextStep
+        ? { [GATE_OF_CONTEXT_STEP]: { pause: wayflowGateId, slotId: (spreadFromOutput.slotMeta as { slotId: string }).slotId } }
+        : {}),
     };
     const enrichedValues: Record<string, unknown> = {
       ...withoutKeys(gateRunInputs, keysWithheldFromRunInputs),
@@ -3542,7 +3543,6 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
     // legal edge — but an unverified re-emit still fails the run: a gate that
     // lost its artifact strands the run exactly as hard on the second visit as
     // on the first.
-    const wayflowGateId = `wayflow-${task.id}`;
     const parkOutcome = await parkAtHumanGate({
       runId,
       gateLabel: `WayFlow gate ${wayflowGateId}`,

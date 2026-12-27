@@ -20,6 +20,12 @@ let allocationToken: string;
 let taskId: string;
 let durableTaskId: string | null;
 let event: HumanGateArtifact | null;
+let rowRenderer: string;
+let rowSchema: Record<string, unknown> | undefined;
+
+function contextSchema(pause: string, slotId = "notes") {
+  return { "x-gate-of-context-step": { pause, slotId } };
+}
 
 vi.mock("@cinatra-ai/agent-ui-protocol/server", () => ({
   readLatestAgUiInterrupt: async () => event,
@@ -49,7 +55,8 @@ vi.mock("@cinatra-ai/agents/store", () => ({
   readLatestDurableHitlGateArtifact: async (id: string) => {
     expect(id).toBe("run");
     return durableTaskId && {
-      reviewTaskId: `wayflow-${durableTaskId}`, xRenderer: "context", inputSchema: {}, values: parked,
+      reviewTaskId: `wayflow-${durableTaskId}`, xRenderer: rowRenderer, values: parked,
+      inputSchema: rowSchema ?? contextSchema(`wayflow-${durableTaskId}`),
     };
   },
 }));
@@ -65,11 +72,14 @@ const { POST: resolve } = await import("@/app/api/context-resolve/route");
 const { POST: finalize } = await import("../route");
 const { deriveRunHitlContext } = await import("@cinatra-ai/agents/hitl-context");
 
-async function shown() {
-  const page = await deriveRunHitlContext({
+function currentPage() {
+  return deriveRunHitlContext({
     id: "run", a2aTaskId: taskId, status: "pending_approval", inputParams: {},
   } as AgentRunRecord);
-  return page?.currentValues.candidates;
+}
+
+async function shown() {
+  return (await currentPage())?.currentValues.candidates;
 }
 
 function note(artifactId: string, sourceScope: ContextCandidate["sourceScope"] = "team"): ContextCandidate {
@@ -94,6 +104,8 @@ beforeEach(() => {
   taskId = "first";
   durableTaskId = taskId;
   event = null;
+  rowRenderer = "context";
+  rowSchema = undefined;
   world = [a, b];
   slots = [slot];
   hidden = undefined;
@@ -140,6 +152,80 @@ async function again(picks: ContextCandidate[], candidates: ContextCandidate[], 
   expect(write).not.toHaveBeenCalled();
   parked = { ...parked, candidates };
 }
+
+const cases = ["none", "approval", "other slot", "same slot"].flatMap((before) => [
+  { before, row: "context", pick: newA, page: "context", status: 200 },
+  { before, row: "context", pick: a, page: "context", status: 422 },
+  { before, row: "context", pick: c, page: "context", status: 422 },
+  { before, row: "approval", pick: newA, page: "approval", status: 409 },
+  { before, row: "approval", pick: a, page: "approval", status: 409 },
+  { before, row: "approval", pick: c, page: "approval", status: 409 },
+]);
+
+it.each(cases)("$before before $row, answer $pick.representationRevisionId -7456", async ({
+  before, row, pick, page, status,
+}) => {
+  world = [newA];
+  await pause();
+  if (before === "approval") {
+    event = { reviewTaskId: "wayflow-old", schema: {}, xRenderer: "approval", values: { approve: true } };
+  } else if (before !== "none") {
+    const slotId = before === "same slot" ? "notes" : "extras";
+    event = {
+      reviewTaskId: "wayflow-old", schema: contextSchema("wayflow-old", slotId), xRenderer: "context",
+      values: { slotMeta: { slotId }, candidates: [a] },
+    };
+  }
+  rowRenderer = row;
+  if (row === "approval") {
+    rowSchema = {};
+    parked = { ...parked, candidates: [newA, a] };
+  }
+  expect(await currentPage()).toMatchObject({
+    reviewTaskId: "wayflow-first", xRenderer: page, currentValues: parked,
+  });
+  if (status === 200) return bound([pick]);
+  expect(await answer([pick])).toMatchObject({
+    status, error: status === 422 ? "ref_not_in_candidates" : "offer_unavailable",
+  });
+  expect(write).not.toHaveBeenCalled();
+});
+
+it.each([
+  { pause: "wayflow-old", slotId: "notes" },
+  { pause: "wayflow-first", slotId: "extras" },
+])("refuses a mark for $pause and $slotId -7456", async ({ pause: id, slotId }) => {
+  await pause();
+  rowSchema = contextSchema(id, slotId);
+  expect(await answer([a])).toMatchObject({ status: 409, error: "offer_unavailable" });
+  expect(write).not.toHaveBeenCalled();
+});
+
+it("keeps a review ahead of an ordinary row but yields to a context row -7456", async () => {
+  await pause();
+  event = { reviewTaskId: "review-a", schema: {}, xRenderer: "review", values: {} };
+  rowRenderer = "approval";
+  rowSchema = {};
+  expect(await currentPage()).toMatchObject({ reviewTaskId: "review-a", xRenderer: "review" });
+  expect(await answer([a])).toMatchObject({ status: 409, error: "offer_unavailable" });
+  expect(write).not.toHaveBeenCalled();
+  rowRenderer = "context";
+  rowSchema = contextSchema("wayflow-first");
+  expect(await shown()).toEqual([a, b]);
+  await bound([a]);
+});
+
+it.each([
+  { id: "wayflow-old", shownId: "wayflow-old" },
+  { id: "", shownId: "wayflow-first" },
+])("keeps an ordinary approval ('$id') without a current row -7456", async ({ id, shownId }) => {
+  await pause();
+  durableTaskId = null;
+  event = { reviewTaskId: id, schema: {}, xRenderer: "approval", values: parked };
+  expect(await currentPage()).toMatchObject({ reviewTaskId: shownId, xRenderer: "approval" });
+  expect(await answer([a])).toMatchObject({ status: 409, error: "offer_unavailable" });
+  expect(write).not.toHaveBeenCalled();
+});
 
 it("pins the offered version after an edit -7456", async () => {
   await pause();
@@ -211,7 +297,7 @@ it("checks the list the page shows when the second durable write fails -7456", a
   const result = await parkRunOnHumanGate({
     runId: "run", gateLabel: "notes", alreadyParked: false,
     buildArtifact: async () => ({
-      reviewTaskId: "wayflow-second", schema: {}, xRenderer: "context",
+      reviewTaskId: "wayflow-second", schema: contextSchema("wayflow-second"), xRenderer: "context",
       values: { slotMeta: parked.slotMeta, candidates: [b, c] },
     }),
     emitInterrupt: (artifact) => { event = artifact; },
@@ -248,7 +334,7 @@ it.each([
 ])("$name -7456", async ({ reviewTaskId, stored }) => {
   await pause();
   event = {
-    reviewTaskId, schema: {}, xRenderer: "context",
+    reviewTaskId, schema: contextSchema(reviewTaskId || "wayflow-first"), xRenderer: "context",
     values: { ...parked, candidates: [a] },
   };
   taskId = "second";
@@ -304,6 +390,7 @@ it("refuses a new ref even if the request claims it was offered -7456", async ()
 
 it("refuses a stored step for another slot -7456", async () => {
   await pause();
+  rowSchema = contextSchema("wayflow-first", "other");
   parked.slotMeta.slotId = "other";
   world.push(c);
   expect(await answer([a])).toMatchObject({ status: 409, error: "offer_unavailable" });

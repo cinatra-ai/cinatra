@@ -45,6 +45,25 @@ export const GATE_KEYS_NOT_FROM_RUN_INPUTS = "x-gate-keys-not-from-run-inputs";
  */
 export const GATE_OF_REVIEW_STEP = "x-gate-of-review-step";
 
+/**
+ * Schema key on the gate of a context step: `{ pause, slotId }`, the gate's own
+ * `reviewTaskId` and its slot (cinatra#7456). Only the host writes it, from the
+ * pause's own message. Page and answer check know a context step by it alone.
+ */
+export const GATE_OF_CONTEXT_STEP = "x-gate-of-context-step";
+
+/** The slot of a context step's gate, or null when the gate has no mark for its own pause. */
+export function readContextGateSlotId({ reviewTaskId, schema }: {
+  reviewTaskId: string;
+  schema: Record<string, unknown>;
+}): string | null {
+  const mark = schema?.[GATE_OF_CONTEXT_STEP];
+  if (!mark || typeof mark !== "object" || Array.isArray(mark)) return null;
+  const { pause, slotId } = mark as Record<string, unknown>;
+  if (pause !== reviewTaskId || !/^wayflow-\S+$/.test(reviewTaskId)) return null;
+  return typeof slotId === "string" && slotId.trim().length > 0 ? slotId : null;
+}
+
 /** The string entries of a list, or none when the value is not a list. */
 export function readKeyList(value: unknown): string[] {
   if (!Array.isArray(value)) return [];

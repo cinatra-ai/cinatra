@@ -124,6 +124,7 @@ describe("cinatra#2815 S3 part 3 — the allocation token across resolve and fin
     vi.clearAllMocks();
     readOffer.mockResolvedValue({
       reviewTaskId: "wayflow-pause", xRenderer: "context",
+      inputSchema: { "x-gate-of-context-step": { pause: "wayflow-pause", slotId: SLOT_ID } },
       values: { slotMeta: { slotId: SLOT_ID }, candidates: [candidate("a")] },
     });
     deriveContextRouteContext.mockResolvedValue({

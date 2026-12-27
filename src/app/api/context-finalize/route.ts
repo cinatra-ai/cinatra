@@ -1,6 +1,6 @@
 import "server-only";
 
-import { readRunHitlGate } from "@cinatra-ai/agents/hitl-context";
+import { readContextGateSlotId, readRunHitlGate } from "@cinatra-ai/agents/hitl-context";
 import { z } from "zod";
 import { NextResponse } from "next/server";
 import {
@@ -76,7 +76,6 @@ const RequestSchema = z.object({
 });
 
 const OfferedValues = z.object({
-  slotMeta: z.object({ slotId: z.string() }),
   candidates: z.array(z.object({
     artifactId: z.string().min(1),
     representationRevisionId: z.string().min(1),
@@ -226,9 +225,11 @@ export async function POST(req: Request): Promise<Response> {
     let candidates = allocated.refs;
     if (interactive) {
       // The resume claim keeps the answered task id until WayFlow returns its next task.
-      const step = run.a2aTaskId ? await readRunHitlGate(run) : null;
-      const offered = OfferedValues.safeParse(step?.gate.values).data;
-      if (!offered || offered.slotMeta.slotId !== body.slotId) {
+      const gate = run.a2aTaskId ? (await readRunHitlGate(run))?.gate : null;
+      const offered = gate && gate.reviewTaskId === `wayflow-${run.a2aTaskId}` && readContextGateSlotId(gate) === body.slotId
+        ? OfferedValues.safeParse(gate.values).data
+        : null;
+      if (!offered) {
         throw new ContextRouteError(409, "offer_unavailable", "No matching offer for this pause and slot");
       }
       candidates = offered.candidates;
@@ -246,7 +247,7 @@ export async function POST(req: Request): Promise<Response> {
       });
     };
 
-    // The plan reserves the item for this slot. The person chose its version.
+    // Revalidation already rejected unoffered revisions. Reserve by item and extension to write the version shown.
     const reserved = (pick: ContextCandidate) => allocated.refs.some(
       (ref) => ref.artifactId === pick.artifactId && ref.extension === pick.extension,
     );

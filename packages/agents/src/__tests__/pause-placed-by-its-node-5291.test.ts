@@ -94,6 +94,7 @@ vi.mock("@cinatra-ai/a2a", async (orig) => {
 import { handleWayflowTaskState } from "../execution";
 import { compileOasAgentJson, __resetRegistryCacheForTests } from "../oas-compiler";
 import { placePauseByNode } from "../orchestrator-gate-predicate";
+import { resolveRendererIdForKind } from "../field-renderer-bindings.server";
 import type { AgentRunRecord } from "../store";
 
 const TEST_AUTHORITY = { orgId: "org-1", can: () => true };
@@ -335,6 +336,47 @@ describe("cinatra#5291 — a pause is placed on the step of the node that paused
     delete (globalThis as { __cinatraArtifactReviewGateSeam?: unknown }).__cinatraArtifactReviewGateSeam;
     if (savedKey === undefined) delete process.env.CINATRA_CONTEXT_ATTEST_KEY;
     else process.env.CINATRA_CONTEXT_ATTEST_KEY = savedKey;
+  });
+
+  it.each([
+    { name: "signed context", node: "context", own: true, marked: true },
+    { name: "pending approval", node: "pending", own: true, marked: true },
+    { name: "inherited inputs", node: "approval", own: false, marked: false },
+    { name: "compiled step", node: "approval", own: true, marked: false },
+    { name: "compiled step that declares the context list", node: "own-context", own: true, marked: true },
+    { name: "unsigned context", node: null, own: true, marked: false },
+    { name: "copied schema mark", node: "other", own: false, marked: false },
+  ])("stores the context mark only for a signed context pause ($name) -7456", async ({ node, own, marked }) => {
+    const key = "x-gate-of-context-step";
+    const values = {
+      slotMeta: { slotId: "notes", resolutionMode: "accumulate" },
+      candidates: [{ artifactId: "a" }], selectedRefs: [],
+    };
+    const xRenderer = resolveRendererIdForKind("context-selector");
+    expect(xRenderer).toBeDefined();
+    bindSteps([{ stepNumber: 1, pauseNode: "approval" }, { stepNumber: 2, pauseNode: "own-context", xRenderer }]);
+    gateIndexSpy.mockResolvedValue(0);
+    const run = { ...makeRun(), inputParams: own ? { slotMeta: { slotId: "other" } } : values };
+    const task = pausedTask(node && signedClaim(node));
+    task.history[0]!.parts[0]!.text = JSON.stringify(own ? values : { approve: true });
+    if (node === "pending") {
+      task.history[0]!.parts = [];
+      task.metadata.pendingApproval = Object.assign({}, OWN_SCHEMA, values);
+    } else if (node === "other") {
+      task.metadata.pendingApproval = Object.assign({}, OWN_SCHEMA, {
+        [key]: { pause: `wayflow-${TASK}`, slotId: "notes" },
+      });
+    }
+    await handleWayflowTaskState({ authority: TEST_AUTHORITY, runId: run.id, run, fromStatus: "running", task });
+    const frame = drawn();
+    expect(frame.values).toMatchObject(values);
+    expect(storeMock.writeDurableHitlGateArtifact).toHaveBeenCalledOnce();
+    const row = storeMock.writeDurableHitlGateArtifact.mock.calls.at(-1)?.[0] as { inputSchema: unknown };
+    for (const schema of [frame.schema, row.inputSchema]) {
+      // red-first-expect: missing context mark
+      if (marked) expect(schema, "missing context mark").toHaveProperty(key, { pause: `wayflow-${TASK}`, slotId: "notes" });
+      else expect(schema).not.toHaveProperty(key);
+    }
   });
 
   it("the road that skips B: the second pause, signed by C, takes C's review marker", async () => {

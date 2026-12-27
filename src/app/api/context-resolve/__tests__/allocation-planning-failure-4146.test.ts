@@ -32,11 +32,9 @@ vi.mock("@/lib/artifacts/context-route-io", () => ({
   readInstalledOasForPackage: vi.fn(),
 }));
 vi.mock("@cinatra-ai/agents/store", () => ({}));
+const readOffer = vi.fn();
 vi.mock("@cinatra-ai/agent-ui-protocol/server", () => ({
-  readLatestAgUiInterrupt: async () => ({
-    reviewTaskId: "wayflow-pause",
-    values: { slotMeta: { slotId: SLOT_ID }, candidates: [candidate("a")] },
-  }),
+  readLatestAgUiInterrupt: () => readOffer(),
 }));
 vi.mock("@/lib/artifacts/context-allocation-gate", () => ({
   planAllocationForGate: (...a: unknown[]) => planAllocationForGate(...a),
@@ -134,6 +132,11 @@ let debugSpy: ReturnType<typeof vi.spyOn>;
 
 beforeEach(() => {
   vi.clearAllMocks();
+  readOffer.mockResolvedValue({
+    reviewTaskId: "wayflow-pause",
+    schema: { "x-gate-of-context-step": { pause: "wayflow-pause", slotId: SLOT_ID } },
+    values: { slotMeta: { slotId: SLOT_ID }, candidates: [candidate("a")] },
+  });
   resetContextRouteCountersForTest();
   warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
   debugSpy = vi.spyOn(console, "debug").mockImplementation(() => {});
@@ -229,6 +232,8 @@ describe("cinatra#4146 — a failed allocation planning at /api/context-resolve"
       wrote: true,
     });
     expect(finalizeContextSelectionPinsAtomic).toHaveBeenCalledTimes(1);
+    // red-first-expect: expected finalize to read the offer
+    expect(readOffer, "expected finalize to read the offer").toHaveBeenCalledOnce();
     const outcome = getContextRouteCounterSnapshot().outcome;
     expect(outcome["resolve.ok"]).toBe(1);
     expect(outcome["finalize.ok"]).toBe(1);

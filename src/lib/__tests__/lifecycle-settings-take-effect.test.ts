@@ -287,10 +287,12 @@ const contextState: { manifests: Map<string, unknown>; world: World; stored: Sto
 type Scope = "project" | "user" | "team" | "organization" | "workspace";
 const SCOPE_WEIGHT: Record<Scope, number> = { project: 0, user: 1, team: 2, organization: 3, workspace: 4 };
 
+let parkedSlotId: string;
 let parkedValues: Record<string, unknown>;
 vi.mock("@cinatra-ai/agents/store", () => ({
   readLatestDurableHitlGateArtifact: async () => ({
     reviewTaskId: "wayflow-pause", xRenderer: "context", values: parkedValues,
+    inputSchema: { "x-gate-of-context-step": { pause: "wayflow-pause", slotId: parkedSlotId } },
   }),
 }));
 vi.mock("@cinatra-ai/agent-ui-protocol/server", () => ({
@@ -849,6 +851,7 @@ async function selectionFindings(
           if (slot.resolutionMode === "accumulate") possible.push(planned.slice(-k).reverse());
         }
       }
+      parkedSlotId = slot.slotId;
       parkedValues = { slotMeta: { slotId: slot.slotId }, candidates: planned };
       afterScreen?.();
       for (const choice of possible) {
