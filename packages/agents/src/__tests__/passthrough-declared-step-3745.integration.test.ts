@@ -1,4 +1,4 @@
-// red-first-expect: expected 403 to be 200
+// red-first-expect: missing approved items at the park
 /**
  * cinatra#3745 — A FLOW STEP CALLS A CONNECTOR'S TOOL WITHOUT A MODEL, ON A REAL DATABASE.
  *
@@ -123,18 +123,19 @@ let dbMod: typeof import("../db");
 let POST: (req: Request) => Promise<Response>;
 
 type Run = { id: string; ctx: string; attempt: string };
-async function seedRun(flow = FLOW): Promise<Run> {
+async function seedRun(flow = FLOW, madeHere = false) {
   const run = { id: `run-${randomUUID()}`, ctx: `ctx-${randomUUID()}`, attempt: randomUUID() };
   await admin.query(`INSERT INTO ${S}."agent_runs" (id, template_id, org_id, status, input_params, run_by, execution_attempt_id, a2a_context_id, execution_deadline_at)
     VALUES ($1, 'tpl-3745-step', $2, 'running', '{}', $3, $4, $5, now() + interval '1 hour')`, [run.id, ORG, USER, run.attempt, run.ctx]);
   await serde.bindRunStepToolPolicy({ orgId: ORG, runId: run.id, executionAttemptId: run.attempt, authority: AUTHORITY,
     policy: serde.createRunStepToolPolicy({ contextId: run.ctx, rawSource: flow }) });
   // The review a person approved earlier in this attempt: every external write needs one (cinatra#4762).
+  const targets = madeHere ? await seedItem(run.id) : [{ artifactId: `art-${randomUUID()}`, representationRevisionId: `rev-${randomUUID()}` }];
   const { gateId } = await gates.emitArtifactReviewGate({ runId: run.id, orgId: ORG, reviewTaskId: `review-${randomUUID()}`, runGeneration: 0,
-    targets: [{ artifactId: `art-${randomUUID()}`, representationRevisionId: `rev-${randomUUID()}` }] });
+    targets });
   await admin.query(`UPDATE ${S}."artifact_review_gates" SET status = 'resolved', disposition = 'approve', fingerprint = $2,
     resolved_by = 'person-1', resolved_at = now() WHERE id = $1`, [gateId, createHmac("sha256", KEY).update(gateId).digest("hex")]);
-  return run;
+  return { ...run, targets };
 }
 
 /** An item the run made, as the review row of the card shows it. */
@@ -340,6 +341,39 @@ describe.skipIf(!HAS_DB)("a tool declared \"publishing\"", () => {
     const sent = { ...SENT, kind: "draft", fieldsJson: `{"page": "7", "fields": ${rendered(FIELDS)}}` };
     expect((await call(run, { step: "write_fixed", tool: "example_page_write", decision, input: sent })).status).toBe(200);
     expect(h.calls[0]!.input).toEqual({ ...REACHED, kind: "draft", fieldsJson: JSON.stringify({ page: "7", fields: FIELDS }) });
+  });
+
+  it("a reviewed item cannot authorize the hidden fields from the code step", async () => {
+    const run = await seedRun(FLOW, true);
+    const step = "write_page";
+    const rows = ROWS.slice(0, 2);
+    await admin.query(`UPDATE ${S}."agent_runs" SET dispatch_publish_rows = $2 WHERE id = $1`,
+      [run.id, JSON.stringify({ [step]: rows })]);
+    const gate = await import("../publish-decision-actions");
+    const store = await import("../store");
+    const node = gate.PUBLISH_GATE_NODE_PREFIX + step;
+    const id = randomUUID();
+    const text = JSON.stringify({ site: SENT.site, page: SENT.page, fields: FIELDS });
+    const attestation = "g1:" + createHmac("sha256", KEY).update(`g1\n${run.ctx}\n${id}\n${node}`).digest("hex");
+    await gate.holdRunAtPublishGate({
+      run: (await store.readAgentRunById(run.id))!, fromStatus: "running", authority: AUTHORITY,
+      task: { id, contextId: run.ctx, history: [{ role: "assistant", parts: [{ kind: "text", text }] }] },
+      claim: { node, attestation },
+    });
+    const parked = (await decisions.readLatestDecisionForRun(run.id))!;
+    expect(parked.status).toBe("parked");
+    expect(parked.declaredRows).toEqual(rows);
+    expect(parked.surfacedValues.cinatra_reviewed_items, "missing approved items at the park").toEqual(run.targets);
+    const { claimPause } = await import("../run-pause-claim");
+    const generation = (await store.readAgentRunById(run.id))!.pauseGeneration!;
+    const pause = await claimPause({ runId: run.id, orgId: ORG, generation }, AUTHORITY);
+    if (pause.kind !== "claimed") throw new Error(pause.reason);
+    await decisions.decide(parked.id, { from: "parked", to: "released", actor: USER, pauseGeneration: generation });
+    await store.transitionRunStatus(run.id, "pending_approval", "running", {
+      pauseFence: { token: pause.token, generation: pause.generation },
+    }, AUTHORITY);
+    await expectRefused(run, await call(run, { step, tool: "example_page_write", decision: parked.id }),
+      "passthrough_step_argument_not_shown");
   });
 
   it("refuses a value the card did not show unless a code step read it beside a shown item", async () => {

@@ -42,11 +42,12 @@ import { resolveWayflowUrl } from "./wayflow-url";
 import type { SendFence } from "./run-status";
 import { isSendFenceLost } from "./run-send-fence";
 import { claimPause, keepSenderAlive, releasePauseClaim, settlePauseSend } from "./run-pause-claim";
-import { declaredPublishRowsFor } from "./publish-decision-card";
+import { declaredPublishRowsFor, publishRowKind, REVIEWED_ITEMS_INPUT } from "./publish-decision-card";
 import {
   CARD_NOT_ANSWERED,
   cardItemsAdmittedByEarlierReviews,
   itemsReviewedElsewhere,
+  reviewedPublishItems,
   reviewSeam,
   reviewsOfAttempt,
   via,
@@ -329,21 +330,38 @@ export async function holdRunAtPublishGate(args: {
   // of this attempt still parked (a gate redelivered after its row parked, before this rule): no parked row outlives
   // the attempt the move ends.
   const endAttempt = { ...attempt, endParkedDecisions: true as const };
+  const generation = attempt.attemptGeneration;
+  const surfacedValues = surfacedValuesOf(task);
+  delete surfacedValues[REVIEWED_ITEMS_INPUT];
+  let declaredRows: PublishDecisionRow["declaredRows"] = null;
+  const readCard = async (rows: PublishDecisionRow["declaredRows"]) => ({
+    declared: rows ?? declaredPublishRowsFor((await readAgentTemplateById(run.templateId))?.publishRows, nodeId),
+    surfacedValues,
+  });
   let reviewed: boolean;
   try {
-    // cinatra#5649: a run with no review of its own may pass on the items of the card it is about to open (the rows of
-    // its dispatched plan, else the template's, and the values this stop surfaced, as the decision will record them).
-    reviewed = await reviewFenceHolds({
-      runId: run.id, orgId: run.orgId, generation: attempt.attemptGeneration,
-      items: {
-        releaser: CARD_NOT_ANSWERED,
-        card: async () => ({
-          declared: (await readDispatchedPublishRows(run.id, nodeId)) ??
-            declaredPublishRowsFor((await readAgentTemplateById(run.templateId))?.publishRows, nodeId),
-          surfacedValues: surfacedValuesOf(task),
-        }),
-      },
+    const basis = await reviewFenceBasis({
+      runId: run.id, orgId: run.orgId, generation,
+      items: { releaser: CARD_NOT_ANSWERED, card: async () => readCard(await readDispatchedPublishRows(run.id, nodeId)) },
     });
+    reviewed = basis !== null;
+    if (reviewed) declaredRows = await readDispatchedPublishRows(run.id, nodeId).catch(() => null);
+    if (basis === "own_review") {
+      const { declared } = await readCard(declaredRows);
+      if (!declared.some((row) => publishRowKind(row) === "artifacts")) {
+        const items = reviewedPublishItems(await reviewSeam().listReviews(run.id), generation);
+        if (!items) throw new Error("Unreadable review items");
+        surfacedValues[REVIEWED_ITEMS_INPUT] = items;
+        const shown = await publishDecisionItemsShown({
+          run, decision: { orgId: run.orgId, surfacedValues }, declared,
+          elsewhere: (targets) => cardItemsAdmittedByEarlierReviews({
+            targets, runId: run.id, orgId: run.orgId, generation, requiredReview: basis,
+            items: { releaser: CARD_NOT_ANSWERED, card: async () => ({ declared, surfacedValues }) },
+          }),
+        });
+        if (!shown.shown) throw new Error(shown.reason);
+      }
+    }
   } catch (err) {
     console.warn(`[publish-decision] the review before a publish could not be read: ${nameOf(err)}`);
     await moveRun(run.id, fromStatus, "failed", { error: "publish_review_unread: the review before the publish could not be read", completedAt: new Date(), ...endAttempt }, authority);
@@ -354,7 +372,6 @@ export async function holdRunAtPublishGate(args: {
     return true;
   }
 
-  const surfacedValues = surfacedValuesOf(task);
   // A stop that surfaced more than the record holds is refused by name, before any write. The text is fixed: it names
   // the cap, never a value, the step or the size the pack surfaced.
   // The measure itself can fail (a structure nested past the serializer's depth): that stop cannot be recorded either, so
@@ -386,7 +403,7 @@ export async function holdRunAtPublishGate(args: {
       gateTaskId: task.id,
       a2aContextId: contextId ?? null,
       surfacedValues,
-      declaredRows: await readDispatchedPublishRows(run.id, nodeId).catch(() => null),
+      declaredRows,
       // cinatra#4762: the row is written only while the run is still at this attempt, in the insert's own transaction.
       attemptGeneration: attempt.attemptGeneration,
       ...(sendFence ? { sendFence } : {}),
@@ -736,7 +753,8 @@ async function approveWith(enforce: DecisionAccess, input: DecideInput): Promise
           declared: publishCardRowsOf(target, template.publishRows),
           executor: tx,
           // Recheck the items as the decider under the same review basis as the fence.
-          elsewhere: () => cardItemsAdmittedByEarlierReviews({
+          elsewhere: (targets) => cardItemsAdmittedByEarlierReviews({
+            targets,
             runId: run.id, orgId: run.orgId, generation, executor: tx, requiredReview: basis,
             items: {
               releaser: deciderId,

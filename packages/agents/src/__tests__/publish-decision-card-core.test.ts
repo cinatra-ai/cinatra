@@ -36,6 +36,7 @@ vi.mock("../publish-decision-actions", () => access);
 const names = vi.hoisted(() => ({ readDeciderName: vi.fn() }));
 vi.mock("@/lib/lifecycle/lifecycle-settled-outcome", () => names);
 
+import { parsePublishDecisionCardState, PUBLISH_ROWS_MAX } from "../publish-decision-card";
 import * as core from "../publish-decision-card-core";
 import {
   publishDecisionCardStateForRun,
@@ -438,6 +439,27 @@ describe("a decision's rows are the ones its template declared at the park (revi
   it("a stored empty declaration draws no rows, even when the template now declares some", async () => {
     decisions.readLatestDecisionForRun.mockResolvedValue(decision({ declaredRows: [] }));
     expect((await read() as { rows: unknown }).rows).toEqual([]);
+  });
+
+  it("addresses the frozen reviewed items without a heading", async () => {
+    const input = "cinatra_reviewed_items";
+    decisions.readLatestDecisionForRun.mockResolvedValue(decision({
+      declaredRows: [{ label: "Title", input: "title" }],
+      surfacedValues: { title: "Draft", [input]: [{ artifactId: "art-1", representationRevisionId: "rev-1" }] },
+    }));
+    const card = await read();
+    if (card.state !== "pending") throw new Error("expected a pending card");
+    // red-first-expect: reviewed items must come first
+    expect(card.rows, "reviewed items must come first").toEqual([
+      { kind: "artifacts", label: null, ref: expect.any(String), islandSrc: null },
+      { label: "Title", value: "Draft" },
+    ]);
+    expect(decodePublishDecisionIslandRef((card.rows[0] as { ref: string }).ref)).toEqual({ runId: "run-1", decisionId: "d1", input });
+    const [panel, title] = card.rows;
+    const full = { ...card, rows: [panel, ...Array(PUBLISH_ROWS_MAX).fill(title)] };
+    expect(parsePublishDecisionCardState(full)).toEqual(full);
+    expect(parsePublishDecisionCardState({ ...card, rows: [title, panel] })).toBeNull();
+    expect(parsePublishDecisionCardState({ ...card, rows: [...full.rows, title] })).toBeNull();
   });
 
   // cinatra#4738: the artifacts row a decision kept at its park draws with its island ref, whatever the template now says.

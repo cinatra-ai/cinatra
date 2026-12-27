@@ -27,8 +27,9 @@ import {
   PUBLISH_DECISION_CARD_NONE,
   declaredPublishRowsFor,
   publishDecisionCardRows,
+  REVIEWED_ITEMS_INPUT,
   type PublishDecisionCardAnswer,
-  type DrawPublishArtifactsRow,
+  type PublishDecisionCardArtifactsRow,
   type PublishDecisionCardState,
   type PublishDecisionDecideOutcome,
 } from "./publish-decision-card";
@@ -100,21 +101,23 @@ async function cardStateForRun(
   // older than that record (declaredRows null) falls back to the template's current rows. An own key only: a node id
   // that names an Object.prototype member reads as no declaration.
   const declared = decision.declaredRows ?? declaredPublishRowsFor(template.publishRows, decision.nodeId);
-  // An artifacts row (cinatra#4150 W4 C1b) carries the island ref for THIS row of THIS decision, never a target id: the
-  // island reads the targets from the decision and proves each one was made by the run. A surfaced value that is not a
-  // target list draws the row's "could not be shown" line rather than dropping it, so no one decides on a row that
-  // vanished; so does a ref that cannot be minted. The address for a credential host is minted by its broker read.
-  const drawArtifacts: DrawPublishArtifactsRow = (row, surfaced) => {
+  // Keep unreadable items visible so the panel can explain why Allow is disabled.
+  const drawItems = (input: string, label: string | null, surfaced: unknown): PublishDecisionCardArtifactsRow => {
     const targets = normalizeReviewTargets(surfaced);
     const ref = targets.ok
-      ? encodePublishDecisionIslandRef({ runId: run.id, decisionId: decision.id, input: row.input })
+      ? encodePublishDecisionIslandRef({ runId: run.id, decisionId: decision.id, input })
       : null;
-    return { kind: "artifacts", label: row.label, ref, islandSrc: null };
+    return { kind: "artifacts", label, ref, islandSrc: null };
   };
+  const values = decision.surfacedValues;
+  const rows = publishDecisionCardRows(declared, values, (row, value) => drawItems(row.input, row.label, value));
+  if (Object.prototype.hasOwnProperty.call(values, REVIEWED_ITEMS_INPUT)) {
+    rows.unshift(drawItems(REVIEWED_ITEMS_INPUT, null, values[REVIEWED_ITEMS_INPUT]));
+  }
   const common = {
     runId: run.id,
     agentName: template.name,
-    rows: publishDecisionCardRows(declared, decision.surfacedValues, drawArtifacts),
+    rows,
   };
   // A settled card names its decider. A row with none recorded, or a name read that fails, draws nothing: never an
   // anonymous card, and never a decline reason the read could not attribute.

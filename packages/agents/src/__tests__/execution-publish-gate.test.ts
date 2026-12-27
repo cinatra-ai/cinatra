@@ -95,6 +95,7 @@ vi.mock("@cinatra-ai/a2a", async (orig) => {
 
 const decisions = vi.hoisted(() => ({
   insertParkedDecision: vi.fn(),
+  publishDecisionItemsShown: async () => ({ shown: true }),
   // The rows of the plan the run's current attempt was dispatched with (agent_runs.dispatch_publish_rows), for a node.
   readDispatchedPublishRows: vi.fn(async (_runId: string, _nodeId: string) => null as unknown),
   decide: vi.fn(),
@@ -217,7 +218,8 @@ const transitions = () =>
 
 // cinatra#4762: a publish card opens only after an approved review earlier in the run; these cases hold one
 // (publish-gate-review-before-4762.test.ts drives the cases without one).
-const listReviews = vi.fn(async (_runId: string) => [{ id: "gate-1", status: "resolved", disposition: "approve", createdAt: new Date("2026-01-01"), fingerprint: "a".repeat(64), resolvedBy: "user-reviewer", successorGateId: null }]);
+const reviewed = [{ artifactId: "post", representationRevisionId: "v1" }];
+const listReviews = vi.fn(async (_runId: string) => [{ id: "gate-1", reviewTaskId: "review", targets: reviewed, status: "resolved", disposition: "approve", createdAt: new Date("2026-01-01"), fingerprint: "a".repeat(64), resolvedBy: "user-reviewer", successorGateId: null }]);
 const hasPendingProducedReview = vi.fn(async () => false);
 const seamSlot = globalThis as { __cinatraArtifactReviewGateSeam?: unknown };
 const previousSeam = seamSlot.__cinatraArtifactReviewGateSeam;
@@ -254,13 +256,14 @@ describe("a run that reaches a publish gate (A4 without the moment)", () => {
   it("writes ONE parked decision first, then waits in pending_approval, with no review offered", async () => {
     await pause(sign(GATE));
     expect(decisions.insertParkedDecision).toHaveBeenCalledTimes(1);
-    expect(decisions.insertParkedDecision).toHaveBeenCalledWith({
+    // red-first-expect: missing reviewed items
+    expect(decisions.insertParkedDecision, "missing reviewed items").toHaveBeenCalledWith({
       orgId: "org-test",
       runId: "run-pub-1",
       nodeId: "publish",
       gateTaskId: TASK,
       a2aContextId: CONTEXT,
-      surfacedValues: SURFACED,
+      surfacedValues: { ...SURFACED, cinatra_reviewed_items: reviewed },
       declaredRows: [{ label: "Title", input: "title" }],
       // cinatra#4762: the row is written only while the run is still at the attempt that reached the gate.
       attemptGeneration: 0,
@@ -406,13 +409,13 @@ describe("a run that reaches a publish gate (A4 without the moment)", () => {
     ["a JSON array", "[1,2]"],
     ["a JSON string", '"the post"'],
     ["no text part", null],
-  ])("%s surfaces no values: the row is written with an empty object", async (_label, text) => {
+  ])("%s surfaces no values beyond the reviewed items", async (_label, text) => {
     const run = makeRun();
     const signed = pausedTask(sign(GATE));
     const parts = text === null ? [] : [{ kind: "text", text }];
     const task = { ...signed, history: [{ ...signed.history[0]!, parts }] };
     await handleWayflowTaskState({ authority: AUTHORITY, runId: run.id, run, fromStatus: "running", task });
-    expect(decisions.insertParkedDecision).toHaveBeenCalledWith(expect.objectContaining({ surfacedValues: {} }));
+    expect(decisions.insertParkedDecision).toHaveBeenCalledWith(expect.objectContaining({ surfacedValues: { cinatra_reviewed_items: reviewed } }));
     expect(transitions()).toEqual([{ from: "running", to: "pending_approval", error: undefined }]);
   });
 
@@ -577,7 +580,7 @@ describe("a stop whose surfaced values are over the record's cap ends the run fa
   });
 
   it("at the cap the decision is recorded; one byte over writes no record and fails the run publish_decision_too_large", async () => {
-    const filler = 64 * 1024 - JSON.stringify({ what: "" }).length;
+    const filler = 64 * 1024 - JSON.stringify({ what: "", cinatra_reviewed_items: reviewed }).length;
     await drive(JSON.stringify({ what: "x".repeat(filler) }));
     expect(decisions.insertParkedDecision).toHaveBeenCalledTimes(1);
     expect(transitions()).toEqual([{ from: "running", to: "pending_approval", error: undefined }]);

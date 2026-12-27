@@ -6,7 +6,7 @@
  * The review store, the run rows and the guarded transaction are stand-ins; the function, the items answer, Allow and
  * the consumption of the decision are the real ones. Made-up fixtures only: no extension is read.
  */
-// red-first-expect: expected null to deeply equal
+// red-first-expect: missing mixed items
 import { createHash } from "node:crypto";
 import { getTableName } from "drizzle-orm";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -307,6 +307,31 @@ describe("cinatra#4893: the card, Allow and the outward call give the same answe
     expect(await call()).toBe("sent");
     expect(h.tables.get("artifact_review_action_consumptions")).toHaveLength(1);
     expect(await call()).toBe("action_person_decision_already_consumed");
+  });
+
+  it.each([true, false])("answers for each item: one this run made and carried over, one approved here (made first %s)", async (first) => {
+    const made = { artifactId: "text", representationRevisionId: "text-1" };
+    h.made = [{ id: made.representationRevisionId, artifactId: made.artifactId }];
+    const items = first ? [made, PICTURE] : [PICTURE, made];
+    const release = () => {
+      storeReleased();
+      h.tables.get("agent_run_publish_decisions")![0]!.surfacedValues = JSON.stringify({ title: "Hello", picture: items });
+    };
+    const mixed = decision({ surfacedValues: { title: "Hello", picture: items } });
+    decisions.readOpenDecisionForRun.mockResolvedValue(mixed);
+    decisions.readLatestDecisionForRun.mockResolvedValue(mixed);
+    store.reviews = [review(made, { runGeneration: -1, reproducedGeneration: 0 }), review(PICTURE)];
+    expect((await card())?.targets, "missing mixed items").toEqual(items);
+    expect(await allow()).toEqual({ ok: true, resumed: true });
+    for (const item of items) {
+      release();
+      expect(await call(item)).toBe("sent");
+      h.tables.delete("artifact_review_action_consumptions");
+    }
+    store.reviews = [store.reviews[0]!, review(POST)];
+    expect(await card()).toBeNull();
+    expect(await allow()).toMatchObject({ ok: false, code: PUBLISH_DECISION_ITEMS_NOT_SHOWN });
+    for (const item of items) expect(await call(item)).toBe("action_bound_item_not_drawn");
   });
 
   const fillPinned = () => readBoundRunActionValues({

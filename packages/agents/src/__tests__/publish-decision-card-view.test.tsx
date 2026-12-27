@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // The publish card (cinatra#4150 part 7a-1b): design 635da007, specs/app-lifecycle-cards.html XV and IV.1.
-// Red first: at the base the module under test does not exist, so this file fails at its import.
+// red-first-expect: no card root
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, renderHook, waitFor } from "@testing-library/react";
 
@@ -1036,6 +1036,26 @@ describe("the XV.1 row anchors", () => {
     [root, ...Array.from(root.querySelectorAll("[data-conformance-id]"))]
       .filter((el) => el.hasAttribute("data-conformance-id"))
       .map((el) => el.getAttribute("data-conformance-id"));
+
+  it.each([true, false])("shows the review above any labeled rows and holds Allow (text %s)", async (text) => {
+    stateMock.mockImplementation(async () => ({ ...PENDING, rows: [{ ...ITEMS, label: null }, ...(text ? [TEXT] : [])] }));
+    const root = await rootOf(mountOn("run_card", okDoor()));
+    await settle();
+    const panel = root.querySelector('[data-conformance-id="publish-row-items"]')!;
+    expect(panel.closest("dl")).toBeNull();
+    if (text) expect(panel.nextElementSibling).toBe(root.querySelector("dl"));
+    expect(panel.querySelector("dt,dd")).toBeNull();
+    expect(root.querySelectorAll("dl")).toHaveLength(text ? 1 : 0);
+    expect(root.querySelector<HTMLButtonElement>(APPROVE)?.disabled).toBe(true);
+  });
+
+  it("keeps Allow disabled when the reviewed items cannot be shown", async () => {
+    stateMock.mockImplementation(async () => ({ ...PENDING, rows: [{ ...ITEMS, label: null, ref: null }] }));
+    const root = await rootOf(mountOn("run_card", okDoor()));
+    await settle();
+    expect(root.querySelector("[data-publish-row-unavailable]")?.textContent).toBe("These items could not be shown.");
+    expect(root.querySelector<HTMLButtonElement>(APPROVE)?.disabled).toBe(true);
+  });
 
   it("a text, a list and an items row each carry their own anchor, under the rows anchor, in the declared order", async () => {
     stateMock.mockImplementation(async () => ({ ...PENDING, rows: [TEXT, LIST, ITEMS] }));

@@ -28,6 +28,10 @@ export type PublishRowDeclaration = PublishTextRowDeclaration | PublishListRowDe
 /** The rows of every declared node, by node id: what the compiler writes and the store reads back. */
 export type PublishRowsMap = Readonly<Record<string, readonly PublishRowDeclaration[]>>;
 
+/** The name the application stores the reviewed items under, beside the surfaced values (cinatra#7458). The stop drops this
+ *  name from what a flow surfaced, and it is never a declared row: a value the card does not show stays refused. */
+export const REVIEWED_ITEMS_INPUT = "cinatra_reviewed_items";
+
 /** The most rows a step may declare, the most columns a list row may declare, and the most records a list row draws. */
 export const PUBLISH_ROWS_MAX = 4;
 export const PUBLISH_ROW_COLUMNS_MAX = 4;
@@ -72,7 +76,7 @@ export type PublishDecisionCardListRow = { kind: "list"; label: string; columns:
  * the ref cannot be minted: the card then says the items could not be shown), and the server-minted island address for a
  * host that proves itself with its own credential (null on a cookie host). Neither carries a target id: the island
  * reads the targets from the decision itself. */
-export type PublishDecisionCardArtifactsRow = { kind: "artifacts"; label: string; ref: string | null; islandSrc: string | null };
+export type PublishDecisionCardArtifactsRow = { kind: "artifacts"; label: string | null; ref: string | null; islandSrc: string | null };
 export type PublishDecisionCardRow = PublishDecisionCardTextRow | PublishDecisionCardListRow | PublishDecisionCardArtifactsRow;
 
 const own = (o: object, k: string) => Object.prototype.hasOwnProperty.call(o, k);
@@ -235,7 +239,7 @@ function parseRow(row: unknown): PublishDecisionCardRow | null {
     const label = row.label;
     const ref = row.ref;
     const islandSrc = row.islandSrc;
-    if (!isPublishRowLabel(label)) return null;
+    if (label !== null && !isPublishRowLabel(label)) return null;
     if (ref !== null && !(isText(ref) && ISLAND_REF.test(ref))) return null;
     if (islandSrc !== null && !(isText(islandSrc) && islandSrc.length > 0 && islandSrc.length <= PUBLISH_ARTIFACTS_ISLAND_SRC_MAX)) {
       return null;
@@ -268,12 +272,13 @@ export function parsePublishDecisionCardState(data: unknown): PublishDecisionCar
   if (d.state === "none") return PUBLISH_DECISION_CARD_NONE;
   if (!isText(d.runId) || d.runId.length === 0 || !isText(d.agentName) || !Array.isArray(d.rows)) return null;
   const rows: PublishDecisionCardRow[] = [];
-  if (d.rows.length > PUBLISH_ROWS_MAX) return null;
+  if (d.rows.length > PUBLISH_ROWS_MAX + 1) return null;
   for (const row of d.rows as unknown[]) {
     const parsed = parseRow(row);
-    if (parsed === null) return null;
+    if (parsed === null || (parsed.label === null && rows.length !== 0)) return null;
     rows.push(parsed);
   }
+  if (rows.length > PUBLISH_ROWS_MAX && rows[0]?.label !== null) return null;
   const common = { runId: d.runId, agentName: d.agentName, rows };
   switch (d.state) {
     case "pending":

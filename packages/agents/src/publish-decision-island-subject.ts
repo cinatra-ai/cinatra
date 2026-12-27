@@ -24,7 +24,7 @@ import type { ArtifactReviewTarget } from "@/lib/artifacts/artifact-review-targe
 
 import type { ActorRoleHints } from "./auth-policy";
 import { CARD_NOT_ANSWERED, cardItemsAdmittedByEarlierReviews } from "./declared-review-pause";
-import { publishRowKind } from "./publish-decision-card";
+import { publishRowKind, REVIEWED_ITEMS_INPUT } from "./publish-decision-card";
 import { publishCardRowsOf, publishRowItemsShown, readLatestDecisionForRun } from "./publish-decision-store";
 import { readAgentRunById, readAgentTemplateById } from "./store";
 
@@ -69,12 +69,7 @@ async function openCardOfRun(runId: string, who: Who) {
   return { run: { id: run.id, orgId: run.orgId }, decision, declared: publishCardRowsOf(decision, template.publishRows) };
 }
 
-/**
- * Prove one artifacts row of the run's open card for one verified reader, in this order: the run access door ("read"),
- * the run's newest decision is the named one and still a card (not run_ended) of this run and its organization, the
- * template declares an artifacts row over the named input for the decision's own node, and the decision's frozen value
- * for that input is a valid target list (one malformed entry refuses the whole set).
- */
+/** Prove the stored items for this reader and the named decision. */
 export async function readPublishDecisionIslandSubject(input: {
   runId: string;
   decisionId: string;
@@ -89,7 +84,7 @@ export async function readPublishDecisionIslandSubject(input: {
     // 4.-5. Ask the same question as Allow. The review core checks the reader's access here.
     // Allow and the call check the releaser's access.
     const shown = await publishRowItemsShown({ run, decision, declared, input: input.input,
-      elsewhere: () => cardItemsAdmittedByEarlierReviews({ runId: run.id, orgId: run.orgId, generation: decision.runGeneration,
+      elsewhere: (targets) => cardItemsAdmittedByEarlierReviews({ targets, runId: run.id, orgId: run.orgId, generation: decision.runGeneration,
         items: { releaser: CARD_NOT_ANSWERED, card: async () => ({ declared, surfacedValues: decision.surfacedValues }) } }) });
     if (!shown.shown) return null;
     return { runId: run.id, orgId: run.orgId, decided: decision.status !== "parked", targets: shown.targets,
@@ -113,6 +108,7 @@ export async function readPublishDecisionIslandRows(input: {
     const card = await openCardOfRun(input.runId, input.who);
     if (!card) return null;
     const inputs = card.declared.filter((r) => publishRowKind(r) === "artifacts").map((r) => r.input);
+    if (Object.prototype.hasOwnProperty.call(card.decision.surfacedValues, REVIEWED_ITEMS_INPUT)) inputs.unshift(REVIEWED_ITEMS_INPUT);
     return { decisionId: card.decision.id, inputs };
   } catch {
     return null;

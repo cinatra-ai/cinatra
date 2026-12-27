@@ -837,9 +837,9 @@ async function assertRowDrawn(tx: RunActionPolicyTx, input: { orgId: string; run
     input: rowInput, executor: tx,
     // Without pinned text, both the release and the current approval must be the run's own.
     // Pinned text also permits earlier reviews, the only basis accepted for legacy releases.
-    elsewhere: async () => {
+    elsewhere: async (targets) => {
       if (!fromRevision && decision.releaseBasis !== "own_review") return null;
-      return cardItemsAdmittedByEarlierReviews({ runId, orgId, executor: tx,
+      return cardItemsAdmittedByEarlierReviews({ targets, runId, orgId, executor: tx,
         requiredReview: decision.releaseBasis ?? "earlier_reviews",
         generation: decision.runGeneration === null || decision.runGeneration === runGeneration ? runGeneration : null,
         items: { releaser: decision.decidedBy, card: async () => ({ declared: rows, surfacedValues: decision.surfacedValues }) } });
@@ -918,7 +918,7 @@ export async function readRunDecisionItemsUsed(input: { orgId: string; runId: st
     const shown = await publishRowItemsShown({ run: { id: runId, orgId }, decision, declared, input: rowInput,
       executor: executor as Parameters<typeof publishRowItemsShown>[0]["executor"],
       // Report the items a pinned-text call could use under the stored release basis.
-      elsewhere: () => cardItemsAdmittedByEarlierReviews({ runId, orgId, generation: decision.runGeneration, executor,
+      elsewhere: (targets) => cardItemsAdmittedByEarlierReviews({ targets, runId, orgId, generation: decision.runGeneration, executor,
         requiredReview: decision.releaseBasis ?? "earlier_reviews",
         items: { releaser: decision.decidedBy, card: async () => ({ declared, surfacedValues: surfaced }) } }) });
     if (!shown.shown) continue;
