@@ -1,8 +1,5 @@
-import { randomBytes } from "node:crypto"
-import { isSealed, unsealOpenAIConnectionSecrets } from "@/lib/connector-config-secret-fields"
-import { secretKey } from "./service"
-
-export const secrets = ["first", "second", "third"].map(label => label + "_" + randomBytes(32).toString("hex"))
+import { isSealed, unsealOpenAIConnectionSecrets, type SealedSecretField } from "@/lib/connector-config-secret-fields"
+import { credentials } from "./credentials"
 
 export function forms(key: string) {
   const bytes = Buffer.from(key)
@@ -17,8 +14,7 @@ export function forms(key: string) {
   return result
 }
 
-const sensitive = [...secrets, secretKey, process.env.CINATRA_ENCRYPTION_KEY!,
-  process.env.BETTER_AUTH_SECRET!].flatMap(forms)
+const sensitive = Object.values(credentials).flatMap(forms)
 
 function decode(text: string) {
   return text.replace(/%([0-9a-f]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
@@ -72,20 +68,37 @@ export function mask<T>({ reset, start, end, earlier, current }: Window & { earl
     if (!(reset <= ms && ms <= end)) return text
     return `<${ms < start ? "earlier" : "now"} ${zone ?? "without zone"}>`
   }
-  const text = JSON.stringify({ earlier, current }, (_, item) => {
-    if (isSealed(item)) {
-      const opened = unsealOpenAIConnectionSecrets({ apiKey: item })
-      const { apiKey } = opened.value as { apiKey: string }
-      const index = secrets.indexOf(apiKey)
-      if (!opened.decryptFailed && index < 0) throw new Error("Unexpected sealed test key")
-      const ciphertext = opened.decryptFailed ? "<sealed, cannot be opened>"
-        : ["<sealed first key>", "<sealed second key>", "<sealed third key>"][index]
-      return { ...item, ciphertext, iv: iv(item.iv) }
+  function ciphertext(field: SealedSecretField) {
+    const opened = unsealOpenAIConnectionSecrets({ apiKey: field })
+    if (opened.decryptFailed) return "<sealed, cannot be opened>"
+    const { apiKey } = opened.value as { apiKey: string }
+    for (const name of ["first key", "second key", "third key"]) {
+      if (credentials[name] === apiKey) return `<sealed ${name}>`
     }
+    throw new Error("Unexpected sealed test key")
+  }
+  function stored(text: string) {
+    const fields: SealedSecretField[] = []
+    try {
+      JSON.parse(text, (_, value) => {
+        if (isSealed(value)) fields.push(value)
+        return value
+      })
+    } catch { return text }
+    for (const field of fields) {
+      text = text.replaceAll(JSON.stringify(field.ciphertext), JSON.stringify(ciphertext(field)))
+        .replaceAll(JSON.stringify(field.iv), JSON.stringify(iv(field.iv)))
+    }
+    return text
+  }
+  const text = JSON.stringify({ earlier, current }, (_, item) => {
+    if (isSealed(item)) return { ...item, ciphertext: ciphertext(item), iv: iv(item.iv) }
     if (typeof item !== "string") return item
-    return item.replaceAll(secretKey, "<service key>")
-      .replaceAll(secrets[0], "<first key>").replaceAll(secrets[1], "<second key>").replaceAll(secrets[2], "<third key>")
-      .replace(timestamp, time).replace(uuid, id)
+    if (item.includes("__enc")) item = stored(item)
+    for (const name of ["first key", "second key", "third key", "service key"]) {
+      item = item.replaceAll(credentials[name], `<${name}>`)
+    }
+    return item.replace(timestamp, time).replace(uuid, id)
   })
   checkSafe(text)
   return JSON.parse(text).current

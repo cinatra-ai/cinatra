@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import type { ExtensionHostContext } from "@cinatra-ai/sdk-extensions"
+import { credentials } from "./credentials"
 import { signIn } from "./headers"
 import { connect, freshDatabase } from "./database"
 import * as ink from "./ink"
@@ -16,11 +17,14 @@ async function main() {
       INSERT INTO public.organization (id, name, slug, "createdAt") VALUES ('sample','Sample','sample',now());
       INSERT INTO public.member (id, "userId", "organizationId", role, "createdAt")
       VALUES ('m1','administrator','sample','admin',now()), ('m2','member','sample','member',now());
-      INSERT INTO public.session (id, token, "userId", "expiresAt", "createdAt", "updatedAt", "activeOrganizationId")
-      SELECT id, 'token-' || id, id, now()+interval '1 day', now(), now(), 'sample' FROM public."user";
     `)
+    await client.query(`
+      INSERT INTO public.session (id, token, "userId", "expiresAt", "createdAt", "updatedAt", "activeOrganizationId")
+      SELECT id, token, id, now()+interval '1 day', now(), now(), 'sample'
+      FROM (VALUES ('administrator', $1), ('member', $2)) AS people(id, token)
+    `, [credentials["administrator session"], credentials["member session"]])
   })
-  signIn(process.env.PERSON && "token-" + process.env.PERSON)
+  signIn(process.env.PERSON)
   await import("@/lib/register-host-connector-services")
   await import("@/lib/register-extension-action-guard")
   const { createExtensionHostContext } = await import("@/lib/extension-host-context")
@@ -38,7 +42,7 @@ async function main() {
     ensurePostgresSchema()
     const { getAuthSession } = await import("@/lib/auth-session")
     for (const id of ["administrator", "member"]) {
-      signIn("token-" + id)
+      signIn(id)
       if ((await getAuthSession())?.user.id !== id) throw new Error("No session for " + id)
     }
     const lifecycle = await import("@cinatra-ai/extensions/lifecycle-primitive")
@@ -61,7 +65,7 @@ async function main() {
       await lifecycle.recordExtensionConnectorConnectionDeclaration(id, declarations[name] ?? null, opts)
     }
     const { writeConnectorConfigToDatabase } = await import("@/lib/database")
-    writeConnectorConfigToDatabase("nango", { secretKey: process.env.SERVICE_KEY, serverUrl: "http://connection-service.invalid" })
+    writeConnectorConfigToDatabase("nango", { secretKey: credentials["service key"], serverUrl: "http://connection-service.invalid" })
     return { status: 200, body: "null" }
   }
 

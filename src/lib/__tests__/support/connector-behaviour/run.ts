@@ -5,9 +5,10 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { bundle, checkInputs, support } from "./bundle"
+import { credentials } from "./credentials"
 import { changes, connect, databases, installTriggers, type Database } from "./database"
-import { mask, redact, secrets } from "./markers"
-import { readJson, secretKey, serve, type emptyState } from "./service"
+import { mask, redact } from "./markers"
+import { readJson, serve, type emptyState } from "./service"
 
 type Action = { action: string; body: Record<string, string> }
 export type Connector = { save: Action; disconnect: Action }
@@ -35,6 +36,7 @@ export function harness(service: string) {
   function checkId(id?: string) {
     if (id !== runId) throw new Error("ran another bundle")
   }
+  const keys = [credentials["first key"], credentials["second key"], credentials["third key"]]
   const reset = Date.now()
   const pool = databases()
   const enqueue = queue()
@@ -43,19 +45,22 @@ export function harness(service: string) {
   const temp = mkdtempSync(join(tmpdir(), "connector-"))
   const cert = join(temp, "cert.pem")
   const key = join(temp, "key.pem")
+  const tls = () => ({ cert: readFileSync(cert), key: readFileSync(key) })
   let seed: Snapshot
 
   async function child(db: Database, env: Record<string, string | undefined>, errors: string[] = []) {
     const blocked = join(temp, db.name)
     writeFileSync(blocked, "")
-    const { PATH, HOME, BETTER_AUTH_URL, BETTER_AUTH_SECRET, CINATRA_ENCRYPTION_KEY,
+    const { PATH, HOME, BETTER_AUTH_URL,
       CINATRA_RUNTIME_MODE, REDIS_URL, SUPABASE_SCHEMA, TZ } = process.env
     const worker = spawn(process.execPath, ["--import", join(support, "lock.mjs"), join(out, "child.mjs")], {
       stdio: ["ignore", "ignore", "pipe", "ipc"],
       env: {
-        NODE_ENV: "development", PATH, HOME, TZ, BETTER_AUTH_URL, BETTER_AUTH_SECRET, CINATRA_ENCRYPTION_KEY,
+        NODE_ENV: "development", PATH, HOME, TZ, BETTER_AUTH_URL,
+        BETTER_AUTH_SECRET: credentials["session secret"], CINATRA_ENCRYPTION_KEY: credentials["encryption key"],
+        CONNECTOR_BEHAVIOUR_CREDENTIALS: JSON.stringify(credentials),
         CINATRA_RUNTIME_MODE, REDIS_URL, SUPABASE_SCHEMA, SUPABASE_DB_URL: db.url,
-        CONNECTOR_BEHAVIOUR_DATABASE: db.name, CONNECTION_SERVICE: service, SERVICE_KEY: secretKey, BLOCKED: blocked,
+        CONNECTOR_BEHAVIOUR_DATABASE: db.name, CONNECTION_SERVICE: service, BLOCKED: blocked,
         NODE_EXTRA_CA_CERTS: cert, NODE_COMPILE_CACHE: join(out, "cc"), ...env,
       },
     })
@@ -95,15 +100,17 @@ export function harness(service: string) {
     return enqueue(async () => {
       const db = await pool.create(from.db)
       await connect(db, client => client.query("DELETE FROM recording.changes"))
-      const server = await serve({ cert: readFileSync(cert), key: readFileSync(key) }, structuredClone(from.state), index === 2)
+      const server = await serve(tls(), structuredClone(from.state), index === 2)
       try {
         const start = Date.now()
         const answer = await child(db, {
           CONNECTOR: name, ACTION: action.action, PERSON: person, INK: ink,
-          BODY: JSON.stringify(action.body).replaceAll("<key>", secrets[index]),
+          BODY: JSON.stringify(action.body).replaceAll("<key>", keys[index]),
           PLAIN_PORT: server.plain, SECURE_PORT: server.secure,
         }, server.errors)
         const end = Date.now()
+        await server.ended()
+        if (server.errors.length) throw new Error(redact(server.errors.join("\n"), db.url))
         const database = await connect(db, changes)
         const raw = { answer, requests: server.requests, database }
         const result = mask({ reset, start, end, earlier: from.raw, current: raw })
@@ -144,5 +151,5 @@ export function harness(service: string) {
       for (const dir of [out, temp]) rmSync(dir, { recursive: true, force: true })
     }
   }
-  return { setup, observe, sample, close, ids, checkId, scratch: () => pool.create(seed.db) }
+  return { setup, tls, observe, sample, close, ids, checkId, scratch: () => pool.create(seed.db) }
 }

@@ -1,5 +1,7 @@
-import { Agent, get } from "node:http"
+import { Agent, get, request } from "node:http"
 import type { ExtensionHostContext, HostConnectorConfigService, NormalizedExtensionRecord } from "@cinatra-ai/sdk-extensions"
+import { credentials as keys } from "./credentials"
+import { headers as requestHeaders } from "./headers"
 import { connect, freshDatabase } from "./database"
 
 const name = "@sample/ink-connector"
@@ -17,7 +19,7 @@ export function register({ ui, capabilities }: ExtensionHostContext) {
   const mode = process.env.INK
   const changed = mode === "changed"
   const url = "http://connection-service.invalid"
-  const headers = { authorization: "Bearer " + process.env.SERVICE_KEY }
+  const headers = { authorization: "Bearer " + keys["service key"] }
 
   ui.registerAction({ id: "storeInk", async handler(input) {
     const credentials = { apiKey: (input as { token: string }).token }
@@ -54,6 +56,16 @@ export function register({ ui, capabilities }: ExtensionHostContext) {
     }
     if (mode === "unknown") {
       await fetch(url + "/unknown", { headers }).then(response => response.json()).catch(() => undefined)
+    }
+    if (mode === "session") {
+      const cookie = (await requestHeaders()).get("cookie")!
+      await fetch(url + "/integrations", { headers: { ...headers, "x-session": cookie } })
+    }
+    if (mode === "tunnel") {
+      await new Promise<void>(resolve => {
+        request(url, { method: "CONNECT", path: "connection-service.invalid:80" })
+          .on("error", () => resolve()).end()
+      })
     }
     return { flag: changed ? "false" : false }
   } })

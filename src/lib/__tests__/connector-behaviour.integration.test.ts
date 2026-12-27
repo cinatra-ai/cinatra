@@ -10,15 +10,18 @@
 import type { Metafile } from "esbuild"
 import { readFileSync, writeFileSync } from "node:fs"
 import { request } from "node:http"
+import { createConnection } from "node:net"
+import { connect as connectTls } from "node:tls"
 import { afterAll, beforeAll, expect, it } from "vitest"
 import { ROOT_SUITE_PLACEHOLDER_DB_URL } from "../../../vitest.placeholder-db-url"
 import { sealOpenAIConnectionSecrets } from "../connector-config-secret-fields"
 import { checkInputs } from "./support/connector-behaviour/bundle"
 import { absent, compare, explain, type Rows } from "./support/connector-behaviour/comparison"
+import { credentials } from "./support/connector-behaviour/credentials"
 import { adminUrl, changes, connect, freshDatabase } from "./support/connector-behaviour/database"
-import { checkSafe, forms, mask as normalize, secrets } from "./support/connector-behaviour/markers"
+import { checkSafe, forms, mask as normalize } from "./support/connector-behaviour/markers"
 import { harness, type Connector } from "./support/connector-behaviour/run"
-import { readJson, secretKey, serve } from "./support/connector-behaviour/service"
+import { readJson, serve } from "./support/connector-behaviour/service"
 
 const file = "scripts/audit/connector-behaviour.recorded.json"
 const { "connection service": service, connectors }: {
@@ -45,7 +48,7 @@ beforeAll(async () => {
   checkConnectors(names, service)
   run = harness(service)
   metafile = await run.setup(names)
-  const modes = ["normal", "same", "changed", "elsewhere", "unknown", "key in a row"]
+  const modes = ["normal", "same", "changed", "elsewhere", "unknown", "key in a row", "session", "tunnel"]
   const real = Promise.allSettled(names.map(key => run.observe(key, connectors[key])))
   samples = await Promise.allSettled(modes.map(run.sample))
   observed = await real
@@ -121,11 +124,11 @@ it("reports the changed answer, body, header, setting, JSON null and both delaye
     ["answer: body: result: flag", false, "false"],
     ["requests: 2: body", expect.stringContaining('"display_name":"Ink"'), expect.stringContaining('"display_name":"Paper"')],
     ["requests: 3: headers: x-ink", absent, ["paper"]],
-    ["database: " + setting + ": row: value: draft", absent, true],
+    ["database: " + setting + ": row: value", '{"color":"blue"}', '{"color":"blue","draft":true}'],
     ["database: " + notification + ": JSON null", absent, ["metadata"]],
     ["requests: 4", absent, expect.objectContaining({ method: "GET", address: "http://connection-service.invalid/integrations" })],
     ["database: " + (normal.database.length + 1), absent, {
-      table: "metadata", change: "updated", row: { key: "connector_config:ink", value: { color: "red" } },
+      table: "metadata", change: "updated", row: { key: "connector_config:ink", value: '{"color":"red"}' },
     }],
   ]
   for (const [line, before, after] of checks) {
@@ -144,6 +147,14 @@ it("names an unanswered service request even when its error is caught", () => {
 
 it("reports the table and column without showing the key", () => {
   expect(() => value(samples[5])).toThrow(/^Unsealed key in metadata\.value$/)
+})
+
+it("refuses a session cookie sent to the service", () => {
+  expect(() => value(samples[6])).toThrow("A test secret reached the recording.")
+})
+
+it("reports a tunnel even when its error is caught", () => {
+  expect(() => value(samples[7])).toThrow("No answer for CONNECT")
 })
 
 it("refuses an unset or placeholder database address before connecting", () => {
@@ -177,6 +188,35 @@ async function record(headers: Record<string, string | string[]> = {}, body?: st
     server.close()
   }
 }
+
+const getInk = "GET /integrations HTTP/1.1\r\nHost: connection-service.invalid\r\n"
+it.each([
+  ["an upgrade", getInk + "Connection: Upgrade\r\nUpgrade: ink\r\n\r\n", "No answer for GET http://connection-service.invalid/integrations"],
+  ["an expectation", getInk + "Connection: close\r\nExpect: ink\r\n\r\n", ""],
+  ["bytes that are not HTTP", "???\r\n", "A connection without a request"],
+  ["bytes that are not HTTP after a request", getInk + "\r\n???\r\n", "Unreadable request: HPE_"],
+  ["a connection that sends nothing", "", "A connection without a request"],
+  ["a client that refuses the certificate", "TLS", "A connection without a request"],
+])("keeps a trace of %s", async (_, data, error) => {
+  const server = await serve(run.tls())
+  try {
+    await new Promise<void>((resolve, reject) => {
+      if (data === "TLS") {
+        connectTls({ port: Number(server.secure), host: "127.0.0.1" }).on("error", () => resolve())
+      } else {
+        const socket = createConnection(Number(server.plain), "127.0.0.1", () => data ? socket.write(data) : socket.end())
+        socket.on("error", reject).on("close", () => resolve()).resume()
+      }
+    })
+    if (error) await expect.poll(() => server.errors).toEqual([expect.stringContaining(error)])
+    else {
+      expect(server.errors).toEqual([])
+      expect(server.requests).toMatchObject([{ method: "GET", headers: { expect: ["ink"] } }])
+    }
+  } finally {
+    server.close()
+  }
+})
 
 it("records the address with its query as sent", async () => {
   const path = "/connections?b=%78&a=+&a&b="
@@ -215,7 +255,8 @@ it("numbers list positions from one and explains removals and changed values", (
 })
 
 it("masks keys within authorization headers", () => {
-  expect(mask(["Bearer " + secrets[0], "Bearer " + secretKey])).toEqual(["Bearer <first key>", "Bearer <service key>"])
+  expect(mask(["Bearer " + credentials["first key"], "Bearer " + credentials["service key"]]))
+    .toEqual(["Bearer <first key>", "Bearer <service key>"])
 })
 
 it("keeps absent distinct from null and the string absent", () => {
@@ -242,8 +283,17 @@ it("numbers UUIDs by exact spelling across both saves", () => {
   expect(mask(second)).toBe("<id 1>")
 })
 
+it("keeps the text around a sealed key and shares its IV with the object", () => {
+  const sealed = sealOpenAIConnectionSecrets({ apiKey: credentials["first key"] })
+  const text = `{ "z": [ ${JSON.stringify(sealed)} ], "a": 1.0 }`
+  expect(mask([text, sealed])).toEqual([
+    '{ "z": [ {"apiKey":{"__enc":1,"ciphertext":"<sealed first key>","iv":"<iv 1>"}} ], "a": 1.0 }',
+    { apiKey: { __enc: 1, ciphertext: "<sealed first key>", iv: "<iv 1>" } },
+  ])
+})
+
 it("distinguishes a kept IV from fresh encryption of the same key", () => {
-  const seal = () => sealOpenAIConnectionSecrets({ apiKey: secrets[0] })
+  const seal = () => sealOpenAIConnectionSecrets({ apiKey: credentials["first key"] })
   const earlier = seal()
   expect(mask([earlier, seal()], earlier)).toMatchObject([
     { apiKey: { iv: "<iv 1>" } }, { apiKey: { iv: "<iv 2>" } },
@@ -264,8 +314,8 @@ it.each([
 })
 
 it("masks the sample keys, times and sealed fields", () => {
-  for (const [index, key] of ["first", "second", "third"].entries()) {
-    const apiKey = secrets[index]
+  for (const key of ["first", "second", "third"]) {
+    const apiKey = credentials[key + " key"]
     expect(mask([false, 0, null, apiKey + " at 2026-01-02T03:04:05.000Z!", sealOpenAIConnectionSecrets({ apiKey })]))
       .toEqual([false, 0, null, `<${key} key> at <now Z>!`, { apiKey: { __enc: 1, ciphertext: `<sealed ${key} key>`, iv: "<iv 1>" } }])
   }
@@ -274,8 +324,7 @@ it("masks the sample keys, times and sealed fields", () => {
 })
 
 it("rejects every test secret in plain and encoded forms", () => {
-  for (const key of [...secrets, secretKey, process.env.CINATRA_ENCRYPTION_KEY!,
-    process.env.BETTER_AUTH_SECRET!]) {
+  for (const key of Object.values(credentials)) {
     for (const form of forms(key)) {
       expect(() => checkSafe(JSON.stringify(form))).toThrow("test secret")
       expect(() => checkSafe(JSON.stringify(encodeURIComponent(form)))).toThrow("test secret")
@@ -284,7 +333,7 @@ it("rejects every test secret in plain and encoded forms", () => {
 })
 
 it.each(["a", "ab", "abc"])("rejects a key in Basic authorization for user %s", user => {
-  const header = "Basic " + Buffer.from(user + ":" + secrets[0] + ":end").toString("base64")
+  const header = "Basic " + Buffer.from(user + ":" + credentials["first key"] + ":end").toString("base64")
   expect(() => checkSafe(header)).toThrow("test secret")
 })
 
@@ -295,7 +344,7 @@ it("allows ordinary words and the database address", () => {
 
 it("names the column holding an unsealed key and allows sealed keys", () => {
   const recording = (key: string) => JSON.stringify({
-    database: [{ table: "metadata", row: { value: { apiKey: key } } }],
+    database: [{ table: "metadata", row: { value: JSON.stringify({ apiKey: key }) } }],
   })
   for (const which of ["first", "second", "third"]) {
     expect(() => checkSafe(recording(`<${which} key>`))).toThrow("metadata.value")
@@ -325,6 +374,22 @@ it("distinguishes SQL NULL from JSON null in notification metadata", async () =>
   ])
 }))
 
+it("reports changes in setting spacing and name order", async () => connect(await run.scratch(), async client => {
+  const before = '{"a":1,"b":2}'
+  async function setting(text: string) {
+    await client.query("INSERT INTO cinatra.metadata VALUES ('ink', $1)", [text])
+    const rows = await changes(client)
+    await client.query("DELETE FROM cinatra.metadata WHERE key = 'ink'")
+    return { ink: rows.at(-1)! }
+  }
+  const original = await setting(before)
+  for (const after of ['{"a":1, "b":2}', '{"b":2,"a":1}']) {
+    expect(compare(original, await setting(after))).toEqual([
+      { connector: "ink", line: "row: value", before, after },
+    ])
+  }
+}))
+
 it("records only committed row changes and truncation in order", async () => connect(await run.scratch(), async client => {
   for (const sql of [
     "INSERT INTO cinatra.metadata VALUES ('ink', 'false')",
@@ -337,11 +402,11 @@ it("records only committed row changes and truncation in order", async () => con
     `INSERT INTO recording.changes ("table", change, "row") VALUES ('sample', 'inserted', '{"n": 9007199254740993}')`,
   ]) await client.query(sql)
   expect(await changes(client)).toStrictEqual([
-    { table: "metadata", change: "inserted", row: { key: "ink", value: false } },
-    { table: "metadata", change: "updated", row: { key: "ink", value: { "not JSON": "blue" } } },
-    { table: "metadata", change: "deleted", row: { key: "ink", value: { "not JSON": "blue" } } },
+    { table: "metadata", change: "inserted", row: { key: "ink", value: "false" } },
+    { table: "metadata", change: "updated", row: { key: "ink", value: "blue" } },
+    { table: "metadata", change: "deleted", row: { key: "ink", value: "blue" } },
     { table: "metadata", change: "emptied", row: null },
-    { table: "metadata", change: "inserted", row: { key: "ink", value: [{ number: "1.0" }, 1] } },
+    { table: "metadata", change: "inserted", row: { key: "ink", value: "[1.0, 1]" } },
     { table: "sample", change: "inserted", row: { n: { number: "9007199254740993" } } },
   ])
 }))

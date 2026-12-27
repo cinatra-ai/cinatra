@@ -1,12 +1,12 @@
 import { isUtf8 } from "node:buffer"
 import { once } from "node:events"
-import { createServer, type RequestListener } from "node:http"
+import { createServer, type IncomingMessage, type RequestListener } from "node:http"
 import { createServer as secureServer, type ServerOptions } from "node:https"
 import { TLSSocket } from "node:tls"
+import type { Duplex } from "node:stream"
 import type { AddressInfo } from "node:net"
-import { randomBytes } from "node:crypto"
+import { credentials } from "./credentials"
 
-export const secretKey = "service_" + randomBytes(32).toString("hex")
 type Body = Record<string, unknown>
 
 export function readJson<T = unknown>(text: string): T {
@@ -71,10 +71,16 @@ export async function serve(tls: ServerOptions, state = emptyState(), refuse = f
     throw new Error("Unknown request")
   }
 
-  const handle: RequestListener = async (req, res) => {
-    const method = req.method!
+  function site(req: IncomingMessage) {
     const protocol = req.socket instanceof TLSSocket ? "https" : "http"
-    const origin = protocol + "://" + req.headersDistinct.host?.[0]
+    return protocol + "://" + req.headersDistinct.host?.[0]
+  }
+
+  const used = new WeakSet<Duplex>()
+  const handle: RequestListener = async (req, res) => {
+    used.add(req.socket)
+    const method = req.method!
+    const origin = site(req)
     const address = origin + req.url!
     const headers = Object.fromEntries(Object.entries(req.headersDistinct).filter(([key, values]) =>
       !ignored.has(key) && !(key === "accept" && values?.length === 1 &&
@@ -92,7 +98,7 @@ export async function serve(tls: ServerOptions, state = emptyState(), refuse = f
         return
       }
       if (origin !== "http://connection-service.invalid") throw new Error()
-      const authorized = headers.authorization?.[0] === "Bearer " + secretKey
+      const authorized = headers.authorization?.[0] === "Bearer " + credentials["service key"]
       const body = typeof request.body === "string" && request.body ? JSON.parse(request.body) : undefined
       const [status, response] = answer(method, new URL(address), authorized, body)
       if (!authorized) {
@@ -106,7 +112,32 @@ export async function serve(tls: ServerOptions, state = emptyState(), refuse = f
       res.writeHead(500).end()
     }
   }
-  const servers = [createServer(handle), secureServer(tls, handle)]
+  function reject(req: IncomingMessage, socket: Duplex) {
+    used.add(socket)
+    const address = req.method === "CONNECT" ? req.url : site(req) + req.url
+    errors.push("No answer for " + req.method + " " + address)
+    socket.destroy()
+  }
+
+  const https = secureServer(tls, handle)
+  https.on("tlsClientError", (error: NodeJS.ErrnoException) => {
+    errors.push("A connection without a request: " + error.code)
+  })
+  const servers = [createServer(handle), https]
+  for (const server of servers) {
+    server.on(server === https ? "secureConnection" : "connection", (socket: Duplex) => {
+      socket.once("close", () => { if (!used.has(socket)) errors.push("A connection without a request") })
+    })
+    server.on("connect", reject)
+    server.on("upgrade", reject)
+    server.on("checkExpectation", handle)
+    server.on("clientError", (error: NodeJS.ErrnoException, socket: Duplex) => {
+      if (error.code?.startsWith("HPE_") && used.has(socket)) errors.push("Unreadable request: " + error.code)
+      socket.destroy()
+    })
+  }
+  // The process is gone, so its connections end by themselves.
+  const ended = () => Promise.all(servers.map(server => new Promise(resolve => server.close(resolve))))
   function close() {
     for (const server of servers) {
       server.close()
@@ -119,7 +150,7 @@ export async function serve(tls: ServerOptions, state = emptyState(), refuse = f
       await once(server, "listening")
       return String((server.address() as AddressInfo).port)
     }))
-    return { plain, secure, requests, errors, state, close }
+    return { plain, secure, requests, errors, state, ended, close }
   } catch (error) {
     close()
     throw error

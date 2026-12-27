@@ -1,10 +1,11 @@
-import { createHmac } from "node:crypto"
+import { credentials } from "./credentials"
 
 let h: Headers
-export function signIn(token?: string) {
+export function signIn(person?: string) {
   h = new Headers({ host: "localhost:3126" })
-  if (token) {
-    const signature = createHmac("sha256", process.env.BETTER_AUTH_SECRET!).update(token).digest("base64")
+  if (person) {
+    const token = credentials[person + " session"]
+    const signature = credentials[person + " signature"]
     h.set("cookie", "better-auth.session_token=" + token + "." + encodeURIComponent(signature))
   }
 }

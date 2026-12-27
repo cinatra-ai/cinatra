@@ -125,10 +125,6 @@ export async function changes(client: Client) {
     SELECT "table", change, "row"::text, json_nulls FROM recording.changes ORDER BY position`)
   return rows.map(({ table, change, row: text, json_nulls }) => {
     const row = text === null ? null : readJson<Change["row"]>(text)
-    if (table === "metadata" && row && typeof row.value === "string") {
-      try { row.value = readJson(row.value) }
-      catch { row.value = { "not JSON": row.value } }
-    }
     return { table, change, row, ...(json_nulls.length > 0 && { "JSON null": json_nulls.sort() }) }
   })
 }
