@@ -1068,7 +1068,7 @@ export const agentRunPublishDecisions = cinatraSchema.table("agent_run_publish_d
   // The rows the template declared for this node at the park ([{ label, input }], JSON-as-text); null = not recorded
   // (a row older than core__0133, or a park whose template could not be read).
   declaredRows:   text("declared_rows"),
-  // Every decision records the attempt at the park, or -1 for an ended or unknown attempt (core__0152).
+  // Every decision records the attempt at the park, or -1 for an ended or unknown attempt (core__0165).
   runGeneration:  integer("run_generation").notNull(),
   // The run's pause_generation at which the Allow released this decision (core__0134), written in the releasing UPDATE.
   // A run still pending_approval at this generation waits at the very pause released here; any other generation means

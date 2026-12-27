@@ -440,13 +440,13 @@ describe("agent_run_publish_decisions.first_call_at — DDL parity (core__0141)"
   });
 });
 
-it("core__0152 marks unknown attempts before it requires a generation", async () => {
+it("core__0165 marks unknown attempts before it requires a generation", async () => {
   const statements: string[] = [];
-  const migration = await import("../../../migrations/core/core__0152_publish-decision-generation-required.mjs");
+  const migration = await import("../../../migrations/core/core__0165_publish-decision-generation-required.mjs");
   const fragment = JSON.parse(readFileSync(join(process.cwd(),
-    "migrations/manifest.d/core__0152_publish-decision-generation-required.json"), "utf8"));
+    "migrations/manifest.d/core__0165_publish-decision-generation-required.json"), "utf8"));
   expect(fragment).toMatchObject({
-    seq: "0152", file: "core/core__0152_publish-decision-generation-required.mjs",
+    seq: "0165", file: "core/core__0165_publish-decision-generation-required.mjs",
     destructive: true, tables: ["agent_run_publish_decisions"],
   });
   const pgm = { sql: (statement: string) => statements.push(statement) };

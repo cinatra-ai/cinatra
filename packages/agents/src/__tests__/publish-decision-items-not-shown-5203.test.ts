@@ -135,6 +135,7 @@ beforeEach(() => {
   reviewSeam.listReviews.mockResolvedValue([{ id: "gate-1", status: "resolved", disposition: "approve",
     createdAt: new Date("2026-11-01T00:00:00Z"), runGeneration: 0, fingerprint: "e".repeat(64), resolvedBy: "user-reviewer", successorGateId: null }]);
   reviewSeam.hasPendingProducedReview.mockResolvedValue(false);
+  reviewSeam.releaserMayReadArtifacts.mockResolvedValue(true);
   storeMock.readAgentRunById.mockResolvedValue(RUN);
   storeMock.readAgentTemplateById.mockResolvedValue(TEMPLATE);
   storeMock.transitionRunStatus.mockResolvedValue(undefined);
@@ -288,7 +289,8 @@ describe("Allow on a decision whose items could not be shown (cinatra#5203)", ()
   });
 
   it("Do not allow still works when the person cannot read a run-made item", async () => {
-    reviewSeam.releaserMayReadArtifacts.mockResolvedValueOnce(false);
+    // Every read is refused, also one that Do not allow would make.
+    reviewSeam.releaserMayReadArtifacts.mockResolvedValue(false);
     const answer = await approvePublishDecision({ runId: "run-1", actorContext: ACTOR });
     // red-first-expect: An unreadable item keeps the decision parked
     expect(answer, "An unreadable item keeps the decision parked").toEqual(ITEMS_NOT_SHOWN);

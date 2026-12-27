@@ -869,7 +869,7 @@ describe("the review fence, read again at Publish (cinatra#4762)", () => {
   it("checks the person repeating Allow even after release", async () => {
     decisions.readOpenDecisionForRun.mockResolvedValue(null);
     decisions.readLatestDecisionForRun.mockResolvedValue(decision({
-      status: "released", decidedBy: "user-a",
+      status: "released", decidedBy: "user-first",
       declaredRows: [{ kind: "artifacts", input: "items", label: "Items" }],
       surfacedValues: { items: [{ artifactId: "a", representationRevisionId: "r" }] },
     }));
@@ -881,6 +881,31 @@ describe("the review fence, read again at Publish (cinatra#4762)", () => {
       orgId: "org-1", runId: "run-1", userId: "user-a", artifactIds: ["a"],
     });
     expectNothingReleased();
+  });
+
+  it.each([
+    ["the run is not waiting", () => claims.claimPause.mockResolvedValue(refused("not-pending"))],
+    ["the run waits at another gate", () => resolveLatestWayflowGateTaskId.mockResolvedValue("task-other")],
+  ])("a repeated Allow is refused to a person who may not read the items when %s", async (_name, arrange) => {
+    arrange();
+    decisions.readOpenDecisionForRun.mockResolvedValue(null);
+    decisions.readLatestDecisionForRun.mockResolvedValue(decision({
+      status: "released", decidedBy: "user-first",
+      declaredRows: [{ kind: "artifacts", input: "items", label: "Items" }],
+      surfacedValues: { items: [{ artifactId: "a", representationRevisionId: "r" }] },
+    }));
+    reviewSeam.releaserMayReadArtifacts.mockResolvedValueOnce(false);
+    const refused = await approvePublishDecision({ runId: "run-1", actorContext: ACTOR });
+    // red-first-expect: A person without access gets no success answer
+    expect(refused, "A person without access gets no success answer").toMatchObject({ ok: false, code: "publish_decision_items_not_shown" });
+    expect(reviewSeam.releaserMayReadArtifacts).toHaveBeenCalledWith({
+      orgId: "org-1", runId: "run-1", userId: "user-a", artifactIds: ["a"],
+    });
+    reviewSeam.releaserMayReadArtifacts.mockResolvedValueOnce(true);
+    expect(await approvePublishDecision({ runId: "run-1", actorContext: ACTOR })).toEqual({ ok: true, resumed: false });
+    expect(decisions.decide).not.toHaveBeenCalled();
+    expect(moves()).toEqual([]);
+    expect(sendWayflowResume).not.toHaveBeenCalled();
   });
 
   it("the release is written in the transaction that reads the fence under the run row's lock, so an output in flight is seen", async () => {

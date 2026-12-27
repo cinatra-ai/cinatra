@@ -922,9 +922,9 @@ describe.skipIf(!HAS_DB)("publish-decision store on Postgres", () => {
     }
   });
 
-  it("bootstrap and core__0152 retire unknown attempts and can run twice", async () => {
+  it("bootstrap and core__0165 retire unknown attempts and can run twice", async () => {
     const { publishDecisionSchemaQueries } = await import("@/lib/artifacts/publication-operation-schema");
-    const migration = await import("../../../../migrations/core/core__0152_publish-decision-generation-required.mjs");
+    const migration = await import("../../../../migrations/core/core__0165_publish-decision-generation-required.mjs");
     const statements: string[] = [];
     migration.up({ sql: (statement: string) => statements.push(statement) });
     await admin.query("BEGIN");

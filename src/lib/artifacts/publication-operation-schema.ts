@@ -131,7 +131,7 @@ export function publishDecisionSchemaQueries(schemaName: string): { text: string
     {
       // run_generation: the run's reset_generation at the park, or -1 for an ended attempt; the decision belongs to the
       // run's current attempt only while the two are equal. Every decision has one. An existing column becomes NOT NULL
-      // in migrations/core/core__0152.
+      // in migrations/core/core__0165.
       text: `ALTER TABLE "${q}"."agent_run_publish_decisions" ADD COLUMN IF NOT EXISTS run_generation integer NOT NULL`,
     },
     {

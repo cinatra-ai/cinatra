@@ -1,4 +1,4 @@
-// core__0152: every publish decision has a generation (agent_run_publish_decisions.run_generation).
+// core__0165: every publish decision has a generation (agent_run_publish_decisions.run_generation).
 // Twin of the bootstrap's column in src/lib/artifacts/publication-operation-schema.ts, which creates it NOT NULL.
 // No older version runs beside this one, and rows without a generation are not supported: they are marked -1, the
 // value of an ended or unknown attempt. Safe to run twice.

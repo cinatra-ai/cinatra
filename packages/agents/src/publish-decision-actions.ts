@@ -619,8 +619,9 @@ const PUBLISH_RESUME_TEXT = "[Publish approved]";
  * cinatra#5203: in the same transaction, before the parked -> released write, every artifacts row the card declares
  * must have its items shown (publishDecisionItemsShown, the island's own answer); else the claim is given back, the
  * decision stays parked and the answer is publish_decision_items_not_shown. An Allow again of an already released
- * decision writes no release; it gets the same refusal when one of the card's items was written again (cinatra#7341),
- * and the decision stays released.
+ * decision writes no release; it gets the same refusal when one of the card's items was written again (cinatra#7341)
+ * or when the person who repeats it may not read the items, also when the run is not waiting. The decision stays
+ * released.
  */
 export async function approvePublishDecision(input: DecideInput): Promise<PublishApproveAnswer> {
   return approveWith(enforcePublishDecisionAccess, input);
@@ -651,6 +652,11 @@ async function approveWith(enforce: DecisionAccess, input: DecideInput): Promise
   // cinatra#3745: the decision this Publish releases or resumes, named in the resume message.
   let releasedDecisionId: string;
   let claim: Extract<Awaited<ReturnType<typeof claimPause>>, { kind: "claimed" }>;
+  // An Allow that resumes nothing tells the person so only when that person may read the decision's items.
+  const answerNotResumed = async ({ declaredRows: declared, surfacedValues }: Pick<PublishDecisionRow, "declaredRows" | "surfacedValues">): Promise<PublishApproveAnswer> =>
+    Array.isArray(declared) && (await releaserMayReadCard(run.id, run.orgId, { card: async () => ({ declared, surfacedValues }), releaser: deciderId }))
+      ? { ok: true, resumed: false }
+      : { ok: false, code: PUBLISH_DECISION_ITEMS_NOT_SHOWN, message: PUBLISH_DECISION_ITEMS_NOT_SHOWN_TEXT };
   const giveBack = () => releasePauseClaim({ runId: run.id, orgId: run.orgId, token: claim.token }, authority).catch(() =>
     moveRun(run.id, "pending_approval", "failed", { error: `${PUBLISH_RESUME_FAILED}: the run could not be put back`, completedAt: new Date() }, authority));
   try {
@@ -676,7 +682,7 @@ async function approveWith(enforce: DecisionAccess, input: DecideInput): Promise
     );
     if (claimed.kind === "refused") {
       const latest = await readLatestDecisionForRun(run.id);
-      return latest?.status === "released" ? { ok: true, resumed: false } : { ok: false, code: PUBLISH_DECISION_NOT_OPEN, currentStatus: latest?.status ?? null };
+      return latest?.status === "released" ? await answerNotResumed(latest) : { ok: false, code: PUBLISH_DECISION_NOT_OPEN, currentStatus: latest?.status ?? null };
     }
     claim = claimed;
     const answerOn = open ? answerTarget(run.id, open, input.decisionId) : null;
@@ -694,7 +700,7 @@ async function approveWith(enforce: DecisionAccess, input: DecideInput): Promise
       }
       if (!atGate) {
         await giveBack();
-        return { ok: true, resumed: false };
+        return await answerNotResumed(target);
       }
       // cinatra#4762: the graph the run is bound to execute is checked as the first dispatch checks it, before any
       // release. A run first dispatched before that check keeps the graph it bound then, and no resume road selects a
