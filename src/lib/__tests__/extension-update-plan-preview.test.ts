@@ -357,6 +357,7 @@ describe("computeExtensionUpdatePlanPreview — guards (outcomes 4/5)", () => {
   });
 
   it("shows the installed version beside a bundled copy, as the apply path updates it", async () => {
+    // red-first-expect: has no live installed row at the actor scope
     const deps = makeDeps({
       readInstalledRows: async () => [
         row(ROOT, "0.1.0", { id: "bundled", source: { type: "bundled", packageName: ROOT, version: "0.1.0" } } as Partial<InstalledExtension>),
