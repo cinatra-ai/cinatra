@@ -378,6 +378,30 @@ const REST_CASES: { kind: string; what: string; rule: string; file: string; faul
   })),
 ];
 
+// cinatra#8000: an extension of one assistant brings no chat function of its own.
+describe("install road × an assistant's chat functions (cinatra#8000)", () => {
+  const assistant = (id: string, more: Record<string, unknown> = {}) =>
+    madeUpPackage(base(NAME, "connector", { widgetStream: { agentSlug: "made-up" }, requestedHostPorts: ["capabilities"], ...more }), {
+      "src/register.mjs": `export function register(ctx) {\n  ctx.capabilities.registerProvider("${id}", { impl: {} });\n}\n`,
+    });
+  const CASES: [string, string, () => string][] = [
+    ["requests the jobs port", "[assistant.chat-port] package.json", () => assistant("email-send", { requestedHostPorts: ["capabilities", "jobs"] })],
+    ["writes into every conversation", "[assistant.chat-provider] src/register.mjs", () => assistant("chat-user-context")],
+    ["draws a view into the chat", "[assistant.chat-manifest-field] package.json", () => assistant("email-send", { views: { abiVersion: 1, entries: [] } })],
+  ];
+  it.each(CASES)("refuses a made-up assistant that %s, before any durable step", async (_, message, faulty) => {
+    const r = await install(faulty(), NAME);
+    expect(r.error).toBeInstanceOf(Error);
+    expect((r.error as Error).message).toContain(message);
+    expect(r.begun).toBe(0);
+  });
+  it("installs the same assistant without the fault, a mail connector too", async () => {
+    const r = await install(assistant("email-send"), NAME);
+    expect(r.error).toBeNull();
+    expect(r.begun).toBe(1);
+  });
+});
+
 describe("install road × the sharing panels rule and the other role rules (cinatra#5421)", () => {
   // The two rules not refused at install yet: the pinned agents of cinatra#5107 still break them.
   const NOT_YET: string[] = [MORE_ROLE_RULES.extensionToolStep, MORE_ROLE_RULES.uiDependency];

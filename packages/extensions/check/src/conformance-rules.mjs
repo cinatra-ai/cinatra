@@ -317,6 +317,11 @@ export const RULE_DAYS = Object.freeze({
     "connector.calls-chat-route",
     "connector.starts-agent",
   ],
+  "2026-12-27": [
+    "assistant.chat-manifest-field",
+    "assistant.chat-port",
+    "assistant.chat-provider",
+  ],
 });
 
 // ---------------------------------------------------------------------------
@@ -2119,9 +2124,144 @@ export function screenFileFindings(pkg, files) {
     .map((rel) => finding(MORE_ROLE_RULES.screenFile, rel, `a package of kind ${kindLabel(pkg)} keeps the screen file ${rel}. A skill or a workflow has no screen of its own.`));
 }
 
-/** The five rules over one package: its manifest, its regular files and their text. */
+/** The five rules and the assistant rule over one package: its manifest, its regular files and their text. */
 export function checkMoreRoleRules(pkg, files, readText) {
-  return [...extensionToolStepFindings(pkg, files, readText), ...uiDependencyFindings(pkg, files), ...hitlDeclarationFindings(pkg, files), ...primitiveCopyFindings(pkg, files), ...screenFileFindings(pkg, files)];
+  return [...extensionToolStepFindings(pkg, files, readText), ...uiDependencyFindings(pkg, files), ...hitlDeclarationFindings(pkg, files), ...primitiveCopyFindings(pkg, files), ...screenFileFindings(pkg, files), ...assistantChatFindings(pkg, files, readText)];
+}
+
+// ---------------------------------------------------------------------------
+// cinatra#8000: an extension of one assistant brings no chat function of its own.
+//
+// What is the same for every assistant (the waiting messages, the stop, the
+// failure messages, the cards of a run) is built once, in core's chat. The rule
+// was decided without a fault before it: no pinned package breaks it.
+//
+// WHICH PACKAGE: one whose manifest declares `cinatra.llmProvider` or
+// `cinatra.widgetStream`, or whose cinatra/config.json has an `assistant` block.
+// WHAT IT REFUSES: only what can carry a chat function, the three lists below.
+// Everything else passes, so an assistant can be a mail or CRM connector too.
+//   - `cinatra.requestedHostPorts` is the whole truth about ports: the host
+//     throws on a port that is not requested.
+//   - A capability id is found as a text of the code, whatever is done with it:
+//     in a call, a constant, a table, a sum of texts. Reading it is refused
+//     too: only core's chat reads it.
+// WHICH FILES: every code file but a test file and a file under `__tests__/`,
+// and every file the server entry loads. `node_modules` is left out.
+// Limits: a role that needs the jobs or objects port (a CRM, say) is refused
+// too, because no manifest field names such a role yet; another capability id
+// passes, whatever its provider does; the id of a `registerAction` is not
+// judged; an id that comes from a data file or is computed is not read; a
+// package without one of the three marks is not an assistant here.
+// ---------------------------------------------------------------------------
+
+export const ASSISTANT_RULES = Object.freeze({
+  manifestField: "assistant.chat-manifest-field",
+  port: "assistant.chat-port",
+  provider: "assistant.chat-provider",
+});
+
+/** The host ports that can carry a chat function, each with the reason. */
+export const ASSISTANT_REFUSED_PORTS = Object.freeze({
+  db: "it can store a conversation",
+  jobs: "it can queue the waiting messages",
+  notifications: "it can bring failure messages of its own",
+  objects: "it can store a conversation",
+});
+
+/** The capability ids that carry a chat function, each with the reason. */
+export const ASSISTANT_REFUSED_PROVIDERS = Object.freeze({
+  "chat-user-context": "it carries text into every conversation",
+});
+
+const LONGEST_ID = Math.max(...Object.keys(ASSISTANT_REFUSED_PROVIDERS).map((id) => id.length));
+const VIEWS_REASON = "it draws a card into the chat";
+const RENDERER_REASON = "it draws a step of a run";
+const CHAT_IS_CORES = "What is the same for every assistant (waiting messages, stop, failure messages, cards of a run) is built once in core's chat; an extension brings none of its own.";
+
+/** What marks the package as an assistant, or null. */
+export function assistantMarkOf(pkg, files, readText) {
+  if (!isPlainObject(pkg?.cinatra)) return null;
+  for (const key of ["llmProvider", "widgetStream"]) if (!absent(pkg.cinatra[key])) return `cinatra.${key}`;
+  if (!files.includes("cinatra/config.json")) return null;
+  try {
+    return hasAssistantBlock(JSON.parse(readText("cinatra/config.json"))) ? "the assistant block of cinatra/config.json" : null;
+  } catch (err) {
+    // A config that does not parse is the finding of the config rules.
+    if (err instanceof SyntaxError) return null;
+    throw err;
+  }
+}
+
+/** The uses of a refused capability id in the code file `rel`: `{ id, line }` each. */
+function refusedProviderUses(rel, text) {
+  const ts = loadTypeScriptParser();
+  const sf = parseCodeFile(ts, rel, text, rel);
+  const bindings = localBindings(ts);
+  const collect = (node) => {
+    bindings.collect(node);
+    ts.forEachChild(node, collect);
+  };
+  collect(sf);
+  // Each node is read once, so constants that double each other end; a constant
+  // that names itself holds null.
+  const known = new Map();
+  /** The text a literal, a template, a sum or a `const` of this file holds; null when there is none or it is longer than an id. */
+  const textOf = (node) => {
+    if (!node) return null;
+    if (!known.has(node)) {
+      known.set(node, null);
+      const text = readTextOf(node);
+      known.set(node, text !== null && text.length <= LONGEST_ID ? text : null);
+    }
+    return known.get(node);
+  };
+  const readTextOf = (node) => {
+    if (ts.isStringLiteralLike(node)) return node.text;
+    if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isSatisfiesExpression(node)) return textOf(node.expression);
+    if (ts.isIdentifier(node)) return textOf(bindings.lookup(node));
+    const parts = ts.isTemplateExpression(node)
+      ? [node.head.text, ...node.templateSpans.flatMap((span) => [textOf(span.expression), span.literal.text])]
+      : ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken
+        ? [textOf(node.left), textOf(node.right)]
+        : [null];
+    return parts.includes(null) ? null : parts.join("");
+  };
+  const found = [];
+  const visit = (node) => {
+    if (ts.isTypeNode(node) && !ts.isExpressionWithTypeArguments(node)) return;
+    if (ts.isStringLiteralLike(node) || ts.isTemplateExpression(node) || ts.isBinaryExpression(node)) {
+      const id = textOf(node);
+      if (id !== null && hasOwn(ASSISTANT_REFUSED_PROVIDERS, id)) {
+        found.push({ id, line: sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1 });
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return found;
+}
+
+/** RULE: an assistant declares, requests and registers nothing that can carry a chat function. */
+export function assistantChatFindings(pkg, files, readText) {
+  const mark = assistantMarkOf(pkg, files, readText);
+  if (mark === null) return [];
+  const refused = (rule, file, what, reason, item) => finding(rule, file, `This package is an assistant (${mark}) and ${what}: ${reason}. ${CHAT_IS_CORES}`, item);
+  const { requestedHostPorts: ports, views } = pkg.cinatra;
+  const found = [];
+  if (!absent(views)) found.push(refused(ASSISTANT_RULES.manifestField, "package.json", "declares cinatra.views", VIEWS_REASON, "cinatra.views"));
+  for (const { entry } of rendererComponentEntries(pkg.cinatra).components ?? []) {
+    found.push(refused(ASSISTANT_RULES.manifestField, "package.json", `brings the component of ${rendererItem(entry)}`, RENDERER_REASON, rendererItem(entry)));
+  }
+  for (const port of new Set(Array.isArray(ports) ? ports : [])) {
+    if (hasOwn(ASSISTANT_REFUSED_PORTS, port)) found.push(refused(ASSISTANT_RULES.port, "package.json", `requests the host port ${port}`, ASSISTANT_REFUSED_PORTS[port], port));
+  }
+  const loaded = filesOfServerEntry(pkg, files, readText).filter((rel) => CODE_FILE_RE.test(rel));
+  const read = files.filter((rel) => isUiImportFile(rel) && !rel.split("/").includes("__tests__"));
+  for (const rel of [...new Set([...read, ...loaded])].sort()) {
+    const uses = new Map(refusedProviderUses(rel, readText(rel)).reverse().map(({ id, line }) => [id, line]));
+    for (const [id, line] of uses) found.push(refused(ASSISTANT_RULES.provider, rel, `uses the capability ${id} (line ${line})`, ASSISTANT_REFUSED_PROVIDERS[id], id));
+  }
+  return found;
 }
 
 // ---------------------------------------------------------------------------
@@ -2551,23 +2691,31 @@ function packageFileOf(pkg, files, from, spec) {
   return [path, ...sources, ...RUNTIME_EXTENSIONS.map((ext) => path + ext), ...RUNTIME_EXTENSIONS.map((ext) => `${path}/index${ext}`)].find((p) => files.has(p)) ?? null;
 }
 
-/** RULE: no file the server entry loads at run time, followed through the package's own files, imports a host peer as a value. */
-export function hostPeerValueImportFindings(pkg, files, readText) {
+/** The server entry and the package's own files it loads at run time; `onSpecifier(rel, spec)` hears each specifier. */
+function filesOfServerEntry(pkg, files, readText, onSpecifier = () => {}) {
   const entry = isPlainObject(pkg?.cinatra) ? declaredServerEntry(pkg) : null;
   const all = new Set(files);
   if (!entry?.rel || !all.has(entry.rel)) return [];
   const queue = [entry.rel];
-  const found = [];
   for (const rel of queue) {
     if (!CODE_FILE_RE.test(rel)) continue;
     for (const spec of runtimeModuleSpecifiers(rel, readText(rel))) {
-      if (HOST_PEER_PACKAGES.some((p) => spec === p || spec.startsWith(`${p}/`))) {
-        found.push(finding(MANIFEST_SHAPE_RULES.hostPeerValueImport, rel, `${rel} loads ${spec} at run time, from the server entry. The host keeps this package to itself: import types only ("import type"), and take values from the register context.`, spec));
-      }
+      onSpecifier(rel, spec);
       const next = packageFileOf(pkg, all, rel, spec);
       if (next !== null && !queue.includes(next)) queue.push(next);
     }
   }
+  return queue;
+}
+
+/** RULE: no file the server entry loads at run time, followed through the package's own files, imports a host peer as a value. */
+export function hostPeerValueImportFindings(pkg, files, readText) {
+  const found = [];
+  filesOfServerEntry(pkg, files, readText, (rel, spec) => {
+    if (HOST_PEER_PACKAGES.some((p) => spec === p || spec.startsWith(`${p}/`))) {
+      found.push(finding(MANIFEST_SHAPE_RULES.hostPeerValueImport, rel, `${rel} loads ${spec} at run time, from the server entry. The host keeps this package to itself: import types only ("import type"), and take values from the register context.`, spec));
+    }
+  });
   return found;
 }
 

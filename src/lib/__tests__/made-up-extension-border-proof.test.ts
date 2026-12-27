@@ -359,12 +359,26 @@ const INCUMBENT = `${SCOPE}/first-${SLUG}-connector`;
 // its manifest declares the kind; the name says nothing about it.
 const BARE = `${SCOPE}/${SLUG}`;
 const BARE_TOOL = `${SLUG}_bare`;
+// It also holds the jobs worker: the first connector declares an LLM provider, and an
+// assistant requests no jobs port (cinatra#8000).
+const QUEUE_ACTION = `${SLUG}-queue`;
+const JOB_LOCAL = `${SLUG}-sync`;
+const BARE_PORTS = ["mcp", "ui", "jobs", "authSession"];
 const BARE_REGISTER = `
+globalThis.__vellithEvents ??= {};
 export function register(ctx) {
   ctx.mcp.registerTool({
     name: ${JSON.stringify(BARE_TOOL)},
     description: "A tool of a connector whose name carries no kind suffix.",
     handler: async () => ({ answer: "bare" }),
+  });
+  ctx.jobs.registerWorker(${JSON.stringify(JOB_LOCAL)}, async (payload) => {
+    const actor = await ctx.authSession.getActor();
+    (globalThis.__vellithEvents.jobs ??= []).push({ payload, actor });
+  });
+  ctx.ui.registerAction({
+    id: ${JSON.stringify(QUEUE_ACTION)},
+    handler: async (input) => ctx.jobs.enqueue(${JSON.stringify(JOB_LOCAL)}, input),
   });
 }
 `;
@@ -374,8 +388,6 @@ const TOOL = `${SLUG}_echo`;
 const OVERREACH_TOOL = `${SLUG}_overreach`;
 const ACTION = `${SLUG}-ping`;
 const OVERREACH_ACTION = `${SLUG}-overreach-ping`;
-const QUEUE_ACTION = `${SLUG}-queue`;
-const JOB_LOCAL = `${SLUG}-sync`;
 const SKILL_SLUG = `${SLUG}-note`;
 const SKILL_DESCRIPTION = "A skill of a made-up package.";
 const SKILL_INSTRUCTION = "Write a vellith note.";
@@ -1390,7 +1402,7 @@ const ALL_CAPABILITIES = [
   LLM_PROVIDER_ADAPTER_CAPABILITY,
 ];
 
-const CONNECTOR_PORTS = ["mcp", "capabilities", "ui", "jobs", "authSession"];
+const CONNECTOR_PORTS = ["mcp", "capabilities", "ui", "authSession"];
 
 // The connector's register(ctx): one contribution per extension point. The
 // capability ids are the SDK's contract ids, which any extension writes.
@@ -1403,14 +1415,6 @@ export function register(ctx) {
     handler: async (input) => ({ answer: "vellith:" + String((input && input.text) ?? "") }),
   });
   ctx.ui.registerAction({ id: ${JSON.stringify(ACTION)}, handler: async (input) => ({ pong: input }) });
-  ctx.jobs.registerWorker(${JSON.stringify(JOB_LOCAL)}, async (payload) => {
-    const actor = await ctx.authSession.getActor();
-    (globalThis.__vellithEvents.jobs ??= []).push({ payload, actor });
-  });
-  ctx.ui.registerAction({
-    id: ${JSON.stringify(QUEUE_ACTION)},
-    handler: async (input) => ctx.jobs.enqueue(${JSON.stringify(JOB_LOCAL)}, input),
-  });
   ctx.capabilities.registerProvider(${JSON.stringify(LLM_TOOLBOX_CAPABILITY)}, {
     impl: {
       toolboxId: ${JSON.stringify(`${SLUG}-toolbox`)},
@@ -1945,7 +1949,7 @@ beforeAll(async () => {
 // The connector without a kind suffix (cinatra#5362) is packed and installed the
 // way `pack` and `install` handle the others, as the kind its manifest declares.
 beforeAll(async () => {
-  const { manifest, files } = connectorFiles(BARE, ["mcp"], BARE_REGISTER);
+  const { manifest, files } = connectorFiles(BARE, BARE_PORTS, BARE_REGISTER);
   const root = path.join(workDir, "src", "bare");
   const src = path.join(root, "package");
   await mkdir(src, { recursive: true });
@@ -2918,7 +2922,7 @@ const POINTS: Record<string, () => Promise<void>> = {
     extensionRegistry.registerIfAbsent(createConnectorExtensionHandler());
     const verdict = await validateSuppliedPackageForKind({
       kind: "connector",
-      packageJson: JSON.stringify(connectorFiles(BARE, ["mcp"], BARE_REGISTER).manifest),
+      packageJson: JSON.stringify(connectorFiles(BARE, BARE_PORTS, BARE_REGISTER).manifest),
     });
     expect(verdict.ran, "the connector validator ran").toBe(true);
   },
@@ -2965,7 +2969,7 @@ const POINTS: Record<string, () => Promise<void>> = {
     const root = await mkdtemp(path.join(workDir, "dev-"));
     const dir = path.join(root, ...BARE.slice(1).split("/"));
     await mkdir(dir, { recursive: true });
-    const { manifest, files } = connectorFiles(BARE, ["mcp"], BARE_REGISTER);
+    const { manifest, files } = connectorFiles(BARE, BARE_PORTS, BARE_REGISTER);
     await writeFile(path.join(dir, "package.json"), JSON.stringify(manifest));
     for (const f of files) {
       await mkdir(path.dirname(path.join(dir, f.name)), { recursive: true });
@@ -3042,10 +3046,10 @@ const POINTS: Record<string, () => Promise<void>> = {
     registerExtensionJobDispatch();
     queuedJobs.length = 0;
     globalThis.__vellithEvents!.jobs = [];
-    const action = resolveExtensionUiAction(CONNECTOR, QUEUE_ACTION);
+    const action = resolveExtensionUiAction(BARE, QUEUE_ACTION);
     expect(action, "the connector's queueing action").toBeTruthy();
     await withActorContext(memberActor, () => action!.handler({ n: 1 }));
-    expect(queuedJobs.map((j) => j.name)).toEqual([`${CONNECTOR}/${JOB_LOCAL}`]);
+    expect(queuedJobs.map((j) => j.name)).toEqual([`${BARE}/${JOB_LOCAL}`]);
     const queued = queuedJobs[0]!;
     expect((queued.data as { __actorContext?: unknown }).__actorContext).toEqual(memberActor);
     await dispatchBackgroundJob({ name: queued.name, id: "held-1", data: queued.data } as never);
