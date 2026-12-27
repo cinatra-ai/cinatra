@@ -50,7 +50,7 @@ vi.mock("@/lib/org-write/run-authority-mint", () => ({ mintRunWriteAuthorityForM
 vi.mock("@cinatra-ai/a2a", () => ({ resolveLatestWayflowGateTaskId: async () => null }));
 vi.mock("@cinatra-ai/mcp-server", async () => ({ mcpRequestContextStorage:
   (await vi.importActual<typeof import("@cinatra-ai/mcp-server/request-context")>("@cinatra-ai/mcp-server/request-context")).mcpRequestContextStorage }));
-vi.mock("@cinatra-ai/llm/actor-context", () => ({ withActorContext: (_ctx: unknown, fn: () => unknown) => fn() }));
+vi.mock("@cinatra-ai/llm/actor-context", () => ({ getActorContext: () => undefined, withActorContext: (_ctx: unknown, fn: () => unknown) => fn() }));
 vi.mock("@/lib/wayflow-bridge-auth", () => ({ isAuthorizedBridgeRequest: () => true }));
 vi.mock("@/lib/authz/audit", () => ({ logAuditEvent: vi.fn(async () => undefined) }));
 vi.mock("@/lib/authz/build-actor-context-from-run", () => ({
@@ -64,6 +64,7 @@ vi.mock("@/lib/mcp-server", () => ({
   buildHostSelfPrimitiveHandlers: async () => {
     const { buildReplayedExtensionToolConfig, createSelfPrimitiveRecordingServer, listExtensionMcpTools, registerExtensionMcpTool } =
       await import("@/lib/extension-mcp-registry");
+    const { recordLoadedExtensionIdentity } = await import("@/lib/extension-capabilities-registry");
     const handlers = new Map() as Parameters<typeof createSelfPrimitiveRecordingServer>[0];
     const server = createSelfPrimitiveRecordingServer(handlers);
     const unreadable = Object.defineProperty({ passthroughStep: "read" }, "inputSchema", { get: () => { throw new Error("no"); } });
@@ -76,12 +77,13 @@ vi.mock("@/lib/mcp-server", () => ({
         return name === "example_failing" ? failure : { structuredContent: { ok: true } };
       });
     }
-    // A connector's own registration, stamped as the host's replay stamps it: the step runs it through the pinned dispatch.
+    // A connector's own registration with its loaded identity, stamped as the host's replay stamps it: the step runs it through the pinned dispatch.
     const [packageName, name, version] = ["@example-org/mail-connector", "example_refusing", "1.0.0"];
     registerExtensionMcpTool(packageName, { name, passthroughStep: "publishing", handler: async (input: unknown) => {
       h.calls.push({ tool: name, input });
       return { isError: true, content: [{ type: "text", text: "secret detail" }] };
-    } } as Parameters<typeof registerExtensionMcpTool>[1], { resolvedVersion: version });
+    } } as Parameters<typeof registerExtensionMcpTool>[1], { resolvedVersion: version,
+      loadedIdentity: recordLoadedExtensionIdentity({ packageName, version, installId: "install-1", digest: "sha256:abc" }) });
     const tool = listExtensionMcpTools().find((t) => t.name === name)!;
     (server.registerTool as (...a: unknown[]) => unknown)(name, buildReplayedExtensionToolConfig(name, tool, {
       ownerPackage: packageName, resolvedVersion: version,
