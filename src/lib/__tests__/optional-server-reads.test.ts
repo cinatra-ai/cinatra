@@ -1,10 +1,8 @@
-// red-first-expect: Cannot find module '/src/lib/mcp-server-reads'
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LLM_PROVIDERS } from "@cinatra-ai/sdk-extensions/llm-provider-contract";
 import { runSkillAwareDeterministicLlmTask, type GenerateInput, type LlmMcpServerTool } from "../../../packages/llm/src/index";
-import { listMcpServerReads } from "../mcp-server-reads";
 
 vi.mock("server-only", () => ({}));
 vi.mock("@/lib/generated/extensions.server", () => ({ STATIC_EXTENSION_MANIFEST: [] }));
@@ -86,6 +84,9 @@ async function peer(label: string, pages: Page[], mode: "list" | "silent" | "red
 }
 
 async function offer(ownReads: string[], optional = true) {
+  // Loaded inside the test, so this file loads even where the module is absent.
+  // red-first-expect: Cannot find module '/src/lib/mcp-server-reads'
+  const { listMcpServerReads } = await import("../mcp-server-reads");
   const own: LlmMcpServerTool = {
     type: "mcp", serverLabel: "cinatra", serverUrl: "https://example.test/mcp", allowedTools: ownReads,
   };
