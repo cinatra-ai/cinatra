@@ -15,12 +15,12 @@ const FRIEND = "user-friend";
 vi.mock("server-only", () => ({}));
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 vi.mock("next/navigation", () => ({
-  useRouter: () => ({ refresh: vi.fn(), push: vi.fn() }),
+  useRouter: () => ({ refresh: run.refresh, push: vi.fn() }),
 }));
 
 const { toast, run } = vi.hoisted(() => ({
   toast: { success: vi.fn(), error: vi.fn() },
-  run: { canBeWritten: true },
+  run: { canBeWritten: true, failRead: false, writeAttempted: false, hasFriend: true, refresh: vi.fn() },
 }));
 vi.mock("sonner", () => ({ toast }));
 
@@ -40,10 +40,17 @@ vi.mock("@/lib/database", () => ({
 }));
 vi.mock("@/lib/postgres-sync", () => ({
   runPostgresQueriesSync: ({ queries }: { queries: Array<{ text: string }> }) => {
-    if (!run.canBeWritten && queries.some((q) => /^(INSERT INTO|DELETE FROM) .*"extension_co_owners"/.test(q.text))) {
-      throw new Error("internal detail");
-    }
-    return queries.map(() => ({ rows: [] }));
+    return queries.map(({ text }) => {
+      if (!text.includes('"extension_co_owners"')) return { rows: [] };
+      if (text.startsWith("SELECT")) {
+        if (run.failRead && run.writeAttempted) throw new Error("internal detail");
+        return { rows: run.hasFriend ? [{ user_id: FRIEND }] : [] };
+      }
+      run.writeAttempted = true;
+      if (!run.canBeWritten) throw new Error("internal detail");
+      run.hasFriend = !text.startsWith("DELETE");
+      return { rows: run.hasFriend ? [{ id: "run-1" }] : [] };
+    });
   },
 }));
 async function writeAccess() {
@@ -92,6 +99,9 @@ async function press(name: string) {
 
 beforeEach(() => {
   run.canBeWritten = true;
+  run.hasFriend = true;
+  run.failRead = false;
+  run.writeAttempted = false;
   vi.spyOn(console, "error").mockImplementation(() => {});
   vi.spyOn(console, "warn").mockImplementation(() => {});
 });
@@ -116,6 +126,16 @@ describe("the access card of a run that cannot be written", () => {
     run.canBeWritten = true;
     await press("Save changes");
     await waitFor(() => expect(messages(toast.success)).toEqual(["Access policy saved."]));
+  });
+
+  it("asks the person to try again when removal and read-back both fail", async () => {
+    run.canBeWritten = false;
+    run.failRead = true;
+    drawAccessCard();
+    await press("Remove Fred");
+    await waitFor(() => expect(messages(toast.error)).toEqual(["Something went wrong. Please try again."]));
+    expect(run.refresh).toHaveBeenCalled();
+    expect(toast.success).not.toHaveBeenCalled();
   });
 
   // Red when the remove action answers success after a failed hand-over.

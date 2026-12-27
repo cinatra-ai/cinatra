@@ -15,11 +15,16 @@ const policy = (scope: "workspace" | "owner"): AgentAuthPolicy => ({
 
 let actor = owner;
 let fail = false;
+let loseReply = false;
+let failReadBack = false;
+let writeAttempted = false;
+let runGone = false;
 const stored = new Map<string, AgentAuthPolicy | true>();
 const inForce = new Map<string, AgentAuthPolicy | true>();
 const membership = "run:friend";
 
 function checkWrite() {
+  writeAttempted = true;
   if (fail) throw new Error(cause);
 }
 
@@ -27,6 +32,7 @@ async function write(key: string, value: AgentAuthPolicy) {
   checkWrite();
   stored.set(key, value);
   inForce.set(key, value);
+  if (loseReply) throw new Error(cause);
 }
 
 vi.mock("server-only", () => ({}));
@@ -67,6 +73,7 @@ type Query = { text: string; values: [string, string | string[], string] };
 vi.mock("@/lib/postgres-sync", () => ({
   runPostgresQueriesSync: ({ queries }: { queries: Query[] }) =>
     queries.map(({ text, values: [kind, resource, value] }) => {
+      if (failReadBack && writeAttempted && text.startsWith("SELECT")) throw new Error(cause);
       const id = String(resource);
       const key = `${id}:${friend}`;
       if (text.startsWith("SELECT installed_by_user_id")) return { rows: [] };
@@ -83,7 +90,12 @@ vi.mock("@/lib/postgres-sync", () => ({
         }
         if (kind === "agent_template" || kind === "agent_run") checkWrite();
         if (text.startsWith("DELETE")) stored.delete(`${id}:${value}`);
-        else stored.set(`${id}:${value}`, true);
+        else {
+          if (kind === "agent_run" && runGone) return { rows: [] };
+          stored.set(`${id}:${value}`, true);
+        }
+        if (loseReply) throw new Error(cause);
+        if (kind === "agent_run" && !text.startsWith("DELETE")) return { rows: [{ id }] };
       } else if (text.includes('"extension_access_policy"')) {
         stored.set(id, JSON.parse(value));
       }
@@ -98,6 +110,7 @@ const remove = () => removeExtensionCoOwner("agent_run", "run", friend);
 beforeEach(() => {
   actor = owner;
   fail = false;
+  loseReply = failReadBack = writeAttempted = runGone = false;
   stored.clear();
   inForce.clear();
   stored.set("template", policy("workspace"));
@@ -106,6 +119,33 @@ beforeEach(() => {
   vi.spyOn(console, "warn").mockImplementation(() => {});
 });
 afterEach(() => { vi.restoreAllMocks(); });
+
+for (const [name, action] of Object.entries({ save, add, remove })) {
+  it(`reports success when the reply to ${name} is lost after the write`, async () => {
+    if (action === remove) stored.set(membership, true);
+    loseReply = true;
+    expect(await action()).toEqual({ ok: true });
+    expect(console.error).toHaveBeenCalled();
+  });
+
+  it(`reports an unknown outcome when ${name} and the read both fail`, async () => {
+    fail = failReadBack = true;
+    expect(await action()).toEqual({ ok: false, error: "access_outcome_unknown" });
+    expect(console.error).toHaveBeenCalledTimes(2);
+  });
+}
+
+it("reports success when a template grant is stored but the reply is lost", async () => {
+  loseReply = true;
+  expect(await addExtensionCoOwner("agent_template", "template", friend)).toEqual({ ok: true });
+  expect(stored.has("template:friend")).toBe(true);
+});
+
+it("refuses a grant when the run disappears after the check", async () => {
+  runGone = true;
+  expect(await add()).toEqual({ ok: false, error: "not_found" });
+  expect(stored.has(membership)).toBe(false);
+});
 
 it("reports a failed save and keeps the old run access", async () => {
   fail = true;
@@ -127,6 +167,7 @@ it("saves the same run policy on retry", async () => {
   expect(inForce.get("run")).toEqual(stored.get("run"));
 });
 
+// red-first-pin: refuses a grant when the run is gone
 it("refuses a grant when the run is gone", async () => {
   expect(await addExtensionCoOwner("agent_run", "missing", friend)).toEqual({ ok: false, error: "not_found" });
   expect(stored.has("missing:friend")).toBe(false);

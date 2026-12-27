@@ -5,6 +5,10 @@ import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
 import { runAllCleanups } from "./__fixtures__/integration-fixture-helpers";
 import type { AgentAuthPolicy } from "../auth-policy";
 
+vi.hoisted(() => {
+  vi.stubEnv("POSTGRES_SYNC_TIMEOUT_MS", "5000");
+});
+
 const url = process.env.SUPABASE_DB_URL ?? "";
 const schema = `test_run_access_${randomUUID().replaceAll("-", "")}`;
 const org = randomUUID();
@@ -24,11 +28,14 @@ vi.mock("@/lib/database", async (original) => ({
   getPostgresConnectionString: () => url,
 }));
 
+afterAll(() => { vi.unstubAllEnvs(); });
+
 describe.skipIf(!url || isPlaceholderDbUrl(url))("run access in one transaction", () => {
   const client = new Client({ connectionString: url });
   let store: typeof import("../store");
   let permissions: typeof import("@cinatra-ai/extensions/permissions-store");
   let id: string;
+  let templateId: string;
 
   async function startStore() {
     const { buildCreateStoreSchemaQueries } = await import("@/lib/drizzle-store");
@@ -62,7 +69,6 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("run access in one transaction"
   }, 90_000);
 
   afterAll(async () => {
-    vi.unstubAllEnvs();
     const pool = globalThis.__cinatraAgentBuilderPool;
     globalThis.__cinatraAgentBuilderPool = undefined;
     await runAllCleanups([
@@ -77,10 +83,15 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("run access in one transaction"
 
   beforeEach(async () => {
     id = randomUUID();
+    templateId = randomUUID();
+    await insertRun(id, templateId);
+  });
+
+  async function insertRun(runId: string, template: string) {
     await client.query(`INSERT INTO "${schema}".agent_runs
       (id, template_id, org_id, status, input_params, run_by, a2a_task_id)
-      VALUES ($1, $2, $3, 'pending_approval', '{}', $4, $5)`, [id, randomUUID(), org, owner, randomUUID()]);
-  });
+      VALUES ($1, $2, $3, 'pending_approval', '{}', $4, $5)`, [runId, template, org, owner, randomUUID()]);
+  }
 
   const add = (user = first) => permissions.addExtensionCoOwner("agent_run", id, user, owner);
   const remove = (user = first) => permissions.removeExtensionCoOwner("agent_run", id, user);
@@ -128,6 +139,145 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("run access in one transaction"
     });
     expect((await client.query(fence.guard, fence.values)).rows).toEqual(allowed ? [{ id }] : []);
   }
+
+  async function withConnection(work: (other: Client) => Promise<void>) {
+    const other = new Client({ connectionString: url });
+    await other.connect();
+    try {
+      await work(other);
+    } finally {
+      await other.end();
+    }
+  }
+
+  async function waitForActivity(query: string, event: "Lock" | "PgSleep" | "finished") {
+    await vi.waitFor(async () => {
+      const { rows } = await client.query(`SELECT 1 FROM pg_stat_activity
+        WHERE pid <> pg_backend_pid() AND state = 'active'
+          AND strpos(query, $1) > 0 AND query ILIKE $2
+          AND ($3 = 'finished' OR wait_event_type = $3 OR wait_event = $3)`,
+        [schema, `%${query}%`, event]);
+      expect(rows.length > 0).toBe(event !== "finished");
+    }, { timeout: 5000, interval: 20 });
+  }
+
+  async function expectRunGone() {
+    const { rows } = await client.query(`
+      SELECT id FROM "${schema}".agent_runs WHERE id = $1
+      UNION ALL SELECT resource_id FROM "${schema}".extension_co_owners
+        WHERE resource_kind = 'agent_run' AND resource_id = $1
+      UNION ALL SELECT resource_id FROM "${schema}".extension_access_policy
+        WHERE resource_kind = 'agent_run' AND resource_id = $1`, [id]);
+    expect(rows).toEqual([]);
+  }
+
+  it("accepts an existing grant and keeps one row", async () => {
+    expect(await add()).toBe(true);
+    expect(await add()).toBe(true);
+    expect(await owners()).toEqual([first]);
+  });
+
+  for (const mode of ["force delete", "purge"]) {
+    it(`${mode} clears a grant that commits while the run is being deleted`, async () => {
+      const { removeReferencingRunRows } = await import("../store-force-delete-runs");
+      const packageName = `@example/test-${templateId}`;
+      await client.query(`INSERT INTO "${schema}".agent_templates
+        (id, org_id, owner_level, owner_id, name, source_nl, compiled_plan, input_schema, approval_policy, package_name)
+        VALUES ($1, $2, 'organization', $2, 'test', 'test', '[]', '{}', '{}', $3)`, [templateId, org, packageName]);
+      await store.writeAgentRunAccessPolicy(id, policy, schema);
+      const kept = randomUUID();
+      await insertRun(kept, randomUUID());
+      await permissions.addExtensionCoOwner("agent_run", kept, second, owner);
+
+      await withConnection(async (other) => {
+        await other.query("BEGIN");
+        const grant = await other.query(`WITH run AS (
+            SELECT id FROM "${schema}".agent_runs WHERE id = $2::text FOR KEY SHARE
+          ), added AS (
+            INSERT INTO "${schema}".extension_co_owners (resource_kind, resource_id, user_id, granted_by)
+            SELECT $1::text, run.id, $3::text, $4::text FROM run
+            ON CONFLICT (resource_kind, resource_id, user_id) DO NOTHING
+          ) SELECT id FROM run`, ["agent_run", id, first, owner]);
+        expect(grant.rows).toEqual([{ id }]);
+        const deletion = mode === "purge"
+          ? store.purgeAgentTemplateAtomic(packageName)
+          : removeReferencingRunRows(templateId);
+        try {
+          await waitForActivity("delete from%agent_runs", "Lock");
+        } finally {
+          await other.query("COMMIT");
+        }
+        const result = await deletion;
+        expect(result.runIds).toEqual([id]);
+        expect(("removed" in result ? result.removed : result).agent_runs).toBe(1);
+      });
+
+      await expectRunGone();
+      expect(await permissions.readExtensionCoOwners("agent_run", kept)).toMatchObject([{ userId: second }]);
+    }, 15_000);
+  }
+
+  it("refuses a grant when deletion holds the run first", async () => {
+    await withConnection(async (other) => {
+      const deletion = other.query(`BEGIN; DELETE FROM "${schema}".agent_runs WHERE id = '${id}';
+        SELECT pg_sleep(1); COMMIT`);
+      try {
+        await waitForActivity("DELETE FROM", "PgSleep");
+        expect(await add()).toBe(false);
+      } finally {
+        await deletion;
+      }
+    });
+    await expectRunGone();
+  }, 12_000);
+
+  it("refuses a policy save after waiting for a deletion", async () => {
+    await store.writeAgentRunAccessPolicy(id, policy, schema);
+    await withConnection(async (other) => {
+      await other.query("BEGIN");
+      await other.query(`DELETE FROM "${schema}".agent_runs WHERE id = $1`, [id]);
+      const save = expect(store.writeAgentRunAccessPolicy(id, policy, schema))
+        .rejects.toThrow("Could not update agent run");
+      await waitForActivity("update%agent_runs", "Lock");
+      await other.query(`DELETE FROM "${schema}".extension_access_policy
+        WHERE resource_kind = 'agent_run' AND resource_id = $1`, [id]);
+      await other.query("COMMIT");
+      await save;
+    });
+    await expectRunGone();
+  }, 12_000);
+
+  it("deletion waits for a policy save that already holds the run", async () => {
+    const { removeReferencingRunRows } = await import("../store-force-delete-runs");
+    await store.writeAgentRunAccessPolicy(id, policy, schema);
+    await withConnection(async (other) => {
+      await other.query("BEGIN");
+      await other.query(`SELECT 1 FROM "${schema}".extension_access_policy
+        WHERE resource_kind = 'agent_run' AND resource_id = $1 FOR UPDATE`, [id]);
+      const save = store.writeAgentRunAccessPolicy(id, policy, schema);
+      await waitForActivity("insert into%extension_access_policy", "Lock");
+      const deletion = removeReferencingRunRows(templateId);
+      await waitForActivity("delete from%agent_runs", "Lock");
+      await other.query("COMMIT");
+      await Promise.all([save, deletion]);
+    });
+    await expectRunGone();
+  }, 15_000);
+
+  it("a grant that times out does not arrive after the lock is released", async () => {
+    await withConnection(async (other) => {
+      const lock = other.query(`BEGIN; SELECT id FROM "${schema}".agent_runs WHERE id = '${id}' FOR UPDATE;
+        SELECT pg_sleep(7); COMMIT`);
+      try {
+        await waitForActivity("FOR UPDATE", "PgSleep");
+        await expect(add()).rejects.toThrow("Timed out");
+      } finally {
+        await lock;
+      }
+    });
+    await waitForActivity("insert into%extension_co_owners", "finished");
+    expect(await owners()).toEqual([]);
+  }, 20_000);
 
   it("rolls back the shared policy when the run rejects the update", async () => {
     await store.writeAgentRunAccessPolicy(id, policy, schema);

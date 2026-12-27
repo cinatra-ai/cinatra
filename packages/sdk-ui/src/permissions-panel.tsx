@@ -263,6 +263,9 @@ export function PermissionsPanel({
       if (result.ok) {
         toast.success("Access policy saved.");
         router.refresh();
+      } else if (result.error === "access_outcome_unknown") {
+        toast.error("Something went wrong. Please try again.");
+        router.refresh();
       } else if (result.error === "scope_locked_by_connector") {
         // The connector's declared ceiling refused the grant. The disabled
         // rows are the affordance, this is the enforcement surfacing.
@@ -385,7 +388,12 @@ export function PermissionsPanel({
       const result = await actions.addCoOwner(candidate.id);
       if (!result.ok) {
         setCoOwners((prev) => prev.filter((c) => c.userId !== candidate.id));
-        toast.error("Could not add owner. Try again.");
+        if (result.error === "access_outcome_unknown") {
+          toast.error("Something went wrong. Please try again.");
+          router.refresh();
+        } else {
+          toast.error("Could not add owner. Try again.");
+        }
         return;
       }
       toast.success(`${candidate.name} added.`);
@@ -413,7 +421,9 @@ export function PermissionsPanel({
         });
         if (!result.ok) {
           router.refresh();
-          toast.error("Could not remove owner. Try again.");
+          toast.error(result.error === "access_outcome_unknown"
+            ? "Something went wrong. Please try again."
+            : "Could not remove owner. Try again.");
           resolve(false);
           return;
         }

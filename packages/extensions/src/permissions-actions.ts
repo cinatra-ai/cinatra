@@ -15,6 +15,7 @@
 // beyond delegating to those hooks.
 // ---------------------------------------------------------------------------
 
+import { isDeepStrictEqual } from "node:util";
 import { revalidatePath } from "next/cache";
 import { and, eq, ilike, isNull, notInArray, or } from "drizzle-orm";
 
@@ -261,18 +262,27 @@ async function assertAgentRunPolicyContainedByTemplate(
   return policyContainedBy(policy, parentPolicy, lookups);
 }
 
-function accessWriteFailed(
+async function accessWriteFailed(
   action: string,
   kind: ExtensionKind,
   id: string,
   cause: unknown,
-): ExtensionPermissionsResult {
+  matches: () => Promise<boolean>,
+): Promise<ExtensionPermissionsResult> {
   if (kind !== "agent_run" && kind !== "agent_template") throw cause;
   console.error(
     "[extensions/permissions-actions] %s failed for kind=%s id=%s",
     action, kind, id, cause instanceof Error ? cause.message : String(cause),
   );
-  return { ok: false, error: "access_not_saved" };
+  try {
+    return await matches() ? { ok: true } : { ok: false, error: "access_not_saved" };
+  } catch (error) {
+    console.error(
+      "[extensions/permissions-actions] %s read-back failed for kind=%s id=%s",
+      action, kind, id, error instanceof Error ? error.message : String(error),
+    );
+    return { ok: false, error: "access_outcome_unknown" };
+  }
 }
 
 function revalidateForKind(kind: ExtensionKind): void {
@@ -473,7 +483,16 @@ export async function saveExtensionAccessPolicy(
     try {
       await writeExtensionAccessPolicy(kind, resourceId, validatedPolicy);
     } catch (err) {
-      return accessWriteFailed("saveExtensionAccessPolicy", kind, resourceId, err);
+      const result = await accessWriteFailed("saveExtensionAccessPolicy", kind, resourceId, err, async () => {
+        const saved = await readExtensionAccessPolicy(kind, resourceId, true);
+        return saved !== null &&
+          saved.allowRunSharing === validatedPolicy.allowRunSharing &&
+          saved.description === validatedPolicy.description &&
+          isDeepStrictEqual(saved.runListVisibility, validatedPolicy.runListVisibility) &&
+          isDeepStrictEqual(saved.runDataVisibility, validatedPolicy.runDataVisibility) &&
+          isDeepStrictEqual(saved.runExecuteVisibility, validatedPolicy.runExecuteVisibility);
+      });
+      if (!result.ok) return result;
     }
   }
 
@@ -748,9 +767,14 @@ export async function addExtensionCoOwner(
   }
 
   try {
-    await addExtensionCoOwnerStore(kind, resourceId, targetUserId, userId);
+    if ((await addExtensionCoOwnerStore(kind, resourceId, targetUserId, userId)) === false) {
+      return { ok: false, error: "not_found" };
+    }
   } catch (err) {
-    return accessWriteFailed("addExtensionCoOwner", kind, resourceId, err);
+    const result = await accessWriteFailed("addExtensionCoOwner", kind, resourceId, err, async () =>
+      (await readExtensionCoOwners(kind, resourceId, true)).some((row) => row.userId === targetUserId),
+    );
+    if (!result.ok) return result;
   }
 
   // Mirror to the kind-specific co-owner projection.
@@ -791,7 +815,10 @@ export async function removeExtensionCoOwner(
   try {
     await removeExtensionCoOwnerStore(kind, resourceId, targetUserId);
   } catch (err) {
-    return accessWriteFailed("removeExtensionCoOwner", kind, resourceId, err);
+    const result = await accessWriteFailed("removeExtensionCoOwner", kind, resourceId, err, async () =>
+      !(await readExtensionCoOwners(kind, resourceId, true)).some((row) => row.userId === targetUserId),
+    );
+    if (!result.ok) return result;
   }
 
   // Mirror to the kind-specific co-owner projection.
