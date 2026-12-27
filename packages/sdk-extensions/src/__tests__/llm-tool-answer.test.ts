@@ -35,6 +35,13 @@ describe("tool answers", () => {
     expect(prepareLlmToolAnswer(undefined, undefined, "test").answer).toEqual([text("null")]);
   });
 
+  it("keeps the data of a plain answer whose own field has the name of the mark", () => {
+    for (const mark of [false, "1", 2, null, { cinatraToolAnswer: 1 }]) {
+      const value = { cinatraToolAnswer: mark, count: 42 };
+      expect(prepareLlmToolAnswer(value, input, "test")).toEqual({ answer: [text(JSON.stringify(value))], message: [] });
+    }
+  });
+
   it("fits 40,000 characters with JSON fields and escaping and reports longer cuts", () => {
     const value = { name: "notes", body: 'abc"'.repeat(10_000) };
     expect(prepareLlmToolAnswer(value, input, "test").answer).toEqual([text(JSON.stringify(value))]);
@@ -75,6 +82,33 @@ describe("tool answers", () => {
     }
   });
 
+  it("shortens a long name and a long media type in every note, not on the file it passes on", () => {
+    const name = "n".repeat(100_000);
+    const short = `${"n".repeat(200)}…`;
+    const long = { ...file, name };
+    const later = { ...rule, answerMimeTypes: [], messageMimeTypes: ["application/"] };
+    expect(prepareLlmToolAnswer(marked({ ...long, mimeType: `application/${"x".repeat(100_000)}` }), undefined, "test").answer)
+      .toEqual([text(`This model cannot open ${short} (application/${"x".repeat(188)}…).`)]);
+    expect(prepareLlmToolAnswer(marked({ ...large, name }), input, "test").answer)
+      .toEqual([text(`${short} is too large for this model (2 bytes; at most 1).`)]);
+    expect(prepareLlmToolAnswer(marked(long), { rules: [later] }, "test"))
+      .toEqual({ answer: [text(`${short} follows in the next message.`)], message: [long] });
+    expect(prepareLlmToolAnswer(marked({ ...file, name: `${"n".repeat(199)}😀` }), undefined, "test").answer)
+      .toEqual([text(`This model cannot open ${"n".repeat(199)}… (application/pdf).`)]);
+  });
+
+  it("lists at most 100 notes, says how many are left out and still passes on every file", () => {
+    const files = Array.from({ length: 103 }, () => file);
+    const later = { ...rule, answerMimeTypes: [], messageMimeTypes: ["application/"] };
+    const result = prepareLlmToolAnswer(marked(...files), { rules: [later] }, "test");
+    expect(result.message).toEqual(files);
+    expect(result.answer).toHaveLength(101);
+    expect(result.answer[100]).toEqual(text("Notes about 3 more files are left out."));
+    const listed = prepareLlmToolAnswer(marked(...files.slice(3)), undefined, "test").answer;
+    expect(listed).toHaveLength(100);
+    expect(listed[99]).toEqual(text("This model cannot open book.pdf (application/pdf)."));
+  });
+
   it("shares one limit across text parts and keeps later file notes", () => {
     const first = text("a".repeat(59_998));
     const value = marked(first, text("abcd"), text("later"), file);
@@ -87,7 +121,7 @@ describe("tool answers", () => {
   it("never serializes bytes from a malformed marked answer", () => {
     for (const value of [
       { cinatraToolAnswer: 1, parts: [file, { ...image, bytes: [3] }] },
-      { cinatraToolAnswer: 2, parts: [file] },
+      { cinatraToolAnswer: 1, count: 42 },
       { cinatraToolAnswer: 1, parts: new Array(1) },
     ]) {
       expect(prepareLlmToolAnswer(value, input, "test")).toEqual({

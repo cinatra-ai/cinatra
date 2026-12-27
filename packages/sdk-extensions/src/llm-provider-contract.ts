@@ -705,18 +705,28 @@ function readPart(value: unknown): LlmToolAnswerPart {
   throw new TypeError("Invalid tool answer part");
 }
 
-/** Only tool-authored text spends the shared budget. Routing notes always survive. */
+// The tool supplies the names, the media types and the number of files, so the
+// notes about them have limits of their own.
+const NOTE_LABEL_LIMIT = 200;
+const NOTE_LIMIT = 100;
+
+function noteLabel(text: string): string {
+  if (text.length <= NOTE_LABEL_LIMIT) return text;
+  return `${text.slice(0, NOTE_LABEL_LIMIT).replace(/[\uD800-\uDBFF]$/, "")}…`;
+}
+
+/** Only the text parts of a tool spend the shared budget. Notes about files survive a cut. */
 export function prepareLlmToolAnswer(value: unknown, input: unknown, modelId: string): PreparedLlmToolAnswer {
   const textOnly = (text: string): PreparedLlmToolAnswer => ({ answer: [{ type: "text", text }], message: [] });
   const unreadable = () => textOnly("The tool's answer could not be read.");
   let parts: LlmToolAnswerPart[];
   try {
-    if (value === null || (typeof value !== "object" && typeof value !== "function") ||
-        !("cinatraToolAnswer" in value)) {
+    // Only the exact mark opts in; any other value of the field is the tool's own data.
+    const marked = value as { cinatraToolAnswer?: unknown; parts?: unknown } | null | undefined;
+    if (marked?.cinatraToolAnswer !== 1) {
       return textOnly(cutLlmToolAnswerText(JSON.stringify(value) ?? "null"));
     }
-    if (value.cinatraToolAnswer !== 1 || Array.isArray(value) || !("parts" in value)) return unreadable();
-    const list = value.parts;
+    const list = marked.parts;
     if (!Array.isArray(list) || !list.length) return unreadable();
     parts = Array.from(list, readPart);
   } catch {
@@ -733,6 +743,10 @@ export function prepareLlmToolAnswer(value: unknown, input: unknown, modelId: st
   const message: LlmToolAnswerPart[] = [];
   let shown = 0;
   let cut = false;
+  let notes = 0;
+  const note = (text: string) => {
+    if (++notes <= NOTE_LIMIT) answer.push({ type: "text", text });
+  };
   for (const part of parts) {
     if (part.type === "text") {
       if (cut) continue;
@@ -746,20 +760,24 @@ export function prepareLlmToolAnswer(value: unknown, input: unknown, modelId: st
       }
       continue;
     }
+    const name = noteLabel(part.name);
     const mime = asciiLower(part.mimeType);
     const accepts = (entry: string) => entry.endsWith("/") ? mime.startsWith(entry) : mime === entry;
     const inAnswer = rule?.answerMimeTypes.some(accepts) ?? false;
     if (!rule || (!inAnswer && !rule.messageMimeTypes?.some(accepts))) {
-      answer.push({ type: "text", text: `This model cannot open ${part.name} (${part.mimeType}).` });
+      note(`This model cannot open ${name} (${noteLabel(part.mimeType)}).`);
     } else if (part.bytes.byteLength > rule.maxBytes) {
       const sizes = `${part.bytes.byteLength} bytes; at most ${rule.maxBytes}`;
-      answer.push({ type: "text", text: `${part.name} is too large for this model (${sizes}).` });
+      note(`${name} is too large for this model (${sizes}).`);
     } else if (inAnswer) {
       answer.push(part);
     } else {
       message.push(part);
-      answer.push({ type: "text", text: `${part.name} follows in the next message.` });
+      note(`${name} follows in the next message.`);
     }
+  }
+  if (notes > NOTE_LIMIT) {
+    answer.push({ type: "text", text: `Notes about ${notes - NOTE_LIMIT} more files are left out.` });
   }
   return { answer, message };
 }
