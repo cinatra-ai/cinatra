@@ -234,8 +234,10 @@ export async function POST(req: Request): Promise<Response> {
       }
       candidates = offered.candidates;
     }
-    const trusted = revalidateSelectedRefs({ submitted: envelope.selectedRefs, candidates, slot });
     const retry = interactive && body.onGone === "choose_again";
+    const trusted = revalidateSelectedRefs({
+      submitted: envelope.selectedRefs, candidates, slot: retry ? { ...slot, minItems: 0 } : slot,
+    });
     const chooseAgain = (refs: ContextCandidate[]) => {
       const versions = new Set(refs.map(refTripleKey));
       const selectedRefs = trusted.filter((ref) => versions.has(refTripleKey(ref)));
@@ -251,7 +253,7 @@ export async function POST(req: Request): Promise<Response> {
     const reserved = (pick: ContextCandidate) => allocated.refs.some(
       (ref) => ref.artifactId === pick.artifactId && ref.extension === pick.extension,
     );
-    if (interactive && !trusted.every(reserved)) {
+    if (interactive && (trusted.length < (slot.minItems ?? 0) || !trusted.every(reserved))) {
       if (!retry) throw drift();
       return chooseAgain(allocated.refs);
     }

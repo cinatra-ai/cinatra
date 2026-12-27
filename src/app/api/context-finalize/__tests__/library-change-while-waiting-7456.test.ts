@@ -153,7 +153,7 @@ async function again(picks: ContextCandidate[], candidates: ContextCandidate[], 
   parked = { ...parked, candidates };
 }
 
-const cases = ["none", "approval", "other slot", "same slot"].flatMap((before) => [
+const cases = ["none", "approval", "other slot", "same slot", "unmarked context"].flatMap((before) => [
   { before, row: "context", pick: newA, page: "context", status: 200 },
   { before, row: "context", pick: a, page: "context", status: 422 },
   { before, row: "context", pick: c, page: "context", status: 422 },
@@ -170,9 +170,10 @@ it.each(cases)("$before before $row, answer $pick.representationRevisionId -7456
   if (before === "approval") {
     event = { reviewTaskId: "wayflow-old", schema: {}, xRenderer: "approval", values: { approve: true } };
   } else if (before !== "none") {
-    const slotId = before === "same slot" ? "notes" : "extras";
+    const slotId = before === "other slot" ? "extras" : "notes";
     event = {
-      reviewTaskId: "wayflow-old", schema: contextSchema("wayflow-old", slotId), xRenderer: "context",
+      reviewTaskId: "wayflow-old", xRenderer: "context",
+      schema: before === "unmarked context" ? {} : contextSchema("wayflow-old", slotId),
       values: { slotMeta: { slotId }, candidates: [a] },
     };
   }
@@ -181,7 +182,7 @@ it.each(cases)("$before before $row, answer $pick.representationRevisionId -7456
     rowSchema = {};
     parked = { ...parked, candidates: [newA, a] };
   }
-  expect(await currentPage()).toMatchObject({
+  expect(await currentPage(), "expected the current row on the page").toMatchObject({
     reviewTaskId: "wayflow-first", xRenderer: page, currentValues: parked,
   });
   if (status === 200) return bound([pick]);
@@ -216,14 +217,33 @@ it("keeps a review ahead of an ordinary row but yields to a context row -7456", 
 });
 
 it.each([
-  { id: "wayflow-old", shownId: "wayflow-old" },
-  { id: "", shownId: "wayflow-first" },
-])("keeps an ordinary approval ('$id') without a current row -7456", async ({ id, shownId }) => {
+  { id: "wayflow-old", renderer: "context", keep: false },
+  { id: "wayflow-old", renderer: "approval", keep: false },
+  { id: "", renderer: "approval", keep: false },
+  { id: "review-a", renderer: "review", keep: true },
+  { id: "wayflow-first#2", renderer: "review", keep: true },
+  { id: "wayflow-old#2", renderer: "review", keep: false },
+  { id: "setup-run", renderer: "setup", keep: true },
+])("$renderer event '$id' without a current row -7456", async ({ id, renderer, keep }) => {
   await pause();
   durableTaskId = null;
-  event = { reviewTaskId: id, schema: {}, xRenderer: "approval", values: parked };
-  expect(await currentPage()).toMatchObject({ reviewTaskId: shownId, xRenderer: "approval" });
-  expect(await answer([a])).toMatchObject({ status: 409, error: "offer_unavailable" });
+  event = { reviewTaskId: id, schema: {}, xRenderer: renderer, values: parked };
+  const page = await currentPage();
+  expect(page, "expected the current gate identity").toMatchObject({
+    reviewTaskId: keep ? id : "wayflow-first", xRenderer: keep ? renderer : "",
+  });
+  expect(page?.currentValues).toEqual(keep ? parked : {});
+  expect(await answer([a]), "expected no usable offer").toMatchObject({ status: 409, error: "offer_unavailable" });
+  expect(write).not.toHaveBeenCalled();
+});
+
+it.each([
+  { name: "without candidates", candidates: undefined },
+  { name: "with a candidate that has no version", candidates: [{ ...a, representationRevisionId: "" }] },
+])("refuses a stored list $name -7456", async ({ candidates }) => {
+  await pause();
+  parked = { ...parked, candidates: candidates as ContextCandidate[] };
+  expect(await answer([a]), "expected no usable offer").toMatchObject({ status: 409, error: "offer_unavailable" });
   expect(write).not.toHaveBeenCalled();
 });
 
@@ -368,6 +388,79 @@ it("refuses an answer without a stored list even without drift -7456", async () 
   durableTaskId = null;
   expect(await answer([a])).toMatchObject({ status: 409, error: "offer_unavailable" });
   expect(write).not.toHaveBeenCalled();
+});
+
+it.each([
+  { name: "loses the only required pick", min: 1, offered: [a], picks: [a], fresh: [], ticks: [] },
+  { name: "keeps one of two required picks", min: 2, offered: [a, b], picks: [a], fresh: [a, b], ticks: [a] },
+  { name: "replaces a lost required pick", min: 2, offered: [a, b], picks: [a, b], fresh: [c, b], ticks: [b] },
+])("$name -7456", async ({ min, offered, picks, fresh, ticks }) => {
+  slot.minItems = min;
+  world = offered;
+  await pause();
+  world = fresh;
+  await again(picks, fresh, ticks);
+});
+
+it.each([
+  { name: "still empty", added: [] },
+  { name: "new item available", added: [b] },
+])("refreshes an empty required list when $name -7456", async ({ added }) => {
+  slot.minItems = 1;
+  world = [a];
+  await pause();
+  world = [];
+  await again([a], []);
+  taskId = "second";
+  durableTaskId = taskId;
+  world = added;
+  await again([], added);
+  if (added.length) {
+    taskId = "third";
+    durableTaskId = taskId;
+    await bound(added);
+  }
+});
+
+// red-first-pin: refuses an empty answer without onGone -7456
+// red-first-pin: refuses an empty autonomous answer -7456
+// red-first-pin: refuses an unoffered pick below the minimum -7456
+it.each([
+  { name: "an empty answer without onGone", min: 1, picks: [], extra: { onGone: undefined }, autonomous: false },
+  { name: "an empty autonomous answer", min: 1, picks: [], extra: {}, autonomous: true },
+  { name: "an unoffered pick below the minimum", min: 2, picks: [c], extra: {}, autonomous: false },
+])("refuses $name -7456", async ({ min, picks, extra, autonomous }) => {
+  slot.minItems = min;
+  if (autonomous) slot.selectionMode = "autonomous";
+  await pause();
+  expect(await answer(picks, extra)).toMatchObject({
+    status: 422, error: picks.length ? "ref_not_in_candidates" : "below_min_items",
+  });
+  expect(write).not.toHaveBeenCalled();
+});
+
+it("refreshes an empty list after the write refuses the only required version -7456", async () => {
+  slot.minItems = 1;
+  world = [a];
+  await pause();
+  write.mockImplementationOnce(() => { throw new SelectionCoherenceError("gone", refTripleKey(a)); });
+  expect(await answer([a]), "expected an empty list after the refused write").toEqual({
+    status: 200, outcome: "choose_again", wrote: false, contextSlotBindings: [], candidates: [], selectedRefs: [],
+  });
+  expect(write).toHaveBeenCalledOnce();
+  write.mockClear();
+  taskId = "second";
+  durableTaskId = taskId;
+  parked.candidates = [];
+  world = [b];
+  await again([], [b]);
+});
+
+it("binds an empty answer to an empty optional list -7456", async () => {
+  world = [];
+  await pause();
+  expect(parked.candidates).toEqual([]);
+  await bound([]);
 });
 
 it("keeps an empty answer after a change -7456", async () => {

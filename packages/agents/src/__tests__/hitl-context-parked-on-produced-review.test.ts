@@ -182,6 +182,16 @@ describe("a run parked on the review of what it produced derives no question (ci
     expect(context?.currentValues).not.toHaveProperty("candidates");
   });
 
+  it("skips an earlier unmarked context pause without a row -7456", async () => {
+    const { deriveRunHitlContext } = await import("../hitl-context");
+    readLatestAgUiInterrupt.mockResolvedValue({ ...ANSWERED_CONTEXT_INTERRUPT, schema: {} });
+    const context = await deriveRunHitlContext(run({ a2aTaskId: "next" }));
+    expect(context, "expected only the current pause").toMatchObject({
+      reviewTaskId: "wayflow-next", xRenderer: "",
+    });
+    expect(context?.currentValues).toEqual({ topic: "rails" });
+  });
+
   it("does not draw the row of an earlier pause as the present question", async () => {
     const { deriveRunHitlContext } = await import("../hitl-context");
     readLatestAgUiInterrupt.mockResolvedValue(null);

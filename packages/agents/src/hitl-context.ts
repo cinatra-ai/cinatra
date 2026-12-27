@@ -15,9 +15,9 @@
 //      because navigation can happen AFTER the worker emitted it — SSE opens
 //      reading from "$" (only-new) and misses the past event.
 //   2. Check the durable row when the interrupt is absent or names another
-//      pause. The event log expires, and a paused run whose key is gone used
-//      to lose its only answerable artifact permanently. The durable write
-//      can fail after verification, so a WayFlow fallback must match the pause.
+//      pause. A matching context row wins. An event with its own id or a
+//      numbered leg of this pause takes precedence over an ordinary row.
+//      Ignore earlier WayFlow pauses and empty ids on runs with a task id.
 //   3. Fall back to a synthetic gate identity when neither is readable:
 //        - runs with an a2aTaskId  → `wayflow-<a2aTaskId>` (updated per gate
 //          by handleWayflowTaskState, so it is a stable "which gate is the
@@ -32,6 +32,7 @@
 
 import { readLatestAgUiInterrupt } from "@cinatra-ai/agent-ui-protocol/server";
 import { GATE_DRAWING_HINT } from "@cinatra-ai/agent-ui-protocol";
+import { baseReviewTaskId } from "@/lib/artifacts/artifact-review-target";
 import {
   readAgentTemplateById,
   readLatestDurableHitlGateArtifact,
@@ -40,7 +41,7 @@ import {
 } from "./store";
 import { ARTIFACT_REVIEW_REDIRECT_RENDERER_ID, SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "./agent-builder-ids";
 import { isParkedOnProducedReview } from "./run-produced-review-hold";
-import { GATE_OF_CONTEXT_STEP, GATE_OF_REVIEW_STEP, readContextGateSlotId, runInputsForGate } from "./gate-keys-not-from-run-inputs";
+import { GATE_OF_REVIEW_STEP, readContextGateSlotId, runInputsForGate } from "./gate-keys-not-from-run-inputs";
 
 export { readContextGateSlotId };
 
@@ -76,13 +77,13 @@ export async function readRunHitlGate(
   if (event && (!reviewTaskId || event.gate.reviewTaskId === reviewTaskId)) return event;
 
   const durable = await readLatestDurableHitlGateArtifact(run.id, { reviewTaskId }).catch(() => null);
-  const review = !!interrupt?.reviewTaskId && !interrupt.reviewTaskId.startsWith("wayflow-");
+  const id = interrupt?.reviewTaskId;
+  const ownIdentity = !!id && (!id.startsWith("wayflow-") || baseReviewTaskId(id) === reviewTaskId);
   if (durable?.xRenderer && (!reviewTaskId || durable.reviewTaskId === reviewTaskId)) {
     const gate = { ...durable, schema: durable.inputSchema };
-    if (!review || readContextGateSlotId(gate) !== null) return { source: "durable", gate } as const;
+    if (!ownIdentity || readContextGateSlotId(gate) !== null) return { source: "durable", gate } as const;
   }
-  // The list of a context step belongs to its own pause only.
-  return interrupt?.schema?.[GATE_OF_CONTEXT_STEP] === undefined ? event : null;
+  return ownIdentity ? event : null;
 }
 
 /**
