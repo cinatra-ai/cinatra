@@ -97,9 +97,26 @@ describe("a declared key core reads is on the list", () => {
     expect((await run({ [NEW]: text, [LIST]: listed })).text).toContain("OK");
   });
 
-  // red-first-pin: a callback parameter hides the outer const
-  it("a callback parameter hides the outer const", async () => {
-    const text = `function f() { const c = node.metadata.cinatra; return rows.map(c => c.newKey); }`;
+  // red-first-pin: a declaration anywhere in a callback hides the outer const
+  it("a declaration anywhere in a callback hides the outer const", async () => {
+    for (const [form, callback] of [
+      ["var inside a condition", `() => { if (ok) { var c = other; } return c.newKey; }`],
+      ["let", `() => { let c = other; return c.newKey; }`],
+      ["const", `() => { const c = other; return c.newKey; }`],
+      ["function", `() => { function c() {} return c.newKey; }`],
+      ["class", `() => { class c {} return c.newKey; }`],
+      ["enum", `() => { enum c { newKey } return c.newKey; }`],
+      ["parameter", `c => c.newKey`],
+      ["catch", `() => { try {} catch (c) { return c.newKey; } }`],
+    ]) {
+      const text = `function f() { const c = node.metadata.cinatra; return rows.map(${callback}); }`;
+      expect((await run({ [NEW]: text })).text, form).toContain("OK");
+    }
+  });
+
+  // red-first-pin: an enum in a block of the same function hides the const
+  it("an enum in a block of the same function hides the const", async () => {
+    const text = `function f() { const c = node.metadata.cinatra; if (ok) { enum c { newKey } return c.newKey; } }`;
     expect((await run({ [NEW]: text })).text).toContain("OK");
   });
 

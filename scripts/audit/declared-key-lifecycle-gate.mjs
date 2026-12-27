@@ -15,9 +15,9 @@
  *   tests, fixtures and declaration files.
  *   The block: `metadata.cinatra` or `<x>.metadata.cinatra`, with `.`, `?.` or
  *   `["…"]`. The fallback `block ?? {}` also counts as the block.
- *   A `const` initialized with the block counts wherever it is in scope, even
- *   inside a callback or other nested function, unless a nearer declaration
- *   hides it.
+ *   A `const` initialized with the block counts wherever it is in scope,
+ *   but we follow it into an inner function only if that function never
+ *   declares the same name anywhere inside it.
  *   Brackets and the casts `as`, `<T>`, `!` and `satisfies` are looked through.
  *   A key named directly at the block:
  *     - `block.key`, `block?.key` and `block["key"]`;
@@ -31,6 +31,7 @@
  *   or `todo` on the call, nor stands in a `describe` marked so.
  *
  * NEXT STAGE. Not read, and no failure.
+ *   - a `const` used in an inner function that declares the same name anywhere;
  *   - `block || {}` and a fallback to a non-empty object or a variable;
  *   - the block through an import, a parameter (also one that takes it apart),
  *     the result of a function, a variable that is no `const`, a choice
@@ -115,12 +116,27 @@ function access(n) {
   return null;
 }
 
+const isScopeDeclaration = (n) => ts.isVariableDeclaration(n) || ts.isParameter(n) || ts.isBindingElement(n) ||
+  ts.isFunctionDeclaration(n) || ts.isClassDeclaration(n) || ts.isEnumDeclaration(n);
+
+/** Include nested functions and the binding elements of destructuring patterns. */
+function declaresName(fn, name) {
+  const visit = (n) => {
+    if (n.name && ts.isIdentifier(n.name) && n.name.text === name &&
+        (isScopeDeclaration(n) || ts.isFunctionExpression(n) || ts.isClassExpression(n) ||
+         ts.isModuleDeclaration(n) || ts.isImportClause(n) || ts.isImportSpecifier(n) ||
+         ts.isNamespaceImport(n) || ts.isImportEqualsDeclaration(n))) return true;
+    return ts.forEachChild(n, visit);
+  };
+  return Boolean(visit(fn));
+}
+
 /** The names each scope of a file declares, as a Map from the scope to a Map from the name to its declaration. */
 function scopesOf(sf) {
   const scopes = new Map();
   const isScope = (n) => ts.isFunctionLike(n) || ts.isSourceFile(n) || ts.isBlock(n) || ts.isModuleBlock(n) || ts.isCaseBlock(n) || ts.isCatchClause(n) || ts.isForStatement(n) || ts.isForInStatement(n) || ts.isForOfStatement(n);
   const visit = (n) => {
-    if (n.name && ts.isIdentifier(n.name) && (ts.isVariableDeclaration(n) || ts.isParameter(n) || ts.isBindingElement(n) || ts.isFunctionDeclaration(n) || ts.isClassDeclaration(n))) {
+    if (n.name && ts.isIdentifier(n.name) && isScopeDeclaration(n)) {
       let scope = n.parent;
       while (!isScope(scope)) scope = scope.parent;
       if (!scopes.has(scope)) scopes.set(scope, new Map());
@@ -155,7 +171,7 @@ export function declaredKeys(rel, text) {
     for (let n = id.parent; n; n = n.parent) {
       const d = scopes.get(n)?.get(id.text);
       if (d) return ts.isVariableDeclaration(d) && d.initializer && (d.parent.flags & ts.NodeFlags.BlockScoped) === ts.NodeFlags.Const ? d : null;
-      if (ts.isFunctionExpression(n) && n.name?.text === id.text) return null;
+      if (ts.isFunctionLike(n) && declaresName(n, id.text)) return null;
     }
     return null;
   };
