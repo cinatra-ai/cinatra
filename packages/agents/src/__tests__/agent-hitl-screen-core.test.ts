@@ -153,7 +153,7 @@ describe("which run is asking", () => {
     });
     const error = new Error("store unavailable");
     vi.mocked(readAgentRunById).mockRejectedValueOnce(error);
-    await expect(read()).rejects.toBe(error);
+    expect(await read().catch((thrown: unknown) => thrown)).toBe(error);
     vi.mocked(readAgentRunById).mockRejectedValueOnce(
       new AuthzError({ statusCode: 404, reason: "hidden" }),
     );
@@ -163,7 +163,7 @@ describe("which run is asking", () => {
   it("propagates context read failures and hides refusals", async () => {
     const error = new Error("the interrupt log is gone");
     deriveRunHitlContext.mockRejectedValueOnce(error);
-    await expect(agentHitlScreenStateForRun(RUN)).rejects.toBe(error);
+    expect(await agentHitlScreenStateForRun(RUN).catch((thrown: unknown) => thrown)).toBe(error);
     deriveRunHitlContext.mockRejectedValueOnce(
       new AuthzError({ statusCode: 403, reason: "forbidden" }),
     );

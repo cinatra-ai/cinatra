@@ -2,6 +2,7 @@
 
 import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { Input } from "@/components/ui/input";
 import { AgentHitlScreenCard } from "../agent-hitl-screen-card";
 import { fieldRendererRegistry } from "../field-renderer-registry";
 import { LifecycleCardSurfaceProvider } from "../lifecycle-card-runtime";
@@ -51,7 +52,7 @@ beforeEach(() => {
     id: "test-answer",
     priority: 90,
     condition: (_field, _schema, context) => context.xRenderer === asking.gate.xRenderer,
-    renderer: () => <input name="answer" />,
+    renderer: () => <Input name="answer" />,
   });
 });
 
