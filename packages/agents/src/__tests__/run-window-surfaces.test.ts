@@ -264,13 +264,7 @@ describe("§X — one window, five readings: the sentence in the empty field", (
     ["run-page", "Ask Cinatra to fill the fields above, or ask about this step…"],
     ["step-by-step", "Ask Cinatra to fill this step's fields, or ask about the run…"],
     ["schedule", "Ask Cinatra to set the schedule above, or ask about it…"],
-    // THE ARMED SCHEDULE'S READING IS PLAN (A) §7.4 STEP 8'S OWN COPY
-    // (cinatra#2934, the fourth graded capture), word for word: "You type into
-    // the prompt window under the tab ('Ask Cinatra to suggest edits to the
-    // fields above…')". Four captures graded the wording that stood here before
-    // against the plan and the ratified drawing, and four captures called it a
-    // divergence. It is the plan's sentence again.
-    ["armed-trigger", "Ask Cinatra to suggest edits to the fields above…"],
+    ["armed-trigger", "Ask Cinatra to change this schedule, or ask about it…"],
     ["review", "Ask Cinatra about this review, or ask for changes to the work…"],
   ];
 

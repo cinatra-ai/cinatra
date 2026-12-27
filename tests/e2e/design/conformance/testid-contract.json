@@ -846,6 +846,20 @@
         }
       ]
     },
+    "prompt-window-readings": {
+      "manifest": "app-artifact-review",
+      "selector": "[data-surface-id=\"prompt-window-readings\"][data-variant=\"populated\"] [data-conformance-id=\"prompt-window-readings\"] [data-prompt-window-reading]",
+      "requires": [
+        {
+          "file": "src/app/design-fixtures/conformance/prompt-window-readings.tsx",
+          "literals": ["data-surface-id=\"prompt-window-readings\"", "data-conformance-id=\"prompt-window-readings\"", "data-prompt-window-reading={reading}", "<RunPageChrome>"]
+        },
+        {
+          "file": "packages/agents/src/run-page-chrome.tsx",
+          "literals": ["<HitlConversationPanel", "data-slot=\"run-window-over\""]
+        }
+      ]
+    },
     "review-gate-loading": {
       "manifest": "app-artifact-review",
       "selector": "harness [data-surface-id=\"review-gate-loading\"][data-variant] (populated + the declared loading reading). Real surface: the [data-conformance-id=\"review-gate-loading\"] skeleton the gate draws in each target slot while the host prepares it — a busy region that reports nothing.",

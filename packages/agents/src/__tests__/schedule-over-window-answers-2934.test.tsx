@@ -23,7 +23,7 @@
 //     that block; it is never loose paragraph text on the page ground, which is
 //     what the capture photographed and called a paragraph rather than a window.
 //
-// AND THE WINDOW'S OWN INVITATION is the drawing's copy again (§7.4 step 8).
+// Section X sets the armed schedule's sentence.
 //
 // Run:
 //   cd packages/agents && pnpm exec vitest run \
@@ -231,9 +231,8 @@ describe("a schedule that can still be changed is untouched by any of this", () 
   });
 
   it("invites the reader in the drawing's own words", () => {
-    // Plan (A) §7.4 step 8, word for word.
     expect(RUN_WINDOW_PLACEHOLDERS["armed-trigger"]).toBe(
-      "Ask Cinatra to suggest edits to the fields above…",
+      "Ask Cinatra to change this schedule, or ask about it…",
     );
   });
 });

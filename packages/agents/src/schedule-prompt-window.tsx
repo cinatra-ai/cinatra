@@ -3,12 +3,7 @@
 // ---------------------------------------------------------------------------
 // THE RUN PAGE'S PROMPT WINDOW, UNDER THE SCHEDULER (cinatra#2972).
 //
-// Plan: PLAN: Agents Lifecycle (A) §7.2 as amended 2026-08-25 — "The run page's
-// prompt window shows below the scheduler." §7.4's "Today" step 8 describes the
-// window itself: "You type into the prompt window under the tab ('Ask Cinatra
-// to suggest edits to the fields above…') — for example 'reschedule to 9 on
-// weekdays' — and the assistant answers in the panel — today the answer does
-// not change the schedule for you."
+// The drawing's section X sets the sentence for each schedule state.
 //
 // WHY THIS FILE EXISTS. The prompt window shipped on the run's persistent
 // schedule tab, whose own drawing was a summary of the configuration rather than

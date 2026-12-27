@@ -158,6 +158,8 @@ export type PromptFieldProps = {
    * as it did before this prop existed.
    */
   primary?: boolean;
+  /** The run's one prompt window outside the chat. */
+  runWindow?: boolean;
 
   /**
    * Optional `data-conformance-id` for the field container (the bordered box),
@@ -437,6 +439,7 @@ export const PromptField = forwardRef<PromptFieldHandle, PromptFieldProps>(funct
     autosave,
     fieldClassName,
     primary = false,
+    runWindow = false,
     conformanceId,
     mentionables,
     onAttachmentsSelected,
@@ -737,7 +740,10 @@ export const PromptField = forwardRef<PromptFieldHandle, PromptFieldProps>(funct
   // ---------------------------------------------------------------------------
   // Styles
   // ---------------------------------------------------------------------------
-  const minHeightValue = minHeight ?? `${rows * LINE_HEIGHT_PX + PADDING_Y_PX}px`;
+  const rowsHeight = rows * LINE_HEIGHT_PX;
+  const minHeightValue = minHeight ?? (runWindow
+    ? `calc(${rowsHeight}px + var(--run-window-padding-y, 20px))`
+    : `${rowsHeight + PADDING_Y_PX}px`);
   const editorStyle: React.CSSProperties = {
     minHeight: minHeightValue,
     maxHeight: `${MAX_AUTO_HEIGHT_PX}px`,
@@ -746,11 +752,18 @@ export const PromptField = forwardRef<PromptFieldHandle, PromptFieldProps>(funct
   const hasLeftMenu =
     Boolean(autosave?.canToggle) || Boolean(onAttachmentsSelected) || Boolean(remoteChat);
 
+  const textPadding = runWindow ? "py-2.5 pr-[47px]" : "py-3 pr-14";
+  const leftPadding = hasLeftMenu ? "pl-1" : runWindow ? "pl-3" : "pl-4";
+  const quiet = runWindow && (pending || !canSubmit || disabled);
+
   const field = (
     <div
       {...(conformanceId ? { "data-conformance-id": conformanceId } : {})}
       {...(primary ? { "data-slot": "prompt-field-primary" } : {})}
-      className={`relative flex items-end gap-1 ${primary ? "rounded-2xl border border-transparent bg-input/50 has-[[role=textbox]:focus-visible]:border-ring has-[[role=textbox]:focus-visible]:ring-3 has-[[role=textbox]:focus-visible]:ring-ring/30" : "rounded-control border border-line bg-surface-strong shadow-sm focus-within:border-border focus-within:shadow-md"} transition-shadow ${fieldClassName ?? ""}`}
+      {...(runWindow ? { "data-slot": "prompt-field-run-window" } : {})}
+      className={runWindow
+        ? "relative flex items-center gap-2.5 rounded-2xl border border-border bg-surface-strong has-[[role=textbox]:focus-visible]:outline-2 has-[[role=textbox]:focus-visible]:outline-offset-2 has-[[role=textbox]:focus-visible]:outline-primary transition-shadow"
+        : `relative flex items-end gap-1 ${primary ? "rounded-2xl border border-transparent bg-input/50 has-[[role=textbox]:focus-visible]:border-ring has-[[role=textbox]:focus-visible]:ring-3 has-[[role=textbox]:focus-visible]:ring-ring/30" : "rounded-control border border-line bg-surface-strong shadow-sm focus-within:border-border focus-within:shadow-md"} transition-shadow ${fieldClassName ?? ""}`}
     >
       {/* @-mention flyout — anchored inside the field container */}
       <Popover open={mentionOpen && filteredMentionables.length > 0} onOpenChange={setMentionOpen}>
@@ -806,7 +819,7 @@ export const PromptField = forwardRef<PromptFieldHandle, PromptFieldProps>(funct
       </Popover>
 
       {hasLeftMenu && (
-        <div className="shrink-0 self-end pb-2 pl-2">
+        <div className={runWindow ? "shrink-0 self-end pb-1.5 pl-2" : "shrink-0 self-end pb-2 pl-2"}>
           <AttachmentMenu
             autosave={autosave}
             remoteChat={remoteChat}
@@ -842,24 +855,12 @@ export const PromptField = forwardRef<PromptFieldHandle, PromptFieldProps>(funct
         {isEmpty && placeholder && (
           <span
             aria-hidden="true"
-            // THE SENTENCE CLEARS THE SEND CONTROL'S CORNER (cinatra#3222 item
-            // 3). The editable box below reserves that corner with `pr-14`; this
-            // floating sentence reserved the LEFT inset only, so a reading whose
-            // sentence is long enough to wrap — the review reading's, the longest
-            // of the drawing's five — ran its last line under the round control.
-            // The drawing gives the window "the same field, the same send
-            // control, in the same place": the control stands BESIDE the
-            // sentence, never on it, so the sentence's box is the editable box's
-            // box on BOTH sides.
             className={cn(
-              // ONE CELL WITH THE BOX BELOW IT (cinatra#3222 item 3, fix leg 9):
-              // in the flow of that cell, so the field's box grows to hold the
-              // sentence's every line instead of the sentence spilling past it.
-              // The left inset is now the box's own padding rather than an
-              // offset, which is the same measurement stated the same way on
-              // both, and `pr-14` keeps reserving the send control's corner.
-              "pointer-events-none col-start-1 row-start-1 min-w-0 py-3 pr-14 text-sm leading-6 text-muted-foreground select-none",
-              hasLeftMenu ? "pl-1" : "pl-4",
+              // Both boxes share a cell and leave room for the send control.
+              "pointer-events-none col-start-1 row-start-1 min-w-0",
+              textPadding,
+              "text-sm leading-6 text-muted-foreground select-none",
+              leftPadding,
             )}
           >
             {placeholder}
@@ -888,8 +889,10 @@ export const PromptField = forwardRef<PromptFieldHandle, PromptFieldProps>(funct
             // The second half of the stack (cinatra#3222 item 3, fix leg 9) —
             // the same cell the sentence above takes, so the two are read as one
             // box and the taller of them sizes it.
-            "col-start-1 row-start-1 block w-full min-w-0 overflow-y-auto py-3 pr-14 text-sm leading-6 text-foreground outline-none transition",
-            hasLeftMenu ? "pl-1" : "pl-4",
+            "col-start-1 row-start-1 block w-full min-w-0 overflow-y-auto",
+            textPadding,
+            "text-sm leading-6 text-foreground outline-none transition",
+            leftPadding,
             isDisabled && "cursor-not-allowed opacity-50",
           )}
         />
@@ -923,18 +926,23 @@ export const PromptField = forwardRef<PromptFieldHandle, PromptFieldProps>(funct
         type="button"
         variant="default"
         size="icon"
+        data-run-window-send={runWindow ? quiet ? "quiet" : "active" : undefined}
         onClick={handleSubmit}
         disabled={pending ? !onStop : !canSubmit || disabled}
         aria-label={pending ? stopAriaLabel : submitAriaLabel}
         className={cn(
-          "absolute bottom-2 right-2 flex h-8 w-8 items-center justify-center rounded-full transition",
-          (pending ? !!onStop : canSubmit && !disabled)
-            ? "bg-primary text-primary-foreground hover:bg-primary/[0.8] cursor-pointer"
-            : "cursor-not-allowed bg-surface-muted text-muted-foreground",
+          runWindow
+            ? "absolute bottom-2 right-[9px] flex h-7 w-7 items-center justify-center rounded-full transition"
+            : "absolute bottom-2 right-2 flex h-8 w-8 items-center justify-center rounded-full transition",
+          quiet
+            ? "border-border bg-transparent text-muted-foreground hover:bg-transparent disabled:opacity-100"
+            : (pending ? !!onStop : canSubmit && !disabled)
+              ? "bg-primary text-primary-foreground hover:bg-primary/[0.8] cursor-pointer"
+              : "cursor-not-allowed bg-surface-muted text-muted-foreground",
         )}
       >
         {pending ? (
-          <svg viewBox="0 0 24 24" fill="currentColor" className="h-3.5 w-3.5">
+          <svg viewBox="0 0 24 24" fill="currentColor" className={runWindow ? "size-3.5" : "h-3.5 w-3.5"}>
             <rect x="6.5" y="6.5" width="11" height="11" rx="2" />
           </svg>
         ) : (
@@ -942,10 +950,10 @@ export const PromptField = forwardRef<PromptFieldHandle, PromptFieldProps>(funct
             viewBox="0 0 24 24"
             fill="none"
             stroke="currentColor"
-            strokeWidth="2.5"
+            strokeWidth={runWindow ? "2" : "2.5"}
             strokeLinecap="round"
             strokeLinejoin="round"
-            className="h-3.5 w-3.5"
+            className={runWindow ? "size-3.5" : "h-3.5 w-3.5"}
           >
             <path d="M12 19V5" />
             <path d="m5 12 7-7 7 7" />

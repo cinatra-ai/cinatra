@@ -225,9 +225,8 @@ describe("the run page draws the prompt window on its real mount (cinatra#2933)"
     );
 
     expect(await screen.findByText(RUN_PAGE_SENTENCE)).not.toBeNull();
-    // The one string all five mounts used to show is gone from this screen.
     expect(
-      screen.queryByText(/Ask Cinatra to suggest edits to the fields above/),
+      screen.queryByText(/Ask Cinatra to change this schedule, or ask about it/),
     ).toBeNull();
   });
 

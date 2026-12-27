@@ -6179,32 +6179,156 @@ for (const surface of Object.keys(COMPOSER_FAMILY_DRIVERS)) {
 // build-time renderer / a runtime one / the floor) — exactly as cinatra#3163
 // asks for.
 //
-// TWO OF THE FIFTEEN ARE DRAWN TODAY, AND THIS WAVE DRIVES THEM FOR REAL. The
-// gate's LOADING skeleton and its BLOCKED panel are props-only components of the
-// one review renderer, and the harness mounts them
-// (src/app/design-fixtures/conformance/review-gate-state-fixtures.tsx). Their
-// drivers run on every boot: the skeleton's busy region and its silence, and the
-// blocked panel's reason from the drawing's own CLOSED SET together with the
-// refresh back to the live gate.
-//
-// THE OTHER THIRTEEN ARE NOT, and this wave does not pretend otherwise. Grounded
-// by reading the shipped tree, not assumed: the target panel, its floor region,
-// the decision bar, its disabled reason and the prompt window all ship — and
-// none of them can be composed here, because the repository's one-card gate
-// keeps the decision floor to the card and to the bar's own module (the
-// foundational wave of this epic moved its own proof off the floor for exactly
-// that reason), and the target panel is server-only and mounts a real type
-// renderer, which a core fixture may not name. The bar draws the drawing's
-// three affordances under their own names (cinatra#3080), and the one-card gate
-// still keeps it to the card. The conversation panel ships
-// and draws the exchange, but carries no anchor for any of its three surfaces
-// and is filled by a request its parent owns. Nothing in the tree promotes a
-// row. So each of those thirteen is guarded by `awaitingMount` — the same guard,
-// and the same fail-closed harness anchor, the Workspace surfaces have used
-// since cinatra#3152 — and each names in its skip reason exactly what it is
-// waiting for. Nothing here stands in for a surface: every assertion is written
-// in full against the drawing's own declarations and runs unchanged, for real,
-// the moment a mount exists.
+// The harness draws the loading and blocked gates and the prompt window.
+// Each of the other twelve drivers names the mount it awaits.
+
+// §X — the sentences are independent of the product map.
+const WINDOW_SENTENCES = {
+  "run-page": "Ask Cinatra to fill the fields above, or ask about this step…",
+  "step-by-step": "Ask Cinatra to fill this step's fields, or ask about the run…",
+  schedule: "Ask Cinatra to set the schedule above, or ask about it…",
+  "armed-trigger": "Ask Cinatra to change this schedule, or ask about it…",
+  review: "Ask Cinatra about this review, or ask for changes to the work…",
+};
+
+const WINDOW_DRAWINGS = {
+  shared: {
+    edge: { borderWidth: "1px", borderStyle: "solid" },
+    muted: { fontSize: "14px", color: "var(--muted-foreground)" },
+    field: { display: "flex", backgroundColor: "var(--surface-strong)" },
+    text: { lineHeight: "24px" },
+    control: { borderRadius: "calc(infinity * 1px)" },
+    active: { backgroundColor: "var(--primary)", color: "var(--primary-foreground)", opacity: "1" },
+  },
+  // Default pack, §I.5 field, §IX exchange and §X readings.
+  default: {
+    field: { alignItems: "center", gap: "10px", height: "46px", borderColor: "var(--border)",
+      borderRadius: "var(--radius-2xl)", boxShadow: "none" },
+    radius: "18px",
+    inset: "13px", minHeight: "44px",
+    padding: "10px 47px 10px 12px",
+    focus: { outlineStyle: "solid", outlineWidth: "2px", outlineOffset: "2px", outlineColor: "var(--primary)" },
+    size: "28px", right: "10px", bottom: "9px",
+    quiet: { borderColor: "var(--border)", backgroundColor: "transparent", opacity: "1" },
+    arrow: { width: "14px", height: "14px", strokeWidth: "2px" },
+    over: { borderColor: "var(--border)", borderRadius: "var(--radius-2xl)", backgroundColor: "var(--surface-muted)",
+      padding: "9px 11px", boxShadow: "none", lineHeight: "21px" },
+  },
+  retro: {
+    field: { alignItems: "flex-end", gap: "4px", height: "50px", borderColor: "var(--line)",
+      borderRadius: "var(--r-control)", boxShadow: "var(--shadow-sm)" },
+    radius: "10px",
+    inset: "17px", minHeight: "48px",
+    padding: "12px 56px 12px 16px",
+    focus: { outlineStyle: "none", borderColor: "var(--border)", boxShadow: "var(--shadow-md)" },
+    size: "32px", right: "9px", bottom: "9px",
+    quiet: { borderColor: "var(--line-strong)", backgroundColor: "var(--surface-muted)", opacity: "0.5" },
+    arrow: { width: "16px", height: "16px", strokeWidth: "2.5px" },
+    over: { borderColor: "var(--line)", borderRadius: "var(--r-panel)", backgroundColor: "var(--surface)",
+      padding: "10px 12px", boxShadow: "var(--shadow-lg)", lineHeight: "20px" },
+  },
+};
+
+async function checkPromptWindow(row: Locator, state: string, parts: Record<string, Record<string, string>>) {
+  await expect.poll(() => row.evaluate((root, expected) => {
+    const box = root.querySelector('[data-slot="prompt-field-run-window"], [data-slot="run-window-over"]');
+    if (!box) return ["field drawn once, found none"];
+    const nodes: Record<string, Element | null> = {
+      field: box, notice: box.querySelector('[role="status"]'), editor: box.querySelector('[role="textbox"]'),
+      sentence: box.querySelector(".grid > span"), control: box.querySelector("button"),
+      arrow: box.querySelector("button svg"),
+    };
+    const frame = box.getBoundingClientRect();
+    const probe = document.createElement("div");
+    probe.style.position = "absolute";
+    root.append(probe);
+    const errors: string[] = [];
+    for (const [part, properties] of Object.entries(expected)) {
+      const node = nodes[part];
+      if (!node) {
+        errors.push(part + " drawn once, found none");
+        continue;
+      }
+      const style = getComputedStyle(node);
+      const rect = node.getBoundingClientRect();
+      const geometry: Record<string, number> = {
+        width: rect.width, height: rect.height,
+        rightInset: frame.right - rect.right, bottomInset: frame.bottom - rect.bottom,
+        leftInset: rect.left - frame.left + parseFloat(style.paddingLeft),
+      };
+      for (const [key, value] of Object.entries(properties)) {
+        const prop = key.replace(/[A-Z]/g, c => "-" + c.toLowerCase());
+        const found = key in geometry ? geometry[key] + "px" : style.getPropertyValue(prop);
+        let drawn = value;
+        if (value.startsWith("var(") || value.startsWith("calc(") || value === "transparent") {
+          if (value.startsWith("var(") && !getComputedStyle(probe).getPropertyValue(value.slice(4, -1))) {
+            errors.push(part + "." + key + " drawn " + value + ", found missing token");
+          }
+          probe.style.setProperty(prop, value);
+          drawn = getComputedStyle(probe).getPropertyValue(prop);
+        }
+        if (drawn !== found) errors.push(part + "." + key + " drawn " + drawn + ", found " + found);
+      }
+    }
+    probe.remove();
+    return errors;
+  }, parts), { message: state }).toEqual([]);
+}
+
+async function readPromptWindows(page: Page, panel: Locator) {
+  const pack = await page.evaluate(() => document.documentElement.dataset.theme);
+  const drawing = WINDOW_DRAWINGS[pack === "retro" ? "retro" : "default"];
+  const { shared } = WINDOW_DRAWINGS;
+  const { edge, muted } = shared;
+  const field = { ...edge, ...shared.field, ...drawing.field };
+  const control = { ...shared.control, width: drawing.size, height: drawing.size,
+    rightInset: drawing.right, bottomInset: drawing.bottom };
+  const quiet = { ...edge, ...control, ...drawing.quiet, color: muted.color };
+  const text = { ...shared.text, padding: drawing.padding, fontSize: muted.fontSize, leftInset: drawing.inset };
+  const reading = (name: string) => panel.locator('[data-prompt-window-reading="' + name + '"]');
+  await expect(panel.locator("[data-prompt-window-reading]"), "§X readings including schedule-over")
+    .toHaveCount(Object.keys(WINDOW_SENTENCES).length + 1);
+
+  for (const [name, sentence] of Object.entries(WINDOW_SENTENCES)) {
+    const row = reading(name);
+    const editor = row.getByRole("textbox");
+    const box = row.locator('[data-slot="prompt-field-run-window"]');
+    const label = box.locator("span[aria-hidden=true]").filter({ hasText: sentence });
+    const button = box.locator("button");
+    await expect(row.locator("[data-run-window-field]"), name + " fields").toHaveCount(1);
+    await expect(editor, name + " textboxes").toHaveCount(1);
+    await expect(row.locator("textarea"), name + " textareas").toHaveCount(0);
+    await expect(box, name + " sentence").toHaveJSProperty("textContent", sentence);
+    await expect(label, name + " sentence").toBeVisible();
+    await expect(button, name + " empty control").toBeDisabled();
+
+    await checkPromptWindow(row, name + " empty", {
+      field: { ...field, outlineStyle: "none" }, sentence: { ...text, ...muted },
+      editor: { ...text, minHeight: drawing.minHeight },
+      control: quiet, arrow: drawing.arrow,
+    });
+    await expect(box, name + " drawn radius").toHaveCSS("border-radius", drawing.radius);
+    await editor.click();
+    await expect(editor, name + " focus").toBeFocused();
+    await checkPromptWindow(row, name + " focused", { field: { ...field, ...drawing.focus }, control: quiet });
+    await editor.press("a");
+    await expect(button, name + " active control").toBeEnabled();
+    await checkPromptWindow(row, name + " active", { control: { ...control, ...shared.active } });
+    await editor.fill("");
+    await expect(label, name + " cleared sentence").toBeVisible();
+    await checkPromptWindow(row, name + " cleared", { control: quiet });
+  }
+
+  const spent = reading("schedule-over");
+  const over = spent.locator('[data-slot="run-window-over"][aria-disabled="true"]');
+  await expect(spent.locator('textarea, [role="textbox"], button'), "schedule-over controls").toHaveCount(0);
+  await expect(over, "schedule-over sentence").toHaveText("This schedule can no longer be changed — the form above shows it as it stands, and nothing typed here would change it. Start a new run to schedule it again.");
+  await checkPromptWindow(spent, "schedule-over", {
+    field: { ...edge, ...drawing.over, ...muted },
+    notice: { ...muted, lineHeight: drawing.over.lineHeight },
+  });
+  if (pack !== "retro") await expect(over, "schedule-over radius").toHaveCSS("border-radius", drawing.radius);
+}
 
 /** A mount of one review-decision-floor surface, in one reading. */
 function reviewDecisionFloorMount(surface: string, variant: string): string {
@@ -6620,18 +6744,13 @@ const REVIEW_DECISION_FLOOR_EXTRAS: Record<
     },
   }),
 
-  // §X — "One thing is read per surface — the sentence in the empty field."
-  // Five readings of ONE window: the field, and the review reading's own words.
+  // §I.5, §IX and §X
   "prompt-window-readings": (base) => ({
     ...base,
     present: async (page, root) => {
       await base.present(page, root);
       const panel = reviewDecisionFloorPanel(root, REVIEW_DECISION_FLOOR["prompt-window-readings"]);
-      await expect(
-        panel.getByPlaceholder("Ask Cinatra about this review, or ask for changes to the work…"),
-      ).toBeVisible();
-      // "never five windows": one field per reading, never a second composer.
-      await expect(panel.locator("textarea")).toHaveCount(1);
+      await readPromptWindows(page, panel);
     },
   }),
 
@@ -6673,8 +6792,7 @@ function reviewDecisionFloorReadiness(row: ReviewDecisionFloorRow): string {
   );
 }
 
-/** The fifteen drivers, built from the one row list. The two the harness draws
- *  run for real; the other thirteen carry the guard and their own reason. */
+/** Three of the fifteen drivers run on the harness. Twelve await mounts. */
 const REVIEW_DECISION_FLOOR_DRIVERS: Record<string, SurfaceDriver> = Object.fromEntries(
   REVIEW_DECISION_FLOOR_ROWS.map((row) => {
     const driver = REVIEW_DECISION_FLOOR_EXTRAS[row.surface](reviewDecisionFloorDriver(row));
@@ -8362,11 +8480,7 @@ export const SURFACE_DRIVERS: Record<string, SurfaceDriver> = {
       scheduleCardDriver(fixture),
     ]),
   ),
-  // The review-target and decision-floor surfaces of the artifact-review drawing
-  // (cinatra#3163, epic #3155 W7). Built from ONE row list, so being listed is
-  // being mapped; the gate's loading and blocked readings run for real on the
-  // harness mount this wave lands, and the other thirteen SKIP with the reason
-  // each is waiting for.
+  // Three review surfaces run here. The other twelve give their skip reasons.
   ...REVIEW_DECISION_FLOOR_DRIVERS,
   // §III's three renderer tiers (cinatra#3164, epic #3155 W8). The metadata
   // floor is mounted; the two loadable tiers are written in full and skip on the

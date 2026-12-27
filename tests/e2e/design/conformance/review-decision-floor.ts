@@ -12,7 +12,7 @@
 // WHY THE ROWS LIVE IN THEIR OWN FILE. contract.ts is a Playwright module: it
 // cannot be read by the ordinary node unit tier. These rows are the wave's
 // COVERAGE RECORD as much as they are driver input — "every surface listed in
-// the wave has a driver, the two the branch actually draws are driven for real,
+// the wave has a driver, the three the branch actually draws are driven for real,
 // and the rest say what they wait for" is a claim a unit test has to be able to
 // check without opening a browser
 // (scripts/design/__tests__/conformance-review-decision-wave.test.mjs). So the
@@ -283,13 +283,12 @@ export const REVIEW_DECISION_FLOOR: Readonly<
     anchor: "prompt-window-readings",
     gateState: null,
     provenance: null,
-    mounted: false,
+    mounted: true,
     fields: [],
     actions: [],
     states: [],
     awaitingPullRequest: null,
-    readiness:
-      "the five sentences ship, one per surface, resolved in the window's own module from the surface a mount declares — but nothing carries an anchor for this surface, and the review reading is drawn inside the gate card the one-card gate keeps to one place",
+    readiness: null,
   },
   "promotion-confirm": {
     surface: "promotion-confirm",

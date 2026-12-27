@@ -95,8 +95,15 @@ if (SENTENCE_AT < 0 || EDITABLE_AT < SENTENCE_AT) {
   throw new Error("prompt-field: the sentence and the editable box are read in that order");
 }
 
-const SENTENCE_TOKENS = classTokens(classCall(SENTENCE_AT));
-const EDITABLE_TOKENS = classTokens(classCall(EDITABLE_AT));
+function resolvedClasses(at: number, run: boolean, menu: boolean) {
+  const call = classCall(at);
+  if (!call.includes("textPadding,") || !call.includes("leftPadding,")) {
+    throw new Error("Both boxes must use the shared insets");
+  }
+  const padding = need(SOURCE.match(/const textPadding = runWindow \? "([^"]+)" : "([^"]+)"/), "padding");
+  const left = need(SOURCE.match(/const leftPadding = hasLeftMenu \? "([^"]+)" : runWindow \? "([^"]+)" : "([^"]+)"/), "left");
+  return [...classTokens(call), ...padding[run ? 1 : 2]!.split(" "), left[menu ? 1 : run ? 2 : 3]!];
+}
 const AREA_TOKENS = editorAreaClasses();
 
 /** The field's own minimum, as the field computes it for the window's `rows={1}`. */
@@ -106,8 +113,7 @@ const LINE_HEIGHT_PX = Number(
 const PADDING_Y_PX = Number(
   need(SOURCE.match(/const PADDING_Y_PX = (\d+)/), "states its vertical padding")[1],
 );
-const ROWS_DEFAULT = 1; // the run window mounts the field at `rows={1}`
-const EDITABLE_MIN_HEIGHT = ROWS_DEFAULT * LINE_HEIGHT_PX + PADDING_Y_PX;
+const ROWS_DEFAULT = 1;
 
 // ---------------------------------------------------------------------------
 // The resolver: utility tokens -> the box the stylesheet composes, per palette.
@@ -117,6 +123,7 @@ const SPACING: Record<string, number> = {
   "0.5": 2,
   "1": 4,
   "2": 8,
+  "2.5": 10,
   "3": 12,
   "4": 16,
   "6": 24,
@@ -163,10 +170,10 @@ function sentenceBox(tokens: string[], lines: number) {
  * cell grows it; a sentence out of the flow contributes nothing to it, which is
  * exactly the defect the fifth round measured.
  */
-function fieldBoxHeight(sentence: ReturnType<typeof sentenceBox>): number {
+function fieldBoxHeight(sentence: ReturnType<typeof sentenceBox>, minimum: number): number {
   return sentence.outOfFlow
-    ? EDITABLE_MIN_HEIGHT
-    : Math.max(EDITABLE_MIN_HEIGHT, sentence.height);
+    ? minimum
+    : Math.max(minimum, sentence.height);
 }
 
 const PALETTES = ["light", "dark"] as const;
@@ -174,54 +181,65 @@ const PALETTES = ["light", "dark"] as const;
  *  width, and a third for a narrower field than the round happened to measure. */
 const LINE_COUNTS = [1, 2, 3] as const;
 
-describe.each(PALETTES)("the empty field's sentence, in the %s palette", (palette) => {
-  const sentence = inPalette(SENTENCE_TOKENS, palette);
-  const editable = inPalette(EDITABLE_TOKENS, palette);
-  const area = inPalette(AREA_TOKENS, palette);
+describe.each(["plain", "primary", "run"])("%s form", (form) => {
+  const run = form === "run";
+  const minimum = ROWS_DEFAULT * LINE_HEIGHT_PX + (run ? 20 : PADDING_Y_PX);
+  describe.each([false, true])("menu %s", (menu) => {
+    const SENTENCE_TOKENS = resolvedClasses(SENTENCE_AT, run, menu);
+    const EDITABLE_TOKENS = resolvedClasses(EDITABLE_AT, run, menu);
+    describe.each(PALETTES)("the empty field's sentence, in the %s palette", (palette) => {
+      const sentence = inPalette(SENTENCE_TOKENS, palette);
+      const editable = inPalette(EDITABLE_TOKENS, palette);
+      const area = inPalette(AREA_TOKENS, palette);
 
-  it("is inside the field's box on every line it takes", () => {
-    for (const lines of LINE_COUNTS) {
-      const box = sentenceBox(sentence, lines);
-      const field = fieldBoxHeight(box);
-      expect(
-        box.bottom,
-        `a ${lines}-line sentence ends ${box.bottom - field}px past a ${field}px field`,
-      ).toBeLessThanOrEqual(field);
-    }
-  });
+      it("is inside the field's box on every line it takes", () => {
+        for (const lines of LINE_COUNTS) {
+          const box = sentenceBox(sentence, lines);
+          const field = fieldBoxHeight(box, minimum);
+          expect(
+            box.bottom,
+            `a ${lines}-line sentence ends ${box.bottom - field}px past a ${field}px field`,
+          ).toBeLessThanOrEqual(field);
+        }
+      });
 
-  it("shares ONE grid cell with the editable box, both of them in its flow", () => {
-    expect(area).toContain("grid");
-    for (const box of [sentence, editable]) {
-      expect(box).toContain("col-start-1");
-      expect(box).toContain("row-start-1");
-      expect(box).not.toContain("absolute");
-      expect(box).not.toContain("fixed");
-    }
-  });
+      it("shares ONE grid cell with the editable box, both of them in its flow", () => {
+        expect(area).toContain("grid");
+        for (const box of [sentence, editable]) {
+          expect(box).toContain("col-start-1");
+          expect(box).toContain("row-start-1");
+          expect(box).not.toContain("absolute");
+          expect(box).not.toContain("fixed");
+        }
+      });
 
-  it("is drawn in the editable box's own box, on both sides", () => {
-    // The same line box, the same padding above and below, the same left inset
-    // and the same reservation for the send control's corner (fix leg 8): the
-    // sentence's box IS the editable box's box, so one cannot outgrow the other.
-    for (const prop of ["py", "leading", "pl", "pr"]) {
-      expect(value(sentence, prop), `the sentence's ${prop}`).toBe(value(editable, prop));
-    }
-    expect(value(sentence, "pr")).toBe(56);
-  });
+      it("is drawn in the editable box's own box, on both sides", () => {
+        // The same line box, the same padding above and below, the same left inset
+        // and the same reservation for the send control's corner (fix leg 8): the
+        // sentence's box IS the editable box's box, so one cannot outgrow the other.
+        for (const prop of ["py", "leading", "pl", "pr"]) {
+          expect(value(sentence, prop), `the sentence's ${prop}`).toBe(value(editable, prop));
+        }
+        expect(value(sentence, "pr")).toBe(run ? 47 : 56);
+        expect(value(sentence, "pl")).toBe(menu ? 4 : run ? 12 : 16);
+        expect(sentenceBox(editable, 1).height).toBe(minimum);
+        expect(SOURCE).toContain("var(--run-window-padding-y, 20px)");
+      });
 
-  it("is never shortened or clipped to make it fit", () => {
-    for (const token of [
-      "truncate",
-      "text-ellipsis",
-      "overflow-hidden",
-      "whitespace-nowrap",
-    ]) {
-      expect(sentence).not.toContain(token);
-    }
-    expect(sentence.some((t) => t.startsWith("line-clamp-"))).toBe(false);
-    // And the field never states a fixed height that a longer sentence could
-    // not grow: its `rows` value is a MINIMUM.
-    expect(SOURCE).toContain("minHeight: minHeightValue");
+      it("is never shortened or clipped to make it fit", () => {
+        for (const token of [
+          "truncate",
+          "text-ellipsis",
+          "overflow-hidden",
+          "whitespace-nowrap",
+        ]) {
+          expect(sentence).not.toContain(token);
+        }
+        expect(sentence.some((t) => t.startsWith("line-clamp-"))).toBe(false);
+        // And the field never states a fixed height that a longer sentence could
+        // not grow: its `rows` value is a MINIMUM.
+        expect(SOURCE).toContain("minHeight: minHeightValue");
+      });
+    });
   });
 });

@@ -154,6 +154,25 @@ describe("E1 — the run-window panel has exactly one importer", () => {
     expect(importers).toEqual([THE_ONE_IMPORTER]);
   });
 
+  it("draws one panel in chrome and one field in the panel", () => {
+    const files: string[] = [];
+    walk(path.join(REPO_ROOT, "packages/agents/src"), files);
+    const mounts: Record<string, string[]> = { PromptField: [], HitlConversationPanel: [] };
+    for (const file of files) {
+      const source = readFileSync(file, "utf8");
+      if (!/<(PromptField|HitlConversationPanel)\b/.test(source)) continue;
+      function visit(node: ts.Node) {
+        if (ts.isJsxSelfClosingElement(node) || ts.isJsxOpeningElement(node)) {
+          const tag = node.tagName.getText();
+          if (Object.hasOwn(mounts, tag)) mounts[tag]!.push(path.relative(REPO_ROOT, file));
+        }
+        ts.forEachChild(node, visit);
+      }
+      visit(ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true));
+    }
+    expect(mounts).toEqual({ PromptField: [PANEL_MODULE], HitlConversationPanel: [THE_ONE_IMPORTER] });
+  });
+
   it("names no lifecycle card, step screen, review route or chat component", () => {
     const importers = importersOfThePanel();
     const forbidden = importers.filter((f) =>

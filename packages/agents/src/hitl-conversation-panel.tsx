@@ -31,15 +31,8 @@ export const RUN_WINDOW_PLACEHOLDERS: Record<RunWindowSurface, string> = {
   "step-by-step": "Ask Cinatra to fill this step's fields, or ask about the run…",
   /** The schedule screen — the scheduler form, in both of its states. */
   schedule: "Ask Cinatra to set the schedule above, or ask about it…",
-  /**
-   * The armed-trigger tab — the run's schedule as it stands.
-   *
-   * PLAN (A) §7.4 STEP 8'S OWN COPY, word for word: "You type into the prompt
-   * window under the tab ('Ask Cinatra to suggest edits to the fields above…')".
-   * A wording of this window's own stood here through four captures and was
-   * graded against the drawing on every one of them.
-   */
-  "armed-trigger": "Ask Cinatra to suggest edits to the fields above…",
+  /** Section X of the drawing fixes the armed schedule's sentence. */
+  "armed-trigger": "Ask Cinatra to change this schedule, or ask about it…",
   /** The review page — under the decision bar. */
   review: "Ask Cinatra about this review, or ask for changes to the work…",
 };
@@ -403,7 +396,7 @@ export function HitlConversationPanel({
             submitAriaLabel={RUN_WINDOW_SEND_LABEL}
             canSubmitEmpty={false}
             pending={promptPending}
-            fieldClassName="border-line shadow-lg"
+            runWindow
             // Paperclip surfaces only when the caller opts in via
             // `enableAttachments`. PromptField shows the paperclip iff
             // `onAttachmentsSelected` is defined; an undefined prop =

@@ -54,7 +54,7 @@ const PROVENANCE = { native: "review-provenance-native", marketplace: "review-pr
 
 /** The surfaces this wave draws on the harness itself, and therefore drives for
  *  real rather than writing against a mount that does not exist yet. */
-const MOUNTED = ["review-gate-loading", "review-gate-blocked"];
+const MOUNTED = ["review-gate-loading", "review-gate-blocked", "prompt-window-readings"];
 
 describe("the wave covers the review-target and decision-floor surfaces of the staged drawing", () => {
   it("lists exactly fifteen surfaces, with no repeat", () => {
@@ -153,7 +153,19 @@ describe("what is drawn today is drawn, and what is not says what it waits for",
       page.includes("ReviewGateStateConformanceFixtures"),
       "the harness page must draw this wave's mount, or nothing on the boot carries these surfaces and the drivers skip.",
     ).toBe(true);
+    const windows = readFileSync(path.join(FIXTURES_DIR, "prompt-window-readings.tsx"), "utf8");
+    expect(page).toContain("<PromptWindowReadings />");
+    expect(windows).toContain('from "@cinatra-ai/agents/run-page-chrome"');
+    expect(windows).toContain("Object.keys(RUN_WINDOW_PLACEHOLDERS)");
+    expect(windows).toContain("<RunPageChrome>");
+    expect(windows).toContain("useRunWindowScreen(");
+    expect(windows).toContain('readOnlyNotice: reading === "schedule-over"');
     for (const surface of MOUNTED) {
+      if (surface === "prompt-window-readings") {
+        expect(windows).toContain('data-surface-id="prompt-window-readings"');
+        expect(windows).toContain('data-conformance-id="prompt-window-readings"');
+        continue;
+      }
       expect(
         data.includes(`"${surface}"`),
         `${surface}: the harness does not declare a mount for this surface, so nothing on the boot carries it.`,

@@ -19,8 +19,35 @@ vi.mock("next/navigation", () => ({
 }));
 vi.mock("../run-window-actions", () => actions);
 
+import { RUN_WINDOW_PLACEHOLDERS } from "../hitl-conversation-panel";
+import { useRunWindowScreen } from "../run-window-screen-context";
 import { RunPageChrome } from "../run-page-chrome";
 import { ReviewGatePromptWindow } from "../review-gate-card";
+
+type Surface = keyof typeof RUN_WINDOW_PLACEHOLDERS;
+
+function Screen({ surface, pending = false }: { surface: Surface; pending?: boolean }) {
+  useRunWindowScreen({
+    surface, runId: null, canManipulate: true, storageKey: surface,
+    conversation: [], promptPending: pending, onSubmit: async () => {},
+  });
+  return null;
+}
+
+it.each(Object.keys(RUN_WINDOW_PLACEHOLDERS) as Surface[])("draws the run field on %s", async (surface) => {
+  const view = render(<RunPageChrome><Screen surface={surface} /></RunPageChrome>);
+  const editor = await view.findByRole("textbox");
+  const field = editor.closest('[data-slot="prompt-field-run-window"]');
+  expect(field?.textContent).toBe(RUN_WINDOW_PLACEHOLDERS[surface]);
+  expect(view.container.querySelectorAll("[data-run-window-field]")).toHaveLength(1);
+});
+
+it("keeps the quiet control while showing the stop glyph", async () => {
+  const view = render(<RunPageChrome><Screen surface="review" pending /></RunPageChrome>);
+  const editor = await view.findByRole("textbox");
+  const field = editor.closest('[data-slot="prompt-field-run-window"]');
+  expect(field?.querySelector('[data-run-window-send="quiet"] svg rect')).toBeTruthy();
+});
 
 afterEach(() => {
   cleanup();

@@ -37,7 +37,21 @@ describe("PromptField §I primary variant (#2865)", () => {
   });
 
   /** The one class list of the field container, for each form. */
-  const container = /className=\{`relative flex items-end gap-1 \$\{primary \? "([^"]*)" : "([^"]*)"\} /.exec(SOURCE);
+  const container = /`relative flex items-end gap-1 \$\{primary \? "([^"]*)" : "([^"]*)"\} /.exec(SOURCE);
+  it("opts into the run window only outside chat", () => {
+    expect(SOURCE).toContain("runWindow?: boolean;");
+    expect(SOURCE).toContain("runWindow = false,");
+    expect(SOURCE).toContain('runWindow ? { "data-slot": "prompt-field-run-window" }');
+    const box = SOURCE.match(/className=\{runWindow\s*\? "([^"]+)"/)?.[1]?.split(" ");
+    expect(box).toEqual(expect.arrayContaining([
+      "relative", "flex", "items-center", "gap-2.5", "rounded-2xl", "border", "border-border", "bg-surface-strong",
+      ...["outline-2", "outline-offset-2", "outline-primary"].map(value => `has-[[role=textbox]:focus-visible]:${value}`),
+    ]));
+    expect(box?.filter(token => /(^|:)shadow-/.test(token))).toEqual([]);
+    expect(SOURCE).toContain("disabled:opacity-100");
+    expect(SOURCE).toContain("runWindow && (pending || !canSubmit || disabled)");
+  });
+
   const promoted = (container?.[1] ?? "").split(" ");
 
   it("draws the promoted field as the field primitive: filled, no visible edge, the 2xl radius, no shadow", () => {
@@ -59,7 +73,7 @@ describe("PromptField §I primary variant (#2865)", () => {
     expect(promoted.filter((name) => name.startsWith("focus-within:"))).toEqual([]);
   });
 
-  it("keeps every other field as it was: the box, the raised ground, the ordinary edge and the shadow", () => {
+  it("keeps the plain field as it was: the box, the raised ground, the ordinary edge and the shadow", () => {
     expect(container?.[2]).toBe(
       "rounded-control border border-line bg-surface-strong shadow-sm focus-within:border-border focus-within:shadow-md",
     );

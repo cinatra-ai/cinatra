@@ -35,6 +35,7 @@ import { LifecycleRecommendationFixtures } from "./lifecycle-recommendation-fixt
 import { LifecycleScheduleCardFixtures } from "./lifecycle-schedule-card-fixtures";
 import { RunStepRailConformanceFixture } from "./run-step-rail-conformance-fixtures";
 import { ToastConformanceFixture } from "./toast-fixture";
+import { PromptWindowReadings } from "./prompt-window-readings";
 import { ReviewGateStateConformanceFixtures } from "./review-gate-state-fixtures";
 import { InputStepFormFixture } from "./input-step-form-fixture";
 import { LifecycleResolveFixtures } from "./lifecycle-resolve-fixtures";
@@ -384,6 +385,7 @@ export default async function ConformanceHarnessPage({ searchParams }: {
                 the blocked reason comes from the closed set the surface model
                 owns and the panel writes its own words from it. */}
             <ReviewGateStateConformanceFixtures />
+            <PromptWindowReadings />
           </CardContent>
         </Card>
 

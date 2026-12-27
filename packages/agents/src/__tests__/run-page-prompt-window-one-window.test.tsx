@@ -25,8 +25,7 @@
  * a leading round control stood at the left edge of the field on the gate
  * reading that was absent on the schedule reading of the same run.
  *
- * THE INSTRUMENT. The real `PromptField` pulls browser-only dependencies jsdom
- * cannot load, so the stub below mirrors the field's OWN election of its
+ * The stub captures the props and mirrors the field’s choice of
  * leading control — `prompt-field.tsx`: `hasLeftMenu = Boolean(autosave?.canToggle)
  * || Boolean(onAttachmentsSelected) || Boolean(remoteChat)` — and draws the
  * control, under its real accessible name, exactly when that election is
@@ -49,7 +48,7 @@ import { RunPageChrome } from "../run-page-chrome";
 type CapturedFieldProps = {
   placeholder?: string;
   rows?: number;
-  fieldClassName?: string;
+  runWindow?: boolean;
   submitAriaLabel?: string;
   canSubmitEmpty?: boolean;
   onAttachmentsSelected?: unknown;
@@ -68,7 +67,7 @@ vi.mock("@cinatra-ai/sdk-ui", () => ({
     const hasLeftMenu =
       Boolean(p.autosave?.canToggle) || Boolean(p.onAttachmentsSelected) || Boolean(p.remoteChat);
     return (
-      <div data-testid="run-window-prompt" data-left-padding={hasLeftMenu ? "pl-1" : "pl-4"}>
+      <div data-testid="run-window-prompt" data-left-padding={hasLeftMenu ? "pl-1" : p.runWindow ? "pl-3" : "pl-4"}>
         {/* Stand-ins for the field's controls, under their real accessible
             names — plain spans, because the design-system lint gate forbids the
             bare element in favour of the shadcn Button. */}
@@ -291,13 +290,7 @@ const READINGS: Reading[] = [
   {
     name: "the armed-trigger reading (the schedule tab and the rail's schedule step)",
     surface: "armed-trigger",
-    // THE ONE THING READ PER SURFACE (forward resolution, main merged). §X
-    // grants each reading its own sentence in the empty field, and this
-    // reading's sentence is the one graded on the armed-trigger tab through
-    // this slice's proof rounds: "You type into the prompt window under the tab
-    // ('Ask Cinatra to suggest edits to the fields above…')". Nothing else
-    // about this reading changes.
-    sentence: "Ask Cinatra to suggest edits to the fields above…",
+    sentence: "Ask Cinatra to change this schedule, or ask about it…",
     mount: async () => {
       const { SchedulePromptWindow } = await import("../schedule-prompt-window");
       return <SchedulePromptWindow templateId="tmpl-3222" runId="run-3222" canRespondInWindow={true} />;
@@ -406,7 +399,7 @@ describe("the window's composition is identical across readings (items 3 and 4)"
         sendControlIsLast: window.lastElementChild?.hasAttribute("data-send-control") ?? false,
         attachments: props.onAttachmentsSelected === undefined,
         rows: props.rows,
-        fieldClassName: props.fieldClassName,
+        runWindow: props.runWindow,
         canSubmitEmpty: props.canSubmitEmpty,
         // The panel above the field opens only once there is something in it —
         // the same gate on every reading (its source is pinned below).
@@ -419,7 +412,8 @@ describe("the window's composition is identical across readings (items 3 and 4)"
     }
     expect(compositions[0]).toMatchObject({
       leadingControl: false,
-      leftPadding: "pl-4",
+      leftPadding: "pl-3",
+      runWindow: true,
       sendControl: "Apply AI suggestion",
       attachments: true,
       panelOpen: "false",
@@ -461,7 +455,7 @@ describe("the sources the readings stand on", () => {
     expect(field).toMatch(
       /const hasLeftMenu =\s*Boolean\(autosave\?\.canToggle\) \|\| Boolean\(onAttachmentsSelected\) \|\| Boolean\(remoteChat\);/,
     );
-    expect(field).toContain('hasLeftMenu ? "pl-1" : "pl-4"');
+    expect(field).toContain('hasLeftMenu ? "pl-1" : runWindow ? "pl-3" : "pl-4"');
     expect(field).toContain('aria-label="Prompt options"');
   });
 

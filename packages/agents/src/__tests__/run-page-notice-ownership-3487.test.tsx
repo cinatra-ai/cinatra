@@ -79,7 +79,8 @@ describe("3487 — the page owns the existing disabled schedule notice", () => {
     expect(answer.closest("[data-lifecycle-card-host]")).toBeNull();
     expect(container.querySelectorAll(notice)).toHaveLength(1);
     expect(answer.closest('[data-run-window-field]')?.getAttribute('aria-disabled')).toBe('true');
-    expect(answer.closest('[data-run-window-field]')?.className).toBe('rounded-panel border border-line bg-surface px-3 py-2.5 shadow-lg');
+    expect(answer.closest('[data-run-window-field]')?.getAttribute('data-slot')).toBe('run-window-over');
+    expect(answer.closest('[data-run-window-field]')?.className).toBe('rounded-2xl border border-border bg-surface-muted px-[11px] py-[9px] text-sm leading-normal text-muted-foreground');
     expect(container.querySelectorAll(panel)).toHaveLength(0);
     expect(container.querySelectorAll('[role="textbox"],button')).toHaveLength(0);
     expect(ports.send).not.toHaveBeenCalled();

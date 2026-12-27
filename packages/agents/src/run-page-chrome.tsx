@@ -44,6 +44,8 @@ import {
   SCHEDULE_WINDOW_OVER_NOTICE,
 } from "./run-window-screen-context";
 
+export { RUN_WINDOW_PLACEHOLDERS } from "./hitl-conversation-panel";
+
 /**
  * The node the page owns the window in. Named so a rendered test and the
  * design-conformance suite can both read "the window is a child of the page
@@ -105,14 +107,14 @@ export function RunPageChrome({ children }: { children: ReactNode }) {
                     it carries the page window's own `run-window` anchor too. */}
                 <div data-conformance-id="run-window" className="mx-auto max-w-3xl">
                   <div
+                    data-slot="run-window-over"
                     data-run-window-field=""
                     aria-disabled="true"
-                    className="rounded-panel border border-line bg-surface px-3 py-2.5 shadow-lg"
+                    className="rounded-2xl border border-border bg-surface-muted px-[11px] py-[9px] text-sm leading-normal text-muted-foreground"
                   >
                     <p
                       data-conformance-id="schedule-window-over"
                       role="status"
-                      className="text-sm text-muted-foreground"
                     >
                       {SCHEDULE_WINDOW_OVER_NOTICE}
                     </p>

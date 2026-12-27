@@ -23,6 +23,7 @@ type PromptFieldPropsCapture = {
   onAttachmentsSelected?: (files: File[]) => void;
   /** §I (#2865) — the opt-in primary variant. Must never be set here. */
   primary?: boolean;
+  runWindow?: boolean;
   fieldClassName?: string;
 };
 let lastPromptFieldProps: PromptFieldPropsCapture | null = null;
@@ -221,13 +222,6 @@ describe("HitlConversationPanel paperclip + attachments", () => {
     expect(lastPromptFieldProps?.onAttachmentsSelected).toBeUndefined();
   });
 
-  // -------------------------------------------------------------------------
-  // §I INPUT HIERARCHY (#2865) — the run panel's field-assist input is NOT the
-  // conversation's chat box, and the §I drawing does not promote it. The
-  // primary variant `PromptField` gained for the chat composer is OPT-IN
-  // precisely so this surface keeps the edge it always had; this asserts the
-  // opt-in did not leak, at the prop the panel actually passes.
-  // -------------------------------------------------------------------------
   it("§I — the field-assist input is NOT promoted to primary (#2865)", () => {
     render(
       <HitlConversationPanel
@@ -243,8 +237,8 @@ describe("HitlConversationPanel paperclip + attachments", () => {
     expect(lastPromptFieldProps).not.toBeNull();
     expect(lastPromptFieldProps?.primary).toBeUndefined();
     expect(Object.keys(lastPromptFieldProps!)).not.toContain("primary");
-    // …and its ordinary `line` edge is exactly what it was.
-    expect(lastPromptFieldProps?.fieldClassName).toBe("border-line shadow-lg");
+    expect(lastPromptFieldProps?.runWindow).toBe(true);
+    expect(lastPromptFieldProps?.fieldClassName).toBeUndefined();
   });
 
   it("`enableAttachments: true` → onAttachmentsSelected IS passed", () => {
