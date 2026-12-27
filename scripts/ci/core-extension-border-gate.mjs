@@ -6057,7 +6057,8 @@ function vendorStackPositions(file, text, combined) {
 // The names of the packages that the allowed dependencies of core's own manifests bring, at any depth.
 function packagesOfAllowedDependencies(repoRoot, allowed) {
   const { importers, snapshots } = parseYaml(readFileSync(join(repoRoot, YAML_EXCLUDED_ROOT_FILE), "utf8")) ?? {};
-  if (!importers || !snapshots) throw new Error(`[core-extension-border] cannot read the packages of ${YAML_EXCLUDED_ROOT_FILE}`);
+  const empty = (value) => Object.keys(value ?? {}).length === 0;
+  if (empty(importers?.["."]?.dependencies) || empty(snapshots)) throw new Error(`[core-extension-border] cannot read the packages of ${YAML_EXCLUDED_ROOT_FILE}`);
   const open = [];
   for (const [folder, importer] of Object.entries(importers)) {
     if (folder !== "." && !folder.startsWith("packages/")) continue;

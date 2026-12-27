@@ -1991,8 +1991,8 @@ The rule reports a package when one of these conditions holds.
   brings it. `pnpm-lock.yaml` gives what they bring: the rule starts at the
   `dependencies` of the root and of `packages/*` that the map holds, and follows
   `dependencies` and `optionalDependencies` of `snapshots` at any depth. It reads the
-  lockfile only when a name is not in the map, and stops when the lockfile has no
-  `importers` or no `snapshots`.
+  lockfile only when a name is not in the map, and stops when the lockfile gives no
+  `dependencies` for the root or no `snapshots`.
 
 This rule starts with no recorded places. The gate fails closed on unreadable
 pinned manifests or either unreadable list.

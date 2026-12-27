@@ -9635,13 +9635,14 @@ describe("client packages kept out of the app bundle", () => {
     const result = inspect({
       [file]: manifest("ink", "plume", "quill", "ink", "@quill/core"),
     });
-    expect(result.violations.filter((f) => f.rule === rule).map((f) => [f.detail, f.line])).toEqual([
-      ["external package ink", 1], ["external package quill", 1], ["external package @quill/core", 1],
+    const client = "core's hand-kept build list names the client package of an outside system. The connector that uses it declares it.";
+    expect(result.violations.filter((f) => f.rule === rule).map((f) => [f.detail, f.line, f.message])).toEqual([
+      ["external package ink", 1, client], ["external package quill", 1, client], ["external package @quill/core", 1, client],
     ]);
   });
 
-  const unlisted = (...names: string[]) => inspect({ [file]: manifest(...names) }).violations
-    .filter((f) => f.rule === rule && f.message.includes("not on the allow list")).map((f) => f.detail);
+  const reported = (...names: string[]) => inspect({ [file]: manifest(...names) }).violations
+    .filter((f) => f.rule === rule).map((f) => [f.detail, f.message]);
 
   it.each([
     ["that nothing installs", "blotter"],
@@ -9655,20 +9656,25 @@ describe("client packages kept out of the app bundle", () => {
     ["brought by a development dependency", "mould"],
     ["brought only in the version a connector installs", "shaft"],
   ])("reports a package %s", (_, name) => {
-    expect(unlisted("plume", name)).toEqual([`external package ${name}`]);
+    expect(reported("plume", name)).toEqual([[`external package ${name}`, expect.stringContaining("not on the allow list")]]);
   });
 
   // red-first-pin: accepts a package on the allow list
   it("accepts a package on the allow list", () => {
-    expect(unlisted("plume")).toEqual([]);
+    expect(reported("plume")).toEqual([]);
   });
 
   // red-first-pin: accepts a package that an allowed dependency of core brings, at any depth
   it("accepts a package that an allowed dependency of core brings, at any depth", () => {
-    expect(unlisted("feather", "down", "vane", "hook")).toEqual([]);
+    expect(reported("feather", "down", "vane", "hook")).toEqual([]);
   });
 
-  it.each(["{}", '{"importers":{}}', "a: [", ""])("stops when the lockfile gives no packages (%s)", (lock) => {
+  const rootOnly = '{"importers":{".":{"dependencies":{"plume":{"version":"1.0.0"}}}}';
+  it.each([
+    "{}", '{"importers":{},"snapshots":{}}', `${rootOnly}}`, `${rootOnly},"snapshots":{}}`,
+    '{"importers":{"packages/made-up":{"dependencies":{"plume":{"version":"1.0.0"}}}},"snapshots":{"plume@1.0.0":{}}}',
+    '{"importers":{".":{"dependencies":{}}},"snapshots":{"plume@1.0.0":{}}}', "a: [", "",
+  ])("stops when the lockfile gives no packages (%s)", (lock) => {
     expect(() => inspect({ [file]: manifest("blotter"), "pnpm-lock.yaml": lock })).toThrow();
     expect(inspect({ [file]: manifest("plume"), "pnpm-lock.yaml": lock }).violations).toEqual([]);
   });
