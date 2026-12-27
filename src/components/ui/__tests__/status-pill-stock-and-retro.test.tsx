@@ -135,9 +135,9 @@ describe("a plain label", () => {
     ["src/app/design-fixtures/fixtures-core.tsx", "New"],
   ])("is not filled in %s", (file, label) => {
     const source = readFileSync(join(process.cwd(), file), "utf8");
-    const tag = source.match(new RegExp(`<Badge([^<>]*)>${label.replace(/[{}]/g, "\\$&")}</Badge>`));
-    expect(tag, `no <Badge> draws ${label}`).not.toBeNull();
-    expect(tag![1]).toContain('variant="secondary"');
+    const end = source.indexOf(`>${label}</Badge>`);
+    expect(end, `no <Badge> draws ${label}`).toBeGreaterThan(-1);
+    expect(source.slice(source.lastIndexOf("<Badge", end), end)).toContain('variant="secondary"');
   });
 });
 
