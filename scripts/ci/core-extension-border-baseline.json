@@ -5084,41 +5084,6 @@
     },
     {
       "rule": "vendor-short-name-in-core-export",
-      "key": "src/lib/repository-supplied-install.ts::export GitHubSuppliedInstallInput carries github",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5069 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "src/lib/repository-supplied-install.ts::export GitHubSuppliedInstallPin carries github",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5069 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "src/lib/repository-supplied-install.ts::export GitHubSuppliedInstallResult carries github",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5069 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "src/lib/repository-supplied-install.ts::export GitHubSuppliedPackagePreview carries github",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5069 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "src/lib/repository-supplied-install.ts::export GitHubTreeClient carries github",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5069 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "src/lib/repository-supplied-install.ts::export installGitHubSuppliedPackage carries github",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5069 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "src/lib/repository-supplied-install.ts::export previewGitHubSuppliedPackage carries github",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5069 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/setup-readiness-ports.ts::export readSyncedAnthropicSkillTargets carries anthropic",
       "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5117 removes it."
     },
