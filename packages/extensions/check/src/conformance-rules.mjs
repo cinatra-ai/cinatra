@@ -326,7 +326,7 @@ export const RULE_DAYS = Object.freeze({
 // ---------------------------------------------------------------------------
 
 /** The fields, in the order they are read and reported. */
-export const CONNECTOR_CONNECTION_FIELDS = Object.freeze(["mcpPrimitivePrefixes", "consumesConnectionFrom", "connectionConfigurationOnly", "connectionKeys"]);
+export const CONNECTOR_CONNECTION_FIELDS = Object.freeze(["mcpPrimitivePrefixes", "consumesConnectionFrom", "connectionConfigurationOnly", "connectionKeys", "outsideSystem"]);
 
 // The scoped shape the connector handler requires of a connector's own package
 // name (SCOPED_PACKAGE_NAME_RE in packages/extensions/src/connector-handler.ts).
@@ -382,6 +382,19 @@ export function connectorConnectionProblems(declaration, ownName) {
       problems.push(`cinatra.connectionKeys must be a list of non-empty strings, such as ["exampleMail"]; it is ${JSON.stringify(keys)}.`);
     } else if (new Set(keys).size !== keys.length) {
       problems.push(`cinatra.connectionKeys must name each key once; it is ${JSON.stringify(keys)}.`);
+    }
+  }
+  if (has("outsideSystem")) {
+    const outsideSystem = declaration.outsideSystem;
+    if (
+      !isPlainObject(outsideSystem) ||
+      !Object.hasOwn(outsideSystem, "name") ||
+      typeof outsideSystem.name !== "string" ||
+      outsideSystem.name.trim() === "" ||
+      (Object.hasOwn(outsideSystem, "ordinaryWord") && typeof outsideSystem.ordinaryWord !== "boolean") ||
+      Object.keys(outsideSystem).some((key) => key !== "name" && key !== "ordinaryWord")
+    ) {
+      problems.push(`cinatra.outsideSystem must be {"name": a non-empty string, "ordinaryWord": true or false}, the second optional, such as {"name":"examplecrm"}; it is ${JSON.stringify(outsideSystem)}.`);
     }
   }
   return problems;
