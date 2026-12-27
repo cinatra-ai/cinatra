@@ -23,7 +23,14 @@ test("only production imports satisfy the registration check", ({ onTestFinished
   copyFileSync(join(root, "knip.json"), join(dir, "knip.json"));
   const registry = "src/lib/lifecycle/lantern.ts";
   mkdirSync(join(dir, "src/lib/lifecycle"), { recursive: true });
-  writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "lantern", main: registry }));
+  writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "lantern", main: registry, workspaces: ["packages/*"] }));
+  // Modules that are no entry: one imported by a test only, one by nothing but a barrel
+  // that names it again, both of which Knip reports as unused files.
+  mkdirSync(join(dir, "packages/agents/src"), { recursive: true });
+  writeFileSync(join(dir, "packages/agents/package.json"), JSON.stringify({ name: "@example-org/agents" }));
+  writeFileSync(join(dir, "packages/agents/src/index.ts"), "export const lamp = 1;");
+  writeFileSync(join(dir, "packages/agents/src/ember.ts"), "export const registerEmber = () => {};\nfunction registerAsh() {}\nexport { registerAsh };");
+  writeFileSync(join(dir, "src/ember.test.ts"), 'import { registerEmber } from "../packages/agents/src/ember"; registerEmber();');
   writeFileSync(join(dir, registry), "export function registerWick() {}\nexport function registerFlame() {}");
   writeFileSync(join(dir, "src/lantern.test.ts"), 'import { registerWick } from "./lib/lifecycle/lantern"; registerWick();');
   writeFileSync(join(dir, "src/instrumentation.node.ts"), 'import { registerFlame } from "./lib/lifecycle/lantern"; registerFlame();');
@@ -31,9 +38,13 @@ test("only production imports satisfy the registration check", ({ onTestFinished
   const knip = join(root, "node_modules/knip");
   const { bin } = JSON.parse(readFileSync(join(knip, "package.json"), "utf8"));
   const findings = scan((args) => spawnSync(process.execPath,
-    [join(knip, bin.knip ?? bin), "--directory", dir, ...args], { encoding: "utf8" }));
+    [join(knip, bin.knip ?? bin), "--directory", dir, ...args], { encoding: "utf8" }), dir);
   expect(check(list(), findings, null, "--init").findings.filter(([kind]) => kind === "registrations"))
-    .toEqual([["registrations", registry, "registerWick"]]);
+    .toEqual([
+      ["registrations", "packages/agents/src/ember.ts", "registerAsh"],
+      ["registrations", "packages/agents/src/ember.ts", "registerEmber"],
+      ["registrations", registry, "registerWick"],
+    ]);
 });
 
 test("a base without a registrations reason still guards against growth", () => {
@@ -43,6 +54,14 @@ test("a base without a registrations reason still guards against growth", () => 
   expect(check(list(registration), new Set([JSON.stringify(registration)]), base).errors)
     .toEqual([expect.stringContaining("Baseline grew")]);
   expect(() => check({ ...base, findings: [registration] }, report(), null)).toThrow(/reason/);
+});
+
+test("a configuration change cannot add a registration after the first list", () => {
+  const registration = ["registrations", "src/lib/artifacts/lantern.ts", "registerWick"];
+  const findings = new Set([JSON.stringify(registration)]);
+  const base = compare(reconfigure);
+  expect(check(list(registration), findings, base).errors).toEqual([expect.stringContaining("Baseline grew")]);
+  expect(check(list(), findings, base, "--init").errors).toEqual([expect.stringContaining("Baseline grew")]);
 });
 
 test("fails closed when the production scan fails", () => {

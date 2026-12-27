@@ -9,9 +9,10 @@
 
 import { execFileSync, spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
-import { basename } from "node:path";
+import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual, stripVTControlCharacters } from "node:util";
+import ts from "typescript";
 import { parse as parseYaml } from "yaml";
 
 const path = "scripts/audit/unused-code-ratchet.baseline.json";
@@ -27,15 +28,33 @@ function runKnip(args) {
   return spawnSync("pnpm", ["exec", "knip", ...args], options);
 }
 
-export function scan(source = runKnip) {
+const inScope = (file) => /^(src\/lib\/(lifecycle|artifacts)|packages\/agents\/src)\//.test(file);
+const isTestFile = (file) => /(^|\/)__tests__\/|\.(test|spec)\./.test(file);
+
+// Knip reports a module that no product code reaches as an unused file, not as unused
+// exports. These are the names such a file declares and exports itself.
+function declaredExports(path) {
+  const source = ts.createSourceFile(path, readFileSync(path, "utf8"), ts.ScriptTarget.Latest);
+  return source.statements.flatMap((node) => {
+    if (ts.isExportDeclaration(node)) {
+      if (node.moduleSpecifier || node.isTypeOnly || !node.exportClause || !ts.isNamedExports(node.exportClause)) return [];
+      return node.exportClause.elements.filter((e) => !e.isTypeOnly).map((e) => e.name.text);
+    }
+    if (!node.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)) return [];
+    if (ts.isVariableStatement(node)) return node.declarationList.declarations.map((d) => d.name.getText(source));
+    return ts.isFunctionDeclaration(node) || ts.isClassDeclaration(node) ? [node.name?.text ?? ""] : [];
+  });
+}
+
+export function scan(source = runKnip, root = ".") {
   const json = ["--no-exit-code", "--reporter", "json"];
   const keys = new Set();
-  collect(source(json), keys, false);
-  collect(source(["--production", "--include-entry-exports", "--include", "exports,nsExports", ...json]), keys, true);
+  collect(source(json), keys, false, root);
+  collect(source(["--production", "--include-entry-exports", "--include", "files,exports,nsExports", ...json]), keys, true, root);
   return keys;
 }
 
-function collect({ status, signal, error, stdout, stderr }, keys, production) {
+function collect({ status, signal, error, stdout, stderr }, keys, production, root) {
   if (error) throw error;
   const diagnostic = stripVTControlCharacters(`${stderr}\n${stdout}`)
     .match(/Error loading [^\r\n]+/i)?.[0];
@@ -46,16 +65,23 @@ function collect({ status, signal, error, stdout, stderr }, keys, production) {
   if (!Array.isArray(report?.issues)) throw new Error("Missing Knip issues array");
   function addFile(file) {
     if (!nonempty(file)) throw new Error("Invalid unused file");
-    keys.add(JSON.stringify(["files", file, basename(file)]));
+    if (!production) {
+      keys.add(JSON.stringify(["files", file, basename(file)]));
+    } else if (inScope(file) && !isTestFile(file)) {
+      for (const name of declaredExports(join(root, file))) addRegistration(file, name);
+    }
   }
-  if (!production && Object.hasOwn(report, "files")) {
+  function addRegistration(file, name) {
+    if (/^register[A-Z]/.test(name)) keys.add(JSON.stringify(["registrations", file, name]));
+  }
+  if (Object.hasOwn(report, "files")) {
     if (!Array.isArray(report.files)) throw new Error("Invalid Knip files array");
     report.files.forEach(addFile);
   }
   for (const row of report.issues) {
     if (!nonempty(row?.file)) throw new Error("Missing Knip issue file");
-    if (production && !/^(src\/lib\/(lifecycle|artifacts)|packages\/agents\/src)\//.test(row.file)) continue;
-    for (const kind of production ? ["exports", "nsExports"] : kinds) {
+    if (production && !inScope(row.file)) continue;
+    for (const kind of production ? ["files", "exports", "nsExports"] : kinds) {
       if (!Object.hasOwn(row, kind)) continue;
       if (!Array.isArray(row[kind])) throw new Error(`Invalid ${kind} in ${row.file}`);
       for (const item of row[kind]) {
@@ -65,7 +91,7 @@ function collect({ status, signal, error, stdout, stderr }, keys, production) {
         }
         if (!nonempty(item?.name)) throw new Error(`Missing ${kind} name in ${row.file}`);
         if (production) {
-          if (/^register[A-Z]/.test(item.name)) keys.add(JSON.stringify(["registrations", row.file, item.name]));
+          addRegistration(row.file, item.name);
           continue;
         }
         const name = item.namespace ? `${item.namespace}.${item.name}` : item.name;
@@ -130,11 +156,13 @@ export function readBase(ref, git = runGit, read = readLocal) {
   if (!isDeepStrictEqual(JSON.parse(read("knip.json")), config)) changes.push("knip.json");
   if (!changes.length) return { ...doc, changes };
 
+  // Only the first list of registration points may be added by such a change.
+  const listedBefore = Boolean(doc.reasons?.registrations);
   const touched = new Set(git(["diff", "--name-only", "--no-renames", "-z", commit, "--"]).split("\0"));
   const manifests = new Map();
   function canAdd(key) {
     const [kind, file, name] = JSON.parse(key);
-    if (touched.has(file)) return false;
+    if (touched.has(file) || (kind === "registrations" && listedBefore)) return false;
     if (!["dependencies", "devDependencies", "optionalPeerDependencies"].includes(kind)) return true;
     if (!manifests.has(file)) manifests.set(file, exists(file) ? JSON.parse(show(file)) : {});
     const manifest = manifests.get(file);
