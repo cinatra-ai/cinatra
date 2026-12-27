@@ -124,7 +124,7 @@ function forbiddenLoads(rel, code) {
 describe("the extension check package stands alone", () => {
   it("keeps the submission entry unreachable from index.mjs and restricts external loads", () => {
     const modules = readdirSync(PACKAGE_DIR, { recursive: true })
-      .map(String)
+      .map((rel) => String(rel).replaceAll("\\", "/"))
       .filter((rel) => /\.[cm]?[jt]s$/.test(rel) && !rel.split("/").includes("node_modules"));
     expect(modules.length).toBeGreaterThanOrEqual(5);
     for (const rel of modules) {

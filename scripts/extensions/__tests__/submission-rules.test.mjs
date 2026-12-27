@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { ScannerError } from "../../../packages/extensions/check/src/index.mjs";
 
 // Loaded inside the tests: where the check is not there, the file still loads
@@ -13,8 +13,6 @@ it("is an entry of the check package", () => {
 });
 
 const token = (mark = "") => ["g", "h", "p", "_", (mark + "a8Zq1R".repeat(6)).slice(0, 36)].join("");
-const edge = (word) => ["-".repeat(5), word, " PRIVATE ", "KEY", "-".repeat(5)].join("");
-const key = (body) => [edge("BEGIN"), body, edge("END")].join("\n");
 const file = (path, data) => ({ path, bytes: Buffer.from(data) });
 const scan = async (path, data) => (await checkSubmissionFiles([file(path, data)])).findings;
 const secret = (file, line) => expect.objectContaining({ rule: "secrets.key-in-package", file, line, severity: "error" });
@@ -37,58 +35,63 @@ it("leaves an unstructured long string alone", async () => {
   expect(await scan("data", "u8nK5pXz9rBv7Lw3".repeat(20))).toEqual([]);
 });
 
-it.each(["key.pem", "tests/key.pem"])("reports a private key in %s even with repeated characters", async (path) => {
-  expect(await scan(path, "\n" + key(["M", "I", "A".repeat(126)].join("")))).toEqual([secret(path, 2)]);
-});
+// A private key block is a key or no key by its encoded body alone. The made-up
+// bodies are base64 of counted bytes.
+const encoded = (bytes) => Buffer.from(Array.from({ length: bytes }, (_, i) => (i * 37 + 11) % 256)).toString("base64");
+const body = encoded(96);
+const shortest = encoded(48);
+const tooShort = encoded(45);
+const wrap = (text, width = 64) => text.match(new RegExp(`.{1,${width}}`, "g")).join("\n");
+const plain = ["PRIVATE", "KEY"].join(" ");
+const pgp = `PGP ${plain} BLOCK`;
+const block = (type, between) => {
+  const line = (word) => `${"-".repeat(5)}${word} ${type}${"-".repeat(5)}`;
+  return [line("BEGIN"), between, line("END")].join("\n");
+};
+const armored = (header) => block(pgp, `${header}\n\n${wrap(body)}\n=Ab7q`);
 
-// The shortest bodies of real keys: 64 characters, with other beginnings.
-const short = (start) => [start, "Ab7q".repeat(16)].join("").slice(0, 64);
+const keys = [
+  ["a PKCS#8 key", block(plain, wrap(body))],
+  ["an encrypted PKCS#8 key", block(`ENCRYPTED ${plain}`, wrap(body))],
+  ["an RSA key", block(`RSA ${plain}`, wrap(body))],
+  ["an EC key", block(`EC ${plain}`, wrap(body))],
+  ["a DSA key", block(`DSA ${plain}`, wrap(body))],
+  ["an OpenSSH key", block(`OPENSSH ${plain}`, wrap(body, 70))],
+  ["a PGP key without header lines", block(pgp, `\n${wrap(body)}\n=Ab7q`)],
+  ["a PGP key with a version line", armored("Version: made-up 1")],
+  ["a PGP key with an address in angle brackets in its comment", armored("Comment: made-up key <key@example.invalid>")],
+  ["a key with encryption header lines", block(`RSA ${plain}`, `Proc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0A1B\n\n${wrap(body)}`)],
+  ["the shortest key body", block(plain, shortest)],
+  ["a body wrapped over lines of 32", block(plain, wrap(shortest, 32))],
+  ["an indented block", block(plain, wrap(body)).replace(/^/gm, "    ")],
+  ["a block with CRLF line breaks", block(plain, wrap(body)).replaceAll("\n", "\r\n")],
+  ["a block with escaped line breaks", JSON.stringify(block(plain, wrap(body)))],
+];
+const noKeys = [
+  ["a shortened example body", block(plain, tooShort)],
+  ["words between the two lines", block(plain, "paste your key here")],
+  ["many lines of words", block(plain, Array(8).fill("paste your key here").join("\n"))],
+  ["dots in the body", block(plain, `${wrap(body)}\n...`)],
+  ["a placeholder in angle brackets", block(plain, "<your key>")],
+  ["header lines and no body", block(pgp, "Version: made-up 1")],
+  ["the two lines as constants", `const a = "${block(plain, '", b = "').replaceAll("\n", "")}";`],
+  ["the two lines in a sentence", `It starts with ${block(plain, " and ends with ").replaceAll("\n", "")}`],
+];
 
-it.each(["M:C4", "M:Hc"])("reports a short private key that begins with %s", async (mark) => {
-  const body = short(mark.replace(":", ""));
-  for (const path of ["README.md", "tests/key.pem", "key.pem"]) {
-    expect(await scan(path, key(body))).toEqual([secret(path, 1)]);
-  }
-});
-
-it("reports a private key after header lines and one written with escaped line breaks", async () => {
-  const headers = ["Proc-Type: 4,ENCRYPTED", "DEK-Info: AES-128-CBC,0A1B", "", short("abcd")].join("\n");
-  expect(await scan("key.pem", key(headers))).toEqual([secret("key.pem", 1)]);
-  expect(await scan("a.js", JSON.stringify(key(short("MC4C"))))).toEqual([secret("a.js", 1)]);
-});
-
-it("skips a shortened private key in a README and reports it elsewhere", async () => {
-  const data = key(short("MIIE") + "...");
-  expect(await scan("README.md", data)).toEqual([]);
-  expect(await scan("docs/setup.md", data)).toEqual([secret("docs/setup.md", 1)]);
-});
-
-it("reports a key whose body is wrapped over short lines", async () => {
-  const body = short("MC4C");
-  const data = key([body.slice(0, 32), body.slice(32)].join("\n"));
-  for (const path of ["README.md", "tests/key.pem", "key.pem"]) {
+describe.each(["README.md", "tests/key.pem", "docs/setup.md"])("a private key block in %s", (path) => {
+  it.each(keys)("reports %s", async (_name, data) => {
     expect(await scan(path, data)).toEqual([secret(path, 1)]);
-  }
-  expect(await scan("a.js", JSON.stringify(data))).toEqual([secret("a.js", 1)]);
+  });
+
+  it.each(noKeys)("reports nothing for %s", async (_name, data) => {
+    expect(await scan(path, data)).toEqual([]);
+  });
 });
 
-it.each([
-  ["two constants", `const a = "${edge("BEGIN")}", b = "${edge("END")}";`],
-  ["a sentence", `A key starts with ${edge("BEGIN")} and ends with ${edge("END")}`],
-  ["a form hint", key("...")],
-])("reports nothing where no key body stands between the two lines: %s", async (_name, data) => {
-  expect(await scan("src/main.ts", data)).toEqual([]);
-});
-
-const cutOff = (mark) => ["M", "I", "Ab7".repeat(14), mark, "Ab7".repeat(14)].join("");
-
-it.each([
-  ["a body shorter than any key", "MIshort" + "Ab7".repeat(5)],
-  ["dots in its body", cutOff("...")],
-  ["a placeholder in its body", cutOff("<value>")],
-])("exempts a private key example with %s in a README only", async (_name, body) => {
-  expect(await scan("README.md", key(body))).toEqual([]);
-  expect(await scan("docs/setup.md", key(body))).toEqual([secret("docs/setup.md", 1)]);
+it.each(["account.json", "tests/account.json"])("judges the key block of a service account file in %s the same way", async (path) => {
+  const account = (between) => JSON.stringify({ private_key_id: "made-up", private_key: block(plain, between) });
+  expect(await scan(path, account(wrap(body)))).toEqual([secret(path, 1), secret(path, 1)]);
+  expect(await scan(path, account("paste your key here"))).toEqual([]);
 });
 
 it.each(["README.md", "docs/readme", "__tests__/data", "tests/a", "x/test/b", "a.test.ts", "b.spec.js"])(
