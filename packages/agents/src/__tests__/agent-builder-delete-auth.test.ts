@@ -214,4 +214,39 @@ describe("handleAgentBuilderDelete registry.uninstall gate", () => {
     expect(result).toMatchObject({ templateId: "tpl-1", deleted: true });
     expect(vi.mocked(deleteAgentTemplate)).toHaveBeenCalledWith("tpl-1");
   });
+
+  // red-first-pin: handleAgentBuilderDelete registry.uninstall gate checks uninstall permission for a creator with role member and no primary owner
+  // red-first-pin: handleAgentBuilderDelete registry.uninstall gate checks uninstall permission for a creator with role org_admin and no primary owner
+  // red-first-pin: handleAgentBuilderDelete registry.uninstall gate checks uninstall permission for a creator with role org_owner and no primary owner
+  it.each(["member", "org_admin", "org_owner"] as const)(
+    "checks uninstall permission for a creator with role %s and no primary owner",
+    async (orgRole) => {
+      const { readAgentTemplateById, deleteAgentTemplate } = await import("../store");
+      vi.mocked(readAgentTemplateById).mockResolvedValue({
+        orgId: "org-1", id: "tpl-1", creatorId: "u1",
+      } as never);
+      vi.mocked(deleteAgentTemplate).mockResolvedValue(true as never);
+      const { actorContextFromMcpRequest } = await import("../auth-policy");
+      vi.mocked(actorContextFromMcpRequest).mockResolvedValue({
+        principalType: "HumanUser", principalId: "u1", organizationId: "org-1", orgRole,
+        platformRole: "member", authSource: "mcp",
+      } as never);
+      const { can } = await import("@/lib/authz");
+      const actual = await import("@/lib/authz/enforce");
+      vi.mocked(can).mockImplementation(actual.can);
+      const result = await handlers["agent_delete"]({
+        primitiveName: "agent_delete",
+        input: { templateId: "tpl-1" },
+        actor: { userId: "u1", source: "ui" } as unknown as PrimitiveActorContext,
+        mode: "deterministic",
+      });
+      if (orgRole === "member") {
+        expect(result).toEqual({ error: "Access denied." });
+        expect(deleteAgentTemplate).not.toHaveBeenCalled();
+      } else {
+        expect(result).toMatchObject({ templateId: "tpl-1", deleted: true });
+        expect(deleteAgentTemplate).toHaveBeenCalledWith("tpl-1");
+      }
+    },
+  );
 });

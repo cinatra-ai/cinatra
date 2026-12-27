@@ -114,6 +114,7 @@ const COARSE_CODE_CATEGORY: Record<string, MarketplaceFailureCategory> = {
   install_not_entitled: "denied-entitlement",
   install_closure_unresolved: "unavailable-version",
   install_signing_unavailable: "unrecoverable",
+  install_price_unreadable: "retryable",
   // --- extension_install_grant_refresh -------------------------------------
   install_refresh_op_expired: "retryable",
   install_refresh_rate_limited: "retryable",

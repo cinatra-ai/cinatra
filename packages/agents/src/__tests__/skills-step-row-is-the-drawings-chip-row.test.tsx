@@ -119,7 +119,7 @@ function mount(host: (typeof HOSTS)[number], candidates = CANDIDATES) {
     >
       <RunRecommendationChipRow
         runId="run-3062-chiprow"
-        agentPackageName="@cinatra-ai/blog-draft-writer-agent"
+        agentPackageName="@example/draft-writer-agent"
         decision={HELD}
         holdRef="hold-ref-3062"
         initialRecommendations={candidates}

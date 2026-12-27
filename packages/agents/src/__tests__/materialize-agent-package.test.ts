@@ -10,7 +10,7 @@
 // Filesystem operations target tmp_path; nothing escapes the test sandbox.
 
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync, existsSync, readFileSync, statSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync, existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import * as os from "node:os";
@@ -81,6 +81,25 @@ describe("materializeAgentPackageToDisk", () => {
     // OAS content matches.
     const written = readFileSync(path.join(result.targetDir, "cinatra", "oas.json"), "utf-8");
     expect(written).toBe(SAMPLE_OAS);
+  });
+
+  it("copies the license file that the entry names, and LICENSE.txt (cinatra#6986)", async () => {
+    writeFileSync(
+      path.join(tempDir, "package.json"),
+      JSON.stringify({ name: "@cinatra/test-agent", version: "1.0.0", license: "SEE LICENSE IN EULA.txt" }),
+    );
+    writeFileSync(path.join(tempDir, "EULA.txt"), "Terms\n");
+    writeFileSync(path.join(tempDir, "LICENSE.txt"), "More terms\n");
+    writeFileSync(path.join(tempDir, "other.txt"), "Not a license\n");
+    const result = await materializeAgentPackageToDisk({
+      extractedTempDir: tempDir,
+      packageName: "@cinatra/test-agent",
+      agentInstallDir: agentsRoot,
+    });
+    if (!result.materialized) throw new Error("not materialized");
+    const names = readdirSync(result.targetDir);
+    expect(names).toEqual(expect.arrayContaining(["EULA.txt", "LICENSE.txt"]));
+    expect(names).not.toContain("other.txt");
   });
 
   it("copies LICENSE + LICENSE.md + COPYING + NOTICE + .spdx legal-metadata files on fresh install", async () => {
