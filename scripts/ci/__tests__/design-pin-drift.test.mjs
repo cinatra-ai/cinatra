@@ -1406,9 +1406,12 @@ async function cli({ argv = [], env = {}, readPredecessors, fetchManifest, gitOu
 
 describe("temporary publication predecessors", () => {
   const retro = (file) => adoptedBodyFor(`retro/${file}`);
-  const previous = JSON.parse(readFileSync(path.join(REPO_ROOT, PREDECESSORS_PATH), "utf8"));
+  // Read inside a test, never while the file loads: a tree without the
+  // predecessor file and the retro copies must still collect these tests.
+  const readPrevious = () => JSON.parse(readFileSync(path.join(REPO_ROOT, PREDECESSORS_PATH), "utf8"));
 
   it("records exactly the five pins and both hashes of their retro bytes", () => {
+    const previous = readPrevious();
     expect([...ALL_IDS].sort()).toEqual([
       "app", "app-components", "app-connectors", "app-extensions", "app-notifications",
     ]);
@@ -1423,6 +1426,7 @@ describe("temporary publication predecessors", () => {
   });
 
   it("matches the same id and names only predecessor matches in the notice", async () => {
+    const previous = readPrevious();
     const fetchManifest = fixtureFetcher((file) => ({
       body: file === "app.json" ? retro(file) : adoptedBodyFor(file),
     }));
@@ -1436,11 +1440,14 @@ describe("temporary publication predecessors", () => {
   });
 
   it.each([
-    ["another id", retro("app-components.json"), previous.app],
-    ["only contentHash", Buffer.concat([retro("app.json"), Buffer.from("\n")]), previous.app],
-    ["only byte hash", retro("app.json"), { ...previous.app, specContentHash: previous["app-components"].specContentHash }],
-    ["a third body", readFileSync(path.join(SUPERSEDED, "app.json")), previous.app],
-  ])("rejects %s", async (_, body, entry) => {
+    ["another id", () => retro("app-components.json"), (previous) => previous.app],
+    ["only contentHash", () => Buffer.concat([retro("app.json"), Buffer.from("\n")]), (previous) => previous.app],
+    ["only byte hash", () => retro("app.json"), (previous) => ({ ...previous.app, specContentHash: previous["app-components"].specContentHash })],
+    ["a third body", () => readFileSync(path.join(SUPERSEDED, "app.json")), (previous) => previous.app],
+  ])("rejects %s", async (_, bodyOf, entryOf) => {
+    const previous = readPrevious();
+    const body = bodyOf();
+    const entry = entryOf(previous);
     const results = await runCheck({
       pins,
       predecessors: { ...previous, app: entry },
@@ -1459,11 +1466,13 @@ describe("temporary publication predecessors", () => {
   });
 
   it.each([
-    { unknown: previous.app },
-    { app: { ...previous.app, extra: true } },
-    { app: { ...previous.app, manifestSha256: "bad" } },
-    { app: { ...previous.app, specContentHash: previous.app.manifestSha256 } },
-  ])("exits 2 for malformed predecessor data %j", async (invalid) => {
+    ["an unknown id", (previous) => ({ unknown: previous.app })],
+    ["an extra key", (previous) => ({ app: { ...previous.app, extra: true } })],
+    ["a malformed byte hash", (previous) => ({ app: { ...previous.app, manifestSha256: "bad" } })],
+    ["a content hash without its prefix", (previous) => ({ app: { ...previous.app, specContentHash: previous.app.manifestSha256 } })],
+  ])("exits 2 for malformed predecessor data: %s", async (_, invalidOf) => {
+    const previous = readPrevious();
+    const invalid = invalidOf(previous);
     const run = await cli({ readPredecessors: () => JSON.stringify({ ...previous, ...invalid }) });
     expect(run.exitCode).toBe(2);
     expect(run.err).toContain(PREDECESSORS_PATH);
