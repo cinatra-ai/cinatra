@@ -6,7 +6,7 @@ import type { ActorContext } from "@/lib/authz/actor-context";
 
 const ports = vi.hoisted(() => ({
   catalog: vi.fn(), policy: vi.fn(), card: vi.fn(), redirect: vi.fn(), actor: vi.fn(),
-  render: vi.fn(), installId: vi.fn(),
+  render: vi.fn(), activeInstall: vi.fn(),
 }));
 vi.mock("@/lib/auth-session", () => ({ getActorContext: ports.actor }));
 vi.mock("@/lib/connectors-registry.server", () => ({
@@ -18,8 +18,9 @@ vi.mock("@/lib/connector-policy", () => ({ enforceConnectorPolicy: ports.policy 
 vi.mock("@/lib/extension-install-resolution", () => ({
   resolveRuntimeConnectorCardRecord: ports.card,
   resolveRuntimeConnectorUiRecord: async () => null,
-  resolveActiveInstallForActor: async () => null,
-  resolveActiveInstallIdForActor: ports.installId,
+  resolveActiveInstallForActor: ports.activeInstall,
+  resolveActiveInstallIdForActor: async (packageName: string, actor: unknown) =>
+    (await ports.activeInstall(packageName, actor))?.id ?? null,
 }));
 vi.mock("@/lib/connector-setup-redirect", () => ({ resolveConnectorSetupRedirect: ports.redirect }));
 vi.mock("@/lib/connector-readiness.server", () => ({}));
@@ -77,7 +78,7 @@ beforeEach(() => {
   ports.card.mockResolvedValue(null);
   ports.redirect.mockResolvedValue({ kind: "not-found" });
   ports.render.mockReturnValue({ kind: "invalid-schema-config" });
-  ports.installId.mockResolvedValue(null);
+  ports.activeInstall.mockResolvedValue(null);
 });
 
 describe("connector metadata and page share an authorized identity", () => {
@@ -146,20 +147,26 @@ describe("connector metadata and page share an authorized identity", () => {
 describe("a connector draws its own setup page", () => {
   it("adds only the crumbs and Sharing around the page of a connector with an active install", async () => {
     // red-first-expect: the application draws nothing inside a connector's setup page
+    // One identity throughout: the slug, the package id and the active install
+    // belong to the same connector, and no other package has an install.
+    const slug = "wordpress-assistant-connector";
+    const installed = { ...catalog, slug, packageId: `@${catalog.vendor}/${slug}`, displayName: "WordPress Assistant" };
     const SetupPage = () => null;
-    ports.catalog.mockReturnValue({
-      ...catalog,
-      slug: "wordpress-assistant-connector",
-      loadSetupPage: async () => ({ default: SetupPage }),
-    });
+    ports.catalog.mockImplementation((asked: string) =>
+      asked === slug ? { ...installed, loadSetupPage: async () => ({ default: SetupPage }) } : undefined,
+    );
+    ports.activeInstall.mockImplementation(async (packageName: string) =>
+      packageName === installed.packageId ? { id: "install-1", version: "1.0.0", isDefault: true } : null,
+    );
     ports.render.mockReturnValue({ kind: "bundled-react" });
-    ports.installId.mockResolvedValue("install-1");
-    const page = await Page({ params: Promise.resolve(paramsFor(catalog, { slug: "wordpress-assistant-connector" })) });
+    const page = await Page({ params: Promise.resolve(paramsFor(installed)) });
     expect(isValidElement<{ children: ReactNode }>(page)).toBe(true);
     const children = [(page as { props: { children: ReactNode } }).props.children].flat();
     expect(
       children.map((child) => (isValidElement(child) ? child.type : child)),
       "the application draws nothing inside a connector's setup page",
     ).toEqual([CrumbContributions, SetupPage, ConnectionSharingSection]);
+    const setupPage = children.find((child) => isValidElement(child) && child.type === SetupPage);
+    expect(setupPage).toMatchObject({ props: { packageId: installed.packageId, slug } });
   });
 });
