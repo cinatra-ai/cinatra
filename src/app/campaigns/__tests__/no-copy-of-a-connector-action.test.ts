@@ -97,4 +97,8 @@ it("leaves a connector's own source to the connector's own test", () => {
   );
   // This one goes when the pinned connector holds its own guard test (cinatra#7621).
   expect(readers).toEqual(["github-actions-extension-gate.test.ts"]);
+  // The image workflow runs exactly the guard tests that are still here.
+  const workflow = readFileSync(".github/workflows/build-image.yml", "utf8");
+  const named = [...workflow.matchAll(/src\/app\/campaigns\/__tests__\/([\w-]+-extension-gate\.test\.ts)/g)];
+  expect(named.map((match) => match[1])).toEqual(readers);
 });
