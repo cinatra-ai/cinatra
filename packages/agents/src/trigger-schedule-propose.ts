@@ -137,7 +137,9 @@ async function mintProposal(
   // re-reads the user's intent rather than drawing a card that cannot be
   // pressed.
   if (input.schedule.kind === "scheduled") {
-    const ms = naiveDatetimeToUtcMs(input.schedule.runAt, input.schedule.timezone);
+    const { runAt, timezone } = input.schedule;
+    if (runAt.endsWith("Z")) return { ok: false, reason: "past_time" };
+    const ms = naiveDatetimeToUtcMs(runAt, timezone);
     if (Number.isNaN(ms) || ms <= Date.now()) return { ok: false, reason: "past_time" };
   }
 
@@ -329,12 +331,13 @@ export async function reproposeExpiredSchedule(
 }
 
 /**
- * Interpret a timezone-naive "YYYY-MM-DDTHH:MM" wall clock in an IANA zone.
+ * The instant of a one-off time. A text that ends in Z names it; any other is
+ * the wall clock "YYYY-MM-DDTHH:MM" in the given IANA zone.
  *
- * The same derivation `trigger-service.ts` uses, and it has to be: a proposal
- * validated here and armed there must agree on what "09:00 in Europe/Berlin"
- * is. `new Date(naive)` would read the string in the SERVER's zone (UTC), which
- * is the bug this exists to avoid.
+ * `trigger-service.ts` uses this function too: a proposal validated here and
+ * armed there must agree on what "09:00 in Europe/Berlin" is. `new Date(naive)`
+ * would read the string in the SERVER's zone (UTC), which is the bug this
+ * exists to avoid.
  *
  * KNOWN LIMIT, INHERITED DELIBERATELY (codex round-2 finding). The offset is
  * inferred at a single reference instant and not round-tripped, so the two DST
@@ -345,11 +348,12 @@ export async function reproposeExpiredSchedule(
  * making the conversational path stricter would be worse, not better: the
  * proposal and the form would then disagree about what a confirmed schedule
  * means, which is the one thing §VI's "confirm what you see" cannot survive.
- * Closing it is a change to BOTH, on its own issue.
+ * Closing it is its own issue.
  */
 export function naiveDatetimeToUtcMs(naive: string, timezone: string): number {
   const padded = naive.length === 16 ? `${naive}:00` : naive;
-  const asUtcMs = new Date(`${padded}Z`).getTime();
+  const namesInstant = naive.endsWith("Z");
+  const asUtcMs = new Date(namesInstant ? naive : `${padded}Z`).getTime();
   if (Number.isNaN(asUtcMs)) return NaN;
   let parts: Intl.DateTimeFormatPart[];
   try {
@@ -368,6 +372,7 @@ export function naiveDatetimeToUtcMs(naive: string, timezone: string): number {
     // translation refuse rather than silently scheduling in UTC.
     return NaN;
   }
+  if (namesInstant) return asUtcMs;
   const get = (type: string) => parts.find((p) => p.type === type)?.value ?? "";
   const rawHour = get("hour");
   const tzHour = rawHour === "24" ? "00" : rawHour;
