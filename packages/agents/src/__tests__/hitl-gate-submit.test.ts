@@ -277,6 +277,7 @@ describe("liftRendererApprovalNote", () => {
     expect(liftRendererApprovalNote(OTHER_KIND_SUFFIX)).toBeNull();
   });
 
+  // red-first-expect: Cannot read properties of undefined (reading 'instructions')
   it.each(["scrape-schema-review", "final-list-review"])(
     "a renderer id ending in :%s lifts no approval note",
     (suffix) => {

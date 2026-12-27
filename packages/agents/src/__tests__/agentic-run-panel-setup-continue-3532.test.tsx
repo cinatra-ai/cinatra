@@ -1050,10 +1050,13 @@ describe("AgenticRunPanel — every send of a held gate sends nothing (cinatra#3
 
   for (const [what, xRenderer, flagged] of [
     ["an `:output` gate", OUTPUT_TICKING_RENDERER_ID, false],
-    ["a gate flagged mid-run", "@example-org/ticking-agent:review", true],
+    [
+      "a gate flagged mid-run whose renderer the stepper lifts",
+      "@cinatra-test/pack-agent-ticking:scrape-schema-review",
+      true,
+    ],
     ["a gate whose renderer name ends in the former list step's", "@cinatra-test/pack-agent-former:list-picker", true],
   ] as const) {
-    // red-first-pin: lifts no approval note on a gate flagged mid-run: the run panel lifts none
     it(`lifts no approval note on ${what}: the run panel lifts none`, async () => {
       if (flagged) {
         fieldRendererRegistry.register({

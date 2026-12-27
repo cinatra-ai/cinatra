@@ -3247,7 +3247,11 @@ const POINTS: Record<string, () => Promise<void>> = {
     expect(await railRows(`${SCOPE}/unknown-${SLUG}-agent`), "no mounted flow, no row").toEqual([]);
   },
 
-  // The made-up gate has no special id ending. The point reads
+  // The class of a gate without a special id ending. Core classes some ids by
+  // their ending (packages/agents/src/hitl-gate-submit.ts:
+  // `:setup-form`, `:scrape-schema-review`, `:final-list-review`,
+  // `:context-selector`; orchestrator-mid-run-hitl.ts: `:output`, `-output`
+  // and some of those). The made-up gate's id has none of them. The point reads
   // the classifiers the panels call: the grouped setup form (`isGroupedSetupRenderer`)
   // and the orchestrator stepper's mid-run class (`classifyMidRunHitl`,
   // orchestrator-stepper-panel.tsx). They give the made-up id the generic
