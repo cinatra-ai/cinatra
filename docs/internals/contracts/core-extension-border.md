@@ -925,6 +925,17 @@ Not read in this stage (next stages, tracked in the issue): a re-export
 and an array re-exported under a name that does not end with `PrimitiveMetadata`. A reader that hides the import on
 purpose behind one of these forms is not blocked by this stage.
 
+### `unused-step-kind`
+
+Every static key in the step-screen tables read by `pack-step-kind-in-core` must match
+a `cinatra.fieldRenderers[].kind` string in a package manifest pinned by either the required
+or development lock. The gate reads both sets of manifests from `extensions/` and fails closed
+if a pinned manifest is unreadable. Direct registrations, bare aliases, flow references and
+runtime installations do not count. The ledger tracks each occurrence by file and kind.
+It has three entries (cinatra#5849): `wayflow-setup-form`, which agents installed at runtime
+declare to identify setup forms, and `final-list-review` and `scrape-schema-review`, which no
+pinned agent declares any more and a later change removes.
+
 ### `single-family-step-kind-in-core` (cinatra#5364, stage 1)
 
 `pack-step-kind-in-core` finds a step-screen kind whose name carries a pack's words. Some kinds
@@ -955,7 +966,7 @@ entries, each naming the issue that removes it. A locked package without a reada
 fails the gate closed.
 
 Stated limits: a kind that no pinned extension uses is not read by this rule (an older pack
-version installed at run time may still use it); the word rule still reads its name. A family is
+version installed at run time may still use it); `unused-step-kind` covers it. A family is
 seen only through what the manifests name, so two packages of one family that never name each
 other count as unrelated.
 
@@ -1120,6 +1131,87 @@ Next stage.
   and are not read yet.
 - The three campaign type ids that only prompt text names (`@cinatra-ai/campaigns:recipients`,
   `:email-draft-bundle`, `:email-followup-bundle`): they have no exact reading on the extensions' side.
+
+### `single-family-field-name-in-core` (stage 1)
+
+The gate collects field names from the components of a pinned flow (the flow itself, its
+`$referenced_components`, subflows and inline nodes), by position and never by a key name
+found somewhere:
+
+| Position | Read |
+|---|---|
+| Title of an entry of `inputs` or `outputs` | yes |
+| `properties.<field>` and `items` of such an entry, of its `json_schema` and of its `schema` | yes |
+| The same in `metadata.cinatra.inputMessageSchema` | yes |
+| `properties.<field>` and `items` at any depth below these | yes |
+| Any other schema keyword (`additionalProperties`, `allOf`, `$defs`, and so on) | no |
+| A map called `properties` anywhere else in the file | no |
+
+Components are found by the compiler's walk (`forEachNestedObject`): the gate
+reads the key list `NESTING_KEYS` from `packages/agents/src/artifact-binding.ts`
+and enters each listed key, through lists of any nesting, and each entry of
+`$referenced_components`. A key added to that list is read without a gate change.
+A step's payload is not entered.
+
+It skips names containing `{{` and keeps names declared by exactly one
+family under the step-kind rule's dependency test.
+
+One TypeScript program over the project as `tsconfig.json` defines it checks seven files. Under `packages/agents/src/` these are
+`hitl-gate-submit.ts`, `review-task-actions.ts`, `run-resume-under-claim.ts`,
+`wayflow-user-response-envelope.ts` and `mcp/resume-message.ts`. Under `src/app/api/`
+they are `agents/passthrough/route.ts` and `lifecycle-views/decide/route.ts`.
+A malformed flow, an agent without a flow, a missing checked file or an unresolved
+import in a checked file fails the check.
+
+The gate reads dotted and optional property access except an access that the compiler
+classifies as a write only, and the operand of `delete`. It also reads identifier keys in top-level object bindings
+of variables (also `for of` variables) and parameters, including renamed bindings and
+excluding rest elements.
+It asks TypeScript for the symbol at the property name or, for bindings, the property
+on the non-nullable type of the pattern. The symbol needs at least one declaration.
+Only members of type literals inside the receiver, the binding initializer or the list
+of a `for of` are excluded. Reads from `any`, `unknown` or an index signature alone fail.
+
+Here `ink` belongs to one family, `x` is `any`, `raw` is `unknown` and `bag` has only a
+string index signature. `Note` declares `ink: number`, `note` is a `Note` and `maybe` is
+a nullable `Note`.
+
+| Form | Refused example | Accepted example |
+|---|---|---|
+| Property access | `bag.ink` | `note.ink` |
+| Optional access | `x?.ink` | `maybe?.ink` |
+| Compound assignment | `x.ink += 1` | `note.ink += 1` |
+| Increment | `++x.ink` | `note.ink--` |
+| Plain write | None | `bag.ink = 1` |
+| Delete | None | `delete x.ink` |
+| Inline receiver type | `(raw as { ink: number }).ink` | `(raw as Note).ink` |
+| Variable binding | `const { ink } = x` | `const { ink } = note` |
+| Parameter binding | `function f({ ink: n }: any) {}` | `function g({ ink: n }: Note) {}` |
+| Initializer type | `const { ink } = raw as { ink: number }` | `const { ink } = raw as Note` |
+| `for of` binding | `for (const { ink } of rows) {}` | `for (const { ink } of notes) {}` |
+| `for of` list type | `for (const { ink } of raw as { ink: number }[]) {}` | `for (const { ink } of raw as Note[]) {}` |
+| Parenthesized write | None | `(bag.ink) = 1` |
+| Parenthesized delete | None | `delete (bag.ink)` |
+| Inline method type | `(raw as { ink(): number }).ink()` | `(raw as Writer).ink()` |
+| `for of` target | None | `for (bag.ink of rows) {}` |
+| `for in` target | None | `for (bag.ink in x) {}` |
+| Array pattern target | None | `[bag.ink] = rows` |
+| Object pattern target | None | `({ key: bag.ink } = x)` |
+| Pattern target with default | None | `[bag.ink = 1] = rows` |
+| Type wrapped write | `(bag.ink as any) = 1` | None |
+| Non-null write | `bag.ink! = 1` | None |
+| Rest target | `[...bag.ink] = rows` | None |
+
+Stated limits.
+
+- The gate skips strings, computed keys, element access, and the names inside assignment and
+  nested patterns.
+- A write behind a type wrapper or `!`, and a rest target of a pattern, are judged like a read.
+- It refuses even valid properties without declarations, such as those created by mapped types.
+- An inline type written elsewhere passes (`const a = raw as { name: string }; a.name`).
+- A name declared by two unrelated families passes.
+- Next stage: every other schema keyword, and the field of an input message that the
+  compiler derives from an output's id when it has no title.
 
 ### `pack-named-core-tool-table` (cinatra#5354)
 
@@ -1798,6 +1890,22 @@ What the compiler does not resolve is not read. The next stage covers an address
 `require()` and every other form of the module loader, `declare module`, `import.meta.resolve`,
 `new URL`, computed addresses, triple-slash references, JSDoc imports, imports past the first step, and raw SQL table names.
 
+### `vendor-name-in-module-constant`
+
+In the same product code roots, the gate reads each top-level `const` with an identifier
+name, exported or not. It skips `declare const`, `using`, `await using`, destructuring, arrows
+and function expressions. It reads the name, and the value when it is a plain string or a
+template without substitutions after removing wrappers. It skips values with whitespace, web
+links (`https://…`, `wss://…`, `//…`) and strings inside objects or arrays. A bare host name
+such as `api.quill.example` counts.
+
+The name and the value each give at most one finding, with the whole word and ledger rules
+above. Both point to the name's line. This rule looks at no other rule: a place that another
+rule also records stands in both lists, and goes from both when it is removed.
+
+Later stages cover web links, migrations, call arguments, table names in raw SQL,
+local functions and schema values.
+
 ### Vendor names in stack files (cinatra#7328, stages 1 and 3–5)
 
 An extension brings its own service declaration. Stage 1 keeps `vendor-name-in-stack-file`
@@ -1911,9 +2019,8 @@ string value in a JSON file is not read.
 
 A text scan reads what is written, so the border rules find a crossing through the
 thing that names a pack: a physical table prefix, a declared type id, a package name,
-a tool name. A duplicated declaration that keeps no such anchor — a bare value
-restated as a host constant — is indistinguishable from any other constant and is not
-caught; review carries that case. A name assembled at run time rather than written —
+a tool name or a vendor name. Review still has to catch a copied constant whose name
+and value carry no such clue. A name assembled at run time rather than written —
 `"ext_" + "cinatra_ai_" + suffix`, or a package name built by concatenation — is not a
 written name and is not caught; the rules read literals. A comment written inside a
 template expression is kept rather than masked, which can only ever report a crossing
