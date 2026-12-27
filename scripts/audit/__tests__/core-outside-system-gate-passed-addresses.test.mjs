@@ -1,0 +1,104 @@
+import { describe, expect, it } from "vitest";
+import { ALLOW_REL, GATE_REL, RECORDED_REL, runCheck } from "../core-outside-system-gate.mjs";
+import { envWithoutBase, makeFloorRepo } from "./floor-base-fixture.mjs";
+
+const rule = "connected-address-path";
+
+function check(files, paths = []) {
+  const tree = {
+    "package.json": { name: "core", dependencies: {} },
+    [GATE_REL]: "// fixture",
+    [ALLOW_REL]: {
+      categories: { own: "core itself" }, dependencies: {}, "first-party-endpoint-files": {},
+      "project-tooling-calls": [], "install-scripts": [],
+    },
+    [RECORDED_REL]: {
+      dependencies: [], "fixed-outside-host-in-call-stage": 3, "fixed-outside-host-in-call": [],
+      [`${rule}-stage`]: 5, [rule]: paths,
+      "fixed-outside-host-in-script": [], "fixed-outside-host-in-shell-script": [],
+    },
+    "src/app/api/flight/route.ts": "",
+    "src/app/api/data/v1/[...path]/route.ts": "",
+    ...files,
+  };
+  const fixture = makeFloorRepo({ base: tree, head: tree });
+  try {
+    return runCheck({ repoRoot: fixture.root, env: envWithoutBase() });
+  } finally {
+    fixture.cleanup();
+  }
+}
+
+function expectFound(r, found) {
+  const text = r.lines.join("\n");
+  for (const line of found) expect(text).toContain(line);
+  expect(r.counts.pathFindings, text).toBe(found.length);
+  expect(r.ok, text).toBe(found.length === 0);
+}
+
+const red = { "src/red.ts": 'const RED = { open: "/kites/red" };' };
+const refuses = (source, path = "/kites/view", name = "open") => {
+  expectFound(check({ "src/read.ts": source }), [`src/read.ts:1 ${name} ${path}`]);
+};
+// The red file proves that the check of this stage ran.
+const accepts = (source) => expectFound(check({ "src/read.ts": source, ...red }), ["src/red.ts:1 RED /kites/red"]);
+
+describe("addresses passed on in a file", () => {
+  it.each([
+    ["a parameter", 'function open(base) { return base + "/kites/view"; } open(row.siteUrl);'],
+    ["a parameter of a constant function", 'const open = ((id, base) => `${base}/kites/view`) as Open; open(1, siteUrl);', "(module)"],
+    ["a default of a parameter", 'function open(base = siteUrl) { return base + "/kites/view"; }'],
+    ["a parameter through two functions", 'function open(base) { return base + "/kites/view"; } function go(at) { open(at.trim()); } go(siteUrl);'],
+    ["one of two calls", 'function open(base) { return base + "/kites/view"; } open(other); open(siteUrl);'],
+    ["a value set later", 'function open() { let url: URL; try { url = new URL(siteUrl); } catch { return; } return url.origin + "/kites/view"; }'],
+    ["a changed value", 'function open() { let base = siteUrl; base = base.trim(); return base + "/kites/view"; }'],
+    ["a value declared with var", 'function open() { if (x) { var base = siteUrl; } return base + "/kites/view"; }'],
+    ["a cut value", 'const open = () => `${siteUrl.slice(0, -1)}/kites/view`;'],
+    ["origin and path name in one text", 'function open() { const url = new URL(siteUrl); const base = `${url.origin}${url.pathname}`; return base + "/kites/view"; }'],
+    ["origin and path name added", 'function open() { const url = new URL(siteUrl); const base = url.origin + url.pathname; return `${base}/kites/view`; }'],
+    ["a named part of a parsed URL", 'function open() { const { origin } = new URL(siteUrl); return origin + "/kites/view"; }'],
+    ["a named part of a helper's result", 'function open() { const { root: base } = parseRoot(siteUrl); return base + "/kites/view"; }'],
+  ])("refuses a path on %s", (_, source, name) => refuses(source, "/kites/view", name));
+
+  it("follows values that depend on each other", () => {
+    refuses('function open() { let a = b; var b = a; a = c; var c = b; b = siteUrl; return c + "/kites/view"; }');
+  });
+
+  it.each([
+    ["a parameter that gets another value", 'function open(base, id) { return id + "/kites/view"; } open(siteUrl, other);'],
+    ["a function of the same name", 'function open(base) { return base + "/kites/view"; } { const open = other; open(siteUrl); } row.open(siteUrl);'],
+    ["a spread argument", 'function open(base) { return base + "/kites/view"; } open(...siteUrl);'],
+    ["the rest of the arguments", 'function open(...base) { return base + "/kites/view"; } open(siteUrl);'],
+    ["another value of the same name", 'function one() { let base = siteUrl; } function two() { let base = other; return base + "/kites/view"; }'],
+    ["an address with added text", 'const base = `${siteUrl}/api/flight`; base + "/kites/view"; const next = `${siteUrl}${id}`; next + "/kites/view";'],
+    ["a part of another object", 'const { base } = { base: siteUrl }; base + "/kites/view"; const { ...rest } = parseRoot(siteUrl); rest + "/kites/view";'],
+    ["a served path", 'function open(base) { return base + "/api/flight"; } open(siteUrl);'],
+    ["values in a circle", 'let a = b; let b = a; a + "/kites/view";'],
+  ])("accepts %s", (_, source) => accepts(source));
+});
+
+describe("compared path names", () => {
+  it.each([
+    ["equality", 'const open = (url) => url.pathname === "/kites/view";'],
+    ["the text on the left", 'const open = (url) => "/kites/view" != url["pathname"];'],
+    ["the beginning", 'const open = (url) => new URL(url).pathname.startsWith("/kites/view");'],
+    ["the end, on a saved address", 'function open() { const path = new URL(siteUrl).pathname.replace("x", ""); return path.endsWith("/kites/view"); }'],
+    ["the end of the saved text", 'const open = () => row.serverUrl.endsWith("/kites/view");'],
+  ])("refuses %s", (_, source) => refuses(source));
+
+  it("keeps the recorded path free of a query and of dot segments", () => {
+    refuses('const open = (url) => url.pathname.startsWith("/kites/./view/?id");', "/kites/view/");
+  });
+
+  it.each([
+    ["a served path", 'url.pathname === "/api/flight"; url.pathname.startsWith("/api/flight");'],
+    ["the beginning of a route", 'url.pathname.startsWith("/api/data/");'],
+    ["the root", 'url.pathname === "/"; url.pathname.startsWith("/"); siteUrl.endsWith("/");'],
+    ["a request to core", 'request.nextUrl.pathname === "/kites/view"; nextUrl.pathname.startsWith("/kites/view");'],
+    ["the end of an unknown path name", 'url.pathname.endsWith("/kites/view");'],
+    ["another value", 'path === "/kites/view"; path.startsWith("/kites/view"); url.host === "/kites/view";'],
+    ["a text that is no path", 'url.pathname === "kites/view"; siteUrl.startsWith("https://kites.example/view");'],
+    ["a comparison with a value", 'url.pathname === expected; url.pathname.startsWith(expected); url.pathname.startsWith();'],
+    ["another method", 'url.pathname.split("/kites/view"); url.pathname + "/kites/view" ;'],
+  ])("accepts %s", (_, source) => accepts(source));
+});

@@ -54,7 +54,7 @@ function coreTree({
     [ALLOW_REL]: { categories: CATEGORIES, dependencies: allowDeps, [ENDPOINT_FILES]: endpointFiles, "project-tooling-calls": tooling, "install-scripts": installScripts },
     [RECORDED_REL]: {
       dependencies: recordedDeps, [HOST_STAGE]: hostStage, [HOST_RULE]: recordedHosts,
-      "connected-address-path-stage": 4, "connected-address-path": recordedPaths, [SCRIPT_RULE]: recordedScripts, [SHELL_RULE]: recordedShell,
+      "connected-address-path-stage": 5, "connected-address-path": recordedPaths, [SCRIPT_RULE]: recordedScripts, [SHELL_RULE]: recordedShell,
     },
     ...code,
   };
@@ -781,9 +781,9 @@ describe("connected-address-path", () => {
     ["Plain address", '`${row.siteUrl}/kites/view`', '`${row.root}/kites/view`'],
     ["Quoted address", 'row["siteUrl"] + "/kites/view"', 'row["root"] + "/kites/view"'],
     ["Computed address", 'new URL("/kites/view", row[(`siteUrl` as const)])', 'new URL("/kites/view", row[`root`])'],
-    ["Plain method", 'siteUrl.trim() + "/kites/view"', 'siteUrl.slice() + "/kites/view"'],
-    ["Quoted method", 'siteUrl["trim"]() + "/kites/view"', 'siteUrl["slice"]() + "/kites/view"'],
-    ["Computed method", 'siteUrl[(`trim` as const)]() + "/kites/view"', 'siteUrl[`slice`]() + "/kites/view"'],
+    ["Plain method", 'siteUrl.trim() + "/kites/view"', 'siteUrl.concat() + "/kites/view"'],
+    ["Quoted method", 'siteUrl["trim"]() + "/kites/view"', 'siteUrl["concat"]() + "/kites/view"'],
+    ["Computed method", 'siteUrl[(`trim` as const)]() + "/kites/view"', 'siteUrl[`concat`]() + "/kites/view"'],
     ["Wrapped constructor", 'new (URL)("/kites/view", siteUrl)', 'new (Kite)("/kites/view", siteUrl)'],
   ])("%s distinguishes an outside path from an accepted case", (_, refused, accepted) => {
     rejects(refused);
@@ -818,7 +818,6 @@ describe("connected-address-path", () => {
     '(input || "/kites/view")',
     '(input ? "/kites/view" : "/other/path")',
     '({ path: "/kites/view" }).path',
-    '(raw.pathname === "/kites/view")',
     '(raw.origin === "/kites/view")',
   ])("does not expand %s into an outer path", (value) => {
     passes(value);
@@ -841,8 +840,6 @@ describe("connected-address-path", () => {
   });
 
   it.each([
-    ["", "new URL(row.siteUrl).origin"],
-    ["", "new URL(row.siteUrl).pathname"],
     ["function base() { return row.siteUrl }", "base()"],
     ["const list = [row.siteUrl]", "list[0]"],
     ["", "row.kiteUrl"],
@@ -866,10 +863,9 @@ describe("connected-address-path", () => {
     passes(setup + '; `${siteUrl}${p}`; siteUrl + p; new URL(p, siteUrl)');
   });
 
-  it("does not follow address or path parameters", () => {
+  it("does not follow path parameters", () => {
     passes(`
       function open(base, p) {
-        \`\${base}/kites/view\`; base + "/kites/view"; new URL("/kites/view", base);
         \`\${siteUrl}\${p}\`; siteUrl + p; new URL(p, siteUrl);
       }
       open(siteUrl, "/kites/view");
@@ -888,7 +884,6 @@ describe("connected-address-path", () => {
     'tag`${siteUrl}/kites/view`',
     'using r = { path: "/kites/view" }',
     'async function open() { await using r = { path: "/kites/view" } }',
-    'new URL(siteUrl).origin === "/kites/view"',
   ])("leaves excluded syntax unread in %s", (source) => {
     passes(source);
   });
@@ -939,12 +934,9 @@ describe("connected-address-path", () => {
     'instanceUrl + ("/kites/" + id)',
     '`${instanceUrl}` + "/kites/view"',
     'function read() { return row.instanceUrl } read() + "/kites/view"',
-    'function open(base) { return base + "/kites/view" } open(row.instanceUrl)',
     'const list = [row.instanceUrl]; list[0] + "/kites/view"',
     'const box = { base: row.instanceUrl }; box.base + "/kites/view"',
-    'new URL(row.instanceUrl).pathname === "/kites/view"',
-    'new URL(row.instanceUrl).pathname.startsWith("/kites/view")',
-  ])("leaves indirect values and comparisons unread by design: %s", (source) => {
+  ])("leaves indirect values unread by design: %s", (source) => {
     passes(source);
   });
   it("passes a static core route through groups and slots", () => {
@@ -971,7 +963,7 @@ describe("connected-address-path", () => {
   });
   it("passes unrelated values even with a saved address in another scope", () => {
     passes('function one() { const x = row.instanceUrl } function two(x) { return x + "/kites/view" } ' +
-      'client.baseUrl + "/kites/view"; raw.pathname.startsWith("/kites/view")');
+      'client.baseUrl + "/kites/view"');
   });
   it("skips client and test files for paths", () => {
     passes('"use client"; row.instanceUrl + "/kites/view"', { more: { "src/f.test.ts": 'row.instanceUrl + "/kites/view"' } });

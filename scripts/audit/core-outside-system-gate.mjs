@@ -125,7 +125,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = join(__dirname, "..", "..");
 const TAG = "[core-outside-system]";
 const PATH_RULE = "connected-address-path";
-export const PATH_RULE_STAGE = 4;
+export const PATH_RULE_STAGE = 5;
 export const PATH_STAGE_KEY = "connected-address-path-stage";
 const pathKey = ({ name, file, path }) => `${name} @ ${file} ${path}`;
 
