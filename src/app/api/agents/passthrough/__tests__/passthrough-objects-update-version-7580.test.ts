@@ -39,6 +39,11 @@ vi.mock("@cinatra-ai/agents/store", () => ({
   assertRunStepToolAllowed: () => ({ kind: "undeclared" }),
   RunStepToolPolicyRefusal: h.RunStepToolPolicyRefusal,
 }));
+// cinatra#6310: these runs are not the private test install of a proposal.
+vi.mock("@/lib/extension-trust-config", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  runIsProposalTestInstall: async () => false,
+}));
 vi.mock("@/lib/org-write/run-authority-mint", () => ({
   mintRunWriteAuthorityForMcp: vi.fn(async () => Object.freeze({ authority: "run-authority-under-test" })),
 }));
