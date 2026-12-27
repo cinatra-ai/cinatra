@@ -1527,7 +1527,7 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
     // cinatra#7964. The running answer of a conversation: its claim, its lease,
     // its end and the request to stop it. One module, so that every write to a
     // running answer registers here and no other writer can hide beside it.
-    // Nothing calls these yet, so nobody may: each caller is named when it comes.
+    // Each caller is named here when it comes.
     module: "src/lib/assistant-answer-store.ts",
     exportName: "claimAnswer",
     capability: "content.write",
@@ -1536,7 +1536,7 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
     storageReferences: ["assistant_turns"],
     cascadeOwnership: "inert-history",
     importBanned: true,
-    allowedImporters: [],
+    allowedImporters: ["src/lib/assistant-runtime/answer-run.ts"],
   },
 
   {
@@ -1548,7 +1548,7 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
     storageReferences: ["assistant_turns"],
     cascadeOwnership: "inert-history",
     importBanned: true,
-    allowedImporters: [],
+    allowedImporters: ["src/lib/assistant-runtime/answer-run.ts"],
   },
 
   {
@@ -1560,7 +1560,7 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
     storageReferences: ["assistant_turns"],
     cascadeOwnership: "inert-history",
     importBanned: true,
-    allowedImporters: [],
+    allowedImporters: ["src/lib/assistant-runtime/answer-run.ts"],
   },
 
   {

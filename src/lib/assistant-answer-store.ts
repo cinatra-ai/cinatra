@@ -37,7 +37,8 @@ export const ANSWER_RENEW_MS = 3_000;
 export const CONVERSATION_SLOT = "conversation";
 
 const RETRY_MS = 250;
-const TURNS = `"${postgresSchema.replaceAll('"', '""')}"."assistant_turns"`;
+const SCHEMA = `"${postgresSchema.replaceAll('"', '""')}"`;
+const TURNS = `${SCHEMA}."assistant_turns"`;
 /** Later than now, by the milliseconds in the named parameter. */
 const inMs = (parameter: string) => `clock_timestamp() + ${parameter}::int * interval '1 millisecond'`;
 
@@ -66,7 +67,9 @@ export async function claimAnswer(input: {
   messageId: string | null;
   /** The message that is answered. */
   promptMessageId: string | null;
-  /** {@link CONVERSATION_SLOT}, or null when several assistants answer. */
+  /** {@link CONVERSATION_SLOT}, or null when several assistants answer. A
+   *  conversation that is stored as one with several takes no slot either: a page
+   *  from before cinatra#7964 does not say it. */
   slot: string | null;
   /** Ends the wait (it throws) when nobody waits for the claim any more. */
   signal?: AbortSignal;
@@ -98,7 +101,10 @@ export async function claimAnswer(input: {
           text: `INSERT INTO ${TURNS}
                    (id, thread_id, run_id, assistant_user_id, role, status,
                     message_id, prompt_message_id, answer_slot, lease_expires_at)
-                 VALUES ($1, $2, $3, $4, 'assistant', 'running', $5, $6, $7, ${inMs("$8")})
+                 VALUES ($1, $2, $3, $4, 'assistant', 'running', $5, $6,
+                   CASE WHEN (SELECT scalars->>'slackMode' FROM ${SCHEMA}."assistant_threads" WHERE id = $2) = 'true'
+                     THEN NULL ELSE $7 END,
+                   ${inMs("$8")})
                  ON CONFLICT DO NOTHING RETURNING id`,
           values: [
             turnId, input.threadId, runId, input.assistantUserId,

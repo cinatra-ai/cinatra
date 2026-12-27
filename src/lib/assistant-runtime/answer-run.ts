@@ -1,0 +1,191 @@
+import "server-only";
+/**
+ * One answer of an assistant, from its claim to its end (cinatra#7964).
+ *
+ * THE RUN OWNS THE ANSWER. It claims the place in the conversation, writes what
+ * the assistant says into the durable log of the run, renews its claim, and
+ * writes the end: text, state and reason. Whoever wants to read reads the log.
+ * The response to the page is one such reader, and nothing here depends on it.
+ *
+ * A PAGE THAT GOES AWAY STILL ENDS THE ANSWER: its reader says so with `leave`.
+ * An assistant that does not obey gets a short time. Then the answer is closed
+ * without it, so it cannot hold the conversation.
+ */
+import { setTimeout as delay } from "node:timers/promises";
+
+import { expireRunStream, xaddRunEvent } from "@cinatra-ai/a2a";
+import type { AgUiEvent } from "@cinatra-ai/agent-ui-protocol";
+import {
+  ANSWER_RENEW_MS,
+  type AnswerClaim,
+  type AnswerOrder,
+  checkAnswer,
+  claimAnswer,
+  CONVERSATION_SLOT,
+  endAnswer,
+} from "@/lib/assistant-answer-store";
+import { createAgUiSinkAdapter } from "@/lib/assistant-runtime/ag-ui-sink-adapter";
+import { classifyAssistantRuntimeError } from "@/lib/assistant-runtime/ports";
+
+/** How often a run asks whether it has to end. */
+const ORDER_MS = 1_000;
+/** How long an assistant may go on after its answer was ended. */
+const LEAVE_MS = 5_000;
+
+/** Lets the assistant answer. `identity` names the row and the log of the answer. */
+export type AnswerProducer = (
+  send: (event: string, data: unknown) => void,
+  signal: AbortSignal,
+  identity: { turnId: string; runId: string },
+) => Promise<void>;
+
+export type RunningAnswer = {
+  kind: "started";
+  runId: string;
+  turnId: string;
+  /** Settles when the answer is closed, and never rejects. `logComplete` is false
+   *  when the log broke: its readers wait for an end that will not come. */
+  ended: Promise<{ logComplete: boolean }>;
+  /** Nobody waits for this answer any more: end it. */
+  leave: (reason: Error) => void;
+};
+
+/**
+ * Renew the answer of a run, and say once when the run has to end: somebody asked
+ * for it, or the answer was closed. Returns the end of the renewals.
+ */
+export function keepAnswer(runId: string, onOrder: (order: Exclude<AnswerOrder, "go-on">) => void): () => void {
+  let on = true;
+  void (async () => {
+    for (let beat = 1; ; beat += 1) {
+      await delay(ORDER_MS, undefined, { ref: false });
+      if (!on) return;
+      const order = await checkAnswer(runId, { renew: beat % (ANSWER_RENEW_MS / ORDER_MS) === 0 }).catch((err) => {
+        // The answer goes on: the lease outlives several of these.
+        console.error(`[answer-run] run ${runId} could not be renewed:`, err instanceof Error ? err.message : err);
+        return "go-on" as const;
+      });
+      if (!on) return;
+      if (order !== "go-on") return onOrder(order);
+    }
+  })();
+  return () => {
+    on = false;
+  };
+}
+
+/** Settles after the answer of another run is closed. A reader of its log that has
+ *  no end by then waits for one that will not come. */
+export async function answerClosed(runId: string, signal: AbortSignal): Promise<void> {
+  const wait = (ms: number) => delay(ms, undefined, { ref: false, signal }).catch(() => {});
+  let order: AnswerOrder = "go-on";
+  while (order !== "ended" && !signal.aborted) {
+    await wait(ANSWER_RENEW_MS);
+    if (!signal.aborted) order = await checkAnswer(runId, { renew: false }).catch(() => "go-on" as const);
+  }
+  await wait(ORDER_MS);
+}
+
+/** Write the end of an answer. Never rejects: what cannot be written ends with its lease. */
+export async function closeAnswer(input: Parameters<typeof endAnswer>[0]): Promise<void> {
+  for (const last of [false, true]) {
+    try {
+      if (!(await endAnswer(input))) {
+        console.warn(`[answer-run] run ${input.runId} was already closed; its end (${input.reason}) is not written`);
+      }
+      return;
+    } catch (err) {
+      const text = err instanceof Error ? err.message : err;
+      console.error(`[answer-run] run ${input.runId} could not be closed${last ? "; its lease ends it" : ", trying again"}:`, text);
+    }
+  }
+}
+
+/** Publish one event to the log of the run. It fails loud: the log IS the wire, and
+ *  a lost event would leave every reader without an end. */
+async function publish(runId: string, event: AgUiEvent): Promise<void> {
+  await xaddRunEvent(runId, { channel: "ag-ui", ...(event as unknown as Record<string, unknown>) });
+}
+
+/**
+ * Claim the answer and start it. When another answer has the place, or this one
+ * was already asked for, nothing starts and the claim is returned as it is.
+ */
+export async function startAnswer(
+  input: Omit<Parameters<typeof claimAnswer>[0], "slot"> & {
+    /** Several assistants answer in this conversation at the same time. */
+    several: boolean;
+    produce: AnswerProducer;
+  },
+): Promise<RunningAnswer | Exclude<AnswerClaim, { kind: "started" }>> {
+  const { produce, several, ...asked } = input;
+  const claim = await claimAnswer({ ...asked, slot: several ? null : CONVERSATION_SLOT });
+  if (claim.kind !== "started") return claim;
+  const { runId, turnId } = claim;
+
+  const abort = new AbortController();
+  let left = false;
+  let logFailure: unknown = null;
+
+  const adapter = createAgUiSinkAdapter({
+    runId,
+    threadId: input.threadId,
+    publish: (event) => publish(runId, event),
+    onPublishFailure: (err) => {
+      // Do not burn work onto a dead wire.
+      logFailure = err;
+      abort.abort(new Error("assistant chat durable publish failed"));
+    },
+  });
+
+  const leave = (reason: Error): void => {
+    // No renewal from here on: a new message must not take this answer for alive.
+    stopKeeping();
+    left = true;
+    abort.abort(reason);
+  };
+  const stopKeeping = keepAnswer(runId, (order) => leave(new Error(`assistant answer ${order}`)));
+
+  const produced = (async () => {
+    adapter.start();
+    try {
+      await produce(adapter.send, abort.signal, { turnId, runId });
+      adapter.ensureTerminal();
+    } catch (err) {
+      // A throw of the producer (also one before the runtime's own handling, as in
+      // skill delivery) is CLASSIFIED into a stable code and safe text (cinatra#2390).
+      const classified = classifyAssistantRuntimeError(err);
+      adapter.ensureTerminal(classified.message, classified.code);
+      console.error(`[answer-run] the assistant threw in run ${runId} (classified ${classified.code}):`, err);
+    }
+  })();
+  const givenUp = new Promise<void>((resolve) => {
+    abort.signal.addEventListener("abort", () => void setTimeout(resolve, LEAVE_MS).unref(), { once: true });
+  });
+
+  const ended = (async () => {
+    await Promise.race([produced, givenUp]);
+    if (!adapter.terminal) {
+      // The assistant did not obey. Its later words are ignored from here on.
+      const classified = classifyAssistantRuntimeError(abort.signal.reason);
+      adapter.ensureTerminal(classified.message, classified.code);
+    }
+    await adapter.drain().catch((err) => {
+      logFailure = logFailure ?? err;
+    });
+    stopKeeping();
+    if (logFailure !== null) {
+      console.error(`[answer-run] the log of run ${runId} broke:`, logFailure);
+    }
+    const failed = logFailure !== null || adapter.outcome === "error";
+    await closeAnswer({
+      runId,
+      reason: !failed ? "done" : left ? "lost" : "error",
+      content: adapter.durableContent(),
+    });
+    await expireRunStream(runId).catch(() => {});
+    return { logComplete: logFailure === null };
+  })();
+
+  return { kind: "started", runId, turnId, ended, leave };
+}

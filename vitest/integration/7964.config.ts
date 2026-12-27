@@ -11,30 +11,33 @@ import { defineConfig } from "vitest/config";
 // everything it wrote, and that the migration runs up, down and up again on a
 // database with rows in it.
 //
-// Point it at a scratch Postgres:
-//   SUPABASE_DB_URL='<your scratch-database DSN>' pnpm test:server-owned-answer
+// Point it at a scratch Postgres and a scratch Redis:
+//   SUPABASE_DB_URL='<your scratch-database DSN>' REDIS_URL='<your scratch Redis>' \
+//     pnpm test:server-owned-answer
 //
-// IT REFUSES THE DATABASE OF AN INSTALLATION. The tier creates and drops schemas.
+// IT REFUSES WHAT BELONGS TO AN INSTALLATION. The tier creates and drops schemas.
 // Outside CI it runs only against this computer, and never on the ports that a
-// Postgres or the development stack of this repository uses.
+// Postgres, a Redis or the development stack of this repository uses.
 const root = path.resolve(__dirname, "..", "..");
-const RESERVED_PORTS = ["", "5432", "5434", "5435"];
+const RESERVED_PORTS = ["", "5432", "5434", "5435", "6379", "6479"];
 
-function requireScratchDatabase(dsn: string | undefined): void {
-  if (!dsn) {
+function requireScratch(name: "SUPABASE_DB_URL" | "REDIS_URL"): void {
+  const address = process.env[name];
+  if (!address) {
     throw new Error(
-      "vitest/integration/7964.config.ts: SUPABASE_DB_URL is required. This tier drives a real Postgres and must never pass without one.",
+      `vitest/integration/7964.config.ts: ${name} is required. This tier drives a real Postgres and a real Redis and must never pass without them.`,
     );
   }
   if (process.env.CI) return;
-  const { hostname, port } = new URL(dsn);
+  const { hostname, port } = new URL(address);
   if (!["127.0.0.1", "localhost", "[::1]"].includes(hostname) || RESERVED_PORTS.includes(port)) {
     throw new Error(
-      "vitest/integration/7964.config.ts: SUPABASE_DB_URL must name a scratch Postgres on this computer, on a port that no installation uses.",
+      `vitest/integration/7964.config.ts: ${name} must name a scratch server on this computer, on a port that no installation uses.`,
     );
   }
 }
-requireScratchDatabase(process.env.SUPABASE_DB_URL);
+requireScratch("SUPABASE_DB_URL");
+requireScratch("REDIS_URL");
 
 export default defineConfig({
   resolve: {
@@ -52,7 +55,10 @@ export default defineConfig({
     hookTimeout: 60_000,
     include: ["src/lib/__tests__/*-7964.integration.test.ts"],
     exclude: ["**/node_modules/**"],
-    // The three files share no schema: each builds its own and drops it.
-    env: { CINATRA_SERVER_OWNED_ANSWER_REALDB: "1" },
+    // The files share no schema: each builds its own and drops it.
+    env: {
+      CINATRA_SERVER_OWNED_ANSWER_REALDB: "1",
+      BETTER_AUTH_SECRET: process.env.BETTER_AUTH_SECRET ?? "x7964-placeholder-not-a-credential",
+    },
   },
 });

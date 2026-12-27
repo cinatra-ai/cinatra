@@ -199,6 +199,18 @@ const assistantChatBodySchema = z.object({
     })
     .strict()
     .optional(),
+  // OPTIONAL (cinatra#7964): the message that will show this answer, the message
+  // that it answers, and whether several assistants answer here at the same time.
+  // The same message asked again gets the same answer. These are names inside a
+  // conversation the caller may already use, so they open nothing.
+  answer: z
+    .object({
+      messageId: z.string().min(1).max(200),
+      promptMessageId: z.string().min(1).max(200).nullish(),
+      several: z.boolean().optional(),
+    })
+    .strict()
+    .optional(),
 });
 
 // ---------------------------------------------------------------------------
@@ -666,6 +678,7 @@ async function handleWidgetBrokerTurn(request: Request, citToken: string): Promi
     // resolved (cinatra#2823 round 3), recorded on the turn row so a recovered
     // turn keeps its attribution.
     producerAssistantUserId: assistantUserId,
+    answer: parsed.data.answer,
     // cinatra#2650 — the widget's container comes from the SERVER-VERIFIED
     // principal this branch already built (the CLOSED widget binding's reserved
     // built-in package + the canonical instance the dual-token sequence pinned).
@@ -917,6 +930,7 @@ async function handleCookieSessionTurn(request: Request): Promise<Response> {
     isAdmin,
     runProducer,
     producerAssistantUserId,
+    answer: parsed.data.answer,
     // The thread's HOME (cinatra#2650) — server-resolved above, never the
     // producer selected just below it.
     container,
