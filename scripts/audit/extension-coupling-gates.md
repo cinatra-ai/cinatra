@@ -203,8 +203,7 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      It does not read a head held in a variable, a prefix built from two
      parts, a separator inside the substitution, a fixed part after a
      substitution, or a name assembled by `concat()`, `join()` or `+=`.
-2. **Only connectors talk to outside systems: core names no outside host and
-   depends on no vendor SDK.**
+2. **Connectors own outside hosts, connected systems' paths and vendor SDKs.**
    - `scripts/audit/core-outside-system-gate.mjs`. It reads the dependencies of
      core's package manifests against an allow list, and the fixed outside
      URLs in network calls in core's code. It runs as a unit test in the job
@@ -212,9 +211,10 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      workflow step of its own. List:
      `scripts/audit/core-outside-system-gate.recorded.json`; each entry names
      the issue that removes it, and the list is compared with the base.
-   - Not held yet: the limits stated in
-     `scripts/audit/core-outside-system-gate.md` are not read. No sub-issue of
-     the epic is open for this property.
+   - The `connected-address-path` rule checks untagged templates, `+` chains and
+     `new URL` expressions for paths on `instanceUrl`, `serverUrl` or `siteUrl`.
+     See “Connected system addresses” in
+     [core-outside-system-gate.md](core-outside-system-gate.md).
 3. **Every extension point works for an extension core does not know.**
    - `src/lib/__tests__/made-up-extension-border-proof.test.ts`. It installs
      made-up packages of four kinds through the install road and asks, for each
