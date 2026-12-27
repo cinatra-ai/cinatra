@@ -54,9 +54,9 @@
 //     answers from the run's OWN stated moment. Until it answers this renders
 //     nothing — not a skeleton. A transport failure keeps the last authorized
 //     answer rather than inventing one.
-//  3. NO TIMER. The card re-reads on exactly the events that can change the
-//     answer: mount, a change in the run's wire ref, window focus, and its own
-//     submit landing.
+//  3. A BOUNDED REPEAT. Mount, a change in the run's wire ref, window focus and
+//     its own submit landing start a read. While the wire ref is set and no form
+//     is there, the read is repeated, with a limit.
 //
 // ONE ANSWER, TWO DOORS — AND THE WIDGET'S CONTINUE ACTS.
 //
@@ -479,13 +479,10 @@ export type AgentHitlScreenCarry = {
 /** The box itself — a ref the moving container owns. */
 export type AgentHitlScreenCarrier = { current: AgentHitlScreenCarry | null };
 
-/**
- * The authorized state for one run, re-read on the four events that can change
- * it and on nothing else.
- *
- * `null` until the first read completes — the caller draws nothing while it is
- * null. A failed read is never turned into a state.
- */
+const HITL_READ_RETRY_MS = 3_000;
+const HITL_READ_MAX_RETRIES = 5;
+
+/** Retry while the signal is present. Keep the last authorized state on failure. */
 export function useAgentHitlScreenState(params: {
   runId: string;
   wireRef: string | null;
@@ -513,22 +510,28 @@ export function useAgentHitlScreenState(params: {
 
   useEffect(() => {
     if (!runId) return;
-    let live = true;
+    let retries = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     // Ends a broker read's wait across the host's renewal (cinatra#4217 fold 3)
     // when this read goes stale.
     const ended = new AbortController();
-    void (async () => {
+    async function read() {
       const state = auth
         ? await readHitlScreenThroughBroker(runId, auth, ended.signal)
         : await getAgentHitlScreenStateAction({ runId }).catch(() => null);
-      // A read that could not be completed is a FAILURE, not a state: the last
-      // authorized answer stands, and an unread card stays silent.
-      if (!live || state === null) return;
-      setResolved({ runId, state });
-      onResolved?.(state);
-    })();
+      if (ended.signal.aborted) return;
+      if (state !== null) {
+        setResolved({ runId, state });
+        onResolved?.(state);
+      }
+      if (wireRef !== null && state?.state !== "asking" && retries < HITL_READ_MAX_RETRIES) {
+        retries += 1;
+        timer = setTimeout(() => void read(), HITL_READ_RETRY_MS);
+      }
+    }
+    void read();
     return () => {
-      live = false;
+      clearTimeout(timer);
       ended.abort();
     };
     // `onResolved` is deliberately NOT a dependency: it is a write-through into
