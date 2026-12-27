@@ -5,8 +5,8 @@ const ts = typescript;
 
 export const ADDRESS_SHORT_NAME_RULE = "connector-short-name-in-core-address";
 
-export function addressContext({ combined, shortNames, routes, occurrenceDetail }) {
-  const names = new Set(combined.keys());
+export function addressContext({ literals, shortNames, routes, occurrenceDetail }) {
+  const names = new Set(literals.keys());
   for (const [name, owners] of shortNames) {
     if (/^[a-z0-9]+(?:-[a-z0-9]+)+$/i.test(name) && owners.some((p) => p.endsWith("-connector"))) names.add(name);
   }
@@ -24,22 +24,47 @@ function served(folders, segments, index) {
   );
 }
 
-function isModuleName(node) {
-  const parent = node.parent;
+// The loaders of a module by its name: import(), require, module.require and each `.resolve`.
+function isLoader(callee) {
+  const load = ts.isPropertyAccessExpression(callee) && callee.name.text === "resolve" ? callee.expression : callee;
+  if (load.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(load) && load.text === "require")) return true;
+  if (ts.isMetaProperty(load)) return load !== callee;
+  return ts.isPropertyAccessExpression(load) && load.name.text === "require" && ts.isIdentifier(load.expression) && load.expression.text === "module";
+}
+
+const CHOICES = new Set([ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.AmpersandAmpersandToken]);
+
+// Whether `parent` passes the value of `node` on: brackets, a cast, a branch of a choice.
+function passesOn(parent, node) {
+  if (ts.isConditionalExpression(parent)) return parent.condition !== node;
+  if (ts.isBinaryExpression(parent)) return CHOICES.has(parent.operatorToken.kind);
+  return ts.isParenthesizedExpression(parent) || ts.isAsExpression(parent) || ts.isSatisfiesExpression(parent) ||
+    ts.isTypeAssertionExpression(parent) || ts.isNonNullExpression(parent);
+}
+
+function isModuleName(literal) {
+  let node = literal;
+  while (passesOn(node.parent, node)) node = node.parent;
+  const { parent } = node;
   if (ts.isImportDeclaration(parent) || ts.isExportDeclaration(parent)) return parent.moduleSpecifier === node;
   if (ts.isExternalModuleReference(parent)) return true;
+  if (ts.isModuleDeclaration(parent)) return parent.name === node;
   if (ts.isLiteralTypeNode(parent) && ts.isImportTypeNode(parent.parent)) return parent.parent.argument === parent;
-  if (!ts.isCallExpression(parent) || parent.arguments[0] !== node) return false;
-  const callee = parent.expression;
-  return callee.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(callee) && callee.text === "require");
+  return ts.isCallExpression(parent) && parent.arguments[0] === node && isLoader(parent.expression);
+}
+
+// Every written form the rule reads. JSX text counts only when it is all its element holds.
+function isRead(node) {
+  if (ts.isJsxText(node)) return node.parent.children.length === 1;
+  return (ts.isStringLiteralLike(node) || ts.isTemplateExpression(node) || ts.isTemplateLiteralTypeNode(node)) && !isModuleName(node);
 }
 
 // Keep a substitution inside the segment or value it touches. Its spelling can never
 // equal a short name. An origin belongs in the detail but takes no route folder.
 function address(node) {
-  const parts = ts.isTemplateExpression(node)
+  const parts = node.templateSpans
     ? [node.head.text, ...node.templateSpans.map((span) => span.literal.text)]
-    : [node.text];
+    : [ts.isJsxText(node) ? node.text.trim() : node.text];
   const start = parts[0] || parts[1];
   if (!start || !/^\/(?!\/)/.test(start)) return null;
   const [whole] = parts.join("${}").split("#", 1);
@@ -79,7 +104,7 @@ export function scanAddressShortNames(source, { names, folders, occurrenceDetail
     }
   }
   function visit(node) {
-    if ((ts.isStringLiteralLike(node) || ts.isTemplateExpression(node)) && !isModuleName(node)) read(node);
+    if (isRead(node)) read(node);
     ts.forEachChild(node, visit);
   }
   visit(source);

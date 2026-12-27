@@ -6307,7 +6307,7 @@ export function scanRepository({
   const shortNames = packShortNames(packs, declaredNames);
   // A missing src/app/ is refused by the name reading below, with its own message.
   const routes = vendors && existsSync(join(repoRoot, "src", "app")) ? routeEntryFiles(repoRoot) : [];
-  const addresses = vendors && addressContext({ combined, shortNames, routes, occurrenceDetail });
+  const addresses = vendors && addressContext({ literals, shortNames, routes, occurrenceDetail });
   // cinatra#5481, stage 5: the host port names the SDK declares, read where the vendor rule runs. A
   // fixture tree that passes `vendorShortNames` and holds no SDK file reads none; the real run never
   // sets `vendorShortNames`, so there a missing declaration fails closed.

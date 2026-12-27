@@ -1883,9 +1883,20 @@ produce no finding.
 ### `connector-short-name-in-core-address` (cinatra#7772)
 
 Core reads a connector's address from the registry or the connector's declaration.
-The gate reads string literals, JSX attribute strings and the fixed parts of
-templates in the vendor rules' product files. It skips module names in imports,
-exports, dynamic imports and `require` calls.
+The gate reads the vendor rules' product files with the TypeScript parser, in these written forms:
+
+| Written form | Example | Read |
+| --- | --- | --- |
+| String, in any place of the code | `"/connectors/quill"` | yes |
+| Template without a substitution | `` `/connectors/quill` `` | yes |
+| Fixed parts of a template | `` `/connectors/quill/${tab}` `` | yes |
+| JSX attribute string | `<a href="/connectors/quill" />` | yes |
+| JSX text that is all its element holds | `<code>/connectors/quill</code>` | yes |
+| Literal type | `type Link = "/connectors/quill"` | yes |
+| Fixed parts of a template literal type | `` type Link = `/connectors/quill/${string}` `` | yes |
+| Module name | `import`, `export … from`, `import()`, `require`, `module.require`, their `resolve`, `declare module` | no |
+
+A module name stays one in brackets, in a cast and in a branch of `?:`, `??`, `||` or `&&`.
 
 An address starts with one slash. A template may put an origin substitution
 before that slash. The gate stops at `#`. It compares whole path segments and
@@ -1900,14 +1911,15 @@ folders match any segment. Route groups and slots drop out. Query values
 have no exemption.
 
 **Stated limits.** The gate uses host-derived names, provider names and
-connection keys from the vendor name reading. It also reads connector short
-names with two or more hyphen-separated words from packages and manifests.
+connection keys from the vendor name reading, also a key that carries another known
+name. It also reads connector short names with two or more hyphen-separated words
+from packages and manifests.
 A single word known only from that second source can be an everyday word
 such as `email` or `blog`, so the gate skips it. Full package names stay
 with `pack-slug-in-core`.
 
-The next stage covers addresses assembled from separate texts and addresses
-in JSON and Markdown.
+The next stage covers addresses assembled from separate texts, JSX text beside
+other content, and addresses in JSON and Markdown.
 
 ### Retired word rules (cinatra#5060)
 
