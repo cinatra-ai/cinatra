@@ -54,7 +54,7 @@ const slugs: SlugMap = {
     ],
     [
       "tmpl-blog",
-      { ownerLevel: "team", ownerId: "t-growth", packageName: "@cinatra-ai/blog-draft-writer-agent" },
+      { ownerLevel: "team", ownerId: "t-growth", packageName: "@example/draft-writer-agent" },
     ],
   ]),
 };
@@ -195,7 +195,7 @@ describe("resolveSkillDir — representative ownership examples", () => {
       skill_slug: "pillar-piece",
     };
     expect(resolveSkillDir(id, slugs, ROOT)).toBe(
-      "/test/data/skills/organization/acme/~teams/growth/~projects/q1-campaign/~agents/cinatra-ai/blog-draft-writer-agent/pillar-piece",
+      "/test/data/skills/organization/acme/~teams/growth/~projects/q1-campaign/~agents/example/draft-writer-agent/pillar-piece",
     );
   });
 
