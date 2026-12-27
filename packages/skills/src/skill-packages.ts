@@ -655,33 +655,31 @@ function releaseCatalogRebuildLease(db: DatabaseModule, leaseToken: string): voi
 // ---------------------------------------------------------------------------
 
 /**
- * Access-configuration preservation on an EXISTING-skill upsert (AC1/AC8): a
- * metadata / markdown edit of an existing skill must never clobber its canonical
- * accessPolicy nor the (level, scope) tuple projected from it — otherwise
- * "share → edit → grants gone" (silent narrowing). When the existing row carries
- * a canonical policy, carry the policy forward and keep the projected tuple; rows
- * without a policy keep the legacy write shape.
- *
- * `ownerUserId` is persisted separately by the caller as the DURABLE owner
- * identity; the projected `scope` here stays a legacy label/index hint. For a
- * personal skill without a policy, requireResourceAccess keys owner identity off
- * `scope`, so the ownerUserId is projected there too (the read path no longer
- * relies on the legacy back-fill).
+ * Clearing an override leaves the projected level and scope in force. Text
+ * edits (including personal saves that still supply a type) keep that tuple.
+ * Explicit registrations retain their own defaults unless a policy applies.
  */
 export function resolveUpsertAccessConfig(
   existingSkill: PersistedSkill | undefined,
-  inputType: SkillLevel,
-  isPersonal: boolean,
-  ownerUserId: string | undefined,
+  type: SkillLevel,
+  input: { type?: SkillLevel; ownerUserId?: string; ownerOnly?: boolean },
 ): { accessPolicy: PersistedSkill["accessPolicy"]; level: SkillLevel; scope: string | undefined } {
+  if (existingSkill && (
+    input.type === undefined ||
+    type === "personal" ||
+    existingSkill.accessPolicy
+  )) {
+    const level = existingSkill.level ?? type;
+    return {
+      accessPolicy: existingSkill.accessPolicy,
+      level,
+      scope: existingSkill.scope ?? (level === "personal" ? existingSkill.ownerUserId ?? input.ownerUserId : undefined),
+    };
+  }
   return {
-    accessPolicy: existingSkill?.accessPolicy ?? undefined,
-    level: existingSkill?.accessPolicy ? (existingSkill.level ?? inputType) : inputType,
-    scope: existingSkill?.accessPolicy
-      ? existingSkill.scope
-      : isPersonal
-        ? ownerUserId
-        : undefined,
+    accessPolicy: !existingSkill && input.ownerOnly ? OWNER_ONLY_SKILL_ACCESS.accessPolicy : undefined,
+    level: type,
+    scope: type === "personal" ? input.ownerUserId : undefined,
   };
 }
 

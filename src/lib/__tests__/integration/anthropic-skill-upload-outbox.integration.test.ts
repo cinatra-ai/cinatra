@@ -990,7 +990,7 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
   const content = "Use numbered headings.";
   const refused = { error: "This skill can be read by other people, so it was not changed." };
   const grants = ["team:group", "project:notes", "org:group", "workspace"] as const;
-  type Grant = typeof grants[number];
+  type Grant = typeof grants[number] | "owner";
 
   function stored(id: string) {
     const row = db.readSkillCatalogFromDatabase().skills.find((skill) => skill.id === id);
@@ -1011,6 +1011,27 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
       expect(stored(skill.id).accessPolicy).toMatchObject({ runListVisibility: [grant] });
     }
     return skill;
+  }
+
+  async function clearOverride(id: string) {
+    const { writeSkillAccessPolicy } = await import("../../../../packages/skills/src/skills-store");
+    expect(await writeSkillAccessPolicy(id, null)).toEqual({ ok: true });
+    const before = stored(id);
+    expect(before.accessPolicy ?? null).toBeNull();
+    return before;
+  }
+
+  function expectTextEdit(before: ReturnType<typeof stored>, after: ReturnType<typeof stored>) {
+    expect(before.content).not.toBe(content);
+    expect(after.accessPolicy ?? null).toEqual(before.accessPolicy ?? null);
+    expect(after).toEqual({
+      ...before,
+      content,
+      accessPolicy: after.accessPolicy,
+      prefillText: after.prefillText,
+      updatedAt: expect.any(String),
+      source: { ...(before.source as Record<string, unknown>), revision: expect.any(Object) },
+    });
   }
 
   async function callSkillTool(
@@ -1094,13 +1115,82 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
     });
   }, 120_000);
 
+  it.each([
+    { level: "personal", grant: "owner", scope: skillOwner },
+    { level: "team", grant: "team:group", scope: "group" },
+    { level: "project", grant: "project:notes", scope: "notes" },
+    { level: "organization", grant: "org:group", scope: "org" },
+    { level: "workspace", grant: "workspace", scope: undefined },
+  ] as const)("outside a run the owner keeps $level access after clearing the override", async ({ level, grant, scope }) => {
+    const { id } = await draft("Draft " + level, grant);
+    const before = await clearOverride(id);
+    expect(before.level).toBe(level);
+    expect(before.scope).toBe(scope);
+    expect(await callSkillTool("skills_installed_upsert", { skillId: id }, { run: false })).toMatchObject({ content });
+    expectTextEdit(before, stored(id));
+  }, 120_000);
+
+  it.each(["system", "team", "organization", "workspace"] as const)(
+    "outside a run an administrator edits a %s package skill in its store-assigned package and folder",
+    async (type) => {
+      const { upsertSkill } = await import("../../../../packages/skills/src/skills-store");
+      const skill = await upsertSkill({
+        type, packageName: "Outlines " + type, name: "Outline " + type, content: "Use short headings.",
+      });
+      const before = stored(skill.id);
+      expect(before.level).toBe(type);
+      expect(before.isCustomSkill).not.toBe(true);
+      expect(before.packageId).toBe(skill.packageId);
+      expect(before.sourcePath).toBe(skill.sourcePath);
+      expect(await callSkillTool("skills_installed_upsert", { skillId: skill.id }, { run: false, admin: true }))
+        .toMatchObject({ content });
+      const after = stored(skill.id);
+      expect(after.packageId).toBe(before.packageId);
+      expect(after.sourcePath).toBe(before.sourcePath);
+      expectTextEdit(before, after);
+    }, 120_000,
+  );
+
+  it("an administrator's edit keeps the team scope of a package skill after clearing the override", async () => {
+    const { upsertSkill, writeSkillAccessPolicy } = await import("../../../../packages/skills/src/skills-store");
+    const { id } = await upsertSkill({
+      type: "team", packageName: "Guides", name: "Team guide", content: "Use short headings.",
+    });
+    expect(await writeSkillAccessPolicy(id, {
+      runListVisibility: ["team:group"], runDataVisibility: ["team:group"],
+      runExecuteVisibility: ["team:group"], allowRunSharing: false,
+    })).toEqual({ ok: true });
+    const before = await clearOverride(id);
+    expect(before.scope).toBe("group");
+    expect(await callSkillTool("skills_installed_upsert", { skillId: id }, { run: false, admin: true }))
+      .toMatchObject({ content });
+    expect(stored(id)).toMatchObject({ content, level: "team", scope: before.scope });
+  }, 120_000);
+
+  it("the app keeps workspace access after the owner clears the override", async () => {
+    const { personalSkillSaveAction } = await import("../../../../packages/skills/src/actions");
+    const { id, name } = await draft("Workspace outline", "workspace");
+    const before = await clearOverride(id);
+    expect(before.level).toBe("workspace");
+    await personalSkillSaveAction({ skillId: id, agentId, name, content });
+    expectTextEdit(before, stored(id));
+  }, 120_000);
+
+  it("a run cannot edit a workspace draft after the owner clears the override", async () => {
+    const { id } = await draft("Workspace draft", "workspace");
+    const before = await clearOverride(id);
+    expect(before.level).toBe("workspace");
+    expect(await callSkillTool("skills_installed_upsert", { skillId: id })).toEqual(refused);
+    expect(stored(id)).toEqual(before);
+  }, 120_000);
+
   it("personal upsert creates a new skill even when a run supplies the shared skill id and name", async () => {
     const { id, name } = await draft("Matching draft", "workspace");
     const before = stored(id);
     const created = await callSkillTool("skills_personal_upsert", { skillId: id, name, agentId });
     if (!("id" in created)) throw new Error(created.error);
     expect(created.id).not.toBe(id);
-    expect(stored(created.id)).toMatchObject({ name, agentId, content, ownerUserId: skillOwner });
+    expect(stored(created.id)).toMatchObject({ name, agentId, content, ownerUserId: skillOwner, level: "personal" });
     expect(stored(id)).toEqual(before);
   }, 120_000);
 

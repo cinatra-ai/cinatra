@@ -1,7 +1,7 @@
 /**
  * Each run signal protects a shared skill.
  * red-first-expect: a run must refuse the shared skill
- * red-first-pin: a call without a run saves without a guard
+ * red-first-expect: a text edit must omit type
  */
 import { beforeEach, expect, it, vi } from "vitest";
 import { mcpRequestContextStorage, type McpRequestContext } from "@cinatra-ai/mcp-server/request-context";
@@ -64,4 +64,5 @@ it("a call without a run saves without a guard", async () => {
   expect(await call({})).toMatchObject({ content: "Updated" });
   expect(save).toHaveBeenCalledOnce();
   expect(save.mock.calls[0]?.[0]).not.toHaveProperty("guardWrite");
+  expect(save.mock.calls[0]?.[0], "a text edit must omit type").not.toHaveProperty("type");
 });

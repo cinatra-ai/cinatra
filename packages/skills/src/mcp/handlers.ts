@@ -1031,7 +1031,6 @@ export function createSkillsPrimitiveHandlers() {
 
       const input: Parameters<typeof upsertSkill>[0] = {
         skillId: existing.id,
-        type: existing.isCustomSkill === true ? "personal" : existing.level ?? "system",
         ownerUserId: existing.ownerUserId,
         agentId: existing.agentId,
         packageName: existing.packageName,

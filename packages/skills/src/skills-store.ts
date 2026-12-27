@@ -5,7 +5,7 @@ import path from "path";
 import { readConnectorConfigFromDatabase, writeConnectorConfigToDatabase, readSkillCatalogFromDatabase, replaceSkillCatalogInDatabase } from "@/lib/database";
 import { getExtensionStoreSkillRootPath } from "./extension-store-root";
 // installedSkillPackages + canonical access-policy helpers (W4, #1073) live in ./skill-packages (already graph-reachable): 0 route-graph delta, size-ratchet headroom.
-import { addSkillCoOwner, addSkillPackageCoOwner, assertPersonalSkillOwnership, catalogSignature, EXTENSION_SKILL_SOURCE_ORIGIN, installedSkillPackages, isExtensionRegisteredSkill, normalizeStoredAccessPolicy, OWNER_ONLY_SKILL_ACCESS, projectSelectionToLevelScope, readSkillCoOwners, readSkillPackageCoOwners, readSkillCatalogUnmovedGuard, readSkillsCatalogSnapshot, retryWhileSkillCatalogMoves, removeAllPolymorphicSkillPermissionsForPackage, removeAllSkillCoOwnersForPackage, removeAllSkillPackageCoOwners, removeSkillCoOwner, removeSkillPackageCoOwner, resolveUpsertAccessConfig, sortCatalog, visibilityToLevelScope } from "./skill-packages";
+import { addSkillCoOwner, addSkillPackageCoOwner, assertPersonalSkillOwnership, catalogSignature, EXTENSION_SKILL_SOURCE_ORIGIN, installedSkillPackages, isExtensionRegisteredSkill, normalizeStoredAccessPolicy, projectSelectionToLevelScope, readSkillCoOwners, readSkillPackageCoOwners, readSkillCatalogUnmovedGuard, readSkillsCatalogSnapshot, retryWhileSkillCatalogMoves, removeAllPolymorphicSkillPermissionsForPackage, removeAllSkillCoOwnersForPackage, removeAllSkillPackageCoOwners, removeSkillCoOwner, removeSkillPackageCoOwner, resolveUpsertAccessConfig, sortCatalog, visibilityToLevelScope } from "./skill-packages";
 export { resolveEffectiveSkillAccessPolicy } from "./skill-packages";
 import { commitSkillChange } from "./storage/git-commit";
 import { buildSkillSourceForWrite, buildUpsertRevisionWrite, isSkillSource, resolveSkillSource, type RevisionSource, type SkillSource, type UpsertBundleFile } from "./skill-source";
@@ -1086,14 +1086,13 @@ export function getSkillAnthropicUploadFlag(skillId: string): boolean {
  * Upsert a skill of any level. Path composition, disk write, and catalog
  * persistence are all handled here — callers never construct file paths.
  *
- * Disk path by type (all relative to getSkillsDataRootPath()):
- *   personal     → ~personal/<userId>/<skillSlug>/SKILL.md
- *   system       → <packageSlug>/skills/<skillSlug>/SKILL.md
- *   team         → ~team/<packageSlug>/<skillSlug>/SKILL.md
- *   organization → ~organization/<packageSlug>/<skillSlug>/SKILL.md
+ * Disk path by type: ~personal/<userId>/<skill>, <package>/skills/<skill> (system),
+ * ~team/<package>/<skill>, ~organization/<package>/<skill>, each with SKILL.md.
+ * Omit type only for a text edit by existing skillId. The stored skill
+ * determines its package and folder independently of its sharing level.
  */
 export async function upsertSkill(input: {
-  type: SkillLevel;
+  type?: SkillLevel;
   packageName: string;
   name: string;
   description?: string;
@@ -1136,7 +1135,12 @@ export async function upsertSkill(input: {
   const [unmoved, existingCatalog] = input.guardWrite ? [await readSkillCatalogUnmovedGuard(), await readSkillsCatalogSnapshot()] : [[], await readSkillsCatalog()]; // guarded: snapshot read after its token
   const updatedAt = new Date().toISOString();
 
-  const isPersonal = input.type === "personal";
+  const existingSkill = input.skillId ? existingCatalog.skills.find((e) => e.id === input.skillId) : undefined;
+  if (input.type === undefined && !existingSkill) {
+    throw new Error("upsertSkill requires type unless skillId identifies an existing skill.");
+  }
+  const type = input.type ?? (existingSkill?.isCustomSkill === true ? "personal" : existingSkill?.level ?? "system");
+  const isPersonal = type === "personal";
   const packageSlug = isPersonal
     ? (slugify(DEFAULT_CUSTOM_SKILL_PACKAGE_NAME) || "custom-skills")
     : (slugify(input.packageName) || "custom-skills");
@@ -1169,7 +1173,7 @@ export async function upsertSkill(input: {
   //   3. Legacy fallback — strip any "@scope/name:" prefix for non-"agent"
   //      levels.
   let skillSlug: string;
-  if (input.type === "agent") {
+  if (type === "agent") {
     // Take the last colon-separated segment. For "custom:email-recipients:email-recipients"
     // this yields "email-recipients". For any future shape where skillId has more
     // segments, the trailing one is still the conventional slug location.
@@ -1181,7 +1185,6 @@ export async function upsertSkill(input: {
       ? skillId.slice(packagePrefix.length)
       : skillId.replace(/^[^/]+\/[^:]+:/, "");
   }
-  const existingSkill = existingCatalog.skills.find((e) => e.id === skillId);
 
   // Package record — reuse existing or create fresh.
   const existingPackage = existingCatalog.skillPackages.find((e) => e.packageId === packageId);
@@ -1193,7 +1196,7 @@ export async function upsertSkill(input: {
   // packages NOT user-removable (`isRemovable = pkg.isCustom === true`) — the
   // chat assistant-skills extension is infra, not a user-installed/removable
   // package.
-  const isInfraLevel = input.type === "workspace" || input.type === "system";
+  const isInfraLevel = type === "workspace" || type === "system";
   const packageRecord: PersistedSkillPackage = existingPackage ?? {
     id: packageId,
     packageId,
@@ -1201,13 +1204,13 @@ export async function upsertSkill(input: {
     slug: packageSlug,
     description: isPersonal
       ? "Personal skills saved by users."
-      : input.type === "system"
+      : type === "system"
         ? `System skills managed by the ${packageName} package.`
         : isInfraLevel
           ? `Workspace skills provided by the ${packageName} package.`
           : "User-created skills package.",
     isCustom: !isInfraLevel,
-    level: input.type,
+    level: type,
   };
 
   // Compose disk path — fully internal, never exposed to callers.
@@ -1227,11 +1230,11 @@ export async function upsertSkill(input: {
   // `~agents/marcushorndt-local/page-summarizer-agent/` — consistent with the
   // extensions/<vendor>/<slug>/ writer and the package.json#name.
   let agentStoragePath: string | undefined;
-  if (input.type === "agent" && !input.storagePackagePath) {
+  if (type === "agent" && !input.storagePackagePath) {
     agentStoragePath = deriveAgentStoragePathFromPackageName(input.packageName);
   }
   const skillDiskDir = getSkillDiskDir(
-    input.type,
+    type,
     input.storagePackagePath ?? agentStoragePath ?? packageSlug,
     skillSlug,
     input.ownerUserId,
@@ -1325,10 +1328,7 @@ export async function upsertSkill(input: {
     isCustomSkill: isPersonal || undefined,
     ownerUserId: input.ownerUserId,
     agentId: input.agentId,
-    // Access-configuration preservation on an existing-skill upsert
-    // (cinatra#1416, AC1/AC8) - carry the canonical accessPolicy + projected
-    // (level, scope) forward so a metadata/markdown edit never narrows grants.
-    ...resolveUpsertAccessConfig(existingSkill, input.type, isPersonal, input.ownerUserId), ...(input.ownerOnly && !existingSkill ? OWNER_ONLY_SKILL_ACCESS : {}),
+    ...resolveUpsertAccessConfig(existingSkill, type, input),
     basedOnSkillId: input.basedOnSkillId ?? existingSkill?.basedOnSkillId,
     basedOnSkillIds: input.basedOnSkillIds ?? existingSkill?.basedOnSkillIds,
     prefillText: input.prefillText ?? existingSkill?.prefillText,
@@ -1374,7 +1374,7 @@ export async function upsertSkill(input: {
   // target. lstat catches the dangling symlink; throw rather than write through.
   assertLeafNotSymlink(skillFilePath);
   await writeFile(skillFilePath, skillRecord.content, "utf8");
-  commitSkillChange(`skill: save ${input.type} skill '${skillRecord.name}'`).catch(() => undefined);
+  commitSkillChange(`skill: save ${type} skill '${skillRecord.name}'`).catch(() => undefined);
 
   try { revalidatePath("/skills"); } catch { /* best-effort: non-RSC contexts (boot/instrumentation) lack the static-generation store */ }
 
