@@ -10,10 +10,13 @@ function tree(version, paths, source) {
   return {
     "package.json": { name: "core", dependencies: {} },
     [GATE_REL]: "// fixture",
-    [ALLOW_REL]: { categories: { own: "core itself" }, dependencies: {}, "first-party-endpoint-files": {} },
+    [ALLOW_REL]: {
+      categories: { own: "core itself" }, dependencies: {}, "first-party-endpoint-files": {},
+      "project-tooling-calls": [], "install-scripts": [],
+    },
     [RECORDED_REL]: {
       dependencies: [], "fixed-outside-host-in-call-stage": 3, "fixed-outside-host-in-call": [],
-      [stage]: version, [rule]: paths,
+      [stage]: version, [rule]: paths, "fixed-outside-host-in-script": [],
     },
     "src/app/api/flight/route.ts": "",
     "src/app/api/health/route.ts": "",

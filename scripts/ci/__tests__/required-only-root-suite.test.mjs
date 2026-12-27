@@ -1386,6 +1386,40 @@ describe("the workflow jobs", () => {
   const shardOf = (id) => runs(job(id)).find((r) => r.includes("--run"));
   const nameOf = (id) => header(job(id), "name");
 
+  const plainGuard = "github.event_name != 'pull_request' && needs.detect.outputs.skip_runtime != 'true'";
+
+  // Only formatting may vary. Equivalent reorderings and extra parentheses intentionally fail.
+  function normalizeCondition(condition) {
+    if (typeof condition !== "string") return null;
+    return condition.trim()
+      .replace(/^\$\{\{(.*)\}\}$/s, "$1")
+      .replace(/'(?:''|[^'])*'|\s+/g, (part) => part.startsWith("'") ? part : "");
+  }
+
+  it.each([
+    ["${{ " + plainGuard + " }}", true],
+    [plainGuard, true],
+    ["${{ github.event_name!='pull_request' && needs.detect.outputs.skip_runtime!='true' }}", true],
+    ["github.event_name!='pull_request'&&needs.detect.outputs.skip_runtime!='true'", true],
+    ["needs.detect.outputs.skip_runtime != 'true'", false],
+    [plainGuard.replace("!=", "=="), false],
+    [plainGuard.replace("pull_request", "push"), false],
+    [plainGuard.replace("pull_request", "pull_request "), false],
+    [false, false],
+  ])("normalizes presence condition %s (matches=%s)", (condition, matches) => {
+    expect(normalizeCondition(condition) === normalizeCondition(plainGuard)).toBe(matches);
+  });
+
+  it("excludes only pull_request from every presence-degraded job, including the gathering jobs", () => {
+    const jobs = Object.entries(parseYaml(workflow).jobs).filter(([id]) => id.startsWith("presence-degraded-"));
+    expect(jobs.length).toBeGreaterThan(0);
+    for (const [id, job] of jobs) {
+      const gather = Array.isArray(job.needs) && job.needs.some((need) => need.startsWith("presence-degraded-"));
+      const expected = gather ? `always() && ${plainGuard}` : plainGuard;
+      expect(normalizeCondition(job.if), `${id}: ${job.if}`).toBe(normalizeCondition(expected));
+    }
+  });
+
   // The packages suite (cinatra#5310) runs the same way in its own job (cinatra#3477).
   const PACKAGES = "presence-degraded-packages-suite";
   it.each([
