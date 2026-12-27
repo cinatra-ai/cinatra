@@ -1,8 +1,7 @@
 #!/usr/bin/env node
-// CI guard, six directions over the SAME run-block parser:
-// (6) Database tests need a blocking runner or a shrinking exception (#7514).
-// Covers ordinary changes, not deliberate disguise. Later stages cover other
-// filenames, runtime-built commands and self-skips for a missing database URL.
+// CI guard, six directions. The first five read the SAME run blocks. The sixth
+// (lib/db-runner-coverage.mjs) compares the database tests under src/ with the
+// files Vitest lists for the configs that direction 4 finds wired.
 //
 // WHERE A COMMAND CAN STAND (cinatra#5528).
 // Reads: the `run` of every block-style step of every block-style job.
@@ -3508,12 +3507,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     );
   }
 
-  if (!reportDbTestRunners({
-    REPO_ROOT, trackedTestPaths, stripLineComments, parseVitestTestGlobs, argvNamesConfig, unquoteWord,
-    wholesaleVitestArgv, invocationCannotProveExecution, shellTokens, stripShellComment, stripEnvPrefix,
-    pinnedTestsInBlock, segmentTargetDir,
-    runnerArgv, ridesRootVitestRun, readRootTierExceptions, invokesRootSuite, globToRegExp, packageDiscoverySet,
-  }, { segments, scripts: rootScripts, tier, wholesale: pkg.wholesale })) failed = true;
+  if (!reportDbTestRunners(REPO_ROOT, trackedTestPaths(), tier)) failed = true;
 
   if (failed) process.exit(1);
 }
