@@ -485,6 +485,17 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      (`roles.primitive-copy-in-agent-skill-or-workflow`); a skill or a workflow
      that holds no agent definition keeps no `.tsx` or `.jsx` file
      (`roles.screen-file-in-skill-or-workflow`). They have this one copy.
+   - Two rules for a connector (cinatra#7999, `connectorModelFindings`): it asks no model
+     (`connector.asks-model`) unless its manifest declares
+     `cinatra.llmProvider`, and it ships no `SKILL.md` that
+     `cinatra.capabilities` does not declare (`connector.undeclared-skill`).
+     The libraries and API hosts of the providers stand in
+     `packages/extensions/check/src/model-providers.mjs`, each row with its
+     reason; names are compared exactly. The rules run in an extension
+     repository, in core's run over the pinned extensions and at install. What
+     they read, and the limits, stand above the rule. Not caught: a library or
+     a host that is not in the table, an address from a setting, the text of an
+     instruction in code.
    - The seven kind role rules have one copy: `checkKindRoles`. Core's CI runs
      them over the pinned extensions in the enforcing workflow
      `.github/workflows/extension-conformance-gate.yml`, which a change to

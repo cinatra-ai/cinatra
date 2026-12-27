@@ -56,6 +56,10 @@ import "server-only";
 // (it stands with the tool module it runs, above) and a dependency on a UI
 // package (cinatra#5107 removes the last ones).
 //
+// A connector that asks a model or ships a skill it does not declare is refused
+// (cinatra#7999, `connectorModelFindings`). That rule reads the bundled
+// `node_modules` too, and of a whole repository only the files that ship.
+//
 // The fields a connector declares about its tools and its connection
 // (cinatra#5317) are judged here too, by the function the manifest generator
 // uses (scripts/extensions/lib/connector-connection-fields.mjs): the check's
@@ -118,6 +122,7 @@ import {
   checkManifestShape,
   extensionKindFindings,
   checkMoreRoleRules,
+  connectorModelFindings,
   fileListFindings,
   isAgentPack,
   loadTypeScriptParser,
@@ -270,6 +275,7 @@ export async function readKindRoleFindingsFromStore(storeDir: string, expectedKi
     ...checkAgentKindRoles(judged).filter((f) => !NOT_YET_AT_INSTALL.test(f.item ?? "")),
     ...uiImportFindings(judged, outsideModules, readText),
     ...sharingPanelsImportFindings(judged, outsideModules, readText, SHARING_PANELS_SPECIFIERS),
+    ...connectorModelFindings(judged, files.filter((rel) => !rel.split("/").includes(".git")), readText, { wholeTree }),
     ...checkMoreRoleRules(judged, outsideModules, readText).filter((f) => !RULES_NOT_YET_AT_INSTALL.has(f.rule)),
     // The files of a declared tool module and renderer component stand with their
     // declarations, not refused at install yet (NOT YET AT INSTALL above).

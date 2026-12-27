@@ -29,6 +29,7 @@
 // (exit 2), never a pass.
 
 import { createRequire } from "node:module";
+import { MODEL_PROVIDERS } from "./model-providers.mjs";
 // The assistant validator the manifest rules read (a mirror of the product's
 // assistant schema).
 import {
@@ -316,6 +317,10 @@ export const RULE_DAYS = Object.freeze({
   "2026-12-26": [
     "connector.calls-chat-route",
     "connector.starts-agent",
+  ],
+  "2026-12-27": [
+    "connector.asks-model",
+    "connector.undeclared-skill",
   ],
 });
 
@@ -1544,6 +1549,12 @@ function filesFieldReader(pkg) {
   return (rel) => entries.some((e) => rel.toLowerCase() === e || rel.toLowerCase().startsWith(`${e}/`));
 }
 
+/** Does a file of a whole repository tree ship by its place or by the manifest's `files`? */
+function shippedByManifest(pkg) {
+  const published = filesFieldReader(pkg);
+  return (rel) => AGENT_HOST_READ_DIRS.some((d) => rel === d || rel.startsWith(`${d}/`)) || rel.split("/").includes("node_modules") || (!NEVER_PUBLISHED.test(rel) && published(rel));
+}
+
 /** The files of `files` that the string `text`, written in a file of the folder `dir` ("" for the root), names. */
 function filesNamedBy(text, dir, files) {
   const value = text.split(/[?#]/)[0].split("*")[0];
@@ -1578,12 +1589,12 @@ function stringsOfCode(rel, text) {
   return out;
 }
 
-/** The files of `files` (a whole repository tree, regular files) that the agent package `pkg` ships; `readText(rel)` reads one. */
-export function agentFilesShippedFromTree(pkg, files, readText) {
-  const published = filesFieldReader(pkg);
-  const counts = (rel) => AGENT_HOST_READ_DIRS.some((d) => rel === d || rel.startsWith(`${d}/`)) || rel.split("/").includes("node_modules") || (!NEVER_PUBLISHED.test(rel) && published(rel));
-  const shipped = new Set(files.filter(counts));
-  // A test file is followed only when something names it.
+/**
+ * Follow each name the manifest and the code write, from the files `start` to further files of `files`. `shipped`
+ * holds all files found, `followed` those whose code can run: a test file only when something names it.
+ */
+function followNamedFiles(pkg, files, readText, start) {
+  const shipped = new Set(start);
   const queue = [...shipped].filter((rel) => !isTestFile(rel));
   const followed = new Set();
   const take = (text, dir) => {
@@ -1604,6 +1615,12 @@ export function agentFilesShippedFromTree(pkg, files, readText) {
     if (!CODE_FILE_RE.test(rel) || DECLARATION_FILE_RE.test(rel)) continue;
     for (const text of stringsOfCode(rel, readText(rel))) take(text, rel.split("/").slice(0, -1).join("/"));
   }
+  return { shipped, followed };
+}
+
+/** The files of `files` (a whole repository tree, regular files) that the agent package `pkg` ships; `readText(rel)` reads one. */
+export function agentFilesShippedFromTree(pkg, files, readText) {
+  const { shipped } = followNamedFiles(pkg, files, readText, files.filter(shippedByManifest(pkg)));
   return files.filter((rel) => shipped.has(rel));
 }
 
@@ -2060,6 +2077,270 @@ export function screenFileFindings(pkg, files) {
 /** The five rules over one package: its manifest, its regular files and their text. */
 export function checkMoreRoleRules(pkg, files, readText) {
   return [...extensionToolStepFindings(pkg, files, readText), ...uiDependencyFindings(pkg, files), ...hitlDeclarationFindings(pkg, files), ...primitiveCopyFindings(pkg, files), ...screenFileFindings(pkg, files)];
+}
+
+// ---------------------------------------------------------------------------
+// cinatra#7999: a connector asks no model and ships no skill it does not
+// declare. Work that needs judgement or writing is done by an agent with a
+// skill; a connector carries a call to its outside system.
+//
+// WHAT IT READS, for a package of kind `connector`:
+//   1. The manifest: the names and aliases of the dependencies that run
+//      (DEPENDENCY_FIELDS without `devDependencies`), the bundled ones, and the
+//      targets of `imports`.
+//   2. The packages under `node_modules` that ship: folder and own name.
+//   3. The code that ships, by the parser: an imported or required library; an
+//      address, in any string or shown text; the SDK's names for the services
+//      that ask a model. A string put together from strings and `const`s of the
+//      same file is read as a whole. A test file counts when the manifest or
+//      code names it. The JSON files, and the code under `node_modules`, are
+//      read for addresses only, there for one written in one piece.
+//   4. The paths of the files named `SKILL.md`, outside `node_modules`.
+// It compares exact names: libraries and hosts with MODEL_PROVIDERS
+// (./model-providers.mjs), a skill folder with the values of
+// `cinatra.capabilities`, the field by which core finds a skill of a connector.
+//
+// NOT A FINDING: a connector that declares `cinatra.llmProvider` may ask a
+// model (the skill rule holds for it too); a comment, a type, a type-only
+// import, a development dependency.
+//
+// LIMITS: a library or a host that is not in the table, so also a host with
+// the name of a region or a customer in it; an address that comes from a
+// setting or is put together at run time; the text of an instruction in code
+// or in a file of another name; a request to the model of a connected MCP
+// client; a file whose ending names neither code nor JSON.
+// ---------------------------------------------------------------------------
+
+export const CONNECTOR_MODEL_RULES = Object.freeze({
+  asksModel: "connector.asks-model",
+  undeclaredSkill: "connector.undeclared-skill",
+});
+
+const MODEL_LIBRARIES = new Map(MODEL_PROVIDERS.flatMap((row) => row.libraries.map((name) => [name, row.provider])));
+const MODEL_HOSTS = new Map(MODEL_PROVIDERS.flatMap((row) => row.hosts.map((name) => [name, row.provider])));
+/** The SDK's services that ask a model or hand it a skill: the capability id and its constant. */
+const MODEL_SERVICES = Object.freeze(["llm-provider-adapter", "llm-skill-delivery-adapter", "LLM_PROVIDER_ADAPTER_CAPABILITY", "LLM_SKILL_DELIVERY_ADAPTER_CAPABILITY"]);
+/** The end of each host that a `const` could hold alone. */
+const MODEL_DOMAINS = Object.freeze([...new Set([...MODEL_HOSTS.keys()].map((host) => host.split(".").slice(-2).join(".")))]);
+
+const packageOfSpecifier = (spec) => spec.split("/").slice(0, spec.startsWith("@") ? 2 : 1).join("/");
+
+/** The model hosts in `text`, each once: a run of the characters of a host name is compared as a whole. */
+function modelHostsIn(text) {
+  const runs = text.toLowerCase().match(/[a-z0-9.-]+/g) ?? [];
+  return [...new Set(runs.map((run) => (run.endsWith(".") ? run.slice(0, -1) : run)))].filter((run) => MODEL_HOSTS.has(run));
+}
+
+const hostUse = (host) => ({ item: `host ${host}`, what: `holds the address ${host}, where a model is asked (${MODEL_HOSTS.get(host)})` });
+const libraryUse = (name, verb) => ({ item: `library ${name}`, what: `${verb} ${JSON.stringify(name)}, a library that asks a model (${MODEL_LIBRARIES.get(name)})` });
+
+/** What the code file `rel` uses to ask a model, each once: `{ item, what }`. */
+function modelUsesInCode(rel, text) {
+  const ts = loadTypeScriptParser();
+  const sf = parseCodeFile(ts, rel, text, rel);
+  const bindings = localBindings(ts);
+  const collect = (node) => {
+    bindings.collect(node);
+    ts.forEachChild(node, collect);
+  };
+  collect(sf);
+
+  const isPlus = (node) => ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken;
+  // The text of an expression. A part this file does not write is a NUL, which
+  // ends a name. A `const` is read once and only when short: a long one stands
+  // in the file as a string of its own, and a chain of them must not grow.
+  const constants = new Map();
+  const textOf = (node, depth = 0) => {
+    if (!node || depth > 50) return "\0";
+    if (ts.isStringLiteralLike(node)) return node.text;
+    if (ts.isTemplateExpression(node)) return node.head.text + node.templateSpans.map((span) => textOf(span.expression, depth + 1) + span.literal.text).join("");
+    if (isPlus(node)) return textOf(node.left, depth + 1) + textOf(node.right, depth + 1);
+    if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isSatisfiesExpression(node)) return textOf(node.expression, depth + 1);
+    if (!ts.isIdentifier(node)) return "\0";
+    const value = bindings.lookup(node);
+    if (!value) return "\0";
+    if (!constants.has(value)) {
+      constants.set(value, "\0");
+      const written = textOf(value, depth + 1);
+      if (written.length <= 1000) constants.set(value, written);
+    }
+    return constants.get(value);
+  };
+
+  const found = new Map();
+  const add = (use) => found.set(use.item, use);
+  const library = (spec) => {
+    const name = packageOfSpecifier(spec);
+    if (MODEL_LIBRARIES.has(name)) add(libraryUse(name, "loads"));
+  };
+  const service = (name) => {
+    if (MODEL_SERVICES.includes(name)) add({ item: `service ${name}`, what: `uses ${JSON.stringify(name)}, a service of the SDK that asks a model` });
+  };
+  const allTypes = (named) => named.elements.length > 0 && named.elements.every((element) => element.isTypeOnly);
+  const isErased = (node) => {
+    if (ts.isExportDeclaration(node)) return node.isTypeOnly || Boolean(node.exportClause && ts.isNamedExports(node.exportClause) && allTypes(node.exportClause));
+    const clause = node.importClause;
+    if (!clause) return false;
+    return clause.isTypeOnly || Boolean(!clause.name && clause.namedBindings && ts.isNamedImports(clause.namedBindings) && allTypes(clause.namedBindings));
+  };
+  const nameOf = (callee) => (ts.isPropertyAccessExpression(callee) ? callee.name.text : ts.isIdentifier(callee) ? callee.text : undefined);
+  const makesRequire = (node) => Boolean(node) && ts.isCallExpression(node) && nameOf(node.expression) === "createRequire";
+  const loads = (callee) =>
+    callee.kind === ts.SyntaxKind.ImportKeyword ||
+    ["require", "__require"].includes(nameOf(callee)) ||
+    makesRequire(callee) ||
+    (ts.isIdentifier(callee) && makesRequire(bindings.lookup(callee)));
+
+  const visit = (node) => {
+    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
+      if (isErased(node)) return;
+      if (node.moduleSpecifier) library(node.moduleSpecifier.text);
+    } else if ((ts.isTypeNode(node) && !ts.isExpressionWithTypeArguments(node)) || ts.isInterfaceDeclaration(node) || ts.isTypeAliasDeclaration(node)) {
+      return;
+    } else if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) {
+      if (node.isTypeOnly) return;
+      library(textOf(node.moduleReference.expression));
+    } else if (ts.isCallExpression(node) && loads(node.expression)) {
+      library(textOf(node.arguments[0]));
+    }
+    if (ts.isIdentifier(node)) service(node.text);
+    else if (ts.isJsxText(node) || ts.isStringLiteralLike(node) || ts.isTemplateExpression(node) || (isPlus(node) && !isPlus(node.parent))) {
+      const value = ts.isJsxText(node) ? node.text : textOf(node);
+      modelHostsIn(value).forEach((host) => add(hostUse(host)));
+      service(value);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return [...found.values()];
+}
+
+const QUOTED_MODEL_LIBRARY = new RegExp(`["'\`](?:${[...MODEL_LIBRARIES.keys()].map((name) => name.replace(/[.\\/]/g, "\\$&")).join("|")})["'\`/]`);
+
+/** `text` with the escapes of a string taken out, for the quick look only. */
+function withoutEscapes(text) {
+  if (!text.includes("\\")) return text;
+  return text.replace(/\\(?:u\{([0-9a-f]+)\}|u([0-9a-f]{4})|x([0-9a-f]{2})|(\r\n|[^]))/gi, (_, point, unit, byte, other) => {
+    if (other !== undefined) return /[\r\n\u2028\u2029]/.test(other) ? "" : other;
+    const code = parseInt(point ?? unit ?? byte, 16);
+    return code <= 0x10ffff ? String.fromCodePoint(code) : "";
+  });
+}
+
+/** Does the code `text` hold a name of the table? A quick look, only for a file that does not parse. */
+function mayAskModel(text) {
+  const plain = withoutEscapes(text);
+  const lower = plain.toLowerCase();
+  return MODEL_DOMAINS.some((domain) => lower.includes(domain)) || MODEL_SERVICES.some((name) => plain.includes(name)) || QUOTED_MODEL_LIBRARY.test(plain);
+}
+
+/** The model libraries the manifest names: `{ item, what }`. */
+function modelLibrariesInManifest(pkg) {
+  const found = [];
+  const say = (field, key, name) => {
+    if (MODEL_LIBRARIES.has(name)) found.push({ ...libraryUse(name, `names in ${field}`), item: `${field}[${JSON.stringify(key)}]` });
+  };
+  for (const field of DEPENDENCY_FIELDS) {
+    if (field === "devDependencies" || !isPlainObject(pkg[field])) continue;
+    for (const [key, spec] of Object.entries(pkg[field])) {
+      const alias = typeof spec === "string" ? ALIAS_RE.exec(spec.trim()) : null;
+      say(field, key, MODEL_LIBRARIES.has(key) ? key : (alias?.[1] ?? alias?.[2]));
+    }
+  }
+  for (const field of BUNDLE_FIELDS) if (Array.isArray(pkg[field])) for (const name of pkg[field]) say(field, name, name);
+  const targets = (key, value) => {
+    if (typeof value === "string") say("imports", key, packageOfSpecifier(value));
+    else if (value && typeof value === "object") for (const inner of Object.values(value)) targets(key, inner);
+  };
+  if (isPlainObject(pkg.imports)) for (const [key, value] of Object.entries(pkg.imports)) targets(key, value);
+  return found;
+}
+
+/** What the shipped package file `rel` under `node_modules` brings to ask a model. */
+function modelUsesInModule(rel, readText) {
+  const at = rel.lastIndexOf("node_modules/") + "node_modules/".length;
+  const folder = packageOfSpecifier(rel.slice(at));
+  if (rel.slice(at) === `${folder}/package.json`) {
+    let name;
+    try {
+      name = JSON.parse(readText(rel))?.name;
+    } catch {
+      // The folder still names it.
+    }
+    const library = [name, folder].find((n) => MODEL_LIBRARIES.has(n));
+    return library ? [libraryUse(library, "ships")] : [];
+  }
+  if (!isUiImportFile(rel)) return [];
+  const text = readText(rel);
+  const plain = withoutEscapes(text).toLowerCase();
+  if (![...MODEL_HOSTS.keys()].some((host) => plain.includes(host))) return [];
+  return modelUsesInCode(rel, text).filter((use) => use.item.startsWith("host "));
+}
+
+/** The addresses in a JSON file; one that does not parse is read as it stands. */
+function modelUsesInJson(text) {
+  let plain = text;
+  try {
+    plain = JSON.stringify(JSON.parse(text));
+  } catch {
+    // Read as it stands.
+  }
+  return modelHostsIn(plain).map(hostUse);
+}
+
+/**
+ * RULE (cinatra#7999, described above). `files` are the regular files the
+ * package ships, `node_modules` included; with `wholeTree` the files of a
+ * whole repository, of which those that ship are read. `readText(rel)` reads
+ * one. A file that names a model and does not parse is a ScannerError.
+ */
+export function connectorModelFindings(pkg, files, readText, { wholeTree = false } = {}) {
+  if (kindOf(pkg) !== CONNECTOR_KIND) return [];
+  const all = [...new Set(files)].sort();
+  const isModule = (rel) => rel.split("/").includes("node_modules");
+  const isTest = (rel) => isTestFile(rel) || rel.split("/").includes("__tests__");
+  const isCode = (rel) => CODE_FILE_RE.test(rel) && !DECLARATION_FILE_RE.test(rel);
+  const own = all.filter((rel) => !isModule(rel));
+  const start = new Set((wholeTree ? own.filter(shippedByManifest(pkg)) : own).filter((rel) => !isTest(rel)));
+  // What else ships or runs is read only when a file outside `start` matters.
+  let named;
+  const counts = (rel) => start.has(rel) || (named ??= followNamedFiles(pkg, own, readText, start).followed).has(rel);
+
+  const found = [];
+  const provider = pkg.cinatra.llmProvider?.provider;
+  if (typeof provider !== "string" || provider.trim() === "") {
+    const say = (rel, uses) => {
+      for (const { item, what } of uses) {
+        found.push(finding(CONNECTOR_MODEL_RULES.asksModel, rel, `this connector ${what}. A connector carries a call to its outside system; a question to a model is the work of an agent. Only a connector that declares cinatra.llmProvider asks a model.`, item));
+      }
+    };
+    say("package.json", modelLibrariesInManifest(pkg));
+    for (const rel of all) {
+      if (isModule(rel)) say(rel, modelUsesInModule(rel, readText));
+      else if (isCode(rel)) {
+        const text = readText(rel);
+        let uses = [];
+        try {
+          uses = modelUsesInCode(rel, text);
+        } catch (err) {
+          // A file that does not parse cannot run; it is an error when a name of the table stands in it.
+          if (!(err instanceof ScannerError) || mayAskModel(text)) throw err;
+        }
+        if (uses.length > 0 && counts(rel)) say(rel, uses);
+      } else if (rel !== "package.json" && /\.json$/i.test(rel)) {
+        const uses = modelUsesInJson(readText(rel));
+        if (uses.length > 0 && counts(rel)) say(rel, uses);
+      }
+    }
+  }
+
+  const declared = isPlainObject(pkg.cinatra.capabilities) ? Object.values(pkg.cinatra.capabilities) : [];
+  for (const rel of own.filter((f) => f.split("/").pop() === "SKILL.md")) {
+    const slug = /^skills\/([^/]+)\/SKILL\.md$/.exec(rel)?.[1];
+    if ((slug !== undefined && declared.includes(slug)) || !counts(rel)) continue;
+    found.push(finding(CONNECTOR_MODEL_RULES.undeclaredSkill, rel, `this connector ships the skill ${rel}, which its manifest does not declare. A skill of a connector stands at skills/<name>/SKILL.md, and a value of cinatra.capabilities is that <name>.`));
+  }
+  return found;
 }
 
 // ---------------------------------------------------------------------------

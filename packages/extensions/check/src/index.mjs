@@ -13,6 +13,7 @@ import {
   checkManifest,
   checkManifestShape,
   checkMoreRoleRules,
+  connectorModelFindings,
   connectorWorkFindings,
   extensionKindFindings,
   hostPeerValueImportFindings,
@@ -25,6 +26,7 @@ import {
 export { builtInRules } from "./constants.mjs";
 export { FILE_LIST_LIMITS, fileListFindings, isPlainPath } from "./list-limits.mjs";
 export { licenseDeclarationFindings };
+export { MODEL_PROVIDERS } from "./model-providers.mjs";
 export { packageTree } from "./package-files.mjs";
 export * from "./conformance-rules.mjs";
 
@@ -88,6 +90,7 @@ export function checkExtensionFiles(files, { expectedKind, llmProviders, rules =
       ...readmeFindings(pkg, readText),
       ...uiImportFindings(pkg, regular, readText),
       ...connectorWorkFindings(pkg, regular, readText),
+      ...connectorModelFindings(pkg, all, readText),
       ...checkManifestShape(pkg, regular, used),
       ...hostPeerValueImportFindings(pkg, regular, readText),
       ...sharingPanelsImportFindings(pkg, regular, readText, SHARING_PANELS_SPECIFIERS),

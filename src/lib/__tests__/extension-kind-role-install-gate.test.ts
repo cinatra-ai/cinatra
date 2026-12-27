@@ -10,7 +10,7 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { manifestRuleValues } from "@/lib/extension-kind-role-install-gate";
+import { manifestRuleValues, readKindRoleFindingsFromStore } from "@/lib/extension-kind-role-install-gate";
 import {
   installExtensionFromRegistry,
   makeTestInstallPipelineDeps,
@@ -504,6 +504,23 @@ const MANIFEST_CASES: { kind: string; what: string; rule: string; file: string; 
     faulty: () => madeUpPackage(base(NAME, "workflow", { dependencies: [{ packageName: "@made-up/other" }] })),
     clean: () => madeUpPackage(base(NAME, "workflow", { dependencies: [] })),
   },
+  // cinatra#7999
+  {
+    kind: "connector",
+    what: "asks a model in its built code",
+    rule: "connector.asks-model",
+    file: "dist/register.mjs",
+    faulty: () => madeUpPackage({ ...base(NAME, "connector"), files: ["dist", "cinatra"] }, { "dist/register.mjs": 'export const ask = (body) => fetch("https://api.openai.com/v1/responses", { method: "POST", body });\n' }),
+    clean: () => madeUpPackage({ ...base(NAME, "connector"), files: ["dist", "cinatra"] }, { "dist/register.mjs": 'export const save = (body) => fetch("https://reports.example.org/v1", { method: "POST", body });\n' }),
+  },
+  {
+    kind: "connector",
+    what: "ships a skill it does not declare",
+    rule: "connector.undeclared-skill",
+    file: "skills/writer/SKILL.md",
+    faulty: () => madeUpPackage(base(NAME, "connector"), { "skills/writer/SKILL.md": "# Writer\n" }),
+    clean: () => madeUpPackage(base(NAME, "connector", { capabilities: { "widget-chat.writer": "writer" } }), { "skills/writer/SKILL.md": "# Writer\n" }),
+  },
 ];
 
 describe("install road × the manifest rules of the conformance check (cinatra#5421)", () => {
@@ -539,6 +556,14 @@ describe("install road × the manifest rules of the conformance check (cinatra#5
     for (const key of Object.keys(own)) {
       expect(plain(own[key]), key).toEqual(plain((live as Record<string, unknown>)[key]));
     }
+  });
+
+  it("of a whole repository only the code that ships is asked whether a connector asks a model (cinatra#7999)", async () => {
+    const tool = 'await fetch("https://api.openai.com/v1/responses");\n';
+    const dir = madeUpPackage({ ...base(NAME, "connector"), files: ["dist"] }, { "tools/eval.mjs": tool, "dist/register.mjs": "export {};\n" });
+    const rules = async (wholeTree: boolean) => (await readKindRoleFindingsFromStore(dir, undefined, wholeTree)).map((f) => `${f.rule} ${f.file}`);
+    expect(await rules(true)).toEqual([]);
+    expect(await rules(false)).toEqual(["connector.asks-model tools/eval.mjs"]);
   });
 
   it("an advisory of the check does not refuse: a connector without an SDK range installs", async () => {
