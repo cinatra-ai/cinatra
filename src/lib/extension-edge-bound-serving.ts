@@ -104,7 +104,7 @@ import "server-only";
 import { getActorContext } from "@cinatra-ai/llm/actor-context";
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
 import type { DelegatedChatToolClass, HostMcpToolRegistration } from "@cinatra-ai/sdk-extensions";
-import type { InstalledExtension } from "@cinatra-ai/extensions/canonical-types";
+import { currentVersionOfRow, type InstalledExtension } from "@cinatra-ai/extensions/canonical-types";
 import type { LoadedExtensionIdentity } from "@/lib/extension-capabilities-registry";
 import {
   resolveVersionKeyedMcpTool,
@@ -241,7 +241,7 @@ export async function deriveDependentInstallIdForRun(
   // executes the live/default template — a DEFAULT install is its identity.
   const isRequiredPin = run.versionId != null && !!run.packageVersion;
   const candidates = isRequiredPin
-    ? scoped.filter((row) => row.version === run.packageVersion)
+    ? scoped.filter((row) => currentVersionOfRow(row) === run.packageVersion)
     : scoped.filter((row) => row.isDefault !== false);
 
   if (candidates.length === 0) return { kind: "none" };

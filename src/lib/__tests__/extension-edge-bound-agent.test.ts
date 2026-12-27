@@ -71,7 +71,10 @@ describe("resolveEdgeBoundAgentVersion", () => {
         { packageName: TARGET, versionConstraint: { kind: "range", range: "^0.2.0" }, resolvedInstallId: "iext_def", resolutionReason: "scoped:org" } as never,
       ],
     });
-    const def = install({ id: "iext_def", version: "0.2.0", isDefault: true });
+    const def = install({
+      id: "iext_def", version: "0.1.0", isDefault: true,
+      source: { type: "verdaccio", packageName: TARGET, version: "0.2.0", registryUrl: "https://r.example", integrity: "sha512-x" },
+    });
     const out = await resolveEdgeBoundAgentVersion(
       { dependentInstallId: DEP, targetPackageName: TARGET },
       deps({ [DEP]: dependent, iext_def: def }, { snapshot: false }), // snapshot not needed

@@ -358,12 +358,12 @@ async function writePayload(row: InstalledExtension, manifest: unknown, digest: 
   JOURNALS.set(JSON.stringify([row.packageName, row.organizationId, row.isDefault === false ? row.version : "0.0.0"]), { phase: "finalized", digest });
   return dir;
 }
-async function uploadedFixture() {
+async function uploadedFixture(edge = requiredArtifactEdge(ART)) {
   DATA_ROOT = await mkdtemp(join(tmpdir(), "cinatra-4002-native-"));
-  PRODUCES = [{ extension: ART, objectTypeId: TYPE }]; DEPENDENCIES = [requiredArtifactEdge(ART)];
+  PRODUCES = [{ extension: ART, objectTypeId: TYPE }]; DEPENDENCIES = [edge];
   const root = installedRow("agent-row", ROOT_PACKAGE, "agent", "org-1", ROOT_DIGEST);
   root.dependencies = DEPENDENCIES as InstalledExtension["dependencies"];
-  root.dependencyEdges = [{ ...requiredArtifactEdge(ART), resolvedInstallId: "artifact-row", resolutionReason: "scoped:org" }];
+  root.dependencyEdges = [{ ...edge, resolvedInstallId: "artifact-row", resolutionReason: "scoped:org" }];
   const artifact = installedRow("artifact-row", ART, "artifact", "org-1", ART_DIGEST);
   INSTALLED_ROWS = [root, artifact];
   ROOT_STORE_DIR = await writePayload(root, { name: ROOT_PACKAGE, version: "1.0.0", cinatra: {
@@ -494,10 +494,19 @@ describe("cinatra#4002 — uploaded typed production reads the installed require
     await expect(upload()).rejects.toThrow(/typed-production contract failed/);
     expect(createLocal).not.toHaveBeenCalled(); expect(registryRead).not.toHaveBeenCalled();
   });
+  it("accepts claims from the version installed in place", async () => {
+    const { artifact } = await uploadedFixture({
+      ...requiredArtifactEdge(ART), versionConstraint: { kind: "exact", version: "2.0.0" },
+    });
+    artifact.version = "1.0.0";
+    artifact.source = { type: "verdaccio", packageName: ART, version: "2.0.0", registryUrl: "https://registry.example.invalid", integrity: "sha512-native", contentHash: ART_DIGEST, activeDigest: ART_DIGEST };
+    await writePayload(artifact, { ...artifactManifest(ART, [TYPE]), version: "2.0.0" }, ART_DIGEST);
+    expect((await upload()).templateId).toBeTruthy();
+  });
   it("a fresh unresolved edge picks a satisfying installed sibling within the own-org scope", async () => {
     const { root, artifact } = await uploadedFixture(); root.dependencyEdges = [];
     artifact.source = { type: "verdaccio", packageName: ART, version: "2.0.0", registryUrl: "https://registry.example.invalid", integrity: "sha512-native", contentHash: ART_DIGEST, activeDigest: ART_DIGEST };
-    artifact.version = "2.0.0";
+    artifact.version = "1.0.0";
     await writePayload(artifact, { ...artifactManifest(ART, [TYPE]), version: "2.0.0" }, ART_DIGEST);
     const sibling = installedRow("satisfying-sibling", ART, "artifact", "org-1", "c".repeat(64));
     sibling.isDefault = false; sibling.version = "1.0.0"; INSTALLED_ROWS.push(sibling);

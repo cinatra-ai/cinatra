@@ -43,6 +43,7 @@ type ExtensionDataInstallRow = {
   kind: string;
   status: string;
   organizationId: string | null;
+  source?: import("@cinatra-ai/extensions/canonical-types").ExtensionSource;
   version?: string;
   isDefault?: boolean;
 };
@@ -184,7 +185,10 @@ describe("resolveExtensionDataTarget (cinatra#6254)", () => {
   it("the default version decides among several installed versions", async () => {
     const d = deps([
       row({ version: "2.0.0", isDefault: false }),
-      row({ version: "2.1.0", isDefault: true, organizationId: ORG }),
+      row({
+        version: "1.0.0", isDefault: true, organizationId: ORG,
+        source: { type: "verdaccio", packageName: ARTIFACT, version: "2.1.0", registryUrl: "https://r.example", integrity: "sha512-x" },
+      }),
     ]);
     await resolveExtensionDataTarget({ caller: caller(), requestedPackage: ARTIFACT, orgId: ORG }, d);
     expect(d.loadManifest).toHaveBeenCalledWith({ packageName: ARTIFACT, packageVersion: "2.1.0" });

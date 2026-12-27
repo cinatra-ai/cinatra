@@ -285,6 +285,20 @@ describe("dispatcher host-install ordering + rollback", () => {
     );
   });
 
+  it("refuses an artifact the pipeline cannot rewrite before activation", async () => {
+    const handler = makeHandler("artifact");
+    extensionRegistry.register(handler);
+    const target = {
+      id: "local", packageName: "@v/local", kind: "artifact", status: "active", organizationId: "org-1",
+      source: { type: "local", path: "artifact", resolvedCommitOrTreeHash: "in-tree@1.0.0" },
+    };
+    rows = [target];
+    await expect(extensionRegistry.update("artifact", { ...makeRef(target.packageName), version: "2.0.0" }, orgActor))
+      .rejects.toMatchObject({ code: "BUNDLED_UPDATE_TARGET" });
+    expect(fireExtensionActivate).not.toHaveBeenCalled();
+    expect(handler.update).not.toHaveBeenCalled();
+  });
+
   it("cinatra#793 COMPENSATION (update): a handler.update throw AFTER a finalized pipeline RE-FIRES the pipeline at the CAPTURED PRIOR version", async () => {
     rows = [
       {

@@ -504,7 +504,7 @@ describeDb("an update stays on the installation it updates (cinatra#7108)", () =
       type: "verdaccio" as const, registryUrl, packageName, version: "1.0.0", integrity: "sha512-x",
     });
 
-    async function addDependent(kind: "agent" | "artifact", pkg: string, owner: typeof orgB | typeof WORKSPACE) {
+    async function addDependent(kind: "agent" | "artifact", pkg: string, owner: typeof orgB | typeof WORKSPACE, range = "^1.0.0") {
       const { installExtensionManifest } = await import("@cinatra-ai/extensions/lifecycle-primitive");
       const { readInstalledExtensionById } = await import("@cinatra-ai/extensions/canonical-store");
       const packageName = nameOf("artifact");
@@ -517,13 +517,35 @@ describeDb("an update stays on the installation it updates (cinatra#7108)", () =
         requiredInProd: false,
         dependencies: [{
           packageName: pkg, kind, edgeType: "runtime", requirement: "required",
-          versionConstraint: { kind: "semver-range", range: "^1.0.0" },
+          versionConstraint: { kind: "semver-range", range },
         }],
         manifestHash: null,
       }, opts);
       const stored = await readInstalledExtensionById(consumer.id);
       return stored?.dependencyEdges;
     }
+
+    it("binds a new dependent to the sibling when the updated default is outside its range", async () => {
+      const { installExtensionManifest } = await import("@cinatra-ai/extensions/lifecycle-primitive");
+      const pkg = nameOf("artifact");
+      await publish("artifact", pkg, "1.0.0");
+      await install("artifact", pkg, ORG_A, WORKSPACE);
+      await publish("artifact", pkg, "3.0.0");
+      await update("artifact", pkg, "3.0.0", ORG_A);
+      const sibling = await installExtensionManifest({
+        ...WORKSPACE,
+        id: `iext_beside_${++n}`,
+        packageName: pkg,
+        kind: "artifact",
+        isDefault: false,
+        source: { ...source(pkg), version: "2.0.0" },
+        requiredInProd: false,
+        dependencies: [],
+        manifestHash: null,
+      }, opts);
+      const edges = await addDependent("artifact", pkg, WORKSPACE, ">=1.0.0 <3.0.0");
+      expect(edges).toMatchObject([{ resolvedInstallId: sibling.id }]);
+    });
 
     it.each(["another organization", "a sibling version"])("refuses an agent update before download for %s", async (scenario) => {
       const { installExtensionManifest } = await import("@cinatra-ai/extensions/lifecycle-primitive");
@@ -1368,6 +1390,30 @@ describeDb("an update stays on the installation it updates (cinatra#7108)", () =
     /** An administrator of one organization, with no standing over the whole system. */
     const orgAdminOf = (orgId: string) =>
       ({ actorType: "human", source: "ui", userId: `org-admin-${orgId}`, orgId, orgRole: "org_admin" }) as Actor;
+
+    it.each(KINDS)("%s: refuses a bundled target before updating its dependency", async (kind) => {
+      const { installExtensionWithDependencies } = await import("@/lib/extension-install-batch");
+      const root = nameOf(kind);
+      const dep = nameOf("artifact");
+      await publish("artifact", dep, "1.0.0");
+      await install("artifact", dep, ORG_A, WORKSPACE);
+      await publish("artifact", dep, "1.1.0");
+      await bundledRow(kind, root, []);
+      await publish(kind, root, "2.0.0", { dependencies: [needs(dep, "required", "^1.1.0")] });
+      const before = await Promise.all([everythingOf(root), everythingOf(dep)]);
+      requests.length = 0;
+      const result = await installExtensionWithDependencies({
+        packageName: root, version: "2.0.0", rootAction: "update", actor: adminOf(ORG_A),
+      }).catch((error) => error.cause ?? error);
+      expect(result).toMatchObject({
+        code: "BUNDLED_UPDATE_TARGET",
+        message: "This extension comes with Cinatra and is updated together with it.",
+      });
+      expect(await Promise.all([everythingOf(root), everythingOf(dep)])).toEqual(before);
+      const batches = await db.query(`SELECT * FROM ${T("extension_install_batches")} WHERE root_package = $1`, [root]);
+      expect(batches.rows).toEqual([]);
+      expect(requests.filter((url) => url.endsWith(".tgz"))).toEqual([]);
+    });
 
     it.each(KINDS)("%s: an update whose installation does not resolve is refused and leaves no new row", async (kind) => {
       const pkg = nameOf(kind);

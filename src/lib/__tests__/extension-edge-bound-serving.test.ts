@@ -295,6 +295,19 @@ describe("deriveDependentInstallIdForRun — top-level bootstrap", () => {
     expect(d).toEqual({ kind: "derived", id: "def" });
   });
 
+  it("derives the updated default for a run pinned to its new version", async () => {
+    const packageName = "@x/dependent";
+    const updated = row({
+      id: "def", packageName, version: "1.0.0",
+      source: { type: "verdaccio", packageName, version: "2.0.0", registryUrl: "https://r.example", integrity: "sha512-x" },
+    });
+    const d = await deriveDependentInstallIdForRun(
+      { id: "r", templateId: "t1", orgId: "org-1", versionId: "snap-1", packageVersion: "2.0.0" },
+      depsFor({ templates: { t1: { packageName } }, rowsByPackage: { [packageName]: [updated] } }),
+    );
+    expect(d).toEqual({ kind: "derived", id: "def" });
+  });
+
   it("REQUIRED-pin run (versionId + packageVersion) → the exact-version row", async () => {
     const d = await deriveDependentInstallIdForRun(
       { id: "r", templateId: "t1", orgId: "org-1", versionId: "snap-1", packageVersion: V },

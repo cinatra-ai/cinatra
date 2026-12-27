@@ -31,7 +31,7 @@ import type { ExtensionDataTeardownContext } from "./data-teardown-hook";
 import type { InstalledExtension } from "./canonical-types";
 // cinatra#2696: the planned row anchor an install writes at (PURE module — the
 // dispatcher-side half of S1's target→ownership contract).
-import { currentVersionOfRow, isWorkspaceRowAnchor, resolveInstallRowAnchor } from "./canonical-types";
+import { currentVersionOfRow, isSuppliedDigestSource, isWorkspaceRowAnchor, resolveInstallRowAnchor } from "./canonical-types";
 import type { InstallRowOwnership } from "./canonical-types";
 // cinatra#2698 (S4): the operator's explicit row choice, threaded from the
 // lifecycle actions into every row-targeting op. TYPE-ONLY — the resolver module
@@ -778,6 +778,13 @@ export async function preflightHostInstall(
   const target = op === "update" && resolveRefSourceRoad(ref) !== "handler-owned"
     ? await (await import("./lifecycle-target-resolver")).resolveUpdateTarget(ref.packageName, actor, options?.rowSelector)
     : null;
+  const source = target?.row.source;
+  if (source?.type === "bundled" ||
+      (target?.row.kind === "artifact" && source?.type !== "verdaccio" && !isSuppliedDigestSource(source))) {
+    throw Object.assign(new Error("This extension comes with Cinatra and is updated together with it."), {
+      code: "BUNDLED_UPDATE_TARGET",
+    });
+  }
   if (target && options?.installedRowId !== undefined && target.row.id !== options.installedRowId) {
     throw Object.assign(new Error(
       `${ref.packageName} has more than one installation, and the one to update is not clear. Update it by itself first, then try again.`,

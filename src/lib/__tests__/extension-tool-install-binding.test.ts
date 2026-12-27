@@ -173,6 +173,13 @@ afterEach(() => {
 });
 
 describe("the parent's install row", () => {
+  it("binds the version installed in place", async () => {
+    const { deps } = makeWorld((w) => {
+      w.rows[PARENT_ID] = parentRow({ version: "1.0.0", source: { type: "verdaccio", version: "2.0.0" } });
+    });
+    expect(await bindParent(deps)).toMatchObject({ ok: true, value: { version: "2.0.0" } });
+  });
+
   it("binds a live parent install of the run's package, version and organisation to the root its exact anchor names", async () => {
     const { deps, resolveRoot } = makeWorld();
     const outcome = await bindParent(deps);
@@ -295,6 +302,16 @@ describe("the parent's one dependency edge to the child", () => {
 });
 
 describe("the child's install row and its materialization", () => {
+  it("checks the edge against the version installed in place", async () => {
+    const { deps } = makeWorld((w) => {
+      w.rows[PARENT_ID] = parentRow({ dependencyEdges: [childEdge({ versionConstraint: { kind: "exact", version: "2.0.0" } })] });
+      w.rows[CHILD_ID] = childRow({ version: "1.0.0", source: { type: "verdaccio", version: "2.0.0" } });
+      w.anchors[CHILD_ID] = { version: "2.0.0", digest: "digest-child" };
+      w.manifests[CHILD_ROOT] = { name: CHILD, version: "2.0.0", cinatra: { tools: [] } };
+    });
+    expect(await bindChild(deps)).toMatchObject({ ok: true, value: { version: "2.0.0" } });
+  });
+
   it("binds the exact child install the edge resolved to, at the root its exact anchor names", async () => {
     const { deps, resolveRoot } = makeWorld();
     const outcome = await bindChild(deps);

@@ -25,7 +25,7 @@ import "server-only";
 // substrate + the guard any host caller that DOES hold a trusted dependent id
 // (e.g. an in-process dependency dispatch) uses before serving.
 
-import type { InstalledExtension } from "@cinatra-ai/extensions/canonical-types";
+import { currentVersionOfRow, type InstalledExtension } from "@cinatra-ai/extensions/canonical-types";
 
 /** A resolved-edge agent version the dependent may be served. */
 export type EdgeBoundAgentResolution =
@@ -172,7 +172,7 @@ export async function resolveEdgeBoundAgentVersion(
       dependentInstallId: input.dependentInstallId,
       targetPackageName: input.targetPackageName,
       resolvedInstallId: resolvedRow.id,
-      resolvedVersion: resolvedRow.version ?? null,
+      resolvedVersion: currentVersionOfRow(resolvedRow) ?? resolvedRow.version ?? null,
       code: "EDGE_BOUND_AGENT_RESOLVED_NOT_LIVE",
       message:
         `edge-bound serving refused — dependent install ${input.dependentInstallId} resolved its ` +
@@ -182,7 +182,7 @@ export async function resolveEdgeBoundAgentVersion(
   }
 
   const isDefault = resolvedRow.isDefault !== false;
-  const version = resolvedRow.version ?? null;
+  const version = currentVersionOfRow(resolvedRow) ?? resolvedRow.version ?? null;
   if (isDefault)
     return { resolved: true, version, isDefault: true, resolvedInstallId: resolvedRow.id };
 

@@ -9,7 +9,7 @@ import { randomUUID } from "node:crypto";
 import { join, resolve } from "node:path";
 import { STATIC_EXTENSION_MANIFEST } from "@/lib/generated/extensions.server";
 import type { SuppliedPackageProvenance } from "@cinatra-ai/extension-types";
-import type { InstalledExtension, InstallRowOwnership, ExtensionDependency } from "@cinatra-ai/extensions/canonical-types";
+import { currentVersionOfRow, type InstalledExtension, type InstallRowOwnership, type ExtensionDependency } from "@cinatra-ai/extensions/canonical-types";
 import {
   cleanupExtractedAgentPackage,
   ensureConfig,
@@ -1030,7 +1030,7 @@ async function readInstalledClaimManifest(row: InstalledExtension): Promise<Reco
   try {
     const { readFile } = await import("node:fs/promises");
     let sourceDir: string;
-    let expectedVersion: string | null = null;
+    let expectedVersion = currentVersionOfRow(row);
     if (isShippedRowSource(row)) {
       // cinatra#6407: the shipped-row judgement, lifted out unchanged (above).
       const shipped = await shippedRowImage(row, "artifact");
@@ -1051,14 +1051,11 @@ async function readInstalledClaimManifest(row: InstalledExtension): Promise<Reco
       });
       if (!anchor || !anchor.digest || anchor.installId !== row.id || anchor.kind !== row.kind) return null;
       sourceDir = storeDigestDirV2(resolveExtensionDataRoot(), row.kind as "agent" | "artifact", row.packageName, anchor.digest);
-      // Supplied canonical 0.0.0 is a storage floor, NEVER the payload version.
-      if (row.source.type === "verdaccio") expectedVersion = row.source.version;
     }
     const manifest = JSON.parse(await readFile(join(sourceDir, "package.json"), "utf8")) as Record<string, unknown>;
     const kind = (manifest.cinatra as { kind?: unknown } | undefined)?.kind;
     if (manifest.name !== row.packageName || typeof manifest.version !== "string" || !manifest.version ||
-        kind !== row.kind || (expectedVersion !== null && manifest.version !== expectedVersion) ||
-        (row.version && row.version !== "0.0.0" && manifest.version !== row.version)) return null;
+        kind !== row.kind || (expectedVersion !== null && manifest.version !== expectedVersion)) return null;
     return manifest;
   } catch {
     return null; // missing bytes / unfinalized / contradictory metadata => no claims
@@ -1096,7 +1093,8 @@ async function makeInstalledArtifactClaimLookup(
   if (!rootManifest || rootManifest.version !== input.packageVersion ||
       JSON.stringify(recordedCinatra?.dependencies) !== JSON.stringify(cinatra?.dependencies) ||
       JSON.stringify(recordedCinatra?.produces) !== JSON.stringify(cinatra?.produces)) return async () => null;
-  const satisfies = (version: string, constraint: unknown) => {
+  const satisfies = (version: string | null, constraint: unknown) => {
+    if (version === null) return true;
     const q = artifactDepVersionQuery(constraint);
     return "exact" in q ? version === q.exact : "range" in q ? satisfiesVersionRange(version, q.range) : false;
   };
@@ -1125,7 +1123,7 @@ async function makeInstalledArtifactClaimLookup(
         const own = root.organizationId === null ? [] : candidates.filter((row) => row.organizationId === root.organizationId);
         const inScope = own.length ? own : candidates.filter((row) => row.organizationId === null);
         inScope.sort((a, b) =>
-          Number(b.version === "0.0.0" || satisfies(b.version ?? "", constraint)) - Number(a.version === "0.0.0" || satisfies(a.version ?? "", constraint)) ||
+          Number(satisfies(currentVersionOfRow(b), constraint)) - Number(satisfies(currentVersionOfRow(a), constraint)) ||
           Number(b.isDefault !== false) - Number(a.isDefault !== false) || a.id.localeCompare(b.id));
         selected = inScope[0] ?? null;
       }

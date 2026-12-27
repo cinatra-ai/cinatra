@@ -15,9 +15,10 @@ import "server-only";
 import path from "node:path";
 import { readFile } from "node:fs/promises";
 
-import type {
-  InstalledExtension,
-  ResolvedDependencyEdge,
+import {
+  currentVersionOfRow,
+  type InstalledExtension,
+  type ResolvedDependencyEdge,
 } from "@cinatra-ai/extensions/canonical-types";
 import { satisfiesVersionRange } from "@cinatra-ai/registries/src/version-compare";
 
@@ -176,7 +177,7 @@ export async function bindParentInstall(
     row.id !== input.installId ||
     row.kind !== "agent" ||
     row.packageName !== input.packageName ||
-    row.version !== input.packageVersion
+    currentVersionOfRow(row) !== input.packageVersion
   ) {
     return refuse("parent-install-mismatch");
   }
@@ -234,7 +235,7 @@ export async function bindChildInstall(
   if (row.id !== resolvedInstallId || row.packageName !== input.childPackageName || row.kind !== "agent") {
     return refuse("edge-target-mismatch");
   }
-  const version: unknown = row.version;
+  const version = currentVersionOfRow(row);
   if (!nonEmpty(version)) return refuse("edge-target-unversioned");
   if (!satisfiesConstraint(version, edge.versionConstraint)) return refuse("edge-constraint-unmet");
   const bound = await materialize("child", row, version, input.orgId, r);

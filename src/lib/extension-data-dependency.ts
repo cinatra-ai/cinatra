@@ -27,6 +27,7 @@ import "server-only";
 // role, which holds privileges on that package's prefixed tables and nothing
 // else, so no new privilege and no new grant exist.
 
+import { currentVersionOfRow, type ExtensionSource } from "@cinatra-ai/extensions/canonical-types";
 import { parseDeclaredTables, type DeclaredTable } from "@cinatra-ai/sdk-extensions/manifest";
 
 import { ExtensionDataRefusal } from "@/lib/extension-data-tool";
@@ -46,6 +47,7 @@ export type ExtensionDataInstallRow = {
   kind: string;
   status: string;
   organizationId: string | null;
+  source?: ExtensionSource;
   version?: string;
   isDefault?: boolean;
 };
@@ -92,12 +94,12 @@ function governingArtifactVersion(
     (r) =>
       r.kind === "artifact" &&
       (r.status === "active" || r.status === "locked") &&
-      (r.organizationId === orgId || r.organizationId === null) &&
-      typeof r.version === "string" &&
-      r.version !== "",
+      (r.organizationId === orgId || r.organizationId === null),
   );
   const versions = (list: readonly ExtensionDataInstallRow[]) =>
-    [...new Set(list.map((r) => r.version as string))];
+    [...new Set(list
+      .map(({ source, version }) => (source ? currentVersionOfRow({ source, version }) : null) ?? version)
+      .filter((v): v is string => typeof v === "string" && v !== ""))];
   const all = versions(governing);
   if (all.length === 0) return null;
   if (all.length === 1) return all[0];

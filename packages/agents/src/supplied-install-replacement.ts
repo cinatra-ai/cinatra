@@ -49,8 +49,8 @@ export async function decideSuppliedReplacement(input: {
       : { answer: "install" };
   }
 
-  const installedVersion = row.version ?? "0.0.0";
-  const { isSuppliedDigestSource } = await import("@cinatra-ai/extensions/canonical-types");
+  const { currentVersionOfRow, isSuppliedDigestSource } = await import("@cinatra-ai/extensions/canonical-types");
+  const installedVersion = currentVersionOfRow(row) ?? "0.0.0";
   if (!isSuppliedDigestSource(row.source)) {
     return {
       answer: "refuse",
@@ -120,7 +120,7 @@ async function readInstalledRow(input: {
   const { readInstalledExtensionsByPackageName } = await import(
     "@cinatra-ai/extensions/canonical-store"
   );
-  const { isSuppliedDigestSource } = await import("@cinatra-ai/extensions/canonical-types");
+  const { currentVersionOfRow, isSuppliedDigestSource } = await import("@cinatra-ai/extensions/canonical-types");
   const { rowOwnership, orgId } = input;
   const live = (await readInstalledExtensionsByPackageName(input.packageName)).filter(
     (row) =>
@@ -129,7 +129,7 @@ async function readInstalledRow(input: {
       row.source?.type !== "bundled" &&
       (row.organizationId === orgId ||
         (row.organizationId === null && row.ownerLevel === "workspace")) &&
-      (isSuppliedDigestSource(row.source) || row.version !== input.version),
+      (isSuppliedDigestSource(row.source) || (currentVersionOfRow(row) ?? "0.0.0") !== input.version),
   );
   return (
     live.find(

@@ -244,8 +244,14 @@ describe("what is refused instead of asked", () => {
 
   // red-first-expect: to match object
   it("an extension that was not installed from an uploaded package", async () => {
-    state.rows = [installed({ source: { type: "verdaccio", packageName: PKG, version: "1.0.0" } })];
-    await refusal(/was not installed from an uploaded package/);
+    state.rows = [installed({ source: { type: "verdaccio", packageName: PKG, version: "2.0.0" } })];
+    await refusal(/2\.0\.0 was not installed from an uploaded package/);
+  });
+
+  it("does not mistake the old column for the version being uploaded", async () => {
+    state.uploaded.version = "1.0.0";
+    state.rows = [installed({ source: { type: "verdaccio", packageName: PKG, version: "2.0.0" } })];
+    await refusal(/2\.0\.0 was not installed from an uploaded package/);
   });
 
   // red-first-expect: to match object
