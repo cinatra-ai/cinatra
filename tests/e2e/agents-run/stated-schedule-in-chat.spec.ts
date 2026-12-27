@@ -7,6 +7,9 @@
  * application whose assistant starts the agent for the message.
  *
  *   E2E_STATED_SCHEDULE_MESSAGE  what the person writes
+ *   E2E_STATED_SCHEDULE_ASK      JSON, [message, answer]: a first message that the
+ *                                assistant answers with a question, before the message
+ *   E2E_STATED_SCHEDULE_PREAMBLE optional assistant sentence before dispatch
  *   E2E_STATED_SCHEDULE_GIVEN    JSON, label to value: fields the form shows filled
  *   E2E_STATED_SCHEDULE_FILL     JSON, label to value: fields the test fills
  *                                (none: the message gives every input)
@@ -15,6 +18,8 @@
 import { expect, test, type Locator } from "@playwright/test";
 
 const MESSAGE = process.env.E2E_STATED_SCHEDULE_MESSAGE;
+const ASK = JSON.parse(process.env.E2E_STATED_SCHEDULE_ASK ?? "null") as [string, string] | null;
+const PREAMBLE = process.env.E2E_STATED_SCHEDULE_PREAMBLE;
 const fields = (raw: string | undefined) => Object.entries(JSON.parse(raw ?? "{}") as Record<string, string>);
 const GIVEN = fields(process.env.E2E_STATED_SCHEDULE_GIVEN);
 const FILL = fields(process.env.E2E_STATED_SCHEDULE_FILL);
@@ -55,14 +60,24 @@ test.describe("a run started in the chat :: cinatra#7454", () => {
     await page.goto("/chat", { waitUntil: "domcontentloaded", ...STEP });
     const prompt = page.getByRole("textbox", { name: "Send message" });
     await prompt.waitFor(STEP);
-    // The composer drops text that arrives before it is hydrated.
-    await expect(async () => {
-      await prompt.click();
-      await prompt.press("ControlOrMeta+a");
-      await page.keyboard.insertText(MESSAGE!);
-      await expect(prompt).toContainText(MESSAGE!, { timeout: 2_000 });
-    }).toPass(STEP);
-    await prompt.press("Enter");
+    const say = async (message: string) => {
+      // The composer drops text that arrives before it is hydrated.
+      await expect(async () => {
+        await prompt.click();
+        await prompt.press("ControlOrMeta+a");
+        await page.keyboard.insertText(message);
+        await expect(prompt).toContainText(message, { timeout: 2_000 });
+      }).toPass(STEP);
+      await prompt.press("Enter");
+    };
+    if (ASK) {
+      await say(ASK[0]);
+      const question = page.locator("[data-embed-content]").filter({ hasText: ASK[1] });
+      await expect(question).toBeVisible(STEP);
+      await expect(page.locator("[data-agent-run-slot]")).toHaveCount(0);
+      await picture("0-question", question);
+    }
+    await say(MESSAGE!);
 
     const form = page.locator(FORM);
     const schedule = page.locator(SCHEDULE);
@@ -116,6 +131,9 @@ test.describe("a run started in the chat :: cinatra#7454", () => {
       ? /^(The run started|The schedule is confirmed)\.$/
       : /^The schedule is confirmed\.$/;
     await expect(page.getByText(line)).toBeVisible(STEP);
+    if (PREAMBLE) {
+      await expect(page.locator("[data-embed-content] p").filter({ hasText: PREAMBLE })).toBeVisible(STEP);
+    }
     await expect(page.getByText(/waiting for its schedule|Schedule proposal is ready/)).toHaveCount(0);
     await picture("4-confirmed", schedule);
   });

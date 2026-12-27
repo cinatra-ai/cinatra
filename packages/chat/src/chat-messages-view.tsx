@@ -108,6 +108,7 @@ import {
   correctRunStartSentenceForScheduleWait,
   correctRunStartSentenceForSetupWait,
   runIsWaitingForItsSchedule,
+  textCarriesRunStartSentence,
   RUN_START_STARTED_CLAUSE,
   runStartSetupWaitSentence,
   RUN_START_SCHEDULE_WAIT_CLAUSE,
@@ -301,6 +302,7 @@ function AgentRunTurnSlot({
   onActiveGateChange,
   onScheduleWaitChange,
   onScheduleStandingReadingChange,
+  showStandingLine,
   children,
 }: {
   runId: string;
@@ -323,6 +325,7 @@ function AgentRunTurnSlot({
    *  never from the frozen text. */
   onScheduleWaitChange?: (runId: string, waiting: boolean) => void;
   onScheduleStandingReadingChange?: (runId: string, reading: ScheduleCardReading, slot: number) => void;
+  showStandingLine: boolean;
   /** The renderable views this same step produced, drawn under the run card. */
   children?: ReactNode;
 }) {
@@ -914,6 +917,7 @@ function AgentRunTurnSlot({
             key={`settled-moment-${String(view.viewType)}-${String(view.ref)}`}
             data-settled-moment-reading={String(view.ref)}
           >
+            {showStandingLine && <StandingScheduleLine reading={scheduleStandingReading} />}
             <RenderableViewCard data={view} />
           </div>
         ))}
@@ -1050,6 +1054,7 @@ function AgentRunTurnSlot({
           is addressed by, and for why a run that has moved on draws none. */}
       {momentKind && momentRef ? (
         <ScheduleReadingReport onReading={setSettledReading}>
+          {showStandingLine && <StandingScheduleLine reading={scheduleStandingReading} />}
           <RenderableViewCard
             data={{
               viewType: momentKind,
@@ -1130,14 +1135,19 @@ function carriedMomentView(view: Record<string, unknown>): boolean {
 
 type RunScheduleReading = { runId: string; reading: ScheduleCardReading; slot: number };
 
+function turnRunIds(parts: readonly AssistantMessagePart[]) {
+  return parts.flatMap((part) =>
+    part.kind === "tool_call" && part.runId && isRunStartToolName(part.name) ? [part.runId] : [],
+  );
+}
+
 function singleScheduleReading(
   readings: readonly RunScheduleReading[],
-  waiting: readonly string[],
-  setup: readonly string[],
+  runIds: readonly string[],
 ): ScheduleCardReading | null {
   const first = readings[0];
   if (!first || readings.length > 1) return null;
-  if ([...waiting, ...setup].some((id) => id !== first.runId)) return null;
+  if (runIds.some((id) => id !== first.runId)) return null;
   return first.reading;
 }
 
@@ -1147,8 +1157,9 @@ function correctScheduleText(
   waiting: readonly string[],
   setup: readonly string[],
   names?: ReadonlyMap<string, string>,
+  slots: readonly string[] = [],
 ): string {
-  const scheduleRunIds = [...readings.map(({ runId }) => runId), ...waiting, ...setup];
+  const scheduleRunIds = [...readings.map(({ runId }) => runId), ...waiting, ...setup, ...slots];
   for (const { runId, reading } of readings) {
     const sentence = standingScheduleLineFor(reading);
     if (!sentence) continue;
@@ -1158,13 +1169,15 @@ function correctScheduleText(
     );
   }
   for (const runId of waiting) {
-    text = correctRunStartSentenceForScheduleWait({ text, runId, scheduleRunIds, agentName: names?.get(runId) });
+    const corrected = correctRunStartSentenceForScheduleWait({ text, runId, scheduleRunIds, agentName: names?.get(runId) });
+    text = separateRunLine(text, corrected, RUN_START_SCHEDULE_WAIT_CLAUSE);
   }
   for (const runId of setup) {
     // Character references keep names literal through Markdown and subsequent corrections.
     const name = names?.get(runId) ?? "";
     const agentName = Array.from(name, (char) => `&#${char.codePointAt(0)};`).join("");
-    text = correctRunStartSentenceForSetupWait({ text, runId, agentName });
+    const corrected = correctRunStartSentenceForSetupWait({ text, runId, agentName });
+    text = separateRunLine(text, corrected, runStartSetupWaitSentence(agentName));
   }
   return text;
 }
@@ -1217,6 +1230,22 @@ function StandingScheduleLine({
       {line}
     </p>
   );
+}
+
+function splitScheduleText(original: string, corrected: string, line: string) {
+  // Skip copies quoted before the corrected sentence.
+  let at = corrected.indexOf(line);
+  while (at >= 0 && original.startsWith(corrected.slice(0, at + line.length))) {
+    at = corrected.indexOf(line, at + line.length);
+  }
+  if (at < 0) return { before: "", after: "" };
+  return { before: corrected.slice(0, at).trimEnd(), after: corrected.slice(at + line.length).trimStart() };
+}
+
+function separateRunLine(original: string, corrected: string, line: string) {
+  if (original === corrected) return original;
+  const { before, after } = splitScheduleText(original, corrected, line);
+  return [before, line, after].filter(Boolean).join("\n\n");
 }
 
 /**
@@ -1407,18 +1436,22 @@ function OrderedPartsSection({
   const carriedStandingLine = (scheduleSentences?.carriedStandingReadings ?? []).some(
     (reading) => standingScheduleLineFor(reading) !== null,
   );
-  // A run slot paints the card without a StandingScheduleLine. Its reported
-  // reading still owns one platform-corrected sentence in the text slots.
   const setupRunIds = scheduleSentences?.setupRunIds ?? [];
-  const singleReading = singleScheduleReading(scheduleStandingReadings, scheduleWaitRunIds, setupRunIds);
+  const slots = turnRunIds(parts);
+  const singleReading = singleScheduleReading(scheduleStandingReadings, [...scheduleWaitRunIds, ...setupRunIds, ...slots]);
   const runStandingLine = singleReading && standingScheduleLineFor(singleReading);
   const correctPlatformScheduleText = (text: string) => correctScheduleText(
-    trimContent ? trimContent(text) : text, scheduleStandingReadings, scheduleWaitRunIds, setupRunIds,
-    scheduleSentences?.agentNames,
+    text, scheduleStandingReadings, scheduleWaitRunIds, setupRunIds, scheduleSentences?.agentNames, slots,
   );
-  const firstRunStandingTextSlot = runStandingLine === null ? -1 : parts.findIndex(
-    (part) => part.kind === "text" && correctPlatformScheduleText(part.content).includes(runStandingLine),
-  );
+  const texts = parts.map((part) => part.kind === "text"
+    ? (trimContent ? trimContent(part.content) : part.content) : "");
+  const corrected = texts.map((text) => text && correctPlatformScheduleText(text));
+  const firstRunStandingTextSlot = runStandingLine
+    ? corrected.findIndex((text, i) => text !== texts[i] && text.includes(runStandingLine)) : -1;
+  const prose = firstRunStandingTextSlot >= 0 && runStandingLine
+    ? splitScheduleText(texts[firstRunStandingTextSlot]!, corrected[firstRunStandingTextSlot]!, runStandingLine) : null;
+  const otherLine = !prose && (slottedStandingLine || carriedStandingLine);
+  const showRunLine = !!singleReading && !otherLine && texts.some(Boolean);
   if (parts.length === 0) return null;
   // THE LINE FIRST, THEN THE ROW (cinatra#3062, §V): the platform's start
   // sentence for a run is drawn above that run's slot; every part keeps its
@@ -1434,39 +1467,23 @@ function OrderedPartsSection({
       drawOrder.splice(card, 0, firstRunStandingTextSlot);
     }
   }
+  const markdown = (raw: string, idx: number, key = `text-${idx}`) => raw.trim() ? (
+    <div
+      key={key}
+      data-embed-content
+      data-transcript-slot={idx}
+      className="max-w-none text-message leading-relaxed text-foreground [&_table]:my-0"
+      dangerouslySetInnerHTML={{ __html: renderMarkdown(raw, theme, detectWidgets) }}
+    />
+  ) : null;
   return (
     <div className="flex flex-col gap-2" onClick={onMarkdownClick}>
-      {drawOrder.map((idx) => {
+      {drawOrder.flatMap((idx) => {
         const part = parts[idx]!;
         if (part.kind === "text") {
-          // §VI: the authorized schedule reading owns this turn's one prose
-          // sentence. Neither a lead-in nor a follow-up accompanies it; the
-          // stored transcript and every other turn remain unchanged.
-          if (slottedStandingLine || carriedStandingLine) return null;
-          let raw = correctPlatformScheduleText(part.content);
-          if (runStandingLine !== null) {
-            // Keep the existing platform correction, once, rather than model
-            // lead-in or follow-up beside the resolved schedule card.
-            if (idx !== firstRunStandingTextSlot) return null;
-            raw = runStandingLine;
-          }
-          // Skip pure-whitespace text parts (they're separator artifacts).
-          if (!raw.replace(/\s+/g, "").length) return null;
-          return (
-            // `data-embed-content` is the stable assistant-content hook the
-            // render-parity harness scrapes (one per assistant-text part). It
-            // used to exist ONLY on the embed's own bespoke content block; the
-            // widget now renders through THIS list, so the hook lives with the
-            // content it names and both surfaces expose it identically.
-            // Passive test observability — it drives no behaviour.
-            <div
-              key={`text-${idx}`}
-              data-embed-content
-              data-transcript-slot={idx}
-              className="max-w-none text-message leading-relaxed text-foreground [&_table]:my-0"
-              dangerouslySetInnerHTML={{ __html: renderMarkdown(raw, theme, detectWidgets) }}
-            />
-          );
+          if (otherLine || (singleReading && !prose)) return null;
+          if (prose && idx === firstRunStandingTextSlot) return markdown(prose.before, idx);
+          return markdown(corrected[idx]!, idx);
         }
         // The views this step PRODUCED (cinatra#2827, epic #2784 S9i). A
         // lifecycle card is minted at a tool RESULT, and the wire names the call
@@ -1506,7 +1523,7 @@ function OrderedPartsSection({
         // BOTH START DOORS (cinatra#2935, lifecycle-b W5d) — the widget's
         // `agent_named_start` produces the SAME run through the SAME primitive.
         if (part.kind === "tool_call" && isRunStartToolName(part.name) && part.runId) {
-          return (
+          return [
             <AgentRunTurnSlot
               key={`agent-run-${part.runId}`}
               runId={part.runId}
@@ -1515,10 +1532,12 @@ function OrderedPartsSection({
               onActiveGateChange={onActiveGateChange}
               onScheduleWaitChange={onScheduleWaitChange}
               onScheduleStandingReadingChange={onScheduleStandingReadingChange}
+              showStandingLine={showRunLine && idx === owner?.slot}
             >
               {slottedViews}
-            </AgentRunTurnSlot>
-          );
+            </AgentRunTurnSlot>,
+            idx === owner?.slot && prose?.after ? markdown(prose.after, firstRunStandingTextSlot, "after") : null,
+          ];
         }
         // A step that produced a view gets its own container at its own slot.
         if (slottedViews.length > 0) {
@@ -2359,11 +2378,13 @@ function FlatAssistantContent({
   detectWidgets,
   streaming,
   onMarkdownClick,
+  onActiveGateChange,
 }: {
   message: UiMessage;
   theme: ThemeName;
   detectWidgets: (content: string) => DetectedWidget[];
   streaming: boolean;
+  onActiveGateChange: Parameters<typeof MessageLifecycleSlots>[0]["onActiveGateChange"];
   onMarkdownClick?: (e: React.MouseEvent<HTMLDivElement>) => void;
 }) {
   const scheduleSentences = useContext(ScheduleWaitContext);
@@ -2371,29 +2392,38 @@ function FlatAssistantContent({
   const waiting = scheduleSentences?.waitingRunIds ?? [];
   const setup = scheduleSentences?.setupRunIds ?? [];
   const content = streaming ? trimIncompleteEmbeds(message.content) : message.content;
-  const raw = correctScheduleText(content, readings, waiting, setup, scheduleSentences?.agentNames);
-  const singleReading = singleScheduleReading(readings, waiting, setup);
-  if (singleReading) return <StandingScheduleLine reading={singleReading} />;
+  const slots = turnRunIds(message.parts ?? message.lifecycleParts ?? []);
+  const raw = correctScheduleText(content, readings, waiting, setup, scheduleSentences?.agentNames, slots);
+  const singleReading = singleScheduleReading(readings, [...waiting, ...setup, ...slots]);
   // With multiple runs, preserve ambiguous platform lines. A model lead-in
   // still gives way to the first card in slot order.
-  if (readings[0] && raw === content && ![
+  const leadIn = !singleReading && readings[0] && raw === content &&
+    !slots.some((id) => textCarriesRunStartSentence(content, id)) && ![
     runStartSetupWaitSentence(), RUN_START_SCHEDULE_WAIT_CLAUSE, RUN_START_SCHEDULE_CONFIRMED_SENTENCE,
-    ...readings.map(({ runId }) => runStartSetupWaitSentence(scheduleSentences?.agentNames.get(runId))),
-  ].some((line) => content.includes(line))) {
-    return <StandingScheduleLine reading={readings[0].reading} />;
-  }
-  // The turn-level card's line is rendered with that card, after any trace.
-  if ((scheduleSentences?.carriedStandingReadings ?? []).some(
-    (reading) => standingScheduleLineFor(reading) !== null,
-  )) return null;
-  return (
+    ...slots.map((runId) => runStartSetupWaitSentence(scheduleSentences?.agentNames.get(runId))),
+  ].some((line) => content.includes(line));
+  const reading = singleReading ?? (leadIn ? readings[0]?.reading : null);
+  const line = reading && standingScheduleLineFor(reading);
+  const prose = line ? splitScheduleText(content, raw, line) : null;
+  const carried = scheduleSentences?.carriedStandingReadings.some(
+    (entry) => standingScheduleLineFor(entry) !== null,
+  );
+  const markdown = (text: string) => text.trim() ? (
     <div
       data-embed-content
       className="max-w-none text-message leading-relaxed text-foreground [&_table]:my-0"
-      dangerouslySetInnerHTML={{ __html: renderMarkdown(raw, theme, detectWidgets) }}
-      /* renderMarkdown strips mermaid blocks; they are rendered separately below */
+      dangerouslySetInnerHTML={{ __html: renderMarkdown(text, theme, detectWidgets) }}
       onClick={onMarkdownClick}
     />
+  ) : null;
+  return (
+    <>
+      {markdown(prose?.before ?? (carried ? "" : raw))}
+      {reading && <StandingScheduleLine reading={reading} />}
+      <MessageLifecycleSlots message={message} theme={theme} detectWidgets={detectWidgets}
+        onActiveGateChange={onActiveGateChange} />
+      {prose && markdown(prose.after)}
+    </>
   );
 }
 
@@ -2852,6 +2882,7 @@ export function ChatMessagesView({
                           theme={theme}
                           detectWidgets={widgetRuntime.detectWidgets}
                           streaming={isStreaming(message.id)}
+                          onActiveGateChange={onActiveGateChange}
                           onMarkdownClick={handleAssistantMarkdownClick}
                         />
                         <MessageWidgetEmbeds
@@ -2863,15 +2894,6 @@ export function ChatMessagesView({
                         />
                         <MessageMermaidEmbeds message={message} />
                         <MessageChartEmbeds message={message} chatViews={chatViews} />
-                        {/* cinatra#2825 (S9l) — in this layout the ordered trace
-                            is omitted by design, so the lifecycle slot it carried
-                            is drawn here, beside the other adjuncts. */}
-                        <MessageLifecycleSlots
-                          message={message}
-                          theme={theme}
-                          detectWidgets={widgetRuntime.detectWidgets}
-                          onActiveGateChange={onActiveGateChange}
-                        />
                         <MessageRenderableViews message={message} />
                         <MessageCitations message={message} />
                         {isStreaming(message.id) && shouldShowLiveProgressStatus(message) && (
@@ -3023,6 +3045,7 @@ export function ChatMessagesView({
                       theme={theme}
                       detectWidgets={widgetRuntime.detectWidgets}
                       streaming={isStreaming(message.id)}
+                      onActiveGateChange={onActiveGateChange}
                       onMarkdownClick={handleAssistantMarkdownClick}
                     />
                     <MessageWidgetEmbeds

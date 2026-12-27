@@ -58,7 +58,7 @@ if (typeof globalThis.window !== "undefined" &&
 const RUN_ID = "2315b02a-cda3-488c-ad1f-a634dce702b6";
 const CARD_REF = "sched-run-ref-3044";
 const PACKAGE = "@cinatra-ai/blog-idea-generator-agent";
-const PROSE = "Starting the blog idea generator for you now.";
+const PROSE = 'I found the article "Calendar tips" on https://example.com and used its address.';
 
 /** The exact sentence the pictures caught above the pending card. */
 const FROZEN_SENTENCE = describeStartedRun({
@@ -304,6 +304,7 @@ describe.each(["chat", "widget"] as const)(
 
       await waitFor(() => {
         expect(container.textContent).toContain("The schedule is confirmed.");
+        expect(container.textContent).toContain(PROSE);
         expect(container.textContent).not.toContain(RUN_START_SCHEDULE_WAIT_CLAUSE);
         expect(container.textContent).not.toContain("Dispatched");
       });
@@ -363,7 +364,7 @@ function flatDispatchTurn(carriesPart = true): UiMessage[] {
     {
       id: "a1",
       role: "assistant",
-      content: `${PROSE}\n\n${FROZEN_SENTENCE}`,
+      content: `${PROSE} ${FROZEN_SENTENCE}`,
       lifecycleParts: [
         {
           kind: "tool_call",
@@ -390,6 +391,7 @@ describe("saved schedule lines in ordered and flat turns", () => {
     const original = JSON.stringify(messages);
     const form = await mountSurface("chat", { messages, slackMode });
     await waitFor(() => expect(form.container.textContent).toContain(`${agentName} needs your input.`));
+    expect(form.container.querySelector("[data-embed-content] p")?.textContent).toBe(PROSE);
     expect(form.container.querySelector("[data-embed-content] :is(em, strong, b)")).toBeNull();
     expect(JSON.stringify(messages)).toBe(original);
     form.unmount();
@@ -405,6 +407,7 @@ describe("saved schedule lines in ordered and flat turns", () => {
       const view = await mountSurface("chat", { messages: saved, slackMode });
       await waitFor(() => {
         expect(view.container.textContent).toContain(sentence);
+        expect(view.container.querySelector("[data-embed-content] p")?.textContent).toBe(PROSE);
         expect(view.container.textContent).not.toContain("needs your input.");
         expect(view.container.textContent).not.toContain("Dispatched");
       });
@@ -418,13 +421,14 @@ describe("saved schedule lines in ordered and flat turns", () => {
     const flat = layout === "flat";
     const messages = flat ? flatDispatchTurn() : dispatchTurn(true);
     const setup = "This agent needs your input.";
-    if (flat) messages[1]!.content = setup;
+    if (flat) messages[1]!.content = `${PROSE}\n\n${setup}`;
     else messages[1]!.parts!.splice(-1, 1, { kind: "text", content: setup });
     const { container } = await mountSurface("chat", { messages, slackMode: flat });
     await waitFor(() => {
       expect(container.textContent).toContain("The schedule is confirmed.");
       expect(container.textContent).not.toContain(setup);
-      const line = container.querySelector("[data-schedule-standing-line], [data-embed-content]");
+      expect(container.querySelector("[data-embed-content] p")?.textContent).toBe(PROSE);
+      const line = container.querySelector("[data-schedule-standing-line]");
       expect(line?.textContent?.trim()).toBe("The schedule is confirmed.");
       expect(line?.compareDocumentPosition(container.querySelector(CARD)!)).toBe(
         window.Node.DOCUMENT_POSITION_FOLLOWING,

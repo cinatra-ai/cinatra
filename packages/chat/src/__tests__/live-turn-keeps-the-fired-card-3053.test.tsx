@@ -146,7 +146,7 @@ import {
  * the part the platform writes then lands in the STORED turn, which this tab's
  * copy is not.
  */
-function dispatchEvents(runId: string, toolCallId: string, messageId: string): AgUiEvent[] {
+function dispatchEvents(runId: string, toolCallId: string, messageId: string, prefix = ""): AgUiEvent[] {
   const sentence = describeStartedRun({
     packageName: PACKAGE,
     runId,
@@ -158,26 +158,26 @@ function dispatchEvents(runId: string, toolCallId: string, messageId: string): A
     { type: "TOOL_CALL_END", toolCallId },
     { type: "DATA_PART", data: { kind: "agent_run", toolCallId, runId } },
     { type: "TEXT_MESSAGE_START", messageId },
-    { type: "TEXT_MESSAGE_CONTENT", messageId, delta: sentence },
+    { type: "TEXT_MESSAGE_CONTENT", messageId, delta: prefix + sentence },
     { type: "TEXT_MESSAGE_END", messageId },
     { type: "RUN_FINISHED", threadId: "thread-live-3053", runId: `agui-${runId}` },
   ] as AgUiEvent[];
 }
 
 /** One streamed assistant turn, folded and projected by the shipped seam. */
-function streamedTurn(runId: string, id: string): UiMessage {
+function streamedTurn(runId: string, id: string, prefix = ""): UiMessage {
   return projectConversationMessage(
-    reduceAgUiEvents(dispatchEvents(runId, `call-${id}`, `msg-${id}`)),
+    reduceAgUiEvents(dispatchEvents(runId, `call-${id}`, `msg-${id}`, prefix)),
     { assistantId: id },
   );
 }
 
-function liveThread(runIds: readonly string[]): UiMessage[] {
+function liveThread(runIds: readonly string[], prefix = ""): UiMessage[] {
   const turns: UiMessage[] = [
     { id: "u1", role: "user", content: "run the blog draft writer for me once, tonight at nine" },
   ];
   runIds.forEach((runId, i) => {
-    turns.push(streamedTurn(runId, `a${i + 1}`));
+    turns.push(streamedTurn(runId, `a${i + 1}`, prefix));
   });
   return turns;
 }
@@ -353,7 +353,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function mountOn(surface: "chat" | "widget", runIds: readonly string[] = [RUN_ID]) {
+async function mountOn(surface: "chat" | "widget", runIds: readonly string[] = [RUN_ID], prefix = "") {
   if (surface === "widget") {
     stub = installWidgetServiceStub({
       lifecycle: () => cardReading.current,
@@ -366,7 +366,7 @@ async function mountOn(surface: "chat" | "widget", runIds: readonly string[] = [
   } else {
     stub = installChatFetchStub();
   }
-  return mountSurface(surface, { messages: liveThread(runIds) });
+  return mountSurface(surface, { messages: liveThread(runIds, prefix) });
 }
 
 const CARD = '[data-lifecycle-card="trigger_schedule_proposal"]';
@@ -445,7 +445,8 @@ describe.each(["chat", "widget"] as const)(
       async () => {
         // The page that sent the turn. The run works, then parks at its
         // schedule, and the card reaches this open page off the run's own row.
-        const { container } = await mountOn(surface);
+        const intro = 'I found "Calendar tips" on https://example.com and used its address.';
+        const { container } = await mountOn(surface, [RUN_ID], intro + "\n\n");
         runReading.current = runAtSchedule(CARD_REF);
 
         await waitFor(
@@ -498,6 +499,10 @@ describe.each(["chat", "widget"] as const)(
           card.querySelectorAll('[data-action="confirm-schedule -> scheduled"]').length,
         ).toBe(0);
         expect(card.textContent).toContain("Run right after setup");
+        await waitFor(() => {
+          expect(container.querySelector("[data-schedule-standing-line]")?.textContent).toBe("The run started.");
+          expect(container.querySelector("[data-embed-content] p")?.textContent).toBe(intro);
+        });
         expect(container.querySelector(FALLBACK)).toBeNull();
       },
       45_000,

@@ -424,6 +424,7 @@ describe.each<TurnRoad>(["ordered", "flat-views", "ordered-unpositioned"])(
 it("drops a model follow-up after the schedule card", async () => {
   serveReading(RECURRING_BODY, true);
   const messages = proposalTurn();
+  messages[1]!.parts!.unshift({ kind: "text", content: 'I found "Calendar tips" on https://example.com.' });
   messages[1]!.parts!.push({ kind: "text", content: "Your proposal is ready to review." });
   const { container } = await mountSurface("chat", { messages });
   await expectOneProseLine(container, FIRED_RECURRING_SENTENCE, "fired-recurring");

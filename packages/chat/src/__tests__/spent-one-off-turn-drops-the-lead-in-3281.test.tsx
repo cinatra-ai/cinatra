@@ -100,6 +100,7 @@ vi.mock("@/lib/postgres-sync", () => ({ runPostgresQueriesSync: () => { throw ne
 vi.mock("@/lib/postgres-config", () => ({ getPostgresConnectionString: () => { throw new Error("reload regression must not request a database"); }, postgresSchema: "reload_native_only" }));
 vi.mock("@/lib/postgres-schema-init", () => ({ ensurePostgresSchema: () => { throw new Error("reload regression must not provision a database"); } }));
 import { projectDurableAssistantTurn } from "../../../../src/lib/assistant-thread-store";
+import { describeStartedRun, RUN_START_SCHEDULE_PROPOSAL_SENTENCE } from "@cinatra-ai/agents/run-status";
 
 import { LIFECYCLE_VIEW_SCHEMA_VERSION } from "@cinatra-ai/agent-ui-protocol/renderable-views";
 import { mountSurface, surfaceElement } from "./conversation-column-harness";
@@ -554,7 +555,10 @@ it("keeps one flat proposal turn through first-shown, configured and spent readi
 const SECOND_SCHEDULE_RUN = "be7c9b24-5d08-4a6e-b3f1-92c4de0a5b77";
 const SECOND_SCHEDULE_REF = "schedule-ref-second-3281";
 
-async function mountTwoFlatScheduleSlots(firstResponse: "one-off" | "recurring") {
+const INTRO = 'I found the article "Calendar tips" on https://example.com and used its address.';
+const START = describeStartedRun({ packageName: "calendar", runId: RUN_ID, status: "queued" });
+
+async function mountTwoFlatScheduleSlots(firstResponse: "one-off" | "recurring", content = MODEL_LEAD_IN) {
   let releaseLater!: () => void;
   const laterResponse = new Promise<void>((resolve) => { releaseLater = resolve; });
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -574,6 +578,7 @@ async function mountTwoFlatScheduleSlots(firstResponse: "one-off" | "recurring")
     return jsonResponse({}, 404);
   }) as typeof fetch;
   const messages = flatProposalTurn();
+  messages[1]!.content = content;
   const assistant = messages[1] as unknown as { lifecycleParts: Array<Record<string, unknown>> };
   assistant.lifecycleParts.push({
     kind: "tool_call", id: "second-flat-schedule", name: "agent_run", status: "completed",
@@ -582,11 +587,18 @@ async function mountTwoFlatScheduleSlots(firstResponse: "one-off" | "recurring")
     views: [{ viewType: "trigger_schedule_proposal", schemaVersion: LIFECYCLE_VIEW_SCHEMA_VERSION, ref: SECOND_SCHEDULE_REF }],
   });
   const view = await mountSurface("chat", { messages, slackMode: true });
-  await waitFor(() => {
-    const blocks = assistantProseBlocks(view.container);
-    expect(blocks).toHaveLength(1);
-    expect(blocks[0]?.textContent).toBe(firstResponse === "one-off" ? SPENT_ONE_OFF_SENTENCE : FIRED_RECURRING_SENTENCE);
-  });
+  if (content === MODEL_LEAD_IN) {
+    await waitFor(() => {
+      const blocks = assistantProseBlocks(view.container);
+      expect(blocks).toHaveLength(1);
+      expect(blocks[0]?.textContent).toBe(firstResponse === "one-off" ? SPENT_ONE_OFF_SENTENCE : FIRED_RECURRING_SENTENCE);
+    });
+  } else {
+    await waitFor(() => expect(view.container.querySelector('[data-schedule-reading="fired-recurring"]')).not.toBeNull());
+    await act(async () => {});
+    expect(view.container.textContent).toContain(INTRO);
+    expect(view.container.textContent).toContain(RUN_ID);
+  }
   await act(async () => { releaseLater(); });
   await waitFor(() => {
     const cards = Array.from(view.container.querySelectorAll('[data-conformance-id="schedule-proposal-card"]'));
@@ -609,6 +621,15 @@ it.each(["one-off", "recurring"] as const)(
     expect(container.textContent).not.toContain(MODEL_LEAD_IN);
   },
 );
+
+it("keeps the first dispatch while the second card answers first", async () => {
+  const { container } = await mountTwoFlatScheduleSlots("recurring", `${INTRO}\n\n${START}`);
+  await waitFor(() => {
+    expect(container.textContent).toContain(INTRO);
+    expect(container.textContent).toContain(SPENT_ONE_OFF_SENTENCE);
+    expect(container.textContent).not.toContain(RUN_ID);
+  });
+});
 
 it("keeps an unkeyed confirmation when two flat schedules disagree", async () => {
   const { container, rerender, messages } = await mountTwoFlatScheduleSlots("one-off");
@@ -1123,6 +1144,56 @@ describe("cinatra#3281 — the line stands where section VI draws it, 8 px above
     expect(container.querySelectorAll(LINE)).toHaveLength(1);
     expect(container.querySelectorAll(CARD)).toHaveLength(1);
     return { line: container.querySelector(LINE)!, card: container.querySelector(CARD)! };
+  }
+
+  for (const row of [...READINGS, {
+    reading: "never-fired", firedOnce: false, sentence: RUN_START_SCHEDULE_PROPOSAL_SENTENCE,
+    body: {
+      phase: "expired", version: 1, agentName: RECURRING_BODY.agentName,
+      schedule: RECURRING_BODY.schedule, scheduleCopy: RECURRING_BODY.scheduleCopy,
+    },
+  }]) {
+    if (!row.sentence) continue;
+    it.each(["flat", "ordered"])(`keeps prose around the ${row.reading} dispatch before and after reload (%s)`, async (road) => {
+      serveReading(row.body, row.firedOnce);
+      const content = `${INTRO} ${START} You can review it here.`;
+      const live = flatProposalTurn()[1]!;
+      live.content = content;
+      const saved = projectDurableAssistantTurn("saved", {
+        format: "assistant-turn-v1", content,
+        parts: [
+          { type: "tool_call", id: "call", name: "agent_run" },
+          { type: "tool_result", id: "call" },
+          { type: "text", text: content },
+        ],
+        dataParts: [
+          { kind: "agent_run", toolCallId: "call", runId: RUN_ID },
+          { viewType: "trigger_schedule_proposal", schemaVersion: LIFECYCLE_VIEW_SCHEMA_VERSION, ref: CARD_REF },
+        ],
+        dataPartSlots: [null, "call"],
+      }) as unknown as UiMessage;
+      for (const message of [live, saved]) {
+        const call = (message.lifecycleParts ?? message.parts)![0]!;
+        if (road === "ordered") {
+          message.parts ??= [call, { kind: "text", content }];
+          delete message.lifecycleParts;
+        } else {
+          message.lifecycleParts = [call];
+          delete message.parts;
+        }
+        const view = await mountSurface("chat", { messages: [message], slackMode: road === "flat" && message === live });
+        await waitFor(() => {
+          const blocks = assistantProseBlocks(view.container);
+          expect(blocks.map(block => block.textContent?.trim())).toEqual([INTRO, row.sentence, "You can review it here."]);
+          expect(blocks[1]?.getAttribute("data-schedule-standing-line")).toBe(row.reading);
+          const card = view.container.querySelector(CARD)!;
+          expect(lineFootToCardTop(blocks[1]!, card), MESSAGE).toBe(8);
+          expect(card.compareDocumentPosition(blocks[2]!)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+        });
+        expect(message.content).toBe(content);
+        view.unmount();
+      }
+    });
   }
 
   it("the live flat turn (the round's live cell)", async () => {
