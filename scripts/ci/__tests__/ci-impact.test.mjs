@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { spawnSync } from "node:child_process";
-import { selectCiImpact } from "../ci-impact.mjs";
+import { groupTestResult, selectCiImpact } from "../ci-impact.mjs";
 const pick = (files, draft = false) => selectCiImpact({ event: "pull_request", files, draft });
 
 test("docs-only omits work; mixed and unknown/global paths retain full gates", () => {
@@ -66,7 +66,7 @@ test("missing inventories and non-PR events retain full verification", () => {
 test("workflow gates consume impact and design receives every widening input", () => {
   const read = (name) => readFileSync(new URL(`../../../.github/workflows/${name}`, import.meta.url), "utf8");
   const build = read("build-image.yml");
-  assert.match(build, /test:\n[\s\S]*?if: \$\{\{ needs.detect.outputs.skip_feedback != 'true' \}\}/);
+  assert.match(build, /test:\n[\s\S]*?if: \$\{\{ needs.detect.outputs.skip_feedback != 'true' && needs.detect.outputs.tested_in_group != 'true' \}\}/);
   assert.match(build, /GITHUB_TOKEN: \$\{\{ github.token \}\}/);
   assert.match(read("e2e-app-suites.yml"), /needs.detect.outputs.skip_notifications/);
   assert.match(read("design-visual-verify.yml"), /pull_request:\n(?!    paths:)/);
@@ -190,7 +190,7 @@ test("cancellation blocks the actual late archive fan-out after its dependencies
 
 test("the archive guard accepts a unit job only when detect switched it off, as the job's own condition says", () => {
   const block = buildJob("archive-acceptance-gate");
-  assert.equal(condition(buildJob("test")), "needs.detect.outputs.skip_feedback != 'true'");
+  assert.equal(condition(buildJob("test")), "needs.detect.outputs.skip_feedback != 'true' && needs.detect.outputs.tested_in_group != 'true'");
   const guard = block.match(/^        if: \$\{\{ (.+) \}\}$/m)[1];
   const needs = (skipFeedback, testResult, other = "success") => ({
     detect: { result: "success", outputs: { skip: "false", skip_feedback: skipFeedback } },
@@ -241,7 +241,7 @@ test("both short fan-ins still report selected failed or cancelled dependencies 
 test("the build fan-in requires the step tests in a real browser whenever detect selects them", async () => {
   const { prerequisiteFailures } = await import("../ci-result-gate.mjs");
   const job = buildJob("steps-browser");
-  assert.equal(condition(job), "needs.detect.outputs.skip_steps_browser != 'true'");
+  assert.equal(condition(job), "needs.detect.outputs.skip_steps_browser != 'true' && needs.detect.outputs.tested_in_group != 'true'");
   assert.match(job, /^    runs-on: \$\{\{ fromJSON\(vars\.CI_RUNNER_E2E \|\| '"ubuntu-latest"'\) \}\}$/m);
   assert.match(job, /^          E2E_STEPS_UNIT_BROWSER: "1"$/m);
   // The page double runs first, and a browser leg that was skipped reds the job.
@@ -285,7 +285,12 @@ jobs:
   }
 });
 
-test("required cancellation-only contexts reject skipped and cancelled even when build is green", async () => {
+test("queue reuse leaves cancellation-only contexts mandatory on PRs and merge groups", async () => {
+  const { isConditional } = await import("../merge-readiness-inventory.mjs");
+  for (const id of ["chat-hitl-held-turn-e2e", "rbac-authz-unit", "e2e-rbac"]) {
+    assert.equal(isConditional(condition(buildJob(id))), false, id);
+  }
+  assert.equal(isConditional(condition(buildJob("test"))), true);
   const { evaluateReadiness } = await import("../merge-readiness.mjs");
   const inventory = JSON.parse(readFileSync(new URL("../../../.github/merge-readiness.json", import.meta.url)));
   const required = ["Chat-HITL held-turn dev-runtime e2e", "RBAC authz unit tests", "RBAC browser e2e"];
@@ -310,4 +315,155 @@ test("required cancellation-only contexts reject skipped and cancelled even when
   assert.equal(verdict(intentional).verdict, "PASS", "compound impact-selection guards keep their existing skip policy");
   const redAggregate = intentional.map((check) => check.name === "build" ? { ...check, conclusion: "failure" } : check);
   assert.equal(verdict(redAggregate).verdict, "FAIL", "intentional skips cannot hide a red required aggregate");
+});
+
+const repository = "org/repo";
+const sha = "a".repeat(40);
+const run = {
+  id: 17, created_at: "2026-09-10T12:00:00Z", head_sha: sha, event: "merge_group",
+  status: "completed", conclusion: "success", path: ".github/workflows/build-image.yml",
+  head_repository: { full_name: repository }, head_branch: "gh-readonly-queue/main/pr-7",
+};
+const mainPush = { event: "push", ref: "refs/heads/main", repository, sha,
+  workflowRef: "org/repo/.github/workflows/build-image.yml@refs/heads/main" };
+const listing = (...runs) => async () => Response.json({ total_count: runs.length, workflow_runs: runs });
+
+test("only a push to main looks up the exact queue commit and reports the newest successful run", async () => {
+  const paths = [];
+  const request = async (path) => {
+    paths.push(path);
+    return listing({ ...run, id: 18, path: run.path + "@refs/heads/main" }, run)();
+  };
+  for (const override of [{ ref: "refs/tags/v1" }, { ref: "refs/heads/topic" },
+    { workflowRef: "org/repo/.github/workflows/e2e-app-suites.yml@refs/heads/main" },
+    { event: "workflow_dispatch" }, { event: "pull_request" }, { event: "merge_group" }]) {
+    const result = await groupTestResult({ ...mainPush, ...override, request });
+    assert.equal(result.tested_in_group, false);
+    assert.equal(result.group_run, "");
+  }
+  assert.deepEqual(paths, []);
+  const result = await groupTestResult({ ...mainPush, request });
+  assert.deepEqual(paths, [`/repos/org/repo/actions/workflows/build-image.yml/runs?head_sha=${sha}&event=merge_group&per_page=100`]);
+  assert.equal(result.tested_in_group, true);
+  assert.equal(result.group_run, "18");
+  const recovered = await groupTestResult({ ...mainPush, request: listing(run,
+    { ...run, id: 20, created_at: "2026-09-09T12:00:00Z", conclusion: "failure" }) });
+  assert.equal(recovered.group_run, "17");
+  assert.match(result.group_reason, /18/);
+});
+
+test("missing, incomplete, untrusted or unsuccessful queue evidence keeps the tests", async () => {
+  const failed = { ...run, conclusion: "failure" };
+  for (const [label, request] of Object.entries({
+    absent: listing(), failed: listing(failed), cancelled: listing({ ...run, conclusion: "cancelled" }),
+    unfinished: listing({ ...run, status: "in_progress" }),
+    commit: listing({ ...run, head_sha: "b".repeat(40) }),
+    workflow: listing({ ...run, path: run.path + ".other" }),
+    emptyRef: listing({ ...run, path: run.path + "@" }),
+    duplicate: listing(run, run),
+    missingCount: async () => Response.json({ workflow_runs: [run] }),
+    event: listing({ ...run, event: "push" }),
+    branch: listing({ ...run, head_branch: "gh-readonly-queue/main-fork/pr-7" }),
+    fork: listing({ ...run, head_repository: { full_name: "fork/repo" } }),
+    newer: listing(run, { ...failed, id: 12, created_at: "2026-09-11T12:00:00Z" }),
+    tie: listing({ ...failed, id: 19 }, run),
+    malformed: listing(run, null), timestamp: listing({ ...run, created_at: "bad" }),
+    missingId: listing({ ...run, id: undefined }),
+    truncated: async () => Response.json({ total_count: 2, workflow_runs: [run] }),
+    http: async () => Response.json({ total_count: 1, workflow_runs: [run] }, { status: 503 }),
+    thrown: async () => { throw new Error("offline"); },
+    timeout: async () => { throw new DOMException("timeout", "TimeoutError"); },
+  })) {
+    const result = await groupTestResult({ ...mainPush, request });
+    assert.equal(result.tested_in_group, false, label);
+    assert.equal(result.group_run, "", label);
+    assert.ok(result.group_reason, label);
+  }
+});
+
+test("every build-image test and gathering job honors queue evidence, with no exceptions for new jobs", () => {
+  const workflow = readFileSync(new URL("../../../.github/workflows/build-image.yml", import.meta.url), "utf8");
+  const exempt = new Set(["detect", "image", "build", "publish-nonrelease-image", "upgrade-proof",
+    "publish-release-image", "release-dispatch", "create-release"]);
+  const guard = "needs.detect.outputs.tested_in_group != 'true'";
+  for (const [, id] of workflow.split("\njobs:\n")[1].matchAll(/^  ([\w-]+):/gm)) {
+    const block = buildJob(id);
+    if (exempt.delete(id)) {
+      assert.ok(!block.includes(guard), id);
+      continue;
+    }
+    assert.match(block, /^    needs: .*\bdetect\b/m, id);
+    const expression = condition(block);
+    assert.ok(expression.endsWith(" && " + guard), id);
+    for (const value of ["true", "false", undefined]) {
+      const needs = detected("success");
+      needs.detect.outputs.tested_in_group = value;
+      const selected = runInNewContext(expression, { needs, github: { event_name: "push" },
+        always: () => true, cancelled: () => false });
+      assert.equal(selected, value !== "true", id);
+    }
+  }
+  assert.equal(exempt.size, 0);
+  assert.match(buildJob("detect"), /^      actions: read$/m);
+  for (const key of ["tested_in_group", "group_run"]) {
+    assert.ok(buildJob("detect").includes(key + ": ${{ steps.impact.outputs." + key + " }}"));
+  }
+});
+
+test("only successful detection with literal true covers skipped tests, never the image or failed tests", async () => {
+  const { prerequisiteFailures } = await import("../ci-result-gate.mjs");
+  const ids = buildJob("build").match(/^    needs: \[([^\]]+)\]/m)[1].split(", ");
+  const needs = Object.fromEntries(ids.map((id) => [id, { result: "skipped" }]));
+  needs.detect = detected("success").detect;
+  Object.assign(needs.detect.outputs, { skip_feedback: "false", skip_steps_browser: "false", group_run: "17" });
+  needs.image.result = "success";
+  for (const value of [undefined, "false", "TRUE", true, ""]) {
+    needs.detect.outputs.tested_in_group = value;
+    assert.ok(prerequisiteFailures(needs).length);
+  }
+  needs.detect.outputs.tested_in_group = "true";
+  assert.deepEqual(prerequisiteFailures(needs), []);
+  needs.detect.result = "failure";
+  assert.ok(prerequisiteFailures(needs).length);
+  needs.detect.result = "success";
+  for (const result of ["failure", "cancelled", undefined]) {
+    needs.test.result = result;
+    assert.ok(prerequisiteFailures(needs).length);
+  }
+  needs.test.result = "skipped";
+  needs.image.result = "skipped";
+  assert.ok(prerequisiteFailures(needs).length);
+  needs.detect.outputs.skip_runtime = "true";
+  assert.deepEqual(prerequisiteFailures(needs), []);
+  needs.image.result = "failure";
+  assert.ok(prerequisiteFailures(needs).length);
+});
+
+test("nonrelease publish survives skipped ancestors only with a successful build and an allowed event", async () => {
+  const { prerequisiteFailures } = await import("../ci-result-gate.mjs");
+  const job = buildJob("publish-nonrelease-image");
+  assert.match(job, /^    needs: build$/m);
+  const expression = condition(job);
+  assert.match(expression, /!cancelled\(\)/); // overrides Actions' implicit success() across ancestors
+  const allowed = (result, cancelled = false, event_name = "push", ref = "refs/heads/main") =>
+    runInNewContext(expression, { needs: { build: { result } }, cancelled: () => cancelled,
+      github: { event_name, ref }, startsWith: (text, prefix) => text.startsWith(prefix) });
+  // Feed the lookup through the actual build policy and publish expression.
+  for (const [request, expected] of [[listing(run), true], [listing(), false]]) {
+    const evidence = await groupTestResult({ ...mainPush, request });
+    const needs = detected("success");
+    Object.assign(needs.detect.outputs, { skip_feedback: "false", skip_steps_browser: "false",
+      tested_in_group: String(evidence.tested_in_group), group_run: evidence.group_run });
+    for (const id of buildJob("build").match(/^    needs: \[([^\]]+)\]/m)[1].split(", ")) {
+      if (id !== "detect") needs[id] = { result: id === "image" ? "success" : "skipped" };
+    }
+    assert.equal(allowed(prerequisiteFailures(needs).length ? "failure" : "success"), expected);
+  }
+  for (const event of ["push", "workflow_dispatch"]) {
+    assert.equal(allowed("success", false, event), true);
+    assert.equal(allowed("success", true, event), false);
+    for (const result of ["failure", "cancelled", "skipped", undefined]) assert.equal(allowed(result, false, event), false);
+  }
+  assert.equal(allowed("success", false, "push", "refs/tags/v1"), false);
+  for (const event of ["pull_request", "merge_group"]) assert.equal(allowed("success", false, event), false);
 });

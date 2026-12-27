@@ -126,8 +126,9 @@ jobs:
   # ---------------------------------------------------------------------------
   # detect — classify the complete PR inventory before paying for builds.
   # Unknown/shared inputs retain every gate. Drafts keep type/unit feedback;
-  # expensive runtime jobs remain deferred until ready_for_review. Push, queue
-  # and manual events always retain the full check set.
+  # expensive runtime jobs remain deferred until ready_for_review. Only a
+  # push to main with a successful queue run for this exact SHA reuses tests.
+  # The image and its boot check still run before publishing.
   detect:
     name: Detect CI impact (build-image)
     runs-on: ${{ fromJSON(vars.CI_RUNNER_GATE || '"ubuntu-latest"') }}
@@ -135,7 +136,10 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
+      actions: read
     outputs:
+      tested_in_group: ${{ steps.impact.outputs.tested_in_group }}
+      group_run: ${{ steps.impact.outputs.group_run }}
       skip: ${{ steps.impact.outputs.skip }}
       skip_unit: ${{ steps.impact.outputs.skip_unit }}
       skip_feedback: ${{ steps.impact.outputs.skip_feedback }}
@@ -179,7 +183,7 @@ jobs:
   actions-pin-gate:
     name: Actions SHA-pin gate
     needs: detect
-    if: ${{ needs.detect.outputs.skip_feedback != 'true' }}
+    if: ${{ needs.detect.outputs.skip_feedback != 'true' && needs.detect.outputs.tested_in_group != 'true' }}
     runs-on: ${{ fromJSON(vars.CI_RUNNER_GATE || '"ubuntu-latest"') }}
     timeout-minutes: 10
     permissions:
@@ -216,20 +220,15 @@ jobs:
     # their in-build tsc (next.config `ignoreBuildErrors` is CI-only; the
     # `next typegen` step below regenerates .next/types so the typecheck covers
     # generated route/validator types — tsconfig includes .next/types). Enforced
-    # STRUCTURALLY, not via branch protection: the `build` job (image build +
-    # publish) declares `needs: [detect, test]` AND runs a "Guard prerequisite
-    # gates" step that HARD-FAILS (exit 1) the build if `test` did not succeed.
-    # (We can't rely on a bare skip — GitHub can count a skipped required check as
-    # successful — so the build runs `if: always()` and the guard turns a failed
-    # `test` into a definitive RED build, never a passing skip.) A green
-    # "Build and publish image" result therefore provably implies a green `test`.
+    # STRUCTURALLY through the build fan-in. It rejects failed tests and
+    # accepts a skip only for impact selection or verified queue coverage.
     # The two e2e jobs run independently (`if: !cancelled()`, decoupled
     # from publish cadence); they validate RUNTIME, so a type error there either
     # breaks runtime (e2e fails) or is caught here (and the build guard fails).
     # The merge gate is the build result. `needs: detect` is mandatory — without it
     # the `skip` expression has no value and the gate silently no-ops.
     needs: detect
-    if: ${{ needs.detect.outputs.skip_feedback != 'true' }}
+    if: ${{ needs.detect.outputs.skip_feedback != 'true' && needs.detect.outputs.tested_in_group != 'true' }}
     runs-on: ${{ fromJSON(vars.CI_RUNNER_HEAVY || '"ubuntu-latest"') }}
     # Budget rationale for EVERY job on the self-hosted classes
     # (CI_RUNNER_HEAVY / CI_RUNNER_POOL), cinatra#3364:
@@ -308,7 +307,7 @@ jobs:
   skills-unit:
     name: Skills unit tests
     needs: detect
-    if: ${{ needs.detect.outputs.skip != 'true' }}
+    if: ${{ needs.detect.outputs.skip != 'true' && needs.detect.outputs.tested_in_group != 'true' }}
     runs-on: ${{ fromJSON(vars.CI_RUNNER_HEAVY || '"ubuntu-latest"') }}
     timeout-minutes: 27
     steps:
@@ -358,7 +357,7 @@ jobs:
   a2a-unit:
     name: A2A protocol unit tests
     needs: detect
-    if: ${{ needs.detect.outputs.skip != 'true' }}
+    if: ${{ needs.detect.outputs.skip != 'true' && needs.detect.outputs.tested_in_group != 'true' }}
     runs-on: ${{ fromJSON(vars.CI_RUNNER_HEAVY || '"ubuntu-latest"') }}
     timeout-minutes: 26
     steps:
@@ -426,7 +425,7 @@ jobs:
   execution-plane-unit:
     name: Execution-plane unit tests
     needs: detect
-    if: ${{ needs.detect.outputs.skip != 'true' }}
+    if: ${{ needs.detect.outputs.skip != 'true' && needs.detect.outputs.tested_in_group != 'true' }}
     runs-on: ${{ fromJSON(vars.CI_RUNNER_HEAVY || '"ubuntu-latest"') }}
     timeout-minutes: 26
     steps:
@@ -486,13 +485,13 @@ jobs:
   # tests deliberately RED until run.orgId is wired to actor.organizationId.
   # Drop the --exclude once those tests should gate CI.
   #
-  # REQUIRED status check on `main`. Runs unless the workflow is cancelled,
+  # REQUIRED on merge candidates. Runs unless the workflow is cancelled,
   # including after a prerequisite failure. The `detect` guard fails it RED
   # if detection broke; a docs-only PR green-stubs in seconds.
   rbac-authz-unit:
     name: RBAC authz unit tests
     needs: detect
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && needs.detect.outputs.tested_in_group != 'true' }}
     runs-on: ${{ fromJSON(vars.CI_RUNNER_POOL || '"ubuntu-latest"') }}
     timeout-minutes: 27
     steps:
@@ -550,7 +549,7 @@ jobs:
   context-resolve-route-shape:
     name: context-resolve route response shape
     needs: detect
-    if: ${{ needs.detect.outputs.skip_unit != 'true' }}
+    if: ${{ needs.detect.outputs.skip_unit != 'true' && needs.detect.outputs.tested_in_group != 'true' }}
     runs-on: ${{ fromJSON(vars.CI_RUNNER_POOL || '"ubuntu-latest"') }}
     timeout-minutes: 26
     steps:
@@ -602,7 +601,7 @@ jobs:
   auth-schema-drift:
     name: Better Auth schema parity
     needs: detect
-    if: ${{ needs.detect.outputs.skip != 'true' }}
+    if: ${{ needs.detect.outputs.skip != 'true' && needs.detect.outputs.tested_in_group != 'true' }}
     runs-on: ${{ fromJSON(vars.CI_RUNNER_POOL || '"ubuntu-latest"') }}
     timeout-minutes: 27
     steps:
@@ -679,7 +678,7 @@ jobs:
     # job closes with this exact pattern). Docs-only and draft PRs (detect
     # succeeded + skip) still skip this job — the documented skip-as-success
     # path is unchanged.
-    if: ${{ !cancelled() && (needs.detect.result != 'success' || needs.detect.outputs.skip != 'true') }}
+    if: ${{ !cancelled() && (needs.detect.result != 'success' || needs.detect.outputs.skip != 'true') && needs.detect.outputs.tested_in_group != 'true' }}
     runs-on: ${{ fromJSON(vars.CI_RUNNER_GATE || '"ubuntu-latest"') }}
     timeout-minutes: 10
     permissions:
@@ -755,7 +754,7 @@ jobs:
   extension-lifecycle-db-tests:
     name: Extension-anchor lifecycle DB tests
     needs: detect
-    if: ${{ needs.detect.outputs.skip != 'true' }}
+    if: ${{ needs.detect.outputs.skip != 'true' && needs.detect.outputs.tested_in_group != 'true' }}
     runs-on: ${{ fromJSON(vars.CI_RUNNER_E2E || '"ubuntu-latest"') }}
     timeout-minutes: 10
     services:
@@ -1102,7 +1101,7 @@ jobs:
     # Keep the existing public check name; diagnostics now have their own run.
     name: Agents integration — gated set (+ full-tier report)
     needs: detect
-    if: ${{ needs.detect.outputs.skip != 'true' }}
+    if: ${{ needs.detect.outputs.skip != 'true' && needs.detect.outputs.tested_in_group != 'true' }}
     runs-on: ${{ fromJSON(vars.CI_RUNNER_E2E || '"ubuntu-latest"') }}
     timeout-minutes: 20
     services:
@@ -1507,7 +1506,7 @@ jobs:
     # required check as successful (the same hole `build`'s own comment
     # names). Docs-only and draft PRs (`detect` succeeds with `skip: true`)
     # still skip this job.
-    if: ${{ !cancelled() && (needs.detect.result != 'success' || needs.detect.outputs.skip != 'true') }}
+    if: ${{ !cancelled() && (needs.detect.result != 'success' || needs.detect.outputs.skip != 'true') && needs.detect.outputs.tested_in_group != 'true' }}
     runs-on: ${{ fromJSON(vars.CI_RUNNER_GATE || '"ubuntu-latest"') }}
     timeout-minutes: 10
     permissions:
@@ -1603,7 +1602,7 @@ jobs:
   v64-invariants:
     name: Canonical extension invariants
     needs: detect
-    if: ${{ needs.detect.outputs.skip != 'true' }}
+    if: ${{ needs.detect.outputs.skip != 'true' && needs.detect.outputs.tested_in_group != 'true' }}
     runs-on: ${{ fromJSON(vars.CI_RUNNER_POOL || '"ubuntu-latest"') }}
     timeout-minutes: 26
     steps:
@@ -1695,7 +1694,7 @@ jobs:
   package-unit-suites:
     name: Workspace package unit suites
     needs: detect
-    if: ${{ needs.detect.outputs.skip != 'true' }}
+    if: ${{ needs.detect.outputs.skip != 'true' && needs.detect.outputs.tested_in_group != 'true' }}
     runs-on: ${{ fromJSON(vars.CI_RUNNER_HEAVY || '"ubuntu-latest"') }}
     permissions:
       contents: read
@@ -1821,7 +1820,7 @@ jobs:
   hosted-mcp-wire-gate:
     name: Hosted-MCP wire gate
     needs: detect
-    if: ${{ needs.detect.outputs.skip != 'true' }}
+    if: ${{ needs.detect.outputs.skip != 'true' && needs.detect.outputs.tested_in_group != 'true' }}
     runs-on: ${{ fromJSON(vars.CI_RUNNER_HEAVY || '"ubuntu-latest"') }}
     permissions:
       contents: read
@@ -1873,7 +1872,7 @@ jobs:
   devperf-invariants:
     name: devperf invariants
     needs: detect
-    if: ${{ needs.detect.outputs.skip != 'true' }}
+    if: ${{ needs.detect.outputs.skip != 'true' && needs.detect.outputs.tested_in_group != 'true' }}
     runs-on: ${{ fromJSON(vars.CI_RUNNER_POOL || '"ubuntu-latest"') }}
     timeout-minutes: 27
     steps:
@@ -1929,7 +1928,7 @@ jobs:
     # job closes with this exact pattern). Docs-only and draft PRs (detect
     # succeeded + skip) still skip this job — the documented skip-as-success
     # path is unchanged.
-    if: ${{ !cancelled() && (needs.detect.result != 'success' || needs.detect.outputs.skip != 'true') }}
+    if: ${{ !cancelled() && (needs.detect.result != 'success' || needs.detect.outputs.skip != 'true') && needs.detect.outputs.tested_in_group != 'true' }}
     runs-on: ${{ fromJSON(vars.CI_RUNNER_POOL || '"ubuntu-latest"') }}
     # Least privilege, tightened with cinatra#2288 slice 2 and matching what
     # actions-pin-gate / schema-migration-gate / archive-acceptance-gate in this
@@ -3030,7 +3029,7 @@ jobs:
   perpetual-core-root-suite-1:
     name: Perpetual core invariants, root unit suite shard 1 of 2
     needs: detect
-    if: ${{ !cancelled() && (needs.detect.result != 'success' || needs.detect.outputs.skip != 'true') }}
+    if: ${{ !cancelled() && (needs.detect.result != 'success' || needs.detect.outputs.skip != 'true') && needs.detect.outputs.tested_in_group != 'true' }}
     runs-on: ${{ fromJSON(vars.CI_RUNNER_POOL || '"ubuntu-latest"') }}
     permissions:
       contents: read
@@ -3088,7 +3087,7 @@ jobs:
   perpetual-core-root-suite-2:
     name: Perpetual core invariants, root unit suite shard 2 of 2
     needs: detect
-    if: ${{ !cancelled() && (needs.detect.result != 'success' || needs.detect.outputs.skip != 'true') }}
+    if: ${{ !cancelled() && (needs.detect.result != 'success' || needs.detect.outputs.skip != 'true') && needs.detect.outputs.tested_in_group != 'true' }}
     runs-on: ${{ fromJSON(vars.CI_RUNNER_POOL || '"ubuntu-latest"') }}
     permissions:
       contents: read
@@ -3152,7 +3151,7 @@ jobs:
   perpetual-core:
     name: Perpetual core invariants (loops, ratchets, unit tiers)
     needs: [detect, perpetual-core-gates, perpetual-core-root-suite-1, perpetual-core-root-suite-2]
-    if: ${{ !cancelled() && (needs.detect.result != 'success' || needs.detect.outputs.skip != 'true') }}
+    if: ${{ !cancelled() && (needs.detect.result != 'success' || needs.detect.outputs.skip != 'true') && needs.detect.outputs.tested_in_group != 'true' }}
     runs-on: ${{ fromJSON(vars.CI_RUNNER_GATE || '"ubuntu-latest"') }}
     permissions:
       contents: read
@@ -3177,7 +3176,7 @@ jobs:
   # covering permissions, role, and extension authorization surfaces in a real
   # hydrated browser.
   # Intentionally NOT a `needs:` of `build` — image publish stays decoupled from
-  # browser-test cadence. This is a REQUIRED status check on `main`: it runs
+  # browser-test cadence. This check runs on merge candidates
   # unless the workflow is cancelled, including after failure. The `detect` guard
   # fails it RED if detection broke, and a docs-only PR green-stubs in seconds
   # with no service containers started.
@@ -3190,7 +3189,7 @@ jobs:
     # suite battery (44 companion suites, 2,149 tests — see the step's comment)
     # runs beside the ratchet gates instead of after them; the REQUIRED context
     # is the `perpetual-loops-invariants` fan-in below, which needs both shards.
-    if: ${{ !cancelled() && (needs.detect.result != 'success' || needs.detect.outputs.skip != 'true') }}
+    if: ${{ !cancelled() && (needs.detect.result != 'success' || needs.detect.outputs.skip != 'true') && needs.detect.outputs.tested_in_group != 'true' }}
     runs-on: ${{ fromJSON(vars.CI_RUNNER_HEAVY || '"ubuntu-latest"') }}
     permissions:
       contents: read
@@ -3290,7 +3289,7 @@ jobs:
   perpetual-loops-invariants:
     name: Perpetual system loops invariants
     needs: [detect, perpetual-core, perpetual-extension-suites]
-    if: ${{ always() && (needs.detect.result != 'success' || needs.detect.outputs.skip != 'true') }}
+    if: ${{ always() && (needs.detect.result != 'success' || needs.detect.outputs.skip != 'true') && needs.detect.outputs.tested_in_group != 'true' }}
     runs-on: ${{ fromJSON(vars.CI_RUNNER_GATE || '"ubuntu-latest"') }}
     permissions:
       contents: read
@@ -3318,8 +3317,8 @@ jobs:
   #
   # WHEN IT RUNS: detect selects it for a pull request that changes anything
   # under tests/e2e/steps/ except Markdown, or this workflow file; a draft waits
-  # for ready_for_review; push, queue and manual runs always run it. Every other
-  # pull request skips it, and the selection line detect prints names the
+  # for ready_for_review. Queue and manual runs include it, as do pushes without
+  # verified queue coverage. Other pull requests skip it. The log gives the
   # reason (`steps_browser_reason`).
   #
   # REQUIRED STRUCTURALLY, like skills-unit and a2a-unit: the `build` fan-in
@@ -3339,7 +3338,7 @@ jobs:
   steps-browser:
     name: Step tests in a real browser
     needs: detect
-    if: ${{ needs.detect.outputs.skip_steps_browser != 'true' }}
+    if: ${{ needs.detect.outputs.skip_steps_browser != 'true' && needs.detect.outputs.tested_in_group != 'true' }}
     runs-on: ${{ fromJSON(vars.CI_RUNNER_E2E || '"ubuntu-latest"') }}
     # Read-only: the workflow-level `packages: write` is for the image jobs.
     permissions:
@@ -3446,7 +3445,7 @@ jobs:
   e2e-rbac:
     name: RBAC browser e2e
     needs: detect
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && needs.detect.outputs.tested_in_group != 'true' }}
     # Opt-in larger-runner lever — same mechanism the `build` job already uses.
     # Unset keeps `ubuntu-latest` (zero-risk default). Set the org/repo variable
     # CI_BUILD_RUNNER (e.g. `ubuntu-latest-4-cores`, 16GB) AFTER confirming
@@ -3807,7 +3806,7 @@ jobs:
   chat-hitl-held-turn-e2e:
     name: Chat-HITL held-turn dev-runtime e2e
     needs: detect
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && needs.detect.outputs.tested_in_group != 'true' }}
     # HOSTED, not the E2E class the sibling e2e jobs take: this flow's web
     # server does not start on the shared self-hosted pool — its boot log ends on
     # an extension migration the pool's database role refuses — while it starts
@@ -4767,7 +4766,7 @@ jobs:
   # pause.
   # FAN-IN, and the required branch-protection context: `build` (this job id) is
   # what `main` requires, exactly as before the un-serialization. It hard-fails
-  # unless the image job AND the entire unit tier succeeded, preserving the
+  # unless the image and selected tests pass (including reused queue tests), preserving the
   # "merge gate WITHOUT a branch-protection context" coupling for skills-unit /
   # a2a-unit / execution-plane-unit / package-unit-suites / hosted-mcp-wire-gate
   # (each the ONLY CI runner for its packages) — see cinatra#2226/#2316/#2439.
@@ -4783,8 +4782,7 @@ jobs:
   # selects it (a pull request that changes tests/e2e/steps/), and an explicit
   # skip otherwise.
   # Runs on always() so a failed prerequisite produces a definitive RED, never a
-  # skip GitHub would count as satisfied; docs-only/draft PRs (detect skip) skip
-  # it exactly as the old `build` did.
+  # skip GitHub would count as satisfied. The gate checks each skip against detect.
   build:
     needs: [detect, image, test, skills-unit, a2a-unit, execution-plane-unit, package-unit-suites, hosted-mcp-wire-gate, chat-hitl-held-turn-e2e, steps-browser]
     if: ${{ always() }}
@@ -4811,8 +4809,10 @@ jobs:
     needs: build
     # Same publish allowlist as the prior in-`build` Push step, EXCLUDING v*
     # tags (handled by the gated release job). A non-tag push to main, a
-    # non-v* tag push, or a manual workflow_dispatch publishes here, ungated.
-    if: ${{ (github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/v')) || github.event_name == 'workflow_dispatch' }}
+    # non-v* tag push, or a manual workflow_dispatch publishes here.
+    # Override implicit success() across skipped ancestors. The build gate
+    # still has to accept every prerequisite before we can publish.
+    if: ${{ !cancelled() && needs.build.result == 'success' && ((github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/v')) || github.event_name == 'workflow_dispatch') }}
     runs-on: ${{ fromJSON(vars.CI_RUNNER_E2E || '"ubuntu-latest"') }}
     timeout-minutes: 30
     # No publish is ever replaced or cancelled. On main the group is per commit
@@ -5429,7 +5429,7 @@ jobs:
   presence-degraded-build:
     name: Presence-degraded build (required-only universe)
     needs: detect
-    if: ${{ github.event_name != 'pull_request' && needs.detect.outputs.skip_runtime != 'true' }}
+    if: ${{ github.event_name != 'pull_request' && needs.detect.outputs.skip_runtime != 'true' && needs.detect.outputs.tested_in_group != 'true' }}
     runs-on: ${{ fromJSON(vars.CI_RUNNER_HEAVY || '"ubuntu-latest"') }}
     # 25: the longest of 1,249 healthy runs on the hosted runners took 16.6
     # minutes (3 to 16 December 2026), and the build step's own 18-minute limit
@@ -5592,7 +5592,7 @@ jobs:
   presence-degraded-root-suite-1:
     name: Presence-degraded root unit suite, shard 1 of 2 (required-only universe)
     needs: detect
-    if: ${{ github.event_name != 'pull_request' && needs.detect.outputs.skip_runtime != 'true' }}
+    if: ${{ github.event_name != 'pull_request' && needs.detect.outputs.skip_runtime != 'true' && needs.detect.outputs.tested_in_group != 'true' }}
     runs-on: ${{ fromJSON(vars.CI_RUNNER_HEAVY || '"ubuntu-latest"') }}
     # 45 = the measured worst setup phase (20) + 18 for this shard of the root
     # unit suite (the whole suite measured 30 at worst in the one job: 15 in
@@ -5665,7 +5665,7 @@ jobs:
   presence-degraded-root-suite-2:
     name: Presence-degraded root unit suite, shard 2 of 2 (required-only universe)
     needs: detect
-    if: ${{ github.event_name != 'pull_request' && needs.detect.outputs.skip_runtime != 'true' }}
+    if: ${{ github.event_name != 'pull_request' && needs.detect.outputs.skip_runtime != 'true' && needs.detect.outputs.tested_in_group != 'true' }}
     runs-on: ${{ fromJSON(vars.CI_RUNNER_HEAVY || '"ubuntu-latest"') }}
     # 45 = the measured worst setup phase (20) + 18 for this shard of the root
     # unit suite (the whole suite measured 30 at worst in the one job: 15 in
@@ -5743,7 +5743,7 @@ jobs:
   presence-degraded-root-suite:
     name: Presence-degraded root unit suite (required-only universe)
     needs: [detect, presence-degraded-root-suite-1, presence-degraded-root-suite-2]
-    if: ${{ always() && github.event_name != 'pull_request' && needs.detect.outputs.skip_runtime != 'true' }}
+    if: ${{ always() && github.event_name != 'pull_request' && needs.detect.outputs.skip_runtime != 'true' && needs.detect.outputs.tested_in_group != 'true' }}
     runs-on: ${{ fromJSON(vars.CI_RUNNER_GATE || '"ubuntu-latest"') }}
     permissions:
       contents: read
@@ -5761,7 +5761,7 @@ jobs:
   presence-degraded-agents-suite-1:
     name: Presence-degraded agents unit suite, shard 1 of 2 (required-only universe)
     needs: detect
-    if: ${{ github.event_name != 'pull_request' && needs.detect.outputs.skip_runtime != 'true' }}
+    if: ${{ github.event_name != 'pull_request' && needs.detect.outputs.skip_runtime != 'true' && needs.detect.outputs.tested_in_group != 'true' }}
     runs-on: ${{ fromJSON(vars.CI_RUNNER_HEAVY || '"ubuntu-latest"') }}
     # 45 minutes covers setup (20), a shard (18), listed files on shard 1 (2) and margin (5).
     timeout-minutes: 45
@@ -5816,7 +5816,7 @@ jobs:
   presence-degraded-agents-suite-2:
     name: Presence-degraded agents unit suite, shard 2 of 2 (required-only universe)
     needs: detect
-    if: ${{ github.event_name != 'pull_request' && needs.detect.outputs.skip_runtime != 'true' }}
+    if: ${{ github.event_name != 'pull_request' && needs.detect.outputs.skip_runtime != 'true' && needs.detect.outputs.tested_in_group != 'true' }}
     runs-on: ${{ fromJSON(vars.CI_RUNNER_HEAVY || '"ubuntu-latest"') }}
     # 45 minutes covers setup (20), a shard (18), listed files on shard 1 (2) and margin (5).
     timeout-minutes: 45
@@ -5862,7 +5862,7 @@ jobs:
   presence-degraded-agents-suite:
     name: Presence-degraded agents unit suite (required-only universe)
     needs: [detect, presence-degraded-agents-suite-1, presence-degraded-agents-suite-2]
-    if: ${{ always() && github.event_name != 'pull_request' && needs.detect.outputs.skip_runtime != 'true' }}
+    if: ${{ always() && github.event_name != 'pull_request' && needs.detect.outputs.skip_runtime != 'true' && needs.detect.outputs.tested_in_group != 'true' }}
     runs-on: ${{ fromJSON(vars.CI_RUNNER_GATE || '"ubuntu-latest"') }}
     permissions:
       contents: read
@@ -5883,7 +5883,7 @@ jobs:
   presence-degraded-packages-suite:
     name: Presence-degraded package unit suites (required-only universe)
     needs: detect
-    if: ${{ github.event_name != 'pull_request' && needs.detect.outputs.skip_runtime != 'true' }}
+    if: ${{ github.event_name != 'pull_request' && needs.detect.outputs.skip_runtime != 'true' && needs.detect.outputs.tested_in_group != 'true' }}
     runs-on: ${{ fromJSON(vars.CI_RUNNER_HEAVY || '"ubuntu-latest"') }}
     # 35 = the measured worst setup phase (20) + 8 for the package suites (their
     # step measured 7.1 at worst in the agents job over the 16 most recent main
@@ -5950,7 +5950,7 @@ jobs:
   presence-degraded-agents-integration-suite:
     name: Presence-degraded agents integration suite (required-only universe)
     needs: detect
-    if: ${{ github.event_name != 'pull_request' && needs.detect.outputs.skip_runtime != 'true' }}
+    if: ${{ github.event_name != 'pull_request' && needs.detect.outputs.skip_runtime != 'true' && needs.detect.outputs.tested_in_group != 'true' }}
     runs-on: ${{ fromJSON(vars.CI_RUNNER_E2E || '"ubuntu-latest"') }}
     # 30 = the measured worst setup phase of the required-only jobs (20, clone,
     # prune, install and map regeneration included) + 1 for the two schema
@@ -6158,7 +6158,7 @@ jobs:
   presence-degraded-root-integration-suites:
     name: Presence-degraded root integration suites, shard ${{ matrix.shard }} of 2 (required-only universe)
     needs: detect
-    if: ${{ github.event_name != 'pull_request' && needs.detect.outputs.skip_runtime != 'true' }}
+    if: ${{ github.event_name != 'pull_request' && needs.detect.outputs.skip_runtime != 'true' && needs.detect.outputs.tested_in_group != 'true' }}
     runs-on: ${{ fromJSON(vars.CI_RUNNER_E2E || '"ubuntu-latest"') }}
     # 50 = the measured worst setup phase of the required-only jobs (20, clone,
     # prune, install and map regeneration included) + this shard's suites (25)
@@ -6303,7 +6303,7 @@ jobs:
   presence-degraded-root-integration-suites-verdict:
     name: Presence-degraded root integration suites (required-only universe)
     needs: [detect, presence-degraded-root-integration-suites]
-    if: ${{ always() && github.event_name != 'pull_request' && needs.detect.outputs.skip_runtime != 'true' }}
+    if: ${{ always() && github.event_name != 'pull_request' && needs.detect.outputs.skip_runtime != 'true' && needs.detect.outputs.tested_in_group != 'true' }}
     runs-on: ${{ fromJSON(vars.CI_RUNNER_GATE || '"ubuntu-latest"') }}
     permissions:
       contents: read

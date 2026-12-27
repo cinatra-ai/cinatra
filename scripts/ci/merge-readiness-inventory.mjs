@@ -245,7 +245,10 @@ export const isConditional = (ifExpr) => {
   // A sole status guard still runs on every uncancelled candidate. A queued
   // job may become skipped after cancellation, but that is not an intentional
   // path/draft skip. Compound selection guards retain the existing policy.
-  return inner.replace(/\s/g, "") !== "!cancelled()";
+  // Only a main push can reuse queue tests. On PRs and merge groups this
+  // extra conjunct leaves cancellation-only checks mandatory.
+  const candidate = inner.trim().replace(/ && needs\.detect\.outputs\.tested_in_group != 'true'$/, "");
+  return candidate.replace(/\s/g, "") !== "!cancelled()";
 };
 
 /** A `${{ ... }}` job name (a matrix leg) has no statically knowable context. */

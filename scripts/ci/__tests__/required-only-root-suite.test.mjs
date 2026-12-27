@@ -1386,7 +1386,7 @@ describe("the workflow jobs", () => {
   const shardOf = (id) => runs(job(id)).find((r) => r.includes("--run"));
   const nameOf = (id) => header(job(id), "name");
 
-  const plainGuard = "github.event_name != 'pull_request' && needs.detect.outputs.skip_runtime != 'true'";
+  const plainGuard = "github.event_name != 'pull_request' && needs.detect.outputs.skip_runtime != 'true' && needs.detect.outputs.tested_in_group != 'true'";
 
   // Only formatting may vary. Equivalent reorderings and extra parentheses intentionally fail.
   function normalizeCondition(condition) {
@@ -1399,8 +1399,9 @@ describe("the workflow jobs", () => {
   it.each([
     ["${{ " + plainGuard + " }}", true],
     [plainGuard, true],
-    ["${{ github.event_name!='pull_request' && needs.detect.outputs.skip_runtime!='true' }}", true],
-    ["github.event_name!='pull_request'&&needs.detect.outputs.skip_runtime!='true'", true],
+    ["${{ github.event_name!='pull_request' && needs.detect.outputs.skip_runtime!='true' && needs.detect.outputs.tested_in_group!='true' }}", true],
+    ["github.event_name!='pull_request'&&needs.detect.outputs.skip_runtime!='true'&&needs.detect.outputs.tested_in_group!='true'", true],
+    ["github.event_name != 'pull_request' && needs.detect.outputs.skip_runtime != 'true'", false],
     ["needs.detect.outputs.skip_runtime != 'true'", false],
     [plainGuard.replace("!=", "=="), false],
     [plainGuard.replace("pull_request", "push"), false],
@@ -1410,7 +1411,7 @@ describe("the workflow jobs", () => {
     expect(normalizeCondition(condition) === normalizeCondition(plainGuard)).toBe(matches);
   });
 
-  it("excludes only pull_request from every presence-degraded job, including the gathering jobs", () => {
+  it("excludes pull requests and verified main pushes from every presence-degraded job, including the gathering jobs", () => {
     const jobs = Object.entries(parseYaml(workflow).jobs).filter(([id]) => id.startsWith("presence-degraded-"));
     expect(jobs.length).toBeGreaterThan(0);
     for (const [id, job] of jobs) {
