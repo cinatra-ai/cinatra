@@ -411,6 +411,46 @@ describeDb("a run confirmed on a schedule card returns to its conversation", () 
     expect(findChatConversationPathForAgentRun("run-expired")).toBe(path);
   });
 
+  // The chat keeps its first organization; the card belongs to the active one.
+  it("finds a chat that was started in another organization", async () => {
+    const card = mint("switched");
+    const path = await confirm("run-switched", card, card.token);
+    await admin.query(`UPDATE ${THREADS} SET org_id = 'org-first' WHERE id = 'chat-run-switched'`);
+    expect(findChatConversationPathForAgentRun("run-switched")).toBe(path);
+  });
+
+  // The search stops at 200 cards, so newer cards of others must not come first.
+  it("looks in the person's own chats, then in the organization's, before all others", async () => {
+    await admin.query(
+      `INSERT INTO ${THREADS} (id, org_id, owner_user_id) VALUES ('busy', 'org-busy', 'busy-reader')`,
+    );
+    await admin.query(
+      `INSERT INTO ${TURNS} (id, thread_id, role, status, content)
+       SELECT 'busy-' || n, 'busy', 'assistant', 'completed',
+              '{"dataParts":[{"viewType":"trigger_schedule_proposal","schemaVersion":1,"ref":"other"}]}'::jsonb
+       FROM generate_series(1, 200) n`,
+    );
+    const own = mint("own-first");
+    const ownPath = await confirm("run-own-first", own, own.token);
+    const shared = mint("shared");
+    const sharedPath = await confirm("run-shared", shared, shared.token);
+    await admin.query(`UPDATE ${THREADS} SET org_id = 'org-first' WHERE id = 'chat-run-own-first'`);
+    await admin.query(`UPDATE ${THREADS} SET owner_user_id = NULL WHERE id = 'chat-run-shared'`);
+    await admin.query(
+      `UPDATE ${TURNS} SET created_at = now() - interval '1 hour'
+       WHERE thread_id IN ('chat-run-own-first', 'chat-run-shared')`,
+    );
+    expect(findChatConversationPathForAgentRun("run-own-first")).toBe(ownPath);
+    expect(findChatConversationPathForAgentRun("run-shared")).toBe(sharedPath);
+  });
+
+  // A run's own schedule card stands beside the proposal and is no proposal.
+  it("passes over the schedule card of another run in the same chat", async () => {
+    const card = mint("beside");
+    const path = await confirm("run-beside", card, encodeScheduleRunRef({ runId: "run-direct" }) ?? "", card.token);
+    expect(findChatConversationPathForAgentRun("run-beside")).toBe(path);
+  });
+
   it("ignores a chat holding a different proposal", async () => {
     await confirm("run-elsewhere", mint("elsewhere"), mint("unrelated").token);
     expect(findChatConversationPathForAgentRun("run-elsewhere")).toBeNull();

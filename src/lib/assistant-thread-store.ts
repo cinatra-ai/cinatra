@@ -1541,6 +1541,9 @@ export function findAssistantTurnForAgentRun(
 
 // Confirm creates a run without a dispatch turn. Adjust preserves the nonce,
 // and expiry ends the right to confirm while preserving the card's origin.
+// A chat keeps the organization it was started in, while a card belongs to the
+// one that was active then. So the chat's organization only ranks the search;
+// each card is checked for its person, organization and proposal below.
 function readConfirmedProposalThread(runId: string): Record<string, unknown> | null {
   try {
     const schema = schemaIdent();
@@ -1550,11 +1553,12 @@ function readConfirmedProposalThread(runId: string): Record<string, unknown> | n
         text: `SELECT th.id AS thread_row_id, th.assistant_package, th.instance_id, th.title_slug,
                       c.consume_key, c.consumed_by, c.org_id, tt.content->'dataParts' AS parts
                FROM "${schema}"."trigger_schedule_proposal_consumes" c
-               JOIN "${schema}"."assistant_threads" th ON th.org_id = c.org_id OR th.org_id IS NULL
-               JOIN "${schema}"."assistant_turns" tt ON tt.thread_id = th.id
+               JOIN "${schema}"."assistant_turns" tt ON true
+               JOIN "${schema}"."assistant_threads" th ON th.id = tt.thread_id
                WHERE c.run_id = $1
                  AND tt.content @> '{"dataParts":[{"viewType":"trigger_schedule_proposal"}]}'::jsonb
                ORDER BY (th.owner_user_id IS NOT DISTINCT FROM c.consumed_by) DESC,
+                        (th.org_id IS NULL OR th.org_id = c.org_id) DESC,
                         (tt.created_at <= c.consumed_at) DESC, tt.created_at DESC, tt.id
                LIMIT 200`,
         values: [runId],
