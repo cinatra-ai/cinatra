@@ -13,7 +13,7 @@ vi.mock("@/lib/postgres-config", () => ({ postgresSchema: "example", getPostgres
 vi.mock("@/lib/postgres-async", () => ({
   runPostgresQueriesAsync: async ({ queries }: { queries: { values: string[] }[] }) => {
     const org = queries[0].values[3];
-    return [{ rows: [{ idx: 1, own: org === "A" || org === "B" ? row(org) : null, own_live: true }] }];
+    return [{ rows: [{ idx: 1, own: org === "A" || org === "B" ? row(org) : org === "no-file" ? { ...row("A"), sourcePath: undefined } : null, own_live: true }] }];
   },
 }));
 vi.mock("@/lib/postgres-schema-init", () => ({}));
@@ -66,6 +66,11 @@ it("stops delivery for a missing installation before choosing a provider copy", 
   hideSummary.mockReturnValue(true);
   const deliver = () => new AnthropicContainerSkillDelivery().deliver({ skillIds: [id] });
   await expect(withRunSkillOrganization("C", deliver)).rejects.toMatchObject({ code: "SKILL_NOT_INSTALLED" });
+});
+
+it("answers an installation without a skill file like a missing installation", async () => {
+  const deliver = () => new AnthropicContainerSkillDelivery().deliver({ skillIds: [id] });
+  await expect(withRunSkillOrganization("no-file", deliver)).rejects.toMatchObject({ code: "SKILL_NOT_INSTALLED" });
 });
 
 it("inlines the run's instructions and references", async () => {

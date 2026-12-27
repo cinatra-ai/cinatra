@@ -283,6 +283,18 @@ it("skills_installed_resolve_for_agent passes the run organization only inside a
 });
 
 describe("skills_installed_get — visibility filter", () => {
+  it("answers an installation without a skill file like a missing installation", async () => {
+    const { requireResourceAccess, actorContextFromMcpRequest } = await import("@cinatra-ai/agents/auth-policy");
+    const { getInstalledSkillById } = await import("../skills-registry");
+    vi.mocked(getInstalledSkillById).mockResolvedValue({ id: "p:s", level: "workspace", content: "shared" } as never);
+    vi.mocked(actorContextFromMcpRequest).mockResolvedValue({ principalId: "person" } as never);
+    vi.mocked(requireResourceAccess).mockImplementation(() => undefined);
+    selectEntry.mockResolvedValueOnce({ name: "Guide", content: "" } as never);
+    await expect(createSkillsPrimitiveHandlers().skills_installed_get({
+      input: { skillId: "p:s" }, actor: { userId: "person", source: "ui", orgId: "actor-org" },
+    } as never)).rejects.toMatchObject({ code: "SKILL_NOT_INSTALLED" });
+  });
+
   it.each([undefined, "actor-org"])("reads text for the actor or session (actor %s)", async orgId => {
     const { requireResourceAccess, actorContextFromMcpRequest } = await import("@cinatra-ai/agents/auth-policy");
     const { getInstalledSkillById, parseFrontmatter } = await import("../skills-registry");

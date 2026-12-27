@@ -25,7 +25,7 @@
  * agent-stream, llm-bridge).
  */
 
-import { runSkillEntry } from "@cinatra-ai/skills/run-skill";
+import { runSkillEntry, SkillNotInstalledError } from "@cinatra-ai/skills/run-skill";
 import type {
   LlmProvider,
   LlmTool,
@@ -191,7 +191,7 @@ export class AnthropicContainerSkillDelivery implements SkillDeliveryAdapter {
     for (const catalogSkillId of input.skillIds) {
       const entry = await runSkillEntry({ id: catalogSkillId });
       if (entry) {
-        if (!entry.sourcePath) throw new Error(`The installation of ${entry.name} has no skill file.`);
+        if (!entry.sourcePath) throw new SkillNotInstalledError(entry.name);
         installations.add(catalogSkillId);
       }
       const ref = await syncMap.resolve(catalogSkillId);

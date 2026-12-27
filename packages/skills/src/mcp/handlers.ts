@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { isSkillNotInstalled, overlayRunSkill, runSkillEntry, runSkillOptions } from "../run-skill";
+import { isSkillNotInstalled, overlayRunSkill, runSkillEntry, runSkillOptions, SkillNotInstalledError } from "../run-skill";
 import { decodeCursor, buildListPage } from "@/lib/mcp-pagination";
 import type { PrimitiveInvocationRequest } from "@cinatra-ai/mcp-client";
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
@@ -726,7 +726,7 @@ export function createSkillsPrimitiveHandlers(options?: { metadataOnly?: boolean
         const entry = await runSkillEntry(skill, orgId);
         installationEntry = !!entry;
         if (entry) {
-          if (!entry.sourcePath) throw new Error(`The installation of ${skill.name} has no skill file.`);
+          if (!entry.sourcePath) throw new SkillNotInstalledError(skill.name);
           skill = overlayRunSkill(skill, entry);
         }
       } catch (err) {
