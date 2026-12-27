@@ -1777,16 +1777,6 @@
       "reason": "standing debt: provider registration names pack-declared type ids while the host owns the provider wiring. cinatra#4523 removes it."
     },
     {
-      "rule": "single-family-field-name-in-core",
-      "key": "packages/agents/src/hitl-gate-submit.ts::listName",
-      "reason": "No pinned agent declares the final list review screen; its removal is the next step, and whoever lands second drops this entry."
-    },
-    {
-      "rule": "single-family-field-name-in-core",
-      "key": "packages/agents/src/hitl-gate-submit.ts::memberCount",
-      "reason": "No pinned agent declares the final list review screen; its removal is the next step, and whoever lands second drops this entry."
-    },
-    {
       "rule": "unbounded-host-service-member",
       "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::HostConnectorConfigService: read < T > ( connectorId : string , fallback : T ) : T",
       "reason": "The connector configuration service reads a value by a free connector ID string and accepts a fallback of a caller-chosen generic type. It stood in the SDK when this rule landed (cinatra#7329). cinatra#5346 removes it."
