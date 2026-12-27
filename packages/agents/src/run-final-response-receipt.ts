@@ -37,7 +37,7 @@ import { db } from "./db";
 import { agentRunMessages } from "./schema";
 import { appendAgentRunMessage, type AgentRunMessageRecord } from "./store";
 import type { GuardedRunTx } from "./org-write-run-seam";
-import type { SendFence } from "./run-status";
+import { hasAnswerText, type SendFence } from "./run-status";
 import { lockSendFenceInTx } from "./run-send-fence";
 
 /**
@@ -56,7 +56,7 @@ export const RUN_FINAL_RESPONSE_SEQUENCE_ATTEMPTS = 5;
  * Persist a terminal run's produced text as the run's `final` transcript
  * message — the receipt the run page renders.
  *
- * Returns the written record, or `null` when there is nothing to write (empty
+ * Returns the written record, or `null` when there is nothing to write (blank
  * text) or the receipt already exists. IDEMPOTENT by that second check: the
  * terminal handler can be re-entered (a redelivered task state, a retried
  * completion) and a run must not grow a second copy of its own answer.
@@ -75,7 +75,7 @@ export async function recordRunFinalResponseMessage(input: {
   sendFence?: SendFence;
 }): Promise<AgentRunMessageRecord | null> {
   if (!input.runId) throw new Error("recordRunFinalResponseMessage: runId is required");
-  if (input.text.length === 0) return null;
+  if (!hasAnswerText(input.text)) return null;
   if (input.sendFence) return retryFinalResponse(db, input);
 
   if (await hasFinalMessage(input.runId)) return null;
@@ -116,12 +116,17 @@ export async function recordRunFinalResponseMessage(input: {
 
 /** The status update holds the run row. Each attempt gets its own savepoint. */
 export async function recordRunFinalResponseInTx(tx: GuardedRunTx, runId: string, text: string): Promise<void> {
+  if (!hasAnswerText(text)) return;
   try {
     await retryFinalResponse(tx as unknown as typeof db, { runId, text });
   } catch (err) {
-    // The database's own reason: the query error around it holds the answer's text.
-    const cause = (err as { cause?: unknown } | null)?.cause ?? err;
-    console.warn("[run-final-response-receipt] run=%s could not store the answer: %s", runId, cause instanceof Error ? cause.message : "unknown error");
+    // Both error messages can include the answer.
+    const error = err as { cause?: { code?: string }; code?: string } | null;
+    console.warn(
+      "[run-final-response-receipt] run=%s could not store the answer: %s",
+      runId,
+      error?.cause?.code ?? error?.code ?? "unknown",
+    );
   }
 }
 

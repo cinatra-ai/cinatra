@@ -257,7 +257,9 @@ describe.skipIf(!hasDb)("run answers", () => {
       expect((await hold.releaseHeldRun(id, authority)).released).toBe(true);
       await check(id, "completed");
       const logged = warned.mock.calls.flat().map(String).join(" ");
-      expect(logged).toContain("could not store the answer");
+      expect(warned).toHaveBeenCalledWith(
+        "[run-final-response-receipt] run=%s could not store the answer: %s", id, "23514",
+      );
       expect(logged).not.toContain("private words");
     } finally {
       warned.mockRestore();

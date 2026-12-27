@@ -327,12 +327,8 @@ describe("RunCompletionCard (cinatra#2482)", () => {
 // THE HOST'S OWN FACT, AS A FLOOR (cinatra#3002, fix leg 4)
 // ---------------------------------------------------------------------------
 //
-// A host that is ALREADY drawing this run's produced output beneath the card
-// knows something the card's asynchronous read has not learned yet. It states
-// it with `transcriptCarriesOutput`, and the card takes it as a floor: it can
-// only ADD the transcript fact. These pins hold both halves of that — what it
-// fixes, and what it must NOT quietly widen into.
-describe("RunCompletionCard — transcriptCarriesOutput (cinatra#3002)", () => {
+// The host can supply an answer before the evidence read settles.
+describe("RunCompletionCard — transcriptAnswer", () => {
   it("names the transcript while the read is still in flight", async () => {
     readRunOutputEvidenceMock.mockImplementationOnce(
       () => new Promise<never>(() => {}),
@@ -343,7 +339,7 @@ describe("RunCompletionCard — transcriptCarriesOutput (cinatra#3002)", () => {
         runId="run-3002"
         agentId="cinatra-ai/blog-draft-writer-agent"
         outputHint="transcript"
-        transcriptCarriesOutput
+        transcriptAnswer="Answer"
       />,
     );
 
@@ -403,8 +399,9 @@ describe("RunCompletionCard — transcriptCarriesOutput (cinatra#3002)", () => {
         runId="run-3002"
         agentId="cinatra-ai/blog-draft-writer-agent"
         outputHint="transcript"
-        transcriptCarriesOutput
+        transcriptAnswer="Earlier"
         initialEvidence={{
+          finalResponse: "Answer",
           outputs: [{ id: "obj-draft", type: "blog_post", title: "The draft" }],
           hasTranscript: false,
           hasStepResults: false,
@@ -412,6 +409,8 @@ describe("RunCompletionCard — transcriptCarriesOutput (cinatra#3002)", () => {
       />,
     );
 
+    expect(screen.getByText("Answer")).toBeTruthy();
+    expect(screen.queryByText("Earlier")).toBeNull();
     // A saved output is the stronger reading and still wins over the floor.
     expect(screen.queryByText(/finished and saved its output/i)).not.toBeNull();
     expect(screen.queryByRole("link", { name: "The draft" })).not.toBeNull();

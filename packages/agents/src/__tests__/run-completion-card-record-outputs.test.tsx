@@ -285,7 +285,7 @@ describe.each(["steps", "no-steps"] as const)("%s completion card", (hint) => {
     ["stream", [], "Stream", false, transcript, "Stream"],
     ["blank stream", [], " \n", false, empty, null],
     ["artifact", [], null, true, saved, null],
-    ["artifact and final", [finalMessage("Done")], null, true, transcript, "Done"],
+    ["artifact and final", [finalMessage("Done")], null, true, saved, "Done"],
     ["reader", [textMessage("Request", "user")], null, false, empty, null],
     ["nothing", [], null, false, empty, null],
   ])("%s", async (_, messages, streamedText, artifact, sentence, answer) => {

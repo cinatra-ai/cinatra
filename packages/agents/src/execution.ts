@@ -30,7 +30,7 @@ import {
 } from "./lifecycle-coordinator";
 import type { AgentTemplateRecord, AgentRunRecord, AgentRunStatus } from "./store";
 import type { ResumeGateIdentity } from "./run-transition";
-import { taskStateEndsExecutionLeg } from "./run-status";
+import { firstAnswerText, hasAnswerText, taskStateEndsExecutionLeg } from "./run-status";
 import {
   resolveWayflowUrl,
   describeWayflowDispatchError,
@@ -717,8 +717,7 @@ export const CINATRA_ENDNODE_OUTPUTS_SENTINEL = "__cinatra_endnode_outputs__";
 
 type HistoryMessage = { role?: string; parts?: readonly unknown[] };
 
-/** The answer: the run's last words; else the one text output it declares; else the last words in its history.
- *  Several outputs are not one answer. Both "agent" and "assistant" speak for the run. */
+/** Keep the last message intact for parsing. Skip blank text when choosing the answer. */
 function wayflowResponseText(
   history: readonly HistoryMessage[] | undefined,
   endNodeOutputs: Record<string, unknown> | null,
@@ -731,7 +730,7 @@ function wayflowResponseText(
       .join("") ?? "";
   return {
     finalText,
-    finalResponseText: finalText || declaredOutputsResponseText(endNodeOutputs) || lastAgentResponseText(history),
+    finalResponseText: firstAnswerText(finalText, declaredOutputsResponseText(endNodeOutputs), lastAgentResponseText(history)) ?? "",
   };
 }
 
@@ -2327,7 +2326,7 @@ function lastAgentResponseText(
       )
       .map((p) => p.text)
       .join("");
-    if (text.length > 0) return text;
+    if (hasAnswerText(text)) return text;
   }
   return "";
 }
@@ -4054,8 +4053,8 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
       await recordRunFinalResponseMessage({ runId, text: finalResponseText, ...sendFenceArg });
     } catch (err) {
       console.warn(
-        `[run-final-response-receipt] run=${runId} could not persist the run's final response as a transcript message:`,
-        err instanceof Error ? err.message : String(err),
+        "[run-final-response-receipt] run=%s could not store the answer: %s",
+        runId, (err as { cause?: { code?: string } } | null)?.cause?.code ?? "unknown", // The error text can include the answer.
       );
     }
   }

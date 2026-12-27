@@ -172,14 +172,14 @@ function makeRun(): AgentRunRecord {
   } as unknown as AgentRunRecord;
 }
 
-function completedTask(outputs: Record<string, unknown>) {
+function completedTask(outputs: Record<string, unknown>, text = "here is the draft") {
   return {
     id: "task-3007",
     contextId: "ctx-3007",
     status: { state: "completed", message: { parts: [] } },
     metadata: {},
     history: [
-      { role: "agent", parts: [{ kind: "text", text: "here is the draft" }] },
+      { role: "agent", parts: [{ kind: "text", text }] },
       {
         role: "agent",
         parts: [{ kind: "data", data: { [CINATRA_ENDNODE_OUTPUTS_SENTINEL]: outputs } }],
@@ -229,6 +229,19 @@ describe("cinatra#3007 — the review question precedes the terminal write", () 
     expect(storeMock.transitionRunStatus).not.toHaveBeenCalled();
     expect(agUiEventTypes()).not.toContain("RUN_FINISHED");
     expect(enqueueBackgroundJobSpy).not.toHaveBeenCalled();
+  });
+
+  it("holds the declared answer after blank text", async () => {
+    holdSpy.mockResolvedValue({ held: true, reason: "gate-undecided" });
+    await handleWayflowTaskState({
+      authority: TEST_AUTHORITY,
+      runId: "run-3007",
+      run: makeRun(),
+      fromStatus: "running",
+      task: completedTask({ draft: "Declared" }, "  "),
+    });
+    expect(holdInput().withheld).toHaveProperty("finalResponse", "Declared");
+    expect(storeMock.appendAgentRunMessage).not.toHaveBeenCalled();
   });
 
   it("HELD carries the terminal write the executor would have made — verdict + derivation", async () => {
@@ -730,13 +743,16 @@ describe("cinatra#3007 — the unrecordable-hold recovery leg", () => {
     expect(agUiEventTypes()).not.toContain("RUN_FINISHED");
   });
 
-  it("recovers a declared answer", async () => {
+  it.each(["", "  "])("recovers a declared answer after %j", async text => {
     await recoverProducedReviewHold({
       runId: "run-3007",
       run: { orgId: "org-3007", status: "running" },
       recovery: {
         withheld: { status: "completed" },
-        stepResults: [{ kind: "wayflow_response", output_data: { draft: "recovered draft" } }],
+        stepResults: [{
+          kind: "wayflow_response", output_data: { draft: "recovered draft" },
+          history: text ? [{ role: "agent", parts: [{ kind: "text", text }] }] : [],
+        }],
       },
       authority: TEST_AUTHORITY,
     });

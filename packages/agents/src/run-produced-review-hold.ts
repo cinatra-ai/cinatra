@@ -61,7 +61,7 @@ import type { OrgWriteAuthority } from "@cinatra-ai/org-write-kernel";
 import { db } from "./db";
 import { agentRuns, artifactProducedOutbox, artifactReviewGates } from "./schema";
 import { transitionRunStatus, type ResumeGateIdentity } from "./run-transition";
-import { RunTransitionError, type AgentRunStatus } from "./run-status";
+import { hasAnswerText, RunTransitionError, type AgentRunStatus } from "./run-status";
 
 /**
  * The unbound-output derivation capture, structurally identical to
@@ -167,7 +167,7 @@ export function readWithheldTerminal(stepResults: unknown): WithheldTerminal | n
     return {
       status,
       ...(typeof raw.error === "string" ? { error: raw.error } : {}),
-      ...(typeof raw.finalResponse === "string" ? { finalResponse: raw.finalResponse } : {}),
+      ...(typeof raw.finalResponse === "string" && hasAnswerText(raw.finalResponse) ? { finalResponse: raw.finalResponse } : {}),
       ...(isRecord(raw.derivationOutbox)
         ? { derivationOutbox: raw.derivationOutbox as unknown as WithheldDerivationOutbox }
         : {}),

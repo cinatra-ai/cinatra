@@ -39,7 +39,7 @@ import { mintLeaseExpiryFinalizerAuthority } from "@/lib/org-write/lease-expiry-
 import { db } from "./db";
 import { agentRunPublishDecisions, agentRuns, agentRunWaitingConversations } from "./schema";
 import { dispatchRunWaitTransition } from "./run-wait-notifier"; // #1559/E9: zero-dep leaf seam
-import { LEGAL_TRANSITIONS, TERMINAL_RUN_STATUSES, RunTransitionError, PAUSE_SEND_LEASE_SECONDS, WAITING_CONVERSATION_MAX_AGE_DAYS } from "./run-status";
+import { hasAnswerText, LEGAL_TRANSITIONS, TERMINAL_RUN_STATUSES, RunTransitionError, PAUSE_SEND_LEASE_SECONDS, WAITING_CONVERSATION_MAX_AGE_DAYS } from "./run-status";
 import type { AgentRunStatus, PauseFence, PauseEndMark, SendFence } from "./run-status";
 import { assertSendFence, sendFenceLost, sendFenceHolds } from "./run-send-fence";
 // cinatra#1939 wave 2 — the agent-run org-write seam. transitionRunStatus runs
@@ -1188,7 +1188,7 @@ export async function transitionRunStatus(
         // CAS + outbox INSERT + lease DELETE commit atomically.
         settleLeaseInTx,
       );
-      if (meta?.finalResponse) {
+      if (meta?.finalResponse && hasAnswerText(meta.finalResponse)) {
         const { recordRunFinalResponseInTx } = await import("./run-final-response-receipt");
         await recordRunFinalResponseInTx(guardedTx, runId, meta.finalResponse);
       }
@@ -1243,7 +1243,7 @@ export async function transitionRunStatus(
       if (meta?.sendFence) sendFenceLost(runId, meta.sendFence, `the move ${from} → ${to}`);
       throw new RunTransitionError({ code: "stale_from_status", runId, from, to });
     }
-    if (meta?.finalResponse) {
+    if (meta?.finalResponse && hasAnswerText(meta.finalResponse)) {
       const { recordRunFinalResponseInTx } = await import("./run-final-response-receipt");
       await recordRunFinalResponseInTx(guardedTx, runId, meta.finalResponse);
     }

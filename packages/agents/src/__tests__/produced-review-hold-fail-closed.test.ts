@@ -137,7 +137,7 @@ describe("the reviewed answer", () => {
     expect(decodeProducedReviewPark(encodeProducedReviewPark(withheld))).toEqual(withheld);
   });
 
-  function decided(disposition: "accept" | "reject") {
+  function decided(disposition: "accept" | "reject", finalResponse = "the reviewed draft") {
     const linked = () => [{ gateId: "gate" }];
     const resolved = () => [{ gateId: "gate", status: "resolved", disposition }];
     shared.selectQueue.push(
@@ -145,7 +145,7 @@ describe("the reviewed answer", () => {
         status: "pending_approval",
         stepResults: null,
         producedReviewPark: encodeProducedReviewPark({
-          status: "completed", finalResponse: "the reviewed draft",
+          status: "completed", finalResponse,
         }),
       }],
       () => [], // no pending production
@@ -158,6 +158,12 @@ describe("the reviewed answer", () => {
     decided("accept");
     expect(await releaseHeldRun("run-3007", AUTHORITY)).toEqual({ released: true, terminal: "completed" });
     expect(shared.transition.mock.calls[0][3]).toHaveProperty("finalResponse", "the reviewed draft");
+  });
+
+  it("omits a blank parked answer", async () => {
+    decided("accept", "  ");
+    expect(await releaseHeldRun("run-3007", AUTHORITY)).toEqual({ released: true, terminal: "completed" });
+    expect(shared.transition.mock.calls[0][3]).not.toHaveProperty("finalResponse");
   });
 
   it("omits the answer on rejection", async () => {

@@ -89,6 +89,7 @@ vi.mock("next/navigation", () => ({
 // so it is mocked at module scope like every sibling panel suite.
 const hookState = {
   streamedText: "",
+  finalResponse: "",
   dataPartFrames: [] as unknown[],
 };
 vi.mock("../use-ag-ui-run-stream", () => ({
@@ -118,13 +119,14 @@ vi.mock("../run-actions", () => ({
     ok: true,
     outputs: [],
     hasTranscript: true,
-    finalResponse: hookState.streamedText || FINAL_ANSWER,
+    finalResponse: hookState.finalResponse || hookState.streamedText || FINAL_ANSWER,
     hasStepResults: false,
     outputsUnavailable: false,
     unlinkableOutputs: 0,
   })),
 }));
 
+import { runAnswerMessage } from "../run-status";
 import { SetupCompletionWatcher } from "../setup-completion-watcher";
 import type { SerializedAgentRunMessage } from "../agentic-run-panel";
 
@@ -231,7 +233,9 @@ afterEach(() => {
 });
 
 async function renderRunPage(overrides: Partial<WatcherProps> = {}) {
-  render(<SetupCompletionWatcher {...runPageProps(overrides)} />);
+  const props = runPageProps(overrides);
+  hookState.finalResponse = runAnswerMessage(props.initialMessages.map(({ body }) => body))?.text ?? "";
+  render(<SetupCompletionWatcher {...props} />);
   await waitFor(() =>
     expect(document.querySelector("[data-run-completion]")).not.toBeNull(),
   );
@@ -429,6 +433,8 @@ describe("the convergence round's three findings, pinned on the run's own page",
     expect(screen.queryByText("Agent output")).toBeNull();
     expect(document.querySelectorAll('[data-run-transcript-row="final"]')).toHaveLength(1);
     expect(screen.getByText(FINAL_ANSWER)).toBeTruthy();
+    expect(Array.from(document.querySelectorAll("[data-run-transcript-label]"), el => el.textContent))
+      .toEqual(["Final response", "Input"]);
     expect(screen.queryByText("the answer this run produced")).toBeNull();
   });
 });

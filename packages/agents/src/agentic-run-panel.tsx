@@ -26,7 +26,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
 import { StartNewRunButton, RunCompletionCard, ThreadRow } from "./run-completion-affordances";
-import { isRunOutputMessage } from "./run-status";
+import { remainingRunMessages, runAnswerMessage } from "./run-status";
 import { resetAgentRun } from "./run-actions";
 import { useRunWindowScreen, useRunWindowShown } from "./run-window-screen-context";
 import { useRunWindowConversation } from "./use-run-window-conversation";
@@ -865,8 +865,7 @@ export function AgenticRunPanel({
       : null;
   const status = resolveRunSurfaceStatus({
     streamEnabled,
-    // A replayed RUN_STARTED cannot reopen a completed run.
-    streamedStatus: initialStatus === "completed" ? "completed" : streamResult.status,
+    streamedStatus: streamResult.status,
     polledStatus: pollStatus,
     rowStatus,
     // The interrupt on file, read off the same two readings
@@ -2353,8 +2352,8 @@ export function AgenticRunPanel({
   const showCompletionCard = status === "completed";
   const completionAgentId = agentId;
 
-  const transcriptCarriesTheRunsOutput =
-    !inputStepInRail && messages.some(({ body }) => isRunOutputMessage(body));
+  const transcriptAnswer = showCompletionCard ? runAnswerMessage(messages.map(({ body }) => body))?.text : undefined;
+  const visibleMessages = showCompletionCard ? remainingRunMessages(messages, transcriptAnswer) : messages;
   const showStructuredOutput = status !== "completed" || !messages.some(
     ({ body }) => body.messageType === "final" ||
       (body.messageType === "text" && body.role !== "user"),
@@ -3676,10 +3675,7 @@ export function AgenticRunPanel({
         </div>
       )}
 
-      {/* External A2A agents surface output through
-          TEXT_MESSAGE_CONTENT deltas accumulated in streamedText. When non-empty,
-          render inline. React's default JSX escaping sanitises the text node —
-          no dangerouslySetInnerHTML. Internal LangGraph runs never populate this field. */}
+      {/* On completion the card draws the stored answer. */}
       {streamedText && status !== "completed" && (
         <div className="soft-panel rounded-panel p-4 flex flex-col gap-2">
           <h3 className="text-sm font-semibold text-foreground">Agent output</h3>
@@ -3714,7 +3710,7 @@ export function AgenticRunPanel({
           agentId={completionAgentId}
           launchBase={launchBase}
           outputHint="transcript"
-          transcriptCarriesOutput={transcriptCarriesTheRunsOutput}
+          transcriptAnswer={transcriptAnswer}
         />
       )}
 
@@ -3727,9 +3723,9 @@ export function AgenticRunPanel({
           -- stacked under the form, which is a second reading of a run that has
           not run. It leaves this detail; every other host keeps it, and the
           chat thread's run card is byte-identical. */}
-      {inputStepInRail ? null : messages.length > 0 ? (
+      {inputStepInRail ? null : visibleMessages.length > 0 ? (
         <div className="flex flex-col gap-2 max-h-[480px] overflow-y-auto">
-          {messages.map((msg) => (
+          {visibleMessages.map((msg) => (
             <ThreadRow key={msg.id} message={msg} />
           ))}
         </div>

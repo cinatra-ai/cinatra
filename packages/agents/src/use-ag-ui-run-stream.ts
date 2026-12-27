@@ -25,11 +25,7 @@ export type AgUiRunStreamOptions = {
   /** Initial status — seeded from the DB-backed REST endpoint before the SSE stream opens. Required. */
   initialStatus: string;
   /**
-   * DB-seeded initial text for Results-tab hydration on page load.
-   * Non-empty only for external runs that completed cleanly (persisted by
-   * external-sse-proxy.ts). Empty or absent for internal runs, incomplete
-   * externals, and legacy rows. When the SSE stream is open, live TEXT_MESSAGE_*
-   * deltas overwrite this seed starting at the reset inside the main useEffect.
+   * Stored external text. Live and replayed deltas append to this seed.
    */
   initialStreamedText?: string;
 };
@@ -78,7 +74,7 @@ export type LifecycleInterruptContext = LifecycleInterruptInteraction & {
 };
 
 export type AgUiRunStreamResult = {
-  /** Live run status derived from SSE events. Seeded from options.initialStatus — never null. */
+  /** A completed initialStatus takes precedence over replayed events. */
   status: string;
   /** Error message from RUN_ERROR event. Null until failure. */
   error: string | null;
@@ -266,21 +262,9 @@ function subscribeToRunStream(
   };
 }
 
-/**
- * Subscribe to the AG-UI SSE stream for a run and derive status + presentationHint.
- *
- * Scope: handles the AG-UI run lifecycle events:
- *   RUN_STARTED, STATE_SNAPSHOT, INTERRUPT, RESUME, RUN_FINISHED, RUN_ERROR.
- *
- * Does NOT build a message array — messages and HITL context come from the
- * existing polling path in AgenticRunPanel. Text/tool event handling will be
- * added in a later phase when the execution engine emits those events.
- *
- * Bootstrap contract: caller must seed options.initialStatus from the DB-backed
- * REST endpoint before this hook is called. The SSE stream is delta-only — it
- * does not replay events that occurred before subscription. status is always a
- * string (seeded from initialStatus) — callers never need a null guard on it.
- */
+const EMPTY_SURFACES: Record<string, A2UiFrame[]> = {};
+
+/** Replay can supply content even when the stored run has already completed. */
 export function useAgUiRunStream(
   runId: string,
   options: AgUiRunStreamOptions,
@@ -329,6 +313,7 @@ export function useAgUiRunStream(
   // the lifetime of this mount. Terminal events (RUN_ERROR / RUN_FINISHED)
   // and content events (TEXT_MESSAGE_* / DATA_PART) still apply.
   const seededFailed = initialStatus === "failed";
+  const completed = initialStatus === "completed";
 
   const isLive =
     status === "running" || status === "queued" || status === "pending_approval";
@@ -496,14 +481,14 @@ export function useAgUiRunStream(
   }, [runId, enabled, initialStreamedText]); // Re-seed on prop change
 
   return {
-    status,
-    error,
+    status: completed ? "completed" : status,
+    error: completed ? null : error,
     presentationHint,
-    isLive,
-    interruptContext,
-    lifecycleInterrupt,
+    isLive: !completed && isLive,
+    interruptContext: completed ? null : interruptContext,
+    lifecycleInterrupt: completed ? null : lifecycleInterrupt,
     streamedText,
     dataPartFrames,
-    a2uiSurfaces,
+    a2uiSurfaces: completed ? EMPTY_SURFACES : a2uiSurfaces,
   };
 }

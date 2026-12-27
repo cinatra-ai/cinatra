@@ -677,12 +677,33 @@ export function hasAnswerText(text: string | null | undefined): boolean {
   return !!text?.trim();
 }
 
-export function isRunOutputMessage<T extends { messageType: string; role: string; text?: string }>(
+export function firstAnswerText(...texts: (string | null | undefined)[]): string | undefined {
+  return texts.find(hasAnswerText) ?? undefined;
+}
+
+type RunMessageBody = { messageType: string; role: string; text?: string };
+
+export function isRunOutputMessage<T extends RunMessageBody>(
   body: T,
 ): body is T & { messageType: "final" | "text"; role: "assistant"; text: string } {
   return (
     (body.messageType === "final" || (body.messageType === "text" && body.role === "assistant")) &&
     hasAnswerText(body.text)
+  );
+}
+
+export function runAnswerMessage<T extends RunMessageBody>(bodies: readonly T[]) {
+  const answers = bodies.filter(isRunOutputMessage);
+  return answers.findLast(body => body.messageType === "final") ?? answers.at(-1);
+}
+
+export function remainingRunMessages<T extends { body: RunMessageBody }>(
+  messages: readonly T[],
+  answer: string | undefined,
+): T[] {
+  const text = answer?.trim();
+  return messages.filter(({ body }) =>
+    body.messageType !== "final" && !(isRunOutputMessage(body) && body.text.trim() === text),
   );
 }
 

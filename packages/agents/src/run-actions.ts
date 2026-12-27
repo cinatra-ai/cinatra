@@ -32,9 +32,10 @@ import {
 } from "./store";
 import {
   deriveProducedOutputTitle,
-  hasAnswerText,
+  firstAnswerText,
   hasTranscriptEvidence,
   isRunOutputMessage,
+  runAnswerMessage,
   type RunOutputEvidence,
   type RunProducedOutput,
 } from "./run-status";
@@ -1067,10 +1068,7 @@ export async function readRunOutputEvidence(args: {
     .map(({ body }) => body)
     .filter(isRunOutputMessage);
   const streamedText = run.streamedText ?? undefined;
-  const finalResponse =
-    messages.findLast((body) => body.messageType === "final")?.text ??
-    messages.at(-1)?.text ??
-    (hasAnswerText(streamedText) ? streamedText : undefined);
+  const finalResponse = firstAnswerText(runAnswerMessage(messages)?.text, streamedText);
   const hasTranscript = hasTranscriptEvidence({
     streamedText,
     messageCount: messages.length,

@@ -9,19 +9,7 @@
  * page to try again." while the run's Final response row was already present
  * directly beneath it. After a reload the same card read the ratified sentence.
  *
- * THE SEAM. `RunCompletionCard` resolved its reading from ONE source of truth —
- * its own asynchronous `readRunOutputEvidence` database read — and
- * `resolveRunTerminalOutcome` maps a null (in-flight) evidence to
- * `evidenceIndeterminate: true`, whose copy is the fallback sentence. That is
- * correct when nothing is known. It is FALSE here: the panel mounting the card
- * already holds the run's transcript in its own `messages` prop and has already
- * decided, synchronously, that those rows carry the run's produced output
- * (`transcriptCarriesTheRunsOutput`, the same fact that stands the raw stream
- * panels down). The card was never handed that fact, so its first paint took
- * the conservative branch on every surface. The run page hid it because its
- * evidence read is already in flight when the page renders the completed run;
- * the conversation mounts the completed card off the stream hand-off, with no
- * such head start, so the window is a whole paint wide there.
+ * The panel gives the card the answer from its own messages.
  *
  * These pins are therefore taken with the evidence read DELIBERATELY NEVER
  * RESOLVING — the completion instant, held open. What the card says at that

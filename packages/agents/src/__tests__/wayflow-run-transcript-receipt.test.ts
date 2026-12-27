@@ -430,6 +430,23 @@ describe("cinatra#3002 — the runtime run's transcript receipt", () => {
     };
   }
 
+  it.each([true, false])("skips blank last text, declared=%s", async declared => {
+    await handleWayflowTaskState({
+      authority: TEST_AUTHORITY,
+      runId: "run-3002",
+      run: makeRun(),
+      fromStatus: "running",
+      task: completedTaskWithHistory([
+        { role: "agent", parts: [{ kind: "text", text: "Earlier" }] },
+        { role: "agent", parts: [{ kind: "text", text: "  \n" }] },
+        ...(declared ? [endNodeOutputsMessage({ draft: "Declared" })] : []),
+      ]),
+    });
+    expect(recordRunFinalResponseMessageSpy).toHaveBeenCalledWith({
+      runId: "run-3002", text: declared ? "Declared" : "Earlier",
+    });
+  });
+
   it("persists a run's DECLARED output as its transcript row when the answer never travelled as text (fix leg 2)", async () => {
     // THE SHAPE THE SECOND PROOF ROUND MEASURED. A gate-free, text-answering run
     // executed on the agent runtime, completed — and `agent_run_messages` held

@@ -27,6 +27,7 @@ import { buildAgentWorkspacePath } from "@/lib/agent-url";
 import type { AgentRunMessageBody, AgentRunMessageRecord } from "./store";
 import { createAndTriggerRun, readRunOutputEvidence } from "./run-actions";
 import {
+  firstAnswerText,
   hasAnswerText,
   resolveRunTerminalOutcome,
   type RunOutputEvidence,
@@ -207,13 +208,8 @@ export type RunCompletionCardProps = {
    *  `StartNewRunButtonProps`, which this forwards to unchanged. */
   launchBase?: string | null;
   outputHint: RunOutputHint;
-  /**
-   * THE HOST'S OWN SYNCHRONOUS FACT (cinatra#3002, fix leg 4): the host is
-   * already rendering rows that carry THIS run's produced output, right below
-   * this card, and knows it without a read. Purely additive — see the floor in
-   * the body. Callers that cannot know it leave it out.
-   */
-  transcriptCarriesOutput?: boolean;
+  /** The answer in the host's messages, available before the read settles. */
+  transcriptAnswer?: string;
   /**
    * Test seam: pre-resolved evidence. When provided (including as `null`) the
    * card renders it directly and performs no read.
@@ -227,7 +223,7 @@ export function RunCompletionCard({
   launchBase,
   outputHint,
   initialEvidence,
-  transcriptCarriesOutput,
+  transcriptAnswer,
 }: RunCompletionCardProps) {
   // Evidence is stored WITH the run it was read for, and the effective value is
   // derived during render. Keying it this way means a card reused for a
@@ -292,26 +288,8 @@ export function RunCompletionCard({
         ? resolved.read
         : "pending";
 
-  // THE FLOOR THE HOST ALREADY STANDS ON (cinatra#3002, fix leg 4).
-  //
-  // The read above is asynchronous, and while it is in flight `evidence` is
-  // null — which `resolveRunTerminalOutcome` reads as indeterminate, whose
-  // sentence is "its output could not be loaded here". That is the TRUE reading
-  // when nothing is known. It is false when the host mounting this card is
-  // already drawing the run's output directly beneath it, and the fourth proof
-  // round read exactly that: on the conversation, at the live completion
-  // instant, the card drew the fallback sentence with the run's Final response
-  // row present below it, and a reload — which bought the read nothing but time
-  // — turned the same card to the ratified sentence. The conversation mounts a
-  // completed run off the stream hand-off with no head start, so the window is
-  // a whole paint wide there.
-  //
-  // So a host that knows the fact states it, and the card takes it as a FLOOR:
-  // this can only ADD the transcript fact, never remove one the read
-  // established, and it touches nothing else. A genuinely indeterminate run —
-  // a read in flight, a failed read, only unlinkable rows — keeps the
-  // conservative branch, because the host has no rows to point at either.
-  const groundedEvidence: RunOutputEvidence | null = !transcriptCarriesOutput
+  // The host's answer proves there is a transcript even if the read fails.
+  const groundedEvidence: RunOutputEvidence | null = !hasAnswerText(transcriptAnswer)
     ? evidence
     : evidence === null
       ? { outputs: [], hasTranscript: true, hasStepResults: false }
@@ -342,17 +320,10 @@ export function RunCompletionCard({
   // run finished, and its output is on its way.
   const evidencePending =
     outcome.kind === "completed-with-output" && outcome.evidencePending;
-  // WHICH evidence the outcome rests on (cinatra#3002). A run executed on the
-  // agent runtime records its answer in `step_results` and nowhere else, and
-  // this card used to describe that run exactly like a run with a transcript:
-  // "its output is in the run transcript below", above an empty page. The card
-  // names a place only when the evidence is the thing that place renders.
   const outputEvidence =
     outcome.kind === "completed-with-output" ? outcome.outputEvidence : "none";
 
-  const finalResponse = !transcriptCarriesOutput && hasAnswerText(evidence?.finalResponse)
-    ? evidence?.finalResponse
-    : undefined;
+  const finalResponse = firstAnswerText(evidence?.finalResponse, transcriptAnswer);
   const transcriptDescription = "This run finished. Its output is in the run transcript below.";
   const description = producedNothing
     ? "This run reached the end of its steps but produced no output — nothing was returned and nothing was saved. Start a new run to try again."
@@ -398,7 +369,7 @@ export function RunCompletionCard({
           {producedNothing ? "Run finished without output" : "Run complete"}
         </CardTitle>
         <CardDescription className="text-sm leading-6 text-muted-foreground">
-          {finalResponse ? transcriptDescription : description}
+          {finalResponse && !linkedOutputs.length ? transcriptDescription : description}
         </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-4 p-6 pt-0">
