@@ -34,7 +34,8 @@ import { claimPause, keepSenderAlive, PauseClaimReleaseError, releasePauseClaim,
 import { PAUSE_SEND_LEASE_SECONDS, RunTransitionError, TERMINAL_RUN_STATUSES, type AgentRunStatus } from "./run-status";
 import { readAgentTemplateById, readRunPauseSteps, transitionRunStatus } from "./store";
 import { verifyGateNodeClaim } from "@/lib/agent-run-token";
-import { choiceAnswerRefusal, isContextSelectorInterruptPayload, readChoiceRows, readPausedStepChoice } from "./orchestrator-gate-predicate";
+import { choiceAnswerRefusal, isContextSelectorInterruptPayload, readPausedStepChoice } from "./orchestrator-gate-predicate";
+import { readChoiceRows } from "@cinatra-ai/agent-ui-protocol/choice-translator";
 import { GATE_HAS_SIGNED_CHOICE_MESSAGE } from "./gate-keys-not-from-run-inputs";
 import { declaredDecisionRefusal, pausedStepSchema, schemaDeclaresDecision } from "./hitl-gate-submit";
 

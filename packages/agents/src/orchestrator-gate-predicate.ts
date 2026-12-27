@@ -17,7 +17,7 @@
 // the stepper (instance-screens.tsx) stay in lockstep. #824 excludes context
 // gates at RUNTIME by payload shape; this excludes phantom gateSteps at COMPILE
 // time by the same "only real runtime pauses consume a slot" invariant.
-import { readStepRows, type ChoiceRow } from "@cinatra-ai/agent-ui-protocol/choice-translator";
+import type { ChoiceRow } from "@cinatra-ai/agent-ui-protocol/choice-translator";
 import { z } from "zod";
 
 export interface RendererGateStepShape {
@@ -204,25 +204,6 @@ export const choiceDeclarationSchema = z
   });
 
 export type CompiledChoiceDeclaration = z.infer<typeof choiceDeclarationSchema>;
-
-export function readChoiceRows(
-  message: unknown,
-  { rowsFrom, minSelected }: Pick<CompiledChoiceDeclaration, "rowsFrom" | "minSelected">,
-): { state: "rows"; rows: ChoiceRow[] } | { state: "empty" } | { state: "unread" } {
-  if (typeof message !== "string") return { state: "unread" };
-  let inputs: unknown;
-  try {
-    inputs = JSON.parse(message);
-  } catch {
-    return { state: "unread" };
-  }
-  if (!isPlainObject(inputs) || !Object.hasOwn(inputs, rowsFrom)) return { state: "unread" };
-  // The gate template writes null for an empty list.
-  const value = inputs[rowsFrom];
-  const rows = readStepRows(value === null ? [] : value, minSelected);
-  if (rows === null) return { state: "unread" };
-  return rows.length ? { state: "rows", rows } : { state: "empty" };
-}
 
 /**
  * cinatra#5666: the choice of the paused step, with the id of the gate node

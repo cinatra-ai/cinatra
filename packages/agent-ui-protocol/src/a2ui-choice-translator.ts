@@ -271,7 +271,7 @@ export const CHOICE_RETRY_LABEL = "Try again";
 const CHOICE_FAILED_READ_TEXT = "This list could not be read.";
 
 /** The rows of a step input, or null (a failed read) for anything but a list of rows with distinct ids. */
-export function readStepRows(value: unknown, minSelected: number): ChoiceRow[] | null {
+function readStepRows(value: unknown, minSelected: number): ChoiceRow[] | null {
   if (!Array.isArray(value) || (value.length > 0 && value.length < minSelected)) return null;
   const rows: ChoiceRow[] = [];
   const ids = new Set<string>();
@@ -284,6 +284,26 @@ export function readStepRows(value: unknown, minSelected: number): ChoiceRow[] |
     rows.push(detail === undefined ? { id, title } : { id, title, detail });
   }
   return rows;
+}
+
+/** The one reading of a list step's rows (cinatra#7457), always from the step's own signed message. */
+export function readChoiceRows(
+  message: unknown,
+  { rowsFrom, minSelected }: { rowsFrom: string; minSelected: number },
+): { state: "rows"; rows: ChoiceRow[] } | { state: "empty" } | { state: "unread" } {
+  if (typeof message !== "string") return { state: "unread" };
+  let inputs: unknown;
+  try {
+    inputs = JSON.parse(message);
+  } catch {
+    return { state: "unread" };
+  }
+  if (typeof inputs !== "object" || inputs === null || Array.isArray(inputs) || !Object.hasOwn(inputs, rowsFrom)) return { state: "unread" };
+  // The gate template writes null for an empty list.
+  const value = (inputs as Record<string, unknown>)[rowsFrom];
+  const rows = readStepRows(value === null ? [] : value, minSelected);
+  if (rows === null) return { state: "unread" };
+  return rows.length ? { state: "rows", rows } : { state: "empty" };
 }
 
 /**
