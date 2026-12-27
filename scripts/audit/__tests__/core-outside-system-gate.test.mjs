@@ -714,9 +714,11 @@ describe("the real tree", () => {
       expect(r.ok, r.lines.join("\n")).toBe(true);
       expect(r.counts.dependenciesRead).toBeGreaterThan(0);
       expect(r.counts.dependenciesRecorded).toBe(0);
-      expect(r.counts.hostRecordedEntries).toBe(3);
-      expect(r.counts.pathRecordedEntries).toBe(6);
-      expect(r.counts.pathFindings).toBe(6);
+      // The recorded lists shrink with every clean-up, so no total is written here.
+      expect(r.counts.hostRecordedCalls).toBe(r.counts.hostFindings);
+      expect(r.counts.hostRecordedEntries).toBeLessThanOrEqual(r.counts.hostFindings);
+      expect(r.counts.pathRecorded).toBe(r.counts.pathFindings);
+      expect(r.counts.pathRecordedEntries).toBeLessThanOrEqual(r.counts.pathFindings);
       expect(r.counts.scriptRecordedEntries).toBeLessThanOrEqual(r.counts.scriptFindings);
       expect(r.counts.installScriptsRecorded).toBe(r.counts.installScriptsRead);
       expect(r.counts.hostFilesRead).toBeGreaterThan(0);
