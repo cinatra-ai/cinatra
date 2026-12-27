@@ -925,6 +925,17 @@ Not read in this stage (next stages, tracked in the issue): a re-export
 and an array re-exported under a name that does not end with `PrimitiveMetadata`. A reader that hides the import on
 purpose behind one of these forms is not blocked by this stage.
 
+### `unused-step-kind`
+
+Every static key in the step-screen tables read by `pack-step-kind-in-core` must match
+a `cinatra.fieldRenderers[].kind` string in a package manifest pinned by either the required
+or development lock. The gate reads both sets of manifests from `extensions/` and fails closed
+if a pinned manifest is unreadable. Direct registrations, bare aliases, flow references and
+runtime installations do not count. The ledger tracks each occurrence by file and kind.
+It has three entries (cinatra#5849): `wayflow-setup-form`, which agents installed at runtime
+declare to identify setup forms, and `final-list-review` and `scrape-schema-review`, which no
+pinned agent declares any more and a later change removes.
+
 ### `single-family-step-kind-in-core` (cinatra#5364, stage 1)
 
 `pack-step-kind-in-core` finds a step-screen kind whose name carries a pack's words. Some kinds
@@ -955,7 +966,7 @@ entries, each naming the issue that removes it. A locked package without a reada
 fails the gate closed.
 
 Stated limits: a kind that no pinned extension uses is not read by this rule (an older pack
-version installed at run time may still use it); the word rule still reads its name. A family is
+version installed at run time may still use it); `unused-step-kind` covers it. A family is
 seen only through what the manifests name, so two packages of one family that never name each
 other count as unrelated.
 

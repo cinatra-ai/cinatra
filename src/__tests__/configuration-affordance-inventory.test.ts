@@ -200,10 +200,6 @@ const INVENTORY: Record<string, Entry> = {
     why: "Post-action redirect()s; the actions carry their own requireAdminSession gates (S1, #2700).",
     disposition: "not-a-renderer",
   },
-  "src/app/plugins-registry.tsx": {
-    why: "Server redirect() for a plugin modal deep link — no rendered control.",
-    disposition: "not-a-renderer",
-  },
   "packages/agents/src/actions.ts": {
     why: "Post-action redirect()s back to the admin extensions list.",
     disposition: "not-a-renderer",
