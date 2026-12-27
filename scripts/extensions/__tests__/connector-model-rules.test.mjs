@@ -122,6 +122,7 @@ describe("the code of a connector", () => {
   it("is read in each kind of code file, and in a JSON file", () => {
     for (const ext of ["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"]) expect(scan({ [`src/run.${ext}`]: 'fetch("https://api.openai.com/v1");' })).toEqual(host(OPENAI, `src/run.${ext}`));
     expect(scan({ "src/config.json": '{ "base": "https:\\/\\/api.openai.com\\/v1" }' })).toEqual(host(OPENAI, "src/config.json"));
+    expect(scan({ "src/config.json": '{ "base": "https://api.\\u006fpenai.com/v1" }' })).toEqual(host(OPENAI, "src/config.json"));
     expect(scan({ "src/run.d.ts": SUMMARY, "docs/setup.md": "https://api.openai.com" })).toEqual([]);
   });
 
@@ -258,7 +259,9 @@ it("the check of a repository refuses the connector and passes the correct one",
   expect(gate(good)).toEqual({ conform: true, refused: [], warned: [] });
   expect(gate({ ...good, "src/index.ts": SUMMARY })).toEqual({ conform: false, refused: [[ASKS, "src/index.ts"]], warned: [] });
   expect(gate({ ...good, "skills/writer/SKILL.md": "x", "package.json": JSON.stringify(manifest({ files: ["src", "cinatra"] })) }).refused).toEqual([[SKILL, "skills/writer/SKILL.md"]]);
-  expect(gate({ ...good, "package.json": JSON.stringify(manifest({ dependencies: { mine: "1" }, bundledDependencies: ["mine"] })), "node_modules/mine/package.json": '{"name":"mine","version":"1.0.0"}', "node_modules/mine/index.js": 'fetch("https://api.openai.com");' }).refused).toEqual([[ASKS, "node_modules/mine/index.js"]]);
+  expect(gate({ ...good, "src/node_modules/mine/package.json": '{"name":"mine"}', "src/node_modules/mine/index.js": 'fetch("https://api.openai.com");' }).refused).toEqual([[ASKS, "src/node_modules/mine/index.js"]]);
+  // A package that bundles another at its root is refused before its files are listed.
+  expect(gate({ ...good, "package.json": JSON.stringify(manifest({ dependencies: { mine: "1" }, bundledDependencies: ["mine"] })) }).conform).toBe(false);
 });
 
 it("the check of a list of files refuses the same", () => {
