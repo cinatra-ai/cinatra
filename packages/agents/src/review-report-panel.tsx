@@ -7,7 +7,7 @@
  * `readReviewReportView` (review-report-view.ts). The proposed files stay
  * available as formatted data, folded away until the administrator opens them.
  */
-import { CircleX, Info, OctagonX, TriangleAlert } from "lucide-react";
+import { Info, OctagonX, TriangleAlert } from "lucide-react";
 
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -58,7 +58,7 @@ const NOTICE_TONE: Record<ReviewReportNotice["kind"], Tone> = {
 };
 
 const NOTICE_ICON: Record<ReviewReportNotice["kind"], typeof Info> = {
-  "review-error": CircleX,
+  "review-error": OctagonX,
   "review-blocked": OctagonX,
   "name-collision": TriangleAlert,
 };

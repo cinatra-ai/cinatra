@@ -92,7 +92,7 @@ describe("InstallScopeDialog", () => {
   it("D2: defaultValue=null path renders a destructive Alert (no AccessCombobox in that branch)", () => {
     expect(SOURCE).toMatch(/defaultValue\s*===\s*null|defaultValue\s*==\s*null|!defaultValue|defaultValue\s*\?/);
     expect(SOURCE).toMatch(/Alert/);
-    expect(SOURCE).toMatch(/variant=["']destructive["']/);
+    expect(SOURCE).toMatch(/<StatusAlert tone=["']destructive["']>/);
     // Empty-state copy locked by UI-SPEC.
     expect(SOURCE).toMatch(/org admin, team admin, or project ownership/);
   });

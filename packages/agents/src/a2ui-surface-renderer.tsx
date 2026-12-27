@@ -33,7 +33,7 @@ import {
   type A2UiSurfaceNode,
   type A2UiTextVariant,
 } from "@cinatra-ai/agent-ui-protocol/surface-reader";
-import { ArrowRight, CircleAlert } from "lucide-react";
+import { ArrowRight, OctagonXIcon } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { DatePicker } from "@/components/ui/date-picker";
@@ -269,7 +269,7 @@ export const A2UI_SURFACE_DRAWERS: Drawers = Object.freeze<Drawers>({
           {question === undefined ? null : question.component === "Text" ? questionRow(question) : draw(question, false)}
           {/* The design keeps the message in ink; only the icon and the border are red. */}
           <Alert variant="destructive" className="border-destructive/30 bg-destructive/10 text-foreground *:data-[slot=alert-description]:text-foreground">
-            <CircleAlert aria-hidden="true" />
+            <OctagonXIcon aria-hidden="true" />
             <AlertDescription className="flex flex-wrap items-start justify-between gap-3 text-foreground">
               {/* The message asks for a 14rem line before it shares its row: when the alert is narrower than that plus Try again, the button wraps under the message instead of squeezing it. */}
               <span className="min-w-0 grow basis-56">{rest.filter((c) => c.component === "Text").map((c) => draw(c, true))}</span>

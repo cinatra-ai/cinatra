@@ -312,10 +312,16 @@ for (const { name: palette, theme } of PALETTES) {
       test.describe(pack, () => {
         openInPack(test, pack);
 
-        test("alert colours follow the theme", async ({ page }) => {
+        test("alert icons and colours follow the theme", async ({ page }) => {
           await open(page, theme);
           await expect(page.locator("html")).toHaveAttribute("data-theme", pack);
-          for (const variant of ["default", "destructive", "warning", "success", "info"]) {
+          for (const [variant, glyph] of [
+            ["default", "info"],
+            ["destructive", "octagon-x"],
+            ["warning", "triangle-alert"],
+            ["success", "circle-check"],
+            ["info", "info"],
+          ] as const) {
             const alert = page.locator(`${seam("alert")} [data-wave-variant="${variant}"]`);
             await expect(alert).toBeVisible();
             const tinted = pack === "retro" && variant !== "default";
@@ -333,6 +339,19 @@ for (const { name: palette, theme } of PALETTES) {
             const ink = await token(page, coloured ? tone : "--card-foreground");
             expect(await style(alert, "color")).toBe(ink);
             expect(await style(title, "color")).toBe(ink);
+
+            const icon = alert.locator("svg:visible");
+            await expect(icon).toHaveCount(1);
+            await expect(alert.locator(`svg.lucide-${glyph}[data-slot="alert-icon"]`)).toBeVisible();
+            if (variant === "destructive") {
+              await expect(alert.locator('[data-slot="alert-action"]')).toHaveCSS("position", "absolute");
+            }
+            expect(await box(icon)).toEqual({ width: 16, height: 16 });
+            expect(await style(icon, "color")).toBe(ink);
+            const titleLeft = await title.evaluate((el) => el.getBoundingClientRect().left);
+            expect(await icon.evaluate((el) => el.getBoundingClientRect().right)).toBeLessThan(titleLeft);
+            expect(await description.evaluate((el) => el.getBoundingClientRect().left)).toBe(titleLeft);
+
             if (pack === "neutral") {
               expect(await style(title, "font-size")).toBe("14px");
               expect(await style(title, "font-weight")).toBe("500");
@@ -342,6 +361,17 @@ for (const { name: palette, theme } of PALETTES) {
               await (coloured ? token(page, tone, 90) : token(page, "--muted-foreground")),
             );
           }
+
+          const custom = page.locator(`${seam("alert")} [data-wave-variant="custom"]`);
+          await expect(custom.locator('[data-slot="alert-icon"]')).toHaveCSS("display", "none");
+          await expect(custom.locator("svg:visible")).toHaveCount(1);
+
+          const body = page.locator(`${seam("alert")} [data-wave-variant="description"]`);
+          const iconRight = await body.locator("svg").evaluate((el) => el.getBoundingClientRect().right);
+          const textLeft = await body.locator('[data-slot="alert-description"]').evaluate(
+            (el) => el.getBoundingClientRect().left,
+          );
+          expect(textLeft).toBeGreaterThan(iconRight);
         });
       });
     }
@@ -374,7 +404,7 @@ for (const { name: palette, theme } of PALETTES) {
     }) => {
       await open(page, theme);
       const led = page.locator(`${seam("alert")} [data-wave-variant="info"]`);
-      const plain = page.locator(`${seam("alert")} [data-wave-variant="default"]`);
+      const plain = page.locator(`${seam("alert")} [data-wave-variant="plain"]`);
       const ledColumns = await style(led, "grid-template-columns");
       const plainColumns = await style(plain, "grid-template-columns");
       expect(ledColumns).not.toBe(plainColumns);

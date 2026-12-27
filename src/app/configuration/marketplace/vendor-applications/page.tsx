@@ -20,7 +20,8 @@
 import { Suspense } from "react";
 import Link from "next/link";
 
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { StatusAlert } from "@/components/status-alert";
 import { SearchParamToast, type SearchParamToastConfig } from "@/components/search-param-toast";
 import { Button } from "@/components/ui/button";
 import {
@@ -164,10 +165,10 @@ export default async function VendorApplicationsAdminPage({
           <SearchParamToast toasts={VENDOR_APP_FLASH_TOASTS} />
         </Suspense>
         {fetchError ? (
-          <Alert variant="destructive">
+          <StatusAlert tone="destructive">
             <AlertTitle>Couldn&apos;t load applications</AlertTitle>
             <AlertDescription className="break-words">{fetchError}</AlertDescription>
-          </Alert>
+          </StatusAlert>
         ) : null}
 
         {fetchError ? null : rows.length === 0 ? (

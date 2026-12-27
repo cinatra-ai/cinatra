@@ -30,7 +30,8 @@
 
 import Link from "next/link";
 
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { StatusAlert } from "@/components/status-alert";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Field, FieldLabel } from "@/components/ui/field";
 
@@ -63,14 +64,14 @@ export async function SetupAnthropicProviderStep({ keyReopened }: { keyReopened?
   const surface = getLlmProviderSurface("anthropic");
   if (!surface) {
     return (
-      <Alert>
+      <StatusAlert>
         <AlertTitle>Anthropic connector unavailable</AlertTitle>
         <AlertDescription>
           The Anthropic connector extension is not installed or active on this instance, so it
           cannot be configured here. Install/activate it (or choose a different provider) and
           reload this step.
         </AlertDescription>
-      </Alert>
+      </StatusAlert>
     );
   }
 

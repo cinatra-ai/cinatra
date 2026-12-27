@@ -40,7 +40,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { toast } from "@/lib/cinatra-toast";
 import { buildAgentWorkspacePath } from "@/lib/agent-url";
-import { AlertCircle, ArrowRight, Check, Info, Loader2, Pause, X } from "lucide-react";
+import { ArrowRight, Check, Info, Loader2, OctagonXIcon, Pause, X } from "lucide-react";
 
 import {
   Stepper,
@@ -401,7 +401,7 @@ function SpinnerCard({
         })()}
         {progressError && (
           <Alert variant="destructive">
-            <AlertCircle className="h-4 w-4" />
+            <OctagonXIcon className="h-4 w-4" />
             <AlertDescription>{progressError}</AlertDescription>
           </Alert>
         )}
