@@ -1458,6 +1458,8 @@ export function uiImportFindings(pkg, files, readText) {
 }
 
 /**
+ * A connector starts no agent and calls no chat route (cinatra#7330).
+ *
  * Read "@cinatra-ai/host:content-editor-dispatch" anywhere as a whole string.
  * With a static import of @cinatra-ai/sdk-extensions or a subpath (including
  * type imports), also read contentEditorDispatch as any identifier or whole string.
@@ -1519,7 +1521,7 @@ export function connectorWorkFindings(pkg, files, readText) {
       const detail = rule === CONNECTOR_WORK_RULES.startsAgent
         ? "This file references content editor dispatch. Leave agent starts to the platform."
         : "This file calls a chat route with fetch. Leave chat calls to an agent or the platform.";
-      found.push({ ...finding(rule, rel, detail), severity: "advisory" });
+      found.push(finding(rule, rel, detail));
     }
   }
   return found;

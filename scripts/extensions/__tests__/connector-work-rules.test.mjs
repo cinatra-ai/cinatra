@@ -42,8 +42,8 @@ function gate(files) {
       writeFileSync(join(packageDir, path), text);
     }
     const result = runConformanceGate({ packageDir, sdkRoot, strict: true });
-    expect(result).toMatchObject({ infra: false, conform: true, blocking: [] });
-    return result.advisory;
+    expect(result).toMatchObject({ infra: false, advisory: [], conform: result.blocking.length === 0 });
+    return result.blocking;
   } finally {
     rmSync(packageDir, { recursive: true, force: true });
   }
@@ -53,21 +53,21 @@ function listed(files) {
   return checkExtensionFiles(Object.entries(files).map(([path, text]) => ({ path, bytes: new TextEncoder().encode(text) }))).findings;
 }
 
-const warning = (rule, file) => expect.objectContaining({ rule, file, severity: "advisory", detail: expect.any(String) });
+const refusal = (rule, file) => ({ rule, file, detail: expect.any(String) });
 
 for (const [name, check] of [["gate", gate], ["file list", listed]]) {
-  it(`${name} warns once per rule and accepts a longer path`, () => {
+  it(`${name} refuses once per rule and accepts a longer path`, () => {
     const reported = check(fixture(`${dispatch} ${request} ${request} use("${id}");`));
     expect(reported).toHaveLength(2);
-    expect(reported).toEqual(expect.arrayContaining([warning(starts, "src/index.ts"), warning(chat, "src/index.ts")]));
+    expect(reported).toEqual(expect.arrayContaining([refusal(starts, "src/index.ts"), refusal(chat, "src/index.ts")]));
     expect(check(fixture('fetch("/api/chat/undo-candidate");'))).toEqual([]);
   });
 }
 
 it("the gate reads unpublished source and published code, leaving repository tooling out", () => {
   const files = { ...fixture("export {};"), "src/private.ts": request, "lib/run.js": request, "tools/run.js": request };
-  expect(gate(files)).toEqual([warning(chat, "lib/run.js"), warning(chat, "src/private.ts")]);
-  expect(listed(files)).toEqual([warning(chat, "lib/run.js"), warning(chat, "src/private.ts"), warning(chat, "tools/run.js")]);
+  expect(gate(files)).toEqual([refusal(chat, "lib/run.js"), refusal(chat, "src/private.ts")]);
+  expect(listed(files)).toEqual([refusal(chat, "lib/run.js"), refusal(chat, "src/private.ts"), refusal(chat, "tools/run.js")]);
 });
 
 async function scan(files, pkg = connector) {
@@ -105,7 +105,7 @@ it.each([
   ['ctx?.fetch("/api/chat");', chat],
   ['ctx?.["fetch"]("/api/chat");', chat],
 ])("reports %s", async (code, rule) => {
-  expect(await scan({ "run.ts": code })).toEqual([warning(rule, "run.ts")]);
+  expect(await scan({ "run.ts": code })).toEqual([refusal(rule, "run.ts")]);
 });
 
 it.each([
@@ -138,16 +138,16 @@ it.each([
   `require("${sdk}").contentEditorDispatch;`,
   'const broken = ;',
 ])("accepts %s alongside a reported file", async (code) => {
-  expect(await scan({ "ok.ts": code, "run.ts": request })).toEqual([warning(chat, "run.ts")]);
+  expect(await scan({ "ok.ts": code, "run.ts": request })).toEqual([refusal(chat, "run.ts")]);
 });
 
 it("skips declarations, tests, dependencies and non-code files", async () => {
   const files = Object.fromEntries(["run.d.ts", "run.test.ts", "run.spec.js", "src/__tests__/run.ts",
     "lib/node_modules/example/run.js", "run.md", "run.mts"].map((path) => [path, request]));
-  expect(await scan(files)).toEqual([warning(chat, "run.mts")]);
+  expect(await scan(files)).toEqual([refusal(chat, "run.mts")]);
 });
 
-it("limits both warnings to connectors", async () => {
+it("limits both refusals to connectors", async () => {
   const files = { "run.ts": dispatch + request };
   expect(await scan(files)).toHaveLength(2);
   expect(await scan(files, { name: "@example-org/report-agent", cinatra: { kind: "agent" } })).toEqual([]);
