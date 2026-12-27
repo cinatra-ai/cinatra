@@ -1875,10 +1875,10 @@ describe("core/extension border — a step kind that one extension family uses",
     const probe = gate.scanRepository({
       repoRoot: REPO_ROOT,
       baselinePath: BASELINE_PATH,
-      singleFamilyKinds: new Map([["list-picker", ["@example-org/quill-agent"]]]),
+      singleFamilyKinds: new Map([["context-selector", ["@example-org/quill-agent"]]]),
     });
     expect(probe.findings.filter((f) => f.rule === RULE).map((f) => `${f.file}::${f.detail}`)).toEqual([
-      "packages/agents/src/register-default-renderers.ts::list-picker",
+      "packages/agents/src/register-default-renderers.ts::context-selector",
     ]);
   });
 });

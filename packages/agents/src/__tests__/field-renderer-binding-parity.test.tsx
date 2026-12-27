@@ -11,7 +11,7 @@
 // hand map at main 7074205); a regression here means stored/in-flight runs
 // would resolve differently.
 
-import { describe, it, expect, beforeAll, afterEach } from "vitest";
+import { describe, it, expect, beforeAll, afterEach, vi } from "vitest";
 import {
   __resetFieldRendererComponentMapForTests,
   __setFieldRendererComponentMapForTests,
@@ -36,7 +36,6 @@ import * as bindingKinds from "../../../../scripts/extensions/agent-binding-kind
 import {
   GENERATED_FIELD_RENDERER_BINDINGS,
 } from "@/lib/generated/agent-bindings";
-import { ListPickerRenderer } from "../list-picker-renderer";
 import { ContextSelectorRenderer } from "../context-selector-renderer";
 import { SchemaOnlyFloorRenderer } from "../schema-field-renderer";
 import { GroupedSetupFormRenderer } from "../grouped-setup-form-renderer";
@@ -71,9 +70,9 @@ const PARITY_TABLE: ReadonlyArray<
 > = [
   // The outreach agent's `:list-picker` binding (and the bare `list-picker` alias) LEFT the
   // table with the email artifact package's pin of c41b8292 (cinatra#3828): the list step is
-  // a declared choice the application draws. The kind stays in the host table; the retirement
-  // case and the runtime-path case below pin that the ids resolve to nothing at this pin and
-  // that an older pack installed at runtime still gets the host's list picker at priority 90.
+  // a declared choice the application draws, and its kind has left the host table (cinatra#5291).
+  // The retirement case and the runtime-path case below pin that the ids resolve to nothing at
+  // this pin and that an older pack installed at runtime gets the plain schema form.
   ["@cinatra-ai/context-selection-agent:context-selector", ContextSelectorRenderer as never, 90],
   ["context-selector", ContextSelectorRenderer as never, 90],
   // The list curator and blog publish packs retired their review screens.
@@ -243,12 +242,6 @@ describe("resolution parity with the retired hand map", () => {
     ).toEqual([]);
   });
 
-  it("the list picker stays in the host vocabulary", () => {
-    const kind = "list-picker";
-    expect(KNOWN_FIELD_RENDERER_KINDS).toContain(kind);
-    expect(knownFieldRendererKinds()).toContain(kind);
-  });
-
   // cinatra#4852: no pinned agent, no bundled binding and no default branch used
   // these, so core keeps neither the kind nor a screen for it.
   it.each([
@@ -262,16 +255,26 @@ describe("resolution parity with the retired hand map", () => {
     expect(knownFieldRendererKinds()).not.toContain(kind);
   });
 
-  it("an older outreach pack installed at runtime keeps its list step on the host's list picker, mid-run, at priority 90", () => {
+  // cinatra#5291: a kind no pinned pack declares leaves the table with its component and its
+  // special cases. Fails when the key comes back into the table or into the validator's list.
+  it("the list-picker kind has left the host's table and vocabulary", () => {
+    expect(KNOWN_FIELD_RENDERER_KINDS).not.toContain("list-picker");
+    expect(knownFieldRendererKinds()).not.toContain("list-picker");
+    expect(GENERATED_FIELD_RENDERER_BINDINGS.some((b) => b.kind === "list-picker")).toBe(false);
+  });
+
+  it("an older outreach pack installed at runtime gets the plain schema form for its list step, not a break", () => {
     // The declaration the pack shipped before this pin (version 0.1.10).
     const id = "@example-org/older-outreach-agent:list-picker";
-    registerFieldRendererBindings([{ id, kind: "list-picker", priority: 90 }]);
-    const entry = resolveWith(id);
-    expect(entry?.renderer).toBe(ListPickerRenderer);
-    expect(entry?.priority).toBe(90);
-    // No manifest flag: the `:list-picker` suffix makes it mid-run, as before.
-    expect(hasMidRunHitlBinding(id)).toBe(false);
-    expect(classifyMidRunHitl(id)).toBe(true);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      registerFieldRendererBindings([{ id, kind: "list-picker", priority: 90 }]);
+    } finally {
+      warn.mockRestore();
+    }
+    expect(resolveWith(id)?.renderer).toBe(SchemaOnlyFloorRenderer);
+    // The name alone makes no step a mid-run one.
+    expect(classifyMidRunHitl(id)).toBe(false);
   });
 
   it("an older delivery pack installed at runtime keeps its send-confirmation gate on the floor, with its Continue and held mid-run", () => {
@@ -452,7 +455,6 @@ describe("kind vocabulary cannot drift", () => {
       "blog-idea-selection",
       "context-selector",
       "final-list-review",
-      "list-picker",
       "scrape-schema-review",
       "wayflow-setup-form",
     ];
