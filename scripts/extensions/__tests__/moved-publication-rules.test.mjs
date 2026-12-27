@@ -83,7 +83,7 @@ const FORBIDDEN_PACK_PATTERNS = [
   { re: /(^|\/)\.git(\/|$)/, label: "a .git path" },
   { re: /(^|\/)node_modules(\/|$)/, label: "a vendored node_modules path" },
   { re: /(^|\/)coverage(\/|$)/, label: "a coverage report" },
-  { re: /\.(test|spec)\.(ts|tsx|js|jsx|mjs|cjs)$/, label: "a test file" },
+  { re: /\.(test|spec)\.(ts|tsx|js|jsx|mjs|cjs|mts|cts)$/, label: "a test file" },
   { re: /(^|\/)__tests__(\/|$)/, label: "a __tests__ directory" },
   { re: /(^|\/)\.DS_Store$/, label: "a .DS_Store artifact" },
   { re: /\.log$/, label: "a log file" },
@@ -135,6 +135,13 @@ const PRIVATE_REPO_NAME_MATCHERS = PRIVATE_ORG_REPO_SLUGS.map((slug) => ({
   re: new RegExp(`${escapeRegExp(slug)}(?!${REPO_NAME_CHAR})(?!\\.(?!git(?!${REPO_NAME_CHAR}))${REPO_NAME_CHAR})`),
 }));
 
+// Pin the two address patterns so the reference detects changes to their limits.
+const referenceHostPatterns = [
+  ...INTERNAL_HOSTNAME_PATTERNS.slice(0, 3),
+  /\b10(?:\.(?:[01]?\d?\d|2[0-4]\d|25[0-5])){3}\b/,
+  /\b192\.168(?:\.(?:[01]?\d?\d|2[0-4]\d|25[0-5])){2}\b/,
+];
+
 function checkHygiene(readText, allRelFiles) {
   const findings = [];
   for (const rel of allRelFiles) {
@@ -153,7 +160,7 @@ function checkHygiene(readText, allRelFiles) {
         });
       }
     }
-    for (const pattern of INTERNAL_HOSTNAME_PATTERNS) {
+    for (const pattern of referenceHostPatterns) {
       if (pattern.test(text)) {
         findings.push({
           rule: "hygiene.internal-hostname-reference",
@@ -298,6 +305,8 @@ it.each([
     ...["test", "spec"].flatMap((kind) =>
       ["ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts"].map((ext) => `a.${kind}.${ext}`)),
   ].map(published),
+  ["only the mts test", "checkPacklist", [{ files: ["dist"] }, { files: ["dist/a.mts", "dist/a.test.mts"] }, () => false]],
+  ["only the cts spec", "checkPacklist", [{ files: ["dist"] }, { files: ["dist/a.cts", "dist/a.spec.cts"] }, () => false]],
   ["no allowlist with ignore", "checkPacklist", [{}, { files: ["main.js"] }, () => true]],
   ["no allowlist without ignore", "checkPacklist", [{}, { files: ["coverage/a.log", ".git/.env"] }, () => false]],
   ["failed dry run", "checkPacklist", [{}, { files: null, error: "pack failed" }, () => false]],
@@ -333,6 +342,10 @@ it.each([
   hygiene("second range", [192, 168, 1, 2].join(".")),
   hygiene("outside second range", [192, 169, 1, 2].join(".")),
   hygiene("four-part version", [10, 2, 3, 999].join(".")),
+  hygiene("first range over limit", [10, 256, 2, 3].join(".")),
+  hygiene("first range limit", [10, 255, 2, 3].join(".")),
+  hygiene("second range over limit", [192, 168, 256, 2].join(".")),
+  hygiene("second range limit", [192, 168, 255, 2].join(".")),
   ["ordered findings across unreadable file", "checkHygiene", [(file) => {
     if (file === "missing") throw new Error("unreadable");
     return file === "a" ? [deploy, ...PRIVATE_ORG_REPO_SLUGS].reverse().join(" ") : host;
