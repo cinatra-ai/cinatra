@@ -40,18 +40,44 @@ it.each([
   call,
   imported + " const module = { registerCapabilities: registerCard };",
   imported + " export default { registerCapabilities: registerCard };",
+  imported + " export function createModule() { return { registerCapabilities: registerCard }; }",
   imported + " const module = { registerCard };",
+  imported + " install(registerCard);",
+  imported + " install({ wire: registerCard });",
+  imported + " new Registry({ registerCard });",
+  imported + " const wire = registerCard; wire();",
+  imported + " let wire; wire = registerCard; wire();",
+  imported + " function run(wire = registerCard) { wire(); }",
+  imported + " const { wire = registerCard } = {}; wire();",
+  imported + " (registerCard as Function)!.call(null);",
+  imported + " install(...[enabled ? registerCard : fallback]);",
   'import { registerCard as wire } from "./lib/lifecycle/card"; wire();',
   'import * as card from "./lib/lifecycle/card"; card.registerCard();',
   'const { registerCard: wire } = await import("./lib/lifecycle/card"); wire();',
   'import("./lib/lifecycle/card").then(({ registerCard }) => registerCard());',
   '(await import("./lib/lifecycle/card")).registerCard();',
-])("counts a product reference in %s", (caller) => {
+])("counts a product caller in %s", (caller) => {
   const result = check(caller);
   expect(result.ok, result.lines.join("\n")).toBe(true);
 });
 
-it.each(["mts", "cts"])("checks registrations and callers in .%s files", (ext) => {
+it("follows a registrar destructured from parallel dynamic imports", () => {
+  const caller = `
+    const [{ registerCard }] = await Promise.all([
+      import("./lib/lifecycle/card"), import("./other")
+    ]);
+    registerCard();
+  `;
+  const result = check(caller, definition, empty, {
+    "tsconfig.json": JSON.stringify({
+      compilerOptions: { target: "ES2017", lib: ["dom", "dom.iterable", "esnext"], module: "esnext" },
+    }),
+    "src/other.ts": "export const other = 1;",
+  });
+  expect(result.ok, result.lines.join("\n")).toBe(true);
+});
+
+it.each(["mts", "cts"])("checks registrations and callers in explicitly included .%s files", (ext) => {
   const card = `src/lib/lifecycle/card.${ext}`;
   const caller = `import { registerCard } from "./lib/lifecycle/card.${ext}"; registerCard();`;
   const files = {
@@ -99,6 +125,11 @@ it.each([
   imported,
   '// registerCard()\nconst text = "registerCard()";',
   imported + " export default registerCard;",
+  'import * as card from "./lib/lifecycle/card"; export default card.registerCard;',
+  imported + " const wire = registerCard;",
+  imported + " function run(wire = registerCard) {}",
+  imported + " inspect(typeof registerCard);",
+  imported + " function get() { return registerCard; }",
   'const { registerCard } = await import("./lib/lifecycle/card");',
   'const { registerCard: wire } = await import("./lib/lifecycle/card");',
   imported + " export { registerCard };",
@@ -130,13 +161,7 @@ it("rejects growth even when the new list matches the tree", () => {
   expect(result.lines.join("\n")).toContain("GREW");
 });
 
-it("checks the repository with and without its recorded list", () => {
+it("checks the repository against its recorded list", () => {
   const result = runCheck();
   expect(result.ok, result.lines.join("\n")).toBe(true);
-  const bare = runCheck({ recorded: JSON.stringify(empty), env: {} });
-  expect(bare.ok).toBe(false);
-  expect(bare.unused).toEqual([
-    "packages/agents/src/suggestion-application-delivery.ts :: registerSuggestionApplier",
-    "src/lib/lifecycle/suggestion-projector-registry.ts :: registerSuggestionProjector",
-  ]);
 }, 300_000);

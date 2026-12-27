@@ -2,8 +2,9 @@
  * cinatra#7512. Check exported register[A-Z] values in src/lib/{lifecycle,artifacts}
  * and packages/agents/src. For speed, limit the tsconfig program to product
  * TypeScript in src and packages/<package>/src, excluding tests and fixtures.
- * A reference outside the declaration and import/export specifiers
- * names a use, does not prove that it runs.
+ * .cts files that the repository tsconfig does not include are not scanned.
+ * Count calls, values passed to calls and object properties (the module descriptor
+ * form), without proving that they run; a property nobody reads still counts.
  */
 import { readFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
@@ -28,24 +29,54 @@ function productService(root) {
       && !/(^|\/)(node_modules|__tests__|tests?|e2e|__fixtures__|fixtures)\//.test(rel)
       && !/\.(test|spec)\.|\.d\.[mc]?ts$/.test(rel);
   });
-  // Only TypeScript's ES5 library (including Promise.then) and product sources.
   const allowed = new Set(files);
-  allowed.add(join(dirname(ts.getDefaultLibFilePath(options)), "lib.es5.d.ts"));
-  const readFile = (file) => allowed.has(file) ? ts.sys.readFile(file) : undefined;
+  const libDir = dirname(ts.getDefaultLibFilePath(options));
+  const fileExists = (file) => allowed.has(file) || (dirname(file) === libDir && ts.sys.fileExists(file));
+  const readFile = (file) => fileExists(file) ? ts.sys.readFile(file) : undefined;
   return ts.createLanguageService({
-    getCompilationSettings: () => ({ ...options, types: [], lib: ["lib.es5.d.ts"] }),
+    getCompilationSettings: () => ({ ...options, types: [] }),
     getCurrentDirectory: () => root,
     getDefaultLibFileName: ts.getDefaultLibFilePath,
     getScriptFileNames: () => files,
     getProjectVersion: () => "1",
     getScriptVersion: () => "1",
-    fileExists: (file) => allowed.has(file),
+    fileExists,
     readFile,
     getScriptSnapshot(file) {
       const text = readFile(file);
       if (text !== undefined) return ts.ScriptSnapshot.fromString(text);
     },
   });
+}
+
+const logical = new Set([ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.AmpersandAmpersandToken]);
+
+function reachesCall(token, names) {
+  for (let value = token; value.parent; value = value.parent) {
+    const parent = value.parent;
+    if (ts.isCallExpression(parent) || ts.isNewExpression(parent)) {
+      return parent.expression === value || parent.arguments?.includes(value);
+    }
+    if (ts.isParenthesizedExpression(parent) || ts.isNonNullExpression(parent)
+      || ((ts.isAsExpression(parent) || ts.isSatisfiesExpression(parent)) && parent.expression === value)
+      || (ts.isPropertyAccessExpression(parent) && (parent.name === value || ["call", "apply", "bind"].includes(parent.name.text)))
+      || (ts.isConditionalExpression(parent) && parent.condition !== value)
+      || (ts.isBinaryExpression(parent) && logical.has(parent.operatorToken.kind))
+      || ts.isArrayLiteralExpression(parent) || ts.isSpreadElement(parent)) continue;
+
+    // The product's module descriptor, `{ registerCapabilities: registerX }`: its reader calls the property.
+    if ((ts.isPropertyAssignment(parent) && parent.initializer === value) || ts.isShorthandPropertyAssignment(parent)) return true;
+    if ((ts.isVariableDeclaration(parent) || ts.isParameter(parent) || ts.isBindingElement(parent))
+      && (parent.initializer === value || (ts.isBindingElement(parent) && ts.isObjectBindingPattern(parent.parent)))
+      && ts.isIdentifier(parent.name)) {
+      names.add(parent.name);
+    }
+    if (ts.isBinaryExpression(parent) && parent.operatorToken.kind === ts.SyntaxKind.EqualsToken && parent.right === value) {
+      names.add(ts.isPropertyAccessExpression(parent.left) ? parent.left.name : parent.left);
+    }
+    return false;
+  }
+  return false;
 }
 
 function hasUse(service, program, symbol) {
@@ -59,15 +90,7 @@ function hasUse(service, program, symbol) {
         const pos = textSpan.start;
         if (symbol.declarations.some((d) => d.getSourceFile() === source && d.pos <= pos && pos < d.end)) continue;
         const token = ts.getTokenAtPosition(source, pos);
-        const parent = token.parent;
-        if (ts.isImportSpecifier(parent) || ts.isImportClause(parent) || ts.isExportSpecifier(parent)
-          || (ts.isExportAssignment(parent) && parent.expression === token)) continue;
-        if (ts.isBindingElement(parent) && ts.isObjectBindingPattern(parent.parent)
-          && (parent.propertyName === token || parent.name === token)) {
-          names.add(parent.name);
-          continue;
-        }
-        return true;
+        if (token !== name && reachesCall(token, names)) return true;
       }
     }
   }
