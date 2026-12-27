@@ -2575,11 +2575,6 @@
     },
     {
       "rule": "vendor-name-in-host-service-id",
-      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::host service id anthropic-connection carries anthropic",
-      "reason": "A host service id of the SDK named after one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
-    },
-    {
-      "rule": "vendor-name-in-host-service-id",
       "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::host service id drupal-mcp carries drupal",
       "reason": "A host service id of the SDK named after one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
     },
@@ -4235,11 +4230,6 @@
     },
     {
       "rule": "vendor-short-name-in-core-export",
-      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::export HostAnthropicConnectionService carries anthropic",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5128 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
       "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::export HostGitHubConnectionService carries github",
       "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5128 removes it."
     },
@@ -4311,11 +4301,6 @@
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "packages/sdk-extensions/src/index.ts::export AbiScopedNangoPort carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5128 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "packages/sdk-extensions/src/index.ts::export HostAnthropicConnectionService carries anthropic",
       "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5128 removes it."
     },
     {

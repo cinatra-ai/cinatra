@@ -1,9 +1,6 @@
 {
   "note": "Connector artifact roads (cinatra#3821): a road from a module that faces connectors (the connector handler, a capability the application publishes under its own provider identity) to a module that creates an artifact. `capabilities` declares every published capability: createsArtifact, and the entries that bind a globalThis slot its impl reads. `roads` is the floor; each road names the item that removes it. SHRINK-ONLY: regenerate with `node scripts/audit/connector-artifact-road-gate.mjs --write-baseline` (it refuses growth). See scripts/audit/extension-coupling-gates.md.",
   "capabilities": {
-    "@cinatra-ai/host:anthropic-connection": {
-      "createsArtifact": false
-    },
     "@cinatra-ai/host:anthropic-skill-config": {
       "createsArtifact": false
     },
@@ -59,9 +56,6 @@
       "createsArtifact": false
     },
     "@cinatra-ai/host:secrets-codec": {
-      "createsArtifact": false
-    },
-    "@cinatra-ai/host:skills-catalog": {
       "createsArtifact": false
     },
     "@cinatra-ai/host:wordpress-mcp": {

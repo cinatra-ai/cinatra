@@ -4,10 +4,10 @@
 // connector bootstrap out of the host's static import-and-call list and into
 // each connector's `serverEntry` (`register(ctx)`). The bespoke host deps the
 // transports need (legacy connector-config KV, google-oauth runtime, the
-// secrets codec, the external-MCP registry, MCP self-client headers, instance
+// secrets codec, the external-MCP registry, instance
 // identity, MCP pagination, content-editor A2A dispatch, the drupal/wordpress
-// MCP instance surfaces, runtime mode, notifications, the skills catalog, and
-// the provider-named openai/anthropic connection stores) are delivered as
+// MCP instance surfaces, runtime mode, notifications, and
+// the OpenAI connection store) are delivered as
 // PER-CONCERN capability provider impls the HOST registers into the generic
 // capability registry at boot; a connector's `register(ctx)` resolves only the
 // concerns it needs via `ctx.capabilities.resolveProviders(<id>)` and adapts
@@ -42,7 +42,6 @@ import type {
   SocialMediaPost,
   SocialMediaPublishReceipt,
 } from "./social-media-connector-contract";
-import type { EmailSystemMessage, EmailSendReceipt } from "./email-connector-contract";
 
 /** Capability ids the HOST registers per-concern service impls under. The
  * `@cinatra-ai/host:` prefix is reserved for host-provided services (it is not
@@ -52,7 +51,6 @@ export const HOST_CONNECTOR_SERVICE_CAPABILITIES = {
   googleOAuth: "@cinatra-ai/host:google-oauth",
   secretsCodec: "@cinatra-ai/host:secrets-codec",
   externalMcpRegistry: "@cinatra-ai/host:external-mcp-registry",
-  mcpSelfClient: "@cinatra-ai/host:mcp-self-client",
   instanceIdentity: "@cinatra-ai/host:instance-identity",
   emailRouting: "@cinatra-ai/host:email-routing",
   blogRouting: "@cinatra-ai/host:blog-routing",
@@ -117,9 +115,7 @@ export const HOST_CONNECTOR_SERVICE_CAPABILITIES = {
   instanceConnectionGate: "@cinatra-ai/host:instance-connection-gate",
   runtimeMode: "@cinatra-ai/host:runtime-mode",
   notifications: "@cinatra-ai/host:notifications",
-  skillsCatalog: "@cinatra-ai/host:skills-catalog",
   openaiConnection: "@cinatra-ai/host:openai-connection",
-  anthropicConnection: "@cinatra-ai/host:anthropic-connection",
 } as const;
 
 /** The legacy global connector-config KV (raw `connectorId`-keyed rows — NOT
@@ -992,23 +988,6 @@ export type HostNotificationsService = {
   }): Promise<void>;
 };
 
-/** Skills-catalog read (the host binds a call-time lazy import so the
- * `@cinatra-ai/skills` boot cycle never rides a connector's register graph). */
-export type HostSkillsCatalogService = {
-  read(): Promise<{
-    skills: Array<{
-      id: string;
-      name: string;
-      slug: string;
-      description: string;
-      packageId: string;
-      packageName: string;
-      packageSlug: string;
-      sourcePath?: string;
-    }>;
-  }>;
-};
-
 /** The host-owned openai connection row + the shared connection store
  * (`@/lib/openai-connection-store` is read by host configuration surfaces —
  * NOT relocatable into the extension; provider-named like `googleOAuth`). */
@@ -1018,11 +997,6 @@ export type HostOpenAIConnectionService = {
   update(input: unknown): Promise<void>;
   clear(): Promise<void>;
   updateLoggingEnabled(loggingEnabled: boolean): Promise<void>;
-};
-
-/** The host-owned anthropic connection row (DB fallback credential). */
-export type HostAnthropicConnectionService = {
-  readRowFromDatabase(): unknown;
 };
 
 /** Google-OAuth runtime helpers (status / authed fetch / token refresh). */
@@ -1123,11 +1097,6 @@ export type HostExternalMcpRegistryService = {
    * pure-additive (cinatra#976, epic #978 W-D): the Twenty `dev-setup.ts` hook
    * treats absence as "older host" and soft-skips the mint. */
   nangoProviderConfigKey?: string;
-};
-
-/** Auth headers for the in-app MCP self-client. */
-export type HostMcpSelfClientService = {
-  buildHeaders(): Record<string, string>;
 };
 
 /** This deployment's instance identity (read-only). */
@@ -1750,33 +1719,6 @@ export type LlmSkillDeliveryAdapterSurface = {
    * provider the host does NOT fall back to the legacy in-core adapter.
    */
   createSkillDeliveryAdapter(floor: SkillDeliveryFloor): SkillDeliveryAdapter;
-};
-
-/**
- * The provider-neutral email send facade the email-connector registers for
- * HOST consumers (the trigger email-send path today). Routing chain +
- * dev-mode recipient override live connector-side, exactly as the facade
- * the host previously dynamic-imported.
- */
-export const EMAIL_SYSTEM_CAPABILITY = "email-system";
-export type EmailSystemProvider = {
-  sendEmail(
-    message: EmailSystemMessage,
-    opts?: {
-      connectorId?: string;
-      userId?: string;
-      orgId?: string;
-      senderIdentityId?: string;
-      /**
-       * cinatra#1456: campaign / contact / run correlation forwarded through
-       * the facade to the sent-email object writer, so a campaign send lands a
-       * fully-correlated `@cinatra-ai/email:sent-email` record for the
-       * thread / campaign / contact views. Optional + additive — a facade build
-       * that predates this field simply drops it (the send is unaffected).
-       */
-      correlation?: EmailTransportCorrelation;
-    },
-  ): Promise<EmailSendReceipt>;
 };
 
 /**

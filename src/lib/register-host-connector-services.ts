@@ -25,7 +25,6 @@ import {
   writeConnectorConfigToDatabase,
   deleteConnectorConfig,
   readOpenAIConnectionFromDatabase,
-  readAnthropicConnectionFromDatabase,
   readAnthropicSkillSyncEnabledFromDatabase,
 } from "@/lib/database";
 import {
@@ -112,9 +111,7 @@ import {
   type HostInstanceConnectionGateService,
   type HostRuntimeModeService,
   type HostNotificationsService,
-  type HostSkillsCatalogService,
   type HostOpenAIConnectionService,
-  type HostAnthropicConnectionService,
   getObjectsProviderOrNull,
   lookupCrmProvider,
   requireExtensionAction,
@@ -1726,19 +1723,8 @@ export function registerHostConnectorServices(): void {
     create: createNotification,
   } satisfies HostNotificationsService);
 
-  // Skills catalog read for shell-tool skill delivery. Lazy `import()` so the
-  // @cinatra-ai/skills -> @cinatra-ai/agents boot cycle never rides this
-  // module's load: the skills module loads at call time, never boot.
-  register(svc.skillsCatalog, {
-    read: async () => {
-      const { readSkillsCatalog } = await import("@cinatra-ai/skills");
-      return readSkillsCatalog();
-    },
-  } satisfies HostSkillsCatalogService);
-
-  // Provider-named host stores (the `googleOAuth` precedent): the openai /
-  // anthropic connection rows live in the host metadata store and are read by
-  // host configuration surfaces — NOT relocatable into the extensions.
+  // The connection row lives in the host metadata store and is read by host
+  // configuration surfaces, so the store stays in core.
   register(svc.openaiConnection, {
     readRowFromDatabase: readOpenAIConnectionFromDatabase,
     read: readOpenAIConnection,
@@ -1746,10 +1732,6 @@ export function registerHostConnectorServices(): void {
     clear: clearOpenAIConnection,
     updateLoggingEnabled: updateOpenAILoggingEnabled,
   } satisfies HostOpenAIConnectionService);
-
-  register(svc.anthropicConnection, {
-    readRowFromDatabase: readAnthropicConnectionFromDatabase,
-  } satisfies HostAnthropicConnectionService);
 
   // Chat user-context providers register through each connector's own
   // `register(ctx)` (gmail-connector#7 / google-calendar-connector#7) via the
