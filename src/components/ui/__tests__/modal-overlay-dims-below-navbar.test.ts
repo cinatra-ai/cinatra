@@ -77,7 +77,7 @@ const POPOVER_Z = (() => {
 function withHostRules(classes: string, slot: string): string {
   const css = read("src/app/globals.css");
   const layer = css.match(new RegExp(`\\n\\[data-slot="${slot}"\\] \\{\\s*z-index: (\\d+);\\s*\\}`));
-  const band = css.match(new RegExp(`\\n\\[data-slot="${slot}"\\]:where\\([^{]*\\) \\{\\s*top: 4rem;`));
+  const band = css.match(new RegExp(`\\n\\[data-slot="${slot}"\\]:where\\([^{]*\\) \\{\\s*top: calc\\(4rem \\+ var\\(--banner-height, 0px\\)\\);`));
   let out = classes;
   if (layer) out = out.replace(/(^|\s)z-50(?=\s|$)/, `$1z-[${layer[1]}]`);
   if (band) out = out.replace(/(^|\s)inset-0(?=\s|$)/, "$1inset-x-0 bottom-0 top-16");
@@ -185,8 +185,8 @@ describe("a dialog brings no dim ground of its own", () => {
       dimGrounds(),
       "use the overlay of dialog, alert-dialog or sheet: the host stylesheet starts it below the header and beside the sidebar",
     ).toEqual([
-      // The scrim of the dialog that is not modal. It starts below the header
-      // and beside the open sidebar by its own classes.
+      // The scrim of the dialog that is not modal. It carries the slot of the
+      // dialog overlay, so the same rules place it.
       "packages/sdk-ui/src/app-dialog.tsx",
       "packages/sdk-ui/src/ui/alert-dialog.tsx",
       "packages/sdk-ui/src/ui/dialog.tsx",

@@ -224,13 +224,16 @@ describe("a host rule outside a layer on a component slot", () => {
     expect(faults).toEqual([]);
   });
 
+  // red-first-expect: Object.is equality
   it("a header band rule of the host holds the top offset, the height of a panel, and nothing more", () => {
     const css = read(HOST).replace(/\/\*[\s\S]*?\*\//g, "");
     for (const rule of HEADER_BAND) {
       const at = css.indexOf(`\n${rule} {`);
       expect(at, `${HOST} holds no rule for ${rule}`).toBeGreaterThan(-1);
       const body = css.slice(css.indexOf("{", at) + 1, css.indexOf("}", at)).replace(/\s+/g, " ").trim();
-      expect(body, rule).toMatch(/^top: 4rem;( height: auto;)?$/);
+      expect(body, rule).toBe(
+        rule.includes("-overlay") ? "top: calc(4rem + var(--banner-height, 0px));" : "top: 4rem; height: auto;",
+      );
     }
   });
 

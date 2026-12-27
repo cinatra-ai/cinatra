@@ -81,6 +81,24 @@ for (const pack of ["neutral", "retro"] as const) {
         });
       }
 
+      test(`${mode}, below the impersonation banner: starts below the moved header, also on a scrolled page`, async ({ page }) => {
+        await openFixture(page, mode);
+        // The banner moves the header and the sidebar with this variable.
+        await page.evaluate(() => document.documentElement.style.setProperty("--banner-height", "24px"));
+        for (const kind of KINDS) {
+          await page.getByTestId(`fixture-${kind}-trigger`).click();
+          await expect(page.locator(`[data-slot="${kind}-overlay"]`)).toBeVisible();
+          for (const scrolled of [0, 200]) {
+            await page.evaluate((y) => window.scrollTo(0, y), scrolled);
+            await expectBesideSidebar(page, kind, "open");
+            expect((await edges(page, kind)).top, `${kind}, scrolled by ${scrolled}`).toBe(88);
+          }
+          await page.evaluate(() => window.scrollTo(0, 0));
+          await page.keyboard.press("Escape");
+          await expect(page.locator(`[data-slot="${kind}-overlay"]`)).toHaveCount(0);
+        }
+      });
+
       test(`${mode}, at phone width: has the full width below the header`, async ({ page }) => {
         await page.setViewportSize({ width: 390, height: 844 });
         await openFixture(page, mode);
