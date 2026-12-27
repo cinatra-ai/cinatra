@@ -48,13 +48,27 @@ const NO_HANDLER: Record<string, string> = {
 };
 
 type Call = { packageName: string; scope: unknown; handled?: boolean };
-type Save = { key: string; scope: "app" | "user"; result: NangoRouteResult; calls: Call[]; row: unknown };
+type Save = {
+  key: string;
+  scope: "app" | "user";
+  providerConfigKey: string;
+  result: NangoRouteResult;
+  calls: Call[];
+  records: { connectionId: string }[];
+  row: unknown;
+};
 
 const root = join(__dirname, "../../..");
 const pins: string[] = [...loadDevExtensionPins(root).keys()];
 const missing = pinnedExtensionsNotOnDisk(root, pins);
 const incomplete = !existsSync(join(root, "extensions")) || missing.length > 0;
 const connectionId = "saved-connection";
+
+/** For each key a handler takes on a shared save: the list of the key's row it writes, and what binds an entry to the connection. */
+const SHARED_BINDING: Record<string, { list: string; binding: (providerConfigKey: string) => Record<string, string> }> = {
+  linkedin: { list: "accounts", binding: () => ({ id: connectionId }) },
+  wordpress: { list: "instances", binding: (providerConfigKey) => ({ connectionId, providerConfigKey }) },
+};
 
 /** What a store gives back: the value as it was written, never the writer's own object. */
 const stored = <T>(value: T): T => (value === undefined ? value : (JSON.parse(JSON.stringify(value)) as T));
@@ -148,6 +162,7 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("p
       if (!usesConnectUI) continue;
       for (const scope of ["app", "user"] as const) {
         let result: NangoRouteResult;
+        const records: Save["records"] = [];
         // A key's handler reads one kind of credential; which one is not this test's to know.
         for (const offered of ["BASIC", "OAUTH2"]) {
           kind = offered;
@@ -158,9 +173,10 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("p
             body: JSON.stringify({ connectorKey: key, providerConfigKey, connectionId, scope, siteUrl: "https://site.example" }),
           });
           result = await system.handleNangoConnectionSaveRequest(request, { userId: "probe" });
+          records.push(...system.listSavedNangoConnections(key));
           if ((result.body as { success?: unknown }).success === true) break;
         }
-        saves.push({ key, scope, result: result!, calls, row: stored(rows.get(key)) });
+        saves.push({ key, scope, providerConfigKey, result: result!, calls, records, row: stored(rows.get(key)) });
       }
     }
   }, 300_000);
@@ -183,13 +199,17 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("p
   it("saves nothing and calls no handler for a key the request does not accept", () => {
     for (const save of saves.filter((s) => s.key in NOT_ACCEPTED)) {
       expect.soft(save.result.body, label(save)).not.toMatchObject({ success: true });
+      expect.soft(save.records, label(save)).toEqual([]);
       expect.soft(save.calls, label(save)).toEqual([]);
     }
   });
 
   it("accepts every other save", () => {
     expect(accepted().length).toBeGreaterThan(0);
-    for (const save of accepted()) expect.soft(save.result.body, label(save)).toMatchObject({ success: true });
+    for (const save of accepted()) {
+      expect.soft(save.result.body, label(save)).toMatchObject({ success: true });
+      expect.soft(save.records.map((record) => record.connectionId), label(save)).toContain(connectionId);
+    }
   });
 
   it("calls no handler for a listed save", () => {
@@ -206,10 +226,13 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("p
 
   it("writes the connection into the key's row on a shared save", () => {
     const shared = handled().filter((save) => save.scope === "app");
-    expect(shared.length).toBeGreaterThan(0);
+    expect(shared.map((save) => save.key).sort()).toEqual(Object.keys(SHARED_BINDING).sort());
     for (const save of shared) {
-      const entries = Object.values((save.row ?? {}) as Record<string, unknown>).filter(Array.isArray).flat() as Record<string, unknown>[];
-      expect.soft(entries.map((entry) => entry.connectionId ?? entry.id), label(save)).toContain(connectionId);
+      const target = SHARED_BINDING[save.key];
+      if (!target) continue;
+      expect.soft((save.row as Record<string, unknown> | undefined)?.[target.list], label(save)).toEqual(
+        expect.arrayContaining([expect.objectContaining(target.binding(save.providerConfigKey))]),
+      );
     }
   });
 });
