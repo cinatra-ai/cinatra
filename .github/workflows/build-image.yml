@@ -790,7 +790,7 @@ jobs:
       - name: Lifecycle DB tests (demotion migration + fresh-prod seeding)
         env:
           CINATRA_DB_INTEGRATION_TESTS: '1'
-        run: pnpm exec vitest run src/lib/__tests__/integration/demote-optional-extension-anchors.test.ts
+        run: pnpm exec vitest run src/lib/__tests__/integration/demote-optional-extension-anchors.integration.test.ts
 
       # cinatra#2091 (epic #2086 S4). The injection contract's drop ledger lives
       # entirely in two upserts' ON CONFLICT clauses (a delivery supersedes a

@@ -200,7 +200,7 @@ describe("canonical lifecycle status reachability guard", () => {
         // point is to reproduce the legacy DB state the canonical primitive
         // would refuse to recreate under CURRENT semantics, then prove the
         // demotion migration preserves it. Confined to its own per-test schema.
-        "src/lib/__tests__/integration/demote-optional-extension-anchors.test.ts",
+        "src/lib/__tests__/integration/demote-optional-extension-anchors.integration.test.ts",
         // Source-kind migration test (cinatra#5070): its FIXTURE seeds rows of
         // the retired `github` source kind with raw INSERTs on purpose — the
         // canonical primitive refuses that kind now — and then runs the real
