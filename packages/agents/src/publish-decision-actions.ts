@@ -291,7 +291,6 @@ export async function holdRunAtPublishGate(args: {
   run: AgentRunRecord;
   fromStatus: AgentRunStatus;
   task: GateTask;
-  quietWait?: boolean;
   claim: { node: string; attestation: string } | null;
   authority: OrgWriteAuthority;
   /** cinatra#5983: the gate was reached in a sender's reply: the decision row and every move of the run here land only
@@ -413,7 +412,7 @@ export async function holdRunAtPublishGate(args: {
   try {
     // The pause records its own gate task in the compare-and-set that enters it (and raises its generation), so the
     // run row names this gate's task for exactly this pause (cinatra#4758).
-    moved = await moveRun(run.id, fromStatus, "pending_approval", { ...attempt, pauseTaskId: task.id, ...(args.quietWait ? { quietWait: true } : {}) }, authority);
+    moved = await moveRun(run.id, fromStatus, "pending_approval", { ...attempt, pauseTaskId: task.id }, authority);
   } catch (err) {
     // The dispatch records this attempt failed. A row left parked would read as the open stop of the run's next attempt
     // (a retry), so it is closed run_ended here, as a lost move closes it. A fault on that close does not hide the move's

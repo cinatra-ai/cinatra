@@ -47,7 +47,6 @@ import {
   readAgentRunById,
   readRunCoOwners,
   readAllHitlPromptsForRun,
-  isChoiceRetryRecord,
 } from "@cinatra-ai/agents";
 import type { AuditSkillPreview } from "@cinatra-ai/agents/auditor-snapshot-store";
 import {
@@ -347,8 +346,8 @@ export async function POST(request: Request): Promise<Response> {
   // Derive `edited` — whether the user applied changes to the artifact the
   // parent agent offered for review. The run's captured HITL amendment prompts
   // (scoped to the parent agent) are the host-side record of user-applied
-  // changes / guidance. A Try again only reads the list again.
-  // The auditor OAS `edited_gate` BranchingNode surfaces the review
+  // changes / guidance; a non-empty set means the user acted on the offered
+  // artifact. The auditor OAS `edited_gate` BranchingNode surfaces the review
   // HITL ONLY when this is "edited" (owner ruling 2026-07-19: no user changes →
   // no audit HITL).
   let editedSignal: "edited" | "clean" = "clean";
@@ -357,7 +356,7 @@ export async function POST(request: Request): Promise<Response> {
       parsed.agent_run_id,
       parsed.parentPackageName,
     );
-    if (amendmentPrompts.some((row) => !isChoiceRetryRecord(row.submittedValues))) editedSignal = "edited";
+    if (amendmentPrompts.length > 0) editedSignal = "edited";
   } catch (err) {
     console.warn("[auditor.run-skills] amendment-prompt read failed", err);
   }

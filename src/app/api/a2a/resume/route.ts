@@ -5,7 +5,6 @@ import { z } from "zod";
 import { verifyA2AAccessToken } from "@/lib/a2a-auth";
 import { corsHeaders } from "@/lib/a2a-cors";
 import { approveReviewTaskInternal } from "@cinatra-ai/agents";
-import { hasChoiceAutoRead } from "@cinatra-ai/agents/hitl-gate-submit";
 import { AuthzError } from "@/lib/authz/errors";
 import {
   primitiveActorFromVerifiedA2A,
@@ -44,6 +43,7 @@ export const runtime = "nodejs";
 
 const ResumeBodySchema = z.object({
   reviewTaskId: z.string().min(1),
+  readListAgain: z.literal(true).optional(),
   values: z.unknown().optional(),
 });
 
@@ -78,7 +78,7 @@ export async function POST(req: Request): Promise<Response> {
     });
   }
 
-  const { reviewTaskId, values } = parsed.data;
+  const { reviewTaskId, values, readListAgain } = parsed.data;
   const actorId = authed.subject;
   // The A2A Bearer authenticates only the caller CLASS — it does NOT prove this
   // principal may approve THIS reviewTaskId's
@@ -113,19 +113,20 @@ export async function POST(req: Request): Promise<Response> {
     await approveReviewTaskInternal(
       reviewTaskId,
       actorId,
-      values,
+      readListAgain ? undefined : values,
       undefined,
       undefined,
       actorContext,
       roleHints,
+      ...(readListAgain ? [{ readListAgain }] as const : []),
     );
     return new Response(JSON.stringify({ ok: true }), {
       status: 200,
       headers: { "Content-Type": "application/json", ...cors },
     });
   } catch (err) {
-    if (hasChoiceAutoRead(values)) {
-      return Response.json({ ok: false, automaticReadRefused: true }, { headers: cors });
+    if (readListAgain) {
+      return Response.json({ ok: false }, { headers: cors });
     }
     // Run-access denial -> map AuthzError to the route's contract without
     // leaking run existence: a hidden run stays 404 "not found"-shaped; a

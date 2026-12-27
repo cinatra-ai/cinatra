@@ -18,7 +18,6 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const h = vi.hoisted(() => ({
   isBridge: false,
-  prompts: vi.fn(async (): Promise<Array<{ submittedValues: Record<string, unknown> }>> => []),
   llmCalls: [] as Array<Record<string, unknown>>,
 }));
 
@@ -33,11 +32,10 @@ vi.mock("@/lib/wayflow-bridge-auth", () => ({
 vi.mock("@/lib/authz/bridge-run-binding", () => ({
   bindBridgeRunId: vi.fn(async () => ({ ok: true })),
 }));
-vi.mock("@cinatra-ai/agents", async () => ({
-  isChoiceRetryRecord: (await import("../../../../../../packages/agents/src/orchestrator-gate-predicate")).isChoiceRetryRecord,
+vi.mock("@cinatra-ai/agents", () => ({
   readAgentRunById: vi.fn(async (id: string) => ({ id, runBy: "user-1", orgId: "org-1" })),
   readRunCoOwners: vi.fn(async () => []),
-  readAllHitlPromptsForRun: h.prompts,
+  readAllHitlPromptsForRun: vi.fn(async () => []),
 }));
 vi.mock("@cinatra-ai/agents/auditor-apply", async () => {
   const { z } = await import("zod");
@@ -97,18 +95,6 @@ function runPhaseRequest(): Request {
 beforeEach(() => {
   h.llmCalls.length = 0;
   h.isBridge = false;
-});
-
-it("keeps the run clean when the only recorded answer is an automatic list read", async () => {
-  const retry = { submittedValues: { choiceRetryRecord: "read again" } };
-  h.prompts.mockResolvedValueOnce([retry]);
-  const res = await POST(runPhaseRequest());
-  expect(res.status).toBe(200);
-  expect(h.prompts).toHaveBeenCalledWith("run-1", "@cinatra-ai/parent-agent");
-  expect(await res.json()).toMatchObject({ edited: "clean" });
-
-  h.prompts.mockResolvedValueOnce([retry, { submittedValues: { note: "Change the title" } }]);
-  expect(await (await POST(runPhaseRequest())).json()).toMatchObject({ edited: "edited" });
 });
 
 describe("the auditor's run-bound model call gets a fixed skill-only tool ceiling", () => {

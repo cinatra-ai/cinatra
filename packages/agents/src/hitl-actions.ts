@@ -8,8 +8,17 @@
 // the user's input. Mid-run HITL renderers continue to call with no value
 // argument; the approve path short-circuits when values is undefined.
 
-import { approveReviewTask as _approveReviewTask, rejectReviewTask as _rejectReviewTask } from "./actions";
-import { hasChoiceAutoRead, classifyGateRejection, GateAnswerMissingError, type GateApproveOutcome, type GateSubmitOutcome } from "./hitl-gate-submit";
+import { readListAgain as _readListAgain, approveReviewTask as _approveReviewTask, rejectReviewTask as _rejectReviewTask } from "./actions";
+import { classifyGateRejection, GateAnswerMissingError, type GateApproveOutcome, type GateSubmitOutcome } from "./hitl-gate-submit";
+
+export async function readListAgain(taskId: string) {
+  try {
+    await _readListAgain(taskId);
+    return { ok: true as const };
+  } catch {
+    return { ok: false as const };
+  }
+}
 
 /**
  * Optional 3rd arg `fieldName` is forwarded when a real UUID task needs to
@@ -42,7 +51,6 @@ export async function approveReviewTask(
     await _approveReviewTask(taskId, values, fieldName, schemaSnapshot);
     return { ok: true };
   } catch (err) {
-    if (hasChoiceAutoRead(values)) return { ok: false, automaticReadRefused: true };
     if (err instanceof GateAnswerMissingError) return { ok: false, answerMissing: true };
     const blocked = classifyGateRejection(err);
     if (blocked) return { ok: false, blocked };

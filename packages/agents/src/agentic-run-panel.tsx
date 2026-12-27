@@ -86,7 +86,7 @@ import { LIFECYCLE_VIEW_SCHEMA_VERSION, ReviewGateCard } from "./review-gate-car
 // (cinatra#3007) from that same module.
 import { ReviewGateBlocked, ReviewGatePlaceholder, shortRunReference } from "./review-gate-states";
 import { toast } from "@/lib/cinatra-toast";
-import { approveReviewTask } from "./hitl-actions";
+import { approveReviewTask, readListAgain } from "./hitl-actions";
 // Shared gate-submit payload builders (cinatra#853) — the WayFlow
 // user_envelope attachment wrap, the setup/grouped/mid-run resume-payload
 // discrimination, and the #817 context-selector envelope synthesis all
@@ -1332,7 +1332,11 @@ export function AgenticRunPanel({
     }) => {
       // Reported unsendable: nothing is sent and nothing is changed.
       if (args.holdKey !== undefined && gateValidity.isHeld(args.holdKey)) return;
-      if (args.trackApproving && !args.automatic) setIsApproving(true);
+      if (args.automatic) {
+        const outcome = await readListAgain(args.reviewTaskId).catch(() => null);
+        if (!outcome?.ok || latestHitlContextRef.current?.reviewTaskId !== args.reviewTaskId) return;
+      }
+      if (args.trackApproving) setIsApproving(true);
       // This submit's own token: a failure below releases only what it added,
       // never the pair or the claim of another submit (cinatra#3080).
       let ownToken: number | null = null;
@@ -1346,7 +1350,7 @@ export function AgenticRunPanel({
           current === args.reviewTaskId && !stillClaimed ? null : current,
         );
       };
-      const suppress = () => {
+      if (args.suppressGate) {
         ownToken = armAnsweredGate(answeredGateLedgerRef.current, {
           xRenderer: args.xRenderer,
           reviewTaskId: args.reviewTaskId,
@@ -1360,13 +1364,13 @@ export function AgenticRunPanel({
             fieldName: latestHitlContextRef.current?.fieldName,
           }),
         );
-      };
-      if (args.suppressGate && !args.automatic) suppress();
+      }
+      if (args.automatic) return;
       // The person's answer is put into the text the run resumes with
       // (cinatra#5649), for every road into this submit; an answer put into
       // words here takes the pending attachments with it.
       const asking = latestHitlContextRef.current;
-      const sent = args.automatic ? args.payload : carryGateAnswer({
+      const sent = carryGateAnswer({
         reviewTaskId: args.reviewTaskId,
         xRenderer: args.xRenderer,
         schema: asking?.reviewTaskId === args.reviewTaskId ? asking.inputSchema : undefined,
@@ -1377,10 +1381,6 @@ export function AgenticRunPanel({
         const outcome = readApproveOutcome(
           await approveReviewTask(args.reviewTaskId, sent, args.payloadFieldName),
         );
-        if (args.automatic) {
-          if (outcome.ok && latestHitlContextRef.current?.reviewTaskId === args.reviewTaskId) suppress();
-          return;
-        }
         if (!outcome.ok) {
           // cinatra#3219 — the gate moved on under this submit. It is a
           // RETURNED outcome, so it is handled here and never becomes a throw:
@@ -1395,7 +1395,6 @@ export function AgenticRunPanel({
         }
         if (args.clearAttachmentsOnSuccess || sent !== args.payload) pendingAttachmentsRef.current = [];
       } catch (err) {
-        if (args.automatic) return;
         const msg = err instanceof Error ? err.message : "unknown";
         if (!isAlreadyResolvedError(msg)) {
           releaseOwnSuppression();
@@ -1403,7 +1402,7 @@ export function AgenticRunPanel({
           toast.error(gateSubmitFailureText(err));
         }
       } finally {
-        if (args.trackApproving && !args.automatic) setIsApproving(false);
+        if (args.trackApproving) setIsApproving(false);
       }
     },
     [gateValidity],
@@ -1603,7 +1602,7 @@ export function AgenticRunPanel({
         xRenderer: ctx.xRenderer,
         payload: send.payload,
         automatic: send.automatic,
-        trackApproving: true,
+        trackApproving: !send.automatic,
         suppressGate: true,
         clearAttachmentsOnSuccess: send.clearAttachmentsOnSuccess,
         errorMode: "toast",

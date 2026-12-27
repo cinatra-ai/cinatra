@@ -138,12 +138,12 @@ import {
 } from "./agent-hitl-screen";
 import { getAgentHitlScreenStateAction } from "./agent-hitl-screen-actions";
 import { continueAwaitsAPick, fieldRendererRegistry, type FieldRendererContext } from "./field-renderer-registry";
-import { CHOICE_AUTO_READ_KEY, choiceRetryPayload } from "./orchestrator-gate-predicate";
+import { choiceRetryPayload } from "./orchestrator-gate-predicate";
 import { hasMidRunHitlBinding, hasMidRunOutputBinding } from "./orchestrator-mid-run-hitl";
 import { useRuntimeFieldRendererBindings } from "./use-runtime-field-renderer-bindings";
 import { GateBoxContext, GateContinueHoldContext, GateHeldReportContext, readGateBox, RendererFloorReportContext, useGateBoxSlot, useGateRendererFloor } from "./schema-field-renderer";
 import { DispatchRenderer, type PresentationHint } from "./result-renderers";
-import { approveReviewTask } from "./hitl-actions";
+import { approveReviewTask, readListAgain } from "./hitl-actions";
 import { toast } from "@/lib/cinatra-toast";
 import { getFieldRendererContextForAgentBuilderAction } from "./server-actions";
 import {
@@ -411,8 +411,9 @@ async function readHitlScreenThroughBroker(
 async function submitHitlScreenThroughBroker(input: {
   runId: string;
   reviewTaskId: string;
-  values: unknown;
-  fieldName: string | undefined;
+  readListAgain?: true;
+  values?: unknown;
+  fieldName?: string;
   auth: LifecycleCardAuth;
 }): Promise<boolean> {
   try {
@@ -422,7 +423,8 @@ async function submitHitlScreenThroughBroker(input: {
       body: JSON.stringify({
         runId: input.runId,
         reviewTaskId: input.reviewTaskId,
-        ...(input.values !== undefined ? { values: input.values } : {}),
+        readListAgain: input.readListAgain,
+        values: input.values,
         ...(input.fieldName !== undefined ? { fieldName: input.fieldName } : {}),
       }),
       credentials: input.auth.credentials,
@@ -1346,6 +1348,18 @@ export function AgentHitlScreenCard({
       // from it would be asking the server to guess who is calling. This is the
       // same silence the Continue's `blocked` state draws.
       if (!auth && !cookieSession) return;
+      if (automatic) {
+        const { reviewTaskId, xRenderer, fieldName } = gate;
+        const accepted = auth
+          ? await submitHitlScreenThroughBroker({ runId, reviewTaskId, readListAgain: true, auth })
+          : await readListAgain(reviewTaskId).then(result => result.ok, () => false);
+        if (!accepted || !isGateOnScreen(gateKey)) return;
+        const attempt = answeredRegister?.announceAnswered(runId, { reviewTaskId, xRenderer, fieldName });
+        answeredRegister?.acceptAnswered(attempt ?? null);
+        clearBufferOf(gateKey);
+        setReloadToken(n => n + 1);
+        return;
+      }
       // The person's answer is put into the text the run resumes with
       // (cinatra#5649), for every road into this submit and on both doors.
       const payload = carryGateAnswer({
@@ -1354,7 +1368,7 @@ export function AgentHitlScreenCard({
         schema: gate.inputSchema,
         payload: handedOver,
       });
-      if (!automatic) setSubmitting(true);
+      setSubmitting(true);
       // THE RUN PANEL BESIDE THIS CARD IS TOLD AT THE PRESS (cinatra#4375,
       // cinatra#4011). Inside a conversation this card owns the question
       // and its Continue, so the panel learns of the answer only here. It is
@@ -1365,13 +1379,12 @@ export function AgentHitlScreenCard({
       // press is ONE ATTEMPT: below, it settles only itself, so a second press
       // of the same question (a double press, a card that moved and was pressed
       // again) can never erase the other's answer.
-      const announce = () =>
+      const attempt =
         answeredRegister?.announceAnswered(runId, {
           reviewTaskId: gate.reviewTaskId,
           xRenderer: gate.xRenderer,
           fieldName: gate.fieldName,
         }) ?? null;
-      const attempt = automatic ? null : announce();
       let landed: boolean;
       // ACCEPTED, as opposed to LANDED (cinatra#4375): only this submit's own
       // accepted answer. On the cookie door "already resolved" and "no longer
@@ -1406,7 +1419,7 @@ export function AgentHitlScreenCard({
           landed = outcome.ok || outcome.blocked === "no-longer-pending";
           accepted = outcome.ok === true;
         } catch (error) {
-          if (!automatic && error instanceof GateAnswerMissingError) toast.error(error.message);
+          if (error instanceof GateAnswerMissingError) toast.error(error.message);
           // "already resolved" is the expected race (a double press, the same
           // gate answered on another surface). Every other failure leaves the
           // screen exactly as it was, with the answer still in hand.
@@ -1421,10 +1434,9 @@ export function AgentHitlScreenCard({
       // returns to the question. An accepted answer keeps it, and the panel
       // holds its working slot until the server resumes, exactly as after its
       // own Continue.
-      if (automatic && (!accepted || !isGateOnScreen(gateKey))) return;
-      if (accepted) answeredRegister?.acceptAnswered(automatic ? announce() : attempt);
+      if (accepted) answeredRegister?.acceptAnswered(attempt);
       else answeredRegister?.withdrawAnswered(attempt);
-      if (!automatic) setSubmitting(false);
+      setSubmitting(false);
       // WHAT WAS TYPED SURVIVES A REFUSAL and is cleared by a landing. A
       // refusal leaves the screen exactly as it was, with the answer in hand.
       if (landed) clearBufferOf(gateKey);
@@ -1754,7 +1766,8 @@ export function selectGateSurface(args: {
 }
 
 /** What a surface's pressed action sends: the step's payload, and whether a success consumes pending attachments. */
-export type GateSurfaceSend = { automatic?: boolean; payload: Record<string, unknown>; clearAttachmentsOnSuccess: boolean };
+type GateSurfaceAnswer = { automatic?: false; payload: Record<string, unknown>; clearAttachmentsOnSuccess: boolean };
+export type GateSurfaceSend = GateSurfaceAnswer | { automatic: true; payload?: never; clearAttachmentsOnSuccess: false };
 
 /**
  * The answer of a pressed action on the step's surface. A choice answers with
@@ -1776,7 +1789,7 @@ export function gateSurfaceAnswer(args: {
   gate: GateSurfaceGate;
   action: A2UiSurfaceAction;
   pendingAttachments: ReadonlyArray<LlmAttachmentRef>;
-}): GateSurfaceSend | "refused" | null {
+}): GateSurfaceAnswer | "refused" | null {
   const { action, gate } = args;
   let answer: Record<string, unknown> | null;
   if (args.surface === "form") {
@@ -1862,11 +1875,7 @@ export function GateSurfaceMount({
     if (retry === null || submitting || blocked || reading.current) return;
     reading.current = true;
     try {
-      await onSend({
-        automatic: true,
-        payload: { ...choiceRetryPayload(retry), [CHOICE_AUTO_READ_KEY]: true },
-        clearAttachmentsOnSuccess: false,
-      });
+      await onSend({ automatic: true, clearAttachmentsOnSuccess: false });
     } finally {
       reading.current = false;
     }

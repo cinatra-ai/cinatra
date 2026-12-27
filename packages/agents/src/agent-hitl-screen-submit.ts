@@ -56,7 +56,7 @@ import "server-only";
 // ---------------------------------------------------------------------------
 
 import { approveReviewTaskInternal } from "./review-task-actions";
-import { hasChoiceAutoRead, isAlreadyResolvedError, type AutomaticReadRefusal } from "./hitl-gate-submit";
+import { isAlreadyResolvedError } from "./hitl-gate-submit";
 import { readAgentRunById, type AgentRunRecord } from "./store";
 import {
   agentHitlScreenStateForRun,
@@ -72,7 +72,6 @@ export const AGENT_HITL_SUBMIT_REFUSAL =
   "This question could not be answered from here.";
 
 export type AgentHitlScreenSubmitOutcome =
-  | AutomaticReadRefusal
   | { ok: true }
   | { ok: false; error: string };
 
@@ -147,6 +146,7 @@ export async function submitAgentHitlScreenForActor(input: {
   reviewTaskId: string;
   /** The reviewer's answer, in the shape the run panel submits. */
   values?: unknown;
+  readListAgain?: true;
   /** Set on a single-field setup gate, exactly as the panel sets it. */
   fieldName?: string;
   /** The principal the write is grounded on (audit + org-authority mint). */
@@ -161,25 +161,24 @@ export async function submitAgentHitlScreenForActor(input: {
   bindRun?: (run: AgentRunRecord) => boolean;
 }): Promise<AgentHitlScreenSubmitOutcome> {
   const { runId, reviewTaskId, actorId, who } = input;
-  const refused: AgentHitlScreenSubmitOutcome = hasChoiceAutoRead(input.values) ? { ok: false, automaticReadRefused: true } : REFUSED;
-  if (!runId || !reviewTaskId || !actorId) return refused;
+  if (!runId || !reviewTaskId || !actorId) return REFUSED;
 
   // THE ACCESS DOOR FIRST. Same door the read uses, same actor.
   const run = await readAgentRunById(runId, who.actor, who.roleHints).catch(() => null);
-  if (!run) return refused;
+  if (!run) return REFUSED;
 
   // THE ENTRY'S OWN BINDING, on the row we just read, before anything else.
-  if (input.bindRun && !input.bindRun(run)) return refused;
+  if (input.bindRun && !input.bindRun(run)) return REFUSED;
 
   // THE GATE MUST BE THIS RUN'S GATE — the review task AND the field.
   const gate = await resolveAgentHitlSubmitGate(run, reviewTaskId, input.fieldName);
-  if (!gate) return refused;
+  if (!gate) return REFUSED;
 
   try {
     await approveReviewTaskInternal(
       gate.reviewTaskId,
       actorId,
-      input.values,
+      input.readListAgain ? undefined : input.values,
       // The DERIVED field, not the caller's echo of it.
       gate.fieldName,
       null,
@@ -188,9 +187,10 @@ export async function submitAgentHitlScreenForActor(input: {
       // the cookie-bound action. Omitting it would make that gate a NO-OP.
       who.actor,
       who.roleHints,
+      input.readListAgain ? { readListAgain: true } : undefined,
     );
   } catch (error) {
-    if ("automaticReadRefused" in refused) return refused;
+    if (input.readListAgain) return REFUSED;
     const message = error instanceof Error ? error.message : String(error);
     // The gate was answered while this reader was typing — on the run page, in
     // the composer, in another tab. The question IS answered, so the screen

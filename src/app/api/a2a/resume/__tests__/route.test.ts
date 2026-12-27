@@ -145,10 +145,20 @@ describe("POST /api/a2a/resume", () => {
     expect(res.status).toBe(400);
   });
 
+  it("ignores values for an automatic read and returns a quiet refusal", async () => {
+    authOk();
+    vi.mocked(approveReviewTaskInternal).mockRejectedValueOnce(new Error("not pending"));
+    const res = await POST(makeReq({ reviewTaskId: "wayflow-task", readListAgain: true, values: { userResponse: "other" } }));
+    expect(await res.json()).toEqual({ ok: false });
+    const args = vi.mocked(approveReviewTaskInternal).mock.calls[0]!;
+    expect(args[2]).toBeUndefined();
+    expect(args[7]).toEqual({ readListAgain: true });
+  });
+
   it("returns 200 { ok: true } on successful approval (threads verified actorContext)", async () => {
     authOk("user-abc");
     (approveReviewTaskInternal as ReturnType<typeof vi.fn>).mockResolvedValue(undefined);
-    const req = makeReq({ reviewTaskId: "rt1", values: { decision: "approve" } });
+    const req = makeReq({ reviewTaskId: "rt1", values: { decision: "approve", readListAgain: true, choiceAutoRead: true } });
     const res = await POST(req);
     expect(res.status).toBe(200);
     const json = await res.json();
@@ -160,7 +170,7 @@ describe("POST /api/a2a/resume", () => {
     expect(approveReviewTaskInternal).toHaveBeenCalledWith(
       "rt1",
       "user-abc",
-      { decision: "approve" },
+      { decision: "approve", readListAgain: true, choiceAutoRead: true },
       undefined,
       undefined,
       expect.objectContaining({

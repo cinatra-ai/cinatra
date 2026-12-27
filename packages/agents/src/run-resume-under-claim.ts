@@ -56,7 +56,7 @@ async function pausedChoiceSteps(run: ChoiceRun, templateSteps?: unknown) {
   return (await readAgentTemplateById(run.templateId))?.approvalPolicy?.steps;
 }
 
-export async function verifiedPauseNode(run: ChoiceRun, taskId: string) {
+async function verifiedPauseNode(run: ChoiceRun, taskId: string) {
   const claim = await import("@cinatra-ai/a2a").then((a2a) => a2a.resolveWayflowGateNodeClaim(run.id, taskId)).catch(() => null);
   return verifyGateNodeClaim({ key: process.env.CINATRA_CONTEXT_ATTEST_KEY, contextId: run.a2aContextId, taskId, claim });
 }
@@ -64,17 +64,17 @@ export async function verifiedPauseNode(run: ChoiceRun, taskId: string) {
 const CHOICE_AUTO_READ_MIN_AGE_MS = 30_000;
 
 /** Only an attested, empty list can ask the flow for another read. */
-export async function automaticChoiceNode(run: ChoiceRun, taskId: string, templateSteps: unknown, text: string) {
+export async function emptyListRetryValue(run: ChoiceRun, taskId: string, templateSteps: unknown) {
   const node = await verifiedPauseNode(run, taskId);
   if (node === null) return null;
   const choice = readPausedStepChoice(await pausedChoiceSteps(run, templateSteps), { node });
-  if (!choice || choice.declaration.retryValue !== text) return null;
+  if (!choice?.declaration.retryValue) return null;
   const gate = await readDurableHitlGateForContinue(run.id, `wayflow-${taskId}`);
   if (!gate?.values || !Object.hasOwn(gate.values, choice.declaration.rowsFrom)) return null;
   const age = Date.now() - Date.parse(gate.materializedAt);
   if (!Number.isFinite(age) || age < CHOICE_AUTO_READ_MIN_AGE_MS) return null;
   const rows = gate.values[choice.declaration.rowsFrom];
-  return rows === null || (Array.isArray(rows) && rows.length === 0) ? node : null;
+  return rows === null || (Array.isArray(rows) && rows.length === 0) ? choice.declaration.retryValue : null;
 }
 
 /**

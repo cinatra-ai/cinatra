@@ -114,7 +114,7 @@ import {
   LIFECYCLE_VIEW_SCHEMA_VERSION,
 } from "./review-gate-card";
 import { ensureOrCheckRunNameAction } from "./run-name-actions";
-import { approveReviewTask } from "./hitl-actions";
+import { approveReviewTask, readListAgain } from "./hitl-actions";
 // cinatra#6267: the one mount of a paused step's A2UI choice surface.
 import { GateSurfaceMount, selectGateSurface, type GateSurfaceSend } from "./agent-hitl-screen-card";
 import { GateBoxContext, GateContinueHoldContext, readGateBox, RendererFloorReportContext, SchemaOnlyFloorRenderer, useGateBoxSlot, useGateRendererFloor } from "./schema-field-renderer";
@@ -722,10 +722,10 @@ function HitlApprovalCard({
   templateName: string;
   onApproved?: () => void;
   onApproveRejected?: () => void;
+  onAutomaticRead?: () => void;
   /** Called after the approval API call succeeds. Receives the submitted payload,
    *  the schema, and the xRenderer so the stepper can immediately populate the
    *  replay map without waiting for a DB refetch. */
-  onAutomaticRead?: () => void;
   onApprovalSubmitted?: (values: Record<string, unknown>, schema: Record<string, unknown> | undefined, xRenderer: string) => void;
   /** cinatra#3532 (fix leg 3) — a staged setup answer this gate ACCEPTED, named
    *  by the gate's own identity. The panel holds it while it re-reads the run,
@@ -1207,7 +1207,7 @@ function HitlApprovalCard({
   const gateSurface = selectGateSurface({ runId, gate: interruptContext, surfaces });
   const sendGateSurfaceAnswer = async (send: GateSurfaceSend) => {
     if (send.automatic) {
-      const outcome = await approveReviewTask(interruptContext.reviewTaskId, send.payload).catch(() => null);
+      const outcome = await readListAgain(interruptContext.reviewTaskId).catch(() => null);
       if (outcome?.ok) onAutomaticRead?.();
       return;
     }

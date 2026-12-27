@@ -22,7 +22,6 @@ import { a2uiGateSurfaceId, readA2UiFrame } from "@cinatra-ai/agent-ui-protocol"
 import { SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "../agent-builder-ids";
 import { ensureDefaultFieldRenderersRegistered } from "../register-default-renderers";
 import { fieldRendererRegistry } from "../field-renderer-registry";
-import type { GateApproveOutcome } from "../hitl-gate-submit";
 
 vi.mock("lucide-react", () => {
   const StubIcon: React.FC = () => null;
@@ -74,7 +73,8 @@ vi.mock("../run-name-actions", () => ({
 }));
 
 const hitlActions = vi.hoisted(() => ({
-  approveReviewTask: vi.fn(async (..._args: unknown[]): Promise<GateApproveOutcome> => ({ ok: true })),
+  approveReviewTask: vi.fn(async (..._args: unknown[]) => ({ ok: true as const })),
+  readListAgain: vi.fn(async () => ({ ok: false })),
 }));
 vi.mock("../hitl-actions", () => hitlActions);
 
@@ -212,11 +212,8 @@ describe("OrchestratorStepperPanel - a paused step's choice surface (cinatra#626
 
   it("reads an empty list on opening and keeps the same empty message when refused", async () => {
     stream.surfaces = publishedChoiceSurface(true);
-    hitlActions.approveReviewTask.mockResolvedValueOnce({ ok: false, automaticReadRefused: true });
     await mount();
-    await waitFor(() => expect(hitlActions.approveReviewTask).toHaveBeenCalledExactlyOnceWith(
-      reviewTaskId, expect.objectContaining({ choiceAutoRead: true, userResponse: "read again" }),
-    ));
+    await waitFor(() => expect(hitlActions.readListAgain).toHaveBeenCalledExactlyOnceWith(reviewTaskId));
     expect(surfaceRegion()?.textContent).toBe("Which quills?Nothing to pick yet.Continue");
     expect(continues()).toHaveLength(1);
   });

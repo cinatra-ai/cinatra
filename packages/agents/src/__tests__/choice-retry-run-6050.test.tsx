@@ -82,10 +82,11 @@ vi.mock("../store", () => {
     }),
     updateAgentRunA2AContextId: vi.fn(async () => undefined),
     writeDurableHitlGateArtifact: vi.fn(async (gate: { reviewTaskId: string; values?: Record<string, unknown> }) => void (world.gates[gate.reviewTaskId] = gate)),
-    transitionRunStatus: vi.fn(async (_run: string, from: string, to: string) => {
+    transitionRunStatus: vi.fn(async (runId: string, from: AgentRunStatus, to: AgentRunStatus) => {
       if (world.run.status !== from) throw new RunTransitionError("stale_from_status", `the run is ${world.run.status}`);
       world.run.status = to;
       world.claimed = false;
+      await dispatchRunWaitTransition({ runId, from, to, humanWaitGate: false });
     }),
   };
 });
@@ -112,7 +113,7 @@ vi.mock("../db", () => ({
 vi.mock("../agent-run-hitl-prompts", () => ({
   readDurableHitlGateForContinue: async (_run: string, reviewTaskId: string) => world.gates[reviewTaskId] ?? null,
   captureHitlPromptForContinue: vi.fn(async () => "prompt-1"),
-  recordSuccessfulContinue: async () => {},
+  recordSuccessfulContinue: vi.fn(async () => {}),
   writeDurableHitlGateArtifact: async () => undefined,
   continueBindingDigest: () => "",
   continueGateDigest: () => "",
@@ -148,6 +149,10 @@ vi.mock("../actions", () => ({
     const { approveReviewTaskInternal } = await import("../review-task-actions");
     await approveReviewTaskInternal(args[0], "user-1", args[1], args[2], args[3]);
   },
+  readListAgain: async (id: string) => {
+    const { approveReviewTaskInternal } = await import("../review-task-actions");
+    await approveReviewTaskInternal(id, "user-1", undefined, undefined, undefined, undefined, undefined, { readListAgain: true });
+  },
   rejectReviewTask: vi.fn(async () => undefined),
 }));
 
@@ -164,8 +169,9 @@ vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn(), replace: 
 
 import { AgenticRunPanel } from "../agentic-run-panel";
 import { handleWayflowTaskState } from "../execution";
-import { approveReviewTask } from "../hitl-actions";
-import { captureHitlPromptForContinue } from "../agent-run-hitl-prompts";
+import { buildSchemaFieldGatePayload } from "../hitl-gate-submit";
+import { approveReviewTask, readListAgain } from "../hitl-actions";
+import { captureHitlPromptForContinue, recordSuccessfulContinue } from "../agent-run-hitl-prompts";
 import { __resetRegistryCacheForTests, compileOasAgentJson } from "../oas-compiler";
 import { SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "../agent-builder-ids";
 import { AgentHitlScreenCard } from "../agent-hitl-screen-card";
@@ -173,6 +179,7 @@ import { LifecycleCardSurfaceProvider } from "../lifecycle-card-runtime";
 import { dispatchRunWaitTransition, setRunWaitNotifier } from "../run-wait-notifier";
 import { choiceRetryPayload, CHOICE_RETRY_RECORD_KEY, isChoiceRetryRecord } from "../orchestrator-gate-predicate";
 import { ensureDefaultFieldRenderersRegistered } from "../register-default-renderers";
+import type { AgentRunStatus } from "../run-status";
 import type { AgentRunRecord } from "../store";
 
 configure({ asyncUtilTimeout: 10_000 });
@@ -229,7 +236,7 @@ async function compile(doc: FlowDoc) {
 }
 
 /** Start a run of the fixture's flow, up to its first pause, and draw its panel. */
-async function startRun(name: string, opts: { declared?: boolean; pauses?: Case["pauses"] } = {}) {
+async function startRun(name: string, opts: { declared?: boolean; pauses?: Case["pauses"]; mount?: boolean } = {}) {
   const doc = structuredClone(fixture.flow);
   const choice = doc.$referenced_components.pick_quill!.metadata!.cinatra!.choice!;
   if (opts.declared === false) delete choice.retryValue;
@@ -248,6 +255,7 @@ async function startRun(name: string, opts: { declared?: boolean; pauses?: Case[
     authority: { orgId: "org-1", can: () => true }, runId: RUN,
     run: { ...world.run } as unknown as AgentRunRecord, fromStatus: "running", task: served.read() as never,
   });
+  if (opts.mount === false) return served;
   render(<AgenticRunPanel runId={RUN} initialStatus="pending_approval" initialError={null} initialMessages={[]} agUiEnabled templateId="tmpl-1" />);
   await waitFor(() => expect(region()?.querySelector('[role="alert"], [role="radio"]') ?? null, "the panel draws the first pause").not.toBeNull());
   return served;
@@ -444,7 +452,6 @@ describe("cinatra#7457: reading an empty list again", () => {
   const empty = caseOf("empty").pauses[1]!;
   const rows = caseOf("rows").pauses[1]!;
   const failed = caseOf("rows").pauses[0]!;
-  const automatic = () => ({ ...choiceRetryPayload(RETRY), choiceAutoRead: true });
   const task = "wayflow-task-1";
   const age = (id = task) => Object.assign(world.gates[id]!, { materializedAt: new Date(Date.now() - 30_000).toISOString() });
 
@@ -470,16 +477,7 @@ describe("cinatra#7457: reading an empty list again", () => {
   });
 
   async function pause(pauses: Case["pauses"], declared = true) {
-    const doc = structuredClone(fixture.flow);
-    if (!declared) delete doc.$referenced_components.pick_quill!.metadata!.cinatra!.choice!.retryValue;
-    const compiled = await compile(doc);
-    if (!compiled.ok) throw new Error(compiled.error);
-    world.policy = compiled.value.approvalPolicy;
-    const flow = serveFlow(doc, pauses);
-    await handleWayflowTaskState({
-      authority: { orgId: "org-1", can: () => true }, runId: RUN,
-      run: { ...world.run } as unknown as AgentRunRecord, fromStatus: "running", task: flow.read() as never,
-    });
+    await startRun("empty", { pauses, declared, mount: false });
     Object.assign(world.gates[task]!, { materializedAt: new Date().toISOString() });
     expect(world.run.status).toBe("pending_approval");
   }
@@ -507,7 +505,7 @@ describe("cinatra#7457: reading an empty list again", () => {
     open(host === "chat");
     await waitFor(() => expect(region()?.textContent).toContain("Swan"));
     if (host === "chat") expect(region()?.closest('[data-lifecycle-card="agent_hitl_screen"]')).toBeTruthy();
-    expect(isChoiceRetryRecord(vi.mocked(captureHitlPromptForContinue).mock.calls[0]![0].submittedValues ?? null)).toBe(true);
+    expect(captureHitlPromptForContinue).not.toHaveBeenCalled();
     const branch = world.answer!;
     world.answer = (text) => {
       const next = branch(text) as { id: string };
@@ -542,7 +540,7 @@ describe("cinatra#7457: reading an empty list again", () => {
     age();
     let fail!: (reason: Error) => void;
     const pending = new Promise<void>((_, reject) => { fail = reject; });
-    const send = vi.spyOn(await import("../actions"), "approveReviewTask")
+    const send = vi.spyOn(await import("../actions"), "readListAgain")
       .mockReturnValueOnce(pending)
       .mockRejectedValueOnce(new Error("still offline"));
     const page = open();
@@ -566,10 +564,10 @@ describe("cinatra#7457: reading an empty list again", () => {
   it("two tabs sharing a pause get one read and a quiet refusal", async () => {
     await pause([empty, rows]);
     age();
-    const results = await Promise.all([approveReviewTask(task, automatic()), approveReviewTask(task, automatic())]);
+    const results = await Promise.all([readListAgain(task), readListAgain(task)]);
     expect(world.sent).toEqual([RETRY]);
-    expect(results).toContainEqual({ ok: false, automaticReadRefused: true });
-    expect(captureHitlPromptForContinue).toHaveBeenCalledTimes(1);
+    expect(results).toContainEqual({ ok: false });
+    expect(captureHitlPromptForContinue).not.toHaveBeenCalled();
   });
 
   it("a reader without approval rights leaves the empty gate open", async () => {
@@ -577,8 +575,8 @@ describe("cinatra#7457: reading an empty list again", () => {
     age();
     const access = vi.spyOn(await import("../auth-policy"), "enforceRunAccess").mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("view only"));
     const { approveReviewTaskInternal } = await import("../review-task-actions");
-    vi.spyOn(await import("../actions"), "approveReviewTask").mockImplementationOnce((id, values) =>
-      approveReviewTaskInternal(id, "viewer", values, undefined, null, { actorType: "human", source: "ui", userId: "viewer" }));
+    vi.spyOn(await import("../actions"), "readListAgain").mockImplementationOnce((id) =>
+      approveReviewTaskInternal(id, "viewer", undefined, undefined, null, { actorType: "human", source: "ui", userId: "viewer" }, undefined, { readListAgain: true }));
     open();
     await waitFor(() => expect(access.mock.calls.map((call) => call[2])).toEqual(["execute", "approveHitl"]));
     await settle();
@@ -588,20 +586,16 @@ describe("cinatra#7457: reading an empty list again", () => {
     expect(toast.error).not.toHaveBeenCalled();
   });
 
-  it("neither a filled list nor one without retry asks on mount or focus, even a direct automatic answer is refused", async () => {
-    for (const first of [rows, empty]) {
-      await pause([first, rows], first === rows);
-      age();
-      const page = open();
-      await waitFor(() => expect(region()?.textContent).toContain(first === rows ? "Swan" : "No quill yet."));
-      fireEvent.focus(window);
-      await settle();
-      expect(world.sent).toEqual([]);
-      expect(await approveReviewTask(task, automatic())).toEqual({ ok: false, automaticReadRefused: true });
-      page.unmount();
-      world.stream = [];
-      world.run.status = "running";
-    }
+  it.each([rows, empty])("refuses a filled list or a step without retry %#", async (first) => {
+    await pause([first, rows], first === rows);
+    age();
+    open();
+    await waitFor(() => expect(region()?.textContent).toContain(first === rows ? "Swan" : "No quill yet."));
+    fireEvent.focus(window);
+    await settle();
+    expect(world.sent).toEqual([]);
+    expect(await readListAgain(task)).toEqual({ ok: false });
+    expect(captureHitlPromptForContinue).not.toHaveBeenCalled();
   });
 
   it("an automatic read that returns no list draws the failed read with Try again", async () => {
@@ -615,54 +609,61 @@ describe("cinatra#7457: reading an empty list again", () => {
     expect(world.sent).toEqual([RETRY, RETRY]);
   });
 
-  it("rejects a missing node claim, a different text and a fresh record before taking the pause", async () => {
+  it.each(["setup", "fresh", "unverified"])("refuses a %s gate before claiming it", async (kind) => {
     await pause([empty, rows]);
-    const { claimPause } = await import("../run-pause-claim");
-    expect(await approveReviewTask(task, automatic())).toEqual({ ok: false, automaticReadRefused: true });
-    age();
-    expect(await approveReviewTask(task, { ...automatic(), userResponse: "other" })).toEqual({ ok: false, automaticReadRefused: true });
-    world.claims = {};
-    expect(await approveReviewTask(task, automatic())).toEqual({ ok: false, automaticReadRefused: true });
-    expect(claimPause).not.toHaveBeenCalled();
+    if (kind !== "fresh") age();
+    if (kind === "unverified") world.claims = {};
+    expect(await readListAgain(kind === "setup" ? `setup-${RUN}` : task)).toEqual({ ok: false });
+    expect((await import("../run-pause-claim")).claimPause).not.toHaveBeenCalled();
+    expect(captureHitlPromptForContinue).not.toHaveBeenCalled();
     expect(world.sent).toEqual([]);
   });
 
-  it("keeps a read or removed notification intact until Try again leaves and enters", async () => {
-    await pause([empty, empty, failed, rows]);
-    const changes: string[] = [];
-    let row: { unread: boolean } | null = { unread: false };
+  it("keeps both form fields on a normal answer", async () => {
+    await pause([empty]);
+    world.policy = { steps: [] };
+    const values = { readListAgain: true, choiceAutoRead: true };
+    const schema = { type: "object", properties: { readListAgain: { type: "boolean" }, choiceAutoRead: { type: "boolean" } } };
+    Object.assign(world.gates[task]!, { inputSchema: schema });
+    world.answer = () => ({ id: "done", contextId: CTX, status: { state: "completed" }, history: [] });
+    expect(await approveReviewTask(task, buildSchemaFieldGatePayload({ schema, next: values }))).toEqual({ ok: true });
+    expect(captureHitlPromptForContinue).toHaveBeenCalledWith(expect.objectContaining({ submittedValues: values }));
+  });
+
+  function watchWait() {
+    const calls: string[] = [];
     setRunWaitNotifier({
-      onEnterHumanWait() { changes.push("enter"); row = { unread: true }; },
-      onLeaveHumanWait() { changes.push("leave"); row = null; },
+      onLeaveHumanWait() { calls.push("leave"); },
+      onEnterHumanWait() { calls.push("enter"); },
+      onHumanWaitFailed() { calls.push("failed"); },
     });
-    const transition = vi.mocked((await import("../store")).transitionRunStatus);
-    const move = transition.getMockImplementation()!;
-    await transition.withImplementation(async (id, from, to, meta, authority) => {
-      await move(id, from, to, meta, authority);
-      if (!(meta as { quietWait?: boolean })?.quietWait) {
-        await dispatchRunWaitTransition({ runId: id, from, to, humanWaitGate: false });
-      }
-    }, async () => {
-      for (const id of [task, "wayflow-task-2"]) {
-        const original = row;
-        age(id);
-        expect(await approveReviewTask(id, automatic())).toEqual({ ok: true });
-        expect(changes).toEqual([]);
-        expect(row).toBe(original);
-        row = null;
-      }
-      expect(await approveReviewTask("wayflow-task-3", choiceRetryPayload(RETRY))).toEqual({ ok: true });
-      expect(changes).toEqual(["leave", "enter"]);
-      expect(row).toEqual({ unread: true });
-    });
+    return calls;
+  }
+
+  it.each([
+    ["rows", rows], ["empty again", empty], ["failed list", failed], ["Try again", rows],
+  ] as const)("leaves and enters the wait for %s", async (kind, next) => {
+    const manual = kind === "Try again";
+    await pause([manual ? failed : empty, next]);
+    age();
+    const calls = watchWait();
+    const answer = world.answer!;
+    world.answer = text => {
+      expect(world.run.status).toBe("running");
+      expect(calls).toEqual(["leave"]);
+      return answer(text);
+    };
+    expect(await (manual ? approveReviewTask(task, choiceRetryPayload(RETRY)) : readListAgain(task))).toEqual({ ok: true });
+    expect(world.run).toMatchObject({ status: "pending_approval", a2aTaskId: "task-2" });
+    expect(calls).toEqual(["leave", "enter"]);
+    expect(captureHitlPromptForContinue).toHaveBeenCalledTimes(manual ? 1 : 0);
+    expect(recordSuccessfulContinue).toHaveBeenCalledTimes(manual ? 1 : 0);
   });
 
   it("announces the next step when the flow waits at another node", async () => {
     await pause([empty]);
     age();
-    const enter = vi.fn();
-    const leave = vi.fn();
-    setRunWaitNotifier({ onEnterHumanWait: enter, onLeaveHumanWait: leave });
+    const calls = watchWait();
     const node = "pick_ink";
     const sig = createHmac("sha256", KEY).update(`g1\n${CTX}\ntask-2\n${node}`).digest("hex");
     world.answer = () => ({
@@ -672,30 +673,46 @@ describe("cinatra#7457: reading an empty list again", () => {
         metadata: { cinatra_gate_node: { node, attestation: `g1:${sig}` } },
       }],
     });
-    expect(await approveReviewTask(task, automatic())).toEqual({ ok: true });
-    expect(enter).toHaveBeenCalledExactlyOnceWith({ runId: RUN, reason: "pending_approval" });
-    expect(leave).toHaveBeenCalledExactlyOnceWith({ runId: RUN });
-    expect(leave).toHaveBeenCalledBefore(enter);
+    expect(await readListAgain(task)).toEqual({ ok: true });
+    expect(world.run).toMatchObject({ status: "pending_approval", a2aTaskId: "task-2" });
+    expect(calls).toEqual(["leave", "enter"]);
+    expect(captureHitlPromptForContinue).not.toHaveBeenCalled();
   });
 
-  it.each(["completed", "failed", "stopped", "running"])("clears the old wait when a send ends with the run %s", async (status) => {
-    await pause([empty]);
+  it("leaves the pause intact if the sender dies before the fence", async () => {
+    await pause([empty, rows]);
     age();
-    const leave = vi.fn();
-    const failure = vi.fn();
-    setRunWaitNotifier({ onEnterHumanWait: vi.fn(), onLeaveHumanWait: leave, onHumanWaitFailed: failure });
-    if (status === "completed" || status === "failed") {
-      world.answer = () => ({ id: "task-done", contextId: CTX, status: { state: status, message: { parts: [] } }, history: [] });
-      expect(await approveReviewTask(task, automatic())).toEqual({ ok: true });
-    } else {
+    const calls = watchWait();
+    vi.mocked((await import("../store")).transitionRunStatus).mockRejectedValueOnce(new Error("sender died"));
+    expect(await readListAgain(task)).toEqual({ ok: false });
+    expect(world.run).toMatchObject({ status: "pending_approval", a2aTaskId: "task-1" });
+    expect(calls).toEqual([]);
+    expect(world.sent).toEqual([]);
+    expect(captureHitlPromptForContinue).not.toHaveBeenCalled();
+  });
+
+  it.each(["completed", "failed", "send failed"])("matches an ordinary answer when %s", async (result) => {
+    const { settlePauseSend } = await import("../run-pause-claim");
+    async function resume(manual: boolean) {
+      setRunWaitNotifier(null);
+      world.run.status = "running";
+      await pause([manual ? failed : empty]);
+      age();
+      const calls = watchWait();
       world.answer = () => {
-        world.run.status = status;
-        throw new Error("reply lost");
+        if (result === "send failed") throw new Error("reply lost");
+        return { id: "task-done", contextId: CTX, status: { state: result, message: { parts: [] } }, history: [] };
       };
-      expect(await approveReviewTask(task, automatic()).catch(() => null)).toEqual({ ok: false, automaticReadRefused: true });
+      vi.clearAllMocks();
+      const outcome = await (manual ? approveReviewTask(task, choiceRetryPayload(RETRY)).catch(() => ({ ok: false })) : readListAgain(task));
+      expect(outcome.ok).toBe(result !== "send failed");
+      expect(world.run.status).toBe(result === "send failed" ? "running" : result);
+      expect(settlePauseSend).toHaveBeenCalledTimes(1);
+      expect(captureHitlPromptForContinue).toHaveBeenCalledTimes(manual ? 1 : 0);
+      return { calls, settlement: vi.mocked(settlePauseSend).mock.calls[0]![2] };
     }
-    expect(world.run.status).toBe(status);
-    expect(leave).toHaveBeenCalledExactlyOnceWith({ runId: RUN });
-    expect(failure).not.toHaveBeenCalled();
+    const ordinary = await resume(true);
+    if (result === "send failed") expect(ordinary.settlement).toEqual({ sendFailed: true });
+    expect(await resume(false)).toEqual(ordinary);
   });
 });
