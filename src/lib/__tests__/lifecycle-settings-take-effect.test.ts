@@ -153,9 +153,9 @@
  *     src/lib/__tests__/declared-review-waiver-passes-the-step.test.ts, not here.
  *
  * STAGE 3 adds, in the same form, over every pinned agent:
- *   (f) The CONTEXT bound to a slot (assigned for a scope, (b), or chosen for a
- *       run, (d)) reaches every MODEL STEP that consumes the slot, whatever the
- *       step lists. A step consumes a slot as the loader wires it
+ *   (f) The TOOL POLICY of a MODEL STEP never takes away the read of the CONTEXT
+ *       bound to a slot (assigned for a scope, (b), or chosen for a run, (d)),
+ *       whatever the step lists. A step consumes a slot as the loader wires it
  *       (docker/wayflow/context_subflow_injection.py, `_find_declaration_carriers`,
  *       `_consumer_edges_for_slot`): the step is a node of a Flow definition that
  *       declares the slot and declares the input `<slotId>ContextSlotBindings`,
@@ -166,8 +166,8 @@
  *       only (`contextSlotBindings: [{ slotId, refs }]`, the finalize route), and
  *       no part of the model bridge reads them into the call; the step reads the
  *       content through core's MCP tool `artifact_representation_get`
- *       (src/lib/artifacts/mcp.ts). So the context reaches the step when the
- *       provider call is offered the run's MCP server with that tool, after the
+ *       (src/lib/artifacts/mcp.ts). So the check gives every step the
+ *       run's MCP server and reads that the tool is still offered after the
  *       tool policy the model bridge applies to the step is applied by the real
  *       model orchestration (`runSkillAwareDeterministicLlmTask`, its last offer
  *       filter `restrictStepToolOffers`), on each provider way. That policy is
@@ -176,6 +176,11 @@
  *       inside an optional step gets the same policy as in (a).
  *
  * STAGE 3 LIMITS.
+ *   - (f) does not say that a step gets the run's MCP server. The step's
+ *     `toolbox_ids` and the provider decide that: a list without `cinatra-mcp`
+ *     brings no server, and the Gemini road takes no MCP server at all. There the
+ *     step cannot read the content of a bound context. One case with a made-up
+ *     agent holds this result for each provider; the fleet case does not read it.
  *   - Only model steps are read; a consumer that is not a model step (a
  *     sub-agent handing the answer down) is not read here.
  *   - A model step whose executed source the bridge cannot verify is offered no
@@ -1150,7 +1155,7 @@ const contextReadOffered = (call: GenerateInput): boolean =>
     (t) => t.type === "mcp" && Array.isArray((t as { allowedTools?: unknown }).allowedTools) && (t as { allowedTools: string[] }).allowedTools.includes(CONTEXT_READ_TOOL),
   );
 
-/** Findings of (f) for one agent: each consuming model step and provider way on which the bound context cannot be read. */
+/** Findings of (f) for one agent: each consuming model step and provider way on which the tool policy takes the context read away. */
 async function contextStepFindings(name: string, flow: unknown, served: Served): Promise<{ findings: string[]; steps: number }> {
   const findings: string[] = [];
   const steps = contextConsumerSteps(flow);
@@ -1178,6 +1183,7 @@ async function contextStepFindings(name: string, flow: unknown, served: Served):
           system: "BASE",
           user: "u",
           injectedSkills,
+          // Given to every way, so only the policy decides here; which step gets the server is a case of its own.
           extraTools: [own],
           stepToolPolicy: policy as never,
         } as never),
@@ -1688,8 +1694,7 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
   /** A consuming model step inside an optional step: the step itself declares `metadata.cinatra.optional`. */
   const optionalConsumerStep = (id: string, tools?: unknown) => asOptionalStep(consumerStep(id, tools));
 
-  // red-first-pin: (f) outside an optional step the bound context reaches a consuming step whatever it lists
-  it("(f) outside an optional step the bound context reaches a consuming step whatever it lists", async () => {
+  it("(f) outside an optional step the tool policy keeps the context read whatever the step lists", async () => {
     const flow = flowOf(
       [
         modelStep("not-a-consumer", []),
@@ -1707,7 +1712,7 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
     expect(r.findings).toEqual([]);
   }, 60_000);
 
-  it("(f) inside an optional step the context read reaches every consuming step whatever it lists", async () => {
+  it("(f) inside an optional step the tool policy keeps the context read whatever the step lists", async () => {
     const flow = flowOf(
       [
         optionalConsumerStep("optional-no-list"),
@@ -1722,6 +1727,39 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
     expect(r.findings).toEqual([]);
   }, 60_000);
 
+  it("(f) a step is offered the context read only where its toolboxes and the provider bring the run's server", async () => {
+    const offered: string[] = [];
+    for (const toolboxes of [undefined, ["cinatra-mcp", "web_search"], ["web_search"], []]) {
+      for (const make of [consumerStep, optionalConsumerStep]) {
+        const step = { ...make("consumer"), data: toolboxes ? { toolbox_ids: toolboxes } : {} };
+        const policy = await modelPolicy(JSON.stringify(flowOf([step], [NOTES_SLOT])), "consumer", madeUpServed);
+        expect(policy.kind).toBe(make === consumerStep ? "undeclared" : "declared");
+        const { declaredToolboxIds, extraTools } = toolboxesOf(step);
+        for (const { provider } of WAYS) {
+          captured = undefined;
+          const injectedSkills = await injectedSetPromise();
+          await withActorContext(actor, () =>
+            runSkillAwareDeterministicLlmTask({
+              provider, system: "BASE", user: "u", extraTools, declaredToolboxIds, injectedSkills,
+              cinatraMcpToolOverride: async () => own,
+              stepToolPolicy: policy,
+            } as never),
+          );
+          const call = captured as GenerateInput | undefined;
+          expect(call).toBeDefined();
+          if (contextReadOffered(call!)) offered.push(`${toolboxes?.join("+") ?? "none named"}, ${policy.kind}: ${provider}`);
+        }
+      }
+    }
+    // Never on the Gemini road, and never for a step whose toolboxes leave out Cinatra's server.
+    expect(offered).toEqual([
+      "none named, undeclared: openai", "none named, undeclared: anthropic",
+      "none named, declared: openai", "none named, declared: anthropic",
+      "cinatra-mcp+web_search, undeclared: openai", "cinatra-mcp+web_search, undeclared: anthropic",
+      "cinatra-mcp+web_search, declared: openai", "cinatra-mcp+web_search, declared: anthropic",
+    ]);
+  }, 60_000);
+
   // red-first-pin: (f) a run that does not serve the read tool cancels the bound context
   it("(f) a run that does not serve the read tool cancels the bound context", async () => {
     const unserved = await contextStepFindings(MADE_UP, flowOf([consumerStep("no-list")], [NOTES_SLOT]), () => false);
@@ -1730,6 +1768,16 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
     ]);
   }, 60_000);
 });
+
+/** The toolboxes of a model step, split as the model bridge splits them (src/app/api/llm-bridge/route.ts). */
+function toolboxesOf(node: Json): { ids: string[]; declaredToolboxIds: string[]; extraTools: LlmTool[] } {
+  const ids: string[] = isObject(node.data) && Array.isArray(node.data.toolbox_ids) ? node.data.toolbox_ids : ["cinatra-mcp"];
+  return {
+    ids,
+    declaredToolboxIds: ids.filter((id) => id !== "web_search"),
+    extraTools: ids.includes("web_search") ? [{ type: "web_search" }] : [],
+  };
+}
 
 // --- the pinned fleet -------------------------------------------------------
 type PinnedAgent = { name: string; pkg: unknown; flow: unknown; served: Served };
@@ -1876,15 +1924,13 @@ describe("every pinned agent: what a person sets on the scope assignment screen 
           continue;
         }
         if (policy.kind !== "declared") continue;
-        const ids = isObject(node.data) && Array.isArray(node.data.toolbox_ids) ? node.data.toolbox_ids : ["cinatra-mcp"];
+        const { ids, declaredToolboxIds, extraTools: builtins } = toolboxesOf(node as Json);
         const listed = (node.metadata as { cinatra?: { tools?: unknown } } | undefined)?.cinatra?.tools;
         const needsSearch = ids.includes("web_search") || (Array.isArray(listed) && listed.includes("web_search"));
-        const declaredToolboxIds = ids.filter((id) => id !== "web_search");
         for (const id of declaredToolboxIds) {
           if (id !== "cinatra-mcp") findings.push(`${step}: unexpected toolbox ${id}`);
         }
-        const extraTools: LlmTool[] = [ownMount()];
-        if (ids.includes("web_search")) extraTools.push({ type: "web_search" });
+        const extraTools: LlmTool[] = [ownMount(), ...builtins];
         for (const { provider, way } of WAYS) {
           captured = undefined;
           try {
@@ -2025,8 +2071,7 @@ describe("every pinned agent: what a person sets on the scope assignment screen 
     expect(findings).toEqual([]);
   });
 
-  // red-first-pin: (f) the context bound to a slot reaches every model step of every pinned agent that consumes it
-  it("(f) the context bound to a slot reaches every model step of every pinned agent that consumes it", async () => {
+  it("(f) the tool policy keeps the context read for every model step of every pinned agent that consumes a slot", async () => {
     const findings: string[] = [];
     let steps = 0;
     for (const { name, flow, served } of fleet.agents) {
