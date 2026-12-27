@@ -1,0 +1,38 @@
+{
+  "note": "The files of core that import what can write to an outside system (cinatra#7962; see core-outward-write-gate.md). `allowed`: the file may hold the import, with a kind and a reason; a new entry is a reviewed change. `recorded`: core writes itself there today, with the issue that removes it; against the base branch this part may only shrink.",
+  "allowed": [
+    {"file": "src/lib/register-host-connector-services.ts", "imports": ["HostConnectorInstanceInvokerService", "callConnectorInstanceMcpTool", "googleApiFetch", "invokeConnectorInstanceTool", "lookupCrmProvider", "requireLinkedInConnectionClient"], "kind": "agent call", "reason": "Carries the tool call of an agent's step or a model to the connector, gives connectors the CRM client and the Google request, and saves a connected account."},
+    {"file": "src/lib/connector-instance-pending-call-executor.ts", "imports": ["invokeConnectorInstanceTool"], "kind": "agent call", "reason": "Carries on the one tool call of an agent that waited for a person's confirmation."},
+    {"file": "packages/skills/src/storage/git-commit.ts", "imports": ["* from packages/skills/src/github.ts"], "kind": "core function", "reason": "Keeps the skill library in its GitHub repository after a change: a function of core, by maintainer decision of 2026-12-27."},
+    {"file": "packages/skills/src/github.ts", "imports": ["GitHubConnectionClient", "requireGitHubConnectionClient", "resolveGitHubConnectionClient"], "kind": "core function", "reason": "Holds the road of the skill library to its GitHub repository."},
+    {"file": "packages/skills/src/index.ts", "imports": ["getRepositoryClient", "pushSkillStoreToGitHub"], "kind": "core function", "reason": "The skills package passes its own functions on."},
+    {"file": "src/app/configuration/skills/actions.ts", "imports": ["pushSkillStoreToGitHub", "requireGitHubConnectionClient"], "kind": "administrator", "reason": "An administrator recreates the skill library on the settings page."},
+    {"file": "src/app/api/skills/reset-repo/route.ts", "imports": ["pushSkillStoreToGitHub"], "kind": "administrator", "reason": "An administrator resets the repository of the skill library."},
+    {"file": "src/lib/auth.ts", "imports": ["sendPlatformEmail"], "kind": "account mail", "reason": "The mail of a person's own account, sent before an agent can run for that person."},
+    {"file": "src/lib/email-system.ts", "imports": ["findEmailSendProvider", "resolveEmailSendProviders"], "kind": "account mail", "reason": "Holds the road of the account mail."},
+    {"file": "src/lib/connector-client-providers.ts", "imports": ["HostLinkedInConnectionService", "HostWordPressContentService"], "kind": "hands out a client", "reason": "Finds the client of a connector; calls no writing member."},
+    {"file": "src/lib/email-send-providers.ts", "imports": ["EMAIL_SEND_CAPABILITY", "EmailConnector"], "kind": "hands out a client", "reason": "Finds the connected mail connectors; sends nothing."},
+    {"file": "src/lib/social-media-system-provider.ts", "imports": ["SOCIAL_MEDIA_SYSTEM_CAPABILITY", "SocialMediaSystemProvider"], "kind": "hands out a client", "reason": "Finds the connected social media system; posts nothing."},
+    {"file": "src/lib/register-crm-providers.ts", "imports": ["CRM_PROVIDER_CAPABILITY", "CrmConnector"], "kind": "hands out a client", "reason": "Registers how the CRM connectors are found."},
+    {"file": "src/app/configuration/skills/page.tsx", "imports": ["resolveGitHubConnectionClient"], "kind": "reads only", "reason": "Shows the state of the GitHub connection."},
+    {"file": "src/app/configuration/telemetry/page.tsx", "imports": ["resolveLinkedInConnectionClient"], "kind": "reads only", "reason": "Shows the log settings of the connector."},
+    {"file": "src/lib/logging.ts", "imports": ["resolveLinkedInConnectionClient"], "kind": "reads only", "reason": "Reads the log folder of the connector."}
+  ],
+  "recorded": [
+    {"file": "src/lib/blog/generation.ts", "imports": ["publishBlogPostDraftToWordPress", "requireSocialMediaSystem", "requireWordPressContentClient"], "issue": "cinatra#4863"},
+    {"file": "src/lib/blog/index.ts", "imports": ["deleteWordPressDraft", "runLinkedInDraftPublishJob", "runWordPressDraftCreationJob", "startWordPressDraftCreation"], "issue": "cinatra#4863"},
+    {"file": "src/lib/blog/integration/blog-content-adapters.ts", "imports": ["deleteWordPressDraft", "startWordPressDraftCreation"], "issue": "cinatra#4863"},
+    {"file": "src/lib/background-jobs-registry.ts", "imports": ["runLinkedInDraftPublishJob", "runWordPressDraftCreationJob"], "issue": "cinatra#4863"},
+    {"file": "src/lib/blog/wordpress.ts", "imports": ["invokeConnectorInstanceTool", "requireWordPressContentClient"], "issue": "cinatra#4863"},
+    {"file": "src/lib/pm-integration-providers.ts", "imports": ["PM_PROVIDER_CAPABILITY", "PmConnector", "PmTaskState", "listPmProviders", "lookupPmProvider"], "issue": "cinatra#7957"},
+    {"file": "src/lib/register-pm-providers.ts", "imports": ["PM_PROVIDER_CAPABILITY", "PmConnector", "setPmProviderExternalResolver"], "issue": "cinatra#7957"},
+    {"file": "packages/agents/src/trigger-release-job.ts", "imports": ["readRunTriggerPmState"], "issue": "cinatra#7957"},
+    {"file": "src/lib/register-pm-work-store-providers.ts", "imports": ["PM_WORK_STORE_CAPABILITY", "PmWorkStore", "setPmWorkStoreExternalResolver"], "issue": "cinatra#6285"},
+    {"file": "packages/agents/src/project-template-install-gate.ts", "imports": ["PROJECT_TEMPLATE_FORMAT_VERSION", "PROJECT_TEMPLATE_ID_PATTERN", "ProjectTemplate", "ProjectTemplateTask", "ProjectTemplateValidation", "ProjectTemplateViolation", "TaskSchedule", "WorkerAgentRef"], "issue": "cinatra#6285"},
+    {"file": "src/lib/pm-schedule-reconcile-deps.ts", "imports": ["deleteRunTriggerPmTask", "syncRunTriggerPmTask"], "issue": "cinatra#7957"},
+    {"file": "packages/agents/src/later-start.ts", "imports": ["syncRunTriggerPmTask"], "issue": "cinatra#7957"},
+    {"file": "packages/agents/src/trigger-service.ts", "imports": ["deleteRunTriggerPmTask", "syncRunTriggerPmTask"], "issue": "cinatra#7957"},
+    {"file": "src/lib/background-jobs-registry.ts", "imports": ["deliverOutbound"], "issue": "cinatra#7960"},
+    {"file": "packages/webhooks/src/index.ts", "imports": ["deliverOutbound"], "issue": "cinatra#7960"}
+  ]
+}
