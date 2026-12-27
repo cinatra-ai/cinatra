@@ -23,7 +23,7 @@ function productService(root) {
   const files = fileNames.filter((file) => {
     const rel = relative(root, file).split(sep).join("/");
     return /^(src|packages\/[^/]+\/src)\/.*\.(tsx?|[mc]ts)$/.test(rel)
-      && !/(^|\/)(node_modules|__tests__|tests?|e2e|__fixtures__|fixtures)\//.test(rel)
+      && !/(^|\/)(node_modules|__tests__|__fixtures__)\//.test(rel)
       && !/\.(test|spec)\.|\.d\.[mc]?ts$/.test(rel);
   });
   const allowed = new Set(files);
@@ -56,7 +56,7 @@ function hasUse(service, program, symbol) {
     const token = ts.getTokenAtPosition(source, pos);
     // A bare `export default name` hands the value on, like any re-export.
     return !ts.findAncestor(token, (node) => ts.isImportDeclaration(node) || ts.isExportDeclaration(node)
-      || (ts.isExportAssignment(node) && (ts.isIdentifier(node.expression) || ts.isPropertyAccessExpression(node.expression))));
+      || (ts.isExportAssignment(node) && ts.isIdentifier(node.expression)));
   }));
 }
 

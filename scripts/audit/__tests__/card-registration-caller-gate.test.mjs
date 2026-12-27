@@ -42,6 +42,8 @@ it.each([
   ["call in another file", call],
   ["local property", "", definition + " const card = { registerCapabilities: registerCard };"],
   ["argument", imported + " install(registerCard);"],
+  ["argument inside a default export", imported + " const install = (f: unknown) => ({ handler: f }); export default install(registerCard).handler;"],
+  ["call in a product folder named test", "", definition, { "src/app/test/route.ts": 'import { registerCard } from "../../lib/lifecycle/card"; registerCard();' }],
   ["namespace member", 'import * as card from "./lib/lifecycle/card"; card.registerCard;'],
   ["barrel", 'import { registerCard } from "./barrel"; registerCard();', definition, { "src/barrel.ts": barrel }],
   // A reference counts even when the registrar never runs.
