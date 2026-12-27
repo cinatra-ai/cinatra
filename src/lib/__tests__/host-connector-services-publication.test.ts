@@ -40,6 +40,7 @@ vi.mock("@/lib/database", () => ({
     dbCalls.delete.push(args);
   },
   readOpenAIConnectionFromDatabase: () => ({}),
+  readAnthropicConnectionFromDatabase: () => ({}),
 }));
 vi.mock("@/lib/mcp-pagination", () => ({ decodeCursor: () => null, buildListPage: () => ({}) }));
 const EXT_MCP_ROW = {

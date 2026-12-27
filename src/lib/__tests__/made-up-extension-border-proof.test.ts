@@ -310,6 +310,7 @@ import { fileURLToPath } from "node:url";
 import * as tar from "tar";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 
+import * as sdkInternal from "@cinatra-ai/sdk-extensions/internal";
 import {
   LLM_TOOLBOX_CAPABILITY,
   CRM_PROVIDER_CAPABILITY,
@@ -4471,7 +4472,8 @@ describe("the expected-failure list only shrinks against the base branch", () =>
 });
 
 describe("core keeps no email-system reader of its own (cinatra#4860)", () => {
-  it("the transport provider module is gone", () => {
+  it("the transport provider module is gone, and the SDK names no such capability (cinatra#7826)", () => {
     expect(existsSync(path.join(REPO_ROOT, "src/lib/email-transport-provider.ts"))).toBe(false);
+    expect(Object.values(sdkInternal)).not.toContain("email-system");
   });
 });
