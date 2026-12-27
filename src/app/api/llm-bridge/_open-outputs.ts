@@ -128,9 +128,11 @@ function sentence(reason: string): string {
 
 const EMPTY_ANSWER = "the model gave an empty answer";
 
-function takesPlainText(properties: unknown): boolean {
-  if (!isObject(properties) || Object.keys(properties).join() !== "output") return false;
-  return isObject(properties.output) && properties.output.type === "string";
+/** Whether one text named `name` is all the step declares. */
+function takesPlainText(properties: unknown, name = "output"): boolean {
+  if (!isObject(properties) || Object.keys(properties).join() !== name) return false;
+  const only = properties[name];
+  return isObject(only) && only.type === "string";
 }
 
 /**
@@ -181,4 +183,33 @@ export function readOpenOutputs(
     if (!(err instanceof Misfit)) throw err;
     return stopped(said, `its answer does not fit the declared outputs: ${err.message}`);
   }
+}
+
+/**
+ * The answer of a step that reads media. This road hands the model's words on
+ * under `text`, so a step that declares one text named `text` takes any words.
+ * Every other step that requires outputs is held to what the model itself
+ * answered: that JSON is judged and goes on to the next step, never the `text`
+ * the road puts around it.
+ */
+export function readMediaAnswer(
+  raw: string,
+  schema: unknown,
+  openSchema: OpenOutputSchema | undefined,
+): { said: string; answer: Record<string, unknown>; removed: string[]; mismatch: string | null } {
+  const words = { text: raw };
+  if (openSchema) {
+    const { said, text, removed, mismatch } = readOpenOutputs(raw, openSchema);
+    return { said, answer: mismatch || !text.trim() ? words : JSON.parse(text), removed, mismatch };
+  }
+  const { required, properties } = isObject(schema) ? schema : {};
+  if (!Array.isArray(required) || !required.length || takesPlainText(properties, "text")) {
+    return { said: raw, answer: words, removed: [], mismatch: requiredOutputMismatch(raw, words, schema, false) };
+  }
+  // No provider holds the model to the schema here: the JSON may stand in a code fence.
+  const own = raw.trim() ? parseStructuredJson<unknown>(raw) : null;
+  const mismatch = requiredOutputMismatch(raw, own, schema, false);
+  return isObject(own)
+    ? { said: JSON.stringify(own), answer: own, removed: [], mismatch }
+    : { said: raw, answer: words, removed: [], mismatch };
 }

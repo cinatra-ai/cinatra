@@ -97,7 +97,7 @@ import {
 // attachments degrade to the Decision-A manifest (turn proceeds).
 import { buildBridgeAttachmentResolverPorts } from "./attachment-resolver-ports";
 import { parseUserEnvelope, UserEnvelopeParseError } from "./user-envelope";
-import { isPlainSchema, readOpenOutputs, requiredOutputMismatch, STEP_OUTPUT_MISMATCH, systemWithOpenOutputs } from "./_open-outputs";
+import { isPlainSchema, readMediaAnswer, readOpenOutputs, requiredOutputMismatch, STEP_OUTPUT_MISMATCH, systemWithOpenOutputs } from "./_open-outputs";
 import { isAuthorizedBridgeRequest } from "@/lib/wayflow-bridge-auth";
 import { verifyLangGraphBridgeToken } from "@/lib/a2a-auth";
 import {
@@ -1242,6 +1242,25 @@ function declaredStepFailureBody(
   };
 }
 
+/** The body of the 422 answer that stops a step whose answer does not hold its declared outputs. */
+function outputMismatchBody(mismatch: string, agentLabel: string) {
+  console.warn(
+    `[llm-bridge] ${mismatch} (agent=${logToken(agentLabel, STEP_FAILURE_LOG_LABEL_MAX)}) ` +
+      `(422 ${STEP_OUTPUT_MISMATCH})`,
+  );
+  return {
+    error: "The step's answer does not hold its declared outputs",
+    code: STEP_OUTPUT_MISMATCH,
+    message: mismatch,
+  };
+}
+
+function warnOfRemovedFields(removed: readonly string[] | undefined): void {
+  if (removed?.length) {
+    console.warn(`[llm-bridge] left out fields no output declares, in ${logToken(removed.join(", "), STEP_FAILURE_LOG_LABEL_MAX)}`);
+  }
+}
+
 function toPersonalDelta(
   skill: unknown,
   isDeliverable?: (skillId: string) => boolean,
@@ -1682,6 +1701,10 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
     canProviderSatisfyCapability(dispatch.effectiveProvider, "media_input") &&
     body.media !== undefined;
 
+  // A schema the step wrote itself wins, as in the flow loader.
+  const openOutputSchema =
+    !body.output_schema && isPlainSchema(body.open_output_schema) ? body.open_output_schema : undefined;
+
   if (wantsMediaInput && dispatch.kind === "dispatch" && body.media) {
     // SSRF defense-in-depth. Validate upfront before any LLM/fetch work
     // runs. Errors propagate to the outer try/catch below, which logs and
@@ -1752,9 +1775,10 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
         invokedSkillIds: [],
         drops: [...injectedSkillDrops(injectedSkills), ...(injected?.dropped ?? [])],
       });
-    const combinedSystem = [ownSkill.content, body.system ?? "", injected?.systemContext ?? ""]
+    const mediaSystem = [ownSkill.content, body.system ?? "", injected?.systemContext ?? ""]
       .filter((s) => s && s.length > 0)
       .join("\n\n");
+    const combinedSystem = openOutputSchema ? systemWithOpenOutputs(mediaSystem, openOutputSchema) : mediaSystem;
 
     const dispatchPreferredModel = dispatch.preferredModel;
     const dispatchRequestedProvider = dispatch.requestedProvider;
@@ -1791,14 +1815,18 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
         }),
       );
       recordMediaSkillUse();
-      const nativeUrlText = result.text ?? "";
+      const nativeUrlAnswer = readMediaAnswer(result.text ?? "", body.output_schema, openOutputSchema);
       const nativeUrlFailure = declaredStepFailureBody(
-        nativeUrlText,
+        nativeUrlAnswer.said,
         body.completed_error_codes,
         mediaCallerLabel,
       );
       if (nativeUrlFailure) return NextResponse.json(nativeUrlFailure, { status: 422 });
-      const response = NextResponse.json({ text: nativeUrlText });
+      warnOfRemovedFields(nativeUrlAnswer.removed);
+      if (nativeUrlAnswer.mismatch) {
+        return NextResponse.json(outputMismatchBody(nativeUrlAnswer.mismatch, mediaCallerLabel), { status: 422 });
+      }
+      const response = NextResponse.json(nativeUrlAnswer.answer);
       await recordFiledAnswer(verifiedExecutedSource, nativeUrlRead.filed, response);
       return response;
     }
@@ -1928,14 +1956,18 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
         }),
       );
       recordMediaSkillUse();
-      const fileText = result.text ?? "";
+      const fileAnswer = readMediaAnswer(result.text ?? "", body.output_schema, openOutputSchema);
       const fileFailure = declaredStepFailureBody(
-        fileText,
+        fileAnswer.said,
         body.completed_error_codes,
         mediaCallerLabel,
       );
       if (fileFailure) return NextResponse.json(fileFailure, { status: 422 });
-      const response = NextResponse.json({ text: fileText });
+      warnOfRemovedFields(fileAnswer.removed);
+      if (fileAnswer.mismatch) {
+        return NextResponse.json(outputMismatchBody(fileAnswer.mismatch, mediaCallerLabel), { status: 422 });
+      }
+      const response = NextResponse.json(fileAnswer.answer);
       await recordFiledAnswer(verifiedExecutedSource, fileRead.filed, response);
       return response;
     } finally {
@@ -2292,9 +2324,6 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
       dispatch.kind === "dispatch"
         ? dispatch.effectiveProvider
         : resolvedRuntimeProvider;
-    // A schema the step wrote itself wins, as in the flow loader.
-    const openOutputSchema =
-      !body.output_schema && isPlainSchema(body.open_output_schema) ? body.open_output_schema : undefined;
     let result;
     try {
       // Partition the caller's `toolbox_ids` into MCP IDs vs built-in
@@ -2800,9 +2829,7 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
       body.agent_id ?? "wayflow",
     );
     if (declaredFailure) return NextResponse.json(declaredFailure, { status: 422 });
-    if (openOutputs?.removed.length) {
-      console.warn(`[llm-bridge] left out fields no output declares, in ${logToken(openOutputs.removed.join(", "), STEP_FAILURE_LOG_LABEL_MAX)}`);
-    }
+    warnOfRemovedFields(openOutputs?.removed);
     // An answer that is no JSON goes out as text.
     let parsed: unknown;
     let prose = false;
@@ -2813,20 +2840,7 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
       prose = true;
     }
     const mismatch = openOutputs?.mismatch ?? requiredOutputMismatch(text, parsed, body.output_schema, prose);
-    if (mismatch) {
-      console.warn(
-        `[llm-bridge] ${mismatch} (agent=${logToken(body.agent_id ?? "wayflow", STEP_FAILURE_LOG_LABEL_MAX)}) ` +
-          `(422 ${STEP_OUTPUT_MISMATCH})`,
-      );
-      return NextResponse.json(
-        {
-          error: "The step's answer does not hold its declared outputs",
-          code: STEP_OUTPUT_MISMATCH,
-          message: mismatch,
-        },
-        { status: 422 },
-      );
-    }
+    if (mismatch) return NextResponse.json(outputMismatchBody(mismatch, body.agent_id ?? "wayflow"), { status: 422 });
 
     // An answer that cannot be written as JSON again goes out as text.
     let response: Response;
