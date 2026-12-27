@@ -527,6 +527,29 @@ describe("POST /api/assistants/chat: the answer belongs to the server (cinatra#7
     expect(endAnswer).not.toHaveBeenCalled();
   });
 
+  it("closes the response only when the end is stored, so that a page that saw it finds it", async () => {
+    let store = (): void => {};
+    endAnswer.mockReturnValue(new Promise((resolve) => { store = () => resolve(true); }));
+    let closed = false;
+    const body = readSse(await POST(chatReq({ ...question, answer }))).then((text) => { closed = true; return text; });
+    await vi.waitFor(() => expect(endAnswer).toHaveBeenCalled());
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(closed).toBe(false);
+    store();
+    expect(await body).toContain('"type":"RUN_FINISHED"');
+  });
+
+  it("stops waiting for its turn when the page went away, and asks no assistant", async () => {
+    claimAnswer.mockImplementation(({ signal }: { signal: AbortSignal }) =>
+      new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true })));
+    const page = new AbortController();
+    const waiting = POST(new Request(chatReq({ ...question, answer }), { signal: page.signal }));
+    await vi.waitFor(() => expect(claimAnswer).toHaveBeenCalled());
+    page.abort();
+    expect((await waiting).status).toBe(499);
+    expect(runChatTurn).not.toHaveBeenCalled();
+  });
+
   it("refuses names that are not strings of a sensible length", async () => {
     for (const messageId of ["", "x".repeat(201), 7]) {
       expect((await POST(chatReq({ ...question, answer: { messageId } }))).status).toBe(400);

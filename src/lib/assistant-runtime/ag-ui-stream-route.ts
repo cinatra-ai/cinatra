@@ -1,6 +1,6 @@
 import "server-only";
 
-import { answerClosed, type AnswerProducer, startAnswer } from "@/lib/assistant-runtime/answer-run";
+import { answerClosed, type AnswerProducer, readAnswer, startAnswer } from "@/lib/assistant-runtime/answer-run";
 import {
   bindThreadContainerIfUnbound,
   createAssistantThread,
@@ -312,6 +312,8 @@ export async function streamAgUiChatTurn(params: {
   }
   const { runId } = answer;
   const running = answer.kind === "started" ? answer : null;
+  /** This page went away. The run hears it when no other page reads the answer. */
+  const leave = readAnswer(runId);
 
   // Mint the DISTINCT run-bound resume token NOW (the runId exists) so it rides
   // the turn response header for the cross-origin embed. Only the broker-auth
@@ -368,9 +370,9 @@ export async function streamAgUiChatTurn(params: {
       };
 
       const onAbort = (): void => {
-        // The request went away without the stream's cancel() firing — stop
+        // The request went away without the stream's cancel() firing — tell
         // the run too (never rely on cancel() alone; #503 parity).
-        running?.leave(new Error("assistant chat request aborted"));
+        leave(new Error("assistant chat request aborted"));
         finish();
       };
       if (request.signal.aborted) onAbort();
@@ -392,7 +394,7 @@ export async function streamAgUiChatTurn(params: {
           try {
             controller.enqueue(encoder.encode(frame));
           } catch {
-            break; // consumer went away; cancel()/onAbort abort the run
+            break; // consumer went away; cancel()/onAbort tell the run
           }
           // subscribeToAgUiEventsWithId returns after a terminal event.
         }
@@ -429,10 +431,10 @@ export async function streamAgUiChatTurn(params: {
       }
     },
     cancel(reason) {
-      // Client went away (refresh / navigation / stop). Abort the run so it
-      // stops promptly instead of burning metered work unheard — byte-parity
-      // with the legacy POST /api/chat lifecycle (#503).
-      running?.leave(reason instanceof Error ? reason : new Error("assistant chat stream cancelled"));
+      // Client went away (refresh / navigation / stop). Tell the run, so that an
+      // assistant that listens stops promptly instead of burning metered work
+      // unheard (#503). Another one goes on, and its answer is stored.
+      leave(reason instanceof Error ? reason : new Error("assistant chat stream cancelled"));
       tailAbort.abort();
     },
   });

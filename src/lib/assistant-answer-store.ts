@@ -18,6 +18,10 @@ import "server-only";
  * assistants, each gives its own at the same time. Rows from before these
  * columns have no slot and no lease, so they block nothing and nobody closes them.
  *
+ * AN ANSWER WHOSE PAGE WENT AWAY gives up its place and goes on to its end. Its row
+ * says `left` from then on, also after its end. So the next question starts at
+ * once, and the same message asked again gets a new answer.
+ *
  * WHO MAY DO IT is the question of the caller: nothing here checks a person.
  * Asynchronous throughout: a run renews its row while it also streams its text.
  */
@@ -35,6 +39,10 @@ import { ensurePostgresSchema } from "@/lib/postgres-schema-init";
 export const ANSWER_LEASE_MS = 20_000;
 /** How often a run renews. */
 export const ANSWER_RENEW_MS = 3_000;
+/** The same for an answer without a place. It holds up nobody, so this is long: no
+ *  living server stands still for that time. When its server is gone, a claim after
+ *  that time closes it. */
+export const LEFT_LEASE_MS = 600_000;
 /** The slot of a conversation with one assistant. */
 export const CONVERSATION_SLOT = "conversation";
 
@@ -211,19 +219,22 @@ export type AnswerOrder =
  * Read what the run has to do, and renew the lease when `renew` is set. An answer
  * that was told to stop is not renewed: whatever happens to its run, its
  * conversation is free again when the lease is over.
+ *
+ * With `left`, the renewal also gives up the place (see above). Every renewal of
+ * such an answer says it, so it is no loss when one of them fails.
  */
 export async function checkAnswer(
   runId: string,
-  options: { renew: boolean; leaseMs?: number },
+  options: { renew: boolean; left?: boolean; leaseMs?: number },
 ): Promise<AnswerOrder> {
   const read = {
     text: `SELECT status, stop_requested_at IS NOT NULL AS stopping FROM ${TURNS} WHERE run_id = $1`,
     values: [runId] as unknown[],
   };
   const renew = {
-    text: `UPDATE ${TURNS} SET lease_expires_at = ${inMs("$2")}
+    text: `UPDATE ${TURNS} SET lease_expires_at = ${inMs("$2")}${options.left ? ", answer_slot = NULL, end_reason = 'left'" : ""}
             WHERE run_id = $1 AND status = 'running' AND stop_requested_at IS NULL`,
-    values: [runId, options.leaseMs ?? ANSWER_LEASE_MS],
+    values: [runId, options.leaseMs ?? (options.left ? LEFT_LEASE_MS : ANSWER_LEASE_MS)],
   };
   const results = await runPostgresQueriesAsync({
     connectionString: getPostgresConnectionString(),
@@ -244,10 +255,12 @@ const storable = (_key: string, value: unknown) =>
  */
 export async function endAnswer(input: {
   runId: string;
-  /** `left`: the page that waited for it went away. The same message asked again
-   *  gets a new answer. It is written only until an answer goes on without its page
-   *  (a later step of cinatra#7964). `lost` is not here: a claim writes it. */
-  reason: "done" | "stopped" | "error" | "left";
+  /** `lost` is not here: a claim writes it. */
+  reason: "done" | "stopped" | "error";
+  /** Its page went away before the end. The state still says how it ended, but the
+   *  row keeps `left`: the text can be cut, and the same message can have another
+   *  answer by now. */
+  left?: boolean;
   content: Record<string, unknown> | null;
 }): Promise<boolean> {
   const [closed] = await runPostgresQueriesAsync({
@@ -260,8 +273,8 @@ export async function endAnswer(input: {
                 WHERE run_id = $1 AND status = 'running'`,
         values: [
           input.runId,
-          input.reason === "done" || input.reason === "stopped" ? "completed" : "error",
-          input.reason,
+          input.reason === "error" ? "error" : "completed",
+          input.left ? "left" : input.reason,
           input.content === null ? null : JSON.stringify(input.content, storable),
         ],
       },
