@@ -30,6 +30,7 @@ function rpc(id: number, payload: object): Reply {
 
 async function serve(answer: Answer, failAt = "tools/call") {
   const methods: string[] = [];
+  const tools: string[] = [];
   const server = createServer(async (req, res) => {
     if (req.method !== "POST") {
       res.writeHead(405).end();
@@ -37,8 +38,9 @@ async function serve(answer: Answer, failAt = "tools/call") {
     }
     let body = "";
     for await (const chunk of req) body += chunk;
-    const { method, id } = JSON.parse(body);
+    const { method, id, params } = JSON.parse(body);
     methods.push(method);
+    if (method === "tools/call") tools.push(params.name);
     if (method === "notifications/initialized") {
       res.writeHead(202).end();
       return;
@@ -63,6 +65,7 @@ async function serve(answer: Answer, failAt = "tools/call") {
   vi.stubEnv("GRAPHITI_URL", `http://127.0.0.1:${address.port}`);
   return {
     methods,
+    tools,
     async close() {
       server.close();
       await once(server, "close");
@@ -70,7 +73,7 @@ async function serve(answer: Answer, failAt = "tools/call") {
   };
 }
 
-async function expectProjectionFailure(message: string) {
+function setupProjection(operation: "upsert" | "delete") {
   const spies = (["log", "info", "debug", "warn", "error", "trace"] as const).map(
     (method) => vi.spyOn(console, method).mockImplementation(() => {}),
   );
@@ -78,15 +81,25 @@ async function expectProjectionFailure(message: string) {
     .mockReturnValueOnce([{ rows: [], rowCount: 0 }]) // recovery
     .mockReturnValueOnce([{ rowCount: 1, rows: [{
       id: "ob-1", object_id: "obj-1", object_version: 1, org_id: "org-1",
-      operation: "upsert", attempts: 1, payload_hash: null,
+      operation, attempts: 1, payload_hash: null,
     }] }])
     .mockReturnValueOnce([{ rowCount: 1, rows: [{
       id: "obj-1", version: 1, org_id: "org-1", type: "test", source: "agent",
       data: { name: "Acme Corp" }, created_at: "2026-01-01T00:00:00Z",
-      run_id: null, agent_id: null, graphiti_episode_uuid: null,
+      run_id: null, agent_id: null, graphiti_episode_uuid: operation === "delete" ? "ep-1" : null,
     }] }])
     .mockReturnValue([{ rows: [], rowCount: 1 }]);
 
+  return () => {
+    // inspect includes Error messages and causes that JSON.stringify would omit.
+    const values = runPg.mock.calls.flatMap(([input]) => input.queries.map((query) => query.values));
+    const observed = [values, ...spies.map((spy) => spy.mock.calls)];
+    return inspect(observed, { depth: null, maxArrayLength: null, maxStringLength: null });
+  };
+}
+
+async function expectProjectionFailure(message: string) {
+  const inspectCalls = setupProjection("upsert");
   expect(await processProjectionOutbox()).toEqual({ processed: 0, failed: 1 });
   const writes = runPg.mock.calls.slice(3).flatMap(([input]) => input.queries);
   expect(writes).toEqual([
@@ -99,17 +112,33 @@ async function expectProjectionFailure(message: string) {
       values: [message, "obj-1"],
     }),
   ]);
-  // inspect includes Error messages and causes that JSON.stringify would omit.
-  const observed = [writes.map((query) => query.values), ...spies.map((spy) => spy.mock.calls)];
-  expect(inspect(observed, { depth: null, maxArrayLength: null, maxStringLength: null }))
-    .not.toMatch(/private|episode/i);
+  expect(inspectCalls()).not.toMatch(/private/i);
 }
 
-it.each<{ kind: string; answer: Answer; expected: string }>([
+type Failure = { kind: string; answer: Answer; expected: string };
+const toolFailures: Failure[] = [
   {
     kind: "non-JSON tool text",
     answer: (id) => rpc(id, { result: { content: [{ type: "text", text: marker }] } }),
     expected: "the answer is not valid JSON",
+  },
+  {
+    kind: "stated tool error",
+    answer: (id) => rpc(id, { result: {
+      isError: true, content: [{ type: "text", text: JSON.stringify({ message: marker }) }],
+    } }),
+    expected: "request refused",
+  },
+];
+
+it.each<Failure>([
+  ...toolFailures,
+  {
+    kind: "the indexer's own refusal",
+    answer: (id) => rpc(id, { result: {
+      content: [{ type: "text", text: JSON.stringify({ error: marker }) }],
+    } }),
+    expected: "the episode was not accepted",
   },
   {
     kind: "non-JSON HTTP body",
@@ -141,6 +170,25 @@ it.each<{ kind: string; answer: Answer; expected: string }>([
   try {
     await expectProjectionFailure(`Graphiti add_memory: ${expected}`);
     expect(peer.methods).toContain("tools/call");
+  } finally {
+    await peer.close();
+  }
+});
+
+it.each(toolFailures)("keeps $kind reply text out of delete warnings", async ({ answer, expected }) => {
+  const peer = await serve(answer);
+  try {
+    const inspectCalls = setupProjection("delete");
+    expect(await processProjectionOutbox()).toEqual({ processed: 1, failed: 0 });
+    expect(peer.methods).toContain("tools/call");
+    expect(peer.tools).toContain("delete_episode");
+    expect(console.warn).toHaveBeenCalledTimes(1);
+    expect(console.warn).toHaveBeenCalledWith(
+      "[graphiti-projector] deleteEpisode failed for obj-1:",
+      expect.any(Error),
+    );
+    expect(vi.mocked(console.warn).mock.calls[0][1]).toHaveProperty("message", `Graphiti delete_episode: ${expected}`);
+    expect(inspectCalls()).not.toMatch(/private/i);
   } finally {
     await peer.close();
   }
