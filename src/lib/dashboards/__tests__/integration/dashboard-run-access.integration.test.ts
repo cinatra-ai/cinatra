@@ -66,7 +66,7 @@ function columns(table: Table) {
 }
 
 async function seed(db: Client) {
-  const { agentRuns } = await import("@cinatra-ai/agents/schema");
+  const { agentRuns, extensionCoOwners } = await import("@cinatra-ai/agents/schema");
   const { auditEvents } = await import("@/lib/authz/audit-schema");
   await db.query(`
     CREATE SCHEMA cinatra;
@@ -88,12 +88,13 @@ async function seed(db: Client) {
     );
     CREATE TABLE cinatra.agent_templates (id text, name text, agent_auth_policy text);
     CREATE TABLE cinatra.agent_runs (${columns(agentRuns)});
-    CREATE TABLE cinatra.run_co_owners (run_id text, user_id text);
+    CREATE TABLE cinatra.extension_co_owners (${columns(extensionCoOwners)});
     CREATE TABLE cinatra.audit_events (${columns(auditEvents)});
     INSERT INTO public.team VALUES ('t', 'Team', 'a');
     INSERT INTO public."teamMember" VALUES ('t', 'team', 'member');
     INSERT INTO public.member VALUES ('dual', 'b', 'admin');
-    INSERT INTO cinatra.run_co_owners VALUES ('private', 'coowner');
+    INSERT INTO cinatra.extension_co_owners (resource_kind, resource_id, user_id, granted_by)
+      VALUES ('agent_run', 'private', 'coowner', 'owner');
   `);
   for (const user of people) {
     await db.query('INSERT INTO public."user" VALUES ($1, $2)', [user, user === "platform" ? "admin" : "member"]);
