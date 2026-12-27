@@ -25,8 +25,8 @@ import {
   type TriggerRecord,
 } from "./trigger-store";
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
-import { AuthzError } from "@/lib/authz";
 import { agentStartRefusalSentence, type ActorRoleHints } from "./auth-policy";
+import { readReadableRuns } from "./readable-run-ids";
 import { scheduleTrigger, cancelTriggerSchedule } from "./trigger-schedule";
 import { newScheduleId } from "./trigger-job-id";
 // Run-start recommendation hold (cinatra#2067 C3 / #2148 finding 3) — the
@@ -984,11 +984,10 @@ export async function setRunTriggerForActor(
 // getRunTriggerForActor — read a run's trigger config on behalf of `actor`.
 // ---------------------------------------------------------------------------
 /**
- * Whoever may read the run may read its schedule: the same decision as for the run itself and for
- * the list of schedules (cinatra#7957). Changing the schedule is another question
- * (`isOwnerOrAdmin`).
+ * Whoever may read the run may read its schedule: the same reading as the list of schedules, for one
+ * run (cinatra#7957). Changing the schedule is another question (`isOwnerOrAdmin`).
  *
- * The decision comes BEFORE the trigger is read. A caller can tell three answers apart: no trigger
+ * One statement gives the trigger and the access it is decided on. A caller can tell three answers apart: no trigger
  * (`null`), a run that no longer exists ("run not found") and a run the caller may not read
  * ("forbidden").
  */
@@ -999,15 +998,9 @@ export async function getRunTriggerForActor(
 ): Promise<GetTriggerForActorResult> {
   if (!actor.userId) return { ok: false, error: "unauthorized" };
 
-  try {
-    await readAgentRunById(runId, actor, roles);
-  } catch (err) {
-    if (!(err instanceof AuthzError)) throw err;
-    return { ok: false, error: (await readAgentRunById(runId)) ? "forbidden" : "run not found" };
-  }
-
-  const trigger = await readRunTriggerByRunId(runId);
-  return { ok: true, trigger };
+  const { items, hidden, schedules } = await readReadableRuns({ runId }, { actor, op: "read", roles }, { limit: 1, offset: 0 });
+  if (items.length === 0) return { ok: false, error: hidden.length > 0 ? "forbidden" : "run not found" };
+  return { ok: true, trigger: schedules.get(runId) ?? null };
 }
 
 // ---------------------------------------------------------------------------

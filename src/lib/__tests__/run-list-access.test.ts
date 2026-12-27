@@ -537,6 +537,31 @@ describe.each(["agent_run_trigger_get", "trigger_config_get"])("%s reads the sch
     expect(await tool("organization member", name, { runId: "run-1" }, "teammate")).toEqual({ error: "forbidden" });
   });
 
+  it("a schedule changed after its run was closed is not shown to a person who could read the run before", async () => {
+    await save(["workspace"]);
+    const close = () => {
+      tables.agent_runs![0]!.authPolicy = JSON.stringify(policy(["owner"]));
+      tables.agent_run_triggers = [schedule("run-1", { cronExpression: "30 6 * * 2" })];
+    };
+    // Once between the two readings of the run, and once after the last one.
+    between.change = close;
+    expect(await tool("teammate", name, { runId: "run-1" })).toEqual({ error: "forbidden" });
+    between.change = () => {};
+    await save(["workspace"]);
+    tables.agent_run_triggers = [schedule("run-1")];
+    between.afterPage = close;
+    expect(await tool("teammate", name, { runId: "run-1" })).toMatchObject(whole);
+    expect(await tool("teammate", name, { runId: "run-1" })).toEqual({ error: "forbidden" });
+  });
+
+  it("the answer gives only the time that counts: a one-time start has no repetition, a repetition no start", async () => {
+    const both = { scheduledAt: new Date(Date.now() + HOUR), cronExpression: "0 9 * * *" };
+    tables.agent_run_triggers = [schedule("run-1", { ...both, triggerType: "scheduled" })];
+    expect(await tool("owner", name, { runId: "run-1" })).toMatchObject({ scheduledAt: both.scheduledAt.toISOString(), cronExpression: null });
+    tables.agent_run_triggers = [schedule("run-1", { ...both, triggerType: "recurring" })];
+    expect(await tool("owner", name, { runId: "run-1" })).toMatchObject({ scheduledAt: null, cronExpression: "0 9 * * *" });
+  });
+
   it("a run without a schedule, a run that is gone and a run that may not be read are three answers", async () => {
     await save([`team:${TEAM}`]);
     tables.agent_run_triggers = [];

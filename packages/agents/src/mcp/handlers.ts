@@ -4316,7 +4316,6 @@ export async function handleAgentRunTriggerGet(
 ): Promise<unknown> {
   const { runId } = request.input;
   const actor = request.actor as PrimitiveActorContext;
-  // The service decides who may read the run BEFORE it reads the trigger.
   const result = await getRunTriggerForActor(actor, runId, await resolveRoleHintsFromSession(request.actor as RoleHintsActor));
   if (!result.ok) {
     if (result.error === "forbidden") emitReadDenialAudit(actor, runId);
@@ -4324,12 +4323,13 @@ export async function handleAgentRunTriggerGet(
   }
   const trigger = result.trigger;
   if (!trigger) return null;
+  const { scheduledAt, cronExpression } = effectiveScheduleTime(trigger);
   // Serialize Date objects to ISO for the wire (MCP transport is JSON).
   return {
     runId: trigger.runId,
     triggerType: trigger.triggerType,
-    scheduledAt: trigger.scheduledAt?.toISOString() ?? null,
-    cronExpression: trigger.cronExpression,
+    scheduledAt: scheduledAt?.toISOString() ?? null,
+    cronExpression,
     timezone: trigger.timezone,
     enabled: trigger.enabled,
     releasedAt: trigger.releasedAt?.toISOString() ?? null,
