@@ -55,7 +55,7 @@ describe("removing the owner of a run", () => {
     "logs %s and answers without the cause",
     async (cause) => {
       h.clearRunOwner.mockRejectedValue(new Error(cause));
-      expect(await removeRunOwner("run-1")).toEqual({ ok: false, error: "not_in_force" });
+      expect(await removeRunOwner("run-1")).toEqual({ ok: false, error: "access_not_saved" });
       expect(console.error).toHaveBeenCalledWith(expect.any(String), "run-1", cause);
     },
   );

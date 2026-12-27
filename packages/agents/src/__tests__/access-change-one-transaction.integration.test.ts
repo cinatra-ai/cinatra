@@ -7,11 +7,11 @@
  * only show which statements are sent; whether Postgres really undoes, waits
  * and lets go is proven here, with the statements the store sends.
  *
- * The store sends them through the synchronous bridge, which parks this thread
- * until the answer is there, so two changes can never overlap inside one test
+ * The synchronous bridge parks this thread until the answer is there,
+ * so two synchronous changes can never overlap inside one test
  * process. The overlapping cases therefore send the SAME statements through the
  * bridge's async twin (`runPostgresQueriesAsync`, same input); the others use
- * the bridge itself.
+ * the bridge itself. Template saves and installs are already async.
  *
  * DB-gated: skips when SUPABASE_DB_URL is unset.
  */
@@ -331,7 +331,7 @@ describe.skipIf(!hasDb)("access policy with its hand-over, on a real database (c
 
     let failure: unknown = null;
     await savePolicy(kind, id, policy("workspace")).catch((error) => (failure = error));
-    expect(String(failure)).toContain("cinatra.access_resource_is_gone");
+    expect(String(failure)).toContain(missingPolicyTarget(kind));
     expect(await storedPolicy(kind, id)).toEqual(policy("owner"));
   });
 
@@ -382,7 +382,8 @@ describe.skipIf(!hasDb)("access policy with its hand-over, on a real database (c
       await hooks.savePolicy!(id, policy("owner")); // the person
       let left: unknown = null;
       await hooks.savePolicy!(id, policy("workspace"), true).catch((error) => (left = error));
-      expect(String(left)).toContain("cinatra.the_access_was_changed_since");
+      if (kind === "agent_run") expect(String(left)).toContain("cinatra.the_access_was_changed_since");
+      else expect(left).toBeNull();
       expect(await inForce(kind, id)).toEqual(policy("owner"));
       expect(await storedPolicy(kind, id)).toEqual(policy("owner"));
     },
@@ -523,21 +524,27 @@ describe.skipIf(!hasDb)("a run's owner and its only co-owner, on a real database
 
 type Kind = "agent_run" | "agent_template";
 
+const missingPolicyTarget = (kind: Kind) =>
+  kind === "agent_template" ? "is missing" : "cinatra.access_resource_is_gone";
+
 async function accessChanges(kind: Kind, id: string) {
   const store = await import("@cinatra-ai/extensions/permissions-store");
   const own = kind === "agent_run" ? RUN_TABLE : undefined;
   policyIds.push(id);
-  const changes = [
+  const sync = [
     () => store.addExtensionCoOwner(kind, id, BEN, GRANTER, own),
     () => store.removeExtensionCoOwner(kind, id, BEN, own),
     () => store.setExtensionInstalledBy(kind, id, GRANTER),
+  ];
+  const policies = [
+    () => savePolicy(kind, id, policy("workspace")),
     () => store.writeExtensionInstallAccessAtomic({
       resourceKind: kind, resourceId: id, installedByUserId: GRANTER,
       policy: policy("owner"), coOwners: [{ userId: BEN, grantedBy: GRANTER }],
     }),
   ];
-  if (own) changes.push(() => store.handOverStoredCoOwners(kind, id, own));
-  return changes;
+  if (own) sync.push(...policies, () => store.handOverStoredCoOwners(kind, id, own));
+  return { sync, asyncWrites: own ? [] : policies };
 }
 
 async function expectNoAccess(kind: Kind, id: string) {
@@ -550,33 +557,46 @@ async function expectNoAccess(kind: Kind, id: string) {
 describe.skipIf(!hasDb)("access while a resource is unavailable", () => {
   it.each(["agent_run", "agent_template"] as const)("%s is already gone", async (kind) => {
     const id = randomUUID();
-    for (const change of await accessChanges(kind, id)) {
+    const { sync, asyncWrites } = await accessChanges(kind, id);
+    for (const change of sync) {
       await expect(change()).rejects.toThrow("cinatra.access_resource_is_gone");
+      await expectNoAccess(kind, id);
+    }
+    for (const change of asyncWrites) {
+      await expect(change()).rejects.toThrow(missingPolicyTarget(kind));
       await expectNoAccess(kind, id);
     }
   });
 
-  it("all changes time out together and leave no access", async () => {
-    const releases: Array<() => Promise<void>> = [];
+  it.each(["agent_run", "agent_template"] as const)("%s row blocks all changes until timeout or release", async (kind) => {
+    const id = await createResource(kind);
+    const { sync, asyncWrites } = await accessChanges(kind, id);
     const answers: Promise<Results>[] = [];
-    const resources = [
-      ["agent_run", await createResource("agent_run")],
-      ["agent_template", await createResource("agent_template")],
-    ] as const;
+    let settled = 0;
+    await db.query("BEGIN");
+    let waiting: Promise<PromiseSettledResult<void>[]>;
     try {
-      for (const [kind, id] of resources) {
-        releases.push(await holdLock(lockKey(id, kind)));
-        for (const change of await accessChanges(kind, id)) answers.push((await send(change)).answer);
-      }
+      expect((await db.query(`SELECT id FROM ${table(kind + "s")} WHERE id = $1 FOR UPDATE`, [id])).rowCount).toBe(1);
+      const started = Date.now();
+      waiting = Promise.allSettled(asyncWrites.map((change) => change().finally(() => { settled++; })));
+      for (const change of sync) answers.push((await send(change)).answer);
       const ended = await Promise.allSettled(answers);
       for (const answer of ended) {
         expect(answer.status).toBe("rejected");
         if (answer.status === "rejected") expect(String(answer.reason)).toContain("lock timeout");
       }
+      expect(Date.now() - started).toBeGreaterThanOrEqual(4_900);
+      expect(settled).toBe(0);
+      await expectNoAccess(kind, id);
     } finally {
-      await Promise.all(releases.map((release) => release()));
+      await db.query("ROLLBACK");
     }
-    for (const [kind, id] of resources) await expectNoAccess(kind, id);
+    if (kind === "agent_template") {
+      expect((await waiting).map((answer) => answer.status)).toEqual(["fulfilled", "fulfilled"]);
+      const saved = await storedPolicy(kind, id);
+      expect([policy("owner"), policy("workspace")]).toContainEqual(saved);
+      expect(await inForce(kind, id)).toEqual(saved);
+    }
   }, 30_000);
 
   it("a refused template deletion keeps its access", async () => {
@@ -596,6 +616,8 @@ describe.skipIf(!hasDb)("access while a resource is unavailable", () => {
     ["purge", "agent_template"],
     ["purge", "agent_run"],
     ["force", "agent_run"],
+    ["save", "agent_run"],
+    ["save", "agent_template"],
   ] as const)("%s leaves no access for a deleted %s", async (road, kind) => {
     const agents = await import("../store");
     const { removeReferencingRunRows } = await import("../store-force-delete-runs");
@@ -607,18 +629,21 @@ describe.skipIf(!hasDb)("access while a resource is unavailable", () => {
     if (road === "delete") await db.query(`DELETE FROM ${table("agent_runs")} WHERE id = $1`, [runId]);
     await savePolicy(kind, id, policy("owner"));
 
+    // Stop purge on a co-owner so a save could still take the policy lock first.
+    if (road === "save") await store.addExtensionCoOwner(kind, id, BEN, GRANTER, kind === "agent_run" ? RUN_TABLE : undefined);
     // The old plain delete waited at DELETE after cleanup. Purge and force
     // wait on the policy after clearing co-owners. A new grant could survive both.
     await db.query("BEGIN");
-    let deletion: Promise<unknown> | undefined;
-    let addition: Promise<Results>;
+    let deletion: Promise<unknown>;
+    let change: Promise<unknown>;
     try {
       const lock = road === "delete"
         ? `SELECT id FROM ${table("agent_templates")} WHERE id = $1 FOR UPDATE`
-        : `SELECT resource_id FROM ${table("extension_access_policy")} WHERE resource_id = $1 FOR UPDATE`;
+        : `SELECT resource_id FROM ${table(road === "save" ? "extension_co_owners" : "extension_access_policy")}
+           WHERE resource_id = $1 FOR UPDATE`;
       expect((await db.query(lock, [id])).rowCount).toBe(1);
       deletion = road === "delete" ? agents.deleteAgentTemplate(templateId)
-        : road === "purge" ? agents.purgeAgentTemplateAtomic(packageName)
+        : road === "purge" || road === "save" ? agents.purgeAgentTemplateAtomic(packageName)
         : removeReferencingRunRows(templateId);
       deletion.catch(() => {});
       const blocked = async (pid?: number) => {
@@ -634,21 +659,29 @@ describe.skipIf(!hasDb)("access while a resource is unavailable", () => {
         expect(pid).toBeDefined();
         return pid;
       }, 4_000);
-      addition = (await send(() => store.addExtensionCoOwner(
-        kind, id, BEN, GRANTER, kind === "agent_run" ? RUN_TABLE : undefined,
-      ))).answer;
-      // Let the addition either finish or reach the row held by the deletion.
+      const write = road === "save"
+        ? () => savePolicy(kind, id, policy("workspace"))
+        : () => store.addExtensionCoOwner(kind, id, BEN, GRANTER, kind === "agent_run" ? RUN_TABLE : undefined);
+      change = road === "save" && kind === "agent_template" ? write() : (await send(write)).answer;
+      // Let the change either finish or reach the row held by the deletion.
       let finished = false;
       const done = () => { finished = true; };
-      void addition.then(done, done);
+      void change.then(done, done);
       await vi.waitFor(async () => {
         if (!finished) expect(await blocked(deleting)).toBeDefined();
       }, 4_000);
     } finally {
       await db.query("ROLLBACK");
-      await deletion;
     }
-    await addition.catch((error) => expect(String(error)).toContain("cinatra.access_resource_is_gone"));
+    const [deleted, changed] = await Promise.allSettled([deletion, change]);
+    for (const result of [deleted, changed]) {
+      if (result.status === "rejected") expect(String(result.reason)).not.toContain("deadlock detected");
+    }
+    expect(deleted.status).toBe("fulfilled");
+    if (road === "save") expect(changed.status).toBe("rejected");
+    if (changed.status === "rejected") {
+      expect(String(changed.reason)).toContain(road === "save" ? missingPolicyTarget(kind) : "cinatra.access_resource_is_gone");
+    }
     const resource = kind === "agent_run" ? "agent_runs" : "agent_templates";
     expect((await db.query(`SELECT id FROM ${table(resource)} WHERE id = $1`, [id])).rows).toEqual([]);
     await expectNoAccess(kind, id);

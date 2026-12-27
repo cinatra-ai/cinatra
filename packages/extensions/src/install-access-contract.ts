@@ -203,7 +203,8 @@ export type ExtensionInstallAccessInput = {
  * The supplied policy is zod-validated BEFORE any write (a malformed visibility
  * string would otherwise persist and be denied at read time — defense in
  * depth). The canonical writes (access policy + installer pointer + seed
- * co-owners) run in ONE transaction via writeExtensionInstallAccessAtomic, so a
+ * co-owners) include the template column for agents. They run in ONE
+ * transaction via writeExtensionInstallAccessAtomic, so a
  * mid-write failure leaves NO partially-configured access. Legacy projection
  * hooks (savePolicy or afterPolicyWrite, afterInstallerSet, co-owners) run AFTER the
  * atomic canonical write and are best-effort (logged, never thrown) — they are
@@ -252,7 +253,7 @@ export async function setExtensionInstallAccess(
     );
   if (hooks.savePolicy) {
     try {
-      // Stored above already; a change of access made since then stays.
+      // Templates are done. Runs copy the policy only if it has not changed.
       await hooks.savePolicy(input.resourceId, policy, true);
     } catch (err) {
       warn("savePolicy", err);

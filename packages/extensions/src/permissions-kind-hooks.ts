@@ -198,8 +198,9 @@ export type ExtensionKindHooks = {
    *
    * A kind with this hook answers a change of access or of co-owners that could
    * not be written with a failure. An installation (setExtensionInstallAccess)
-   * has stored its policy before and passes `alreadyStored`: it is then only
-   * handed over, and only while no newer one is stored. It logs a throw and goes on.
+   * passes `alreadyStored`. The template column is already set. A run still
+   * needs its column set, but only if the stored policy has not changed.
+   * The installer logs a throw and goes on.
    */
   savePolicy?: (
     resourceId: string,
@@ -337,15 +338,9 @@ async function agentTemplateHooks(): Promise<ExtensionKindHooks> {
     // ?? DEFAULT — the legacy template column. Without this mirror an
     // agent_template access-policy edit made through the generic Permissions
     // surface never reached enforceRunAccess.
-    savePolicy: (id, policy, alreadyStored) =>
-      writeExtensionAccessPolicy(
-        "agent_template",
-        id,
-        policy,
-        undefined,
-        { table: "agent_templates", column: "agent_auth_policy" },
-        alreadyStored,
-      ),
+    savePolicy: async (id, policy, alreadyStored) => {
+      if (!alreadyStored) await writeExtensionAccessPolicy("agent_template", id, policy);
+    },
     selfRemoveRedirect: "/configuration/extensions",
   };
 }

@@ -149,7 +149,7 @@ function editDeniedError(kind: ExtensionKind): string {
  * The answer when a change could not be written, so the access is as it was. The
  * cause goes to the server log only; the screen shows its "Try again" message.
  */
-function notInForce(
+function accessNotSaved(
   action: string,
   kind: ExtensionKind,
   resourceId: string,
@@ -162,7 +162,7 @@ function notInForce(
     resourceId,
     err instanceof Error ? err.message : err,
   );
-  return { ok: false, error: "not_in_force" };
+  return { ok: false, error: "access_not_saved" };
 }
 
 async function tryAccessChange(
@@ -175,7 +175,7 @@ async function tryAccessChange(
     await write();
     return null;
   } catch (err) {
-    return notInForce(action, kind, resourceId, err);
+    return accessNotSaved(action, kind, resourceId, err);
   }
 }
 

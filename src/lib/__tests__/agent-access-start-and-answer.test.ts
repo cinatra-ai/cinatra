@@ -35,7 +35,7 @@ const PEOPLE: Record<string, Person> = {
 
 type Row = Record<string, unknown>;
 const { tables, signedIn, jobs, canonicalWrites, events } = vi.hoisted(() => {
-  // The canonical store opens its own connection; the driver under it is a double.
+  // Run policies still use the synchronous Postgres helper.
   process.env.SUPABASE_DB_URL = "postgres://made-up.invalid/none";
   return {
     tables: { agent_runs: [], agent_templates: [] } as Record<string, Record<string, unknown>[]>,
@@ -63,8 +63,8 @@ vi.mock("pg", () => {
 });
 vi.mock("@/lib/postgres-sync", async (importOriginal) => ({
   ...(await importOriginal<object>()),
-  // A write of the canonical policy table is recorded, and the policy a save writes to the row of the
-  // agent or of the run is written there. Like the database, it refuses a row that is gone and a
+  // A write of the canonical policy table is recorded, and the policy a save writes to the run
+  // is written there. Like the database, it refuses a row that is gone and a
   // hand-over of a policy that is no longer the stored one. Every other read finds no row.
   runPostgresQueriesSync: (input: { queries: { text: string; values?: unknown[] }[] }) =>
     input.queries.map(({ text, values }) => {
@@ -76,11 +76,13 @@ vi.mock("@/lib/postgres-sync", async (importOriginal) => ({
         const stored = canonicalWrites.filter((one) => one.kind === kind && one.id === id).at(-1);
         if (JSON.stringify(stored?.policy) !== policy) throw new Error("the stored policy is another one");
       }
-      const own = /UPDATE "[^"]+"\."(agent_runs|agent_templates)"\s+SET "(auth_policy|agent_auth_policy)" = \$2/.exec(text);
-      if (own) {
-        const row = tables[own[1]!]!.find((one) => one.id === values![0]);
+      if (text.includes("FOR UPDATE") && text.includes('"agent_runs"')) {
+        if (!tables.agent_runs!.some((row) => row.id === values![0])) throw new Error("the row is gone");
+      }
+      if (/UPDATE "[^"]+"\."agent_runs"\s+SET "auth_policy" = \$2/.test(text)) {
+        const row = tables.agent_runs!.find((one) => one.id === values![0]);
         if (!row) throw new Error("the row is gone");
-        row[own[2] === "auth_policy" ? "authPolicy" : "agentAuthPolicy"] = values![1];
+        row.authPolicy = values![1];
       }
       return { rows: [], rowCount: 0 };
     }),
@@ -136,7 +138,8 @@ vi.mock("../../../packages/agents/src/db", async () => {
   const { getTableName, is, SQL } = await import("drizzle-orm");
   const { PgDialect } = await import("drizzle-orm/pg-core");
   const rowsOf = (table: unknown) => (tables[getTableName(table as never)] ??= []);
-  const valuesOf = (statement: unknown) => new PgDialect().sqlToQuery(statement as never).params;
+  const queryOf = (statement: unknown) => new PgDialect().sqlToQuery(statement as never);
+  const valuesOf = (statement: unknown) => queryOf(statement).params;
   const matching = (table: unknown, where: unknown) => {
     const params = where ? valuesOf(where) : [];
     return rowsOf(table).filter((r) => params.every((p) => Object.values(r).includes(p)));
@@ -171,8 +174,16 @@ vi.mock("../../../packages/agents/src/db", async () => {
       },
     }),
     update: (t: unknown) => ({ set: (patch: Row) => ({ where: (w: unknown) => answer(() => matching(t, w).map((r) => written(r, patch))) }) }),
-    // The guard of a write locks the organization and reads whether it is archived.
-    execute: async () => ({ rows: [{ archivedAt: null, archiveEpoch: 0 }] }),
+    execute: async (statement: unknown) => {
+      const { sql, params } = queryOf(statement);
+      // The template upsert binds the id and policy, with the kind in the SQL.
+      if (/^\s*INSERT INTO .*\.extension_access_policy\b/.test(sql) && /VALUES\s*\('agent_template',/.test(sql)) {
+        canonicalWrites.push({ kind: "agent_template", id: String(params[0]), policy: JSON.parse(String(params[1])) });
+        return { rows: [], rowCount: 1 };
+      }
+      // The guard of a write locks the organization and reads whether it is archived.
+      return { rows: [{ archivedAt: null, archiveEpoch: 0 }] };
+    },
     transaction: async <R,>(work: (tx: unknown) => Promise<R>) => work(db),
   };
   return { db };

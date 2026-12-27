@@ -58,6 +58,7 @@ type Tables = {
 let tables: Tables;
 const GONE = "cinatra.access_resource_is_gone";
 const TIMEOUT = "canceling statement due to lock timeout";
+let afterInstall: (() => void) | undefined;
 let fault: { transaction: number; cause: string } | undefined;
 const failing = { handOver: false, sharedTable: false };
 /** The person the run or the template belongs to, when the change is written. */
@@ -76,7 +77,7 @@ runQueries.now = (input) => {
   const run = ({ text, values }: Query, index: number) => {
     if (cause === TIMEOUT && text.includes("pg_advisory_xact_lock")) throw new Error(cause);
     if (cause === INTERNAL && index === input.queries.length - 1) throw new Error(cause);
-    if (text.includes("FOR KEY SHARE")) {
+    if (text.includes("FOR UPDATE")) {
       if (cause === GONE) throw new Error(cause);
       return { rows: [{ present: 1 }] };
     }
@@ -92,11 +93,10 @@ runQueries.now = (input) => {
       return { rows: [] };
     }
     if (text.includes("pg_advisory_xact_lock") || text.startsWith("SET LOCAL")) return { rows: [] };
-    if (/UPDATE "cinatra"\."agent_(runs|templates)"/.test(text)) {
-      if (cause === GONE) throw new Error(cause);
-      if (handOver !== "works") throw new Error(INTERNAL); // the write fails, or finds no row
+    if (/UPDATE "cinatra"\."agent_runs"/.test(text)) {
+      if (handOver !== "works") throw new Error(INTERNAL);
       inForce = JSON.parse(values[1] as string);
-      return { rows: [{ written: 1 }] };
+      return { rows: [] };
     }
     if (text.includes("cinatra.may_not_change_the_access_any_more")) {
       const editors = [ownerNow, ...(tables.coOwners[key] ?? [])];
@@ -140,7 +140,9 @@ runQueries.now = (input) => {
     throw new Error(`unexpected statement: ${text}`);
   };
   try {
-    return input.queries.map(run);
+    const results = input.queries.map(run);
+    if (input.transaction) afterInstall?.();
+    return results;
   } catch (err) {
     if (input.transaction) tables = before;
     throw err;
@@ -164,7 +166,24 @@ async function oldWriter(id: string, policy: unknown) {
   await putInForce(id, policy);
 }
 
+const writeTemplate = vi.fn(async (
+  id: string, policy: AgentAuthPolicy, _schema: string, _installer?: string | null,
+  coOwners: Array<{ userId: string }> = [],
+) => {
+  const cause = fault && --fault.transaction === 0 ? fault.cause : undefined;
+  if (cause) throw new Error(cause);
+  if (handOver === "fails" || (coOwners.length && failing.sharedTable)) throw new Error(INTERNAL);
+  const key = `agent_template:${id}`;
+  tables.policies[key] = policy;
+  inForce = policy;
+  if (coOwners.length) {
+    tables.coOwners[key] = [...new Set([...(tables.coOwners[key] ?? []), ...coOwners.map((c) => c.userId)])];
+  }
+  afterInstall?.();
+});
+
 vi.mock("@cinatra-ai/agents/store", () => ({
+  writeAgentTemplateAccessPolicy: (...args: Parameters<typeof writeTemplate>) => writeTemplate(...args),
   readAgentRunById: async () => ({ id: ID, runBy: OWNER, templateId: "tpl-1", orgId: null }),
   readAgentTemplateById: async () => ({
     id: "tpl-1",
@@ -208,12 +227,14 @@ import {
 import { setExtensionInstallAccess } from "../install-access-contract";
 
 const NARROW = policy("owner");
-const FAILURE = { ok: false, error: "not_in_force" };
+const FAILURE = { ok: false, error: "access_not_saved" };
 
 beforeEach(() => {
   session.userId = OWNER;
   session.platformRole = "member";
   fault = undefined;
+  afterInstall = undefined;
+  writeTemplate.mockClear();
   ownerNow = OWNER;
   failing.handOver = false;
   failing.sharedTable = false;
@@ -229,7 +250,7 @@ beforeEach(() => {
 const operations = ["save", "add", "remove", "installer", "install", "policy hand-over", "co-owner hand-over"] as const;
 const cases = (["agent_run", "agent_template"] as const).flatMap((kind) =>
   operations
-    .filter((operation) => kind === "agent_run" || operation !== "co-owner hand-over")
+    .filter((operation) => kind === "agent_run" || !operation.endsWith("hand-over"))
     .flatMap((operation) => [GONE, TIMEOUT, INTERNAL].map((cause) => ({ kind, operation, cause }))),
 );
 
@@ -251,7 +272,7 @@ it.each(cases)("$kind $operation when $cause", async ({ kind, operation, cause }
     kind, resourceId: ID, policy: NARROW, installedByUserId: OWNER, coOwnerUserIds: [FRIEND],
   });
 
-  // An installation stores first, then hands over its policy, then its run co-owners.
+  // A run installation stores first, then hands over its policy, then its run co-owners.
   const coOwners = operation === "co-owner hand-over";
   fault = { cause, transaction: coOwners ? 3 : operation === "policy hand-over" ? 2 : 1 };
   if (operation === "policy hand-over" || operation === "co-owner hand-over") {
@@ -272,6 +293,15 @@ it.each(cases)("$kind $operation when $cause", async ({ kind, operation, cause }
   }
   expect(tables).toEqual(before);
   expect(inForce).toEqual(policy("workspace"));
+  if (kind === "agent_template" && operation === "install") {
+    expect(writeTemplate).toHaveBeenCalledTimes(1);
+    writeTemplate.mockClear();
+    await install();
+    expect(writeTemplate).toHaveBeenCalledTimes(1);
+    expect(tables.policies[key]).toEqual(NARROW);
+    expect(inForce).toEqual(NARROW);
+    expect(tables.coOwners[key]).toEqual([FRIEND]);
+  }
 });
 
 // Red when the action answers success after a failed hand-over, when it leaves a
@@ -319,19 +349,13 @@ describe.each(["agent_run", "agent_template"] as const)(
       });
 
     it("leaves the person's choice stored and in force", async () => {
-      const run = runQueries.now;
-      runQueries.now = (input) => {
-        const result = run(input); // the installation stores its policy
-        runQueries.now = run;
+      // A person changes access just after the installation stores its policy.
+      afterInstall = () => {
+        afterInstall = undefined;
         tables.policies[`${kind}:${ID}`] = NARROW;
         inForce = NARROW;
-        return result;
       };
-      try {
-        await install();
-      } finally {
-        runQueries.now = run;
-      }
+      await install();
       expect(tables.policies[`${kind}:${ID}`]).toEqual(NARROW);
       expect(inForce).toEqual(NARROW);
     });
@@ -346,7 +370,7 @@ describe.each(["agent_run", "agent_template"] as const)(
 );
 
 // Red when the co-owner check reads the stored policy of the template instead of
-// the one in force: an installation can have stored a wider one that never came
+// the one in force: an older installation may have stored a wider one that never came
 // into force.
 describe("adding a co-owner to a run whose template keeps runs with their owner", () => {
   it("is refused although a wider policy is stored for the template", async () => {
