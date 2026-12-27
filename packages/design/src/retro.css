@@ -2532,6 +2532,20 @@
 }
 
 /* Keep the run window's original spacing and edges. */
+:where([data-theme="retro"]) [data-slot="run-window-exchange"] {
+  margin-bottom: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-panel);
+  box-shadow: var(--shadow-sm);
+}
+:where([data-theme="retro"]) [data-slot="run-window-exchange"] [data-run-window-entry] {
+  border-radius: var(--r-control);
+  padding: 8px 12px;
+  line-height: var(--text-sm--line-height);
+}
+:where([data-theme="retro"]) [data-slot="run-window-exchange"] [data-run-window-entry] > p {
+  line-height: 1.625;
+}
 :where([data-theme="retro"]) [data-slot="prompt-field-run-window"] {
   align-items: flex-end;
   gap: 4px;

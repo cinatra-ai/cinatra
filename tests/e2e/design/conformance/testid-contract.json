@@ -846,6 +846,48 @@
         }
       ]
     },
+    "per-run-conversation": {
+      "manifest": "app-artifact-review",
+      "selector": "[data-surface-id=\"per-run-conversation\"][data-variant=\"populated\"] [data-conformance-id=\"per-run-conversation\"] [data-run-window-field]",
+      "requires": [
+        {
+          "file": "src/app/design-fixtures/conformance/prompt-window-readings.tsx",
+          "literals": ["data-surface-id=\"per-run-conversation\"", "data-conformance-id=\"per-run-conversation\"", "<RunPageChrome>", "<Screen reading=\"review\""]
+        },
+        {
+          "file": "packages/agents/src/hitl-conversation-panel.tsx",
+          "literals": ["data-run-window-field", "data-slot=\"run-window-exchange\"", "data-run-window-entry", "data-run-window-waiting"]
+        }
+      ]
+    },
+    "per-run-conversation-pending": {
+      "manifest": "app-artifact-review",
+      "selector": "[data-surface-id=\"per-run-conversation-pending\"][data-variant=\"populated\"] [data-conformance-id=\"per-run-conversation-pending\"] [data-run-window-field]",
+      "requires": [
+        {
+          "file": "src/app/design-fixtures/conformance/prompt-window-readings.tsx",
+          "literals": ["data-surface-id=\"per-run-conversation-pending\"", "data-conformance-id=\"per-run-conversation-pending\"", "<RunPageChrome>", "<Screen reading=\"review\""]
+        },
+        {
+          "file": "packages/agents/src/hitl-conversation-panel.tsx",
+          "literals": ["data-run-window-field", "data-slot=\"run-window-exchange\"", "data-run-window-entry", "data-run-window-waiting"]
+        }
+      ]
+    },
+    "per-run-conversation-empty": {
+      "manifest": "app-artifact-review",
+      "selector": "[data-surface-id=\"per-run-conversation-empty\"][data-variant=\"populated\"] [data-conformance-id=\"per-run-conversation-empty\"] [data-run-window-field]",
+      "requires": [
+        {
+          "file": "src/app/design-fixtures/conformance/prompt-window-readings.tsx",
+          "literals": ["data-surface-id=\"per-run-conversation-empty\"", "data-conformance-id=\"per-run-conversation-empty\"", "<RunPageChrome>", "<Screen reading=\"review\""]
+        },
+        {
+          "file": "packages/agents/src/hitl-conversation-panel.tsx",
+          "literals": ["data-run-window-field", "data-slot=\"run-window-exchange\"", "data-run-window-entry", "data-run-window-waiting"]
+        }
+      ]
+    },
     "prompt-window-readings": {
       "manifest": "app-artifact-review",
       "selector": "[data-surface-id=\"prompt-window-readings\"][data-variant=\"populated\"] [data-conformance-id=\"prompt-window-readings\"] [data-prompt-window-reading]",

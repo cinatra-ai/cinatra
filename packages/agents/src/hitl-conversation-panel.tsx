@@ -328,7 +328,10 @@ export function HitlConversationPanel({
           `review-prompt-window` anchor stays: §VI's reading of the same window. */}
       <div ref={convContainerRef} data-conformance-id="run-window" className="mx-auto max-w-3xl">
         {(conversation.length > 0 || promptPending) && convOpen && (
-          <div className="mb-3 rounded-panel border border-line bg-surface p-3 shadow-sm">
+          <div
+            data-slot="run-window-exchange"
+            className="mb-[11px] rounded-[min(var(--radius-4xl),24px)] bg-surface p-3 shadow-sm ring-1 ring-foreground/5 dark:ring-foreground/10"
+          >
             <div
               ref={convScrollRef}
               data-run-window-scroll
@@ -348,7 +351,7 @@ export function HitlConversationPanel({
                      */
                     <div
                       data-run-window-entry="person"
-                      className="rounded-control px-3 py-2 text-sm max-w-[80%] whitespace-pre-wrap bg-primary text-primary-foreground"
+                      className="rounded-2xl px-[11px] py-[7px] text-sm leading-[1.5] max-w-[80%] whitespace-pre-wrap bg-primary text-primary-foreground"
                     >
                       {entry.content}
                     </div>
@@ -364,7 +367,7 @@ export function HitlConversationPanel({
                      */
                     <div
                       data-run-window-entry="assistant"
-                      className="rounded-control px-3 py-2 text-sm max-w-[80%] bg-surface-muted text-foreground [&>:first-child]:mt-0 [&>:last-child]:mb-0"
+                      className="rounded-2xl px-[11px] py-[7px] text-sm leading-[1.5] max-w-[80%] bg-surface-muted text-foreground [&>p]:leading-[1.5] [&>:first-child]:mt-0 [&>:last-child]:mb-0"
                       dangerouslySetInnerHTML={{
                         __html: renderRunWindowMarkdown(entry.content),
                       }}
@@ -374,7 +377,7 @@ export function HitlConversationPanel({
               ))}
               {promptPending && (
                 <div className="flex justify-start">
-                  <div className="flex items-center gap-1.5 px-1 animate-pulse text-muted-foreground">
+                  <div data-run-window-waiting className="flex items-center gap-1.5 px-1 animate-pulse text-muted-foreground">
                     <span className="h-1.5 w-1.5 rounded-full bg-current" />
                     <span className="text-sm">Thinking…</span>
                   </div>

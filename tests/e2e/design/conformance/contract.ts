@@ -6179,8 +6179,8 @@ for (const surface of Object.keys(COMPOSER_FAMILY_DRIVERS)) {
 // build-time renderer / a runtime one / the floor) — exactly as cinatra#3163
 // asks for.
 //
-// The harness draws the loading and blocked gates and the prompt window.
-// Each of the other twelve drivers names the mount it awaits.
+// The harness draws two gates, three exchanges and the prompt window.
+// The other nine drivers name the mounts they await.
 
 // §X — the sentences are independent of the product map.
 const WINDOW_SENTENCES = {
@@ -6197,6 +6197,14 @@ const WINDOW_DRAWINGS = {
     muted: { fontSize: "14px", color: "var(--muted-foreground)" },
     field: { display: "flex", backgroundColor: "var(--surface-strong)" },
     text: { lineHeight: "24px" },
+    exchange: { padding: "12px", backgroundColor: "var(--surface)" },
+    list: { gap: "8px", maxHeight: "208px", overflowY: "auto" },
+    bubble: { fontSize: "14px", maxWidth: "80%" },
+    person: { backgroundColor: "var(--primary)", color: "var(--primary-foreground)", rightInset: "0px" },
+    assistant: { backgroundColor: "var(--surface-muted)", color: "var(--foreground)", leftInset: "0px" },
+    waiting: { gap: "6px", padding: "0px 4px", color: "var(--muted-foreground)",
+      backgroundColor: "transparent", leftInset: "0px" },
+    dot: { width: "6px", height: "6px", backgroundColor: "var(--muted-foreground)" },
     control: { borderRadius: "calc(infinity * 1px)" },
     active: { backgroundColor: "var(--primary)", color: "var(--primary-foreground)", opacity: "1" },
   },
@@ -6205,6 +6213,11 @@ const WINDOW_DRAWINGS = {
     field: { alignItems: "center", gap: "10px", height: "46px", borderColor: "var(--border)",
       borderRadius: "var(--radius-2xl)", boxShadow: "none" },
     radius: "18px",
+    exchange: { marginBottom: "11px", borderWidth: "0px", borderRadius: "24px",
+      boxShadow: "shadow-sm ring-1 ring-foreground/5 dark:ring-foreground/10" },
+    bubble: { borderRadius: "18px", padding: "7px 11px", lineHeight: "21px" },
+    paragraph: { lineHeight: "21px" },
+    stop: { width: "11px", height: "11px" },
     inset: "13px", minHeight: "44px",
     padding: "10px 47px 10px 12px",
     focus: { outlineStyle: "solid", outlineWidth: "2px", outlineOffset: "2px", outlineColor: "var(--primary)" },
@@ -6218,6 +6231,11 @@ const WINDOW_DRAWINGS = {
     field: { alignItems: "flex-end", gap: "4px", height: "50px", borderColor: "var(--line)",
       borderRadius: "var(--r-control)", boxShadow: "var(--shadow-sm)" },
     radius: "10px",
+    exchange: { marginBottom: "12px", borderWidth: "1px", borderStyle: "solid",
+      borderColor: "var(--line)", borderRadius: "var(--r-panel)", boxShadow: "var(--shadow-sm)" },
+    bubble: { borderRadius: "var(--r-control)", padding: "8px 12px", lineHeight: "20px" },
+    paragraph: { lineHeight: "22.75px" },
+    stop: { width: "16px", height: "16px" },
     inset: "17px", minHeight: "48px",
     padding: "12px 56px 12px 16px",
     focus: { outlineStyle: "none", borderColor: "var(--border)", boxShadow: "var(--shadow-md)" },
@@ -6237,8 +6255,15 @@ async function checkPromptWindow(row: Locator, state: string, parts: Record<stri
       field: box, notice: box.querySelector('[role="status"]'), editor: box.querySelector('[role="textbox"]'),
       sentence: box.querySelector(".grid > span"), control: box.querySelector("button"),
       arrow: box.querySelector("button svg"),
+      exchange: root.querySelector('[data-slot="run-window-exchange"]'),
+      list: root.querySelector("[data-run-window-scroll]"),
+      person: root.querySelector('[data-run-window-entry="person"]'),
+      assistant: root.querySelector('[data-run-window-entry="assistant"]'),
+      paragraph: root.querySelector('[data-run-window-entry="assistant"] > p'),
+      waiting: root.querySelector("[data-run-window-waiting]"),
+      dot: root.querySelector("[data-run-window-waiting] > span:first-child"),
+      thinking: root.querySelector("[data-run-window-waiting] > span:last-child"),
     };
-    const frame = box.getBoundingClientRect();
     const probe = document.createElement("div");
     probe.style.position = "absolute";
     root.append(probe);
@@ -6251,16 +6276,25 @@ async function checkPromptWindow(row: Locator, state: string, parts: Record<stri
       }
       const style = getComputedStyle(node);
       const rect = node.getBoundingClientRect();
+      const turn = part === "person" || part === "assistant" || part === "waiting";
+      const frame = (turn ? nodes.list! : box).getBoundingClientRect();
+      if (turn && rect.width > frame.width * 0.8 + 0.02) errors.push(part + " exceeds 80% of list");
       const geometry: Record<string, number> = {
         width: rect.width, height: rect.height,
         rightInset: frame.right - rect.right, bottomInset: frame.bottom - rect.bottom,
-        leftInset: rect.left - frame.left + parseFloat(style.paddingLeft),
+        leftInset: rect.left - frame.left + (turn ? 0 : parseFloat(style.paddingLeft)),
       };
       for (const [key, value] of Object.entries(properties)) {
         const prop = key.replace(/[A-Z]/g, c => "-" + c.toLowerCase());
         const found = key in geometry ? geometry[key] + "px" : style.getPropertyValue(prop);
         let drawn = value;
-        if (value.startsWith("var(") || value.startsWith("calc(") || value === "transparent") {
+        if (key === "boxShadow" && value.startsWith("shadow-")) {
+          // Compare the full stack, including the ring and transparent layers.
+          probe.style.removeProperty(prop);
+          probe.className = value;
+          drawn = getComputedStyle(probe).boxShadow;
+          probe.className = "";
+        } else if (value.startsWith("var(") || value.startsWith("calc(") || value === "transparent") {
           if (value.startsWith("var(") && !getComputedStyle(probe).getPropertyValue(value.slice(4, -1))) {
             errors.push(part + "." + key + " drawn " + value + ", found missing token");
           }
@@ -6275,7 +6309,7 @@ async function checkPromptWindow(row: Locator, state: string, parts: Record<stri
   }, parts), { message: state }).toEqual([]);
 }
 
-async function readPromptWindows(page: Page, panel: Locator) {
+async function windowDrawing(page: Page) {
   const pack = await page.evaluate(() => document.documentElement.dataset.theme);
   const drawing = WINDOW_DRAWINGS[pack === "retro" ? "retro" : "default"];
   const { shared } = WINDOW_DRAWINGS;
@@ -6285,6 +6319,11 @@ async function readPromptWindows(page: Page, panel: Locator) {
     rightInset: drawing.right, bottomInset: drawing.bottom };
   const quiet = { ...edge, ...control, ...drawing.quiet, color: muted.color };
   const text = { ...shared.text, padding: drawing.padding, fontSize: muted.fontSize, leftInset: drawing.inset };
+  return { pack, drawing, shared, edge, muted, field, control, quiet, text };
+}
+
+async function readPromptWindows(page: Page, panel: Locator) {
+  const { pack, drawing, shared, edge, muted, field, control, quiet, text } = await windowDrawing(page);
   const reading = (name: string) => panel.locator('[data-prompt-window-reading="' + name + '"]');
   await expect(panel.locator("[data-prompt-window-reading]"), "§X readings including schedule-over")
     .toHaveCount(Object.keys(WINDOW_SENTENCES).length + 1);
@@ -6328,6 +6367,65 @@ async function readPromptWindows(page: Page, panel: Locator) {
     notice: { ...muted, lineHeight: drawing.over.lineHeight },
   });
   if (pack !== "retro") await expect(over, "schedule-over radius").toHaveCSS("border-radius", drawing.radius);
+}
+
+async function readExchange(page: Page, row: Locator, state: "populated" | "loading" | "empty") {
+  const { drawing, shared, muted, field, quiet, text } = await windowDrawing(page);
+  const pending = state === "loading";
+  const editor = row.getByRole("textbox");
+  const window = row.locator('[data-conformance-id="run-window"]');
+  const exchange = window.locator('[data-slot="run-window-exchange"]');
+  await expect(row.locator('[data-conformance-id="review-prompt-window"]')).toHaveCount(1);
+  await expect(window).toHaveCount(1);
+  await expect(window.locator("[data-run-window-field]")).toHaveCount(1);
+  await expect(editor).toBeVisible();
+  await expect(row.locator('[data-slot="prompt-field-run-window"]')).toHaveJSProperty("textContent", WINDOW_SENTENCES.review);
+  await expect(row.locator('[data-run-window-send="quiet"]')).toBeDisabled();
+  await expect(row.locator("[data-run-window-send] svg rect")).toHaveCount(pending ? 1 : 0);
+  const parts = {
+    sentence: { ...text, ...muted }, editor: { ...text, minHeight: drawing.minHeight },
+    control: quiet, arrow: pending ? drawing.stop : drawing.arrow,
+  };
+  if (state === "empty") {
+    await expect(exchange).toHaveCount(0);
+    await expect(window.locator(":scope > *")).toHaveCount(1);
+  }
+  await checkPromptWindow(row, state, { ...parts, field: { ...field, outlineStyle: "none" } });
+
+  // Let other panels close before the click so the field stays in place.
+  await editor.dispatchEvent("mousedown");
+  await editor.click();
+  const focused = pending ? field : { ...field, ...drawing.focus };
+  await checkPromptWindow(row, state + " clicked", { ...parts, field: focused });
+  if (state === "empty") {
+    await expect(window.locator(":scope > *")).toHaveCount(1);
+    await expect(exchange).toHaveCount(0);
+    return;
+  }
+
+  await expect(exchange).toBeVisible();
+  await expect(window.locator('[data-slot="run-window-exchange"] + [data-run-window-field]')).toHaveCount(1);
+  const list = exchange.locator("[data-run-window-scroll]");
+  await expect(list.locator(":scope > *")).toHaveText([
+    "Please tighten the opening paragraph and add a short closing summary before this continues.",
+    pending ? "Thinking…" : "Changes requested. The reviewed work has been turned back for repair — a repair is now in flight.",
+  ]);
+  await expect(list.locator("img")).toHaveCount(0);
+  await expect(list.locator("[data-run-window-entry]")).toHaveCount(pending ? 1 : 2);
+  await expect(list.locator("[data-run-window-waiting]")).toHaveCount(pending ? 1 : 0);
+  await expect(list.locator(
+    "[data-run-window-entry][data-run-window-waiting], " +
+    "[data-run-window-entry] [data-run-window-waiting], " +
+    "[data-run-window-waiting] [data-run-window-entry]",
+  )).toHaveCount(0);
+  const bubble = { ...shared.bubble, ...drawing.bubble };
+  await checkPromptWindow(row, state + " exchange", {
+    exchange: { ...shared.exchange, ...drawing.exchange }, list: shared.list,
+    person: { ...bubble, ...shared.person },
+    ...(pending
+      ? { waiting: shared.waiting, dot: shared.dot, thinking: muted }
+      : { assistant: { ...bubble, ...shared.assistant }, paragraph: drawing.paragraph }),
+  });
 }
 
 /** A mount of one review-decision-floor surface, in one reading. */
@@ -6436,6 +6534,9 @@ function reviewDecisionFloorState(row: ReviewDecisionFloorRow, variant: string):
     await expect(panel.locator('[role="alert"]')).toHaveCount(0);
     if (variant === "empty") {
       await expect(panel).not.toHaveText(/^\s*$/);
+    }
+    if (row.surface === "per-run-conversation" && (variant === "empty" || variant === "loading")) {
+      await readExchange(page, panel, variant);
     }
   };
 }
@@ -6698,49 +6799,30 @@ const REVIEW_DECISION_FLOOR_EXTRAS: Record<
     },
   }),
 
-  // §IX — "Each message is a bubble … carries no author label, no avatar and no
-  // timestamp — the side it sits on is who said it."
   "per-run-conversation": (base) => ({
     ...base,
     present: async (page, root) => {
       await base.present(page, root);
       const panel = reviewDecisionFloorPanel(root, REVIEW_DECISION_FLOOR["per-run-conversation"]);
-      await expect(panel.locator("[data-conversation-bubble]").first()).toBeVisible();
-      await expect(panel.locator("[data-conversation-author]")).toHaveCount(0);
-      await expect(panel.locator("[data-conversation-timestamp]")).toHaveCount(0);
-      await expect(panel.locator("img")).toHaveCount(0);
+      await readExchange(page, panel, "populated");
     },
   }),
 
-  // §IX — "Beneath the last bubble, on the assistant's side, a small dot and the
-  // word Thinking… in muted; it is not a bubble." The field goes quiet with it.
   "per-run-conversation-pending": (base) => ({
     ...base,
     present: async (page, root) => {
       await base.present(page, root);
-      const panel = reviewDecisionFloorPanel(
-        root,
-        REVIEW_DECISION_FLOOR["per-run-conversation-pending"],
-      );
-      const waiting = panel.locator("[data-conversation-waiting]");
-      await expect(waiting).toHaveCount(1);
-      // "it is not a bubble" — the wait is a turn of its own, never one of them.
-      await expect(waiting.locator("[data-conversation-bubble]")).toHaveCount(0);
+      const panel = reviewDecisionFloorPanel(root, REVIEW_DECISION_FLOOR["per-run-conversation-pending"]);
+      await readExchange(page, panel, "loading");
     },
   }),
 
-  // §IX — "There is no panel above an empty exchange — the window is the field
-  // alone until the first message."
   "per-run-conversation-empty": (base) => ({
     ...base,
     present: async (page, root) => {
       await base.present(page, root);
-      const panel = reviewDecisionFloorPanel(
-        root,
-        REVIEW_DECISION_FLOOR["per-run-conversation-empty"],
-      );
-      await expect(panel).toBeVisible();
-      await expect(panel.locator("[data-conversation-bubble]")).toHaveCount(0);
+      const panel = reviewDecisionFloorPanel(root, REVIEW_DECISION_FLOOR["per-run-conversation-empty"]);
+      await readExchange(page, panel, "empty");
     },
   }),
 

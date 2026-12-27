@@ -935,14 +935,14 @@ export const PromptField = forwardRef<PromptFieldHandle, PromptFieldProps>(funct
             ? "absolute bottom-2 right-[9px] flex h-7 w-7 items-center justify-center rounded-full transition"
             : "absolute bottom-2 right-2 flex h-8 w-8 items-center justify-center rounded-full transition",
           quiet
-            ? "border-border bg-transparent text-muted-foreground hover:bg-transparent disabled:opacity-100"
+            ? "border-[color:var(--border)] bg-transparent text-muted-foreground hover:bg-transparent disabled:opacity-100"
             : (pending ? !!onStop : canSubmit && !disabled)
               ? "bg-primary text-primary-foreground hover:bg-primary/[0.8] cursor-pointer"
               : "cursor-not-allowed bg-surface-muted text-muted-foreground",
         )}
       >
         {pending ? (
-          <svg viewBox="0 0 24 24" fill="currentColor" className={runWindow ? "size-3.5" : "h-3.5 w-3.5"}>
+          <svg viewBox="0 0 24 24" fill="currentColor" className={runWindow ? "size-[11px]" : "h-3.5 w-3.5"}>
             <rect x="6.5" y="6.5" width="11" height="11" rx="2" />
           </svg>
         ) : (

@@ -105,6 +105,17 @@ describe("HitlConversationPanel", () => {
       expect(screen.queryByText("draft me one")).not.toBeNull();
       expect(screen.queryByText("Subject: Hi")).not.toBeNull();
     });
+    const panel = document.querySelector('[data-slot="run-window-exchange"]')!;
+    expect(panel.className.split(" ").sort()).toEqual([
+      "mb-[11px]", "rounded-[min(var(--radius-4xl),24px)]", "bg-surface", "p-3",
+      "shadow-sm", "ring-1", "ring-foreground/5", "dark:ring-foreground/10",
+    ].sort());
+    for (const side of ["person", "assistant"]) {
+      const bubble = panel.querySelector(`[data-run-window-entry="${side}"]`)!;
+      expect(Array.from(bubble.classList)).toEqual(expect.arrayContaining([
+        "rounded-2xl", "px-[11px]", "py-[7px]", "text-sm", "leading-[1.5]", "max-w-[80%]",
+      ]));
+    }
   });
 
   it("shows Thinking… when promptPending=true", async () => {
@@ -123,6 +134,9 @@ describe("HitlConversationPanel", () => {
     await waitFor(() => {
       expect(screen.queryByText(/Thinking/i)).not.toBeNull();
     });
+    const waiting = screen.getByText("Thinking…").closest("[data-run-window-waiting]")!;
+    expect(waiting.closest("[data-run-window-entry]")).toBeNull();
+    expect(waiting.querySelector("[data-run-window-entry]")).toBeNull();
   });
 
   it("calls onSubmit when the PromptField submits", async () => {

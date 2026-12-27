@@ -54,7 +54,10 @@ const PROVENANCE = { native: "review-provenance-native", marketplace: "review-pr
 
 /** The surfaces this wave draws on the harness itself, and therefore drives for
  *  real rather than writing against a mount that does not exist yet. */
-const MOUNTED = ["review-gate-loading", "review-gate-blocked", "prompt-window-readings"];
+const MOUNTED = [
+  "review-gate-loading", "review-gate-blocked", "prompt-window-readings",
+  "per-run-conversation", "per-run-conversation-pending", "per-run-conversation-empty",
+];
 
 describe("the wave covers the review-target and decision-floor surfaces of the staged drawing", () => {
   it("lists exactly fifteen surfaces, with no repeat", () => {
@@ -160,10 +163,14 @@ describe("what is drawn today is drawn, and what is not says what it waits for",
     expect(windows).toContain("<RunPageChrome>");
     expect(windows).toContain("useRunWindowScreen(");
     expect(windows).toContain('readOnlyNotice: reading === "schedule-over"');
+    expect(windows).toContain('["populated", "empty", "loading"]');
+    expect(windows).toContain('data-variant={state}');
+    expect(windows).toContain('<Screen reading="review" exchange={state}');
+    expect(windows).toContain('promptPending: exchange === "loading"');
     for (const surface of MOUNTED) {
-      if (surface === "prompt-window-readings") {
-        expect(windows).toContain('data-surface-id="prompt-window-readings"');
-        expect(windows).toContain('data-conformance-id="prompt-window-readings"');
+      if (surface === "prompt-window-readings" || surface.startsWith("per-run-conversation")) {
+        expect(windows).toContain(`data-surface-id="${surface}"`);
+        expect(windows).toContain(`data-conformance-id="${surface}"`);
         continue;
       }
       expect(

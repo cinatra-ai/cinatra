@@ -12,7 +12,7 @@
 // WHY THE ROWS LIVE IN THEIR OWN FILE. contract.ts is a Playwright module: it
 // cannot be read by the ordinary node unit tier. These rows are the wave's
 // COVERAGE RECORD as much as they are driver input — "every surface listed in
-// the wave has a driver, the three the branch actually draws are driven for real,
+// the wave has a driver, the six the branch actually draws are driven for real,
 // and the rest say what they wait for" is a claim a unit test has to be able to
 // check without opening a browser
 // (scripts/design/__tests__/conformance-review-decision-wave.test.mjs). So the
@@ -241,13 +241,12 @@ export const REVIEW_DECISION_FLOOR: Readonly<
     anchor: "per-run-conversation",
     gateState: null,
     provenance: null,
-    mounted: false,
+    mounted: true,
     fields: [],
     actions: [],
     states: ["empty", "loading"],
     awaitingPullRequest: null,
-    readiness:
-      "the panel that draws the exchange ships and draws it as turns, but it carries no conformance anchor for this surface at all; it portals into the page's own main element, and its parent owns both the exchange and the request that fills it, so a harness mount would have to stand in for that transport",
+    readiness: null,
   },
   "per-run-conversation-pending": {
     surface: "per-run-conversation-pending",
@@ -255,13 +254,12 @@ export const REVIEW_DECISION_FLOOR: Readonly<
     anchor: "per-run-conversation-pending",
     gateState: null,
     provenance: null,
-    mounted: false,
+    mounted: true,
     fields: [],
     actions: [],
     states: [],
     awaitingPullRequest: null,
-    readiness:
-      "the shipped panel does draw the waiting turn the drawing describes — the word beneath the last bubble, on the assistant's side, and not a bubble — but carries no anchor for it, and the reading exists only while a request its parent owns is in flight",
+    readiness: null,
   },
   "per-run-conversation-empty": {
     surface: "per-run-conversation-empty",
@@ -269,13 +267,12 @@ export const REVIEW_DECISION_FLOOR: Readonly<
     anchor: "per-run-conversation-empty",
     gateState: null,
     provenance: null,
-    mounted: false,
+    mounted: true,
     fields: [],
     actions: [],
     states: [],
     awaitingPullRequest: null,
-    readiness:
-      "the drawing's empty reading is the field alone with no panel above it, and the shipped panel behaves that way — so what has to be addressed is an absence, and there is no anchor on the branch to read it against on a mount whose parent owns the exchange",
+    readiness: null,
   },
   "prompt-window-readings": {
     surface: "prompt-window-readings",

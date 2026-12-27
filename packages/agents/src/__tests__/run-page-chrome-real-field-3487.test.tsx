@@ -34,9 +34,17 @@ function Screen({ surface, pending = false }: { surface: Surface; pending?: bool
   return null;
 }
 
+function findEditor(container: HTMLElement) {
+  return waitFor(() => {
+    const editor = container.querySelector<HTMLElement>('[data-run-window-field] [role="textbox"]');
+    expect(editor).not.toBeNull();
+    return editor!;
+  });
+}
+
 it.each(Object.keys(RUN_WINDOW_PLACEHOLDERS) as Surface[])("draws the run field on %s", async (surface) => {
   const view = render(<RunPageChrome><Screen surface={surface} /></RunPageChrome>);
-  const editor = await view.findByRole("textbox");
+  const editor = await findEditor(view.container);
   const field = editor.closest('[data-slot="prompt-field-run-window"]');
   expect(field?.textContent).toBe(RUN_WINDOW_PLACEHOLDERS[surface]);
   expect(view.container.querySelectorAll("[data-run-window-field]")).toHaveLength(1);
@@ -44,9 +52,10 @@ it.each(Object.keys(RUN_WINDOW_PLACEHOLDERS) as Surface[])("draws the run field 
 
 it("keeps the quiet control while showing the stop glyph", async () => {
   const view = render(<RunPageChrome><Screen surface="review" pending /></RunPageChrome>);
-  const editor = await view.findByRole("textbox");
+  const editor = await findEditor(view.container);
   const field = editor.closest('[data-slot="prompt-field-run-window"]');
   expect(field?.querySelector('[data-run-window-send="quiet"] svg rect')).toBeTruthy();
+  expect(field?.querySelector("button svg")?.classList.contains("size-[11px]")).toBe(true);
 });
 
 afterEach(() => {
