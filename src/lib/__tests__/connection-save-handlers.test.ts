@@ -48,15 +48,17 @@ const NO_HANDLER: Record<string, string> = {
 };
 
 type Call = { packageName: string; scope: unknown; handled?: boolean };
-type Save = {
-  key: string;
-  scope: "app" | "user";
-  providerConfigKey: string;
+/** One request of a save and what it left. Nothing is carried from one attempt to the next. */
+type Attempt = {
   result: NangoRouteResult;
   calls: Call[];
-  records: { connectionId: string }[];
+  /** The connection service's records of the key. */
+  records: unknown[];
+  /** The key's own row, and the name of every row in the store. */
   row: unknown;
+  written: string[];
 };
+type Save = { key: string; scope: "app" | "user"; providerConfigKey: string; attempts: Attempt[] };
 
 const root = join(__dirname, "../../..");
 const pins: string[] = [...loadDevExtensionPins(root).keys()];
@@ -69,6 +71,8 @@ const SHARED_BINDING: Record<string, { list: string; binding: (providerConfigKey
   linkedin: { list: "accounts", binding: () => ({ id: connectionId }) },
   wordpress: { list: "instances", binding: (providerConfigKey) => ({ connectionId, providerConfigKey }) },
 };
+
+const succeeded = (attempt: Attempt) => (attempt.result.body as { success?: unknown }).success === true;
 
 /** What a store gives back: the value as it was written, never the writer's own object. */
 const stored = <T>(value: T): T => (value === undefined ? value : (JSON.parse(JSON.stringify(value)) as T));
@@ -161,8 +165,7 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("p
     for (const { key, providerConfigKey, usesConnectUI } of Object.values(system.connectorDefinitions)) {
       if (!usesConnectUI) continue;
       for (const scope of ["app", "user"] as const) {
-        let result: NangoRouteResult;
-        const records: Save["records"] = [];
+        const attempts: Attempt[] = [];
         // A key's handler reads one kind of credential; which one is not this test's to know.
         for (const offered of ["BASIC", "OAUTH2"]) {
           kind = offered;
@@ -172,11 +175,13 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("p
             method: "POST",
             body: JSON.stringify({ connectorKey: key, providerConfigKey, connectionId, scope, siteUrl: "https://site.example" }),
           });
-          result = await system.handleNangoConnectionSaveRequest(request, { userId: "probe" });
-          records.push(...system.listSavedNangoConnections(key));
-          if ((result.body as { success?: unknown }).success === true) break;
+          const result = await system.handleNangoConnectionSaveRequest(request, { userId: "probe" });
+          const written = [...rows.keys()];
+          const records = system.listSavedNangoConnections(key);
+          attempts.push({ result, calls, records, row: stored(rows.get(key)), written });
+          if (succeeded(attempts.at(-1)!)) break;
         }
-        saves.push({ key, scope, providerConfigKey, result: result!, calls, records, row: stored(rows.get(key)) });
+        saves.push({ key, scope, providerConfigKey, attempts });
       }
     }
   }, 300_000);
@@ -189,7 +194,10 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("p
 
   const label = (save: Save) => `${save.key} ${save.scope}`;
   const accepted = () => saves.filter((save) => !(save.key in NOT_ACCEPTED));
+  const listed = () => accepted().filter((save) => label(save) in NO_HANDLER);
   const handled = () => accepted().filter((save) => !(label(save) in NO_HANDLER));
+  const each = (list: Save[]) => list.flatMap((save) =>
+    save.attempts.map((attempt, index) => ({ save, attempt, name: `${label(save)}, attempt ${index + 1}` })));
 
   it("lists only saves of the connect flow", () => {
     expect(saves.map((save) => save.key)).toEqual(expect.arrayContaining(Object.keys(NOT_ACCEPTED)));
@@ -197,40 +205,53 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("p
   });
 
   it("saves nothing and calls no handler for a key the request does not accept", () => {
-    for (const save of saves.filter((s) => s.key in NOT_ACCEPTED)) {
-      expect.soft(save.result.body, label(save)).not.toMatchObject({ success: true });
-      expect.soft(save.records, label(save)).toEqual([]);
-      expect.soft(save.calls, label(save)).toEqual([]);
+    const refused = each(saves.filter((save) => save.key in NOT_ACCEPTED));
+    expect(refused.length).toBeGreaterThan(0);
+    for (const { attempt, name } of refused) {
+      expect.soft(succeeded(attempt), name).toBe(false);
+      expect.soft(attempt.written, name).toEqual([]);
+      expect.soft(attempt.records, name).toEqual([]);
+      expect.soft(attempt.calls, name).toEqual([]);
     }
   });
 
   it("accepts every other save", () => {
     expect(accepted().length).toBeGreaterThan(0);
     for (const save of accepted()) {
-      expect.soft(save.result.body, label(save)).toMatchObject({ success: true });
-      expect.soft(save.records.map((record) => record.connectionId), label(save)).toContain(connectionId);
+      const last = save.attempts.at(-1)!;
+      expect.soft(last.result.body, label(save)).toMatchObject({ success: true });
+      expect.soft(last.records, label(save)).toEqual([expect.objectContaining({
+        connectionId,
+        providerConfigKey: save.providerConfigKey,
+        scope: save.scope,
+        ...(save.scope === "user" ? { userId: "probe" } : {}),
+      })]);
     }
   });
 
   it("calls no handler for a listed save", () => {
-    for (const save of accepted().filter((s) => label(s) in NO_HANDLER)) expect.soft(save.calls, label(save)).toEqual([]);
+    for (const { attempt, name } of each(listed())) expect.soft(attempt.calls, name).toEqual([]);
   });
 
   it("has exactly one handler for every other save, in the requested scope", () => {
     expect(handled().length).toBeGreaterThan(0);
-    for (const save of handled()) {
-      expect.soft(save.calls.filter((call) => call.handled === true).map((call) => call.packageName), label(save)).toHaveLength(1);
-      for (const call of save.calls) expect.soft(call.scope, label(save)).toBe(save.scope);
+    for (const { save, attempt, name } of each(handled())) {
+      const took = attempt.calls.filter((call) => call.handled === true).map((call) => call.packageName);
+      expect.soft(took, name).toHaveLength(succeeded(attempt) ? 1 : 0);
+      for (const call of attempt.calls) expect.soft(call.scope, name).toBe(save.scope);
     }
   });
 
-  it("writes the connection into the key's row on a shared save", () => {
+  it("writes the connection into the key's row on a shared save, and in no other attempt", () => {
     const shared = handled().filter((save) => save.scope === "app");
     expect(shared.map((save) => save.key).sort()).toEqual(Object.keys(SHARED_BINDING).sort());
-    for (const save of shared) {
+    for (const { save, attempt, name } of each(handled())) {
       const target = SHARED_BINDING[save.key];
-      if (!target) continue;
-      expect.soft((save.row as Record<string, unknown> | undefined)?.[target.list], label(save)).toEqual(
+      if (save.scope !== "app" || !succeeded(attempt) || !target) {
+        expect.soft(attempt.row, name).toBeUndefined();
+        continue;
+      }
+      expect.soft((attempt.row as Record<string, unknown> | undefined)?.[target.list], name).toEqual(
         expect.arrayContaining([expect.objectContaining(target.binding(save.providerConfigKey))]),
       );
     }
