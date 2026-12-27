@@ -282,10 +282,34 @@ function approvedTargets(reviews: ReviewOfRun[], orgId: string): ArtifactReviewT
   return reviews.filter((g) => g.orgId === orgId && personApproved(g)).flatMap((g) => g.targets ?? []);
 }
 
+type CardQuestion = { runId: string; orgId: string; executor?: unknown; items: CardItems };
+
+/** May the person who releases the card read every item it draws, whoever made it? Asked before any review is judged.
+ *  A card nobody answers yet needs no reading here. A declared row without a value draws no item. */
+async function releaserMayReadCard({ runId, orgId, items }: CardQuestion): Promise<boolean> {
+  if (items.releaser === CARD_NOT_ANSWERED) return true;
+  if (!isPersonDecider(items.releaser)) return false;
+  try {
+    const card = await items.card();
+    if (!card) return false;
+    const drawn = targetsOnCard(card.declared.filter((row) => Object.hasOwn(card.surfacedValues, row.input)), card.surfacedValues);
+    if (!drawn) return false;
+    return await itemReviewSeam().releaserMayReadArtifacts({
+      orgId, runId, userId: items.releaser, artifactIds: [...new Set(drawn.map((t) => t.artifactId))],
+    }) === true;
+  } catch {
+    return false;
+  }
+}
+
+export async function itemsReviewedElsewhere(input: CardQuestion): Promise<ArtifactReviewTarget[] | null> {
+  return (await releaserMayReadCard(input)) ? reviewedTargets(input) : null;
+}
+
 /** Every exact revision needs a person's approval and no open or adverse review in the organization.
  *  Only another run can supply an earlier approval. Own reviews must cover every item. */
-export async function itemsReviewedElsewhere(input: {
-  runId: string; orgId: string; executor?: unknown; items: CardItems; ownReviews?: ReviewOfRun[];
+async function reviewedTargets(input: CardQuestion & {
+  ownReviews?: ReviewOfRun[];
   /** Judge only these items of the card. The others must have been approved in `attempt`, a carried approval included. */
   part?: { targets: ArtifactReviewTarget[]; attempt: ReviewOfRun[] };
 }): Promise<ArtifactReviewTarget[] | null> {
@@ -316,13 +340,7 @@ export async function itemsReviewedElsewhere(input: {
     return found.reviews.some((g) => g.runId && (ownReviews ? g.runId === runId : g.runId !== runId) && personApproved(g)) &&
       found.reviews.every((g) => g.status === "resolved" && g.disposition === "approve");
   });
-  if (!reviewed) return null;
-  if (items.releaser === CARD_NOT_ANSWERED) return onCard;
-  if (!isPersonDecider(items.releaser)) return null;
-  const readable = await seam.releaserMayReadArtifacts({
-    orgId, runId, userId: items.releaser, artifactIds: [...new Set(onCard.map((t) => t.artifactId))],
-  });
-  return readable === true ? onCard : null;
+  return reviewed ? onCard : null;
 }
 
 /** Only reviews raised by this attempt count. Once it shows two versions of an artifact, start a new run. */
@@ -352,6 +370,7 @@ export async function cardItemsAdmittedByEarlierReviews(input: {
   const { runId, orgId, generation, executor, items, requiredReview } = input;
   if (typeof generation !== "number" || !Number.isSafeInteger(generation) || generation < 0) return null;
   try {
+    if (!(await releaserMayReadCard(input))) return null;
     if (await reviewSeam().hasPendingProducedReview({ orgId, runId, generation }, ...via(executor))) return null;
     const reviews = await reviewSeam().listReviews(runId, ...via(executor));
     const { own, approved } = attemptStatus(reviews, generation);
@@ -365,7 +384,7 @@ export async function cardItemsAdmittedByEarlierReviews(input: {
     const ownReviews = own ? reviews.filter((g) => g.runGeneration === generation) : undefined;
     // Earlier approvals must cover the whole card. Only beside this attempt's own reviews is a part of it judged.
     const part = own && input.targets ? { targets: input.targets, attempt: attemptReviews(reviews, generation) } : undefined;
-    return await itemsReviewedElsewhere({ runId, orgId, executor, items, ownReviews, part });
+    return await reviewedTargets({ runId, orgId, executor, items, ownReviews, part });
   } catch {
     return null;
   }

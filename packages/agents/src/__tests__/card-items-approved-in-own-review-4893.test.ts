@@ -71,7 +71,7 @@ vi.mock("../wayflow-url", () => ({ resolveWayflowUrl: () => "http://wayflow.test
 vi.mock("@cinatra-ai/a2a", () => ({ resolveLatestWayflowGateTaskId: async () => "task-1" }));
 
 import { CARD_NOT_ANSWERED, cardItemsAdmittedByEarlierReviews, type CardItems } from "../declared-review-pause";
-import { approvePublishDecision, PUBLISH_DECISION_ITEMS_NOT_SHOWN } from "../publish-decision-actions";
+import { approvePublishDecision, PUBLISH_DECISION_ITEMS_NOT_SHOWN, reviewFenceBasis } from "../publish-decision-actions";
 import { readPublishDecisionIslandSubject } from "../publish-decision-island-subject";
 import { publishRowItemsShown } from "../publish-decision-store";
 import { consumeRunActionDecision, readBoundRunActionValues, readReviewedStepArguments } from "../run-action-decision-consumption";
@@ -113,8 +113,15 @@ const decision = (over: Row = {}): Row => ({ id: "d1", orgId: "org-1", runId: "r
 const RUN = { id: "run-1", templateId: "tmpl-1", orgId: "org-1", runBy: "user-a", authPolicy: null, status: "pending_approval",
   a2aContextId: "ctx", a2aTaskId: "task-1", pauseGeneration: 3, resetGeneration: 0 };
 
+const runReviews = vi.fn(async (runId: string) => store.reviews.filter((r) => r.runId === runId));
+const revisionReviews = vi.fn(async (q: { orgId: string; targets: Target[] }) => q.targets.map((t) => ({ ...t,
+  reviews: store.reviews.filter((r) => r.orgId === q.orgId && (r.targets ?? []).some((p) => same(p, t))) })));
+const mayRead = vi.fn(async (q: { orgId: string; userId: string; artifactIds: string[] }) =>
+  q.orgId === "org-1" && q.artifactIds.every((id) => store.readable.has(`${q.userId}/${id}`)));
+
 beforeEach(() => {
   vi.clearAllMocks();
+  mayRead.mockReset();
   // The run reviewed the post and the picture together; it made neither.
   store.reviews = [review(POST), review(PICTURE)];
   store.readable = new Set(["user-a/picture"]);
@@ -126,12 +133,10 @@ beforeEach(() => {
       policy: { version: 1, ...hashes, source: SOURCE } }]],
   ]);
   (globalThis as { __cinatraArtifactReviewGateSeam?: unknown }).__cinatraArtifactReviewGateSeam = {
-    listReviews: async (runId: string) => store.reviews.filter((r) => r.runId === runId),
+    listReviews: runReviews,
     hasPendingProducedReview: async () => store.outputWaits,
-    listReviewsOfRevisions: async (q: { orgId: string; targets: Target[] }) => q.targets.map((t) => ({ ...t,
-      reviews: store.reviews.filter((r) => r.orgId === q.orgId && (r.targets ?? []).some((p) => same(p, t))) })),
-    releaserMayReadArtifacts: async (q: { orgId: string; userId: string; artifactIds: string[] }) =>
-      q.orgId === "org-1" && q.artifactIds.every((id) => store.readable.has(`${q.userId}/${id}`)),
+    listReviewsOfRevisions: revisionReviews,
+    releaserMayReadArtifacts: mayRead,
   };
   storeMock.readAgentRunById.mockResolvedValue(RUN);
   storeMock.readAgentTemplateById.mockResolvedValue({ id: "tmpl-1", packageName: "@acme/publisher", sourceType: "internal",
@@ -484,7 +489,7 @@ describe("cinatra#4893: the card, Allow and the outward call give the same answe
       .toEqual({ shown: false, reason: "revisions_not_made_by_run" });
   });
 
-  it("lets a step without a model send no text the card did not draw beside an item the run did not make", async () => {
+  function passthrough() {
     const url = "{{CINATRA_BASE_URL}}/api/agents/passthrough";
     const flow = JSON.parse(SOURCE);
     flow.data_flow_connections = [{ source_node: { $component_ref: "text" }, destination_node: { $component_ref: "publish" }, destination_input: "body" }];
@@ -497,13 +502,147 @@ describe("cinatra#4893: the card, Allow and the outward call give the same answe
     const bound = { contextId: "ctx", sourceSha256: digest, executedSourceSha256: digest, declarationSourceSha256: digest };
     h.tables.set("agent_run_outward_action_policies", [{ runId: "run-1", orgId: "org-1", executionAttemptId: "attempt-1",
       policy: { version: 1, ...bound, source } }]);
-    storeReleased();
-    const [stored] = h.tables.get("agent_run_publish_decisions")!;
-    stored!.surfacedValues = JSON.stringify({ title: "Hello", picture: [PICTURE], body: "not on the card" });
-    const read = () => readReviewedStepArguments({ orgId: "org-1", runId: "run-1", authority: { orgId: "org-1" },
+    return () => readReviewedStepArguments({ orgId: "org-1", runId: "run-1", authority: { orgId: "org-1" },
       proof: { ...bound, stepId: "publish", executionAttemptId: "attempt-1" }, toolName: "example_write_with_file",
       publishDecisionId: "d1", sent: { body: "not on the card" } } as unknown as Parameters<typeof readReviewedStepArguments>[0])
       .catch((e: unknown) => (e as { code?: unknown }).code);
+  }
+
+  const origins = [
+    { whose: "run-made", made: [POST, PICTURE] },
+    { whose: "outside approved here", made: [] },
+    { whose: "mixed, run-made post", made: [POST] },
+    { whose: "mixed, outside post", made: [PICTURE] },
+    { whose: "approved earlier", made: [] },
+  ];
+  const roads = ["Allow", "bound item", "bound fill", "row", "passthrough"];
+  const cases = origins.flatMap((origin) => roads.flatMap((road) =>
+    (road === "Allow" ? ["all", "none", "all but one"] : ["all", "none", "all but one", "revoked after Allow"])
+      .map((who) => ({ ...origin, who, road }))));
+
+  it.each(cases)("$who / $whose / $road", async ({ who, whose, made, road }) => {
+    const earlier = whose === "approved earlier";
+    const runMade = made.length === 2;
+    const surfacedValues = { title: "Hello", picture: [PICTURE, POST], body: "not on the card" };
+    h.made = made.map((t) => ({ id: t.representationRevisionId, artifactId: t.artifactId }));
+    store.reviews = surfacedValues.picture.map((t) => review(t, earlier ? { runId: "run-0" } : {}));
+    store.readable.add("user-a/post");
+    decisions.readOpenDecisionForRun.mockResolvedValue(decision({ surfacedValues }));
+    decisions.readLatestDecisionForRun.mockResolvedValue(decision({ surfacedValues }));
+    if (who === "revoked after Allow") {
+      expect(await allow()).toEqual({ ok: true, resumed: true });
+      decisions.decide.mockClear();
+      mayRead.mockClear();
+    } else if (road !== "Allow") {
+      storeReleased({ releaseBasis: earlier ? "earlier_reviews" : "own_review" });
+    }
+    if (who === "none") store.readable.clear();
+    else if (who !== "all") store.readable.delete("user-a/post");
+
+    let result: unknown;
+    if (road === "Allow") {
+      result = (await allow()).ok;
+    } else {
+      h.tables.get("agent_run_publish_decisions")![0]!.surfacedValues = JSON.stringify(surfacedValues);
+      if (road === "passthrough") result = await passthrough()();
+      else if (road === "bound fill") result = await fillPinned().catch((e) => e.code);
+      else result = road === "bound item" ? await callPinned() : await call();
+    }
+
+    const outcome = { result, writes: decisions.decide.mock.calls.length,
+      used: h.tables.get("artifact_review_action_consumptions")?.length ?? 0 };
+    const refusal = road === "Allow" ? false : road === "passthrough" ? "passthrough_step_argument_not_shown" : "action_bound_item_not_drawn";
+    const refused = { result: refusal, writes: 0, used: 0 };
+    // Earlier approvals require pinned text. Passthrough needs exclusively run-made items.
+    if (earlier && (road === "row" || road === "passthrough")) {
+      expect(outcome).toEqual({ ...refused, result: "action_release_on_earlier_reviews" });
+      return;
+    }
+    if (runMade && who !== "all") {
+      // red-first-expect: unreadable run-made item must block the whole card
+      expect(outcome, "unreadable run-made item must block the whole card").toEqual(refused);
+    } else if (who !== "all" || (road === "passthrough" && !runMade)) {
+      expect(outcome).toEqual(refused);
+    } else {
+      const success = road === "Allow" ? true : road === "bound fill" ? { heading: "Hello" }
+        : road === "passthrough" ? { body: "not on the card" } : "sent";
+      expect(outcome).toEqual({ result: success, writes: road === "Allow" ? 1 : 0, used: success === "sent" ? 1 : 0 });
+    }
+    if (road === "passthrough" && !runMade) return;
+    const question = { runId: RUN.id, orgId: RUN.orgId, userId: RUN.runBy, artifactIds: ["picture", "post"] };
+    // red-first-expect: the access question names every item of the card
+    expect(mayRead, "the access question names every item of the card").toHaveBeenCalled();
+    for (const [asked] of mayRead.mock.calls) expect(asked).toEqual(question);
+  });
+
+  it("checks access before looking up earlier approvals at the fence", async () => {
+    store.reviews = [review(PICTURE, { runId: "run-0" })];
+    store.readable.clear();
+    expect(await reviewFenceBasis({ runId: RUN.id, orgId: RUN.orgId, generation: 0,
+      items: { releaser: RUN.runBy, card: async () => ({ declared: ROWS, surfacedValues: { picture: [PICTURE] } }) } })).toBeNull();
+    // red-first-expect: denied access skips earlier approvals
+    expect(revisionReviews, "denied access skips earlier approvals").not.toHaveBeenCalled();
+  });
+
+  it("asks once for every artifact across rows before reading approvals", async () => {
+    const declared = [...ROWS, { kind: "artifacts" as const, label: "Post", input: "post" }];
+    const readCard = vi.fn(async () => ({ declared, surfacedValues: { picture: [PICTURE], post: [POST] } }));
+    expect(await cardItemsAdmittedByEarlierReviews({ runId: RUN.id, orgId: RUN.orgId, generation: 0,
+      items: { releaser: RUN.runBy, card: readCard } })).toBeNull();
+    expect(mayRead.mock.calls).toEqual([[{ runId: RUN.id, orgId: RUN.orgId, userId: RUN.runBy, artifactIds: ["picture", "post"] }]]);
+    // red-first-expect: access denial precedes the review read
+    expect(runReviews, "access denial precedes the review read").not.toHaveBeenCalled();
+  });
+
+  it("asks about the whole card for a run-made row, and again at the call", async () => {
+    const declaredRows = [...ROWS, { kind: "artifacts", label: "Post", input: "post" }];
+    const surfacedValues = { picture: [PICTURE], post: [POST] };
+    h.made = [PICTURE, POST].map((t) => ({ id: t.representationRevisionId, artifactId: t.artifactId }));
+    store.readable.add("user-a/post");
+    decisions.readOpenDecisionForRun.mockResolvedValue(decision({ declaredRows, surfacedValues }));
+    expect(await allow()).toEqual({ ok: true, resumed: true });
+    // red-first-expect: Allow asks about the items of both run-made rows
+    expect(mayRead.mock.calls[0]?.[0].artifactIds, "Allow asks about the items of both run-made rows").toEqual(["picture", "post"]);
+    Object.assign(h.tables.get("agent_run_publish_decisions")![0]!, {
+      declaredRows: JSON.stringify(declaredRows), surfacedValues: JSON.stringify(surfacedValues),
+    });
+    store.readable.delete("user-a/post");
+    expect(await call(), "loss of access to a different row blocks the call").toBe("action_bound_item_not_drawn");
+  });
+
+  it("refuses a failed access read for a run-made item", async () => {
+    h.made = [{ id: PICTURE.representationRevisionId, artifactId: PICTURE.artifactId }];
+    mayRead.mockRejectedValueOnce(new Error("read failed"));
+    // red-first-expect: a failed read cannot release the item
+    expect((await allow()).ok, "a failed read cannot release the item").toBe(false);
+  });
+
+  it("draws and parks without asking for releaser access", async () => {
+    expect((await card())?.targets).toEqual([PICTURE]);
+    const readCard = vi.fn(async () => null);
+    expect(await cardItemsAdmittedByEarlierReviews({ runId: RUN.id, orgId: RUN.orgId, generation: 0, targets: [],
+      items: { releaser: CARD_NOT_ANSWERED, card: readCard } })).toContainEqual(PICTURE);
+    expect(readCard).not.toHaveBeenCalled();
+    expect(mayRead).not.toHaveBeenCalled();
+  });
+
+  it("draws, releases and consumes nothing without an attempt", async () => {
+    const missing = decision({ runGeneration: null });
+    decisions.readLatestDecisionForRun.mockResolvedValue(missing);
+    decisions.readOpenDecisionForRun.mockResolvedValue(missing);
+    expect(await card()).toBeNull();
+    // red-first-expect: no release for an unnumbered card
+    expect((await allow()).ok, "no release for an unnumbered card").toBe(false);
+    storeReleased({ runGeneration: null });
+    expect(await call(), "no call for an unnumbered card").toBe("action_bound_item_not_drawn");
+    expect(h.tables.get("artifact_review_action_consumptions"), "no consumption for an unnumbered card").toBeUndefined();
+  });
+
+  it("lets a step without a model send no text the card did not draw beside an item the run did not make", async () => {
+    const read = passthrough();
+    storeReleased();
+    const [stored] = h.tables.get("agent_run_publish_decisions")!;
+    stored!.surfacedValues = JSON.stringify({ title: "Hello", picture: [PICTURE], body: "not on the card" });
     expect(await admitted()).toEqual([PICTURE]);
     expect(await read()).toBe("passthrough_step_argument_not_shown");
     // The same step beside an item the run made: the road works, so the refusal above is about the item.

@@ -737,10 +737,8 @@ async function approveWith(enforce: DecisionAccess, input: DecideInput): Promise
       // after the release commits, where the call-site check (publishCallAllowed) reads the fence again. A review of the
       // attempt raised or settled otherwise since the park refuses it too. The claim is given back and the decision
       // stays as it is; nothing is sent.
-      // A decision with no generation (written by code older than the column) is the current attempt's, as the store reads
-      // it (CURRENT_ATTEMPT): it is approved under the run's own generation, never read as attempt 0.
       const answer = await withRunRowLock(run.id, async (tx, locked) => {
-        if (locked?.resetGeneration !== generation || (target.runGeneration ?? generation) !== generation) return null;
+        if (locked?.resetGeneration !== generation || target.runGeneration !== generation) return null;
         // cinatra#5649: which rule of the fence holds for the card this Allow answers, with the person who answers it;
         // a decision released before keeps the basis it recorded.
         const basis = await reviewFenceBasis({
@@ -1158,9 +1156,8 @@ export async function publishCallAllowed(
     const row = await readDecisionForRunNode(run.id, step);
     if (row) {
       if (row.status !== "released") return false;
-      // The decision read before the lock may be stale: a reset since then stamped it with the attempt it ended (a row
-      // read with no generation included) and moved the run to a newer attempt, whose own approval it is not. Under the
-      // lock the decision is read again; only that reading decides, and it must still be the same released row.
+      // The decision read before the lock may be stale: a reset since then moved the run to a newer attempt, whose own
+      // approval it is not. Under the lock the decision is read again; only that reading decides, and it must still be the same released row.
       const claimed = await withRunRowLock(run.id, async (tx, locked) => {
         // cinatra#5983: only a run that is still running publishes. The status is read under the run row's lock, in
         // the transaction that claims the call: a stop either committed before (seen here: refused, nothing claimed)
@@ -1168,8 +1165,8 @@ export async function publishCallAllowed(
         if (!locked || locked.status !== "running") return false;
         const current = await readDecisionForRunNode(run.id, step, tx);
         if (!current || current.id !== row.id || current.status !== "released") return false;
-        if (current.runGeneration != null && current.runGeneration !== locked.resetGeneration) return false;
-        const generation = current.runGeneration ?? locked.resetGeneration;
+        const generation = current.runGeneration;
+        if (generation !== locked.resetGeneration) return false;
         const basis = await reviewFenceBasis({
           runId: run.id, orgId: locked.orgId, generation, executor: tx,
           // cinatra#5649: the released card this call is made under, the person who released it, and the basis its

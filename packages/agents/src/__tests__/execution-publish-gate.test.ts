@@ -203,7 +203,7 @@ function pausedTask(claim?: unknown) {
 }
 
 function parkedRow(status = "parked") {
-  return { id: "dec-1", runId: "run-pub-1", nodeId: "publish", status };
+  return { id: "dec-1", runId: "run-pub-1", nodeId: "publish", status, runGeneration: 0 };
 }
 
 async function pause(claim?: unknown, fromStatus: "running" | "pending_approval" = "running") {

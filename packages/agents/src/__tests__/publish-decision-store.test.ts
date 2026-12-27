@@ -135,7 +135,7 @@ function stored(overrides: Record<string, unknown> = {}) {
     nodeId: "publish",
     gateTaskId: "task-1",
     a2aContextId: "ctx-1",
-    status: "parked",
+    status: "parked", runGeneration: 0,
     surfacedValues: '{"what":"the post"}',
     decidedBy: null,
     decidedAt: null,
@@ -1062,8 +1062,7 @@ describe("the decision keeps the rows its template declared at the park (review 
 // generation). The park copies its node's rows from the plan the attempt was dispatched with
 // (agent_runs.dispatch_publish_rows).
 describe("round 20: a decision belongs to one reset generation of its run", () => {
-  // A row with no generation reads as the run's own generation: current, so it holds (round 21: an old node's park).
-  const CURRENT = /coalesce\(coalesce\("agent_run_publish_decisions"\."run_generation", \(select attempt_run\.reset_generation from "[^"]+"\."agent_runs" attempt_run where attempt_run\.id = "agent_run_publish_decisions"\."run_id"\)\) = \(select attempt_run\.reset_generation from "[^"]+"\."agent_runs" attempt_run where attempt_run\.id = "agent_run_publish_decisions"\."run_id"\), false\)/;
+  const CURRENT = /coalesce\("agent_run_publish_decisions"\."run_generation" = \(select attempt_run\.reset_generation from "[^"]+"\."agent_runs" attempt_run where attempt_run\.id = "agent_run_publish_decisions"\."run_id"\), false\)/;
   /** The SQL with the app schema's qualifier dropped (the schema the suite runs under varies). */
   const unschema = (text: string) => text.replace(/"[^"]+"\.(?="agent_run_publish_decisions")/g, "");
 
@@ -1073,7 +1072,10 @@ describe("round 20: a decision belongs to one reset generation of its run", () =
     await readDecisionForRunNode("run-1", "publish");
     await listSettledWithWaitingRun(50);
     expect(calls.where).toHaveLength(4);
-    for (const where of calls.where) expect(unschema(rendered(where).sql)).toMatch(CURRENT);
+    for (const where of calls.where) {
+      // red-first-expect: decision generation must match the run
+      expect(unschema(rendered(where).sql), "decision generation must match the run").toMatch(CURRENT);
+    }
   });
 
   it("the hold's read answers the current generation's newest row first, else an earlier one's, in one read", async () => {
@@ -1082,7 +1084,8 @@ describe("round 20: a decision belongs to one reset generation of its run", () =
     expect(row).toMatchObject({ status: "run_ended", runGeneration: 0, current: false });
     expect(unschema(rendered(calls.where[0]).sql)).not.toMatch(CURRENT);
     expect(calls.orderByArgs).toHaveLength(1);
-    expect(unschema(rendered(calls.orderByArgs[0]![0]).sql)).toMatch(new RegExp(`^\\(${CURRENT.source}\\) desc$`));
+    // red-first-expect: only matching generations sort first
+    expect(unschema(rendered(calls.orderByArgs[0]![0]).sql), "only matching generations sort first").toMatch(new RegExp(`^\\(${CURRENT.source}\\) desc$`));
     expect(calls.limit).toEqual([1]);
     answers.select = async () => [stored({ runGeneration: 1, current: true })];
     expect(await readLatestDecisionForRun("run-1", { orEarlierAttempt: true })).toMatchObject({ runGeneration: 1, current: true });
@@ -1091,8 +1094,9 @@ describe("round 20: a decision belongs to one reset generation of its run", () =
   it("a stored row reads its generation; a row older than the column reads null", async () => {
     answers.select = async () => [stored({ runGeneration: 3, current: true })];
     expect((await readLatestDecisionForRun("run-1"))?.runGeneration).toBe(3);
-    answers.select = async () => [stored({ current: true })];
-    expect((await readLatestDecisionForRun("run-1"))?.runGeneration).toBeNull();
+    answers.select = async () => [stored({ runGeneration: null, current: false })];
+    // red-first-expect: missing generation belongs to no attempt
+    expect(await readLatestDecisionForRun("run-1", { orEarlierAttempt: true }), "missing generation belongs to no attempt").toMatchObject({ runGeneration: -1, current: false });
   });
 
   it("the park stamps the run's generation in its own statement, only while the run is held at a gate, else -1", async () => {
@@ -1118,7 +1122,8 @@ describe("round 20: a decision belongs to one reset generation of its run", () =
   it("the newest-only answer also requires the current generation, in the same UPDATE", async () => {
     answers.update = async () => [stored({ status: "run_ended" })];
     await decide("d1", { from: "parked", to: "run_ended", actor: null, newestOnly: true });
-    expect(unschema(rendered(calls.where[0]).sql)).toMatch(CURRENT);
+    // red-first-expect: newest-only decisions must match the attempt
+    expect(unschema(rendered(calls.where[0]).sql), "newest-only decisions must match the attempt").toMatch(CURRENT);
     await decide("d1", { from: "parked", to: "run_ended", actor: null });
     expect(unschema(rendered(calls.where[1]).sql)).not.toMatch(CURRENT);
   });

@@ -48,7 +48,7 @@ function decisionRead(where: unknown, order: unknown[] | null, limit: number): R
   const run = t.runs.find((r) => r.id === runId);
   return t.decisions
     .filter((r) => r.runId === runId && r.nodeId === nodeId && r.status === "released" && run !== undefined &&
-      (r.runGeneration ?? run.resetGeneration) === run.resetGeneration)
+      r.runGeneration === run.resetGeneration)
     .sort((a, b) => (b.createdAt as Date).getTime() - (a.createdAt as Date).getTime())
     .slice(0, limit)
     .map((r) => ({ ...r }));
@@ -135,9 +135,10 @@ const refusal = (over: Record<string, unknown> = {}) =>
 afterEach(() => { vi.unstubAllGlobals(); });
 
 describe("which items of the run's released decision were used (cinatra#4860)", () => {
-  function approve(targets: typeof ITEMS, runGeneration = 0) {
+  function approve(targets: typeof ITEMS, runGeneration = 0, readable = true) {
     vi.stubGlobal("__cinatraArtifactReviewGateSeam", {
       hasPendingProducedReview: async () => false,
+      releaserMayReadArtifacts: async () => readable, listReviewsOfRevisions: async () => [],
       listReviews: async () => [{ id: "g1", orgId: "org-1", runGeneration, targets,
         status: "resolved", disposition: "approve", fingerprint: "a".repeat(64), resolvedBy: "user-1" }],
     });
@@ -150,6 +151,12 @@ describe("which items of the run's released decision were used (cinatra#4860)", 
     t.consumptions = [];
     t.revisions = ITEMS.map((i) => ({ id: i.representationRevisionId, orgId: "org-1", artifactId: i.artifactId,
       createdByRunId: "run-1" }));
+  });
+
+  it("omits items the recorded decider can no longer read", async () => {
+    approve(ITEMS, 0, false);
+    // red-first-expect: unreadable items cannot be reported as usable
+    expect(await readUsed(), "unreadable items cannot be reported as usable").toEqual({ decisionUsedWhole: false, items: [] });
   });
 
   it("omits a run-made row with only one approval", async () => {

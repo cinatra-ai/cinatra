@@ -869,9 +869,9 @@ describe.skipIf(!HAS_DB)("publish-decision store on Postgres", () => {
        VALUES ($1, $2, $3, 'publish', $4, 'parked', '{}', now() + interval '1 hour', NULL)`,
       [oldNode, ORG, runId, `task-${randomUUID()}`],
     );
-    // It is the run's current decision: the card shows it and the hold's read holds the resume on it.
-    expect((await store.readOpenDecisionForRun(runId))?.id).toBe(oldNode);
-    expect(await store.readLatestDecisionForRun(runId, { orEarlierAttempt: true })).toMatchObject({ id: oldNode, current: true, status: "parked" });
+    // red-first-expect: a generationless decision is not open for this attempt
+    expect(await store.readOpenDecisionForRun(runId), "a generationless decision is not open for this attempt").toBeNull();
+    expect(await store.readLatestDecisionForRun(runId, { orEarlierAttempt: true }), "a missing generation is never current").toMatchObject({ id: oldNode, current: false, runGeneration: -1, status: "parked" });
     // The attempt fails and is reset: the row closes and is stamped the ended generation, so the retry is not held by it.
     await setRun(runId, "failed");
     await reset(runId, 1);

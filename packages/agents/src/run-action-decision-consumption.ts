@@ -270,9 +270,8 @@ async function readCallDecision(tx: RunActionPolicyTx, input: { orgId: string; r
   if (input.passthroughStep === true && decisionNodeId !== p.stepId) refuse("passthrough_step_not_publishing");
 
   // Every decision of exactly that node in the run's current attempt, newest first as the database orders them: the
-  // store's own current-attempt predicate (a row with no generation, written by an older node, is current until a
-  // reset stamps it) and the store's order (created_at, then id, both descending), at the database's full timestamp
-  // precision. All of them are locked.
+  // store's own current-attempt predicate and the store's order (created_at, then id, both descending), at the
+  // database's full timestamp precision. All of them are locked.
   const rows = (await tx.select().from(agentRunPublishDecisions)
     .where(and(eq(agentRunPublishDecisions.runId, runId), eq(agentRunPublishDecisions.nodeId, decisionNodeId),
       CURRENT_ATTEMPT))
@@ -845,7 +844,7 @@ async function assertRowDrawn(tx: RunActionPolicyTx, input: { orgId: string; run
       if (targets.length && !fromRevision && decision.releaseBasis !== "own_review") return null;
       return cardItemsAdmittedByEarlierReviews({ targets, runId, orgId, executor: tx,
         requiredReview: decision.releaseBasis ?? (targets.length ? "earlier_reviews" : undefined),
-        generation: decision.runGeneration === null || decision.runGeneration === runGeneration ? runGeneration : null,
+        generation: decision.runGeneration === runGeneration ? runGeneration : null,
         items: { releaser: decision.decidedBy, card: async () => ({ declared: rows, surfacedValues: decision.surfacedValues }) } });
     } });
   if (!shown.shown) refuse("action_bound_item_not_drawn");

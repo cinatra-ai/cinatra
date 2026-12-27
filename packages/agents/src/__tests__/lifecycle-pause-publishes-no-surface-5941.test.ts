@@ -315,7 +315,7 @@ beforeEach(() => {
     listReviews: async () => [{ id: "gate-1", reviewTaskId: "review", targets: [{ artifactId: "post", representationRevisionId: "v1" }], status: "resolved", disposition: "approve", createdAt: new Date("2026-01-01"), fingerprint: "a".repeat(64), resolvedBy: "user-reviewer", successorGateId: null }],
     hasPendingProducedReview: async () => false,
   };
-  decisions.insertParkedDecision.mockResolvedValue({ inserted: true, current: true, decision: { id: "dec-1", runId: RUN, nodeId: "publish", status: "parked" } });
+  decisions.insertParkedDecision.mockResolvedValue({ inserted: true, current: true, decision: { id: "dec-1", runId: RUN, nodeId: "publish", runGeneration: 0, status: "parked" } });
 });
 
 // Each lifecycle card kind and where this file holds it. A new kind does not

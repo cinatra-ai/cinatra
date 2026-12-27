@@ -248,7 +248,9 @@ describe("cinatra#5649 — the park and the call read the card", () => {
     process.env.CINATRA_CONTEXT_ATTEST_KEY = KEY;
     storeMock.readAgentTemplateById.mockResolvedValue(template);
     decisions.readDispatchedPublishRows.mockResolvedValue(ROWS);
-    decisions.insertParkedDecision.mockResolvedValue({ current: true, inserted: true, decision: { id: "dec-1", status: "parked" } });
+    decisions.insertParkedDecision.mockImplementation(async ({ attemptGeneration }: { attemptGeneration: number }) => ({
+      current: true, inserted: true, decision: { id: "dec-1", runGeneration: attemptGeneration, status: "parked" },
+    }));
   });
 
   const gate = (id: string, reviewTaskId: string, targets: typeof A1[], time = 1) => ({
@@ -334,7 +336,10 @@ describe("cinatra#5649 — the park and the call read the card", () => {
   it("keeps the declared subset and drops the supplied reserved value", async () => {
     fake.made.push({ id: A1.representationRevisionId, artifactId: A1.artifactId });
     own.reviews = [gate("a", "step", [A1, A2])];
+    const seam = (globalThis as { __cinatraArtifactReviewGateSeam?: { releaserMayReadArtifacts: typeof releaserMayReadArtifacts } }).__cinatraArtifactReviewGateSeam!;
+    const access = vi.spyOn(seam, "releaserMayReadArtifacts");
     const parked = await park({ bodies: [A1], cinatra_reviewed_items: [A2] });
+    expect(access).not.toHaveBeenCalled();
     expect(parked.declaredRows).toEqual(ROWS);
     expect(parked.surfacedValues).toEqual({ bodies: [A1] });
   });
@@ -350,6 +355,21 @@ describe("cinatra#5649 — the park and the call read the card", () => {
     fake.gates.push(approved(A1));
     await holdRunAtPublishGate({ run: runRecord, fromStatus: "running", task: gateTask({ bodies: [A1, A2] }), claim, authority: { orgId: ORG } as never });
     expect(statusMoves()).toEqual([["stopped", REASON]]);
+  });
+
+  it("refuses a call when the recorded decider loses access to a run-made item", async () => {
+    fake.made.push({ id: A1.representationRevisionId, artifactId: A1.artifactId });
+    own.reviews = [gate("a", "step", [A1])];
+    decisions.readDecisionForRunNode.mockResolvedValue({ id: "dec-1", runId: RUN, orgId: ORG, status: "released",
+      runGeneration: 0, decidedBy: "user-releaser", declaredRows: ROWS, surfacedValues: { bodies: [A1] } });
+    const allowed = () => publishCallAllowed({ id: RUN, templateId: "tmpl-1" }, NODE, () => undefined);
+    fake.readable.add("user-releaser/art-1");
+    expect(await allowed()).toBe(true);
+    fake.readable.clear();
+    // red-first-expect: a revoked run-made item blocks the next call
+    expect(await allowed(), "a revoked run-made item blocks the next call").toBe(false);
+    // red-first-expect: the refused call takes no claim
+    expect(decisions.claimPublishCall, "the refused call takes no claim").toHaveBeenCalledTimes(1);
   });
 
   it("lets the call through under a released card whose releaser may read every item, and not otherwise", async () => {

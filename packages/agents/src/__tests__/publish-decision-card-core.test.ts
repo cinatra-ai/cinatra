@@ -71,7 +71,7 @@ function decision(overrides: Record<string, unknown> = {}) {
     id: "d1",
     runId: "run-1",
     nodeId: "post",
-    status: "parked",
+    status: "parked", runGeneration: 0,
     surfacedValues: { title: "Autumn launch", channel: "Blog", secretId: "row-77" },
     decidedBy: null,
     decisionNote: null,

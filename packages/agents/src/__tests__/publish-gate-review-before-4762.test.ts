@@ -197,7 +197,9 @@ beforeEach(() => {
   hasPendingProducedReview.mockResolvedValue(false);
   storeMock.readAgentTemplateById.mockResolvedValue(template);
   storeMock.transitionRunStatus.mockResolvedValue(undefined);
-  decisions.insertParkedDecision.mockResolvedValue({ inserted: true, current: true, decision: { id: "dec-1", runId: "run-4762", nodeId: "publish", status: "parked" } });
+  decisions.insertParkedDecision.mockImplementation(async ({ attemptGeneration }: { attemptGeneration: number }) => ({
+    inserted: true, current: true, decision: { id: "dec-1", runId: "run-4762", nodeId: "publish", runGeneration: attemptGeneration, status: "parked" },
+  }));
   decisions.readDispatchedPublishRows.mockResolvedValue([{ label: "Title", input: "title" }]);
 });
 
@@ -339,7 +341,7 @@ describe("a publish card opens only after an approved review earlier in the same
         throw Object.assign(new Error("the attempt that reached this stop has ended"), { code: "stale-attempt" });
       }
       parkedRows.push({ runGeneration: 1 });
-      return { inserted: true, current: true, decision: { id: `dec-${parkedRows.length}`, runId: "run-4762", nodeId: "publish", status: "parked" } };
+      return { inserted: true, current: true, decision: { id: `dec-${parkedRows.length}`, runId: "run-4762", nodeId: "publish", runGeneration: 1, status: "parked" } };
     }) as never);
     // Attempt A (generation 0) answers late: with no review of B, or with A's own approved review, it writes nothing:
     // no move of the run and no decision row.
@@ -554,7 +556,7 @@ describe("a publish card opens only after an approved review earlier in the same
     listReviews.mockResolvedValue([approved(5, "user-reviewer")]);
     await reachPublishGate();
     expect(transitions()).toEqual([{ from: "running", to: "pending_approval", error: undefined }]);
-    const parked = { id: "dec-1", runId: "run-4762", nodeId: "publish", status: "parked" };
+    const parked = { id: "dec-1", runId: "run-4762", nodeId: "publish", runGeneration: 0, status: "parked" };
     expect(decisions.insertParkedDecision).toHaveBeenCalledTimes(1);
     // The run waits at the gate; its owner is user-a, the review was approved by user-reviewer, user-decider answers.
     storeMock.readAgentRunById.mockResolvedValue(makeRun({ status: "pending_approval" }));
@@ -572,7 +574,7 @@ describe("a publish card opens only after an approved review earlier in the same
   it("a gate redelivered after its decision parked, with no approved review, ends stopped and closes that row in the stop", async () => {
     // The row parked before the review rule; the run waits at the gate when the same gate task is delivered again. The
     // store closes the attempt's parked rows only inside a move that asks for it, as transitionRunStatus does.
-    const rows = [{ id: "dec-old", status: "parked" }];
+    const rows = [{ id: "dec-old", runGeneration: 0, status: "parked" }];
     storeMock.transitionRunStatus.mockImplementation((async (...args: unknown[]) => {
       const patch = args[3] as { endParkedDecisions?: boolean; attemptGeneration?: number } | undefined;
       if (patch?.endParkedDecisions === true && patch.attemptGeneration === 0) for (const row of rows) if (row.status === "parked") row.status = "run_ended";
@@ -582,7 +584,7 @@ describe("a publish card opens only after an approved review earlier in the same
       authority: AUTHORITY, runId: "run-4762", run: makeRun({ status: "pending_approval", startedAt: null }), fromStatus: "pending_approval", task: pausedTask(),
     });
     expect(transitions()).toEqual([{ from: "pending_approval", to: "stopped", error: REASON }]);
-    expect(rows).toEqual([{ id: "dec-old", status: "run_ended" }]);
+    expect(rows).toEqual([{ id: "dec-old", runGeneration: 0, status: "run_ended" }]);
     // An unreadable review ends the attempt failed, and closes its parked rows the same way.
     rows[0]!.status = "parked";
     vi.clearAllMocks();
@@ -591,7 +593,7 @@ describe("a publish card opens only after an approved review earlier in the same
       authority: AUTHORITY, runId: "run-4762", run: makeRun({ status: "pending_approval", startedAt: null }), fromStatus: "pending_approval", task: pausedTask(),
     });
     expect(transitions().map((m) => `${m.from}->${m.to}`)).toEqual(["pending_approval->failed"]);
-    expect(rows).toEqual([{ id: "dec-old", status: "run_ended" }]);
+    expect(rows).toEqual([{ id: "dec-old", runGeneration: 0, status: "run_ended" }]);
     expect(decisions.insertParkedDecision).not.toHaveBeenCalled();
   });
 

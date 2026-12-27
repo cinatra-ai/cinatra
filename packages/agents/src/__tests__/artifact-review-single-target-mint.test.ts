@@ -297,7 +297,8 @@ describe("the attempt a review gate belongs to (cinatra#4762)", () => {
         : /calls_in_flight > 0/.test(st.text) && st.insertsBefore === 1 ? "claim-read-after-insert" : st.text))
       .toEqual(["lock-before-insert", "claim-read-after-insert"]);
     // The claim only counts for the run's current attempt; once the call ends, the review opens.
-    expect(storage.statements[1]!.text).toMatch(/coalesce\(call_claim\.run_generation, claim_run\.reset_generation\) = claim_run\.reset_generation/);
+    // red-first-expect: only a matching claim belongs to this attempt
+    expect(storage.statements[1]!.text, "only a matching claim belongs to this attempt").toMatch(/call_claim\.run_generation = claim_run\.reset_generation/);
     storage.setPublishCallInFlight(false);
     expect((await emitArtifactReviewGate({ ...input([A]), runGeneration: 0 })).idempotent).toBe(false);
     expect(storage.rows.size).toBe(1);

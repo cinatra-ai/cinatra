@@ -90,7 +90,8 @@ const ITEMS_NOT_SHOWN = {
   message: "The items of this change could not be shown, so it cannot be allowed. You can still choose Do not allow.",
 };
 
-const reviewSeam = { listReviews: vi.fn(), hasPendingProducedReview: vi.fn() };
+const reviewSeam = { releaserMayReadArtifacts: async () => true, listReviewsOfRevisions: async () => [],
+  listReviews: vi.fn(), hasPendingProducedReview: vi.fn() };
 const seamSlot = globalThis as { __cinatraArtifactReviewGateSeam?: unknown };
 const previousSeam = seamSlot.__cinatraArtifactReviewGateSeam;
 beforeAll(() => { seamSlot.__cinatraArtifactReviewGateSeam = reviewSeam; });

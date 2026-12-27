@@ -130,7 +130,7 @@ function run(overrides: Record<string, unknown> = {}) {
 function decision(overrides: Record<string, unknown> = {}) {
   return {
     id: "d1", orgId: "org-1", runId: "run-1", nodeId: "publish", gateTaskId: "task-1", a2aContextId: "ctx-1",
-    status: "parked", surfacedValues: { what: "the post" }, decidedBy: null, decidedAt: null, decisionNote: null,
+    status: "parked", runGeneration: 0, surfacedValues: { what: "the post" }, decidedBy: null, decidedAt: null, decisionNote: null,
     createdAt: new Date("2026-11-01T00:00:00Z"), expiresAt: new Date("2026-11-02T00:00:00Z"), ...overrides,
   };
 }
@@ -868,8 +868,10 @@ describe("the review fence, read again at Publish (cinatra#4762)", () => {
     decisions.withRunRowLock.mockImplementationOnce(async (_runId: string, fn: (tx: unknown, run: unknown) => Promise<unknown>) =>
       fn(TX, { orgId: "org-1", resetGeneration: 1 }));
     reviewSeam.listReviews.mockResolvedValue([{ ...APPROVED_REVIEW, runGeneration: 1 }]);
-    expect(await approvePublishDecision({ runId: "run-1", actorContext: ACTOR })).toEqual({ ok: true, resumed: true });
-    expect(decisions.decide).toHaveBeenCalledWith("d1", { from: "parked", to: "released", actor: "user-a", pauseGeneration: 4 }, TX);
+    // red-first-expect: Allow refuses a missing generation
+    expect(await approvePublishDecision({ runId: "run-1", actorContext: ACTOR }), "Allow refuses a missing generation").toEqual({ ok: false, code: "publish_review_not_approved" });
+    // red-first-expect: no release without a generation
+    expect(decisions.decide, "no release without a generation").not.toHaveBeenCalled();
   });
 
   it("the release is written in the transaction that reads the fence under the run row's lock, so an output in flight is seen", async () => {

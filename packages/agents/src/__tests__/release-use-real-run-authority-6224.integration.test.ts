@@ -45,6 +45,7 @@ const OUTWARD = { subject: { artifactId: "itemId", representationRevisionId: "re
 
 type Run = { id: string; org: string; proof: Record<string, string>; decision: string; item: { itemId: string; revisionId: string } };
 
+const readable = new Set<string>();
 let admin: Client;
 let serde: typeof import("../agent-run-serde");
 let decisions: typeof import("../publish-decision-store");
@@ -64,6 +65,7 @@ async function seedRun(org = ORG): Promise<Run> {
   await admin.query(`INSERT INTO ${S}."objects" (id, type, data, org_id) VALUES ($1, '@example/page:draft', '{}'::jsonb, $2)`, [itemId, org]);
   await admin.query(`INSERT INTO ${S}."resource" (id, org_id, kind, substance_key, mime, size_bytes, created_by, metadata)
     VALUES ($1, $2, 'blob', $3, 'text/plain', 1, NULL, '{}'::jsonb)`, [resourceId, org, `blob:${itemId}`]);
+  readable.add(`${org}/${itemId}`);
   await admin.query(`INSERT INTO ${S}."representation" (id, org_id, artifact_id, resource_id, revision, form, created_by_run_id)
     VALUES ($1, $2, $3, $4, 1, 'file', $5)`, [revisionId, org, itemId, resourceId, id]);
   // A person approved the item in the run's own review.
@@ -132,6 +134,10 @@ beforeAll(async () => {
   serde = await import("../agent-run-serde");
   decisions = await import("../publish-decision-store");
   (await import("../artifact-review-gate-seam")).bindArtifactReviewGateSeam();
+  type Seam = import("../artifact-review-gate-seam").ArtifactReviewGateSeam;
+  const seam = (globalThis as { __cinatraArtifactReviewGateSeam?: Seam }).__cinatraArtifactReviewGateSeam!;
+  seam.releaserMayReadArtifacts = async ({ orgId, userId, artifactIds }) =>
+    userId === "person-1" && artifactIds.every((id) => readable.has(`${orgId}/${id}`));
   dbMod = await import("../db");
   host = await import("@/lib/extension-host-context");
   mint = await import("@/lib/org-write/run-authority-mint");

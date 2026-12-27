@@ -84,11 +84,11 @@ describe("a verified step the template lists as publishing", () => {
       fn(TX, { orgId: "org-1", resetGeneration: 1, status: "running" }));
     reviewSeam.listReviews.mockResolvedValue([{ ...APPROVED_REVIEW, runGeneration: 1 }]);
     expect(await publishCallAllowed(RUN, "publish", ENDED)).toBe(false);
-    // A row with no generation still current under the lock is served under the run's own generation.
     decisions.readDecisionForRunNode.mockImplementation(async () => ({ ...row("released"), runGeneration: null }));
     decisions.withRunRowLock.mockImplementationOnce(async (_runId: string, fn: (tx: unknown, run: unknown) => Promise<unknown>) =>
       fn(TX, { orgId: "org-1", resetGeneration: 1, status: "running" }));
-    expect(await publishCallAllowed(RUN, "publish", ENDED)).toBe(true);
+    // red-first-expect: a missing generation cannot claim a call
+    expect(await publishCallAllowed(RUN, "publish", ENDED), "a missing generation cannot claim a call").toBe(false);
     expect(decisions.readDecisionForRunNode).toHaveBeenCalledWith("run-1", "publish", TX);
   });
 
@@ -392,7 +392,6 @@ describe("the decision that governs a call (readGoverningPublishDecision)", () =
     decisions.readRunBoundGraph.mockResolvedValue(JSON.stringify(GRAPH));
     decisions.readDecisionForRunNode.mockImplementation(parentRow("released"));
     for (const child of ["compose", "send", "fanout"]) {
-      // red-first-expect: readGoverningPublishDecision is not a function
       expect(await readGoverningPublishDecision("run-1", child)).toEqual(row("released"));
       expect(await publishCallAllowed(RUN, child, ENDED)).toBe(true);
     }

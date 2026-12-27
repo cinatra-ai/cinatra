@@ -164,7 +164,7 @@ h.park = async (table, value) => {
 
 /** The decision read, run from the query's own where and order. The one where shape known is the run and node (taken
  *  from the query's parameters) and the store's current-attempt predicate; the one order known is created_at then id,
- *  newest first. Anything else throws. The current attempt is the run's reset generation, or no generation at all. */
+ *  newest first. Anything else throws. The current attempt is the run's reset generation. */
 function databaseDecisionRead(rows: Row[], where: unknown, order: unknown[] | null): Row[] {
   const dialect = new PgDialect();
   const asked = dialect.sqlToQuery(where as SQL);
@@ -182,7 +182,7 @@ function databaseDecisionRead(rows: Row[], where: unknown, order: unknown[] | nu
   const run = (h.tables.get(agentRuns) ?? []).find((r) => r.id === runId);
   const micros = (r: Row) => (r.createdAtMicros as number | undefined) ?? (r.createdAt as Date).getTime() * 1000;
   const kept = rows.filter((r) => r.runId === runId && r.nodeId === nodeId && run !== undefined &&
-    (r.runGeneration ?? run.resetGeneration) === run.resetGeneration);
+    r.runGeneration === run.resetGeneration);
   if (order === null) return kept;
   return kept.sort((a, b) => {
     const ma = micros(a), mb = micros(b);
@@ -260,6 +260,7 @@ const consumptions = () => h.tables.get(artifactReviewActionConsumptions) ?? [];
 function approveItems(targets: { artifactId: string; representationRevisionId: string }[]) {
   vi.stubGlobal("__cinatraArtifactReviewGateSeam", {
     hasPendingProducedReview: async () => false,
+    releaserMayReadArtifacts: async () => true, listReviewsOfRevisions: async () => [],
     listReviews: async () => [{ id: "g1", orgId: "org-1", runGeneration: 0, targets,
       status: "resolved", disposition: "approve", fingerprint: "a".repeat(64), resolvedBy: "user-7" }],
   });
@@ -441,10 +442,8 @@ describe("the person's affirmative decision for the run's action, used once", ()
   it("consumes once a released decision with no generation: a row of an older node is current until a reset", async () => {
     await loadModule();
     h.tables.set(agentRunPublishDecisions, [decision({ runGeneration: null })]);
-    const result = await consume(input());
-    expect(result).toMatchObject({ consumptionKey: "publish_decision:decision-1", decidedBy: "user-7" });
-    await expect(consume(input())).rejects.toMatchObject({ code: "action_person_decision_already_consumed" });
-    expect(consumptions()).toHaveLength(1);
+    await expect(consume(input())).rejects.toMatchObject({ code: "action_person_decision_missing" });
+    expect(consumptions()).toEqual([]);
     // The read judges the attempt by the publish-decision store's own predicate.
     const { CURRENT_ATTEMPT } = await import("../publish-decision-store");
     expect(h.decisionWhere.length).toBeGreaterThan(0);

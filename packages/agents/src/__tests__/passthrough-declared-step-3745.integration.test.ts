@@ -115,6 +115,7 @@ const SENT = { site: "site-1", page: "7", fieldsJson: rendered(FIELDS) };
 const REACHED = { site: "site-1", page: "7", fieldsJson: JSON.stringify(FIELDS) };
 const ROWS = [{ label: "Site", input: "site" }, { label: "Page", input: "page" }, { label: "Change", kind: "artifacts", input: "snapshot" }];
 
+const readable = new Set<string>();
 let admin: Client;
 let serde: typeof import("../agent-run-serde");
 let decisions: typeof import("../publish-decision-store");
@@ -144,6 +145,7 @@ async function seedItem(runId: string): Promise<Array<{ artifactId: string; repr
   await admin.query(`INSERT INTO ${S}."objects" (id, type, data, org_id) VALUES ($1, '@example/page:snapshot', '{}'::jsonb, $2)`, [artifactId, ORG]);
   await admin.query(`INSERT INTO ${S}."resource" (id, org_id, kind, substance_key, mime, size_bytes, created_by, metadata)
     VALUES ($1, $2, 'blob', $3, 'application/json', 1, NULL, '{}'::jsonb)`, [resourceId, ORG, `blob:${artifactId}`]);
+  readable.add(`${ORG}/${artifactId}`);
   await admin.query(`INSERT INTO ${S}."representation" (id, org_id, artifact_id, resource_id, revision, form, created_by_run_id)
     VALUES ($1, $2, $3, $4, 1, 'file', $5)`, [revisionId, ORG, artifactId, resourceId, runId]);
   return [{ artifactId, representationRevisionId: revisionId }];
@@ -212,6 +214,10 @@ beforeAll(async () => {
   gates = await import("../artifact-review-gate-store");
   dbMod = await import("../db");
   (await import("../artifact-review-gate-seam")).bindArtifactReviewGateSeam();
+  type Seam = import("../artifact-review-gate-seam").ArtifactReviewGateSeam;
+  const seam = (globalThis as { __cinatraArtifactReviewGateSeam?: Seam }).__cinatraArtifactReviewGateSeam!;
+  seam.releaserMayReadArtifacts = async ({ orgId, userId, artifactIds }) =>
+    (userId === "person-1" || userId === USER) && artifactIds.every((id) => readable.has(`${orgId}/${id}`));
   ({ POST } = await import("@/app/api/agents/passthrough/route"));
 }, 120_000);
 

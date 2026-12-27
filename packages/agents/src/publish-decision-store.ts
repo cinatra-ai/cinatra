@@ -35,11 +35,8 @@ import { agentRunOutwardActionPolicies, agentRunPublishDecisions, agentRuns } fr
 import type { SendFence } from "./run-status";
 import { sendFenceLost, SendFenceLostError, sendFenceHolds } from "./run-send-fence";
 
-/** A decision of the run's current attempt: its run_generation equals the run's reset_generation, read in the same
- *  statement. A row with NO generation (written by code older than the column, e.g. an old node during a rolling deploy)
- *  is always current, so it always holds (fail closed); the reset that ends its attempt stamps it. False, never null,
- *  when the run row is gone. Exported so every reader of a run's decisions judges the attempt by this one predicate. */
-export const CURRENT_ATTEMPT = sql<boolean>`coalesce(coalesce(${agentRunPublishDecisions.runGeneration}, (select attempt_run.reset_generation from ${agentRuns} attempt_run where attempt_run.id = ${agentRunPublishDecisions.runId})) = (select attempt_run.reset_generation from ${agentRuns} attempt_run where attempt_run.id = ${agentRunPublishDecisions.runId}), false)`;
+/** A missing generation or run cannot identify the current attempt. */
+export const CURRENT_ATTEMPT = sql<boolean>`coalesce(${agentRunPublishDecisions.runGeneration} = (select attempt_run.reset_generation from ${agentRuns} attempt_run where attempt_run.id = ${agentRunPublishDecisions.runId}), false)`;
 
 export const PUBLISH_DECISION_STATUSES = ["parked", "released", "declined", "expired", "run_ended"] as const;
 export type PublishDecisionStatus = (typeof PUBLISH_DECISION_STATUSES)[number];
@@ -78,8 +75,8 @@ export interface PublishDecisionRow {
   surfacedValues: Record<string, unknown>;
   /** The rows the template declared for this node at the park; null = not recorded (an older row). */
   declaredRows: PublishDeclaredRow[] | null;
-  /** The run's reset generation at the park; -1 = an ended attempt; null = a row older than the column (read as 0). */
-  runGeneration: number | null;
+  /** The run's reset generation at the park, or -1 for an ended or unknown attempt. */
+  runGeneration: number;
   /** The run's pause generation at which the Allow released this row (written in the releasing UPDATE); null = not
    *  released, or released by code older than the column. */
   releasedPauseGeneration: number | null;
@@ -145,7 +142,7 @@ function deserialize(row: StoredRow): PublishDecisionRow {
   const { callsInFlight: _inFlight, releaseBasis: _basis, firstCallAt: _firstCall, ...record } = row;
   // cinatra#6437: a stored `infinity` (no expiry) reads as an invalid Date from the driver; it is answered as null.
   const expiresAt = record.expiresAt instanceof Date && Number.isFinite(record.expiresAt.getTime()) ? record.expiresAt : null;
-  return { ...record, expiresAt, status: row.status, surfacedValues, declaredRows, runGeneration: row.runGeneration ?? null, releasedPauseGeneration,
+  return { ...record, expiresAt, status: row.status, surfacedValues, declaredRows, runGeneration: row.runGeneration ?? -1, releasedPauseGeneration,
     ...(releaseBasis !== undefined ? { releaseBasis: releaseBasis as PublishReleaseBasis | null } : {}) };
 }
 
@@ -318,7 +315,10 @@ export async function insertParkedDecision(input: InsertParkedDecisionInput): Pr
     }
     return insertVia(tx);
   });
-  if (row) return { inserted: true, current: row.runGeneration !== null && row.runGeneration >= 0, decision: deserialize(row) };
+  if (row) {
+    const decision = deserialize(row);
+    return { inserted: true, current: decision.runGeneration >= 0, decision };
+  }
 
   const [existing] = await db
     .select({ ...getTableColumns(agentRunPublishDecisions), current: CURRENT_ATTEMPT })
