@@ -85,8 +85,15 @@ describe("callHostPrimitive with a tool that answers with an error", () => {
     );
   });
 
-  it("throws also when the error has no words", async () => {
-    await expect(callHostPrimitive("echo_primitive", { answer: { isError: true, content: [] } })).rejects.toThrow(
+  it("throws every readable text of the error", async () => {
+    const parts = [{ type: "text", text: "" }, { type: "text", text: "Delivery refused" }, { type: "text", text: "Recipient blocked" }];
+    await expect(callHostPrimitive("echo_primitive", { answer: { isError: true, content: parts } })).rejects.toThrow(
+      "Delivery refused\nRecipient blocked",
+    );
+  });
+
+  it.each([["no words", []], ["blank words", [{ type: "text", text: " " }]]])("throws also when the error has %s", async (_name, parts) => {
+    await expect(callHostPrimitive("echo_primitive", { answer: { isError: true, content: parts } })).rejects.toThrow(
       "the tool answered with an error",
     );
   });

@@ -17,6 +17,7 @@ vi.mock("@cinatra-ai/agents", () => ({
     return true;
   },
   readAgentRunById: async (id: string) => ({ id, orgId: "org-1", runBy: "user-1", templateId: "tpl-1", packageVersion: null, oboCeiling: null }),
+  readAgentTemplateById: async () => null,
   readAgentRunByContextId: async () => ({ id: "run-1", orgId: "org-1", runBy: "user-1", templateId: "tpl-1", packageVersion: null, oboCeiling: null }),
 }));
 vi.mock("@cinatra-ai/agents/store", async () => {
@@ -61,22 +62,31 @@ vi.mock("@/lib/run-folder-tools", () => ({ RUN_FOLDER_TOOLS: new Set<string>() }
 vi.mock("@/lib/primitive-handlers", () => ({ collectAllPrimitiveHandlers: async () => ({}) }));
 vi.mock("@/lib/mcp-server", () => ({
   buildHostSelfPrimitiveHandlers: async () => {
-    const { createSelfPrimitiveRecordingServer } = await import("@/lib/extension-mcp-registry");
-    const { wrapExtensionToolResult } = await import("@/lib/extension-edge-bound-serving");
+    const { buildReplayedExtensionToolConfig, createSelfPrimitiveRecordingServer, listExtensionMcpTools, registerExtensionMcpTool } =
+      await import("@/lib/extension-mcp-registry");
     const handlers = new Map() as Parameters<typeof createSelfPrimitiveRecordingServer>[0];
     const server = createSelfPrimitiveRecordingServer(handlers);
     const unreadable = Object.defineProperty({ passthroughStep: "read" }, "inputSchema", { get: () => { throw new Error("no"); } });
     for (const [name, config] of Object.entries({ example_read: { passthroughStep: "read" }, example_write: { passthroughStep: "publishing" },
       example_silent: {}, example_malformed: { passthroughStep: "Publishing" }, example_shape: { passthroughStep: "read", inputSchema: { a: 1 } },
-      example_unreadable: unreadable, example_failing: { passthroughStep: "read" }, example_refusing: { passthroughStep: "publishing" } })) {
+      example_unreadable: unreadable, example_failing: { passthroughStep: "read" } })) {
       (server.registerTool as (...a: unknown[]) => unknown)(name, config, async (input: unknown) => {
         h.calls.push({ tool: name, input });
         const failure = { isError: true, content: [{ type: "text", text: "secret detail" }] };
-        // A connector's own answer goes through the wrapper every extension tool has on this road.
-        if (name === "example_refusing") return wrapExtensionToolResult(failure);
         return name === "example_failing" ? failure : { structuredContent: { ok: true } };
       });
     }
+    // A connector's own registration, stamped as the host's replay stamps it: the step runs it through the pinned dispatch.
+    const [packageName, name, version] = ["@example-org/mail-connector", "example_refusing", "1.0.0"];
+    registerExtensionMcpTool(packageName, { name, passthroughStep: "publishing", handler: async (input: unknown) => {
+      h.calls.push({ tool: name, input });
+      return { isError: true, content: [{ type: "text", text: "secret detail" }] };
+    } } as Parameters<typeof registerExtensionMcpTool>[1], { resolvedVersion: version });
+    const tool = listExtensionMcpTools().find((t) => t.name === name)!;
+    (server.registerTool as (...a: unknown[]) => unknown)(name, buildReplayedExtensionToolConfig(name, tool, {
+      ownerPackage: packageName, resolvedVersion: version,
+      dispatchTarget: { kind: "extension-default", packageName, version, name } }),
+      async () => { throw new Error("the step runs the pinned registration, never this handler"); });
     return handlers;
   },
 }));
@@ -145,6 +155,7 @@ describe("a connector's tool declared for a flow step", () => {
     h.claim = "decision-1";
     const refused = await call("refusing", "example_refusing", "decision-1");
     expect(refused.status).toBe(500);
+    expect(h.calls).toEqual([{ tool: "example_refusing", input: INPUT }]);
     expect(JSON.stringify(refused.body)).not.toContain("secret detail");
     expect([...h.used]).toEqual(["decision-1"]);
   });

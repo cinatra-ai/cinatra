@@ -14,6 +14,7 @@ import {
   resolveEdgeBoundObjectType,
   planEdgeBoundObjectTypeListing,
   getPublishedObjectTypeServePort,
+  readableTexts,
   wrapExtensionToolResult,
   type ResolveEdgeBoundExtensionDeps,
   type RunRowForEdgeBoundServing,
@@ -1230,6 +1231,22 @@ describe("wrapExtensionToolResult", () => {
     });
   });
 
+  it("keeps an error with a readable text beside other content, and leaves out what is no content", () => {
+    const image = { type: "image", data: "AA==", mimeType: "image/png" };
+    const link = { type: "resource_link", uri: "file:///report", name: "report" };
+    expect(wrapExtensionToolResult({
+      isError: true, content: [image, ...content, link, null, { type: "image" }], structuredContent: [1],
+    })).toEqual({ isError: true, content: [image, ...content, link] });
+  });
+
+  it("reads the readable texts of an answer, trimmed", () => {
+    expect(readableTexts({ content: [
+      { type: "text", text: " Delivery refused\n" }, { type: "text", text: "  " }, null,
+      { type: "image", data: "AA==", mimeType: "image/png" }, { type: "text", text: "Recipient blocked" },
+    ] })).toEqual(["Delivery refused", "Recipient blocked"]);
+    for (const answer of [undefined, null, "x", {}, { content: "x" }]) expect(readableTexts(answer)).toEqual([]);
+  });
+
   it.each([
     ["an object", { sent: true }, { sent: true }],
     ["a list", [1, 2], { items: [1, 2] }],
@@ -1239,6 +1256,12 @@ describe("wrapExtensionToolResult", () => {
     ["a mark that is not true", { isError: "true", content }, { isError: "true", content }],
     ["a mark without words", { isError: true }, { isError: true }],
     ["a mark with an empty list", { isError: true, content: [] }, { isError: true, content: [] }],
+    ["a mark with an empty text", { isError: true, content: [{ type: "text", text: "" }] },
+      { isError: true, content: [{ type: "text", text: "" }] }],
+    ["a mark with a blank text", { isError: true, content: [{ type: "text", text: " \n" }] },
+      { isError: true, content: [{ type: "text", text: " \n" }] }],
+    ["a mark with an image alone", { isError: true, content: [{ type: "image", data: "AA==", mimeType: "image/png" }] },
+      { isError: true, content: [{ type: "image", data: "AA==", mimeType: "image/png" }] }],
     ["a mark with unreadable words", { isError: true, content: [null] }, { isError: true, content: [null] }],
   ])("wraps %s as data, as before", (_name, raw, structuredContent) => {
     expect(wrapExtensionToolResult(raw)).toEqual({

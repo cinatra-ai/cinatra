@@ -419,7 +419,8 @@ export async function callHostPrimitive(
       | undefined;
     // A failure told in words only is no value: its words are the error, as when the tool throws them.
     if (result?.isError === true && result.structuredContent === undefined) {
-      throw new Error(result.content?.find((c) => c.type === "text")?.text ?? "the tool answered with an error");
+      const { readableTexts } = await import("@/lib/extension-edge-bound-serving");
+      throw new Error(readableTexts(result).join("\n") || "the tool answered with an error");
     }
     return unwrapCallToolResult(result);
   };

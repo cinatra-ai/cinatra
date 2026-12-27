@@ -103,7 +103,11 @@ import "server-only";
 
 import { getActorContext } from "@cinatra-ai/llm/actor-context";
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
-import type { DelegatedChatToolClass, HostMcpToolRegistration } from "@cinatra-ai/sdk-extensions";
+import type {
+  DelegatedChatToolClass,
+  ExtensionMcpContentBlock,
+  HostMcpToolRegistration,
+} from "@cinatra-ai/sdk-extensions";
 import type { InstalledExtension } from "@cinatra-ai/extensions/canonical-types";
 import type { LoadedExtensionIdentity } from "@/lib/extension-capabilities-registry";
 import {
@@ -607,27 +611,43 @@ export async function dispatchVersionedOnlyExtensionMcpTool(
  * authoritative there and the S7 chokepoints remain correct.
  */
 type ExtensionToolEnvelope = {
-  content: Array<{ type: "text"; text: string }>;
+  content: ExtensionMcpContentBlock[];
   structuredContent?: Record<string, unknown>;
   isError?: true;
 };
 
-/** An answer that is itself an MCP tool error: the error mark and its words. */
-function isToolErrorAnswer(raw: unknown): raw is ExtensionToolEnvelope {
-  if (typeof raw !== "object" || raw === null) return false;
-  const { isError, content, structuredContent } = raw as Record<string, unknown>;
-  return isError === true &&
-    Array.isArray(content) && content.length > 0 &&
-    content.every((part) => part?.type === "text" && typeof part.text === "string") &&
-    (structuredContent === undefined ||
-      (typeof structuredContent === "object" && structuredContent !== null && !Array.isArray(structuredContent)));
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** The readable texts of a tool's answer, trimmed: blank texts and content of another kind are left out. */
+export function readableTexts(answer: unknown): string[] {
+  const content = isRecord(answer) ? answer.content : undefined;
+  if (!Array.isArray(content)) return [];
+  return content
+    .map((part) => (isRecord(part) && part.type === "text" && typeof part.text === "string" ? part.text.trim() : ""))
+    .filter((text) => text !== "");
+}
+
+/** A content block as the tool contract states it: a known kind with the fields that kind needs. */
+function isContentBlock(part: unknown): part is ExtensionMcpContentBlock {
+  if (!isRecord(part)) return false;
+  const words = (from: Record<string, unknown>, ...keys: string[]) => keys.every((key) => typeof from[key] === "string");
+  switch (part.type) {
+    case "text": return words(part, "text");
+    case "image":
+    case "audio": return words(part, "data", "mimeType");
+    case "resource_link": return words(part, "uri", "name");
+    case "resource": return isRecord(part.resource) && words(part.resource, "uri") &&
+      (words(part.resource, "text") || words(part.resource, "blob"));
+    default: return false;
+  }
 }
 
 /** The MCP result envelope for a plain extension-handler value (mirrors the
  * connector modules): arrays → { items }, objects → as-is, scalars/undefined →
- * { result }. A tool error (`isError: true` with its text) keeps its mark, so a
- * refusal never reads as a success. Shared by the live-transport replay (`src/lib/mcp-server.ts`) and
- * the pinned self-invoker dispatch (`extension-authorized-dispatch.ts`) so the
+ * { result }. A tool error (`isError: true` with at least one readable text) keeps
+ * its mark and its content, so a refusal never reads as a success. Shared by the
+ * live-transport replay (`src/lib/mcp-server.ts`) and the pinned self-invoker dispatch (`extension-authorized-dispatch.ts`) so the
  * two surfaces stay byte-identical.
  *
  * It lives in THIS module, which both consumers already import, rather than in
@@ -636,11 +656,11 @@ function isToolErrorAnswer(raw: unknown): raw is ExtensionToolEnvelope {
  * (`src/lib/mcp-server.ts` used to reach the pinned dispatcher statically
  * for this one pure function). */
 export function wrapExtensionToolResult(raw: unknown): ExtensionToolEnvelope {
-  if (isToolErrorAnswer(raw)) {
+  if (isRecord(raw) && raw.isError === true && readableTexts(raw).length > 0) {
     return {
       isError: true,
-      content: raw.content,
-      ...(raw.structuredContent === undefined ? {} : { structuredContent: raw.structuredContent }),
+      content: (raw.content as unknown[]).filter(isContentBlock),
+      ...(isRecord(raw.structuredContent) ? { structuredContent: raw.structuredContent } : {}),
     };
   }
   const resolved = raw === undefined ? null : raw;
