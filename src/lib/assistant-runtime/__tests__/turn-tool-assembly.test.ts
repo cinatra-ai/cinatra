@@ -47,6 +47,7 @@ vi.mock("@/lib/llm-provider-surfaces", async (importOriginal) => ({
 }));
 
 vi.mock("@cinatra-ai/llm", () => ({
+  withActorContext: (_actor: unknown, run: () => unknown) => run(),
   selectSkillDeliveryAdapter: vi.fn((provider: string) => ({
     provider,
     deliver: vi.fn(async (req: { skillIds: string[] }) => {
@@ -132,6 +133,7 @@ function input(over: Partial<AssistantTurnToolAssemblyInput> = {}): AssistantTur
     allowedTools: [],
     assistantAgentId: "@cinatra-ai/assistant",
     userId: "u1",
+    actorContext: { principalType: "HumanUser", principalId: "u1", authSource: "ui", policyVersion: "v2" },
     sessionId: "thread-1",
     injectionPorts: injectionPorts(),
     ...over,

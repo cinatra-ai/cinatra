@@ -84,6 +84,7 @@ vi.mock("@/lib/widget-mcp-actor-token", () => ({ issueWidgetMcpActorToken: vi.fn
 vi.mock("@/lib/instance-identity-store", () => ({ readInstanceIdentity: () => null }));
 vi.mock("@/lib/artifacts/attachment-resolver-ports", () => ({ buildAttachmentResolverPorts: vi.fn(() => ({})) }));
 vi.mock("@cinatra-ai/llm", () => ({
+  withActorContext: (_actor: unknown, run: () => unknown) => run(),
   hasConfiguredLlmRuntime: vi.fn(async () => false),
   checkPublicMcpReachability: vi.fn(async () => ({ status: "reachable", url: "https://mcp.example.test/api/mcp" })),
   resolveDefaultAdapter: () => resolveDefaultAdapter(),

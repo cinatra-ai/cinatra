@@ -25,6 +25,7 @@ import {
   type ResolvedInjectedSkillSet,
 } from "@cinatra-ai/skills/injection";
 import { createDeterministicSkillsClient } from "@cinatra-ai/skills/mcp-client";
+import { orgMembershipExists } from "@cinatra-ai/mcp-server/caller-organization";
 // The lifecycle store's own revision reads (cinatra#6534): the active head and
 // the content of one revision of one skill. Already reachable from this package
 // through the registry's database read.
@@ -253,18 +254,31 @@ function pinnedFileText(pinned: PinnedSkillRevision, relativePath: string): stri
 // ---------------------------------------------------------------------------
 
 /**
- * State the platform role of a human frame only when the same person is
- * signed in on the request. Use their session role if the frame omits it.
+ * State the platform role and the organization of a human frame only when the
+ * same person is signed in on the request. What the frame omits comes from
+ * their session. The organization is stated only while they are a member of it.
  */
-async function signedInFrameRole(): Promise<{ platformRole?: "platform_admin" | "member" }> {
+async function signedInFrameCaller(): Promise<{
+  platformRole?: "platform_admin" | "member";
+  orgId?: string;
+}> {
   try {
     const frame = getActorContext();
     if (frame?.principalType !== "HumanUser") return {};
     const { getAuthSession, isPlatformAdmin } = await import("@/lib/auth-session");
     const session = await getAuthSession();
     if (!session || session.user?.id !== frame.principalId) return {};
+    const orgId = frame.organizationId ?? session.session?.activeOrganizationId;
+    const isMember =
+      !!orgId &&
+      (await orgMembershipExists({
+        orgId,
+        userId: frame.principalId,
+        pool: (await import("@/lib/better-auth-db")).betterAuthPool,
+      }));
     return {
       platformRole: frame.platformRole ?? (isPlatformAdmin(session) ? "platform_admin" : "member"),
+      ...(isMember ? { orgId } : {}),
     };
   } catch {
     return {};
@@ -273,7 +287,7 @@ async function signedInFrameRole(): Promise<{ platformRole?: "platform_admin" | 
 
 async function getSkillsClient() {
   return createDeterministicSkillsClient({
-    actor: { actorType: "model", source: "agent", ...(await signedInFrameRole()) },
+    actor: { actorType: "model", source: "agent", ...(await signedInFrameCaller()) },
   });
 }
 

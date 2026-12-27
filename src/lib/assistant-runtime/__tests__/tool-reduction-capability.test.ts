@@ -39,6 +39,7 @@ vi.mock("@/lib/artifacts/attachment-resolver-ports", () => ({
   buildAttachmentResolverPorts: vi.fn(() => ({})),
 }));
 vi.mock("@cinatra-ai/llm", () => ({
+  withActorContext: (_actor: unknown, run: () => unknown) => run(),
   hasConfiguredLlmRuntime: vi.fn(async () => true),
   checkPublicMcpReachability: vi.fn(async () => ({
     status: "reachable",

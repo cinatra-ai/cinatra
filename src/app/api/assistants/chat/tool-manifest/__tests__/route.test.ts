@@ -182,6 +182,7 @@ vi.mock("@cinatra-ai/llm", () => {
   class BoundDefaultProviderUnavailableError extends Error {}
   return {
     BoundDefaultProviderUnavailableError,
+    withActorContext: (_actor: unknown, run: () => unknown) => run(),
     resolveProviderAdapter: (...a: unknown[]) => reads.resolveProviderAdapter(...a),
     resolveBoundDefaultAdapter: () => reads.resolveBoundDefaultAdapter(),
     selectSkillDeliveryAdapter: (...a: unknown[]) => reads.selectSkillDeliveryAdapter(...a),
@@ -786,5 +787,12 @@ describe("one snapshot", () => {
     await get();
     expect(reads.readChatMcpCatalogState).toHaveBeenCalledTimes(2);
     expect(reads.resolveChatExternalMcpTools).toHaveBeenCalledTimes(1);
+  });
+
+  it("a different organization on the window road reads the skills for each organization", async () => {
+    state.windowContextOrgId = "o2";
+    state.windowUser = { userId: "u1", orgId: "o2", platformRole: "member" };
+    await get();
+    expect(reads.deliver).toHaveBeenCalledTimes(2);
   });
 });

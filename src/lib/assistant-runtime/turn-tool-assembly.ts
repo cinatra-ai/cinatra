@@ -44,6 +44,7 @@ import {
   resolveChatExternalMcpTools,
   selectSkillDeliveryAdapter,
 } from "@cinatra-ai/llm";
+import { withActorContext } from "@cinatra-ai/llm/actor-context";
 import {
   injectedCatalogSkillIds,
   injectedSkillDrops,
@@ -59,6 +60,7 @@ import {
 import { isAllowedByList } from "./ports";
 import { isConversationOnlyProvider } from "./model-routing";
 import { declaredSkillDeliveryTransport } from "@/lib/llm-provider-surfaces";
+import type { ActorContext } from "@/lib/authz/actor-context";
 
 type NativeMcpProvider = Extract<LlmProvider, "openai" | "anthropic">;
 
@@ -109,6 +111,8 @@ export type AssistantTurnToolAssemblyInput = {
   allowedTools: string[];
   assistantAgentId: string;
   userId: string;
+  /** Who the turn runs for. The skills are delivered as this actor may read them. */
+  actorContext: ActorContext;
   /** The session id of the injection intent (the turn mints one if absent). */
   sessionId: string;
   /** The injection resolver's ports. They only read. */
@@ -297,7 +301,9 @@ export async function* assembleAssistantTurnTools(
     // The caller registers the assistant's skills here, right before the
     // delivery reads them.
     skillsRegistered(yield { kind: "register_skills" });
-    const inline = await reads.deliverInjectedSkillsInline({ set: injectedSkills });
+    const inline = await withActorContext(input.actorContext, () =>
+      reads.deliverInjectedSkillsInline({ set: injectedSkills }),
+    );
     skillSystemContext = inline.systemContext;
     if (inline.dropped.length > 0) {
       console.warn(
@@ -361,12 +367,14 @@ export async function* assembleAssistantTurnTools(
       ...nonCatalogDrops,
     ];
     if (catalogSkillIds.length > 0) {
-      const delivery = await reads.selectSkillDeliveryAdapter(provider).deliver({
-        skillIds: catalogSkillIds,
-        // The authoritative cap already ran in the contract; the adapter's own
-        // cap is a defence-in-depth invariant.
-        selectionMode: "general",
-      });
+      const delivery = await withActorContext(input.actorContext, () =>
+        reads.selectSkillDeliveryAdapter(provider).deliver({
+          skillIds: catalogSkillIds,
+          // The authoritative cap already ran in the contract; the adapter's own
+          // cap is a defence-in-depth invariant.
+          selectionMode: "general",
+        }),
+      );
       skillTools = delivery.tools;
       skillSystemContext = delivery.systemContext;
       // cinatra#2240 — capture what the adapter reported it delivered (per-skill

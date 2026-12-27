@@ -20,6 +20,7 @@ import { describe, expect, it, vi, beforeEach } from "vitest";
 
 // --- captured stream input -------------------------------------------------
 let capturedStreamInput: Record<string, unknown> | null = null;
+let systemPromptReader: unknown;
 
 // --- known context fragments the runtime concatenates ----------------------
 const SYSTEM_BODY = "SYSTEM_PROMPT_BODY";
@@ -36,9 +37,10 @@ vi.mock("@/app/api/chat/extension-confirmation", () => ({
   buildExtensionImplementationConfirmationPolicy: () => CONFIRMATION_POLICY,
 }));
 vi.mock("@cinatra-ai/skills/mcp-client", () => ({
-  createDeterministicSkillsClient: () => ({
-    installed: { get: async () => ({ body: SYSTEM_BODY }) },
-  }),
+  createDeterministicSkillsClient: ({ actor }: { actor: unknown }) => {
+    systemPromptReader = actor;
+    return { installed: { get: async () => ({ body: SYSTEM_BODY }) } };
+  },
 }));
 vi.mock("@cinatra-ai/skills", () => ({
   ensureInstalledSkillsRegistered: vi.fn(async () => undefined),
@@ -67,6 +69,7 @@ vi.mock("@/lib/artifacts/attachment-resolver-ports", () => ({
   buildAttachmentResolverPorts: vi.fn(() => ({})),
 }));
 vi.mock("@cinatra-ai/llm", () => ({
+  withActorContext: (_actor: unknown, run: () => unknown) => run(),
   hasConfiguredLlmRuntime: vi.fn(async () => true),
   // Dead-ingress guard (#1699): the runtime probes before attaching the MCP
   // tool; parity tests run with a live (reachable) URL.
@@ -207,6 +210,11 @@ describe("runAssistantTurn(cinatra) → stream() byte-parity on the covered path
     // can reuse the head across turns instead of re-billing it.
     expect(system.indexOf(SYSTEM_BODY)).toBeLessThan(system.indexOf(CONFIRMATION_POLICY));
     expect(system.indexOf(CONFIRMATION_POLICY)).toBeLessThan(system.indexOf("User context:"));
+  });
+
+  it("reads the system prompt in the organization of the turn", async () => {
+    await runAssistantTurn(buildCinatraAssistantRuntimeConfig(), { ...makeArgs(vi.fn()), sessionOrgId: "o1" });
+    expect(systemPromptReader).toEqual({ actorType: "system", source: "worker", orgId: "o1" });
   });
 
   it("assembles tools = [self-MCP, ...external, ...skill, web_search] with an empty allow-list (no filter)", async () => {

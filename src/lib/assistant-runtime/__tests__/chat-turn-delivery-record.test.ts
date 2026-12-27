@@ -157,6 +157,7 @@ vi.mock("@/lib/agent-run-skills-used", () => ({
 }));
 
 vi.mock("@cinatra-ai/llm", () => ({
+  withActorContext: (_actor: unknown, run: () => unknown) => run(),
   hasConfiguredLlmRuntime: vi.fn(async () => true),
   checkPublicMcpReachability: vi.fn(async () =>
     state.mcpReachable

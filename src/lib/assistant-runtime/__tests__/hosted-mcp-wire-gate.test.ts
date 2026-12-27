@@ -124,6 +124,7 @@ vi.mock("@/lib/agent-run-skills-used", () => ({
 // MCP-injection step is a documented passthrough under that flag). Everything
 // downstream of it — adapter, SDK, wire — is real.
 vi.mock("@cinatra-ai/llm", () => ({
+  withActorContext: (_actor: unknown, run: () => unknown) => run(),
   hasConfiguredLlmRuntime: vi.fn(async () => true),
   describeLlmRuntimeUnavailability: vi.fn(async () => null),
   checkPublicMcpReachability: vi.fn(async () => ({

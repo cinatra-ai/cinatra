@@ -452,10 +452,11 @@ export function areAssistantSkillsRegistered(skillIds: readonly string[]): boole
 async function loadSystemPrompt(
   systemSkillId: string,
   fallbackPersona: string,
+  orgId: string | null,
 ): Promise<string> {
   try {
     const client = createDeterministicSkillsClient({
-      actor: { actorType: "system", source: "worker" },
+      actor: { actorType: "system", source: "worker", ...(orgId ? { orgId } : {}) },
     });
     const skill = await client.installed.get(systemSkillId);
     if (skill?.body) {
@@ -1167,6 +1168,7 @@ export async function runAssistantTurn(
     allowedTools: runtimeConfig.allowedTools,
     assistantAgentId,
     userId,
+    actorContext,
     sessionId: assistantSessionId,
     injectionPorts: buildAssistantInjectionPorts({
       agentId: assistantAgentId,
@@ -1375,6 +1377,7 @@ export async function runAssistantTurn(
   const systemPrompt = await loadSystemPrompt(
     runtimeConfig.systemSkillId,
     runtimeConfig.fallbackPersona,
+    sessionOrgId,
   );
   const userContext = await buildUserContext(userId);
   // Surface the operator's instance namespace + freeze state to the LLM so

@@ -185,7 +185,8 @@ function createRequestSnapshot() {
   const catalogStates = new Map<string, Promise<ChatMcpCatalogState>>();
   const assignedSkills = new Map<string, Promise<readonly string[]>>();
 
-  const assemblyReads: AssistantTurnToolAssemblyReads = {
+  // What a skill delivery may read depends on the organization of its road.
+  const assemblyReads = (organizationId: string | null): AssistantTurnToolAssemblyReads => ({
     selectSkillDeliveryAdapter: (provider) => {
       const adapter = selectSkillDeliveryAdapter(provider);
       return {
@@ -193,7 +194,7 @@ function createRequestSnapshot() {
         deliver: (request) =>
           memoized(
             deliveries,
-            JSON.stringify([provider, request.selectionMode ?? null, request.skillIds]),
+            JSON.stringify([organizationId, provider, request.selectionMode ?? null, request.skillIds]),
             () =>
               adapter.deliver(request).catch((error: unknown) => {
                 throw new ManifestRouteError(deliveryErrorCode(error), error);
@@ -204,7 +205,7 @@ function createRequestSnapshot() {
     deliverInjectedSkillsInline: (input) =>
       memoized(
         inlineDeliveries,
-        JSON.stringify(input.set),
+        JSON.stringify([organizationId, input.set]),
         () => deliverInjectedSkillsInline(input),
       ) as ReturnType<typeof deliverInjectedSkillsInline>,
     resolveChatExternalMcpTools: (provider, context) =>
@@ -213,7 +214,7 @@ function createRequestSnapshot() {
           throw new ManifestRouteError("external_tools_unavailable", error);
         }),
       ),
-  };
+  });
 
   return {
     assemblyReads,
@@ -274,6 +275,7 @@ async function assembleRoad(
     allowedTools: runtimeConfig.allowedTools,
     assistantAgentId,
     userId: road.userId,
+    actorContext: road.actorContext,
     sessionId: road.sessionId,
     injectionPorts: buildAssistantInjectionPorts({
       agentId: assistantAgentId,
@@ -283,7 +285,7 @@ async function assembleRoad(
       resolveAssignedSkillIdsForSession: (sessionId) =>
         snapshot.assignedSkillIds(assistantAgentId, sessionId),
     }),
-    reads: snapshot.assemblyReads,
+    reads: snapshot.assemblyReads(road.sessionOrgId),
   });
 
   let resume: AssistantTurnToolAssemblyResume | undefined;

@@ -26,6 +26,7 @@ vi.mock("@/lib/llm-provider-surfaces", async (importOriginal) => ({
 }));
 
 vi.mock("@cinatra-ai/llm", () => ({
+  withActorContext: (_actor: unknown, run: () => unknown) => run(),
   selectSkillDeliveryAdapter: vi.fn((provider: string) => ({
     provider,
     deliver: vi.fn(async () => {
@@ -78,6 +79,7 @@ describe("the assembly's LLM-layer reads are looked up at call time", () => {
       allowedTools: [],
       assistantAgentId: "@cinatra-ai/assistant",
       userId: "u1",
+      actorContext: { principalType: "HumanUser", principalId: "u1", authSource: "ui", policyVersion: "v2" },
       sessionId: "thread-1",
       injectionPorts: injectionPorts(),
     });

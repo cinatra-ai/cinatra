@@ -86,6 +86,7 @@ vi.mock("@/lib/connector-inventory.server", () => ({
   buildCapabilityKeyResolver: () => () => null,
 }));
 vi.mock("@cinatra-ai/llm", () => ({
+  withActorContext: (_actor: unknown, run: () => unknown) => run(),
   hasConfiguredLlmRuntime: vi.fn(async () => true),
   checkPublicMcpReachability: vi.fn(async () => ({
     status: "reachable",
