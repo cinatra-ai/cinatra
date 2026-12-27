@@ -129,8 +129,11 @@ const updateTemplate = vi.fn(async (..._a: unknown[]) => {});
 vi.mock("../store", () => ({
   readAgentTemplateByPackageName: (...a: unknown[]) => readTemplate(...(a as [])),
   createAgentTemplate: (...a: unknown[]) => createTemplate(...(a as [])),
-  updateAgentTemplate: async (...a: unknown[]) =>
-    (await updateTemplate(...(a as []))) ?? { id: (a as [string])[0] },
+  updateAgentTemplate: async (id: string, patch: unknown, claim: unknown, beforeCommit?: () => Promise<void>) => {
+    await updateTemplate(id, patch, claim);
+    await beforeCommit?.();
+    return { id };
+  },
   createAgentVersion: vi.fn(async () => {}),
   updateAgentTemplateOrigin: vi.fn(async () => {}),
 }));
@@ -337,6 +340,7 @@ describe("cinatra#3493 — the supplied-install road materializes and mounts wha
   });
 
   it("restores the PREVIOUS version on disk when a re-import's reload leaves the agent unmounted", async () => {
+    readTemplate.mockResolvedValue({ id: "tpl-existing" });
     // A version the runtime is already serving.
     await mkdir(join(agentDir, "cinatra"), { recursive: true });
     await writeFile(join(agentDir, "cinatra", "oas.json"), "PREVIOUS-VERSION", "utf8");

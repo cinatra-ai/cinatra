@@ -39,6 +39,8 @@ import * as path from "node:path";
 
 const state = vi.hoisted(() => ({
   installDir: "",
+  readInstalls: vi.fn(),
+  switchSource: vi.fn(),
   templatesById: new Map<string, Record<string, unknown>>(),
   templatesByPackageName: new Map<string, Record<string, unknown>>(),
   createCalls: [] as Array<Record<string, unknown>>,
@@ -80,6 +82,13 @@ vi.mock("../wayflow-reload-client", () => ({
   }),
 }));
 
+vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
+  readInstalledExtensionsByPackageName: state.readInstalls,
+}));
+vi.mock("@cinatra-ai/extensions/lifecycle-primitive", () => ({
+  sourceSwitchExtension: state.switchSource,
+}));
+
 vi.mock("../store", () => ({
   readAgentTemplateById: vi.fn(async (id: string) => state.templatesById.get(id) ?? null),
   readAgentTemplateByPackageName: vi.fn(
@@ -94,10 +103,15 @@ vi.mock("../store", () => ({
     }
     return row;
   }),
-  updateAgentTemplate: vi.fn(async (id: string, patch: Record<string, unknown>) => {
+  updateAgentTemplate: vi.fn(async (
+    id: string, patch: Record<string, unknown>, _claim: unknown, beforeCommit?: () => Promise<void>,
+  ) => {
     state.updateCalls.push({ id, patch });
     const row = state.templatesById.get(id);
-    if (row) Object.assign(row, patch);
+    if (row) {
+      await beforeCommit?.();
+      Object.assign(row, patch);
+    }
     return row ?? null;
   }),
   createAgentVersion: vi.fn(async (version: Record<string, unknown>) => {
@@ -376,6 +390,8 @@ beforeEach(() => {
   state.installDir = mkdtempSync(path.join(tmpdir(), "agent-export-roundtrip-"));
   state.templatesById.clear();
   state.templatesByPackageName.clear();
+  state.readInstalls.mockReset().mockResolvedValue([]);
+  state.switchSource.mockReset();
   state.createCalls.length = 0;
   state.updateCalls.length = 0;
   state.versionCalls.length = 0;
@@ -433,6 +449,7 @@ describe("agent_export -> agent_import round trip", () => {
     const imported = await runImport(exported.zipBase64 as string);
     expect(imported.error).toBeUndefined();
     expect(imported.upserted).toBe(false);
+    expect(imported).not.toHaveProperty("warnings");
     expect(typeof imported.templateId).toBe("string");
 
     expect(state.createCalls).toHaveLength(1);
@@ -449,6 +466,57 @@ describe("agent_export -> agent_import round trip", () => {
     };
     expect(Object.keys(inputSchema.properties ?? {})).toContain("topic");
     expect(state.versionCalls).toHaveLength(1);
+  });
+
+  it("replaces a registry install with different archive contents at the same version", async () => {
+    stageCanonicalPackage();
+    seedTemplate({ packageVersion: "1.2.3", taskSpec: "Previous registry prompt" });
+    const exported = await runExport("tpl-1");
+    state.readInstalls.mockResolvedValue([{
+      id: "registry-row",
+      kind: "agent",
+      status: "active",
+      version: "1.2.3",
+      source: { type: "verdaccio", integrity: "sha512-old", contentHash: "old" },
+    }]);
+
+    const imported = await runImport(exported.zipBase64 as string);
+    expect(imported.upserted).toBe(true);
+    expect(imported).not.toHaveProperty("warnings");
+    expect(state.templatesById.get("tpl-1")?.taskSpec).toBe(SYSTEM_PROMPT);
+    expect(state.switchSource).toHaveBeenCalledWith(
+      "registry-row",
+      { type: "local", path: "agent-template:tpl-1", resolvedCommitOrTreeHash: "upload@1.2.3" },
+      expect.objectContaining({ version: "1.2.3" }),
+    );
+  });
+
+  it("keeps the previous template and install when version creation fails", async () => {
+    stageCanonicalPackage();
+    const previous = seedTemplate({ packageVersion: "1.0.0", taskSpec: "Previous prompt" });
+    const exported = await runExport("tpl-1");
+    const { createAgentVersion } = await import("../store");
+    vi.mocked(createAgentVersion).mockRejectedValueOnce(new Error("version insert failed"));
+
+    const imported = await runImport(exported.zipBase64 as string);
+    expect(imported.error).toContain("version insert failed");
+    expect(previous).toMatchObject({ packageVersion: "1.0.0", taskSpec: "Previous prompt" });
+    expect(state.readInstalls).not.toHaveBeenCalled();
+    expect(state.switchSource).not.toHaveBeenCalled();
+  });
+
+  it("returns registration warnings alongside the imported template", async () => {
+    stageCanonicalPackage();
+    seedTemplate();
+    const exported = await runExport("tpl-1");
+    state.readInstalls.mockResolvedValue([{ id: "installed", kind: "agent", status: "active" }]);
+    state.switchSource.mockRejectedValueOnce(new Error("switch failed"));
+
+    const imported = await runImport(exported.zipBase64 as string);
+    expect(imported.templateId).toBe("tpl-1");
+    expect(imported.warnings).toEqual([
+      "The agent was imported but could not be registered in the installed-extensions list — re-upload the archive to retry.",
+    ]);
   });
 
   it("second import UPSERTS the existing template by packageName", async () => {

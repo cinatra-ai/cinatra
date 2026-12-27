@@ -21,6 +21,7 @@
  *   5. the success audit record carries the draft→published transition and
  *      the bound version id.
  */
+import { AsyncLocalStorage } from "node:async_hooks";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 const requireAdminSession = vi.fn();
@@ -33,6 +34,24 @@ const addExtensionCoOwner = vi.fn();
 const readAgentTemplateById = vi.fn();
 const readInstalledExtensionsByPackageName = vi.fn();
 const installExtensionManifest = vi.fn();
+const sourceSwitchExtension = vi.fn();
+const transitionExtensionLifecycle = vi.fn();
+const installed = { id: "agent-1", kind: "agent", status: "active", version: "0.3.1" };
+const registrationWarning =
+  "The agent was imported but could not be registered in the installed-extensions list — re-upload the archive to retry.";
+
+const held = new AsyncLocalStorage<boolean>();
+vi.mock("../materialize-agent-package", () => {
+  let tail = Promise.resolve();
+  return {
+    withGlobalExtensionLifecycleLock<T>(fn: () => Promise<T>) {
+      if (held.getStore()) return fn();
+      const result = tail.then(() => held.run(true, fn));
+      tail = result.then(() => undefined, () => undefined);
+      return result;
+    },
+  };
+});
 
 vi.mock("@/lib/auth-session", () => ({
   requireAdminSession: (...a: unknown[]) => requireAdminSession(...a),
@@ -53,6 +72,8 @@ vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
     readInstalledExtensionsByPackageName(...a),
 }));
 vi.mock("@cinatra-ai/extensions/lifecycle-primitive", () => ({
+  sourceSwitchExtension: (...a: unknown[]) => sourceSwitchExtension(...a),
+  transitionExtensionLifecycle: (...a: unknown[]) => transitionExtensionLifecycle(...a),
   installExtensionManifest: (...a: unknown[]) => installExtensionManifest(...a),
 }));
 vi.mock("../import-agent-core", () => ({
@@ -112,6 +133,7 @@ beforeEach(() => {
     packageVersion: "0.3.1",
   });
   readInstalledExtensionsByPackageName.mockResolvedValue([]);
+  sourceSwitchExtension.mockResolvedValue(installed);
   installExtensionManifest.mockResolvedValue({ id: "iext-row-1", status: "active" });
 });
 
@@ -201,26 +223,128 @@ describe("importAgentTemplate upload path goes live (cinatra#2653)", () => {
     expect(result.warnings).toEqual([]);
   });
 
-  it("does not insert a second row when the package is already registered live", async () => {
-    readInstalledExtensionsByPackageName.mockResolvedValue([{ status: "active" }]);
-    const result = await importAgentTemplate("emlwLXBheWxvYWQ=", undefined, {
+  it("replaces registry checksums even when different archive contents have the same version", async () => {
+    readInstalledExtensionsByPackageName.mockResolvedValue([{
+      ...installed,
+      source: { type: "verdaccio", integrity: "sha512-old", contentHash: "old" },
+    }]);
+    const result = await importAgentTemplate("bmV3IGNvbnRlbnRz", undefined, {
       redirect: false,
       publishAndBind: true,
     });
+    expect(sourceSwitchExtension).toHaveBeenCalledTimes(1);
+    const [id, source, options] = sourceSwitchExtension.mock.calls[0];
+    expect(id).toBe(installed.id);
+    expect(source).toEqual({
+      type: "local",
+      path: "agent-template:tpl-1",
+      resolvedCommitOrTreeHash: "upload@0.3.1",
+    });
+    expect(options).toMatchObject({ version: installed.version, actor: { source: "ui", userId: "admin-1" } });
     expect(installExtensionManifest).not.toHaveBeenCalled();
     expect(result.warnings).toEqual([]);
-    // The go-live flip still runs (re-upload is the repair path).
     expect(publishAgentTemplateAndBindVersion).toHaveBeenCalledTimes(1);
   });
 
-  it("never auto-resurrects an archived row — it warns and points at the Archived tab", async () => {
-    readInstalledExtensionsByPackageName.mockResolvedValue([{ status: "archived" }]);
-    const result = await importAgentTemplate("emlwLXBheWxvYWQ=", undefined, {
-      redirect: false,
-      publishAndBind: true,
-    });
+  it("refreshes the version and upload marker on a second import", async () => {
+    const options = { redirect: false, publishAndBind: true };
+    await importAgentTemplate("first", undefined, options);
+    readInstalledExtensionsByPackageName.mockResolvedValue([installed]);
+    readAgentTemplateById.mockResolvedValue({ packageName: "@e2e/blog-drafter-agent", packageVersion: "2.0.0" });
+    await importAgentTemplate("second", undefined, options);
+    expect(installExtensionManifest).toHaveBeenCalledTimes(1);
+    expect(sourceSwitchExtension).toHaveBeenCalledWith(
+      installed.id,
+      { type: "local", path: "agent-template:tpl-1", resolvedCommitOrTreeHash: "upload@2.0.0" },
+      expect.objectContaining({ version: "2.0.0" }),
+    );
+  });
+
+  it("refreshes archived provenance without reactivating the install", async () => {
+    readInstalledExtensionsByPackageName.mockResolvedValue([{ ...installed, status: "archived" }]);
+    const result = await importAgentTemplate("archive", undefined, { redirect: false, publishAndBind: true });
+    expect(sourceSwitchExtension).toHaveBeenCalledTimes(1);
+    expect(transitionExtensionLifecycle).not.toHaveBeenCalled();
     expect(installExtensionManifest).not.toHaveBeenCalled();
-    expect(result.warnings).toEqual([expect.stringContaining("Archived tab")]);
+    expect(result.warnings).toEqual([
+      "This package is archived in the installed-extensions store — restore it from the Archived tab on /configuration/extensions to relist it.",
+    ]);
+  });
+
+  it("refreshes only default agents across scopes, including locked installs", async () => {
+    readInstalledExtensionsByPackageName.mockResolvedValue([
+      { ...installed, organizationId: null, isDefault: true, status: "archived" },
+      { ...installed, organizationId: "org-2", id: "locked", status: "locked" },
+      { ...installed, id: "connector", kind: "connector", status: "archived" },
+      { ...installed, id: "side", isDefault: false, status: "archived" },
+    ]);
+    const result = await importAgentTemplate("archive", undefined, { redirect: false, publishAndBind: true });
+    expect(sourceSwitchExtension.mock.calls.map(([id]) => id)).toEqual([installed.id, "locked"]);
+    expect(transitionExtensionLifecycle).not.toHaveBeenCalled();
+    expect(result.warnings).toEqual([]);
+  });
+
+  it("reports a failed switch even with an active row", async () => {
+    readInstalledExtensionsByPackageName.mockResolvedValue([installed]);
+    sourceSwitchExtension.mockRejectedValueOnce(new Error("switch failed"));
+    const result = await importAgentTemplate("archive", undefined, { redirect: false, publishAndBind: true });
+    expect(result.warnings).toEqual([registrationWarning]);
+    expect(readInstalledExtensionsByPackageName).toHaveBeenCalledTimes(1);
+  });
+
+  it("warns when the imported template cannot be read", async () => {
+    readAgentTemplateById.mockRejectedValueOnce(new Error("read failed"));
+    const result = await importAgentTemplate("archive", undefined, { redirect: false, publishAndBind: true });
+    expect(result.warnings).toEqual([registrationWarning]);
+    expect(readInstalledExtensionsByPackageName).not.toHaveBeenCalled();
+  });
+
+  it("refreshes an archived install silently on draft restore", async () => {
+    readInstalledExtensionsByPackageName.mockResolvedValue([{ ...installed, status: "archived" }]);
+    const result = await importAgentTemplate("archive", undefined, { redirect: false });
+    expect(sourceSwitchExtension).toHaveBeenCalledTimes(1);
+    expect(installExtensionManifest).not.toHaveBeenCalled();
+    expect(publishAgentTemplateAndBindVersion).not.toHaveBeenCalled();
+    expect(result.warnings).toEqual([]);
+  });
+
+  it("serializes concurrent imports and records the version still on the template", async () => {
+    const lockHeld = () => held.getStore() === true;
+    let templateVersion = "";
+    let recordedVersion = "";
+    const locked: boolean[] = [];
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    importAgentTemplateCore.mockImplementation(async (version: string) => {
+      templateVersion = version;
+      if (version === "1.0.0") await gate;
+      return importResult;
+    });
+    readAgentTemplateById.mockImplementation(async () => {
+      locked.push(lockHeld());
+      return { packageName: "@e2e/blog-drafter-agent", packageVersion: templateVersion };
+    });
+    readInstalledExtensionsByPackageName.mockImplementation(async () => {
+      locked.push(lockHeld());
+      return [installed];
+    });
+    sourceSwitchExtension.mockImplementation(async (_id, _source, options) => {
+      locked.push(lockHeld());
+      recordedVersion = options.version;
+    });
+    const run = (version: string) =>
+      importAgentTemplate(version, undefined, { redirect: false, publishAndBind: true });
+    // Start the second import while the first holds the lock. (Two first-time
+    // dynamic imports of a mocked module in one tick can yield the real one.)
+    const first = run("1.0.0");
+    await vi.waitFor(() => expect(importAgentTemplateCore).toHaveBeenCalledTimes(1));
+    const second = run("2.0.0");
+    release();
+    const results = await Promise.all([first, second]);
+    expect(results.map((result) => result.warnings)).toEqual([[], []]);
+    expect(locked).toEqual([true, true, true, true, true, true]);
+    expect(templateVersion).toBe("2.0.0");
+    expect(recordedVersion).toBe(templateVersion);
   });
 
   it("surfaces a registration failure as a warning and still goes live", async () => {
@@ -258,7 +382,7 @@ describe("importAgentTemplate upload path goes live (cinatra#2653)", () => {
       packageName: "@e2e/blog-drafter-agent",
       packageVersion: "0.3.1",
     });
-    readInstalledExtensionsByPackageName.mockResolvedValue([{ status: "active" }]);
+    readInstalledExtensionsByPackageName.mockResolvedValue([installed]);
     await importAgentTemplate("emlwLXBheWxvYWQ=", undefined, {
       redirect: false,
       publishAndBind: true,
@@ -272,11 +396,11 @@ describe("importAgentTemplate upload path goes live (cinatra#2653)", () => {
     );
   });
 
-  it("does NOT publish or register without the flag (the MCP ZIP import path keeps landing drafts)", async () => {
+  it("does not create an install or publish on a first draft restore", async () => {
     await importAgentTemplate("emlwLXBheWxvYWQ=", undefined, { redirect: false });
     expect(publishAgentTemplateAndBindVersion).not.toHaveBeenCalled();
     expect(installExtensionManifest).not.toHaveBeenCalled();
-    expect(readInstalledExtensionsByPackageName).not.toHaveBeenCalled();
+    expect(sourceSwitchExtension).not.toHaveBeenCalled();
     expect(logAuditEvent).not.toHaveBeenCalled();
   });
 
@@ -296,6 +420,8 @@ describe("importAgentTemplate upload path goes live (cinatra#2653)", () => {
         publishAndBind: true,
       }),
     ).rejects.toThrow(/did not mount it/);
+    expect(readInstalledExtensionsByPackageName).not.toHaveBeenCalled();
+    expect(sourceSwitchExtension).not.toHaveBeenCalled();
     expect(installExtensionManifest).not.toHaveBeenCalled();
     expect(publishAgentTemplateAndBindVersion).not.toHaveBeenCalled();
   });

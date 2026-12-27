@@ -388,16 +388,9 @@ export async function importAgentTemplateCore(
   // with the value to restore when the runtime files are rolled back.
   let lifecycleWritten: { templateId: string; prior: string | null } | null = null;
 
-  /** cinatra#3493 — the LAST durable step of a supplied install: finalize the
-   *  materialize (drop the prior-version backup) and tell the runtime to mount
-   *  what was just written, then REFUSE to report success unless the runtime
-   *  actually mounted it. Every other install road in this repository reloads
-   *  here too — after the durable writes, exactly once per operation
-   *  (`wayflow-reload-client.ts`'s caller contract). The difference is that
-   *  those roads report a failed reload as `installed_pending_reload`; a person
-   *  who just uploaded an archive gets an honest failure instead, because an
-   *  unmounted agent is not an installed one. */
-  const finalizeRuntimeMount = async (): Promise<void> => {
+  // Keep the prior files until both the runtime and the database accept
+  // the replacement. A refused reload aborts the re-import transaction.
+  const verifyRuntimeMount = async (): Promise<void> => {
     if (!materializeResult || !materializeResult.materialized) return;
     const { triggerWayflowReload } = await import("./wayflow-reload-client");
     const reload = await triggerWayflowReload();
@@ -419,6 +412,10 @@ export async function importAgentTemplateCore(
           "cannot run — upload the archive again once the runtime is reachable.",
       );
     }
+  };
+
+  const commitRuntimeMount = async (): Promise<void> => {
+    if (!materializeResult?.materialized) return;
     const { commitMaterialize } = await import("./materialize-agent-package");
     await commitMaterialize(materializeResult);
     materializeCommitted = true;
@@ -464,7 +461,7 @@ export async function importAgentTemplateCore(
     // files are the prerequisite for the reload, and a refusal here mutates
     // nothing, so a package that can never be mounted leaves no row behind
     // claiming it was installed. On a DB failure the catch below rolls the
-    // materialize back; on success `finalizeRuntimeMount` commits it.
+    // materialize back; on success `commitRuntimeMount` commits it.
     //
     // This does NOT go through `resolvePublishDestination` /
     // `loadDeploymentRegistryConfig`: a LOCAL upload writes its own runtime
@@ -483,6 +480,13 @@ export async function importAgentTemplateCore(
           "`package.json` carrying a scoped `@vendor/slug` name to the archive and upload it again.",
       );
     }
+
+    const snapshot = { compiledPlan: [], inputSchema: compiled.inputSchema, taskSpec: effectivePrompt };
+    const versionData = {
+      id: randomUUID(),
+      contentHash: createHash("sha256").update(JSON.stringify(snapshot)).digest("hex"),
+      snapshot,
+    };
 
     // --- Upsert path: if packageName is present, check for an existing template ---
     if (effectivePackageName) {
@@ -573,7 +577,11 @@ export async function importAgentTemplateCore(
           // cinatra#2616 — RECORD the claim when adopting an org-less row, so the
           // name does not stay up for grabs.
           orgId: effectiveOrgId,
-        }, claim);
+        }, claim, async (tx) => {
+          // A failed snapshot or reload must leave the previous template intact.
+          await createAgentVersion({ ...versionData, templateId: existing.id }, tx);
+          await verifyRuntimeMount();
+        });
         // A null result is a REFUSAL, not a shrug — never write a version after
         // one (cinatra#2616).
         if (!updated) {
@@ -582,24 +590,7 @@ export async function importAgentTemplateCore(
               "be applied — the template row moved or was removed mid-import. Retry the import.",
           );
         }
-        // cinatra#4264 A1b: the column this write changed, with its prior
-        // value, for the catch below (a rollback of the runtime files must not
-        // leave a list written for the NEW flow beside the OLD flow's files).
-        if (manifestLifecycleConfig !== undefined && existing.lifecycleConfig !== undefined) {
-          lifecycleWritten = { templateId: existing.id, prior: existing.lifecycleConfig ?? null };
-        }
-
-        const snapshotObj = {
-          compiledPlan: [],
-          inputSchema: compiled.inputSchema,
-          taskSpec: effectivePrompt,
-        };
-        await createAgentVersion({
-          id: randomUUID(),
-          templateId: existing.id,
-          contentHash: createHash("sha256").update(JSON.stringify(snapshotObj)).digest("hex"),
-          snapshot: snapshotObj as Record<string, unknown>,
-        });
+        await commitRuntimeMount();
 
         // Persist origin coordinates after successful upsert.
         // Skips if no packageName (startup ensureAgentPackage paths may omit it).
@@ -627,9 +618,6 @@ export async function importAgentTemplateCore(
             console.warn("[importAgentTemplateCore:upsert] Origin persistence failed:", originErr);
           }
         }
-
-        // cinatra#3493 — mount and reload before this import can claim success.
-        await finalizeRuntimeMount();
 
         if (options?.redirect !== false) {
           redirect("/agents");
@@ -702,17 +690,7 @@ export async function importAgentTemplateCore(
       lifecycleWritten = { templateId: newId, prior: null };
     }
 
-    const snapshotObj = {
-      compiledPlan: [],
-      inputSchema: compiled.inputSchema,
-      taskSpec: effectivePrompt,
-    };
-    await createAgentVersion({
-      id: randomUUID(),
-      templateId: newId,
-      contentHash: createHash("sha256").update(JSON.stringify(snapshotObj)).digest("hex"),
-      snapshot: snapshotObj as Record<string, unknown>,
-    });
+    await createAgentVersion({ ...versionData, templateId: newId });
 
     // Persist origin coordinates after successful create.
     // Skips if no packageName (startup ensureAgentPackage paths may omit it).
@@ -742,7 +720,8 @@ export async function importAgentTemplateCore(
     }
 
     // cinatra#3493 — mount and reload before this import can claim success.
-    await finalizeRuntimeMount();
+    await verifyRuntimeMount();
+    await commitRuntimeMount();
 
     if (options?.redirect !== false) {
       redirect("/agents");

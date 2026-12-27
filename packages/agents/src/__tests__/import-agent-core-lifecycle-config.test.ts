@@ -102,8 +102,11 @@ vi.mock("../store", () => ({
   createAgentTemplate: (...a: unknown[]) => createTemplate(...(a as [])),
   // cinatra#2616: the install/import paths now treat a null result as a
   // REFUSAL, so the stub must return the row it "updated".
-  updateAgentTemplate: async (...a: unknown[]) =>
-    (await updateTemplate(...(a as []))) ?? { id: (a as [string])[0] },
+  updateAgentTemplate: async (id: string, patch: unknown, claim: unknown, beforeCommit?: () => Promise<void>) => {
+    await updateTemplate(id, patch, claim);
+    await beforeCommit?.();
+    return { id };
+  },
   createAgentVersion: (...a: unknown[]) => createVersion(...(a as [])),
   updateAgentTemplateOrigin: vi.fn(async () => {}),
 }));
@@ -485,14 +488,12 @@ describe("cinatra#4264 A1b — a rolled-back import restores the lifecycle colum
     rollbackMaterialize.mockClear();
   });
 
-  it("UPSERT: version creation fails after the row write -> the files roll back AND the prior column is written back", async () => {
+  it("UPSERT: version failure aborts the transaction and rolls back files without a compensating write", async () => {
     readTemplate.mockResolvedValue({ id: "tpl-existing", lifecycleConfig: PRIOR } as never);
     await expect(supplied()).rejects.toThrow(/version insert failed/);
     expect(rollbackMaterialize).toHaveBeenCalledTimes(1);
-    expect(updateTemplate).toHaveBeenCalledTimes(2);
+    expect(updateTemplate).toHaveBeenCalledTimes(1);
     expect(updateTemplate.mock.calls[0]?.[1]).toHaveProperty("lifecycleConfig", '{"repairCapable":true}');
-    expect(updateTemplate.mock.calls[1]?.[0]).toBe("tpl-existing");
-    expect(updateTemplate.mock.calls[1]?.[1]).toEqual({ lifecycleConfig: PRIOR });
   });
 
   it("CREATE: version creation fails after the fresh row -> the files roll back AND the column is cleared", async () => {
@@ -504,7 +505,7 @@ describe("cinatra#4264 A1b — a rolled-back import restores the lifecycle colum
     expect(updateTemplate.mock.calls[0]?.[1]).toEqual({ lifecycleConfig: null });
   });
 
-  it("control: with no runtime mount (nothing rolled back) the column the import wrote is left as written", async () => {
+  it("without a runtime mount, version failure still aborts the update without a second write", async () => {
     readTemplate.mockResolvedValue({ id: "tpl-existing", lifecycleConfig: PRIOR } as never);
     await expect(
       importAgentTemplateCore(zip({ lifecycle: { repairCapable: true } }), undefined, {

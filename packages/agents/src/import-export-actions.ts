@@ -314,18 +314,11 @@ export async function importAgentTemplate(
   const { withGlobalExtensionLifecycleLock } = await import("./materialize-agent-package");
   const result = await withGlobalExtensionLifecycleLock(() =>
     importAgentTemplateCore(zipBase64, nameOverride, {
-    ...coreOptions,
-    creatorId,
-    claimantOrgId,
-    // cinatra#3493 — THIS action is the supplied-install road: the import
-    // screen's File tab requires a runtime mount. The agent_import primitive
-    // opts out for draft restores. A live upload must be materialized
-    // under the agent runtime mount and actually mounted by the runtime, or the
-    // import fails RIGHT HERE — before the installed-extensions registration
-    // and the go-live flip below could record an agent the runtime cannot
-    // serve, which is exactly what the instance measured: a row claiming
-    // "installed and published" over a runtime with 0 mounted agents.
-    requireRuntimeMount: requireRuntimeMount !== false,
+      ...coreOptions,
+      creatorId,
+      claimantOrgId,
+      // UI uploads must mount successfully. MCP draft restores opt out.
+      requireRuntimeMount: requireRuntimeMount !== false,
     }),
   );
 
@@ -389,107 +382,95 @@ export async function importAgentTemplate(
     }
   }
 
-  // Owner ruling (PR #2658 review, revised): an admin upload goes LIVE. Two
-  // steps, both UI-upload-path only:
-  //
-  //   1. REGISTER the upload in the canonical installed-extensions store
-  //      through the sanctioned lifecycle primitive, so the EXISTING
-  //      installed list on /configuration/extensions shows it (the ZIP
-  //      upload previously wrote no installed_extension row, so the list
-  //      could never surface it). Probe first: the store insert is not an
-  //      upsert, and a re-upload of an already-registered package is a
-  //      template upsert, not a second row. An archived row is an operator
-  //      decision; it is never auto-resurrected here.
-  //   2. PUBLISH-AND-BIND: the status flip and the compiled-version binding
-  //      (current_version_id) commit atomically in
-  //      publishAgentTemplateAndBindVersion, AFTER the scope policy above is
-  //      saved, so the agent surfaces on /agents already scoped. On failure
-  //      the template stays a draft and the warning names the repair
-  //      (re-upload upserts by packageName; the atomic op's dedup path
-  //      re-points a half-bound version, never a masked no-op). All
-  //      assistant guard arms stay: a refusal (null) is surfaced, not
-  //      retried around.
-  if (publishAndBind) {
-    // ONE read shared by the registration and the audit record below: the
-    // audit must report the REAL prior status (a re-upload of an
-    // already-published package repairs, it does not transition), so the
-    // read happens before the go-live flip (CodeRabbit finding).
-    const template = await readAgentTemplateById(result.templateId).catch(() => null);
-    const priorStatus = template?.status ?? "draft";
-    try {
-      if (template?.packageName) {
-        const { readInstalledExtensionsByPackageName } = await import(
-          "@cinatra-ai/extensions/canonical-store"
-        );
-        const existingRows = await readInstalledExtensionsByPackageName(template.packageName);
-        if (existingRows.length === 0) {
-          const { installExtensionManifest } = await import(
-            "@cinatra-ai/extensions/lifecycle-primitive"
-          );
-          await installExtensionManifest(
-            {
-              id: `iext_${randomUUID().slice(0, 12)}`,
-              packageName: template.packageName,
-              ownerLevel: claimantOrgId ? "organization" : "platform",
-              ownerId: claimantOrgId,
-              organizationId: claimantOrgId,
-              kind: "agent",
-              source: {
-                type: "local",
-                path: `agent-template:${result.templateId}`,
-                resolvedCommitOrTreeHash: `upload@${template.packageVersion ?? "0.0.0"}`,
-              },
-              version: template.packageVersion ?? undefined,
-              requiredInProd: false,
-              dependencies: [],
-              manifestHash: null,
-              accessDeclaration: null,
-            },
-            {
-              actor: { source: "ui", userId: creatorId },
-              reason: "cinatra#2653: an admin upload registers as installed and goes live",
-            },
-          );
-        } else if (
-          !existingRows.some((r) => r.status === "active" || r.status === "locked")
-        ) {
+  // Every default agent install shares the template across scopes. Re-read it
+  // under the lifecycle lock in case another import finished during policy setup.
+  let priorStatus = "draft";
+  try {
+    await withGlobalExtensionLifecycleLock(async () => {
+      const template = await readAgentTemplateById(result.templateId);
+      if (!template) throw new Error("Imported agent template missing");
+      priorStatus = template.status ?? "draft";
+      if (!template.packageName) return;
+
+      const { readInstalledExtensionsByPackageName } = await import(
+        "@cinatra-ai/extensions/canonical-store"
+      );
+      const rows = await readInstalledExtensionsByPackageName(template.packageName);
+      const version = template.packageVersion ?? undefined;
+      const source = {
+        type: "local",
+        path: `agent-template:${result.templateId}`,
+        resolvedCommitOrTreeHash: `upload@${version ?? "0.0.0"}`,
+      } as const;
+      const actor = { source: "ui", userId: creatorId } as const;
+      const isLive = (row: { status: string }) => row.status === "active" || row.status === "locked";
+
+      if (rows.length) {
+        if (publishAndBind && !rows.some(isLive)) {
           warnings.push(
             "This package is archived in the installed-extensions store — restore it from the Archived tab on /configuration/extensions to relist it.",
           );
         }
-      }
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      // Check-then-insert race classification (CodeRabbit finding): two
-      // concurrent uploads (or a double submit) can both probe zero rows;
-      // the store's partial-unique default index then fails the SECOND
-      // insert closed. Re-probe once — a live row means the package IS
-      // registered (the concurrent writer won) and that is success, not a
-      // warning.
-      let racedToRegistered = false;
-      if (template?.packageName) {
-        try {
-          const { readInstalledExtensionsByPackageName } = await import(
-            "@cinatra-ai/extensions/canonical-store"
-          );
-          const rowsAfter = await readInstalledExtensionsByPackageName(template.packageName);
-          racedToRegistered = rowsAfter.some(
-            (r) => r.status === "active" || r.status === "locked",
-          );
-        } catch {
-          // fall through to the warning
-        }
-      }
-      if (!racedToRegistered) {
-        console.warn(
-          "[agents/import-export-actions] installed-extension registration failed (non-fatal):",
-          message,
+        // Replace provenance even at the same version. Wait for every scope
+        // before releasing the lock, including when one switch fails.
+        const { sourceSwitchExtension } = await import("@cinatra-ai/extensions/lifecycle-primitive");
+        const updates = await Promise.allSettled(
+          rows
+            .filter((row) => row.kind === "agent" && row.isDefault !== false)
+            .map((row) =>
+              sourceSwitchExtension(row.id, source, {
+                actor,
+                version,
+                reason: "cinatra#7738: agent archive re-import",
+              }),
+            ),
         );
-        warnings.push(
-          "The agent was imported but could not be registered in the installed-extensions list — re-upload the archive to retry.",
-        );
+        const failure = updates.find((update) => update.status === "rejected");
+        if (failure) throw failure.reason;
+        return;
       }
-    }
+
+      if (!publishAndBind) return;
+      const { installExtensionManifest } = await import("@cinatra-ai/extensions/lifecycle-primitive");
+      try {
+        await installExtensionManifest(
+          {
+            id: `iext_${randomUUID().slice(0, 12)}`,
+            packageName: template.packageName,
+            ownerLevel: claimantOrgId ? "organization" : "platform",
+            ownerId: claimantOrgId,
+            organizationId: claimantOrgId,
+            kind: "agent",
+            source,
+            version,
+            requiredInProd: false,
+            dependencies: [],
+            manifestHash: null,
+            accessDeclaration: null,
+          },
+          {
+            actor,
+            reason: "cinatra#2653: an admin upload registers as installed and goes live",
+          },
+        );
+      } catch (err) {
+        // Only a failed insert can be explained by another writer winning the race.
+        const rowsAfter = await readInstalledExtensionsByPackageName(template.packageName);
+        if (!rowsAfter.some(isLive)) throw err;
+      }
+    });
+  } catch (err) {
+    console.warn(
+      "[agents/import-export-actions] installed-extension registration failed (non-fatal):",
+      err instanceof Error ? err.message : err,
+    );
+    warnings.push(
+      "The agent was imported but could not be registered in the installed-extensions list — re-upload the archive to retry.",
+    );
+  }
+
+  // Only UI uploads publish and bind, after saving scope and registering.
+  if (publishAndBind) {
     try {
       const published = await publishAgentTemplateAndBindVersion(result.templateId, {
         createdBy: creatorId ?? null,

@@ -724,6 +724,7 @@ export async function updateAgentTemplate(
   // already fired) while the main write refuses. Callers that are not claiming
   // an identity omit it and behave exactly as before.
   claim?: AgentTemplateIdentityClaim,
+  beforeCommit?: (tx: AgentTemplateWriteExecutor) => Promise<void>,
 ): Promise<AgentTemplateRecord | null> {
   // same DB-writer
   // chokepoint as createAgentTemplate: patching a non-empty agentDependencies
@@ -736,24 +737,29 @@ export async function updateAgentTemplate(
       "./materialize-agent-package"
     );
     return withGlobalExtensionLifecycleLock(() =>
-      _updateAgentTemplateImpl(id, patch, claim),
+      _updateAgentTemplateImpl(id, patch, claim, beforeCommit),
     );
   }
-  return _updateAgentTemplateImpl(id, patch, claim);
+  return _updateAgentTemplateImpl(id, patch, claim, beforeCommit);
 }
 
 async function _updateAgentTemplateImpl(
   id: string,
   patch: Partial<CreateAgentTemplateInput>,
   claim?: AgentTemplateIdentityClaim,
+  beforeCommit?: (tx: AgentTemplateWriteExecutor) => Promise<void>,
 ): Promise<AgentTemplateRecord | null> {
   // cinatra#2616 — with a claim, EVERY write below is one transaction, so a
   // refusal on the second write rolls the first (and the `path_relocations`
   // row its owner-move trigger inserted) back. Without a claim the executor is
   // `db` and the statement sequence is byte-identical to before.
   // cinatra#4903: a write that records the seeded flow digest is one transaction too (see _runAgentTemplateUpdate).
-  const record = claim || patch.recordSeededFlowDigest
-    ? await db.transaction((tx) => _runAgentTemplateUpdate(tx, id, patch, claim))
+  const record = claim || patch.recordSeededFlowDigest || beforeCommit
+    ? await db.transaction(async (tx) => {
+        const updated = await _runAgentTemplateUpdate(tx, id, patch, claim);
+        if (updated && beforeCommit) await beforeCommit(tx);
+        return updated;
+      })
     : await _runAgentTemplateUpdate(db, id, patch, undefined);
   if (!record) return null;
 
@@ -1460,16 +1466,17 @@ export async function updateAgentTemplatePackageVersion(
 
 export async function createAgentVersion(
   input: CreateAgentVersionInput,
+  exec: AgentTemplateWriteExecutor = db,
 ): Promise<AgentVersionRecord> {
   // Auto-compute version number as max(existing)+1 for this templateId
-  const [maxResult] = await db
+  const [maxResult] = await exec
     .select({ maxVersion: max(agentVersions.versionNumber) })
     .from(agentVersions)
     .where(eq(agentVersions.templateId, input.templateId));
 
   const nextVersion = (maxResult?.maxVersion ?? 0) + 1;
 
-  const [row] = await db
+  const [row] = await exec
     .insert(agentVersions)
     .values({
       id: input.id,
