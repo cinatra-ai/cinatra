@@ -1150,7 +1150,7 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
     const packed = resolvePacklist(packageDir).files;
     const candidates = new Set([...(packed ?? inScope), "README.md", "package.json"]);
     if (packed === null) return [...candidates].filter((rel) => existsSync(join(packageDir, rel)));
-    return [...candidates].filter((rel) => SOURCE_AND_DOC_EXTENSIONS.some((ext) => rel.endsWith(ext)) && isRegularFile(rel));
+    return [...candidates].filter((rel) => SOURCE_AND_DOC_EXTENSIONS.some((ext) => rel.toLowerCase().endsWith(ext)) && isRegularFile(rel));
   }
   // cinatra#5331: every regular file of the package tree (`uiImportFiles`), read
   // by the UI imports rule, the sharing panels rule and the setup page files rule.

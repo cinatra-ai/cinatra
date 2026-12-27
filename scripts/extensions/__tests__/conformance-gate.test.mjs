@@ -107,6 +107,7 @@ describe("conformance-gate — published files checked for private names", () =>
     { file: "src/ignored.js", pkg: { files: ["src"] }, extra: { "src/.npmignore": "ignored.js\n" }, expected: null },
     { file: "src/fallback.js", pkg: { bundleDependencies: [] }, expected: privateRepo },
     { file: "README.md", pkg: { files: ["src"] }, expected: privateRepo },
+    { file: "docs/GUIDE.MD", pkg: { files: ["docs"] }, expected: privateRepo },
   ])("$file yields $expected", ({ file, pkg, name = repo, extra, expected }) => {
     const files = cleanConnectorFiles({ pkg });
     const pkgDir = writeFixture({
