@@ -4942,7 +4942,7 @@ describe("core/extension border — pack-flow-shape-in-core", () => {
       ["in on a type parameter", "", 'function a<T extends Note | { lid: number }>(v: T) { return "ink" in v; }'],
       ["in on a type parameter with another type", "", 'function b<T extends object>(v: T & { lid: number }) { return "ink" in v; }'],
       ["element access on a type parameter", "", 'function c<T extends Record<string, unknown>>(v: T) { return v["ink"]; }'],
-      ["element access on an indexed type", "", 'function d<T extends Record<string, Note>>(v: T[keyof T]) { return v["ink"]; }'],
+      ["element access on an indexed type", "", 'function d<T extends Record<string, Record<string, unknown>>>(v: T[keyof T]) { return v["ink"]; }'],
       ["quoted key of a binding of a type parameter", "", 'function e<T extends Record<string, unknown>>(v: T) { const { "ink": n } = v; return n; }'],
       ["comparison with a type parameter", "", 'function h<K extends string>(key: K) { return key === "ink"; }'],
       ["comparison with a key of a type parameter", "", 'function i<T extends Note>(v: T, key: keyof T) { return key === "ink"; }'],
@@ -4958,6 +4958,111 @@ describe("core/extension border — pack-flow-shape-in-core", () => {
       ["template with a placeholder", "", "own(`ink${name}`);"],
     ])("a string in the position: %s", (_, refused, accepted) => {
       expect(strings(refused, accepted)).toEqual(refused ? [`${submitFile}:4 ink`] : []);
+    });
+
+    // One row per form of type that core writes at these positions: the form, the type of `v`, and
+    // whether the string is refused. `T` and `K` are type parameters around the string.
+    const typed = (type: string, use: string) =>
+      read([
+        'interface Note { ink: number } interface Lid { lid: number } type Part = "ink" | "lid"; type Names = "ink"[]; interface Tool { get<Q>(value: Q): Q } interface Row<A> { value: A }',
+        "type Props<A> = { value: A }; type Chain = { next: Chain | null }; type Json = string | Json[] | { [key: string]: Json };",
+        `function around<T, K extends string>(first: T, kind: K) { interface Inner { value: T } type Local = { value: T }; class Held { value!: T }`,
+        `const use = (v: ${type}) => ${use}; return use; }`,
+      ].join("\n"));
+    it.each<[string, string, boolean]>([
+      ["any", "any", true],
+      ["object", "object", true],
+      ["a dictionary", "Record<string, unknown>", true],
+      ["a dictionary written as an index signature", "{ [key: string]: unknown }", true],
+      ["a dictionary of dictionaries", "Record<string, Record<string, unknown>>", true],
+      ["an interface that names it", "Note", false],
+      ["an interface that does not name it", "Lid", true],
+      ["an object type of its own", "{ lid: number }", true],
+      ["a union with one member that names it", "Note | Lid", false],
+      ["a union with a dictionary", "Lid | Record<string, unknown>", true],
+      ["an intersection that names it", "Lid & Note", false],
+      ["an intersection that does not name it", "Lid & Record<string, unknown>", true],
+      ["a mapped type over an interface that names it", "Partial<Note>", false],
+      ["a mapped type over an interface that does not name it", "Partial<Lid>", true],
+      ["a mapped type over names that hold it", "Record<Part, number>", true],
+      ["a mapped type over other names", 'Record<"lid", number>', true],
+      ["a list", "Lid[]", true],
+      ["a list with members by name", 'Lid[] & Record<"lid", unknown>', true],
+      ["a generic interface with a known type", "Row<any>", true],
+      ["an object with a generic method", "{ get<Q>(value: Q): Q }", true],
+      ["an interface with a generic method", "Tool", true],
+      ["a type that holds itself", "Chain", true],
+      ["a function", "(value: number) => void", true],
+      ["a type parameter in an intersection", "T & Lid", false],
+      ["a type parameter in a union", "(T & object) | Lid", false],
+      ["a dictionary of a type parameter", "Record<string, T>", false],
+      ["a dictionary by a type parameter", "Record<K, unknown>", false],
+      ["an index signature of a type parameter", "{ [key: string]: T }", false],
+      ["a mapped type over a type parameter", "{ [P in K]: 1 }", false],
+      ["a list of a type parameter", "T[]", false],
+      ["a tuple with a type parameter", "[T, number]", false],
+      ["a generic interface of a type parameter", "Row<T>", false],
+      ["a generic alias of a type parameter", "Props<T>", false],
+      ["a property typed by a type parameter", "{ lid: { value: T } }", false],
+      ["a function that takes a type parameter", "(value: T) => void", false],
+      ["a generic method that returns a type parameter from outside", "{ get<Q>(value: Q): T }", false],
+      ["an interface of a generic function", "Inner", false],
+      ["an alias of a generic function", "Local", false],
+      ["a class of a generic function", "Held", false],
+    ])("judges `in` on %s", (_, type, refused) => {
+      expect(typed(type, '"ink" in v')).toEqual(refused ? [`${submitFile}:4 ink`] : []);
+    });
+
+    it.each<[string, string, boolean]>([
+      ["a dictionary", "Record<string, unknown>", true],
+      ["a dictionary or nothing", "Record<string, unknown> | null | undefined", true],
+      ["an interface that names it", "Note", false],
+      ["a mapped type over names that hold it", "Record<Part, number>", true],
+      ["a dictionary of a type parameter", "Record<string, T>", false],
+      ["a dictionary of a type parameter or nothing", "Record<string, T> | undefined", false],
+      ["an indexed type over dictionaries", "Record<K, Record<string, unknown>>[K]", false],
+    ])("judges an element access and a quoted binding key on %s", (_, type, refused) => {
+      const found = refused ? [`${submitFile}:4 ink`] : [];
+      expect(typed(type, 'v?.["ink"]')).toEqual(found);
+      expect(typed(type, '{ const { "ink": n } = v!; return n; }')).toEqual(found);
+    });
+
+    it.each<[string, string, boolean]>([
+      ["any", "any", true],
+      ["unknown", "unknown", true],
+      ["string", "string", true],
+      ["string or nothing", "string | null | undefined", true],
+      ["string and other kinds of key", "string | number | symbol", true],
+      ["string and an object", "string | Lid", true],
+      ["string and a list", "string | string[] | undefined", true],
+      ["a type that holds itself", "Json", true],
+      ["an open list of names that holds it", '"ink" | (string & {})', false],
+      ["an open list of names that does not hold it", '"lid" | (string & {})', true],
+      ["names that hold it", "Part", false],
+      ["names that hold it, or nothing", "Part | null | undefined", false],
+      ["names that hold it, or a number", "Part | number", false],
+      ["names that hold it, or a function", "Part | ((before: Part) => Part)", false],
+      ["an element of a list of names", "Names[number]", false],
+      ["a template type", "`${string}k`", true],
+      ["a template type with a number", "`in${number}` | `${string}k`", true],
+      ["a template type beside names that do not hold it", '`${string}k` | "lid"', true],
+      ["a template type beside names that hold it", '`${string}_run` | "ink"', false],
+      ["a changed spelling of any string", "Lowercase<string>", true],
+      ["a type parameter", "K", false],
+      ["a type parameter or nothing", "K | null", false],
+      ["a key of a type parameter", "keyof T", false],
+      ["a template type with a type parameter", "`${K}k`", false],
+      ["a changed spelling of a type parameter", "Lowercase<K>", false],
+      ["a conditional type", 'T extends string ? "lid" : string', false],
+      ["a member by a type parameter", "Record<Part, string>[K & Part]", false],
+    ])("judges a comparison and an argument by %s", (_, type, refused) => {
+      const found = refused ? [`${submitFile}:4 ink`] : [];
+      expect(typed(type, 'v === "ink"')).toEqual(found);
+      expect(typed(`(key: ${type}) => void`, 'v("ink")')).toEqual(found);
+    });
+
+    it("does not judge a string by the type of `this`", () => {
+      expect(read('class Held { lid = 1; has() { return "ink" in this; } }')).toEqual([]);
     });
 
     it("accepts a string that no flow declares as a field", () => {

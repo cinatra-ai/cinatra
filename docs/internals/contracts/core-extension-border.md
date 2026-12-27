@@ -1245,7 +1245,7 @@ a nullable `Part`, `Part` is `"ink" | "lid"`, `own` takes a `string` and `pick` 
 | Template without a placeholder | `` own(`ink`) `` | `` pick(`ink`) `` |
 | Key of a generic call, as a key of its value | None | `take(note, "ink")` with `K extends keyof T` |
 | A value, parameter or other side typed `any`, `unknown`, `string` or by an index signature | `x["ink"]`, `"ink" in x`, `raw === "ink"`, `own("ink")`, `bag["ink"]`, `name === "ink"` | None |
-| Any position whose type depends on a type parameter in scope | None | `"ink" in v`, `v["ink"]`, `const { "ink": n } = v` with `v: T`; `v["ink"]` with `v: T[keyof T]`; `key === "ink"` with `key: K` or `key: keyof T`; `get("ink")` with `get: (key: keyof T) => unknown` |
+| Any position whose type holds a type parameter from around the string | None | `"ink" in v`, `v["ink"]`, `const { "ink": n } = v`, `v === "ink"`, `v("ink")`, see the next table |
 | Property value | None | `({ code: "ink" })` |
 | Return value | None | `return "ink"` |
 | Constructor argument | None | `new Error("ink")` |
@@ -1255,6 +1255,33 @@ a nullable `Part`, `Part` is `"ink" | "lid"`, `own` takes a `string` and `pick` 
 | Part of a longer string | None | `own("ink pot")` |
 | Template with a placeholder | None | `` own(`ink${name}`) `` |
 
+The type that judges a string has one of these forms. `T` and `K extends string` are type parameters
+around the string, `Lid` is an interface without `ink`, and `v` has the type of the row.
+
+| Type of the value in `"ink" in v`, `v["ink"]` or `const { "ink": n } = v` | Outcome |
+|---|---|
+| `any`, `object` | Refused |
+| `Record<string, unknown>`, `{ [key: string]: unknown }`, `Record<string, Record<string, unknown>>` | Refused |
+| `Note`, `Note \| Lid` (`in` only), `Lid & Note`, `Partial<Note>` | Accepted |
+| `Lid`, `{ lid: number }`, `Lid \| Record<string, unknown>`, `Lid & Record<string, unknown>`, `Partial<Lid>` | Refused |
+| A mapped type over written names: `Record<Part, number>`, `Record<"lid", number>` | Refused |
+| `Lid[]`, `Lid[] & Record<"lid", unknown>`, `Row<any>`, a function, a type that holds itself | Refused |
+| A type whose only type parameters are its own: `{ get<Q>(value: Q): Q }` | Refused |
+| `T & Lid`, `(T & object) \| Lid`, `T[keyof T]`, `this` | Accepted |
+| `Record<string, T>`, `Record<K, unknown>`, `{ [key: string]: T }`, `{ [P in K]: 1 }`, `T[]`, `[T, number]` | Accepted |
+| `Row<T>`, `Props<T>`, `{ lid: { value: T } }`, `(value: T) => void`, `{ get<Q>(value: Q): T }` | Accepted |
+| An interface, alias or class declared inside the generic function | Accepted |
+
+| Type of the other side in `v === "ink"`, or of the parameter in `v("ink")` | Outcome |
+|---|---|
+| `any`, `unknown`, `string`, `string \| null \| undefined`, `string \| number \| symbol` | Refused |
+| `string \| Lid`, `string \| string[] \| undefined`, a type that holds itself | Refused |
+| `Part`, `Part \| null \| undefined`, `Part \| number`, `Part \| ((before: Part) => Part)`, `Names[number]` | Accepted |
+| `"ink" \| (string & {})`, `` `${string}_run` \| "ink" `` | Accepted |
+| `"lid" \| (string & {})`, `` `${string}k` \| "lid" `` | Refused |
+| A template type or a changed spelling without a type parameter: `` `${string}k` ``, `Lowercase<string>` | Refused |
+| `K`, `K \| null`, `keyof T`, `` `${K}k` ``, `Lowercase<K>`, a conditional type on `T`, `Record<Part, string>[K & Part]` | Accepted |
+
 Stated limits.
 
 - The gate skips a string in any position the table does not list, a bracketed key in a binding,
@@ -1263,9 +1290,8 @@ Stated limits.
   codes and message kinds, so the gate does not read them.
 - A literal type passes wherever it is written. After a comparison has narrowed a value to the
   string, a second comparison in that branch passes; the first one is refused.
-- The gate does not judge a string by a type that still depends on a type parameter (`T`,
-  `keyof T`, `T["part"]`, a conditional type). Such a string passes. `any`, `unknown`, `string`
-  and an index signature are types the compiler states; they name no field, as in the first half.
+- The gate does not judge a string by a type that holds a type parameter from around it, also when
+  the parameter stands in a part of the type that has nothing to do with the string.
 - It refuses a platform name that is compared with, or passed to, a plain `string`.
 - A write behind a type wrapper or `!`, and a rest target of a pattern, are judged like a read.
 - It refuses even valid properties without declarations, such as those created by mapped types.

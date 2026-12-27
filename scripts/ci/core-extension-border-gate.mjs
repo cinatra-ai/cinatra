@@ -1561,16 +1561,32 @@ function stringPlace(node) {
   }
 }
 
-/** Whether a type still depends on a type parameter (`T`, `keyof T`, `T["part"]`, a conditional type).
- *  The field rule does not judge a string by such a type. */
-function isOpenType(type) {
-  return (type.flags & ts.TypeFlags.Instantiable) !== 0 || (type.isUnionOrIntersection() && type.types.some(isOpenType));
+/** Whether a type parameter stands anywhere in a type. The field rule does not judge a string by such
+ *  a type. The compiler writes the type out in full, also a type alias of a function's own scope, and
+ *  ends its own cycles. A parameter that the written type itself declares (`<Q>(v: Q) => Q`, the `P` of
+ *  `[P in Part]`, `infer U`) does not count. An interface or class declared inside a generic
+ *  function or class can use that one's parameters, so its name counts. */
+function hasTypeParameter(checker, type, sf) {
+  const written = checker.typeToTypeNode(type, sf, ts.NodeBuilderFlags.NoTruncation | ts.NodeBuilderFlags.IgnoreErrors);
+  if (!written) return true;
+  const own = new Set();
+  const used = [];
+  let usesThis = false;
+  walk(written, (n) => {
+    if (n.kind === ts.SyntaxKind.ThisType) usesThis = true;
+    else if (ts.isTypeParameterDeclaration(n)) own.add(n.name.symbol);
+    else if (ts.isIdentifier(n) && n.symbol) used.push(n.symbol);
+  });
+  return usesThis || used.some((symbol) => symbol.flags & ts.SymbolFlags.TypeParameter
+    ? !own.has(symbol)
+    : symbol.flags & (ts.SymbolFlags.Interface | ts.SymbolFlags.Class)
+      && checker.getDeclaredTypeOfSymbol(symbol).outerTypeParameters?.length > 0);
 }
 
 /** Whether a string token stands in a position the field rule reads and no literal type there
  *  names it. The positions: an initializer or default, a call argument, a list element, a side of an
  *  equality comparison and a `case`. */
-function isUntypedFieldString(checker, node) {
+function isUntypedFieldString(checker, node, sf) {
   const place = stringPlace(node);
   const p = place.parent;
   let other;
@@ -1583,7 +1599,7 @@ function isUntypedFieldString(checker, node) {
   )) return false;
   // The type is asked for without what the string itself would make a type parameter.
   const types = [checker.getContextualType(node, ts.ContextFlags.IgnoreNodeInferences), other && checker.getTypeAtLocation(other)];
-  return !types.some((type) => type && (isOpenType(type)
+  return !types.some((type) => type && (hasTypeParameter(checker, type, sf)
     || (type.isUnion() ? type.types : [type]).some((t) => t.isStringLiteral() && t.value === node.text)));
 }
 
@@ -1618,7 +1634,7 @@ function fieldNameFindings(repoRoot) {
         // The compiler says which access only writes; it has no write for `delete`.
         if (ts.isWriteOnlyAccess(p) || ts.isDeleteExpression(ts.walkUpParenthesizedExpressions(p.parent))) return;
         source = p.expression;
-        if (isString && isOpenType(checker.getTypeAtLocation(source))) return;
+        if (isString && hasTypeParameter(checker, checker.getTypeAtLocation(source), sf)) return;
         symbol = isString
           ? checker.getPropertyOfType(checker.getNonNullableType(checker.getTypeAtLocation(source)), node.text)
           : checker.getSymbolAtLocation(node);
@@ -1626,19 +1642,19 @@ function fieldNameFindings(repoRoot) {
         // `in` asks which member of a union it is, so one member that declares the name is enough.
         source = p.right;
         const type = checker.getTypeAtLocation(source);
-        if (isOpenType(type)) return;
+        if (hasTypeParameter(checker, type, sf)) return;
         const declarations = (type.isUnion() ? type.types : [type])
           .flatMap((t) => checker.getPropertyOfType(t, node.text)?.declarations ?? []);
         symbol = { declarations };
       } else if (ts.isBindingElement(p) && !p.dotDotDotToken && (p.propertyName ?? p.name) === node && ts.isObjectBindingPattern(p.parent)) {
         const decl = p.parent.parent;
         if (!ts.isParameter(decl) && !ts.isVariableDeclaration(decl)) return;
-        if (isString && isOpenType(checker.getTypeAtLocation(p.parent))) return;
+        if (isString && hasTypeParameter(checker, checker.getTypeAtLocation(p.parent), sf)) return;
         symbol = checker.getPropertyOfType(checker.getNonNullableType(checker.getTypeAtLocation(p.parent)), node.text);
         // A `for of` binding has no initializer; what it reads is the list.
         const loop = decl.parent?.parent;
         source = loop && ts.isForOfStatement(loop) ? loop.expression : decl.initializer;
-      } else if (!isString || !isUntypedFieldString(checker, node)) return;
+      } else if (!isString || !isUntypedFieldString(checker, node, sf)) return;
 
       if (symbol?.declarations?.some((d) =>
         !source || !ts.isTypeLiteralNode(d.parent) ||
