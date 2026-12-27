@@ -84,7 +84,9 @@ A letter, digit, underscore or hyphen on either side continues the word.
 Letters and digits include Unicode. A point continues the word only if
 the character beyond it is a letter or digit. So `example-5` counts in
 `Use example-5.`, `'example-5'` and `org/example-5`, but not in
-`example-5.5` or `example-5-mini`. The longer whole match wins an overlap.
+`example-5.5` or `example-5-mini`. A match that lies
+completely inside a longer one does not count. Matches that only overlap both
+count.
 
 Two occurrences in one sentence count twice. The report gives
 the line of each match, or the start of the piece if escapes change the text.
@@ -100,9 +102,9 @@ Only the values of `BACKGROUND_JOB_NAMES` count as jobs.
 - The head's module is always read. A load error, a missing object or a
   value other than a string fails the check. Empty objects and blank
   strings are valid.
-- The base's module is read only when the list has a new skill entry
-  against a stage 2 base. The same faults then refuse the entry. Without
-  such an entry the base's module decides nothing.
+- The base's module is read only when the list has a new skill entry. The
+  same faults then refuse the entry. Without such an entry the base's module
+  decides nothing.
 
 The check reads core tool registrations separately from
 `src/lib/authz/__generated__/inventory.json`. It skips only rows marked `passthrough`.
@@ -174,7 +176,7 @@ list untouched, the check compares growth with the merge base. A merge
 group run always compares with its own base commit.
 
 Higher counts and new tool or persona entries fail. A new model entry or a new
-skill entry against stage 2 needs all of the following.
+skill entry needs all of the following.
 
 - The base file and both base locks must parse.
 - The same file must hold at least the recorded number of whole matches

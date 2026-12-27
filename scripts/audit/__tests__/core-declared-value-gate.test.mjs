@@ -231,6 +231,21 @@ describe("model ids", () => {
     expect(text(r)).toContain(`example-5.5 at ${FILE}:1 (${PACK})`);
   });
 
+  const model = (value, count) => entry(count, value);
+  it.each([
+    ["with the same start", "org/example-5:latest",
+      ["org/example-5", "org/example-5:latest"], [model("org/example-5:latest", 1)]],
+    ["inside, in the middle", "org/example-5:latest",
+      ["example-5", "org/example-5:latest"], [model("org/example-5:latest", 1)]],
+    ["inside, at the end", "org/example-5",
+      ["example-5", "org/example-5"], [model("org/example-5", 1)]],
+    ["only overlapping", "org/model-5:latest",
+      ["org/model-5", "model-5:latest"], [model("model-5:latest", 1), model("org/model-5", 1)]],
+    ["twice in one text", "org/example-5 and org/example-5",
+      ["example-5", "org/example-5"], [model("org/example-5", 2)]],
+  ])("counts two ids that stand %s", (_, value, ids, entries) =>
+    passes({ source: code(value), cinatra: declares(...ids), entries }));
+
   it.each([["example5", true], ["  example5  ", true], ["Use example5.", false]])(
     "checks a plain id in %s", async (value, match) => {
       const options = { source: code(value), cinatra: declares("example5") };

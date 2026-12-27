@@ -128,6 +128,31 @@ export async function scan(root, entries = []) {
   return scanFiles(root, entries, { ...declarations(root, jobs), jobs });
 }
 
+/** Every place where an id stands as a whole word. Each id is searched by
+ * itself, so a match never hides one that starts inside it. A place inside a
+ * longer one is dropped. Places that only overlap both count. */
+function wordPlaces(text, ids) {
+  const left = /(?<![\p{L}\p{Nd}_-]|[\p{L}\p{Nd}]\.)/uy;
+  const right = /(?![\p{L}\p{Nd}_-]|\.[\p{L}\p{Nd}])/uy;
+  const holds = (pattern, at) => {
+    pattern.lastIndex = at;
+    return pattern.test(text);
+  };
+  const places = [];
+  for (const value of ids) {
+    for (let index = text.indexOf(value); index !== -1; index = text.indexOf(value, index + 1)) {
+      if (holds(left, index) && holds(right, index + value.length)) places.push({ value, index });
+    }
+  }
+  places.sort((a, b) => a.index - b.index || b.value.length - a.value.length);
+  let covered = 0;
+  return places.filter(({ value, index }) => {
+    if (index + value.length <= covered) return false;
+    covered = index + value.length;
+    return true;
+  });
+}
+
 function modelReader(models, entries) {
   const extra = new Map();
   for (const { kind, file, value } of entries) {
@@ -136,25 +161,18 @@ function modelReader(models, entries) {
     extra.get(file).add(value);
   }
   const plain = /^[\p{L}\p{Nd}]+$/u;
-  const pattern = (ids) => {
-    const words = ids.filter((id) => !plain.test(id)).sort((a, b) => b.length - a.length);
-    if (!words.length) return null;
-    const alternatives = words.map((id) => id.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&")).join("|");
-    return new RegExp(
-      String.raw`(?<![\p{L}\p{Nd}_-]|[\p{L}\p{Nd}]\.)(?:${alternatives})(?![\p{L}\p{Nd}_-]|\.[\p{L}\p{Nd}])`, "gu",
-    );
-  };
-  const declared = pattern([...models.keys()]);
+  const words = (ids) => ids.filter((id) => !plain.test(id));
+  const declared = words([...models.keys()]);
   return function* (file, pieces) {
     const recorded = extra.get(file);
-    const words = recorded ? pattern([...models.keys(), ...recorded]) : declared;
+    const ids = recorded ? words([...models.keys(), ...recorded]) : declared;
     for (const { value, line, multiline } of pieces) {
       const trimmed = value.trim();
       const lineAt = (i) => multiline ? line + value.slice(0, i).split(/\r\n?|\n/).length - 1 : line;
       if ((models.has(trimmed) || recorded?.has(trimmed)) && plain.test(trimmed)) {
         yield { value: trimmed, line: lineAt(value.indexOf(trimmed)) };
-      } else if (words) {
-        for (const match of value.matchAll(words)) yield { value: match[0], line: lineAt(match.index) };
+      } else {
+        for (const place of wordPlaces(value, ids)) yield { value: place.value, line: lineAt(place.index) };
       }
     }
   };
