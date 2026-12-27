@@ -7,6 +7,6 @@ vi.mock("@cinatra-ai/agents", () => ({
 }));
 
 it("opens Schedule under the run's project -6981", async () => {
-  expect(await resolveAgentRunHref({ runId: "r", step: "schedule" }))
-    .toBe("/projects/p/agents/example/brief/r?step=schedule");
+  expect(await resolveAgentRunHref({ runId: "r", tab: "schedule" }))
+    .toBe("/projects/p/agents/example/brief/r/trigger");
 });

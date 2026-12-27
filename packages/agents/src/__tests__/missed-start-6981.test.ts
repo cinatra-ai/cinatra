@@ -134,7 +134,7 @@ it("keeps the first notice until a copy starts and moves the note each time -698
   expect(row).toMatchObject({ missedStart: { at, reason: "connection" }, enabled: true, jobSchedulerId: key, updatedAt: new Date(0) });
   expect(notice()).toMatchObject({
     userId: "owner", title: '"Brief" did not start', kind: "warning", body: "Missing connection: CRM.",
-    href: "/agents/example/brief/r?step=schedule",
+    href: "/agents/example/brief/r/trigger",
     fence: { values: [runId, "owner", at], precondition: expect.stringMatching(/agent_run_triggers.*run_id\s*=\s*run.id.*missed_start\s*->>\s*'at'\s*=\s*\$3.*FOR SHARE OF run, \w+/i) },
   });
   expect(await card()).toMatchObject({ canSave: true, saveRefusal: prefix + "Missing connection: CRM. Connect it, and it starts again at the next time." });

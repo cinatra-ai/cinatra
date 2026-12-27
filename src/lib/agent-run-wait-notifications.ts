@@ -411,7 +411,7 @@ export const runWaitNotifier: RunWaitNotifier = {
     const run = await readAgentRunById(runId);
     if (!run?.runBy) return;
     const { resolveAgentRunHref } = await import("@cinatra-ai/notifications/server");
-    const href = await resolveAgentRunHref({ runId, step: "schedule" });
+    const href = await resolveAgentRunHref({ runId, tab: "schedule" });
     const name = run.title?.trim();
     await tellRunOwner({ runId, userId: run.runBy, asStarter: true, missedStartAt: at }, {
       title: name ? `"${name}" did not start` : "A run did not start",
