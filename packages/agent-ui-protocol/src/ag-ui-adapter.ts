@@ -25,6 +25,20 @@ function getPublisher(): Redis {
   return sharedPublisher;
 }
 
+function appendToLog(runId: string, event: AgUiEvent) {
+  return xaddRunEvent(runId, { channel: "ag-ui", ...event });
+}
+
+/** Require a replayable event. Live subscribers can recover from a missed notification. */
+export async function appendAgUiEvent(runId: string, event: AgUiEvent): Promise<void> {
+  await appendToLog(runId, event);
+  try {
+    await getPublisher().publish(channelFor(runId), JSON.stringify(event));
+  } catch (err) {
+    console.error("[ag-ui-adapter] live publish failed for run %s: %o", runId, err);
+  }
+}
+
 /**
  * Publish a single AG-UI event to the Redis channel for `runId`.
  *
@@ -42,10 +56,7 @@ export async function publishAgUiEvent(
   // Durably append to the unified Redis Streams event log (shared with A2A)
   // so both AG-UI workspace SSE and A2A tasks/resubscribe can replay the same
   // timeline. Stamped with channel: "ag-ui" so subscribers can filter.
-  await xaddRunEvent(runId, {
-    channel: "ag-ui",
-    ...(event as unknown as Record<string, unknown>),
-  }).catch((err) => {
+  await appendToLog(runId, event).catch((err) => {
     // XADD failures must be observable. Business flow stays non-fatal (we
     // still legacy-PUBLISH below so live UI works), but without this log
     // replay durability gaps are invisible.

@@ -1032,6 +1032,7 @@ const CONTROL_META_KEYS = [
   "sendFence",
   "resumeIntentLease",
   "resumeGate",
+  "resumeReopen",
   "resumeLeg",
   "runningAttempt",
   "resetGeneration",
@@ -1078,6 +1079,8 @@ export async function transitionRunStatus(
         resumeIntentLease?: ResumeIntentLease;
         /** cinatra#3745: the gate a resume claim (`pending_approval -> running`) or its release (`running -> pending_approval`) is bound to, in the CAS; the claim reports the park it cleared and the release puts it back. Legal only on those two edges. Not a DB column. */
         resumeGate?: ResumeGate;
+        /** Bind a stopped question's reopen and compensation to its task and attempt. */
+        resumeReopen?: ResumeGateIdentity;
         /** cinatra#3745: the claimed resume leg an edge out of `running` belongs to (the task its answer named, in the claim's execution attempt), in the CAS, so an old answer never moves a newer execution. Legal only on an edge out of `running`, not with `resumeGate` or `derivationOutbox`. Not a DB column. */
         resumeLeg?: ResumeGateIdentity;
         /** cinatra#3745: the edge out of `running` lands only while the run runs under this execution attempt, in the CAS, so the compensation of one dispatch claim never moves a newer one. Legal only on an edge out of `running`, alone among the CAS keys. Not a DB column. */
@@ -1124,6 +1127,15 @@ export async function transitionRunStatus(
   }
   if (meta?.resumeIntentLease) assertResumeIntentLeaseEdge(runId, from, to);
   if (meta?.resumeGate) assertResumeGateEdge(runId, from, to, meta.resumeGate);
+  if (meta?.resumeReopen !== undefined) {
+    const legal = (from === "stopped" && to === "queued") ||
+      (from === "queued" && to === "running") ||
+      (to === "stopped" && (from === "queued" || from === "running" || from === "pending_approval"));
+    if (!legal || meta.resumeGate || meta.resumeLeg || meta.runningAttempt !== undefined || meta.derivationOutbox) {
+      throw new RunTransitionError({ code: "illegal_transition", runId, from, to,
+        message: `transitionRunStatus(${runId}) illegal_transition: invalid resumeReopen on ${from} → ${to}` });
+    }
+  }
   if (meta?.resumeLeg) assertResumeLegEdge(runId, from, to, meta);
   if (meta?.runningAttempt !== undefined) assertRunningAttemptEdge(runId, from, to, meta);
   assertResetGenerationEdge(runId, from, to, meta?.resetGeneration);
@@ -1212,7 +1224,7 @@ export async function transitionRunStatus(
       await carryRunStepToolPolicyInTx(guardedTx, { orgId, runId, executionAttemptId: meta.dispatch.attemptId });
     }
     const resumeGate = meta?.resumeGate;
-    const casGate = resumeGate ?? meta?.resumeLeg;
+    const casGate = resumeGate ?? meta?.resumeLeg ?? meta?.resumeReopen;
     const won = await updateAgentRunStatusConditional(
       runId, from, to, meta?.dispatch, orgId, guardedTx,
       {
@@ -1289,7 +1301,7 @@ export async function transitionRunStatus(
     // lease in the SAME guarded tx as the CAS + meta — status and lease
     // settlement commit atomically (order: CAS → meta → lease DELETE).
     if (isTerminal) {
-      await settleLeaseInTx(guardedTx, orgId, runId, from === "pending_approval" && to === "stopped");
+      await settleLeaseInTx(guardedTx, orgId, runId, to === "stopped" && (from === "pending_approval" || !!meta?.resumeReopen));
     }
   });
 

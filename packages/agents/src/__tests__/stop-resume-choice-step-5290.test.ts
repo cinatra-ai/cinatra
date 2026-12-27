@@ -46,7 +46,7 @@ vi.mock("../wayflow-url", () => ({
   createWayflowFetch: vi.fn(() => globalThis.fetch),
   resolveWayflowUrl: vi.fn(() => "http://wayflow.test"),
 }));
-vi.mock("@cinatra-ai/agent-ui-protocol/server", () => ({ publishAgUiEvent: vi.fn(async () => undefined) }));
+vi.mock("@cinatra-ai/agent-ui-protocol/server", () => ({ publishAgUiEvent: vi.fn(), appendAgUiEvent: vi.fn(async () => undefined) }));
 const sendTask = vi.hoisted(() => vi.fn(async () => ({ id: "task-2", status: { state: "working" } })));
 vi.mock("@cinatra-ai/a2a", () => ({
   createExternalA2AClient: vi.fn(async () => ({ sendTask })),
@@ -75,7 +75,7 @@ vi.mock("@/lib/lifecycle/lifecycle-card-ref", () => ({ encodeLifecycleGateRef: v
 import { assertAgentRunDispatchAuthorized } from "../agent-run-serde";
 import { listReviewGatesForRun } from "../artifact-review-gate-store";
 import { readLatestDecisionForRun } from "../publish-decision-store";
-import { publishAgUiEvent } from "@cinatra-ai/agent-ui-protocol/server";
+import { appendAgUiEvent } from "@cinatra-ai/agent-ui-protocol/server";
 import { createExternalA2AClient } from "@cinatra-ai/a2a";
 import { ARTIFACT_REVIEW_REDIRECT_RENDERER_ID } from "../agent-builder-ids";
 import { canResumeStoppedOrchestratorAction, resumeStoppedOrchestratorAction } from "../orchestrator-actions";
@@ -226,14 +226,14 @@ describe("7462 stopped flow eligibility", () => {
     const shown = await canResumeStoppedOrchestratorAction(run.id);
     expect(shown).toBe(allowed);
     expect(storeMock.transitionRunStatus).not.toHaveBeenCalled();
-    expect(publishAgUiEvent).not.toHaveBeenCalled();
+    expect(appendAgUiEvent).not.toHaveBeenCalled();
     expect((await resumeStoppedOrchestratorAction(run.id)).ok).toBe(shown);
     expect(createExternalA2AClient).not.toHaveBeenCalled();
     expect(sendTask).not.toHaveBeenCalled();
     expect(storeMock.setAgentRunTokenHash).not.toHaveBeenCalled();
     if (!allowed) {
       expect(run.status).toBe("stopped");
-      expect(publishAgUiEvent).not.toHaveBeenCalled();
+      expect(appendAgUiEvent).not.toHaveBeenCalled();
       expect(storeMock.transitionRunStatus.mock.calls.some(c => (c as unknown[])[2] === "running")).toBe(false);
       return;
     }
@@ -241,8 +241,8 @@ describe("7462 stopped flow eligibility", () => {
       ["stopped", "queued"], ["queued", "running"], ["running", "pending_approval"],
     ]);
     expect(run).toMatchObject({ status: "pending_approval", a2aTaskId: "task-1", a2aContextId: "ctx-1" });
-    expect(publishAgUiEvent).toHaveBeenCalledTimes(1);
-    expect(publishAgUiEvent).toHaveBeenLastCalledWith(run.id, expect.objectContaining({
+    expect(appendAgUiEvent).toHaveBeenCalledTimes(1);
+    expect(appendAgUiEvent).toHaveBeenLastCalledWith(run.id, expect.objectContaining({
       type: "INTERRUPT",
       ...(kind === "c review"
         ? { reviewTaskId: "wayflow-task-1#2", xRenderer: ARTIFACT_REVIEW_REDIRECT_RENDERER_ID,

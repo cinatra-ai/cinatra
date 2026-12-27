@@ -66,6 +66,9 @@ const h = vi.hoisted(() => ({
   sentAttempts: [] as Array<unknown>,
   // Runs once inside the next carrier call, before the carrier builds its metadata.
   onMint: null as null | (() => Promise<void>),
+  beforeEdge: null as null | ((from: string, to: string) => Promise<void>),
+  append: vi.fn(async (_id: string, _event: unknown) => "1-0"),
+  publish: vi.fn(async () => 1),
   beforePark: null as null | (() => Promise<void>),
   // The real carrier (real token store and run read) instead of the fixed token.
   realMint: false,
@@ -76,6 +79,7 @@ const h = vi.hoisted(() => ({
 }));
 
 vi.mock("@cinatra-ai/a2a", () => ({
+  xaddRunEvent: h.append,
   createExternalA2AClient: vi.fn(async () => {
     if (h.createError) throw h.createError;
     return {
@@ -129,6 +133,7 @@ vi.mock("../store", async (orig) => {
   return {
     ...actual,
     transitionRunStatus: async (...args: Parameters<typeof actual.transitionRunStatus>) => {
+      await h.beforeEdge?.(args[1], args[2]);
       if (args[1] === "running" && args[2] === "pending_approval" && h.beforePark) {
         const hook = h.beforePark;
         h.beforePark = null;
@@ -192,7 +197,9 @@ vi.mock("../auth-policy", async (orig) => ({
   enforceRunAccess: vi.fn(async () => undefined),
 }));
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn(), revalidateTag: vi.fn() }));
-vi.mock("@cinatra-ai/agent-ui-protocol/server", () => ({ publishAgUiEvent: vi.fn(async () => undefined) }));
+// Exercise the real adapter, including its distinct append and live failure paths.
+vi.mock("ioredis", () => ({ Redis: class { publish = h.publish; } }));
+vi.mock("@cinatra-ai/agent-ui-protocol/server", () => import("../../../agent-ui-protocol/src/ag-ui-adapter"));
 
 let serde: typeof import("../agent-run-serde");
 let transitions: typeof import("../run-transition");
@@ -373,6 +380,9 @@ afterAll(async () => {
 
 beforeEach(() => {
   h.beforePark = null;
+  h.beforeEdge = null;
+  h.append.mockReset();
+  h.publish.mockReset();
   h.callbacks = [];
   h.handled = [];
   h.onSend = callback;
@@ -385,6 +395,157 @@ beforeEach(() => {
   h.mintError = null;
   h.createError = null;
   h.runPatch = null;
+});
+
+const race = { ok: false, error: "race condition — run status changed" };
+const failed = { ok: false, error: "resume failed" };
+
+async function reopen() {
+  const { resumeStoppedOrchestratorAction } = await import("../orchestrator-actions");
+  return resumeStoppedOrchestratorAction(h.runId);
+}
+
+async function saveConversation() {
+  const result = await pool(
+    `INSERT INTO "${q(TEST_SCHEMA)}".agent_run_waiting_conversations
+       (run_id, org_id, context_id, task_id, flow_sha256, ciphertext, iv)
+     VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *`,
+    [h.runId, ORG, h.contextId, h.taskId, "a".repeat(64), randomUUID(), randomUUID()],
+  );
+  expect(result.rows).toHaveLength(1);
+  return result.rows[0];
+}
+
+async function expectSaved(status: string, attempt: string, saved: unknown) {
+  expect(await rows()).toEqual({ status, runAttempt: attempt, boundAttempt: attempt });
+  const result = await pool(
+    `SELECT w.* FROM "${q(TEST_SCHEMA)}".agent_run_waiting_conversations w
+     JOIN "${q(TEST_SCHEMA)}".agent_runs r ON r.id = w.run_id AND r.a2a_task_id = w.task_id
+     WHERE r.id = $1`, [h.runId],
+  );
+  expect(result.rows).toEqual([saved]);
+}
+
+async function expectReopened(previous: string, saved: unknown) {
+  expect(await reopen()).toEqual({ ok: true });
+  const { runAttempt } = await rows();
+  expect(runAttempt).toBeTruthy();
+  expect(runAttempt).not.toBe(previous);
+  await expectSaved("pending_approval", runAttempt!, saved);
+  expect(h.append).toHaveBeenLastCalledWith(h.runId, expect.objectContaining({
+    channel: "ag-ui", type: "INTERRUPT", reviewTaskId: `wayflow-${h.taskId}`,
+  }));
+}
+
+describe.skipIf(!HAS_DB)("reopening a stopped question", () => {
+  it("1 refuses the missing session again without writing", async () => {
+    const attempt = await seedDispatchedRun("stopped");
+    const saved = await saveConversation();
+    const { getAuthSession } = await import("@/lib/auth-session");
+    for (let i = 0; i < 2; i++) {
+      vi.mocked(getAuthSession).mockResolvedValueOnce(null);
+      expect(await reopen()).toEqual({ ok: false, error: "Unauthenticated" });
+      await expectSaved("stopped", attempt, saved);
+    }
+  });
+
+  it.each(["stopped", "queued"])("2/4 a late %s claim cannot replace the next cycle's task", async from => {
+    await seedDispatchedRun("stopped");
+    const next = randomUUID();
+    let saved: unknown;
+    h.beforeEdge = async (source) => {
+      if (source !== from) return;
+      h.beforeEdge = null;
+      const move = transitions.transitionRunStatus;
+      const auth = AUTHORITY as never;
+      if (from === "stopped") await move(h.runId, "stopped", "queued", undefined, auth);
+      await move(h.runId, "queued", "running", {
+        dispatch: { attemptId: next, carryBoundStepToolPolicy: true },
+      }, auth);
+      h.taskId = `task-${randomUUID()}`;
+      await storeQuestion();
+      await move(h.runId, "running", "pending_approval", { pauseTaskId: h.taskId }, auth);
+      saved = await saveConversation();
+      await move(h.runId, "pending_approval", "stopped", undefined, auth);
+      if (from === "queued") await move(h.runId, "stopped", "queued", undefined, auth);
+    };
+    expect(await reopen()).toEqual(race);
+    await expectSaved(from, next, saved);
+  });
+
+  it("4 a different task alone invalidates the queued claim", async () => {
+    const attempt = await seedDispatchedRun("stopped");
+    let saved: unknown;
+    h.beforeEdge = async (_, to) => {
+      if (to !== "running") return;
+      h.taskId = `task-${randomUUID()}`;
+      await pool(`UPDATE "${q(TEST_SCHEMA)}".agent_runs SET a2a_task_id = $2 WHERE id = $1`, [h.runId, h.taskId]);
+      saved = await saveConversation();
+    };
+    expect(await reopen()).toEqual(race);
+    await expectSaved("queued", attempt, saved);
+  });
+
+  it.each(["2b claim", "3 second check", "4b dispatch", "5 park", "6 append"])("%s fails and retries", async step => {
+    const prior = await seedDispatchedRun("stopped");
+    const saved = await saveConversation();
+    const { getAuthSession } = await import("@/lib/auth-session");
+    let expected: string = prior;
+    h.beforeEdge = async (from, to) => {
+      if (from === "running") expected = (await rows()).runAttempt!;
+      if (step === "3 second check" && to === "queued") vi.mocked(getAuthSession).mockResolvedValueOnce(null);
+      if ((step === "2b claim" && to === "queued") || (step === "4b dispatch" && to === "running") ||
+          (step === "5 park" && to === "pending_approval")) throw new Error(step);
+    };
+    if (step === "6 append") h.append.mockRejectedValueOnce(new Error(step));
+    if (step === "2b claim") await expect(reopen()).rejects.toThrow(step);
+    else expect(await reopen()).toEqual(step === "3 second check" ? { ok: false, error: "Unauthenticated" } : failed);
+    h.beforeEdge = null;
+    if (step === "5 park" || step === "6 append") expect(expected).not.toBe(prior);
+    await expectSaved("stopped", expected, saved);
+    await expectReopened(expected, saved);
+  });
+
+  it("6 a delayed append failure cannot stop a later park of the same question", async () => {
+    await seedDispatchedRun("stopped");
+    const saved = await saveConversation();
+    let later: string | null = null;
+    let second: unknown;
+    h.append.mockImplementationOnce(async () => {
+      await transitions.transitionRunStatus(h.runId, "pending_approval", "stopped", undefined, AUTHORITY as never);
+      second = await reopen();
+      later = (await rows()).runAttempt;
+      throw new Error("late append failure");
+    });
+    expect(await reopen()).toEqual(failed);
+    expect(second).toEqual({ ok: true });
+    expect(later).toBeTruthy();
+    await expectSaved("pending_approval", later!, saved);
+  });
+
+  it("6b a failed live publish leaves the question in the log", async () => {
+    const prior = await seedDispatchedRun("stopped");
+    const saved = await saveConversation();
+    h.publish.mockRejectedValueOnce(new Error("offline"));
+    await expectReopened(prior, saved);
+    expect(h.publish).toHaveBeenCalledTimes(1);
+    expect(h.append).toHaveBeenCalledTimes(1);
+  });
+
+  it("7 a failed return leaves the committed park until Stop", async () => {
+    const prior = await seedDispatchedRun("stopped");
+    const saved = await saveConversation();
+    h.append.mockRejectedValueOnce(new Error("append"));
+    h.beforeEdge = async (_, to) => { if (to === "stopped") throw new Error("stop"); };
+    expect(await reopen()).toEqual(failed);
+    const attempt = (await rows()).runAttempt!;
+    expect(attempt).not.toBe(prior);
+    expect(await reopen()).toEqual({ ok: false, error: "run is not in stopped state" });
+    await expectSaved("pending_approval", attempt, saved);
+    h.beforeEdge = null;
+    await transitions.transitionRunStatus(h.runId, "pending_approval", "stopped", undefined, AUTHORITY as never);
+    await expectReopened(attempt, saved);
+  });
 });
 
 describe.skipIf(!HAS_DB)("(a) the artifact-review resume delivery", () => {
@@ -714,15 +875,11 @@ describe.skipIf(!HAS_DB)("a resumed dispatch moves its step-tool binding in the 
     }
   });
 
-  it("T11 (c) the prior attempt comes from the locked run row, never from the caller", async () => {
+  it("T11 (c) a stale attempt cannot claim the locked row", async () => {
     const attemptB = await seedDispatchedRun("stopped");
-    // The caller's snapshot carries attempt A; the locked row carries B, bound to B.
+    const saved = await saveConversation();
     h.runPatch = { executionAttemptId: randomUUID() };
-    const { resumeStoppedOrchestratorAction } = await import("../orchestrator-actions");
-    expect(await resumeStoppedOrchestratorAction(h.runId)).toEqual({ ok: true });
-    const after = await rows();
-    expect(after.status).toBe("pending_approval");
-    expect(after.runAttempt).not.toBe(attemptB);
-    expect(after.boundAttempt).toBe(after.runAttempt);
+    expect(await reopen()).toEqual(race);
+    await expectSaved("stopped", attemptB, saved);
   });
 });

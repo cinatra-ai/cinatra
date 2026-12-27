@@ -52,7 +52,7 @@ vi.mock("../wayflow-url", () => ({
   createWayflowFetch: vi.fn(() => globalThis.fetch),
   resolveWayflowUrl: vi.fn(() => "http://wayflow.test"),
 }));
-vi.mock("@cinatra-ai/agent-ui-protocol/server", () => ({ publishAgUiEvent: vi.fn(async () => undefined) }));
+vi.mock("@cinatra-ai/agent-ui-protocol/server", () => ({ appendAgUiEvent: vi.fn(async () => undefined), publishAgUiEvent: vi.fn(async () => undefined) }));
 const sendTask = vi.hoisted(() => vi.fn(async () => ({ id: "task-2", status: { state: "working" } })));
 vi.mock("@cinatra-ai/a2a", () => ({
   createExternalA2AClient: vi.fn(async () => ({ sendTask })),

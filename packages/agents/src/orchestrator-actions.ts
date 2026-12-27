@@ -47,7 +47,7 @@ import {
 import { resolveWayflowUrl } from "./wayflow-url";
 import { ARTIFACT_REVIEW_REDIRECT_RENDERER_ID } from "./agent-builder-ids";
 import { baseReviewTaskId } from "@/lib/artifacts/artifact-review-target";
-import { publishAgUiEvent } from "@cinatra-ai/agent-ui-protocol/server";
+import { appendAgUiEvent } from "@cinatra-ai/agent-ui-protocol/server";
 
 /** Stable code carried by AgentTemplateScopeError (cinatra#2485 C) — branch on
  *  the CODE, not `instanceof`, so a refusal is recognized across the dynamic
@@ -180,7 +180,7 @@ type ReopenedGate = Pick<InterruptEvent, "schema" | "values" | "xRenderer" | "re
 async function checkStoppedResume(runId: string, expected: "stopped" | "queued"): Promise<
   | { ok: false; error: string }
   | { ok: true; authority: ReturnType<typeof sessionAuthorityFromResolvedRole>; actorUserId: string;
-      taskId: string; interrupt: ReopenedGate }
+      taskId: string; executionAttemptId: string | null; interrupt: ReopenedGate }
 > {
   const session = await getAuthSession();
   const actorUserId = session?.user?.id ?? null;
@@ -264,7 +264,7 @@ async function checkStoppedResume(runId: string, expected: "stopped" | "queued")
 
     const { hasHitlPromptForStep, readDurableHitlGateForContinue } = await import("./agent-run-hitl-prompts");
     if (await hasHitlPromptForStep(runId, taskId)) return { ok: false, error: "no-context" };
-    const ready = { ok: true, authority, actorUserId, taskId } as const;
+    const ready = { ok: true, authority, actorUserId, taskId, executionAttemptId: run.executionAttemptId ?? null } as const;
     const key = `wayflow-${taskId}`;
     const gate = await readDurableHitlGateForContinue(runId, key);
     if (gate) {
@@ -311,7 +311,7 @@ export async function resumeStoppedOrchestratorAction(
   if (!result.ok) return result;
   const { authority, actorUserId } = result;
 
-  // Race-safe state transition.
+  const resumeReopen = { a2aTaskId: result.taskId, executionAttemptId: result.executionAttemptId };
   try {
     // cinatra#2485 C — thread the RESUMING human into the `→queued` dispatch
     // guard. `canActOnRun` above admits a co-owner or a platform admin, i.e. an
@@ -319,7 +319,7 @@ export async function resumeStoppedOrchestratorAction(
     // only `run_by` and let someone outside the agent's team/project drive the
     // resume. Same rule the two HITL gates in `review-task-actions.ts` apply:
     // both the ACTOR and the run OWNER must be inside the agent's scope.
-    await transitionRunStatus(runId, "stopped", "queued", undefined, authority, {
+    await transitionRunStatus(runId, "stopped", "queued", { resumeReopen }, authority, {
       actingUserId: actorUserId,
     });
   } catch (err) {
@@ -346,37 +346,39 @@ export async function resumeStoppedOrchestratorAction(
   }
 
   const attemptId = randomUUID();
-  let interrupt: ReopenedGate;
-  let phase: "checking" | "dispatch" | "running" = "checking";
+  let phase: "checking" | "queued" | "running" | "pending_approval" = "checking";
+  const restore = () => {
+    const from = phase === "checking" ? "queued" : phase;
+    return transitionRunStatus(runId, from, "stopped", {
+      resumeReopen: from === "queued" ? resumeReopen : { ...resumeReopen, executionAttemptId: attemptId },
+    }, authority).catch(() => undefined);
+  };
   try {
     const claimed = await checkStoppedResume(runId, "queued");
     if (!claimed.ok) {
-      await transitionRunStatus(runId, "queued", "stopped", undefined, authority).catch(() => undefined);
+      await restore();
       return claimed;
     }
-    interrupt = claimed.interrupt;
-    phase = "dispatch";
+    phase = "queued";
     await transitionRunStatus(runId, "queued", "running", {
+      resumeReopen,
       dispatch: { attemptId, carryBoundStepToolPolicy: true },
     }, authority);
     phase = "running";
     await transitionRunStatus(runId, "running", "pending_approval", {
-      runningAttempt: attemptId, pauseTaskId: claimed.taskId,
+      runningAttempt: attemptId, pauseTaskId: result.taskId,
     }, authority);
+    phase = "pending_approval";
+    await appendAgUiEvent(runId, {
+      type: "INTERRUPT", runId, threadId: runId, timestamp: Date.now(), ...claimed.interrupt,
+    });
   } catch (err) {
-    if (phase === "running") {
-      await transitionRunStatus(runId, "running", "stopped", { runningAttempt: attemptId }, authority).catch(() => undefined);
-    } else {
-      await transitionRunStatus(runId, "queued", "stopped", undefined, authority).catch(() => undefined);
-      if (phase === "checking") throw err;
-    }
-    return { ok: false, error: err instanceof RunTransitionError && err.code === "stale_from_status"
-      ? "race condition — run status changed" : "resume failed" };
+    const stale = err instanceof RunTransitionError && err.code === "stale_from_status";
+    // A lost dispatch claim leaves another caller's queued run alone.
+    if (phase !== "queued" || !stale) await restore();
+    if (phase === "checking") throw err;
+    return { ok: false, error: stale ? "race condition — run status changed" : "resume failed" };
   }
-  // The park has committed. A failed notification cannot undo it.
-  await Promise.resolve(publishAgUiEvent(runId, {
-    type: "INTERRUPT", runId, threadId: runId, timestamp: Date.now(), ...interrupt,
-  })).catch(err => console.error("[resumeStoppedOrchestratorAction] interrupt publish failed", runId, err));
   revalidatePath(`/agents/[agentId]/[instanceId]/run`, "page");
   return { ok: true };
 }

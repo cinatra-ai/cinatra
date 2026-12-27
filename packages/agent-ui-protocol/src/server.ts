@@ -24,6 +24,7 @@ import "server-only";
 
 export {
   AgUiAdapter,
+  appendAgUiEvent,
   publishAgUiEvent,
   __disconnectSharedAgUiPublisher,
 } from "./ag-ui-adapter";
