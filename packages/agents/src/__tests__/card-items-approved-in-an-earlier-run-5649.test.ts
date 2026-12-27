@@ -12,7 +12,11 @@ const decisions = vi.hoisted(() => ({ readLatestDecisionForRun: vi.fn() }));
 vi.mock("../publish-decision-store", async (importOriginal) => ({ ...(await importOriginal<object>()), ...decisions }));
 /** The revision rows the run-made read finds (none: this run made no item). */
 const dbState = vi.hoisted(() => ({ rows: [] as unknown[] }));
-vi.mock("../db", () => ({ db: { select: () => ({ from: () => ({ where: async () => dbState.rows }) }) } }));
+vi.mock("../db", () => ({ db: { select: (columns: Record<string, unknown>) => ({ from: () => ({
+  where: async () => columns.currentId
+    ? [T1, T2].map(t => ({ currentId: t.representationRevisionId, artifactId: t.artifactId }))
+    : dbState.rows,
+}) }) } }));
 
 import {
   CARD_NOT_ANSWERED,

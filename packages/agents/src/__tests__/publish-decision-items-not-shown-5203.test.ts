@@ -21,14 +21,15 @@ vi.mock("../store", () => storeMock);
 
 // The revision rows the representation read answers, keyed as the real read is (organization and creating run), and
 // which reader ran it: the pool (the island's subject read) or the run-row lock's transaction (the release action).
-const revs = vi.hoisted(() => ({ rows: [] as unknown[], throws: false, readers: [] as string[] }));
+const revs = vi.hoisted(() => ({ rows: [] as unknown[], current: [] as unknown[], throws: false, readers: [] as string[] }));
 const reader = vi.hoisted(() => (name: string) => ({
-  select: () => ({
+  execute: vi.fn(),
+  select: (columns: Record<string, unknown>) => ({
     from: () => ({
       where: async () => {
         revs.readers.push(name);
         if (revs.throws) throw new Error("db down");
-        return revs.rows;
+        return columns.currentId ? revs.current : revs.rows;
       },
     }),
   }),
@@ -128,6 +129,7 @@ const released = () => decisions.decide.mock.calls.filter((c) => (c as unknown[]
 beforeEach(() => {
   vi.clearAllMocks();
   revs.rows = MADE;
+  revs.current = MADE.map(r => ({ currentId: r.id, artifactId: r.artifactId }));
   revs.throws = false;
   revs.readers = [];
   reviewSeam.listReviews.mockResolvedValue([{ id: "gate-1", status: "resolved", disposition: "approve",
@@ -183,7 +185,61 @@ const NOT_SHOWN: Array<[string, () => void]> = [
   }],
 ];
 
+describe("Allow again after a failed resume", () => {
+  const input = { runId: RUN.id, actorContext: ACTOR };
+
+  beforeEach(async () => {
+    prepareWayflowResume.mockRejectedValueOnce(new Error("preparation failed"));
+    await expect(approvePublishDecision(input)).rejects.toMatchObject({ code: "publish_resume_failed" });
+    expect(released()).toHaveLength(1);
+    expect(sendWayflowResume).not.toHaveBeenCalled();
+    vi.clearAllMocks();
+    decisions.readOpenDecisionForRun.mockResolvedValue(null);
+    decisions.readLatestDecisionForRun.mockResolvedValue(decision({
+      status: "released", decidedBy: "user-a", releasedPauseGeneration: RUN.pauseGeneration,
+    }));
+  });
+
+  it("gives back the claim without resuming when an item was replaced", async () => {
+    revs.current = revs.current.slice(0, 1);
+    expect(await approvePublishDecision(input)).toEqual(ITEMS_NOT_SHOWN);
+    expect(sendWayflowResume).not.toHaveBeenCalled();
+    expect(storeMock.transitionRunStatus).not.toHaveBeenCalled();
+    expect(decisions.decide).not.toHaveBeenCalled();
+    expect(claims.releasePauseClaim).toHaveBeenCalledWith({ runId: RUN.id, orgId: RUN.orgId, token: "tok-1" }, expect.anything());
+  });
+
+  it("refuses Allow again without recorded rows after the template lost the row and an item was replaced", async () => {
+    decisions.readLatestDecisionForRun.mockResolvedValue(decision({
+      status: "released", decidedBy: "user-a", releasedPauseGeneration: RUN.pauseGeneration, declaredRows: null,
+    }));
+    storeMock.readAgentTemplateById.mockResolvedValue({ ...TEMPLATE, publishRows: { publish: [] } });
+    revs.current = revs.current.slice(0, 1);
+    expect(await approvePublishDecision(input)).toEqual(ITEMS_NOT_SHOWN);
+    expect(sendWayflowResume).not.toHaveBeenCalled();
+    expect(storeMock.transitionRunStatus).not.toHaveBeenCalled();
+    expect(decisions.decide).not.toHaveBeenCalled();
+    expect(claims.releasePauseClaim).toHaveBeenCalledWith({ runId: RUN.id, orgId: RUN.orgId, token: "tok-1" }, expect.anything());
+  });
+
+  it("resumes once without another decision write when the items are unchanged", async () => {
+    expect(await approvePublishDecision(input)).toEqual({ ok: true, resumed: true });
+    expect(sendWayflowResume).toHaveBeenCalledTimes(1);
+    expect(decisions.decide).not.toHaveBeenCalled();
+  });
+});
+
 describe("Allow on a decision whose items could not be shown (cinatra#5203)", () => {
+  it.each([1, 2])("withholds a row of %i items when its last revision was replaced", async (count) => {
+    useDecision(decision({ surfacedValues: { reviewTargets: TARGETS.slice(0, count) } }));
+    const ask = { runId: "run-1", decisionId: "d1", input: "reviewTargets", who: WHO };
+    expect(await readPublishDecisionIslandSubject(ask)).toMatchObject({ targets: TARGETS.slice(0, count) });
+    revs.current = revs.current.slice(0, count - 1);
+    expect(await readPublishDecisionIslandSubject(ask)).toBeNull();
+    expect(await approvePublishDecision({ runId: "run-1", actorContext: ACTOR })).toEqual(ITEMS_NOT_SHOWN);
+    expect(released()).toEqual([]);
+  });
+
   it.each(NOT_SHOWN)("release is refused when %s, and the decision stays parked", async (_name, arrange) => {
     arrange();
     expect(await approvePublishDecision({ runId: "run-1", actorContext: ACTOR })).toEqual(ITEMS_NOT_SHOWN);
@@ -213,7 +269,7 @@ describe("Allow on a decision whose items could not be shown (cinatra#5203)", ()
     }));
     expect(await approvePublishDecision({ runId: "run-1", actorContext: ACTOR })).toEqual({ ok: true, resumed: true });
     expect(released()).toHaveLength(1);
-    expect(revs.readers).toEqual(["tx"]);
+    expect(revs.readers).toEqual(["tx", "tx"]);
   });
 
   it("a second artifacts row whose items are not shown refuses the whole decision", async () => {
@@ -254,11 +310,21 @@ describe("Allow on a decision whose items could not be shown (cinatra#5203)", ()
     expect(await approvePublishDecision({ runId: "run-1", actorContext: ACTOR })).toEqual({ ok: true, resumed: true });
     expect(released()).toHaveLength(1);
     expect(revs.readers).toEqual([]);
-    // No rows kept and none on the template: nothing to draw, released as before.
-    vi.clearAllMocks();
+  });
+
+  it("refuses the first Allow without recorded rows even when the template lists valid items", async () => {
+    useDecision(decision({ declaredRows: null }));
+    storeMock.readAgentTemplateById.mockResolvedValue({ ...TEMPLATE, publishRows: { publish: [ARTIFACTS_ROW] } });
+    expect(await approvePublishDecision({ runId: RUN.id, actorContext: ACTOR })).toEqual(ITEMS_NOT_SHOWN);
+    expect(decisions.decide).not.toHaveBeenCalled();
+    expect(storeMock.transitionRunStatus).not.toHaveBeenCalled();
+    expect(sendWayflowResume).not.toHaveBeenCalled();
+    expect(claims.releasePauseClaim).toHaveBeenCalledWith({ runId: RUN.id, orgId: RUN.orgId, token: "tok-1" }, expect.anything());
+  });
+
+  it("refuses a decision without recorded rows even when the template has none", async () => {
     useDecision(decision({ declaredRows: null, surfacedValues: {} }));
-    decisions.decide.mockImplementation(async (id: string, change: { to: string }) => ({ outcome: "won", decision: decision({ id, status: change.to }) }));
-    expect(await approvePublishDecision({ runId: "run-1", actorContext: ACTOR })).toEqual({ ok: true, resumed: true });
+    expect(await approvePublishDecision({ runId: RUN.id, actorContext: ACTOR })).toEqual(ITEMS_NOT_SHOWN);
   });
 });
 

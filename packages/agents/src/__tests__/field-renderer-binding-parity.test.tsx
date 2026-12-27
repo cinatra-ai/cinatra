@@ -241,6 +241,8 @@ describe("resolution parity with the retired hand map", () => {
   // cinatra#4852: no pinned agent, no bundled binding and no default branch used
   // these, so core keeps neither the kind nor a screen for it.
   it.each([
+    "blog-idea-selection",
+    "cta",
     "email-drafts-review",
     "follow-up-cadence",
     "gmail-sender",
@@ -460,7 +462,6 @@ describe("kind vocabulary cannot drift", () => {
 
   it("the host and validator support only the remaining field renderer kinds", () => {
     const kinds = [
-      "blog-idea-selection",
       "context-selector",
       "wayflow-setup-form",
     ];
