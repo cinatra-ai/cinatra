@@ -108,7 +108,8 @@ export async function decideMarketplaceSubmission(
 
 /**
  * Withdraw the instance's OWN pending extension submission ("Your requests").
- * Credential: `MARKETPLACE_INSTANCE_TOKEN` (mirrors the my-submissions page).
+ * Credential: `MARKETPLACE_INSTANCE_TOKEN`, else the stored marketplace login of
+ * an attached instance (mirrors the my-submissions page, cinatra#6600).
  */
 export async function withdrawMarketplaceSubmission(
   input: DecideInput,

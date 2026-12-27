@@ -11,6 +11,7 @@ import {
   resolveCardIconChain,
   safeManifestLogoSrc,
 } from "@cinatra-ai/extensions/screens/marketplace-card-model";
+import { ExtensionNameLetter } from "@cinatra-ai/sdk-ui/icons";
 import { connectorBrandIcon } from "@/components/connector-brand-icons";
 
 /**
@@ -96,23 +97,25 @@ export function ExtensionCardIconImage({
 }
 
 /**
- * Resolve + render the marketplace extension card's icon (cinatra#1325), in the
- * explicit order `/connectors` shares:
+ * Resolve + render the marketplace extension card's icon (cinatra#1325), in this
+ * order:
  *
- *   manifest.logo → client icon map → catalog icon_url → vendor logo → kind emblem
+ *   manifest.logo → client icon map → catalog icon_url → vendor logo → first letter
  *
  * The pure `resolveCardIconChain` (client-safe model) owns the ORDER; this
  * client component owns the two NODE tiers, which cannot live in the model:
- *   - the client-icon-map brand mark — resolved HERE from the shared
- *     `connectorBrandIcon` leaf (the SAME map `/connectors` reads), gated to
- *     `kind === "connector"` so a non-connector package that happens to share a
- *     slug basename can never borrow a brand mark (codex round-0);
- *   - the generic kind emblem — supplied by the caller as `kindEmblem`.
+ *   - the client-icon-map brand mark — resolved HERE from the
+ *     `connectorBrandIcon` leaf, gated to `kind === "connector"` so a
+ *     non-connector package that happens to share a slug basename can never
+ *     borrow a brand mark (codex round-0);
+ *   - the first letter of the extension's name (cinatra#4517, design
+ *     `specs/app-extensions.html` §I.2), for every kind. It takes the place of the
+ *     model's `kind-emblem`; a name without a letter keeps the `kindEmblem` of the
+ *     caller.
  *
  * A connector with a mapped brand mark drops the catalog/vendor `<img>` tiers
  * (the brand node always renders and sits above them in the order), so the card
- * resolves the identical connector identity `/connectors` does — never the
- * generic kind emblem.
+ * then draws that mark and never the letter.
  */
 export function MarketplaceCardIcon({
   card,
@@ -120,7 +123,7 @@ export function MarketplaceCardIcon({
 }: {
   card: Pick<
     MarketplaceCardData,
-    "manifestLogoUrl" | "iconUrl" | "vendorLogoUrl" | "iconSlug" | "kindSlug"
+    "displayName" | "manifestLogoUrl" | "iconUrl" | "vendorLogoUrl" | "iconSlug" | "kindSlug"
   >;
   kindEmblem: React.ReactNode;
 }) {
@@ -129,7 +132,11 @@ export function MarketplaceCardIcon({
       ? connectorBrandIcon(card.iconSlug)
       : null;
   const chain = resolveCardIconChain(card, { hasClientIcon: brand !== null });
-  const emblem = chain.emblem === "client-icon" ? brand : kindEmblem;
+  // The letter takes its colour from the tile. Its type here is that of the default
+  // theme; the retro stylesheet holds the retro type. The name stands beside the tile,
+  // so the letter is decoration.
+  const letterOrEmblem = <ExtensionNameLetter name={card.displayName} fallback={kindEmblem} />;
+  const emblem = chain.emblem === "client-icon" ? brand : letterOrEmblem;
   return (
     <ExtensionCardIconImage
       srcs={chain.imageSrcs}

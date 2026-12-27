@@ -32,45 +32,48 @@ import {
 import type { AgentAuthPolicy } from "@cinatra-ai/agents/auth-policy";
 import { defaultAccessPolicyForKind } from "@cinatra-ai/extensions/install-access-contract";
 import { seedExtensionAccessPolicyIfAbsent } from "@cinatra-ai/extensions/permissions-store";
-import { getConnectorDescriptorBySlug, HOST_CONNECTOR_KEY_TO_CATALOG_SLUG } from "@cinatra-ai/connectors-catalog/descriptors.mjs";
 import { EXTERNAL_MCP_CONNECTOR_PACKAGE_SENTINEL } from "@/lib/connection-use-gate";
 import {
   deleteNangoConnection,
+  getNangoSystem,
   removeNangoConnectionRecord,
   type NangoConnectorKey,
 } from "@/lib/nango-system";
 
 /**
- * connectorKey → connector-catalog SLUG (host vocabulary only — NO package
- * literal lives in this core file; true-IoC per the
- * core-extension-instance-coupling-ban gate, same pattern as
- * `connector-instance-write-authority`'s kind→slug map). The package id is
- * DERIVED below through the single sanctioned connector-catalog registry
- * (`getConnectorDescriptorBySlug`). `externalMcp` is host vocabulary
- * (external MCP servers are host rows, not marketplace packages) and maps to
- * the sentinel the use-gate special-cases, so it has no catalog slug.
+ * The connection key of external MCP servers. It is host vocabulary (external
+ * MCP servers are host rows, not connector packages) and maps to the sentinel
+ * the use-gate special-cases.
  */
-
+const EXTERNAL_MCP_CONNECTOR_KEY = "externalMcp";
 
 /**
- * connectorKey → owning connector package id, REGISTRY-DERIVED from the
- * slug map above (a slug the catalog does not cover simply drops out, so the
- * load-bearing lookup hard-fails on it — fail-closed). MUST stay a superset
- * of the W1 backfill's map
- * (`migrations/core/core__0014_nango-connection-identity-backfill.mjs`,
- * `CONNECTOR_KEY_TO_PACKAGE`) — pinned by a consistency test.
+ * connectorKey → the connector package that owns it, read from the installed
+ * connectors: the one whose own manifest declares the key in
+ * `cinatra.connectionKeys` (the install records' declared connection fields, read
+ * anew on each call: the answer is written into an identity row). Core holds no list of keys and names no
+ * connector. `null` when no installed connector declares the key (or more than
+ * one does): the key has no owner, and the save seam below refuses it
+ * (fail-closed).
  */
-export const HOST_CONNECTOR_KEY_TO_PACKAGE: Readonly<Record<string, string>> = Object.freeze({
-  ...Object.fromEntries(
-    Object.entries(HOST_CONNECTOR_KEY_TO_CATALOG_SLUG).flatMap(([key, slug]) => {
-      const packageId = getConnectorDescriptorBySlug(slug)?.packageId;
-      return packageId ? [[key, packageId] as const] : [];
-    }),
-  ),
-  externalMcp: EXTERNAL_MCP_CONNECTOR_PACKAGE_SENTINEL,
-});
+export async function connectorPackageForKey(connectorKey: string): Promise<string | null> {
+  if (connectorKey === EXTERNAL_MCP_CONNECTOR_KEY) return EXTERNAL_MCP_CONNECTOR_PACKAGE_SENTINEL;
+  const { readConnectionKeyOwner } = await import("@/lib/static-bundle-lifecycle");
+  return readConnectionKeyOwner(connectorKey);
+}
 
-export class ConnectionIdentityConflictError extends Error {}
+// The errors and the ownership decision of every road that changes a connection
+// (cinatra#5317) live in the capability registry, which every route already
+// reaches; re-exported here, where the callers of the seam find them.
+export {
+  ConnectionIdentityConflictError,
+  ConnectionKeyOwnershipError,
+  requireConnectionKeyOwner,
+  type ConnectionChange,
+} from "@/lib/extension-capabilities-registry";
+import { ConnectionIdentityConflictError, requireConnectionKeyOwner } from "@/lib/extension-capabilities-registry";
+import "@/lib/register-connection-ownership-readers";
+
 
 /**
  * Idempotent save-seam insert + one-time owner-scoped grant seed.
@@ -113,12 +116,12 @@ export async function registerSavedConnectionIdentity(input: {
   onIdentityRow?: (row: NangoConnectionIdentity & { created: boolean }) => void;
 }): Promise<NangoConnectionIdentity & { created: boolean }> {
   const { connectorKey, connectionId, ownerUserId, organizationId } = input;
-  const connectorPackageId = HOST_CONNECTOR_KEY_TO_PACKAGE[connectorKey];
+  const connectorPackageId = await connectorPackageForKey(connectorKey);
   if (!connectorPackageId) {
     throw new ConnectionIdentityConflictError(
-      `No connector package is known for connector key "${connectorKey}" — extend ` +
-        `HOST_CONNECTOR_KEY_TO_CATALOG_SLUG (registry-derived) before connections of ` +
-        `this kind can be registered.`,
+      `No connector package is known for connector key "${connectorKey}": no installed ` +
+        `connector declares it in cinatra.connectionKeys, or more than one does, so ` +
+        `connections of this kind cannot be registered.`,
     );
   }
 
@@ -134,6 +137,12 @@ export async function registerSavedConnectionIdentity(input: {
   // Conflict hard-fail (codex round-1 finding 2 of the pre-stage): the store
   // returns the EXISTING live row on conflict, so a mismatch means this save
   // addressed a foreign identity.
+  if (row.connectorPackageId !== connectorPackageId) {
+    throw new ConnectionIdentityConflictError(
+      `The ${connectorKey} connection "${connectionId}" is already registered to another ` +
+        `connector. Disconnect the existing connection first.`,
+    );
+  }
   if (row.ownerUserId !== ownerUserId) {
     throw new ConnectionIdentityConflictError(
       `The ${connectorKey} connection "${connectionId}" is already registered to a ` +
@@ -203,6 +212,11 @@ export async function revokeConnection(input: {
   hasBlobRecord?: boolean;
 }): Promise<void> {
   const { connectorKey, connectionId, providerConfigKey, hasBlobRecord = true } = input;
+  // Before the identity row goes: a refused delete changes nothing (cinatra#5317).
+  await requireConnectionKeyOwner(
+    { connectorKey, providerConfigKey, connectionIds: [connectionId] },
+    getNangoSystem(),
+  );
   const identity = await readNangoConnectionByNaturalKey(connectorKey, connectionId);
   if (identity) {
     await softDeleteNangoConnection(identity.id);

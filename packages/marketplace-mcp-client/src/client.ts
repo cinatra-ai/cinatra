@@ -121,7 +121,9 @@ export interface MarketplaceMcpClient {
   extensionSubmitForReview(
     input: MarketplaceExtensionSubmitForReviewInput,
   ): Promise<MarketplaceExtensionSubmitForReviewOutput>;
-  extensionSubmissionListSelf(): Promise<MarketplaceExtensionSubmissionListSelfOutput>;
+  extensionSubmissionListSelf(
+    input?: { limit: number; offset: number },
+  ): Promise<MarketplaceExtensionSubmissionListSelfOutput>;
   extensionSubmissionListAdmin(
     input?: MarketplaceExtensionSubmissionListAdminInput,
   ): Promise<MarketplaceExtensionSubmissionListAdminOutput>;
@@ -172,8 +174,21 @@ export interface MarketplaceMcpClient {
   ): Promise<MarketplaceVendorApplicationCompleteRecoveryOutput>;
 }
 
+export type MarketplaceRefusal = {
+  code: string;
+  deps?: {
+    dep: string;
+    reason: "malformed_identity" | "self_reference" | "not_published_or_submitted";
+  }[];
+};
+
 export class MarketplaceMcpError extends Error {
-  constructor(message: string, public httpStatus: number, public responseBody: string) {
+  constructor(
+    message: string,
+    public httpStatus: number,
+    public responseBody: string,
+    public refusal?: MarketplaceRefusal,
+  ) {
     super(message);
     this.name = "MarketplaceMcpError";
   }
@@ -452,8 +467,9 @@ export function createMockMarketplaceMcpClient(fixtures: MockFixtures = {}): Mar
         idempotent_replay: false,
       };
     },
-    async extensionSubmissionListSelf() {
-      return { submissions: [...mockSubmissions] };
+    async extensionSubmissionListSelf(input) {
+      const { offset, limit } = input ?? { offset: 0, limit: mockSubmissions.length };
+      return { submissions: mockSubmissions.slice(offset, offset + limit) };
     },
     async extensionSubmissionListAdmin(input) {
       const wanted = input?.status ?? "pending";

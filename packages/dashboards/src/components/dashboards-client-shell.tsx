@@ -8,6 +8,8 @@
 //     global CSS pollution on routes that never use a dashboard grid.
 // Order matters: DC defaults first, override after, so shadcn-mapped vars win.
 import "drizzle-cube/client/styles.css";
+// The token mapping is the one the read-only composition carries (cinatra#3092).
+import "@cinatra-ai/sdk-dashboard/components/dashboard-tokens.css";
 import "./dashboard-theme.css";
 
 /**

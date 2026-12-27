@@ -5,4 +5,4 @@ export {
   CLAIMED_OBJECT_TYPE_ID_RE,
   claimedTypeRegisteringPackage,
   validateArtifactObjectTypeClaims,
-} from "./lib/conformance-rules.mjs";
+} from "../../packages/extensions/check/src/conformance-rules.mjs";

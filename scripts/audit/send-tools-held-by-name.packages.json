@@ -1,0 +1,8 @@
+{
+  "note": "cinatra#6473: the extension that registers each tool of src/lib/authz/__tests__/send-tools-held-by-name.recorded.json. Read only by send-tools-carry-recorded-decision.test.ts beside that list: a recorded tool is left out of its cases only when this package is not on disk; a tool without an entry here is always tested. An entry leaves with the tool's entry in that list.",
+  "packages": {
+    "email_send": "@cinatra-ai/email-connector",
+    "gmail_email_send": "@cinatra-ai/gmail-connector",
+    "linkedin_post_publish": "@cinatra-ai/linkedin-connector"
+  }
+}
