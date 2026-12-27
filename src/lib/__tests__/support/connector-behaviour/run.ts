@@ -7,13 +7,13 @@ import { join, resolve } from "node:path"
 import { bundle, checkInputs, support } from "./bundle"
 import { credentials } from "./made-up-keys"
 import { changes, connect, databases, installTriggers, type Database } from "./database"
-import { checkRaw, checkUsed, leaveOut, redact } from "./recording"
+import { checkRaw, checkUsed, leaveOut, numberIds, redact } from "./recording"
 import { readJson, serve, type emptyState } from "./service"
 
 type Action = { action: string; body: Record<string, string> }
 export type Connector = { save: Action; disconnect: Action }
 type Answer = { status: number; body: string; runId?: string }
-type Snapshot = { db: Database; state?: ReturnType<typeof emptyState> }
+type Snapshot = { db: Database; state?: ReturnType<typeof emptyState>; ids?: Map<string, number> }
 
 function queue() {
   const waiting: (() => void)[] = []
@@ -30,7 +30,7 @@ function queue() {
   }
 }
 
-export function harness(service: string, list: Record<string, string>) {
+export function harness(service: string, list: Record<string, string>, idList: Record<string, string>) {
   const used = new Set<string>()
   const clock = Date.parse("2026-01-02T03:04:05.678Z")
   const runId = randomUUID()
@@ -113,9 +113,10 @@ export function harness(service: string, list: Record<string, string>) {
         const database = await connect(db, changes)
         const result = { answer, requests: server.requests, database }
         checkRaw(result)
-        const entries = leaveOut(database, list)
+        const known = new Map(from.ids)
+        const entries = [...leaveOut(database, list), ...numberIds(database, idList, known)]
         if (!ink) entries.forEach(entry => used.add(entry))
-        return { db, state: server.state, result }
+        return { db, state: server.state, ids: known, result }
       } finally {
         server.close()
       }
@@ -154,6 +155,6 @@ export function harness(service: string, list: Record<string, string>) {
   }
   return {
     setup, tls, observe, sample, close, ids, checkId,
-    checkList: () => checkUsed(list, used), scratch: () => pool.create(seed.db),
+    checkList: () => checkUsed({ ...list, ...idList }, used), scratch: () => pool.create(seed.db),
   }
 }

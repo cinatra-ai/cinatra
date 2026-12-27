@@ -2,7 +2,8 @@
 // (excluding runtime headers), and committed row changes until the process exits.
 // This misses work behind timers that don't keep the process alive and programs
 // the connector starts itself.
-// Each child process has a fixed clock. The recorded file lists what is not compared.
+// Each child process has a fixed clock. The recorded file lists what is not compared,
+// and random IDs, which are numbered in the order in which they first appear.
 // It doesn't record database reads, other roles or people, or two requests in one
 // process. The registration of the built-in assistants is left out.
 // scripts/audit/connector-behaviour.connectors.json lists the connectors this test runs.
@@ -19,7 +20,7 @@ import { checkInputs } from "./support/connector-behaviour/bundle"
 import { absent, compare, explain, type Rows } from "./support/connector-behaviour/comparison"
 import { keys, privateValues } from "./support/connector-behaviour/made-up-keys"
 import { adminUrl, changes, connect, freshDatabase } from "./support/connector-behaviour/database"
-import { checkRaw, checkUsed, forms, leaveOut } from "./support/connector-behaviour/recording"
+import { checkRaw, checkUsed, forms, leaveOut, numberIds } from "./support/connector-behaviour/recording"
 import { harness, type Connector } from "./support/connector-behaviour/run"
 import { readJson, serve } from "./support/connector-behaviour/service"
 
@@ -27,6 +28,7 @@ const file = "scripts/audit/connector-behaviour.recorded.json"
 const recorded: {
   note: string
   "not compared": Record<string, string>
+  "random ids": Record<string, string>
   connectors: Rows
 } = JSON.parse(readFileSync(file, "utf8"))
 const { "connection service": service, connectors }: {
@@ -51,7 +53,7 @@ function checkConnectors(list: string[], connectionService: string) {
 
 beforeAll(async () => {
   checkConnectors(names, service)
-  run = harness(service, recorded["not compared"])
+  run = harness(service, recorded["not compared"], recorded["random ids"])
   metafile = await run.setup(names)
   const modes = ["normal", "same", "changed", "elsewhere", "unknown", "key in a row", "session", "tunnel", "key as ciphertext"]
   const real = Promise.allSettled(names.map(key => run.observe(key, connectors[key])))
@@ -104,7 +106,7 @@ it("rejects empty records and connectors missing from either side", () => {
 
 it("records only Ink's writes in order on a normal run", () => {
   const { database } = value(samples[0])
-  expect(database.find(change => change.table === "notifications")?.row?.id).toBe("not compared")
+  expect(database.find(change => change.table === "notifications")?.row?.id).toBe("ink")
   expect(database.map(({ table, change }) => [table, change])).toEqual([
     ["metadata", "inserted"],
     ["notifications", "inserted"],
@@ -256,6 +258,12 @@ it.each(["1.0", "1e0", "9007199254740993"])("keeps the number %s as written", so
   expect(readJson(source)).toEqual({ number: source })
 })
 
+it.each([
+  ['{"number":"1.0"}', "1.0"], ['{"number":"1.0"}', '{"object":1.0}'],
+])("never takes the object %s for something else", (first, second) => {
+  expect(readJson(first)).not.toEqual(readJson(second))
+})
+
 it("numbers list positions from one and explains removals and changed values", () => {
   const diff = compare({ ink: { items: [1, null] } }, { ink: { items: [2] } })
   expect(explain(diff)).toContain("ink — items: 1\n  before: 1\n  after: 2\nink — items: 2\n  before: null\n  after: absent")
@@ -313,6 +321,20 @@ it("leaves out only listed text and keeps other bytes, non-text values and nulls
     { value: '{ "z": [ {"iv" : "not compared"}, {"iv":2} ], "a": 1.0, "other":"x\\"y" }' },
     { value }, { id: null },
   ])
+})
+
+it("shows whether two rows carry the same random ID, also in a later attempt", () => {
+  const list = { "connection.id": "random", "policy.resource_id": "random" }
+  const [a, b, c] = ["a", "b", "c"].map(letter => letter.repeat(8) + "-0000-4000-8000-000000000000")
+  const known = new Map<string, number>()
+  const rows = (...ids: [string, string]) => {
+    const database = [{ table: "connection", row: { id: ids[0] } }, { table: "policy", row: { resource_id: ids[1] } }]
+    numberIds(database, list, known)
+    return database.map(({ row }) => Object.values(row)[0])
+  }
+  expect(rows(a, a)).toEqual([{ "random id": 1 }, { "random id": 1 }])
+  expect(rows(a, b)).toEqual([{ "random id": 1 }, { "random id": 2 }])
+  expect(rows(c, "fixed")).toEqual([{ "random id": 3 }, "fixed"])
 })
 
 it("names an unused entry when the named value is never text", () => {

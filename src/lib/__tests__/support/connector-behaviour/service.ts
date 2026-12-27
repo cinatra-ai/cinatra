@@ -11,9 +11,14 @@ type Body = Record<string, unknown>
 
 export function readJson<T = unknown>(text: string): T {
   return JSON.parse(text, (_, value, context?: { source?: string }) => {
-    if (typeof value !== "number") return value
-    const source = context!.source
-    return source === JSON.stringify(value) ? value : { number: source }
+    if (typeof value === "number") {
+      const source = context!.source
+      return source === JSON.stringify(value) ? value : { number: source }
+    }
+    if (typeof value !== "object" || value === null || Array.isArray(value)) return value
+    // An object that looks like a number kept as written gets a wrapper.
+    const [name, ...others] = Object.keys(value)
+    return !others.length && (name === "number" || name === "object") ? { object: value } : value
   })
 }
 

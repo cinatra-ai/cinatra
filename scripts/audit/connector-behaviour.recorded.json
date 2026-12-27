@@ -3,13 +3,15 @@
   "not compared": {
     "metadata.value: ciphertext": "Encryption produces different text each time.",
     "metadata.value: iv": "Encryption uses a new IV each time.",
-    "nango_connection.id": "Each connection gets a random ID.",
     "nango_connection.created_at": "PostgreSQL defaults to now().",
     "nango_connection.deleted_at": "PostgreSQL sets now() on deletion.",
-    "extension_access_policy.resource_id": "This is the random connection ID.",
     "extension_access_policy.updated_at": "PostgreSQL sets now() on write.",
-    "notifications.id": "Each notification gets a random ID.",
     "notifications.created_at": "PostgreSQL sets now() on insert."
+  },
+  "random ids": {
+    "nango_connection.id": "Each connection gets a random ID.",
+    "extension_access_policy.resource_id": "The policy carries the random ID of its connection.",
+    "notifications.id": "Each notification gets a random ID."
   },
   "connectors": {
     "@cinatra-ai/openai-connector": {
@@ -116,7 +118,9 @@
               "table": "nango_connection",
               "change": "inserted",
               "row": {
-                "id": "not compared",
+                "id": {
+                  "random id": 1
+                },
                 "created_at": "not compared",
                 "deleted_at": null,
                 "connection_id": "cinatra-openai",
@@ -144,7 +148,9 @@
                   ]
                 },
                 "updated_at": "not compared",
-                "resource_id": "not compared",
+                "resource_id": {
+                  "random id": 1
+                },
                 "resource_kind": "connection",
                 "installed_by_user_id": "administrator"
               }
@@ -161,7 +167,9 @@
               "table": "notifications",
               "change": "inserted",
               "row": {
-                "id": "not compared",
+                "id": {
+                  "random id": 2
+                },
                 "body": "OpenAI API was successfully connected.",
                 "href": "/configuration/llm",
                 "kind": "success",
@@ -291,7 +299,9 @@
               "table": "notifications",
               "change": "inserted",
               "row": {
-                "id": "not compared",
+                "id": {
+                  "random id": 3
+                },
                 "body": "OpenAI API was successfully connected.",
                 "href": "/configuration/llm",
                 "kind": "success",
@@ -416,7 +426,9 @@
               "table": "notifications",
               "change": "inserted",
               "row": {
-                "id": "not compared",
+                "id": {
+                  "random id": 3
+                },
                 "body": "The OpenAI API key was validated and saved on this instance, so OpenAI is usable now. Copying it to the connection service did not complete, and the remote state could not be confirmed — this instance now holds no verified connection-service credential for OpenAI, and an unverified remote copy may or may not remain. Reason: Request failed with status code 400. Check the connection service, then save the key again so the copy is re-made and verified.",
                 "href": "/configuration/llm",
                 "kind": "warning",

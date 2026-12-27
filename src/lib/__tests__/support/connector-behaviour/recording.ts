@@ -71,8 +71,25 @@ export function leaveOut(database: Database, list: Record<string, string>) {
   return used
 }
 
+const uuid = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/
+
+// The same random ID gets the same number, in every row and attempt.
+export function numberIds(database: Database, list: Record<string, string>, ids: Map<string, number>) {
+  const used = new Set<string>()
+  for (const { table, row } of database) {
+    for (const [column, value] of Object.entries(row ?? {})) {
+      const field = table + "." + column
+      if (!Object.hasOwn(list, field) || typeof value !== "string" || !uuid.test(value)) continue
+      used.add(field)
+      if (!ids.has(value)) ids.set(value, ids.size + 1)
+      row![column] = { "random id": ids.get(value) }
+    }
+  }
+  return used
+}
+
 export function checkUsed(list: Record<string, string>, used: Set<string>) {
   for (const entry of Object.keys(list)) {
-    if (!used.has(entry)) throw new Error("Unused entry in not compared: " + entry)
+    if (!used.has(entry)) throw new Error("Unused entry in the recorded lists: " + entry)
   }
 }

@@ -47,10 +47,11 @@ export function register({ ui, capabilities }: ExtensionHostContext) {
     })
     await connect(freshDatabase(), client =>
       client.query("INSERT INTO cinatra.notifications (id, created_at, metadata) VALUES ('ink', NULL, $1::jsonb)", [changed ? "null" : null]))
-    if (changed) setTimeout(() => {
+    // The process closes this channel only after it has sent the route's answer.
+    if (changed) process.once("disconnect", () => {
       void fetch(url + "/integrations", { headers })
       config.write("ink", { color: "red" })
-    }, 200)
+    })
     if (mode === "elsewhere") {
       await new Promise<void>((resolve, reject) => {
         get("http://ink.invalid/check", { agent: new Agent() }, res => {
