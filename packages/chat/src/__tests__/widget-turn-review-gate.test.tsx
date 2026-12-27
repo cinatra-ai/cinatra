@@ -258,12 +258,14 @@ const SETTLED = { state: "settled", outcome: "approved" };
 function installTurnServer(state: {
   seed: () => Record<string, unknown>;
   gate: () => Record<string, unknown>;
+  publishDecision?: () => Record<string, unknown>;
   messages: UiMessage[];
 }) {
   const base = installWidgetServiceStub({
     threadMessages: state.messages,
     runSeed: () => state.seed(),
     lifecycle: () => ({ kind: "artifact_review_gate", state: state.gate(), body: null }),
+    ...(state.publishDecision ? { publishDecision: state.publishDecision } : {}),
   });
   const inner = globalThis.fetch;
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -357,6 +359,32 @@ afterEach(() => {
 });
 
 describe("a run started from the widget's own composer (#3051)", () => {
+  it.each([
+    ["the review came first", true, ["artifact_review_gate", "publish_decision"]],
+    ["the publish decision came first", false, ["publish_decision", "artifact_review_gate"]],
+  ])("draws a settled review and a settled publish decision in their order: %s", async (_name, beforePublishDecision, order) => {
+    server = installTurnServer({
+      seed: () => seedBody({
+        status: "completed",
+        reviewGate: { ref: GATE_REF, reviewTaskId: "task-order", awaiting: false, beforePublishDecision },
+      }),
+      gate: () => SETTLED,
+      publishDecision: () => ({
+        state: "declined", runId: RUN_ID, agentName: "Blog publisher", deciderName: "Ana", reason: null,
+        rows: [{ label: "Title", value: "Launch" }],
+      }),
+      messages: namedStartTranscript(),
+    });
+    const { container } = await mountSurface("widget", { messages: namedStartTranscript() });
+    const settled = () => Array.from(
+      container.querySelectorAll<HTMLElement>("[data-lifecycle-card]"),
+      (card) => card.dataset.lifecycleCard,
+    );
+    await waitFor(() => expect([...settled()].sort()).toEqual(["artifact_review_gate", "publish_decision"]), { timeout: 20_000 });
+    // red-first-expect: The conversation draws both settled cards in their order
+    await waitFor(() => expect(settled(), "The conversation draws both settled cards in their order").toEqual(order));
+  }, 60_000);
+
   it("walks the four moments in one slot, decides there, and restores the card after a reload", async () => {
     const persisted = JSON.stringify(namedStartTranscript());
     let seed = seedBody();

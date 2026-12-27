@@ -24,6 +24,7 @@ const readRunReviewSlot = vi.fn(
     reviewTaskId: string | null;
     awaiting: boolean;
     parkedOnProducedReview: boolean;
+    beforePublishDecision?: boolean;
   }> => {
     void runId;
     return { reviewTaskId: null, awaiting: false, parkedOnProducedReview: false };
@@ -252,6 +253,19 @@ describe("GET /api/agents/runs/[runId]", () => {
     expect(readRunReviewSlot).toHaveBeenCalledWith("run-1");
   });
 
+  it.each([true, false])("says whether the review was opened before the publish decision: %s", async (beforePublishDecision) => {
+    requireAuthSession.mockResolvedValue(sessionFor("user-self", "org-1"));
+    readAgentRunById.mockResolvedValue({ id: "run-1", templateId: "tpl-1", status: "completed" });
+    readAgentRunMessages.mockResolvedValue([]);
+    readRunReviewSlot.mockResolvedValueOnce({
+      reviewTaskId: "review-task-1", awaiting: false, parkedOnProducedReview: false, beforePublishDecision,
+    });
+
+    const { reviewGate } = await (await GET(new Request("https://app.test/x"), ctx("run-1"))).json();
+    // red-first-expect: the order of the two cards
+    expect(reviewGate.beforePublishDecision, "the order of the two cards").toBe(beforePublishDecision);
+  });
+
   // cinatra#3044 — THE MOMENT'S CARD TRAVELS ON THE SAME SEED, for the same
   // reason the review slot does and one step further: the conversation that
   // STARTED the run streamed its turn, so that turn can never carry a part the
@@ -331,8 +345,9 @@ describe("GET /api/agents/runs/[runId]", () => {
 
     const res = await GET(new Request("https://app.test/x"), ctx("run-1"));
     expect(res.status).toBe(200);
+    // No review is named then, so no order is stated either.
     await expect(res.json()).resolves.toMatchObject({
-      reviewGate: { ref: null, awaiting: false },
+      reviewGate: { ref: null, awaiting: false, beforePublishDecision: false },
     });
   });
 
