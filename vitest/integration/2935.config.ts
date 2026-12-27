@@ -13,7 +13,7 @@ import * as path from "node:path";
 // code said about both.
 //
 // The root config deliberately EXCLUDES `**/*.integration.test.ts`; this one
-// includes exactly one file. Point it at a scratch Postgres:
+// includes exactly two files. Point it at a scratch Postgres:
 //   SUPABASE_DB_URL='<your scratch-database DSN>' pnpm test:named-agent-start
 // The suite self-skips without one, so any OTHER config that picks it up keeps
 // the ordinary skip. Mirrors the #2928 and #2932 tiers' shape and reasoning.
@@ -43,6 +43,8 @@ export default defineConfig({
     fileParallelism: false,
     include: [
       "src/lib/lifecycle/__tests__/named-agent-start.integration.test.ts",
+      // cinatra#7661: whom a run belongs to, stored at its creation; the same schema, one file after the other.
+      "src/lib/__tests__/run-owner.integration.test.ts",
     ],
     exclude: ["**/node_modules/**"],
     env: {

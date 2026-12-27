@@ -57,7 +57,7 @@ describe("layer 1: creation perimeter", () => {
   it("guards createAgentRun before any derivation or insert", () => {
     const body = store.slice(store.indexOf("export async function createAgentRun("));
     const guardAt = body.indexOf("assertAgentRunScopeAuthorized");
-    const deriveAt = body.indexOf("deriveRunOboCeilingJson");
+    const deriveAt = body.indexOf("deriveRunScope");
     const insertAt = body.indexOf("guardedRunWrite");
     expect(guardAt).toBeGreaterThan(-1);
     expect(guardAt).toBeLessThan(deriveAt);

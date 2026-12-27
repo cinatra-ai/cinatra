@@ -219,3 +219,27 @@ export function agentRunModelSchemaQueries(schemaName: string): { text: string }
 )` },
   ];
 }
+
+export function agentRunTokenSchemaQueries(schemaName: string): { text: string }[] {
+  return [
+    // Run tokens (cinatra#1193). run_token_hash is the hash of the CURRENT leg's credential (mirrors schema.ts + core__0020).
+    // agent_run_tokens is the SET still honored for a run: a run is a SEQUENCE of A2A tasks (dispatch, then one resumed
+    // task per HITL gate) and only the hash is stored, so each resume mints a FRESH token, and overwriting one column
+    // would refuse a still-executing earlier leg. token_hash is the PRIMARY KEY, so the verifier stays ONE index probe.
+    // Rows are never pruned (nothing here can tell a live leg from a dead one): packages/agents/src/run-token-store.ts.
+    { text: `ALTER TABLE "${schemaName.replaceAll('"', '""')}"."agent_runs" ADD COLUMN IF NOT EXISTS run_token_hash text` },
+    { text: `CREATE UNIQUE INDEX IF NOT EXISTS agent_runs_run_token_hash_uniq ON "${schemaName.replaceAll('"', '""')}"."agent_runs" (run_token_hash) WHERE run_token_hash IS NOT NULL` },
+    { text: `CREATE TABLE IF NOT EXISTS "${schemaName.replaceAll('"', '""')}"."agent_run_tokens" (token_hash text PRIMARY KEY, run_id text NOT NULL, created_at timestamptz NOT NULL DEFAULT now())` },
+    { text: `CREATE INDEX IF NOT EXISTS agent_run_tokens_run_id_idx ON "${schemaName.replaceAll('"', '""')}"."agent_run_tokens" (run_id, created_at DESC)` },
+  ];
+}
+
+export function agentRunOwnerSchemaQueries(schemaName: string): { text: string }[] {
+  const s = schemaName.replaceAll('"', '""');
+  return [
+    { text: `ALTER TABLE "${s}"."agent_runs" ADD COLUMN IF NOT EXISTS owner_level text` },
+    { text: `ALTER TABLE "${s}"."agent_runs" ADD COLUMN IF NOT EXISTS owner_id text` },
+    { text: `ALTER TABLE "${s}"."agent_runs" ADD COLUMN IF NOT EXISTS limit_level text` },
+    { text: `ALTER TABLE "${s}"."agent_runs" ADD COLUMN IF NOT EXISTS limit_id text` },
+  ];
+}

@@ -8,7 +8,7 @@
 //   - parseAuthPolicySafe: defensive AgentAuthPolicy JSON parser (shared by the
 //     run + template deserializers).
 //   - deserializeRun: agent_runs row -> AgentRunRecord mapper.
-//   - deriveRunOboCeilingJson: persist-at-dispatch OBO scope-ceiling derivation.
+//   - deriveRunScope: run owner, optional limit and OBO scope ceiling.
 // The only edge back to store.ts is the TYPE-ONLY `AgentRunRecord` import
 // (fully erased at runtime — no runtime import cycle; store.ts imports the three
 // values one-directionally).
@@ -17,6 +17,7 @@ import { and, eq } from "drizzle-orm";
 import type { McpRequestContext } from "@cinatra-ai/mcp-server";
 import {
   deriveOboCeilingChain,
+  deriveRunOwner,
   parseOboCeilingChain,
   composeOboCeilingChain,
   OboCeilingCompositionError,
@@ -296,7 +297,7 @@ export function parseConnectorInstanceBinding(
 // origins — interactive, A2A, widget, workflow-child, recurring-trigger clone —
 // record the exact chain the mint path re-derives and compares against.
 //
-// Returns null ONLY for a corrupt partial anchor (a known non-org owner tier
+// The ceiling is null ONLY for a corrupt partial anchor (a known non-org owner tier
 // with a missing id); the run then fails closed at mint. A null / null (pre-
 // backfill) anchor derives the organization floor — NOT the fail-closed case.
 //
@@ -320,31 +321,44 @@ export function parseConnectorInstanceBinding(
 // and derive the un-composed child anchor — the copy-trap-safe behavior (the
 // clone re-derives, never carries a stale chain).
 // ---------------------------------------------------------------------------
-export async function deriveRunOboCeilingJson(input: {
+type RunScopeInput = {
   templateId: string;
   orgId: string;
   projectId: string | null | undefined;
   parentOboCeiling?: OboCeilingChain | null;
   /** Verified owner-axis containment facts (#1884 C1 wiring; default none). */
   ownerContainments?: OboOwnerContainment[];
-}): Promise<string | null> {
+};
+
+export async function deriveRunOboCeilingJson(input: RunScopeInput): Promise<string | null> {
+  return (await deriveRunScope(input)).oboCeiling;
+}
+
+export async function deriveRunScope(input: RunScopeInput & { startPlace?: unknown }) {
   const [tmpl] = await db
     .select({
       ownerLevel: agentTemplates.ownerLevel,
       ownerId: agentTemplates.ownerId,
+      agentAuthPolicy: agentTemplates.agentAuthPolicy,
     })
     .from(agentTemplates)
     .where(eq(agentTemplates.id, input.templateId))
     .limit(1);
-  const childChain = deriveOboCeilingChain({
+  const installed = {
     ownerLevel: tmpl?.ownerLevel ?? null,
     ownerId: tmpl?.ownerId ?? null,
     orgId: input.orgId,
-    projectId: input.projectId ?? null,
+  };
+  const visibility = parseAuthPolicySafe(tmpl?.agentAuthPolicy ?? null)?.runDataVisibility;
+  const owner = deriveRunOwner({
+    ...installed,
+    startPlace: input.startPlace,
+    adminsOnly: visibility?.length === 1 && visibility[0] === "admin",
   });
+  const childChain = deriveOboCeilingChain({ ...installed, projectId: input.projectId ?? null });
   // Corrupt partial anchor → persist SQL NULL, fail closed at mint (W1 contract).
   // Unchanged even under a child dispatch: nothing to compose onto.
-  if (!childChain) return null;
+  if (!childChain) return { ...owner, oboCeiling: null };
   // Genuine child dispatch → fold the parent chain in on top of the freshly
   // derived child anchor (never copy the parent as the child's own anchor).
   if (input.parentOboCeiling && input.parentOboCeiling.length > 0) {
@@ -366,9 +380,9 @@ export async function deriveRunOboCeilingJson(input: {
       ownerContainments,
     );
     if (!composed.ok) throw new OboCeilingCompositionError(composed);
-    return JSON.stringify(composed.chain);
+    return { ...owner, oboCeiling: JSON.stringify(composed.chain) };
   }
-  return JSON.stringify(childChain);
+  return { ...owner, oboCeiling: JSON.stringify(childChain) };
 }
 
 const OWNER_AXIS_TIERS: ReadonlySet<OboCeiling["tier"]> = new Set([

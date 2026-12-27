@@ -141,7 +141,7 @@ import {
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
 import {
   deserializeRun,
-  deriveRunOboCeilingJson,
+  deriveRunScope,
 } from "./agent-run-serde";
 // cinatra#2485 C — the shared run-scope guard rides the run-serde slice; it is
 // re-exported here so `./store` importers (incl. the host enqueue chokepoint)
@@ -1520,7 +1520,8 @@ export async function createAgentRun(
     actor: input.scopeActor ?? null,
   });
   await assertStarterRun(input);
-  const oboCeilingJson = await deriveRunOboCeilingJson({
+  const runScope = await deriveRunScope({
+    startPlace: input.launchScopeAnchor,
     templateId: input.templateId,
     orgId: input.orgId,
     projectId: input.projectId,
@@ -1570,7 +1571,7 @@ export async function createAgentRun(
     assignmentScopeSnapshot: buildRunCreationAssignmentScopeSnapshot(input), launchProducer: input.launchProducer ?? null, launchScopeAnchor: input.launchScopeAnchor ?? null, // cinatra#3450 — launchProducer is stamped here ONCE from the key the launch fence received, so the run's record names what started it; never inferred from another column, never backfilled and never updated afterwards (the run-update helpers use explicit column whitelists and this one is on none of them). cinatra#2809 — the IMMUTABLE vantage this run was LAUNCHED from, stamped from the launch route, minted by the launching route and stamped here once, never updated afterwards. Rides this line for the same reason the type fields above do: this module is at its file-size ceiling.
     // persist-at-dispatch OBO scope-ceiling chain (JSON-as-text; null = corrupt
     // anchor → fails closed at mint).
-    oboCeiling: oboCeilingJson,
+    ...runScope,
     dependentInstallId: input.dependentInstallId ?? null, // server-only trusted id (cinatra#1392 Gap 2)
     humanPresent: input.humanPresent ?? null, // cinatra#2067 presence discriminator
   } as const;
@@ -3126,7 +3127,8 @@ export async function createAgentRunPendingInput(
   // pending-input run (incl. the recurring-trigger clone) carries the chain the
   // mint path re-derives. A copied projectId (recurring clone) flows in here.
   await assertStarterRun({ ...input, id });
-  const oboCeilingJson = await deriveRunOboCeilingJson({
+  const runScope = await deriveRunScope({
+    startPlace: input.launchScopeAnchor,
     templateId: input.templateId,
     orgId: input.orgId,
     projectId: input.projectId,
@@ -3154,7 +3156,7 @@ export async function createAgentRunPendingInput(
         // create time so the eventual queued→running transition's worker sees
         // the same project frame.
         projectId: input.projectId ?? null,
-        oboCeiling: oboCeilingJson,
+        ...runScope,
         // Same derivation as createAgentRun — a pending-input run is a run,
         // and it must not reach dispatch with an undecided scope.
         assignmentScopeSnapshot: buildRunCreationAssignmentScopeSnapshot(input), launchProducer: input.launchProducer ?? null, launchScopeAnchor: input.launchScopeAnchor ?? null, // cinatra#3450 — the same stamp as createAgentRun: a pending-input run is a run, and it must reach dispatch already knowing what started it. cinatra#2809 — the same stamp as createAgentRun: a pending-input run is a run, and it must reach dispatch already knowing where it lives.

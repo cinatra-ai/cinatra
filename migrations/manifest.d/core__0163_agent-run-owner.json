@@ -1,0 +1,7 @@
+{
+  "seq": "0163",
+  "file": "core/core__0163_agent-run-owner.mjs",
+  "summary": "Add the nullable owner and optional limit recorded at run creation (cinatra#7661). Existing rows remain unchanged.",
+  "destructive": false,
+  "tables": ["agent_runs"]
+}

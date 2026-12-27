@@ -228,6 +228,62 @@ export function deriveScopeOwnership(input: {
 }
 
 /**
+ * Installed → start places that change the owner (otherwise keep installed).
+ * Organization → team, project or user. Team → project (team limit) or user.
+ * Project → user. User always stays installed. Admins only replaces any limit.
+ */
+export function deriveRunOwner(input: {
+  ownerLevel: string | null;
+  ownerId: string | null;
+  orgId: string;
+  /** The stored `launch_scope_anchor` of the run. */
+  startPlace: unknown;
+  adminsOnly: boolean;
+}): {
+  ownerLevel: "organization" | "team" | "project" | "user" | null;
+  ownerId: string | null;
+  limitLevel: "team" | "workspace_admins" | null;
+  limitId: string | null;
+} {
+  const none = { ownerLevel: null, ownerId: null, limitLevel: null, limitId: null };
+  let raw = input.startPlace;
+  if (typeof raw === "string") {
+    try {
+      raw = JSON.parse(raw);
+    } catch {
+      return none;
+    }
+  }
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return none;
+  const { v, kind, id } = raw as Record<string, unknown>;
+  if (v !== 1) return none;
+  const startId = typeof id === "string" ? id.trim() : "";
+  if (kind === "workspace") {
+    if (Object.prototype.hasOwnProperty.call(raw, "id")) return none;
+  } else {
+    if (kind !== "organization" && kind !== "team" && kind !== "project" && kind !== "user") return none;
+    if (!startId || startId === "__workspace__") return none;
+  }
+
+  const level = input.ownerLevel ?? "organization";
+  if (level !== "organization" && level !== "team" && level !== "project" && level !== "user") return none;
+  const installedId = input.ownerId || (level === "organization" ? input.orgId : null);
+  if (!installedId?.trim()) return none;
+
+  const teamLimit = level === "team" && kind === "project";
+  const startLevel =
+    kind === "user" && level !== "user" ? "user" :
+    kind === "project" && (level === "organization" || teamLimit) ? "project" :
+    kind === "team" && level === "organization" ? "team" : null;
+  return {
+    ownerLevel: startLevel ?? level,
+    ownerId: startLevel ? startId : installedId,
+    limitLevel: input.adminsOnly ? "workspace_admins" : teamLimit ? "team" : null,
+    limitId: teamLimit && !input.adminsOnly ? installedId : null,
+  };
+}
+
+/**
  * Reduce a run's carried (composed, verified) OBO ceiling chain back to the
  * scope-derived row ownership tuple, for the objects_save write seam where the
  * anchor is not re-resolved but READ off the actor's `oboCeiling` (present ONLY
