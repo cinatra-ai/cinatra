@@ -102,7 +102,7 @@ async function received(): Promise<{ dir: string; manifest: { license?: unknown 
 
 describe("cinatra#6986: the license of a package built from a stored template", () => {
   it("carries the declared entry and the license files byte for byte", async () => {
-    const text = Buffer.from([0xef, 0xbb, 0xbf, 0x4c, 0x69, 0x7a, 0xe9, 0x0d, 0x0a, 0x00, 0xff]);
+    const text = Buffer.from([0xef, 0xbb, 0xbf, 0x4c, 0x69, 0x7a, 0xe9, 0x0d, 0x0a, 0xff]);
     await writeSource({ license: "SEE LICENSE IN TERMS.txt" }, { "TERMS.txt": text, "LICENSE.md": "Lantern terms\n", "notes.txt": "not a license" });
 
     const result = await publish();
@@ -127,6 +127,20 @@ describe("cinatra#6986: the license of a package built from a stored template", 
     await writeSource({ license: "SEE LICENSE IN README.md" }, { "README.md": "The lantern terms." });
     await publish();
     expect(await readFile(path.join((await received()).dir, "README.md"), "utf8")).toBe("The lantern terms.");
+  });
+
+  it("does not count the generated README.md as license text", async () => {
+    const license = "SEE LICENSE IN README.md";
+    await writeSource({ license });
+    const outcome = await publish().catch((error: unknown) => error);
+    expect(outcome).toMatchObject({ reason: "no-text", message: expect.stringContaining("README.md") });
+    expect(sent).toEqual([]);
+  });
+
+  it("does not count the generated README.md when the call names it without a source", async () => {
+    const outcome = await publish({ license: "SEE LICENSE IN README.md" }).catch((error: unknown) => error);
+    expect(outcome).toMatchObject({ reason: "no-text", message: expect.stringContaining("README.md") });
+    expect(sent).toEqual([]);
   });
 
   it("sends nothing without a license", async () => {
@@ -178,12 +192,40 @@ describe("cinatra#6986: the license of a package built from a stored template", 
     expect(await publish({ acceptCopyleft: true })).toMatchObject({ published: true, license: "GPL-3.0-only" });
   });
 
+  it.each([
+    {
+      kind: "binary extension", name: "TERMS.pdf", bytes: "The terms.",
+      message: "The license file TERMS.pdf is not a text file. Replace it with a plain text file, then publish again.",
+    },
+    {
+      kind: "oversized", name: "LICENSE", bytes: `The terms.\nAKIA${"QZ7LANTERN2COURI"}\n`.padEnd(1_048_577),
+      message: "The license file LICENSE is too large to be checked for credentials. Make it 1 MiB or smaller, then publish again.",
+    },
+    {
+      kind: "UTF-16", name: "LICENSE", bytes: Buffer.from("The terms.", "utf16le"),
+      message: "The license file LICENSE is not a text file. Replace it with a plain text file, then publish again.",
+    },
+  ])("sends no license file the credential scan cannot check ($kind)", async ({ name, bytes, message }) => {
+    await writeSource({ license: `SEE LICENSE IN ${name}` }, { [name]: bytes });
+    const outcome = await publish().catch((error: unknown) => error);
+    expect(outcome).toMatchObject({ reason: "unreadable", message });
+    expect(sent).toEqual([]);
+  });
+
   it("sends no license file that holds a credential", async () => {
     await writeSource({ license: "SEE LICENSE IN TERMS.txt" }, { "TERMS.txt": `The terms.\nAKIA${"QZ7LANTERN2COURI"}\n` });
     await expect(publish()).rejects.toMatchObject({
       reason: "credential",
       message: "A license file seems to hold a credential (TERMS.txt:2). Remove it, then publish again.",
     });
+    expect(sent).toEqual([]);
+  });
+
+  it("returns an existing version even when the source package.json cannot be parsed", async () => {
+    held = ["1.2.0"];
+    await writeSource({}, { "package.json": "{" });
+    const outcome = await publish().catch((error: unknown) => error);
+    expect(outcome).toMatchObject({ published: false, alreadyPublished: true });
     expect(sent).toEqual([]);
   });
 

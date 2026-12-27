@@ -382,18 +382,26 @@ async function readTemplateLicense(
 }
 
 /**
- * cinatra#6986 — the license check over the exact folder that is packed. A
+ * cinatra#6986 — check the manifest and source files before adding generated text. A
  * package without a license, or without the file its entry names, is refused; so
  * is a license file that holds a credential. Answers the license.
  */
-async function checkPackedLicense(packageDir: string, licenseFiles: string[], acceptCopyleft: boolean): Promise<string> {
+async function checkPackedLicense(packageDir: string, licenseFiles: TemplateLicense["files"], acceptCopyleft: boolean): Promise<string> {
+  const { BINARY_EXTS, MAX_SCAN_BYTES, scanPackageSiblingFilesForLiteralSecrets } = await import("../scan-package-siblings");
+  for (const [name, bytes] of licenseFiles) {
+    if (BINARY_EXTS.has(path.extname(name).toLowerCase()) || bytes.includes(0)) {
+      throw new LicenseDetectionRejectedError("unreadable", `The license file ${name} is not a text file. Replace it with a plain text file, then publish again.`);
+    }
+    if (bytes.byteLength > MAX_SCAN_BYTES) {
+      throw new LicenseDetectionRejectedError("unreadable", `The license file ${name} is too large to be checked for credentials. Make it 1 MiB or smaller, then publish again.`);
+    }
+  }
   const license = await detectSpdxLicense(packageDir);
   if (license.tier === "reject") throw new LicenseDetectionRejectedError(license.reason, license.message);
   if (license.tier === "copyleft" && !acceptCopyleft) throw new LicenseAcknowledgementRequiredError(license.spdxId);
   if (licenseFiles.length > 0) {
-    const { scanPackageSiblingFilesForLiteralSecrets } = await import("../scan-package-siblings");
     const blockers = (await scanPackageSiblingFilesForLiteralSecrets(packageDir)).filter(
-      (f) => f.severity === "blocker" && licenseFiles.some((name) => f.location === name || f.location?.startsWith(`${name}:`)),
+      (f) => f.severity === "blocker" && licenseFiles.some(([name]) => f.location === name || f.location?.startsWith(`${name}:`)),
     );
     if (blockers.length > 0) {
       const where = blockers.map((b) => b.location).join(", ");
@@ -521,38 +529,44 @@ export async function publishAgentPackage(
   } = {},
 ): Promise<PublishAgentPackageResult> {
   const resolvedConfig = ensureConfig(config, "publishAgentPackage");
-  const declared = await readTemplateLicense(input.template.packageName, options.license).catch((error: unknown) => {
-    throw error instanceof LicenseFileUnreadableError ? new LicenseDetectionRejectedError("unreadable", error.message) : error;
-  });
-  const packageFiles = buildAgentPackageFiles({ ...input, license: declared.entry }, resolvedConfig);
+  const { packageName, packageVersion } = buildAgentPackageFiles(input, resolvedConfig);
 
-  if (await isVersionPublished(resolvedConfig, packageFiles.packageName, packageFiles.packageVersion)) {
+  if (await isVersionPublished(resolvedConfig, packageName, packageVersion)) {
     return {
-      packageName: packageFiles.packageName,
-      packageVersion: packageFiles.packageVersion,
+      packageName,
+      packageVersion,
       registryUrl: resolvedConfig.registryUrl,
       published: false,
       alreadyPublished: true,
     };
   }
 
+  const declared = await readTemplateLicense(input.template.packageName, options.license).catch((error: unknown) => {
+    throw error instanceof LicenseFileUnreadableError ? new LicenseDetectionRejectedError("unreadable", error.message) : error;
+  });
+  const packageFiles = buildAgentPackageFiles({ ...input, license: declared.entry }, resolvedConfig);
   const tempDir = await mkdtemp(path.join(tmpdir(), "cinatra-agent-publish-"));
 
   try {
+    await writeFile(path.join(tempDir, "package.json"), packageFiles.files["package.json"], "utf8");
+    for (const [name, bytes] of declared.files) await writeFile(path.join(tempDir, name), bytes);
+    const license = await checkPackedLicense(tempDir, declared.files, options.acceptCopyleft === true);
+
     await Promise.all(
       Object.entries(packageFiles.files).map(async ([fileName, contents]) => {
+        if (fileName === "package.json") return;
         const dest = path.join(tempDir, fileName);
         // File keys may be nested (e.g. "cinatra/oas.json"); ensure the parent
         // directory exists before writing. Top-level keys mkdir tempDir (a
         // no-op). readdir(tempDir) below returns "cinatra" as a top-level entry
         // and tar recurses into it, so the nested file is included.
         await mkdir(path.dirname(dest), { recursive: true });
-        await writeFile(dest, contents, "utf8");
+        // Keep a source README even on a case-insensitive filesystem.
+        await writeFile(dest, contents, { flag: "wx" }).catch((error: NodeJS.ErrnoException) => {
+          if (error.code !== "EEXIST") throw error;
+        });
       }),
     );
-    // After the built files: a README.md that the entry names as the license text replaces the built one.
-    for (const [name, bytes] of declared.files) await writeFile(path.join(tempDir, name), bytes);
-    const license = await checkPackedLicense(tempDir, declared.files.map(([name]) => name), options.acceptCopyleft === true);
 
     // pacote.tarball() on a local dir requires Arborist in v21+ — use `tar` directly.
     // npm tarballs require all paths prefixed with "package/".
