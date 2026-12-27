@@ -4365,6 +4365,7 @@ export function unboundedHostServiceMemberFindings({ repoRoot }) {
       const f = finding(objectRule, rel(sf.fileName), sf.getLineAndCharacterOfPosition(node.getStart()).line + 1,
         returned ? `${rel(member.getSourceFile().fileName)}::${detail} => ${owner?.name.text ?? "module"}: ${tokens(returned)}` : detail,
         "a service member pairs a free name with an untyped value in an object parameter or returned service (cinatra#7627)");
+      // One key, one record: the same method in two alternatives of one returned union is one.
       out.set(keyOf(f), f);
     }
     function calls(type, member) {
@@ -4382,8 +4383,9 @@ export function unboundedHostServiceMemberFindings({ repoRoot }) {
         if ((service.target ?? service).isClass()) continue;
         calls(service);
         for (const prop of properties(service)) {
-          // A member is read only when one declaration makes it: the property is that declaration's
-          // own symbol, not one a mapped or generic type computes.
+          // A member is read only when one declaration makes it and the property is that declaration's
+          // own symbol. A generic type given type arguments, written or default, gives each named member
+          // a new symbol, so none of them is read, also one that uses no type argument.
           const [declared, second] = prop.declarations ?? [];
           if (!declared?.name || second || checker.getSymbolAtLocation(declared.name) !== prop) continue;
           for (const type of alternatives(typeOf(prop))) calls(type, declared);

@@ -808,25 +808,30 @@ For the host and wired signatures selected above, this rule asks the TypeScript
 checker for the direct properties of each ordinary parameter. One union
 alternative must contain both a plain `string` and an untyped value (`any`,
 `unknown`, or an unconstrained type parameter declared by the signature).
-The checker's program holds the SDK's source files and every declaration file (`.d.ts`,
-`.d.mts`, `.d.cts`) that `tsconfig.json` lists. A member or a type that another file outside
-the SDK adds with `declare module` or `declare global` is not seen.
+The checker's program holds the SDK's source files, every declaration file (`.d.ts`,
+`.d.mts`, `.d.cts`) that `tsconfig.json` lists, and what these files import. A member or a
+type that a file outside this program adds with `declare module` or `declare global` is not
+seen.
 The checker follows constraints for object parameters, ignores `null` and
-`undefined`, and compares type parameters by identity. An unresolved type
-fails the check.
+`undefined`, and compares type parameters by identity. A type that the rule reads and
+the checker cannot resolve fails the check.
 
 | Scope | Read | Not read |
 |---|---|---|
 | Object parameter | Literal, optional union with `null`, intersection, wired service parameter | Nested properties, pair split across union alternatives, library properties such as those of `Map`, arrays and tuples |
 | Named type | Local or merged interface, alias in another SDK file, named re-export, `export *`, local export list | A default of `number` even when the method declares a parameter of the same name |
 | Generic interface | The method's own type parameter passed as a type argument | An unrelated type parameter with the same spelling |
-| Returned service | Literal, imported interface, one layer of `Promise`, function type, member with an object parameter | A class or a service returned by a returned member |
+| Returned service | Literal, imported interface, one layer of `Promise`, function type, member with an object parameter | A class; a service returned by a returned member; a named member of a generic interface or type alias given type arguments, written or default; a member that a mapped type computes; a member with more than one declaration |
 
 For each returned alternative, and each part of a returned intersection on its
 own, the rule checks every call signature of the value and its direct
-repository properties. A property is read only when one declaration makes it. The pair can also occupy two
-different ordinary parameters. The returning signature's own unconstrained
-type parameters count here too.
+repository properties. A property is read only when one declaration makes it and the
+property is that declaration's own symbol. The checker gives each named member of a generic
+type given type arguments, written or default, a new symbol, so none of them is read, also a
+method that uses no type argument. The pair can also occupy two different ordinary parameters of
+a returned member. The returning signature's own unconstrained type parameters count here
+too. Two places with the same key, such as the same method in two alternatives of one
+returned union, are one record: a second one beside a recorded one passes.
 
 The primary key uses the written member as above. A returned key uses
 `<file of the returning member>::<name>: <returning member> => <declaring type>: <returned declaration>`

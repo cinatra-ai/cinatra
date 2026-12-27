@@ -2560,7 +2560,12 @@ describe("host service members with a free name", () => {
     ["member computed by a mapped type", `type Ink = ${fn}; ${host('open(): Record<"read" | "write", Ink>')}`],
     ["member a mapped type makes over local keys", `interface Ops { run: number } type Ink = { [K in keyof Ops]: ${fn} }; ${host(open)}`],
     ["member typed by a generic argument", `type Fn = ${fn}; interface Ink<T> { run: T } ${host("open(): Ink<Fn>")}`],
-    ["member of a generic interface given type arguments", `interface Ink<T> { ${method}; other: T } ${host("open(): Ink<number>")}`],
+    ["member of a returned generic interface given type arguments, also one that uses none of them",
+      `interface Ink<T> { ${method}; other: T } ${host("open(): Ink<number>")}`],
+    ["member of a returned generic interface that takes its default argument",
+      `interface Ink<T = number> { ${method}; other: T } ${host(open)}`],
+    ["member of a returned generic type alias given type arguments",
+      `type Ink<T> = { ${method}; other: T }; ${host("open(): Ink<number>")}`],
     ["overloaded returned member", `interface Ink { ${method}; run(id: number): void } ${host(open)}`],
     ["second return", host(`open(): { next(): { ${method} } }`)],
     ["returned class", `class Ink { ${method} {} } ${host(open)}`],
@@ -2606,6 +2611,18 @@ describe("host service members with a free name", () => {
     expect(scan(other, text)).toEqual([
       `${objectRule}::${src}/${other}::${src}/${other}::HostQuillService: open ( ) : Ink & Nib => Nib: ${run}`,
     ]);
+  });
+
+  it("records the same method of two returned union alternatives once", () => {
+    const text = `type Ink = { kind: "a"; ${method} } | { kind: "b"; ${method} }; ${host(open)}`;
+    expect(scan(other, text)).toEqual([
+      `${objectRule}::${src}/${other}::${src}/${other}::HostQuillService: ${open} => Ink: ${run}`,
+    ]);
+  });
+
+  it("fails closed on a type of an object parameter that it cannot resolve", () => {
+    expect(() => read({ [contract]: body(""), [other]: host("run(arg: { name: string, input: Missing }): void") }))
+      .toThrow("could not resolve a type of HostQuillService");
   });
 
   it("keys two returned types of one file apart", () => {
