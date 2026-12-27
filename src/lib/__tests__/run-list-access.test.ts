@@ -40,8 +40,8 @@ const { tables, signedIn, eventsOf, between } = vi.hoisted(() => ({
   eventsOf: vi.fn<(runId: string) => AsyncGenerator<object>>(async function* () {}),
   tables: { agent_runs: [], agent_templates: [], run_co_owners: [], agent_run_triggers: [] } as Record<string, Record<string, unknown>[]>,
   signedIn: { id: "" },
-  /** What somebody changes after the access of the runs was read and before a page of them is. */
-  between: { change: () => {} },
+  /** What somebody changes after the access of the runs was read and before a page of them is, and after that page. */
+  between: { change: () => {}, afterPage: () => {} },
 }));
 
 vi.mock("server-only", () => ({}));
@@ -132,12 +132,22 @@ vi.mock("../../../packages/agents/src/db", async () => {
         leftJoin: () => ({
           where: (w: unknown) => answer(() => matching(t, w).map(withAgent)),
           // One statement: the whole run, its agent's access and the asking person's co-ownership.
-          leftJoin: (_: unknown, on: unknown) => ({
-            where: (w: unknown) => answer(() => matching(t, w).map(withAgent).map(({ agentAuthPolicy, ...run }: Row) => ({
-              run, agentAuthPolicy,
-              coOwner: tables.run_co_owners!.find((c) => c.runId === run.id && paramsOf(on).includes(c.userId))?.userId ?? null,
-            }))),
-          }),
+          leftJoin: (_: unknown, on: unknown) => {
+            const page = (extra: (run: Row) => Row) => ({
+              where: (w: unknown) => answer(() => {
+                const rows = matching(t, w).map(withAgent).map(({ agentAuthPolicy, ...run }: Row) => ({
+                  run, agentAuthPolicy,
+                  coOwner: tables.run_co_owners!.find((c) => c.runId === run.id && paramsOf(on).includes(c.userId))?.userId ?? null,
+                  ...extra(run),
+                }));
+                between.afterPage();
+                return rows;
+              }),
+            });
+            const scheduleOf = (run: Row) => tables.agent_run_triggers!.find((s) => s.runId === run.id);
+            // The run's schedule belongs to the same statement when the list asks for it.
+            return { ...page(() => ({})), leftJoin: () => page((run) => ({ schedule: scheduleOf(run) ? { ...scheduleOf(run) } : null })) };
+          },
         }),
       }) }),
       update: (t: unknown) => ({ set: (patch: Row) => ({ where: (w: unknown) => answer(() => matching(t, w).map((r) => Object.assign(r, patch))) }) }),
@@ -228,6 +238,7 @@ beforeEach(() => {
     sourceType: "agent_builder", a2aTaskId: "task-1", createdAt: new Date(0), authPolicy: null, projectId: null,
   }];
   between.change = () => {};
+  between.afterPage = () => {};
   tables.run_co_owners = [{ runId: "run-1", userId: "co-owner", grantedBy: "owner", grantedAt: new Date(0) }];
   tables.agent_run_triggers = [schedule("run-1")];
 });
@@ -466,6 +477,26 @@ describe("the list of schedules shows a schedule to the people who may read its 
     tables.agent_runs![0]!.status = "completed";
     tables.agent_run_triggers = [schedule("run-1")];
     expect(await tool("owner", "agent_run_trigger_list", {})).toMatchObject({ items: [{ state: "active", nextRunAt: expect.any(String) }] });
+  });
+
+  it("a schedule changed after its run was closed is not shown to a person who could read the run before", async () => {
+    await save(["workspace"]);
+    between.afterPage = () => {
+      tables.agent_runs![0]!.authPolicy = JSON.stringify(policy(["owner"]));
+      tables.agent_run_triggers = [schedule("run-1", { cronExpression: "30 6 * * 2" })];
+    };
+    // The page is one reading: what the schedule was while the person could read the run.
+    expect(await tool("teammate", "agent_run_trigger_list", {})).toMatchObject({ items: [{ cronExpression: "0 9 * * *" }], total: 1 });
+    expect(await tool("teammate", "agent_run_trigger_list", {})).toMatchObject({ items: [], total: 0 });
+  });
+
+  it("an entry gives only the time that counts: a one-time start has no repetition, a repetition no start", async () => {
+    const both = { scheduledAt: new Date(Date.now() + HOUR), cronExpression: "0 9 * * *" };
+    tables.agent_runs![0]!.status = "armed";
+    tables.agent_run_triggers = [schedule("run-1", { ...both, triggerType: "scheduled" })];
+    expect(await tool("owner", "agent_run_trigger_list", {})).toMatchObject({ items: [{ scheduledAt: both.scheduledAt.toISOString(), cronExpression: null }] });
+    tables.agent_run_triggers = [schedule("run-1", { ...both, triggerType: "recurring" })];
+    expect(await tool("owner", "agent_run_trigger_list", {})).toMatchObject({ items: [{ scheduledAt: null, cronExpression: "0 9 * * *" }] });
   });
 
   it("the pages, followed to the end, give each schedule the person may see exactly once", async () => {

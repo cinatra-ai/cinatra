@@ -97,7 +97,7 @@ describe.skipIf(!hasDb)("the list of schedules on a real database", () => {
     }
   });
 
-  it("the pages and the total hold only schedules the person may see", async () => {
+  it("the pages, newest run first, and the total hold only schedules the person may see", async () => {
     const seen: string[] = [];
     let cursor: string | undefined;
     do {
@@ -106,7 +106,8 @@ describe.skipIf(!hasDb)("the list of schedules on a real database", () => {
       seen.push(...page.items.map((item) => item.runId));
       cursor = page.nextCursor;
     } while (cursor && seen.length < 10);
-    expect(seen.sort()).toEqual([runs.get("organization"), runs.get("workspace")].sort());
+    // The newest run first: the scopes are made in this order.
+    expect(seen).toEqual([runs.get("workspace"), runs.get("organization")]);
   });
 
   it("a cancelled schedule stays in the list as ended, a removed one leaves it", async () => {
