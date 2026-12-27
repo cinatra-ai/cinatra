@@ -549,17 +549,20 @@ async function runScriptedAgentStart(input: {
   onText: (chunk: string) => void;
   onToolCall: (call: { id: string; name: string }) => void;
   onToolResult: (result: { id: string; name: string; result: string }) => void;
+  /** Say which agent was asked for, once its answer is back. */
+  sayRequested?: boolean;
 }): Promise<void> {
   const id = randomUUID();
   input.onToolCall({ id, name: input.toolName });
-  const result = await input.callSelfMcpTool({
-    name: input.toolName,
-    args: {
-      packageName: input.packageName,
-      inputParams: scriptedTurnAgentInputParams(input.instructions),
-    },
-  });
+  const args = {
+    packageName: input.packageName,
+    inputParams: scriptedTurnAgentInputParams(input.instructions),
+  };
+  const result = await input.callSelfMcpTool({ name: input.toolName, args });
   input.onToolResult({ id, name: input.toolName, result });
+  // The stream carries neither the call's arguments nor its answer, so the
+  // browser tests of the site's edit request read the asked-for agent here.
+  if (input.sayRequested) input.onText(`Requested agent: \`${args.packageName}\`.\n\n`);
 
   const answer = parseAgentStartAnswer(result);
   if (!answer.runId) {
@@ -804,13 +807,15 @@ export async function runScriptedWidgetAssistantTurn(input: {
   // agents they may start and invokes `agent_run` under its own gates; this
   // module starts nothing itself and reports nothing it was not told.
   if (input.callSelfMcpTool) {
+    const namedPackage = scriptedTurnStartsAgent(input.instructions);
     const startPackage =
-      scriptedTurnStartsAgent(input.instructions) ??
+      namedPackage ??
       (EDIT_INTENT.test(input.instructions) ? input.siteAgentPackage?.trim() : null);
     if (startPackage) {
       try {
         await runScriptedAgentStart({
           packageName: startPackage,
+          sayRequested: !namedPackage,
           instructions: input.instructions,
           toolName: SCRIPTED_NAMED_AGENT_START_TOOL,
           callSelfMcpTool: input.callSelfMcpTool,

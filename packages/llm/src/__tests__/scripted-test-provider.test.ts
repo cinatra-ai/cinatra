@@ -154,6 +154,25 @@ describe("runScriptedWidgetAssistantTurn (unified /api/assistants/chat widget se
     expect(captured.toolResults).toEqual([{ ...captured.toolCalls[0], result }]);
     expect(captured.order.indexOf("text")).toBeLessThan(captured.order.indexOf("tool_call"));
     expect(captured.order.indexOf("tool_call")).toBeLessThan(captured.order.indexOf("tool_result"));
+    // The site's own agent is named in the reply; a person's own choice is not.
+    expect(captured.text.includes(`Requested agent: \`${packageName}\`.`)).toBe(
+      packageName === "@cinatra-ai/site-agent",
+    );
+  });
+
+  it("names no requested agent when the call never got an answer", async () => {
+    const { sink, captured } = makeSink();
+    await runScriptedWidgetAssistantTurn({
+      ...sink,
+      instructions: "Please rewrite the title.",
+      siteAgentPackage: "@cinatra-ai/site-agent",
+      callSelfMcpTool: vi.fn(async () => {
+        throw new Error("no transport");
+      }),
+    });
+    expect(captured.toolCalls).toHaveLength(1);
+    expect(captured.toolResults).toHaveLength(0);
+    expect(captured.text).not.toContain("Requested agent");
   });
 });
 

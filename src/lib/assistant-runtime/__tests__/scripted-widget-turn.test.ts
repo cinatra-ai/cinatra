@@ -244,6 +244,7 @@ describe("runAssistantTurn scripted-provider short-circuit (widget path)", () =>
       { event: "tool_call", data: { name: "agent_named_start" } },
       { event: "tool_result", data: { name: "agent_named_start", result: "{}" } },
     ]);
+    expect(text).toContain("Requested agent: `@cinatra-ai/site-agent`.");
   });
 
   it.each([

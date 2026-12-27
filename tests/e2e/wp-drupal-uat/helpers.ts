@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 
 import { expect, type FrameLocator, type Page } from "@playwright/test";
@@ -122,13 +122,12 @@ function isChatTurnUrl(url: string): boolean {
 }
 
 /**
- * Scan an AG-UI SSE body for a TOOL_CALL_START whose toolCallName equals
- * `expectedTool`. Frames are `id: <redisId>\n data: <json>\n\n`; the event
- * `type` lives IN the JSON (not on an `event:` line), matching the shipped
- * widget's own parser. Tolerates multi-line `data:` and the one-space form.
+ * The events of an AG-UI SSE body. Frames are `id: <redisId>\n data: <json>\n\n`;
+ * the event `type` lives IN the JSON (not on an `event:` line), matching the
+ * shipped widget's own parser. Tolerates multi-line `data:` and the one-space form.
  */
-function agUiStreamHasToolCall(body: string, expectedTool: string): boolean {
-  return body.split("\n\n").some((record) => {
+function agUiStreamEvents(body: string): Array<Record<string, unknown>> {
+  return body.split("\n\n").flatMap((record) => {
     const dataParts: string[] = [];
     for (const line of record.split("\n")) {
       if (line.indexOf("data:") === 0) {
@@ -137,20 +136,60 @@ function agUiStreamHasToolCall(body: string, expectedTool: string): boolean {
         dataParts.push(value);
       }
     }
-    if (dataParts.length === 0) return false;
+    if (dataParts.length === 0) return [];
     let ev: unknown;
     try {
       ev = JSON.parse(dataParts.join("\n"));
     } catch {
-      return false;
+      return [];
     }
-    return (
-      typeof ev === "object" &&
-      ev !== null &&
-      (ev as { type?: unknown }).type === "TOOL_CALL_START" &&
-      (ev as { toolCallName?: unknown }).toolCallName === expectedTool
-    );
+    return typeof ev === "object" && ev !== null ? [ev as Record<string, unknown>] : [];
   });
+}
+
+/**
+ * True iff a call of `expectedTool` started AND the same call got its answer.
+ * The server writes TOOL_CALL_END only for a result the dispatcher returned, so
+ * a call that never reached the tool server has no END.
+ */
+function agUiStreamHasAnsweredCall(body: string, expectedTool: string): boolean {
+  const events = agUiStreamEvents(body);
+  return events.some(
+    (start) =>
+      start.type === "TOOL_CALL_START" &&
+      start.toolCallName === expectedTool &&
+      events.some((end) => end.type === "TOOL_CALL_END" && end.toolCallId === start.toolCallId),
+  );
+}
+
+/** The reply text of an AG-UI SSE body. */
+function agUiStreamText(body: string): string {
+  return agUiStreamEvents(body)
+    .flatMap((ev) => (ev.type === "TEXT_MESSAGE_CONTENT" ? [String(ev.delta)] : []))
+    .join("");
+}
+
+/**
+ * The page-editing agent the installed connector declares for this site, read
+ * from the same declaration the product reads, so no extension is named here.
+ */
+function declaredSiteAgent(cms: "wordpress" | "drupal"): string {
+  const root = path.resolve(__dirname, "../../../extensions");
+  for (const scope of readdirSync(root)) {
+    for (const name of readdirSync(path.join(root, scope))) {
+      const file = path.join(root, scope, name, "package.json");
+      if (!existsSync(file)) continue;
+      const stream = (
+        JSON.parse(readFileSync(file, "utf8")) as {
+          cinatra?: { widgetStream?: { agentSlug?: string; relayAgentPackage?: string } };
+        }
+      ).cinatra?.widgetStream;
+      if (stream?.agentSlug === `${cms}-content-editor` && stream.relayAgentPackage) {
+        return stream.relayAgentPackage;
+      }
+    }
+  }
+  throw new Error(`[wp-drupal-uat] no installed connector declares a page-editing agent for ${cms}`);
 }
 
 export function readSeed(): UatSeed {
@@ -818,8 +857,10 @@ export function trackFrameAuthPath(page: Page): { verify: () => void } {
  * OWNER-APPROVED design#87 endpoint move + diff-card retirement).
  *
  * Both sites request their declared agent through `agent_named_start`.
- * Require the sanctioned chat POST and its TOOL_CALL_START frame. A text-only
- * turn cannot pass. This verifies the request, not completion of the edit.
+ * Require the sanctioned chat POST, the TOOL_CALL_START and TOOL_CALL_END of
+ * one call (the request reached the tool server and was answered) and the reply
+ * line that names the agent asked for. A text-only turn cannot pass. This
+ * verifies the request, not completion of the edit.
  * Test 5 separately checks for direct browser writes.
  *
  * DETERMINISTIC CAPTURE (why a route TEE, not a `page.on('response')` body read):
@@ -841,7 +882,9 @@ export async function trackContentEditRun(
   cms: "wordpress" | "drupal",
 ): Promise<{ verify: () => Promise<void> }> {
   const expectedTool = "agent_named_start";
-  let sawEditToolCall = false;
+  const expectedAgent = declaredSiteAgent(cms);
+  let sawAnsweredCall = false;
+  let replyText = "";
   let turnIntercepted = false;
   let routeError: string | null = null;
 
@@ -862,7 +905,8 @@ export async function trackContentEditRun(
         // sub-second, so this bound is only a backstop.
         const upstream = await route.fetch({ timeout: 60_000 });
         const body = await upstream.text();
-        sawEditToolCall = agUiStreamHasToolCall(body, expectedTool);
+        sawAnsweredCall = agUiStreamHasAnsweredCall(body, expectedTool);
+        replyText = agUiStreamText(body);
         turnIntercepted = true;
         await route.fulfill({ response: upstream });
       } catch (err) {
@@ -884,9 +928,12 @@ export async function trackContentEditRun(
         "the sanctioned /api/assistants/chat POST must have fired (content-edit turn positive control)",
       ).toBe(true);
       expect(
-        sawEditToolCall,
-        `the ${cms} edit turn must stream a ${expectedTool} TOOL_CALL_START`,
+        sawAnsweredCall,
+        `the ${cms} edit turn must stream a ${expectedTool} call and the answer of that call`,
       ).toBe(true);
+      expect(replyText, `the ${cms} edit turn must ask for the agent its connector declares`).toContain(
+        `Requested agent: \`${expectedAgent}\`.`,
+      );
     },
   };
 }
