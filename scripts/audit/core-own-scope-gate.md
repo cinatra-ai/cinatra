@@ -1,0 +1,88 @@
+# Core does not write its own package scope
+
+Check: `scripts/audit/core-own-scope-gate.mjs` (cinatra#7871, part of cinatra#5056).
+List: `scripts/audit/core-own-scope-gate.recorded.json`.
+Tests: `scripts/audit/__tests__/core-own-scope-gate.test.mjs`.
+
+Core treats a package the same whoever made it. So core's product code does not
+write core's own package scope on its own, and no open name in that scope. The
+check reads what is written, wherever it stands and whatever is done with it.
+The places that stand on main when the check lands are recorded once, each with
+its reason.
+
+```
+node scripts/audit/core-own-scope-gate.mjs            # check (exit 0 clean, 1 findings, 2 unreadable list)
+node scripts/audit/core-own-scope-gate.mjs --census   # print what it finds
+```
+
+## Files read
+
+Code files (`.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, `.cjs`) under
+`src/` and `packages/<name>/src/`, parsed with the TypeScript parser. Left out:
+tests, specs, stories, `.d.ts`, `__tests__/`, `__fixtures__/`, `__mocks__/`,
+`__stubs__/`, `src/lib/generated/` and `src/app/design-fixtures/`.
+
+## What it reads
+
+Every written piece of a file: a string literal, a piece of a template (the
+fixed text before, between and behind the `${}` parts) and a regular expression.
+A piece is reported when it is one of these:
+
+| Written piece | Reported |
+|---|---|
+| a string or a template piece that is the bare scope | `"cinatra-ai"`, `"@cinatra-ai"`, `` `@cinatra-ai` `` |
+| a string or a template piece that ends in an open name: `@cinatra-ai/` with nothing fixed behind it | `"@cinatra-ai/"`, `` `@cinatra-ai/${slug}` `` |
+| a regular expression with the bare scope as one of its fixed texts | `/^@cinatra-ai$/`, `/^@(?:cinatra-ai\|acme)$/` |
+| a regular expression with an open name as one of its fixed texts | `/^@cinatra-ai\//`, `/^@cinatra-ai\/([a-z-]+)$/` |
+
+The fixed texts of a regular expression are its runs of plain characters, read
+through its groups and choices. An open part (a class, `.`, an anchor, the end)
+closes a run. A part that can be absent is read with and without it. What a look
+ahead holds is read on its own and together with the text before it; it does not
+close that text. What a look behind holds is read together with the text that
+follows it.
+
+These pieces are not its subject and pass:
+
+| Written piece | Example |
+|---|---|
+| a full package name | `"@cinatra-ai/host"`, `` `@cinatra-ai/host/${path}` `` |
+| a regular expression that names packages in full, also with a fixed group | `/^@cinatra-ai\/(?:agents\|skills)$/` |
+| another scope that starts alike | `"@cinatra-ai-labs/"` |
+| a longer text with the scope in the middle of it | `"extensions/cinatra-ai/"`, a sentence |
+
+An entry is the file and the piece as it is written, spaces included, with the
+count of equal pieces in the file. A log line is read like any other place.
+
+## The list
+
+An entry holds `file`, `code`, `count` and `reason`. The check fails for a place
+the list does not hold, for a recorded place that is gone, and for an entry
+without a reason. So a cleaned-up place leaves the list with the same change, and
+it cannot come back without a new entry.
+
+## Why it is built
+
+- Wrong code stands in core today: the recorded places, and among them the two
+  naming rules of cinatra#7871.
+- A place that is cleaned up must not come back.
+
+The check reads core only, no extension.
+
+## Next stage
+
+The list is not compared with the base branch yet: a change that writes a new
+place and records it in the same change passes, and the new entry stands in its
+diff. That comparison is the next stage. It needs a base that holds the list.
+
+## Limits
+
+- No value is followed. A constant that holds the scope is one place, where it
+  is written; its uses are not read.
+- A piece that takes the place of an equal one in the same file keeps the count
+  and is not seen.
+- A regular expression that is written as a string is read as a string.
+- Comments and the text between JSX tags are no string pieces.
+- A spelling with escapes or in parts (`"cinatra" + "-ai"`) is not read.
+- Other languages (SQL, shell, Python) and files outside the two roots are not
+  read.
