@@ -65,16 +65,6 @@ beforeEach(()=>{
 });
 afterEach(()=>vi.useRealTimers());
 describe("Continue retains one capture and gains only successful server-bound history",()=>{
-  it("records literal userResponse words and a receipt using the stored question", async () => {
-    const inputSchema = { type: "object", properties: { userResponse: { type: "string" } } };
-    ports.gate = { ...ports.gate, xRenderer: "", inputSchema, values: {} };
-    await approveReviewTaskInternal("wayflow-old-task", "reader", { userResponse: "42" }, undefined, answer);
-    expect(ports.rows).toHaveLength(1);
-    expect(ports.rows[0]).toMatchObject({
-      submittedValues: { userResponse: "42" }, schemaSnapshot: inputSchema,
-      dispatchReceipt: { version: 1, reviewTaskId: "wayflow-old-task" },
-    });
-  });
   it("writes its receipt AFTER handling, including an explicitly empty valid answer",async()=>{
     await submit(); expect(ports.events).toEqual(["capture","send","handle","receipt"]);
     expect(ports.rows).toHaveLength(1);expect(ports.rows[0].submittedValues).toEqual(answer);

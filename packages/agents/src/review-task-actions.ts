@@ -47,6 +47,7 @@ import { readDurableHitlGateForContinue, captureHitlPromptForContinue, recordSuc
 // ruling 1: "now").
 import { resumeRunFromSetupApproval } from "./resume-run-from-setup-approval";
 import { readWayflowSubmittedValues, requireGivenAnswer } from "./hitl-gate-submit";
+import { resumeTextFromFields } from "./hitl-gate-submit";
 // cinatra#2484: the setup-resume path is the LAST place a type-violating setup
 // value can be stopped before it becomes `agent_runs.inputParams` and reaches
 // the run. It needs the SAME effective schema the setup loop rendered from —
@@ -276,6 +277,7 @@ export async function approveReviewTaskInternal(
   schemaSnapshot?: Record<string, unknown> | null,
   actorContext?: PrimitiveActorContext,
   roleHints?: ActorRoleHints,
+  options?: { sentAsFields: boolean },
 ): Promise<void> {
   // When an `actorContext` is supplied the helper is reached from a
   // caller-class-only authenticated entry point (the A2A resume route), so it
@@ -1051,9 +1053,10 @@ export async function approveReviewTaskInternal(
     }
     // Precedence for the WayFlow resume message:
     //   1. values.userResponse (string, non-empty after trim)  — structured-form path
-    //      Continue sends a single text answer verbatim and a decision form
-    //      or several fields as one JSON object. Preserve the resume string
-    //      exactly as sent to the receiving InputMessageNode.
+    //      Renderers wanting structured round-trip MUST set this to JSON.stringify
+    //      of the original payload. Passed through UNCHANGED to preserve JSON
+    //      formatting; the receiving InputMessageNode has a single string output
+    //      per the OAS spec, and downstream nodes parse the JSON.
     //   2. values.approvalNote (string, non-empty after trim)   — legacy bare-approval
     //      Trimmed before sending. Used by approval cards that only carry a free-text
     //      note (no structured form data). Backward-compatible with pre-userResponse
@@ -1113,6 +1116,11 @@ export async function approveReviewTaskInternal(
     }
     const claimRef = { runId: run.id, orgId: run.orgId, token: claim.token };
 
+    // Extract structured submission payload: a named single text answer under
+    // its field (cinatra#4244), else parsed userResponse JSON, else values minus
+    // userResponse, else null. The resume text above is unchanged by this.
+    const submittedValues = readWayflowSubmittedValues(values);
+
     // THE CLAIM IS RELEASED WHEN THE ANSWER NEVER LEAVES (cinatra#3423).
     //
     // Everything between here and the dispatch is this answer's own bookkeeping,
@@ -1128,8 +1136,6 @@ export async function approveReviewTaskInternal(
     // Read only THIS pre-dispatch materialization, never the latest gate later.
     let gateSnapshot: Awaited<ReturnType<typeof readDurableHitlGateForContinue>> = null;
     try { gateSnapshot = await readDurableHitlGateForContinue(run.id,reviewTaskId); } catch { /* Missing durable evidence stays unconfirmed. */ }
-    // Only the stored question can distinguish literal userResponse words from a JSON answer.
-    const submittedValues = readWayflowSubmittedValues(values, gateSnapshot?.inputSchema, gateSnapshot);
     let dispatchStarted = false;
     let leg: number | undefined; // cinatra#6074: the leg the fence starts
     let fencedAt = 0;
@@ -1145,7 +1151,7 @@ export async function approveReviewTaskInternal(
       // cinatra#5290: an answer of a step that declares a choice fits that
       // choice, whichever screen or caller sent it. Read before the fence, so a
       // refusal sends nothing and gives the claim back.
-      // The very text sent below (`resumeText`) is what is checked.
+      // Check the submitted fields before extracting a single text answer.
       const choiceRefusal = await choiceAnswerRefusalForPause({ run, taskId, resumeText, values, templateSteps: template.approvalPolicy?.steps });
       if (choiceRefusal !== null) throw new Error(choiceRefusal);
       // The shared WayFlow resume (cinatra#4150) is prepared before the fence and
@@ -1159,7 +1165,7 @@ export async function approveReviewTaskInternal(
       // message METADATA. This is the HITL-gate resume, so it is the leg in which
       // /api/context-finalize executes — without the carrier the interactive
       // context selection has no run identity at all. Metadata (not text) because
-      // `resumeText` is passed to the gate's InputMessageNode VERBATIM.
+      // the answer goes to the gate's InputMessageNode verbatim.
       // cinatra#4245: the mint stays before the fence, so its failure gives the
       // claim back, unless that release fails too: then the claim frees itself
       // when its lease ends. A claimer that then loses its fence leaves one more
@@ -1271,9 +1277,7 @@ export async function approveReviewTaskInternal(
         stepKey: taskId,
         message: trimmedNote,                          // empty string when bare approval — never null (Pitfall 2)
         submittedValues,                                // null when no structured payload at all
-        // Preserve the declaration for replay even when the words look like a context selection.
-        schemaSnapshot: gateSnapshot && typeof userResponseRaw === "string" && submittedValues?.userResponse === userResponseRaw
-          ? gateSnapshot.inputSchema : schemaSnapshot ?? null,
+        schemaSnapshot: schemaSnapshot ?? null,
         excluded: trimmedNote.length === 0,             // Pattern 4(b): autosave skips bare-approval rows
       }).catch((e) => {
         // The first argument of a console call is a CONSTANT: a caller-derived
@@ -1289,7 +1293,7 @@ export async function approveReviewTaskInternal(
       const task = await sendWayflowResume({
         run,
         contextId: run.a2aContextId,
-        text: resumeText,
+        text: options?.sentAsFields ? resumeTextFromFields(gateSnapshot, reviewTaskId, resumeText) : resumeText,
         authority: resumeAuthority,
         prepared,
         pauseClaimToken: claim.token,

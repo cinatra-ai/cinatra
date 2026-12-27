@@ -1232,8 +1232,6 @@ export async function handleLentAction(
   );
   const submitValues = await buildScreenSubmitValues({
     reviewTaskId: bound.screenRef,
-    schema: bound.form.schema,
-    xRenderer: bound.xRenderer,
     fieldName: bound.form.fieldName,
     // THE SCREEN'S OWN CURRENT VALUES FIRST, then every fill this message placed
     // in order (finding 4). A turn that filled the subject and then the body
@@ -1254,6 +1252,7 @@ export async function handleLentAction(
       null,
       actorCtx.actor,
       actorCtx.roleHints,
+      { sentAsFields: true },
     );
     return say({
       ok: true,
@@ -1283,11 +1282,24 @@ async function loadRunWindowFillReaders() {
   return import("@cinatra-ai/agents/run-window-conversation-store");
 }
 
-/** Use Continue's payload when it sends a single answer verbatim and the chat builder otherwise. */
+async function loadBuildChatGateSubmitPayload(): Promise<BuildChatGateSubmitPayload> {
+  const mod = await import("@cinatra-ai/agents/hitl-gate-submit");
+  return mod.buildChatGateSubmitPayload;
+}
+
+/**
+ * The resume payload for a screen submitted by asking.
+ *
+ * It is the SAME pure builder the browser's own Continue uses — the setup-loop
+ * wrap, the grouped-setup merge and the WayFlow approve/userResponse envelope
+ * with its attachment wrap all come from there, so a submit that was asked for
+ * and a submit that was pressed produce the same shape. `undefined` when there
+ * is nothing to say: the gate's own default then applies, byte-identically to
+ * the press this road replaces for a screen nobody filled and nobody attached
+ * anything to.
+ */
 export async function buildScreenSubmitValues(input: {
   readonly reviewTaskId: string;
-  readonly schema?: unknown;
-  readonly xRenderer?: string;
   readonly fieldName: string | undefined;
   /** The screen's OWN current values — what the fields held before this turn. */
   readonly current: Record<string, unknown>;
@@ -1303,27 +1315,13 @@ export async function buildScreenSubmitValues(input: {
   if (Object.keys(shown).length === 0 && input.attachments.length === 0) {
     return undefined;
   }
-  const pendingAttachments = input.attachments as Parameters<BuildChatGateSubmitPayload>[0]["pendingAttachments"];
-  let build = input.buildPayload;
-  if (!build) {
-    const gates = await import("@cinatra-ai/agents/hitl-gate-submit");
-    const single = gates.buildSingleTextGatePayload({
-      reviewTaskId: input.reviewTaskId,
-      schema: input.schema,
-      xRenderer: input.xRenderer,
-      values: input.current,
-      shown,
-      attachments: pendingAttachments,
-    });
-    if (single) return single;
-    build = gates.buildChatGateSubmitPayload;
-  }
+  const build = input.buildPayload ?? (await loadBuildChatGateSubmitPayload());
   const { payload } = build({
     reviewTaskId: input.reviewTaskId,
     ...(input.fieldName ? { fieldName: input.fieldName } : {}),
     value: shown,
     buffered: {},
-    pendingAttachments,
+    pendingAttachments: input.attachments as never,
   });
   return payload;
 }

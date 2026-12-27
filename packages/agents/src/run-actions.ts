@@ -741,14 +741,11 @@ export async function buildSubmissionMapByStepIndex(
   // visits, shifting every subsequent prompt→step mapping by one. Drop context
   // submissions here — mirrors the interrupt-side shape detection in execution.ts
   // (a context submission's userResponse is the {slotId,resolutionMode,selectedRefs}
-  // envelope, though some paths spread the raw context values instead).
-  const isContextSubmission = (v: Record<string, unknown> | null, schema: SubmissionMapEntry["schemaSnapshot"]): boolean => {
+  // envelope; some paths spread the raw context values instead). Shape-only.
+  const isContextSubmission = (v: Record<string, unknown> | null): boolean => {
     if (!v) return false;
     const ur = v["userResponse"];
     if (typeof ur === "string") {
-      // A single declared userResponse can contain even the exact JSON of a context selection.
-      if (Object.keys(v).length === 1 && Object.keys(schema?.properties ?? {}).length === 1
-        && Object.prototype.hasOwnProperty.call(schema?.properties ?? {}, "userResponse")) return false;
       try {
         const p = JSON.parse(ur) as Record<string, unknown>;
         return (
@@ -776,7 +773,7 @@ export async function buildSubmissionMapByStepIndex(
   };
   // cinatra#6050: a Try again answers no step (the same step is asked again), so
   // its record takes no place in the walk either.
-  const prompts = allPrompts.filter((p) => !isContextSubmission(p.submittedValues, p.schemaSnapshot) && !isChoiceRetryRecord(p.submittedValues));
+  const prompts = allPrompts.filter((p) => !isContextSubmission(p.submittedValues) && !isChoiceRetryRecord(p.submittedValues));
 
   // Align this filter with the canonical hitlSteps predicate in
   // instance-screens.tsx via the shared stepFiresRendererGate helper. Write

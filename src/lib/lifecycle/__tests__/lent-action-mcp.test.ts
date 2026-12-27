@@ -505,6 +505,7 @@ describe("using the action IS pressing the button", () => {
       null,
       OWN_CREDENTIAL.actor,
       OWN_CREDENTIAL.roleHints,
+      { sentAsFields: true },
     );
   });
 });
