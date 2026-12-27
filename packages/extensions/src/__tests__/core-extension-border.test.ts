@@ -4696,6 +4696,17 @@ describe("core/extension border — pack-named-tool-name-set", () => {
   });
 });
 
+const submitFile = "packages/agents/src/hitl-gate-submit.ts";
+const decisionFiles = {
+  [submitFile]: "",
+  "packages/agents/src/review-task-actions.ts": "",
+  "packages/agents/src/run-resume-under-claim.ts": "",
+  "packages/agents/src/wayflow-user-response-envelope.ts": "",
+  "packages/agents/src/mcp/resume-message.ts": "",
+  "src/app/api/agents/passthrough/route.ts": "",
+  "src/app/api/lifecycle-views/decide/route.ts": "",
+};
+
 // cinatra#5354, `pack-flow-shape-in-core`: a string literal in core that equals a shape value that
 // only one extension family's flows name. Every case runs the whole check (scanRepository) on a
 // made-up tree with made-up packages under the made-up scope `example-org`.
@@ -4720,7 +4731,7 @@ describe("core/extension border — pack-flow-shape-in-core", () => {
       ),
     });
   /** The rule's findings on a made-up tree (as `file:line detail`), or the error the check threw. */
-  const findingsOf = (pkgs: Record<string, Pkg>, core: string): string[] => {
+  const findingsOf = (pkgs: Record<string, Pkg>, core: string, fields = false, missing = ""): string[] => {
     const root = mkdtempSync(path.join(tmpdir(), "border-flow-shapes-"));
     const put = (f: string, text: string) => {
       mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
@@ -4742,7 +4753,14 @@ describe("core/extension border — pack-flow-shape-in-core", () => {
         "packages/agents/src/synthetic-kind-table.ts",
         'const RENDERER_KIND_TABLE: Readonly<Record<string, { renderer: string }>> = {\n  "list-picker": { renderer: "x" },\n};\n',
       );
-      put(CORE, core);
+      if (fields) {
+        put("tsconfig.json", JSON.stringify({ compilerOptions: { strict: true } }));
+        for (const file of Object.keys(decisionFiles)) if (file !== missing) put(file, file === submitFile ? core : "");
+        if (missing !== "sdk") {
+          put("packages/sdk-extensions/src/protocol.ts", "export type Protocol = { ticketId: string };");
+          put("packages/sdk-extensions/src/protocol.test.ts", "interface Fake { ink: string }");
+        }
+      } else put(CORE, core);
       const baselinePath = path.join(root, "ledger.json");
       writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [] }));
       const run = gate.scanRepository as unknown as (o: Record<string, unknown>) => { findings: Finding[] };
@@ -4753,9 +4771,10 @@ describe("core/extension border — pack-flow-shape-in-core", () => {
         declaredTypeIds: new Map(),
         singleFamilyKinds: new Map(),
         coreToolRegistrations: [],
-        flowShapeRule: true,
+        flowShapeRule: !fields,
+        fieldNameRule: fields,
       })
-        .findings.filter((f) => f.rule === RULE)
+        .findings.filter((f) => f.rule === (fields ? "single-family-field-name-in-core" : RULE))
         .map((f) => `${f.file}:${f.line} ${f.detail}`);
     } catch (e) {
       return [`threw: ${(e as Error).message}`];
@@ -4765,6 +4784,54 @@ describe("core/extension border — pack-flow-shape-in-core", () => {
   };
   const QUILL = "@example-org/quill-agent";
   const MAPLE = "@example-org/maple-agent";
+  describe("single-family-field-name-in-core", () => {
+    const flow = JSON.stringify({
+      nested: [{ properties: { ink: {}, shared: {}, ticketId: {}, length: {}, "{{dynamic}}": {} } }],
+      inputs: [{ title: "paper" }], outputs: [{ title: "seal" }],
+    });
+    const read = (core: string, missing = "", source: string | null = flow) =>
+      findingsOf({ [QUILL]: { flow: source }, [MAPLE]: { flow: '{"properties":{"shared":{}}}' } }, core, true, missing);
+
+    it("refuses a cast binding, untyped reads, a string key and a plain literal", () => {
+      expect(read([
+        "declare const x: any, bag: Record<string, unknown>, raw: unknown;",
+        "const { ink: shade } = x as { ink: string };",
+        "x.paper;",
+        "bag.ink;",
+        'x["seal"];',
+        'const s: string = "paper";',
+        "raw.seal;",
+      ].join("\n"))).toEqual([
+        `${submitFile}:2 ink`, `${submitFile}:3 paper`, `${submitFile}:4 ink (occurrence 2)`,
+        `${submitFile}:5 seal`, `${submitFile}:6 paper (occurrence 2)`, `${submitFile}:7 seal (occurrence 2)`,
+      ]);
+    });
+
+    it("accepts shared and protocol names, declared and inferred properties, literal unions and const-asserted values", () => {
+      expect(read(`
+        interface Note { ink: string }
+        declare const x: any, note: Note | null;
+        x.shared; x.ticketId; note?.ink;
+        const { ink } = x as Note;
+        const page = { paper: 1 }; page.paper; [1].length;
+        const kind: "seal" | "other" = "seal";
+        const record = { ...(note ? { storedSource: "ink" as const } : {}) };
+        x["{{dynamic}}"];
+      `)).toEqual([]);
+    });
+
+    it("refuses a const-asserted element key", () => {
+      expect(read('declare const x: any; x["ink" as const];')).toEqual([`${submitFile}:1 ink`]);
+    });
+
+    it("fails closed on unreadable flows, missing sources and unresolved imports", () => {
+      expect(read("", "", "{")[0]).toContain("quill-agent/cinatra/oas.json does not parse");
+      expect(read("", "", null)[0]).toContain("the agent @example-org/quill-agent has no flow file");
+      expect(read("", submitFile)[0]).toMatch(/^threw: .*hitl-gate-submit\.ts/);
+      expect(read("", "sdk")[0]).toContain("packages/sdk-extensions/src");
+      expect(read('import { x } from "./missing";')[0]).toMatch(/hitl-gate-submit\.ts.*\.\/missing/);
+    });
+  });
   const compare = ['export function shapeOf(raw: { _shape?: string; result_shape?: string }) {', '  if (raw._shape === "ledger_rows") return 1;', '  if (raw.result_shape === "row_summary") return 2;', "  return 0;", "}", ""].join("\n");
 
   it("is a known rule of the check", () => {
@@ -5216,6 +5283,7 @@ describe("core/extension border — vendor-short-name-in-core-name", () => {
     const got = withTree(
       {
         ...manifests,
+        ...decisionFiles,
         "src/lib/zorblax-sync.ts": "export const a = 1;\n",
         "packages/sdk-extensions/src/host-context.ts": 'export const HOST_PORT_NAMES = ["settings"] as const;\n',
         "src/lib/tools.ts": 'export function reg(server: { registerTool(n: string, o: object, f: () => null): void }) {\n  server.registerTool("list_notes", {}, () => null);\n}\n',
@@ -8138,6 +8206,7 @@ describe("core/extension border — vendor-short-name-in-core-table and vendor-s
     const got = withTree(
       {
         ...manifests,
+        ...decisionFiles,
         "src/lib/sync-store.ts": 'import { pgTable } from "drizzle-orm/pg-core";\nexport const t = pgTable("zorblax_sync", {});\n',
         "src/lib/background-jobs-names.ts": 'export const BACKGROUND_JOB_NAMES = { ZORBLAX_SYNC: "zorblax-sync" } as const;\n',
         "packages/sdk-extensions/src/host-context.ts": 'export const HOST_PORT_NAMES = ["settings"] as const;\n',

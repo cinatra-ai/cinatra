@@ -1084,6 +1084,45 @@ Next stage.
 - The three campaign type ids that only prompt text names (`@cinatra-ai/campaigns:recipients`,
   `:email-draft-bundle`, `:email-followup-bundle`): they have no exact reading on the extensions' side.
 
+### `single-family-field-name-in-core` (stage 1)
+
+The code that submits a decision and the passthrough route leave the fields of one agent
+family to that family. The gate reads the same pinned flows as `pack-flow-shape-in-core`.
+At any depth it takes the keys of a `properties` object and the titles of entries in an
+`inputs` or `outputs` array. It skips names containing `{{`, keeps names used by one family
+under the step-kind rule's dependency test, and removes members of types declared in the
+non-test TypeScript sources of `packages/sdk-extensions/src`. Those belong to the platform
+protocol.
+
+The TypeScript checker reads a property access or object binding against the non-nullable
+type of its source. A read from `any`, `unknown` or a type without a declaration for the
+property is a finding. An index signature alone or a member declared only inside an
+inline `as` assertion cannot justify the read. Library declarations and properties inferred
+from core objects count.
+
+An equal string literal used as an element key always counts. A string literal directly
+asserted with `as const` passes unless it is an element-access key. Elsewhere a contextual
+string literal type or union containing the value allows it. Import and export specifiers
+and literal types are skipped. The ledger records the file and name, with an ordinal for
+each repeat. The message names the packages.
+
+A malformed flow, a pinned agent without a flow, a missing SDK source directory or checked
+file, or an unresolved import in a checked file fails the check.
+
+Stated limits.
+
+- A name two unrelated families declare passes. `callToAction` is one today.
+- A field written into a named type in core passes.
+- Only seven files are checked. Under `packages/agents/src/` they are `hitl-gate-submit.ts`,
+  `review-task-actions.ts`, `run-resume-under-claim.ts`, `wayflow-user-response-envelope.ts`
+  and `mcp/resume-message.ts`. Under `src/app/api/` they are `agents/passthrough/route.ts`
+  and `lifecycle-views/decide/route.ts`.
+
+Next stage.
+
+- The run panels and review card files.
+- Names inside nested input templates of passthrough steps.
+
 ### `pack-named-core-tool-table` (cinatra#5354)
 
 Most core tools are registered from a table. The registry module loops over a handler map, looks
