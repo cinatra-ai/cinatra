@@ -113,6 +113,7 @@ import {
   useSyncExternalStore,
   type ReactElement,
   type ReactNode,
+  type ComponentProps,
 } from "react";
 import { ArrowRight } from "lucide-react";
 
@@ -955,8 +956,11 @@ function HitlContinueControl({
   held = false,
   awaitsPick = false,
   awaitingRendererValue = false,
+  answered = false,
   onPress,
 }: {
+  /** The question is answered and only read: nothing is left to send. */
+  answered?: boolean;
   submitting: boolean;
   blocked: boolean;
   /** The gate's renderer reports its value unsendable: inert, with no credential title. */
@@ -967,7 +971,8 @@ function HitlContinueControl({
    *  its credential meaning and its sentence. */
   awaitingRendererValue?: boolean;
   onPress: () => Promise<void>;
-}): ReactElement {
+}): ReactElement | null {
+  if (answered) return null;
   return (
     <div className="flex justify-end items-center gap-2 pt-2 border-t border-line">
       <Button
@@ -1893,6 +1898,31 @@ export function GateSurfaceMount({
         />
       )}
     </div>
+  );
+}
+
+/**
+ * An answered decision, read again (cinatra#7474): the form that asked it with
+ * the saved pick. The Continue of this card stands down, because a resolved gate
+ * is read-only.
+ */
+export function DecidedGateSurface({
+  frames,
+  decision,
+}: {
+  frames: ComponentProps<typeof A2UiSurfaceRenderer>["frames"];
+  decision: string;
+}): ReactElement {
+  return (
+    <A2UiSurfaceRenderer
+      frames={frames}
+      disabled={true}
+      replayDecision={decision}
+      onAction={() => undefined}
+      floor={({ held, press }) => (
+        <HitlContinueControl answered submitting={false} blocked={false} held={held} onPress={async () => press()} />
+      )}
+    />
   );
 }
 

@@ -116,8 +116,7 @@ import {
 import { ensureOrCheckRunNameAction } from "./run-name-actions";
 import { approveReviewTask } from "./hitl-actions";
 // cinatra#6267: the one mount of a paused step's A2UI choice surface.
-import { GateSurfaceMount, selectGateSurface, type GateSurfaceSend } from "./agent-hitl-screen-card";
-import { A2UiSurfaceRenderer } from "./a2ui-surface-renderer";
+import { DecidedGateSurface, GateSurfaceMount, selectGateSurface, type GateSurfaceSend } from "./agent-hitl-screen-card";
 import { a2uiGateSurfaceId, readA2UiFrame } from "@cinatra-ai/agent-ui-protocol";
 import { translateFormStepToA2Ui } from "@cinatra-ai/agent-ui-protocol/choice-translator";
 import { GateBoxContext, GateContinueHoldContext, readGateBox, RendererFloorReportContext, SchemaOnlyFloorRenderer, useGateBoxSlot, useGateRendererFloor } from "./schema-field-renderer";
@@ -2296,11 +2295,9 @@ export function ReadOnlyHitlReplay(props: {
       return (
         <Card>
           <CardContent className="flex flex-col gap-4 p-6">
-            <A2UiSurfaceRenderer
+            <DecidedGateSurface
               frames={messages.map(message => readA2UiFrame(message, props.runId))}
-              disabled
-              replayDecision={answer}
-              onAction={() => undefined}
+              decision={answer}
             />
           </CardContent>
         </Card>

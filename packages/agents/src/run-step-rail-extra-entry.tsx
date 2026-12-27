@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useContext } from "react";
+import { createContext, useContext, type ReactNode } from "react";
 import Link from "next/link";
 import { ClipboardCheck, ScanSearch, SkipForward, X } from "lucide-react";
 
