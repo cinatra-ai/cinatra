@@ -28,6 +28,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
+import { NESTING_KEYS } from "../../../agents/src/artifact-binding";
 import { existsSync, readFileSync } from "node:fs";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -4897,6 +4898,25 @@ describe("core/extension border — pack-flow-shape-in-core", () => {
       ["an inline node", { nodes: [{ inputs: [{ title: "ink" }] }] }],
     ])("takes a field name from %s", (_, source) => {
       expect(read("declare const x: any; x.ink;", "", JSON.stringify(source))).toEqual([`${submitFile}:1 ink`]);
+    });
+
+    // One row per place where the compiler walks into a nested component (its own list).
+    it.each(NESTING_KEYS.map((key) => [key]))("takes a field name from a component held under %s", (key) => {
+      const step = { inputs: [{ title: "ink" }] };
+      const source = { [key]: key === "$referenced_components" ? { step } : step };
+      expect(read("declare const x: any; x.ink;", "", JSON.stringify(source))).toEqual([`${submitFile}:1 ink`]);
+    });
+
+    it.each<[string, object]>([
+      ["a list of parallel subflows", { nodes: [{ component_type: "ParallelFlowNode", subflows: [{ inputs: [{ title: "ink" }] }] }] }],
+      ["a list inside a list", { subflows: [[{ outputs: [{ title: "ink" }] }]] }],
+    ])("takes a field name from %s", (_, source) => {
+      expect(read("declare const x: any; x.ink;", "", JSON.stringify(source))).toEqual([`${submitFile}:1 ink`]);
+    });
+
+    it("takes no field name from a component inside a step's payload", () => {
+      const source = { nodes: [{ data: { inputs: [{ title: "ink" }] } }], inputs: [{ title: "length" }] };
+      expect(read("declare const x: any; x.ink;", "", JSON.stringify(source))).toEqual([]);
     });
 
     it.each<[string, object]>([

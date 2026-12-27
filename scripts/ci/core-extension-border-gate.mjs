@@ -1451,6 +1451,24 @@ export function scanFlowShapeLiterals({ file, text, shapes }) {
 }
 
 const FIELD_RULE = "single-family-field-name-in-core";
+const NESTING_SOURCE = new URL("../../packages/agents/src/artifact-binding.ts", import.meta.url);
+
+/** The compiler's list of the keys through which a component holds other components. Its walker is
+ *  TypeScript that plain Node cannot load, so the list is read from its source. */
+function compilerNestingKeys() {
+  const source = ts.createSourceFile("artifact-binding.ts", readFileSync(NESTING_SOURCE, "utf8"), ts.ScriptTarget.Latest);
+  for (const statement of source.statements) {
+    for (const declaration of statement.declarationList?.declarations ?? []) {
+      let value = declaration.initializer;
+      while (value && ts.isAsExpression(value)) value = value.expression;
+      if (declaration.name.text === "NESTING_KEYS" && value && ts.isArrayLiteralExpression(value)
+        && value.elements.length && value.elements.every((element) => ts.isStringLiteral(element))) {
+        return value.elements.map((element) => element.text);
+      }
+    }
+  }
+  throw flowRuleFailure(FIELD_RULE, "the compiler's list NESTING_KEYS cannot be read");
+}
 const DECISION_FILES = [
   "packages/agents/src/hitl-gate-submit.ts",
   "packages/agents/src/review-task-actions.ts",
@@ -1462,6 +1480,7 @@ const DECISION_FILES = [
 ];
 
 function singleFamilyFields(repoRoot) {
+  const nestingKeys = compilerNestingKeys();
   const manifests = readLockedManifests(repoRoot, "the flows of the pinned extensions");
   const users = new Map();
   for (const { name, flow } of lockedFlows(repoRoot, manifests, FIELD_RULE)) {
@@ -1485,9 +1504,11 @@ function singleFamilyFields(repoRoot) {
       }
       readSchema(items);
     };
+    // The walk is that of the compiler's forEachNestedObject.
     const visit = (component) => {
+      if (Array.isArray(component)) return component.forEach(visit);
       if (!component || typeof component !== "object") return;
-      const { inputs, outputs, metadata, nodes, subflow, flow: inner, $referenced_components: referenced } = component;
+      const { inputs, outputs, metadata } = component;
       for (const list of [inputs, outputs]) {
         for (const entry of Array.isArray(list) ? list : []) {
           add(entry?.title);
@@ -1495,7 +1516,10 @@ function singleFamilyFields(repoRoot) {
         }
       }
       readSchema(metadata?.cinatra?.inputMessageSchema);
-      [subflow, inner, ...(Array.isArray(nodes) ? nodes : []), ...Object.values(referenced ?? {})].forEach(visit);
+      for (const key of nestingKeys) {
+        if (!Object.hasOwn(component, key)) continue;
+        visit(key === "$referenced_components" ? Object.values(component[key] ?? {}) : component[key]);
+      }
     };
     visit(flow);
   }
