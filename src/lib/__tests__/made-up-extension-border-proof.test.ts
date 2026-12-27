@@ -42,14 +42,14 @@
 //                                   rendered here) shows the label the made-up agent's own flow file declares
 //   agent.gate-class-without-id-ending   the panels' classifiers give a made-up gate id with none of the special
 //                                   endings the generic class, and the mid-run class by its manifest
-//                                   (`midRunHitl: true`); a made-up `:list-picker` id is classed a list step
+//                                   (`midRunHitl: true`)
 //   family.llm-provider-surface / crm-provider / pm-provider / email-send   pass
 //   connector.email-provider-routed the made-up connector's `email-send` provider, with a definition
 //                                   complete by the SDK contract (`EmailConnectorDefinition`), is in the
 //                                   provider rows the routing page (/connectors/email) draws, beside a
 //                                   second eligible provider, and platform mail (`sendPlatformEmail`,
 //                                   src/lib/email-system.ts) goes only to the provider the stored choice names
-//   family.blog-system / social-media-system / email-system / crm-list-reader   pass (cinatra#4850): with two
+//   family.blog-system / social-media-system / email-system   pass (cinatra#4850): with two
 //                                   providers and no choice the product returns
 //                                   none; the choice (`setCapabilityProviderChoice`)
 //                                   of the made-up provider makes it the one returned
@@ -318,7 +318,6 @@ import {
   BLOG_SYSTEM_CAPABILITY,
   SOCIAL_MEDIA_SYSTEM_CAPABILITY,
   EMAIL_SYSTEM_CAPABILITY,
-  CRM_LIST_READER_CAPABILITY_ID,
   LLM_PROVIDER_SURFACE_CAPABILITY,
   LLM_PROVIDER_ADAPTER_CAPABILITY,
 } from "@cinatra-ai/sdk-extensions/internal";
@@ -1277,7 +1276,6 @@ import { listEmailProvidersWithStatus, sendPlatformEmail, setEmailPurposeProvide
 import type { EmailConnector, EmailConnectorDefinition, EmailSystemProvider } from "@cinatra-ai/sdk-extensions";
 import { resolveBlogSystem } from "@/lib/blog-system-provider";
 import { resolveSocialMediaSystem } from "@/lib/social-media-system-provider";
-import { resolveCrmListReader } from "@/lib/crm-integration-providers";
 import { chooseCapabilityProvider, setCapabilityProviderChoice } from "@/lib/pm-work-store-selection";
 import "@/lib/register-crm-providers";
 import "@/lib/register-pm-providers";
@@ -1314,7 +1312,7 @@ import {
 } from "../../../packages/agents/src/input-schema-resolver";
 import { buildRunInputSteps } from "../../../packages/agents/src/run-input-steps";
 import { buildRunInputRailSteps } from "../../../packages/agents/src/run-input-rail-steps";
-import { isMidRunListStepGate, isGroupedSetupRenderer } from "../../../packages/agents/src/hitl-gate-submit";
+import { isGroupedSetupRenderer } from "../../../packages/agents/src/hitl-gate-submit";
 import { classifyMidRunHitl } from "../../../packages/agents/src/orchestrator-mid-run-hitl";
 import { renderToStaticMarkup } from "react-dom/server";
 // The consumers of the manifest fields core reads at build (cinatra#5057).
@@ -1388,7 +1386,6 @@ const ALL_CAPABILITIES = [
   BLOG_SYSTEM_CAPABILITY,
   SOCIAL_MEDIA_SYSTEM_CAPABILITY,
   EMAIL_SYSTEM_CAPABILITY,
-  CRM_LIST_READER_CAPABILITY_ID,
   LLM_PROVIDER_SURFACE_CAPABILITY,
   LLM_PROVIDER_ADAPTER_CAPABILITY,
 ];
@@ -1486,9 +1483,6 @@ export function register(ctx) {
   ctx.capabilities.registerProvider(${JSON.stringify(EMAIL_SYSTEM_CAPABILITY)}, {
     impl: { marker: "made-up", sendEmail: async () => ({ providerId: "made-up" }) },
   });
-  ctx.capabilities.registerProvider(${JSON.stringify(CRM_LIST_READER_CAPABILITY_ID)}, {
-    impl: { marker: "made-up", searchLists: async () => [{ id: "made-up" }] },
-  });
 }
 `;
 
@@ -1515,7 +1509,6 @@ const GATE_FIELD = "choice";
 // The start input's label, declared in the made-up flow file (cinatra#5380).
 const START_LABEL = "Your vellith note";
 // The review task id of a mid-run gate (any id that is not a setup gate's).
-const NEW_AGENT_GATE_TASK = `review-${SLUG}-gate`;
 
 // A flow node of the made-up agent's flow, and an edge between two of them.
 const ref = (local: string) => ({ $component_ref: `${SLUG}-${local}` });
@@ -1913,10 +1906,6 @@ beforeAll(async () => {
   registerCapabilityProvider(EMAIL_SYSTEM_CAPABILITY, {
     ...incumbent,
     impl: { marker: "incumbent", sendEmail: async () => ({ providerId: "incumbent" }) },
-  });
-  registerCapabilityProvider(CRM_LIST_READER_CAPABILITY_ID, {
-    ...incumbent,
-    impl: { marker: "incumbent", searchLists: async () => [{ id: "incumbent" }] },
   });
   registerCapabilityProvider(LLM_TOOLBOX_CAPABILITY, {
     ...incumbent,
@@ -3249,27 +3238,24 @@ const POINTS: Record<string, () => Promise<void>> = {
   },
 
   // The class of a gate without a special id ending. Core classes some ids by
-  // their ending (packages/agents/src/hitl-gate-submit.ts: `:list-picker`,
+  // their ending (packages/agents/src/hitl-gate-submit.ts:
   // `:setup-form`, `:scrape-schema-review`, `:final-list-review`,
   // `:context-selector`; orchestrator-mid-run-hitl.ts: `:output`, `-output`
-  // and four of those). The made-up gate's id has none of them. The point reads
-  // the classifiers the panels call: the run panel's list step
-  // (`isMidRunListStepGate`), the grouped setup form (`isGroupedSetupRenderer`)
+  // and some of those). The made-up gate's id has none of them. The point reads
+  // the classifiers the panels call: the grouped setup form (`isGroupedSetupRenderer`)
   // and the orchestrator stepper's mid-run class (`classifyMidRunHitl`,
   // orchestrator-stepper-panel.tsx). They give the made-up id the generic
   // class, and the mid-run class by its manifest (`midRunHitl: true`, read by
-  // the run-time collector). The endings are open to any scope: the made-up
-  // scope's own `:list-picker` id is classed a list step.
+  // the run-time collector).
   // red-first-pin: agent.gate-class-without-id-ending — passes
   "agent.gate-class-without-id-ending": async () => {
     await projectedAgentDir();
     __clearInstalledFieldRendererBindingsCache();
     registerFieldRendererBindings(collectInstalledFieldRendererBindings().filter((b) => b.declaredBy === AGENT));
-    expect(isMidRunListStepGate(GATE_RENDERER, NEW_AGENT_GATE_TASK), "the made-up id is no list step").toBe(false);
-    expect(isGroupedSetupRenderer(GATE_RENDERER, { includeSetupFormSuffix: true }), "nor a grouped setup form").toBe(false);
+    expect(isGroupedSetupRenderer(GATE_RENDERER, { includeSetupFormSuffix: true }), "the made-up id is no grouped setup form").toBe(false);
     expect(classifyMidRunHitl(GATE_RENDERER), "its manifest makes it a mid-run gate").toBe(true);
     expect(classifyMidRunHitl(`${AGENT}:unknown-${SLUG}`), "an id with no declaration and no ending is not").toBe(false);
-    expect(isMidRunListStepGate(`${AGENT}:list-picker`, NEW_AGENT_GATE_TASK), "the ending is open to the made-up scope").toBe(true);
+    expect(classifyMidRunHitl(`${AGENT}:list-picker`), "no step is classed by the name of one pack's step").toBe(false);
   },
 
   // (g) The family contracts: the made-up SECOND provider registers and a
@@ -3483,9 +3469,7 @@ const POINTS: Record<string, () => Promise<void>> = {
     const receipt = await chosen!.publishPost({} as never, {} as never);
     expect(receipt, "the call reaches the made-up implementation").toEqual({ providerPostId: "made-up" });
   },
-  // The email-system capability and the CRM list reader (cinatra#5118): the same
-  // rule. Core has no reader of its own for the first one, so the generic chooser
-  // is asked for it.
+  // Core has no email-system reader of its own, so use the generic chooser (cinatra#5118).
   "family.email-system": async () => {
     const resolveEmailSystemFacade = () =>
       chooseCapabilityProvider(
@@ -3499,14 +3483,6 @@ const POINTS: Record<string, () => Promise<void>> = {
     expectObserved(returnedProvider(EMAIL_SYSTEM_CAPABILITY, chosen), `returned provider: ${CONNECTOR} marker=made-up`);
     const receipt = await chosen!.sendEmail({} as never, {} as never);
     expect(receipt, "the call reaches the made-up implementation").toEqual({ providerId: "made-up" });
-  },
-  "family.crm-list-reader": async () => {
-    expect(resolveCrmListReader(), "two CRM list readers and no choice: none is returned").toBeNull();
-    setCapabilityProviderChoice(CRM_LIST_READER_CAPABILITY_ID, CONNECTOR);
-    const chosen = resolveCrmListReader();
-    expectObserved(returnedProvider(CRM_LIST_READER_CAPABILITY_ID, chosen), `returned provider: ${CONNECTOR} marker=made-up`);
-    const lists = await chosen!.searchLists({} as never);
-    expect(lists, "the call reaches the made-up implementation").toEqual([{ id: "made-up" }]);
   },
 
   // The flow step's skill lookup finds the made-up skill (cinatra#5302). The
@@ -4498,6 +4474,11 @@ describe("the expected-failure list only shrinks against the base branch", () =>
       result.status === "unreadable" && result.lines.some((l: string) => l.includes(`${THIS_FILE_REL} is not on the base`));
     expect(result.ok || introduced, result.lines.join("\n")).toBe(true);
   }, 90_000);
+});
+
+it("core exports no CRM list reader for extensions", async () => {
+  const providers = await import("@/lib/crm-integration-providers");
+  expect(Object.keys(providers)).not.toContain("resolveCrmListReader");
 });
 
 describe("core keeps no email-system reader of its own (cinatra#4860)", () => {

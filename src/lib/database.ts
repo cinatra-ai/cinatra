@@ -14,7 +14,6 @@ import {
   buildWriteMetadataQuery,
 } from "@/lib/drizzle-store";
 import type { ExtensionLifecycleAuditRow } from "@/lib/drizzle-store";
-import { DEFAULT_OPENAI_MODEL_ID } from "@cinatra-ai/agents/llm-provider-policy";
 // S6 un-fencing (cinatra#2093): global-default eligibility DERIVES from the ABI
 // v2 `defaultCapable` flag. Read from the SDK LEAF (not the agents policy leaf)
 // so this chokepoint and `packages/llm`'s two implicit-global resolvers — which
@@ -100,9 +99,9 @@ type ConnectorConfigCacheEntry = {
 
 declare global {
   var __cinatraConnectorConfigCache: Map<string, ConnectorConfigCacheEntry> | undefined;
-  var __cinatraStartupDatasetCache: { data: import("@/lib/types").StartupDataset; version: number } | undefined;
+  var __cinatraStartupDatasetCache: { data: StartupDataset; version: number } | undefined;
   var __cinatraSkillCatalogCache: { data: { skillPackages: Array<Record<string, unknown>>; skills: Array<Record<string, unknown>> }; token: string | null } | undefined;
-  var __cinatraStartupOverridesCache: { data: import("@/lib/types").StartupOverrideStore; version: number } | undefined;
+  var __cinatraStartupOverridesCache: { data: StartupOverrideStore; version: number } | undefined;
   // (__cinatraPostgresSchemaInitialized moved to postgres-schema-init.ts.)
   // Survives HMR — prevents a Worker thread burst from notifications polling
   // when the module-level cache is reset by Turbopack.
@@ -314,7 +313,7 @@ export function readOpenAIConnectionFromDatabase() {
   // regardless of runtime mode ("dev-off" ruling) instead of a hard `true`.
   const stored = readUnsealedOpenAIConnectionRow();
   return {
-    defaultModel: stored?.defaultModel ?? DEFAULT_OPENAI_MODEL_ID,
+    defaultModel: stored?.defaultModel, // or none: the connector applies its declared default (cinatra#5115)
     apiKey: typeof stored?.apiKey === "string" ? stored.apiKey : undefined,
     projectId: stored?.projectId,
     organizationId: stored?.organizationId,

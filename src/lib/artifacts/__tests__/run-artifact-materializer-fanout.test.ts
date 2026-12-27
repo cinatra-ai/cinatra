@@ -94,7 +94,7 @@ import {
   __resetRunPackageBindingsCacheForTests,
 } from "../run-artifact-materializer";
 
-const EXT = "@cinatra-ai/blog-idea-artifact";
+const EXT = "@example/topic-idea-artifact";
 
 const sha256 = (v: string): string =>
   createHash("sha256").update(v, "utf8").digest("hex");

@@ -9,7 +9,7 @@ import { PageHeader } from "@/components/page-header";
 import { PageContent } from "@/components/page-content";
 import { Main } from "@/components/layout/main";
 import { saveOpenAIConnectionAction } from "@/app/campaigns/actions";
-import { DEFAULT_OPENAI_MODEL_ID } from "@cinatra-ai/agents/llm-provider-policy";
+import { defaultModelIdFor } from "@cinatra-ai/agents/llm-provider-policy";
 // S3 (cinatra#2388): the Administration selector offers the FULL default-capable
 // set (derived from the ABI v2 declarations), serialized for the client card.
 import { buildKnownDefaultCapableProviders } from "@cinatra-ai/sdk-extensions/llm-provider-contract";
@@ -125,6 +125,9 @@ async function OpenAIModalContent() {
   // Masked identification of the key actually in use (cinatra#1690) — masked
   // SERVER-side; the raw key never reaches the client.
   const maskedApiKey = maskApiKey(configuredConnection?.apiKey);
+  // With no saved default model, the picker shows the default the openai
+  // connector declares (cinatra#5115: core keeps no default model id).
+  const declaredDefaultModel = defaultModelIdFor("openai");
 
   let availableModels = connection?.availableModels ?? configuredConnection?.availableModels ?? [];
   if (configuredConnection?.apiKey) {
@@ -222,7 +225,7 @@ async function OpenAIModalContent() {
               <>
                 <Select
                   name="defaultModel"
-                  defaultValue={connection?.defaultModel && selectableModels.has(connection.defaultModel) ? connection.defaultModel : DEFAULT_OPENAI_MODEL_ID}
+                  defaultValue={connection?.defaultModel && selectableModels.has(connection.defaultModel) ? connection.defaultModel : declaredDefaultModel}
                 >
                   <SelectTrigger className="w-full rounded-control border border-line bg-surface-strong px-4 py-3">
                     <SelectValue />
@@ -238,7 +241,7 @@ async function OpenAIModalContent() {
               </>
             ) : (
               <>
-                <Input name="defaultModel" defaultValue={connection?.defaultModel ?? DEFAULT_OPENAI_MODEL_ID} />
+                <Input name="defaultModel" defaultValue={connection?.defaultModel ?? declaredDefaultModel} />
                 <span className="text-xs font-normal text-muted-foreground">
                   Save a working key first to load available models.
                 </span>

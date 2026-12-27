@@ -1,12 +1,20 @@
 import "server-only";
 import { createHash } from "node:crypto";
+import * as tar from "tar";
 
 // The marketplace client comes through the one allowlisted factory core
 // already has for its marketplace approval sources, never through a new import
 // of the vendored client package (scripts/audit/marketplace-mcp-client-banned.mjs).
 import type { createMarketplaceClient } from "@/lib/approvals/sources/marketplace-shared";
+import { projectSubmitFailure } from "@/lib/marketplace-submit-failure";
 import { projectSubmitNotices, type SubmitNotice } from "@/lib/marketplace-submit-notices";
-import { isExactVersion } from "@cinatra-ai/registries/src/version-compare";
+import {
+  isExactVersion,
+  isValidVersionRange,
+  maxSatisfyingVersion,
+} from "@cinatra-ai/registries/src/version-compare";
+import { isInstallBlockingEdge } from "./dependency-closure";
+import { parseManifestDependencyEdges, versionConstraintToRange } from "./manifest-dependencies";
 
 /**
  * Sends one version of an extension of this instance to the marketplace for
@@ -35,7 +43,16 @@ export type MarketplaceSubmitInput = {
   description?: string;
 };
 
+type DependencyFailure = {
+  ok: false;
+  code: "dependency-lookup-failed" | "dependency-missing";
+  packageName: string;
+  message: string;
+};
+
 export type MarketplaceSubmitErrorCode =
+  | DependencyFailure["code"]
+  | "invalid-manifest"
   | "invalid-package-name"
   | "invalid-version"
   | "not-own-package"
@@ -55,7 +72,9 @@ export type MarketplaceSubmitResult =
       /** What the marketplace says about the accepted submission; absent when it says nothing. */
       notices?: SubmitNotice[];
     }
-  | { ok: false; code: MarketplaceSubmitErrorCode };
+  | DependencyFailure
+  | { ok: false; code: "submit-failed"; message: string }
+  | { ok: false; code: Exclude<MarketplaceSubmitErrorCode, DependencyFailure["code"] | "submit-failed"> };
 
 export type MarketplaceSubmitTokenResult =
   | { ok: true; token: string }
@@ -73,7 +92,7 @@ export type MarketplaceSubmitRegistry =
 
 type MarketplaceSubmitClient = Pick<
   ReturnType<typeof createMarketplaceClient>,
-  "extensionSubmitForReview"
+  "extensionSubmitForReview" | "extensionSubmissionListSelf" | "extensionGet"
 >;
 
 export type MarketplaceSubmitDeps = {
@@ -94,6 +113,91 @@ export function splitScopedPackageName(packageName: string): [string, string] | 
   if (!SCOPED_PACKAGE_NAME.test(packageName)) return null;
   const slash = packageName.indexOf("/");
   return [packageName.slice(0, slash), packageName.slice(slash + 1)];
+}
+
+function errorCode(err: unknown): string | number {
+  const { refusal, httpStatus } = (err ?? {}) as { refusal?: { code?: unknown }; httpStatus?: unknown };
+  const code = refusal?.code;
+  if (typeof code === "string" && code.length <= 100 && /^(cinatra\.|ability_)[a-z0-9_]+$/.test(code)) {
+    return code;
+  }
+  return typeof httpStatus === "number" && Number.isInteger(httpStatus) && httpStatus >= 100 && httpStatus <= 599
+    ? httpStatus
+    : "unknown";
+}
+
+// List the archive in memory. Only the single regular manifest is buffered.
+async function readNeededVersions(bytes: Buffer, packageName: string) {
+  const chunks: Buffer[] = [];
+  let found = false;
+  await new Promise<void>((resolve, reject) => {
+    const parser = tar.t({
+      strict: true,
+      onReadEntry(entry) {
+        if (entry.path !== "package/package.json") return;
+        if (found || entry.type !== "File" || entry.size > 1024 * 1024 || entry.size <= 0) {
+          reject(new Error("Invalid package manifest"));
+          return;
+        }
+        found = true;
+        entry.on("data", (chunk: Buffer) => chunks.push(chunk));
+      },
+    });
+    parser.on("error", reject);
+    parser.on("end", resolve);
+    parser.end(bytes);
+  });
+  const manifest = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  if (!manifest || typeof manifest !== "object" || Array.isArray(manifest)) return null;
+  const { edges } = parseManifestDependencyEdges(manifest, { packageName });
+  const needed: { name: string; value: string; exact: boolean }[] = [];
+  for (const edge of edges) {
+    if (!isInstallBlockingEdge(edge)) continue;
+    const { packageName: name, versionConstraint } = edge;
+    if (!SCOPED_PACKAGE_NAME.test(name) || versionConstraint.kind === "git-ref") return null;
+    const value = versionConstraintToRange(versionConstraint);
+    const exact = isPlainExactVersion(value);
+    if (!exact && (
+      versionConstraint.kind === "exact" || Buffer.byteLength(value) > 1024 || !isValidVersionRange(value)
+    )) {
+      return null;
+    }
+    needed.push({ name, value, exact });
+  }
+  return needed;
+}
+
+type Submissions = Awaited<ReturnType<MarketplaceSubmitClient["extensionSubmissionListSelf"]>>["submissions"];
+
+async function ownSubmissions(client: MarketplaceSubmitClient) {
+  const rows: Submissions = [];
+  const limit = 100;
+  for (let offset = 0; ; offset += limit) {
+    const { submissions } = await client.extensionSubmissionListSelf({ limit, offset });
+    rows.push(...submissions);
+    if (submissions.length < limit) return rows;
+  }
+}
+
+async function resolveRange(client: MarketplaceSubmitClient, rows: Submissions, name: string, range: string) {
+  const published: string[] = [];
+  const waiting: string[] = [];
+  // The HTTP client maps missing packages to latestVersion: null. The mock throws 404.
+  let latest: string | null = null;
+  try {
+    latest = (await client.extensionGet({ packageName: name })).latestVersion;
+  } catch (err) {
+    if ((err as { httpStatus?: unknown } | null)?.httpStatus !== 404) throw err;
+  }
+  let latestApproved = false;
+  for (const { namespace, extension_name, version, status } of rows) {
+    if (`${namespace}/${extension_name}` !== name || !isPlainExactVersion(version)) continue;
+    if (status === "promoted") published.push(version);
+    if (status === "approved" || status === "pending") waiting.push(version);
+    if (status === "approved" && version === latest) latestApproved = true;
+  }
+  if (latest && !latestApproved && isPlainExactVersion(latest)) published.push(latest);
+  return maxSatisfyingVersion(published, range) ?? maxSatisfyingVersion(waiting, range);
 }
 
 export const marketplaceSubmitDefaultDeps: MarketplaceSubmitDeps = {
@@ -172,15 +276,38 @@ export async function submitExtensionForMarketplaceReview(
   try {
     bytes = await registry.fetchTarball({ packageName, packageVersion });
   } catch (err) {
-    console.error(
-      "[marketplace-submit] tarball fetch failed:",
-      err instanceof Error ? err.message : String(err),
-    );
+    console.error("[marketplace-submit] tarball fetch failed:", errorCode(err));
     return { ok: false, code: "tarball-unavailable" };
   }
+  const needed = await readNeededVersions(bytes, packageName).catch(() => null);
+  if (!needed) return { ok: false, code: "invalid-manifest" };
   const description = input.description?.trim();
   try {
     const client = await deps.createClient(token.token);
+    const identities: string[] = [];
+    let rows: Submissions | undefined;
+    for (const { name, value, exact } of needed) {
+      let version: string | null = value;
+      if (!exact) {
+        try {
+          rows ??= await ownSubmissions(client);
+          version = await resolveRange(client, rows, name, value);
+        } catch (err) {
+          console.error("[marketplace-submit] needed extension lookup failed:", errorCode(err));
+          return {
+            ok: false, code: "dependency-lookup-failed", packageName: name,
+            message: `Could not look up ${name} in the marketplace.`,
+          };
+        }
+        if (!version) {
+          return {
+            ok: false, code: "dependency-missing", packageName: name,
+            message: `Submit a matching version of ${name} first.`,
+          };
+        }
+      }
+      identities.push(`${name}@${version}`);
+    }
     const out = await client.extensionSubmitForReview({
       namespace,
       extension_name: extensionName,
@@ -188,6 +315,7 @@ export async function submitExtensionForMarketplaceReview(
       artifact_digest_sha256: createHash("sha256").update(bytes).digest("hex"),
       artifact_size_bytes: bytes.byteLength,
       tarball_base64: bytes.toString("base64"),
+      ...(identities.length ? { deps: identities } : {}),
       ...(description ? { description } : {}),
     });
     const notices = projectSubmitNotices(out.notices);
@@ -200,10 +328,7 @@ export async function submitExtensionForMarketplaceReview(
       ...(notices ? { notices } : {}),
     };
   } catch (err) {
-    console.error(
-      "[marketplace-submit] extension_submit_for_review failed:",
-      err instanceof Error ? err.message : String(err),
-    );
-    return { ok: false, code: "submit-failed" };
+    console.error("[marketplace-submit] extension_submit_for_review failed:", errorCode(err));
+    return { ok: false, code: "submit-failed", message: projectSubmitFailure(err).message };
   }
 }

@@ -96,6 +96,17 @@ import {
   __testOnly,
 } from "../agent-creation-review";
 import { declaredNewAgentReviewers } from "../agent-roles";
+import {
+  madeUpLlmProviderDeclaration,
+  recordLlmProviderDeclarations,
+} from "./helpers/activated-llm-provider-declarations";
+
+// cinatra#5115: core keeps no default model id. On the pin-INACTIVE default the
+// model is the stored openai default or, with none stored, the default the
+// active openai connector declares. A made-up connector declaration with a
+// made-up default stands in for the connector here.
+const DECLARED_OPENAI_DEFAULT_MODEL = "made-up-declared-default-model";
+let clearDeclarations: () => void = () => {};
 
 // The reviewers are the agents that declare `cinatra.newAgentReview`
 // (cinatra#5378), in the generated lane order.
@@ -201,9 +212,19 @@ const TRIVIAL_OAS = {
 beforeEach(() => {
   mockLlmTask.mockReset();
   mockSkillAwareLlmTask.mockReset();
+  clearDeclarations = recordLlmProviderDeclarations([
+    {
+      packageName: "@example-org/made-up-openai-llm-connector",
+      declaration: madeUpLlmProviderDeclaration("openai", {
+        models: [DECLARED_OPENAI_DEFAULT_MODEL],
+        defaultCapable: true,
+        wizardEligible: true,
+      }),
+    },
+  ]);
   // Default: every reviewer returns an empty array (no findings). Skill-aware
   // path is reset but the existing tests run on the pin-INACTIVE default
-  // (openai + the canonical OpenAI default model "gpt-5.5", deterministic
+  // (openai + the default model its active connector declares, deterministic
   // path) — they don't need the skill-aware mock to be primed.
   mockLlmTask.mockResolvedValue({ content: "[]" });
   mockSkillAwareLlmTask.mockResolvedValue({ content: "[]" });
@@ -211,6 +232,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.clearAllMocks();
+  clearDeclarations();
 });
 
 describe("agent_creation_review — input validation", () => {
@@ -514,11 +536,11 @@ describe("reviewer-agent OAS shape contract", () => {
 // ---------------------------------------------------------------------------
 
 describe("agent_creation_review — dispatch contract", () => {
-  it("DEFAULT: pin INACTIVE → each lane uses runDeterministicLlmTask with provider:openai + the canonical OpenAI default model (gpt-5.5, never base gpt-5)", async () => {
+  it("DEFAULT: pin INACTIVE → each lane uses runDeterministicLlmTask with provider:openai + the default model the active openai connector declares (never base gpt-5)", async () => {
     // Default beforeEach: mockLlmTask returns "[]"; skill-aware mock unused.
-    // Real @/lib/database: pin inactive + no stored openai_connection ⇒ the
-    // inactive resolver reads readOpenAIConnectionFromDatabase().defaultModel,
-    // which falls back to the canonical DEFAULT_OPENAI_MODEL_ID ("gpt-5.5").
+    // Real @/lib/database: pin inactive + no stored openai_connection ⇒
+    // readOpenAIConnectionFromDatabase().defaultModel is unset, so the
+    // inactive resolver uses the declared default (cinatra#5115).
     await handleAgentCreationReview({
       input: { oasJson: JSON.stringify(NON_TRIVIAL_OAS_WITH_HITL_GATE) },
     });
@@ -526,7 +548,7 @@ describe("agent_creation_review — dispatch contract", () => {
     expect(mockSkillAwareLlmTask).not.toHaveBeenCalled();
     // Inspect the first invocation's call shape.
     const firstCall = mockLlmTask.mock.calls[0]?.[0];
-    expect(firstCall).toMatchObject({ provider: "openai", model: "gpt-5.5" });
+    expect(firstCall).toMatchObject({ provider: "openai", model: DECLARED_OPENAI_DEFAULT_MODEL });
     expect((firstCall as { model: string }).model).not.toBe("gpt-5");
   });
 
