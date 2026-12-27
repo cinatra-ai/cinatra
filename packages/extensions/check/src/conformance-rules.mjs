@@ -317,6 +317,18 @@ export const RULE_DAYS = Object.freeze({
     "connector.calls-chat-route",
     "connector.starts-agent",
   ],
+  "2026-12-27": [
+    "secrets.key-in-package",
+    "install.lifecycle-script",
+    "install.machine-code",
+  ],
+});
+
+// Keep the names visible to ruleNamesInCode without loading the submission detector.
+export const SUBMISSION_RULES = Object.freeze({
+  secret: "secrets.key-in-package",
+  lifecycle: "install.lifecycle-script",
+  machine: "install.machine-code",
 });
 
 // ---------------------------------------------------------------------------

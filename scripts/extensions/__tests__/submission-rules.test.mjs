@@ -1,0 +1,172 @@
+import { expect, it, vi } from "vitest";
+import { lintSource } from "@secretlint/core";
+import { ScannerError } from "../../../packages/extensions/check/src/index.mjs";
+import { checkSubmissionFiles } from "../../../packages/extensions/check/src/submission-rules.mjs";
+
+vi.mock("@secretlint/core", async (original) => {
+  const core = await original();
+  return { ...core, lintSource: vi.fn(core.lintSource) };
+});
+
+const token = (mark = "") => ["g", "h", "p", "_", (mark + "a8Zq1R".repeat(6)).slice(0, 36)].join("");
+const key = (body) => {
+  const edge = (word) => ["-".repeat(5), word, " PRIVATE ", "KEY", "-".repeat(5)].join("");
+  return [edge("BEGIN"), body, edge("END")].join("\n");
+};
+const file = (path, data) => ({ path, bytes: Buffer.from(data) });
+const scan = async (path, data) => (await checkSubmissionFiles([file(path, data)])).findings;
+const secret = (file, line) => expect.objectContaining({ rule: "secrets.key-in-package", file, line, severity: "error" });
+
+it.each([
+  ["src/main.ts", (value) => `const id = "${value}";`],
+  ["config.json", (value) => JSON.stringify({ value })],
+  ["config.yaml", (value) => `value: ${value}`],
+  [".env", (value) => `VALUE=${value}`],
+  ["node_modules/dep/data", (value) => value],
+])("reports the token in %s", async (path, wrap) => {
+  expect(await scan(path, "\n" + wrap(token()))).toEqual([secret(path, 2)]);
+});
+
+it("ignores disable comments", async () => {
+  expect(await scan("a.js", "// secretlint-disable\n" + token())).toEqual([secret("a.js", 2)]);
+});
+
+it("leaves an unstructured long string alone", async () => {
+  expect(await scan("data", "u8nK5pXz9rBv7Lw3".repeat(20))).toEqual([]);
+});
+
+it.each(["key.pem", "tests/key.pem"])("reports a private key in %s even with repeated characters", async (path) => {
+  expect(await scan(path, "\n" + key(["M", "I", "A".repeat(126)].join("")))).toEqual([secret(path, 2)]);
+});
+
+// The shortest bodies of real keys: 64 characters, with other beginnings.
+const short = (start) => [start, "Ab7q".repeat(16)].join("").slice(0, 64);
+
+it.each(["M:C4", "M:Hc"])("reports a short private key that begins with %s", async (mark) => {
+  const body = short(mark.replace(":", ""));
+  for (const path of ["README.md", "tests/key.pem", "key.pem"]) {
+    expect(await scan(path, key(body))).toEqual([secret(path, 1)]);
+  }
+});
+
+it("reports a private key after header lines and one written with escaped line breaks", async () => {
+  const headers = ["Proc-Type: 4,ENCRYPTED", "DEK-Info: AES-128-CBC,0A1B", "", short("abcd")].join("\n");
+  expect(await scan("key.pem", key(headers))).toEqual([secret("key.pem", 1)]);
+  expect(await scan("a.js", JSON.stringify(key(short("MC4C"))))).toEqual([secret("a.js", 1)]);
+});
+
+it("skips a shortened private key in a README and reports it elsewhere", async () => {
+  const data = key(short("MIIE") + "...");
+  expect(await scan("README.md", data)).toEqual([]);
+  expect(await scan("docs/setup.md", data)).toEqual([secret("docs/setup.md", 1)]);
+});
+
+it.each(["short", "...", "<value>"])("skips a private key example with %s in its body", async (mark) => {
+  const body = ["M", "I", mark, "Ab7".repeat(mark === "short" ? 5 : 42)].join("");
+  expect(await scan("README.md", key(body))).toEqual([]);
+});
+
+it.each(["README.md", "docs/readme", "__tests__/data", "tests/a", "x/test/b", "a.test.ts", "b.spec.js"])(
+  "exempts only marked matches in %s",
+  async (path) => {
+    expect(await scan(path, [token("DuMMy"), "example: " + token()].join("\n"))).toEqual([secret(path, 2)]);
+  },
+);
+
+it.each(["example", "fake", "sample", "placeholder", "XxXx", "7".repeat(8)])("limits the %s exemption to examples", async (mark) => {
+  expect(await scan("README", token(mark))).toEqual([]);
+  expect(await scan("src/tester.js", token(mark))).toEqual([secret("src/tester.js", 1)]);
+});
+
+it.each(["127.0.0.1", "sub.example.net"])("limits example addresses at %s to documentation and tests", async (host) => {
+  const address = ["https://", "reader", ":", "q7B", "z93L", "@", host].join("");
+  expect(await scan("README.md", address)).toEqual([]);
+  expect(await scan("data", address)).toEqual([secret("data", 1)]);
+});
+
+it.each(["le", "be"])("reads UTF-16%s with a BOM", async (order) => {
+  const bytes = Buffer.from("\ufeff\n" + token(), "utf16le");
+  expect(await scan("data", order === "le" ? bytes : bytes.swap16())).toEqual([secret("data", 2)]);
+});
+
+it("skips data that holds a NUL byte", async () => {
+  expect(await scan("data", Buffer.concat([Buffer.from([0]), Buffer.from(token())]))).toEqual([]);
+});
+
+it("reads a text that is not valid UTF-8", async () => {
+  expect(await scan(".env", Buffer.concat([Buffer.from([0xff, 0x0a]), Buffer.from(token())]))).toEqual([secret(".env", 2)]);
+});
+
+it.each(["preinstall", "install", "postinstall", "prepare"])("reports scripts.%s at its own key", async (name) => {
+  const data = JSON.stringify({ other: { [name]: "ignore" }, scripts: { [name]: "run" } }, null, 2);
+  expect(await scan("package.json", data)).toEqual([{
+    rule: "install.lifecycle-script", file: "package.json", line: 6, severity: "error", detail: expect.stringContaining(name),
+  }]);
+});
+
+it("skips other scripts and empty commands", async () => {
+  expect(await scan("package.json", JSON.stringify({ scripts: { start: "run", prepare: "  ", install: "" } }))).toEqual([]);
+});
+
+it("orders nested scripts and secrets by file, line and rule regardless of input order", async () => {
+  const path = "node_modules/dep/package.json";
+  const files = [file(path, `{"scripts":{"prepare":"${token()}",\n"install":"run"}}`), file("a", token())];
+  const result = await checkSubmissionFiles(files);
+  expect(result.findings).toEqual([
+    secret("a", 1),
+    expect.objectContaining({ file: path, line: 1, rule: "install.lifecycle-script" }),
+    secret(path, 1),
+    expect.objectContaining({ file: path, line: 2, rule: "install.lifecycle-script" }),
+  ]);
+  expect(await checkSubmissionFiles(files.reverse())).toEqual(result);
+});
+
+const pe = Buffer.alloc(132);
+pe.write("MZ");
+pe.writeUInt32LE(128, 0x3c);
+pe.write("PE", 128);
+it.each([
+  ["src/binding.gyp", "{}"],
+  ["addon.NoDe", "text"],
+  ["elf", Buffer.from("7f454c46", "hex")],
+  ...["feedface", "feedfacf", "cefaedfe", "cffaedfe", "cafebabe", "cafebabf"].map((hex) => [hex, Buffer.from(hex, "hex")]),
+  ["program", pe],
+  ["both.node", pe],
+])("reports machine code once without a line for %s", async (path, data) => {
+  expect(await scan(path, data)).toEqual([{
+    rule: "install.machine-code", file: path, severity: "error", detail: expect.any(String),
+  }]);
+});
+
+it.each([
+  ["text", "MZ" + "a".repeat(120)],
+  ["truncated", pe.subarray(0, 130)],
+  ["image", Buffer.from("89504e470d0a1a0a", "hex")],
+])("ignores %s without a program signature", async (path, bytes) => {
+  expect(await scan(path, bytes)).toEqual([]);
+});
+
+function checkRedaction(output, value) {
+  for (let i = 0; i <= value.length - 4; i++) expect(output).not.toContain(value.slice(i, i + 4));
+}
+
+it("returns only a short rule name and remediation without token fragments", async () => {
+  const findings = await scan("data", token());
+  expect(findings).toEqual([secret("data", 1)]);
+  expect(findings[0].detail).toMatch(/\(\w+\).*Remove .*package.*revoke/);
+  checkRedaction(JSON.stringify(findings), token());
+});
+
+it.each([
+  ["bad/package.json", "SyntaxError"],
+  ["data", "TypeError"],
+])("fails closed without quoting content for %s", async (path, name) => {
+  const value = token();
+  if (name === "TypeError") lintSource.mockRejectedValueOnce(new TypeError(value));
+  const result = scan(path, value);
+  await expect(result).rejects.toBeInstanceOf(ScannerError);
+  const error = await result.catch((reason) => reason);
+  expect(error.message).toBe(`${path} (${name})`);
+  expect(error.cause).toBeUndefined();
+  checkRedaction(error.stack + JSON.stringify(error), value);
+});
