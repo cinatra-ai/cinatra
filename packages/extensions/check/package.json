@@ -9,12 +9,14 @@
   "exports": {
     ".": "./src/index.mjs",
     "./rules": "./src/conformance-rules.mjs",
+    "./submission": "./src/submission-rules.mjs",
     "./assistant-declaration": "./src/assistant-declaration.mjs"
   },
   "engines": {
     "node": ">=22"
   },
   "dependencies": {
+    "@secretlint/core": "14.1.0",
     "typescript": "6.0.3"
   }
 }
