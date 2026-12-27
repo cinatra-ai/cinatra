@@ -1198,7 +1198,8 @@ export function listAssistantThreadsForOrgVisibleTo(
  *  creates one if absent); the most-recently-updated match is returned defensively
  *  via the partial team index (`assistant_threads_team_updated_idx`, team_id +
  *  updated_at DESC WHERE team_id IS NOT NULL). NO durable-content filter — this is
- *  an EXISTENCE/ownership probe, so a freshly-minted (empty) team thread is found;
+ *  an EXISTENCE/ownership probe, so a freshly-minted (empty) team thread is found.
+ *  A person's own thread that names the team is not the team's (cinatra#7807);
  *  NO authorization — callers apply their own active-org membership policy. Returns
  *  null when the team has no thread. */
 export function getAssistantThreadByTeamId(teamId: string): AssistantThread | null {
@@ -1211,6 +1212,7 @@ export function getAssistantThreadByTeamId(teamId: string): AssistantThread | nu
         text: `SELECT id, assistant_user_id, owner_user_id, org_id, project_id, team_id, origin, title, context_id, assistant_package, instance_id, title_slug, created_at, updated_at
                FROM "${schema}"."assistant_threads"
                WHERE team_id = $1
+                 AND owner_user_id IS NULL
                ORDER BY updated_at DESC, id
                LIMIT 1`,
         values: [teamId],
@@ -1774,11 +1776,13 @@ export type AssistantThreadSummary = {
  *  audience seam (handleListAssistantThreads / users/[userId] / fetchChatThreads).
  *  Scoped in BOTH axes via the structured mirror's `org_id` + `owner_user_id`
  *  anchors (chat_threads carries neither): only rows the caller OWNS AND anchored
- *  to the acting org. Excludes PRE-CUTOVER threads — a thread is listable iff it
+ *  to the acting org. A person's own thread that names a team carries no org
+ *  anchor, so there the team's organization decides (cinatra#7807). Excludes
+ *  PRE-CUTOVER threads — a thread is listable iff it
  *  has >=1 legacy-mirror content turn (the SAME durable-content predicate as
  *  listAssistantThreadIdsWithDurableContent, applied as a correlated EXISTS so the
  *  scope + content gate + ordering are one indexed scan). Team threads
- *  (owner_user_id NULL / team_id set) never enter an owner-scoped list. Ordered
+ *  (owner_user_id NULL, team_id set) never enter an owner-scoped list. Ordered
  *  createdAt DESC to match the PINNED legacy sidebar ordering (#1037 PR2). */
 export function listAssistantThreadSummariesForOwnerInOrg(
   orgId: string,
@@ -1794,8 +1798,10 @@ export function listAssistantThreadSummariesForOwnerInOrg(
       {
         text: `SELECT at.id, at.owner_user_id, at.team_id, at.origin, at.title, at.assistant_package, at.instance_id, at.title_slug, at.created_at, at.updated_at
                FROM "${schema}"."assistant_threads" at
-               WHERE at.org_id = $1
-                 AND at.owner_user_id = $2
+               WHERE at.owner_user_id = $2
+                 AND (at.org_id = $1
+                      OR (at.org_id IS NULL AND at.team_id IN
+                          (SELECT t.id FROM public."team" t WHERE t."organizationId" = $1)))
                  AND EXISTS (
                    SELECT 1 FROM "${schema}"."assistant_turns" tt
                    WHERE tt.thread_id = at.id

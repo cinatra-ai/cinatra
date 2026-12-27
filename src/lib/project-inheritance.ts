@@ -547,8 +547,14 @@ ON CONFLICT (id) DO UPDATE SET
   -- durable render-state scalars mirror the payload wholesale (lockstep twin)
   scalars       = EXCLUDED.scalars,
   title         = EXCLUDED.title,
-  -- created_at is immutable post-INSERT
-  updated_at    = EXCLUDED.updated_at`,
+  -- THE WRITER'S CHECK HOLDS IN THE WRITE ITSELF (cinatra#7807). A writer decides
+  -- on the owner and team it read; a chat that has others by now is not its to
+  -- change. The column takes no NULL, so the statement fails and the whole
+  -- transaction with it. created_at is immutable post-INSERT.
+  updated_at    = CASE
+    WHEN assistant_threads.owner_user_id IS NOT DISTINCT FROM EXCLUDED.owner_user_id
+     AND assistant_threads.team_id IS NOT DISTINCT FROM EXCLUDED.team_id
+    THEN EXCLUDED.updated_at END`,
     values: [
       args.threadId,
       args.ownerUserId,

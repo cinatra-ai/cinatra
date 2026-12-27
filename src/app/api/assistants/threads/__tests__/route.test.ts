@@ -160,6 +160,27 @@ describe("POST /api/assistants/threads (save)", () => {
     expect(upsertChatThreadInDatabase).not.toHaveBeenCalled();
   });
 
+  it("answers 403 when the thread has another owner by the time of the write", async () => {
+    getAuthSession.mockResolvedValue(sessionFor("user-self", "org-1"));
+    readChatThreadOwnershipById
+      .mockReturnValueOnce(null)
+      .mockReturnValue({ ownerUserId: "user-other", teamId: null });
+    upsertChatThreadInDatabase.mockImplementationOnce(() => {
+      throw new Error("the write was refused");
+    });
+    const status = await POST(saveReq({ id: "t-new", title: "new" })).then((res) => res.status, String);
+    expect(status).toBe(403);
+  });
+
+  it("throws on every other failure of the write", async () => {
+    getAuthSession.mockResolvedValue(sessionFor("user-self", "org-1"));
+    readChatThreadOwnershipById.mockReturnValue({ ownerUserId: "user-self", teamId: null });
+    upsertChatThreadInDatabase.mockImplementationOnce(() => {
+      throw new Error("no connection");
+    });
+    await expect(POST(saveReq({ id: "t1", title: "mine" }))).rejects.toThrow("no connection");
+  });
+
   it("passes the auth-derived org as both pin-sync and assistant-mirror anchor", async () => {
     getAuthSession.mockResolvedValue(sessionFor("user-self", "org-9"));
     readChatThreadOwnershipById.mockReturnValue(null);

@@ -16,6 +16,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
 
 const signedIn = vi.hoisted(() => ({ session: null as unknown }));
+/** Runs once, after a request was checked and before it writes. */
+const between = vi.hoisted(() => ({ checkAndWrite: null as (() => void) | null }));
 vi.mock("@/lib/auth-session", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/auth-session")>()),
   getAuthSession: async () => signedIn.session,
@@ -34,6 +36,9 @@ vi.mock("@/lib/database", async (importOriginal) => {
       thread: { id: string },
       options?: { assistantMirrorOrgId?: string | null; actorUserId?: string | null },
     ) => {
+      const meanwhile = between.checkAndWrite;
+      between.checkAndWrite = null;
+      meanwhile?.();
       run(buildAssistantThreadMirrorQueries({
         schemaName: process.env.SUPABASE_SCHEMA!, thread,
         explicitMirrorOrgId: options?.assistantMirrorOrgId ?? null, actorUserId: options?.actorUserId ?? null,
@@ -78,6 +83,7 @@ for (const way of ways) {
   for (const person of Object.keys(people) as Person[]) {
     cases.push({ way, chat: "personal", person, allowed: person === "owner" });
   }
+  cases.push({ way, chat: "personal, with a team", person: "owner", allowed: true });
   cases.push({ way, chat: "personal, with a team", person: "member", allowed: false });
   cases.push({ way, chat: "personal, with a team", person: "workspace administrator", allowed: false });
   // The list of a person's own chats never holds a team's chat.
@@ -195,7 +201,7 @@ describe.skipIf(!HAS_DB)("who may use a chat (cinatra#7807)", () => {
         case "delete":
           return actions.deleteChatThread(id);
       }
-    })().catch((error: Error) => `threw: ${error.message}`);
+    })();
     return JSON.stringify(answer ?? null).replaceAll(id, "<chat>");
   }
 
@@ -224,6 +230,8 @@ describe.skipIf(!HAS_DB)("who may use a chat (cinatra#7807)", () => {
       if (way === "save") expect(answer).toBe("403");
       else if (way === "continue") expect(answer).toContain('"status":403');
       else expect(answer).toBe(await take(way, randomUUID()));
+      // These three complete and say nothing.
+      if (way === "rename" || way === "pause an assistant" || way === "delete") expect(answer).toBe("null");
       return;
     }
     switch (way) {
@@ -247,5 +255,80 @@ describe.skipIf(!HAS_DB)("who may use a chat (cinatra#7807)", () => {
         expect(now.thread).toHaveLength(0);
         break;
     }
+  });
+
+  type Owned = { ownerUserId?: string; teamId?: string };
+  const others: Owned = { ownerUserId: idOf("member") };
+  const own: Owned = { ownerUserId: idOf("owner") };
+  it.each<[string, "page" | "widget", Owned | null, Owned, number, string]>([
+    ["a new chat, which another person saves meanwhile", "page", null, others, 403, "meanwhile"],
+    ["a new chat, which a team gets meanwhile", "page", null, { teamId: team }, 403, "meanwhile"],
+    ["a new chat, which the same person saves meanwhile", "page", null, own, 200, "changed"],
+    ["a chat that another person's replaces meanwhile", "page", own, others, 403, "meanwhile"],
+    ["a chat that another person's replaces meanwhile", "widget", own, others, 404, "meanwhile"],
+  ])("saving %s, from the %s", async (_what, from, first, then, status, title) => {
+    const { upsertChatThreadInDatabase, deleteChatThreadFromDatabase } = await import("@/lib/database");
+    const http = await import("@/lib/assistant-thread-http");
+    const id = randomUUID();
+    const write = (owned: Owned, text: string) =>
+      upsertChatThreadInDatabase({ ...payload(id, text), ...owned }, { orgId: org, assistantMirrorOrgId: org });
+    if (first) write(first, "original");
+    signIn("owner");
+    between.checkAndWrite = () => {
+      if (first) deleteChatThreadFromDatabase(id);
+      write(then, "meanwhile");
+    };
+    const request = new Request("https://app.test/api/assistants/threads", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(payload(id, "changed")),
+    });
+    const res = from === "page"
+      ? await http.handleSaveAssistantThread(request)
+      : await http.handleSaveAssistantThreadForWidget(request, { userId: idOf("owner"), orgId: org });
+    expect(between.checkAndWrite).toBeNull();
+    const now = await stored(id);
+    expect(res.status).toBe(status);
+    expect(now.thread).toEqual([
+      { title, owner_user_id: then.ownerUserId ?? null, team_id: then.teamId ?? null },
+    ]);
+    expect(now.turns).toHaveLength(1);
+    expect(JSON.stringify(now.turns)).toContain(title);
+  });
+
+  it.each([
+    ["with a chat of its own", true],
+    ["without one", false],
+  ])("opening a team %s never opens a person's chat that names it", async (_what, hasChat) => {
+    const { upsertChatThreadInDatabase } = await import("@/lib/database");
+    const { ensureTeamThread } = await import("../../../packages/chat/src/actions");
+    const other = `team-7807-${randomUUID().slice(0, 8)}`;
+    await db.query(`INSERT INTO public."team" (id, name, slug, "organizationId", "createdAt") VALUES ($1, $1, $1, $2, now())`, [other, org]);
+    try {
+      const [teams, personal] = [randomUUID(), randomUUID()];
+      if (hasChat) upsertChatThreadInDatabase({ ...payload(teams, "the team's"), teamId: other });
+      upsertChatThreadInDatabase({
+        ...payload(personal, "a person's"), updatedAt: "2026-02-01T00:00:00.000Z", teamId: other, ownerUserId: idOf("owner"),
+      });
+      signIn("member");
+      const opened = await ensureTeamThread(other, "Team");
+      if (hasChat) expect(opened).toBe(teams);
+      expect((await stored(opened)).thread).toEqual([
+        { title: hasChat ? "the team's" : "#Team", owner_user_id: null, team_id: other },
+      ]);
+    } finally {
+      await db.query(`DELETE FROM public."team" WHERE id = $1`, [other]);
+    }
+  });
+
+  it("the list of own chats leaves out one that names a team of another organization", async () => {
+    signIn("owner");
+    const actions = await import("../../../packages/chat/src/actions");
+    const { upsertChatThreadInDatabase } = await import("@/lib/database");
+    const id = randomUUID();
+    upsertChatThreadInDatabase({ ...payload(id, "original"), teamId: team, ownerUserId: idOf("owner") });
+    expect((await actions.fetchChatThreads()).map((thread) => thread.id)).toContain(id);
+    signedIn.session = { ...(signedIn.session as object), session: { activeOrganizationId: otherOrg } };
+    expect((await actions.fetchChatThreads()).map((thread) => thread.id)).not.toContain(id);
   });
 });

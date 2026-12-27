@@ -255,6 +255,12 @@ describe("buildAssistantThreadMirrorUpsertQuery", () => {
     expect(q.text).toContain("team_id       = COALESCE(assistant_threads.team_id, EXCLUDED.team_id)");
   });
 
+  it("changes a stored thread only for the owner and team the writer read (cinatra#7807)", () => {
+    const updateClause = q.text.split("ON CONFLICT")[1];
+    expect(updateClause).toContain("owner_user_id IS NOT DISTINCT FROM EXCLUDED.owner_user_id");
+    expect(updateClause).toContain("team_id IS NOT DISTINCT FROM EXCLUDED.team_id");
+  });
+
   it("origin is SET-ONCE PROVENANCE (mirror always projects 'legacy-chat' but never overwrites an established origin)", () => {
     // The mirror is the 'legacy-chat' writer; the conflict clause COALESCE-preserves
     // any established origin so a legacy write can never re-brand an
@@ -270,7 +276,7 @@ describe("buildAssistantThreadMirrorUpsertQuery", () => {
   it("created_at is immutable post-INSERT; updated_at mirrors the payload", () => {
     const updateClause = q.text.split("ON CONFLICT")[1];
     expect(updateClause).not.toContain("created_at =");
-    expect(updateClause).toContain("updated_at    = EXCLUDED.updated_at");
+    expect(updateClause).toContain("THEN EXCLUDED.updated_at END");
   });
 
   it("never touches the S2-owned columns (assistant_user_id, context_id)", () => {

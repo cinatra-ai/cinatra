@@ -96,6 +96,28 @@ async function refuseUnreachableThreadProject(input: {
   return null;
 }
 
+/**
+ * Save a chat for the owner and team this request was checked against. The write
+ * fails when the stored chat has others by then (cinatra#7807); that answers
+ * `false`, and every other failure is thrown on.
+ */
+function saveForCheckedOwner(
+  thread: Parameters<typeof upsertChatThreadInDatabase>[0],
+  options: Parameters<typeof upsertChatThreadInDatabase>[1],
+): boolean {
+  try {
+    upsertChatThreadInDatabase(thread, options);
+    return true;
+  } catch (error) {
+    const stored = readChatThreadOwnershipById(thread.id);
+    const unchanged =
+      !stored ||
+      (stored.ownerUserId === (thread.ownerUserId ?? null) && stored.teamId === (thread.teamId ?? null));
+    if (unchanged) throw error;
+    return false;
+  }
+}
+
 type ThreadSummary = {
   id: string;
   title: string;
@@ -202,7 +224,7 @@ export async function handleSaveAssistantThread(request: Request): Promise<Respo
   // tombstone authorizes against it and would hand back its whole self-harm
   // boundary to a spoofable field. On a team or legacy-unowned thread this
   // caller is one writer among several, and the tombstone refuses itself there.
-  upsertChatThreadInDatabase(thread, {
+  const saved = saveForCheckedOwner(thread, {
     orgId,
     assistantMirrorOrgId: orgId,
     actorUserId: callerId,
@@ -210,6 +232,7 @@ export async function handleSaveAssistantThread(request: Request): Promise<Respo
     // this caller's own membership, never from the body.
     creatorTeamIds: teamIds,
   });
+  if (!saved) return Response.json({ error: "Forbidden" }, { status: 403 });
   return Response.json({ ok: true });
 }
 
@@ -277,16 +300,9 @@ export async function handleSaveAssistantThread(request: Request): Promise<Respo
  *
  * THE RESIDUALS, STATED.
  *
- *   · THE READ AND THE WRITE ARE TWO ROUND TRIPS (codex round 0, HIGH; round 1
- *     confirmed it as narrowed rather than closed). What the gap can still carry
- *     is ONE case and it is remote: the row this caller owns is DELETED and a
- *     different principal recreates the same thread id in the window between
- *     them. It cannot carry the case codex first constructed — a row appearing
- *     where there was none — because an absent row is refused rather than
- *     created, and it cannot carry an ownership change, because `owner_user_id`
- *     and the mirror's `org_id` anchor are SET-ONCE on an existing row. Closing
- *     it properly means one atomic authorize-and-write, which is a change to the
- *     SHARED upsert both surfaces use; it is not smuggled in behind a widget.
+ *   · THE READ AND THE WRITE ARE TWO ROUND TRIPS. The shared upsert therefore
+ *     states the owner and team this check read, and changes nothing when the
+ *     stored chat has others (cinatra#7807). That is the 404 below as well.
  *   · A TURN THAT NEVER REACHED THE SERVER LEAVES NOTHING TO KEEP (codex round
  *     1). The row is bound by the turn, so a turn that failed before it was
  *     accepted — no provider, an unreachable app, an immediate abort — has no
@@ -414,7 +430,7 @@ export async function handleSaveAssistantThreadForWidget(
   // BOTH orgs are the TOKEN's org: the pin-sync scope and the structured
   // mirror's set-once anchor. The anchor already equals this value (the check
   // above proved it), so this states the invariant rather than moving anything.
-  upsertChatThreadInDatabase(thread, {
+  const saved = saveForCheckedOwner(thread, {
     orgId: principal.orgId,
     assistantMirrorOrgId: principal.orgId,
     // The token-verified widget principal. The write already proved this thread
@@ -422,6 +438,7 @@ export async function handleSaveAssistantThreadForWidget(
     // tombstone's own ownership predicate simply re-states what was authorized.
     actorUserId: principal.userId,
   });
+  if (!saved) return Response.json({ error: "Not found" }, { status: 404 });
   return Response.json({ ok: true });
 }
 
