@@ -1,5 +1,5 @@
 import "server-only";
-import { eq, inArray } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { db } from "./db";
 import { agentRunTriggers } from "./schema";
 
@@ -49,7 +49,7 @@ export type CreateOrUpdateTriggerInput = {
   releasedAt?: Date | null;
 };
 
-function deserialize(row: typeof agentRunTriggers.$inferSelect): TriggerRecord {
+export function deserializeTrigger(row: typeof agentRunTriggers.$inferSelect): TriggerRecord {
   return {
     runId:          row.runId,
     triggerType:    row.triggerType as TriggerType,
@@ -136,7 +136,7 @@ export async function createOrUpdateRunTrigger(
       `createOrUpdateRunTrigger: no row returned for ${input.runId}`,
     );
   }
-  return deserialize(row);
+  return deserializeTrigger(row);
 }
 
 export async function readRunTriggerByRunId(
@@ -146,13 +146,20 @@ export async function readRunTriggerByRunId(
     .select()
     .from(agentRunTriggers)
     .where(eq(agentRunTriggers.runId, runId));
-  return row ? deserialize(row) : null;
+  return row ? deserializeTrigger(row) : null;
 }
 
-export async function readRunTriggersByRunIds(runIds: string[]): Promise<Map<string, TriggerRecord>> {
-  if (runIds.length === 0) return new Map();
-  const rows = await db.select().from(agentRunTriggers).where(inArray(agentRunTriggers.runId, runIds));
-  return new Map(rows.map((row) => [row.runId, deserialize(row)]));
+/**
+ * The time that counts for a schedule (cinatra#7957). A stored row can still hold the other field,
+ * which the scheduler does not read: a one-time start has no repetition, a repetition no start.
+ */
+export function effectiveScheduleTime(
+  trigger: Pick<TriggerRecord, "triggerType" | "scheduledAt" | "cronExpression">,
+): Pick<TriggerRecord, "scheduledAt" | "cronExpression"> {
+  return {
+    scheduledAt: trigger.triggerType === "scheduled" ? trigger.scheduledAt : null,
+    cronExpression: trigger.triggerType === "recurring" ? trigger.cronExpression : null,
+  };
 }
 
 export async function deleteRunTriggerByRunId(runId: string): Promise<void> {

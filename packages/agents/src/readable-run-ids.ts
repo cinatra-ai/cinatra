@@ -9,8 +9,9 @@ import { deserializeRun, parseAuthPolicySafe } from "./agent-run-serde";
 import { enforceRunAccess, type ActorRoleHints } from "./auth-policy";
 import { db } from "./db";
 import { withRunAccess } from "./run-access";
-import { agentRuns, agentTemplates, runCoOwners } from "./schema";
+import { agentRuns, agentRunTriggers, agentTemplates, runCoOwners } from "./schema";
 import { runListWhere, type AgentRunRecord, type ReadAgentRunsOptions } from "./store";
+import { deserializeTrigger, type TriggerRecord } from "./trigger-store";
 
 /** Who asks for a list of runs, and for what. */
 export type RunListReader = {
@@ -94,30 +95,36 @@ export async function readReadableRunIds(filter: RunFilter, reader: RunListReade
  * `enforceRunAccess`, on two queries for all runs, whatever their number; only the runs of the page
  * are then read in full, under the same filter, and each of them is decided once more on what that one
  * statement read, so that a run closed or moved in between is not handed out. `hidden` names the refused runs passed over for this page, at most one
- * page of them, for the audit and never for the answer.
+ * page of them, for the audit and never for the answer. `schedules` holds the schedule of each run
+ * that has one, read by that same statement: read later, a schedule changed after the run was closed
+ * would reach a person who may no longer read it (cinatra#7957).
  */
 export async function readReadableRuns(
   filter: RunFilter,
   reader: RunListReader,
   page: { limit?: number; offset: number },
-): Promise<{ items: AgentRunRecord[]; total: number; hidden: string[] }> {
+): Promise<{ items: AgentRunRecord[]; total: number; hidden: string[]; schedules: Map<string, TriggerRecord> }> {
   const limit = Math.min(page.limit ?? 50, 200);
   const { readable, hidden, mayRead } = await decideRuns(filter, reader, { limit, offset: page.offset });
   const userId = reader.actor.userId;
   const ids = readable.slice(page.offset, page.offset + limit);
   const rows = ids.length > 0
     ? await db
-        .select({ run: agentRuns, agentAuthPolicy: agentTemplates.agentAuthPolicy, coOwner: runCoOwners.userId })
+        .select({ run: agentRuns, agentAuthPolicy: agentTemplates.agentAuthPolicy, coOwner: runCoOwners.userId, schedule: agentRunTriggers })
         .from(agentRuns)
         .leftJoin(agentTemplates, eq(agentRuns.templateId, agentTemplates.id))
         .leftJoin(runCoOwners, and(eq(runCoOwners.runId, agentRuns.id), eq(runCoOwners.userId, userId ?? "")))
+        .leftJoin(agentRunTriggers, eq(agentRunTriggers.runId, agentRuns.id))
         .where(and(runListWhere(filter), inArray(agentRuns.id, ids)))
     : [];
   const byId = new Map<string, AgentRunRecord>();
-  for (const { run, agentAuthPolicy, coOwner } of rows) {
-    if (await mayRead({ ...run, agentAuthPolicy }, coOwner !== null)) byId.set(run.id, deserializeRun(run));
-    else if (hidden.length < limit) hidden.push(run.id);
+  const schedules = new Map<string, TriggerRecord>();
+  for (const { run, agentAuthPolicy, coOwner, schedule } of rows) {
+    if (await mayRead({ ...run, agentAuthPolicy }, coOwner !== null)) {
+      byId.set(run.id, deserializeRun(run));
+      if (schedule) schedules.set(run.id, deserializeTrigger(schedule));
+    } else if (hidden.length < limit) hidden.push(run.id);
   }
   // A run closed or deleted since the first reading is not counted either.
-  return { items: ids.flatMap((id) => byId.get(id) ?? []), total: readable.length - (ids.length - byId.size), hidden };
+  return { items: ids.flatMap((id) => byId.get(id) ?? []), total: readable.length - (ids.length - byId.size), hidden, schedules };
 }

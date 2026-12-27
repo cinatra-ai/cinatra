@@ -132,7 +132,7 @@ import { resolveCallerPlatformRole, resolveStartProbeRoleHints, roleHintsFromAct
 import { withRunAccess } from "../run-access";
 import { runAuthorityRefusal } from "../org-write-run-seam";
 import { readReadableRuns } from "../readable-run-ids";
-import { readRunTriggersByRunIds } from "../trigger-store";
+import { effectiveScheduleTime } from "../trigger-store";
 import { resolveRequiredCreationSkillIds } from "../resolve-required-creation-skill-ids";
 // packageName alias resolver for agent_run.
 import { aliasPackageNameToCanonicalScope } from "../package-name-alias";
@@ -4366,24 +4366,24 @@ async function handleAgentRunTriggerList(
     );
     for (const runId of page.hidden) emitReadDenialAudit(actor, runId);
 
-    const triggers = await readRunTriggersByRunIds(page.items.map((run) => run.id));
     const templateIds = [...new Set(page.items.map((run) => run.templateId))];
     const templates = new Map(
       await Promise.all(templateIds.map(async (id) => [id, await readAgentTemplateById(id)] as const)),
     );
     const schedules = await Promise.all(
       page.items.map(async (run) => {
-        const trigger = triggers.get(run.id);
-        // Removed or replaced by an immediate start since the runs were read.
-        if (!trigger || trigger.triggerType === "immediate") return [];
+        // The statement that gave the run asked for its schedule too, so each run here has one.
+        const trigger = page.schedules.get(run.id);
+        if (!trigger) return [];
+        const { scheduledAt, cronExpression } = effectiveScheduleTime(trigger);
         const { state, nextRunAt } = await readRunScheduleState(trigger, run.status);
         const template = templates.get(run.templateId);
         return [{
           runId: run.id,
           agent: { packageName: template?.packageName ?? null, name: template?.name ?? null },
           triggerType: trigger.triggerType,
-          scheduledAt: trigger.scheduledAt?.toISOString() ?? null,
-          cronExpression: trigger.cronExpression,
+          scheduledAt: scheduledAt?.toISOString() ?? null,
+          cronExpression,
           timezone: trigger.timezone,
           nextRunAt: nextRunAt?.toISOString() ?? null,
           projectId: run.projectId ?? null,
@@ -4391,8 +4391,7 @@ async function handleAgentRunTriggerList(
         }];
       }),
     );
-    const items = schedules.flat();
-    return buildListPage(items, page.total - (page.items.length - items.length), offset, limit ?? 50);
+    return buildListPage(schedules.flat(), page.total, offset, limit ?? 50);
   } catch (err) {
     if (err instanceof AuthzError) return { error: "Run access denied." };
     return { error: `Schedule list failed: ${err instanceof Error ? err.message : String(err)}` };
