@@ -25,7 +25,9 @@ excluded. Folders named `node_modules` are not read.
 Flow files: `cinatra/*.json` (root a Flow) of every pinned pack, read at the
 pinned commit by the reader the other checks over pinned packs use. In a tree
 that holds only the required extensions, the flow files of the other packs are
-not read; the root suite names those packs there. Anywhere else a pinned pack
+not read. The check's
+output names those packs; in the root suite that output is shown only when the
+test fails. Anywhere else a pinned pack
 that is not checked out fails the check.
 
 | What is refused, unless recorded | Where |
