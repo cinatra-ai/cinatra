@@ -953,6 +953,7 @@ export function bridgeAssignments(
     if (scope === "run") {
       const template = run?.templateId ? await readAgentTemplateById(run.templateId) : null;
       agentId = template?.packageName;
+      if (!agentId) throw new Error("The agent of a run with chosen skills could not be read.");
     } else {
       agentId = (await readRunAgentPackageName(run, dispatchAgentId)) ?? dispatchAgentId;
     }

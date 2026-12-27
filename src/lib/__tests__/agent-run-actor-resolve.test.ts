@@ -353,10 +353,8 @@ describe("resolveAssignedSkillIdsForRun (cinatra#7455)", () => {
     setUser({ id: "u_1", role: "user" });
     setMember({ id: "m_1" });
     buildActorContextFromRunMock.mockRejectedValueOnce(new Error("membership DB down"));
-    // red-first-expect: an unread person stops the resolution
     await expect(
       resolveAssignedSkillIdsForRun(RUN, "agent-x", { failOnReadError: true }),
-      "an unread person stops the resolution",
     ).rejects.toThrow("membership DB down");
   });
 });

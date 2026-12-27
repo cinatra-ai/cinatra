@@ -258,11 +258,10 @@ describe("a source that cannot be read", () => {
   it.each(sources)("rejects for a caller that checks a choice: %s", async (source, fail) => {
     if (source === "installed agents") vi.mocked(readInstalledAgentTemplates).mockReset();
     fail();
+    const outcome = await getAssignedSkillIdsForAgent(AGENT, WIDE_ACTOR, scope, { failOnReadError: true })
+      .catch((err: Error) => err.message);
     // red-first-expect: an unread source stops the resolution
-    await expect(
-      getAssignedSkillIdsForAgent(AGENT, WIDE_ACTOR, scope, { failOnReadError: true }),
-      "an unread source stops the resolution",
-    ).rejects.toThrow("could not be read");
+    expect(outcome, "an unread source stops the resolution").toContain("could not be read");
   });
 
   // red-first-pin: resolves without it for every other caller: installed agents

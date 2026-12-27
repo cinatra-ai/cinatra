@@ -513,6 +513,14 @@ describe.skipIf(!HAS_DB)("Which skills reach the model step", () => {
     expect(injectedCatalogSkillIds(await step(chosen))).toEqual([alpha]);
   });
 
+  it("The step of a run with a choice rejects a missing agent -7455", async () => {
+    const id = await newRun();
+    keep(id, [alpha]);
+    const { run } = await runAgent(id);
+    await expect(bridge.bridgeAssignments({ ...run, templateId: randomUUID() }, agentId)(userId, "run"))
+      .rejects.toThrow("could not be read");
+  });
+
   it("The step rejects a failed skip read -7455", async () => {
     await expectFailedRead("run_recommendation_skips");
   });
