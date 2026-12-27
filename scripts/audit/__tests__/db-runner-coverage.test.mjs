@@ -51,9 +51,18 @@ it("counts each of the four groups", () => {
   const files = [file, run, own, gap];
   const { root } = fixture(files, [entry]);
   const list = (_, path) => path === config ? [run] : [gap];
-  expect(audit(root, files, list, [own], { tiers: [config, other], exempt: [{ config: other }] })).toEqual({
+  expect(audit(root, files, list, [own], { tiers: [config, other], exempt: [{ config: other, files: [gap] }] })).toEqual({
     findings: [], total: 4, counts: { Vitest: 1, "own step": 1, "recorded config": 1, "recorded file": 1 },
   });
+});
+
+it("names a file added to a config that no step runs, and a recorded one that left it", () => {
+  const { root } = fixture([file, gap]);
+  const tiers = { tiers: [config], exempt: [{ config, files: [file, "src/gone.integration.test.ts"] }] };
+  expect(audit(root, [file, gap], () => [file, gap], [], tiers).findings).toEqual([
+    expect.stringContaining(`${gap}: no blocking step runs ${config}`),
+    expect.stringContaining("src/gone.integration.test.ts: remove"),
+  ]);
 });
 
 it("names a file in no group", () => {
@@ -162,6 +171,24 @@ describe("database exceptions", () => {
     expect(compare({ exceptions: [] }, [entry])).toMatchObject({ ok: false, growth: [file] });
     expect(compare(base, [entry])).toMatchObject({ ok: false, growth: [file] });
     expect(compare(base, [])).toMatchObject({ ok: true, status: "held" });
+  });
+
+  it("takes no new file for a config that no step runs, once the base records its files", () => {
+    const tierEntry = files => ({ exceptions: [{ config, slice: issue, reason, files }] });
+    const compareTier = (base, head) => {
+      const lists = { [gate.PACKAGE_EXCEPTIONS_FILE]: { exceptions: [] }, [DB_EXCEPTIONS_FILE]: { exceptions: [] } };
+      const fixture = makeFloorRepo({
+        base: { ...lists, [gate.ROOT_TIER_EXCEPTIONS_FILE]: tierEntry(base) },
+        head: { [gate.ROOT_TIER_EXCEPTIONS_FILE]: tierEntry(head) },
+      });
+      cleanup.push(fixture.cleanup);
+      return gate.checkLedgersAgainstBase({ repoRoot: fixture.root, env: PULL_REQUEST_RUN })
+        .find(result => result.lines[0].includes(gate.ROOT_TIER_EXCEPTIONS_FILE));
+    };
+    expect(compareTier([file], [file, gap])).toMatchObject({ ok: false, growth: [`${config}: ${gap}`] });
+    expect(compareTier([file, gap], [gap])).toMatchObject({ ok: true, status: "held" });
+    expect(compareTier(undefined, [file])).toMatchObject({ ok: true, status: "held" });
+    expect(compareTier([file], [])).toMatchObject({ ok: false, status: "unreadable" });
   });
 
   it("fails closed for an unresolved base and invalid base entries", () => {

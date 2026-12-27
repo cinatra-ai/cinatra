@@ -2,6 +2,7 @@
 // database test under src/ belongs to exactly one group: Vitest lists it for a
 // config directly in vitest/integration/, it has a workflow step of its own, or
 // it is recorded as not run. Direction 4 holds that a blocking step runs each config.
+// A config recorded as not run names its files, and the list may not grow either.
 // Next stages: packages/, configs in a folder below vitest/integration/, database
 // tests with another name, and tests that skip themselves without a database
 // address.
@@ -92,13 +93,19 @@ function listFiles(root, config) {
 export function auditDbTestRunners(root, tracked, { tiers, exempt }, list = listFiles, own = OWN_STEPS) {
   const files = new Set(tracked.filter(file => file.startsWith("src/") &&
     (/\.integration\.test\.tsx?$/.test(file) || /\/__tests__\/integration\/.*\.test\.tsx?$/.test(file))));
-  const recorded = new Set(exempt.map(e => e.config));
+  const recorded = new Map(exempt.map(e => [e.config, e.files ?? []]));
   const groups = { Vitest: new Set(), "own step": new Set(own), "recorded config": new Set(), "recorded file": new Set() };
   const findings = [];
   for (const config of tiers) {
     const group = recorded.has(config) ? groups["recorded config"] : groups.Vitest;
     try {
-      for (const file of list(root, config)) if (files.has(file)) group.add(file);
+      const listed = list(root, config);
+      for (const file of listed) if (files.has(file)) group.add(file);
+      const known = recorded.get(config);
+      if (known) {
+        for (const file of listed) if (!known.includes(file)) findings.push(`${file}: no blocking step runs ${config}; add this test to a config that one runs`);
+        for (const file of known) if (!listed.includes(file)) findings.push(`${file}: remove it from the files recorded for ${config}`);
+      }
     } catch (error) {
       const first = (error.stderr?.trim() || error.message).split(/\r?\n/)[0];
       throw new Error(`${config}: ${first}`);

@@ -2969,7 +2969,7 @@ export function readRootTierExceptions(repoRoot = REPO_ROOT, text) {
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
       throw new Error(`${at}: expected an object.`);
     }
-    const { config, slice, reason } = entry;
+    const { config, slice, reason, files } = entry;
     if (typeof config !== "string" || !ROOT_TIER_CONFIG_RE.test(config)) {
       throw new Error(`${at}: \`config\` must be a vitest/integration/<slice>.config.ts tier config, got ${JSON.stringify(config)}.`);
     }
@@ -2983,7 +2983,11 @@ export function readRootTierExceptions(repoRoot = REPO_ROOT, text) {
     if (typeof reason !== "string" || reason.trim().length < 20) {
       throw new Error(`${at}: \`reason\` must be a written sentence (>= 20 chars).`);
     }
-    out.push({ config, slice, reason });
+    if (files !== undefined) {
+      const named = Array.isArray(files) && files.length > 0 && files.every((f) => typeof f === "string" && f.trim());
+      if (!named || new Set(files).size !== files.length) throw new Error(`${at}: \`files\` must name each file of the tier once.`);
+    }
+    out.push({ config, slice, reason, files });
   }
   return out;
 }
@@ -2993,8 +2997,9 @@ export const LEDGER_BASE_VAR = "CI_PINNED_TESTS_BASE";
 
 /**
  * The floor base guard over the exception files (cinatra#3832): growth is an
- * item (a `file` in directions 3 and 6, a `config` in direction 4) that the
- * base branch's copy does not hold. Each file is read, in the checkout and at
+ * item (a `file` in directions 3 and 6, a `config` in direction 4 or one of the
+ * `files` recorded for it) that the base branch's copy does not hold. A config
+ * whose files the base does not record yet is judged by its name alone. Each file is read, in the checkout and at
  * the base, by its own validating reader; a checkout copy that does not
  * validate fails the guard with the reader's reason. Returns one guard result
  * per file.
@@ -3002,10 +3007,14 @@ export const LEDGER_BASE_VAR = "CI_PINNED_TESTS_BASE";
 export function checkLedgersAgainstBase({ repoRoot = REPO_ROOT, env = process.env } = {}) {
   const ledgers = [
     { file: PACKAGE_EXCEPTIONS_FILE, keys: (text) => readPackageSuiteExceptions(repoRoot, text).map((e) => e.file) },
-    { file: ROOT_TIER_EXCEPTIONS_FILE, keys: (text) => readRootTierExceptions(repoRoot, text).map((e) => e.config) },
+    {
+      file: ROOT_TIER_EXCEPTIONS_FILE,
+      keys: (text) => readRootTierExceptions(repoRoot, text).flatMap((e) => [e.config, ...(e.files ?? []).map((f) => `${e.config}: ${f}`)]),
+      isNew: (key, base) => !key.includes(": ") || base.some((k) => k.startsWith(key.slice(0, key.indexOf(": ") + 2))),
+    },
     dbTestLedger,
   ];
-  return ledgers.map(({ file, keys }) => {
+  return ledgers.map(({ file, keys, isNew = () => true }) => {
     let head;
     try {
       const abs = join(repoRoot, file);
@@ -3023,7 +3032,7 @@ export function checkLedgersAgainstBase({ repoRoot = REPO_ROOT, env = process.en
       floorPath: file,
       headFloor: head,
       parse: keys,
-      grown: (base, current) => newKeys(base, current),
+      grown: (base, current) => newKeys(base, current).filter((key) => isNew(key, base)),
       repoRoot,
       env,
     });
