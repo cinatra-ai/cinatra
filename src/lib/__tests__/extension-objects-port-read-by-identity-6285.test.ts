@@ -14,7 +14,7 @@
  *   pnpm exec vitest run src/lib/__tests__/extension-objects-port-read-by-identity-6285.test.ts
  *
  * Before the change the read is not exported yet:
- * red-first-expect: is not a function
+ * red-first-expect: to deeply equal
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 

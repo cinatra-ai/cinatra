@@ -364,6 +364,7 @@ describe("CASE 4 — a save whose type gives the record no identity of its own i
 describe("CASE 5 — a read returns one object only when the object's run is the bound run or one of its ancestors", () => {
   const REFUSAL = (id: string) => new RegExp(`^extension_tool: objects\\.read: ${id} `);
 
+  // red-first-expect: to deeply equal
   it("returns an object of the bound run and an object of its parent run", async () => {
     const h = harness();
     await expect(h.port.read({ objectId: "obj-own" })).resolves.toEqual({
