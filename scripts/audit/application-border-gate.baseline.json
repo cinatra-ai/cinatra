@@ -3,7 +3,7 @@
   "ceilings": {
     "packages/objects/src/integration/register-types.ts": {
       "count": 28,
-      "owner": "the claiming artifact extension of each id (@cinatra-ai/email-artifacts, @cinatra-ai/linkedin-artifacts, @cinatra-ai/drupal-artifacts)"
+      "owner": "the claiming artifact extension of each id (@cinatra-ai/email-artifacts, @cinatra-ai/linkedin-artifacts)"
     },
     "src/lib/register-email-providers.ts": {
       "count": 15,
