@@ -446,6 +446,8 @@ jobs:
             digits="$(printf '%s' "${sum}" | tail -c 6)"
           fi
           port="$(( 3101 + (10#${digits} % 899) ))"
+          # Browsers block port 3659.
+          if (( port == 3659 )); then port=4000; fi
           {
             echo "E2E_DESIGN_PORT=${port}"
             echo "BETTER_AUTH_URL=http://localhost:${port}"
