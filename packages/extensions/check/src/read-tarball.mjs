@@ -1,6 +1,6 @@
 import { createGunzip } from "node:zlib";
 import { Parser } from "tar";
-import { FILE_LIST_LIMITS as limits, isPlainPath } from "./list-limits.mjs";
+import { FILE_LIST_LIMITS as limits, isPlainPath, PATH_PARTS_LIMIT } from "./list-limits.mjs";
 
 const BLOCK = 512;
 // Per entry one header, one block of padding and an extended header with its
@@ -32,6 +32,11 @@ function checkPath(name, directory, seen, parents) {
   const path = full.slice("package/".length);
   if (path && !isPlainPath(path)) throw new TarballError("unsafe-path", "Unsafe file path.", name);
 
+  // Every parent of a path is remembered below, so its depth is bounded first.
+  if (path.split("/", PATH_PARTS_LIMIT + 1).length > PATH_PARTS_LIMIT) {
+    throw new TarballError("path-too-deep", "An entry path has too many parts.");
+  }
+
   const conflict = () => new TarballError("path-conflict", "Entry conflicts with another path.", name);
   if (seen.has(path) || (!directory && parents.has(path))) throw conflict();
   for (let i = path.indexOf("/"); i !== -1; i = path.indexOf("/", i + 1)) {
@@ -54,6 +59,7 @@ async function scan(input, collect) {
   let closing = false;
   let eof = false;
   let current;
+  let pending = false;
 
   // The parser reads extended headers itself and puts their name and size on
   // the entry, as the store's extractor does: the checks below read the entry,
@@ -65,10 +71,14 @@ async function scan(input, collect) {
   parser.on("warn", (_code, _message, data) => invalid(data ?? {}));
   parser.on("nullBlock", () => { closing = true; });
   parser.on("eof", () => { eof = true; });
+  // A long name or an extended header belongs to the entry after it. The parser
+  // reports each one it read; one still waiting at the end has lost its entry.
+  parser.on("meta", () => { pending = true; });
 
   function accept(entry) {
     const { path: name, size, type } = entry;
     current = name;
+    pending = false;
     if (closing) throw broken(name);
     if (++count > limits.entries) throw new TarballError("too-many-entries", "Too many entries.", name);
     const directory = type === "Directory";
@@ -119,7 +129,7 @@ async function scan(input, collect) {
     // Before `end`: the parser calls an archive without entries unrecognized.
     if (eof && !count) throw noFiles();
     parser.end();
-    if (!eof || rest.length) throw broken(current);
+    if (!eof || rest.length || pending) throw broken(current);
     // Gunzip can stop at a zero byte between members.
     if (input.subarray(gzip.bytesWritten).some((byte) => byte !== 0)) throw broken();
   } catch (error) {

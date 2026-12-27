@@ -1,7 +1,7 @@
 import { gzipSync } from "node:zlib";
 import { Header, Pax } from "tar";
 import { describe, expect, it } from "vitest";
-import { FILE_LIST_LIMITS as limits } from "../../../packages/extensions/check/src/list-limits.mjs";
+import { FILE_LIST_LIMITS as limits, PATH_PARTS_LIMIT } from "../../../packages/extensions/check/src/list-limits.mjs";
 import { readPackageTarball, TarballError } from "../../../packages/extensions/check/src/read-tarball.mjs";
 
 const block = 512;
@@ -118,6 +118,30 @@ describe("reading a package tarball", () => {
 
   it("judges the size of an extended header, not the raw one", async () => {
     await refuses(gzipSync(Buffer.concat([extended({ path: "package/big", size: limits.fileBytes + 1 }), header("package/big")])), "file-too-large", "package/big");
+  });
+
+  const longName = () => {
+    const name = Buffer.alloc(block);
+    name.write(long);
+    return name;
+  };
+  it.each([
+    ["an extended header", () => [extended({ path: long })]],
+    ["a long name block", () => [header("././@LongLink", "NextFileHasLongPath", long.length), longName()]],
+    ["a long link block", () => [header("././@LongLink", "NextFileHasLongLinkpath", long.length), longName()]],
+  ])("refuses %s without the entry it belongs to", async (_, blocks) => {
+    await refuses(archive(good, ...blocks()), "invalid-archive");
+  });
+
+  const nested = (parts) => `package/${"a/".repeat(parts - 1)}b`;
+  it("reads a path with as many parts as the limit", async () => {
+    const path = nested(PATH_PARTS_LIMIT);
+    const files = await readPackageTarball(archive(extended({ path }), header("package/short")));
+    expect(files.map((f) => f.path)).toEqual([path.slice("package/".length)]);
+  });
+
+  it.each([PATH_PARTS_LIMIT + 1, 200_000])("refuses a path with %i parts", async (parts) => {
+    await refuses(archive(extended({ path: nested(parts) }), header("package/short")), "path-too-deep");
   });
 
   it("refuses an extended header larger than the parser reads", async () => {
