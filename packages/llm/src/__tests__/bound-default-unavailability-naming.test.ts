@@ -19,6 +19,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { activateDefaults } from "../../../agents/src/__tests__/helpers/active-llm-defaults";
+import { extractErrorMessage } from "../../../chat/src/renderer/stream-normalizers";
 
 const requested: string[] = [];
 let storedProvider = "anthropic";
@@ -164,6 +165,14 @@ describe("describeLlmRuntimeUnavailability — F10 provider naming", () => {
         expect(message).toContain(provider);
       }
     }
+  });
+
+  it.each(["exact", "ordered"] as const)("reaches the chat unchanged for an offline id of 64 characters (%s)", async (policy) => {
+    storedProvider = "made-up-offline-".repeat(4).slice(0, 63) + "x";
+    failoverPolicy = policy;
+    const reason = await describeLlmRuntimeUnavailability();
+    expect(reason).toContain(`"${storedProvider}"`);
+    expect(extractErrorMessage(reason!)).toBe(reason);
   });
 
   it("keeps the scripted-provider seam: never reports unavailable, never reads the DB", async () => {

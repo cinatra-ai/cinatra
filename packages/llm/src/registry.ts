@@ -364,7 +364,7 @@ export class BoundDefaultProviderUnavailableError extends Error {
   constructor(storedProvider: LlmProvider, failoverPolicy: "exact" | "ordered") {
     super(
       failoverPolicy === "exact"
-        ? `The configured default LLM provider "${storedProvider}" is not available (its connector is not installed/active, or its credentials are missing or invalid). Fix that provider's configuration, choose a different default provider, or enable ordered failover in LLM settings.`
+        ? `The configured default LLM provider "${storedProvider}" is not available: its connector is not active, or its credentials are missing or invalid. Fix its configuration, choose another default provider, or enable ordered failover in LLM settings.`
         : `No LLM provider is available. The configured default "${storedProvider}" is unavailable and ordered failover found no other configured provider.`,
     );
     this.name = "BoundDefaultProviderUnavailableError";
