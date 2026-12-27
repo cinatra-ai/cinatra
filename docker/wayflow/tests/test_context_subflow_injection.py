@@ -894,6 +894,60 @@ def test_an_embedded_agent_runs_no_step_of_the_flow_above():
         inject_context_subflows(doc, "t")
 
 
+@pytest.mark.parametrize("holder", ["root", "leaf"])
+@pytest.mark.parametrize("kind", ["InputMessageNode", "ApiNode", "Flow", None])
+@pytest.mark.parametrize("prefix", ["author-placed", "loader-injected"])
+def test_the_step_marker_stands_on_a_flow_node_only(prefix, kind, holder):
+    flows = {"root": _agent("root", ["a", "b"]), "leaf": _agent("leaf", ["a", "b"])}
+    marked = {
+        "id": "marked",
+        "metadata": {"cinatra": {"purpose": f"{prefix}-context-resolution-for-a"}},
+    }
+    if kind:
+        marked["component_type"] = kind
+    flows[holder]["$referenced_components"]["marked"] = marked
+    doc = flows[holder]
+    if holder == "leaf":
+        doc = _agent("root")
+        _embed(doc, flows["leaf"], "call-leaf")
+    records = {}
+    with pytest.raises(
+        ContextInjectionError, match="component 'marked' is marked as the context step for slot 'a'"
+    ):
+        inject_context_subflows(doc, "t", records=records)
+    assert records == {}
+
+
+@pytest.mark.parametrize("row", _RECORDS["rows"], ids=lambda row: row["name"])
+def test_the_records_are_the_steps_the_injection_added(row):
+    """Read from the composed document: the API steps it holds and the flow did not."""
+
+    def flows(node, owner=None):
+        if isinstance(node, list):
+            for item in node:
+                yield from flows(item, owner)
+        elif isinstance(node, dict):
+            if node.get("component_type") == "Flow":
+                owner = owner_of(node) or owner
+            if node.get("component_type") == "ApiNode":
+                yield node["id"], owner
+            for value in node.values():
+                yield from flows(value, owner)
+
+    def owner_of(flow):
+        return (flow.get("metadata") or {}).get("cinatra", {}).get("packageName")
+
+    records = {}
+    composed, _ = inject_context_subflows(row["flow"], row["name"], records=records)
+    before = {step for step, _ in flows(row["flow"])}
+    root = owner_of(row["flow"])
+    added = {step: owner for step, owner in flows(composed) if step not in before and owner != root}
+    assert {step: r["packageName"] for step, r in records.items()} == added
+    for package in set(added.values()):
+        own = [r for r in records.values() if r["packageName"] == package]
+        assert {r["slotId"] for r in own} == {s["slotId"] for s in own[0]["slots"]}
+
+
 @pytest.mark.parametrize("subflow", [{"$component_ref": "context-c-subflow"}, "context-c-subflow"])
 def test_no_other_definition_names_an_injected_step(subflow):
     doc, leaf = _agent("root"), _agent("leaf", ["c"])

@@ -412,17 +412,9 @@ def _definition_local_marker_slots(definition: Dict[str, Any]) -> set:
             return
         if not is_definition_root and _is_flow_definition(node):
             return  # nested definition boundary — its markers are its own
-        cin = _metadata_cinatra(node)
-        purpose = cin.get("purpose") if cin else None
-        if isinstance(purpose, str):
-            for prefix in (
-                AUTHOR_PLACED_PURPOSE_PREFIX,
-                LOADER_INJECTED_PURPOSE_PREFIX,
-            ):
-                if purpose.startswith(prefix):
-                    slot = purpose[len(prefix):]
-                    if slot:
-                        slots.add(slot)
+        slot = _marker_slot(node)
+        if slot is not None:
+            slots.add(slot)
         for value in node.values():
             scan(value, False)
 
@@ -923,7 +915,7 @@ def _inject_into_definition(
     all_ids: set,
     satisfied_slots: Optional[set] = None,
     hand_down: Optional[List[Tuple[Dict[str, Any], Dict[str, Any]]]] = None,
-) -> List[Dict[str, Any]]:
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     """Inject every not-yet-carried declared slot into one Flow definition.
 
     ``satisfied_slots`` are this definition's OWN slots a parent already answers
@@ -933,8 +925,11 @@ def _inject_into_definition(
     definition) pairs, wired from the injected parent node into the node that
     runs the child.
 
-    Returns report entries. Mutates ``definition`` (a deep copy owned by the
-    caller) and updates ``all_ids`` with the injected ids.
+    Returns ``(report entries, injected steps)``. An injected step is one slot
+    this call added a subflow for: its ``slot``, the ``packageName`` it asks as,
+    the ``calls`` (ids of its API steps) and all its ``components``. Mutates
+    ``definition`` (a deep copy owned by the caller) and updates ``all_ids``
+    with the injected ids.
     """
     def_id = definition.get("id")
     def_label = f"definition '{def_id}'" if isinstance(def_id, str) else "root flow"
@@ -974,7 +969,7 @@ def _inject_into_definition(
             )
 
     if not pending:
-        return []
+        return [], []
 
     owner_package = _resolve_owner_package(doc, definition, def_label)
 
@@ -1028,6 +1023,7 @@ def _inject_into_definition(
             injected_ids.add(new_id)
 
     report: List[Dict[str, Any]] = []
+    injected: List[Dict[str, Any]] = []
     consumer_edges: List[Dict[str, Any]] = []
     prev_node_id = start_ref
     for slot in pending:
@@ -1039,6 +1035,15 @@ def _inject_into_definition(
         refs[subflow_def["id"]] = subflow_def
         refs[node_id] = flow_node
         nodes.append({"$component_ref": node_id})
+        inner = subflow_def["$referenced_components"]
+        injected.append(
+            {
+                "slot": slot,
+                "packageName": owner_package,
+                "calls": [n["id"] for n in inner.values() if n.get("component_type") == "ApiNode"],
+                "components": {subflow_def["id"], node_id, *inner},
+            }
+        )
 
         # Chain: start → ctx1 → … → ctxN (original successors retargeted below).
         cfc.append(
@@ -1117,7 +1122,7 @@ def _inject_into_definition(
             }
         )
     all_ids.update(injected_ids)
-    return report
+    return report, injected
 
 
 # ---------------------------------------------------------------------------
@@ -1156,13 +1161,24 @@ def _template_token_plumbing() -> Dict[str, Any]:
 
 
 def _marker_slot(node: Dict[str, Any]) -> Optional[str]:
+    """The slot whose context step this node is marked as, or None.
+
+    The one reading of the marker. Only a FlowNode runs a subflow, so a marker
+    on any other component is refused.
+    """
     cin = _metadata_cinatra(node)
     purpose = cin.get("purpose") if cin else None
-    if node.get("component_type") != "FlowNode" or not isinstance(purpose, str):
+    if not isinstance(purpose, str):
         return None
     for prefix in (AUTHOR_PLACED_PURPOSE_PREFIX, LOADER_INJECTED_PURPOSE_PREFIX):
-        if purpose.startswith(prefix) and purpose[len(prefix):]:
-            return purpose[len(prefix):]
+        slot = purpose[len(prefix):] if purpose.startswith(prefix) else ""
+        if slot:
+            if node.get("component_type") != "FlowNode":
+                raise ContextInjectionError(
+                    f"component {node.get('id')!r} is marked as the context step for slot "
+                    f"{slot!r}. Only a FlowNode carries this marker."
+                )
+            return slot
     return None
 
 
@@ -1250,30 +1266,26 @@ def _named_components(doc: Any) -> set:
 
 
 def _slot_records(
-    doc: Dict[str, Any], definition: Dict[str, Any], asked: List[Dict[str, Any]], named: set
+    definition: Dict[str, Any], injected: List[Dict[str, Any]], named: set
 ) -> Dict[str, Dict[str, Any]]:
-    """Step id -> slot record, for the steps the loader injects into this
-    embedded agent. All its records share the one ordered list of the slots it
-    asks for. ``named`` are the component ids the flow itself names: none may be
-    an injected one, so only this agent runs the steps its records are for.
+    """API step id -> slot record, for the steps ``_inject_into_definition`` added
+    to this embedded agent and for no other. All its records share the one
+    ordered list of those slots. ``named`` are the component ids the flow itself
+    names: none may be an injected one, so only this agent runs the steps its
+    records are for.
     """
     records: Dict[str, Dict[str, Any]] = {}
-    if not asked:
-        return records
-    where = f"definition {definition.get('id')!r}"
-    owner = _resolve_owner_package(doc, definition, where)
-    for slot in asked:
-        slot_id = slot["slotId"]
-        taken = named.intersection(_injected_component_ids(slot_id))
+    slots = [step["slot"] for step in injected]
+    for step in injected:
+        slot_id = step["slot"]["slotId"]
+        taken = named & step["components"]
         if taken:
             raise ContextInjectionError(
-                f"{where}: the flow names {sorted(taken)[0]!r}, a component the loader adds "
-                f"for slot {slot_id!r}"
+                f"definition {definition.get('id')!r}: the flow names {sorted(taken)[0]!r}, a "
+                f"component the loader adds for slot {slot_id!r}"
             )
-        record = {"packageName": owner, "slotId": slot_id, "slots": asked}
-        for node in build_context_subflow(slot_id)["$referenced_components"].values():
-            if node.get("component_type") == "ApiNode":
-                records[node["id"]] = record
+        record = {"packageName": step["packageName"], "slotId": slot_id, "slots": slots}
+        records.update({call: record for call in step["calls"]})
     return records
 
 
@@ -1534,12 +1546,12 @@ def inject_context_subflows(
                     hand_down.append((line, candidate))
                     break
         satisfied = copy_satisfied.get(id(definition), set())
-        report.extend(
-            _inject_into_definition(composed, definition, slots, all_ids, satisfied, hand_down)
+        entries, injected = _inject_into_definition(
+            composed, definition, slots, all_ids, satisfied, hand_down
         )
+        report.extend(entries)
         if definition is not composed:
-            asked = [s for s in slots if s["slotId"] not in satisfied]
-            steps = _slot_records(composed, definition, asked, named)
+            steps = _slot_records(definition, injected, named)
             if records is not None:
                 records.update(steps)
     return composed, fill_report + report
