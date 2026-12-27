@@ -721,11 +721,11 @@ The first recognized table counts, starting with the innermost type.
 
 **C. What T can be**
 
-- A type written in place, either `Record<K, V>` or a type literal with exactly one index signature.
+- A type written in place, either `Record<K, V>` or a type literal whose only member is one index signature.
   JavaScript also allows `Object<K, V>` and `Object.<K, V>`. The rule reads through
   `Readonly`, `Partial`, `Required` and parentheses.
 - An unqualified name declared in the same file. TypeScript allows one type alias or one
-  interface with exactly one index signature, without type parameters or `extends`. JavaScript
+  interface whose only member is one index signature, without type parameters or `extends`. JavaScript
   allows one `@typedef` without a template. A value with the same name does not matter.
 
 **Keys K that name an identity** are `string`, unqualified `PropertyKey`, a type name ending
@@ -739,7 +739,8 @@ or a union that holds one of these.
 - A member of an object without a table type.
 - An imported or generic type name.
 - An interface with `extends` or declared twice.
-- A table type with two or more index signatures, and nothing inside it.
+- A table type with anything beside one index signature (a second one, a named member, a method or
+  a call signature), and nothing inside it.
 - A mapped type.
 - A union or intersection of table types.
 - Key types with other names, such as `SettingsId`.

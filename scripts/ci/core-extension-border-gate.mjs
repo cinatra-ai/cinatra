@@ -2921,7 +2921,8 @@ function jsDocTableResolver(checker) {
   };
 }
 
-/** Resolve a declared table through wrappers and local names. Settings tables need one signature. */
+/** Resolve a declared table through wrappers and local names. The settings rule reads a type that
+ *  holds one index signature and nothing else. */
 function tableTypeOf(type, context, seen = new Set()) {
   const { resolve, jsDoc } = context;
   let t = unwrapType(type);
@@ -2946,12 +2947,12 @@ function tableTypeOf(type, context, seen = new Set()) {
 }
 
 function indexSignatureTable(members, declaredOnly) {
-  const indexes = members.filter(ts.isIndexSignatureDeclaration);
-  if (declaredOnly && indexes.length !== 1) return null;
-  const signatures = indexes
-    .filter((m) => m.parameters[0]?.type)
+  const mixed = members.length > 1;
+  if (declaredOnly && mixed) return null;
+  const signatures = members
+    .filter((m) => ts.isIndexSignatureDeclaration(m) && m.parameters[0]?.type)
     .map((m) => ({ key: unwrapType(m.parameters[0].type), value: m.type }));
-  return signatures.length ? { keys: signatures.map((x) => x.key), signatures } : null;
+  return signatures.length ? { keys: signatures.map((x) => x.key), signatures, mixed } : null;
 }
 
 /** The key types of a declared table type, empty when the type is no table type (tableTypeOf). */
@@ -3035,9 +3036,10 @@ function heldObjectLiteral(expr, types, jsDoc) {
 function objectLiteralPlaces(sf, context) {
   const { jsDoc } = context;
   const places = new Map();
-  // For the settings rule a table with two or more index signatures is not read, nor anything in it.
+  // For the settings rule a table type with anything beside one index signature is not read, nor
+  // anything in it.
   const rejected = (types) => context.declaredOnly &&
-    types.map((t) => tableTypeOf(t, { ...context, declaredOnly: false })).find((x) => x !== null)?.signatures.length > 1;
+    types.map((t) => tableTypeOf(t, { ...context, declaredOnly: false })).find((x) => x !== null)?.mixed;
   const visit = (n) => {
     if (ts.isObjectLiteralExpression(n) && places.has(n)) {
       const { types, name } = places.get(n);
