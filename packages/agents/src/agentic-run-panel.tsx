@@ -856,11 +856,9 @@ export function AgenticRunPanel({
         answeredQuestionShape) ||
       (siblingAnsweredKey !== null && answeredHitlQuestionKey(question) === siblingAnsweredKey));
 
-  // Load connectedApps + gmailAliases once on mount so the HITL field renderer
-  // registry can evaluate conditions like `context.connectedApps.includes("gmail")`.
-  // Without this, the gmail-sender renderer falls through to the plain-input fallback
-  // because its guard condition never holds. Kept in @cinatra-ai/agents to avoid a
-  // reverse @cinatra-ai/agents -> @cinatra-ai/chat dependency.
+  // Load connectedApps once on mount so the HITL field renderer registry and its
+  // renderers can read the reader's connectivity. Kept in @cinatra-ai/agents to
+  // avoid a reverse @cinatra-ai/agents -> @cinatra-ai/chat dependency.
   const [fieldRendererContext, setFieldRendererContext] = useState<FieldRendererContext>({
     connectedApps: [],
     runId,
@@ -870,7 +868,6 @@ export function AgenticRunPanel({
       .then((data) => {
         setFieldRendererContext({
           connectedApps: data.connectedApps,
-          gmailAliases: data.gmailAliases,
           runId,
         });
       })
@@ -1410,8 +1407,8 @@ export function AgenticRunPanel({
   //
   // This surface's setup-loop branch submits ON CHANGE, because the renderer's
   // own button was the send. A renderer that declares no submit control
-  // (`FieldRendererEntry.drawsOwnSubmit` absent — the pack-bound `cta` kind is
-  // the reported one) therefore offered the reader nothing to press: every
+  // (`FieldRendererEntry.drawsOwnSubmit` absent)
+  // therefore offered the reader nothing to press: every
   // keystroke or selection went straight to the server and the field could not
   // be passed deliberately at all.
   //
@@ -1428,7 +1425,7 @@ export function AgenticRunPanel({
   // state write would not be readable in the same turn.
   // ---------------------------------------------------------------------------
   // WHAT THE FIELD SHOWS WHILE ITS ANSWER IS STAGED (convergence finding 1).
-  // A field renderer is CONTROLLED by the `value` prop — CtaRenderer's textarea
+  // A field renderer is CONTROLLED by the `value` prop — a controlled textarea
   // reads it and keeps no state of its own — so a staging path that changed
   // nothing here would clear the box after every keystroke and leave the
   // Continue passing the last character. Held as state, not a ref, because it

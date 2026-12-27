@@ -39,10 +39,10 @@ import {
 } from "./wayflow-url";
 import { runSkillAutosaveOnRunCompletion } from "./skill-autosave";
 import { isTriggerReleased } from "./trigger-gate";
-// cinatra#2523: the setup-success hand-off asks whether the user has already
-// answered "When should this run?". trigger-store is already in this module's
-// reachable graph via ./trigger-gate, so this adds no first-party graph edge.
-import { readRunTriggerByRunId } from "./trigger-store";
+// cinatra#2523, cinatra#6940: the setup-success hand-off asks, under the trigger
+// claim, whether the user has already answered "When should this run?".
+import type { TriggerRecord } from "./trigger-store";
+import { withTriggerClaim, TriggerClaimUnavailableError } from "./trigger-claim";
 // cinatra#2484: the declared-type guard rides the resolver module — same
 // import, no extra first-party module in the locked routes' reachable graph.
 import {
@@ -617,10 +617,11 @@ import { pausedStepSchema, readSchemaFieldGateForm } from "./hitl-gate-submit";
 import { stepFiresRendererGate, reviewGateNodeSteps, stepForVerifiedPause, ARTIFACT_REVIEW_GATE_UNVERIFIED_TEXT, PAUSE_POLICY_UNREAD_TEXT, readPausePolicyWithRetry, readPausedStepChoice, readPausedStepDrawingHintFrom, HOST_TRANSPORT_KEYS, isContextSelectorInterruptPayload, placePauseByNode } from "./orchestrator-gate-predicate";
 // cinatra#5630: a static import, not a second `import()` split point beside the lazy `./oas-compiler` one (whose static
 // closure already holds this module). That extra split point made the production Turbopack build emit two different
-// chunks to one output path (the same collision as #1507 and invoker-deps-lazy.ts).
+// chunks to one output path (the same collision as #1507).
 import { serializeArtifactBindingDeclaration } from "./artifact-binding";
 import {
   GATE_KEYS_NOT_FROM_RUN_INPUTS,
+  GATE_OF_REVIEW_STEP,
   readStoredKeyList,
   readTemplateGateKeys,
   withoutGateKeysList,
@@ -821,6 +822,9 @@ export function stripCinatraEndNodeOutputMessages(
 // ---------------------------------------------------------------------------
 
 export const CINATRA_GATE_NODE_METADATA_KEY = "cinatra_gate_node";
+/** The message id prefix of the message the runtime adds to a pause that has no
+ *  message of its own to carry the claim (a step that surfaces no value). */
+export const CINATRA_GATE_NODE_CARRIER_PREFIX = "cinatra-gate-node-";
 
 type GateNodeHistoryMessage = HistoryMessage & { metadata?: unknown };
 
@@ -848,15 +852,21 @@ export function extractCinatraGateNodeClaim(
 }
 
 /**
- * Return `history` with the pause claim removed from every message's metadata;
- * every message and its other metadata stay. A message without the claim is
+ * Return `history` with the pause claim removed from every message's metadata
+ * and without the runtime's carrier messages (cinatra#4860); every other
+ * message and its other metadata stay. A message without the claim is
  * returned as the same object. Applied before the run's step history is stored.
  */
 export function stripCinatraGateNodeClaims<T extends GateNodeHistoryMessage>(
   history: ReadonlyArray<T> | undefined,
 ): ReadonlyArray<T> | undefined {
   if (!history) return history;
-  return history.map((message) => {
+  const isCarrier = (message: T): boolean => {
+    const { messageId, message_id } = message as { messageId?: unknown; message_id?: unknown };
+    const id = messageId ?? message_id;
+    return typeof id === "string" && id.startsWith(CINATRA_GATE_NODE_CARRIER_PREFIX);
+  };
+  return history.filter((message) => !isCarrier(message)).map((message) => {
     const metadata = message?.metadata;
     if (
       !metadata ||
@@ -3506,7 +3516,13 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
             ? gateInputValues[stepDrawingHintFrom]
             : undefined;
     const stepDrawingHint = readDrawingHint(stepMessageHint);
-    const gateSchemaBase = withoutKeys(withoutGateKeysList(gateSchemaSource), [GATE_DRAWING_HINT]);
+    // cinatra#6437: the mark of a review step is the host's alone too. This gate asks
+    // for the review of such a step when no review could be opened for its work.
+    const isGateOfReviewStep = !pauseChoice && !gateAsksForContext && !!wayflowArtifactReviewTargetsInput;
+    const gateSchemaBase = {
+      ...withoutKeys(withoutGateKeysList(gateSchemaSource), [GATE_DRAWING_HINT, GATE_OF_REVIEW_STEP]),
+      ...(isGateOfReviewStep ? { [GATE_OF_REVIEW_STEP]: true } : {}),
+    };
     const enrichedValues: Record<string, unknown> = {
       ...withoutKeys(gateRunInputs, keysWithheldFromRunInputs),
       ...gateInputValues,
@@ -4249,6 +4265,23 @@ export function setupFieldIsAlreadyAnswered(
   if (!Object.prototype.hasOwnProperty.call(inputParams, fieldName)) return false;
   if (Object.prototype.hasOwnProperty.call(fieldSchema, "default")) return true;
   return !isEmptyDeclaredValue(inputParams[fieldName]);
+}
+
+/**
+ * Does the trigger a run holds when setup ends let the run start now? (cinatra#6940)
+ *
+ * A disabled or stopped trigger starts nothing, and neither does a recurring
+ * schedule (each tick starts a copy, never this run) or a one-off whose time is
+ * ahead. The release stamp is not asked: a disabled "right after setup" carries one.
+ *
+ * A one-off whose time has PASSED goes on to dispatch, as it always has: there the
+ * gate decides on an agent with a held step, and nothing else waits.
+ */
+function triggerStartsAtSetupEnd(trigger: TriggerRecord): boolean {
+  if (!trigger.enabled || trigger.stoppedAt) return false;
+  if (trigger.triggerType === "recurring") return false;
+  if (trigger.triggerType === "immediate") return true;
+  return trigger.scheduledAt != null && trigger.scheduledAt.getTime() <= Date.now();
 }
 
 export async function runAgentBuilderExecutionJob(
@@ -5193,127 +5226,103 @@ async function runAgentBuilderExecutionJobInner(
   // orchestrator children, the Run button) reaches this point without it and
   // dispatches byte-identically.
   //
-  // The trigger-row read below is a FAST PATH, not the correctness boundary: it
-  // and the transition are two statements, so a trigger configured between them
-  // would be handed back to the trigger step it had just answered — an enqueued
-  // run parked forever (codex round-2 finding). The RE-READ after the transition
-  // is the boundary: once the run is on `pending_trigger`, any trigger that
-  // landed in the window is visible, and the run is returned to `queued` so the
-  // choice the user actually made is honoured.
-  if (data.resumedFromSetup === true && (await readRunTriggerByRunId(runId)) === null) {
+  // THE ROW DECIDES, AND ONLY UNDER THE TRIGGER CLAIM (cinatra#6940). A schedule can
+  // be set while the setup form is still open. The run is `pending_approval` then,
+  // so nothing arms it, and skipping this hand-off because "a row exists" started
+  // the run at once. No earlier read is asked: a save writes its row last, so a read
+  // beside it can show a time that is already replaced. A save, a delete, a stop and
+  // the schedule's own fire all decide under the same claim, so each comes wholly
+  // before this hand-off, and the row it left decides, or wholly after it.
+  if (data.resumedFromSetup === true) {
+    const setupEnd: { runGoesOn?: boolean } = {};
     try {
-      await transitionRunStatus(
-        runId,
-        "queued",
-        "pending_trigger",
-        undefined,
-        executionAuthority,
-      );
-    } catch (err) {
-      // stale_from_status: a concurrent stop/cancel already moved the row off
-      // `queued`. That writer wins — there is nothing left to hand off.
-      if (!(err instanceof RunTransitionError && err.code === "stale_from_status")) {
-        throw err;
-      }
-      // runId passed as a discrete ARGUMENT (never interpolated into the format
-      // string) so a `%`-bearing id can never be read as a util.format specifier
-      // (CodeQL js/tainted-format-string).
-      console.log(
-        "[setup-interrupt-loop] run left queued before the trigger hand-off — leaving it to that writer:",
-        runId,
-      );
-      return;
-    }
-    const configuredInTheWindow = await readRunTriggerByRunId(runId);
-    if (configuredInTheWindow === null) {
-      // THE RUN IS AT ITS SCHEDULE MOMENT, and now it says so (cinatra#2928).
-      // `pending_trigger` is the status; the moment is what the run is WAITING
-      // AT, and the two are not the same fact — the run page used to have only
-      // the status to go on. Continue is `advanceAgentRun`, which clears this
-      // before the run moves.
-      //
-      // AND THE MOMENT CARRIES ITS CARD'S REFERENCE (cinatra#3044). The moment
-      // used to open with no reference at all, which is a complete account of
-      // why the conversation showed nothing: the coordinator recorded a NULL
-      // `lifecycle_card_ref`, and the run outbox writes no part for a moment
-      // that has no reference — "nothing here invents a reference it was not
-      // given" (`lifecycle-part-outbox.ts`). The reference is the run-scoped
-      // schedule ref the run page already mints for this same card, minted HERE
-      // on the run path exactly as the review gate's is minted at gate emission.
-      //
-      // FAIL CLOSED, WITHOUT A BRANCH. `encodeScheduleRunRef` answers `null`
-      // when the instance has no auth secret — the codec's own contract — and a
-      // null reference travels the road it has always travelled: the moment is
-      // still stated and the run is unaffected, and no card is drawn rather than
-      // one addressed by something the server did not mint.
-      await stateRunScheduleMoment({
-        run,
-        // AND IT RECORDS THAT THIS IS THE RUN'S OWN SCHEDULE STEP
-        // (cinatra#3044). This is the ONE minting site where the card in a
-        // conversation IS the schedule step — the rows are chosen on it,
-        // **Run right after setup** included — and the resolver has to keep
-        // drawing that card after the schedule is spent. The stamp is sealed
-        // inside the reference with the run it addresses, so it survives the
-        // moment ending, travels in the turn's durable content, and grants
-        // nothing on its own.
-        cardRef: encodeScheduleRunRef({ runId, fromScheduleStep: true }),
-        authority: executionAuthority,
-      });
-      console.log(
-        "[setup-interrupt-loop] setup finished with no trigger configured — awaiting the trigger choice for run",
-        runId,
-      );
-      return;
-    }
-    // A trigger landed while we were handing off. Honour the choice the user
-    // actually made rather than stranding the run — and honour WHICH choice it
-    // was: reverting a SCHEDULE to `queued` would run the agent immediately,
-    // which is the opposite of what was asked (codex round-3 finding).
-    if (configuredInTheWindow.triggerType !== "immediate") {
-      // `setRunTriggerForActor` could not arm the run at the time — it was still
-      // `queued`, so both of its arming rungs missed and it left the status
-      // alone. Arm it here, or the release job's `armed -> queued` fire would
-      // find a run that is not armed and skip it forever.
-      try {
-        await transitionRunStatus(
-          runId,
-          "pending_trigger",
-          "armed",
-          undefined,
-          executionAuthority,
-        );
-      } catch (err) {
-        if (!(err instanceof RunTransitionError && err.code === "stale_from_status")) {
-          throw err;
+      await withTriggerClaim(runId, async (live) => {
+        if (live !== null && triggerStartsAtSetupEnd(live)) {
+          setupEnd.runGoesOn = true;
+          return;
         }
-      }
-      console.log(
-        "[setup-interrupt-loop] a schedule was chosen during the hand-off — armed for its own fire:",
-        runId,
-      );
-      return;
-    }
-    try {
-      await transitionRunStatus(
-        runId,
-        "pending_trigger",
-        "queued",
-        undefined,
-        executionAuthority,
-      );
+        const move = async (from: "queued" | "pending_trigger", to: "pending_trigger" | "armed") => {
+          try {
+            await transitionRunStatus(runId, from, to, undefined, executionAuthority);
+            return true;
+          } catch (err) {
+            if (!(err instanceof RunTransitionError && err.code === "stale_from_status")) {
+              throw err;
+            }
+            // Another writer moved the run first: a stop, a cancel, the trigger
+            // form's own dispatch. It owns the run from here, and this job must not
+            // dispatch it a second time. runId is a discrete ARGUMENT, never part of
+            // the format string (CodeQL js/tainted-format-string).
+            console.log(
+              "[setup-interrupt-loop] another writer took the run during the trigger hand-off — leaving it to them:",
+              runId,
+            );
+            setupEnd.runGoesOn = false;
+            return false;
+          }
+        };
+        if (!(await move("queued", "pending_trigger"))) return;
+        // A schedule could not arm the run when it was set: the run was still
+        // `pending_approval` or `queued`. Arm it here, or its fire would find a run
+        // that is not armed and skip it forever. A disabled "right after setup" has no
+        // fire to wait for, so that run stays at its schedule step, for a new choice.
+        const waitsForSchedule = live !== null && live.triggerType !== "immediate";
+        if (waitsForSchedule && !(await move("pending_trigger", "armed"))) return;
+        setupEnd.runGoesOn = false;
+        // THE RUN IS AT ITS SCHEDULE MOMENT, and now it says so (cinatra#2928).
+        // `pending_trigger` is the status; the moment is what the run is WAITING
+        // AT, and the two are not the same fact — the run page used to have only
+        // the status to go on. Continue is `advanceAgentRun`, which clears this
+        // before the run moves.
+        //
+        // AND THE MOMENT CARRIES ITS CARD'S REFERENCE (cinatra#3044). The moment
+        // used to open with no reference at all, which is a complete account of
+        // why the conversation showed nothing: the coordinator recorded a NULL
+        // `lifecycle_card_ref`, and the run outbox writes no part for a moment
+        // that has no reference — "nothing here invents a reference it was not
+        // given" (`lifecycle-part-outbox.ts`). The reference is the run-scoped
+        // schedule ref the run page already mints for this same card, minted HERE
+        // on the run path exactly as the review gate's is minted at gate emission.
+        //
+        // FAIL CLOSED, WITHOUT A BRANCH. `encodeScheduleRunRef` answers `null`
+        // when the instance has no auth secret — the codec's own contract — and a
+        // null reference travels the road it has always travelled: the moment is
+        // still stated and the run is unaffected, and no card is drawn rather than
+        // one addressed by something the server did not mint.
+        await stateRunScheduleMoment({
+          run,
+          // AND IT RECORDS THAT THIS IS THE RUN'S OWN SCHEDULE STEP
+          // (cinatra#3044). This is the ONE minting site where the card in a
+          // conversation IS the schedule step — the rows are chosen on it,
+          // **Run right after setup** included — and the resolver has to keep
+          // drawing that card after the schedule is spent. The stamp is sealed
+          // inside the reference with the run it addresses, so it survives the
+          // moment ending, travels in the turn's durable content, and grants
+          // nothing on its own.
+          cardRef: encodeScheduleRunRef({ runId, fromScheduleStep: true }),
+          authority: executionAuthority,
+        });
+        console.log(
+          waitsForSchedule
+            ? "[setup-interrupt-loop] setup finished with a schedule set — armed for its own fire:"
+            : "[setup-interrupt-loop] setup finished with no trigger configured — awaiting the trigger choice for run",
+          runId,
+        );
+      });
     } catch (err) {
-      if (!(err instanceof RunTransitionError && err.code === "stale_from_status")) {
-        throw err;
+      if (err instanceof TriggerClaimUnavailableError) {
+        // Nothing was written, and this job is the run's only one (`attempts: 1`). It
+        // comes back by the road a closed gate takes, and asks again; a plain failure
+        // would leave the run queued forever.
+        const nextAttempt = currentGateAttempt + 1;
+        throw new TriggerGateClosedError({ runId, nextAttempt, delayMs: gateBackoffMs(nextAttempt) });
       }
-      // Another writer moved the run off `pending_trigger` first — the trigger
-      // form's own dispatch, an arm, a stop. Whichever it was, it owns the run
-      // from here and this job must not dispatch it a second time.
-      console.log(
-        "[setup-interrupt-loop] another writer took the run during the hand-off — leaving it to them:",
-        runId,
-      );
-      return;
+      // The claim's own transaction carries no data: once the hand-off has decided,
+      // losing it changes nothing.
+      if (setupEnd.runGoesOn === undefined) throw err;
+      console.warn("[setup-interrupt-loop] the hand-off's claim did not end cleanly, for run", runId, err);
     }
+    if (!setupEnd.runGoesOn) return;
   }
 
   // ---------------------------------------------------------------------------

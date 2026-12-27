@@ -9,9 +9,12 @@
 // definition file the product reads (#4920). An agent that ships only the old
 // cinatra/agent.json fails with a message naming the file to move.
 // Limits: only a folder whose package.json declares cinatra.kind "agent" is
-// checked. The check reads the accepted agentspec_version and the keys the
-// compiler's flow schema requires (validateOasDefinition); it is not a compile,
-// so a definition that passes can still be refused for what its nodes hold.
+// checked. The check reads what the compiler's flow schema reads at the top of
+// a Flow, required and optional keys (validateOasDefinition); it is not a
+// compile, so a definition that passes can still be refused for what its nodes
+// hold. The rules are written here because this job installs nothing, so it
+// cannot load the compiler. The job validate-runtime-invariants of the same
+// workflow installs, and compiles every pinned agent with the product's compiler.
 
 import { readdir, readFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
@@ -39,6 +42,7 @@ const NOT_A_FLOW_MESSAGE =
   'cinatra/oas.json must be an OAS Flow document (component_type "Flow" with an agentspec_version string)';
 
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+const isString = (value) => typeof value === "string";
 const isReference = (value) => isObject(value) && typeof value.$component_ref === "string";
 const isPort = (value) => isObject(value) && typeof value.title === "string" && typeof value.type === "string";
 const isControlFlowEdge = (value) =>
@@ -48,18 +52,70 @@ const isControlFlowEdge = (value) =>
   && isReference(value.from_node)
   && isReference(value.to_node);
 
-/** The lists the compiler's flow schema requires, and what it requires of each entry. */
-const REQUIRED_LISTS = [
-  ["inputs", isPort, "an object with a string title and a string type"],
-  ["outputs", isPort, "an object with a string title and a string type"],
-  ["nodes", isReference, 'a component reference ({"$component_ref": "<id>"})'],
-  ["control_flow_connections", isControlFlowEdge, "a ControlFlowEdge with a string name and the references from_node and to_node"],
+const isDataFlowEdge = (value) =>
+  isObject(value)
+  && value.component_type === "DataFlowEdge"
+  && isString(value.name)
+  && isReference(value.source_node)
+  && isString(value.source_output)
+  && isReference(value.destination_node)
+  && isString(value.destination_input);
+
+// The keys the compiler's flow schema lets an entry leave out: an absent key
+// passes, a present one must hold this. [key, test, what the test takes]
+const PORT_OPTIONAL_KEYS = [
+  ["format", isString, "a string"],
+  ["description", isString, "a string"],
+  ["cinatra", isObject, "an object"],
+  ["cinatra.artifact", isObject, "an object"],
+];
+const EDGE_OPTIONAL_KEYS = [
+  ["id", isString, "a string"],
+  ["description", isString, "a string"],
+  ["metadata", isObject, "an object"],
+];
+const CONTROL_FLOW_OPTIONAL_KEYS = [
+  ...EDGE_OPTIONAL_KEYS,
+  ["from_branch", (value) => value === null || isString(value), "a string or null"],
 ];
 
+/** The lists of the compiler's flow schema, and what it takes of each entry. */
+const LISTS = [
+  { field: "inputs", isEntry: isPort, entry: "an object with a string title and a string type", optionalKeys: PORT_OPTIONAL_KEYS },
+  { field: "outputs", isEntry: isPort, entry: "an object with a string title and a string type", optionalKeys: PORT_OPTIONAL_KEYS },
+  { field: "nodes", isEntry: isReference, entry: 'a component reference ({"$component_ref": "<id>"})', optionalKeys: [] },
+  {
+    field: "control_flow_connections",
+    isEntry: isControlFlowEdge,
+    entry: "a ControlFlowEdge with a string name and the references from_node and to_node",
+    optionalKeys: CONTROL_FLOW_OPTIONAL_KEYS,
+  },
+  {
+    field: "data_flow_connections",
+    optionalList: true,
+    isEntry: isDataFlowEdge,
+    entry: "a DataFlowEdge with a string name, the references source_node and destination_node and the strings source_output and destination_input",
+    optionalKeys: EDGE_OPTIONAL_KEYS,
+  },
+];
+
+/** The errors of the first entry of one list that the schema refuses; empty when it takes them all. */
+function listErrors(list, { field, isEntry, entry, optionalKeys }) {
+  const bad = list.findIndex((value) => !isEntry(value));
+  if (bad !== -1) return [`${field}[${bad}] must be ${entry}`];
+  for (const [index, value] of list.entries()) {
+    for (const [key, takes, what] of optionalKeys) {
+      const held = key.split(".").reduce((node, part) => node?.[part], value);
+      if (held !== undefined && !takes(held)) return [`${field}[${index}].${key} must be ${what} when present`];
+    }
+  }
+  return [];
+}
+
 /**
- * Check one parsed cinatra/oas.json. It must be an OAS Flow with the version and
- * the required keys the compiler takes; any other document fails. Pure +
- * exported for unit testing.
+ * Check one parsed cinatra/oas.json. It must be an OAS Flow with the version,
+ * the required keys and the optional keys the compiler takes; any other
+ * document fails. Pure + exported for unit testing.
  *
  * @param {unknown} content the parsed JSON of cinatra/oas.json
  * @returns {string[]} the errors; empty when the document passes
@@ -71,8 +127,8 @@ export function validateOasDefinition(content) {
 
   const errors = [];
 
-  // What the compiler's flow schema (packages/agents/src/oas-compiler.ts) requires.
-  // The test of this script compares the two at every position of a small Flow.
+  // What the compiler's flow schema (packages/agents/src/oas-compiler.ts) takes.
+  // The test of this script compares the two at every position of two small Flows.
   if (content.agentspec_version !== OAS_AGENTSPEC_VERSION) {
     errors.push(
       `agentspec_version must be "${OAS_AGENTSPEC_VERSION}", the one version the compiler accepts (found ${JSON.stringify(content.agentspec_version)})`,
@@ -92,6 +148,12 @@ export function validateOasDefinition(content) {
       const accepted = OAS_CINATRA_TYPES.map((type) => `"${type}"`).join(", ");
       errors.push(`metadata.cinatra.type is required and must be one of ${accepted}`);
     }
+    if (
+      cinatra.hitlScreens !== undefined
+      && !(Array.isArray(cinatra.hitlScreens) && cinatra.hitlScreens.every(isString))
+    ) {
+      errors.push("metadata.cinatra.hitlScreens must be an array of strings when present");
+    }
     // packageName/packageVersion in metadata.cinatra are
     // optional — they live in the sibling package.json by convention.
     // When present in metadata.cinatra, validate type only.
@@ -102,14 +164,18 @@ export function validateOasDefinition(content) {
       errors.push("metadata.cinatra.packageVersion must be a string when present");
     }
   }
-  for (const [field, isEntry, entry] of REQUIRED_LISTS) {
-    const list = content[field];
+  for (const rules of LISTS) {
+    const list = content[rules.field];
+    if (rules.optionalList && list === undefined) continue;
     if (!Array.isArray(list)) {
-      errors.push(`${field} is required and must be an array`);
+      errors.push(
+        rules.optionalList
+          ? `${rules.field} must be an array when present`
+          : `${rules.field} is required and must be an array`,
+      );
       continue;
     }
-    const bad = list.findIndex((value) => !isEntry(value));
-    if (bad !== -1) errors.push(`${field}[${bad}] must be ${entry}`);
+    errors.push(...listErrors(list, rules));
   }
   if (!isReference(content.start_node)) {
     errors.push('start_node is required and must be a component reference ({"$component_ref": "<id>"})');

@@ -15,14 +15,17 @@
 // `paths:` filter to a `merge_group` event, so each carries its changed-path
 // detection INSIDE the workflow and must end on a deterministic conclusion —
 // never a skipped required check.
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
+import { parse as parseYaml } from "yaml";
 
 import { BUILD_ONLY_HEAD_CONDITION } from "../build-only-heads.mjs";
 import { parseTriggers } from "../merge-group-coverage-guard.mjs";
+import { decide } from "../merge-group-path-select.mjs";
 
 const REPO_ROOT = path.resolve(fileURLToPath(import.meta.url), "..", "..", "..", "..");
 const read = (file) => fs.readFileSync(path.join(REPO_ROOT, ".github", "workflows", file), "utf8");
@@ -110,4 +113,84 @@ describe("the path-filtered suites detect the changed paths themselves", () => {
     // through: every battery guard is conditioned on the selection saying yes.
     expect(TEXT).toMatch(/needs\.select\.outputs\.applies == 'true' &&/);
   });
+});
+
+// cinatra#6868: the agent validation reads the combined tree, so it runs on a
+// queue candidate too, but only on one that touches what it reads.
+describe("the agent validation on a merge-queue candidate", () => {
+  const FILE = ".github/workflows/validate-agents.yml";
+  const workflow = parseYaml(read("validate-agents.yml"));
+  const VALIDATIONS = ["validate-shape", "validate-runtime-invariants", "validate-wayflow-mount"];
+  const SHA = "a".repeat(40);
+
+  it("triggers on merge_group, for every group", () => {
+    expect(Object.hasOwn(workflow.on, "merge_group")).toBe(true);
+    expect(workflow.on.merge_group).toBeNull();
+  });
+
+  it("asks the shared path selector first, and every validation job follows its answer", () => {
+    const step = workflow.jobs.select?.steps.find((s) => s.id === "select");
+    expect(step?.run).toBe("node scripts/ci/merge-group-path-select.mjs");
+    expect(step.env).toEqual({
+      MERGE_GROUP_SELECT_WORKFLOW: FILE,
+      MERGE_GROUP_BASE_SHA: "${{ github.event.merge_group.base_sha }}",
+      MERGE_GROUP_HEAD_SHA: "${{ github.event.merge_group.head_sha }}",
+    });
+    expect(Object.keys(workflow.jobs).sort()).toEqual(["select", ...VALIDATIONS].sort());
+    for (const id of VALIDATIONS) {
+      expect(workflow.jobs[id].needs, id).toEqual(["select"]);
+      expect(workflow.jobs[id].if, id).toBe(
+        `\${{ (needs.select.outputs.applies == 'true') && ${BUILD_ONLY_HEAD_CONDITION} }}`,
+      );
+    }
+  });
+
+  it("selects a group that moves a lock file or the selector, and not one that touches only docs", () => {
+    const appliesFor = (file) =>
+      decide(
+        { GITHUB_EVENT_NAME: "merge_group", MERGE_GROUP_SELECT_WORKFLOW: FILE, MERGE_GROUP_BASE_SHA: SHA, MERGE_GROUP_HEAD_SHA: SHA },
+        (args) => (args[0] === "diff" ? `${file}\n` : ""),
+      ).applies;
+    expect(appliesFor("cinatra-dev-extensions.lock.json")).toBe(true);
+    expect(appliesFor("docker/wayflow/agent_loader.py")).toBe(true);
+    expect(appliesFor("scripts/ci/merge-group-path-select.mjs")).toBe(true);
+    expect(appliesFor("docs/README.md")).toBe(false);
+  });
+
+  it("compares the pins with the group's own base, which no push field carries", () => {
+    const step = workflow.jobs["validate-shape"].steps.find((s) => s.env?.PIN_BASE !== undefined);
+    // The expression holds only field names, one string, `==`, `&&` and `||`, which read the same here.
+    const pinBase = (event) => {
+      const code = step.env.PIN_BASE.replace(/^\$\{\{|\}\}$/g, "").replace(/github\.([a-z_.]+)/g, (_, key) => JSON.stringify(event[key] ?? ""));
+      return new Function(`return ${code};`)();
+    };
+    expect(pinBase({ event_name: "merge_group", "event.merge_group.base_sha": SHA })).toBe(SHA);
+    expect(pinBase({ event_name: "pull_request" })).toBe("HEAD^1");
+    expect(pinBase({ event_name: "push", "event.before": SHA })).toBe(SHA);
+    expect(pinBase({ event_name: "merge_group" })).toBe("");
+  });
+});
+
+// The steps that choose a gate's comparison base from the event, wherever a
+// workflow has one. Each is run with the event's values filled in.
+describe("a gate's comparison base follows the event", () => {
+  const LADDER = /^ *if \[ -n "\$\{\{ github\.event\.pull_request\.base\.ref \}\}" \]; then\n[\s\S]*?^ *fi$/gm;
+  const ladders = fs.readdirSync(path.join(REPO_ROOT, ".github", "workflows"))
+    .filter((file) => /\.ya?ml$/.test(file))
+    .flatMap((file) => (read(file).match(LADDER) ?? []).map((text, i) => ({ file, name: `${file}, base step ${i + 1}`, text })));
+  const baseFor = (text, event) =>
+    execFileSync("bash", ["-c", `${text.replace(/\$\{\{ github\.event\.([a-z_.]+) \}\}/g, (_, key) => event[key] ?? "")}\nprintf %s "$base"`], { encoding: "utf8" });
+  const SHA = "a".repeat(40);
+
+  it("finds the base steps of the gate workflows", () => {
+    expect([...new Set(ladders.map((l) => l.file))]).toEqual(expect.arrayContaining(["build-image.yml", "gates.yml"]));
+    expect(ladders.filter((l) => l.file === "build-image.yml")).toHaveLength(2);
+  });
+  for (const { name, text } of ladders) {
+    it(`${name}: a merge group is compared with its own base, not with the branch`, () => {
+      expect(baseFor(text, { "merge_group.base_sha": SHA })).toBe(SHA);
+      expect(baseFor(text, { "pull_request.base.ref": "main" })).toBe("origin/main");
+      expect(baseFor(text, { before: SHA })).toBe(SHA);
+    });
+  }
 });

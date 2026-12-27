@@ -146,10 +146,11 @@ export type PromptFieldProps = {
 
   /**
    * §I INPUT HIERARCHY — OPT-IN. Draws this field as the conversation's ONE
-   * PRIMARY input: it keeps its box, its raised ground and its send affordance
-   * and takes the `line-strong` edge, so the primary input is the darker-edged
-   * one on the page and a card's subordinate note field can never read as its
-   * peer.
+   * PRIMARY input: the filled field primitive (the input fill, no visible edge
+   * at rest, the ring colour while the text box has the focus) with its send
+   * affordance. A card's subordinate note field gives the fill up, so it can
+   * never read as its peer. The retro pack draws this field on its own raised
+   * ground: `packages/design/src/retro.css`, slot `prompt-field-primary`.
    *
    * Opt-in, never a default. `PromptField` also backs the run panel's
    * field-assist input, which sits on a surface the §I drawing does not
@@ -748,7 +749,8 @@ export const PromptField = forwardRef<PromptFieldHandle, PromptFieldProps>(funct
   const field = (
     <div
       {...(conformanceId ? { "data-conformance-id": conformanceId } : {})}
-      className={`relative flex items-end gap-1 ${primary ? "rounded-chip" : "rounded-control"} border ${primary ? "border-line-strong" : "border-line"} bg-surface-strong shadow-sm transition-shadow focus-within:border-border focus-within:shadow-md ${fieldClassName ?? ""}`}
+      {...(primary ? { "data-slot": "prompt-field-primary" } : {})}
+      className={`relative flex items-end gap-1 ${primary ? "rounded-2xl border border-transparent bg-input/50 has-[[role=textbox]:focus-visible]:border-ring has-[[role=textbox]:focus-visible]:ring-3 has-[[role=textbox]:focus-visible]:ring-ring/30" : "rounded-control border border-line bg-surface-strong shadow-sm focus-within:border-border focus-within:shadow-md"} transition-shadow ${fieldClassName ?? ""}`}
     >
       {/* @-mention flyout — anchored inside the field container */}
       <Popover open={mentionOpen && filteredMentionables.length > 0} onOpenChange={setMentionOpen}>

@@ -7,7 +7,8 @@
  *
  * HOW THE INTERLEAVING IS FORCED — no timing sleeps drive correctness.
  *   · A SEAM inside the racing writer: `launchAgentRun` (window a) and
- *     `cancelTriggerSchedule` (windows b and c) are wrapped so the test is
+ *     `scheduleTrigger` (windows b and c: a save registers its new job under the
+ *     claim, before its row write -6981) are wrapped so the test is
  *     handed control at exactly the instruction the issue names, and the REAL
  *     implementation runs immediately after. Nothing else is faked: the run
  *     rows, the trigger rows, the guards, the release job and the trigger
@@ -36,14 +37,13 @@ import { Client } from "pg";
 import { eq } from "drizzle-orm";
 
 // ---------------------------------------------------------------------------
-// The seams. One-shot: each hook clears itself the first time it fires, so the
-// racing stop's OWN cancel is never intercepted by the save's seam.
+// The seams. One-shot: each hook clears itself the first time it fires.
 // ---------------------------------------------------------------------------
 const seam = vi.hoisted(() => {
   const state: {
     onLaunch: (() => Promise<void>) | null;
-    onCancelSchedule: (() => Promise<void>) | null;
-  } = { onLaunch: null, onCancelSchedule: null };
+    onRegister: (() => Promise<void>) | null;
+  } = { onLaunch: null, onRegister: null };
   return state;
 });
 
@@ -69,15 +69,15 @@ vi.mock("../trigger-schedule", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../trigger-schedule")>();
   return {
     ...actual,
-    cancelTriggerSchedule: async (
-      args: Parameters<typeof actual.cancelTriggerSchedule>[0],
+    scheduleTrigger: async (
+      args: Parameters<typeof actual.scheduleTrigger>[0],
     ) => {
-      const hook = seam.onCancelSchedule;
+      const hook = seam.onRegister;
       if (hook) {
-        seam.onCancelSchedule = null;
+        seam.onRegister = null;
         await hook();
       }
-      return actual.cancelTriggerSchedule(args);
+      return actual.scheduleTrigger(args);
     },
   };
 });
@@ -365,8 +365,8 @@ describe("cinatra#2981 — stop, save and the release tick serialize on the trig
     const enqueues = await executionEnqueues();
 
     let racing: { promise: Promise<{ ok: boolean }>; state: Settling } | null = null;
-    seam.onCancelSchedule = async () => {
-      // The save has re-asked its guard and is about to cancel-and-upsert.
+    seam.onRegister = async () => {
+      // The save has re-asked its guard and is about to register its new job.
       racing = track(stopRecurringTriggerForActor(ACTOR, { runId }));
       await untilCommittedOrHeld(racing.state, runId);
     };
@@ -413,7 +413,7 @@ describe("cinatra#2981 — stop, save and the release tick serialize on the trig
     const enqueues = await executionEnqueues();
 
     let racing: { promise: Promise<{ ok: boolean }>; state: Settling } | null = null;
-    seam.onCancelSchedule = async () => {
+    seam.onRegister = async () => {
       racing = track(stopRecurringTriggerForActor(ACTOR, { runId }));
       await untilCommittedOrHeld(racing.state, runId);
     };

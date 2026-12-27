@@ -71,6 +71,9 @@ import { isContainedRealpath } from "@/lib/fs-safety";
  *      them and the maintenance reaper enforces `current + 2`);
  *   3. activate the NEW digest via the shared loader.
  *
+ * THROWS for a pinned extension the image serves with its own code (cinatra#6790):
+ * nothing was torn down, and the message is the reason.
+ *
  * Returns the loader's `ActivationResult[]` for the package (empty when the
  * anchor refuses it — fail-closed; or a single `skipped`/`failed` result when the
  * new digest fails the pre-verify on an update — old left intact).
@@ -86,6 +89,12 @@ export async function activateInstalledPackageInProcess(
   orgId: string | null,
   opts: { currentStoreDir?: string; storeRoot?: string; expectRowId?: string | null } = {},
 ): Promise<ActivationResult[]> {
+  // Before the teardown below, which would take the image copy out of service.
+  // Thrown, not returned: the callers hand the text on as the reason.
+  const { storeCopyRefusal } = await import("@/lib/extension-host-context");
+  const pinned = storeCopyRefusal(packageName, null);
+  if (pinned) throw new Error(pinned);
+
   const storeRoot =
     opts.storeRoot ?? (await import("@/lib/extension-data-root")).resolveExtensionDataRoot();
 
@@ -251,6 +260,10 @@ export async function verifyDigestImportsAndRegisters(
         : undefined;
     if (!rec) return { ok: false, reason: "new-digest-record-not-found" };
 
+    const { createExtensionProbeHostContext, storeCopyRefusal } = await import("@/lib/extension-host-context");
+    const pinned = storeCopyRefusal(packageName, rec.serverEntry);
+    if (pinned) return { ok: false, reason: pinned };
+
     const { verifyMaterializedPackageIntegrity } = await import("@/lib/extension-package-store");
     const integrityOk = await verifyMaterializedPackageIntegrity(rec, {
       trustedIntegrity: trusted.integrity,
@@ -281,7 +294,6 @@ export async function verifyDigestImportsAndRegisters(
     // (the old digest is still fully intact — never torn down). Granted ports come
     // from the new digest's approved grant.
     try {
-      const { createExtensionProbeHostContext } = await import("@/lib/extension-host-context");
       // Thread the new digest's manifest-declared env-override input through
       // (cinatra#982) — the probe must see the SAME settings/secrets behavior
       // the real activation would, so a register() that reads an env-backed
@@ -1381,6 +1393,21 @@ export async function runHostExtensionInstallAndActivate(
     "@cinatra-ai/extensions/canonical-store"
   );
   const rows = await readInstalledExtensionsByPackageName(packageName);
+  // A restored built-in connector has no pipeline to stamp what it declares, so
+  // it is stamped here (cinatra#5317). A failure never undoes the restore: the
+  // record keeps its previous value until the next boot stamps it.
+  if (rows.some((r) => r.kind === "connector" && r.source?.type === "bundled")) {
+    try {
+      const { stampRestoredBuiltInConnector } = await import("@/lib/static-bundle-lifecycle");
+      await stampRestoredBuiltInConnector(rows);
+    } catch (err) {
+      console.error(
+        "[extension-runtime-activate] could not stamp the declared connection fields of %s: %s",
+        packageName,
+        err instanceof Error ? err.message : String(err),
+      );
+    }
+  }
   // The workspace pick is imported ONLY on the branch that needs it, so every
   // existing caller (and every existing test double of this module) sees the
   // exact import shape it saw before #2698.

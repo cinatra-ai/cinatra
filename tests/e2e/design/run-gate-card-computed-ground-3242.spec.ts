@@ -47,7 +47,7 @@ async function openReviewPalette(page: Page, theme: "cinatra" | "dark") {
   });
   await page.goto(FIXTURE_PATH, { waitUntil: "domcontentloaded" });
   await page.evaluate((value) => localStorage.setItem("theme", value), theme);
-  await page.reload({ waitUntil: "networkidle" });
+  await page.reload({ waitUntil: "domcontentloaded" });
   await page.evaluate(() => document.fonts.ready);
   await expect(page.locator("html")).toHaveAttribute("data-mode", theme === "dark" ? "dark" : "light");
 }

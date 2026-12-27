@@ -395,8 +395,7 @@ function ownerWriteActorForOrg(opts: { userId?: string; orgId: string }): ActorC
  * Best-effort write of the sent-email object after a successful
  * provider.send(). The facade calls this and swallows errors — the email
  * has already been delivered by this point, so failure here only loses
- * the semantic object record (the email_send_events audit row is still
- * written by the orchestration layer in trigger-email-send-use-cases.ts).
+ * the semantic object record.
  *
  * Identity key on the sent-email object type is `idempotencyKey`,
  * synthesized as `email-send:<providerId>:<providerMessageId>` — a provider

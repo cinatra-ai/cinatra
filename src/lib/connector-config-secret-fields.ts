@@ -12,8 +12,9 @@
 //
 // FIELD ALLOW-MAP
 //   Only fields explicitly listed in `SECRET_CONFIG_FIELDS` are ever encrypted.
-//   Today: `nango → ["secretKey"]`. Non-secret keys (and non-secret fields of a
-//   secret-bearing key, e.g. nango `serverUrl`) are persisted verbatim.
+//   Today: `nango → ["secretKey"]` and `google_oauth → ["clientSecret"]`.
+//   Non-secret keys (and non-secret fields of a secret-bearing key, e.g. nango
+//   `serverUrl`) are persisted verbatim.
 //
 // CRYPTO / AAD
 //   Uses the existing AES-256-GCM codec (`encryptSecret`/`decryptSecret`) keyed
@@ -49,6 +50,7 @@ import { encryptSecret, decryptSecret } from "@/lib/instance-secrets";
 
 const SECRET_CONFIG_FIELDS: Record<string, readonly string[]> = {
   nango: ["secretKey"],
+  google_oauth: ["clientSecret"],
 };
 
 /** True when the connectorId has any field designated as a secret. */
