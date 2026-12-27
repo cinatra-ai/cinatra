@@ -390,7 +390,7 @@ These parts cover a sign-in at a provider and a setup page for administrators:
 
 | Part | How to declare it |
 |---|---|
-| Sign-in at a provider | `{ "kind": "nango-connect", "label": "Connect", "connectedLabel": "Reconnect", "providerConfigKey": "…" }`. It opens Cinatra's connect window and saves the connection for the signed-in person. It is the surface's one Connect button; put a `named-action` with `"role": "disconnect"` beside it. |
+| Sign-in at a provider | `{ "kind": "nango-connect", "label": "Connect", "connectedLabel": "Reconnect", "connectionKey": "…" }`. The key is one of your `cinatra.connectionKeys`. It opens Cinatra's connect window and saves the connection for the signed-in person. It is the surface's one Connect button; put a `named-action` with `"role": "disconnect"` beside it. |
 | Connect button with your own action | `{ "kind": "named-action", "role": "connect", "label": "Connect Acme", "connectedLabel": "Update connection", "actionId": "…" }`. |
 | Connect button that waits | `"readyActionId"` on either Connect button names an action that returns `{ "ready": true }` or `{ "ready": false }`. The button stays off until the answer is `true`, also when the action fails. |
 | Why it waits | An `advisory` with the same action as `probeActionId` and only `whenNotReady`. Without `whenReady` it is gone once the answer is `true`. |

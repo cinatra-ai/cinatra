@@ -22,7 +22,8 @@ import { CheckIcon, CopyIcon, ListIcon, PlusIcon, Trash2Icon, Unplug } from "luc
 // The Connect action's glyph is the first-party joined plug (cinatra#2356) —
 // the SAME mark the status badge and the §I card grid draw for Connected.
 import { PlugConnected } from "@cinatra-ai/sdk-ui/icons";
-import { NangoUserConnectButton, type NangoFrontendConfig } from "@cinatra-ai/sdk-ui/nango";
+import type { ConnectSettings } from "@cinatra-ai/sdk-ui/connect";
+import { NangoUserConnectButton } from "@cinatra-ai/sdk-ui/marketplace";
 import { toast } from "@/lib/cinatra-toast";
 import {
   AlertDialog,
@@ -103,9 +104,9 @@ import type {
 
 /** What the host hands the Connect button of a `nango-connect` field. */
 export type SchemaConfigSignIn = {
-  /** The host's key of the connection the sign-in saves. */
+  /** The key of the connection the sign-in saves (the field's `connectionKey`). */
   connectorKey: string;
-  frontendConfig: NangoFrontendConfig;
+  frontendConfig: ConnectSettings;
   /** The signed-in person's saved connection, when there is one: a sign-in renews it. */
   connectionId?: string;
 };

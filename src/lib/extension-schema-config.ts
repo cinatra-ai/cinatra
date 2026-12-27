@@ -79,15 +79,16 @@ type ConnectButtonOptions = {
 
 /**
  * The Connect button of a sign-in at a provider (e.g. Google). It opens the
- * host's connect window for the integration `providerConfigKey` names and saves
- * the connection for the signed-in person. It takes the Connect place of the
+ * host's connect window for `connectionKey`, one of the keys the connector
+ * declares in `cinatra.connectionKeys`, and saves the connection for the
+ * signed-in person. It takes the Connect place of the
  * connection-actions row, beside a `role:"disconnect"` action, so a surface
  * declares it INSTEAD of a `role:"connect"` action.
  */
 export type NangoConnectField = {
   kind: "nango-connect";
   label: string;
-  providerConfigKey: string;
+  connectionKey: string;
   description?: string;
 } & ConnectButtonOptions;
 
@@ -465,7 +466,7 @@ const FIELD_KINDS = new Set<SchemaConfigFieldKind>([
 export const FIELD_KEY_ALLOWLIST: Record<SchemaConfigFieldKind, ReadonlySet<string>> = {
   text: new Set(["kind", "key", "label", "placeholder", "format", "required", "description"]),
   secret: new Set(["kind", "key", "label", "placeholder", "connectedPlaceholder", "required", "description"]),
-  "nango-connect": new Set(["kind", "label", "providerConfigKey", "connectedLabel", "readyActionId", "description"]),
+  "nango-connect": new Set(["kind", "label", "connectionKey", "connectedLabel", "readyActionId", "description"]),
   "repeatable-list": new Set(["kind", "key", "label", "itemLabel", "itemFields", "description"]),
   "status-probe": new Set(["kind", "label", "actionId", "addressKey", "privateAddressNote", "description"]),
   "copyable-credential": new Set(["kind", "key", "label", "description"]),
@@ -882,13 +883,13 @@ function validateField(
       return { kind, key, label, description };
     }
     case "nango-connect": {
-      if (!str(raw.providerConfigKey)) {
-        errors.push(`${at}: nango-connect requires "providerConfigKey"`);
+      if (!str(raw.connectionKey)) {
+        errors.push(`${at}: nango-connect requires "connectionKey"`);
         return null;
       }
       const options = connectButtonOptions(raw, at, errors);
       if (!options) return null;
-      return { kind, label, providerConfigKey: raw.providerConfigKey, ...options, description };
+      return { kind, label, connectionKey: raw.connectionKey, ...options, description };
     }
     case "status-probe":
     case "named-action": {

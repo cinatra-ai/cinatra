@@ -183,7 +183,7 @@ describe("the shared settings form — sign-in at a provider", () => {
       { kind: "value-line", key: "email", label: "Connected as" },
       {
         kind: "nango-connect", label: "Connect", connectedLabel: "Reconnect",
-        providerConfigKey: "acme-mail", readyActionId: "clientReady",
+        connectionKey: "acmeMail", readyActionId: "clientReady",
       },
       { kind: "named-action", role: "disconnect", actionId: "disconnect", label: "Disconnect" },
     ],

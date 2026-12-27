@@ -28,7 +28,7 @@ const CORPUS: Array<{ label: string; raw: unknown }> = [
       fields: [
         { kind: "text", key: "host", label: "Host", placeholder: "h", required: true },
         { kind: "secret", key: "apiKey", label: "API key", required: true },
-        { kind: "nango-connect", label: "Connect", providerConfigKey: "p" },
+        { kind: "nango-connect", label: "Connect", connectionKey: "p" },
         { kind: "status-probe", label: "Status", actionId: "probe" },
         { kind: "copyable-credential", key: "cred", label: "Cred" },
         { kind: "named-action", label: "Refresh", actionId: "refresh", confirm: "Sure?" },
@@ -64,7 +64,7 @@ const CORPUS: Array<{ label: string; raw: unknown }> = [
       ],
     },
   },
-  { label: "nango missing providerConfigKey", raw: { fields: [{ kind: "nango-connect", label: "C" }] } },
+  { label: "nango missing connectionKey", raw: { fields: [{ kind: "nango-connect", label: "C" }] } },
   { label: "status-probe missing actionId", raw: { fields: [{ kind: "status-probe", label: "S" }] } },
   { label: "named-action invalid actionId", raw: { fields: [{ kind: "named-action", label: "N", actionId: "1x" }] } },
   {
@@ -150,7 +150,7 @@ const CORPUS: Array<{ label: string; raw: unknown }> = [
     label: "tabs: setup + custom + help last",
     raw: {
       title: "Tabbed",
-      fields: [{ kind: "nango-connect", label: "Connect", providerConfigKey: "p" }],
+      fields: [{ kind: "nango-connect", label: "Connect", connectionKey: "p" }],
       tabs: [
         {
           id: "shell",
@@ -459,7 +459,7 @@ describe("record-list emptyStateDetail — admitted and validated in BOTH valida
 describe("the parts for sign-in, links and non-administrators — validated in BOTH validators (cinatra#7154)", () => {
   const field = (f: Record<string, unknown>) => ({ fields: [{ label: "L", ...f }] });
   const connect = { kind: "named-action", actionId: "connect", role: "connect" };
-  const signIn = { kind: "nango-connect", providerConfigKey: "p" };
+  const signIn = { kind: "nango-connect", connectionKey: "p" };
   const probe = { kind: "status-probe", actionId: "check" };
   const view = { connected: "Connected.", notConnected: "Ask." };
   const ACCEPT: Array<[string, unknown]> = [
@@ -495,9 +495,11 @@ describe("the parts for sign-in, links and non-administrators — validated in B
     expect(validateConfigSchema(raw)).toEqual([]);
     expect(parseSchemaConfig(raw).ok).toBe(true);
   });
-  // red-first-pin: both validators REJECT
-  it.each(REJECT)("both validators REJECT: %s", (_, raw) => {
-    expect(validateConfigSchema(raw)).not.toEqual([]);
-    expect(parseSchemaConfig(raw).ok).toBe(false);
+  // red-first-pin: both validators refuse every wrong form of these parts
+  it("both validators refuse every wrong form of these parts", () => {
+    for (const [label, raw] of REJECT) {
+      expect(validateConfigSchema(raw), label).not.toEqual([]);
+      expect(parseSchemaConfig(raw).ok, label).toBe(false);
+    }
   });
 });

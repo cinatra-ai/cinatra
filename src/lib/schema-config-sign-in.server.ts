@@ -1,33 +1,32 @@
 import "server-only";
 
+import type { ExtensionHostContext } from "@cinatra-ai/sdk-extensions";
 import type { SchemaConfigSignIn } from "@/components/extensions/schema-config-connector-form";
 import type { NangoConnectField, SchemaConfigSurface } from "@/lib/extension-schema-config";
-import { getNangoSystem } from "@/lib/nango-system";
 
 /**
  * What the Connect button of a surface's `nango-connect` field needs from the
- * host: the key of the integration it names, the addresses of the connection
- * service, and the person's own saved connection. Undefined, so the button
- * stays off, without such a field, without a signed-in person, without a
- * connection service, or for an integration this instance does not know.
+ * host, read through the connector's own port: the addresses of the connection
+ * service and the person's saved connection. Undefined, so the button stays
+ * off, without such a field, without a signed-in person, or when the
+ * connection service does not answer. Who may save under the key is decided
+ * where the connection is saved.
  */
-export function resolveSchemaConfigSignIn(
+export async function resolveSchemaConfigSignIn(
   surface: SchemaConfigSurface,
   userId: string | null,
-): SchemaConfigSignIn | undefined {
+  port: ExtensionHostContext["nango"],
+): Promise<SchemaConfigSignIn | undefined> {
   const field = [surface.fields, ...(surface.tabs ?? []).map((tab) => tab.fields)]
     .flat()
     .find((f): f is NangoConnectField => f.kind === "nango-connect");
-  const nango = field && userId ? getNangoSystem() : null;
-  if (!field || !userId || !nango) return undefined;
-  const connectorKey = Object.entries(nango.providerConfigKeys).find(
-    ([, key]) => key === field.providerConfigKey,
-  )?.[0];
-  if (!connectorKey) return undefined;
-  const saved = nango.getPrimarySavedNangoConnection(connectorKey, { scope: "user", userId });
-  return {
-    connectorKey,
-    frontendConfig: nango.getNangoFrontendConfig(),
-    ...(saved ? { connectionId: saved.connectionId } : {}),
-  };
+  if (!field || !userId) return undefined;
+  const connectorKey = field.connectionKey;
+  try {
+    const frontendConfig = (await port.getFrontendConfig?.()) ?? {};
+    const saved = await port.getPrimarySavedConnection?.(connectorKey, { scope: "user", userId });
+    return { connectorKey, frontendConfig, ...(saved ? { connectionId: saved.connectionId } : {}) };
+  } catch {
+    return undefined;
+  }
 }

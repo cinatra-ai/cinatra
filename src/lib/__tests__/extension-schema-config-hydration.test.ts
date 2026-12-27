@@ -71,6 +71,7 @@ describe("collectActionIds — hydrateAction is a referenced action", () => {
 });
 
 describe("collectHydrationKeySets", () => {
+  // red-first-expect: unknown field kind "value-line"
   it("hydratable = exactly the non-secret value-carrying kinds, across flat fields AND tabs", () => {
     const s = ok({
       fields: [
@@ -84,7 +85,7 @@ describe("collectHydrationKeySets", () => {
         { kind: "copyable-credential", key: "webhookUrl", label: "Webhook URL" },
         { kind: "value-line", key: "accountEmail", label: "Connected as" },
         { kind: "named-action", label: "Save", actionId: "saveConnection" },
-        { kind: "nango-connect", label: "Connect", providerConfigKey: "pk" },
+        { kind: "nango-connect", label: "Connect", connectionKey: "pk" },
       ],
       tabs: [
         {

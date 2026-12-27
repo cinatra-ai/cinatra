@@ -8,7 +8,7 @@ describe("parseSchemaConfig (the schema-config vocabulary)", () => {
       fields: [
         { kind: "text", key: "site", label: "Site URL", required: true },
         { kind: "secret", key: "token", label: "API token" },
-        { kind: "nango-connect", label: "Connect", providerConfigKey: "wordpress" },
+        { kind: "nango-connect", label: "Connect", connectionKey: "wordpress" },
         { kind: "status-probe", label: "Connection", actionId: "probe" },
         { kind: "copyable-credential", key: "widgetKey", label: "Widget key" },
         { kind: "named-action", label: "Refresh", actionId: "refresh", confirm: "Sure?" },
@@ -463,7 +463,7 @@ describe("record-list emptyStateDetail (cinatra#3231)", () => {
 
 // cinatra#7154
 describe("a sign-in is the surface's Connect button", () => {
-  const signIn = { kind: "nango-connect", label: "Connect", providerConfigKey: "p", readyActionId: "clientReady" };
+  const signIn = { kind: "nango-connect", label: "Connect", connectionKey: "p", readyActionId: "clientReady" };
   const action = (role: string) => ({ kind: "named-action", label: role, actionId: role, role });
 
   it("stands beside Disconnect, its ready action is registered, and it refuses a second Connect", () => {

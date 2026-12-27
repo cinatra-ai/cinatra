@@ -312,7 +312,11 @@ export default async function ConnectorDispatchPage(props: DispatchPageProps) {
         surface={render.surface}
         isAdmin={isAdmin}
         initialValues={initialValues}
-        signIn={resolveSchemaConfigSignIn(render.surface, readinessUserId)}
+        signIn={await resolveSchemaConfigSignIn(
+          render.surface,
+          readinessUserId,
+          createExtensionHostContext(packageId).nango,
+        )}
         {...(statusProbeActionId ? { statusProbeActionId } : {})}
         connected={badgeState.connected}
         connectedLabel={badgeState.connectedLabel}

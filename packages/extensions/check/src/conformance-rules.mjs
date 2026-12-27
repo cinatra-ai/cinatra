@@ -2556,7 +2556,7 @@ const SCHEMA_CONFIG_FIELD_KINDS = new Set([
 export const SCHEMA_CONFIG_FIELD_KEYS = {
   text: new Set(["kind", "key", "label", "placeholder", "format", "required", "description"]),
   secret: new Set(["kind", "key", "label", "placeholder", "connectedPlaceholder", "required", "description"]),
-  "nango-connect": new Set(["kind", "label", "providerConfigKey", "connectedLabel", "readyActionId", "description"]),
+  "nango-connect": new Set(["kind", "label", "connectionKey", "connectedLabel", "readyActionId", "description"]),
   "repeatable-list": new Set(["kind", "key", "label", "itemLabel", "itemFields", "description"]),
   "status-probe": new Set(["kind", "label", "actionId", "addressKey", "privateAddressNote", "description"]),
   "copyable-credential": new Set(["kind", "key", "label", "description"]),
@@ -2642,8 +2642,8 @@ function validateConfigSchemaField(kind, raw, at, errors, seenKeys) {
     }
     seenKeys.add(raw.key);
   }
-  if (kind === "nango-connect" && !nonEmptyStr(raw.providerConfigKey)) {
-    errors.push(`${at}: nango-connect requires "providerConfigKey"`);
+  if (kind === "nango-connect" && !nonEmptyStr(raw.connectionKey)) {
+    errors.push(`${at}: nango-connect requires "connectionKey"`);
   }
   // cinatra#7154: optional keys that must hold a non-empty string when present.
   for (const prop of SCHEMA_CONFIG_OPTIONAL_TEXTS[kind] ?? []) {
