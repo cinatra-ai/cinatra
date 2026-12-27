@@ -1,7 +1,7 @@
 /**
  * cinatra#7512. An exported register[A-Z] value is used if TypeScript finds
  * a product reference outside its own declaration. Imports and re-exports
- * alone do not count.
+ * alone do not count, nor do comment links and type queries.
  */
 import { readFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
@@ -56,6 +56,8 @@ function hasUse(service, program, symbol) {
     const token = ts.getTokenAtPosition(source, pos);
     // A bare `export default name` hands the value on, like any re-export.
     return !ts.findAncestor(token, (node) => ts.isImportDeclaration(node) || ts.isExportDeclaration(node)
+      // A comment link and a type query name it without using it.
+      || ts.isJSDocNode(node) || ts.isTypeQueryNode(node)
       || (ts.isExportAssignment(node) && ts.isIdentifier(node.expression)));
   }));
 }
