@@ -70,7 +70,7 @@ import type { AgentStartPermit } from "./agent-start-access";
 
 // ---------------------------------------------------------------------------
 // Nango-to-external-A2A credential adapter.
-// Nango "private-api-bearer" provider stores the token at credentials.apiKey; we
+// Nango "private-api-key" provider stores the token at credentials.apiKey; we
 // surface it as a bearer ({ token }). Empty / absent → undefined (no-auth dev
 // peers are a legitimate case — createExternalA2AClient handles undefined).
 // Security: we NEVER log the NangoConnection or credential object anywhere.
