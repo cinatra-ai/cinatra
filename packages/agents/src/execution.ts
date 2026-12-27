@@ -2780,6 +2780,7 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
     });
     const stamped = placePauseByNode({ steps: pauseTemplate?.approvalPolicy?.steps, verifiedNode: signedPauseNode, positionalStepNumber: null });
     const isStampedGate = stamped.kind === "matched";
+    let contextRenderer: string | undefined;
     try {
       if (gateAsksForContext) {
         // cinatra#4457 — a context ask names no step, and a flagged gate can
@@ -2791,8 +2792,8 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
         } catch {
           wayflowSurfaceGateInputKeys = null;
         }
-        wayflowXRenderer =
-          resolveRendererIdForKind("context-selector") ?? SCHEMA_FIELD_FALLBACK_RENDERER_ID;
+        contextRenderer = resolveRendererIdForKind("context-selector");
+        wayflowXRenderer = contextRenderer ?? SCHEMA_FIELD_FALLBACK_RENDERER_ID;
         await rememberWayflowGateTask(runId, task.id);
       } else {
         const tmpl = pauseTemplate;
@@ -3516,7 +3517,7 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
     const wayflowGateId = `wayflow-${task.id}`;
     // A compiled step is a context step only when its agent declares it as one.
     const isGateOfContextStep = gateAsksForContext && signedPauseNode !== null &&
-      (stamped.kind !== "matched" || stamped.step.xRenderer === resolveRendererIdForKind("context-selector"));
+      (stamped.kind !== "matched" || (contextRenderer !== undefined && stamped.step.xRenderer === contextRenderer));
     const gateSchemaBase = {
       ...withoutKeys(withoutGateKeysList(gateSchemaSource), [GATE_DRAWING_HINT, GATE_OF_REVIEW_STEP, GATE_OF_CONTEXT_STEP]),
       ...(isGateOfReviewStep ? { [GATE_OF_REVIEW_STEP]: true } : {}),

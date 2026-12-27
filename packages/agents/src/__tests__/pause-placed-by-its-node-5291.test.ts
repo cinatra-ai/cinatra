@@ -71,6 +71,11 @@ const storeMock = vi.hoisted(() => ({
   writeDurableHitlGateArtifact: vi.fn<(input: unknown) => Promise<void>>(async () => undefined),
 }));
 vi.mock("../store", () => storeMock);
+const contextRenderer = vi.hoisted(() => ({ id: undefined as string | undefined }));
+vi.mock("../field-renderer-bindings.server", async (orig) => {
+  const actual = await orig<typeof import("../field-renderer-bindings.server")>();
+  return { ...actual, resolveRendererIdForKind: (kind: string) => kind === "context-selector" ? contextRenderer.id : actual.resolveRendererIdForKind(kind) };
+});
 vi.mock("../trigger-gate", () => ({ isTriggerReleased: vi.fn(async () => true) }));
 vi.mock("../run-produced-review-hold", () => ({ holdRunForProducedReview: vi.fn(async () => ({ held: false, reason: "no-produced-output" })) }));
 vi.mock("../run-transition", async (orig) => ({ ...(await orig<Record<string, unknown>>()), bindResumeLegToTask: vi.fn(async () => true) }));
@@ -94,7 +99,6 @@ vi.mock("@cinatra-ai/a2a", async (orig) => {
 import { handleWayflowTaskState } from "../execution";
 import { compileOasAgentJson, __resetRegistryCacheForTests } from "../oas-compiler";
 import { placePauseByNode } from "../orchestrator-gate-predicate";
-import { resolveRendererIdForKind } from "../field-renderer-bindings.server";
 import type { AgentRunRecord } from "../store";
 
 const TEST_AUTHORITY = { orgId: "org-1", can: () => true };
@@ -343,17 +347,18 @@ describe("cinatra#5291 — a pause is placed on the step of the node that paused
     { name: "inherited inputs", node: "approval", own: false, marked: false },
     { name: "compiled step", node: "approval", own: true, marked: false },
     { name: "compiled step that declares the context list", node: "own-context", own: true, marked: true },
+    { name: "compiled step, no context renderer installed", node: "approval", own: true, marked: false, installed: false },
+    { name: "signed context, no context renderer installed", node: "context", own: true, marked: true, installed: false },
     { name: "unsigned context", node: null, own: true, marked: false },
     { name: "copied schema mark", node: "other", own: false, marked: false },
-  ])("stores the context mark only for a signed context pause ($name) -7456", async ({ node, own, marked }) => {
+  ])("stores the context mark only for a signed context pause ($name) -7456", async ({ node, own, marked, installed = true }) => {
     const key = "x-gate-of-context-step";
     const values = {
       slotMeta: { slotId: "notes", resolutionMode: "accumulate" },
       candidates: [{ artifactId: "a" }], selectedRefs: [],
     };
-    const xRenderer = resolveRendererIdForKind("context-selector");
-    expect(xRenderer).toBeDefined();
-    bindSteps([{ stepNumber: 1, pauseNode: "approval" }, { stepNumber: 2, pauseNode: "own-context", xRenderer }]);
+    contextRenderer.id = installed ? "@example/lists:context" : undefined;
+    bindSteps([{ stepNumber: 1, pauseNode: "approval" }, { stepNumber: 2, pauseNode: "own-context", xRenderer: "@example/lists:context" }]);
     gateIndexSpy.mockResolvedValue(0);
     const run = { ...makeRun(), inputParams: own ? { slotMeta: { slotId: "other" } } : values };
     const task = pausedTask(node && signedClaim(node));
