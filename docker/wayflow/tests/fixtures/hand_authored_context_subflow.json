@@ -60,6 +60,9 @@
     "$component_ref": "ctx-ideaContext-finalize_interactive"
    },
    {
+    "$component_ref": "ctx-ideaContext-route_answer"
+   },
+   {
     "$component_ref": "ctx-ideaContext-finalize_autonomous"
    },
    {
@@ -120,13 +123,35 @@
    },
    {
     "component_type": "ControlFlowEdge",
-    "name": "ctx-ideaContext-finalize_interactive_to_end",
+    "name": "ctx-ideaContext-finalize_to_answer",
     "from_node": {
      "$component_ref": "ctx-ideaContext-finalize_interactive"
     },
     "to_node": {
-     "$component_ref": "ctx-ideaContext-end"
+     "$component_ref": "ctx-ideaContext-route_answer"
     }
+   },
+   {
+    "component_type": "ControlFlowEdge",
+    "name": "ctx-ideaContext-answer_to_end",
+    "from_node": {
+     "$component_ref": "ctx-ideaContext-route_answer"
+    },
+    "to_node": {
+     "$component_ref": "ctx-ideaContext-end"
+    },
+    "from_branch": "default"
+   },
+   {
+    "component_type": "ControlFlowEdge",
+    "name": "ctx-ideaContext-answer_to_emit",
+    "from_node": {
+     "$component_ref": "ctx-ideaContext-route_answer"
+    },
+    "to_node": {
+     "$component_ref": "ctx-ideaContext-emit_context_payload"
+    },
+    "from_branch": "again"
    },
    {
     "component_type": "ControlFlowEdge",
@@ -450,6 +475,42 @@
      "$component_ref": "ctx-ideaContext-finalize_autonomous"
     },
     "destination_input": "allocationToken"
+   },
+   {
+    "component_type": "DataFlowEdge",
+    "name": "ctx-ideaContext-finalize_outcome",
+    "source_node": {
+     "$component_ref": "ctx-ideaContext-finalize_interactive"
+    },
+    "source_output": "outcome",
+    "destination_node": {
+     "$component_ref": "ctx-ideaContext-route_answer"
+    },
+    "destination_input": "outcome"
+   },
+   {
+    "component_type": "DataFlowEdge",
+    "name": "ctx-ideaContext-finalize_candidates",
+    "source_node": {
+     "$component_ref": "ctx-ideaContext-finalize_interactive"
+    },
+    "source_output": "candidates",
+    "destination_node": {
+     "$component_ref": "ctx-ideaContext-emit_context_payload"
+    },
+    "destination_input": "candidates"
+   },
+   {
+    "component_type": "DataFlowEdge",
+    "name": "ctx-ideaContext-finalize_selectedRefs",
+    "source_node": {
+     "$component_ref": "ctx-ideaContext-finalize_interactive"
+    },
+    "source_output": "selectedRefs",
+    "destination_node": {
+     "$component_ref": "ctx-ideaContext-emit_context_payload"
+    },
+    "destination_input": "selectedRefs"
    }
   ],
   "$referenced_components": {
@@ -655,7 +716,8 @@
      "projectId": "{{ projectId }}",
      "selectionMode": "{{ selectionMode }}",
      "userResponse": "{{ userResponse }}",
-     "allocationToken": "{{ allocationToken }}"
+     "allocationToken": "{{ allocationToken }}",
+     "onGone": "choose_again"
     },
     "inputs": [
      {
@@ -691,6 +753,28 @@
     "outputs": [
      {
       "title": "contextSlotBindings",
+      "type": "array",
+      "json_schema": {
+       "items": {
+        "type": "object"
+       }
+      }
+     },
+     {
+      "title": "outcome",
+      "type": "string"
+     },
+     {
+      "title": "candidates",
+      "type": "array",
+      "json_schema": {
+       "items": {
+        "type": "object"
+       }
+      }
+     },
+     {
+      "title": "selectedRefs",
       "type": "array",
       "json_schema": {
        "items": {
@@ -793,6 +877,25 @@
       }
      }
     ]
+   },
+   "ctx-ideaContext-route_answer": {
+    "component_type": "BranchingNode",
+    "id": "ctx-ideaContext-route_answer",
+    "name": "Branch on context answer",
+    "inputs": [
+     {
+      "title": "outcome",
+      "type": "string"
+     }
+    ],
+    "outputs": [],
+    "branches": [
+     "default",
+     "again"
+    ],
+    "mapping": {
+     "choose_again": "again"
+    }
    }
   }
  },

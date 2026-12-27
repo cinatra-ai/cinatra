@@ -584,7 +584,7 @@ describe.skipIf(!HAS_REAL_DB)("cinatra#1430 content snapshots + pinning + contex
     expect(snapshotRowCount(objectId)).toBe(0);
   });
 
-  it("atomic batch finalize: one incoherent ref aborts the WHOLE selection (no partial audit/pins)", async () => {
+  function batchFixture() {
     const TYPE = "@cinatra-ai/campaigns:email-bat";
     const EXT_BAT = "@cinatra-ai/campaigns-bat-artifact";
     seedInstalledExtension(EXT_BAT);
@@ -598,8 +598,6 @@ describe.skipIf(!HAS_REAL_DB)("cinatra#1430 content snapshots + pinning + contex
       const snap = await snapshotMod.captureObjectContentSnapshot({ orgId: ORG, objectId });
       return { objectId, binding: binding!, snap: snap! };
     };
-    const a = await mk("a");
-    const b = await mk("b");
     const parentRunId = nextId("run-bat");
     const referrerId = nextId("ref-bat");
     const selFor = (x: Awaited<ReturnType<typeof mk>>) => ({
@@ -619,6 +617,50 @@ describe.skipIf(!HAS_REAL_DB)("cinatra#1430 content snapshots + pinning + contex
       referrerKind: "agent_run" as const,
       referrerId,
     });
+
+    return { mk, selFor, parentRunId, referrerId };
+  }
+
+  it("pins the older revision and names it if the item or resource is gone -7456", async () => {
+    const { refTripleKey } = await import("@/lib/artifacts/context-route-support");
+    const { mk, selFor, parentRunId, referrerId } = batchFixture();
+    const item = await mk("letter");
+    const { objectId, snap } = item;
+    setObjectData(objectId, { subject: "Revised letter" });
+    const newer = await snapshotMod.captureObjectContentSnapshot({ orgId: ORG, objectId });
+    expect(newer!.representationRevisionId).not.toBe(snap.representationRevisionId);
+
+    const pick = selFor(item);
+    const revisions = (run: string) => sql(
+      `SELECT representation_revision_id FROM "${S()}"."run_context_selections" WHERE org_id=$1 AND parent_run_id=$2`,
+      [ORG, run],
+    ).rows;
+    finalizeMod.finalizeContextSelectionPinsAtomic([pick]);
+    expect(revisions(parentRunId)).toEqual([{ representation_revision_id: snap.representationRevisionId }]);
+    expect(refsMod.isRepresentationPinned(ORG, objectId, snap.representationRevisionId)).toBe(true);
+    refsMod.deleteArtifactRefsForReferrer({ orgId: ORG, referrerKind: "agent_run", referrerId });
+
+    const failed = { ...pick, selection: { ...pick.selection, parentRunId: nextId("failed") } };
+    const refused = (name: string) => {
+      // red-first-expect: missing refused revision
+      expect(() => finalizeMod.finalizeContextSelectionPinsAtomic([failed]), "missing refused revision").toThrow(
+        expect.objectContaining({ name, refKey: refTripleKey(pick.selection) }),
+      );
+      expect(revisions(failed.selection.parentRunId)).toEqual([]);
+      expect(refsMod.countArtifactRefs(ORG, objectId)).toBe(0);
+    };
+    softDeleteObject(objectId);
+    refused("SelectionCoherenceError");
+    sql(`UPDATE "${S()}"."objects" SET deleted_at = NULL WHERE id = $1`, [objectId]);
+    sql(`DELETE FROM "${S()}"."resource" WHERE id = $1`, [snap.resourceId]);
+    expect(resourceExists(newer!.resourceId)).toBe(true);
+    refused("MissingRepresentationError");
+  });
+
+  it("atomic batch finalize: one incoherent ref aborts the WHOLE selection (no partial audit/pins)", async () => {
+    const { mk, selFor, parentRunId } = batchFixture();
+    const a = await mk("a");
+    const b = await mk("b");
 
     // Make ref B incoherent AFTER its snapshot exists (tombstone the object).
     softDeleteObject(b.objectId);

@@ -2498,12 +2498,12 @@ export async function writeDurableHitlGateArtifact(
 /**
  * The newest durable gate row for a run, or null when the run has none.
  *
- * A run that walked several gates keeps one row per gate; the newest is the gate
- * the run is parked on, which is the only one a surface may answer.
+ * Scope the lookup to the known pause when available. A failed durable
+ * write can leave an earlier pause as the newest row for the run.
  */
 export async function readLatestDurableHitlGateArtifact(
   runId: string,
-  deps: HitlGateStoreDeps = {},
+  deps: HitlGateStoreDeps & { reviewTaskId?: string } = {},
 ): Promise<DurableHitlGateArtifact | null> {
   const query = deps.query ?? defaultHitlGateQuery;
   const rows = await query<{
@@ -2516,10 +2516,10 @@ export async function readLatestDurableHitlGateArtifact(
   }>(
     `SELECT run_id, review_task_id, x_renderer, input_schema, gate_values, field_name
        FROM ${hitlGateTable()}
-      WHERE run_id = $1
+      WHERE run_id = $1${deps.reviewTaskId ? " AND review_task_id = $2" : ""}
       ORDER BY materialized_at DESC
       LIMIT 1`,
-    [runId],
+    deps.reviewTaskId ? [runId, deps.reviewTaskId] : [runId],
   );
   const row = rows[0];
   if (!row) return null;

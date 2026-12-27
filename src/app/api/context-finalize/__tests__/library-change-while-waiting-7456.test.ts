@@ -1,0 +1,358 @@
+import { beforeEach, expect, it, vi } from "vitest";
+import type { AgentRunRecord } from "@cinatra-ai/agents/store";
+import { parkRunOnHumanGate, type HumanGateArtifact } from "../../../../../packages/agents/src/human-gate-park";
+import type { AgentContextSlot } from "@cinatra-ai/extensions/agent-context-slots-reader";
+import { refTripleKey, type ContextCandidate } from "@/lib/artifacts/context-route-support";
+
+vi.mock("server-only", () => ({}));
+
+const actor = { principalId: "reader", organizationId: "org" };
+const parentPackageName = "@example/notes-agent";
+const base = { parentRunId: "run", parentPackageName, slotId: "notes" };
+const extension = "@example/note-artifact";
+const write = vi.fn();
+let slots: AgentContextSlot[];
+let slot: AgentContextSlot;
+let world: ContextCandidate[];
+let hidden: string | undefined;
+let parked: { candidates: ContextCandidate[]; slotMeta: { slotId: string } };
+let allocationToken: string;
+let taskId: string;
+let durableTaskId: string | null;
+let event: HumanGateArtifact | null;
+
+vi.mock("@cinatra-ai/agent-ui-protocol/server", () => ({
+  readLatestAgUiInterrupt: async () => event,
+}));
+
+vi.mock("@/lib/artifacts/context-route-io", () => ({
+  deriveContextRouteContext: async () => ({
+    actor,
+    trustedPackageName: parentPackageName,
+    trustedSlotPackageName: parentPackageName,
+    run: {
+      id: "run", a2aTaskId: taskId, orgId: "org", runBy: "reader",
+      assignmentScopeSnapshot: {
+        v: 1, orgId: "org", projectId: null, teamIds: [], originatingHumanUserId: "reader",
+      },
+    },
+  }),
+  readInstalledOasForPackage: async () => ({ metadata: { cinatra: { contextSlots: slots } } }),
+  loadTrustedSlot: async (_name: string, id: string) => slots.find((s) => s.slotId === id),
+  resolveCandidates: async (input: { actor: unknown; slot: AgentContextSlot }) => {
+    expect(input.actor).toBe(actor);
+    return world.filter((r) => r.artifactId !== hidden && input.slot.acceptedArtifactExtensions.includes(r.extension));
+  },
+}));
+vi.mock("@/lib/agent-assigned-context-store", () => ({ readAssignedContextForAgentScope: async () => [] }));
+vi.mock("@cinatra-ai/agents/store", () => ({
+  readLatestDurableHitlGateArtifact: async (id: string) => {
+    expect(id).toBe("run");
+    return durableTaskId && {
+      reviewTaskId: `wayflow-${durableTaskId}`, xRenderer: "context", inputSchema: {}, values: parked,
+    };
+  },
+}));
+vi.mock("@/lib/artifacts/context-selection-finalize", async (original) => ({
+  ...await original<typeof import("@/lib/artifacts/context-selection-finalize")>(),
+  finalizeContextSelectionPinsAtomic: (...args: unknown[]) => write(...args),
+}));
+
+const { SelectionCoherenceError, MissingRepresentationError } =
+  await import("@/lib/artifacts/context-selection-finalize");
+const { __clearContextAllocationGateCache } = await import("@/lib/artifacts/context-allocation-gate");
+const { POST: resolve } = await import("@/app/api/context-resolve/route");
+const { POST: finalize } = await import("../route");
+const { deriveRunHitlContext } = await import("@cinatra-ai/agents/hitl-context");
+
+async function shown() {
+  const page = await deriveRunHitlContext({
+    id: "run", a2aTaskId: taskId, status: "pending_approval", inputParams: {},
+  } as AgentRunRecord);
+  return page?.currentValues.candidates;
+}
+
+function note(artifactId: string, sourceScope: ContextCandidate["sourceScope"] = "team"): ContextCandidate {
+  return {
+    artifactId, extension, sourceScope, ownerId: "owner",
+    representationRevisionId: artifactId + "-rev",
+    semanticAssertionId: artifactId + "-sem",
+  };
+}
+const a = note("a");
+const b = note("b");
+const c = note("c", "user");
+const newA = { ...a, representationRevisionId: "a2" };
+const newB = { ...b, representationRevisionId: "b2" };
+
+beforeEach(() => {
+  __clearContextAllocationGateCache();
+  slot = {
+    slotId: "notes", acceptedArtifactExtensions: [extension],
+    selectionMode: "interactive", resolutionMode: "accumulate", minItems: 0, maxItems: 3,
+  };
+  taskId = "first";
+  durableTaskId = taskId;
+  event = null;
+  world = [a, b];
+  slots = [slot];
+  hidden = undefined;
+  write.mockReset().mockImplementation((rows: unknown[]) => rows.map(() => ({ selectionWritten: true })));
+});
+
+function post(body: object) {
+  return new Request("http://localhost/", { method: "POST", body: JSON.stringify(body) });
+}
+
+async function pause() {
+  const response = await resolve(post(base));
+  expect(response.status).toBe(200);
+  const screen = await response.json();
+  allocationToken = screen.allocationToken;
+  parked = { slotMeta: screen.slotMeta, candidates: screen.plannedRefs };
+}
+
+async function answer(selectedRefs: ContextCandidate[], extra: object = {}) {
+  const response = await finalize(post({
+    ...base, allocationToken, selectionMode: slot.selectionMode, onGone: "choose_again",
+    userResponse: JSON.stringify({ slotId: slot.slotId, resolutionMode: slot.resolutionMode, selectedRefs }),
+    ...extra,
+  }));
+  return { status: response.status, ...await response.json() };
+}
+
+async function bound(refs: ContextCandidate[]) {
+  // red-first-expect: expected the offered versions to bind
+  expect(await answer(refs), "expected the offered versions to bind").toEqual({
+    status: 200, outcome: "bound", wrote: refs.length > 0, candidates: [], selectedRefs: [],
+    contextSlotBindings: [{ slotId: "notes", refs }],
+  });
+  expect(write).toHaveBeenCalledTimes(1);
+  const rows = write.mock.calls[0]![0] as { selection: ContextCandidate }[];
+  expect(rows.map(({ selection }) => refTripleKey(selection))).toEqual(refs.map(refTripleKey));
+}
+
+async function again(picks: ContextCandidate[], candidates: ContextCandidate[], selectedRefs: ContextCandidate[] = []) {
+  // red-first-expect: expected a fresh list
+  expect(await answer(picks), "expected a fresh list").toEqual({
+    status: 200, outcome: "choose_again", wrote: false, contextSlotBindings: [], candidates, selectedRefs,
+  });
+  expect(write).not.toHaveBeenCalled();
+  parked = { ...parked, candidates };
+}
+
+it("pins the offered version after an edit -7456", async () => {
+  await pause();
+  world = [newA, b];
+  await bound([a]);
+});
+
+it("keeps the picks in order after an addition -7456", async () => {
+  await pause();
+  world.push(c);
+  await bound([b, a]);
+});
+
+it("reserves the edited item for the first slot -7456", async () => {
+  slot.maxItems = 1;
+  slots.push({ ...slot, slotId: "extras" });
+  await pause();
+  world = [newA, b];
+  await bound([a]);
+  const second = await resolve(post({ ...base, slotId: "extras" }));
+  expect((await second.json()).plannedRefs).toEqual([b]);
+});
+
+it("offers only the new version after a removal and an edit -7456", async () => {
+  await pause();
+  world = [newB];
+  await again([a, b], [newB]);
+  taskId = "second";
+  durableTaskId = taskId;
+  await bound([newB]);
+});
+
+it("keeps the unchanged pick after a removal -7456", async () => {
+  await pause();
+  world = [b];
+  await again([a, b], [b], [b]);
+});
+
+it.each(["accumulate", "override"] as const)("drops a displaced pick in %s -7456", async (mode) => {
+  slot.resolutionMode = mode;
+  slot.maxItems = 1;
+  await pause();
+  world.push(c);
+  await again([a], [c]);
+});
+
+it("drops a pick the reader lost access to -7456", async () => {
+  await pause();
+  hidden = "a";
+  await again([a], [b]);
+});
+
+it("refuses a pick missing from the second list when the original allocation returns -7456", async () => {
+  slot.maxItems = 2;
+  await pause();
+  world = [b, c];
+  await again([a, b], [c, b], [b]);
+  world = [a, b];
+  expect(await answer([a])).toMatchObject({ status: 422, error: "ref_not_in_candidates" });
+  expect(write).not.toHaveBeenCalled();
+  await bound([b]);
+});
+
+it("checks the list the page shows when the second durable write fails -7456", async () => {
+  await pause();
+  world.push(c);
+  taskId = "second";
+  const persistArtifact = vi.fn(async () => { throw new Error("store unavailable"); });
+  const result = await parkRunOnHumanGate({
+    runId: "run", gateLabel: "notes", alreadyParked: false,
+    buildArtifact: async () => ({
+      reviewTaskId: "wayflow-second", schema: {}, xRenderer: "context",
+      values: { slotMeta: parked.slotMeta, candidates: [b, c] },
+    }),
+    emitInterrupt: (artifact) => { event = artifact; },
+    readBackGate: async () => event,
+    persistArtifact,
+    parkRun: async () => {},
+    failRun: async (error) => { throw new Error(error); },
+  });
+  expect(result.outcome).toBe("parked");
+  expect(persistArtifact).toHaveBeenCalledOnce();
+  expect(await shown()).toEqual([b, c]);
+  expect(await answer([a])).toMatchObject({ status: 422, error: "ref_not_in_candidates" });
+  expect(write).not.toHaveBeenCalled();
+  await bound([c]);
+});
+
+it("uses only the answered pause's row after the interrupt expires -7456", async () => {
+  await pause();
+  taskId = "second";
+  expect(await answer([a])).toMatchObject({ status: 409, error: "offer_unavailable" });
+  expect(write).not.toHaveBeenCalled();
+  expect(await shown()).toBeUndefined();
+  durableTaskId = taskId;
+  expect(await shown()).toEqual([a, b]);
+  await bound([a]);
+});
+
+it.each([
+  { name: "current id with a row", reviewTaskId: "wayflow-second", stored: true },
+  { name: "older id with a row", reviewTaskId: "wayflow-first", stored: true },
+  { name: "older id without a row", reviewTaskId: "wayflow-first", stored: false },
+  { name: "missing id with a row", reviewTaskId: "", stored: true },
+  { name: "missing id without a row", reviewTaskId: "", stored: false },
+])("$name -7456", async ({ reviewTaskId, stored }) => {
+  await pause();
+  event = {
+    reviewTaskId, schema: {}, xRenderer: "context",
+    values: { ...parked, candidates: [a] },
+  };
+  taskId = "second";
+  durableTaskId = stored ? taskId : null;
+  parked = { ...parked, candidates: [b] };
+  if (reviewTaskId === "wayflow-second") {
+    expect(await shown()).toEqual([a]);
+    await bound([a]);
+  } else if (stored) {
+    expect(await shown()).toEqual([b]);
+    expect(await answer([a])).toMatchObject({ status: 422, error: "ref_not_in_candidates" });
+    await bound([b]);
+  } else {
+    expect(await shown()).toBeUndefined();
+    expect(await answer([a])).toMatchObject({ status: 409, error: "offer_unavailable" });
+    expect(write).not.toHaveBeenCalled();
+  }
+});
+
+it("asks again with the same item under its newly accepted extension -7456", async () => {
+  const other = { ...a, extension: "@example/other-artifact", semanticAssertionId: "other-sem" };
+  world = [a, other];
+  await pause();
+  expect(parked.candidates).toEqual([a]);
+  slot.acceptedArtifactExtensions = [other.extension];
+  await again([a], [other]);
+});
+
+it("refuses an answer without a stored list even without drift -7456", async () => {
+  await pause();
+  durableTaskId = null;
+  expect(await answer([a])).toMatchObject({ status: 409, error: "offer_unavailable" });
+  expect(write).not.toHaveBeenCalled();
+});
+
+it("keeps an empty answer after a change -7456", async () => {
+  await pause();
+  world.push(c);
+  await bound([]);
+});
+
+it("refuses a new ref even if the request claims it was offered -7456", async () => {
+  await pause();
+  world.push(c);
+  for (const extra of [{}, { candidates: [c], values: { ...parked, candidates: [c] } }]) {
+    expect(await answer([c], extra)).toMatchObject({ status: 422, error: "ref_not_in_candidates" });
+  }
+  expect(await answer([{ ...a, semanticAssertionId: "never-offered" }])).toMatchObject({
+    status: 422, error: "ref_not_in_candidates",
+  });
+  expect(write).not.toHaveBeenCalled();
+});
+
+it("refuses a stored step for another slot -7456", async () => {
+  await pause();
+  parked.slotMeta.slotId = "other";
+  world.push(c);
+  expect(await answer([a])).toMatchObject({ status: 409, error: "offer_unavailable" });
+  expect(write).not.toHaveBeenCalled();
+});
+
+// red-first-pin: keeps the conflict without onGone -7456
+it("keeps the conflict without onGone -7456", async () => {
+  await pause();
+  world = [b];
+  expect(await answer([a], { onGone: undefined })).toMatchObject({ status: 409, error: "allocation_drift" });
+  expect(write).not.toHaveBeenCalled();
+});
+
+// red-first-pin: keeps the conflict for an autonomous slot -7456
+it("keeps the conflict for an autonomous slot -7456", async () => {
+  slot.selectionMode = "autonomous";
+  await pause();
+  world.push(c);
+  expect(await answer([a, b])).toMatchObject({ status: 409, error: "allocation_drift" });
+  expect(write).not.toHaveBeenCalled();
+});
+
+it("omits the refused version from the list and ticks -7456", async () => {
+  await pause();
+  for (const Failure of [SelectionCoherenceError, MissingRepresentationError]) {
+    write.mockImplementationOnce(() => { throw new Failure("a-rev", refTripleKey(a)); });
+    expect(await answer([a, b])).toMatchObject({
+      status: 200, outcome: "choose_again", wrote: false, candidates: [b], selectedRefs: [b],
+    });
+  }
+});
+
+it("plans again when the write names only the first of two lost versions -7456", async () => {
+  await pause();
+  write.mockImplementationOnce(() => {
+    world = [newA, newB];
+    throw new SelectionCoherenceError("gone", refTripleKey(a));
+  });
+  expect(await answer([a, b])).toEqual({
+    status: 200, outcome: "choose_again", wrote: false, contextSlotBindings: [],
+    candidates: [newA, newB], selectedRefs: [],
+  });
+  expect(write).toHaveBeenCalledOnce();
+});
+
+// red-first-pin: keeps the conflict when the write cannot name a pick -7456
+it("keeps the conflict when the write cannot name a pick -7456", async () => {
+  await pause();
+  write.mockImplementationOnce(() => { throw new SelectionCoherenceError("unknown"); });
+  expect(await answer([a])).toMatchObject({ status: 409, error: "selection_incoherent" });
+});

@@ -81,7 +81,7 @@ const ANSWERED_CONTEXT_INTERRUPT = {
     selectedRefs: [],
     slotMeta: { slotId: "draftContext", resolutionMode: "accumulate" },
   },
-  reviewTaskId: "context-run-3007-fx20",
+  reviewTaskId: "wayflow-task-3007-fx20",
 };
 
 /** The withheld terminal write the park carries on its own column. */
@@ -144,7 +144,7 @@ describe("a run parked on the review of what it produced derives no question (ci
     expect(context).toEqual({
       xRenderer: CONTEXT_RENDERER,
       childRunId: null,
-      reviewTaskId: "context-run-3007-fx20",
+      reviewTaskId: ANSWERED_CONTEXT_INTERRUPT.reviewTaskId,
       inputSchema: ANSWERED_CONTEXT_INTERRUPT.schema,
       currentValues: { topic: "rails", ...ANSWERED_CONTEXT_INTERRUPT.values },
     });
@@ -155,14 +155,45 @@ describe("a run parked on the review of what it produced derives no question (ci
     readLatestAgUiInterrupt.mockResolvedValue(null);
     readLatestDurableHitlGateArtifact.mockResolvedValue({
       runId: "run-3007-fx20",
-      reviewTaskId: "durable-task",
+      reviewTaskId: "wayflow-task-3007-fx20",
       xRenderer: CONTEXT_RENDERER,
       inputSchema: { type: "object" },
       values: { stepNumber: 2 },
     });
     const context = await deriveRunHitlContext(run());
-    expect(context?.reviewTaskId).toBe("durable-task");
+    expect(context?.reviewTaskId).toBe("wayflow-task-3007-fx20");
     expect(context?.xRenderer).toBe(CONTEXT_RENDERER);
+  });
+
+  it("shows a review with its own id", async () => {
+    const { deriveRunHitlContext } = await import("../hitl-context");
+    readLatestAgUiInterrupt.mockResolvedValue({
+      reviewTaskId: "review-b", xRenderer: "review", schema: {}, values: { item: "b" },
+    });
+    expect(await deriveRunHitlContext(run())).toMatchObject({
+      reviewTaskId: "review-b", xRenderer: "review", currentValues: { item: "b" },
+    });
+  });
+
+  it("skips a context list from an earlier pause", async () => {
+    const { deriveRunHitlContext } = await import("../hitl-context");
+    const context = await deriveRunHitlContext(run({ a2aTaskId: "next" }));
+    expect(context?.currentValues).not.toHaveProperty("candidates");
+  });
+
+  it("does not draw the row of an earlier pause as the present question", async () => {
+    const { deriveRunHitlContext } = await import("../hitl-context");
+    readLatestAgUiInterrupt.mockResolvedValue(null);
+    readLatestDurableHitlGateArtifact.mockResolvedValue({
+      runId: "run-3007-fx20",
+      reviewTaskId: "wayflow-earlier-task",
+      xRenderer: CONTEXT_RENDERER,
+      inputSchema: { type: "object" },
+      values: { candidates: ["earlier"] },
+    });
+    const context = await deriveRunHitlContext(run());
+    expect(context?.xRenderer).toBe("");
+    expect(context?.currentValues).not.toHaveProperty("candidates");
   });
 
   it("R2: the run page then draws no row for the answered question, elects the run detail, and the pending review entry is the one current step", async () => {

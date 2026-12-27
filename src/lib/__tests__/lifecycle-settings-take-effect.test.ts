@@ -287,6 +287,16 @@ const contextState: { manifests: Map<string, unknown>; world: World; stored: Sto
 type Scope = "project" | "user" | "team" | "organization" | "workspace";
 const SCOPE_WEIGHT: Record<Scope, number> = { project: 0, user: 1, team: 2, organization: 3, workspace: 4 };
 
+let parkedValues: Record<string, unknown>;
+vi.mock("@cinatra-ai/agents/store", () => ({
+  readLatestDurableHitlGateArtifact: async () => ({
+    reviewTaskId: "wayflow-pause", xRenderer: "context", values: parkedValues,
+  }),
+}));
+vi.mock("@cinatra-ai/agent-ui-protocol/server", () => ({
+  readLatestAgUiInterrupt: async () => null,
+}));
+
 vi.mock("@/lib/artifacts/context-route-io", () => ({
   readInstalledOasForPackage: async (packageName: string) => contextState.manifests.get(packageName) ?? null,
   // The production resolver's project rule (with a project, that project's
@@ -328,6 +338,7 @@ vi.mock("@/lib/artifacts/context-route-io", () => ({
     actor: { principalType: "HumanUser", principalId: "user-1", organizationId: "org-1", authSource: "ui", policyVersion: "v2" },
     run: {
       id: body.parentRunId,
+      a2aTaskId: "pause",
       orgId: "org-1",
       runBy: "user-1",
       sourceType: null,
@@ -838,6 +849,7 @@ async function selectionFindings(
           if (slot.resolutionMode === "accumulate") possible.push(planned.slice(-k).reverse());
         }
       }
+      parkedValues = { slotMeta: { slotId: slot.slotId }, candidates: planned };
       afterScreen?.();
       for (const choice of possible) {
         choices += 1;
@@ -1416,16 +1428,13 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
   });
 
   it("(d) a choice the run does not take is a finding", async () => {
-    // The world moves between the screen and the person's answer (the artifact the screen showed is
-    // gone from the project): the finalize refuses the drifted allocation, so the choice does not reach the run.
     const flow = flowOf([], [{ ...slotOf("voice", "@example/made-up-voice-artifact", "override", 1), selectionMode: "interactive" }]);
     const r = await selectionFindings(MADE_UP, flow, () => {
       contextState.world = contextState.world.filter((a) => a.id !== "in-project-@example/made-up-voice-artifact-1");
     });
-    // The empty choice (the slot allows zero) and the one ref: the world moved under both.
+    // Only the missing pick fails for a caller without onGone.
     expect(r.choices).toBe(2);
     expect(r.findings).toEqual([
-      `${MADE_UP}: slot voice (@example/made-up-voice-artifact): a person's choice of nothing does not reach the run (409 allocation_drift)`,
       `${MADE_UP}: slot voice (@example/made-up-voice-artifact): a person's choice of in-project-@example/made-up-voice-artifact-1 does not reach the run (409 allocation_drift)`,
     ]);
   });

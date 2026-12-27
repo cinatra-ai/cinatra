@@ -283,6 +283,7 @@ function injectedComponentIds(slotId: string): string[] {
     "emit_context_payload",
     "context_select_gate",
     "finalize_interactive",
+    "route_answer",
     "finalize_autonomous",
     "end",
   ];

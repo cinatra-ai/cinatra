@@ -1,8 +1,10 @@
 import "server-only";
 
+import { readRunHitlGate } from "@cinatra-ai/agents/hitl-context";
 import { z } from "zod";
 import { NextResponse } from "next/server";
 import {
+  type ContextCandidate,
   parseUserResponseEnvelope,
   revalidateSelectedRefs,
   buildSelectionRows,
@@ -49,7 +51,10 @@ function answerSelectedBy(
 // Revalidates the submitted selection against the TRUSTED candidate set
 // (re-resolved server-side), writes the append-only audit rows idempotently
 // (content-addressed selectionKey), and returns the consumer envelope
-// { contextSlotBindings: [{ slotId, refs }] }.
+// { contextSlotBindings: [{ slotId, refs }], wrote, outcome, candidates, selectedRefs }.
+// With onGone: "choose_again", an interactive caller gets the present list
+// instead of bindings when a chosen item is no longer in the plan of its slot,
+// or its version is gone. A pick stays ticked only in exactly its version.
 // ---------------------------------------------------------------------------
 
 const RequestSchema = z.object({
@@ -59,6 +64,7 @@ const RequestSchema = z.object({
   projectId: z.string().optional(),
   selectionMode: z.enum(["interactive", "autonomous"]),
   userResponse: z.string(),
+  onGone: z.literal("choose_again").optional(),
   // cinatra#2815 S3 part (3): the ContextAllocationTokenV1 /api/context-resolve
   // returned for THIS gate, carried by the renderer. Optional ON THE WIRE only
   // so a caller that omits it is refused with a reason it can act on rather
@@ -67,6 +73,21 @@ const RequestSchema = z.object({
   // returned no token — reads as absent too, so it reaches that same actionable
   // refusal instead of failing here as `invalid_body` (cinatra#3692).
   allocationToken: z.string().optional(),
+});
+
+const OfferedValues = z.object({
+  slotMeta: z.object({ slotId: z.string() }),
+  candidates: z.array(z.object({
+    artifactId: z.string().min(1),
+    representationRevisionId: z.string().min(1),
+    semanticAssertionId: z.string().min(1),
+    extension: z.string(),
+    sourceScope: z.enum(["user", "team", "organization", "workspace", "project"]),
+    ownerId: z.string(),
+    layer: z.enum(["assigned", "ambient"]).optional(),
+    displayName: z.string().optional(),
+    description: z.string().optional(),
+  })),
 });
 
 export async function POST(req: Request): Promise<Response> {
@@ -137,64 +158,37 @@ export async function POST(req: Request): Promise<Response> {
       );
     }
 
-    // Recomputed FRESH, never from the gate memo: the human has answered since
-    // the gate was drawn, and an allocation replayed from a cache could not
-    // show that the world moved underneath them. A plan that cannot be computed
-    // refuses with its own stable code, distinct from the drift itself, so an
-    // operator can tell a moved world from a broken read.
-    let gate: Awaited<ReturnType<typeof planAllocationForGate>>;
-    try {
-      gate = await planAllocationForGate(
-        {
-          actor: ctx.actor,
-          runId: ctx.run.id,
-          trustedSlotPackageName: ctx.trustedSlotPackageName,
-          projectId: ctx.projectId,
-          assignmentScope: {
-            snapshot: ctx.run.assignmentScopeSnapshot,
-            durableOrgId: ctx.run.orgId,
-          },
-        },
-        { fresh: true },
+    const { run, actor, servedBy, trustedSlotPackageName, projectId } = ctx;
+    // Never from the memo: the library can have changed since the list was drawn.
+    const freshSlot = async () => {
+      let gate: Awaited<ReturnType<typeof planAllocationForGate>>;
+      try {
+        gate = await planAllocationForGate({
+          actor, runId: run.id, trustedSlotPackageName, projectId,
+          assignmentScope: { snapshot: run.assignmentScopeSnapshot, durableOrgId: run.orgId },
+        }, { fresh: true });
+      } catch (err) {
+        throw new ContextRouteError(
+          409, "allocation_unavailable",
+          `the manifest-wide allocation could not be recomputed: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+      const drifted = gate.token !== body.allocationToken;
+      const drift = () => new ContextRouteError(
+        409, "allocation_drift",
+        `context allocation drifted: the gate was drawn for ${body.allocationToken} and now plans ${gate.token}`,
       );
-    } catch (err) {
-      throw new ContextRouteError(
-        409,
-        "allocation_unavailable",
-        `the manifest-wide allocation could not be recomputed: ${
-          err instanceof Error ? err.message : String(err)
-        }`,
-      );
-    }
-    if (gate.token !== body.allocationToken) {
-      throw new ContextRouteError(
-        409,
-        "allocation_drift",
-        `context allocation drifted: the gate was drawn for ` +
-          `${body.allocationToken} and now plans ${gate.token}`,
-      );
-    }
-
-    // THE SUBMISSION IS VALIDATED AGAINST THE ALLOCATION, NOT THE POOL.
-    //
-    // This used to re-resolve the slot's candidates and accept any submitted
-    // ref that appeared among them. That is a WIDER set than the planner
-    // allocated: an override slot resolves several candidates and is allocated
-    // exactly one, and a ref the cross-slot dedupe removed is still in the
-    // second slot's pool. So a selection the planner never made could be
-    // written, with a matching token, because the token proved the allocation
-    // and nothing then enforced it.
-    //
-    // The allocation the token names IS the trusted set. One authority, and the
-    // token now means what it says.
-    const allocated = allocationForSlot(gate.allocation, body.slotId);
-    if (!allocated) {
-      throw new ContextRouteError(
-        422,
-        "slot_not_allocated",
-        `slot '${body.slotId}' received no allocation in the manifest this gate planned`,
-      );
-    }
+      const allocated = allocationForSlot(gate.allocation, body.slotId);
+      if (drifted && (!allocated || body.selectionMode !== "interactive")) throw drift();
+      if (!allocated) {
+        throw new ContextRouteError(
+          422, "slot_not_allocated",
+          `slot '${body.slotId}' received no allocation in the manifest this gate planned`,
+        );
+      }
+      return { allocated, drifted, drift };
+    };
+    const { allocated, drifted, drift } = await freshSlot();
 
     // Trusted modes come from the SLOT, not the body/envelope — except that a
     // repair inheriting its own producing run's answered screen runs the slot
@@ -219,6 +213,8 @@ export async function POST(req: Request): Promise<Response> {
       declaredSelectionMode: slot.selectionMode,
     });
     const selectionMode = effectiveSelectionMode(slot.selectionMode, inherited);
+    const interactive = selectionMode === "interactive" && !inherited;
+    if (drifted && !interactive) throw drift();
     if (body.selectionMode !== selectionMode) {
       throw new ContextRouteError(
         422,
@@ -227,11 +223,37 @@ export async function POST(req: Request): Promise<Response> {
       );
     }
 
-    const trusted = revalidateSelectedRefs({
-      submitted: envelope.selectedRefs,
-      candidates: allocated.refs,
-      slot,
-    });
+    let candidates = allocated.refs;
+    if (interactive) {
+      // The resume claim keeps the answered task id until WayFlow returns its next task.
+      const step = run.a2aTaskId ? await readRunHitlGate(run) : null;
+      const offered = OfferedValues.safeParse(step?.gate.values).data;
+      if (!offered || offered.slotMeta.slotId !== body.slotId) {
+        throw new ContextRouteError(409, "offer_unavailable", "No matching offer for this pause and slot");
+      }
+      candidates = offered.candidates;
+    }
+    const trusted = revalidateSelectedRefs({ submitted: envelope.selectedRefs, candidates, slot });
+    const retry = interactive && body.onGone === "choose_again";
+    const chooseAgain = (refs: ContextCandidate[]) => {
+      const versions = new Set(refs.map(refTripleKey));
+      const selectedRefs = trusted.filter((ref) => versions.has(refTripleKey(ref)));
+      recordContextRouteSuccess({
+        kind: "finalize", servedBy, runId: run.id, contextId, slotId: body.slotId, outcome: "choose_again",
+      });
+      return NextResponse.json({
+        outcome: "choose_again", contextSlotBindings: [], candidates: refs, selectedRefs, wrote: false,
+      });
+    };
+
+    // The plan reserves the item for this slot. The person chose its version.
+    const reserved = (pick: ContextCandidate) => allocated.refs.some(
+      (ref) => ref.artifactId === pick.artifactId && ref.extension === pick.extension,
+    );
+    if (interactive && !trusted.every(reserved)) {
+      if (!retry) throw drift();
+      return chooseAgain(allocated.refs);
+    }
 
     // AN INHERITED SELECTION IS THE INHERITED SELECTION. The child flow's
     // autonomous node builds its envelope out of the very `plannedRefs` the
@@ -316,10 +338,10 @@ export async function POST(req: Request): Promise<Response> {
         err instanceof SelectionCoherenceError ||
         err instanceof MissingRepresentationError
       ) {
-        // A candidate went incoherent between re-resolve and finalize
-        // (tombstone / reclassification / GC-reclaimed snapshot resource).
-        // NOTHING was committed (atomic batch); stable-code rejection; the
-        // caller re-resolves.
+        if (retry && err.refKey) {
+          const next = await freshSlot();
+          return chooseAgain(next.allocated.refs.filter((ref) => refTripleKey(ref) !== err.refKey));
+        }
         throw new ContextRouteError(409, "selection_incoherent", err.message);
       }
       throw err;
@@ -333,10 +355,14 @@ export async function POST(req: Request): Promise<Response> {
       runId: ctx.run.id,
       contextId,
       slotId: body.slotId,
+      outcome: "bound",
     });
     return NextResponse.json({
       contextSlotBindings: [{ slotId: body.slotId, refs: trusted }],
       wrote: writeResult.wrote,
+      outcome: "bound",
+      candidates: [],
+      selectedRefs: [],
     });
   } catch (err) {
     if (err instanceof ContextRouteError) {

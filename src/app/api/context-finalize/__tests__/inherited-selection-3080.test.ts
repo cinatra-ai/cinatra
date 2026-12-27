@@ -14,6 +14,13 @@ import type { AgentContextSlot } from "@cinatra-ai/extensions/agent-context-slot
 import type { ContextCandidate } from "@/lib/artifacts/context-route-support";
 
 vi.mock("server-only", () => ({}));
+vi.mock("@cinatra-ai/agents/store", () => ({}));
+vi.mock("@cinatra-ai/agent-ui-protocol/server", () => ({
+  readLatestAgUiInterrupt: async () => ({
+    reviewTaskId: "wayflow-pause",
+    values: { slotMeta: { slotId: SLOT }, candidates: [answeredRef, otherRef] },
+  }),
+}));
 
 const deriveContextRouteContext = vi.fn();
 const loadTrustedSlot = vi.fn();
@@ -132,7 +139,7 @@ describe("/api/context-finalize — a repair's inherited selection", () => {
     }
     deriveContextRouteContext.mockResolvedValue({
       actor: { sub: "user-1", organizationId: "org-1" },
-      run: { id: "lifecycle-repair-run:r-1", orgId: "org-1", runBy: "user-1" },
+      run: { id: "lifecycle-repair-run:r-1", a2aTaskId: "pause", orgId: "org-1", runBy: "user-1" },
       servedBy: "context_id",
       projectId: undefined,
       trustedPackageName: PACKAGE,

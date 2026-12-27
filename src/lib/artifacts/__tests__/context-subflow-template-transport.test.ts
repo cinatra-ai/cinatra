@@ -86,18 +86,20 @@ describe("the renderer and the autonomous finalize are offered the PLANNED set",
     expect(titles(NODES[RESOLVE].outputs)).toContain("plannedRefs");
   });
 
-  it("the renderer's choices come from the planned set, not the candidate pool", () => {
-    // The pool is strictly wider than the allocation: an override slot resolves
-    // several candidates and is allocated exactly one, and a ref the cross-slot
-    // dedupe removed is still in a later slot's pool. Offering the pool offers
-    // a choice finalize refuses with ref_not_in_candidates.
-    for (const edge of edgesInto(RENDERER)) {
-      if (edge.destination_input === "candidates" || edge.destination_input === "selectedRefs") {
-        expect(edge.source_output).toBe("plannedRefs");
-      }
+  it("only the interactive finalize can replace the planned choices", () => {
+    expect(NODES[FINALIZE_INTERACTIVE].data?.onGone).toBe("choose_again");
+    expect(NODES[FINALIZE_AUTONOMOUS].data?.onGone).toBeUndefined();
+    expect(titles(NODES[FINALIZE_INTERACTIVE].outputs)).toEqual([
+      "contextSlotBindings", "outcome", "candidates", "selectedRefs",
+    ]);
+    for (const input of ["candidates", "selectedRefs", "slotMeta"]) {
+      const sources = edgesInto(RENDERER)
+        .filter((edge) => edge.destination_input === input)
+        .map((edge) => [ref(edge.source_node), edge.source_output]);
+      expect(sources).toEqual(input === "slotMeta"
+        ? [[RESOLVE, "slotMeta"]]
+        : [[RESOLVE, "plannedRefs"], [FINALIZE_INTERACTIVE, input]]);
     }
-    const fed = edgesInto(RENDERER).filter((e) => e.source_output === "plannedRefs");
-    expect(fed.length).toBeGreaterThan(0);
   });
 
   it("the autonomous finalize submits the planned set", () => {
