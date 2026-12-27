@@ -186,6 +186,11 @@ if (job) {
       });
       await db.connect();
       await db.query(`CREATE SCHEMA "${schema}"`);
+      // The sign-in library owns these tables. The columns match extension-artifact-reads, which shares the database.
+      await db.query(`CREATE TABLE IF NOT EXISTS public."user" (id text PRIMARY KEY, username text, name text NOT NULL,
+        email text NOT NULL, "emailVerified" boolean NOT NULL)`);
+      await db.query(`CREATE TABLE IF NOT EXISTS public."organization" (id text PRIMARY KEY, slug text NOT NULL,
+        name text NOT NULL, "createdAt" timestamptz NOT NULL, "archivedAt" timestamptz, "archiveEpoch" int)`);
       const { buildCreateStoreSchemaQueries } = await import("@/lib/drizzle-store");
       const { replayStoreSchema } = await import("@/lib/test-support/store-schema-replay");
       await replayStoreSchema(db, buildCreateStoreSchemaQueries(schema));
