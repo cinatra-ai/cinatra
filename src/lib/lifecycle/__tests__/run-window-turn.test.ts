@@ -434,6 +434,7 @@ describe("when the model cannot use tools, the window says so", () => {
       send("error", { message: "The answer was stopped." });
     };
     const turnKey = "message-key-1";
+    expect(mod.stopRunWindowTurn, "the box has a stop").toBeTypeOf("function");
     await mod.stopRunWindowTurn({ runId: "run-1", turnKey });
     const out = await mod.runWindowTurn({ runId: "run-1", surface: "run-page", prompt: "approve it for me", turnKey });
     expect(out.stopped).toBe(true);
