@@ -169,16 +169,11 @@ function deriveAs(script, runnerName) {
 }
 
 // The runners this organisation registers, read from the live org runner list
-// on 2026-09-13: box3-runner-1 .. box3-runner-6, all on ONE self-hosted box —
-// which is exactly the population that must not share a port.
-const REGISTERED = [
-  "box3-runner-1",
-  "box3-runner-2",
-  "box3-runner-3",
-  "box3-runner-4",
-  "box3-runner-5",
-  "box3-runner-6",
-];
+// on 2026-12-27: box3, box5 and box7, six runners on each — a box's own six are
+// exactly the population that must not share a port.
+const REGISTERED = [3, 5, 7].flatMap((box) =>
+  Array.from({ length: 6 }, (_, i) => `box${box}-runner-${i + 1}`),
+);
 
 describe("the derivation, executed", () => {
   const script = () => {
@@ -187,7 +182,7 @@ describe("the derivation, executed", () => {
     return found;
   };
 
-  it("gives every registered runner of the box a port of its own", () => {
+  it("gives every registered runner a port of its own", () => {
     const run = script();
     const ports = REGISTERED.map((name) =>
       Number(deriveAs(run, name).get("E2E_DESIGN_PORT")),
@@ -223,7 +218,8 @@ describe("the derivation, executed", () => {
         true,
       );
       expect(port).toBeGreaterThanOrEqual(3101);
-      expect(port).toBeLessThanOrEqual(3999);
+      expect(port).toBeLessThanOrEqual(4000);
+      expect(port).not.toBe(3659);
     }
   });
 });
@@ -296,6 +292,53 @@ function runStep(script, env) {
   });
   return { status: result.status, output: `${result.stdout ?? ""}${result.stderr ?? ""}` };
 }
+
+// https://fetch.spec.whatwg.org/#port-blocking
+const BAD_PORTS = new Set([
+  0, 1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77,
+  79, 87, 95, 101, 102, 103, 104, 109, 110, 111, 113, 115, 117, 119, 123, 135,
+  137, 139, 143, 161, 179, 389, 427, 465, 512, 513, 514, 515, 526, 530, 531,
+  532, 540, 548, 554, 556, 563, 587, 601, 636, 989, 990, 993, 995, 1719, 1720,
+  1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667,
+  6668, 6669, 6679, 6697, 10080,
+]);
+
+it.each([
+  ["E2E_DESIGN_PORT", PIXEL_DIFF],
+  ["E2E_PORT", UPLOAD],
+])("%s preserves distinct ports and avoids browser blocks", (key, block) => {
+  const script = stepScript(block, /- name: Derive this runner's .* port/);
+  expect(script).toBeTypeOf("string");
+  const names = [
+    ...REGISTERED,
+    "GitHub Actions 1000177661",
+    ...Array.from({ length: 899 }, (_, i) => `runner-${String(i).padStart(6, "0")}`),
+  ];
+  const dir = mkdtempSync(join(tmpdir(), "runner-ports-"));
+  const envFile = join(dir, "github-env");
+  const result = runStep(
+    `set -e
+     while IFS= read -r RUNNER_NAME; do
+       (
+         ${script}
+       )
+     done <<< "$NAMES"`,
+    { NAMES: names.join("\n"), GITHUB_ENV: envFile, RUNNER_TEMP: dir },
+  );
+  expect(result.status, result.output).toBe(0);
+  const ports = readFileSync(envFile, "utf8").split("\n")
+    .filter((line) => line.startsWith(`${key}=`))
+    .map((line) => Number(line.slice(key.length + 1)));
+  expect(ports).toHaveLength(names.length);
+  names.forEach((name, i) => {
+    const digits = name.replace(/\D/g, "").slice(-6);
+    const original = 3101 + (Number(digits) % 899);
+    expect(BAD_PORTS.has(ports[i]), name).toBe(false);
+    expect(ports[i], name).toBe(original === 3659 ? 4000 : original);
+  });
+  expect(new Set(ports.slice(0, REGISTERED.length)).size).toBe(REGISTERED.length);
+  expect(new Set(ports.slice(-899)).size).toBe(899);
+}, 60_000);
 
 describe("the extensions upload job's server is reachable from this runner only", () => {
   it("binds the standalone server to the loopback interface", () => {

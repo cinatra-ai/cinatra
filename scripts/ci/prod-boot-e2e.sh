@@ -144,6 +144,10 @@ fail() {
   exit 1
 }
 
+CHECK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "${CHECK_DIR}/lib/images.sh"
+bash "${CHECK_DIR}/lib/pull-images.sh" "$PG_IMAGE" "$REDIS_IMAGE" "$IMAGE" \
+  || fail "Could not prepare prod-boot images."
 # One-shot in-network HTTP probe using the image's own node runtime (no extra
 # image pulls, no host ports). Arg: <url>. Follows redirects. Prints
 # "<status> <final-url>\n<body head>" on success; non-zero exit on network failure.
@@ -236,12 +240,13 @@ docker network create "$NET" >/dev/null
 # provisions+migrates on a postgres:18 stand-in.
 docker run -d --name "$PG" --network "$NET" \
   -e POSTGRES_PASSWORD=postgres -e POSTGRES_USER=postgres -e POSTGRES_DB=postgres \
-  postgres:18 >/dev/null
-docker run -d --name "$REDIS" --network "$NET" redis:8 >/dev/null
+  "$PG_IMAGE" >/dev/null
+docker run -d --name "$REDIS" --network "$NET" "$REDIS_IMAGE" >/dev/null
 
 echo "==> waiting for postgres + redis readiness"
+# Use TCP because the temporary setup server listens only on the Unix socket.
 for i in $(seq 1 30); do
-  if docker exec "$PG" pg_isready -U postgres -q 2>/dev/null; then break; fi
+  if docker exec "$PG" pg_isready -h 127.0.0.1 -U postgres -q 2>/dev/null; then break; fi
   if [ "$i" -eq 30 ]; then
     fail "postgres did not become ready within 60s."
   fi
@@ -490,7 +495,6 @@ done
 # module-not-found of an extension, or a load-guard "absent" line for a REQUIRED
 # one, fails; the guard's line for an absent optional one is the designed
 # degradation. Data from the two locks (scripts/ci/boot-log-extension-imports.mjs).
-CHECK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 IMPORT_FAILURES=$(node "${CHECK_DIR}/boot-log-extension-imports.mjs" --repo-root "${CHECK_DIR}/../.." <<<"$APP_LOGS" 2>&1) \
   || fail "app start log shows an extension import failing at start:"$'\n'"${IMPORT_FAILURES}"
 echo "    boot log OK (loader reported; no fatal markers; no failed extension import)"

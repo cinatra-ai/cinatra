@@ -18,7 +18,7 @@ import {
 } from "@/lib/agents-store";
 import { writeSkillsStorageConfig } from "@cinatra-ai/skills/store";
 import {
-  cloneConfiguredGitHubSkillRepository,
+  cloneConfiguredSkillRepository,
   computeInputHashes,
   listInstalledSkills,
   // Canonical adapters from llm-matching/adapters.ts include matchWhenRaw, so
@@ -108,7 +108,7 @@ export async function saveGitHubRepoFromSkillsAction(formData: FormData) {
   const repositoryFullName = String(formData.get("repositoryFullName") ?? "").trim();
   try {
     await requireGitHubConnectionClient().saveRepositorySelection({ repositoryFullName });
-    await cloneConfiguredGitHubSkillRepository();
+    await cloneConfiguredSkillRepository();
   } catch (error) {
     const message = error instanceof Error ? error.message : "Unable to save the repository.";
     throw new Error(message);

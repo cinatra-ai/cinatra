@@ -60,11 +60,22 @@ const DECLARED = {
 
 const KEYS = { connectionKeys: ["probeMail", "probeMailOauth"] };
 
+const WRONG_OUTSIDE_SYSTEMS = [
+  "probe", 7, false, null, [], {}, { name: 7 }, { name: "" }, { name: " \t" },
+  { name: "probe", ordinaryWord: "false" }, { name: "probe", ordinaryWord: null },
+  { name: "probe", extra: true },
+].map((outsideSystem) => ({
+  what: `cinatra.outsideSystem ${JSON.stringify(outsideSystem)}`,
+  cinatra: { outsideSystem },
+  sentence: `cinatra.outsideSystem must be {"name": a non-empty string, "ordinaryWord": true or false}, the second optional, such as {"name":"examplecrm"}; it is ${JSON.stringify(outsideSystem)}.`,
+}));
+
 const KNOWN = Object.keys(socialProviders)[0];
 const UNKNOWN = "probe-unknown";
 const METHODS = { signInMethods: [KNOWN] };
 
 const WRONG: { what: string; cinatra: Record<string, unknown>; sentence: string }[] = [
+  ...WRONG_OUTSIDE_SYSTEMS,
   ...["probe", [], null, [""], [7], ["Probe"], ["probe id"], ["probe/id"], ["-probe"], ["probe_id"]].map((signInMethods) => ({
     what: `sign-in methods given as ${JSON.stringify(signInMethods)}`,
     cinatra: { signInMethods },
@@ -215,6 +226,12 @@ describe("the manifest generator", () => {
     expect((await generate("connector", { ...DECLARED, ...KEYS })).connectorConnectionDeclaration).toEqual({ ...DECLARED, ...KEYS });
   });
 
+  it("the generator carries the outside system with or without ordinaryWord", async () => {
+    for (const outsideSystem of [{ name: "examplecrm" }, { name: "probe", ordinaryWord: true }, { name: "probe", ordinaryWord: false }]) {
+      expect((await generate("connector", { outsideSystem })).connectorConnectionDeclaration).toEqual({ outsideSystem });
+    }
+  });
+
   it("the generator carries nothing for a connector that declares none of the fields", async () => {
     expect((await generate("connector", {})).connectorConnectionDeclaration).toBeUndefined();
   });
@@ -250,6 +267,11 @@ describe("the install road", () => {
 
   it("installs a connector that declares its connection keys", async () => {
     expect(await install("connector", { ...DECLARED, ...KEYS })).toEqual({ begun: 1, error: null });
+  });
+
+  // red-first-pin: installs a connector that names its outside system
+  it("installs a connector that names its outside system", async () => {
+    expect(await install("connector", { outsideSystem: { name: "examplecrm" } })).toEqual({ begun: 1, error: null });
   });
 
   // red-first-pin: installs a connector that declares a known sign-in method
@@ -331,6 +353,20 @@ describe("the runtime package store", () => {
   it("a store record carries the connection keys of its own manifest", async () => {
     expect((await discover(KEYS)).connectorConnectionDeclaration).toEqual(KEYS);
   });
+
+  it("a store record carries the outside system of its own manifest", async () => {
+    const outsideSystem = { name: "probe", ordinaryWord: true };
+    expect((await discover({ outsideSystem })).connectorConnectionDeclaration).toEqual({ outsideSystem });
+  });
+
+  for (const w of WRONG_OUTSIDE_SYSTEMS) {
+    it(`the reader refuses a store record declaring ${w.what}`, async () => {
+      const read = await reader();
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      expect(await read(NAME, await discover({ ...DECLARED, ...w.cinatra }))).toBeNull();
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining(w.sentence));
+    });
+  }
 
   it("the reader does not hand out the connection keys: core does not read them yet", async () => {
     const read = await reader();

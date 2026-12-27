@@ -42,14 +42,14 @@
 //                                   rendered here) shows the label the made-up agent's own flow file declares
 //   agent.gate-class-without-id-ending   the panels' classifiers give a made-up gate id with none of the special
 //                                   endings the generic class, and the mid-run class by its manifest
-//                                   (`midRunHitl: true`); a made-up `:list-picker` id is classed a list step
+//                                   (`midRunHitl: true`)
 //   family.llm-provider-surface / crm-provider / pm-provider / email-send   pass
 //   connector.email-provider-routed the made-up connector's `email-send` provider, with a definition
 //                                   complete by the SDK contract (`EmailConnectorDefinition`), is in the
 //                                   provider rows the routing page (/connectors/email) draws, beside a
 //                                   second eligible provider, and platform mail (`sendPlatformEmail`,
 //                                   src/lib/email-system.ts) goes only to the provider the stored choice names
-//   family.blog-system / social-media-system / email-system / crm-list-reader   pass (cinatra#4850): with two
+//   family.blog-system / social-media-system / email-system   pass (cinatra#4850): with two
 //                                   providers and no choice the product returns
 //                                   none; the choice (`setCapabilityProviderChoice`)
 //                                   of the made-up provider makes it the one returned
@@ -75,20 +75,20 @@
 //                                   without a session and return it to a signed-in admin (cinatra#5312)
 //   agent.declared-skill            the made-up agent declares the made-up skill; the run's resolver
 //                                   (`resolveDeclaredSkillEdgeForExtensionDir`) gives its bundle (cinatra#5312)
+//   agent.saves-a-list-from-a-list  the store receives one mapped note per entry of the run's list
 //   A MADE-UP AGENT READS AN ARTIFACT AT A NAMED REVISION (cinatra#5571, stage 1). A flow step of an
 //   agent that declares the made-up artifact package as a dependency calls the host tool
 //   `artifact_content_read` through the real dispatch (`dispatchExtensionScopedTool`):
 //   agent.reads-a-named-revision    the text of exactly the named revision comes back, not the latest text,
 //                                   while a newer revision exists; a read that names none gets the latest
 //   agent.reads-named-revisions-in-a-batch   the batch form answers each named revision's text, in order
+//   agent.reads-a-context-pick   a context pick reads its pinned text only for the required type
 //   agent.named-revision-refusals   the real answers for: an artifact of another organisation, a revision of
 //                                   another organisation, a revision that is another artifact's, a
 //                                   representation that is not text (single read and batch), and an agent
 //                                   that declares no artifact dependency
-//   THE LIMIT OF THESE THREE POINTS: the read does NOT itself check that a person APPROVED the revision it
-//   reads. It reads the revision it is told to read, when the run's organisation holds it and it is text.
-//   The flow carries the pinned pair `{ artifactId, representationRevisionId }` of what it put to review
-//   from its review step. These points prove the read; they do not prove the approval (see NEXT STAGE).
+//   The read itself does not check approval. The review cases in test_bridge_declared_failure_no_retry.py
+//   show a flow extracting the decision and pair from the resume answer and branching before the read.
 //   agent.uploaded-bound-output-stored   a made-up agent and a made-up artifact package, both zip files never
 //                                   published, go down the upload screen's road (`prepareSuppliedArchiveSnapshot`,
 //                                   `installSuppliedCandidate`: the dispatcher, the install pipeline, each kind's
@@ -197,14 +197,10 @@
 //       the page's mapping (instance-screens.tsx) and the stepper's drawing;
 //     * a schema-only step's form: a sound proof asserts the drawn title, help
 //       text and property labels only, not the whole drawn text.
-//   - which revision a person approved, as a flow learns it (cinatra#5571): the decision core's resume
-//     answer (src/lib/artifacts/artifact-review-rejection.ts) carries `review.decision` and the
-//     `review.targets` pairs, but it reaches the flow as one JSON text, and a flow has no parse. No
-//     generic step gives a flow the decision or the approved pair out of it, so a flow that reads its
-//     pinned pair after a rejected gate reads the rejected revision just the same. A gate's pins are fixed
-//     when it opens, so an edit made during review adds a revision the gate does not pin and the flow
-//     never learns of. (Read from the code; not run here, it needs the database.) The next stage is a
-//     generic step that answers the decision and the approved pair of a review step of the run.
+//   - No test here runs the flow runtime together with the database. The review cases in
+//     docker/wayflow/tests/test_bridge_declared_failure_no_retry.py supply the resume answer.
+//     A generic extract step reads the decision and target pair and a branch sends a read
+//     for exactly the approved revision of the expected artifact.
 //
 // THE ONE EXPECTED-FAILURE LIST. A point that does not work for a made-up
 // package stands in `EXPECTED_FAILURES` with the issue that opens it, and in
@@ -261,10 +257,12 @@
 //     and its access checks run for real over it. The root suite stubs the bare
 //     `@cinatra-ai/skills` barrel; the lookup's one import from it,
 //     `deriveSkillRegistration`, is the real function.
+//   - the list save registers a made-up artifact claim with a record key. For that call the
+//     claim probe answers from memory and the object store holds the list and writes.
 //   - the artifact rows (cinatra#5571): the objects row read (`getArtifact`), the representation
 //     lookup (`resolveArtifactVersionForServe`, a SQL read keyed by revision, artifact and organisation)
 //     and the claim registry read (`readArtifactTypeClaimsForOrg`, the owner of the made-up type), held in
-//     memory and answering only for the made-up artifacts and claim of the three read points; every
+//     memory and answering only for the made-up artifacts and claims of the read points; every
 //     other id goes to the real function. The stand-ins mirror the SQL keys, so the organisation and
 //     revision refusals those points show are the product's own code reading a store with the SQL's
 //     rule, not a proof of the SQL itself (that needs the database). The bytes are real files under a temporary artifact data root, read by the
@@ -320,7 +318,6 @@ import {
   BLOG_SYSTEM_CAPABILITY,
   SOCIAL_MEDIA_SYSTEM_CAPABILITY,
   EMAIL_SYSTEM_CAPABILITY,
-  CRM_LIST_READER_CAPABILITY_ID,
   LLM_PROVIDER_SURFACE_CAPABILITY,
   LLM_PROVIDER_ADAPTER_CAPABILITY,
 } from "@cinatra-ai/sdk-extensions/internal";
@@ -1279,7 +1276,6 @@ import { listEmailProvidersWithStatus, sendPlatformEmail, setEmailPurposeProvide
 import type { EmailConnector, EmailConnectorDefinition, EmailSystemProvider } from "@cinatra-ai/sdk-extensions";
 import { resolveBlogSystem } from "@/lib/blog-system-provider";
 import { resolveSocialMediaSystem } from "@/lib/social-media-system-provider";
-import { resolveCrmListReader } from "@/lib/crm-integration-providers";
 import { chooseCapabilityProvider, setCapabilityProviderChoice } from "@/lib/pm-work-store-selection";
 import "@/lib/register-crm-providers";
 import "@/lib/register-pm-providers";
@@ -1316,7 +1312,7 @@ import {
 } from "../../../packages/agents/src/input-schema-resolver";
 import { buildRunInputSteps } from "../../../packages/agents/src/run-input-steps";
 import { buildRunInputRailSteps } from "../../../packages/agents/src/run-input-rail-steps";
-import { isMidRunListStepGate, isGroupedSetupRenderer } from "../../../packages/agents/src/hitl-gate-submit";
+import { isGroupedSetupRenderer } from "../../../packages/agents/src/hitl-gate-submit";
 import { classifyMidRunHitl } from "../../../packages/agents/src/orchestrator-mid-run-hitl";
 import { renderToStaticMarkup } from "react-dom/server";
 // The consumers of the manifest fields core reads at build (cinatra#5057).
@@ -1390,7 +1386,6 @@ const ALL_CAPABILITIES = [
   BLOG_SYSTEM_CAPABILITY,
   SOCIAL_MEDIA_SYSTEM_CAPABILITY,
   EMAIL_SYSTEM_CAPABILITY,
-  CRM_LIST_READER_CAPABILITY_ID,
   LLM_PROVIDER_SURFACE_CAPABILITY,
   LLM_PROVIDER_ADAPTER_CAPABILITY,
 ];
@@ -1488,9 +1483,6 @@ export function register(ctx) {
   ctx.capabilities.registerProvider(${JSON.stringify(EMAIL_SYSTEM_CAPABILITY)}, {
     impl: { marker: "made-up", sendEmail: async () => ({ providerId: "made-up" }) },
   });
-  ctx.capabilities.registerProvider(${JSON.stringify(CRM_LIST_READER_CAPABILITY_ID)}, {
-    impl: { marker: "made-up", searchLists: async () => [{ id: "made-up" }] },
-  });
 }
 `;
 
@@ -1517,7 +1509,6 @@ const GATE_FIELD = "choice";
 // The start input's label, declared in the made-up flow file (cinatra#5380).
 const START_LABEL = "Your vellith note";
 // The review task id of a mid-run gate (any id that is not a setup gate's).
-const NEW_AGENT_GATE_TASK = `review-${SLUG}-gate`;
 
 // A flow node of the made-up agent's flow, and an edge between two of them.
 const ref = (local: string) => ({ $component_ref: `${SLUG}-${local}` });
@@ -1916,10 +1907,6 @@ beforeAll(async () => {
     ...incumbent,
     impl: { marker: "incumbent", sendEmail: async () => ({ providerId: "incumbent" }) },
   });
-  registerCapabilityProvider(CRM_LIST_READER_CAPABILITY_ID, {
-    ...incumbent,
-    impl: { marker: "incumbent", searchLists: async () => [{ id: "incumbent" }] },
-  });
   registerCapabilityProvider(LLM_TOOLBOX_CAPABILITY, {
     ...incumbent,
     impl: {
@@ -2150,9 +2137,9 @@ async function projectedAgentDir(): Promise<string> {
 //
 // THE LIMIT, STATED: the read does not itself check that a person APPROVED the
 // revision it reads. It reads the revision it is told to read, when the run's
-// organisation holds it and it is text. The flow carries the pinned pair
-// `{ artifactId, representationRevisionId }` of what it put to review from its
-// review step. These points prove the read, not the approval.
+// organisation holds it and it is text. The review cases in
+// test_bridge_declared_failure_no_retry.py extract the approved pair from
+// the resume answer and branch before asking for that revision.
 // ---------------------------------------------------------------------------
 const READER = `${SCOPE}/${SLUG}-reader-agent`;
 const READ_TEMPLATE = `${SLUG}-reader-template`;
@@ -2164,11 +2151,14 @@ const READ_RUN = {
   templateId: READ_TEMPLATE,
   packageVersion: VERSION,
 };
-// Three made-up artifacts: A has two text revisions (the newer is the latest), B has a
+// A has two text revisions (the newer is the latest), B has a
 // text revision and one that is not text, X belongs to another organisation.
 const NOTE_A = `${SLUG}-note-a`;
 const NOTE_B = `${SLUG}-note-b`;
 const NOTE_X = `${SLUG}-note-x`;
+const CARD = `${SLUG}-card`;
+const CARD_TYPE = `${ARTIFACT}:card`;
+const REV_CARD = `${SLUG}-rev-card`;
 const REV_A1 = `${SLUG}-rev-a1`;
 const REV_A2 = `${SLUG}-rev-a2`;
 const REV_B1 = `${SLUG}-rev-b1`;
@@ -2223,6 +2213,7 @@ async function seedArtifactStore(): Promise<void> {
   const root = path.join(workDir, "artifacts");
   setEnv("CINATRA_ARTIFACT_DATA_ROOT", root);
   const revisions = [
+    { id: REV_CARD, artifactId: CARD, orgId: MEMBER_ORG, mime: "text/plain", bytes: Buffer.from("a card") },
     { id: REV_A1, artifactId: NOTE_A, orgId: MEMBER_ORG, mime: "text/markdown", bytes: Buffer.from(TEXT_A1, "utf8") },
     { id: REV_A2, artifactId: NOTE_A, orgId: MEMBER_ORG, mime: "text/markdown", bytes: Buffer.from(TEXT_A2, "utf8") },
     { id: REV_B1, artifactId: NOTE_B, orgId: MEMBER_ORG, mime: "text/plain", bytes: Buffer.from(TEXT_B1, "utf8") },
@@ -2244,19 +2235,21 @@ async function seedArtifactStore(): Promise<void> {
   artifactStore.artifacts.set(NOTE_A, { orgId: MEMBER_ORG, objectType: ARTIFACT_TYPE, latestRevisionId: REV_A2 });
   artifactStore.artifacts.set(NOTE_B, { orgId: MEMBER_ORG, objectType: ARTIFACT_TYPE, latestRevisionId: REV_B1 });
   artifactStore.artifacts.set(NOTE_X, { orgId: OTHER_ORG, objectType: ARTIFACT_TYPE, latestRevisionId: REV_X1 });
+  artifactStore.artifacts.set(CARD, { orgId: MEMBER_ORG, objectType: CARD_TYPE, latestRevisionId: REV_CARD });
 }
 
 type ScopedOutcome = Awaited<ReturnType<typeof import("@/lib/extension-scoped-tools").dispatchExtensionScopedTool>>;
 
 // One flow step of the made-up reader agent: the host tool `artifact_content_read`, through the real
 // dispatch, as the run of the member organisation. The stand-ins answer for the length of the call only.
-async function readAsMadeUpAgent(input: Record<string, unknown>, declaresArtifact = true): Promise<ScopedOutcome> {
+async function readAsMadeUpAgent(input: Record<string, unknown>, declaresArtifact = true, admitsCard = false): Promise<ScopedOutcome> {
   await seedArtifactStore();
   artifactStore.context = {
     templateId: READ_TEMPLATE,
     value: { packageName: READER, packageVersion: VERSION, cinatra: readerCinatra(declaresArtifact) },
   };
   artifactStore.claims = [ARTIFACT_TYPE_CLAIM];
+  if (admitsCard) artifactStore.claims.push({ ...ARTIFACT_TYPE_CLAIM, id: `${SLUG}-card-claim`, objectTypeId: CARD_TYPE });
   try {
     const { dispatchExtensionScopedTool } = await import("@/lib/extension-scoped-tools");
     return await dispatchExtensionScopedTool({ tool: "artifact_content_read", input, run: READ_RUN });
@@ -3245,27 +3238,24 @@ const POINTS: Record<string, () => Promise<void>> = {
   },
 
   // The class of a gate without a special id ending. Core classes some ids by
-  // their ending (packages/agents/src/hitl-gate-submit.ts: `:list-picker`,
+  // their ending (packages/agents/src/hitl-gate-submit.ts:
   // `:setup-form`, `:scrape-schema-review`, `:final-list-review`,
   // `:context-selector`; orchestrator-mid-run-hitl.ts: `:output`, `-output`
-  // and four of those). The made-up gate's id has none of them. The point reads
-  // the classifiers the panels call: the run panel's list step
-  // (`isMidRunListStepGate`), the grouped setup form (`isGroupedSetupRenderer`)
+  // and some of those). The made-up gate's id has none of them. The point reads
+  // the classifiers the panels call: the grouped setup form (`isGroupedSetupRenderer`)
   // and the orchestrator stepper's mid-run class (`classifyMidRunHitl`,
   // orchestrator-stepper-panel.tsx). They give the made-up id the generic
   // class, and the mid-run class by its manifest (`midRunHitl: true`, read by
-  // the run-time collector). The endings are open to any scope: the made-up
-  // scope's own `:list-picker` id is classed a list step.
+  // the run-time collector).
   // red-first-pin: agent.gate-class-without-id-ending — passes
   "agent.gate-class-without-id-ending": async () => {
     await projectedAgentDir();
     __clearInstalledFieldRendererBindingsCache();
     registerFieldRendererBindings(collectInstalledFieldRendererBindings().filter((b) => b.declaredBy === AGENT));
-    expect(isMidRunListStepGate(GATE_RENDERER, NEW_AGENT_GATE_TASK), "the made-up id is no list step").toBe(false);
-    expect(isGroupedSetupRenderer(GATE_RENDERER, { includeSetupFormSuffix: true }), "nor a grouped setup form").toBe(false);
+    expect(isGroupedSetupRenderer(GATE_RENDERER, { includeSetupFormSuffix: true }), "the made-up id is no grouped setup form").toBe(false);
     expect(classifyMidRunHitl(GATE_RENDERER), "its manifest makes it a mid-run gate").toBe(true);
     expect(classifyMidRunHitl(`${AGENT}:unknown-${SLUG}`), "an id with no declaration and no ending is not").toBe(false);
-    expect(isMidRunListStepGate(`${AGENT}:list-picker`, NEW_AGENT_GATE_TASK), "the ending is open to the made-up scope").toBe(true);
+    expect(classifyMidRunHitl(`${AGENT}:list-picker`), "no step is classed by the name of one pack's step").toBe(false);
   },
 
   // (g) The family contracts: the made-up SECOND provider registers and a
@@ -3479,9 +3469,7 @@ const POINTS: Record<string, () => Promise<void>> = {
     const receipt = await chosen!.publishPost({} as never, {} as never);
     expect(receipt, "the call reaches the made-up implementation").toEqual({ providerPostId: "made-up" });
   },
-  // The email-system capability and the CRM list reader (cinatra#5118): the same
-  // rule. Core has no reader of its own for the first one, so the generic chooser
-  // is asked for it.
+  // Core has no email-system reader of its own, so use the generic chooser (cinatra#5118).
   "family.email-system": async () => {
     const resolveEmailSystemFacade = () =>
       chooseCapabilityProvider(
@@ -3495,14 +3483,6 @@ const POINTS: Record<string, () => Promise<void>> = {
     expectObserved(returnedProvider(EMAIL_SYSTEM_CAPABILITY, chosen), `returned provider: ${CONNECTOR} marker=made-up`);
     const receipt = await chosen!.sendEmail({} as never, {} as never);
     expect(receipt, "the call reaches the made-up implementation").toEqual({ providerId: "made-up" });
-  },
-  "family.crm-list-reader": async () => {
-    expect(resolveCrmListReader(), "two CRM list readers and no choice: none is returned").toBeNull();
-    setCapabilityProviderChoice(CRM_LIST_READER_CAPABILITY_ID, CONNECTOR);
-    const chosen = resolveCrmListReader();
-    expectObserved(returnedProvider(CRM_LIST_READER_CAPABILITY_ID, chosen), `returned provider: ${CONNECTOR} marker=made-up`);
-    const lists = await chosen!.searchLists({} as never);
-    expect(lists, "the call reaches the made-up implementation").toEqual([{ id: "made-up" }]);
   },
 
   // The flow step's skill lookup finds the made-up skill (cinatra#5302). The
@@ -3678,8 +3658,73 @@ const POINTS: Record<string, () => Promise<void>> = {
     expectObserved(`the role "${ROLE}" resolves to: ${claimant ?? "none"}`, `the role "${ROLE}" resolves to: ${ARTIFACT}`);
   },
 
+  "agent.saves-a-list-from-a-list": async () => {
+    const { dispatchExtensionScopedTool } = await import("@/lib/extension-scoped-tools");
+    const store = await import("@/lib/objects-store");
+    const claims = await import("@/lib/objects/claim-activation-gate");
+    const { registerParsedArtifactManifest } = await import("@cinatra-ai/objects/register-artifact-extensions");
+    const pack = `${SCOPE}/${SLUG}-notes`;
+    const record = `${SCOPE}/${SLUG}-rows:note`;
+    const list = {
+      id: `${SLUG}-bundle`, type: ARTIFACT_TYPE, orgId: MEMBER_ORG, runId: READ_RUN.id,
+      data: { bundle: { rows: [{ ref: "leaf", line: "First", skip: true }, { ref: "stem", line: "Second" }] } },
+    };
+    const active = vi.spyOn(claims, "typeHasActiveDedicatedClaim").mockImplementation(
+      (org, id) => org === MEMBER_ORG && id === record,
+    );
+    const read = vi.spyOn(store, "getObjectById").mockImplementation((id, scope) =>
+      id === list.id && scope.orgId === MEMBER_ORG ? structuredClone(list) as never : null,
+    );
+    const write = vi.spyOn(store, "upsertObjectAndEnqueue").mockImplementation(({ upsertInput }) =>
+      ({ ...upsertInput, version: 1, changeSetId: "made-up-change" }) as never,
+    );
+    // The reader's manifest with its artifact dependency pointed at the made-up list pack.
+    const manifest = readerCinatra(true);
+    const dependencies = (manifest.dependencies as Record<string, unknown>[]).map((edge) => ({ ...edge, packageName: pack }));
+    artifactStore.context = {
+      templateId: READ_TEMPLATE,
+      value: { packageName: READER, packageVersion: VERSION, cinatra: { ...manifest, dependencies } },
+    };
+    artifactStore.claims = [{ ...ARTIFACT_TYPE_CLAIM, extensionPackage: pack, objectTypeId: record }];
+    try {
+      registerParsedArtifactManifest({
+        accepts: { file: { mimeTypes: ["text/plain"] } },
+        objectTypes: [{
+          type: record, claim: "dedicated",
+          schema: {
+            type: "object", properties: { key: { type: "string" }, boundTo: { type: "string" } },
+            required: ["key", "boundTo"], additionalProperties: true, "x-cinatra-identity": ["boundTo", "key"],
+          },
+        }],
+      }, pack);
+      const answer = await dispatchExtensionScopedTool({
+        tool: "objects_save_many", run: READ_RUN, actor: memberActor,
+        saveActor: { actorType: "human", source: "a2a", userId: READ_RUN.runBy, orgId: MEMBER_ORG, platformRole: "member" },
+        input: {
+          type: record, listFrom: { objectId: list.id, path: "bundle.rows" },
+          listFields: { ref: "key", line: "text" }, listConstants: { origin: "vellith", rank: 1 },
+          listRunField: "boundTo",
+        },
+      });
+      expect(answer.ok, answerLine(answer)).toBe(true);
+      const saved = (key: string, text: string) => ({
+        type: record, runId: READ_RUN.id, orgId: MEMBER_ORG,
+        data: { key, text, origin: "vellith", rank: 1, boundTo: READ_RUN.id, cinatraAgentRunId: READ_RUN.id },
+      });
+      expect(write.mock.calls.map(([{ upsertInput: { type, runId, orgId, data } }]) => ({ type, runId, orgId, data })))
+        .toEqual([saved("leaf", "First"), saved("stem", "Second")]);
+    } finally {
+      artifactStore.context = null;
+      artifactStore.claims = [];
+      write.mockRestore();
+      read.mockRestore();
+      active.mockRestore();
+      objectTypeRegistry.removeByPackage(pack);
+    }
+  },
+
   // ---- A MADE-UP AGENT READS AN ARTIFACT AT A NAMED REVISION (cinatra#5571, stage 1) ----
-  // The limit of all three points: the read does not check that a person approved the
+  // The limit of these points: the read does not check that a person approved the
   // revision (see the header and the note above the helpers). It reads the revision it is told to.
 
   // One revision, named. The artifact has two text revisions and the newer one is the latest;
@@ -3721,6 +3766,23 @@ const POINTS: Record<string, () => Promise<void>> = {
       { artifactId: NOTE_B, representationRevisionId: REV_B1, text: TEXT_B1, truncated: false },
       { artifactId: NOTE_A, representationRevisionId: REV_A2, text: TEXT_A2, truncated: false },
       { artifactId: NOTE_A, representationRevisionId: REV_A2, text: TEXT_A2, truncated: false },
+    ]);
+  },
+
+  // The context step's selectedRefs travel as JSON text. Admit both types on the second
+  // call so only the required note type keeps the card out.
+  // red-first-pin: agent.reads-a-context-pick — passes
+  "agent.reads-a-context-pick": async () => {
+    const pick = [{ artifactId: NOTE_A, representationRevisionId: REV_A1, semanticAssertionId: `${SLUG}-assert-a` }];
+    const read = await readAsMadeUpAgent({ objectType: ARTIFACT_TYPE, references: JSON.stringify(pick) });
+    expect(answered(read).contents).toEqual([
+      { artifactId: NOTE_A, representationRevisionId: REV_A1, text: TEXT_A1, truncated: false },
+    ]);
+
+    const card = [{ artifactId: CARD, representationRevisionId: REV_CARD, semanticAssertionId: `${SLUG}-assert-card` }];
+    const wrong = await readAsMadeUpAgent({ objectType: ARTIFACT_TYPE, references: JSON.stringify(card) }, true, true);
+    expect(answered(wrong).contents).toEqual([
+      { artifactId: CARD, representationRevisionId: REV_CARD, text: null, truncated: false, reason: "type-mismatch" },
     ]);
   },
 
@@ -4230,6 +4292,22 @@ describe("the real pre-finalize probe refuses a package it must refuse", () => {
 });
 
 describe("each extension point reaches its consumer in core, or stands on the expected-failure list", () => {
+  it("the review answers the made-up flow receives match the host's resume texts", async () => {
+    const { buildReviewResumeText } = await import("@/lib/artifacts/artifact-review-rejection");
+    const file = path.join(REPO_ROOT, "docker/wayflow/tests/vellith-review-answers.json");
+    const answers = JSON.parse(await readFile(file, "utf8"));
+    for (const [key, disposition, artifactId, representationRevisionId] of [
+      ["approved", "approve", NOTE_A, REV_A2],
+      ["rejected", "reject", NOTE_A, REV_A2],
+      ["other", "approve", NOTE_B, REV_B1],
+    ] as const) {
+      const resume = buildReviewResumeText({
+        disposition, reviewTaskId: `${SLUG}-review`, comment: null, targets: [{ artifactId, representationRevisionId }],
+      });
+      expect(answers[key]).toEqual(JSON.parse(resume.kind === "approve" ? resume.userResponse : resume.rejectResponse));
+    }
+  });
+
   it("every listed point names a point of this suite, an issue and its reason", () => {
     for (const [id, issue] of Object.entries(EXPECTED_FAILURES)) {
       expect(Object.keys(POINTS), `listed point ${id}`).toContain(id);
@@ -4396,6 +4474,11 @@ describe("the expected-failure list only shrinks against the base branch", () =>
       result.status === "unreadable" && result.lines.some((l: string) => l.includes(`${THIS_FILE_REL} is not on the base`));
     expect(result.ok || introduced, result.lines.join("\n")).toBe(true);
   }, 90_000);
+});
+
+it("core exports no CRM list reader for extensions", async () => {
+  const providers = await import("@/lib/crm-integration-providers");
+  expect(Object.keys(providers)).not.toContain("resolveCrmListReader");
 });
 
 describe("core keeps no email-system reader of its own (cinatra#4860)", () => {
