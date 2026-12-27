@@ -4,7 +4,7 @@
  */
 import type { McpToolMarkings } from "@cinatra-ai/mcp-server";
 import { z } from "zod";
-import { RUN_START_REPLY_RULE } from "../run-status";
+import { AGENT_RUN_GET_MAX_WAIT_MS, AGENT_RUN_GET_MIN_WAIT_MS, RUN_START_REPLY_RULE } from "../run-status";
 import { AGENT_RUN_TIMEOUT_MAX_SECONDS } from "../wayflow-url";
 import { AGENT_RUN_START_KEY_GRAMMAR, AGENT_RUN_START_KEY_RE } from "../run-status";
 import { AgentApprovalAccessTargetSchema } from "../auth-policy-types";
@@ -72,9 +72,10 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
   },
   "agent_run_get": {
     description:
-      "Get the status and results of an agent run by ID. Returns status, stepResults, error, startedAt, and completedAt. A run ENDS at 'completed', 'failed' or 'stopped', and WAITS ON A PERSON at 'pending_approval' or 'pending_input' — a run in either of those two moves again only when somebody acts, never on its own. Read a run with it when the person asks how that run is doing. A run started in a conversation needs none of this: its own card re-reads the run and shows its progress there.",
+      "Get the status and results of an agent run by ID. Returns status, stepResults, error, startedAt, and completedAt. A run ENDS at 'completed', 'failed' or 'stopped', and WAITS ON A PERSON at 'pending_approval', 'pending_input' or 'pending_trigger' — a run in any of those three moves again only when somebody acts, never on its own. Read a run with it when the person asks how that run is doing. When you started another agent and need its result in this same step, pass waitMs: the tool looks every two seconds, for about waitMs, until the run has ended or waits on a person, and the answer is the status of the last look; ask again if it is still queued or running. A run started in a conversation needs none of this: its own card re-reads the run and shows its progress there.",
     inputSchema: z.object({
       runId: z.string().describe("ID of the agent run to retrieve."),
+      waitMs: z.number().int().min(AGENT_RUN_GET_MIN_WAIT_MS).max(AGENT_RUN_GET_MAX_WAIT_MS).optional().describe(`Optional: keep looking for about this many milliseconds (${AGENT_RUN_GET_MIN_WAIT_MS} to ${AGENT_RUN_GET_MAX_WAIT_MS}). Omit it to read the run once.`),
     }),
     annotations: { title: "Read an agent run", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
@@ -186,12 +187,12 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
     annotations: { title: "Stop an agent run", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
   },
   "agent_runs_stop": {
-    description: "Bulk-stop agent runs. Accepts either a templateId (stops all active runs for that template) or an explicit list of runIds. Returns a summary of stopped vs. already-terminal counts.",
+    description: "Bulk-stop agent runs. Accepts either a templateId (the active runs of that template) or an explicit list of runIds. Only runs the caller may stop are stopped and counted. Returns a summary of stopped vs. already-terminal counts.",
     inputSchema: z.object({
-      templateId: z.string().optional().describe("Stop all queued/running/pending runs for this template."),
-      runIds: z.array(z.string()).optional().describe("Explicit list of run IDs to stop. Takes precedence over templateId when both are provided."),
-    }).refine((v) => v.templateId !== undefined || (v.runIds !== undefined && v.runIds.length > 0), {
-      message: "Provide either templateId or a non-empty runIds array.",
+      templateId: z.string().optional().describe("Stop the active runs of this template that the caller may stop. Used only when no runIds are given."),
+      runIds: z.array(z.string()).optional().describe("Explicit list of run IDs to stop. Takes precedence over templateId when both are provided; an empty list stops nothing."),
+    }).refine((v) => v.templateId !== undefined || v.runIds !== undefined, {
+      message: "Provide either templateId or runIds.",
     }),
     annotations: { title: "Stop several agent runs", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
   },

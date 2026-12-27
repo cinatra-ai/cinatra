@@ -160,7 +160,7 @@ takes the text of every string token: a `StringLiteral` in any quote (a JSX attr
 as `slug="openai-connector"` is one), a template literal without a substitution, and JSX text
 trimmed. A declaration file (`.d.ts`, `.d.mts`, `.d.cts`) is not read, and neither is a fixture
 or test helper module that stands in a product folder, by the names these modules have in the tree:
-`fixtures.<ext>`, `conformance-fixtures.<ext>` and `testing.<ext>` (`dev-fixtures.ts`, the SDK's
+`fixtures.<ext>`, `conformance-fixtures.<ext>`, `testing.<ext>` and `test-host-context.<ext>` (`dev-fixtures.ts`, the SDK's
 fixture contract, is read). Each text is split on the
 characters that separate the parts of a package reference as the product writes and parses it,
 and each part is trimmed: `/ ? # = &` of a path or URL; `@` before a version range
@@ -480,6 +480,7 @@ two short names in them today (a reading for them waits for a real place): a tab
 conditional spreads (`[...(x ? ["quill"] : []), "brisk"]`, `{ ...(x ? { quill: 1 } : {}), brisk: 2 }`);
 an entry-tuple table (`new Map([["quill", a], ["brisk", b]])`, `Object.fromEntries([...])`); and a
 tuple type, the keys of an object type literal or interface, and enum members.
+`vendor-name-in-sdk-member` reads individual SDK member names separately.
 
 Stage 2 (rule `vendor-short-name-decision-in-core`) reads a SINGLE short name used as a decision key,
 where the short name is one of the derived vendor set of `vendor-short-name-in-core-name`
@@ -696,8 +697,8 @@ picks a port of the host's own port set, as in stages 7 and 8); a union that
 `pack-short-name-set-in-core` reports as a closed set, which stays with that rule; a short name as one
 member of a union anywhere else (a set member, as in core's share networks and install source kinds);
 a declaration whose name does not end like an identity value (a tag such as `source: "<name>"`); the
-property names of a type literal. The position is read from the code alone; the check names no vendor
-and no word.
+property names of a type literal. The SDK member rule reads those names in SDK packages.
+This type-position rule derives the position from the code alone.
 
 It landed with the one place core held on main, recorded with its removing issue: a usage event type
 that fixes the provider the knowledge graph service bills against to one LLM provider.
@@ -754,6 +755,53 @@ a `Map`, or found through an index signature on the context is not walked, and m
 the TypeScript library are skipped. The rule cannot tell a tunnel from a key-value store: `set<T>(key:
 string, value: T)` is reported and recorded in the ledger. Hiding a tunnel on purpose behind
 such a form is not blocked by this check.
+
+### `unbounded-host-service-member` (cinatra#7329, stage 1)
+
+An extension receives host services through its capabilities. A member such as
+`run(name: string, input: unknown): void` lets the caller choose both the operation
+and its input. The rule reads the following syntax with the TypeScript parser.
+
+- Product files under `packages/sdk-extensions/src` pass through `walkProductFiles`
+  and `parseLiteralRuleFile`. Test files, test helpers and fixtures are never read. A parse error
+  fails the check.
+- In `host-connector-services-contract.ts`, the rule selects every top-level interface
+  and object or function type alias with a named `export` on the declaration. The file
+  must exist and contain a selected type. Elsewhere the declaration's own name must
+  also match `/^Host.*Service$/`.
+- In an interface or object type literal, the rule reads direct method signatures
+  (including optional methods and each overload separately), properties written
+  with function types, and call signatures. Member names can be identifiers or
+  string literals. A function type alias supplies its own signature.
+- Two different ordinary parameters in one signature must pair a plain `string`
+  with `any`, `unknown`, or the plain name of a type parameter declared by that
+  signature without `extends`. Parentheses around types are ignored throughout.
+- The key holds the type's name and the whole written member, token by token, without
+  comments and line breaks: `HostQuillService: run ( name : string , input : unknown ) : void`.
+  A recorded entry covers that text only. Another overload, or a recorded signature that
+  changes, is a new finding, and the old entry is then stale.
+
+#### Next stage
+
+A service with the same shape written in any of these forms passes today.
+
+- A declaration in a `.d.ts` file.
+- An unexported type, an export list such as `export { X }`, a re-export,
+  an `export default interface`, a class, a type inside a namespace, or an ambient module.
+- An inherited member, a member of an object member, or a service returned by a method.
+- A member with a computed name, such as `["run"]`, or a numeric name.
+- An index signature, a construct signature or an accessor.
+- A rest parameter, a `this` parameter, or one object parameter holding both values.
+- A union or intersection alias, an optional function property written as a union
+  with `undefined`, a generic service whose default type argument is a function
+  type, a value typed by the service's own type parameter, or a property typed by
+  a named function type.
+- A name or value whose type is written in another way, such as `string | undefined`, an alias,
+  a bounded type parameter, `object` or a parameter without a type.
+
+A stage that uses the type checker must apply a default type argument holding
+such a function when the caller omits the argument. No test file or test declaration
+may reach the program that judges product code.
 
 ### `port-shape` (cinatra#4932, stage 1)
 
@@ -1200,7 +1248,8 @@ Stated limits:
 - In an extension, only code files are read (not JSON or other data), and a symlink inside the
   package is not followed.
 - A pinned package whose name has no kind suffix has no short name and is not read.
-- Package folder names, package names and files of a package outside its `src/` are not read.
+- This rule leaves out package names and files outside a package's `src/`.
+  `vendor-name-in-package-folder` reads the folder itself.
 - A name that carries the short name only as part of a longer word (`githubs`) is not a finding.
 - The name splitter does not treat `+` as a word border, so `zorblax+sync` does not carry
   `zorblax`.
@@ -1519,8 +1568,8 @@ Stated limits:
   string is not read).
 - `export default`, `export { X as default }`, `export *` (which names nothing), `export * as ns`,
   `export =`, `export import X = ...` and exported namespaces are not read.
-- A declaration nested in an exported namespace or a class member is not read; only the module's
-  own exported names are.
+- This rule reads only the module's own exported names. Nested namespace declarations are
+  outside its scope. `vendor-name-in-sdk-member` reads SDK type members.
 
 Next stage: the `CREATE TABLE` statements in core's raw SQL (see the table rule above).
 
@@ -1647,6 +1696,103 @@ reading covers declared provider names there.
 The Twenty and Plane connectors declare no connection key. The word `plane` also refers to
 core's own execution plane. Both connectors need a manifest field naming the outside system
 for this check to identify it.
+
+### Three more positions of a vendor name (cinatra#7326, stage 1)
+
+These rules use one set of host-derived names, declared provider names and the connection
+keys retained above. They compare consecutive whole word parts joined together, ignoring
+case. Each name matches independently, even when it contains another name in the set.
+
+Each position's own rule records one name per place. A match already recorded for that
+place in the ledger takes priority. Among equally ranked matches the longest name wins,
+measured after joining its word parts. Ties go to the first original spelling in plain
+string order.
+
+A place consists of the rule, file and named item, plus the owner for a member. A name that
+holds a dot is quoted, so owner and member stay apart. Repetitions share a place. The code roots are `src/` and `packages/<name>/src/`.
+
+- `vendor-name-in-sdk-member` reads top-level declarations in product files under
+  `packages/sdk-*/src/`, whether exported or local. Interfaces, type aliases, classes,
+  enums and functions own their members. Anonymous default classes and functions and
+  default export expressions use `default`. Each identifier in a `const`, `let` or `var`
+  declaration owns members from its annotation and value. Namespace and module blocks,
+  including `declare module` and `declare global`, prefix inner owners with their name
+  and a dot. Imports, re-exports and destructured variables are outside the rule.
+  In interfaces, type literals and classes it counts property, method, getter and setter
+  names. It also counts enum member names and constructor
+  parameters marked `public`, `protected`, `private`, `readonly` or `override`. It counts each
+  name once per owner per file. Identifiers, string literals and computed string literals
+  count. Private `#` names, numeric names, other computed names and mapped keys are out of scope.
+  It follows nested types through type parameters, parameter and return types, call,
+  construct and index signatures, and `extends` and `implements` type arguments. This includes
+  type literals in unions, arrays, generic arguments, function types, conditional types
+  and mapped values. For variable, class property and default export values, it unwraps
+  parentheses, non-null assertions (`x!`), `as`, `satisfies` and angle bracket assertions
+  (`<T>x`) in any nesting. It reads each wrapper's written type under the same owner,
+  whatever the wrapped value is. It then reads arrow and function expression signatures
+  and class expression members. It skips bodies (including concise
+  arrows and static blocks), empty class elements, parameter defaults and enum initializers.
+- `vendor-name-in-host-service-id` reads a whole `@cinatra-ai/host:<id>` string literal
+  or a template literal without substitutions.
+  The id is one or more non-whitespace characters and may include a version such as `/v1`.
+  It records each literal id once per file.
+- `vendor-name-in-package-folder` reads each folder directly under `packages/`.
+  The finding belongs to `packages/<folder>`.
+
+The next stage covers raw SQL table names and an import of a vendor-named file, folder or
+package from core code outside `src/app`. The import reading shares one resolver with the
+app rules above, prefers a recorded name over every other one on the imported path, and
+counts a `require()` only where the type checker resolves the name to the module loader.
+
+### `vendor-name-in-stack-file` (cinatra#7328, stage 1)
+
+An extension brings its own service declaration. This rule uses the same combined names
+and whole word comparison as the three positions above. It reads the following files
+when present.
+
+- In every root `docker-compose*.yml` and `docker-compose*.yaml`, it reads all string
+  keys and values in each YAML document. It reads anchored content where it is written
+  and leaves aliases unexpanded.
+- In `config/upgrade/upgrade-matrix.json`, it reads every key and each string value
+  without whitespace. It treats values containing whitespace as prose. If a key
+  appears twice in one JSON object, the parser keeps only the last value, so the
+  rule reads only that occurrence.
+
+The rule splits each string or build line at every character except Unicode letters,
+decimal digits, `.`, `_` and `-`. It reads the text as written and again with
+`\a`, `\b`, `\f`, `\n`, `\r`, `\t` and `\v` treated as spaces. Each matching
+name gets its own ledger entry. For example, `quill-login` carries both `quill` and
+`quillLogin`. The rule misses names glued to other letters in one word, such as
+`libquill`, and never assembles a name from separate pieces or across lines.
+
+In YAML and JSON, a place is the first two levels of a path, such as
+`services.worker`. A top-level scalar has its own entry. Each name counts once
+per entry, including everything below it. The key is `<file>::entry <entry> carries <vendor>`.
+From the second YAML document on, it is `<file>::document <n> entry <entry> carries <vendor>`.
+Documents start at 1 in file order, including empty documents.
+
+- A nonempty string key made only of Unicode letters, decimal digits, `_` and `-`
+  appears as written. Other strings use JSON quoting, including `""`. Numbers,
+  booleans and null use parentheses, as in `(1)`. A list, map or alias key uses
+  `?<n>`, its position in the map starting at 1.
+- A list item uses its zero-based index, as in `services[0]`. A matrix item with
+  a string `id` uses that string under the same quoting rules, with digits alone
+  always quoted, as in `services["0"]`. Repeated IDs in one list get a suffix
+  after the bracket, as in `services[a]#2` and `services[a]#3`.
+
+The finding points to the entry line in YAML and line 1 in JSON. A parse error in
+either format produces a finding, including a duplicate service key in one YAML map.
+
+In the root `Dockerfile` and `Makefile`, the rule reads each line except those whose
+first nonblank character is `#`. This includes host names in download addresses.
+Each line is a place. A name counts once per line. Its first matching line gets
+`<file>::text carries <vendor>`. Later matching lines append ` (occurrence 2)`,
+` (occurrence 3)` and so on.
+
+The next stage covers files under `docker/`, other JSON files under `config/` and
+systems whose names no connector declares as a host, provider or connection key.
+A separate gate is planned for packages in `serverExternalPackages` in `next.config.ts`
+that act as clients of named outside systems.
 
 ### Retired word rules (cinatra#5060)
 
