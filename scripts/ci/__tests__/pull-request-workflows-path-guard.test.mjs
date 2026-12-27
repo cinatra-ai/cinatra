@@ -330,23 +330,43 @@ describe("the small checks that had jobs of their own run inside the gate jobs",
       expect(fs.existsSync(path.join(WORKFLOWS_DIR, removed)), removed).toBe(false);
     }
     const { jobs } = parseYaml(fs.readFileSync(path.join(WORKFLOWS_DIR, "gates.yml"), "utf8"));
-    // A call is a line of a step's `run` that starts with these words and names
-    // these files; after the start only flags and test files may follow.
-    const called = (id, start, ...files) =>
-      jobs[id].steps
-        .flatMap((step) => (step.run ?? "").split("\n"))
-        .map((line) => line.trim().split(/\s+/))
-        .some((words) =>
-          start.every((word, at) => words[at] === word) &&
-          files.every((file) => words.includes(file)) &&
-          words.slice(start.length).every((word) => /^--|\.test\.(mjs|ts)$/.test(word)));
+    // The step's own script is run, so bash says whether a failing call fails
+    // the step: `node` and `pnpm` are stand-ins that exit 1 for a call
+    // whose arguments end in all the given words, and 0 otherwise.
+    const bin = fs.mkdtempSync(path.join(os.tmpdir(), "gate-calls-"));
+    const standIn = [
+      "#!/bin/sh",
+      '[ -n "$FAILING" ] || exit 0',
+      'for word in $FAILING; do case " ${0##*/} $* " in *"$word "*) ;; *) exit 0 ;; esac; done',
+      "exit 1",
+    ].join("\n");
+    for (const program of ["node", "pnpm"]) fs.writeFileSync(path.join(bin, program), standIn, { mode: 0o755 });
+    const status = (step, failing) =>
+      spawnSync(
+        "bash",
+        [step.shell === "bash" ? "-eo" : "-e", ...(step.shell === "bash" ? ["pipefail"] : []), "-c",
+          step.run.replace(/\$\{\{[^}]*\}\}/g, "x")],
+        { cwd: REPO_ROOT, env: { PATH: `${bin}:/usr/bin:/bin`, FAILING: failing }, timeout: 5000 },
+      ).status;
+    const reds = (id, script, call) =>
+      jobs[id].steps.some((step) =>
+        step.run?.includes(script) && status(step, "") === 0 && status(step, call) === 1);
 
-    expect(called("gates", ["node", "scripts/audit/actions-pinned-gate.mjs"])).toBe(true);
-    expect(called("gates", ["node", "--test"],
-      "scripts/audit/__tests__/actions-pinned-gate.test.mjs", "scripts/ci/__tests__/ci-impact.test.mjs")).toBe(true);
-    expect(called("gates", ["node", "scripts/audit/administration-mcp-machine-flow-banned.mjs"])).toBe(true);
-    expect(called("gates-pnpm", ["cd", "packages/mcp-server", "&&", "pnpm", "exec", "vitest", "run"],
-      "src/__tests__/advertised-url-routes.test.ts")).toBe(true);
+    try {
+      for (const [id, script, call] of [
+        ["gates", "actions-pinned-gate.mjs", "node scripts/audit/actions-pinned-gate.mjs"],
+        ["gates", "ci-impact.test.mjs",
+          "node --test scripts/audit/__tests__/actions-pinned-gate.test.mjs scripts/ci/__tests__/ci-impact.test.mjs"],
+        ["gates", "administration-mcp-machine-flow-banned.mjs",
+          "node scripts/audit/administration-mcp-machine-flow-banned.mjs"],
+        ["gates-pnpm", "advertised-url-routes.test.ts",
+          "pnpm vitest run src/__tests__/advertised-url-routes.test.ts"],
+      ]) {
+        expect(reds(id, script, call), `${id}: ${call}`).toBe(true);
+      }
+    } finally {
+      fs.rmSync(bin, { recursive: true, force: true });
+    }
   });
 });
 
