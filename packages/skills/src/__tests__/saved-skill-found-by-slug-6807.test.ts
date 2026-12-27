@@ -65,7 +65,7 @@ vi.mock("@/lib/database", () => ({
     if (unmoved && unmoved.values?.[1] !== String(db.generation)) {
       throw new Error('unrecognized configuration parameter "cinatra.skill_catalog_moved"');
     }
-    const own = next.rowGuard?.find((q) => q.text.includes("cinatra.private_skill_changed"));
+    const own = next.rowGuard?.find((q) => q.text.includes("cinatra.private_skill_changed'"));
     const [id, owner, agentId, name, content, description] = (own?.values ?? []) as string[];
     if (id) {
       const row = db.catalog.skills.find((s) => s.id === id);

@@ -371,6 +371,11 @@ async function saveCustomSkill(
   let existingPersonalSkill = pageSkill;
   let skillId = pageSkill?.id;
   const { PRIVATE_SKILL_CHANGED, buildSkillAbsentGuard, runSkillGuard } = await import("./skill-packages");
+  function namedRefusal(err: Error) {
+    return new Error(err.message.includes(`${PRIVATE_SKILL_CHANGED}_shared`)
+      ? "This skill can be read by other people, so it was not changed. Leave out existingSkillId to save a new skill."
+      : "The skill changed while it was being written, so it was not changed.");
+  }
   async function targetGuards(id: string, row?: NonNullable<typeof pageSkill>) {
     const statements = row
       ? await guardPrivateSkillWrite(ownerId, row, input.automaticSave)
@@ -379,7 +384,10 @@ async function saveCustomSkill(
       await runSkillGuard(statements);
       return statements;
     } catch (err) {
-      if (err instanceof Error && err.message.includes(PRIVATE_SKILL_CHANGED)) return null;
+      if (err instanceof Error && err.message.includes(PRIVATE_SKILL_CHANGED)) {
+        if (!input.automaticSave) throw namedRefusal(err);
+        return null;
+      }
       throw err;
     }
   }
@@ -393,8 +401,7 @@ async function saveCustomSkill(
       existingPersonalSkill = named;
       skillId = named.id;
     } else if (!input.automaticSave) {
-      if (!named) throw new Error("This skill was deleted while it was being written, so nothing was saved.");
-      throw new Error("This skill can be read by other people, so it was not changed. Leave out existingSkillId to save a new skill.");
+      throw new Error("This skill was deleted while it was being written, so nothing was saved.");
     } else {
       const { createHash } = await import("node:crypto");
       const hash = createHash("sha256").update(ownerId + "\n" + input.agentId).digest("hex").slice(0, 12);
@@ -617,7 +624,8 @@ async function saveCustomSkill(
   } catch (err) {
     if (!(err instanceof Error && err.message.includes(PRIVATE_SKILL_CHANGED))) throw err;
     if (!pageSkill) {
-      if (input.automaticSave && attempt < 3) return saveCustomSkill(input, attempt + 1);
+      if (!input.automaticSave) throw namedRefusal(err);
+      if (attempt < 3) return saveCustomSkill(input, attempt + 1);
       throw new Error("The skill changed while it was being written, so it was not changed.");
     }
     // The page's skill changed during the model call: it is left as it is, and

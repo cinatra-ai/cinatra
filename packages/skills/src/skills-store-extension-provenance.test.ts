@@ -39,7 +39,7 @@ vi.mock("@/lib/agents-store", () => ({
 vi.mock("@/lib/skill-bundle-store", () => ({
   isRedundantSkillBundleWrite: vi.fn(() => false),
 }));
-vi.mock("@/lib/postgres-sync", () => ({ runPostgresQueriesSync: vi.fn(() => []) }));
+vi.mock("@/lib/postgres-sync", () => ({ runPostgresQueriesSync: vi.fn((input: { queries: unknown[] }) => input.queries.map(() => ({ rows: [] }))) }));
 vi.mock("./storage/git-commit", () => ({ commitSkillChange: vi.fn(async () => undefined) }));
 
 /** An in-memory stand-in for the persisted catalog, driven by the real store. */

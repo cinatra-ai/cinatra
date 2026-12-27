@@ -223,12 +223,13 @@ describe("createOrUpdatePersonalSkillForAgent — prompt delta semantics", () =>
     ["tool refuses missing", "A", [], 0, missing, "error"],
     ["tool creates with empty id", "", [], 0, undefined, "plain"],
     ["tool refuses shared", "A", [publicSkill], 0, shared, "error"],
+    ["tool refuses changed before writing", "A", [{ ...original, refused: true }], 0, changed, "error"],
+    ["tool refuses shared at write time", "A", [{ ...original, sharedDuringWrite: true }], 1, shared, "error"],
     ["tool updates private", "A", [original], 0, "A", "private"],
     ["tool stops on change", "A", [original], 1, changed, "error"],
     ["auto creates without an id", undefined, [original], 0, undefined, "new"],
     ["auto updates private", "A", [original, skill(base)], 0, "A", "private"],
     ["auto skips a private-looking row refused by the guard", "A", [{ ...original, refused: true }], 0, base, "absent"],
-    ["auto skips an unreadable occupied id", "A", [{ ...skill(base), unreadable: true }], 0, base + "-2", "absent"],
     ["auto avoids shared", "A", [publicSkill, skill("unrelated")], 0, base, "absent"],
     ["auto replaces missing", "A", [], 0, base, "absent"],
     ["auto amends fallback", "A", [publicSkill, skill(base)], 0, base, "private"],
@@ -244,18 +245,21 @@ describe("createOrUpdatePersonalSkillForAgent — prompt delta semantics", () =>
   ] as const)("%s", async (label, existingSkillId, rows, refusals, expected, guard) => {
     runSkillGuard.mockImplementation(async ([kind, id, deliverable]: string[]) => {
       const row = rows.find(entry => entry.id === id);
-      if (kind === "absent" ? !!row : !row || "refused" in row || row.level !== "personal" ||
+      if (kind === "private" && row && row.level !== "personal") throw new Error("cinatra.private_skill_changed_shared");
+      if (kind === "absent" ? !!row : !row || "refused" in row ||
           (deliverable && row.state !== "active")) {
         throw new Error("cinatra.private_skill_changed");
       }
     });
-    snapshot.mockResolvedValue({ skills: rows.filter(row => !("unreadable" in row)), skillPackages: [] });
+    snapshot.mockResolvedValue({ skills: rows, skillPackages: [] });
     listPersonalSkillsForCurrentUserAndAgentMock.mockResolvedValue([...rows]);
     if (refusals) {
       listPersonalSkillsForCurrentUserAndAgentMock.mockResolvedValueOnce([...rows]).mockResolvedValue([]);
     }
     for (let i = 0; i < refusals; i++) {
-      upsertCustomSkillMock.mockRejectedValueOnce(new Error("cinatra.private_skill_changed"));
+      upsertCustomSkillMock.mockRejectedValueOnce(new Error(
+        rows.some(row => "sharedDuringWrite" in row) ? "cinatra.private_skill_changed_shared" : "cinatra.private_skill_changed",
+      ));
     }
     const save = createOrUpdateCustomSkillForAgent({
       agentId: "agent-x", userId: "user-1", existingSkillId, skillName: "Test",

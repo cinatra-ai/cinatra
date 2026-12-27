@@ -808,6 +808,17 @@ describe.skipIf(!hasDb)("catalog write guards on the personal skill and the gene
     expect(await write(one, buildPrivateSkillUnchangedGuard(S, read))).toBe("aborted");
   });
 
+  it.each([
+    [{ accessPolicy: policy("workspace") }, "cinatra.private_skill_changed_shared"],
+    [{ content: "Edited." }, "cinatra.private_skill_changed"],
+  ] as const)("reports the guard reason for %j", async (skill, marker) => {
+    await seed(skill);
+    const check = async () => {
+      for (const q of buildPrivateSkillUnchangedGuard(S, read)) await run(one, q);
+    };
+    await expect(check()).rejects.toThrow(`"${marker}"`);
+  });
+
   it("checks a standalone skill without an agentId", async () => {
     const guard = buildPrivateSkillUnchangedGuard(S, { ...read, agentId: "" });
     await seed({ agentId: undefined });
@@ -985,6 +996,37 @@ describe.skipIf(!hasDb)("guarded personal skill saves", () => {
       });
     }
 
+    it.each(["missing description", "invalid JSON"])("refuses to overwrite a stored skill with %s", async (problem) => {
+      const userId = `review-unreadable-${problem}`;
+      const first = await save(userId, "Use lists.", "missing");
+      const skills = `"${chatSchema}"."skills"`;
+      const stored = async () => ({
+        skills: (await cleanup.query(`SELECT * FROM ${skills} ORDER BY id`)).rows,
+        packages: (await cleanup.query(`SELECT * FROM "${chatSchema}"."skill_packages" ORDER BY id`)).rows,
+      });
+      const { payload } = (await cleanup.query(`SELECT payload FROM ${skills} WHERE id = $1`, [first.id])).rows[0];
+      const setPayload = async (value: string) => {
+        await cleanup.query(`UPDATE ${skills} SET payload = $1 WHERE id = $2`, [value, first.id]);
+        await cleanup.query(buildBumpSkillCatalogGenerationQuery(chatSchema));
+      };
+      try {
+        const row = JSON.parse(payload);
+        delete row.description;
+        await setPayload(problem === "invalid JSON" ? "not JSON" : JSON.stringify(row));
+        const before = await stored();
+        const message = "A stored skill could not be read, so nothing was saved: saving would delete it.";
+        await expect(save(userId, "Use headings.", "missing")).rejects.toThrow(message);
+        expect(await stored()).toEqual(before);
+        const { upsertSkill } = await import("../../../../packages/skills/src/skills-store");
+        await expect(upsertSkill({
+          type: "personal", ownerUserId: userId, packageName: "Custom Skills", name: "New", content: "New text.",
+        })).rejects.toThrow(message);
+        expect(await stored()).toEqual(before);
+      } finally {
+        await setPayload(payload);
+      }
+    }, 120_000);
+
     it("keeps the text of a skill without a stored level, and an unsynced row", async () => {
       const userId = "review-legacy";
       const first = await save(userId, "Use lists.");
@@ -1025,6 +1067,7 @@ describe.skipIf(!hasDb)("guarded personal skill saves", () => {
       const prompt = distill.mock.calls.at(-1)?.[0].user;
       expect(prompt).toContain(base.id);
       expect(prompt).not.toContain("Existing personal skill delta");
+      expect(prompt).not.toContain(first.content);
       expect(next.id).not.toBe(first.id);
       expect(owned(userId)).toContainEqual(shared);
       expect(owned(userId)).toContainEqual(expect.objectContaining({
@@ -1080,7 +1123,9 @@ describe.skipIf(!hasDb)("guarded personal skill saves", () => {
       });
       const result = save(userId, "Use headings.", first.id, mode === "automatic");
       if (mode === "explicit") {
-        await expect(result).rejects.toThrow("The skill changed while it was being written, so it was not changed.");
+        await expect(result).rejects.toThrow(
+          "This skill can be read by other people, so it was not changed. Leave out existingSkillId to save a new skill.",
+        );
         expect(owned(userId)).toHaveLength(1);
       } else {
         const next = await result;

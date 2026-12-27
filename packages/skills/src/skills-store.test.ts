@@ -37,6 +37,8 @@ vi.mock("@/lib/agents-store", () => ({
   readAgentSkillMatches: vi.fn(async () => ({ matches: [], matchedAt: "" })),
 }));
 
+vi.mock("@/lib/postgres-sync", () => ({ runPostgresQueriesSync: () => [{ rows: [] }, { rows: [] }] }));
+
 vi.mock("@/lib/database", () => ({
   readConnectorConfigFromDatabase: vi.fn(() => ({})),
   writeConnectorConfigToDatabase: vi.fn(),
