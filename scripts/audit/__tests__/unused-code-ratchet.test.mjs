@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
@@ -310,11 +310,14 @@ test("knip itself tells apart what only tests use, with the patterns of knip.jso
   const root = fileURLToPath(new URL("../../../", import.meta.url));
   const config = JSON.parse(readFileSync(join(root, "knip.json"), "utf8"));
   const dir = mkdtempSync(join(tmpdir(), "unused-code-ratchet-"));
+  // The entry patterns of knip.json that reach tests: a script test must not count as production.
+  const patterns = config.workspaces["."].entry.filter((pattern) => pattern.startsWith("scripts/") || pattern.startsWith("!"));
   const files = {
     "package.json": '{"name":"example","type":"module"}',
-    "knip.json": JSON.stringify({ entry: ["src/main.ts!", "src/__tests__/lib.test.ts"], project: config.workspaces["."].project }),
+    "knip.json": JSON.stringify({ entry: ["src/main.ts!", "src/__tests__/lib.test.ts", ...patterns], project: config.workspaces["."].project }),
+    "scripts/__tests__/scripted.test.mjs": 'import { scripted } from "../../src/lib.ts";\nscripted();\n',
     "src/main.ts": 'import { used } from "./lib.ts";\nused();\n',
-    "src/lib.ts": "export function used() {}\nexport function lonely() {}\n/** @internal */\nexport function reset() {}\n",
+    "src/lib.ts": "export function used() {}\nexport function lonely() {}\n/** @internal */\nexport function reset() {}\nexport function scripted() {}\n",
     "src/__tests__/lib.test.ts": 'import { lonely, reset, used } from "../lib.ts";\nused(); lonely(); reset();\n',
   };
   try {
@@ -326,7 +329,8 @@ test("knip itself tells apart what only tests use, with the patterns of knip.jso
       join(root, "node_modules/.bin/knip"), [...extra, "--no-exit-code", "--reporter", "json"], { cwd: dir, encoding: "utf8" },
     ));
     expect([...run()].filter((key) => key.includes("lonely"))).toEqual([]);
-    expect([...testOnly(run("--production"), run())]).toEqual([JSON.stringify(["exports", "src/lib.ts", "lonely"])]);
+    expect([...testOnly(run("--production"), run())].sort())
+      .toEqual(["lonely", "scripted"].map((name) => JSON.stringify(["exports", "src/lib.ts", name])));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -362,7 +366,7 @@ function madeUpProject() {
   const main = (...mode) => spawnSync(
     process.execPath, [join(root, "scripts/audit/unused-code-ratchet.mjs"), ...mode], { cwd: dir, env, encoding: "utf8" },
   );
-  return { write, read, main, remove: () => rmSync(dir, { recursive: true, force: true }) };
+  return { dir, env, write, read, main, remove: () => rmSync(dir, { recursive: true, force: true }) };
 }
 
 test("a stale whole-file entry of the first record hides no new export that only tests use", () => {
@@ -394,3 +398,46 @@ test("when production starts to use one export of such a file, the other export 
     project.remove();
   }
 }, 120_000);
+
+test("an entry moves to the other record when a test is added or taken away, and the two do not grow", () => {
+  const project = madeUpProject();
+  const git = (...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], { cwd: project.dir });
+  const found = () => [project.read(record).findings, project.read(testOnlyRecord).findings];
+  const check = (...mode) => {
+    project.env.UNUSED_CODE_RATCHET_BASE = "HEAD";
+    return project.main(...mode);
+  };
+  const test = "src/__tests__/lib.test.ts";
+  try {
+    project.write("pnpm-lock.yaml", inputs["pnpm-lock.yaml"]);
+    project.write("src/main.ts", 'import { second } from "./lib.ts";\nsecond();\n');
+    project.write(test, "export {};\n");
+    project.write("src/idle.ts", "export function idle() {}\n");
+    expect(project.main("--init").status).toBe(0);
+    git("init", "-q");
+    git("add", "-A");
+    git("commit", "-qm", "base");
+    const before = found();
+    expect(before[1]).toEqual([]);
+
+    project.write(test, 'import * as lib from "../lib.ts";\nimport * as idle from "../idle.ts";\nObject.values(lib);\nObject.values(idle);\n');
+    expect(check().stderr).toContain("moves with node");
+    expect(check("--write").stderr).toBe("");
+    expect(check().status).toBe(0);
+    const idle = [["exports", "src/idle.ts", "idle"], ["files", "src/idle.ts", "idle.ts"]];
+    expect(found()).toEqual([[], [idle[0], exported("Shape"), exported("first"), idle[1]]]);
+
+    // Back without the tests, from a base that holds the moved entries.
+    git("commit", "-qam", "tested");
+    project.write(test, "export {};\n");
+    expect(check("--write").stderr).toBe("");
+    expect(check().status).toBe(0);
+    expect(found()).toEqual(before);
+
+    // A new export comes along with no entry of the other record.
+    project.write("src/lib.ts", `${lib}export function fresh() {}\n`);
+    expect(check("--write").stderr).toContain(`New unused ${JSON.stringify(exported("fresh"))}`);
+  } finally {
+    project.remove();
+  }
+}, 180_000);

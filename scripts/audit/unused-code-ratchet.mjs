@@ -4,7 +4,8 @@
 // tests use (cinatra#7808). It holds nothing the first run or record holds.
 // It reads files, exports and types, with the patterns knip.json marks
 // for production; a new program that is started and not imported is an entry
-// there. Not read: members of enums and namespaces (a next stage), exports of a
+// there. An entry may move from one record to the other, when a test is added or
+// taken away (--write moves it); the two together do not grow. Not read: members of enums and namespaces (a next stage), exports of a
 // package's entry file, extensions, and what knip leaves out as tagged
 // @internal (kept for helpers that exist only for tests).
 // Of a file that only tests use as a whole, the record also holds each export
@@ -113,6 +114,14 @@ export function testOnly(production, all) {
   }));
 }
 
+const wholeFile = (file) => JSON.stringify(["files", file, basename(file)]);
+
+/** Whether `key` comes from the other record: `from` holds that record's entries, named as exports. */
+function comesFrom(from, key) {
+  const [kind, file] = JSON.parse(key);
+  return from.has(asExport(key)) || (kind === "exports" && from.has(wholeFile(file)));
+}
+
 /** A base record of another reading is not compared. */
 export function sameStage(base) {
   if (base === null) return null;
@@ -174,8 +183,6 @@ export function readBase(ref, git = runGit, read = readLocal, record = path) {
   if (knipVersion(show) !== knipVersion(read)) changes.push("knip version");
   const config = exists("knip.json") ? JSON.parse(show("knip.json")) : null;
   if (!isDeepStrictEqual(JSON.parse(read("knip.json")), config)) changes.push("knip.json");
-  if (!changes.length) return { ...doc, changes };
-
   const touched = new Set(git(["diff", "--name-only", "--no-renames", "-z", commit, "--"]).split("\0"));
   const manifests = new Map();
   function canAdd(key) {
@@ -190,17 +197,30 @@ export function readBase(ref, git = runGit, read = readLocal, record = path) {
   return { ...doc, changes, canAdd };
 }
 
-export function check(doc, current, base, mode, recordChanged = false) {
+/** What a record lists after this run. */
+function recorded(listed, current, mode, other = new Set()) {
+  if (mode === "--init") return current;
+  if (mode !== "--write") return listed;
+  const from = new Set([...other].map(asExport));
+  return listed.intersection(current).union(new Set([...current].filter((key) => comesFrom(from, key))));
+}
+
+/** `other` is the other record: its entries in the base revision, as listed now, and what its run reports. */
+export function check(doc, current, base, mode, recordChanged = false, other = null) {
   const listed = baselineKeys(doc);
-  let findings = listed;
-  if (mode === "--init") findings = current;
-  if (mode === "--write") findings = listed.intersection(current);
+  const findings = recorded(listed, current, mode, other?.listed);
   const errors = [];
   const changes = base?.changes ?? [];
   const notices = [];
   if (base !== null) {
+    // An entry that leaves the other record may come here. The names of a file that moves as a whole
+    // come with it, unless the change touches the file.
+    const gone = other ? new Set([...other.base].map(asExport))
+      .difference(new Set([...recorded(other.listed, other.current, mode, listed)].map(asExport))) : new Set();
+    const moves = (key) => gone.has(asExport(key)) || (comesFrom(gone, key) && base.canAdd(key));
     const added = findings.difference(baselineKeys(base));
     for (const key of added) {
+      if (moves(key)) continue;
       if (!changes.length) {
         errors.push(`Baseline grew ${key}. Only a change to the knip version or knip.json may add entries.`);
       } else if (!base.canAdd(key)) {
@@ -212,6 +232,10 @@ export function check(doc, current, base, mode, recordChanged = false) {
     }
   }
   const unlisted = current.difference(findings);
+  const known = new Set([...other?.listed ?? []].map(asExport));
+  if ([...unlisted].some((key) => comesFrom(known, key))) {
+    errors.push("An entry of the other record moves with node scripts/audit/unused-code-ratchet.mjs --write");
+  }
   for (const key of unlisted) {
     errors.push(`New unused ${key}. Remove it or use it.`);
   }
@@ -239,8 +263,22 @@ async function main() {
   const ref = process.env.UNUSED_CODE_RATCHET_BASE;
   const baseOf = (record) => (ref === undefined ? null : readBase(ref, runGit, readLocal, record));
   const changed = (record) => !mode && changesRecord(process.env.GITHUB_EVENT_NAME, runGit, record);
-  function judge(record, list, current, base, label, hint) {
-    const { errors, findings, notice } = check(list, current, base, mode, changed(record));
+  const all = scan();
+  const production = testOnly(scan(() => runKnip("--production")), all);
+  const names = [...production].some((key) => JSON.parse(key)[0] === "files") ? await knipExports() : null;
+  const first = { record: path, list: doc, current: all, base: baseOf(path), label: "unused-code-ratchet" };
+  const last = {
+    record: testOnlyPath, list: second, current: testOnly(withFileExports(production, names), all),
+    base: sameStage(baseOf(testOnlyPath)), label: "unused-code-ratchet test-only", hint: testOnlyHint,
+  };
+
+  function judge({ record, list, current, base, label, hint }, pair) {
+    const other = {
+      base: pair.base === null ? new Set() : baselineKeys(pair.base),
+      listed: baselineKeys(pair.list),
+      current: pair.current,
+    };
+    const { errors, findings, notice } = check(list, current, base, mode, changed(record), other);
     if (notice) console.log(`[${label}] ${notice}`);
     if (mode === "--write" || (mode === "--init" && !errors.length)) {
       writeFileSync(record, JSON.stringify({ stage: list.stage, reasons: list.reasons, findings }, null, 2) + "\n");
@@ -253,12 +291,8 @@ async function main() {
     console.log(`[${label}] OK — ${findings.length} listed findings`);
   }
 
-  const all = scan();
-  judge(path, doc, all, baseOf(path), "unused-code-ratchet");
-  const production = testOnly(scan(() => runKnip("--production")), all);
-  const names = [...production].some((key) => JSON.parse(key)[0] === "files") ? await knipExports() : null;
-  const left = testOnly(withFileExports(production, names), all);
-  judge(testOnlyPath, second, left, sameStage(baseOf(testOnlyPath)), "unused-code-ratchet test-only", testOnlyHint);
+  judge(first, last);
+  judge(last, first);
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

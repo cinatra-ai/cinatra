@@ -12,7 +12,12 @@
         "src/app/plugins-routes.tsx!",
         "src/app/field-renderer-init.tsx!",
         "src/lib/generated/**/*.{ts,tsx}!",
-        "scripts/**/*.{ts,mjs,mts,js}!"
+        "scripts/**/*.{ts,mjs,mts,js}!",
+        "!**/__tests__/**!",
+        "!**/*.{test,spec}.*!",
+        "!**/tests/**!",
+        "!**/test-support/**!",
+        "!**/vitest*.config.*!"
       ],
       "project": [
         "src/**/*.{ts,tsx}!",
