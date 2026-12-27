@@ -95,7 +95,9 @@ function addressReader(sf, unwrap) {
       return ["replace", "replaceAll", "trim", "trimEnd"].includes(method) &&
         savedAddress(callee.expression);
     }
-    return fields.has(nameOf(e, unwrap));
+    const property = nameOf(e, unwrap);
+    if (property === "origin" || property === "pathname") return savedAddress(e.expression);
+    return fields.has(property);
   }
   return savedAddress;
 }

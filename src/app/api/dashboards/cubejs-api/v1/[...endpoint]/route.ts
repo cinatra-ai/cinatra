@@ -70,6 +70,7 @@ import {
 import {
   buildSecurityContextWithVisibility,
   DASHBOARD_VISIBILITY_RESOLVERS,
+  withReadableRunsForCube,
 } from "@cinatra-ai/dashboards/auth";
 // `humanizeAgentRunsRows` is shared so the HTTP cubejs route stays slim. The
 // MCP cube-tools path (`packages/dashboards/src/mcp-cubes/`) deliberately does
@@ -253,7 +254,11 @@ async function executeWireQuery(
   const spec = toQuerySpec(wireQuery, resolved.cubeId);
   const clamped = clampQuery(spec);
   const raced = await runWithTimeout(
-    adapter.executeQuery(resolved.cubeId, clamped, ctx),
+    (async () => adapter.executeQuery(
+      resolved.cubeId,
+      clamped,
+      await withReadableRunsForCube(ctx, resolved.cubeId),
+    ))(),
     QUERY_ENDPOINT_LIMITS.timeoutMs,
   );
   if (!raced.ok) {
