@@ -123,7 +123,7 @@ export async function resolveAgentHitlSubmitGate(
   fieldName?: string,
 ): Promise<{ reviewTaskId: string; fieldName: string | undefined } | null> {
   if (!reviewTaskId) return null;
-  const state = await agentHitlScreenStateForRun(run).catch(() => null);
+  const state = await agentHitlScreenStateForRun(run, { failOnUnreadable: false }).catch(() => null);
   if (!state || state.state !== "asking") return null;
   if (state.gate.reviewTaskId !== reviewTaskId) return null;
   const derived = state.gate.fieldName ?? undefined;

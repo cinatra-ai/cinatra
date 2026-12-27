@@ -16,20 +16,23 @@
 //   · every refusal collapses to the same silence, so a caller holding a run id
 //     learns nothing about which runs exist.
 
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AuthzError } from "@/lib/authz/errors";
 
 const deriveRunHitlContext = vi.fn();
 vi.mock("../hitl-context", () => ({
   deriveRunHitlContext: (run: unknown) => deriveRunHitlContext(run),
 }));
+vi.mock("../db", () => ({ db: {} }));
 vi.mock("../store", () => ({
+  readRunScopeRef: vi.fn(),
   readAgentRunById: vi.fn(async () => null),
 }));
 
 import { ARTIFACT_REVIEW_REDIRECT_RENDERER_ID } from "../agent-builder-ids";
 import { agentHitlScreenStateForRun, resolveAgentHitlScreenStateForActor } from "../agent-hitl-screen-core";
-import { readAgentRunById } from "../store";
+import { deserializeRun } from "../agent-run-serde";
+import { readAgentRunById, readRunScopeRef } from "../store";
 import { WITHHELD_TERMINAL_KEY } from "../run-produced-review-hold";
 
 type Run = Parameters<typeof agentHitlScreenStateForRun>[0];
@@ -151,42 +154,56 @@ describe("which run is asking", () => {
     who: { actor: { actorType: "human", source: "ui", userId }, roleHints: {} },
   });
 
-  it("hides access failures from other readers and reports them to the starter", async () => {
-    const error = new Error("co-owners unavailable");
-    const store = vi.mocked(readAgentRunById);
-    store.mockResolvedValueOnce(null);
-    const missing = await read();
-    expect(missing).toEqual({ state: "none" });
-    store.mockImplementation(async (_, actor) => {
-      if (actor) throw error;
-      return { ...RUN, runBy: "starter" };
-    });
-    await expect(read()).resolves.toEqual(missing);
-    await expect(read("starter")).rejects.toBe(error);
-    const formError = new Error("form unavailable");
-    const shared = { ...RUN, runBy: "starter" };
-    store.mockResolvedValueOnce(shared).mockResolvedValueOnce(shared);
-    deriveRunHitlContext.mockRejectedValueOnce(formError);
-    await expect(read()).rejects.toBe(formError);
+  const scope = { id: RUN.id, templateId: "template", orgId: "org", runBy: "starter" };
+  const store = vi.mocked(readAgentRunById);
+  const ownership = vi.mocked(readRunScopeRef);
+
+  beforeEach(() => {
+    ownership.mockReset().mockResolvedValue(scope);
     store.mockReset();
   });
 
-  it.each(["reader", "starter"])("reports a failed row read to %s before checking access", async (userId) => {
-    const error = new Error("row unavailable");
-    const store = vi.mocked(readAgentRunById).mockClear();
-    store.mockRejectedValueOnce(error);
-    await expect(read(userId)).rejects.toBe(error);
-    expect(store.mock.calls).toEqual([[RUN.id]]);
+  it("hides access failures from other readers and reports them to the starter", async () => {
+    const error = new Error("co-owners unavailable");
+    store.mockRejectedValue(error);
+    await expect(read()).resolves.toEqual({ state: "none" });
+    await expect(read("starter")).rejects.toBe(error);
+    const formError = new Error("form unavailable");
+    store.mockResolvedValueOnce({ ...RUN, ...scope });
+    deriveRunHitlContext.mockRejectedValueOnce(formError);
+    await expect(read()).rejects.toBe(formError);
+  });
+
+  it("hides malformed inputParams from a foreign reader and reports them to the starter", async () => {
+    ownership.mockResolvedValueOnce(null);
+    const missing = await read();
+    expect(missing).toEqual({ state: "none" });
+    const row = { ...scope, inputParams: "not JSON" } as Parameters<typeof deserializeRun>[0];
+    store.mockImplementation(async () => deserializeRun(row));
+    expect(JSON.stringify(await read())).toBe(JSON.stringify(missing));
+    await expect(read("starter")).rejects.toBeInstanceOf(SyntaxError);
+    expect(store.mock.calls).toEqual(["reader", "starter"].map((userId) => [
+      RUN.id, { actorType: "human", source: "ui", userId }, {},
+    ]));
+  });
+
+  it.each(["reader", "starter"])("hides failed ownership reads from %s", async (userId) => {
+    ownership.mockResolvedValueOnce(null).mockRejectedValueOnce(new Error("scope unavailable"));
+    const missing = await read(userId);
+    expect(missing).toEqual({ state: "none" });
+    expect(JSON.stringify(await read(userId))).toBe(JSON.stringify(missing));
+    expect(ownership.mock.calls).toEqual([[RUN.id], [RUN.id]]);
+    expect(store).not.toHaveBeenCalled();
   });
 
   it("propagates run read failures and hides refusals", async () => {
     const error = new Error("store unavailable");
-    vi.mocked(readAgentRunById).mockRejectedValueOnce(error);
-    expect(await read().catch((thrown: unknown) => thrown)).toBe(error);
-    vi.mocked(readAgentRunById).mockResolvedValueOnce({ ...RUN, runBy: "reader" }).mockRejectedValueOnce(
+    store.mockRejectedValueOnce(error);
+    await expect(read("starter")).rejects.toBe(error);
+    store.mockRejectedValueOnce(
       new AuthzError({ statusCode: 404, reason: "hidden" }),
     );
-    await expect(read()).resolves.toEqual({ state: "none" });
+    await expect(read("starter")).resolves.toEqual({ state: "none" });
   });
 
   it("propagates context read failures and hides refusals", async () => {

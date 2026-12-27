@@ -1,5 +1,6 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { agentHitlScreenStateForRun as screen } from "../agent-hitl-screen-core";
+import { resolveAgentHitlSubmitGate } from "../agent-hitl-screen-submit";
 import { deriveRunHitlContext } from "../hitl-context";
 import type { AgentRunRecord } from "../store";
 
@@ -15,6 +16,7 @@ vi.mock("../store", () => ({
   readLatestDurableHitlGateArtifact: durable,
   readAgentTemplateById: template,
 }));
+vi.mock("../review-task-actions", () => ({ approveReviewTaskInternal: vi.fn() }));
 
 const setup = {
   id: "run", templateId: "template", status: "pending_approval", a2aTaskId: null,
@@ -62,6 +64,17 @@ it("uses the setup fallback after two misses and propagates an interrupt failure
     state: "asking", gate: { reviewTaskId: "setup-run", inputSchema: schema },
   });
   interrupt.mockRejectedValueOnce(logError);
+  await expect(screen(setup)).rejects.toBe(logError);
+});
+
+it("accepts only the grouped setup gate when the interrupt read fails", async () => {
+  interrupt.mockRejectedValue(logError);
+  const id = `setup-${setup.id}`;
+  await expect(resolveAgentHitlSubmitGate(setup, id)).resolves.toStrictEqual({
+    reviewTaskId: id, fieldName: undefined,
+  });
+  await expect(resolveAgentHitlSubmitGate(setup, "setup-other")).resolves.toBeNull();
+  await expect(resolveAgentHitlSubmitGate(setup, id, "name")).resolves.toBeNull();
   await expect(screen(setup)).rejects.toBe(logError);
 });
 

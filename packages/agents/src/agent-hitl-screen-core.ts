@@ -45,7 +45,7 @@ import { ARTIFACT_REVIEW_REDIRECT_RENDERER_ID } from "./agent-builder-ids";
 import type { ActorRoleHints } from "./auth-policy";
 import { deriveRunHitlContext } from "./hitl-context";
 import { isParkedOnProducedReview } from "./run-produced-review-hold";
-import { readAgentRunById, type AgentRunRecord } from "./store";
+import { readAgentRunById, readRunScopeRef, type AgentRunRecord, type RunScopeRef } from "./store";
 import {
   AGENT_HITL_SCREEN_NONE,
   runStatesHitlMoment,
@@ -84,6 +84,7 @@ function nullOnRefusal(error: unknown): null {
  */
 export async function agentHitlScreenStateForRun(
   run: AgentRunRecord,
+  { failOnUnreadable = true }: { failOnUnreadable?: boolean } = {},
 ): Promise<AgentHitlScreenState> {
   // THE GATE IS THE RUN PANEL'S GATE, AND DELIBERATELY NOT A SECOND ONE.
   //
@@ -102,7 +103,7 @@ export async function agentHitlScreenStateForRun(
   //
   // The stated moment is still read, as PROVENANCE: when the coordinator did
   // record it, its server-checked reference travels with the answer.
-  const context = await deriveRunHitlContext(run, { failOnUnreadable: true }).catch(nullOnRefusal);
+  const context = await deriveRunHitlContext(run, { failOnUnreadable }).catch(nullOnRefusal);
   if (!context || !context.xRenderer) return AGENT_HITL_SCREEN_NONE;
   // …AND THE PANEL'S EXCLUSION TRAVELS WITH THE PANEL'S CONDITION. A MARKED
   // artifact-review gate parks the run the same way and derives the same shape,
@@ -145,22 +146,21 @@ export async function agentHitlScreenStateForRun(
   };
 }
 
-/** Only the starter can see access read failures before access is proven. */
+/** Hide read failures until ownership or access is known. */
 export async function readAgentHitlScreenRun(
   id: string,
   { actor, roleHints }: { actor: PrimitiveActorContext; roleHints?: ActorRoleHints },
-  ownsRun?: (row: AgentRunRecord) => boolean,
+  ownsRun?: (row: RunScopeRef) => boolean,
 ): Promise<AgentRunRecord | null> {
-  const row = await readAgentRunById(id);
-  if (!row) return null;
-  const started = ownsRun ? ownsRun(row) : !!row.runBy && row.runBy === actor.userId;
-  if (ownsRun && !started) return null;
-
+  let owned = false;
   try {
+    const scope = await readRunScopeRef(id);
+    if (!scope) return null;
+    owned = ownsRun ? ownsRun(scope) : !!scope.runBy && scope.runBy === actor.userId;
+    if (ownsRun && !owned) return null;
     return await readAgentRunById(id, actor, roleHints);
   } catch (error) {
-    if (!started || error instanceof AuthzError) return null;
-    throw error;
+    return owned ? nullOnRefusal(error) : null;
   }
 }
 
