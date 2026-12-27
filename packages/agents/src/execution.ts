@@ -2298,7 +2298,7 @@ function lastAgentResponseText(
       )
       .map((p) => p.text)
       .join("");
-    if (text.length > 0) return text;
+    if (text.trim().length > 0) return text;
   }
   return "";
 }
@@ -2363,6 +2363,25 @@ export function declaredOutputsResponseText(
   if (carried.length !== 1) return "";
   const [, only] = carried[0];
   return typeof only === "string" ? only.trim() : "";
+}
+
+/**
+ * With the end node message removed, take the first non-blank answer:
+ * 1. The sole declared output if it is text.
+ * 2. The last agent text after the last user message.
+ * 3. The only populated output among several declarations if it is text.
+ * 4. Otherwise return "" and write no receipt.
+ *
+ * Closing words address the reader. Among several outputs, the only
+ * populated field may be an ID or a side note.
+ */
+export function runAnswerText(
+  history: ReadonlyArray<HistoryMessage> | undefined,
+  endNodeOutputs: Record<string, unknown> | null,
+): string {
+  const declared = declaredOutputsResponseText(endNodeOutputs);
+  if (declared && endNodeOutputs && Object.keys(endNodeOutputs).length === 1) return declared;
+  return lastAgentResponseText(history) || declared;
 }
 
 /**
@@ -4029,66 +4048,9 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
     return;
   }
 
-  // cinatra#3002 — THE RECEIPT.
-  //
-  // Everything above records the response somewhere a reader cannot look: the
-  // AG-UI text frames are ephemeral (nothing persists them for this path), and
-  // the `wayflow_response` step result is JSON no screen renders. The run page
-  // renders the run's TRANSCRIPT, and this path never wrote one — so a reader
-  // who arrived after the stream met a completion card naming a transcript that
-  // was never written. Persist the produced text as the run's own final
-  // transcript message, which is exactly the row the app-side writer would have
-  // written and exactly the row the page reads.
-  //
-  // PLACED HERE, past the materialization-honesty gate and immediately before
-  // the terminal-success transition, for two reasons that pull in opposite
-  // directions and meet exactly at this line:
-  //   * AFTER the #2486 gate, because that gate can route this same handling to
-  //     `failed`. A receipt written before it would leave a success-shaped
-  //     transcript row on a run that lands failed — the very class of lie this
-  //     issue closes, pointed the other way.
-  //   * BEFORE the transition, so the instant a reader can see `completed`, the
-  //     text the completion card names already exists.
-  // The re-entry guard above has already returned for a redelivered terminal
-  // state, so no second copy of the run's answer is written.
-  //
-  // FAIL-SOFT: a receipt that cannot be written must never fail a run that
-  // genuinely succeeded. Without it the card reads the absence honestly (see
-  // `resolveRunTerminalOutcome` — step results no longer stand in for a
-  // transcript) instead of pointing at nothing.
-  //
-  // AND IT IS WRITTEN FROM THE RUN'S HISTORY, not from the last message alone
-  // (fix leg 1). `finalText` is the last agent message's text and stays that,
-  // because the terminal output, the derivation capture and the text frames all
-  // mean "the run's last word". A run whose declared outputs travel as
-  // DataParts ends on a message with no text, and reading only that message
-  // left the very run the first proof round graded with zero transcript rows —
-  // the defect above, alive on the path that run took.
-  //
-  // AND THE RUN'S DECLARED OUTPUT IS READ WHEN THERE ARE NO WORDS AT ALL (fix
-  // leg 2). The second proof round measured a completed, text-answering runtime
-  // run with zero transcript rows: its answer travelled only as the EndNode
-  // output the sentinel carries, so neither `finalText` nor the backward scan
-  // could see it. `declaredOutputsResponseText` reads that declaration, and
-  // reads it only when the declaration is UNAMBIGUOUS: exactly one declared
-  // output carries anything, and it is a string. A flow that declares several
-  // things it produced has not produced one body of prose, and lifting a string
-  // out of that set would name the wrong thing as the run's answer and then let
-  // the card claim the transcript holds it (convergence finding).
-  //
-  // ORDER, and why it is this one. `finalText` still wins: the run's last word
-  // is what every other consumer on this path already means by the run's
-  // output, and a run that ends by speaking has said its answer. The DECLARED
-  // output comes next, ahead of the backward scan, because a declaration beats
-  // a heuristic: when a flow states what it produced, that statement is the
-  // run's answer, and the scan exists only to recover words from a run that
-  // declared nothing. A run with no words in any of the three — and a run whose
-  // declaration is ambiguous or structured — still writes no receipt, exactly as
-  // before, and keeps the honest step-results reading.
-  const finalResponseText =
-    finalText.length > 0
-      ? finalText
-      : declaredOutputsResponseText(endNodeOutputs) || lastAgentResponseText(history);
+  // Write after the materialization gate and before the terminal status.
+  // A failed receipt write must never fail the run.
+  const finalResponseText = runAnswerText(history, endNodeOutputs);
   if (finalResponseText.length > 0) {
     try {
       await recordRunFinalResponseMessage({ runId, text: finalResponseText, ...sendFenceArg });

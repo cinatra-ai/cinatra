@@ -41,8 +41,8 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 //      carrying values (the media `{ transcript, kind }` shape, the research
 //      agent's rows-beside-notes shape) means the run did not produce one body
 //      of prose, and a lone non-string output is data rather than words;
-//  10. the declaration beats the backward scan, and the run's own last word
-//      beats the declaration.
+//  10. a sole declared text wins, then the last non-blank agent text in
+//      the final turn, then the only populated text among several outputs.
 //
 // Harness mirrors wayflow-materialization-outcome-honesty.test.ts.
 //
@@ -545,25 +545,94 @@ describe("cinatra#3002 — the runtime run's transcript receipt", () => {
     });
   });
 
-  it("still lets the run's own LAST WORD win over its declaration", async () => {
-    // A run that ends by speaking has said its answer, and every other consumer
-    // on this path already means that by the run's output.
+  const question = { role: "agent", parts: [{ kind: "text", text: "Which file?" }] };
+  const reply = { role: "user", parts: [{ kind: "text", text: "README.md" }] };
+  const closingText = "  Review complete.  ";
+  const closing = { role: "agent", parts: [{ kind: "text", text: closingText }] };
+  const blank = { role: "agent", parts: [{ kind: "text", text: " \n " }] };
+  const declared = endNodeOutputsMessage({ findings: `  ${REVIEW_FINDINGS}  ` });
+
+  async function complete(history: Parameters<typeof completedTaskWithHistory>[0]) {
     await handleWayflowTaskState({
       authority: TEST_AUTHORITY,
       runId: "run-3002",
       run: makeRun(),
       fromStatus: "running",
-      task: completedTaskWithHistory([
-        { role: "user", parts: [{ kind: "text", text: "Review this agent." }] },
-        endNodeOutputsMessage({ findings: REVIEW_FINDINGS }),
-        { role: "agent", parts: [{ kind: "text", text: RUNTIME_ANSWER }] },
-      ]),
+      task: completedTaskWithHistory(history),
     });
+  }
 
-    expect(recordRunFinalResponseMessageSpy).toHaveBeenCalledWith({
-      runId: "run-3002",
-      text: RUNTIME_ANSWER,
-    });
+  // red-first-expect: The receipt must use the sole declared text or the final turn only
+  it.each([
+    {
+      name: "uses the sole declared text after a user reply",
+      history: [question, reply, declared],
+      expected: REVIEW_FINDINGS,
+    },
+    {
+      name: "prefers the sole declared text over closing words after the end node",
+      history: [reply, declared, closing],
+      expected: REVIEW_FINDINGS,
+    },
+    {
+      name: "prefers the sole declared text over closing words before the end node",
+      history: [reply, closing, declared],
+      expected: REVIEW_FINDINGS,
+    },
+    {
+      name: "ignores an earlier question when several outputs carry values",
+      history: [question, reply, endNodeOutputsMessage({ findings: REVIEW_FINDINGS, id: "42" })],
+      expected: null,
+    },
+    {
+      name: "ignores an earlier question when the run ends on a user reply",
+      history: [question, reply],
+      expected: null,
+    },
+    {
+      name: "skips blank closing words within the final turn",
+      history: [reply, closing, blank],
+      expected: closingText,
+    },
+  ])("$name", async ({ history, expected }) => {
+    await complete(history);
+    expect(
+      recordRunFinalResponseMessageSpy.mock.calls,
+      "The receipt must use the sole declared text or the final turn only",
+    ).toEqual(expected === null ? [] : [[{ runId: "run-3002", text: expected }]]);
+  });
+
+  it.each([
+    {
+      name: "prefers closing words when only an ID is populated",
+      history: [closing, endNodeOutputsMessage({ id: "42", findings: "" })],
+      expected: closingText,
+    },
+    {
+      name: "uses the only populated text when the agent says nothing",
+      history: [reply, endNodeOutputsMessage({ findings: REVIEW_FINDINGS, id: null })],
+      expected: REVIEW_FINDINGS,
+    },
+    {
+      name: "keeps closing words when the sole output is blank",
+      history: [closing, endNodeOutputsMessage({ findings: "  " })],
+      expected: closingText,
+    },
+    {
+      name: "keeps closing words when the sole output is structured",
+      history: [closing, endNodeOutputsMessage({ findings: ["one"] })],
+      expected: closingText,
+    },
+    {
+      name: "keeps closing words without a declaration",
+      history: [closing],
+      expected: closingText,
+    },
+  ])("$name", async ({ history, expected }) => {
+    await complete(history);
+    expect(recordRunFinalResponseMessageSpy.mock.calls).toEqual([
+      [{ runId: "run-3002", text: expected }],
+    ]);
   });
 
   it("writes no second receipt when the terminal handling is re-entered", async () => {
