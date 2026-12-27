@@ -453,12 +453,11 @@ describe("/api/llm-bridge ends a step failed on a failure it answered", () => {
     expect(other).toEqual(['import { NextResponse } from "next/server";']);
   });
 
-  it("answers the declared failure at each of the three model branches with NextResponse.json(body, { status: 422 })", () => {
+  it("hands the answer of each of the three model branches to the one function that reads a declared failure", () => {
     const src = readFileSync(join(__dirname, "..", "route.ts"), "utf8");
-    // The text path, the YouTube link and the fetched file each return the
-    // helper's plain body as the 422 answer.
-    const answers = src.match(/return NextResponse\.json\(\w+Failure, \{ status: 422 \}\);/g);
-    expect(answers).toHaveLength(3);
+    // The text path, the link a provider reads itself and the fetched file.
+    expect(src.match(/return await answerResponse\(/g)).toHaveLength(3);
+    expect(src.match(/return NextResponse\.json\(\w+Failure, \{ status: 422 \}\);/g)).toHaveLength(1);
   });
 
   it("logs the caller's agent id cut at 120 characters as one JSON-escaped token", async () => {
