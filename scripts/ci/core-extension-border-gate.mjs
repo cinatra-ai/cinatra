@@ -340,7 +340,7 @@ import { CLAIMED_OBJECT_TYPE_ID_RE } from "../extensions/artifact-objecttypes-cl
 import { jsonLeafOccurrences, jsonPointer, KIND_SUFFIX_RE, leafParts, packLeafNames, PATH_PART_SEPARATORS } from "./lib/pack-leaf-reading.mjs";
 import { collectPassthroughSteps } from "./lib/passthrough-steps.mjs";
 import { brandIconSource, installedFontAwesomeBrands } from "./lib/brand-icon-packages.mjs";
-import { Document, LineCounter, isAlias, isMap, isScalar, isSeq, parseAllDocuments } from "yaml";
+import { Document, LineCounter, isAlias, isMap, isScalar, isSeq, parse as parseYaml, parseAllDocuments } from "yaml";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_REPO_ROOT = join(__dirname, "..", "..");
@@ -6054,6 +6054,32 @@ function vendorStackPositions(file, text, combined) {
   return out;
 }
 
+// The names of the packages that the allowed dependencies of core's own manifests bring, at any depth.
+function packagesOfAllowedDependencies(repoRoot, allowed) {
+  const { importers, snapshots } = parseYaml(readFileSync(join(repoRoot, YAML_EXCLUDED_ROOT_FILE), "utf8")) ?? {};
+  if (!importers || !snapshots) throw new Error(`[core-extension-border] cannot read the packages of ${YAML_EXCLUDED_ROOT_FILE}`);
+  const open = [];
+  for (const [folder, importer] of Object.entries(importers)) {
+    if (folder !== "." && !folder.startsWith("packages/")) continue;
+    for (const [name, { version }] of Object.entries(importer?.dependencies ?? {})) {
+      if (Object.hasOwn(allowed, name)) open.push([name, version]);
+    }
+  }
+  const names = new Set();
+  const seen = new Set();
+  while (open.length) {
+    const [name, version] = open.pop();
+    // An alias holds the whole key of the package it stands for.
+    const key = Object.hasOwn(snapshots, version) ? version : `${name}@${version}`;
+    if (!Object.hasOwn(snapshots, key)) continue;
+    names.add(name);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    open.push(...Object.entries({ ...snapshots[key]?.dependencies, ...snapshots[key]?.optionalDependencies }));
+  }
+  return names;
+}
+
 function vendorBundleExternals(repoRoot, pinnedPacks, file, text) {
   const rule = "vendor-client-in-bundle-externals";
   const message = "core's hand-kept build list names the client package of an outside system. The connector that uses it declares it.";
@@ -6082,9 +6108,13 @@ function vendorBundleExternals(repoRoot, pinnedPacks, file, text) {
     }
   }
 
+  const isClient = (name) => clients.has(name) || scopes.some((scope) => name.startsWith(scope));
+  const unlisted = [...names].filter((name) => !isClient(name) && !Object.hasOwn(allowed, name));
+  const brought = unlisted.length ? packagesOfAllowedDependencies(repoRoot, allowed) : new Set();
+  const unlistedMessage = "core's hand-kept build list names a package that is not on the allow list of core's dependencies, and no package of that list brings it. The connector that uses it declares it; an entry that nothing installs is removed.";
   return [...names]
-    .filter((name) => clients.has(name) || scopes.some((scope) => name.startsWith(scope)))
-    .map((name) => finding(rule, file, 1, `external package ${name}`, message));
+    .filter((name) => isClient(name) || (unlisted.includes(name) && !brought.has(name)))
+    .map((name) => finding(rule, file, 1, `external package ${name}`, isClient(name) ? message : unlistedMessage));
 }
 
 export const KNOWN_RULES = new Set([

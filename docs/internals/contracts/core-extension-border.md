@@ -1978,7 +1978,7 @@ only the hand-kept list, `nextServerExternalPackages` in
 a missing or non-array list gives this rule nothing to read. The generator
 in `scripts/config/generate-build-config.mjs` validates the manifest.
 
-The rule reports a package when either condition holds.
+The rule reports a package when one of these conditions holds.
 
 - A pinned extension with `cinatra.kind` equal to `connector` lists it in
   `dependencies` and the `dependencies` map in
@@ -1987,13 +1987,19 @@ The rule reports a package when either condition holds.
 - It appears in `dependencies[].name` in
   `scripts/audit/core-outside-system-gate.recorded.json` or belongs to the npm
   scope of an unscoped name recorded there. For example, `quill` covers `@quill/core`.
+- It is not in the `dependencies` map of the allow list, and no package of that map
+  brings it. `pnpm-lock.yaml` gives what they bring: the rule starts at the
+  `dependencies` of the root and of `packages/*` that the map holds, and follows
+  `dependencies` and `optionalDependencies` of `snapshots` at any depth. It reads the
+  lockfile only when a name is not in the map, and stops when the lockfile has no
+  `importers` or no `snapshots`.
 
 This rule starts with no recorded places. The gate fails closed on unreadable
 pinned manifests or either unreadable list.
 Each reported package has one key,
 `config/build-config.manifest.json::external package <name>`, at line 1.
-**Stated limit.** Helper packages identified by neither source
-produce no finding.
+**Stated limit.** A package that an allowed dependency brings and no connector
+names produces no finding.
 
 ### Retired word rules (cinatra#5060)
 

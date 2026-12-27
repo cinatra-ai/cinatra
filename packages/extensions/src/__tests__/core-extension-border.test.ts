@@ -9606,6 +9606,22 @@ describe("client packages kept out of the app bundle", () => {
       ...files,
       "scripts/audit/core-outside-system-gate.allow.json": JSON.stringify({ dependencies: { plume: "library" } }),
       "scripts/audit/core-outside-system-gate.recorded.json": JSON.stringify({ dependencies: [{ name: "quill" }] }),
+      "pnpm-lock.yaml": files["pnpm-lock.yaml"] ?? JSON.stringify({
+        importers: {
+          ".": { dependencies: { rag: { version: "1.0.0" } }, devDependencies: { plume: { version: "2.0.0" } } },
+          "packages/made-up": { dependencies: { plume: { version: "1.0.0(rag@1.0.0)" } } },
+          "extensions/example-org/nib-connector": { dependencies: { plume: { version: "3.0.0" } } },
+        },
+        snapshots: {
+          "plume@1.0.0(rag@1.0.0)": { dependencies: { feather: "1.0.0", vane: "barb@4.0.0" } },
+          "plume@2.0.0": { dependencies: { mould: "1.0.0" } },
+          "plume@3.0.0": { dependencies: { shaft: "1.0.0" } },
+          "feather@1.0.0": { dependencies: { ink: "1.0.0" }, optionalDependencies: { down: "1.0.0" } },
+          "barb@4.0.0": { dependencies: { hook: "1.0.0" } },
+          "rag@1.0.0": { dependencies: { lint: "1.0.0" } },
+          ...Object.fromEntries(["down", "hook", "ink", "lint", "mould", "shaft"].map((name) => [`${name}@1.0.0`, {}])),
+        },
+      }),
       "extensions/example-org/nib-connector/package.json": JSON.stringify({
         cinatra: { kind: "connector" }, dependencies: { ink: "1", plume: "1" },
         devDependencies: { pen: "1" }, peerDependencies: { brush: "1" },
@@ -9617,17 +9633,50 @@ describe("client packages kept out of the app bundle", () => {
 
   it("reports connector clients, recorded SDKs and their scopes once per package", () => {
     const result = inspect({
-      [file]: manifest("ink", "plume", "pen", "brush", "paper", "blotter", "quill", "ink", "@quill/core", "@ink/core", "@quills/core"),
+      [file]: manifest("ink", "plume", "quill", "ink", "@quill/core"),
     });
     expect(result.violations.filter((f) => f.rule === rule).map((f) => [f.detail, f.line])).toEqual([
       ["external package ink", 1], ["external package quill", 1], ["external package @quill/core", 1],
     ]);
   });
 
+  const unlisted = (...names: string[]) => inspect({ [file]: manifest(...names) }).violations
+    .filter((f) => f.rule === rule && f.message.includes("not on the allow list")).map((f) => f.detail);
+
+  it.each([
+    ["that nothing installs", "blotter"],
+    ["of the scope of a connector's client", "@ink/core"],
+    ["whose scope only begins like a recorded name", "@quills/core"],
+    ["that a connector names for development", "pen"],
+    ["that a connector names as a peer", "brush"],
+    ["of an artifact", "paper"],
+    ["of core that is not on the allow list", "rag"],
+    ["brought by a dependency that is not on the allow list", "lint"],
+    ["brought by a development dependency", "mould"],
+    ["brought only in the version a connector installs", "shaft"],
+  ])("reports a package %s", (_, name) => {
+    expect(unlisted("plume", name)).toEqual([`external package ${name}`]);
+  });
+
+  // red-first-pin: accepts a package on the allow list
+  it("accepts a package on the allow list", () => {
+    expect(unlisted("plume")).toEqual([]);
+  });
+
+  // red-first-pin: accepts a package that an allowed dependency of core brings, at any depth
+  it("accepts a package that an allowed dependency of core brings, at any depth", () => {
+    expect(unlisted("feather", "down", "vane", "hook")).toEqual([]);
+  });
+
+  it.each(["{}", '{"importers":{}}', "a: [", ""])("stops when the lockfile gives no packages (%s)", (lock) => {
+    expect(() => inspect({ [file]: manifest("blotter"), "pnpm-lock.yaml": lock })).toThrow();
+    expect(inspect({ [file]: manifest("plume"), "pnpm-lock.yaml": lock }).violations).toEqual([]);
+  });
+
   it("checks only the package when entries have additional fields", () => {
     const result = inspect({ [file]: JSON.stringify({
       nextServerExternalPackages: [
-        { package: "example-lib", reason: "native binary" },
+        { package: "plume", reason: "native binary" },
         { package: "ink", reason: "native binary" },
       ],
     }) });
@@ -9643,7 +9692,7 @@ describe("client packages kept out of the app bundle", () => {
 
   it("ignores a client package listed only in next.config.ts", () => {
     expect(inspect({
-      [file]: manifest("blotter"),
+      [file]: manifest("plume"),
       "next.config.ts": 'export default { serverExternalPackages: ["ink"] };',
     }).violations).toEqual([]);
   });
