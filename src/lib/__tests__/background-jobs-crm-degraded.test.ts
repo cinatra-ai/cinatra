@@ -167,6 +167,7 @@ describe("crm-pointer-repair", () => {
     return writePointer;
   }
 
+  // red-first-expect: Unsupported background job
   it("passes the payload to the registered writer", async () => {
     const writePointer = registerWriter();
     await dispatchBackgroundJob(makeJob("crm-pointer-repair", payload));
