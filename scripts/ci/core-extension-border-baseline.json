@@ -147,11 +147,6 @@
     },
     {
       "rule": "connector-short-name-in-core-address",
-      "key": "src/app/configuration/skills/page.tsx::address /configuration/llm/github names github",
-      "reason": "cinatra#4519 removes the hardcoded connector address from the skills settings link."
-    },
-    {
-      "rule": "connector-short-name-in-core-address",
       "key": "src/lib/auth-route-guard.ts::address /api/openai names openai",
       "reason": "cinatra#5114 removes the route of one provider that the route guard names."
     },
