@@ -2,12 +2,18 @@
 // callers: the settings form and the admin route. Only the store, the session,
 // the audit row and the credential lookup are replaced.
 // These ways worked before too, through both callers:
-// red-first-pin: commitment none, stored default same, connector active
-// red-first-pin: commitment none, stored default other, connector active
-// red-first-pin: commitment same, stored default same, connector active
-// red-first-pin: commitment same, stored default same, connector stops in the credential lookup
-// red-first-pin: commitment other, stored default same, connector active
-// red-first-pin: commitment other, stored default other, connector active
+// red-first-pin: commitment none, stored default same, connector active, through the form
+// red-first-pin: commitment none, stored default same, connector active, through the route
+// red-first-pin: commitment none, stored default other, connector active, through the form
+// red-first-pin: commitment none, stored default other, connector active, through the route
+// red-first-pin: commitment same, stored default same, connector active, through the form
+// red-first-pin: commitment same, stored default same, connector active, through the route
+// red-first-pin: commitment same, stored default same, connector stops in the credential lookup, through the form
+// red-first-pin: commitment same, stored default same, connector stops in the credential lookup, through the route
+// red-first-pin: commitment other, stored default same, connector active, through the form
+// red-first-pin: commitment other, stored default same, connector active, through the route
+// red-first-pin: commitment other, stored default other, connector active, through the form
+// red-first-pin: commitment other, stored default other, connector active, through the route
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { activateDefaults } from "../../../packages/agents/src/__tests__/helpers/active-llm-defaults";
 import { deleteConnectorConfig, readDefaultLlmProviderFromDatabase, writeConnectorConfigToDatabase } from "../database";
@@ -140,9 +146,9 @@ afterEach(() => {
 });
 
 const refused = notActive;
-describe.each(["form", "route"] as const)("the default provider changed through the %s", (caller) => {
-  it.each([
-    // commitment, stored default, connector, what the caller reports, audit rows
+describe("the change of the default provider", () => {
+  // commitment, stored default, connector, what the caller reports, audit rows
+  const ways: [string, string, string, string, number][] = [
     ["none", "same", "active", "changed", 1],
     ["none", "same", "inactive", refused, 0],
     ["none", "same", "stops in the credential lookup", refused, 1],
@@ -167,7 +173,13 @@ describe.each(["form", "route"] as const)("the default provider changed through 
     ["other", "other", "inactive", refused, 0],
     ["other", "other", "stops in the credential lookup", refused, 1],
     ["other", "other", "stops in the audit", refused, 1],
-  ])("commitment %s, stored default %s, connector %s", async (commitment, stored, connector, reported, audits) => {
+  ];
+  const cases = (["form", "route"] as const).flatMap((caller) =>
+    ways.map(([commitment, stored, connector, ...expected]) => [commitment, stored, connector, caller, ...expected] as const),
+  );
+  it.each(cases)("commitment %s, stored default %s, connector %s, through the %s", async (
+    commitment, stored, connector, caller, reported, audits,
+  ) => {
     prepare(commitment, stored, connector);
     const before = { commitment: readSetupProviderCommitState(), stored: readDefaultLlmProviderFromDatabase() };
 
