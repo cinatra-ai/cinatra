@@ -108,6 +108,7 @@ import {
   checkManifest,
   checkConnectorManifestBorder,
 } from "./lib/conformance-rules.mjs";
+import { fileNameCaseFindings } from "../../packages/extensions/check/src/file-name-case.mjs";
 import { stripComments } from "../audit/lib/strip-comments.mjs";
 // cinatra#5421: the manifest rules (`checkManifest`) live in the shared rules, so
 // the install road runs the same code; this script keeps exporting the one it
@@ -1154,6 +1155,12 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
   }
 
   const findings = [
+    // cinatra#7010: a name that differs from an expected one only in capitals, among the
+    // regular files of the tree and among the published ones.
+    ...fileNameCaseFindings(pkg, regularFiles, {
+      published: resolvePacklist(packageDir).files ?? regularFiles.filter((rel) => isInScope(rel, pkg.files)),
+      readme: true,
+    }),
     ...checkImports(packageDir, pkg, rules, inScopeSource),
     ...checkManifest(packageDir, pkg, rules),
     ...checkCtxPorts(packageDir, rules, pkg),

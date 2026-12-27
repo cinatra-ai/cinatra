@@ -178,6 +178,33 @@ describe("install road: no process (cinatra#7010)", () => {
   });
 });
 
+describe("a name that differs from an expected one only in capitals (cinatra#7010)", () => {
+  const assistant = JSON.stringify({
+    formatVersion: 1,
+    assistant: { abiVersion: 1, displayName: "Made up", preferredTag: "made-up", persona: "Helps.", skillBundle: ["made-up"], launch: { kind: "local" }, delivery: { kind: "host-runtime" } },
+  });
+
+  it.each([
+    ["cinatra/OAS.json", "cinatra/oas.json"],
+    ["cinatra/Agent.json", "cinatra/agent.json"],
+  ])("refuses an agent with a valid assistant beside %s", async (spelled, exact) => {
+    const files = { "package.json": JSON.stringify(agent()), "cinatra/config.json": assistant };
+    const install = (storeFiles: Record<string, string>, wholeTree: boolean) =>
+      enforceKindRoleRulesInertly({}, { storeDir: storeDir(storeFiles), packageName: "@example-org/made-up-agent", isLiveDigest: () => false, wholeTree });
+    for (const wholeTree of [false, true]) {
+      await expect(install({ ...files, [spelled]: "{}" }, wholeTree)).rejects.toThrow(`[manifest.file-name-case] ${spelled}: "${spelled}" differs only in capitals from "${exact}"`);
+      await expect(install(files, wholeTree)).resolves.toBeUndefined();
+    }
+  });
+
+  it("names the spelling of a server entry beside the unresolved one, and judges no README", async () => {
+    const pkg = { ...connector, cinatra: { ...connector.cinatra, serverEntry: "./src/register.ts" } };
+    const files = { "package.json": JSON.stringify(pkg), "cinatra/config.json": JSON.stringify({ formatVersion: 1, access: { scope: { default: "admin" } } }), "Readme.md": "" };
+    expect(await rulesAtInstall(storeDir({ ...files, "src/Register.ts": "" }))).toEqual(["manifest.file-name-case", "manifest.server-entry-unresolved"]);
+    expect(await rulesAtInstall(storeDir({ ...files, "src/register.ts": "" }))).toEqual([]);
+  });
+});
+
 describe("the listing of the store folder", () => {
   const files = { "package.json": JSON.stringify(agent()), "cinatra/oas.json": "{}", "cinatra/config.json": "{}" };
 
