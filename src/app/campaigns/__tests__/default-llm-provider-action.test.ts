@@ -32,16 +32,17 @@ vi.mock("@/lib/openai-connection-store", () => ({}));
 it("checks active defaults on each campaign submission", async () => {
   const form = new FormData();
   form.set("provider", "gemini");
-  await expect(setDefaultLlmProviderAction(form)).rejects.toThrow("redirect /configuration/llm?error=provider-not-active");
+  const submit = () => setDefaultLlmProviderAction(form).then(() => "", (error: Error) => error.message);
+  expect(await submit()).toBe("redirect /configuration/llm?error=provider-not-active");
   expect(transition).not.toHaveBeenCalled();
 
   const deactivate = activateDefaults(["gemini"]);
   try {
-    await expect(setDefaultLlmProviderAction(form)).rejects.toThrow(/^redirect \/configuration\/llm$/);
+    expect(await submit()).toBe("redirect /configuration/llm");
     expect(transition).toHaveBeenCalledWith(expect.objectContaining({ provider: "gemini" }));
   } finally {
     deactivate();
   }
-  await expect(setDefaultLlmProviderAction(form)).rejects.toThrow("redirect /configuration/llm?error=provider-not-active");
+  expect(await submit()).toBe("redirect /configuration/llm?error=provider-not-active");
   expect(transition).toHaveBeenCalledTimes(1);
 });
