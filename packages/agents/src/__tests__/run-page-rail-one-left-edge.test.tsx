@@ -126,7 +126,7 @@ afterEach(() => {
 type RailEntry = import("../run-step-rail").RunStepRailEntry;
 type PanelProps = import("../orchestrator-stepper-panel").OrchestratorStepperPanelProps;
 
-const REVIEW_HREF_BASE = "/agents/cinatra-ai%2Femail-outreach-agent/run-3514/review";
+const REVIEW_HREF_BASE = "/agents/example%2Foutreach-agent/run-3514/review";
 
 const tokens = (className: string): string[] => className.split(/\s+/).filter(Boolean);
 const bare = (token: string): string => token.replace(/^!/, "");
@@ -267,10 +267,10 @@ describe.each(PALETTES)(
           initialStatus="pending_approval"
           initialError={null}
           agUiEnabled={false}
-          agentPackageName="@cinatra-ai/email-outreach-agent"
+          agentPackageName="@example/outreach-agent"
           inputParams={{}}
           stepperSteps={SPINE_STEPS}
-          agentId="cinatra-ai/email-outreach-agent"
+          agentId="example/outreach-agent"
           lgThreadId={null}
           templateId="tmpl-3514"
           templateName="Email Outreach Agent"

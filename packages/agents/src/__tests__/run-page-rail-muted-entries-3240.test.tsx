@@ -62,7 +62,7 @@ vi.mock("@/lib/generated/extensions.server", () => ({
 }));
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn(), replace: vi.fn(), refresh: vi.fn() }),
-  usePathname: () => "/agents/cinatra-ai/email-outreach-agent/run-3240",
+  usePathname: () => "/agents/example/outreach-agent/run-3240",
 }));
 vi.mock("@cinatra-ai/sdk-ui", () => ({
   LoadingSpinner: () => null,
@@ -515,15 +515,15 @@ async function liveRailRows(): Promise<Map<string, RailRow>> {
       initialStatus="pending_approval"
       initialError={null}
       agUiEnabled
-      agentPackageName="@cinatra-ai/email-outreach-agent"
+      agentPackageName="@example/outreach-agent"
       inputParams={{}}
       stepperSteps={SPINE}
-      agentId="cinatra-ai/email-outreach-agent"
+      agentId="example/outreach-agent"
       lgThreadId={null}
       templateId="tmpl-3240"
       templateName="Email Outreach Agent"
       railExtras={[]}
-      reviewHrefBase="/agents/cinatra-ai%2Femail-outreach-agent/run-3240/review"
+      reviewHrefBase="/agents/example%2Foutreach-agent/run-3240/review"
     />,
   );
   await waitFor(() => expect(railRowsIn(document).size).toBe(3));

@@ -9102,7 +9102,9 @@ describe("core/extension border — vendor-connection-key-name-in-core", () => {
   });
 
   it("records each word place once across all three groups in the real ledger", () => {
-    const stackRules = new Set(["vendor-name-in-stack-file", "vendor-name-in-docker-and-config-file"]);
+    const stackRules = new Set([
+      "vendor-name-in-stack-file", "vendor-name-in-docker-and-config-file", "vendor-name-in-docker-lock-file",
+    ]);
     const readings = new Set([
       "vendor-short-name-in-core-name", "vendor-short-name-in-core-table", "vendor-short-name-in-core-job", EXPORT,
       "core-page-imports-vendor-named-module", "core-page-imports-vendor-named-package-export",
@@ -9669,10 +9671,12 @@ describe("client packages kept out of the app bundle", () => {
 describe("vendor names in stack files", () => {
   const rule = "vendor-name-in-stack-file";
   const dockerAndConfig = "vendor-name-in-docker-and-config-file";
+  const dockerLock = "vendor-name-in-docker-lock-file";
+  const pins = "docker/build/pins.lock";
   const compose = "docker-compose.dev.yaml";
   const matrix = "config/upgrade/upgrade-matrix.json";
   const scan = (file: string, text: string) => {
-    const expected = !file.includes("/") ? rule : dockerAndConfig;
+    const expected = !file.includes("/") ? rule : file === pins ? dockerLock : dockerAndConfig;
     return inspectVendorPositions({ [file]: text }).violations.filter((f) => f.rule === expected).map((f) => [f.detail, f.line]);
   };
 
@@ -9705,6 +9709,8 @@ describe("vendor names in stack files", () => {
     ["config/nested/tests/fixtures.json", '{"image":"quill"}', '{"notes":"Use quill here."}'],
     ["config/services.json", '{"use quill":true}', '{"use quills":true}'],
     ["docker/build/Dockerfile.dev", "RUN quill", "RUN quills"],
+    ["docker/build/api.Dockerfile", "RUN quill", "RUN quills"],
+    ["docker/build/Dockerfile.dev.Dockerfile", "RUN quill", "RUN quills"],
     ["docker/build/Dockerfile.template", "RUN quill", "RUN quills"],
     ["docker/build/Dockerfile", "FROM quill", "  # FROM quill"],
     ["docker/build/service.yml", "command: run quill", "command: run quills"],
@@ -9728,8 +9734,8 @@ describe("vendor names in stack files", () => {
   });
 
   it.each([
-    "Dockerfile.dev.Dockerfile",
-    "api.Dockerfile",
+    ".Dockerfile",
+    "api.Dockerfile.bak",
     "Dockerfile.",
     "Dockerfile.dockerignore",
     "Dockerfile.dev.bak",
@@ -9749,17 +9755,21 @@ describe("vendor names in stack files", () => {
     ["a string value without whitespace", '{"note":"quill"}', '{"note":"use quill"}', "entry note"],
     ["a value in a deeper list", '{"steps":{"all":["quill"]}}', '{"steps":{"all":["quills"]}}', "entry steps.all"],
   ])("reads %s of a JSON file under docker/", (_, refused, accepted, place) => {
-    const file = "docker/build/settings.json";
-    expect(scan(file, refused)).toEqual([[`${place} carries quill`, 1]]);
-    expect(scan(file, accepted)).toEqual([]);
+    for (const file of ["docker/build/settings.json", pins]) {
+      expect(scan(file, refused)).toEqual([[`${place} carries quill`, 1]]);
+      expect(scan(file, accepted)).toEqual([]);
+    }
   });
 
-  it("reports a JSON file under docker/ that does not parse", () => {
-    expect(scan("docker/build/settings.json", "{")).toHaveLength(1);
+  it.each(["docker/build/settings.json", pins])("reports %s that does not parse", (file) => {
+    expect(scan(file, "{")).toEqual([[expect.stringContaining("does not parse as JSON"), 1]]);
   });
 
-  it.each(["tests/nested/settings.json", "pins.lock", "seed.php", "loader.py.txt"])("reads nothing from docker/build/%s", (name) => {
-    expect(scan(`docker/build/${name}`, '{"note":"quill"}')).toEqual([]);
+  it.each([
+    "tests/nested/settings.json", "tests/nested/pins.lock", "other.lock", "seed.php", "loader.py.txt",
+  ])("reads nothing from docker/build/%s", (name) => {
+    const file = `docker/build/${name}`;
+    expect(inspectVendorPositions({ [file]: '{"note":"quill"}' }).violations.filter((f) => f.file === file)).toEqual([]);
   });
 
   it("gives the same name in a second Dockerfile its own recorded key", () => {
@@ -9876,7 +9886,7 @@ describe("vendor names in stack files", () => {
   it("matches the recorded places to the repository findings", () => {
     const { findings } = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
     const doc: { rules: string[]; entries: { rule: string; key: string }[] } = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
-    for (const id of [rule, dockerAndConfig]) {
+    for (const id of [rule, dockerAndConfig, dockerLock]) {
       expect(doc.rules).toContain(id);
       expect(doc.entries.filter((e) => e.rule === id).map((e) => e.key).sort())
         .toEqual(findings.filter((f) => f.rule === id).map((f) => `${f.file}::${f.detail}`).sort());
