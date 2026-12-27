@@ -372,6 +372,17 @@ describe.skipIf(!RUN)("the running answer of a conversation", () => {
     expect(rows).toEqual([{ role: "user", status: "completed" }, { role: "assistant", status: "running" }]);
   });
 
+  it("leaves no running answer behind when the turn of the person cannot be written", async () => {
+    const threadId = await conversation();
+    await db.query(`ALTER TABLE ${TURNS} ADD CONSTRAINT no_question CHECK (thread_id <> '${threadId}' OR role <> 'user')`);
+    try {
+      await expect(claim(threadId, { withQuestion: true })).rejects.toThrow(/no_question/);
+    } finally {
+      await db.query(`ALTER TABLE ${TURNS} DROP CONSTRAINT no_question`);
+    }
+    expect((await db.query(`SELECT 1 FROM ${TURNS} WHERE thread_id = $1`, [threadId])).rowCount).toBe(0);
+  });
+
   it("is not blocked by old running rows, and does not touch them", async () => {
     const threadId = await conversation();
     await db.query(`INSERT INTO ${TURNS} (id, thread_id, run_id) VALUES ($1, $3, $1), ($2, $3, $2)`,

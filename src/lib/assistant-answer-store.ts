@@ -112,6 +112,14 @@ export function buildAnswerClaim(request: AnswerRequest): {
 } {
   const turnId = randomUUID();
   const runId = randomUUID();
+  const claim = `INSERT INTO ${TURNS}
+                   (id, thread_id, run_id, assistant_user_id, role, status,
+                    message_id, prompt_message_id, answer_slot, lease_expires_at)
+                 VALUES ($1, $2, $3, $4, 'assistant', 'running', $5, $6,
+                   CASE WHEN (SELECT scalars->>'slackMode' FROM ${SCHEMA}."assistant_threads" WHERE id = $2) = 'true'
+                     THEN NULL ELSE $7 END,
+                   ${inMs("$8")})
+                 ON CONFLICT DO NOTHING RETURNING id, thread_id, created_at`;
   return {
     runId,
     turnId,
@@ -123,17 +131,17 @@ export function buildAnswerClaim(request: AnswerRequest): {
         values: [request.threadId],
       },
       {
-        text: `INSERT INTO ${TURNS}
-                 (id, thread_id, run_id, assistant_user_id, role, status,
-                  message_id, prompt_message_id, answer_slot, lease_expires_at)
-               VALUES ($1, $2, $3, $4, 'assistant', 'running', $5, $6,
-                 CASE WHEN (SELECT scalars->>'slackMode' FROM ${SCHEMA}."assistant_threads" WHERE id = $2) = 'true'
-                   THEN NULL ELSE $7 END,
-                 ${inMs("$8")})
-               ON CONFLICT DO NOTHING RETURNING id`,
+        // With the question it is one statement: a claim whose question cannot be
+        // written must not leave a running answer behind.
+        text: request.withQuestion
+          ? `WITH claimed AS (${claim})
+             INSERT INTO ${TURNS} (id, thread_id, role, status, created_at)
+             SELECT $9, thread_id, 'user', 'completed', created_at - interval '1 millisecond' FROM claimed`
+          : claim,
         values: [
           turnId, request.threadId, runId, request.assistantUserId,
           request.messageId, request.promptMessageId, request.slot, request.leaseMs ?? ANSWER_LEASE_MS,
+          ...(request.withQuestion ? [randomUUID()] : []),
         ],
       },
       {
@@ -148,14 +156,6 @@ export function buildAnswerClaim(request: AnswerRequest): {
                 ORDER BY same_message DESC LIMIT 1`,
         values: [request.threadId, request.messageId, request.slot],
       },
-      ...(request.withQuestion
-        ? [{
-            text: `INSERT INTO ${TURNS} (id, thread_id, role, status, created_at)
-                   SELECT $1, thread_id, 'user', 'completed', created_at - interval '1 millisecond'
-                     FROM ${TURNS} WHERE id = $2`,
-            values: [randomUUID(), turnId],
-          }]
-        : []),
     ],
     read: ([, inserted, found]) => {
       if (inserted?.rowCount === 1) return { kind: "started", runId, turnId };
