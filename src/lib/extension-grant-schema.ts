@@ -548,3 +548,11 @@ export function installedConnectorDeclarationSchemaQueries(schemaName: string): 
   const q = schemaName.replaceAll('"', '""'); // identifier-position quote
   return [{ text: `ALTER TABLE "${q}"."installed_extension" ADD COLUMN IF NOT EXISTS connector_connection_declaration jsonb` }];
 }
+
+/** The place an agent was installed for (cinatra#7661), on its
+ * installed_extension row; NULL when the install recorded none. Additive → this
+ * bootstrap ADD COLUMN + its twin in migration core__0163. */
+export function installedForSchemaQueries(schemaName: string): { text: string }[] {
+  const q = schemaName.replaceAll('"', '""');
+  return [{ text: `ALTER TABLE "${q}"."installed_extension" ADD COLUMN IF NOT EXISTS installed_for jsonb` }];
+}

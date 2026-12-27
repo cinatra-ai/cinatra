@@ -339,6 +339,7 @@ describe("decideAgentCreationRequest — delegates to the audited primitive", ()
         runExecuteVisibility: ["workspace"],
         allowRunSharing: false,
       },
+      installedFor: { level: "organization", id: ORG_SCOPE.id },
       installedByUserId: "u-admin",
     });
   });

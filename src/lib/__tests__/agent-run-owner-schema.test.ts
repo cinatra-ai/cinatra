@@ -26,7 +26,7 @@ it("matches bootstrap, Drizzle, migration and manifest for the run owner and lim
   const fragment = JSON.parse(readFileSync(`migrations/manifest.d/${stem}.json`, "utf8"));
   expect(fragment).toEqual({
     seq: "0163", file: `core/${stem}.mjs`, summary: expect.any(String),
-    destructive: false, tables: ["agent_runs"],
+    destructive: false, tables: ["agent_runs", "installed_extension"],
   });
   const migration = await import(`../../../migrations/core/${stem}.mjs`);
   const statements: string[] = [];
@@ -35,10 +35,12 @@ it("matches bootstrap, Drizzle, migration and manifest for the run owner and lim
   migration.up(pgm);
   expect(bootstrap[6].text).toContain("CREATE TRIGGER trg_agent_run_owner_fixed");
   const ddl = bootstrap.map(({ text }) => text.replaceAll(/"a""b"\."(\w+)"/g, "$1") + ";").join(" ");
-  expect(statements).toEqual([normalize(ddl)]);
+  const installedFor = 'ALTER TABLE "a""b"."installed_extension" ADD COLUMN IF NOT EXISTS installed_for jsonb';
+  expect(all.map(({ text }) => text)).toContain(installedFor);
+  expect(statements).toEqual([normalize(ddl), `${installedFor.replace('"a""b"."installed_extension"', "installed_extension")};`]);
   statements.length = 0;
   migration.down(pgm);
-  expect(statements).toEqual([[
+  expect(statements).toEqual(["ALTER TABLE installed_extension DROP COLUMN IF EXISTS installed_for;", [
     "DROP TRIGGER IF EXISTS trg_agent_run_owner_fixed ON agent_runs;",
     "DROP FUNCTION IF EXISTS fn_agent_run_owner_fixed();",
     ...names.reverse().map(name => `ALTER TABLE agent_runs DROP COLUMN IF EXISTS ${name};`),

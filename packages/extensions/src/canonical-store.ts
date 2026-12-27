@@ -69,6 +69,9 @@ export const installedExtensionTable = canonicalSchema.table("installed_extensio
   // declares none and for rows written before the column. Schema DDL lives in
   // src/lib/extension-grant-schema.ts + migrations/core/core__0145.
   connectorConnectionDeclaration: jsonb("connector_connection_declaration"),
+  // The place an agent was installed for (cinatra#7661); see InstalledExtension.
+  // Schema DDL lives in src/lib/extension-grant-schema.ts + migrations/core/core__0163.
+  installedFor: jsonb("installed_for"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
@@ -174,6 +177,7 @@ function rowToCanonical(
     widgetAuthTokenKeys: (row.widgetAuthTokenKeys as string[] | null) ?? null,
     connectorConnectionDeclaration:
       (row.connectorConnectionDeclaration as Record<string, unknown> | null) ?? null,
+    installedFor: (row.installedFor as InstalledExtension["installedFor"]) ?? null,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
@@ -655,6 +659,7 @@ export async function _internalUpdateInstalledExtensionMetadata(
     accessDeclaration?: InstalledExtension["accessDeclaration"];
     widgetAuthTokenKeys?: string[] | null;
     connectorConnectionDeclaration?: Record<string, unknown> | null;
+    installedFor?: InstalledExtension["installedFor"];
   },
 ): Promise<InstalledExtension> {
   const db = await getDb();
@@ -664,6 +669,7 @@ export async function _internalUpdateInstalledExtensionMetadata(
   if (patch.accessDeclaration !== undefined) setClause.accessDeclaration = patch.accessDeclaration;
   if (patch.widgetAuthTokenKeys !== undefined) setClause.widgetAuthTokenKeys = patch.widgetAuthTokenKeys;
   if (patch.connectorConnectionDeclaration !== undefined) setClause.connectorConnectionDeclaration = patch.connectorConnectionDeclaration;
+  if (patch.installedFor !== undefined) setClause.installedFor = patch.installedFor;
   // ONE transaction for the row patch + edge replacement + hydrated return
   // (cinatra#1040 S2): a failed edge write rolls the metadata patch back too.
   return db.transaction(async (tx) => {

@@ -770,6 +770,9 @@ export async function reinstallLatestExtensionPackage(
     // installed) keeps the dispatcher's actor-derived anchor, byte-identically
     // to the pre-#2698 path.
     const priorRowAnchor = await resolveRowAnchorForLifecycle(packageName, actor);
+    // cinatra#7661: an agent keeps the place it was installed for in the same way.
+    const access = typeId === "agent" ? await import("./install-access-contract") : null;
+    const place = (await access?.readAgentPlaceForReinstall(packageName, priorRowAnchor)) ?? null;
     // Step 1: uninstall (archive or hard-delete per predicate)
     await extensionRegistry.uninstall(
       typeId,
@@ -784,6 +787,13 @@ export async function reinstallLatestExtensionPackage(
         actor,
         ...(priorRowAnchor ? [{ rowOwnership: priorRowAnchor }] : []),
       );
+      if (access && place) {
+        const { readAgentTemplateByPackageName } = await import("@cinatra-ai/agents/store");
+        const template = await readAgentTemplateByPackageName(packageName);
+        if (!template || !(await access.recordAgentInstalledFor(template.id, place))) {
+          throw new Error("the place the agent was installed for could not be kept");
+        }
+      }
     } catch (installErr) {
       // Surface the underlying install error so the user can act on it
       // (Verdaccio unreachable, manifest validation, skill registration crash,

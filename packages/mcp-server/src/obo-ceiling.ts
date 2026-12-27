@@ -231,7 +231,8 @@ export function deriveScopeOwnership(input: {
  * Installed → start places that change the owner (otherwise keep installed).
  * Workspace → start place, except workspace itself leaves all fields null.
  * Organization → team, project or user. Team → project (team limit) or user.
- * Project → user. User always stays installed. Admins only replaces any limit.
+ * Project → user. User always stays installed. Only a workspace installation can
+ * be for administrators, so that limit never takes the place of a team's.
  */
 export function deriveRunOwner(input: {
   ownerLevel: string | null;
@@ -239,6 +240,7 @@ export function deriveRunOwner(input: {
   orgId: string;
   /** The stored `launch_scope_anchor` of the run. */
   startPlace: unknown;
+  /** The agent is installed for "Workspace: Admins only". */
   adminsOnly: boolean;
 }): {
   ownerLevel: "organization" | "team" | "project" | "user" | null;
@@ -286,8 +288,8 @@ export function deriveRunOwner(input: {
   return {
     ownerLevel: startLevel ?? level,
     ownerId: startLevel ? startId : installedId,
-    limitLevel: input.adminsOnly ? "workspace_admins" : teamLimit ? "team" : null,
-    limitId: teamLimit && !input.adminsOnly ? installedId : null,
+    limitLevel: teamLimit ? "team" : null,
+    limitId: teamLimit ? installedId : null,
   };
 }
 

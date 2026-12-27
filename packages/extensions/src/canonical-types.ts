@@ -523,8 +523,21 @@ export type InstalledExtension = {
    * and for rows written before the column. OPTIONAL on the type (additive).
    */
   connectorConnectionDeclaration?: Record<string, unknown> | null;
+  /**
+   * The place this agent was INSTALLED FOR (cinatra#7661), as chosen at its
+   * install. Who may see or start the agent is a setting that people change
+   * later; this value is written by an install only. `null` when the install
+   * recorded none, and for other kinds.
+   */
+  installedFor?: InstalledForPlace | null;
   createdAt: Date;
   updatedAt: Date;
+};
+
+/** The place an install was made for; `id` is null for the two workspace levels. */
+export type InstalledForPlace = {
+  level: "organization" | "team" | "project" | "workspace" | "admin";
+  id: string | null;
 };
 
 export const PLATFORM_OWNER_SENTINEL = "__platform__" as const;

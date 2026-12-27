@@ -1,7 +1,7 @@
 {
   "seq": "0163",
   "file": "core/core__0163_agent-run-owner.mjs",
-  "summary": "Add the nullable run owner and optional limit and prevent changes after creation (cinatra#7661). Existing rows remain unchanged.",
+  "summary": "Add the nullable run owner and optional limit, prevent changes after creation, and add the nullable place an agent was installed for (cinatra#7661). Existing rows remain unchanged.",
   "destructive": false,
-  "tables": ["agent_runs"]
+  "tables": ["agent_runs", "installed_extension"]
 }

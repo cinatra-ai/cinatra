@@ -44,6 +44,7 @@ import {
   type ExtensionSource,
   type InstallRowOwnership,
   type InstalledExtension,
+  type InstalledForPlace,
   type LifecycleTransitionOp,
   type ResolvedConnectorAccessDeclaration,
 } from "./canonical-types";
@@ -1130,6 +1131,36 @@ export async function recordExtensionConnectorConnectionDeclaration(
   }
   return _internalUpdateInstalledExtensionMetadata(id, {
     connectorConnectionDeclaration: declaration === null ? null : { ...declaration },
+  });
+}
+
+/**
+ * Record the place an agent is installed for on its canonical row
+ * (cinatra#7661). Called by an install, never by a change of the agent's
+ * access. A workspace place needs the workspace row, every other place a row of
+ * an organization. Status / provenance are untouched (a metadata write).
+ */
+export async function recordExtensionInstalledFor(
+  id: string,
+  place: InstalledForPlace,
+  opts: TransitionOpts,
+): Promise<InstalledExtension> {
+  const ext = await readInstalledExtensionById(id);
+  if (!ext) {
+    throw new LifecycleTransitionError("EXT_NOT_FOUND", `installed_extension '${id}' not found`);
+  }
+  const inWorkspace = place.level === "workspace" || place.level === "admin";
+  const named = ["organization", "team", "project"].includes(place.level) && Boolean(place.id?.trim());
+  if (ext.kind !== "agent" || !(inWorkspace || named) || inWorkspace !== isWorkspaceAnchoredRow(ext)) {
+    throw new LifecycleTransitionError(
+      "INVALID_INPUT",
+      `recordExtensionInstalledFor refused for ${ext.packageName} — ${JSON.stringify(place)} does not fit ` +
+        `this ${ext.kind} install (actor: ${opts.actor.source}, reason: ${opts.reason})`,
+      { place },
+    );
+  }
+  return _internalUpdateInstalledExtensionMetadata(id, {
+    installedFor: { level: place.level, id: inWorkspace ? null : place.id },
   });
 }
 

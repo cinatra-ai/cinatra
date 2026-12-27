@@ -324,6 +324,7 @@ describe("an administrator's proposal outside the chat (cinatra#6315)", () => {
       kind: "agent_template",
       resourceId: "tmpl-1",
       policy: expect.objectContaining({ runExecuteVisibility: ["workspace"] }),
+      installedFor: { level: "organization", id: "org-1" },
       installedByUserId: "user-admin",
     });
     expect(auditMock.logAuditEventStrict).toHaveBeenCalledWith(

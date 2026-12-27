@@ -9,10 +9,13 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { db as store } from "@cinatra-ai/agents/db";
 import { agentRuns } from "@cinatra-ai/agents/schema";
 import { updateAgentRunMeta } from "@cinatra-ai/agents/store";
+import { applyAgentApprovalAccess } from "@cinatra-ai/agents/agent-approval-access";
 import { installSuppliedArchiveAction } from "@cinatra-ai/agents/supplied-install-actions";
 import { buildStoredZip } from "@cinatra-ai/agents/upload-archive";
 import { readInstalledExtensionsByPackageName } from "@cinatra-ai/extensions/canonical-store";
 import { isWorkspaceAnchoredRow } from "@cinatra-ai/extensions/canonical-types";
+import { recordAgentInstalledFor } from "@cinatra-ai/extensions/install-access-contract";
+import { saveExtensionAccessPolicy } from "@cinatra-ai/extensions/permissions-actions";
 import { launchAgentRun } from "@cinatra-ai/agents/lifecycle-coordinator";
 import { buildCreateStoreSchemaQueries } from "@/lib/drizzle-store";
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
@@ -37,7 +40,7 @@ const otherTeam = randomUUID();
 const project = randomUUID();
 const otherProject = randomUUID();
 const targets = { workspace: org, admin: org, organization: org, team, project };
-type Level = keyof typeof targets | "user" | "direct-team" | "direct-project";
+type Level = keyof typeof targets | "approved-team" | "user" | "direct-team" | "direct-project";
 const templates = new Map<Level, string>();
 let root: string;
 
@@ -45,6 +48,9 @@ vi.mock("@/lib/auth-session", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/lib/auth-session")>(),
   requireAdminSession: async () => ({
     user: { id: admin, role: "admin" }, session: { activeOrganizationId: org },
+  }),
+  getActorContext: async () => ({
+    principalType: "HumanUser", principalId: admin, platformRole: "platform_admin", organizationId: org,
   }),
 }));
 vi.mock("../../../packages/agents/src/wayflow-reload-client", () => ({
@@ -119,10 +125,12 @@ async function setup() {
        VALUES ($1, 'user', $2, 'read', $3)`, [id, projectMember, starter],
     );
   }
-  for (const level of Object.keys(targets) as (keyof typeof targets)[]) {
+  for (const level of [...Object.keys(targets), "approved-team"] as (keyof typeof targets | "approved-team")[]) {
     const name = `@fixture/run-owner-${level}-agent`;
+    // An approved proposal is installed for the organization; the approval then names the place.
+    const target = level === "approved-team" ? "organization" : level;
     const result = await installSuppliedArchiveAction({
-      zipBase64: archive(name), accessTarget: { level, id: targets[level] },
+      zipBase64: archive(name), accessTarget: { level: target, id: targets[target] },
     });
     if (!result.ok) throw new Error(result.error);
     const { rows } = await db.query(
@@ -135,6 +143,11 @@ async function setup() {
       expect(installs.some(isWorkspaceAnchoredRow)).toBe(true);
     }
     templates.set(level, rows[0].id);
+    if (level === "approved-team") {
+      expect(await applyAgentApprovalAccess({
+        agentTemplateId: rows[0].id, target: { level: "team", id: team }, userId: admin,
+      })).toBeNull();
+    }
   }
 
   // The picker has no personal target. The dialog writes team and project owners directly.
@@ -213,59 +226,80 @@ describe.skipIf(!live)("stored run ownership", () => {
     }
   });
 
-  const workspaceCases = [
-    [workspace, null, null],
-    [organization, "organization", otherOrg],
-    [fromTeam, "team", team],
-    [fromProject, "project", project],
-    [user, "user", starter],
-  ] as const;
-  for (const [place, owner_level, owner_id] of workspaceCases) {
-    for (const level of ["workspace", "admin"] as const) {
-      it(`${level} from ${place.kind}`, async () => {
-        expect(await start(level, place, level === "admin")).toMatchObject({
-          owner_level, owner_id, limit_level: level === "admin" && owner_level ? "workspace_admins" : null,
-          limit_id: null,
-        });
+  const places = {
+    workspace, organization, team: fromTeam, "another team": { ...fromTeam, id: otherTeam },
+    project: fromProject, "another project": { ...fromProject, id: otherProject }, user,
+  };
+  type Place = keyof typeof places;
+  type Expected = [level: string | null, id: string | null, limit?: string | null, limitId?: string | null];
+  const every = (owner: Expected): Record<Place, Expected> => ({
+    workspace: owner, organization: owner, team: owner, "another team": owner,
+    project: owner, "another project": owner, user: owner,
+  });
+  const toUser: Expected = ["user", starter];
+  const fromWorkspace: Record<Place, Expected> = {
+    workspace: [null, null], organization: ["organization", otherOrg],
+    team: ["team", team], "another team": ["team", otherTeam],
+    project: ["project", project], "another project": ["project", otherProject], user: toUser,
+  };
+  const forTeam: Record<Place, Expected> = {
+    ...every(["team", team]), user: toUser,
+    project: ["project", project, "team", team], "another project": ["project", otherProject, "team", team],
+  };
+  const forProject: Record<Place, Expected> = { ...every(["project", project]), user: toUser };
+  // Installed for (row) and started from (column): the owner of the run and its limit.
+  const table: Record<Level, Record<Place, Expected>> = {
+    workspace: fromWorkspace,
+    admin: Object.fromEntries(Object.entries(fromWorkspace).map(([place, [level, id]]) =>
+      [place, [level, id, level && "workspace_admins"]])) as unknown as Record<Place, Expected>,
+    organization: { ...fromWorkspace, workspace: ["organization", org], organization: ["organization", org] },
+    team: forTeam, "approved-team": forTeam, "direct-team": forTeam,
+    project: forProject, "direct-project": forProject,
+    user: every(toUser),
+  };
+
+  // Access settings that people change after the install. None of them moves the installation.
+  const both = [`team:${team}`, `team:${otherTeam}`] as const;
+  const settings = {
+    "as installed": null,
+    "a second team has access": {
+      runListVisibility: [...both], runDataVisibility: [...both], runExecuteVisibility: [...both], allowRunSharing: false,
+    },
+    "only administrators see the data": {
+      runListVisibility: ["workspace"], runDataVisibility: ["admin"], runExecuteVisibility: ["workspace"], allowRunSharing: false,
+    },
+  } as const;
+
+  for (const [setting, policy] of Object.entries(settings)) {
+    describe(setting, () => {
+      beforeAll(async () => {
+        if (!policy) return;
+        for (const id of templates.values()) {
+          expect(await saveExtensionAccessPolicy("agent_template", id, policy as never)).toEqual({ ok: true });
+        }
       });
-    }
+
+      for (const [level, row] of Object.entries(table) as [Level, Record<Place, Expected>][]) {
+        for (const [place, [owner_level, owner_id, limit_level = null, limit_id = null]] of Object.entries(row)) {
+          for (const pending of [false, true]) {
+            it(`${level} from ${place}, ${pending ? "created pending" : "created in full"}`, async () => {
+              expect(await start(level, places[place as Place], pending))
+                .toMatchObject({ owner_level, owner_id, limit_level, limit_id });
+            });
+          }
+        }
+      }
+    });
   }
 
-  const cases = [
-    ["organization", workspace, "organization", org],
-    ["organization", organization, "organization", org],
-    ["organization", fromTeam, "team", team],
-    ["organization", fromProject, "project", project],
-    ["organization", user, "user", starter],
-    ["team", workspace, "team", team],
-    ["team", organization, "team", team],
-    ["team", fromTeam, "team", team],
-    ["team", { ...fromTeam, id: otherTeam }, "team", team],
-    ["team", fromProject, "project", project, "team", team],
-    ["team", user, "user", starter],
-    ["project", workspace, "project", project],
-    ["project", organization, "project", project],
-    ["project", fromTeam, "project", project],
-    ["project", fromProject, "project", project],
-    ["project", { ...fromProject, id: otherProject }, "project", project],
-    ["project", user, "user", starter],
-    ["user", workspace, "user", starter],
-    ["user", organization, "user", starter],
-    ["user", fromTeam, "user", starter],
-    ["user", fromProject, "user", starter],
-    ["user", { ...user, id: projectMember }, "user", starter],
-  ] as const;
-
-  for (const [level, place, owner_level, owner_id, limit_level = null, limit_id = null] of cases) {
-    const other = "id" in place && (place.id === otherTeam || place.id === otherProject);
-    const levels: Level[] = [level];
-    if (level === "team" || level === "project") levels.push(`direct-${level}`);
-    for (const installation of levels) {
-      it(`${installation} from ${other ? "another " : ""}${place.kind}`, async () => {
-        expect(await start(installation, place)).toMatchObject({ owner_level, owner_id, limit_level, limit_id });
-      });
-    }
-  }
+  it("follows the place named by a later install", async () => {
+    const id = templates.get("approved-team")!;
+    expect(await recordAgentInstalledFor(id, { level: "project", id: project })).toMatchObject({ installedFor: { level: "team", id: team } });
+    expect(await start("approved-team", fromTeam)).toMatchObject({ owner_level: "project", owner_id: project });
+    // The organization's record is no workspace installation, and an agent without a record keeps none.
+    expect(await recordAgentInstalledFor(id, { level: "admin", id: org })).toBeNull();
+    expect(await recordAgentInstalledFor("direct-team", { level: "team", id: team })).toBeNull();
+  });
 
   it("keeps the same OBO ceiling without a start place", async () => {
     const anchored = await start("team", fromProject, true);

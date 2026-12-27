@@ -48,12 +48,14 @@ const cases = [
 
 for (const [ownerLevel, ownerId, startPlace, level, id, limitLevel, limitId] of cases) {
   it(`installed at ${ownerLevel}/${ownerId} from ${JSON.stringify(startPlace)}`, () => {
+    const forAdmins = ownerLevel === "workspace" && level;
     const input = { ownerLevel, ownerId, orgId: "run-org", startPlace };
     expect(deriveRunOwner({ ...input, adminsOnly: false })).toEqual({
       ownerLevel: level, ownerId: id, limitLevel, limitId,
     });
     expect(deriveRunOwner({ ...input, adminsOnly: true })).toEqual({
-      ownerLevel: level, ownerId: id, limitLevel: level ? "workspace_admins" : null, limitId: null,
+      ownerLevel: level, ownerId: id,
+      limitLevel: forAdmins ? "workspace_admins" : limitLevel, limitId: forAdmins ? null : limitId,
     });
   });
 }

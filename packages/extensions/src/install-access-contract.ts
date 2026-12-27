@@ -19,6 +19,9 @@ import { writeExtensionInstallAccessAtomic } from "./permissions-store";
 import {
   connectorAccessDeclarationTier,
   isResolvedConnectorAccessDeclaration,
+  type InstalledExtension,
+  type InstalledForPlace,
+  type InstallRowOwnership,
 } from "./canonical-types";
 
 // ---------------------------------------------------------------------------
@@ -190,7 +193,66 @@ export type ExtensionInstallAccessInput = {
   installedByUserId: string | null;
   /** Audit attribution for co-owner grants; defaults to the installer. */
   grantedBy?: string | null;
+  /** `agent_template` only (cinatra#7661): the place this install is made for.
+   *  Kept on the install record; a later change of the access leaves it. */
+  installedFor?: InstalledForPlace;
 };
+
+/**
+ * Keep the place an agent is installed for on its install record
+ * (cinatra#7661). Answers the record as it was before, or null when no live
+ * record of the agent fits the place: the direct registry install writes none,
+ * and an organization's own record does not exist while the agent is installed
+ * for the workspace.
+ */
+export async function recordAgentInstalledFor(
+  agentTemplateId: string,
+  place: InstalledForPlace,
+): Promise<InstalledExtension | null> {
+  const { readAgentTemplateById } = await import("@cinatra-ai/agents/store");
+  const template = await readAgentTemplateById(agentTemplateId);
+  if (!template?.packageName) return null;
+  const { readInstalledExtensionsByPackageName } = await import("./canonical-store");
+  const { isWorkspaceAnchoredRow } = await import("./canonical-types");
+  const forWorkspace = place.level === "workspace" || place.level === "admin";
+  const row = (await readInstalledExtensionsByPackageName(template.packageName)).find(
+    (r) =>
+      (r.status === "active" || r.status === "locked") &&
+      r.isDefault !== false &&
+      (forWorkspace
+        ? isWorkspaceAnchoredRow(r)
+        : r.organizationId !== null && r.organizationId === template.orgId),
+  );
+  if (!row) return null;
+  const { recordExtensionInstalledFor } = await import("./lifecycle-primitive");
+  await recordExtensionInstalledFor(row.id, place, {
+    actor: { source: "ui" },
+    reason: "the place chosen at the install",
+  });
+  return row;
+}
+
+/**
+ * The place a "Reinstall latest" has to carry over (cinatra#7661): it can delete
+ * the install record and the template and write both again. The place on the
+ * record at this anchor, else a team or project the install wrote on the template.
+ */
+export async function readAgentPlaceForReinstall(
+  packageName: string,
+  anchor: InstallRowOwnership | null,
+): Promise<InstalledForPlace | null> {
+  const { readInstalledExtensionsByPackageName } = await import("./canonical-store");
+  const { sameRowAnchor } = await import("./canonical-types");
+  const row = (await readInstalledExtensionsByPackageName(packageName)).find(
+    (r) => anchor !== null && r.isDefault !== false && sameRowAnchor(r, anchor),
+  );
+  if (row?.installedFor) return row.installedFor;
+  const { readAgentTemplateByPackageName } = await import("@cinatra-ai/agents/store");
+  const template = await readAgentTemplateByPackageName(packageName);
+  return (template?.ownerLevel === "team" || template?.ownerLevel === "project") && template.ownerId
+    ? { level: template.ownerLevel, id: template.ownerId }
+    : null;
+}
 
 /**
  * Set install-time access for an extension. The sanctioned write path for the
@@ -226,19 +288,34 @@ export async function setExtensionInstallAccess(
   const { AgentAuthPolicySchema } = await import("@cinatra-ai/agents/auth-policy");
   const policy = AgentAuthPolicySchema.parse(requested);
 
+  let placeBefore: InstalledExtension | null = null;
+  if (input.kind === "agent_template" && input.installedFor) {
+    // Before the access: an agent whose place is not kept stays at its restrictive default.
+    placeBefore = await recordAgentInstalledFor(input.resourceId, input.installedFor);
+    if (!placeBefore) throw new Error("[install-access-contract] the install record of this agent was not found.");
+  }
+
   const grantedBy = input.grantedBy ?? input.installedByUserId;
   const coOwners = (input.coOwnerUserIds ?? [])
     .filter((userId) => userId && userId !== input.installedByUserId)
     .map((userId) => ({ userId, grantedBy: grantedBy ?? userId }));
 
   // Atomic canonical write — policy + installer + co-owners in one transaction.
-  await writeExtensionInstallAccessAtomic({
-    resourceKind: input.kind,
-    resourceId: input.resourceId,
-    policy,
-    installedByUserId: input.installedByUserId,
-    coOwners,
-  });
+  try {
+    await writeExtensionInstallAccessAtomic({
+      resourceKind: input.kind,
+      resourceId: input.resourceId,
+      policy,
+      installedByUserId: input.installedByUserId,
+      coOwners,
+    });
+  } catch (err) {
+    // The previous access still applies, so the previous place does too.
+    if (placeBefore?.installedFor) {
+      await recordAgentInstalledFor(input.resourceId, placeBefore.installedFor).catch(() => null);
+    }
+    throw err;
+  }
 
   // Best-effort legacy projections (lazy-import the hook chain so callers
   // needing only defaultAccessPolicyForKind don't pull skill/agent store deps).

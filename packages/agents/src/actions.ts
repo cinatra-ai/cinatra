@@ -630,7 +630,7 @@ export async function installRegistryPackageAtScope(input: {
   }
 
   // Step 7 — full-tree installer threads owner tier.
-  await installAgentPackageWithDependencies(
+  const { rootTemplateId } = await installAgentPackageWithDependencies(
     {
       packageName: parsed.packageName,
       packageVersion: parsed.packageVersion,
@@ -647,6 +647,11 @@ export async function installRegistryPackageAtScope(input: {
     },
     installConfig,
   );
+
+  // cinatra#7661 — an install record from before now names this place. This road
+  // writes no record itself; without one the template's owner is the place.
+  const { recordAgentInstalledFor } = await import("@cinatra-ai/extensions/install-access-contract");
+  await recordAgentInstalledFor(rootTemplateId, parsed.target);
 
   // Step 8 — allowed audit row (POLICY_VERSION + targetScope metadata).
   void logAuditEvent({

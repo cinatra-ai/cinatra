@@ -891,6 +891,7 @@ async function installAtScope(
         kind: accessKind,
         resourceId,
         ...(policy ? { policy } : {}),
+        ...(accessKind === "agent_template" ? { installedFor: scope.target } : {}),
         installedByUserId: session.user?.id ?? null,
       });
     } catch (accessErr) {

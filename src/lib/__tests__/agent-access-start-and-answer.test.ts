@@ -71,6 +71,18 @@ vi.mock("@/lib/postgres-sync", async (importOriginal) => ({
       return { rows: [], rowCount: 0 };
     }),
 }));
+// The install record an approval keeps the place of the agent on; the database double holds none.
+vi.mock("@cinatra-ai/extensions/canonical-store", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  readInstalledExtensionsByPackageName: async (packageName: string) => [{
+    id: "iext-agent", packageName, kind: "agent", status: "active", isDefault: true, dependencies: [],
+    organizationId: ORG, ownerLevel: "organization", ownerId: ORG,
+  }],
+}));
+vi.mock("@cinatra-ai/extensions/lifecycle-primitive", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  recordExtensionInstalledFor: async () => undefined,
+}));
 vi.mock("@/lib/better-auth-db", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   betterAuthDb: { execute: async () => ({ rows: [{ organizationId: ORG }] }) },
