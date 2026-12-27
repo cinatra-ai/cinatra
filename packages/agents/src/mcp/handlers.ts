@@ -53,6 +53,7 @@ import { enqueueDepsForTemplate } from "@/lib/agent-run-enqueue";
 import {
   setRunTriggerForActor,
   getRunTriggerForActor,
+  readRunScheduleState,
   deleteRunTriggerForActor,
   type TriggerActorContext,
   type SetTriggerForActorArgs,
@@ -131,6 +132,7 @@ import { resolveCallerPlatformRole, resolveStartProbeRoleHints, roleHintsFromAct
 import { withRunAccess } from "../run-access";
 import { runAuthorityRefusal } from "../org-write-run-seam";
 import { readReadableRuns } from "../readable-run-ids";
+import { readRunTriggersByRunIds } from "../trigger-store";
 import { resolveRequiredCreationSkillIds } from "../resolve-required-creation-skill-ids";
 // packageName alias resolver for agent_run.
 import { aliasPackageNameToCanonicalScope } from "../package-name-alias";
@@ -4335,6 +4337,67 @@ export async function handleAgentRunTriggerGet(
   };
 }
 
+/**
+ * The schedules of the runs the caller may read (cinatra#7957). Who may read a run may see its
+ * schedule, so the list is the run list's own access decision over the runs that hold one.
+ */
+async function handleAgentRunTriggerList(
+  request: PrimitiveRequest<{ limit?: number; cursor?: string }>,
+): Promise<unknown> {
+  const { limit, cursor } = request.input;
+  const offset = decodeCursor(cursor);
+  try {
+    // The organization of the list, resolved as for `agent_run_list`.
+    const organizationId = await resolveOrgIdFromSession(request.actor as { orgId?: string | null } | undefined);
+    const isAdmin = await resolveIsPlatformAdminFromSession(request.actor as { platformRole?: string } | undefined);
+    if (!organizationId && !isAdmin) return { error: "Run access denied." };
+
+    const actor = request.actor as PrimitiveActorContext;
+    const page = await readReadableRuns(
+      {
+        withSchedule: true,
+        organizationId,
+        /* @admin-cross-org */ // admin without an active org reads all orgs.
+        skipOrgFilter: isAdmin && !organizationId,
+      },
+      { actor, op: "read", roles: await resolveRoleHintsFromSession(request.actor as RoleHintsActor) },
+      { limit, offset },
+    );
+    for (const runId of page.hidden) emitReadDenialAudit(actor, runId);
+
+    const triggers = await readRunTriggersByRunIds(page.items.map((run) => run.id));
+    const templateIds = [...new Set(page.items.map((run) => run.templateId))];
+    const templates = new Map(
+      await Promise.all(templateIds.map(async (id) => [id, await readAgentTemplateById(id)] as const)),
+    );
+    const schedules = await Promise.all(
+      page.items.map(async (run) => {
+        const trigger = triggers.get(run.id);
+        // Removed or replaced by an immediate start since the runs were read.
+        if (!trigger || trigger.triggerType === "immediate") return [];
+        const { state, nextRunAt } = await readRunScheduleState(trigger, run.status);
+        const template = templates.get(run.templateId);
+        return [{
+          runId: run.id,
+          agent: { packageName: template?.packageName ?? null, name: template?.name ?? null },
+          triggerType: trigger.triggerType,
+          scheduledAt: trigger.scheduledAt?.toISOString() ?? null,
+          cronExpression: trigger.cronExpression,
+          timezone: trigger.timezone,
+          nextRunAt: nextRunAt?.toISOString() ?? null,
+          projectId: run.projectId ?? null,
+          state,
+        }];
+      }),
+    );
+    const items = schedules.flat();
+    return buildListPage(items, page.total - (page.items.length - items.length), offset, limit ?? 50);
+  } catch (err) {
+    if (err instanceof AuthzError) return { error: "Run access denied." };
+    return { error: `Schedule list failed: ${err instanceof Error ? err.message : String(err)}` };
+  }
+}
+
 export async function handleAgentRunTriggerDelete(
   request: PrimitiveRequest<{ runId: string }>,
 ): Promise<unknown> {
@@ -5615,6 +5678,8 @@ export function createAgentBuilderPrimitiveHandlers(): Record<
       handleAgentRunTriggerGet(
         req as Parameters<typeof handleAgentRunTriggerGet>[0],
 ),
+    agent_run_trigger_list: (req) =>
+      handleAgentRunTriggerList(req as Parameters<typeof handleAgentRunTriggerList>[0]),
     agent_run_trigger_delete: (req) =>
       handleAgentRunTriggerDelete(
         req as Parameters<typeof handleAgentRunTriggerDelete>[0],

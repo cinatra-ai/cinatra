@@ -1,5 +1,5 @@
 import "server-only";
-import { eq } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 import { db } from "./db";
 import { agentRunTriggers } from "./schema";
 
@@ -147,6 +147,12 @@ export async function readRunTriggerByRunId(
     .from(agentRunTriggers)
     .where(eq(agentRunTriggers.runId, runId));
   return row ? deserialize(row) : null;
+}
+
+export async function readRunTriggersByRunIds(runIds: string[]): Promise<Map<string, TriggerRecord>> {
+  if (runIds.length === 0) return new Map();
+  const rows = await db.select().from(agentRunTriggers).where(inArray(agentRunTriggers.runId, runIds));
+  return new Map(rows.map((row) => [row.runId, deserialize(row)]));
 }
 
 export async function deleteRunTriggerByRunId(runId: string): Promise<void> {

@@ -86,6 +86,7 @@ export const PRIMITIVE_CLASSIFICATIONS: Record<string, PrimitiveClassification> 
   agent_run_stop:                  { resourceType: "agent_run", action: "cancel",  status: "enforced" },
   agent_run_trigger_delete:        { resourceType: "trigger",   action: "delete",  status: "enforced" },
   agent_run_trigger_get:           { resourceType: "trigger",   action: "read",    status: "enforced" },
+  agent_run_trigger_list:          { resourceType: "trigger",   action: "list",    status: "enforced" },
   agent_run_trigger_set:           { resourceType: "trigger",   action: "create",  status: "enforced" },
   agent_run_update:                { resourceType: "agent_run", action: "update",  status: "enforced" },
   agent_runs_stop:                 { resourceType: "agent_run", action: "cancel",  status: "enforced" },

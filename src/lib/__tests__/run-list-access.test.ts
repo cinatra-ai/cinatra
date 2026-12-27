@@ -38,7 +38,7 @@ const grantsOf = (id: string) => ({
 type Row = Record<string, unknown>;
 const { tables, signedIn, eventsOf, between } = vi.hoisted(() => ({
   eventsOf: vi.fn<(runId: string) => AsyncGenerator<object>>(async function* () {}),
-  tables: { agent_runs: [], agent_templates: [], run_co_owners: [] } as Record<string, Record<string, unknown>[]>,
+  tables: { agent_runs: [], agent_templates: [], run_co_owners: [], agent_run_triggers: [] } as Record<string, Record<string, unknown>[]>,
   signedIn: { id: "" },
   /** What somebody changes after the access of the runs was read and before a page of them is. */
   between: { change: () => {} },
@@ -168,6 +168,7 @@ async function tool(person: string, name: string, input: object, besideSessionOf
     ? { actorType: "model", source: "agent", userId: person, orgId: PEOPLE[person]!.org }
     : { actorType: "human", source: "ui", userId: person };
   const handlers = { ...createAgentsPrimitiveHandlers(), ...createAgentBuilderPrimitiveHandlers() } as unknown as Record<string, (request: unknown) => Promise<unknown>>;
+  expect(handlers[name], `the tool ${name}`).toBeTypeOf("function");
   return handlers[name]!({ primitiveName: name, mode: "deterministic", input, actor });
 }
 
@@ -228,6 +229,13 @@ beforeEach(() => {
   }];
   between.change = () => {};
   tables.run_co_owners = [{ runId: "run-1", userId: "co-owner", grantedBy: "owner", grantedAt: new Date(0) }];
+  tables.agent_run_triggers = [schedule("run-1")];
+});
+
+const HOUR = 60 * 60 * 1000;
+const schedule = (runId: string, over: Row = {}): Row => ({
+  runId, triggerType: "recurring", scheduledAt: null, cronExpression: "0 9 * * *", timezone: "Europe/Berlin", enabled: true,
+  releasedAt: null, lastFiredAt: null, stoppedAt: null, jobSchedulerId: "job-1", createdAt: new Date(0), updatedAt: new Date(0), ...over,
 });
 
 describe("a list of runs follows the access a person set on each run (cinatra#6964)", () => {
@@ -402,5 +410,75 @@ describe("a list of runs follows the access a person set on each run (cinatra#69
       cursor = page.nextCursor ?? undefined;
     } while (cursor && seen.length < 20);
     expect(seen).toEqual(["run-2", "run-5", "run-6", "run-8"]);
+  });
+});
+
+describe("the list of schedules shows a schedule to the people who may read its run (cinatra#7957)", () => {
+  const named = ["owner", "co-owner", "platform admin"];
+  const SCOPES: [string, string, string[]][] = [
+    ["personal", "owner", named],
+    ["team", `team:${TEAM}`, [...named, "teammate"]],
+    ["project", `project:${PROJECT}`, [...named, "project member"]],
+    ["organization", `org:${ORG}`, Object.keys(PEOPLE).filter((person) => person !== "outsider")],
+    ["workspace", "workspace", Object.keys(PEOPLE).filter((person) => person !== "outsider")],
+  ];
+  it.each(SCOPES)("%s: the people of the scope see it, nobody else does", async (_scope, access, readers) => {
+    await save([access]);
+    for (const person of Object.keys(PEOPLE)) {
+      const page = (await tool(person, "agent_run_trigger_list", {})) as { items: { runId: string }[]; total: number };
+      const sees = readers.includes(person);
+      expect({ person, runs: page.items.map((item) => item.runId), total: page.total }).toEqual({ person, runs: sees ? ["run-1"] : [], total: sees ? 1 : 0 });
+    }
+  });
+
+  it("an entry names the run, the agent, the time, the repetition, the time zone, the project and the state", async () => {
+    Object.assign(tables.agent_runs![0]!, { projectId: PROJECT, status: "armed" });
+    const page = (await tool("owner", "agent_run_trigger_list", {})) as { items: Row[] };
+    expect(page.items).toEqual([{
+      runId: "run-1", agent: { packageName: "@example/made-up-agent", name: "agent" }, triggerType: "recurring", scheduledAt: null,
+      cronExpression: "0 9 * * *", timezone: "Europe/Berlin", nextRunAt: expect.any(String), projectId: PROJECT, state: "active",
+    }]);
+    const next = new Date(page.items[0]!.nextRunAt as string);
+    expect(next.getTime()).toBeGreaterThan(Date.now());
+    expect(next.getTime()).toBeLessThanOrEqual(Date.now() + 25 * HOUR);
+    expect(new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/Berlin", hour: "2-digit", minute: "2-digit" }).format(next)).toBe("09:00");
+  });
+
+  it("the state says whether the schedule will still start a run, and only an active one has a next time", async () => {
+    const ahead = new Date(Date.now() + HOUR);
+    const once = { triggerType: "scheduled", cronExpression: null, scheduledAt: ahead };
+    const cases: [string, Row, string, string, string | null][] = [
+      ["a one-time start that is ahead", once, "armed", "active", ahead.toISOString()],
+      ["a one-time start that was missed", { ...once, scheduledAt: new Date(0) }, "armed", "active", null],
+      ["a one-time start that came", { ...once, releasedAt: new Date() }, "running", "ended", null],
+      ["a one-time start whose run was stopped before", once, "stopped", "ended", null],
+      ["a one-time start that is switched off", { ...once, enabled: false }, "armed", "paused", null],
+      ["a repetition that is switched off", { enabled: false }, "armed", "paused", null],
+      ["a repetition that was cancelled", { enabled: false, stoppedAt: new Date() }, "armed", "ended", null],
+      ["a repetition that cannot be read", { cronExpression: "never" }, "armed", "active", null],
+    ];
+    for (const [what, trigger, status, state, nextRunAt] of cases) {
+      tables.agent_runs![0]!.status = status;
+      tables.agent_run_triggers = [schedule("run-1", trigger)];
+      expect({ what, page: await tool("owner", "agent_run_trigger_list", {}) }).toMatchObject({ what, page: { items: [{ state, nextRunAt }] } });
+    }
+    // The run that holds a repetition only gives the copies: its own end does not end the schedule.
+    tables.agent_runs![0]!.status = "completed";
+    tables.agent_run_triggers = [schedule("run-1")];
+    expect(await tool("owner", "agent_run_trigger_list", {})).toMatchObject({ items: [{ state: "active", nextRunAt: expect.any(String) }] });
+  });
+
+  it("the pages, followed to the end, give each schedule the person may see exactly once", async () => {
+    moreRuns("own", "open", "own", "open", "open");
+    tables.agent_run_triggers = tables.agent_runs!.map((run) => schedule(run.id as string));
+    const seen: string[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = (await tool("organization member", "agent_run_trigger_list", { limit: 1, ...(cursor ? { cursor } : {}) })) as { items: { runId: string }[]; total: number; nextCursor?: string };
+      expect(page).toMatchObject({ items: [expect.anything()], total: 3 });
+      seen.push(...page.items.map((item) => item.runId));
+      cursor = page.nextCursor;
+    } while (cursor && seen.length < 10);
+    expect(seen).toEqual(["run-2", "run-4", "run-5"]);
   });
 });

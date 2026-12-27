@@ -744,6 +744,15 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
     }),
     annotations: { title: "Read an agent run's trigger", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
+  "agent_run_trigger_list": {
+    description:
+      "List the schedules of the agent runs you may read, newest run first: one-time starts and repeated ones. runId is the id of the run that holds the schedule; it never changes, so use it as the key of the schedule. scheduledAt is the time of a one-time start, cronExpression the repetition (five fields, read in timezone), nextRunAt the next start of an active schedule. state is 'active' (it will start a run), 'paused' (switched off, it can be switched on again) or 'ended' (cancelled, or a one-time start whose time came or whose run ended). An ended schedule stays in the list as long as its run exists; a schedule that was removed from its run is not listed. If nextCursor is present, call again with cursor=<nextCursor> to retrieve the next page. `total` counts all schedules you may read.",
+    inputSchema: z.object({
+      limit: z.number().int().min(1).max(200).optional().describe("Max results per page (default 50, max 200)."),
+      cursor: z.string().optional().describe("Opaque cursor token from a previous response's nextCursor field. Omit to start from the first page."),
+    }),
+    annotations: { title: "List the schedules of agent runs", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
   "agent_run_trigger_delete": {
     description:
       "Remove the trigger for a run. Cancels any scheduled BullMQ job. The run remains in its current status.",

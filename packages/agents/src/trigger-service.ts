@@ -1370,6 +1370,43 @@ export function scheduleIsOver(
   );
 }
 
+/** What a list says about a schedule: it will start a run, it is switched off, or it starts nothing any more. */
+export type RunScheduleState = "active" | "paused" | "ended";
+
+/**
+ * The state of a schedule and the next time it starts a run (cinatra#7957). A cancelled schedule
+ * has ended, and so has a one-time start whose time came or whose run ended before it. A repeated
+ * schedule starts copies, so the status of the run that holds it does not end it. Only an active
+ * schedule has a next time; a one-time start that was missed has none.
+ */
+export async function readRunScheduleState(
+  trigger: TriggerRecord,
+  runStatus: string,
+): Promise<{ state: RunScheduleState; nextRunAt: Date | null }> {
+  const recurring = trigger.triggerType === "recurring";
+  if (trigger.stoppedAt || (!recurring && (trigger.releasedAt || TERMINAL_RUN_STATUSES.has(runStatus)))) {
+    return { state: "ended", nextRunAt: null };
+  }
+  if (!trigger.enabled) return { state: "paused", nextRunAt: null };
+  if (!recurring) {
+    const ahead = trigger.scheduledAt !== null && trigger.scheduledAt.getTime() > Date.now();
+    return { state: "active", nextRunAt: ahead ? trigger.scheduledAt : null };
+  }
+  return { state: "active", nextRunAt: await nextRecurrence(trigger) };
+}
+
+/** Null when the stored repetition cannot be read: one such row must not fail a whole list. */
+async function nextRecurrence({ cronExpression, timezone }: TriggerRecord): Promise<Date | null> {
+  if (!cronExpression) return null;
+  try {
+    const parser = resolveCronParser((await import("cron-parser")) as unknown as CronParserModule);
+    const next = parser?.parse(cronExpression, { tz: timezone }).next() as { getTime(): number } | undefined;
+    return next ? new Date(next.getTime()) : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function deleteRunTriggerForActor(
   actor: TriggerActorContext,
   args: { runId: string },

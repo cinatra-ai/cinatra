@@ -127,6 +127,7 @@ export async function registerAgentBuilderPrimitives(server: McpRuntimeToolServe
   // (they appear in createAgentBuilderPrimitiveHandlers()):
   //   - agent_run_trigger_set     — configure side-effects gate
   //   - agent_run_trigger_get     — read trigger configuration
+  //   - agent_run_trigger_list    — list the schedules of the readable runs
   //   - agent_run_trigger_delete  — remove trigger + cancel BullMQ job
   // No explicit server.registerTool() call is needed here — the existing
   // for-of pattern picks up every handler-map key and looks up its
