@@ -1211,10 +1211,10 @@ export function createHttpMarketplaceMcpClient(
         input as unknown as Record<string, unknown>,
         opts,
       ),
-    extensionSubmissionListSelf: () =>
+    extensionSubmissionListSelf: (input) =>
       callMarketplaceTool<MarketplaceExtensionSubmissionListSelfOutput>(
         "extension_submission_list_self",
-        {},
+        input ?? {},
         opts,
       ),
     extensionSubmissionListAdmin: (input: MarketplaceExtensionSubmissionListAdminInput = {}) =>

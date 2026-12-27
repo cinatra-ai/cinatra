@@ -236,7 +236,7 @@ describe("BROKER exclusion, leg 2: a carrier run has no trigger interaction", ()
 });
 
 describe("BROKER exclusion, leg 3: the broker allowlist is TOTAL", () => {
-  it("a widget delegation reaches its OWN content-editor primitive, the read-only pulls, the ONE lent action and the fill, and nothing else", () => {
+  it("a widget delegation reaches the read-only pulls, the ONE lent action, the ONE named agent start and the fill, and nothing else", () => {
     // AMENDED for cinatra#2932 (lifecycle-b W5a). The set gains exactly one
     // entry — the lent action — and the assertion stays TOTAL, which is the
     // property this case exists for: it is still an exhaustive equality, so a
@@ -259,7 +259,6 @@ describe("BROKER exclusion, leg 3: the broker allowlist is TOTAL", () => {
       // the call and runs `agent_run`'s own execute gate under it, so an agent
       // they may not start is refused in the platform's own words.
       const expected = [
-        `${kind}_content_editor_run`,
         ...DELEGATED_WIDGET_LIFECYCLE_READ_TOOLS,
         DELEGATED_WIDGET_BOUND_CARD_ACTION,
         DELEGATED_WIDGET_NAMED_AGENT_START,
@@ -283,12 +282,12 @@ describe("BROKER exclusion, leg 3: the broker allowlist is TOTAL", () => {
     }
   });
 
-  it("G9: a kind never reaches the OTHER kind's content-editor primitive", () => {
+  it("G9: a kind never reaches a connector's content-editor primitive, the other kind's or its own", () => {
     expect(isDelegatedWidgetMcpToolAllowed("wordpress", "drupal_content_editor_run")).toBe(false);
     expect(isDelegatedWidgetMcpToolAllowed("drupal", "wordpress_content_editor_run")).toBe(false);
-    // NEGATIVE CONTROL: each kind DOES reach its own.
-    expect(isDelegatedWidgetMcpToolAllowed("wordpress", "wordpress_content_editor_run")).toBe(true);
-    expect(isDelegatedWidgetMcpToolAllowed("drupal", "drupal_content_editor_run")).toBe(true);
+    // No connector registers its relay as an MCP tool, so the policy names none (cinatra#4515).
+    expect(isDelegatedWidgetMcpToolAllowed("wordpress", "wordpress_content_editor_run")).toBe(false);
+    expect(isDelegatedWidgetMcpToolAllowed("drupal", "drupal_content_editor_run")).toBe(false);
   });
 
   it("THE CONFORMANCE CLAUSE: no lifecycle interaction kind appears on a broker surface", () => {
