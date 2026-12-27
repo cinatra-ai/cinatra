@@ -187,9 +187,14 @@ describe("Permissions initial value", () => {
     expect(mocks.initialValue).toHaveBeenCalledWith(["team:one", "project:two"]);
   });
 
-  it("shows admin for an unknown declared scope despite a stored workspace rule", async () => {
-    await renderSettings("connector", "unknown", ["workspace"]);
-    expect(mocks.initialValue).toHaveBeenCalledWith(["admin"]);
+  it("shows the stored selection for an unknown declared scope", async () => {
+    await renderSettings("connector", "unknown", ["team:one", "project:two"]);
+    expect(mocks.initialValue).toHaveBeenCalledWith(["team:one", "project:two"]);
+  });
+
+  it("shows the general default for an unknown declared scope without a stored rule", async () => {
+    await renderSettings("connector", "unknown");
+    expect(mocks.initialValue).toHaveBeenCalledWith(["workspace"]);
   });
 
   it("shows the stored selection for an artifact", async () => {

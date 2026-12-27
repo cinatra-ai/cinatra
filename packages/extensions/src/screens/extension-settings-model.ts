@@ -31,7 +31,7 @@ export const ACCESS_POLICY_KINDS: readonly ExtensionKind[] = [
 /**
  * The access value the Permissions control starts with: the one in force. For
  * a connector it follows the order of `enforceConnectorPolicy`
- * (src/lib/connector-policy.ts), so page and enforcement never disagree.
+ * (src/lib/connector-policy.ts); a malformed declaration is the one exception, below.
  */
 export function resolveShownAccessVisibility(
   kind: ExtensionKind,
@@ -42,7 +42,11 @@ export function resolveShownAccessVisibility(
 ): string[] {
   if (kind !== "connector") return stored ?? generalDefault;
   if (declaration == null) return stored ?? [shippedTier()];
-  if (!isResolvedConnectorAccessDeclaration(declaration)) return ["admin"];
+  if (!isResolvedConnectorAccessDeclaration(declaration)) {
+    // Known picker limitation: enforcement denies everyone, but an empty
+    // selection reads “Only me”, so keep the previous display fallback.
+    return stored ?? generalDefault;
+  }
   if (declaration.mode === "only" && declaration.scope === "admin") return ["admin"];
   return stored ?? [connectorAccessDeclarationTier(declaration)];
 }
