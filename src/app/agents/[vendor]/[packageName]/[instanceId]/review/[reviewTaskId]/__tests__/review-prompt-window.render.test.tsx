@@ -119,7 +119,7 @@ describe('the review page ("review") is the fifth window (cinatra#2933)', () => 
       screen.queryByText("Ask Cinatra to fill the fields above, or ask about this step…"),
     ).toBeNull();
     expect(
-      screen.queryByText(/Ask Cinatra to change this schedule, or ask about it/),
+      screen.queryByText(/Ask Cinatra to suggest edits to the fields above/),
     ).toBeNull();
   });
 

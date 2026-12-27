@@ -49,8 +49,8 @@ describe.each(["plain", "primary", "run"])("%s field clears its send control", (
 
   function pixels(classes: string | undefined, property: string) {
     const match = classes?.split(" ").find(token => token.startsWith(property + "-"));
-    if (!match) throw new Error("Missing " + property);
-    const value = match.slice(property.length + 1);
+    expect(match, "the classes state " + property).toBeDefined();
+    const value = match!.slice(property.length + 1);
     return value.startsWith("[") ? Number(value.slice(1, -3)) : Number(value) * 4;
   }
 

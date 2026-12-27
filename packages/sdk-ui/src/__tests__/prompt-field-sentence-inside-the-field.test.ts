@@ -44,7 +44,7 @@
 // ---------------------------------------------------------------------------
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 
 const SOURCE = readFileSync(path.join(__dirname, "..", "prompt-field.tsx"), "utf8");
 
@@ -97,9 +97,7 @@ if (SENTENCE_AT < 0 || EDITABLE_AT < SENTENCE_AT) {
 
 function resolvedClasses(at: number, run: boolean, menu: boolean) {
   const call = classCall(at);
-  if (!call.includes("textPadding,") || !call.includes("leftPadding,")) {
-    throw new Error("Both boxes must use the shared insets");
-  }
+  expect(call, "both boxes use the shared insets").toMatch(/textPadding,[\s\S]*leftPadding,/);
   const padding = need(SOURCE.match(/const textPadding = runWindow \? "([^"]+)" : "([^"]+)"/), "padding");
   const left = need(SOURCE.match(/const leftPadding = hasLeftMenu \? "([^"]+)" : runWindow \? "([^"]+)" : "([^"]+)"/), "left");
   return [...classTokens(call), ...padding[run ? 1 : 2]!.split(" "), left[menu ? 1 : run ? 2 : 3]!];
@@ -185,11 +183,13 @@ describe.each(["plain", "primary", "run"])("%s form", (form) => {
   const run = form === "run";
   const minimum = ROWS_DEFAULT * LINE_HEIGHT_PX + (run ? 20 : PADDING_Y_PX);
   describe.each([false, true])("menu %s", (menu) => {
-    const SENTENCE_TOKENS = resolvedClasses(SENTENCE_AT, run, menu);
-    const EDITABLE_TOKENS = resolvedClasses(EDITABLE_AT, run, menu);
     describe.each(PALETTES)("the empty field's sentence, in the %s palette", (palette) => {
-      const sentence = inPalette(SENTENCE_TOKENS, palette);
-      const editable = inPalette(EDITABLE_TOKENS, palette);
+      let sentence: string[];
+      let editable: string[];
+      beforeEach(() => {
+        sentence = inPalette(resolvedClasses(SENTENCE_AT, run, menu), palette);
+        editable = inPalette(resolvedClasses(EDITABLE_AT, run, menu), palette);
+      });
       const area = inPalette(AREA_TOKENS, palette);
 
       it("is inside the field's box on every line it takes", () => {

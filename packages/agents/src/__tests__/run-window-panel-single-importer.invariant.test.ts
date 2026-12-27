@@ -154,6 +154,7 @@ describe("E1 — the run-window panel has exactly one importer", () => {
     expect(importers).toEqual([THE_ONE_IMPORTER]);
   });
 
+  // red-first-pin: draws one panel in chrome and one field in the panel
   it("draws one panel in chrome and one field in the panel", () => {
     const files: string[] = [];
     walk(path.join(REPO_ROOT, "packages/agents/src"), files);
