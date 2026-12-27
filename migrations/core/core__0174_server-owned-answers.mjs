@@ -16,9 +16,8 @@
 //                                  gone) or left (its page is gone). `status`
 //                                  keeps its three values.
 // On `assistant_threads`: write_version, last_writer_id and last_writer_seq: which
-// save of the conversation was the last. Every old row gets version 1; only a save
-// that makes the conversation starts at 0. So a save from an old copy cannot bring
-// a deleted old conversation back.
+// save of the conversation was the last. Every row starts at version 1; 0 is kept
+// for a save that makes the conversation (src/lib/thread-write-version.ts).
 //
 // TWO UNIQUE INDEXES, both partial. The first allows one RUNNING answer per place
 // and conversation, the second one answer per message. An answer that was lost or

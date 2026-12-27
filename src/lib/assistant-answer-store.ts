@@ -82,20 +82,31 @@ type AnswerTry =
 
 /**
  * One try to claim an answer, as statements and the way to read their results. It
- * does not wait, so a caller can put it into a transaction of its own.
+ * does not wait. Each statement is right alone.
  *
- * Each statement is right alone. SUCH A TRANSACTION BELONGS ON THE SYNCHRONOUS
- * DATABASE ROAD: the INSERT locks the conversation until the commit. If the commit
- * is still to be sent when another call of this process waits for that lock on the
- * synchronous road, the process stands still and cannot send it.
+ * FOR A CALLER WITH A TRANSACTION OF ITS OWN. It binds its other statements to
+ * `turnId`: that row exists only when the claim got the place.
+ * - It uses the synchronous database road. The INSERT locks the conversation until
+ *   the commit. If the commit is still to be sent when another call of this process
+ *   waits for that lock on the synchronous road, the process stands still and
+ *   cannot send it.
+ * - Its first statement is `SELECT 1 ... FOR KEY SHARE` on the conversation.
+ *   Without it, the close of a lost answer and a delete on another server can wait
+ *   for each other.
+ * - A deleted conversation is a failure there: that road hands on the text of
+ *   Postgres (a violated foreign key) and no code.
  */
 export function buildAnswerClaim(request: AnswerRequest): {
+  runId: string;
+  turnId: string;
   queries: { text: string; values: unknown[] }[];
   read: (results: ReadonlyArray<{ rows: Array<Record<string, unknown>>; rowCount: number }>) => AnswerTry;
 } {
   const turnId = randomUUID();
   const runId = randomUUID();
   return {
+    runId,
+    turnId,
     queries: [
       {
         text: `UPDATE ${TURNS}

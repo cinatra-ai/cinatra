@@ -499,8 +499,6 @@ export function buildMirrorAssignmentScopeSnapshotText(args: {
  *     named by no conflict clause: it records the scopes the conversation was
  *     CREATED under, and this writer is the one that can still tell the creation
  *     project from a later move;
- *   - write_version (cinatra#7964) is 0 ON INSERT ONLY: this save makes the
- *     conversation. What it means is in src/lib/thread-write-version.ts;
  *   - assistant_user_id / context_id are never listed (S2-owned columns).
  */
 export function buildAssistantThreadMirrorUpsertQuery(args: {
@@ -526,8 +524,8 @@ export function buildAssistantThreadMirrorUpsertQuery(args: {
 }): { text: string; values: unknown[] } {
   const schema = args.schemaName.replaceAll('"', '""');
   return {
-    text: `INSERT INTO "${schema}"."assistant_threads" (id, owner_user_id, org_id, project_id, team_id, origin, scalars, title, created_at, updated_at, assignment_scope_snapshot, write_version)
-VALUES ($1, $2, $3, $4, $5, 'legacy-chat', $6::jsonb, $7, COALESCE($8::timestamptz, now()), COALESCE($9::timestamptz, now()), $10::jsonb, 0)
+    text: `INSERT INTO "${schema}"."assistant_threads" (id, owner_user_id, org_id, project_id, team_id, origin, scalars, title, created_at, updated_at, assignment_scope_snapshot)
+VALUES ($1, $2, $3, $4, $5, 'legacy-chat', $6::jsonb, $7, COALESCE($8::timestamptz, now()), COALESCE($9::timestamptz, now()), $10::jsonb)
 -- The frozen assignment scopes are written on INSERT and are NAMED BY NO CLAUSE
 -- below (cinatra#2815 S3): they belong to the moment the row is created, and a
 -- later write carries the project the conversation may since have moved to.
