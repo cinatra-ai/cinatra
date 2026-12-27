@@ -542,12 +542,21 @@ describe.skipIf(!HAS_DB)("cinatra#3062 fix leg 3 — the freeze follows the run,
         `UPDATE "${q(TEST_SCHEMA)}".agent_runs SET status = 'running', started_at = now() WHERE id = $1`,
         [runId],
       );
-      // Postgres must commit while the sync call blocks Node.
-      const commit = dispatch.query("SELECT pg_sleep(1); COMMIT");
+      // The sync call blocks Node, so Postgres itself commits, once another session waits for this one's lock.
+      const commit = dispatch.query(`DO $$
+        BEGIN
+          FOR i IN 1..3000 LOOP
+            IF EXISTS (SELECT 1 FROM pg_stat_activity WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid))) THEN
+              RETURN;
+            END IF;
+            PERFORM pg_sleep(0.01), pg_stat_clear_snapshot();
+          END LOOP;
+          RAISE EXCEPTION 'no session waited for the run lock';
+        END $$; COMMIT`);
       try {
         await vi.waitFor(async () => {
           const { rowCount } = await watch.query(
-            `SELECT 1 FROM pg_stat_activity WHERE application_name = $1 AND wait_event = 'PgSleep'`,
+            `SELECT 1 FROM pg_stat_activity WHERE application_name = $1 AND state = 'active'`,
             [tag],
           );
           expect(rowCount).toBe(1);
