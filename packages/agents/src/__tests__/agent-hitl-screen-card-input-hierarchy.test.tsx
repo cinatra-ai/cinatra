@@ -272,8 +272,9 @@ describe("§V.1 — conversation fields keep shared component styles", () => {
     }
   });
 
+  // red-first-expect: only the conversation region and submit rules remain
   it("adds no rules for fields, labels, focus rings or disabled states", () => {
-    expect(rules.map((rule) => rule.selector)).toHaveLength(3);
+    expect(rules.map((rule) => rule.selector), "only the conversation region and submit rules remain").toHaveLength(3);
   });
 });
 
@@ -434,7 +435,6 @@ describe("§I — the mid-run gate keeps the shape it already had, on every host
     });
   }
 
-  // red-first-expect: the mid-run renderer is not told to hide its submit: expected 'true' to be 'false'
   it.each([...SUBORDINATE_HOSTS, ...PRIMARY_HOSTS])(
     "%s: the renderer keeps its own control and the card keeps its own Continue",
     async (host) => {

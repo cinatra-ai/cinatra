@@ -134,7 +134,8 @@ import {
   type AgentHitlScreenState,
 } from "./agent-hitl-screen";
 import { getAgentHitlScreenStateAction } from "./agent-hitl-screen-actions";
-import { GroupedSetupFormRenderer, SchemaOnlyGroupedSetupFormRenderer } from "./grouped-setup-form-renderer";
+import { AGENT_BODY_INSET_MAX_WIDTH } from "./agent-body-width";
+import { GroupedSetupFormRenderer } from "./grouped-setup-form-renderer";
 import { continueAwaitsAPick, fieldRendererRegistry, type FieldRendererContext } from "./field-renderer-registry";
 import { choiceRetryPayload } from "./orchestrator-gate-predicate";
 import { hasMidRunHitlBinding, hasMidRunOutputBinding } from "./orchestrator-mid-run-hitl";
@@ -657,6 +658,11 @@ function resolveHitlGateEntry(runId: string, gate: AgentHitlScreenGate) {
   );
 }
 
+/** A credential-only host cannot mount children that use the browser session. */
+function SchemaOnlyGroupedSetupFormRenderer(props: Parameters<typeof GroupedSetupFormRenderer>[0]) {
+  return <GroupedSetupFormRenderer {...props} schemaOnly />;
+}
+
 export function AgentHitlScreenFields({
   runId,
   host,
@@ -744,6 +750,8 @@ export function AgentHitlScreenFields({
   });
 
   const presentation = hitlFieldPresentationFor(host);
+  const insetGroupedFields = presentation === "subordinate" &&
+    (Renderer === GroupedSetupFormRenderer || Renderer === SchemaOnlyGroupedSetupFormRenderer);
   const flushKey = gateKey ?? hitlGateKey(gate);
   // WHAT THE FIELD SHOWS WHILE THE CARD HOLDS ITS ANSWER (cinatra#3532,
   // convergence finding 1). Where the card owns the send, a setup field's
@@ -797,6 +805,7 @@ export function AgentHitlScreenFields({
           // The full gate identity (review task, renderer, field), as the buffer
           // is keyed (cinatra#3380, cinatra#3035): a later gate remounts with no pick.
           key={hitlGateKey(gate)}
+          {...(insetGroupedFields ? { conversationInset: AGENT_BODY_INSET_MAX_WIDTH } : {})}
           fieldName={hitlRendererFieldName(gate.fieldName ?? undefined)}
           schema={fallbackFieldsSchema ?? renderSchema}
           value={

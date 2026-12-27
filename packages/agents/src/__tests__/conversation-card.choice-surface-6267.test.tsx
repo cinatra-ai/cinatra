@@ -178,7 +178,10 @@ describe("the chat card draws a paused step's choice surface (cinatra#6267)", ()
     const allContinues = Array.from(document.querySelectorAll("button")).filter((b) => /^Continu/.test(b.textContent?.trim() ?? ""));
     expect(allContinues).toHaveLength(1);
 
-    // The row wraps the radio and its title in one label.
+    // Each option row is the label that wraps its own control, so the
+    // conversation's field-label rule (a label holding no radio, checkbox,
+    // switch, input, textarea or select) does not draw its title as a field
+    // label; the title is no label of its own, and it names the control.
     for (const radio of Array.from(card()!.querySelectorAll<HTMLElement>('[role="radio"]'))) {
       const title = document.getElementById(radio.getAttribute("aria-labelledby") ?? "");
       expect(title).toBeTruthy();

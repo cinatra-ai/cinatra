@@ -1,8 +1,6 @@
 "use client";
 
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AGENT_BODY_INSET_MAX_WIDTH } from "./agent-body-width";
-import { useLifecycleCardHost } from "./lifecycle-card-runtime";
 import { useForm, useWatch, Controller } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import type { ZodType } from "zod";
@@ -60,17 +58,11 @@ export const isGroupedSetupFormField: FieldRendererCondition = (_fieldName, sche
 // grouped form to re-render on every keystroke in any field.
 // ---------------------------------------------------------------------------
 
-/** A credential-only host cannot mount children that use the browser session. */
-export function SchemaOnlyGroupedSetupFormRenderer(props: FieldRendererProps) {
-  return <GroupedSetupFormRenderer {...props} schemaOnly />;
-}
-
-export function GroupedSetupFormRenderer(props: FieldRendererProps & { schemaOnly?: boolean }) {
+export function GroupedSetupFormRenderer(props: FieldRendererProps & { schemaOnly?: boolean; conversationInset?: string }) {
   const { schema, value, onChange, disabled, context, aiSuggestions, mode } = props;
   // An answered form is read, not sent (cinatra#5988).
   const reading = mode === "view";
-  const host = useLifecycleCardHost();
-  const conversation = host === "chat_thread" || host === "site_widget";
+  const conversation = props.conversationInset !== undefined;
   const needsSchedule = schema["x-needs-schedule"] === true;
 
   const properties = (schema.properties ?? {}) as Record<string, Record<string, unknown>>;
@@ -222,7 +214,7 @@ export function GroupedSetupFormRenderer(props: FieldRendererProps & { schemaOnl
               const SubRenderer = props.schemaOnly ? SchemaOnlyFloorRenderer : matched?.renderer ?? SchemaFieldRenderer;
 
               const fieldBlock = (
-                <div key={fieldName} className={conversation ? AGENT_BODY_INSET_MAX_WIDTH : undefined}>
+                <div key={fieldName} className={props.conversationInset}>
                   {!conversation && idx > 0 && <Separator className="mb-4" />}
                   <Controller
                     name={fieldName}

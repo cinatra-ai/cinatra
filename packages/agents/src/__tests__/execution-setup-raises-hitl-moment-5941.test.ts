@@ -49,6 +49,9 @@ vi.mock("../agent-run-serde", async (orig) => ({
   assertAgentRunScopeAuthorized: vi.fn(async () => undefined),
   assertAgentRunDispatchAuthorized: vi.fn(async () => undefined),
 }));
+vi.mock("@/lib/org-write/dispatch-freeze", () => ({
+  readOrgArchivedAtForDispatch: async () => false,
+}));
 vi.mock("../trigger-gate", () => ({ isTriggerReleased: vi.fn(async () => true) }));
 vi.mock("../skill-autosave", () => ({
   runSkillAutosaveOnRunCompletion: vi.fn(async () => undefined),

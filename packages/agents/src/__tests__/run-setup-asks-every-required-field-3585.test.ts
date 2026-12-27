@@ -202,6 +202,20 @@ vi.mock("../trigger-claim", async (orig) => ({
   withTriggerClaim: async (_runId: string, body: (live: unknown) => Promise<unknown>) =>
     body(await triggerStoreMock.readRunTriggerByRunId()),
 }));
+vi.mock("@/lib/org-write/dispatch-freeze", () => ({
+  readOrgArchivedAtForDispatch: async () => false,
+}));
+vi.mock("../lifecycle-coordinator", () => ({
+  onAgentHitl: async () => undefined,
+  stateRunScheduleMoment: async () => undefined,
+}));
+vi.mock("@/lib/agents-store", () => ({ getAssignedSkillIdsForAgent: async () => [] }));
+vi.mock("@/lib/run-selected-skill-revisions", () => ({ readRunSelectedSkillRevisions: () => [] }));
+vi.mock("@/lib/agent-run-skills-used", () => ({ snapshotSkillsAtRunStart: async () => undefined }));
+vi.mock("../recommendation-interception", async (orig) => ({
+  ...(await orig<typeof import("../recommendation-interception")>()),
+  autoApplyHeadlessRecommendation: async () => undefined,
+}));
 vi.mock("../trigger-gate", () => ({ isTriggerReleased: vi.fn(async () => true) }));
 vi.mock("../skill-autosave", () => ({
   runSkillAutosaveOnRunCompletion: vi.fn(async () => undefined),
@@ -213,9 +227,23 @@ vi.mock("../wayflow-url", () => ({
   describeWayflowDispatchError: vi.fn((e: unknown) => String(e)),
   AGENT_RUN_TIMEOUT_MAX_SECONDS: 86_400,
 }));
+// Before conversation review, a complete form went straight to dispatch.
+// Keep that path local too, so the missing park is what the test reports.
+vi.mock("@cinatra-ai/agent-ui-protocol/server", async (orig) => ({
+  ...(await orig<typeof import("@cinatra-ai/agent-ui-protocol/server")>()),
+  publishAgUiEvent: async () => undefined,
+  publishA2UiEvent: async () => undefined,
+}));
+vi.mock("../run-produced-review-hold", () => ({
+  holdRunForProducedReview: async () => ({ held: false, reason: "no-produced-output" }),
+}));
 vi.mock("@cinatra-ai/a2a", async (orig) => {
   const actual = (await orig()) as Record<string, unknown>;
-  return { ...actual, rememberLatestWayflowGateTask: vi.fn(async () => undefined) };
+  return {
+    ...actual,
+    rememberLatestWayflowGateTask: vi.fn(async () => undefined),
+    createExternalA2AClient: async () => { throw new Error("unexpected dispatch during setup"); },
+  };
 });
 // The setup resume grounds its guarded write on the resuming principal via
 // resolveOrgRoleForUser; stub that membership read so the session mint succeeds.

@@ -367,15 +367,9 @@ async function expectOneProseLine(
   // screen — and measure the prose blocks standing with it.
   await waitFor(() => {
     const blocks = assistantProseBlocks(container);
-    const settled =
-      blocks.length === 1 && blocks[0]!.getAttribute("data-schedule-standing-line") === reading;
-    if (!settled) {
-      throw new Error(
-        `the turn draws ${blocks.length} prose blocks: ${blocks
-          .map((b) => JSON.stringify(b.textContent))
-          .join(" | ")}`,
-      );
-    }
+    const prose = blocks.map((block) => JSON.stringify(block.textContent)).join(" | ");
+    expect(blocks, `the turn draws ${blocks.length} prose blocks: ${prose}`).toHaveLength(1);
+    expect(blocks[0]!.getAttribute("data-schedule-standing-line"), prose).toBe(reading);
   });
   const blocks = assistantProseBlocks(container);
   expect(blocks).toHaveLength(1);

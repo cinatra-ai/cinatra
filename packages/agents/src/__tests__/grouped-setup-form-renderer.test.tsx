@@ -156,13 +156,17 @@ vi.mock("lucide-react", () => {
   };
 });
 
+vi.mock("../agent-hitl-screen-actions", () => ({ getAgentHitlScreenStateAction: vi.fn() }));
+vi.mock("../server-actions", () => ({ getFieldRendererContextForAgentBuilderAction: vi.fn() }));
+vi.mock("../hitl-actions", () => ({ approveReviewTask: vi.fn() }));
 const readRow = vi.hoisted(() => vi.fn());
 vi.mock("../store", () => ({ readLatestDurableHitlGateArtifact: readRow }));
 vi.mock("@cinatra-ai/agent-ui-protocol/server", () => ({ readLatestAgUiInterrupt: async () => null }));
 
 import { deriveRunHitlContext } from "../hitl-context";
 import type { AgentRunRecord } from "../store";
-import { LifecycleCardSurfaceProvider } from "../lifecycle-card-runtime";
+import { AgentHitlScreenFields } from "../agent-hitl-screen-card";
+import { LifecycleCardSurfaceProvider, useLifecycleCardHost } from "../lifecycle-card-runtime";
 import { GROUPED_SETUP_FORM_RENDERER_ID, GroupedSetupFormRenderer } from "../grouped-setup-form-renderer";
 import { fieldRendererRegistry } from "../field-renderer-registry";
 import { ensureDefaultFieldRenderersRegistered } from "../register-default-renderers";
@@ -184,9 +188,10 @@ afterEach(() => {
 // ============================================================================
 describe("GroupedSetupFormRenderer — core composition", () => {
   it.each([
-    [true, "Continue", "Continuing…"],
-    [false, "Save & start run", "Starting…"],
-  ] as const)("restores the form from the durable gate (schedule follows %s)", async (next, label, busy) => {
+    ["chat_thread", true, "Continue", "Continuing…"],
+    ["chat_thread", false, "Save & start run", "Starting…"],
+    ["run_card", false, "Save & start run", "Starting…"],
+  ] as const)("restores the form on %s from the durable gate (schedule follows %s)", async (surface, next, label, busy) => {
     readRow.mockResolvedValue({
       runId: "one",
       reviewTaskId: "setup-one",
@@ -201,20 +206,34 @@ describe("GroupedSetupFormRenderer — core composition", () => {
     });
     const gate = await deriveRunHitlContext({ id: "one", status: "pending_approval" } as AgentRunRecord);
     const onChange = vi.fn();
-    render(
-      <LifecycleCardSurfaceProvider host="chat_thread">
-        <GroupedSetupFormRenderer
-          fieldName="_grouped"
-          schema={gate!.inputSchema}
-          value={gate!.currentValues}
-          onChange={onChange}
-          label=""
-          context={BASE_CONTEXT}
+    function RestoredFields() {
+      const host = useLifecycleCardHost();
+      if (!host || !gate) return null;
+      return (
+        <AgentHitlScreenFields
+          host={host}
+          runId="one"
+          gate={{ ...gate, fieldName: gate.fieldName ?? null }}
+          buffered={{}}
+          onBuffer={vi.fn()}
+          onSubmitField={async (payload) => onChange(payload)}
+          onSubmitBuffer={onChange}
+          rendererContext={BASE_CONTEXT}
         />
+      );
+    }
+    render(
+      <LifecycleCardSurfaceProvider host={surface}>
+        <RestoredFields />
       </LifecycleCardSurfaceProvider>,
     );
-    const button = screen.getByRole("button", { name: label });
-    expect(screen.getAllByRole("textbox")).toHaveLength(1);
+    const buttons = screen.queryAllByRole("button", { name: label });
+    expect(buttons, `the restored form offers ${label}`).toHaveLength(1);
+    const button = buttons[0]!;
+    const fields = screen.getAllByRole("textbox");
+    expect(fields).toHaveLength(1);
+    expect(Boolean(fields[0]!.closest(".max-w-xl"))).toBe(surface === "chat_thread");
+    expect(button.closest(".max-w-xl")).toBeNull();
     fireEvent.click(button);
     await waitFor(() => expect(onChange).toHaveBeenCalledWith({ topic: "draft" }));
     expect(button.textContent).toBe(busy);

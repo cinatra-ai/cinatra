@@ -33,6 +33,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 
 const storeMock = vi.hoisted(() => ({
   readAgentRunById: vi.fn(),
+  writeDurableHitlGateArtifact: vi.fn(async () => undefined),
   readAgentTemplateById: vi.fn(),
   readAgentTemplates: vi.fn(async () => []),
   readAgentTemplateVersionBySemver: vi.fn(async () => null),
@@ -73,6 +74,24 @@ vi.mock("../agent-run-serde", async (orig) => ({
   assertAgentRunScopeAuthorized: vi.fn(async () => undefined),
   assertAgentRunDispatchAuthorized: vi.fn(async () => undefined),
 }));
+vi.mock("@/lib/org-write/dispatch-freeze", () => ({
+  readOrgArchivedAtForDispatch: async () => false,
+}));
+vi.mock("../lifecycle-coordinator", () => ({
+  onAgentHitl: async () => undefined,
+  stateRunScheduleMoment: async () => undefined,
+}));
+
+// Keep the real adapters and park verification. Read back only what this run emitted.
+const publish = vi.hoisted(() => vi.fn(async (_id: string, _event: { type: string }) => undefined));
+vi.mock("@cinatra-ai/agent-ui-protocol/server", async (orig) => ({
+  ...(await orig<typeof import("@cinatra-ai/agent-ui-protocol/server")>()),
+  publishAgUiEvent: publish,
+  publishA2UiEvent: async () => undefined,
+  readLatestAgUiInterrupt: async (runId: string) =>
+    publish.mock.calls.findLast(([id, event]) => id === runId && event.type === "INTERRUPT")?.[1] ?? null,
+}));
+
 vi.mock("../trigger-gate", () => ({ isTriggerReleased: vi.fn(async () => true) }));
 vi.mock("../skill-autosave", () => ({
   runSkillAutosaveOnRunCompletion: vi.fn(async () => undefined),
@@ -283,6 +302,9 @@ describe("execution.ts — setup-success hand-off (cinatra#2523)", () => {
     triggerStoreMock.readRunTriggerByRunId.mockResolvedValue({ triggerType: "scheduled", enabled: true });
     await runAgentBuilderExecutionJob({ runId: RUN_ID }, "early");
     expect(edges()).toEqual(["queued->pending_approval"]);
+    expect(storeMock.writeDurableHitlGateArtifact).toHaveBeenCalledWith(
+      expect.objectContaining({ runId: RUN_ID, inputSchema: expect.objectContaining({ required: ["topic"] }) }),
+    );
   });
 
   it.each(["recurring_trigger_tick", "chat_or_widget_dispatch"])("dispatches a headless %s without review", async launchProducer => {
