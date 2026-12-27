@@ -634,11 +634,15 @@ export async function _internalUpdateInstalledExtensionSource(
   source: ExtensionSource,
   version?: string,
 ): Promise<InstalledExtension> {
+  // The `version` field names the version the source names (cinatra#7308). A
+  // source that names none (a checkout, an upload) takes the caller's.
+  const named = (source as { version?: unknown }).version;
+  const next = typeof named === "string" && named.length > 0 ? named : version;
   const db = await getDb();
   return db.transaction(async (tx) => {
     const result = await tx
       .update(installedExtensionTable)
-      .set({ source: source as unknown, ...(version ? { version } : {}), updatedAt: new Date() })
+      .set({ source: source as unknown, ...(next ? { version: next } : {}), updatedAt: new Date() })
       .where(eq(installedExtensionTable.id, id))
       .returning();
     if (!result[0]) throw new Error(`installed_extension ${id} not found for source update`);

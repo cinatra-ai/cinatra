@@ -461,7 +461,7 @@ export function findBrokenClosures(
 
 export class DependencyClosureError extends Error {
   constructor(
-    public readonly code: "REQUIRED_MISSING" | "ARCHIVE_BREAKS_CLOSURE" | "UPDATE_BREAKS_DEPENDENTS" | "RANGE_VIOLATION",
+    public readonly code: "REQUIRED_MISSING" | "ARCHIVE_BREAKS_CLOSURE" | "UPDATE_BREAKS_DEPENDENTS" | "VERSION_INSTALLED_BESIDE" | "RANGE_VIOLATION",
     message: string,
     public readonly dependents: string[],
   ) {
@@ -522,6 +522,26 @@ export function assertUpdateDoesNotBreakDependents(
       .map((r) => r.id),
   );
   if (targetIds.size === 0) return; // nothing live is being updated → nothing can break
+
+  // A version installed beside the default one has its own row, so the default
+  // row of the same owner cannot take that version too (cinatra#7308).
+  const beside = allRows.find(
+    (r) =>
+      r.packageName === packageName &&
+      r.isDefault === false &&
+      r.version === newVersion &&
+      allRows.some(
+        (t) => targetIds.has(t.id) && t.isDefault !== false && t.ownerLevel === r.ownerLevel && t.ownerId === r.ownerId,
+      ),
+  );
+  if (beside) {
+    throw new DependencyClosureError(
+      "VERSION_INSTALLED_BESIDE",
+      `Cannot update ${packageName} to ${newVersion} — ${newVersion} is already installed beside it. ` +
+        `Remove that version first, then update.`,
+      [],
+    );
+  }
 
   const violations: { dependent: string; constraint: string }[] = [];
   for (const row of allRows) {
