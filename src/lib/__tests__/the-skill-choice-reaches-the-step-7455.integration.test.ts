@@ -1,0 +1,488 @@
+//
+// Real Postgres, recommendation hold and skip, recurring release and model step resolver.
+// Only dispatch, the queue and its Redis flag are doubled in the delivery path.
+import { randomUUID } from "node:crypto";
+import { Client } from "pg";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
+import {
+  injectedCatalogSkillIds,
+  injectedSkillMembers,
+  resolveInjectedSkillSet,
+} from "@cinatra-ai/skills/injection";
+
+const enqueue = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/background-jobs", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/lib/background-jobs")>(),
+  enqueueBackgroundJob: enqueue,
+  getRedisConnection: async () => ({ set: async () => "OK" }),
+}));
+
+// The bridge imports registries that list optional extensions absent in this tier.
+vi.mock("@/lib/generated/extensions.server", () => ({
+  STATIC_EXTENSION_MANIFEST: {},
+  STATIC_EXTENSION_RECORDS: [],
+  GENERATED_EXTENSION_SERVER_ENTRIES: {},
+  GENERATED_CONNECTOR_ENTRY_MODULES: {},
+  GENERATED_CONNECTOR_MCP_MODULES: {},
+  GENERATED_CONNECTOR_PRIMITIVE_HANDLERS: {},
+  GENERATED_EXTERNAL_MCP_TOOLBOXES: {},
+  GENERATED_WIDGET_STREAM_AGENTS: {},
+  GENERATED_CHAT_WIDGET_MODULES: {},
+  GENERATED_CHAT_WIDGET_MANIFEST_MODULES: {},
+  GENERATED_DEV_SETUP_MODULES: {},
+}));
+vi.mock("@/lib/generated/field-renderer-components", () => ({
+  GENERATED_FIELD_RENDERER_COMPONENTS: {},
+}));
+
+const schema = "cinatra_test_skill_choice_7455";
+const url = process.env.SUPABASE_DB_URL ?? "";
+const HAS_DB = url !== "" && !isPlaceholderDbUrl(url);
+const suffix = randomUUID();
+const orgId = `org-${suffix}`;
+const userId = `user-${suffix}`;
+const coOwnerId = `co-owner-${suffix}`;
+const templateId = `template-${suffix}`;
+const shortId = "made-up-agent-7455";
+const agentId = `@test/${shortId}`;
+const alpha = "@test/notes-skill:alpha";
+const beta = "@test/notes-skill:beta";
+const gamma = "@test/notes-skill:gamma";
+const assigned = [alpha, beta, gamma];
+const projectSkills = [...assigned, "@test/notes-skill:delta", "@test/notes-skill:epsilon"].sort();
+const workspaceSkill = "@test/notes-skill:workspace";
+const revision = (skillId: string) => `${skillId}@7`;
+
+let admin: Client;
+let db: typeof import("../../../packages/agents/src/db");
+let store: typeof import("../../../packages/agents/src/store");
+let choices: typeof import("@/lib/run-selected-skill-revisions");
+let bridge: typeof import("@/app/api/llm-bridge/route");
+
+async function assign(agent: string, ids: string[], kind: string, owner: string) {
+  await admin.query(`INSERT INTO "${schema}".custom_skill_assignments
+    (skill_id, agent_id, owner_type, owner_id, created_by)
+    SELECT id, $2, $3, $4, $5 FROM unnest($1::text[]) AS id`, [ids, agent, kind, owner, userId]);
+}
+
+async function newRun(template = templateId, projectId?: string) {
+  const run = await store.createAgentRunPendingInput(
+    { templateId: template, projectId, orgId, runBy: userId, inputParams: {} },
+    { orgId, can: () => true },
+  );
+  expect(run.status).toBe("pending_input");
+  return run.id;
+}
+
+function keep(runId: string, ids: string[]) {
+  const applied = choices.replaceRunSelectedSkillRevisionsBeforeStart({
+    runId,
+    scopeSkillIds: assigned,
+    selections: ids.map((skillId) => ({
+      skillId, skillRevisionId: revision(skillId), selectionSource: "recommended_confirmed",
+    })),
+  });
+  expect(applied).toBe(true);
+}
+
+async function parkSkills(runId: string) {
+  const { evaluatePolicy } = await import("@/lib/lifecycle/lifecycle-policy");
+  const { evaluateThenPark } = await import("@/lib/lifecycle/lifecycle-continuation");
+  const { maybeParkCheckpoint } = await import("../../../packages/agents/src/lifecycle-continuation-park-store");
+  const { recommendationHoldEventId } = await import("../../../packages/agents/src/recommendation-hold");
+  const decision = evaluatePolicy({
+    checkpoint: "recommendation", artifactType: "*", destinationClass: "none",
+    originKind: "agent_produced", humanPresent: true, orgRule: { bound: "silent" },
+  });
+  const outcome = evaluateThenPark(decision, {
+    checkpoint: "recommendation", destinationClass: "none",
+  });
+  const park = await maybeParkCheckpoint(outcome, {
+    runId, eventId: recommendationHoldEventId(runId),
+  });
+  if (!park.parked) throw new Error(park.reason);
+  await choices.writeRunRecommendationOfferedSet({
+    runId, holdId: park.parkId,
+    offered: assigned.map((skillId, index) => ({
+      skillId, skillRevisionId: revision(skillId), recommended: true, rank: index + 1,
+    })),
+  });
+  return park.parkId;
+}
+
+const who = {
+  actor: { actorType: "human", source: "ui", userId },
+  roleHints: { actorOrganizationId: orgId },
+} as const;
+const dispatch = async () => ({ ok: true as const });
+
+async function clearEveryBox(runId: string) {
+  const { skipRecommendationForActor } = await import("../../../packages/agents/src/run-recommendation-core");
+  await parkSkills(runId);
+  keep(runId, [alpha]);
+  expect(choices.readRunSelectedSkillRevisions(runId).map((row) => row.skillId)).toEqual([alpha]);
+  const result = await skipRecommendationForActor({ runId, who, dispatch });
+  expect(result).toMatchObject({ ok: true, dispatched: true });
+  expect(choices.hasRunRecommendationSkip(runId)).toBe(true);
+  expect(choices.readRunSelectedSkillRevisions(runId)).toEqual([]);
+}
+
+function pins(runId: string) {
+  return choices.readRunSelectedSkillRevisions(runId).map(({ skillId, skillRevisionId }) => ({
+    skillId, skillRevisionId,
+  }));
+}
+
+async function runAgent(runId: string) {
+  const run = await store.readAgentRunById(runId);
+  if (!run) throw new Error(`Missing run ${runId}`);
+  const packageName = (await store.readAgentTemplateById(run.templateId))?.packageName;
+  if (!packageName) throw new Error("Missing agent package");
+  return { run, packageName };
+}
+
+async function workerAssignments(runId: string) {
+  const { resolveAssignedSkillIdsForRun } = await import("@/lib/agent-run-actor-resolve");
+  const { run, packageName } = await runAgent(runId);
+  return resolveAssignedSkillIdsForRun(run, packageName);
+}
+
+async function step(runId: string) {
+  const { run, packageName } = await runAgent(runId);
+  const agentId = packageName.split("/")[1];
+  const ports = bridge.buildAgentRunInjectionPorts({
+    run, agentId, declaredDependencySkillIds: [],
+    resolveAssignedSkillIds: bridge.bridgeAssignments(run, agentId),
+  });
+  return resolveInjectedSkillSet({ kind: "agent-run", agentId, runId, userId }, ports);
+}
+
+async function expectDelivery(runId: string, expected: readonly string[]) {
+  const { resolveRunSkillDelivery } = await import("@cinatra-ai/skills/recommendation");
+  const computedAssignedIds = await workerAssignments(runId);
+  const { skillIds } = resolveRunSkillDelivery({
+    choice: choices.readRunSkillChoice(runId), computedAssignedIds,
+  });
+  expect(skillIds.filter((id) => computedAssignedIds.includes(id))).toEqual(expected);
+  const delivered = await step(runId);
+  expect(injectedCatalogSkillIds(delivered)).toEqual(expected);
+  return delivered;
+}
+
+async function stepWithoutAlpha(runId: string) {
+  await admin.query(`DELETE FROM "${schema}".custom_skill_assignments
+    WHERE skill_id = $1 AND agent_id = $2`, [alpha, agentId]);
+  try {
+    return await step(runId);
+  } finally {
+    await assign(agentId, [alpha], "organization", orgId);
+  }
+}
+
+async function scheduledCopies(runId: string) {
+  const { createOrUpdateRunTrigger } = await import("../../../packages/agents/src/trigger-store");
+  const { runAgentRunTriggerReleaseJob } = await import("../../../packages/agents/src/trigger-release-job");
+  const jobSchedulerId = `trigger-release-${runId}`;
+  await createOrUpdateRunTrigger({
+    runId, triggerType: "recurring", cronExpression: "0 9 * * MON",
+    timezone: "UTC", enabled: true, jobSchedulerId,
+  });
+  async function tick(time: number) {
+    enqueue.mockClear();
+    await runAgentRunTriggerReleaseJob({ runId }, `repeat:${jobSchedulerId}:${time}`);
+    const jobs = enqueue.mock.calls.filter(([name]) => name === "agent-builder-execution");
+    expect(jobs).toHaveLength(1);
+    const copyId: string = jobs[0][1].runId;
+    expect(copyId).not.toBe(runId);
+    expect(await store.readAgentRunById(copyId)).toMatchObject({ templateId, runBy: userId, orgId });
+    return copyId;
+  }
+  const first = await tick(1000);
+  const second = await tick(2000);
+  expect(second).not.toBe(first);
+  return [first, second];
+}
+
+async function secondCopyId(runId: string) {
+  return (await scheduledCopies(runId))[1];
+}
+
+async function expectFailedRead(table: "run_selected_skill_revisions" | "run_recommendation_skips") {
+  const runId = await newRun();
+  await admin.query(`ALTER TABLE "${schema}"."${table}" RENAME TO unavailable`);
+  try {
+    await expect(step(runId)).rejects.toThrow();
+  } finally {
+    await admin.query(`ALTER TABLE "${schema}".unavailable RENAME TO "${table}"`);
+  }
+}
+
+describe.skipIf(!HAS_DB)("Which skills reach the model step", () => {
+  beforeAll(async () => {
+    vi.stubEnv("SUPABASE_SCHEMA", schema);
+    admin = new Client({ connectionString: url });
+    await admin.connect();
+    await admin.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+    await admin.query(`CREATE SCHEMA "${schema}"`);
+    const { buildCreateStoreSchemaQueries } = await import("@/lib/drizzle-store");
+    const { replayStoreSchema } = await import("@/lib/test-support/store-schema-replay");
+    await replayStoreSchema(admin, buildCreateStoreSchemaQueries(schema), { additionalHeads: ["DO $$ "] });
+    vi.stubGlobal("__cinatraPostgresSchemaInitialized", true);
+    db = await import("../../../packages/agents/src/db");
+    store = await import("../../../packages/agents/src/store");
+    choices = await import("@/lib/run-selected-skill-revisions");
+    bridge = await import("@/app/api/llm-bridge/route");
+
+    await admin.query(`INSERT INTO public."organization" (id, name, slug, "createdAt")
+      VALUES ($1, $1, $1, now())`, [orgId]);
+    await admin.query(`INSERT INTO public."user" (id, name, email, "emailVerified", "createdAt", "updatedAt")
+      VALUES ($1, $1, $2, false, now(), now()), ($3, $3, $4, false, now(), now())`,
+      [userId, `${userId}@example.test`, coOwnerId, `${coOwnerId}@example.test`]);
+    await admin.query(`INSERT INTO public."member" (id, "organizationId", "userId", role, "createdAt")
+      VALUES ($1, $2, $3, 'member', now())`, [`member-${suffix}`, orgId, userId]);
+    await store.createAgentTemplate({
+      id: templateId, orgId, name: "Notes", sourceNl: "Write notes", packageName: agentId,
+      status: "active", compiledPlan: [], inputSchema: {}, approvalPolicy: { steps: [] },
+    });
+    for (const id of [...projectSkills, workspaceSkill]) {
+      const slug = id.split(":")[1];
+      const skill = {
+        id, slug, name: slug, description: slug, content: slug, prefillText: slug, isCustom: true,
+        level: "organization", packageId: "@test/notes-skill", packageName: "Notes", packageSlug: "notes",
+      };
+      await admin.query(`INSERT INTO "${schema}".skills (id, payload, lifecycle_state)
+        VALUES ($1, $2, 'active')`, [id, skill]);
+    }
+    await assign(agentId, [alpha, gamma], "organization", orgId);
+    await assign(shortId, [beta], "organization", orgId);
+  }, 90_000);
+
+  afterAll(async () => {
+    try {
+      await db?.agentBuilderPool.end();
+      await admin.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+      await admin.query(`DELETE FROM public."member" WHERE "userId" = $1`, [userId]);
+      await admin.query(`DELETE FROM public."user" WHERE id IN ($1, $2)`, [userId, coOwnerId]);
+      await admin.query(`DELETE FROM public."organization" WHERE id = $1`, [orgId]);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+      await admin.end();
+    }
+  });
+
+  describe("Skill choice at run start and at the model step", () => {
+    const chosen = [alpha, beta];
+    async function choose(id: string) {
+      await parkSkills(id);
+      keep(id, chosen);
+    }
+
+    it.each([
+      { name: "offered and chosen", prepare: choose, expected: chosen },
+      { name: "offered and skipped", prepare: clearEveryBox, expected: [] },
+      { name: "not offered", prepare: undefined, expected: assigned },
+      { name: "offered and not answered", prepare: parkSkills, expected: assigned },
+      { name: "copied by a schedule", prepare: undefined, expected: undefined },
+    ])("$name", async ({ prepare, expected }) => {
+      if (expected) {
+        const id = await newRun();
+        await prepare?.(id);
+        await expectDelivery(id, expected);
+        return;
+      }
+
+      for (const [answer, skills] of [[choose, chosen], [clearEveryBox, []], [parkSkills, assigned]] as const) {
+        const source = await newRun();
+        await answer(source);
+        for (const copy of await scheduledCopies(source)) {
+          const delivered = await expectDelivery(copy, skills);
+          expect(pins(copy)).toEqual(pins(source));
+          if (answer === choose) {
+            expect(injectedSkillMembers(delivered)).toMatchObject(
+              chosen.map((skillId) => ({ skillId, revisionId: revision(skillId) })),
+            );
+          }
+        }
+      }
+    }, 120_000);
+  });
+
+  it("A confirm with no skill leaves the step with no skills -7455", async () => {
+    const core = await import("../../../packages/agents/src/run-recommendation-core");
+    const { encodeRecommendationHoldRef } = await import("../../../packages/agents/src/recommendation-hold");
+    const runId = await newRun();
+    const holdId = await parkSkills(runId);
+    const result = await core.confirmRecommendationForActor({
+      runId, who, dispatch, confirmedSkillIds: [],
+      holdRef: encodeRecommendationHoldRef({ runId, holdId }) ?? undefined,
+      keepRecommended: { scope: { scopeKind: "organization", scopeId: orgId } },
+      writeSelection: (write) => core.writeRunSkillSelectionForActor({ ...write, who }),
+    });
+    expect(result).toMatchObject({ ok: true, dispatched: true });
+    expect(injectedCatalogSkillIds(await step(runId))).toEqual([]);
+    expect(result).not.toHaveProperty("kept");
+    expect(choices.hasRunRecommendationSkip(runId)).toBe(true);
+  });
+
+  it.each([false, true])("an empty write skips all skills (recorded offer %s)", async (offered) => {
+    const { writeRunSkillSelectionForActor } = await import("../../../packages/agents/src/run-recommendation-core");
+    const runId = await newRun();
+    const holdId = offered ? await parkSkills(runId) : undefined;
+    keep(runId, [alpha]);
+    const result = await writeRunSkillSelectionForActor({
+      runId, holdId, who, confirmedSkillIds: [],
+      keepRecommended: { scope: { scopeKind: "organization", scopeId: orgId } },
+    });
+    const rejected = choices.readRunRejectedRecommendations(runId).map((row) => row.skillId);
+    expect(result).toMatchObject({ ok: true, written: 0, efficacy: { accepted: [] } });
+    expect(result.efficacy.rejected.sort()).toEqual(rejected.sort());
+    expect(result).not.toHaveProperty("kept");
+    expect(pins(runId)).toEqual([]);
+    expect(choices.readRunSkillChoice(runId)).toEqual({ kind: "none" });
+    expect(injectedCatalogSkillIds(await step(runId))).toEqual([]);
+  });
+
+  it("a co-owner can execute but cannot skip the owner's skills", async () => {
+    const { writeRunSkillSelectionForActor } = await import("../../../packages/agents/src/run-recommendation-core");
+    const { RECOMMENDATION_DECISION_REFUSAL } = await import("../../../packages/agents/src/recommendation-hold");
+    const runId = await newRun();
+    await store.addRunCoOwner(runId, coOwnerId, userId);
+    keep(runId, [alpha]);
+    const before = pins(runId);
+    const result = await writeRunSkillSelectionForActor({
+      runId, confirmedSkillIds: [], who: { ...who, actor: { ...who.actor, userId: coOwnerId } },
+    });
+    expect(result).toMatchObject({ ok: false, written: 0, refusal: RECOMMENDATION_DECISION_REFUSAL });
+    expect(pins(runId)).toEqual(before);
+    expect(choices.hasRunRecommendationSkip(runId)).toBe(false);
+    expect(choices.readRunRejectedRecommendations(runId)).toEqual([]);
+  });
+
+  it("an empty write after start leaves the choice alone", async () => {
+    const { writeRunSkillSelectionForActor } = await import("../../../packages/agents/src/run-recommendation-core");
+    const { RECOMMENDATION_RUN_STARTED_CODE } = await import("../../../packages/agents/src/recommendation-hold");
+    const runId = await newRun();
+    keep(runId, [alpha]);
+    const before = pins(runId);
+    await admin.query(`UPDATE "${schema}".agent_runs SET started_at = now() WHERE id = $1`, [runId]);
+    const result = await writeRunSkillSelectionForActor({ runId, who, confirmedSkillIds: [] });
+    expect(result).toMatchObject({ ok: false, written: 0, refusalCode: RECOMMENDATION_RUN_STARTED_CODE });
+    expect(pins(runId)).toEqual(before);
+    expect(choices.hasRunRecommendationSkip(runId)).toBe(false);
+    expect(choices.readRunRejectedRecommendations(runId)).toEqual([]);
+  });
+
+  it("an unanswered run fills all five slots from its project before workspace", async () => {
+    const projectId = randomUUID();
+    const agent = "@test/project-agent-7455";
+    const projectTemplate = randomUUID();
+    await store.createAgentTemplate({
+      id: projectTemplate, orgId, name: "Project notes", sourceNl: "Write notes", packageName: agent,
+      status: "active", compiledPlan: [], inputSchema: {}, approvalPolicy: { steps: [] },
+    });
+    await assign(agent, projectSkills, "project", projectId);
+    await assign(agent, [workspaceSkill], "workspace", "");
+    const id = await newRun(projectTemplate, projectId);
+    expect(await workerAssignments(id)).toEqual(projectSkills);
+    expect(injectedCatalogSkillIds(await step(id))).toEqual(projectSkills);
+  });
+
+  it("without an offer a second confirm replaces the choice only before start", async () => {
+    const { confirmRunSkillSelection, RUN_ALREADY_STARTED_REASON } =
+      await import("../../../packages/agents/src/recommendation-interception");
+    const runId = await newRun();
+    const holdId = randomUUID();
+    expect(await choices.readRunRecommendationOfferedSet(holdId)).toEqual([]);
+    const confirm = async (confirmedSkillIds: string[]) => confirmRunSkillSelection({
+      runId, holdId, agentId, confirmedSkillIds, intent: { promptText: "notes" },
+      restrictToSkillIds: await workerAssignments(runId),
+    });
+    expect(await confirm([alpha, beta])).toMatchObject({ ok: true, written: 2 });
+    expect(pins(runId).map((p) => p.skillId)).toEqual([alpha, beta]);
+    const nextPin = `${beta}@8`;
+    await admin.query(`INSERT INTO "${schema}".skill_revisions (id, skill_id, source)
+      VALUES ($1, $2, 'manual')`, [nextPin, beta]);
+    await admin.query(`UPDATE "${schema}".skills SET active_revision_id = $1 WHERE id = $2`, [nextPin, beta]);
+    expect(await confirm([beta])).toMatchObject({ ok: true, written: 1 });
+    const kept = pins(runId);
+    expect(kept).toEqual([{ skillId: beta, skillRevisionId: nextPin }]);
+    expect(injectedCatalogSkillIds(await step(runId))).toEqual([beta]);
+    const copy = await secondCopyId(runId);
+    expect(pins(copy)).toEqual(kept);
+    expect(injectedCatalogSkillIds(await step(copy))).toEqual([beta]);
+    await admin.query(`UPDATE "${schema}".agent_runs SET started_at = now() WHERE id = $1`, [runId]);
+    expect(await confirm([alpha, beta])).toMatchObject({
+      ok: false, refusal: { reason: RUN_ALREADY_STARTED_REASON },
+    });
+    expect(pins(runId)).toEqual(kept);
+  });
+
+  it("A repeated run receives only the skills it is permitted -7455", async () => {
+    const id = await newRun();
+    keep(id, [alpha, beta]);
+    const copy = await secondCopyId(id);
+    const set = await stepWithoutAlpha(copy);
+    expect(injectedCatalogSkillIds(set)).toEqual([beta]);
+    expect(injectedSkillMembers(set)).toMatchObject([{ skillId: beta, revisionId: revision(beta) }]);
+    expect(pins(copy)).toEqual([alpha, beta].map((skillId) => ({ skillId, skillRevisionId: revision(skillId) })));
+  });
+
+  it("A choice that names no permitted skill gives no skill -7455", async () => {
+    const id = await newRun();
+    keep(id, [alpha]);
+    const copy = await secondCopyId(id);
+    expect(injectedSkillMembers(await stepWithoutAlpha(copy))).toEqual([]);
+    expect(choices.hasRunRecommendationSkip(copy)).toBe(false);
+  });
+
+  it("With recommendations required, a repeated schedule's run keeps the person's answer -7455", async () => {
+    const policy = await import("../../../packages/agents/src/lifecycle-policy-store");
+    const { autoApplyHeadlessRecommendation } = await import("../../../packages/agents/src/recommendation-interception");
+    const scorer = await import("@cinatra-ai/skills/recommendation-server");
+    const rule = {
+      orgId, checkpoint: "recommendation", artifactType: "*",
+      destinationClass: "none", originKind: "agent_produced",
+    } as const;
+
+    async function applyOnCopy(id: string) {
+      const runId = await secondCopyId(id);
+      await autoApplyHeadlessRecommendation({
+        runId, orgId, agentId, intent: { promptText: "{}" }, restrictToSkillIds: await workerAssignments(runId),
+      });
+      return { runId, skills: injectedCatalogSkillIds(await step(runId)) };
+    }
+
+    const some = await newRun();
+    keep(some, [beta]);
+    const none = await newRun();
+    await clearEveryBox(none);
+    const score = vi.spyOn(scorer, "recommendSkillsForAgentTask");
+    try {
+      await policy.upsertLifecyclePolicyRule({ ...rule, bound: "required" });
+      score.mockResolvedValue(assigned.map((skillId, index) => ({
+        skillId, skillRevisionId: revision(skillId), name: skillId, displayName: skillId,
+        vendorName: null, score: 1, rank: index + 1, recommended: true, scoredFeatures: [],
+      })));
+      expect((await applyOnCopy(some)).skills).toEqual([beta]);
+      expect((await applyOnCopy(none)).skills).toEqual([]);
+      const unanswered = await applyOnCopy(await newRun());
+      expect(unanswered.skills).toEqual(assigned);
+      expect(choices.readRunSelectedSkillRevisions(unanswered.runId)).toMatchObject(
+        assigned.map((skillId) => ({ skillId, selectionSource: "recommended_auto_applied" })),
+      );
+    } finally {
+      score.mockRestore();
+      await policy.deleteLifecyclePolicyRule(rule);
+    }
+  });
+
+  it("The step rejects a failed selection read -7455", async () => {
+    await expectFailedRead("run_selected_skill_revisions");
+  });
+
+  it("The step rejects a failed skip read -7455", async () => {
+    await expectFailedRead("run_recommendation_skips");
+  });
+});

@@ -60,6 +60,7 @@ const {
   ),
 }));
 
+vi.mock("@/lib/run-selected-skill-revisions", () => ({ readRunSkillChoice: () => ({ kind: "unanswered" }) }));
 vi.mock("server-only", () => ({}));
 
 vi.mock("@cinatra-ai/llm", () => ({
@@ -93,6 +94,7 @@ vi.mock("@/lib/agents-store", () => ({
 }));
 
 vi.mock("@/lib/agent-run-actor-resolve", () => ({
+  resolveAssignedSkillIdsForRun: async () => [],
   resolveAssignedSkillsActorForRun: vi.fn(async () => undefined),
   resolveAgentRunMcpActor: vi.fn(async () => null),
 }));

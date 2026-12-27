@@ -2,15 +2,9 @@
  * run_selected_skill_revisions store — the AUTHORITATIVE per-run selected
  * skill-revision set (cinatra#2041, epic #2037 S3, Point R).
  *
- * S0 (cinatra#2038) landed the immutable table + the `SelectedSkillRevision`
- * contract; this is its access layer. The set is the ONE authoritative per-run
- * selection every delivery path consumes:
- *   - the execution-start snapshot materializes the run's skill ledger from it;
- *   - the llm-bridge delivers from it instead of recomputing when a set exists.
- * A confirmed/auto-applied set therefore changes what BOTH deliver; with NO set,
- * behavior is unchanged (each consumer falls back to today's computed
- * assignment). Distinct from the telemetry-only `agent_run_skills_used` ledger
- * (untouched — that stays exposure/invocation telemetry).
+ * The worker and bridge read the same choice.
+ * A guarded skip clears all selections for the run. A later selection wins.
+ * Only an unanswered run uses the assigned skills.
  *
  * Ordinary writes keep the first selection, including on resume. A new
  * confirmation can replace it only before the run starts.
@@ -22,6 +16,8 @@
 import "server-only";
 
 import { randomUUID } from "node:crypto";
+import { sql } from "drizzle-orm";
+import type { OrgWriteTx } from "@cinatra-ai/org-write-kernel";
 
 import { SELECTION_SOURCES } from "@cinatra-ai/skills/recommendation";
 import { PRE_START_RUN_STATUSES_WITHOUT_A_START_STAMP } from "@cinatra-ai/agents/run-status";
@@ -46,11 +42,7 @@ export type RunSelectedSkillRevision = {
 };
 
 /**
- * Persist the immutable per-run selection set. Idempotent on (run_id, skill_id):
- * a re-run (resume) never overwrites an existing pinned revision — first write
- * wins. No-op on an empty set. Best-effort by contract at the call site (a
- * selection-store write must never fail a run); this function itself throws only
- * on a genuine DB error, which the caller wraps.
+ * Resuming a run preserves its existing revisions.
  */
 export function writeRunSelectedSkillRevisions(input: {
   runId: string;
@@ -91,17 +83,19 @@ export function writeRunSelectedSkillRevisions(input: {
   });
 }
 
+export type RunSkillChoice =
+  | { kind: "selected"; selections: RunSelectedSkillRevision[] }
+  | { kind: "none" }
+  | { kind: "unanswered" };
+
 /**
- * Read the authoritative per-run selection set. Ordered by skill_id for a
- * stable, reproducible delivery order. Empty array ⇒ no set exists (the
- * consumer falls back to its computed assignment).
+ * A run has selected skills, explicitly chose none, or is unanswered.
+ * Database errors throw and must never count as unanswered.
  */
-export function readRunSelectedSkillRevisions(
-  runId: string,
-): RunSelectedSkillRevision[] {
+export function readRunSkillChoice(runId: string): RunSkillChoice {
   const connectionString = getPostgresConnectionString();
   const schema = postgresSchema;
-  const [result] = runPostgresQueriesSync({
+  const [result, skip] = runPostgresQueriesSync({
     connectionString,
     queries: [
       {
@@ -111,10 +105,14 @@ export function readRunSelectedSkillRevisions(
                ORDER BY skill_id ASC`,
         values: [runId],
       },
+      {
+        text: `SELECT 1 FROM "${schema.replaceAll('"', '""')}"."run_recommendation_skips"
+               WHERE run_id = $1`,
+        values: [runId],
+      },
     ],
   });
-  const rows = (result?.rows ?? []) as Array<Record<string, unknown>>;
-  return rows.map((r) => ({
+  const selections = result.rows.map((r) => ({
     id: String(r.id),
     runId: String(r.run_id),
     skillId: String(r.skill_id),
@@ -122,104 +120,61 @@ export function readRunSelectedSkillRevisions(
     selectionSource: String(r.selection_source),
     selectedAt: String(r.selected_at),
   }));
+  if (selections.length) return { kind: "selected", selections };
+  return skip.rows.length ? { kind: "none" } : { kind: "unanswered" };
+}
+
+export function readRunSelectedSkillRevisions(runId: string): RunSelectedSkillRevision[] {
+  const choice = readRunSkillChoice(runId);
+  return choice.kind === "selected" ? choice.selections : [];
 }
 
 /**
- * CLEAR the run's selection rows for the named skills — BUT ONLY WHILE THE RUN
- * HAS NOT STARTED (cinatra#3047).
- *
- * WHY IMMUTABILITY IS NOT WEAKENED BY THIS. The rule this module opens with is
- * "a re-emit on resume can never overwrite the pinned revision a run already
- * committed to", and the commitment it protects is an EXECUTING run's: the
- * execution-start snapshot materializes the run's skill ledger from this set, so
- * from the moment the run is dispatched the set is history and may not move. A
- * run that has not been dispatched has materialized nothing and has committed to
- * nothing — its selection is still the reader's answer to a question, and the
- * Skills step lets them change that answer until the run starts.
- *
- * THE BOUNDARY IS IN THE STATEMENT, NOT IN THE CALLER. The test is a join
- * inside the DELETE, against the run's OWN `started_at` — stamped once, at the
- * `queued->running` dispatch CAS — together with
- * `PRE_START_RUN_STATUSES_WITHOUT_A_START_STAMP`, the platform's set of the
- * statuses a run can hold while it has not executed. So a caller that asks to
- * clear a started run's rows deletes NOTHING, whatever it believed about the run
- * when it asked, and there is no window between a status read and the write for
- * the run to be dispatched in.
- *
- * THE STAMP, NOT THE STATUS ALONE (cinatra#3062). The test used to be the status
- * set by itself, which left `pending_approval` out — and that is the status the
- * skills hold's own park puts a NOT-YET-EXECUTED run into. A returning reader was
- * therefore offered a live box on a run that had not started and had their change
- * refused by this statement when they used it. The stamp tells the hold's park
- * apart from an interrupt raised mid-flight, which the status cannot. A run
- * dispatched before the stamp existed carries no stamp, so the statement also
- * reads `human_wait_attempt_id IS NULL`: that marker (cinatra#1938) is set only
- * on `running->pending_approval`, so a row that carries it has executed.
- *
- * SCOPED TO THE NAMED SKILLS, never to the run. The caller names the skills its
- * own decision is authoritative for — the hold's offered set — so a selection
- * written by another path for a skill this decision never asked about is
- * untouched.
- *
- * Returns the number of rows actually removed, so a caller can state what it
- * did rather than assume it.
+ * Copy the selections and skip marker in the transaction that creates the run.
+ * One statement reads both from the same snapshot.
  */
-export function clearRunSelectedSkillRevisionsBeforeStart(input: {
-  runId: string;
-  skillIds: readonly string[];
-}): number {
-  if (input.skillIds.length === 0) return 0;
-  const connectionString = getPostgresConnectionString();
-  const schema = postgresSchema.replaceAll('"', '""');
-  const [result] = runPostgresQueriesSync({
-    connectionString,
-    queries: [
-      {
-        text: `DELETE FROM "${schema}"."run_selected_skill_revisions" s
-               USING "${schema}"."agent_runs" r
-               WHERE s.run_id = $1
-                 AND r.id = s.run_id
-                 AND s.skill_id = ANY($2::text[])
-                 AND r.started_at IS NULL
-                 AND r.human_wait_attempt_id IS NULL
-                 AND r.status = ANY($3::text[])`,
-        values: [
-          input.runId,
-          [...input.skillIds],
-          [...PRE_START_RUN_STATUSES_WITHOUT_A_START_STAMP],
-        ],
-      },
-    ],
-  });
-  return result?.rowCount ?? 0;
+export async function copyRunSkillChoice(
+  tx: OrgWriteTx,
+  sourceRunId: string,
+  newRunId: string,
+): Promise<void> {
+  const schema = sql.identifier(postgresSchema);
+  await tx.execute(sql`
+    WITH copied AS (
+      INSERT INTO ${schema}.run_selected_skill_revisions
+        (id, run_id, skill_id, skill_revision_id, selection_source)
+      SELECT gen_random_uuid()::text, ${newRunId}, skill_id, skill_revision_id, selection_source
+      FROM ${schema}.run_selected_skill_revisions WHERE run_id = ${sourceRunId}
+    )
+    INSERT INTO ${schema}.run_recommendation_skips (run_id, skipped_by, candidate_count)
+    SELECT ${newRunId}, skipped_by, candidate_count
+    FROM ${schema}.run_recommendation_skips WHERE run_id = ${sourceRunId}
+  `);
+}
+
+// Lock even a queued run. Otherwise it can move to pending_approval after
+// a refusal and pass the same check in the later writes.
+// A pending_approval run without a start stamp can still have executed:
+// human_wait_attempt_id is set only when a running run pauses (cinatra#3062).
+function lockRunForSkillChoice(runs: string, runId: string, preStart: readonly string[]) {
+  return {
+    text: `SELECT (started_at IS NULL
+                   AND human_wait_attempt_id IS NULL
+                   AND status = ANY($2::text[])) AS pre_start
+           FROM ${runs}
+           WHERE id = $1
+           FOR UPDATE`,
+    values: [runId, preStart],
+  };
 }
 
 /**
- * REPLACE the run's recommendation-sourced selection for one hold's offer, in
- * ONE transaction, and ONLY while the run has not started (cinatra#3047,
- * convergence finding 3).
- *
- * WHY A REPLACE AND NOT A CLEAR FOLLOWED BY A WRITE. The two statements were
- * separately guarded at first: the DELETE tested the run's status, the INSERT
- * did not, and nothing held them together. A dispatch landing between them left
- * two ways to be wrong — execution could materialize its ledger from a
- * half-deleted set, and the INSERT could then add rows to a run that had already
- * started. Both statements now test the SAME status inside ONE transaction, so
- * the write either lands whole on a pre-start run or does not land at all.
- *
- * THE STATUS TEST IS IN THE STATEMENTS, NOT IN THE CALLER. A caller that asks to
- * replace a started run's set writes NOTHING, whatever it believed about the run
- * when it asked, and it is TOLD so — the answer is `false`, not silence, so the
- * decision path can refuse rather than report a write that did not happen.
- *
- * SCOPED TO THE HOLD'S OWN OFFER. `scopeSkillIds` is the set this decision is
- * authoritative for; a selection written by another path for a skill this hold
- * never offered is untouched. Retained skills take the latest confirmed
- * revision, source and selection time.
+ * A scope limits which unchecked skills are dropped. Kept skills take
+ * the revision, source and time of the latest confirmation.
  */
 export function replaceRunSelectedSkillRevisionsBeforeStart(input: {
   runId: string;
-  scopeSkillIds: readonly string[];
+  scopeSkillIds?: readonly string[];
   selections: Array<{
     skillId: string;
     skillRevisionId: string;
@@ -232,24 +187,18 @@ export function replaceRunSelectedSkillRevisionsBeforeStart(input: {
   const runs = `"${schema}"."agent_runs"`;
   const preStart = [...PRE_START_RUN_STATUSES_WITHOUT_A_START_STAMP];
   const kept = new Set(input.selections.map((s) => s.skillId));
-  const dropped = input.scopeSkillIds.filter((skillId) => !kept.has(skillId));
+  const dropped = input.scopeSkillIds?.filter((skillId) => !kept.has(skillId)) ?? null;
 
   const queries: Array<{ text: string; values: unknown[] }> = [
-    // 1. THE ANSWER THE CALLER GETS. Read inside the same transaction as the two
-    //    writes, so "it applied" is the transaction's own view and not a probe
-    //    taken a moment earlier.
-    {
-      text: `SELECT 1 FROM ${runs} WHERE id = $1 AND started_at IS NULL AND human_wait_attempt_id IS NULL AND status = ANY($2::text[])`,
-      values: [input.runId, preStart],
-    },
+    lockRunForSkillChoice(runs, input.runId, preStart),
   ];
-  if (dropped.length > 0) {
+  if (dropped === null || dropped.length > 0) {
     queries.push({
       text: `DELETE FROM ${table} s
              USING ${runs} r
              WHERE s.run_id = $1
                AND r.id = s.run_id
-               AND s.skill_id = ANY($2::text[])
+               AND ($2::text[] IS NULL OR s.skill_id = ANY($2::text[]))
                AND r.started_at IS NULL
                AND r.human_wait_attempt_id IS NULL
                AND r.status = ANY($3::text[])`,
@@ -287,13 +236,11 @@ export function replaceRunSelectedSkillRevisionsBeforeStart(input: {
     });
   }
   const [probe] = runPostgresQueriesSync({ connectionString, transaction: true, queries });
-  return (probe?.rows?.length ?? 0) > 0;
+  return probe?.rows?.[0]?.pre_start === true;
 }
 
 /**
- * Whether an authoritative selection set exists for a run — the guard every
- * delivery path checks before choosing set-vs-computed. A single EXISTS probe
- * (cheaper than reading the full set when the consumer only needs the boolean).
+ * Whether the run has any selected rows. A skip alone has none.
  */
 export function hasRunSelectedSkillRevisions(runId: string): boolean {
   const connectionString = getPostgresConnectionString();
@@ -387,11 +334,7 @@ function buildRejectedRecommendationsInsert(
  * first write wins. No-op on an empty set; best-effort at the call site (a
  * telemetry write must never fail a run).
  *
- * NOT the SKIP path. A skip's rejected rows are `user_skipped`, which the state
- * reader treats as skip evidence, so they may never commit on their own — they
- * ride `writeRunRecommendationSkip`'s transaction instead. This writer stays for
- * the CONFIRM path, whose `recommended_not_kept` rows settle nothing by
- * themselves.
+ * Skips write their per-skill rows together with the run record.
  */
 export function writeRunRejectedRecommendations(input: {
   runId: string;
@@ -407,12 +350,7 @@ export function writeRunRejectedRecommendations(input: {
 
 /**
  * The recommendation_source stamp a DURABLE SKIP writes (cinatra#2067 item 4).
- * A human who SKIPS the run-start chip-row makes an explicit decision — "use the
- * computed default set" — that must be distinguishable from "no decision" (no
- * rows) AND from a confirm (which writes selection rows + `recommended_not_kept`
- * rejected rows). A skip writes NO selection row (the run falls back to the
- * computed default) and one `user_skipped` rejected row per recommended
- * candidate — the durable, queryable skip evidence.
+ * Per-skill rows record rejections. Delivery reads the run-level skip.
  */
 export const SKIP_RECOMMENDATION_SOURCE = "user_skipped" as const;
 
@@ -446,17 +384,6 @@ export const SKIP_RECOMMENDATION_SOURCE = "user_skipped" as const;
  * `beforeStart`, and the named outcome `"recorded"` with it (see
  * `RecommendationSkipBeforeStartResult`). The decision path passes
  * `beforeStart` and releases the run's park only on `"recorded"`.
- *
- * ONE TRANSACTION, BECAUSE A HALF-COMMITTED SKIP SETTLES THE CARD ON A REFUSED
- * DECISION (cinatra#2794 round-8 finding 2). The two halves used to be two
- * separate autocommitted writes: the per-skill rows first, the marker second. A
- * marker that failed after those rows committed refused the skip and left the
- * park LIVE — while `hasRunRecommendationSkip` below answered `skipped` from its
- * legacy `recommendation_source` arm, settling the card for a decision the
- * action had just refused, on a run still parked. That arm cannot be narrowed
- * out of the failure path: nothing distinguishes a pre-core__0095 row from a row
- * orphaned this way. So the halves commit together or not at all: the rows can
- * no longer outlive the marker they belong to.
  *
  * WHY A VERIFIED WRITE, AND NOT JUST A WRITE. The marker insert is `ON CONFLICT
  * (run_id) DO NOTHING` so a retried skip converges instead of duplicating — but
@@ -496,30 +423,6 @@ export const SKIP_RECOMMENDATION_SOURCE = "user_skipped" as const;
  * keeps the first attempt's number. That is the pre-existing behaviour of both
  * tables, and the count is read as "how many rows this DECISION named", not as a
  * live row count.
- *
- * BEFORE THE RUN STARTS, WHEN `beforeStart` IS GIVEN (cinatra#3062). The
- * decision path passes it, and then the same transaction first locks the run row
- * BY ID, whatever its state, with `FOR UPDATE`, and reads the store's own
- * pre-start question as a column: `started_at IS NULL AND human_wait_attempt_id
- * IS NULL AND status = ANY(PRE_START_RUN_STATUSES_WITHOUT_A_START_STAMP)`, the
- * SQL form of `recommendationRunHasStartedForRow` negated except for `queued`,
- * which the store keeps out (see that set), and for an absent status (NULL or
- * empty), which that function reads as not started and the predicate refuses.
- * The lock holds the row until COMMIT
- * whatever the answer, so a writer of that row (the dispatch CAS, the worker's
- * setup interrupt, the enqueue compensation) waits for this transaction, and a
- * writer that committed first is read by the lock. Each of the three writes
- * after it (the scoped clear of the run's selection rows, the per-skill rows and
- * the marker) carries the same predicate and reads the same locked row; the
- * marker's read-back after them does not need it. So a run that is not before
- * its start when the row is locked (`queued`, running, paused mid-flight or
- * settled) gets none of these writes, and the answer is
- * `{ outcome: "run_started" }`: the caller refuses with the run-started
- * sentence, and a retry while the run stays so will not make the write land. A
- * run id with no row is answered the same way; with no row there is nothing to
- * lock, and the decision path reads the run before it asks. Without
- * `beforeStart` the write is the unguarded one, as on main, and it answers a
- * boolean; the decision path does not call it that way.
  */
 export const RECOMMENDATION_SKIP_RUN_STARTED = "run_started" as const;
 
@@ -549,17 +452,13 @@ type RecommendationSkipWriteInput = {
 };
 
 export function writeRunRecommendationSkip(
-  input: RecommendationSkipWriteInput & {
-    /** The pre-start guard (see above) and the selection rows this decision
-     * clears in the same transaction: the hold's offered set. */
-    beforeStart: { clearSkillIds: readonly string[] };
-  },
+  input: RecommendationSkipWriteInput & { beforeStart: true },
 ): RecommendationSkipBeforeStartResult;
 export function writeRunRecommendationSkip(
   input: RecommendationSkipWriteInput & { beforeStart?: undefined },
 ): boolean;
 export function writeRunRecommendationSkip(
-  input: RecommendationSkipWriteInput & { beforeStart?: { clearSkillIds: readonly string[] } },
+  input: RecommendationSkipWriteInput & { beforeStart?: true },
 ): boolean | RecommendationSkipBeforeStartResult {
   const connectionString = getPostgresConnectionString();
   const schema = postgresSchema;
@@ -569,7 +468,7 @@ export function writeRunRecommendationSkip(
   // call sites, and this file's count does not grow): the guarded statements
   // when `beforeStart` is given, the unguarded ones otherwise.
   const guarded = input.beforeStart
-    ? buildGuardedRecommendationSkipQueries(input, input.beforeStart)
+    ? buildGuardedRecommendationSkipQueries(input)
     : null;
   const queries = guarded ?? [
     ...(rejected.length > 0
@@ -589,29 +488,12 @@ export function writeRunRecommendationSkip(
   const results = runPostgresQueriesSync({ connectionString, queries, transaction: true });
   const markerReadsBack = (results[results.length - 1]?.rows?.length ?? 0) > 0;
   if (!guarded) return markerReadsBack;
-  // The guarded form's first statement locked the run row by id and answered
-  // the question as `pre_start`. Anything but `true` (the run is not before its
-  // start, or there is no row) is the refusal; the writes after it asked the
-  // same locked row the same question, so they did not land.
   if (results[0]?.rows?.[0]?.pre_start !== true) return { outcome: RECOMMENDATION_SKIP_RUN_STARTED };
   return { outcome: markerReadsBack ? "recorded" : "not_recorded" };
 }
 
-/**
- * The statements of the guarded skip write (cinatra#3062), run by
- * `writeRunRecommendationSkip` in one transaction: the run row locked by id and
- * asked first, the answer read as the column `pre_start`, and every write
- * carrying the same pre-start predicate over the same locked row, so a refusal
- * gets none of the writes. The last statement is the marker's read-back.
- */
 function buildGuardedRecommendationSkipQueries(
-  input: {
-    runId: string;
-    skippedBy: string;
-    candidateCount: number;
-    rejected?: ReadonlyArray<RunRejectedRecommendationInput>;
-  },
-  guard: { clearSkillIds: readonly string[] },
+  input: RecommendationSkipWriteInput,
 ): Array<{ text: string; values: unknown[] }> {
   const q = postgresSchema.replaceAll('"', '""');
   const runs = `"${q}"."agent_runs"`;
@@ -620,9 +502,6 @@ function buildGuardedRecommendationSkipQueries(
   const skips = `"${q}"."run_recommendation_skips"`;
   const preStart = [...PRE_START_RUN_STATUSES_WITHOUT_A_START_STAMP];
   const rejected = input.rejected ?? [];
-  // The predicate every write repeats. `$1` is the run id and `$2` the
-  // pre-start status set in each statement that uses it. It reads the row that
-  // statement 1 holds locked, so it gives statement 1's answer.
   const isPreStart = `EXISTS (
     SELECT 1 FROM ${runs} r
     WHERE r.id = $1
@@ -631,31 +510,13 @@ function buildGuardedRecommendationSkipQueries(
       AND r.status = ANY($2::text[])
   )`;
   const queries: Array<{ text: string; values: unknown[] }> = [
-    // 1. THE QUESTION. The row is locked BY ID, whatever its state, and held
-    // until COMMIT; the answer is a column. A WHERE that asked the question
-    // would lock only a row that passes it, and a run that moved into the set
-    // between this statement and the writes would get the writes after a
-    // refusal (`queued -> pending_approval` by the setup interrupt).
+    lockRunForSkillChoice(runs, input.runId, preStart),
+    // 2. Clear the run's earlier choice.
     {
-      text: `SELECT (started_at IS NULL
-                     AND human_wait_attempt_id IS NULL
-                     AND status = ANY($2::text[])) AS pre_start
-             FROM ${runs}
-             WHERE id = $1
-             FOR UPDATE`,
+      text: `DELETE FROM ${selected} WHERE run_id = $1 AND ${isPreStart}`,
       values: [input.runId, preStart],
     },
   ];
-  // 2. THE SCOPED CLEAR — an all-clear Continue drops the earlier answer.
-  if (guard.clearSkillIds.length > 0) {
-    queries.push({
-      text: `DELETE FROM ${selected} s
-             WHERE s.run_id = $1
-               AND s.skill_id = ANY($3::text[])
-               AND ${isPreStart}`,
-      values: [input.runId, preStart, [...guard.clearSkillIds]],
-    });
-  }
   // 3. THE PER-SKILL HALF.
   if (rejected.length > 0) {
     const rows: string[] = [];
@@ -699,41 +560,20 @@ function buildGuardedRecommendationSkipQueries(
   return queries;
 }
 
-/**
- * Whether a run carries durable SKIP evidence. Distinguishes an explicit skip
- * from a no-decision run (issue #2067 AC-3 store evidence) — the fact the state
- * reader turns into a settled `skipped` card.
- *
- * TWO SOURCES, ON PURPOSE. The run-level record is the authority for every skip
- * taken since cinatra#2794. Runs skipped BEFORE it carry their evidence only as
- * `user_skipped` rows in the rejected table, and core__0095 deliberately ships
- * no backfill (it would have to invent a `skipped_by` those rows never
- * recorded), so the legacy arm keeps an already-skipped run's card settling
- * instead of regressing it to `none`. The legacy arm keys on the SOURCE column,
- * never on a reserved skill id, so a real skill named `__run_level_skip__` is
- * irrelevant to it.
- */
 export function hasRunRecommendationSkip(runId: string): boolean {
   const connectionString = getPostgresConnectionString();
   const schema = postgresSchema;
   const q = schema.replaceAll('"', '""');
-  const [runLevel, legacy] = runPostgresQueriesSync({
+  const [runLevel] = runPostgresQueriesSync({
     connectionString,
     queries: [
       {
         text: `SELECT 1 FROM "${q}"."run_recommendation_skips" WHERE run_id = $1 LIMIT 1`,
         values: [runId],
       },
-      {
-        text: `SELECT 1
-               FROM "${q}"."run_rejected_recommendations"
-               WHERE run_id = $1 AND recommendation_source = $2
-               LIMIT 1`,
-        values: [runId, SKIP_RECOMMENDATION_SOURCE],
-      },
     ],
   });
-  return (runLevel?.rows?.length ?? 0) > 0 || (legacy?.rows?.length ?? 0) > 0;
+  return runLevel.rows.length > 0;
 }
 
 /**

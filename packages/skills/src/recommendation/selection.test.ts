@@ -291,14 +291,23 @@ describe("deriveSelectionFromOfferedSet (cinatra#2906)", () => {
 describe("resolveRunSkillDelivery (AC-2)", () => {
   it("a non-empty selected set WINS over the computed assignment (dedup, first-seen order)", () => {
     const out = resolveRunSkillDelivery({
-      selectedSet: [{ skillId: "sel1" }, { skillId: "sel2" }, { skillId: "sel1" }],
+      choice: {
+        kind: "selected",
+        selections: [{ skillId: "sel1" }, { skillId: "sel2" }, { skillId: "sel1" }],
+      },
       computedAssignedIds: ["comp1", "comp2"],
     });
     expect(out.source).toBe("selected_set");
     expect(out.skillIds).toEqual(["sel1", "sel2"]);
   });
-  it("an EMPTY set falls back to the computed assignment (unchanged behavior)", () => {
-    const out = resolveRunSkillDelivery({ selectedSet: [], computedAssignedIds: ["comp1", "comp2"] });
+  it("clearing every box delivers no assigned skills", () => {
+    expect(resolveRunSkillDelivery({
+      choice: { kind: "none" },
+      computedAssignedIds: ["comp1"],
+    })).toEqual({ skillIds: [], source: "none" });
+  });
+  it("an unanswered choice falls back to the computed assignment", () => {
+    const out = resolveRunSkillDelivery({ choice: { kind: "unanswered" }, computedAssignedIds: ["comp1", "comp2"] });
     expect(out.source).toBe("computed_fallback");
     expect(out.skillIds).toEqual(["comp1", "comp2"]);
   });

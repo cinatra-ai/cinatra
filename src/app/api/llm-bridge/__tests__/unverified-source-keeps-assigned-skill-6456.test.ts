@@ -22,7 +22,7 @@ vi.mock("../../../../../packages/llm/src/mcp-access", () => ({}));
 const {
   runResolvedSkillAwareDeterministicLlmTaskMock,
   getCustomSkillForCurrentUserAndAgentMock,
-  resolveAssignedSkillsActorForRunMock,
+  buildActorContextFromRunMock,
   resolveAgentRunMcpActorMock,
   getLlmMcpCredentialsMock,
   readAgentRunByContextIdMock,
@@ -41,7 +41,7 @@ const {
   getCustomSkillForCurrentUserAndAgentMock: vi.fn(
     async (): Promise<{ id: string; content: string; revisionId: string } | null> => null,
   ),
-  resolveAssignedSkillsActorForRunMock: vi.fn(),
+  buildActorContextFromRunMock: vi.fn(),
   resolveAgentRunMcpActorMock: vi.fn(async () => null),
   getLlmMcpCredentialsMock: vi.fn(() => ({ clientId: "c", clientSecret: "s" })),
   readAgentRunByContextIdMock: vi.fn(async (): Promise<Record<string, unknown> | null> => null),
@@ -59,6 +59,10 @@ const {
 }));
 
 vi.mock("server-only", () => ({}));
+// The fixture template has no packaged or pinned execution environment.
+vi.mock("@/lib/execution/resolve-run-environment-sources", () => ({
+  resolveRunEnvironmentSources: async () => ({}),
+}));
 
 const AGENT_PKG = "@example/made-up-agent";
 const AGENT_SLUG = "made-up-agent";
@@ -176,17 +180,21 @@ vi.mock("@/lib/agents-store", async () => {
 });
 
 vi.mock("@/lib/run-selected-skill-revisions", () => ({
-  // The pre-start selection clear (cinatra#3047) — a no-op for these arms,
-  // which is exactly what it is on a run that has nothing to clear.
-  clearRunSelectedSkillRevisionsBeforeStart: vi.fn(() => 0),
   // The pre-start selection REPLACE (cinatra#3047) — the hold-bound confirm's
   // one guarded write. `true` = it applied, which is what a pre-start run gives.
   replaceRunSelectedSkillRevisionsBeforeStart: vi.fn(() => true),
-  readRunSelectedSkillRevisions: readRunSelectedSkillRevisionsMock,
+  readRunSkillChoice: () => {
+    const selections = readRunSelectedSkillRevisionsMock();
+    return selections.length ? { kind: "selected", selections } : { kind: "unanswered" };
+  },
 }));
 
-vi.mock("@/lib/agent-run-actor-resolve", () => ({
-  resolveAssignedSkillsActorForRun: resolveAssignedSkillsActorForRunMock,
+vi.mock("@/lib/better-auth-db", () => import("../../../../../tests/__stubs__/run-owner-membership"));
+vi.mock("@/lib/authz/build-actor-context-from-run", () => ({
+  buildActorContextFromRun: buildActorContextFromRunMock,
+}));
+vi.mock("@/lib/agent-run-actor-resolve", async (importOriginal) => ({
+  ...await importOriginal<object>(),
   resolveAgentRunMcpActor: resolveAgentRunMcpActorMock,
 }));
 
@@ -221,6 +229,7 @@ vi.mock("@cinatra-ai/agents", async () => {
     readAgentRunByTokenHash: readAgentRunByTokenHashMock,
     readAgentRunTokenHashById: readAgentRunTokenHashByIdMock,
     readAgentTemplateById: readAgentTemplateByIdMock,
+    resolveRunExecutionEnvironment: () => ({ kind: "none" }),
     // The run-environment seam narrows on this class; without it the mocked
     // barrel throws before the LLM adapter is reached.
     PinnedRunSnapshotUnreachableError: class PinnedRunSnapshotUnreachableError extends Error {},
@@ -339,7 +348,7 @@ beforeEach(async () => {
   runResolvedSkillAwareDeterministicLlmTaskMock.mockResolvedValue({ text: "ok", artifacts: [] });
   getCustomSkillForCurrentUserAndAgentMock.mockResolvedValue(null);
   getLlmMcpCredentialsMock.mockReturnValue({ clientId: "c", clientSecret: "s" });
-  resolveAssignedSkillsActorForRunMock.mockResolvedValue(undefined);
+  buildActorContextFromRunMock.mockRejectedValue(new Error("No membership"));
   resolveAgentRunMcpActorMock.mockResolvedValue(null);
   readAgentRunByContextIdMock.mockResolvedValue(null);
   readAgentRunByIdMock.mockResolvedValue(null);
@@ -422,7 +431,7 @@ const SNAPSHOT_RUN = {
 async function unverifiedCall(run: Record<string, unknown> = SNAPSHOT_RUN) {
   readAgentRunByTokenHashMock.mockResolvedValue(PROBE);
   readAgentRunByIdMock.mockResolvedValue(run);
-  resolveAssignedSkillsActorForRunMock.mockResolvedValue(SCOPED_ACTOR);
+  buildActorContextFromRunMock.mockResolvedValue(SCOPED_ACTOR);
   await POST(makeRequest({ user: "hi", agent_id: AGENT_SLUG }, { "x-cinatra-run-token": RUN_TOKEN }));
 }
 
@@ -492,10 +501,13 @@ describe("an unverified source is offered no action, but every host-side skill s
   });
 
   it("a skill the person chose at run start", async () => {
+    assignmentRows = [{ skillId: ASSIGNED, scopeKind: "team", scopeId: "team-1" }];
     readRunSelectedSkillRevisionsMock.mockReturnValue([
-      { id: "sel-1", runId: VERIFIED_RUN.id, skillId: "selected-at-start-skill", skillRevisionId: "rev-1", selectionSource: SELECTION_SOURCES.userForced, selectedAt: "2026-12-20T00:00:00.000Z" },
+      { id: "sel-1", runId: VERIFIED_RUN.id, skillId: ASSIGNED, skillRevisionId: "rev-1", selectionSource: SELECTION_SOURCES.userForced, selectedAt: "2026-12-20T00:00:00.000Z" },
     ]);
-    await unverifiedCall();
-    expectDelivered("selected-at-start-skill");
+    readAgentTemplateByIdMock.mockResolvedValue({ packageName: AGENT_PKG });
+    await unverifiedCall({ ...SNAPSHOT_RUN, templateId: "template-1" });
+    expectDelivered(ASSIGNED);
+    expect(injectedSkillMembers(deliveredSet())[0]?.revisionId).toBe("rev-1");
   });
 });

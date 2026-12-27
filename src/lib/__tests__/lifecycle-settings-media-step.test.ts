@@ -60,7 +60,7 @@ const world = vi.hoisted(() => ({
     orgId: "org-1",
     runBy: "user-1",
     sourceType: null,
-    templateId: null,
+    templateId: "template-1",
     projectId: "project-1",
     dependentInstallId: null,
     assignmentScopeSnapshot: { v: 1 as const, orgId: "org-1", projectId: "project-1", teamIds: ["team-1"], originatingHumanUserId: "user-1" },
@@ -122,7 +122,7 @@ vi.mock("@cinatra-ai/agents", async () => ({
   readAgentRunById: async () => world.run,
   readAgentRunByTokenHash: async () => ({ id: world.run.id, orgId: world.run.orgId, runBy: world.run.runBy }),
   readAgentRunTokenHashById: async () => null,
-  readAgentTemplateById: async () => null,
+  readAgentTemplateById: async () => ({ packageName: world.named }),
 }));
 vi.mock("@/lib/a2a-auth", () => ({ verifyLangGraphBridgeToken: async () => ({ ok: false, response: new Response("forbidden", { status: 403 }) }) }));
 vi.mock("@cinatra-ai/agents/agent-runtime-mount", () => ({
@@ -163,10 +163,17 @@ vi.mock("@/lib/agents-store", async () => {
   };
 });
 vi.mock("@/lib/run-selected-skill-revisions", () => ({
-  readRunSelectedSkillRevisions: (runId: string) => (runId === world.run.id ? world.selected : []),
+  readRunSkillChoice: (runId: string) =>
+    runId === world.run.id && world.selected.length
+      ? { kind: "selected", selections: world.selected }
+      : { kind: "unanswered" },
 }));
-vi.mock("@/lib/agent-run-actor-resolve", () => ({
-  resolveAssignedSkillsActorForRun: async () => ({ principalType: "HumanUser", principalId: "user-1", organizationId: "org-1" }),
+vi.mock("@/lib/better-auth-db", () => import("../../../tests/__stubs__/run-owner-membership"));
+vi.mock("@/lib/authz/build-actor-context-from-run", () => ({
+  buildActorContextFromRun: async () => ({ principalType: "HumanUser", principalId: "user-1", organizationId: "org-1" }),
+}));
+vi.mock("@/lib/agent-run-actor-resolve", async (importOriginal) => ({
+  ...await importOriginal<object>(),
   resolveAgentRunMcpActor: async () => null,
 }));
 vi.mock("@/lib/agent-run-skills-used", () => ({
@@ -194,9 +201,9 @@ const MEDIA_CALLS = [
 
 const SCOPE_IDS = { project: "project-1", user: "user-1", team: "team-1", organization: "org-1", workspace: "" } as const;
 const ASSIGNED = Object.keys(SCOPE_IDS).map((scope) => `@example/made-up-skill-pack:assigned-at-${scope}`);
-const CHOSEN = ["chosen-first", "chosen-second"].map((slug) => `@example/made-up-skill-pack:${slug}`);
+const CHOSEN = ASSIGNED.slice(0, 2);
 /** Every text a made-up skill can arrive as. */
-const BODIES = [...ASSIGNED, ...CHOSEN].flatMap((id) => [world.liveBody(id), world.pinnedBody(id)]);
+const BODIES = ASSIGNED.flatMap((id) => [world.liveBody(id), world.pinnedBody(id)]);
 /** The made-up texts in an instruction text, one entry for each occurrence, by name. */
 const received = (text: string) =>
   BODIES.flatMap((body) => Array.from({ length: text.split(body).length - 1 }, () => body))
@@ -214,7 +221,7 @@ const ASSIGNED_SETTING: Setting = {
 const CHOSEN_SETTING: Setting = {
   label: "with skills chosen at run start",
   selected: CHOSEN.map((skillId) => ({ skillId, skillRevisionId: world.pinOf(skillId) })),
-  receives: "chosen-first at its pin, chosen-second at its pin",
+  receives: "assigned-at-project at its pin, assigned-at-user at its pin",
 };
 
 type StepData = Record<string, unknown>;

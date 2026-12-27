@@ -19,9 +19,6 @@
  *                row: it stays readable in the efficacy split, and it does NOT
  *                make an un-skipped run look skipped. This is the exact defect
  *                the reserved-id marker carried.
- *   LEGACY     — a run skipped BEFORE this table (only `user_skipped` rejected
- *                rows, no marker) still reads as skipped, so core__0095 needs no
- *                backfill and no already-settled card regresses.
  *
  * DB-gated: self-skips unless a real SUPABASE_DB_URL is provided. Run with:
  *   CINATRA_TEST_DB_URL=postgres://postgres:postgres@127.0.0.1:15433/skip2794 \
@@ -138,7 +135,7 @@ describe.skipIf(!HAS_DB)("cinatra#2794 — the run-level skip record (real store
     await client.end();
 
     expect(rows.rows).toHaveLength(1);
-    // ON CONFLICT DO NOTHING — first write wins, exactly like both siblings.
+    // A retry preserves the original skip.
     expect(rows.rows[0].skipped_by).toBe("user-owner");
     expect(Number(rows.rows[0].candidate_count)).toBe(3);
   });
@@ -193,19 +190,6 @@ describe.skipIf(!HAS_DB)("cinatra#2794 — the run-level skip record (real store
   });
 
   it("ATOMIC: a failed MARKER write leaves NO durable skip evidence at all", async () => {
-    // cinatra#2794 round-8 finding 2, proved where it actually lives — in the
-    // store, against real rows. The two halves used to be two autocommitted
-    // writes, the per-skill `user_skipped` rows first. A marker that failed
-    // after those rows committed refused the skip and left the park LIVE, while
-    // `hasRunRecommendationSkip` answered `skipped` off the orphans through its
-    // legacy `recommendation_source` arm — settling the card for a decision the
-    // action had just refused, on a run still parked. The legacy arm cannot be
-    // narrowed away from that path: nothing distinguishes an orphan from a
-    // genuine pre-core__0095 row.
-    //
-    // The failure is driven the bluntest honest way: the marker table is taken
-    // out from under the write, so the rejected INSERT runs and the marker
-    // INSERT then throws — exactly the ordering the defect needed.
     const runId = `run-atomic-${randomUUID()}`;
     const rejected = [
       {
@@ -281,19 +265,17 @@ describe.skipIf(!HAS_DB)("cinatra#2794 — the run-level skip record (real store
     expect(store.hasRunRecommendationSkip(runId)).toBe(true);
   });
 
-  it("LEGACY: a run skipped before this table still reads as skipped (no backfill needed)", async () => {
-    // core__0095 ships no backfill — it would have to invent a `skipped_by` the
-    // old rows never recorded — so the reader keeps the legacy arm, keyed on the
-    // SOURCE column rather than on any reserved skill id.
-    const runId = `run-legacy-${randomUUID()}`;
+  it("user_skipped rows without a run record are no skip", async () => {
+    const runId = `run-${randomUUID()}`;
     store.writeRunRejectedRecommendations({
       runId,
       rejected: [
-        { skillId: "skill-old", skillRevisionId: null, recommendationSource: "user_skipped", recommendedRank: null },
+        { skillId: "@test/notes", skillRevisionId: null, recommendationSource: "user_skipped", recommendedRank: null },
       ],
     });
 
-    expect(await markerViaFreshConnection(runId)).toBeNull(); // no run-level row
-    expect(store.hasRunRecommendationSkip(runId)).toBe(true); // card still settles
+    expect(await markerViaFreshConnection(runId)).toBeNull();
+    expect(store.hasRunRecommendationSkip(runId)).toBe(false);
+    expect(store.readRunSkillChoice(runId)).toEqual({ kind: "unanswered" });
   });
 });

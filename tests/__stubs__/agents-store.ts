@@ -5,6 +5,7 @@
 // not touch any of these symbols. We export the shapes that
 // src/app/settings/agents/actions.ts imports so its module load succeeds.
 
+export async function getAssignedSkillIdsForAgent(): Promise<string[]> { return []; }
 export async function matchAgentsToSkills(): Promise<void> {}
 export async function readAgentSkillExclusions(): Promise<{
   exclusions: Array<{ id: string; agentId: string; skillId: string; reason?: string }>;

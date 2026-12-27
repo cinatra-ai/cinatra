@@ -742,20 +742,8 @@ export async function resolveRecommendationHoldStateForActor(input: {
  * `status='parked'` conditional update, so only one of them transitions the park
  * and only one run is dispatched.
  *
- * The SHAPE that race leaves behind, named so the disclosure is not merely
- * implied: a Confirm and a Skip racing the same live hold write into two
- * different tables — the authoritative per-run selection rows, and the skip
- * record with its `user_skipped` rejected rows. Both survive. The SURFACE stays
- * single-valued and deterministic (the state resolver reads selections first and
- * answers `confirmed`, so the settled card never shows two decisions), and the
- * RUN is single-valued too (it executes the confirmed selection). What carries
- * both is the recommendation-efficacy telemetry, which then counts one run as
- * accepted and skipped. That is the residual: a double-counted telemetry row,
- * not a contradictory run and not a contradictory card. Removing it means
- * claiming the park before writing, which trades this race for a worse one (a
- * claimed park whose decision write then fails leaves an un-dispatched run with
- * no live hold and no row to decide) — so it belongs with the park store's own
- * transaction, not here.
+ * The run lock orders concurrent choices. A skip clears earlier selections.
+ * A later confirmation takes precedence over the skip record.
  */
 async function resolveDecisionHold(
   runId: string,
@@ -865,6 +853,10 @@ export async function confirmRecommendationForActor(input: {
   holdRef?: string;
   dispatch?: RecommendationDispatch;
 }): Promise<RunRecommendationDecisionResult> {
+  if (input.confirmedSkillIds.length === 0) {
+    const { runId, who, holdRef, dispatch } = input;
+    return skipRecommendationForActor({ runId, who, holdRef, dispatch });
+  }
   if (!input.who.actor.userId) return { ok: false, error: RECOMMENDATION_DECISION_REFUSAL };
   if (!input.runId) return { ok: false, error: RECOMMENDATION_DECISION_REFUSAL };
 
@@ -917,8 +909,8 @@ export async function confirmRecommendationForActor(input: {
 /**
  * SKIP for one verified reader: persist durable skip evidence — the RUN-LEVEL
  * skip record plus one `user_skipped` rejected row per candidate the row
- * actually offered — write NO selection row (the run falls back to the computed
- * default set), then release the hold and dispatch.
+ * actually offered. The skip alone delivers no assigned skills. Release the
+ * hold and dispatch.
  *
  * BOTH ENTRIES REACH THIS. The rules below are therefore the widget's rules too:
  * the broker entry does not get a laxer skip than the cookie entry, because
@@ -940,71 +932,32 @@ export async function skipRecommendationForActor(input: {
   const run = await readAgentRunById(input.runId).catch(() => null);
   if (!run) return { ok: false, error: RECOMMENDATION_DECISION_REFUSAL };
 
-  // OWNERSHIP, FAIL-CLOSED (cinatra#2794). Skip is a `runBy`-owner decision, so
-  // the run must NAME this caller as its owner — an unowned run is refused, not
-  // admitted.
-  //
-  // This deliberately does NOT copy `triggerAgentRun`'s `run.runBy && run.runBy
-  // !== userId`, which admits a null owner. That form reads as "nobody claimed
-  // it, so anybody may", and on THIS path a null owner is reachable: the chat
-  // dispatch boundary stamps the launch origin as a constant while carrying a
-  // user id only for a human principal (`chatActorToPrimitive` in
-  // `src/app/api/chat/explicit-dispatch-server.ts`), so a non-human principal
-  // reaching the pre-router creates a chat-origin run with no `runBy` — and the
-  // recommendation hold still fires on it. Fail-open there would let any
-  // authenticated caller release and dispatch that run.
-  //
-  // Skip being stricter than the dispatch it precedes is the intended
-  // direction: the tighter gate is the one that decides, and `triggerAgentRun`
-  // re-checks afterwards. Confirm is unaffected — it carries its own
-  // execute-tier authorization inside the selection write the entry hands in.
+  const skip = await recordSkip(run, userId);
+  if (!skip.ok) return skip;
+  return releaseAndDispatch(input.runId, bound.holdId, input.holdRef !== undefined, input.dispatch);
+}
+
+/**
+ * Record the owner's skip in one transaction; release nothing.
+ *
+ * Only the named owner can skip (cinatra#2794). A run without an owner is
+ * refused: a launch without a person can create one, and any signed-in caller
+ * could release it otherwise. A failed read or write refuses too, so a run is
+ * never released without the record of the decision.
+ */
+async function recordSkip(run: AgentRunRecord, userId: string): Promise<
+  | { ok: true; rejected: string[] }
+  | { ok: false; error: string; code?: string }
+> {
   if (!run.runBy || run.runBy !== userId) {
     return { ok: false, error: RECOMMENDATION_DECISION_REFUSAL };
   }
 
-  // DURABLE SKIP EVIDENCE, AND IT IS NOT BEST-EFFORT (cinatra#2794).
-  //
-  // This evidence IS the card's settled state: the state resolver above reads it
-  // back to answer `skipped`, and with no evidence it answers `none` and the card
-  // disappears from the conversation instead of settling. So a failed write may
-  // NOT fall through to the release: releasing a run while losing the record of
-  // the decision is precisely the outcome that made Skip vanish.
-  //
-  // The evidence has TWO HALVES, and only one of them can be empty.
-  //
-  // The PER-SKILL half covers every candidate the row offered, not only the
-  // scorer-recommended ones. The hold fires whenever there is any candidate at
-  // all, so a row can be — and in practice often is — made entirely of FORCED
-  // candidates; writing evidence only for recommended ones left those skips
-  // unrecorded. A forced candidate is written with a NULL rank, which is what
-  // keeps "offered but not recommended" distinguishable from "recommended at
-  // rank n" in the same table. This half is empty whenever drift retired the
-  // offered set, and that is allowed.
-  //
-  // The RUN-LEVEL half is the marker, and it is never empty on a successful
-  // skip. Every successful skip therefore leaves a durable marker — there is no
-  // releasing path through here that records nothing. The only non-recording
-  // ending is a REFUSAL, which keeps the hold and leaves the card decidable.
-  //
-  // A READ FAILURE IS A FAILURE, NOT AN ANSWER. The template read is INSIDE the
-  // try and carries no `.catch(() => null)`: swallowing it would turn "the
-  // database did not answer" into "this run has no package", walk past the
-  // evidence write, and release — the same lost decision a failed write
-  // produces, arriving by a quieter route. A template that genuinely reads back
-  // WITHOUT a package name is a different fact: it simply leaves the per-skill
-  // half empty, and the run-level marker still records the decision.
   try {
     const template = await readAgentTemplateById(run.templateId);
     const packageName = template?.packageName;
-    let rejectedRows: Array<{
-      skillId: string;
-      skillRevisionId: string | null;
-      recommendationSource: string;
-      recommendedRank: number | null;
-    }> = [];
+    let rejectedRows: RunRejectedRecommendation[] = [];
     if (packageName) {
-      // The evidence must name the SAME candidates the row offered
-      // (cinatra#2148 finding 1) — resolved through the shared run-actor seam.
       const assignedSkillIds = await resolveRecommendationCandidateSkillIds({ run, packageName });
       let intentPromptText = "";
       try {
@@ -1017,23 +970,7 @@ export async function skipRecommendationForActor(input: {
         intent: { promptText: intentPromptText },
         restrictToSkillIds: assignedSkillIds,
       });
-      // PER-SKILL EFFICACY ROWS COME FROM THE EXACT SCORED RESULT, AND ONLY IT.
-      //
-      // Every row written here is read back as "this skill was OFFERED to a
-      // human and not kept", so it may only name a skill the row actually
-      // offered. `recommendations` is that set by construction: candidate
-      // generation intersects the assigned ids with the INSTALLED catalog and
-      // caps the result at `DEFAULT_MAX_CANDIDATES` (`recommend.server.ts`), so
-      // the scored result is the offered set and the assigned set is merely its
-      // superset.
-      //
-      // There used to be a fallback here that wrote every ASSIGNED id when the
-      // scorer came back empty. It recorded rejections for skills that were
-      // never offered — uninstalled ones the intersection had dropped, and
-      // everything past the cap on an agent assigned more than fifty — which is
-      // efficacy telemetry stating something that did not happen. Drift is real,
-      // but the answer to "the offered set is gone" is the RUN-LEVEL marker
-      // below, not a guess at what was on the row.
+      // Only scored skills count as rejected. The marker covers an empty offer.
       rejectedRows = recommendations.map((r) => ({
         skillId: r.skillId,
         skillRevisionId: r.skillRevisionId,
@@ -1043,74 +980,12 @@ export async function skipRecommendationForActor(input: {
       }));
     }
 
-    // ONE DURABLE WRITE, AND IT IS VERIFIED BEFORE ANYTHING IS RELEASED.
-    //
-    // BOTH HALVES RIDE ONE TRANSACTION. They used to be two sequential
-    // autocommitted writes, rows first: a marker that failed after the rows
-    // committed refused the skip and left the park LIVE, while
-    // `hasRunRecommendationSkip` answered `skipped` off those orphaned
-    // `user_skipped` rows and settled the card for the decision this call had
-    // just refused. Nothing distinguishes such a row from a legitimate legacy
-    // one, so the reader cannot be taught to ignore it — the write is what has
-    // to be atomic. A refusal below can therefore no longer leave a HALF: the
-    // ordinary failure rolls both halves back, and the sync bridge's ambiguous
-    // ending (a COMMIT whose result was lost) leaves BOTH, which is a decision
-    // fully on record that the retry converges on.
-    //
-    // `writeRunRecommendationSkip` READS THE MARKER BACK and answers a named
-    // outcome, `"recorded"` when it is durably there. A write that quietly did
-    // nothing is therefore not mistaken for a decision on record: the release
-    // below is gated on the verified fact, not on the absence of an exception.
-    // AN ALL-CLEAR ROW IS A SKIP, AND IT MUST READ BACK AS ONE (cinatra#3047,
-    // review point 2). With checkboxes there is no skip ACTION: clearing every
-    // box and pressing Continue is what skips, and on a run whose Skills step was
-    // already decided that means selection rows from the earlier answer are on
-    // file. Left there, the resolver's selection-first ladder would read the run
-    // back as CONFIRMED while every box on the reader's screen was clear.
-    //
-    // THE SCOPE IS THE HOLD'S OWN OFFER, NOT THE FRESH SCORING (convergence
-    // finding 4). `rejectedRows` is derived from a scoring taken NOW, and a skill
-    // that was selected earlier can be absent from it — unassigned since,
-    // uninstalled, or displaced past the candidate cap. Clearing only what the
-    // new scoring returned would leave that skill selected, and the
-    // reader would see an all-clear row read back as confirmed. The claimed
-    // offer is the durable record of what this hold asked about, so it is what
-    // the clear is bounded by; the scored ids are unioned in so a hold with no
-    // readable claim still clears what it can.
-    //
-    // The store's own guard is the other half, and it now covers the WHOLE skip
-    // (cinatra#3062). The clear rides the skip's own transaction, and that
-    // transaction first locks the run row by id, whatever its state, and reads
-    // the store's pre-start question from the locked row. A run that is `queued`,
-    // running, paused mid-flight or settled when the row is locked gets none of
-    // the writes: no clear, no per-skill row, no marker. The skip is then refused
-    // with the run-started sentence, as a confirm is. A writer of the run row
-    // that comes after the lock waits for this transaction's COMMIT.
-    //
-    // THE WINDOW THIS CLOSES. After a first Continue the run can sit `queued`
-    // with no start stamp, and the card offers its boxes and one Continue there.
-    // A reader who clears every box and presses Continue used to be answered
-    // ok:true: the clear deleted nothing (the store keeps `queued` out of its
-    // pre-start set), a skip marker and `user_skipped` rows landed beside the
-    // earlier selection, and the run went on with that selection. A skip sent
-    // after the run started was answered the same way. Both are refused now.
-    const clearedSkillIds = new Set(rejectedRows.map((r) => r.skillId));
-    if (bound.holdId) {
-      try {
-        for (const offer of await readRunRecommendationOfferedSet(bound.holdId)) {
-          clearedSkillIds.add(offer.skillId);
-        }
-      } catch {
-        /* an unreadable claim costs SCOPE, never the skip — the scored ids stand */
-      }
-    }
-
     const written = writeRunRecommendationSkip({
-      runId: input.runId,
+      runId: run.id,
       skippedBy: userId,
       candidateCount: rejectedRows.length,
       rejected: rejectedRows,
-      beforeStart: { clearSkillIds: [...clearedSkillIds] },
+      beforeStart: true,
     });
     if (written.outcome === "run_started") {
       return {
@@ -1119,11 +994,10 @@ export async function skipRecommendationForActor(input: {
         code: RECOMMENDATION_RUN_STARTED_CODE,
       };
     }
-    // Released only on the named landing; any other answer refuses.
     if (written.outcome !== "recorded") {
       console.error(
         "[skipRecommendationForActor] skip marker did not read back for run",
-        input.runId,
+        run.id,
         "— refusing to release",
       );
       return {
@@ -1132,13 +1006,14 @@ export async function skipRecommendationForActor(input: {
         code: RECOMMENDATION_SKIP_NOT_RECORDED_CODE,
       };
     }
+    return { ok: true, rejected: rejectedRows.map((row) => row.skillId) };
   } catch (err) {
     // A FAILED WRITE is fatal to the decision. The run id is request-controlled,
     // so it is passed as a discrete argument and never interpolated into the
     // format string (CodeQL js/tainted-format-string).
     console.error(
       "[skipRecommendationForActor] skip-evidence write failed for run",
-      input.runId,
+      run.id,
       "— refusing to release:",
       err instanceof Error ? err.message : String(err),
     );
@@ -1150,8 +1025,6 @@ export async function skipRecommendationForActor(input: {
       code: RECOMMENDATION_SKIP_NOT_RECORDED_CODE,
     };
   }
-
-  return releaseAndDispatch(input.runId, bound.holdId, input.holdRef !== undefined, input.dispatch);
 }
 
 
@@ -1176,7 +1049,7 @@ export type RunSkillSelectionWriteResult = {
   /**
    * The reader-facing sentence for a refusal that describes the CALLER'S OWN
    * next step (cinatra#2906: the offer the card made can no longer be honoured).
-   * Absent for an authorization denial, which keeps the generic refusal.
+   * An owner check that fails on skip returns the generic refusal.
    *
    * It can ride a SUCCESSFUL result (cinatra#2815 S3 part 4): a keep the run's
    * mode refuses leaves the selection written and names what did not happen,
@@ -1575,9 +1448,8 @@ export async function keepConfirmedRecommendationInScope(input: {
 /**
  * THE AUTHORITATIVE PER-RUN SELECTION WRITE, for one verified reader.
  *
- * Moved verbatim out of `confirmRunSkillSelectionAction` (which now calls it) so
- * the widget's confirm and the app's confirm are ONE write with ONE gate, rather
- * than two implementations that must be kept in step by hand.
+ * An empty list records an owner’s skip without releasing the hold.
+ * Only named skills can be kept.
  *
  * The gate is EXECUTE tier, not read: writing the set MUTATES what the run
  * delivers, so a workspace-READ / owner-EXECUTE run must deny a non-owner
@@ -1633,6 +1505,12 @@ export async function writeRunSkillSelectionForActor(input: {
       await enforceRunAccess(runWithCoOwners, who.actor, "execute", who.roleHints);
     } catch {
       return empty;
+    }
+
+    if (input.confirmedSkillIds.length === 0) {
+      const skip = await recordSkip(run, who.actor.userId);
+      if (!skip.ok) return { ...empty, refusal: skip.error, refusalCode: skip.code };
+      return { ok: true, written: 0, efficacy: { accepted: [], rejected: skip.rejected } };
     }
 
     const agentPackageName = runTemplate?.packageName;

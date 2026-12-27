@@ -61,8 +61,14 @@ vi.mock("@/lib/authz/build-actor-context-from-run", () => ({
   buildActorContextFromRun: buildActorContextFromRunMock,
 }));
 
+const { getAssignedSkillIdsForAgent } = vi.hoisted(() => ({
+  getAssignedSkillIdsForAgent: vi.fn(async (..._args: unknown[]) => ["pack:skill"]),
+}));
+vi.mock("@/lib/agents-store", () => ({ getAssignedSkillIdsForAgent }));
+
 import {
   resolveAgentRunMcpActor,
+  resolveAssignedSkillIdsForRun,
   resolveAssignedSkillsActorForRun,
 } from "@/lib/agent-run-actor-resolve";
 
@@ -330,5 +336,16 @@ describe("resolveAssignedSkillsActorForRun — live-membership gate (#1401)", ()
     expect(actor).toBeUndefined();
     expect(warn).toHaveBeenCalled();
     warn.mockRestore();
+  });
+});
+
+describe("resolveAssignedSkillIdsForRun (cinatra#7455)", () => {
+  it("asks without an actor but with the frozen scope for a run without an owner", async () => {
+    const snapshot = { projectId: "project-1" };
+    expect(resolveAssignedSkillIdsForRun).toBeTypeOf("function");
+    const ids = await resolveAssignedSkillIdsForRun(
+      { id: "run_1", runBy: null, orgId: "org_1", assignmentScopeSnapshot: snapshot }, "agent-x");
+    expect(ids).toEqual(["pack:skill"]);
+    expect(getAssignedSkillIdsForAgent.mock.calls).toEqual([["agent-x", undefined, { snapshot, durableOrgId: "org_1" }]]);
   });
 });

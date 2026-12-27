@@ -1,7 +1,7 @@
 /**
  * cinatra#2041 (epic #2037 S3) — run-start recommendation orchestration. The
  * REAL pure policy lattice (`evaluatePolicy`) is exercised; only the DB-bound
- * org-rule resolve + selection write + the scorer entry are mocked.
+ * org-rule resolve + choice store + the scorer entry are mocked.
  *
  * AC-3: headless never parks; policy auto-apply/skip proven end-to-end (org
  * silent ⇒ no write/fallback; org required ⇒ auto-apply). Confirm path writes
@@ -11,7 +11,11 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 
 const recommendSkillsForAgentTask = vi.fn();
 const resolveOrgPolicyRule = vi.fn();
+const readRunSkillChoice = vi.fn();
+const writeRunRejectedRecommendations = vi.fn();
 const writeRunSelectedSkillRevisions = vi.fn();
+const replaceSelection = vi.fn();
+const readOffer = vi.fn(async () => []);
 
 vi.mock("@cinatra-ai/skills/recommendation-server", () => ({
   recommendSkillsForAgentTask: (...a: unknown[]) => recommendSkillsForAgentTask(...a),
@@ -21,22 +25,20 @@ vi.mock("../lifecycle-policy-store", () => ({
   POLICY_ARTIFACT_TYPE_WILDCARD: "*",
 }));
 vi.mock("@/lib/run-selected-skill-revisions", () => ({
-  // The pre-start selection clear (cinatra#3047) — a no-op for these arms,
-  // which is exactly what it is on a run that has nothing to clear.
-  clearRunSelectedSkillRevisionsBeforeStart: vi.fn(() => 0),
-  // The pre-start selection REPLACE (cinatra#3047) — the hold-bound confirm's
-  // one guarded write. `true` = it applied, which is what a pre-start run gives.
-  replaceRunSelectedSkillRevisionsBeforeStart: vi.fn(() => true),
+  replaceRunSelectedSkillRevisionsBeforeStart: (...args: unknown[]) => replaceSelection(...args),
   writeRunSelectedSkillRevisions: (...a: unknown[]) => writeRunSelectedSkillRevisions(...a),
-  writeRunRejectedRecommendations: vi.fn(),
+  readRunSkillChoice: (runId: string) => readRunSkillChoice(runId),
+  writeRunRejectedRecommendations: (...a: unknown[]) => writeRunRejectedRecommendations(...a),
   // cinatra#2906 — with NO recorded offer the confirm keeps its pre-#2906 path,
   // which is what this suite has always exercised.
-  readRunRecommendationOfferedSet: vi.fn(async () => []),
+  readRunRecommendationOfferedSet: () => readOffer(),
 }));
 
 import {
   autoApplyHeadlessRecommendation,
   confirmRunSkillSelection,
+  OFFERED_SET_STALE_REASON,
+  RUN_ALREADY_STARTED_REASON,
   parseLifecycleConfig,
 } from "../recommendation-interception";
 
@@ -56,7 +58,11 @@ function ranked(over: Record<string, unknown> = {}) {
 beforeEach(() => {
   recommendSkillsForAgentTask.mockReset();
   resolveOrgPolicyRule.mockReset();
+  readRunSkillChoice.mockReset().mockReturnValue({ kind: "unanswered" });
+  writeRunRejectedRecommendations.mockReset();
   writeRunSelectedSkillRevisions.mockReset();
+  readOffer.mockClear();
+  replaceSelection.mockReset().mockReturnValue(true);
 });
 
 describe("parseLifecycleConfig", () => {
@@ -68,6 +74,33 @@ describe("parseLifecycleConfig", () => {
 });
 
 describe("autoApplyHeadlessRecommendation (AC-3)", () => {
+  const input = { runId: "run1", orgId: "org1", agentId: "@test/notes", intent: {} };
+
+  it.each([
+    ["selected", { kind: "selected", selections: [{ skillId: "leaf" }] }],
+    ["none", { kind: "none" }],
+  ])("A required recommendation adds nothing to a person's answer -7455 (%s)", async (_, choice) => {
+    resolveOrgPolicyRule.mockResolvedValue({ bound: "required" });
+    readRunSkillChoice.mockReturnValue(choice);
+    recommendSkillsForAgentTask.mockResolvedValue([ranked()]);
+    expect(await autoApplyHeadlessRecommendation(input)).toMatchObject({
+      mode: "skipped", written: 0,
+    });
+    expect(readRunSkillChoice).toHaveBeenCalledWith(input.runId);
+    expect(resolveOrgPolicyRule).not.toHaveBeenCalled();
+    expect(recommendSkillsForAgentTask).not.toHaveBeenCalled();
+    expect(writeRunSelectedSkillRevisions).not.toHaveBeenCalled();
+  });
+
+  it("applies nothing when the choice read fails", async () => {
+    resolveOrgPolicyRule.mockResolvedValue({ bound: "required" });
+    readRunSkillChoice.mockImplementationOnce(() => { throw new Error("choice unavailable"); });
+    await expect(autoApplyHeadlessRecommendation(input)).rejects.toThrow("choice unavailable");
+    expect(resolveOrgPolicyRule).not.toHaveBeenCalled();
+    expect(recommendSkillsForAgentTask).not.toHaveBeenCalled();
+    expect(writeRunSelectedSkillRevisions).not.toHaveBeenCalled();
+  });
+
   it("org SILENT → headless recommendation default SKIP → no write (fallback preserved)", async () => {
     resolveOrgPolicyRule.mockResolvedValue({ bound: "silent" });
     const out = await autoApplyHeadlessRecommendation({
@@ -120,6 +153,19 @@ describe("autoApplyHeadlessRecommendation (AC-3)", () => {
 });
 
 describe("confirmRunSkillSelection (AC-6)", () => {
+  it("refuses before writing when none of the confirmed skills can be selected", async () => {
+    recommendSkillsForAgentTask.mockResolvedValue([ranked()]);
+    const confirmedSkillIds = ["leaf", "twig"];
+    expect(await confirmRunSkillSelection({
+      runId: "run1", agentId: "@test/notes", intent: {}, confirmedSkillIds,
+    })).toEqual({
+      ok: false,
+      refusal: { reason: OFFERED_SET_STALE_REASON, staleSkillIds: confirmedSkillIds },
+    });
+    expect(replaceSelection).not.toHaveBeenCalled();
+    expect(writeRunRejectedRecommendations).not.toHaveBeenCalled();
+  });
+
   it("writes the confirmed set and returns the accepted/rejected efficacy split", async () => {
     recommendSkillsForAgentTask.mockResolvedValue([
       ranked({ skillId: "a", skillRevisionId: "a@1", recommended: true }),
@@ -138,6 +184,26 @@ describe("confirmRunSkillSelection (AC-6)", () => {
       { skillId: "a", skillRevisionId: "a@1", selectionSource: "recommended_confirmed" },
     ]);
     expect(out.efficacy).toEqual({ accepted: ["a"], rejected: ["b"] });
-    expect(writeRunSelectedSkillRevisions).toHaveBeenCalledOnce();
+    expect(replaceSelection).toHaveBeenCalledWith({ runId: "run1", selections: out.selection });
+    expect(writeRunSelectedSkillRevisions).not.toHaveBeenCalled();
+  });
+
+  it("rejects an empty selection before reading or writing", async () => {
+    await expect(confirmRunSkillSelection({
+      runId: "run1", holdId: "hold1", agentId: "@test/notes", intent: {}, confirmedSkillIds: [],
+    })).rejects.toThrow("Use skip for an empty selection.");
+    expect(readOffer).not.toHaveBeenCalled();
+    expect(recommendSkillsForAgentTask).not.toHaveBeenCalled();
+    expect(replaceSelection).not.toHaveBeenCalled();
+    expect(writeRunRejectedRecommendations).not.toHaveBeenCalled();
+  });
+
+  it("refuses a late confirm without recording rejections", async () => {
+    recommendSkillsForAgentTask.mockResolvedValue([ranked()]);
+    replaceSelection.mockReturnValue(false);
+    expect(await confirmRunSkillSelection({
+      runId: "run1", agentId: "@test/notes", intent: { promptText: "" }, confirmedSkillIds: ["s1"],
+    })).toEqual({ ok: false, refusal: { reason: RUN_ALREADY_STARTED_REASON, staleSkillIds: [] } });
+    expect(writeRunRejectedRecommendations).not.toHaveBeenCalled();
   });
 });

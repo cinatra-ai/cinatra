@@ -17,17 +17,14 @@
  * assignment store, and the S1 I/O seam. Everything between the row and the
  * model is production code.
  *
- * It also asserts the SELECTED-REVISION parity the issue requires be asserted
- * rather than changed (scope item 5): an authoritative per-run selection —
- * explicit, or written by the headless auto-apply policy — bypasses assigned and
- * automatically matched skills ALIKE.
+ * Explicit and headless selections both exclude unchosen assignments and matches.
  */
 import { describe, it, expect, beforeEach, vi } from "vitest";
 
 const {
   runResolvedSkillAwareDeterministicLlmTaskMock,
   getCustomSkillForCurrentUserAndAgentMock,
-  resolveAssignedSkillsActorForRunMock,
+  buildActorContextFromRunMock,
   resolveAgentRunMcpActorMock,
   getLlmMcpCredentialsMock,
   readAgentRunByContextIdMock,
@@ -46,7 +43,7 @@ const {
   getCustomSkillForCurrentUserAndAgentMock: vi.fn(
     async (): Promise<{ id: string; content: string; revisionId: string } | null> => null,
   ),
-  resolveAssignedSkillsActorForRunMock: vi.fn(),
+  buildActorContextFromRunMock: vi.fn(),
   resolveAgentRunMcpActorMock: vi.fn(async () => null),
   getLlmMcpCredentialsMock: vi.fn(() => ({ clientId: "c", clientSecret: "s" })),
   readAgentRunByContextIdMock: vi.fn(async (): Promise<Record<string, unknown> | null> => null),
@@ -64,6 +61,10 @@ const {
 }));
 
 vi.mock("server-only", () => ({}));
+// The fixture template has no packaged or pinned execution environment.
+vi.mock("@/lib/execution/resolve-run-environment-sources", () => ({
+  resolveRunEnvironmentSources: async () => ({}),
+}));
 
 const AGENT_PKG = "@cinatra-ai/web-scrape-agent";
 const AGENT_SLUG = "web-scrape-agent";
@@ -179,17 +180,21 @@ vi.mock("@/lib/agents-store", async () => {
 });
 
 vi.mock("@/lib/run-selected-skill-revisions", () => ({
-  // The pre-start selection clear (cinatra#3047) — a no-op for these arms,
-  // which is exactly what it is on a run that has nothing to clear.
-  clearRunSelectedSkillRevisionsBeforeStart: vi.fn(() => 0),
   // The pre-start selection REPLACE (cinatra#3047) — the hold-bound confirm's
   // one guarded write. `true` = it applied, which is what a pre-start run gives.
   replaceRunSelectedSkillRevisionsBeforeStart: vi.fn(() => true),
-  readRunSelectedSkillRevisions: readRunSelectedSkillRevisionsMock,
+  readRunSkillChoice: () => {
+    const selections = readRunSelectedSkillRevisionsMock();
+    return selections.length ? { kind: "selected", selections } : { kind: "unanswered" };
+  },
 }));
 
-vi.mock("@/lib/agent-run-actor-resolve", () => ({
-  resolveAssignedSkillsActorForRun: resolveAssignedSkillsActorForRunMock,
+vi.mock("@/lib/better-auth-db", () => import("../../../../../tests/__stubs__/run-owner-membership"));
+vi.mock("@/lib/authz/build-actor-context-from-run", () => ({
+  buildActorContextFromRun: buildActorContextFromRunMock,
+}));
+vi.mock("@/lib/agent-run-actor-resolve", async (importOriginal) => ({
+  ...await importOriginal<object>(),
   resolveAgentRunMcpActor: resolveAgentRunMcpActorMock,
 }));
 
@@ -224,6 +229,7 @@ vi.mock("@cinatra-ai/agents", async () => {
     readAgentRunByTokenHash: readAgentRunByTokenHashMock,
     readAgentRunTokenHashById: readAgentRunTokenHashByIdMock,
     readAgentTemplateById: readAgentTemplateByIdMock,
+    resolveRunExecutionEnvironment: () => ({ kind: "none" }),
     // The run-environment seam narrows on this class; without it the mocked
     // barrel throws before the LLM adapter is reached.
     PinnedRunSnapshotUnreachableError: class PinnedRunSnapshotUnreachableError extends Error {},
@@ -344,7 +350,7 @@ beforeEach(async () => {
   runResolvedSkillAwareDeterministicLlmTaskMock.mockResolvedValue({ text: "ok", artifacts: [] });
   getCustomSkillForCurrentUserAndAgentMock.mockResolvedValue(null);
   getLlmMcpCredentialsMock.mockReturnValue({ clientId: "c", clientSecret: "s" });
-  resolveAssignedSkillsActorForRunMock.mockResolvedValue(undefined);
+  buildActorContextFromRunMock.mockRejectedValue(new Error("No membership"));
   resolveAgentRunMcpActorMock.mockResolvedValue(null);
   readAgentRunByContextIdMock.mockResolvedValue(null);
   readAgentRunByIdMock.mockResolvedValue(null);
@@ -413,7 +419,7 @@ describe("an assigned skill REACHES THE MODEL on all three run shapes (AC 1)", (
   it("ATTRIBUTED run — a vetted run with a scope-aware actor", async () => {
     readAgentRunByTokenHashMock.mockResolvedValue(PROBE);
     readAgentRunByIdMock.mockResolvedValue(VERIFIED_RUN);
-    resolveAssignedSkillsActorForRunMock.mockResolvedValue(SCOPED_ACTOR);
+    buildActorContextFromRunMock.mockResolvedValue(SCOPED_ACTOR);
 
     await POST(
       makeRequest({ user: "hi", agent_id: AGENT_SLUG }, { "x-cinatra-run-token": RUN_TOKEN }),
@@ -438,13 +444,13 @@ describe("an assigned skill REACHES THE MODEL on all three run shapes (AC 1)", (
     readAgentRunByIdMock.mockResolvedValue(WORKER_RUN);
     // Left at its default (SCOPED_ACTOR would be a lie for a worker run); the
     // assertion below is that it is never consulted.
-    resolveAssignedSkillsActorForRunMock.mockResolvedValue(SCOPED_ACTOR);
+    buildActorContextFromRunMock.mockResolvedValue(SCOPED_ACTOR);
 
     await POST(
       makeRequest({ user: "hi", agent_id: AGENT_SLUG }, { "x-cinatra-run-token": RUN_TOKEN }),
     );
 
-    expect(resolveAssignedSkillsActorForRunMock).not.toHaveBeenCalled();
+    expect(buildActorContextFromRunMock).not.toHaveBeenCalled();
     expect(deliveredCatalogIds()).toContain(ASSIGNED);
   });
 
@@ -454,20 +460,20 @@ describe("an assigned skill REACHES THE MODEL on all three run shapes (AC 1)", (
     // to the actor-less resolution. Assignments must survive that too.
     readAgentRunByTokenHashMock.mockResolvedValue(PROBE);
     readAgentRunByIdMock.mockResolvedValue(VERIFIED_RUN);
-    resolveAssignedSkillsActorForRunMock.mockResolvedValue(undefined);
+    buildActorContextFromRunMock.mockRejectedValue(new Error("No membership"));
 
     await POST(
       makeRequest({ user: "hi", agent_id: AGENT_SLUG }, { "x-cinatra-run-token": RUN_TOKEN }),
     );
 
-    expect(resolveAssignedSkillsActorForRunMock).toHaveBeenCalledOnce();
+    expect(buildActorContextFromRunMock).toHaveBeenCalledOnce();
     expect(deliveredCatalogIds()).toContain(ASSIGNED);
   });
 
   it("UNATTRIBUTABLE dispatch — no run claimed, no verified owner", async () => {
     await POST(makeRequest({ user: "hi", agent_id: AGENT_SLUG }));
 
-    expect(resolveAssignedSkillsActorForRunMock).not.toHaveBeenCalled();
+    expect(buildActorContextFromRunMock).not.toHaveBeenCalled();
     expect(deliveredCatalogIds()).toContain(ASSIGNED);
   });
 
@@ -512,7 +518,7 @@ describe("uninstall TRANSITION reaches all three delivery paths (cinatra#2350 S5
   it("ATTRIBUTED run: delivers before the sweep, does not after", async () => {
     readAgentRunByTokenHashMock.mockResolvedValue(PROBE);
     readAgentRunByIdMock.mockResolvedValue(VERIFIED_RUN);
-    resolveAssignedSkillsActorForRunMock.mockResolvedValue(SCOPED_ACTOR);
+    buildActorContextFromRunMock.mockResolvedValue(SCOPED_ACTOR);
 
     await POST(
       makeRequest({ user: "hi", agent_id: AGENT_SLUG }, { "x-cinatra-run-token": RUN_TOKEN }),
@@ -585,7 +591,7 @@ describe("cap pressure at the REAL bridge — the union order survives to the mo
     });
     readAgentRunByTokenHashMock.mockResolvedValue(PROBE);
     readAgentRunByIdMock.mockResolvedValue(VERIFIED_RUN);
-    resolveAssignedSkillsActorForRunMock.mockResolvedValue(SCOPED_ACTOR);
+    buildActorContextFromRunMock.mockResolvedValue(SCOPED_ACTOR);
 
     await POST(
       makeRequest({ user: "hi", agent_id: AGENT_SLUG }, { "x-cinatra-run-token": RUN_TOKEN }),
@@ -621,7 +627,7 @@ describe("cap pressure at the REAL bridge — the union order survives to the mo
     });
     readAgentRunByTokenHashMock.mockResolvedValue(PROBE);
     readAgentRunByIdMock.mockResolvedValue(VERIFIED_RUN);
-    resolveAssignedSkillsActorForRunMock.mockResolvedValue(SCOPED_ACTOR);
+    buildActorContextFromRunMock.mockResolvedValue(SCOPED_ACTOR);
 
     await POST(
       makeRequest({ user: "hi", agent_id: AGENT_SLUG }, { "x-cinatra-run-token": RUN_TOKEN }),
@@ -632,20 +638,24 @@ describe("cap pressure at the REAL bridge — the union order survives to the mo
   });
 });
 
-describe("selected-revision parity — ASSERTED, not changed (scope item 5)", () => {
-  it("an EXPLICIT selected set bypasses the assignment exactly as it bypasses auto-matches", async () => {
+describe("selected-revision parity", () => {
+  const chosen = ASSIGNED_EXTRA[0]!;
+
+  it("an explicit choice excludes the other assignment and the auto-match", async () => {
+    assignmentRows.push({ skillId: chosen });
     matchRows = [{ skillId: AUTO_ONLY, matched: true, status: "ok" }];
     readAgentRunByTokenHashMock.mockResolvedValue(PROBE);
-    readAgentRunByIdMock.mockResolvedValue(VERIFIED_RUN);
+    readAgentRunByIdMock.mockResolvedValue({ ...VERIFIED_RUN, templateId: "template-1" });
+    readAgentTemplateByIdMock.mockResolvedValue({ packageName: AGENT_PKG });
     // A scope-aware actor, so the workspace-level automatic match WOULD be
     // deliverable on the fallback path — otherwise "the auto-match is bypassed"
     // would be true for the wrong reason.
-    resolveAssignedSkillsActorForRunMock.mockResolvedValue(SCOPED_ACTOR);
+    buildActorContextFromRunMock.mockResolvedValue(SCOPED_ACTOR);
     readRunSelectedSkillRevisionsMock.mockReturnValue([
       {
         id: "sel-1",
         runId: VERIFIED_RUN.id,
-        skillId: "explicitly-selected-skill",
+        skillId: chosen,
         skillRevisionId: "rev-1",
         selectionSource: SELECTION_SOURCES.userForced,
         selectedAt: "2026-08-03T00:00:00.000Z",
@@ -657,12 +667,13 @@ describe("selected-revision parity — ASSERTED, not changed (scope item 5)", ()
     );
 
     const ids = deliveredCatalogIds();
-    expect(ids).toEqual(["explicitly-selected-skill"]);
+    expect(ids).toEqual([chosen]);
     expect(ids).not.toContain(ASSIGNED);
     expect(ids).not.toContain(AUTO_ONLY);
   });
 
-  it("a HEADLESS-AUTO selected set bypasses it too — same seam, same parity", async () => {
+  it("a headless choice excludes the other assignment and the auto-match", async () => {
+    assignmentRows.push({ skillId: chosen });
     // The selection is produced by the REAL headless policy (the same function
     // the worker's auto-apply calls), not hand-written, so this arm cannot drift
     // from what the headless path actually persists.
@@ -671,7 +682,7 @@ describe("selected-revision parity — ASSERTED, not changed (scope item 5)", ()
       humanPresent: false,
       recommendations: [
         {
-          skillId: "headless-picked-skill",
+          skillId: chosen,
           skillRevisionId: "rev-9",
           // The catalog name (an extension skill's slug) and the label a surface
           // prints are separate fields (cinatra#2841); delivery keys on neither,
@@ -693,8 +704,9 @@ describe("selected-revision parity — ASSERTED, not changed (scope item 5)", ()
     }
     matchRows = [{ skillId: AUTO_ONLY, matched: true, status: "ok" }];
     readAgentRunByTokenHashMock.mockResolvedValue(PROBE);
-    readAgentRunByIdMock.mockResolvedValue(VERIFIED_RUN);
-    resolveAssignedSkillsActorForRunMock.mockResolvedValue(SCOPED_ACTOR);
+    readAgentRunByIdMock.mockResolvedValue({ ...VERIFIED_RUN, templateId: "template-1" });
+    readAgentTemplateByIdMock.mockResolvedValue({ packageName: AGENT_PKG });
+    buildActorContextFromRunMock.mockResolvedValue(SCOPED_ACTOR);
     readRunSelectedSkillRevisionsMock.mockReturnValue(
       continuation.selection.map((s, i) => ({
         id: `sel-${i}`,
@@ -711,19 +723,17 @@ describe("selected-revision parity — ASSERTED, not changed (scope item 5)", ()
     );
 
     const ids = deliveredCatalogIds();
-    expect(ids).toEqual(["headless-picked-skill"]);
+    expect(ids).toEqual([chosen]);
     expect(ids).not.toContain(ASSIGNED);
     expect(ids).not.toContain(AUTO_ONLY);
   });
 
-  it("BASELINE — with NO selected set the SAME fixture delivers both the assignment AND the auto-match", async () => {
-    // The mutation guard for the two bypass arms above: without a selected set
-    // both tiers are demonstrably deliverable in this exact fixture, so their
-    // absence there is the bypass and nothing else.
+  // red-first-pin: without a choice the assignment and the auto-match both reach the model
+  it("without a choice the assignment and the auto-match both reach the model", async () => {
     matchRows = [{ skillId: AUTO_ONLY, matched: true, status: "ok" }];
     readAgentRunByTokenHashMock.mockResolvedValue(PROBE);
     readAgentRunByIdMock.mockResolvedValue(VERIFIED_RUN);
-    resolveAssignedSkillsActorForRunMock.mockResolvedValue(SCOPED_ACTOR);
+    buildActorContextFromRunMock.mockResolvedValue(SCOPED_ACTOR);
     readRunSelectedSkillRevisionsMock.mockReturnValue([]);
     await POST(
       makeRequest({ user: "hi", agent_id: AGENT_SLUG }, { "x-cinatra-run-token": RUN_TOKEN }),

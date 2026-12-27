@@ -130,6 +130,7 @@ const {
   }): Promise<void> => {}),
 }));
 
+vi.mock("@/lib/run-selected-skill-revisions", () => ({ readRunSkillChoice: () => ({ kind: "unanswered" }) }));
 vi.mock("server-only", () => ({}));
 vi.mock("@cinatra-ai/a2a", () => ({ openModelStepAnswer: openModelStepAnswerMock }));
 vi.mock("@cinatra-ai/llm", () => ({
@@ -182,6 +183,7 @@ vi.mock("@/lib/agent-run-mcp-actor-token", () => ({
 // cinatra#4150: the tool list the product's server serves the run (its own registration pass).
 vi.mock("@/lib/mcp-server", () => ({ listAgentRunServedToolNames: listAgentRunServedToolNamesMock }));
 vi.mock("@/lib/agent-run-actor-resolve", () => ({
+  resolveAssignedSkillIdsForRun: async () => [],
   resolveAgentRunMcpActor: resolveAgentRunMcpActorMock,
 }));
 vi.mock("@cinatra-ai/agents", async () => {

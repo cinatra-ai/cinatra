@@ -16,29 +16,27 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 // ---------------------------------------------------------------------------
-// Skill-ledger seam under test: getAssignedSkillIdsForAgent (resolution) +
+// Skill-ledger seam under test: resolveAssignedSkillIdsForRun (resolution) +
 // snapshotSkillsAtRunStart (the writer). Captured via vi.hoisted so the
 // factories can reference them.
 // ---------------------------------------------------------------------------
 const skillLedgerMock = vi.hoisted(() => ({
-  getAssignedSkillIdsForAgent: vi.fn(async () => [] as string[]),
+  resolveAssignedSkillIdsForRun: vi.fn(async () => [] as string[]),
   snapshotSkillsAtRunStart: vi.fn(),
+  readRunSkillChoice: vi.fn(),
 }));
-vi.mock("@/lib/agents-store", () => ({
-  getAssignedSkillIdsForAgent: skillLedgerMock.getAssignedSkillIdsForAgent,
+vi.mock("@/lib/agent-run-actor-resolve", () => ({
+  resolveAssignedSkillIdsForRun: skillLedgerMock.resolveAssignedSkillIdsForRun,
 }));
 vi.mock("@/lib/agent-run-skills-used", () => ({
   snapshotSkillsAtRunStart: skillLedgerMock.snapshotSkillsAtRunStart,
 }));
-// The worker asks for the run's AUTHORITATIVE selected-revision set on the way
-// to the snapshot, through a synchronous Postgres read. This suite has no
-// database, and a failed query is a failure rather than an empty result set
-// (cinatra#3254), so unmocked the read raises the refused connection, the
-// enclosing catch logs it, and the writer under test is never reached. Serve
-// the "no set exists" answer the suite means to exercise: the worker then falls
-// back to the computed assignment, which is what this test asserts.
 vi.mock("@/lib/run-selected-skill-revisions", () => ({
-  readRunSelectedSkillRevisions: vi.fn(() => []),
+  readRunSkillChoice: skillLedgerMock.readRunSkillChoice,
+}));
+vi.mock("../recommendation-interception", () => ({
+  autoApplyHeadlessRecommendation: vi.fn(async () => ({ mode: "skipped", written: 0 })),
+  parseLifecycleConfig: () => null,
 }));
 
 // ---------------------------------------------------------------------------
@@ -152,7 +150,8 @@ function makeRun(overrides: Partial<AgentRunRecord> = {}): AgentRunRecord {
     producedReviewPark: null,
     authPolicy: null,
     orgId: "org-test",
-    projectId: null,
+    projectId: "proj-1",
+    assignmentScopeSnapshot: { projectId: "proj-1", orgId: "org-test" },
     idempotencyKey: null,
     oboCeiling: null,
     dependentInstallId: null,
@@ -193,7 +192,8 @@ function makeTemplate(packageName: string | null, inputSchema: Record<string, un
 describe("agent-run skill-usage ledger snapshot (#848)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    skillLedgerMock.getAssignedSkillIdsForAgent.mockResolvedValue([]);
+    skillLedgerMock.readRunSkillChoice.mockReturnValue({ kind: "unanswered" });
+    skillLedgerMock.resolveAssignedSkillIdsForRun.mockResolvedValue([]);
     storeMock.transitionRunStatus.mockResolvedValue(undefined);
   });
 
@@ -203,23 +203,21 @@ describe("agent-run skill-usage ledger snapshot (#848)", () => {
     // Pending required field → the setup-interrupt loop pauses the run and
     // returns, giving a clean early exit AFTER the snapshot seam has run.
     storeMock.readAgentTemplateById.mockResolvedValue(
-      makeTemplate("@cinatra-ai/blog-pipeline", {
+      makeTemplate("@example/notes", {
         properties: { website: { type: "string", title: "Website" } },
         required: ["website"],
       }),
     );
-    skillLedgerMock.getAssignedSkillIdsForAgent.mockResolvedValue([
+    skillLedgerMock.resolveAssignedSkillIdsForRun.mockResolvedValue([
       "@cinatra-ai/reviewer:agent-review-content",
       "@cinatra-ai/blog:blog-writing",
     ]);
 
     await runAgentBuilderExecutionJob({ runId: run.id }, "job-1");
 
-    // Resolution uses the template's packageName (matches the sessionless
-    // llm-bridge resolution — no actor argument).
-    expect(skillLedgerMock.getAssignedSkillIdsForAgent).toHaveBeenCalledTimes(1);
-    expect(skillLedgerMock.getAssignedSkillIdsForAgent).toHaveBeenCalledWith(
-      "@cinatra-ai/blog-pipeline",
+    expect(skillLedgerMock.resolveAssignedSkillIdsForRun).toHaveBeenCalledTimes(1);
+    expect(skillLedgerMock.resolveAssignedSkillIdsForRun).toHaveBeenCalledWith(
+      run, "@example/notes",
     );
 
     // The writer is invoked with the run id + the resolved skills, kind=installed.
@@ -231,6 +229,58 @@ describe("agent-run skill-usage ledger snapshot (#848)", () => {
         { skillId: "@cinatra-ai/blog:blog-writing", skillKind: "installed" },
       ],
     });
+  });
+
+  async function startWithSkills() {
+    const run = makeRun();
+    storeMock.readAgentRunById.mockResolvedValue(run);
+    storeMock.readAgentTemplateById.mockResolvedValue(
+      makeTemplate("made-up-agent", {
+        properties: { topic: { type: "string" } },
+        required: ["topic"],
+      }),
+    );
+    skillLedgerMock.resolveAssignedSkillIdsForRun.mockResolvedValue(["leaf", "twig"]);
+    await runAgentBuilderExecutionJob({ runId: run.id }, "job-choice");
+    expect(skillLedgerMock.resolveAssignedSkillIdsForRun).toHaveBeenCalledExactlyOnceWith(run, "made-up-agent");
+  }
+
+  it("snapshots only the selected skills", async () => {
+    skillLedgerMock.readRunSkillChoice.mockReturnValue({
+      kind: "selected", selections: [{ skillId: "leaf" }],
+    });
+    await startWithSkills();
+    expect(skillLedgerMock.snapshotSkillsAtRunStart).toHaveBeenCalledWith({
+      runId: "run-ledger-1",
+      skills: [{ skillId: "leaf", skillKind: "installed" }],
+    });
+  });
+
+  it("snapshots only the permitted part of the selected skills", async () => {
+    skillLedgerMock.readRunSkillChoice.mockReturnValue({
+      kind: "selected", selections: [{ skillId: "leaf" }, { skillId: "branch" }],
+    });
+    await startWithSkills();
+    expect(skillLedgerMock.snapshotSkillsAtRunStart).toHaveBeenCalledWith({
+      runId: "run-ledger-1",
+      skills: [{ skillId: "leaf", skillKind: "installed" }],
+    });
+  });
+
+  it("snapshots no skills after a skip", async () => {
+    skillLedgerMock.readRunSkillChoice.mockReturnValue({ kind: "none" });
+    await startWithSkills();
+    expect(skillLedgerMock.snapshotSkillsAtRunStart).toHaveBeenCalledWith({
+      runId: "run-ledger-1", skills: [],
+    });
+  });
+
+  it("writes no snapshot when the choice read fails", async () => {
+    skillLedgerMock.readRunSkillChoice.mockImplementationOnce(() => {
+      throw new Error("choice unavailable");
+    });
+    await startWithSkills();
+    expect(skillLedgerMock.snapshotSkillsAtRunStart).not.toHaveBeenCalled();
   });
 
   it("skips the snapshot for templates without a packageName (legacy / DB-only)", async () => {
@@ -245,7 +295,7 @@ describe("agent-run skill-usage ledger snapshot (#848)", () => {
 
     await runAgentBuilderExecutionJob({ runId: run.id }, "job-2");
 
-    expect(skillLedgerMock.getAssignedSkillIdsForAgent).not.toHaveBeenCalled();
+    expect(skillLedgerMock.resolveAssignedSkillIdsForRun).not.toHaveBeenCalled();
     expect(skillLedgerMock.snapshotSkillsAtRunStart).not.toHaveBeenCalled();
   });
 });

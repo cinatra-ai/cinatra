@@ -983,13 +983,13 @@ export function agentRunHitlGatesSchemaQueries(schemaName: string): QueryInput[]
 //                     already fail-closed on `run.runBy === userId`, so this is
 //                     always known at write time and the record names its owner
 //                     without a join.
-//   candidate_count — how many per-skill efficacy rows accompanied this skip.
+//   candidate_count — how many per-skill rows accompanied the original skip.
 //                     This is the fact the sentinel row destroyed: 0 means the
 //                     scorer returned nothing to name (drift), n means n
 //                     candidates were offered and recorded. The efficacy split
 //                     can now tell "skipped with nothing offered" from "skipped
 //                     over n offers" WITHOUT inventing a rejected skill.
-//   skipped_at      — the decision's own clock.
+//   skipped_at      — when this run recorded the skip, including on a copy.
 //
 // NO FOREIGN KEY, deliberately, on the sibling precedent: both members of this
 // family — `run_selected_skill_revisions` (the accepted half) and

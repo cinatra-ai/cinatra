@@ -8,8 +8,7 @@
  *        lifecycle_continuation_park row, checkpoint "recommendation", parked).
  *   AC-2 confirm → the authoritative per-run selection is written AND the park
  *        is RELEASED by the sweeper.
- *   AC-3 skip → durable `user_skipped` evidence, NO selection row (computed
- *        default), distinguishable from no-decision; the park releases.
+ *   AC-3 a skip records a choice of no skills and releases the park.
  *   AC-5 a headless run auto-applies/skips and NEVER parks (no recommendation
  *        park row).
  *   AC-7 the Skills-tab join labels a ledger skill by its selection source
@@ -143,9 +142,11 @@ describe.skipIf(!HAS_DB)("cinatra#2067 — run-start recommendation hold/release
     const runId = `run-${randomUUID()}`;
     await parkRecommendation(runId);
 
-    // Skip: durable `user_skipped` evidence, NO selection row (computed default).
-    selectionStore.writeRunRejectedRecommendations({
+    // The run-level skip distinguishes clearing every box from leaving the step unanswered.
+    selectionStore.writeRunRecommendationSkip({
       runId,
+      skippedBy: "sample-owner",
+      candidateCount: 1,
       rejected: [
         { skillId: "skill-a", skillRevisionId: "skill-a@1", recommendationSource: "user_skipped", recommendedRank: 1 },
       ],
@@ -155,6 +156,7 @@ describe.skipIf(!HAS_DB)("cinatra#2067 — run-start recommendation hold/release
 
     // Distinguishable from no-decision, and from a confirm (no selection rows).
     expect(selectionStore.hasRunRecommendationSkip(runId)).toBe(true);
+    expect(selectionStore.readRunSkillChoice(runId)).toEqual({ kind: "none" });
     expect(selectionStore.readRunSelectedSkillRevisions(runId)).toHaveLength(0);
     // A different run with NO decision has NO skip evidence.
     expect(selectionStore.hasRunRecommendationSkip(`run-${randomUUID()}`)).toBe(false);
@@ -165,6 +167,7 @@ describe.skipIf(!HAS_DB)("cinatra#2067 — run-start recommendation hold/release
     const runId = `run-${randomUUID()}`;
     // Org silent + no manifest ⇒ the headless lattice default (humanPresent:false)
     // is SKIP — a no-op that writes nothing and creates NO park.
+    expect(selectionStore.readRunSkillChoice(runId)).toEqual({ kind: "unanswered" });
     const out = await interception.autoApplyHeadlessRecommendation({
       runId,
       orgId: "org-headless-2067",

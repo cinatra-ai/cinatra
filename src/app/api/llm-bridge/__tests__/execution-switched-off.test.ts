@@ -81,11 +81,12 @@ vi.mock("@cinatra-ai/agents/store", async (importOriginal) => ({
 vi.mock("@/lib/agent-run-actor-resolve", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   resolveAssignedSkillsActorForRun: async () => undefined,
+  resolveAssignedSkillIdsForRun: async () => [],
   resolveAgentRunMcpActor: async () => null,
 }));
 vi.mock("@/lib/run-selected-skill-revisions", async (importOriginal) => ({
   ...(await importOriginal<object>()),
-  readRunSelectedSkillRevisions: () => [],
+  readRunSkillChoice: () => ({ kind: "unanswered" }),
 }));
 vi.mock("../../../../../packages/llm/src/mcp-access", async (importOriginal) => ({
   ...(await importOriginal<object>()),

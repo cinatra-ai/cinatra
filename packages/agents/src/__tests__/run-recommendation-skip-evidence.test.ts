@@ -25,12 +25,7 @@
  *      never from the assigned set — candidate generation intersects with the
  *      installed catalog and caps at 50, so the assigned set can name skills the
  *      row never offered.
- *   5. THE TWO DURABLE HALVES RIDE ONE STORE CALL. As two sequential
- *      autocommitted writes, a marker failure after the per-skill rows committed
- *      left orphaned `user_skipped` rows that `hasRunRecommendationSkip` reads
- *      through its legacy arm — settling the card for a decision the action
- *      refused, on a run still parked. The reader cannot tell such a row from a
- *      legitimate pre-core__0095 one, so the WRITE is what has to be atomic.
+ *   5. The action writes the skip and its per-skill rows together.
  *
  *      WHAT THIS FILE CAN PROVE OF THAT, AND WHAT IT CANNOT. The store is
  *      mocked here, so these tests prove the ACTION'S WRITE TOPOLOGY: there is
@@ -60,28 +55,13 @@ const triggerAgentRun = vi.fn();
 const writeRunRejectedRecommendations = vi.fn();
 const writeRunRecommendationSkip = vi.fn();
 const publishRecommendationHoldResume = vi.fn();
-const clearRunSelectedSkillRevisionsBeforeStart = vi.fn(
-  (_input: { runId: string; skillIds: readonly string[] }) => 0,
-);
-const readRunRecommendationOfferedSet = vi.fn(async (_holdId: string) => [] as Array<{
-  skillId: string;
-  skillRevisionId: string;
-  recommended: boolean;
-  rank: number;
-}>);
+const readRunRecommendationOfferedSet = vi.fn();
 
 vi.mock("@/lib/auth-session", () => ({
   requireAuthSession: (...a: unknown[]) => requireAuthSession(...a),
   requireActorContext: (...a: unknown[]) => requireActorContext(...a),
 }));
 vi.mock("@/lib/run-selected-skill-revisions", () => ({
-  // The pre-start selection clear (cinatra#3047) — an all-clear Continue is a
-  // skip, and a run whose Skills step was already decided has rows to clear.
-  clearRunSelectedSkillRevisionsBeforeStart: (input: {
-    runId: string;
-    skillIds: readonly string[];
-  }) => clearRunSelectedSkillRevisionsBeforeStart(input),
-  // The hold's OWN claimed offer, which is what the clear is scoped by.
   readRunRecommendationOfferedSet: (holdId: string) => readRunRecommendationOfferedSet(holdId),
   // The pre-start selection REPLACE (cinatra#3047) — the hold-bound confirm's
   // one guarded write. `true` = it applied, which is what a pre-start run gives.
@@ -93,6 +73,7 @@ vi.mock("@/lib/run-selected-skill-revisions", () => ({
   SKIP_RECOMMENDATION_SOURCE: "user_skipped",
 }));
 vi.mock("../store", () => ({
+  readRunCoOwners: async () => [],
   readAgentRunById: (...a: unknown[]) => readAgentRunById(...a),
   readAgentTemplateById: (...a: unknown[]) => readAgentTemplateById(...a),
 }));
@@ -117,9 +98,17 @@ vi.mock("../recommendation-interception", () => ({
 vi.mock("../run-actions", () => ({
   triggerAgentRun: (...a: unknown[]) => triggerAgentRun(...a),
 }));
-vi.mock("../server-actions", () => ({
-  confirmRunSkillSelectionAction: vi.fn(),
+vi.mock("@/lib/register-host-connector-services", () => ({}));
+vi.mock("@/lib/email-sender-identities", () => ({}));
+vi.mock("@/lib/agents-store", () => ({}));
+vi.mock("@/lib/generated/agent-bindings", () => ({}));
+vi.mock("@cinatra-ai/skills", () => ({}));
+vi.mock("../auth-policy", () => ({
+  resolveEffectivePolicy: () => ({}),
+  enforceRunAccess: async () => {},
 }));
+
+import { confirmRunSkillSelectionAction } from "../server-actions";
 
 import { skipRunRecommendationAction } from "../run-recommendation-actions";
 
@@ -152,56 +141,41 @@ beforeEach(() => {
   writeRunRejectedRecommendations.mockReturnValue(undefined);
   // The store VERIFIES the marker and names the outcome of the guarded write.
   writeRunRecommendationSkip.mockReturnValue({ outcome: "recorded" });
-  clearRunSelectedSkillRevisionsBeforeStart.mockReturnValue(0);
   readRunRecommendationOfferedSet.mockResolvedValue([]);
 });
 
-describe("an all-clear Continue clears against the HOLD'S OFFER (cinatra#3047)", () => {
-  it("clears a previously selected skill the FRESH scoring no longer names", async () => {
-    // The hold offered three skills. By the time the reader clears every box and
-    // presses Continue, one of them (`skill-gone`) has been unassigned, so the
-    // scoring taken now returns only two — and `skill-gone` is therefore absent
-    // from the per-skill evidence rows.
-    readRunRecommendationOfferedSet.mockResolvedValue([
-      { skillId: "skill-ranked", skillRevisionId: "rev-a", recommended: true, rank: 1 },
-      { skillId: "skill-forced", skillRevisionId: "rev-b", recommended: false, rank: 2 },
-      { skillId: "skill-gone", skillRevisionId: "rev-c", recommended: true, rank: 3 },
-    ]);
-
-    await skipRunRecommendationAction({ runId: RUN_ID });
-
-    // The clear rides the skip's OWN guarded transaction (cinatra#3062): there
-    // is no separate clear, so a refused skip can never leave a half-cleared run.
-    expect(clearRunSelectedSkillRevisionsBeforeStart).not.toHaveBeenCalled();
-    expect(writeRunRecommendationSkip).toHaveBeenCalledTimes(1);
-    const written = writeRunRecommendationSkip.mock.calls[0]![0] as {
-      runId: string;
-      beforeStart?: { clearSkillIds: readonly string[] };
-    };
-    expect(written.runId).toBe(RUN_ID);
-    // The vanished skill is cleared BECAUSE THE OFFER NAMES IT. Left selected,
-    // the resolver's selection-first ladder would read the run back as CONFIRMED
-    // while every box on the reader's screen was clear.
-    expect([...(written.beforeStart?.clearSkillIds ?? [])].sort()).toEqual(
-      ["skill-forced", "skill-gone", "skill-ranked"],
-    );
+describe("Clearing every box", () => {
+  it("the server action records an empty choice without releasing the hold", async () => {
+    const result = await confirmRunSkillSelectionAction({
+      runId: RUN_ID, agentPackageName: "@test/notes", confirmedSkillIds: [],
+    });
+    expect(result).toEqual({
+      ok: true, written: 0, efficacy: { accepted: [], rejected: ["skill-ranked", "skill-forced"] },
+    });
+    expect(writeRunRecommendationSkip).toHaveBeenCalledWith(expect.objectContaining({
+      runId: RUN_ID, skippedBy: USER, beforeStart: true, candidateCount: 2,
+    }));
+    expect(releaseRecommendationParkForRun).not.toHaveBeenCalled();
   });
 
-  it("falls back to the scored ids when the hold owns no readable claim", async () => {
+  it("clears the run's choice in the guarded skip write", async () => {
+    await skipRunRecommendationAction({ runId: RUN_ID });
+
+    expect(writeRunRecommendationSkip).toHaveBeenCalledTimes(1);
+    expect(writeRunRecommendationSkip.mock.calls[0]![0]).toMatchObject({
+      runId: RUN_ID,
+      beforeStart: true,
+    });
+  });
+
+  it("skips without reading an unreadable offer", async () => {
     readRunRecommendationOfferedSet.mockRejectedValue(new Error("claim unreadable"));
 
     const out = await skipRunRecommendationAction({ runId: RUN_ID });
 
-    // An unreadable claim costs SCOPE, never the skip itself.
     expect(out.ok).toBe(true);
     expect(writeRunRecommendationSkip).toHaveBeenCalledTimes(1);
-    const written = writeRunRecommendationSkip.mock.calls[0]![0] as {
-      beforeStart?: { clearSkillIds: readonly string[] };
-    };
-    expect([...(written.beforeStart?.clearSkillIds ?? [])].sort()).toEqual([
-      "skill-forced",
-      "skill-ranked",
-    ]);
+    expect(readRunRecommendationOfferedSet).not.toHaveBeenCalled();
   });
 });
 
@@ -372,20 +346,8 @@ describe("the evidence write is not best-effort", () => {
   });
 
   it("a MARKER FAILURE has no SECOND durable write that could have committed", async () => {
-    // THE HALF-COMMIT (round-8 finding 2). The two durable halves used to be two
-    // separate autocommitted writes: the per-skill `user_skipped` rows landed
-    // first, then the run-level marker was written and read back. A marker that
-    // failed AFTER those rows committed refused the decision and left the park
-    // LIVE — while `hasRunRecommendationSkip` answered `skipped` from its legacy
-    // `recommendation_source` arm and settled the card for a decision the action
-    // had just refused. The legacy arm cannot be narrowed away from that path:
-    // nothing distinguishes a pre-core__0095 row from a row orphaned this way.
-    //
-    // WHAT IS ASSERTED HERE is the ACTION'S WRITE TOPOLOGY, which is all a
-    // mocked store can carry: on a refused skip there is exactly ONE durable
-    // call, the per-skill rows rode INSIDE it, and no separate write exists that
-    // could have committed on its own. The ROLLBACK itself is proved against
-    // real rows in the integration sibling named in this file's header.
+    // One durable call carries the marker and the per-skill rows, so a refused
+    // skip cannot leave half of them behind.
     writeRunRecommendationSkip.mockReturnValue({ outcome: "not_recorded" });
 
     const result = await skipRunRecommendationAction({ runId: RUN_ID });
