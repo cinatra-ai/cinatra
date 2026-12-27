@@ -144,6 +144,7 @@ export async function claimMaterialization(input: {
    *  node, never a composite `outputId`); otherwise NULL. The first claim's
    *  value stays: a re-drive hits the key and writes nothing. */
   verifiedStepId?: string | null;
+  memberKey?: string;
 }): Promise<MaterializationClaim> {
   ensurePostgresSchema();
   const s = schema();
@@ -151,8 +152,8 @@ export async function claimMaterialization(input: {
   const inserted = await pool().query(
     `INSERT INTO "${s}"."artifact_materializations"
    (id, org_id, run_id, output_id, node_id, path, extension, content_hash, phase,
-    detection_rung, detection_reason, detection_confidence, detection_model, verified_step_id)
- VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'claimed', $9, $10, $11, $12, $13)
+    detection_rung, detection_reason, detection_confidence, detection_model, verified_step_id, member_key)
+ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'claimed', $9, $10, $11, $12, $13, $14)
  ON CONFLICT (run_id, output_id, extension, content_hash) DO NOTHING
  RETURNING id`,
     [
@@ -169,6 +170,7 @@ export async function claimMaterialization(input: {
       input.detection?.confidence ?? null,
       input.detection?.model ?? null,
       verifiedFilingStep(input.nodeId, input.verifiedStepId),
+      input.memberKey ?? null,
     ],
   );
   if (inserted.rows.length > 0) {
@@ -178,7 +180,7 @@ export async function claimMaterialization(input: {
   // run-id collision (not reachable through the callers, which derive the
   // run's own org) can never leak another org's refs.
   const existing = await pool().query(
-    `SELECT id, phase, path, artifact_id, representation_revision_id
+    `SELECT id, phase, path, artifact_id, representation_revision_id, member_key
    FROM "${s}"."artifact_materializations"
   WHERE run_id = $1 AND output_id = $2 AND extension = $3 AND content_hash = $4
     AND org_id = $5
@@ -192,12 +194,16 @@ export async function claimMaterialization(input: {
         path: string;
         artifact_id: string | null;
         representation_revision_id: string | null;
+        member_key: string | null;
       }
     | undefined;
   if (!row) {
     throw new Error(
       "artifact_materializations claim conflicted but the winning row is not readable (cross-org run id collision?)",
     );
+  }
+  if ((row.member_key ?? null) !== (input.memberKey ?? null)) {
+    throw new Error("artifact_materializations claim has a different member key");
   }
   if (
     row.phase === "finalized" &&

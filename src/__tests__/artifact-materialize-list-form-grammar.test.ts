@@ -51,6 +51,8 @@ const CASES: Case[] = [
     accepted: true,
   },
   { name: "list form", fields: { ...LIST }, accepted: true },
+  { name: "list with a key field", fields: { ...LIST, memberKeyField: "heading" }, accepted: true },
+  { name: "single with a key field", fields: { title: "{{ title }}", memberKeyField: "heading" }, accepted: false },
   { name: "list form with a top-level title", fields: { ...LIST, title: "{{ title }}" }, accepted: false },
   { name: "list form with only memberContentField", fields: { memberContentField: "text" }, accepted: false },
   { name: "list form with only memberTitleField", fields: { memberTitleField: "heading" }, accepted: false },

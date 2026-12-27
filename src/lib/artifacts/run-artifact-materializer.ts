@@ -1148,6 +1148,7 @@ export async function writeClaimedArtifact(input: {
   /** cinatra#4264: the runtime's signed step of the call (the tool path only);
    *  recorded on the ledger row only when it equals `nodeId`. */
   verifiedStepId?: string;
+  memberKey?: string;
   extension: string;
   title: string;
   mime: string;
@@ -1250,6 +1251,7 @@ async function claimAndCreateArtifact(
     extension: input.extension,
     contentHash,
     detection: input.detection ?? null,
+    ...(input.memberKey !== undefined ? { memberKey: input.memberKey } : {}),
     ...(input.verifiedStepId !== undefined ? { verifiedStepId: input.verifiedStepId } : {}),
   });
   // cinatra#1893 Q3: the 4-part unique key (run, output_id, extension,
@@ -1997,6 +1999,7 @@ async function fileToolArtifact(input: {
   /** cinatra#5276: the ledger output identity of one member of a list-form
    *  call (`${nodeId}[${index}]`); absent, the identity is `nodeId`. */
   ledgerOutputId?: string;
+  memberKey?: string;
   /** cinatra#3035: the runtime's signed step of the call, when it verified. The
    *  write reads reviewed only when it is the named node: a request's own
    *  node_id is never the review authority. */
@@ -2045,6 +2048,7 @@ async function fileToolArtifact(input: {
       orgId: input.orgId,
       createdBy: input.createdBy,
       outputId: input.ledgerOutputId ?? input.nodeId,
+      ...(input.memberKey !== undefined ? { memberKey: input.memberKey } : {}),
       nodeId: input.nodeId,
       path: "materialize_tool",
       // cinatra#4264: the filing step, recorded only when it is this node.

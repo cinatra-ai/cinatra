@@ -177,6 +177,17 @@ beforeEach(() => {
 });
 
 describe("materializeToolArtifactList (cinatra#5276)", () => {
+  it("claims each member with its key and leaves the echo out of the ledger", async () => {
+    const list = await loadListFiling();
+    const members = THREE.map((item, i) => ({ ...item, memberKey: String(i), echo: { label: item.title } }));
+    expect((await list({ ...BASE, members })).ok).toBe(true);
+    for (const [i, [claim]] of claimMaterializationMock.mock.calls.entries()) {
+      expect(claim).toMatchObject({ outputId: `file_items[${i}]`, memberKey: String(i) });
+      expect(claim).not.toHaveProperty("echo");
+    }
+    expect(claimMaterializationMock).toHaveBeenCalledTimes(3);
+  });
+
   it("files three members in order, each under its own ledger id, and returns three targets", async () => {
     const list = await loadListFiling();
     const outcome = await list({ ...BASE, members: THREE });

@@ -1,0 +1,7 @@
+{
+  "seq": "0160",
+  "file": "core/core__0160_artifact-materialization-member-key.mjs",
+  "summary": "The key of one member of a list filing (cinatra#7341). Adds artifact_materializations.member_key (text, nullable: written when the filing claims its ledger row and the list form names a key field; every existing row reads NULL). Idempotent ADD COLUMN IF NOT EXISTS twin of the fresh-install bootstrap DDL (artifactMaterializationLedgerSchemaQueries in src/lib/artifact-claim-schema.ts), shipped in the SAME change. No backfill. down() drops the column and the keys recorded in it. SEQ 0160: 0151 is the highest sequence on main (2026-12-27) and the numbers up to 0159 are left to open changes.",
+  "destructive": false,
+  "tables": ["artifact_materializations"]
+}

@@ -32,11 +32,15 @@ export type ShapedArtifactMaterializeListInput = {
   /** OPTIONAL declared-type discriminator (cinatra#1454). */
   objectTypeId?: string;
   /** `echo` is present only when the call names `memberEchoFields`. */
-  members: Array<{ content: string; title: string; echo?: Record<string, MaterializeEchoValue> }>;
+  members: Array<{ content: string; title: string; memberKey?: string; echo?: Record<string, MaterializeEchoValue> }>;
 };
 
 /** `@scope/package:local-id` — mirrors the binding grammar regex. */
 const OBJECT_TYPE_ID_RE = /^@[\w-]+\/[\w-]+:[\w-]+$/;
+
+// Unicode mode counts scalar values. Exclude controls, formatting, lone
+// surrogates, line/paragraph separators and default-ignorable characters.
+const MEMBER_KEY_RE = /^[^\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]{1,512}$/u;
 
 function requireNonEmptyString(raw: Record<string, unknown>, field: string): string {
   const value = raw[field];
@@ -105,6 +109,7 @@ function shapeListMembers(
   contentField: string,
   titleField: string,
   echoFields: readonly string[],
+  keyField?: string,
 ): ShapedArtifactMaterializeListInput["members"] {
   let list: unknown = contentRaw;
   if (typeof contentRaw === "string") {
@@ -130,6 +135,7 @@ function shapeListMembers(
         `over the ${MAX_MATERIALIZE_LIST_MEMBERS}-member cap; nothing was filed`,
     );
   }
+  const keys = new Set<string>();
   return list.map((member, index) => {
     if (typeof member !== "object" || member === null || Array.isArray(member)) {
       throw new Error(`artifact_materialize list member ${index} must be an object`);
@@ -142,12 +148,17 @@ function shapeListMembers(
     if (typeof title !== "string" || title.trim().length === 0) {
       throw new Error(`artifact_materialize list member ${index}: field "${titleField}" must be a non-empty string`);
     }
-    if (echoFields.length === 0) return { content, title: title.trim() };
-    return {
-      content,
-      title: title.trim(),
-      echo: shapeMemberEcho(member as Record<string, unknown>, index, echoFields),
-    };
+    const shaped: ShapedArtifactMaterializeListInput["members"][number] = { content, title: title.trim() };
+    if (keyField !== undefined) {
+      const key = Object.hasOwn(member, keyField) ? member[keyField] : undefined;
+      if (typeof key !== "string" || !key.trim() || !MEMBER_KEY_RE.test(key) || keys.has(key)) {
+        throw new Error(`artifact_materialize list member ${index}: invalid memberKeyField; nothing was filed`);
+      }
+      keys.add(key);
+      shaped.memberKey = key;
+    }
+    if (echoFields.length) shaped.echo = shapeMemberEcho(member, index, echoFields);
+    return shaped;
   });
 }
 
@@ -163,7 +174,6 @@ export function shapeArtifactMaterializeListInput(
 ): ShapedArtifactMaterializeListInput | null {
   const form = readArtifactMaterializeForm(raw);
   if (form.form !== "list") {
-    // A single-form call that carries a list-form field (memberEchoFields).
     if (form.errors.length > 0) {
       throw new Error(
         form.errors.map((e) => `artifact_materialize input.${e.field} ${e.message}`).join("; "),
@@ -192,6 +202,7 @@ export function shapeArtifactMaterializeListInput(
       form.memberContentField,
       form.memberTitleField,
       form.memberEchoFields,
+      form.memberKeyField,
     ),
   };
 }

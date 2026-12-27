@@ -380,6 +380,57 @@ describe("POST /api/agents/passthrough — the list form of artifact_materialize
   });
 });
 
+describe("list member keys", () => {
+  const first = { text: "# One", heading: "First", code: "private-key" };
+  const second = { text: "# Two", heading: "Second" };
+  const keyed = (fields: Record<string, unknown>) => materializeBody({
+    title: undefined,
+    content: JSON.stringify([first, { ...second, ...fields }]),
+    memberContentField: "text",
+    memberTitleField: "heading",
+    memberKeyField: "code",
+  });
+
+  it("files each key at its member index without echoing it", async () => {
+    const code = "\u{1f310}".repeat(512);
+    materializeToolArtifactMock.mockResolvedValue({
+      ok: true, artifactId: "a", representationRevisionId: "r", deduped: false,
+    });
+    const res = await POST(post(keyed({ code })));
+    expect(res.status).toBe(200);
+    expect(materializeToolArtifactMock.mock.calls.map(([input]) => input)).toMatchObject([
+      { ledgerOutputId: "persist_draft[0]", memberKey: first.code },
+      { ledgerOutputId: "persist_draft[1]", memberKey: code },
+    ]);
+    expect(await res.text()).not.toContain(first.code);
+  });
+
+  it.each([
+    ["missing", {}],
+    ["duplicate", { code: first.code }],
+    ["non-string", { code: 1234567 }],
+    ["oversized", { code: "private-key".padEnd(513, "x") }],
+    ["empty", { code: "" }],
+    ["blank", { code: "   " }],
+    ["control", { code: "private-key\n" }],
+    ["invisible", { code: "private-key\u200b" }],
+  ] satisfies Array<[string, Record<string, unknown>]>)("files nothing for a %s key", async (_, fields) => {
+    const res = await POST(post(keyed(fields)));
+    expect(res.status).toBe(400);
+    const { error } = await res.json();
+    expect(error).toContain("list member 1");
+    expect(error).not.toMatch(/private-key|1234567/);
+    expect(materializeToolArtifactMock).not.toHaveBeenCalled();
+  });
+
+  it("refuses memberKeyField on a single filing", async () => {
+    const res = await POST(post(materializeBody({ memberKeyField: "code" })));
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toContain("memberKeyField");
+    expect(materializeToolArtifactMock).not.toHaveBeenCalled();
+  });
+});
+
 describe("POST /api/agents/passthrough — the list form echoes member fields (cinatra#5278)", () => {
   const echoBody = (items: unknown[]) =>
     materializeBody({

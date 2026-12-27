@@ -52,10 +52,24 @@ describe("claimMaterialization records the verified filing step (T1)", () => {
     const { claimMaterialization } = await import("@/lib/artifacts/materialization-ledger");
     await claimMaterialization({ ...BASE, ...over } as Parameters<typeof claimMaterialization>[0]);
     const [text, values] = h.poolQuery.mock.calls[0] as [string, unknown[]];
-    expect(text).toMatch(/verified_step_id\)\s+VALUES \([\s\S]*\$13\)/);
+    expect(text).toMatch(/verified_step_id, member_key\)\s+VALUES \([\s\S]*\$13, \$14\)/);
     expect(text).toMatch(/ON CONFLICT \(run_id, output_id, extension, content_hash\) DO NOTHING/);
     return values[12];
   }
+
+  it("binds the member key in the initial claim", async () => {
+    await claim({ outputId: "file_image[0]", memberKey: "Key" });
+    expect(h.poolQuery.mock.calls[0]![1][13]).toBe("Key");
+  });
+
+  it("refuses to reuse a claim for a different member at the same index", async () => {
+    h.poolQuery.mockResolvedValueOnce({ rows: [] }).mockResolvedValueOnce({
+      rows: [{ id: "ledger-1", phase: "claimed", path: "materialize_tool", member_key: "first" }],
+    });
+    const { claimMaterialization } = await import("@/lib/artifacts/materialization-ledger");
+    await expect(claimMaterialization({ ...BASE, outputId: "file_image[0]", memberKey: "second" }))
+      .rejects.toThrow("different member key");
+  });
 
   it("stores the verified step when it equals the node", async () => {
     expect(await claim({ verifiedStepId: "file_image" })).toBe("file_image");

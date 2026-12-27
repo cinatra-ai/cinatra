@@ -27,6 +27,7 @@ import { materializeToolArtifact } from "./run-artifact-materializer";
 type SingleFilingInput = Parameters<typeof materializeToolArtifact>[0];
 
 export type ToolArtifactListMember = {
+  memberKey?: string;
   content: string;
   title: string;
   /** cinatra#5278: the member's echoed fields, already checked by the shaper. */
@@ -59,7 +60,7 @@ export type ToolArtifactListMaterialization =
     };
 
 export async function materializeToolArtifactList(
-  input: Omit<SingleFilingInput, "title" | "content" | "ledgerOutputId" | "installedCopyReads"> & {
+  input: Omit<SingleFilingInput, "title" | "content" | "ledgerOutputId" | "memberKey" | "installedCopyReads"> & {
     members: readonly ToolArtifactListMember[];
   },
 ): Promise<ToolArtifactListMaterialization> {
@@ -85,6 +86,7 @@ export async function materializeToolArtifactList(
       title: member.title,
       content: member.content,
       ledgerOutputId: materializeListMemberOutputId(base.nodeId, index),
+      ...(member.memberKey !== undefined ? { memberKey: member.memberKey } : {}),
       installedCopyReads,
     });
     if (!outcome.ok) {
