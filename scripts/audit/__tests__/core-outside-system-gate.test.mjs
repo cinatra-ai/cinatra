@@ -231,6 +231,18 @@ describe("host rule: fixed-outside-host-in-call", () => {
     expect(findingLines(r)).toContain("load (host api.vendor-zed.example)");
   });
 
+  it("passes a template whose substitution continues an IPv4 host", () => {
+    const r = hostCheck("fetch(`https://8.8.8.0${digit}`)");
+    expect(r.ok, failText(r)).toBe(true);
+    expect(r.counts.hostFindings).toBe(0);
+  });
+
+  it("reports an IPv4 host ended by a slash before a substitution", () => {
+    const r = hostCheck("fetch(`https://8.8.8.0/${digit}`)");
+    expect(failText(r)).toContain(failed(HOST_RULE));
+    expect(findingLines(r)).toContain("(host 8.8.8.0)");
+  });
+
   it("RED: a same-file const is a finding, named by the const", () => {
     const r = hostCheck(
       'const BASE = "https://api.vendor-zed.example";\nexport async function load(p: string) { return fetch(`${BASE}/v1/${p}`); }\n',

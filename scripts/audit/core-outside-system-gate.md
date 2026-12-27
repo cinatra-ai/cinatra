@@ -231,9 +231,9 @@ It passes the literal text to `new URL(text)` without a base. The parser strips
 surrounding ASCII spaces and C0 controls and removes tabs, carriage returns and
 line feeds throughout. The check takes only `http:` and `https:`, drops one final
 dot from the parsed hostname and applies the host rule's exclusions above.
-For a template head, a nonempty parsed port establishes that the host has ended.
-Otherwise the head and the head with `0` appended must both parse with the same
-hostname.
+After the scheme and its slashes, a template head must contain a slash,
+backslash, question mark, hash, or the colon that starts a port. A colon in
+user information before the `@` does not end the host.
 
 | Scope | Refused | Accepted |
 |---|---|---|

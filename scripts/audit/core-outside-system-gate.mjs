@@ -767,16 +767,20 @@ function isPrivateOrLoopbackIpv4(host) {
 
 /**
  * The outside host a resolved URL text names, or null. An absolute http(s) URL
- * whose host has a dot and is neither loopback nor a private IPv4 address. A
- * template head counts only when the host ends inside it.
+ * whose host has a dot and is neither loopback nor a private IPv4 address.
+ * A complete string can end at the host. A template head must end the host
+ * with a slash, backslash, question mark, hash, or port colon before substitution.
  */
 export function outsideHostOf(text, hostComplete = true) {
   let host;
   try {
     const url = new URL(text);
     if (url.protocol !== "http:" && url.protocol !== "https:") return null;
-    // A parsed port already ends the host. Appending 0 could overflow it.
-    if (!hostComplete && !url.port && new URL(text + "0").hostname !== url.hostname) return null;
+    if (!hostComplete) {
+      const rest = text.slice(text.indexOf(":") + 1).replace(/^[\\/\t\r\n]*/, "");
+      const hostAndPort = rest.slice(rest.lastIndexOf("@") + 1);
+      if (!/[\\/?#]/.test(rest) && !hostAndPort.includes(":")) return null;
+    }
     host = url.hostname.replace(/\.$/, "");
   } catch {
     return null;
