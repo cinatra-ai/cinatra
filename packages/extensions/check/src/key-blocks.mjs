@@ -1,6 +1,12 @@
 // A private key block is what its format says: a first line, what stands
 // between, and an end line. The two lines are found by a pattern of bounded
 // length, and what stands between is read once, one character at a time.
+//
+// Read is a block whose lines stand as the format writes them, indented or with
+// escaped line breaks. A block put together from several strings, with a sign
+// before each line, with a backslash at the end of each line, or with spaces for
+// its line breaks is not read. The types read are the plain one, RSA, DSA, EC,
+// OPENSSH and ENCRYPTED; those of the first and the end line are not compared.
 
 const MARKER = /-{5}(BEGIN|END) (?:(?:RSA|DSA|EC|OPENSSH|ENCRYPTED) )?PRIVATE KEY-{5}/g;
 

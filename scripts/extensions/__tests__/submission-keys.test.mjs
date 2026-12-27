@@ -103,8 +103,15 @@ it.each(["x", "n", "r", "/", "\\"])("reads each character once, also in a long r
   expect(reads).toBe(data.length);
 });
 
-it("reads each block once when many first lines stand before one end line", async () => {
+// Counted as above: a body read from every one of the first lines would ask for
+// many times the characters of the text.
+it("reads one body when many first lines stand before one end line", async () => {
   const { keyBlockLines } = await keyBlocks();
   const first = block(plain, "").split("\n")[0];
-  expect(keyBlockLines(`${`${first}\n`.repeat(10_000)}${block(plain, shortest)}`)).toEqual([10_001]);
+  const data = `${`${first}\n`.repeat(10_000)}${block(plain, shortest)}`;
+  let reads = 0;
+  const content = Object.assign(new String(data), { charAt: (i) => (reads++, data.charAt(i)) });
+  expect(keyBlockLines(content)).toEqual([10_001]);
+  expect(reads).toBeGreaterThan(shortest.length);
+  expect(reads).toBeLessThan(2 * shortest.length);
 });

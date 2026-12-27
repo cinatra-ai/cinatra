@@ -9,7 +9,9 @@
 //   switches nothing off. In a README (any file named readme) or a test file, a value marked as an example is not reported; in an address with a
 //   password, only the password can carry the mark.
 // - private keys: a key block in any text file, also one inside a service
-//   account document (key-blocks.mjs). No example mark excuses one.
+//   account document. Read is a block whose lines stand as the format writes
+//   them; key-blocks.mjs says which forms and types that is. No example mark
+//   excuses one.
 // - install scripts: `scripts.preinstall`, `install`, `postinstall` and
 //   `prepare` of every package.json.
 // - machine code: `binding.gyp` by its name, a compiled program by the leading
