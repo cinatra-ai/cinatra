@@ -769,11 +769,11 @@ and its input. The rule reads the following syntax with the TypeScript parser.
   and object or function type alias with a named `export` on the declaration. The file
   must exist and contain a selected type. Elsewhere the declaration's own name must
   also match `/^Host.*Service$/` for `unbounded-host-service-member` to apply.
-- For each exported top-level function declaration matching `/^set[A-Z]/`, the
-  parser reads every parameter type, looking through parentheses and each part
-  of a union. A plain name without type arguments selects a top-level interface
-  or type alias in the same file, even a private one. An inline function type
-  supplies one signature keyed by the setter's name. These findings use
+- For each setter below, the parser reads the types written on its parameters,
+  looking through parentheses and each part of a union. A plain name without
+  type arguments selects a top-level interface or type alias in the same file,
+  even a private one. The setter's own type parameters are excluded. An inline
+  function type supplies one signature keyed by the setter's exported name. These findings use
   `unbounded-injected-service-member`. If both rules select a type, only
   `unbounded-host-service-member` reports it.
 - In an interface or object type literal, the rule reads direct method signatures
@@ -792,6 +792,24 @@ and its input. The rule reads the following syntax with the TypeScript parser.
   A recorded entry covers that text only. Another overload, or a recorded signature that
   changes, is a new finding, and the old entry is then stale.
 
+#### Setter forms
+
+The exported value name must match `/^set[A-Z]/`. The parser follows local
+export lists to top-level declarations in the same file and reads every overload.
+It skips type-only exports. For a named default function it uses the declared name.
+
+| Form | Example |
+|---|---|
+| Function declaration | `export function setQuill(impl: Quill) {}` |
+| Named default function | `export default function setQuill(impl: Quill) {}` |
+| Arrow in a constant | `export const setQuill = (impl: Quill) => {}` |
+| Arrow in a mutable variable | `export let setQuill = (impl: Quill) => {}` or `export var setQuill = (impl: Quill) => {}` |
+| Function expression | `export const setQuill = function (impl: Quill) {}` |
+| Local export | `function setQuill(impl: Quill) {} export { setQuill }` |
+| Aliased function | `function inner(impl: Quill) {} export { inner as setQuill }` |
+| Aliased arrow | `const inner = (impl: Quill) => {}; export { inner as setQuill }` |
+| Inline function type | `const inner = (impl: (name: string, input: unknown) => void) => {}; export { inner as setQuill }` |
+
 #### Next stage
 
 A service with the same shape written in any of these forms passes today.
@@ -801,6 +819,11 @@ A service with the same shape written in any of these forms passes today.
   without a matching setter.
 - A re-export, a class, a type inside a namespace, or an ambient module.
 - A type a `set…` function names from another file or through a type argument.
+- A setter with its parameter type written only on the variable, as in
+  `const setQuill: (impl: Quill) => void = impl => {}`.
+- A setter exported from another file with `export { setQuill } from "./quill"`.
+- A setter held in an object or wrapped by a call.
+- A setter parameter written as an inline object type.
 - A contract an extension binds for itself, such as its own configuration store.
 - An object member two levels down or typed by a name.
 - An inherited member or a service returned by a method.
