@@ -29,6 +29,7 @@
     "./recommendation-server": "./src/recommendation/recommend.server.ts",
     "./skill-packages": "./src/skill-packages.ts",
     "./run-skill": "./src/run-skill.ts",
+    "./skill-installation-restore": "./src/skill-installation-restore.ts",
     "./store": "./src/skills-store.ts"
   },
   "files": [

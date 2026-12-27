@@ -1299,11 +1299,11 @@ export async function deliverInjectedSkillsInline(input: {
   return expandInlineMembers(injectedSkillMembers(input.set), input.budgetBytes, undefined, input.readSkillRevisionFiles);
 }
 
-export function inlineInstallations(paths: ReadonlyMap<string, string>) {
+export function inlineInstallations(paths: ReadonlyMap<string, string>, budgetBytes?: number) {
   const members = Array.from(paths.keys(), (skillId): InjectedSkillMember => ({
     skillId, rank: "recommendation", deliveryMode: "catalog", revisionId: null,
   }));
-  return expandInlineMembers(members, undefined, paths);
+  return expandInlineMembers(members, budgetBytes, paths);
 }
 
 async function expandInlineMembers(

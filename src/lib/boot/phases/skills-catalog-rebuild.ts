@@ -24,6 +24,10 @@ export function skillsCatalogRebuildPhases(): BootPhase[] {
       name: "skills-catalog-rebuild",
       policy: "degraded",
       run: async () => {
+        const { writeMissingSkillInstallationEntries } = await import(
+          "@cinatra-ai/skills/skill-installation-restore"
+        );
+        await writeMissingSkillInstallationEntries();
         const { rebuildSkillsCatalog } = await import(
           "@cinatra-ai/skills/skill-packages"
         );

@@ -50,6 +50,14 @@ export type {
   SkillDeliveryAdapter,
   SkillDeliveryFloor,
 };
+// The request's inline budget and the drops of an inline fallback stay inside
+// core: the adapter contract a connector implements has neither.
+export type CoreSkillDeliveryResult = SkillDeliveryResult & {
+  /** The part of `systemContext` that was expanded from installed files. */
+  inlineContext?: string;
+  dropped?: InjectedSkillDrop[];
+};
+import type { InjectedSkillDrop } from "@cinatra-ai/skills/injection";
 import {
   buildSkillTools,
   inlineInstallations,
@@ -161,7 +169,9 @@ export class AnthropicContainerSkillDelivery implements SkillDeliveryAdapter {
     // Anthropic container skills run automatically — no per-skill invocation
     // signal at our boundary; never called.
     onSkillRead?: (skillId: string) => void;
-  }): Promise<SkillDeliveryResult> {
+    /** What is left of the request's inline budget; absent ⇒ the whole budget. */
+    inlineBudgetBytes?: number;
+  }): Promise<CoreSkillDeliveryResult> {
     if (input.skillIds.length === 0) {
       return { tools: [], systemContext: "", exposure: [] };
     }
@@ -325,12 +335,14 @@ export class AnthropicContainerSkillDelivery implements SkillDeliveryAdapter {
       invocationAttributable: false,
     }));
 
-    const expanded = inline.size ? await inlineInstallations(inline) : null;
+    const expanded = inline.size ? await inlineInstallations(inline, input.inlineBudgetBytes) : null;
     if (expanded) exposure.push(...expanded.exposure);
     return {
       tools: selected.length ? [containerTool] : [],
       systemContext: [systemContext, expanded?.systemContext].filter(Boolean).join("\n\n"),
       droppedSkillIds, selectionReason, exposure,
+      ...(expanded?.systemContext ? { inlineContext: expanded.systemContext } : {}),
+      ...(expanded?.dropped.length ? { dropped: expanded.dropped } : {}),
     };
   }
 }

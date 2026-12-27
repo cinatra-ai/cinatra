@@ -198,6 +198,7 @@ export {
   AnthropicContainerSkillDelivery,
   type SkillDeliveryAdapter,
   type SkillDeliveryResult,
+  type CoreSkillDeliveryResult,
   type SkillSelectionMode,
 } from "./tools/skill-delivery";
 export {
@@ -453,7 +454,7 @@ import {
   type SkillRevisionFilesReader,
 } from "./tools/skills";
 import { selectSkillDeliveryAdapter } from "./tools/skill-delivery";
-import type { SkillSelectionMode } from "./tools/skill-delivery";
+import type { CoreSkillDeliveryResult, SkillSelectionMode } from "./tools/skill-delivery";
 // The typed injection contract (cinatra#2091, epic #2086 S4). Pure leaf — no
 // server-only, no fs, no DB — so importing it here adds no module graph.
 import {
@@ -1223,15 +1224,21 @@ async function runSkillAwareDeterministicLlmTaskImpl(input: SkillAwareDeterminis
         // The adapter is asked for skill ids; the pinned revision of each chosen
         // skill rides in scope, so the hosted reader mounts and the provider
         // container references that revision (cinatra#6534).
-        const result = await withPinnedSkillRevisions(injectedCatalogSkillRevisions(input.injectedSkills), () =>
-          delivery.deliver({
-            skillIds: catalogSkillIds,
-            selectionMode: input.skillSelectionMode,
-            // Attributable per-skill invocations (OpenAI shell reads) accrue here.
-            onSkillRead: (id) => invokedSkillIds.add(id),
-          }),
+        const request = {
+          skillIds: catalogSkillIds,
+          selectionMode: input.skillSelectionMode,
+          // Attributable per-skill invocations (OpenAI shell reads) accrue here.
+          onSkillRead: (id: string) => invokedSkillIds.add(id),
+          // An adapter that falls back to installed text spends the SAME budget.
+          inlineBudgetBytes: inlineBudgetLeft,
+        };
+        const result: CoreSkillDeliveryResult = await withPinnedSkillRevisions(
+          injectedCatalogSkillRevisions(input.injectedSkills),
+          () => delivery.deliver(request),
           input.readSkillRevisionFiles,
         );
+        spendInlineBudget(result.inlineContext ?? "");
+        injectionDrops.push(...(result.dropped ?? []));
         skillTools = result.tools;
         skillContext = result.systemContext;
         skillExposure.push(...result.exposure);

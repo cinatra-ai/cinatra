@@ -71,6 +71,10 @@ export default defineConfig({
         replacement: path.join(__dirname, "tests/__stubs__/cinatra-skills.ts"),
       },
       {
+        find: "@cinatra-ai/skills/skill-installation-restore",
+        replacement: path.join(__dirname, "packages/skills/src/skill-installation-restore.ts"),
+      },
+      {
         find: "@cinatra-ai/skills/run-skill",
         replacement: path.join(__dirname, "packages/skills/src/run-skill.ts"),
       },

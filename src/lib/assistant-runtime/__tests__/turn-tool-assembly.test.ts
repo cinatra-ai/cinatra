@@ -355,6 +355,13 @@ describe("a tool-capable provider", () => {
     ]);
   });
 
+  it("records a skill the delivery's inline fallback could not fit, with its reason", async () => {
+    const dropped = [{ skillId: SKILLS[1], reason: "made-up budget reason" }];
+    state.delivery = { ...state.delivery, dropped } as typeof state.delivery;
+    const out = assembled(await drive(input()));
+    expect(out.deliveryRows.find((row) => row.skillId === SKILLS[1])?.nonDeliveryReason).toContain("made-up budget reason");
+  });
+
   it("returns the delivery rows for the caller to commit", async () => {
     state.delivery.exposure = SKILLS.map((skillId) => ({
       skillId,

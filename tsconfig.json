@@ -427,6 +427,7 @@
       "@cinatra-ai/skills/bundled-skill-registration": ["./packages/skills/src/bundled-skill-registration.ts"],
       "@cinatra-ai/skills/skill-packages": ["./packages/skills/src/skill-packages.ts"],
       "@cinatra-ai/skills/run-skill": ["./packages/skills/src/run-skill.ts"],
+      "@cinatra-ai/skills/skill-installation-restore": ["./packages/skills/src/skill-installation-restore.ts"],
       "@cinatra-ai/skills/store": ["./packages/skills/src/skills-store.ts"],
       "@cinatra-ai/skills/local-skill-files": ["./packages/skills/src/local-skill-files.ts"],
       "@cinatra-ai/skills/pages": ["./packages/skills/src/plugin-pages.tsx"],

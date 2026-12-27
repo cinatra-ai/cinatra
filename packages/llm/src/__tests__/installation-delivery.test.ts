@@ -156,6 +156,15 @@ it("drops the whole fallback when the inline budget cannot fit it", async () => 
   expect(result.systemContext).toBe("");
   expect(result.exposure).toEqual([]);
   expect(result.tools).toEqual([]);
+  expect(result.dropped?.map(d => d.skillId), "the dropped fallback").toEqual([id]);
+});
+
+// red-first-expect: the run-skill module
+it("fits the fallback into what is left of the request's budget", async () => {
+  setAnthropicSkillSyncMap({ resolve: async () => null });
+  const result = await inA(() => new AnthropicContainerSkillDelivery().deliver({ skillIds: [id], inlineBudgetBytes: 10 }));
+  expect(result.systemContext).toBe("");
+  expect(result.dropped?.map(d => d.skillId)).toEqual([id]);
 });
 
 it("keeps a synced shared skill without a model summary", async () => {

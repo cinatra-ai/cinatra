@@ -33,6 +33,7 @@ import "server-only";
 
 import type {
   ChatMcpCatalogState,
+  CoreSkillDeliveryResult,
   LlmCapabilityRequirement,
   LlmProvider,
   LlmTool,
@@ -361,7 +362,7 @@ export async function* assembleAssistantTurnTools(
       ...nonCatalogDrops,
     ];
     if (catalogSkillIds.length > 0) {
-      const delivery = await reads.selectSkillDeliveryAdapter(provider).deliver({
+      const delivery: CoreSkillDeliveryResult = await reads.selectSkillDeliveryAdapter(provider).deliver({
         skillIds: catalogSkillIds,
         // The authoritative cap already ran in the contract; the adapter's own
         // cap is a defence-in-depth invariant.
@@ -369,6 +370,11 @@ export async function* assembleAssistantTurnTools(
       });
       skillTools = delivery.tools;
       skillSystemContext = delivery.systemContext;
+      // A skill the adapter's inline fallback could not fit is a drop too.
+      const deliveryDrops = [
+        ...nativeContractDrops,
+        ...(delivery.dropped ?? []).map((d) => ({ skillId: d.skillId, reason: d.reason })),
+      ];
       // cinatra#2240 — capture what the adapter reported it delivered (per-skill
       // mode → vehicle), the Anthropic container refs actually emitted, and
       // every resolved-but-undelivered skill with its reason.
@@ -377,7 +383,7 @@ export async function* assembleAssistantTurnTools(
         requestedSkillIds: resolvedSkillIds,
         exposure: delivery.exposure ?? [],
         tools: delivery.tools,
-        contractDrops: nativeContractDrops,
+        contractDrops: deliveryDrops,
         adapterDroppedSkillIds: delivery.droppedSkillIds,
         adapterSelectionReason: delivery.selectionReason,
       });
@@ -406,7 +412,7 @@ export async function* assembleAssistantTurnTools(
             provider,
             requestedSkillIds: resolvedSkillIds,
             exposure: [],
-            contractDrops: nativeContractDrops,
+            contractDrops: deliveryDrops,
             adapterDroppedSkillIds: delivery.droppedSkillIds,
             adapterSelectionReason: delivery.selectionReason,
             refusalReason,

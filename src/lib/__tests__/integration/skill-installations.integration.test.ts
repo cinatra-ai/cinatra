@@ -8,6 +8,7 @@ import { installSkillPackageFromVerdaccio } from "../../../../packages/skills/sr
 import { rebuildSkillsCatalog, readSkillsCatalogSnapshot } from "../../../../packages/skills/src/skill-packages";
 import { uninstallSkillPackage, writeSkillsStorageConfig } from "../../../../packages/skills/src/skills-store";
 import { runSkillEntry, SkillNotInstalledError } from "../../../../packages/skills/src/run-skill";
+import { writeMissingSkillInstallationEntries } from "../../../../packages/skills/src/skill-installation-restore";
 import * as db from "../../database";
 
 vi.mock("@/lib/database", async () => await import("../../database"));
@@ -138,5 +139,21 @@ describe.skipIf(!enabled)("installed skill versions", () => {
     expect((await runSkillEntry({ id }, "C"))?.content).toContain("4.0.0");
     expect(await uninstallSkillPackage(packageId)).toBe(true);
     expect((await client.query("SELECT * FROM skill_installation_entries")).rows).toEqual([]);
+  }, 120_000);
+
+  it("writes the entries of installations that have none, each at its own version", async () => {
+    await install("A", "1.0.0", ["main"]);
+    await install("B", "3.0.0", ["main"]);
+    // What an installation made before the entries existed looks like.
+    await client.query("DELETE FROM skill_installation_entries");
+    expect(await runSkillEntry({ id }, "A")).toBeNull();
+    payload.mockImplementation(async ({ orgId }: { orgId: string | null }) => {
+      const version = orgId === "A" ? "1.0.0" : "3.0.0";
+      return { storeDir: join(root, "skill", "instructions", version), version };
+    });
+    await writeMissingSkillInstallationEntries();
+    payload.mockReset();
+    expect((await runSkillEntry({ id }, "A"))?.content).toContain("1.0.0");
+    expect((await runSkillEntry({ id }, "B"))?.content).toContain("3.0.0");
   }, 120_000);
 });
