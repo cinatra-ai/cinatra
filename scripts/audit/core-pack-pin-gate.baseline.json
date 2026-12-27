@@ -4,21 +4,6 @@
     "docker/wayflow/tests/fixtures/hand_authored_context_subflow.json": {
       "@cinatra-ai/context-selection-agent": 1
     },
-    "docker/wayflow/tests/fixtures/pinned_blog_draft_writer_context_subflow.json": {
-      "@cinatra-ai/context-selection-agent": 1
-    },
-    "docker/wayflow/tests/fixtures/regenerate-segment-blog-pipeline.json": {
-      "@cinatra-ai/blog-draft-writer-agent": 5,
-      "@cinatra-ai/blog-idea-artifact": 3,
-      "@cinatra-ai/blog-image-generator-agent": 5,
-      "@cinatra-ai/blog-linkedin-writer-agent": 2,
-      "@cinatra-ai/blog-pipeline-agent": 12,
-      "@cinatra-ai/blog-post-artifact": 4,
-      "@cinatra-ai/brand-voice-artifact": 1,
-      "@cinatra-ai/context-selection-agent": 1,
-      "@cinatra-ai/image-artifact": 4,
-      "@cinatra-ai/linkedin-artifacts": 2
-    },
     "packages/a2a/src/__tests__/agent-card-route.test.ts": {
       "@cinatra-ai/email-delivery-agent": 2,
       "@cinatra-ai/email-outreach-agent": 1
@@ -133,9 +118,6 @@
     "packages/agents/src/__tests__/artifact-review-resume-delivery.test.ts": {
       "@cinatra-ai/web-research-agent": 2
     },
-    "packages/agents/src/__tests__/auditor-subflow-parity.test.ts": {
-      "@cinatra-ai/email-drafting-agent": 1
-    },
     "packages/agents/src/__tests__/blog-idea-selection-binding.test.tsx": {
       "@cinatra-ai/blog-pipeline-agent": 1
     },
@@ -177,9 +159,6 @@
     "packages/agents/src/__tests__/drafts-review-gate-resolution.test.ts": {
       "@cinatra-ai/email-drafting-agent": 1,
       "@cinatra-ai/email-follow-up-agent": 1
-    },
-    "packages/agents/src/__tests__/email-drafting-auditor-wiring.test.ts": {
-      "@cinatra-ai/email-drafting-agent": 1
     },
     "packages/agents/src/__tests__/email-outreach-agent-followup-cleanup.test.ts": {
       "@cinatra-ai/email-follow-up-agent": 1,
@@ -248,10 +227,6 @@
     "packages/agents/src/__tests__/field-renderer-component-cutover.test.tsx": {
       "@cinatra-ai/email-drafting-agent": 2
     },
-    "packages/agents/src/__tests__/field-renderer-component-resolution.test.ts": {
-      "@cinatra-ai/email-drafting-agent": 3,
-      "@cinatra-ai/email-follow-up-agent": 1
-    },
     "packages/agents/src/__tests__/fresh-install-seed-writer-executed-declaration.test.ts": {
       "@cinatra-ai/blog-idea-artifact": 2,
       "@cinatra-ai/blog-idea-generator-agent": 2
@@ -265,9 +240,6 @@
     },
     "packages/agents/src/__tests__/gate-suggestion-producer.integration.test.ts": {
       "@cinatra-ai/text-artifact": 1
-    },
-    "packages/agents/src/__tests__/grouped-renderer-registration.test.ts": {
-      "@cinatra-ai/email-outreach-agent": 2
     },
     "packages/agents/src/__tests__/grouped-setup-form-renderer.test.tsx": {
       "@cinatra-ai/email-outreach-agent": 2
@@ -488,14 +460,7 @@
       "@cinatra-ai/media-transcript-agent": 1
     },
     "packages/agents/src/__tests__/recipients-persist-outreach-admission-3089.test.ts": {
-      "@cinatra-ai/email-outreach-agent": 1,
-      "@cinatra-ai/email-recipient-selection-agent": 2,
-      "@cinatra-ai/web-research-agent": 1
-    },
-    "packages/agents/src/__tests__/recipients-persist-primitive.test.ts": {
-      "@cinatra-ai/email-artifacts": 1,
-      "@cinatra-ai/email-recipient-selection-agent": 4,
-      "@cinatra-ai/web-research-agent": 2
+      "@cinatra-ai/email-outreach-agent": 1
     },
     "packages/agents/src/__tests__/recommendation-hold-card.test.tsx": {
       "@cinatra-ai/blog-writing-skill": 5
@@ -618,10 +583,6 @@
       "@cinatra-ai/blog-draft-writer-agent": 36,
       "@cinatra-ai/blog-idea-generator-agent": 8,
       "@cinatra-ai/context-selection-agent": 8
-    },
-    "packages/agents/src/__tests__/schema-field-renderer-floor-bypass.test.tsx": {
-      "@cinatra-ai/email-artifacts": 1,
-      "@cinatra-ai/email-outreach-agent": 1
     },
     "packages/agents/src/__tests__/settled-skills-step.integration.test.ts": {
       "@cinatra-ai/blog-draft-writer-agent": 1
@@ -1753,9 +1714,6 @@
     },
     "src/lib/__tests__/dev-screenshot-producer.test.ts": {
       "@cinatra-ai/screenshot-artifact": 1
-    },
-    "src/lib/__tests__/email-fanout-ledgered-writer-3089.test.ts": {
-      "@cinatra-ai/email-artifacts": 1
     },
     "src/lib/__tests__/extension-boot-reconcile-wiring.test.ts": {
       "@cinatra-ai/google-appointment-schedules-connector": 1

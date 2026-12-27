@@ -1298,8 +1298,8 @@ function HitlApprovalCard({
   // Outreach Agent's wizard is drawn HERE — not by the agentic panel the first
   // leg taught. Its setup-loop branch below submits ON CHANGE, because the
   // renderer's own button was the send. A renderer that declares no submit
-  // control (`FieldRendererEntry.drawsOwnSubmit` absent — the pack-bound `cta`
-  // kind is the reported one) therefore offered the reader nothing to press:
+  // control (`FieldRendererEntry.drawsOwnSubmit` absent)
+  // therefore offered the reader nothing to press:
   // every keystroke went straight to the server and the field could not be
   // passed deliberately at all.
   //
@@ -1320,7 +1320,7 @@ function HitlApprovalCard({
     !isGroupedSetup &&
     entry?.drawsOwnSubmit !== true;
   // WHAT THE FIELD SHOWS WHILE ITS ANSWER IS STAGED. A field renderer is
-  // CONTROLLED by the `value` prop — CtaRenderer's textarea reads it and keeps
+  // CONTROLLED by the `value` prop — a controlled textarea reads it and keeps
   // no state of its own — so a staging path that changed nothing here would
   // clear the box after every keystroke and leave the Continue passing the last
   // character. Held as state, because it is drawn; keyed by the gate, so a

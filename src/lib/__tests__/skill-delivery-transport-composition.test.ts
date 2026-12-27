@@ -9,8 +9,8 @@
 // declared transport decides; a block without the key takes the map exactly as
 // before the key existed (also when that block is refused for another reason).
 //
-// The connector packages are made up; they are added to the compiled-in
-// manifest (so the reserved adapter capability is open to them) and to the
+// The connector packages are made up; their contexts state image code (so the
+// reserved adapter capability is open to them) and they are added to the
 // generated declaration map. Provider ids are taken from the provider list by
 // position; model ids are made up.
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
@@ -48,18 +48,8 @@ vi.mock("@/lib/generated/extensions.server", async (importOriginal) => {
     wizardEligible: false,
     ...extra,
   });
-  const madeUp = (packageName: string) => ({ packageName, kind: "connector" });
   return {
     ...actual,
-    STATIC_EXTENSION_MANIFEST: {
-      ...actual.STATIC_EXTENSION_MANIFEST,
-      "@example-org/kilo-llm-connector": madeUp("@example-org/kilo-llm-connector"),
-      "@example-org/lima-llm-connector": madeUp("@example-org/lima-llm-connector"),
-      "@example-org/mike-llm-connector": madeUp("@example-org/mike-llm-connector"),
-      "@example-org/november-llm-connector": madeUp("@example-org/november-llm-connector"),
-      "@example-org/oscar-llm-connector": madeUp("@example-org/oscar-llm-connector"),
-      "@example-org/papa-llm-connector": madeUp("@example-org/papa-llm-connector"),
-    },
     GENERATED_EXTENSION_LLM_PROVIDER_DECLARATIONS: {
       ...actual.GENERATED_EXTENSION_LLM_PROVIDER_DECLARATIONS,
       "@example-org/kilo-llm-connector": block(providers[0], { skillDeliveryTransport: "made_up_transport" }),
@@ -81,7 +71,7 @@ function adapter(providerId: string) {
 
 /** Activate `packageName` through the real live port: register its adapter (the host parses its block). */
 function activate(packageName: string, providerId: string) {
-  const ctx = createExtensionHostContext(packageName, ["capabilities"], {}, undefined);
+  const ctx = createExtensionHostContext(packageName, ["capabilities"], {}, { imageCode: true });
   ctx.capabilities.registerProvider(LLM_PROVIDER_ADAPTER_CAPABILITY, { packageName, impl: adapter(providerId) });
 }
 

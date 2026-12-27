@@ -78,5 +78,10 @@ export default defineConfig({
     // Integration tests require real Postgres + Redis + worker; run them
     // separately via `pnpm test:integration` (vitest.integration.config.ts).
     exclude: ["**/node_modules/**", "src/__tests__/**/*.integration.test.ts"],
+    // Some tests here use a Redis when one answers, and the event log falls back
+    // to 127.0.0.1:6379 when none is named. That is often a Redis of something
+    // else, and the tests write into it. So without REDIS_URL this suite gets an
+    // address where nobody listens, and those tests return early.
+    env: { REDIS_URL: process.env.REDIS_URL || "redis://127.0.0.1:1" },
   },
 });
