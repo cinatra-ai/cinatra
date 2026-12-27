@@ -49,6 +49,10 @@ function tarball(cinatra: unknown) {
 
 const TARBALL = tarball({});
 const input = { packageName: "@acme/foo", packageVersion: "1.2.3" };
+const VERSION = input.packageVersion;
+const sri = (bytes: Buffer) => "sha512-" + createHash("sha512").update(bytes).digest("base64");
+const MATCH = sri(TARBALL);
+const OTHER = sri(tarball({ replaced: true }));
 const required = {
   packageName: "@acme/bar", requirement: "required", edgeType: "runtime",
   versionConstraint: { kind: "exact", version: "1.2.3+build.4" },
@@ -70,19 +74,24 @@ function pendingOutput(overrides: Record<string, unknown> = {}) {
 
 function makeDeps(
   overrides: Record<string, unknown> = {},
-  fetchTarball: (input: { packageName: string; packageVersion: string }) => Promise<Buffer> = async () => TARBALL,
+  bytes = TARBALL,
 ) {
   const extensionSubmitForReview = vi.fn(async (_input: Record<string, unknown>) => pendingOutput());
   const extensionSubmissionListSelf = vi.fn(async () => ({ submissions: [] as ReturnType<typeof row>[] }));
   const extensionGet = vi.fn(async () => ({ latestVersion: null as string | null }));
   const createClient = vi.fn(() => ({ extensionSubmitForReview, extensionSubmissionListSelf, extensionGet }));
-  const fetchTarballMock = vi.fn(fetchTarball);
+  const fetchTarballMock = vi.fn(async (_input: typeof input) => bytes);
+  const integrity = sri(bytes);
   const deps = {
+    readInstalledExtensionsByPackageName: vi.fn().mockResolvedValue([
+      { source: { type: "verdaccio", version: VERSION, integrity } },
+    ]),
     resolveToken: vi.fn(async () => ({ ok: true as const, token: "fake-token" })),
     resolveRegistry: vi.fn(async () => ({
       ok: true as const,
       ownScope: "@acme",
       fetchTarball: fetchTarballMock,
+      resolveIntegrity: vi.fn(async () => integrity),
     })),
     createClient,
     ...overrides,
@@ -93,6 +102,49 @@ function makeDeps(
 describe("submitExtensionForMarketplaceReview", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  const registry = { type: "verdaccio", version: VERSION, integrity: MATCH };
+  const matching = { kind: "agent", version: "0.0.1", source: registry };
+  const local = (kind: string, integrity?: string) => ({
+    kind, version: VERSION, source: { type: "local", integrity },
+  });
+  const other = local("agent", OTHER);
+  const bundled = { version: "0.0.1", source: { type: "bundled", version: VERSION } };
+
+  it.each([
+    ["matching registry install", "agent", [matching], true],
+    ["replaced registry copy", "agent", [{ source: { ...registry, integrity: OTHER } }], false],
+    ["different artifact upload", "artifact", [local("artifact", OTHER)], false],
+    ["identical artifact upload", "artifact", [local("artifact", MATCH)], true],
+    ["different skill upload", "skill", [local("skill", OTHER)], false],
+    ["identical skill upload", "skill", [local("skill", MATCH)], true],
+    ["different git contents", "agent", [{ version: VERSION, source: { type: "git", integrity: OTHER } }], false],
+    ["dev install", "artifact", [local("artifact")], false],
+    ["imported agent", "agent", [local("agent")], false],
+    ["missing install", "agent", [], false],
+    ["bundled install", "agent", [bundled], false],
+    ["placeholder", "agent", [{ source: { ...registry, integrity: "dispatcher-install" } }], false],
+    ["conflicting install", "agent", [matching, { ...other, organizationId: "other", status: "archived" }], false],
+    ["different version", "agent", [matching, { ...other, version: "2.0.0" }], true],
+    ["bundled conflict", "agent", [matching, bundled], false],
+    ["store failure", "agent", null, false],
+  ] as const)("%s (%s)", async (_case, _kind, rows, accepted) => {
+    const { submitExtensionForMarketplaceReview } = await import("../marketplace-submit");
+    const h = makeDeps();
+    const read = h.deps.readInstalledExtensionsByPackageName;
+    if (rows) read.mockResolvedValue(rows);
+    else read.mockRejectedValue(new Error("store unavailable"));
+    const result = await submitExtensionForMarketplaceReview(input, h.deps as never);
+    if (accepted) {
+      expect(result.ok).toBe(true);
+      expect(h.extensionSubmitForReview).toHaveBeenCalledTimes(1);
+    } else {
+      expect(result).toEqual({ ok: false, code: "installed-contents-unknown" });
+      expect(h.createClient).not.toHaveBeenCalled();
+      expect(h.extensionSubmitForReview).not.toHaveBeenCalled();
+      expect(read).toHaveBeenCalledWith(input.packageName);
+    }
   });
 
   it("creates a pending submission with the namespace, name, version and the exact tarball bytes", async () => {
@@ -149,7 +201,6 @@ describe("submitExtensionForMarketplaceReview", () => {
     expect(extensionSubmitForReview.mock.calls[0][0]).not.toHaveProperty("description");
   });
 
-  // red-first-expect: exact marketplace dependencies
   it("sends required runtime and install-time identities unchanged without lookups", async () => {
     const { submitExtensionForMarketplaceReview } = await import("../marketplace-submit");
     const dependencies = [
@@ -159,7 +210,7 @@ describe("submitExtensionForMarketplaceReview", () => {
       { ...required, packageName: "@other/optional", requirement: "optional" },
       { ...required, packageName: "@other/peer", edgeType: "peer" },
     ];
-    const h = makeDeps({}, async () => tarball({ dependencies }));
+    const h = makeDeps({}, tarball({ dependencies }));
     await submitExtensionForMarketplaceReview(input, h.deps as never);
     expect(h.extensionSubmitForReview.mock.calls[0]?.[0].deps, "exact marketplace dependencies")
       .toEqual(["@acme/bar@1.2.3+build.4", "@other/tool@2.0.0"]);
@@ -170,7 +221,7 @@ describe("submitExtensionForMarketplaceReview", () => {
   it("reads every page once and prefers published versions over newer waiting versions", async () => {
     const { submitExtensionForMarketplaceReview } = await import("../marketplace-submit");
     const agentDependencies = { "@acme/bar": "^1", "@acme/tool": "^2", "@acme/new": "^3" };
-    const h = makeDeps({}, async () => tarball({ agentDependencies }));
+    const h = makeDeps({}, tarball({ agentDependencies }));
     h.extensionSubmissionListSelf
       .mockResolvedValueOnce({ submissions: Array(100).fill(row("1.0.0", "promoted")) })
       .mockResolvedValueOnce({ submissions: [
@@ -191,7 +242,7 @@ describe("submitExtensionForMarketplaceReview", () => {
 
   it("uses a pending submission when detail returns 404", async () => {
     const { submitExtensionForMarketplaceReview } = await import("../marketplace-submit");
-    const h = makeDeps({}, async () => tarball({ agentDependencies: { "@acme/bar": "^1" } }));
+    const h = makeDeps({}, tarball({ agentDependencies: { "@acme/bar": "^1" } }));
     h.extensionSubmissionListSelf.mockResolvedValue({ submissions: [row("1.3.0", "pending")] });
     h.extensionGet.mockRejectedValue({ httpStatus: 404 });
     await submitExtensionForMarketplaceReview(input, h.deps as never);
@@ -200,7 +251,7 @@ describe("submitExtensionForMarketplaceReview", () => {
 
   it("names the extension to submit first when no version fits", async () => {
     const { submitExtensionForMarketplaceReview } = await import("../marketplace-submit");
-    const h = makeDeps({}, async () => tarball({ agentDependencies: { "@acme/bar": "^2" } }));
+    const h = makeDeps({}, tarball({ agentDependencies: { "@acme/bar": "^2" } }));
     h.extensionGet.mockResolvedValue({ latestVersion: "1.0.0" });
     const result = await submitExtensionForMarketplaceReview(input, h.deps as never);
     expect(result).toEqual({
@@ -212,7 +263,7 @@ describe("submitExtensionForMarketplaceReview", () => {
 
   it("returns a local lookup failure and logs only the status", async () => {
     const { submitExtensionForMarketplaceReview } = await import("../marketplace-submit");
-    const h = makeDeps({}, async () => tarball({ agentDependencies: { "@acme/bar": "^2" } }));
+    const h = makeDeps({}, tarball({ agentDependencies: { "@acme/bar": "^2" } }));
     h.extensionGet.mockRejectedValue(Object.assign(new Error("marketplace text"), {
       httpStatus: 503, refusal: { code: "cinatra.invalid text" },
     }));
@@ -240,7 +291,7 @@ describe("submitExtensionForMarketplaceReview", () => {
     { padding: "x".repeat(1024 * 1024) },
   ])("rejects invalid manifest #%#", async (cinatra) => {
     const { submitExtensionForMarketplaceReview } = await import("../marketplace-submit");
-    const h = makeDeps({}, async () => tarball(cinatra));
+    const h = makeDeps({}, tarball(cinatra));
     expect(await submitExtensionForMarketplaceReview(input, h.deps as never))
       .toEqual({ ok: false, code: "invalid-manifest" });
     expect(h.createClient).not.toHaveBeenCalled();
@@ -309,7 +360,7 @@ describe("submitExtensionForMarketplaceReview", () => {
     "refuses the version %s, which is not a strict semver version, before any registry read",
     async (version) => {
       const { submitExtensionForMarketplaceReview } = await import("../marketplace-submit");
-      const { deps, createClient, fetchTarball } = makeDeps();
+      const { deps, createClient, fetchTarball, extensionSubmitForReview } = makeDeps();
 
       const result = await submitExtensionForMarketplaceReview(
         { packageName: "@acme/foo", packageVersion: version },
@@ -317,6 +368,7 @@ describe("submitExtensionForMarketplaceReview", () => {
       );
 
       expect(result).toEqual({ ok: false, code: "invalid-version" });
+      expect(extensionSubmitForReview).not.toHaveBeenCalled();
       expect(deps.resolveToken).not.toHaveBeenCalled();
       expect(fetchTarball).not.toHaveBeenCalled();
       expect(createClient).not.toHaveBeenCalled();
@@ -372,9 +424,8 @@ describe("submitExtensionForMarketplaceReview", () => {
 
   it("stops when the tarball cannot be read from the private registry", async () => {
     const { submitExtensionForMarketplaceReview } = await import("../marketplace-submit");
-    const { deps, createClient } = makeDeps({}, async () => {
-      throw new Error("404 not found");
-    });
+    const { deps, createClient, fetchTarball } = makeDeps();
+    fetchTarball.mockRejectedValueOnce(new Error("404 not found"));
     const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
 
     const result = await submitExtensionForMarketplaceReview(
@@ -388,7 +439,6 @@ describe("submitExtensionForMarketplaceReview", () => {
     errSpy.mockRestore();
   });
 
-  // red-first-expect: safe marketplace refusal sentence
   it.each([
     ["cinatra.deps_invalid", 502, "A needed extension is neither published nor submitted. Submit the needed extensions first."],
     ["cinatra.unknown", 403, "The marketplace refused the submission (HTTP 403)."],

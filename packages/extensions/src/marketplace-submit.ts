@@ -8,12 +8,13 @@ import * as tar from "tar";
 import type { createMarketplaceClient } from "@/lib/approvals/sources/marketplace-shared";
 import { projectSubmitFailure } from "@/lib/marketplace-submit-failure";
 import { projectSubmitNotices, type SubmitNotice } from "@/lib/marketplace-submit-notices";
+import { CATALOG_PACKUMENT_TIMEOUT_MS, sha512SriMatchesRecord } from "@cinatra-ai/registries";
 import {
-  isExactVersion,
   isValidVersionRange,
   maxSatisfyingVersion,
 } from "@cinatra-ai/registries/src/version-compare";
 import { isInstallBlockingEdge } from "./dependency-closure";
+import { isPlainExactVersion } from "./screens/extension-settings-model";
 import { parseManifestDependencyEdges, versionConstraintToRange } from "./manifest-dependencies";
 
 /**
@@ -60,6 +61,7 @@ export type MarketplaceSubmitErrorCode =
   | "credentials-missing"
   | "registry-not-configured"
   | "tarball-unavailable"
+  | "installed-contents-unknown"
   | "submit-failed";
 
 export type MarketplaceSubmitResult =
@@ -85,6 +87,7 @@ export type MarketplaceSubmitRegistry =
       ok: true;
       /** The instance's own publish scope, e.g. "@acme". */
       ownScope: string;
+      resolveIntegrity: (input: MarketplaceSubmitInput) => Promise<string>;
       /** The exact tarball bytes of one version in the private registry. */
       fetchTarball: (input: { packageName: string; packageVersion: string }) => Promise<Buffer>;
     }
@@ -98,14 +101,52 @@ type MarketplaceSubmitClient = Pick<
 export type MarketplaceSubmitDeps = {
   resolveToken: () => Promise<MarketplaceSubmitTokenResult>;
   resolveRegistry: () => Promise<MarketplaceSubmitRegistry>;
+  readInstalledExtensionsByPackageName: typeof import("./canonical-store").readInstalledExtensionsByPackageName;
   createClient: (token: string) => MarketplaceSubmitClient | Promise<MarketplaceSubmitClient>;
 };
 
 const SCOPED_PACKAGE_NAME = /^@[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*$/;
 
-/** A concrete, strict semver version written without a prefix (no "v", no "="). */
-function isPlainExactVersion(version: string): boolean {
-  return /^[0-9]/.test(version) && isExactVersion(version);
+async function matchesInstalledContents(
+  { packageName, packageVersion }: MarketplaceSubmitInput,
+  integrity: string,
+  deps: MarketplaceSubmitDeps,
+): Promise<boolean> {
+  try {
+    const rows = await deps.readInstalledExtensionsByPackageName(packageName);
+    const installed = rows.filter(({ source, version }) =>
+      (source.type === "verdaccio" || source.type === "bundled" ? source.version : version) === packageVersion
+    );
+    return installed.length > 0 && installed.every(({ source }) =>
+      "integrity" in source && sha512SriMatchesRecord(source.integrity, integrity)
+    );
+  } catch {
+    return false;
+  }
+}
+
+export async function canSubmitInstalledContents(
+  input: MarketplaceSubmitInput,
+  deps: MarketplaceSubmitDeps = marketplaceSubmitDefaultDeps,
+): Promise<boolean> {
+  async function check() {
+    const registry = await deps.resolveRegistry();
+    if (!registry.ok || splitScopedPackageName(input.packageName)?.[0] !== registry.ownScope) return false;
+    return matchesInstalledContents(input, await registry.resolveIntegrity(input), deps);
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      check(),
+      new Promise<false>((resolve) => {
+        timer = setTimeout(() => resolve(false), CATALOG_PACKUMENT_TIMEOUT_MS);
+      }),
+    ]);
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** `@acme/foo` -> `["@acme", "foo"]`; null when the name is not scoped. */
@@ -201,6 +242,10 @@ async function resolveRange(client: MarketplaceSubmitClient, rows: Submissions, 
 }
 
 export const marketplaceSubmitDefaultDeps: MarketplaceSubmitDeps = {
+  async readInstalledExtensionsByPackageName(packageName) {
+    const store = await import("./canonical-store");
+    return store.readInstalledExtensionsByPackageName(packageName);
+  },
   async resolveToken() {
     const { readInstanceIdentity } = await import("@/lib/instance-identity-store");
     const { resolveConsumerOrVendorMarketplaceToken, VendorCredentialsMissingError } =
@@ -240,6 +285,10 @@ export const marketplaceSubmitDefaultDeps: MarketplaceSubmitDeps = {
     return {
       ok: true,
       ownScope: config.packageScope,
+      async resolveIntegrity(input) {
+        const { resolveExtensionDistIntegrity } = await import("@cinatra-ai/registries");
+        return (await resolveExtensionDistIntegrity(input, config)).integrity;
+      },
       async fetchTarball(input) {
         const { fetchExtensionTarballBytes } = await import("@cinatra-ai/registries");
         const { bytes } = await fetchExtensionTarballBytes(input, config);
@@ -278,6 +327,10 @@ export async function submitExtensionForMarketplaceReview(
   } catch (err) {
     console.error("[marketplace-submit] tarball fetch failed:", errorCode(err));
     return { ok: false, code: "tarball-unavailable" };
+  }
+  const integrity = "sha512-" + createHash("sha512").update(bytes).digest("base64");
+  if (!await matchesInstalledContents({ packageName, packageVersion }, integrity, deps)) {
+    return { ok: false, code: "installed-contents-unknown" };
   }
   const needed = await readNeededVersions(bytes, packageName).catch(() => null);
   if (!needed) return { ok: false, code: "invalid-manifest" };

@@ -17,6 +17,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 
 const mocks = vi.hoisted(() => ({
+  readRows: vi.fn(),
+  resolveIntegrity: vi.fn(),
+  resolveDestination: vi.fn(),
   loadInstalledCardRows: vi.fn(),
   readMarketplaceVendorStatus: vi.fn(),
   submitExtensionForReviewAction: vi.fn(),
@@ -120,7 +123,20 @@ vi.mock("@cinatra-ai/extensions/lifecycle-target-resolver", () => {
     lifecycleRowSelectorFor: () => null,
   };
 });
+vi.mock("../../../../../../packages/extensions/src/destination-resolver", () => ({
+  PublishDestinationNotConfiguredError: class extends Error {},
+  resolvePublishDestination: mocks.resolveDestination,
+}));
+vi.mock("@/lib/deployment-registry-config", () => ({
+  DeploymentRegistryConfigNotConfiguredError: class extends Error {},
+}));
+vi.mock("@cinatra-ai/registries", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@cinatra-ai/registries")>(),
+  CATALOG_PACKUMENT_TIMEOUT_MS: 8000,
+  resolveExtensionDistIntegrity: mocks.resolveIntegrity,
+}));
 vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
+  readInstalledExtensionsByPackageName: mocks.readRows,
   listInstalledExtensions: async () => [],
 }));
 vi.mock("@cinatra-ai/extensions/dependency-closure", () => ({
@@ -133,6 +149,9 @@ import type { InstalledCardRow } from "@cinatra-ai/extensions/screens/installed-
 const PACKAGE = "@acme/research-assistant-agent";
 const DISPLAY_NAME = "Research Assistant";
 const VERSION = "1.2.3";
+const MATCH = "sha512-matching";
+const OTHER = "sha512-other";
+const config = { packageScope: "@acme", registryUrl: "https://private.example.test" };
 const SUBMISSIONS_PATH = "/configuration/marketplace/submissions";
 
 function privateRow(kind: InstalledCardRow["kind"]): InstalledCardRow {
@@ -155,8 +174,9 @@ function privateRow(kind: InstalledCardRow["kind"]): InstalledCardRow {
 async function loadPage(
   kind: InstalledCardRow["kind"] = "agent",
   ownScope: string | null = "@acme",
+  rawVersion = VERSION,
 ): Promise<ReactElement> {
-  mocks.loadInstalledCardRows.mockResolvedValue({ active: [privateRow(kind)], archived: [], ownScope });
+  mocks.loadInstalledCardRows.mockResolvedValue({ active: [{ ...privateRow(kind), rawVersion }], archived: [], ownScope });
   mocks.readMarketplaceVendorStatus.mockResolvedValue({ state: "approved" });
   return ExtensionSettingsScreen({ kind, packageName: PACKAGE });
 }
@@ -185,6 +205,11 @@ function publishActionOf(node: unknown): () => Promise<unknown> {
 }
 
 beforeEach(() => {
+  mocks.resolveDestination.mockReset().mockResolvedValue(config);
+  mocks.resolveIntegrity.mockReset().mockResolvedValue({ integrity: MATCH });
+  mocks.readRows.mockReset().mockResolvedValue([
+    { source: { type: "verdaccio", version: VERSION, integrity: MATCH } },
+  ]);
   vi.spyOn(console, "warn").mockImplementation(() => {});
 });
 
@@ -199,6 +224,73 @@ afterEach(() => {
 });
 
 describe("Publish on marketplace goes through review (cinatra#6601)", () => {
+  const registry = { type: "verdaccio", version: VERSION, integrity: MATCH };
+  const matching = { kind: "agent", version: "0.0.1", source: registry };
+  const local = (kind: string, integrity?: string) => ({
+    kind, version: VERSION, source: { type: "local", integrity },
+  });
+  const other = local("agent", OTHER);
+  const bundled = { version: "0.0.1", source: { type: "bundled", version: VERSION } };
+
+  it.each([
+    ["matching registry install", "agent", [matching], true],
+    ["replaced registry copy", "agent", [{ source: { ...registry, integrity: OTHER } }], false],
+    ["different artifact upload", "artifact", [local("artifact", OTHER)], false],
+    ["identical artifact upload", "artifact", [local("artifact", MATCH)], true],
+    ["different skill upload", "skill", [local("skill", OTHER)], false],
+    ["identical skill upload", "skill", [local("skill", MATCH)], true],
+    ["different git contents", "agent", [{ version: VERSION, source: { type: "git", integrity: OTHER } }], false],
+    ["dev install", "artifact", [local("artifact")], false],
+    ["imported agent", "agent", [local("agent")], false],
+    ["missing install", "agent", [], false],
+    ["bundled install", "agent", [bundled], false],
+    ["placeholder", "agent", [{ source: { ...registry, integrity: "dispatcher-install" } }], false],
+    ["conflicting install", "agent", [matching, { ...other, organizationId: "other", status: "archived" }], false],
+    ["different version", "agent", [matching, { ...other, version: "2.0.0" }], true],
+    ["bundled conflict", "agent", [matching, bundled], false],
+    ["store failure", "agent", null, false],
+  ] as const)("%s (%s)", async (_case, kind, rows, accepted) => {
+    if (rows) mocks.readRows.mockResolvedValue(rows);
+    else mocks.readRows.mockRejectedValue(new Error("store unavailable"));
+    render(await loadPage(kind));
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: /Publish on marketplace/ }).disabled).toBe(!accepted);
+    if (!accepted) {
+      expect(mocks.resolveDestination).toHaveBeenCalledWith("private");
+      expect(mocks.resolveIntegrity).toHaveBeenCalledWith({ packageName: PACKAGE, packageVersion: VERSION }, config);
+      expect(mocks.readRows).toHaveBeenCalledWith(PACKAGE);
+    }
+  });
+
+  it.each([
+    ["connector", VERSION],
+    ["agent", "latest"],
+    ["agent", "=1.2.3"],
+  ] as const)("mutes %s at %s before registry resolution", async (kind, version) => {
+    render(await loadPage(kind, "@acme", version));
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: /Publish on marketplace/ }).disabled).toBe(true);
+    expect(mocks.resolveDestination).not.toHaveBeenCalled();
+  });
+
+  it("mutes publish when the registry read fails", async () => {
+    mocks.resolveIntegrity.mockRejectedValue(new Error("offline"));
+    render(await loadPage());
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: /Publish on marketplace/ }).disabled).toBe(true);
+  });
+
+  it("mutes publish at the catalog timeout when the registry hangs", async () => {
+    vi.useFakeTimers();
+    try {
+      mocks.resolveIntegrity.mockReturnValue(new Promise(() => {}));
+      const page = loadPage();
+      await vi.waitFor(() => expect(mocks.resolveIntegrity).toHaveBeenCalled());
+      await vi.advanceTimersByTimeAsync(8000);
+      render(await page);
+      expect(screen.getByRole<HTMLButtonElement>("button", { name: /Publish on marketplace/ }).disabled).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   // red-first-expect: expected true to be false
   it.each(["artifact", "skill"] as const)("submits a private own %s and opens submissions", async (kind) => {
     mocks.submitExtensionForReviewAction.mockResolvedValue({ ok: true, status: "pending" });

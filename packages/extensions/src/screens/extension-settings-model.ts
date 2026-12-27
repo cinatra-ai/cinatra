@@ -7,12 +7,18 @@
 // pair, and the marketplace vendor gating — are unit-testable without a DB.
 // ---------------------------------------------------------------------------
 
+import { isExactVersion } from "@cinatra-ai/registries/src/version-compare";
 import type { ExtensionKind, InstalledExtension } from "../canonical-types";
 import { lifecycleInvariantReason } from "../lifecycle-ui";
 import type { InstalledUpdateChipState } from "./installed-update-chip";
 // TYPE-only (erased at compile time) — `lifecycle-target-resolver` is
 // `server-only` and must never be pulled into a client graph by this module.
 import type { LifecycleCapabilityMap } from "../lifecycle-target-resolver";
+
+/** A strict semver version without a prefix (no "v", no "="). */
+export function isPlainExactVersion(version: string): boolean {
+  return /^[0-9]/.test(version) && isExactVersion(version);
+}
 
 /** The kinds whose access policy is keyed by the canonical install row — the
  * identity install (setExtensionInstallAccess) and enforcement both use. Agent

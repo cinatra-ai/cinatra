@@ -22,6 +22,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, within } from "@testing-library/react";
 
 const mocks = vi.hoisted(() => ({
+  integrity: "sha512-matching",
   loadInstalledCardRows: vi.fn(),
   readMarketplaceVendorStatus: vi.fn(),
   readInstalledUpdateReadouts: vi.fn(async (): Promise<unknown[]> => []),
@@ -122,7 +123,22 @@ vi.mock("@cinatra-ai/extensions/lifecycle-target-resolver", () => {
     lifecycleRowSelectorFor: () => null,
   };
 });
+vi.mock("../../../../../../packages/extensions/src/destination-resolver", () => ({
+  PublishDestinationNotConfiguredError: class extends Error {},
+  resolvePublishDestination: async () => ({ packageScope: "@acme" }),
+}));
+vi.mock("@/lib/deployment-registry-config", () => ({
+  DeploymentRegistryConfigNotConfiguredError: class extends Error {},
+}));
+vi.mock("@cinatra-ai/registries", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@cinatra-ai/registries")>(),
+  CATALOG_PACKUMENT_TIMEOUT_MS: 8000,
+  resolveExtensionDistIntegrity: async () => ({ integrity: mocks.integrity }),
+}));
 vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
+  readInstalledExtensionsByPackageName: async () => [
+    { source: { type: "verdaccio", version: "0.5.0", integrity: mocks.integrity } },
+  ],
   listInstalledExtensions: async () => [],
 }));
 vi.mock("@cinatra-ai/extensions/dependency-closure", () => ({

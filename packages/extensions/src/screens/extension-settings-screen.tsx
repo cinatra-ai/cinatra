@@ -29,6 +29,7 @@ import {
   ACCESS_POLICY_KINDS,
   VALID_SETTINGS_KINDS,
   canPublishToMarketplace,
+  isPlainExactVersion,
   isRegisteredMarketplaceVendor,
   resolveServingState,
   resolveSettingsAffordances,
@@ -54,6 +55,7 @@ import {
 // to the client.
 import { buildLifecycleActorFromSession } from "../lifecycle-actor";
 import { submitExtensionForReviewAction } from "../marketplace-submit-action";
+import { canSubmitInstalledContents } from "../marketplace-submit";
 import {
   describeLifecycleCapabilities,
   lifecycleRowSelectorFor,
@@ -360,8 +362,8 @@ export async function ExtensionSettingsScreen({
     isOwnScope: ownScope !== null && packageName.startsWith(`${ownScope}/`),
     isRegisteredVendor,
     kind: extKind,
-    versionKnown,
-  });
+    versionKnown: isPlainExactVersion(packageVersion),
+  }) && await canSubmitInstalledContents({ packageName, packageVersion });
 
   // Permissions control (connector / artifact / workflow — the canonical-row
   // access identity). Agent / skill manage access on their own surfaces.
