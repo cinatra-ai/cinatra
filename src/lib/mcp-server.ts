@@ -753,8 +753,8 @@ export const mcpServerMount = createMcpServerMount({
   //   3. widget-OBO (`cinatra.widget.mcp-obo`, S5 cinatra#1221): the
   //      public-site (WordPress/Drupal) widget turn on /api/assistants/chat.
   //      Resolves to `delegation: "public_site_widget"` → the CLOSED,
-  //      kind-keyed `delegated-widget` tool policy (only the bound kind's
-  //      `*_content_editor_run`), the pinned canonical `instanceId`, and
+  //      kind-keyed `delegated-widget` tool policy (only the host's own
+  //      primitives it lists), the pinned canonical `instanceId`, and
   //      `platformRole: "member"` (floored at mint). A missing/blank `inst`
   //      or `knd`, wrong `t`, expired/over-long TTL, or bad HMAC → the
   //      verifier returns null → this falls through to the machine-token
