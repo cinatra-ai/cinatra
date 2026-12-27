@@ -94,6 +94,7 @@ it("2 a file takes the file of a writer or a contract as a whole", () => {
   const forms = {
     a: `import * as hooks from "@cinatra-ai/webhooks/outbound";\nexport const f = hooks.deliverOutbound;`,
     b: `export const f = () => import("@cinatra-ai/webhooks/outbound").then((hooks) => hooks.deliverOutbound({}));`,
+    b2: `export const f = () => (import("@cinatra-ai/webhooks/outbound") as Promise<typeof import("@/lib/own/none")>).then((hooks) => hooks.deliverOutbound({}));`,
     c: `export const f = async () => { const { ...rest } = await import("@cinatra-ai/webhooks/outbound"); return rest; };`,
     d: `export const f = () => require("@cinatra-ai/webhooks/outbound");`,
     e: `import hooks = require("@cinatra-ai/webhooks/outbound");\nexport const f = hooks;`,

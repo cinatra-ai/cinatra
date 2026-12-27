@@ -132,7 +132,9 @@ function boundTo(call) {
 /** The names a file takes from a module it loads, `{ a, b: c }` or `(await import("m")).a`, or null when it takes the module as a whole. */
 function namesTaken(call) {
   const at = around(call);
-  if (ts.isPropertyAccessExpression(at.parent) && (at !== call || call.expression.kind !== ts.SyntaxKind.ImportKeyword)) return [at.parent.name.text];
+  let loaded = call.expression.kind !== ts.SyntaxKind.ImportKeyword;
+  for (let n = call; n !== at; n = n.parent) loaded ||= ts.isAwaitExpression(n.parent);
+  if (loaded && ts.isPropertyAccessExpression(at.parent)) return [at.parent.name.text];
   const to = boundTo(call);
   if (!to || !ts.isObjectBindingPattern(to)) return null;
   const names = to.elements.map((e) => (e.dotDotDotToken ? null : (e.propertyName ?? e.name).text));
