@@ -25,9 +25,10 @@ so. The list names them under `testOnly`, each with its reason, and a lookup in 
 of them gives no evidence. The entries were found by their imports: no product file
 outside the list imports the file, or it answers in a test run only and its entry
 names the product files that load it (`importedBy`). An import by any other product
-file fails, whatever its form, and so does an entry whose file or importer is gone. The gate
-reads the imports of core as TypeScript resolves them, with a written path; a path that is
-computed is not followed.
+file fails, and so does an entry whose file or importer is gone. The gate reads every import
+declaration, re-export, `import(...)`, `require(...)` and import type of core that writes its
+path as a text, and resolves it as TypeScript does. It does not follow a path that is computed
+or handed on another way (`new URL(...)`, `require.resolve`, a function made by `createRequire`).
 
 ## What counts as a lookup
 

@@ -184,6 +184,23 @@ function* packSources(root, name, sha) {
   }
 }
 
+/** The paths a source imports, in every form that writes the path as a text. */
+function importedPaths(source) {
+  const paths = [];
+  const visit = (node) => {
+    let path;
+    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) path = node.moduleSpecifier;
+    else if (ts.isExternalModuleReference(node)) path = node.expression;
+    else if (ts.isImportTypeNode(node)) path = node.argument.literal;
+    else if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
+      (ts.isIdentifier(node.expression) && node.expression.text === "require"))) path = unwrap(node.arguments[0]);
+    if (path && ts.isStringLiteralLike(path)) paths.push(path.text);
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return paths;
+}
+
 /** The product files that import a file recorded as test-only, by that file. An import between two recorded files is left out. */
 function testOnlyImports(root, files, testOnly) {
   const config = join(root, "tsconfig.json");
@@ -195,8 +212,8 @@ function testOnlyImports(root, files, testOnly) {
   const importers = new Map([...testOnly.keys()].map((file) => [file, new Set()]));
   for (const file of files) {
     if (testOnly.has(file)) continue;
-    for (const { fileName } of ts.preProcessFile(read(root, file), true, true).importedFiles) {
-      const found = ts.resolveModuleName(fileName, join(root, file), options, ts.sys, cache).resolvedModule?.resolvedFileName;
+    for (const path of importedPaths(parse(file, read(root, file)))) {
+      const found = ts.resolveModuleName(path, join(root, file), options, ts.sys, cache).resolvedModule?.resolvedFileName;
       if (found) importers.get(relative(realRoot, ts.sys.realpath(found)).split(sep).join("/"))?.add(file);
     }
   }

@@ -21,6 +21,8 @@
     {"file": "src/app/api/development/lifecycle-seed/route.ts", "reason": "The route that seeds the browser tests. It answers in such a run only."},
     {"file": "packages/llm/src/scripted-test-provider.ts", "importedBy": ["packages/llm/src/index.ts", "packages/llm/src/registry.ts", "src/lib/assistant-runtime/runtime.ts"], "reason": "The scripted model of the browser tests. It answers in such a run only."},
     {"file": "src/lib/assistant-runtime/scripted-self-mcp-dispatch.ts", "importedBy": ["src/lib/assistant-runtime/runtime.ts"], "reason": "The tool calls of that scripted model."},
+    {"file": "packages/extensions/src/screens/marketplace-grid-columns.ts", "reason": "The numbers that tests compare with the drawn grid."},
+    {"file": "src/app/notifications/e2e-degrade.ts", "importedBy": ["src/app/notifications/page.tsx"], "reason": "A failure that a browser test switches on."},
     {"file": "src/lib/boot/phases/boot-degrade-probe.ts", "importedBy": ["src/lib/boot/boot-orchestrator.ts"], "reason": "A failure that the boot test switches on."}
   ],
   "entries": [

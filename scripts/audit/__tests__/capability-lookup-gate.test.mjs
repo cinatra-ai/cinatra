@@ -290,6 +290,8 @@ describe("pinned code and recorded ids", () => {
 
     it.each([
       ["an import", uses], ["a type import", 'import type { A } from "./helper.mjs";'], ["a re-export", 'export * from "./helper.mjs";'],
+      ["a re-export under a name", 'export * as helper from "./helper.mjs";'], ["an import with `=`", 'import helper = require("./helper.mjs");'],
+      ["the type of an import", 'type A = typeof import("./helper.mjs");'], ["an awaited import after a pattern with a backtick", 'const mark = /`/g;\nawait import("./helper.mjs");'],
       ["an awaited import", 'await import("./helper.mjs");'], ["a require", 'require("./helper.mjs");'],
     ])("fails when a product file loads it with %s, and passes when a test does", (_, code) => {
       const extra = { [helper]: "export const a = 1;" };
