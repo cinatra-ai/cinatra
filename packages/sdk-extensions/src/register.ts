@@ -84,11 +84,16 @@ import type { ExtensionHostContext } from "./host-context";
  *   cost, and the host stores that cost as given (cinatra#5066).
  * 2.18.0: added the optional connector manifest field `cinatra.outsideSystem`
  *   to name the system the connector connects to (cinatra#7560).
- * 2.19.0: the `provider` field of `cinatra.llmProvider` accepts any id that
+ * 2.19.0: added optional `describeWorkspace` on `CrmConnector` — the CRM's own
+ *   id of the workspace the connection reaches. `CrmPointerWritePayload` has
+ *   two new mandatory fields, `providerId` and `workspaceId`. Anyone building
+ *   the payload must send both, using `null` for `workspaceId` when the CRM
+ *   names no workspace (cinatra#7129).
+ * 2.20.0: the `provider` field of `cinatra.llmProvider` accepts any id that
  *   matches `LLM_PROVIDER_ID_PATTERN`. On activation the host records a new
  *   provider's declaration and models. It does not yet offer or call that
  *   provider (cinatra#5115, cinatra#5116). Older hosts do not record it. */
-export const SDK_EXTENSIONS_ABI_VERSION = "2.19.0" as const;
+export const SDK_EXTENSIONS_ABI_VERSION = "2.20.0" as const;
 
 /**
  * The package `exports` subpaths every extension package must expose.
