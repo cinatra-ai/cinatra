@@ -37,7 +37,7 @@ import type { ResourceForAccessCheck } from "@/lib/authz/enforce-resource-access
 // alongside so the reject-path probe carries a CONCRETE policy — a null policy
 // makes `enforceRunAccess` skip the policy gate entirely, and the kernel's
 // `member` role grants run.resume/run.approveHitl to every same-org member.
-import { enforceRunAccess, resolveEffectivePolicy } from "./auth-policy";
+import { agentStartRefusalSentence, enforceRunAccess, resolveEffectivePolicy } from "./auth-policy";
 // Install-target authorization gates — SHARED with the extension marketplace
 // install action (packages/extensions/src/actions.ts). Moved verbatim to
 // ./install-target-authz so the two paths enforce one rule grid.
@@ -1119,7 +1119,12 @@ export async function runFromRegistry(
 
   // cinatra#1940 P3 (Decision 2): the creation perimeter is now guarded
   // (capability run.execute) — mint the member session authority for it.
-  const authority = await verifySessionAuthority(userId, orgId);
+  // The person reads a refusal's own sentence, not the diagnostic.
+  const asRead = (err: unknown): never => {
+    const refusal = agentStartRefusalSentence(err);
+    throw refusal ? new Error(refusal, { cause: err }) : err;
+  };
+  const authority = await verifySessionAuthority(userId, orgId).catch(asRead);
 
   // Pin entry.versionId (not the latest version).
   //
@@ -1157,7 +1162,7 @@ export async function runFromRegistry(
     },
     authority,
     dispatch: { kind: "enqueue", options: { jobId: runId } },
-  });
+  }).catch(asRead);
 
   redirect("/agents");
 }
@@ -1469,6 +1474,7 @@ export async function createAgentRunForLaunchFrame(input: {
   const answer = await launchAgentRun({
     producer: "chat_or_widget_dispatch",
     frame: later ? null : input.frame,
+    caller: input.frame,
     ...(later
       ? {
           authority: await resolveRunCreationAuthority(input.create.orgId, {

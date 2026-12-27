@@ -16,6 +16,7 @@ const subscribeToRunStreamWithId = vi.fn();
 vi.mock("@/lib/auth-session", () => ({
   requireAuthSession: () => requireAuthSession(),
   isPlatformAdmin: (s: unknown) => isPlatformAdmin(s),
+  resolveActorGrantsForUserInOrg: async () => ({ projectGrants: [], teamIds: [], orgRole: "member" as const }),
 }));
 vi.mock("@cinatra-ai/agents", () => ({
   readAgentRunById: (...a: unknown[]) => readAgentRunById(...a),

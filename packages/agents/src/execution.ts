@@ -617,10 +617,11 @@ import { pausedStepSchema, readSchemaFieldGateForm } from "./hitl-gate-submit";
 import { stepFiresRendererGate, reviewGateNodeSteps, stepForVerifiedPause, ARTIFACT_REVIEW_GATE_UNVERIFIED_TEXT, PAUSE_POLICY_UNREAD_TEXT, readPausePolicyWithRetry, readPausedStepChoice, readPausedStepDrawingHintFrom, HOST_TRANSPORT_KEYS, isContextSelectorInterruptPayload, placePauseByNode } from "./orchestrator-gate-predicate";
 // cinatra#5630: a static import, not a second `import()` split point beside the lazy `./oas-compiler` one (whose static
 // closure already holds this module). That extra split point made the production Turbopack build emit two different
-// chunks to one output path (the same collision as #1507 and invoker-deps-lazy.ts).
+// chunks to one output path (the same collision as #1507).
 import { serializeArtifactBindingDeclaration } from "./artifact-binding";
 import {
   GATE_KEYS_NOT_FROM_RUN_INPUTS,
+  GATE_OF_REVIEW_STEP,
   readStoredKeyList,
   readTemplateGateKeys,
   withoutGateKeysList,
@@ -821,6 +822,9 @@ export function stripCinatraEndNodeOutputMessages(
 // ---------------------------------------------------------------------------
 
 export const CINATRA_GATE_NODE_METADATA_KEY = "cinatra_gate_node";
+/** The message id prefix of the message the runtime adds to a pause that has no
+ *  message of its own to carry the claim (a step that surfaces no value). */
+export const CINATRA_GATE_NODE_CARRIER_PREFIX = "cinatra-gate-node-";
 
 type GateNodeHistoryMessage = HistoryMessage & { metadata?: unknown };
 
@@ -848,15 +852,21 @@ export function extractCinatraGateNodeClaim(
 }
 
 /**
- * Return `history` with the pause claim removed from every message's metadata;
- * every message and its other metadata stay. A message without the claim is
+ * Return `history` with the pause claim removed from every message's metadata
+ * and without the runtime's carrier messages (cinatra#4860); every other
+ * message and its other metadata stay. A message without the claim is
  * returned as the same object. Applied before the run's step history is stored.
  */
 export function stripCinatraGateNodeClaims<T extends GateNodeHistoryMessage>(
   history: ReadonlyArray<T> | undefined,
 ): ReadonlyArray<T> | undefined {
   if (!history) return history;
-  return history.map((message) => {
+  const isCarrier = (message: T): boolean => {
+    const { messageId, message_id } = message as { messageId?: unknown; message_id?: unknown };
+    const id = messageId ?? message_id;
+    return typeof id === "string" && id.startsWith(CINATRA_GATE_NODE_CARRIER_PREFIX);
+  };
+  return history.filter((message) => !isCarrier(message)).map((message) => {
     const metadata = message?.metadata;
     if (
       !metadata ||
@@ -1980,7 +1990,7 @@ async function resolveWayflowXRenderer(
   // Steps can override gateCount explicitly (e.g. split child gates into separate steps).
   //
   // Example for email-recipients (Account scope gateCount=1, Recipients gateCount=1):
-  //   step "Account scope"  gateCount=1 → gate  1   shows list-picker
+  //   step "Account scope"  gateCount=1 → gate  1   shows the list choice
   //   step "Recipients"     gateCount=1 → gate  2   shows recipients:output
   // Example for email-drafts (child approval_gate only, outer requiresApproval=false):
   //   step "Initial emails" gateCount=1 → gate  3   shows drafts:output
@@ -3506,7 +3516,13 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
             ? gateInputValues[stepDrawingHintFrom]
             : undefined;
     const stepDrawingHint = readDrawingHint(stepMessageHint);
-    const gateSchemaBase = withoutKeys(withoutGateKeysList(gateSchemaSource), [GATE_DRAWING_HINT]);
+    // cinatra#6437: the mark of a review step is the host's alone too. This gate asks
+    // for the review of such a step when no review could be opened for its work.
+    const isGateOfReviewStep = !pauseChoice && !gateAsksForContext && !!wayflowArtifactReviewTargetsInput;
+    const gateSchemaBase = {
+      ...withoutKeys(withoutGateKeysList(gateSchemaSource), [GATE_DRAWING_HINT, GATE_OF_REVIEW_STEP]),
+      ...(isGateOfReviewStep ? { [GATE_OF_REVIEW_STEP]: true } : {}),
+    };
     const enrichedValues: Record<string, unknown> = {
       ...withoutKeys(gateRunInputs, keysWithheldFromRunInputs),
       ...gateInputValues,

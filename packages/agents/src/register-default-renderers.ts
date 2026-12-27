@@ -30,10 +30,8 @@ import {
 import {
   GENERATED_FIELD_RENDERER_BINDINGS,
 } from "@/lib/generated/agent-bindings";
-import { ListPickerRenderer } from "./list-picker-renderer";
 import { ContextSelectorRenderer } from "./context-selector-renderer";
 import { CampaignRecipientsReviewRenderer } from "./campaign-recipients-review-renderer";
-import { CtaRenderer } from "./cta-renderer";
 import {
   PersonalSkillRenderer,
   isPersonalSkillField,
@@ -128,10 +126,6 @@ const RENDERER_KIND_TABLE: Readonly<Record<
     bareAliases: ["context-selector"],
     credentialSafe: true,
   },
-  // cinatra#3532: CtaRenderer draws a Select or a Textarea and NO submit
-  // control, so this kind declares none (`drawsOwnSubmit` absent) and the setup
-  // surfaces draw the product's own Continue beside the field.
-  cta: { renderer: CtaRenderer, bareAliases: ["cta"] },
   // scrape-schema-review + final-list-review: the COMPONENTS migrated into
   // @cinatra-ai/list-curator-agent (cinatra#1625 S8/M3). The KIND stays in the
   // table — the binding still declares it (kind-vocabulary set-equality) and
@@ -141,7 +135,6 @@ const RENDERER_KIND_TABLE: Readonly<Record<
   // binding of this kind (runtime-installed absent from the map) degrades to the
   // SchemaFieldRenderer floor here (AC4 never-blank), which is exactly this entry.
   "final-list-review": { renderer: SchemaOnlyFloorRenderer, credentialSafe: true, drawsOwnSubmit: true },
-  "list-picker": { renderer: ListPickerRenderer, bareAliases: ["list-picker"] },
   // See the final-list-review note above — the component migrated; the kind + its
   // floor stay host so the vocabulary holds and a not-in-build binding never blanks.
   "scrape-schema-review": { renderer: SchemaOnlyFloorRenderer, credentialSafe: true, drawsOwnSubmit: true },
