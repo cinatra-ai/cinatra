@@ -29,12 +29,8 @@ import { findChatConversationPathForAgentRun } from "../assistant-thread-store";
 
 const RUN_ID = "85bd2267-3f9a-4f0d-a1da-bb3a54f1a50d";
 const THREAD_ID = "cc862657-cbad-4aa9-b815-36eb839510da";
-// AMENDED BY cinatra#2930 (lifecycle-b W3). The lookup is one query serving two
-// readers now — this path, and the run outbox's read of the TURN it injects the
-// moment's card into — so the row carries the turn's own columns and the
-// thread's id is aliased. A card injected into one turn and a notification
-// pointing at another would be the same defect wearing two hats, which is why
-// the two answers come out of one row rather than two queries.
+// The dispatch query also serves the run outbox. Only the path reader falls
+// back to a confirmed schedule proposal when that query finds no turn.
 const TURN_ID = "3f0a1f5e-7b3c-4a51-9a2e-1e5f5cbb90aa";
 
 function rowsOnce(rows: Array<Record<string, unknown>>) {
@@ -47,6 +43,7 @@ beforeEach(() => {
 
 describe("findChatConversationPathForAgentRun", () => {
   it("asks for the turn whose persisted parts carry THIS agent run", () => {
+    rowsOnce([]);
     rowsOnce([]);
 
     findChatConversationPathForAgentRun(RUN_ID);
@@ -145,8 +142,10 @@ describe("findChatConversationPathForAgentRun", () => {
 
   it("returns null when no conversation carries the run", () => {
     rowsOnce([]);
+    rowsOnce([]);
 
     expect(findChatConversationPathForAgentRun(RUN_ID)).toBeNull();
+    expect(runPostgresQueriesSync).toHaveBeenCalledTimes(2);
   });
 
   it("returns null for an empty run id, without asking the store", () => {

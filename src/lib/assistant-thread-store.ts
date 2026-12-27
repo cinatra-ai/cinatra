@@ -24,6 +24,10 @@ import { randomUUID } from "node:crypto";
 import { runPostgresQueriesSync } from "@/lib/postgres-sync";
 import { getPostgresConnectionString, postgresSchema } from "@/lib/postgres-config";
 import { ensurePostgresSchema } from "@/lib/postgres-schema-init";
+import {
+  proposalConsumeKey,
+  verifyTriggerScheduleProposalTokenDetailed,
+} from "@/lib/trigger-schedule-proposal-token";
 // The PURE title-slug allocator core (cinatra#1878 W3, AC#2). Zero-dep leaf —
 // keeps this sync store sync (reaches no async-root import); the container-scoped
 // atomic mint below drives it against the `assistant_threads_container_slug_uniq`
@@ -1463,20 +1467,11 @@ function buildChatThreadPath(thread: {
 }
 
 /**
- * Resolve the `/chat` path of the conversation that started an agent run, or
- * null when there is none to resolve.
- */
-/**
  * THE ONE READ OF "WHICH TURN DISPATCHED THAT AGENT RUN" (cinatra#2930).
  *
- * TWO READERS, ONE QUERY, and that is deliberate rather than tidy. The
- * notification needs the CONVERSATION a run is playing out in; the run outbox
- * needs the TURN it writes the moment's card into. A card injected into one turn
- * and a notification pointing at another would be the same defect wearing two
- * hats — so both answers come out of a single row, matched by a single
- * predicate, and neither can drift. It is also why this is one sync call site
- * rather than two: the request-time sync-bridge inventory counts them, and a
- * second query for the same fact would have been a second thing to keep in step.
+ * The notification and outbox share this dispatch query. Only the notification
+ * follows a successful miss (null) to a confirmed proposal. Invalid input or a
+ * store failure (undefined) stops both readers.
  *
  * TWO SHAPES, ONE QUESTION, and this is the subtle half. A run is named in a
  * turn two ways, because two writers persist a turn:
@@ -1495,9 +1490,9 @@ function buildChatThreadPath(thread: {
  * NEVER THROWS. A store that cannot answer means no injection and no
  * conversation link — never a card written into a turn chosen by a guess.
  */
-function readAgentRunTurnRow(agentRunId: string): Record<string, unknown> | null {
+function readAgentRunTurnRow(agentRunId: string): Record<string, unknown> | null | undefined {
   const id = typeof agentRunId === "string" ? agentRunId.trim() : "";
-  if (!id || id.length > 128) return null;
+  if (!id || id.length > 128) return undefined;
   try {
     ensurePostgresSchema();
     const schema = schemaIdent();
@@ -1521,9 +1516,9 @@ function readAgentRunTurnRow(agentRunId: string): Record<string, unknown> | null
         },
       ],
     });
-    return (res?.rows?.[0] as Record<string, unknown> | undefined) ?? null;
+    return res.rows[0] ?? null;
   } catch {
-    return null;
+    return undefined;
   }
 }
 
@@ -1531,10 +1526,7 @@ function readAgentRunTurnRow(agentRunId: string): Record<string, unknown> | null
  * THE TURN AN AGENT RUN IS PLAYING OUT IN (cinatra#2930, epic #2926 W3).
  *
  * The run outbox writes the moment's card into the run's OWN turn, so it needs
- * the turn row rather than the conversation's path. Same predicate, same
- * newest-first tie-break, and the same never-throws contract as the path reader
- * below: a store that cannot answer means no injection, never a card written
- * into a turn chosen by a guess.
+ * the dispatch turn itself. A proposal alone never gives the outbox a target.
  *
  * Returns `null` for a run that is not playing out in a conversation at all — a
  * schedule firing, another agent, an outside system — which is the ordinary
@@ -1547,10 +1539,51 @@ export function findAssistantTurnForAgentRun(
   return row ? mapAssistantTurnRow(row) : null;
 }
 
+// Confirm creates a run without a dispatch turn. Adjust preserves the nonce,
+// and expiry ends the right to confirm while preserving the card's origin.
+function readConfirmedProposalThread(runId: string): Record<string, unknown> | null {
+  try {
+    const schema = schemaIdent();
+    const [res] = runPostgresQueriesSync({
+      connectionString: getPostgresConnectionString(),
+      queries: [{
+        text: `SELECT th.id AS thread_row_id, th.assistant_package, th.instance_id, th.title_slug,
+                      c.consume_key, c.consumed_by, c.org_id, tt.content->'dataParts' AS parts
+               FROM "${schema}"."trigger_schedule_proposal_consumes" c
+               JOIN "${schema}"."assistant_threads" th ON th.org_id = c.org_id OR th.org_id IS NULL
+               JOIN "${schema}"."assistant_turns" tt ON tt.thread_id = th.id
+               WHERE c.run_id = $1
+                 AND tt.content @> '{"dataParts":[{"viewType":"trigger_schedule_proposal"}]}'::jsonb
+               ORDER BY (th.owner_user_id IS NOT DISTINCT FROM c.consumed_by) DESC,
+                        (tt.created_at <= c.consumed_at) DESC, tt.created_at DESC, tt.id
+               LIMIT 200`,
+        values: [runId],
+      }],
+    });
+    for (const row of res.rows) {
+      if (!Array.isArray(row.parts)) continue;
+      for (const part of row.parts) {
+        if (part?.viewType !== "trigger_schedule_proposal" || typeof part.ref !== "string") continue;
+        const verified = verifyTriggerScheduleProposalTokenDetailed({
+          token: part.ref,
+          expectedUserId: String(row.consumed_by),
+          expectedOrgId: String(row.org_id),
+        });
+        if (verified.outcome === "refused") continue;
+        if (proposalConsumeKey(verified.proposal.nonce) === row.consume_key) return row;
+      }
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 export function findChatConversationPathForAgentRun(
   agentRunId: string,
 ): string | null {
-  const row = readAgentRunTurnRow(agentRunId);
+  const dispatch = readAgentRunTurnRow(agentRunId);
+  const row = dispatch === null ? readConfirmedProposalThread(agentRunId.trim()) : dispatch;
   if (!row) return null;
   return buildChatThreadPath({
     id: String(row.thread_row_id),

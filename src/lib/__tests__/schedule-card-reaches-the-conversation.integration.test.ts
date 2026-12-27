@@ -37,6 +37,13 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { Client } from "pg";
 
 import { buildCreateStoreSchemaQueries } from "@/lib/drizzle-store";
+import {
+  findAssistantTurnForAgentRun,
+  findChatConversationPathForAgentRun,
+} from "@/lib/assistant-thread-store";
+import { mintTriggerScheduleProposalToken } from "@/lib/trigger-schedule-proposal-token";
+import { db } from "@cinatra-ai/agents/db";
+import { spendProposalWithinTx } from "../../../packages/agents/src/trigger-schedule-proposal-store";
 import { encodeScheduleRunRef, decodeScheduleRunRef } from "@/lib/lifecycle/lifecycle-card-ref";
 import { lifecycleRunOutbox } from "@/lib/lifecycle/lifecycle-run-outbox";
 import { setLifecyclePartOutbox } from "@cinatra-ai/agents/lifecycle-part-outbox";
@@ -329,5 +336,95 @@ describeDb("a run a person started from a conversation reaches its schedule mome
     await stateRunScheduleMoment(input);
 
     expect(scheduleParts(await readTurnContent(turnId))).toHaveLength(1);
+  });
+});
+
+describeDb("a run confirmed on a schedule card returns to its conversation", () => {
+  const userId = "reader-x3044";
+
+  function mint(nonce: string, opts: { user?: string; expired?: boolean; original?: boolean } = {}) {
+    return mintTriggerScheduleProposalToken({
+      templateId: TEMPLATE_ID,
+      orgId: ORG_ID,
+      userId: opts.user ?? userId,
+      schedule: opts.original
+        ? { kind: "scheduled", runAt: "2035-01-01T09:00", timezone: "UTC" }
+        : { kind: "immediate" },
+    }, { nonce, nowSeconds: opts.expired ? 1 : undefined })!;
+  }
+
+  async function confirm(runId: string, confirmed: ReturnType<typeof mint>, ...refs: string[]) {
+    const threadId = `chat-${runId}`;
+    await admin.query(
+      `INSERT INTO ${THREADS} (id, org_id, owner_user_id) VALUES ($1, $2, $3)`,
+      [threadId, ORG_ID, userId],
+    );
+    for (const [index, ref] of refs.entries()) {
+      const call = `proposal-${runId}-${index}`;
+      await admin.query(
+        `INSERT INTO ${TURNS} (id, thread_id, role, status, content)
+         VALUES ($1, $2, 'assistant', 'completed', $3::jsonb)`,
+        [`turn-${call}`, threadId, JSON.stringify({
+          format: "assistant-turn-v1",
+          role: "assistant",
+          content: "",
+          parts: [{ type: "tool_call", id: call, name: "schedule_proposal_render" }],
+          dataParts: [{ viewType: "trigger_schedule_proposal", schemaVersion: 1, ref }],
+          dataPartSlots: [call],
+        })],
+      );
+    }
+    await seedWaitingRun(runId);
+    await db.transaction((tx) => spendProposalWithinTx(tx, {
+      consumeKey: confirmed.consumeKey,
+      runId,
+      orgId: ORG_ID,
+      templateId: TEMPLATE_ID,
+      consumedBy: userId,
+      install: { triggerType: "immediate", scheduledAt: null, cronExpression: null, timezone: "UTC" },
+    }));
+    return `/chat/cinatra-ai/cinatra-assistant/${threadId}`;
+  }
+
+  it("finds the chat from the confirmed card alone", async () => {
+    const card = mint("direct");
+    const path = await confirm("run-direct", card, card.token);
+    expect(findChatConversationPathForAgentRun("run-direct")).toBe(path);
+  });
+
+  it("finds a proposal changed in a second chat turn", async () => {
+    const first = mint("in-chat", { original: true });
+    const changed = mint("in-chat");
+    const path = await confirm("run-in-chat", changed, first.token, changed.token);
+    expect(findChatConversationPathForAgentRun("run-in-chat")).toBe(path);
+  });
+
+  it("finds the original turn after an adjustment on the card itself", async () => {
+    const first = mint("on-card", { original: true });
+    const path = await confirm("run-on-card", mint("on-card"), first.token);
+    expect(findChatConversationPathForAgentRun("run-on-card")).toBe(path);
+  });
+
+  it("still finds the conversation after expiry", async () => {
+    const card = mint("expired", { expired: true });
+    const path = await confirm("run-expired", card, card.token);
+    expect(findChatConversationPathForAgentRun("run-expired")).toBe(path);
+  });
+
+  it("ignores a chat holding a different proposal", async () => {
+    await confirm("run-elsewhere", mint("elsewhere"), mint("unrelated").token);
+    expect(findChatConversationPathForAgentRun("run-elsewhere")).toBeNull();
+  });
+
+  it("rejects another person's card even with the same nonce", async () => {
+    const other = mint("foreign", { user: "other-reader" });
+    await confirm("run-foreign", mint("foreign"), other.token);
+    expect(findChatConversationPathForAgentRun("run-foreign")).toBeNull();
+  });
+
+  it("leaves the outbox without a dispatch turn", async () => {
+    const card = mint("outbox");
+    await confirm("run-outbox", card, card.token);
+    expect(findAssistantTurnForAgentRun("run-outbox")).toBeNull();
   });
 });
