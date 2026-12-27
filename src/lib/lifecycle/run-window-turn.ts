@@ -756,12 +756,11 @@ export function composeWindowAnswer(args: {
   stopped?: boolean;
 }): string {
   const body = args.text.trim();
-  // What the platform already did and the text already written both stay.
-  if (args.stopped) return args.platformSentence?.trim() || body || RUN_WINDOW_STOPPED_NOTICE;
   if (args.platformToolsUnavailable) {
     // A reduced attempt can still fail after emitting text. Keep that failure
     // visible instead of presenting either the partial answer or a success notice.
-    return args.runtimeError
+    // A stop is no failure, and its partial answer is not presented either.
+    return args.runtimeError && !args.stopped
       ? "The assistant could not answer just now — please try again."
       : RUN_WINDOW_TOOL_LESS_NOTICE;
   }
@@ -774,6 +773,7 @@ export function composeWindowAnswer(args: {
   const sentence = args.platformSentence?.trim();
   if (sentence) return sentence;
   if (body) return body;
+  if (args.stopped) return RUN_WINDOW_STOPPED_NOTICE;
   if (args.runtimeError) {
     return "The assistant could not answer just now — please try again.";
   }

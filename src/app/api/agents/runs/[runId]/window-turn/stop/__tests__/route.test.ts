@@ -45,6 +45,18 @@ describe("POST /api/agents/runs/<runId>/window-turn/stop", () => {
     expect(answer.signal.aborted).toBe(true);
   });
 
+  it("a message sent twice: the end of one answer leaves the stop of the other", async () => {
+    const second = openTurnStop("run-window:run-1:message-key-1");
+    answer.close();
+    answer.close();
+    expect((await press("run-1", { turnKey: "message-key-1" })).status).toBe(204);
+    expect(second.signal.aborted).toBe(true);
+    // With both ended, the name is free again.
+    second.close();
+    answer = openTurnStop("run-window:run-1:message-key-1");
+    expect(answer.signal.aborted).toBe(false);
+  });
+
   it("does not stop it for a person who cannot write there, nor without a sign-in", async () => {
     enforceRunAccess.mockImplementation(async () => { throw new Error("denied"); });
     expect((await press("run-1", { turnKey: "message-key-1" })).status).toBe(404);

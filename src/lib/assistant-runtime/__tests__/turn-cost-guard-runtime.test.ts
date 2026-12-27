@@ -91,6 +91,8 @@ let stepScript: (step: number) => {
   toolCall?: { id?: string; name: string; arguments: unknown };
   toolResult?: { id?: string; name: string; result: string };
   text?: string;
+  /** Called when the adapter reads on after this step's text. */
+  readOn?: () => void;
   /** Report this through `onError`, then stop the loop (adapters resolve). */
   error?: unknown;
   /** THROW this out of `stream()` right after this step's `onStepEnd`. */
@@ -178,6 +180,7 @@ vi.mock("@cinatra-ai/llm", () => ({
       stepsRun += 1;
       const scripted = stepScript(step);
       if (scripted.text) (input.onTextDelta as (d: string) => void)(scripted.text);
+      scripted.readOn?.();
       if (scripted.error !== undefined) {
         (input.onError as (e: unknown) => void)(scripted.error);
         return;
@@ -586,15 +589,18 @@ describe("cinatra#7836 — a stop ends the answer with every provider", () => {
   it("text that arrives after a stop ends the read of the stream", async () => {
     const caller = new AbortController();
     const sent: unknown[] = [];
+    // Leaving the callback is what ends the read; dropping the text would read on.
+    const readOn = vi.fn();
     stepScript = () => {
       caller.abort(new Error("stopped"));
-      return { text: "too late", toolCall: { id: "1", name: "agent_list", arguments: {} } };
+      return { text: "too late", readOn };
     };
     await runAssistantTurn(buildCinatraAssistantRuntimeConfig(), makeArgs(
       (event, data) => void (event === "text" && sent.push(data)), { signal: caller.signal },
     ));
     expect(sent).toEqual([]);
     expect(stepsRun).toBe(1);
+    expect(readOn).not.toHaveBeenCalled();
   });
 
   it("a tool the provider already ran is still reported after a stop", async () => {
