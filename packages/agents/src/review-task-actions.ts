@@ -1051,10 +1051,9 @@ export async function approveReviewTaskInternal(
     }
     // Precedence for the WayFlow resume message:
     //   1. values.userResponse (string, non-empty after trim)  — structured-form path
-    //      Renderers wanting structured round-trip MUST set this to JSON.stringify
-    //      of the original payload. Passed through UNCHANGED to preserve JSON
-    //      formatting; the receiving InputMessageNode has a single string output
-    //      per the OAS spec, and downstream nodes parse the JSON.
+    //      Continue sends a single text answer verbatim and a decision form
+    //      or several fields as one JSON object. Preserve the resume string
+    //      exactly as sent to the receiving InputMessageNode.
     //   2. values.approvalNote (string, non-empty after trim)   — legacy bare-approval
     //      Trimmed before sending. Used by approval cards that only carry a free-text
     //      note (no structured form data). Backward-compatible with pre-userResponse
@@ -1114,11 +1113,6 @@ export async function approveReviewTaskInternal(
     }
     const claimRef = { runId: run.id, orgId: run.orgId, token: claim.token };
 
-    // Extract structured submission payload: a named single text answer under
-    // its field (cinatra#4244), else parsed userResponse JSON, else values minus
-    // userResponse, else null. The resume text above is unchanged by this.
-    const submittedValues = readWayflowSubmittedValues(values);
-
     // THE CLAIM IS RELEASED WHEN THE ANSWER NEVER LEAVES (cinatra#3423).
     //
     // Everything between here and the dispatch is this answer's own bookkeeping,
@@ -1134,6 +1128,8 @@ export async function approveReviewTaskInternal(
     // Read only THIS pre-dispatch materialization, never the latest gate later.
     let gateSnapshot: Awaited<ReturnType<typeof readDurableHitlGateForContinue>> = null;
     try { gateSnapshot = await readDurableHitlGateForContinue(run.id,reviewTaskId); } catch { /* Missing durable evidence stays unconfirmed. */ }
+    // Only the stored question can distinguish literal userResponse words from a JSON answer.
+    const submittedValues = readWayflowSubmittedValues(values, gateSnapshot?.inputSchema, gateSnapshot);
     let dispatchStarted = false;
     let leg: number | undefined; // cinatra#6074: the leg the fence starts
     let fencedAt = 0;
@@ -1275,7 +1271,9 @@ export async function approveReviewTaskInternal(
         stepKey: taskId,
         message: trimmedNote,                          // empty string when bare approval — never null (Pitfall 2)
         submittedValues,                                // null when no structured payload at all
-        schemaSnapshot: schemaSnapshot ?? null,
+        // Preserve the declaration for replay even when the words look like a context selection.
+        schemaSnapshot: gateSnapshot && typeof userResponseRaw === "string" && submittedValues?.userResponse === userResponseRaw
+          ? gateSnapshot.inputSchema : schemaSnapshot ?? null,
         excluded: trimmedNote.length === 0,             // Pattern 4(b): autosave skips bare-approval rows
       }).catch((e) => {
         // The first argument of a console call is a CONSTANT: a caller-derived

@@ -1,14 +1,18 @@
 // @vitest-environment jsdom
 import { createElement as h } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "@cinatra-ai/agents/agent-builder-ids";
+import { a2uiGateSurfaceId, readA2UiFrame } from "@cinatra-ai/agent-ui-protocol";
+import { translateFormStepToA2Ui } from "@cinatra-ai/agent-ui-protocol/choice-translator";
+import { readSchemaFieldGateForm, readWayflowSubmittedValues } from "@cinatra-ai/agents/hitl-gate-submit";
 
 process.env.BETTER_AUTH_SECRET ??= "test-secret-for-screen-submit-parity";
 
 const world = vi.hoisted(() => ({
   RUN: "run-1",
   STEP: "wayflow-step-1",
+  surfaces: {} as Record<string, unknown>,
   schema: {} as Record<string, unknown>,
   values: {} as Record<string, unknown>,
   xRenderer: "",
@@ -53,13 +57,13 @@ const cardGate = () => ({
 vi.mock("../../../../packages/agents/src/agent-hitl-screen-actions", () => ({ getAgentHitlScreenStateAction: async () => cardGate() }));
 vi.mock("../../../../packages/agents/src/use-ag-ui-run-stream", () => ({
   useAgUiRunStream: () => ({
-    status: "pending_approval", error: null, presentationHint: null, isLive: true, streamedText: "", messages: [], dataPartFrames: [],
+    a2uiSurfaces: world.surfaces, status: "pending_approval", error: null, presentationHint: null, isLive: true, streamedText: "", messages: [], dataPartFrames: [],
     interruptContext: { schema: world.schema, xRenderer: world.xRenderer, values: world.values, reviewTaskId: world.STEP, fieldName: undefined },
   }),
 }));
 vi.mock("../../../../packages/agents/src/lifecycle-card-runtime", async (orig) => ({
   ...(await orig<Record<string, unknown>>()),
-  useRunStepSurfaces: () => undefined,
+  useRunStepSurfaces: () => world.surfaces,
 }));
 vi.mock("../../../../packages/agents/src/use-run-window-conversation", () => ({
   useRunWindowConversation: () => ({ entries: [], pending: false, send: async () => ({}) }),
@@ -134,13 +138,18 @@ const SURFACES: Array<{ name: string; takesFiles: boolean; element: () => React.
     element: () => h(LifecycleCardSurfaceProvider, { host: "site_widget", auth, frame: { assistant: "a", instanceId: "i" } } as never, h(AgentHitlScreenCard, { runId: world.RUN, wireRef: "wire-1" })),
   },
 ];
+// Radix Select scrolls the active option into view in the browser.
+const scrollIntoView = Element.prototype.scrollIntoView;
 let posted: Array<{ values?: unknown }> = [];
 beforeEach(() => {
+  Element.prototype.scrollIntoView = vi.fn();
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   posted = [];
   world.STEP = "wayflow-step-1";
   world.rows = [];
   world.files = [];
   world.values = {};
+  world.surfaces = {};
   world.xRenderer = SCHEMA_FIELD_FALLBACK_RENDERER_ID;
   world.message = null;
   vi.stubGlobal("fetch", vi.fn(async (_url: string, init?: { method?: string; body?: string }) => {
@@ -154,6 +163,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  Element.prototype.scrollIntoView = scrollIntoView;
   vi.unstubAllGlobals();
   fieldRendererRegistry.clear();
 });
@@ -180,20 +190,36 @@ async function ask(values: Record<string, unknown>) {
   return world.asked.mock.calls[0]![2] as Record<string, unknown>;
 }
 
+const wordsList = ["Yes", "42", "true", "null", '"quoted"', "[1]", '{"a":1}'];
+const options = ["Yes", "42"];
+const oneOf = options.map((value) => ({ const: value, title: value }));
 const rows = [
-  { name: "required text", field: "reply", words: "Yes", required: true },
-  { name: "optional text", field: "reply", words: "  Maybe  " },
-  { name: "text named userResponse", field: "userResponse", words: "Hello", required: true },
-  { name: "JSON number", field: "reply", words: "42", required: true },
-  { name: "JSON object", field: "reply", words: '{"a":1}' },
-  { name: "text with a file", field: "reply", words: "See this", required: true, file: true },
-];
+  { kind: "text", schema: text, answers: wordsList },
+  { kind: "enum", schema: { ...text, enum: options }, answers: options },
+  { kind: "generic oneOf", schema: { ...text, oneOf }, answers: options },
+  { kind: "seeded oneOf", schema: { ...decision, oneOf }, answers: ["42"] },
+  { kind: "decision", schema: { ...decision, oneOf }, answers: options },
+  { kind: "long text", schema: { ...text, format: "multiline" }, answers: wordsList },
+  { kind: "empty oneOf", schema: { ...text, oneOf: [] }, answers: ["Yes"] },
+  { kind: "optional", schema: text, answers: ["  Maybe  "] },
+  { kind: "file", schema: text, answers: ["See this"] },
+].flatMap(({ kind, schema, answers }) => ["reply", "userResponse"].flatMap((field) =>
+  answers.map((words) => ({ kind, schema, field, words, file: kind === "file" })),
+  // The run page's own Continue loses the file of a field named userResponse, so that pair has no equal to compare with.
+)).filter((row) => !(row.file && row.field === "userResponse"));
 
 const approval = { approved: true, approvedAt: expect.any(String) };
 
 describe.each(SURFACES)("$name", ({ name, takesFiles, element, sent }) => {
-  it.each(rows.filter((row) => takesFiles || !row.file))("$name", async ({ field, words, required, file }) => {
-    world.schema = { type: "object", properties: { [field]: text }, required: required ? [field] : [] };
+  it.each(rows.filter((row) => takesFiles || !row.file))("$kind $field $words", async ({ kind, schema, field, words, file }) => {
+    world.schema = { type: "object", properties: { [field]: schema }, required: kind === "optional" ? [] : [field] };
+    if (kind === "seeded oneOf") world.values = { [field]: "Yes" };
+    const gate = { reviewTaskId: world.STEP, schema: world.schema, values: world.values, xRenderer: world.xRenderer };
+    if (kind === "decision") {
+      const id = a2uiGateSurfaceId(world.RUN, world.STEP);
+      const form = readSchemaFieldGateForm(gate)!;
+      world.surfaces[id] = translateFormStepToA2Ui(id, form)!.map((message) => readA2UiFrame(message, world.RUN));
+    }
     world.files = file ? [FILE] : [];
     const given = { [field]: words };
     const prepare = async () => {
@@ -201,13 +227,22 @@ describe.each(SURFACES)("$name", ({ name, takesFiles, element, sent }) => {
       posted = [];
       world.message = null;
       render(element());
-      const input = await waitFor(() => {
-        const node = document.getElementById(`field-${field}`);
-        expect(node).toBeTruthy();
-        return node!;
-      });
-      if (file) await act(async () => { await world.message!("Here is a file", world.files); });
-      fireEvent.change(input, { target: { value: words } });
+      if (kind === "decision") {
+        fireEvent.click(await screen.findByLabelText(words));
+      } else {
+        const input = await waitFor(() => {
+          const node = document.getElementById(`field-${field}`);
+          expect(node).toBeTruthy();
+          return node!;
+        });
+        if (file) await act(async () => { await world.message!("Here is a file", world.files); });
+        if (kind === "enum") {
+          fireEvent.keyDown(input, { key: "Enter" });
+          fireEvent.click(await screen.findByRole("option", { name: words }));
+        } else {
+          fireEvent.change(input, { target: { value: words } });
+        }
+      }
       const enabled = () => Array.from(document.querySelectorAll("button")).filter(
         (button) => button.textContent?.trim() === "Continue" && !button.disabled,
       );
@@ -215,11 +250,11 @@ describe.each(SURFACES)("$name", ({ name, takesFiles, element, sent }) => {
       return enabled();
     };
 
-    const count = (await prepare()).length;
-    cleanup();
+    let buttons = await prepare();
+    const count = buttons.length;
     const presses: Record<string, unknown>[] = [];
     for (let index = 0; index < count; index++) {
-      const buttons = await prepare();
+      if (index > 0) buttons = await prepare();
       expect(buttons).toHaveLength(count);
       expect(sent()).toBeUndefined();
       fireEvent.click(buttons[index]!);
@@ -231,14 +266,23 @@ describe.each(SURFACES)("$name", ({ name, takesFiles, element, sent }) => {
 
     const asked = await ask(given);
     const userResponse = file ? JSON.stringify({ text: words, attachments: world.files }) : words;
-    const answer = field === "userResponse" ? { userResponse } : { ...given, userResponse, userResponseFieldName: field };
+    const recorded = readWayflowSubmittedValues(asked, world.schema, gate);
+    expect(recorded).toEqual(file ? { text: words, attachments: world.files } : given);
+    const answer = kind === "decision" ? { ...given, userResponse: JSON.stringify(given) }
+      : field === "userResponse" ? { userResponse } : { ...given, userResponse, userResponseFieldName: field };
     for (const [index, button] of presses.entries()) {
       // Only the stepper always adds approval metadata when the field already supplies userResponse.
-      const bare = field === "userResponse" && name !== "step view";
+      const bare = kind !== "decision" && field === "userResponse" && name !== "step view";
       expect(button, `Continue ${index + 1}`).toEqual(bare ? answer : { ...answer, ...approval });
+      expect(readWayflowSubmittedValues(button, world.schema, gate)).toEqual(recorded);
       expect(asked, `Continue ${index + 1}`).toEqual({ ...button, ...approval });
     }
   });
+});
+
+it("keeps the object sent for a non-text field named userResponse", () => {
+  const schema = { type: "object", properties: { userResponse: { type: "boolean" } } };
+  expect(readWayflowSubmittedValues({ userResponse: '{"userResponse":true}' }, schema)).toEqual({ userResponse: true });
 });
 
 it("sends the words when neither the gate nor its schema names a renderer", async () => {
@@ -261,7 +305,6 @@ describe("assistant submissions that keep their existing payload", () => {
     { name: "setup question", fields: { reply: text }, setup: true, given: { reply: "Yes" } },
     { name: "blank text", fields: { reply: text }, given: { reply: " " } },
     { name: "one decision", fields: { decision }, given: { decision: "wait" } },
-    { name: "empty oneOf", fields: { reply: { ...text, oneOf: [] } }, given: { reply: "Yes" } },
     { name: "hidden sibling", fields: { reply: text, other: { ...text, "x-hidden": true } }, given: { reply: "Yes" } },
   ];
   it.each(cases)("$name", async ({ fields, given, current, renderer, setup }) => {

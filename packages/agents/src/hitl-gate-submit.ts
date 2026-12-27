@@ -1414,7 +1414,8 @@ export function readSchemaFieldGateForm(gate: {
  *    When the gate asks for exactly one field, declared as a string, and the
  *    answer is a string, that text is the resume text verbatim (the
  *    convention the idea-selection renderer follows for its one output), JSON-
- *    looking or not, and `userResponseFieldName` names the field so the
+ *    looking or not. Unless the field itself is `userResponse`,
+ *    `userResponseFieldName` names the field so the
  *    server records the answer under it (`readWayflowSubmittedValues`). Any
  *    other answer - a list, a number, a boolean, an object, or several
  *    fields - is sent as one JSON object of the declared fields that were
@@ -1687,6 +1688,7 @@ export function buildSingleTextGatePayload(args: {
   reviewTaskId: string;
   xRenderer?: string;
   schema: unknown;
+  values: unknown;
   shown: Record<string, unknown>;
   attachments: ReadonlyArray<LlmAttachmentRef>;
 }): Record<string, unknown> | null {
@@ -1699,11 +1701,18 @@ export function buildSingleTextGatePayload(args: {
   const reading = readSchemaFieldGate(schema);
   if (reading.kind !== "fields") return null;
   const name = reading.fields[0]!;
-  const field = properties[name] as Record<string, unknown>;
-  if (field.type !== "string" || isFactProperty(properties, name) || "oneOf" in field) return null;
+  if (isFactProperty(properties, name)) return null;
+  // A decision form submits its whole answer through the chat builder.
+  if (readSchemaFieldGateForm(args)?.fields.some((field) => field.kind === "decision")) return null;
   const value = ownValue(shown, name);
   if (!isText(value)) return null;
   const payload = buildSchemaFieldGatePayload({ schema, next: { [name]: value } });
+  // The builder preserves an existing string userResponse before inspecting its
+  // declaration. On replay that string may also be the wire JSON of a non-text field.
+  const raw = name === "userResponse"
+    ? (properties[name] as Record<string, unknown>).type === "string"
+    : payload.userResponseFieldName === name;
+  if (!raw) return null;
   return applyAttachmentEnvelopeUserResponseOnly(payload, args.attachments);
 }
 
@@ -1854,7 +1863,8 @@ export function requireGivenAnswer(schema: unknown, values: unknown, xRenderer?:
  * flow verbatim; this reading only decides what is recorded beside it.
  *
  *  1. A NAMED SINGLE TEXT ANSWER. A schema-drawn gate that asks for one text
- *     field sends that text verbatim as `userResponse` and names its field in
+ *     field sends that text verbatim as `userResponse`. When that is the field
+ *     itself, only the stored question can identify the words. Otherwise look in
  *     `userResponseFieldName`. When the values carry that field as an own key
  *     whose value IS the resume text, the answer is recorded under that field
  *     alone - even when the text reads as JSON (`42`, `{"tone":"warm"}`), which
@@ -1870,7 +1880,11 @@ export function requireGivenAnswer(schema: unknown, values: unknown, xRenderer?:
  * every locked route of the route-graph ratchet. The server imports it from
  * this pure module.
  */
-export function readWayflowSubmittedValues(values: unknown): Record<string, unknown> | null {
+export function readWayflowSubmittedValues(
+  values: unknown,
+  schema?: unknown,
+  gate?: { reviewTaskId: string; xRenderer?: string; values: unknown } | null,
+): Record<string, unknown> | null {
   const valuesObj =
     values !== null && typeof values === "object" && !Array.isArray(values)
       ? (values as Record<string, unknown>)
@@ -1880,6 +1894,17 @@ export function readWayflowSubmittedValues(values: unknown): Record<string, unkn
     Object.prototype.hasOwnProperty.call(valuesObj, key) ? valuesObj[key] : undefined;
   const userResponseRaw = own("userResponse");
   if (typeof userResponseRaw === "string" && userResponseRaw.trim().length > 0) {
+    if (schema && buildSingleTextGatePayload({
+      schema,
+      reviewTaskId: gate?.reviewTaskId ?? "",
+      xRenderer: gate?.xRenderer,
+      values: gate?.values,
+      shown: { userResponse: userResponseRaw },
+      attachments: [],
+    })) {
+      const envelope = tryParseWrappedUserResponse(userResponseRaw);
+      return envelope?.attachments.length ? envelope : { userResponse: userResponseRaw };
+    }
     const fieldName = own("userResponseFieldName");
     if (
       typeof fieldName === "string" &&

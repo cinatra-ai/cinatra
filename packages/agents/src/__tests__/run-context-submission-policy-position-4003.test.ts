@@ -39,6 +39,11 @@ describe("context answers never advance the policy prompt cursor",()=>{
     const ordinary=row("ordinary",values);
     expect(await read([ordinary,reviewB])).toEqual([[3,ordinary],[7,reviewB]]);
   });
+  it("keeps literal context JSON in a declared userResponse field", async () => {
+    const ordinary = { ...row("ordinary", { userResponse: JSON.stringify(context) }),
+      schemaSnapshot: { properties: { userResponse: { type: "string" } } } };
+    expect(await read([ordinary, reviewB])).toEqual([[3, ordinary], [7, reviewB]]);
+  });
   it("retains real gate-count, phantom-gate and step-index controls",async()=>{
     ports.prompts.mockResolvedValue([row("context",context),reviewA,reviewB]);
     expect(await buildSubmissionMapByStepIndex("run","agent",[{stepNumber:0,xRenderer:"review",firesRendererGate:false},{stepNumber:1,xRenderer:"review",gateCount:2}], [{index:4,stepNumber:1}])).toEqual([[4,reviewA],[4,reviewB]]);

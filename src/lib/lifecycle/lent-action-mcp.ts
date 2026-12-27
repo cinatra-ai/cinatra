@@ -1283,7 +1283,7 @@ async function loadRunWindowFillReaders() {
   return import("@cinatra-ai/agents/run-window-conversation-store");
 }
 
-/** Use Continue's payload for a single plain text answer and the chat builder otherwise. */
+/** Use Continue's payload when it sends a single answer verbatim and the chat builder otherwise. */
 export async function buildScreenSubmitValues(input: {
   readonly reviewTaskId: string;
   readonly schema?: unknown;
@@ -1311,6 +1311,7 @@ export async function buildScreenSubmitValues(input: {
       reviewTaskId: input.reviewTaskId,
       schema: input.schema,
       xRenderer: input.xRenderer,
+      values: input.current,
       shown,
       attachments: pendingAttachments,
     });
