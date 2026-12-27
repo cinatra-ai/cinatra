@@ -738,7 +738,8 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
     annotations: { title: "Set an agent run's trigger", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   },
   "agent_run_trigger_get": {
-    description: "Get the trigger configuration for a run.",
+    description:
+      "Get the trigger configuration of a run you may read, or null when the run has none. The error 'run not found' means that the run no longer exists, 'forbidden' that you may not read it.",
     inputSchema: z.object({
       runId: z.string().describe("ID of the run."),
     }),

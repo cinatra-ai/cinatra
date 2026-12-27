@@ -1,6 +1,6 @@
 /**
- * The list of schedules on a real database (cinatra#7957): one schedule in each scope, read by
- * people inside and outside of it, beside runs that hold no schedule. Real: the tool, the run list's
+ * The schedules on a real database (cinatra#7957), as a list and one by one: one schedule in each
+ * scope, read by people inside and outside of it, beside runs that hold no schedule. Real: the tools, the run list's
  * access decision, the memberships and grants in the database, and the pages. Stand-in: the browser
  * session, because each call names its person. All people and agents are made up.
  */
@@ -44,12 +44,14 @@ const sql = (text: string, values: unknown[] = []) => agentBuilderPool.query(tex
 
 type Entry = { runId: string; state: string; projectId: string | null; agent: { name: string } };
 type Page = { items: Entry[]; total: number; nextCursor?: string };
-async function list(person: Person, input: object = {}): Promise<Page> {
-  const tool = (createAgentBuilderPrimitiveHandlers() as unknown as Record<string, (request: unknown) => Promise<Page>>).agent_run_trigger_list;
-  expect(tool, "the tool that lists schedules").toBeTypeOf("function");
+async function call<T>(name: string, person: Person, input: object): Promise<T> {
+  const tool = (createAgentBuilderPrimitiveHandlers() as unknown as Record<string, (request: unknown) => Promise<T>>)[name];
+  expect(tool, `the tool ${name}`).toBeTypeOf("function");
   const actor = { actorType: "model", source: "agent", userId: id(person), orgId: PEOPLE[person] };
-  return tool!({ primitiveName: "agent_run_trigger_list", mode: "agentic", input, actor });
+  return tool!({ primitiveName: name, mode: "agentic", input, actor });
 }
+const list = (person: Person, input: object = {}) => call<Page>("agent_run_trigger_list", person, input);
+const get = (person: Person, runId: string) => call<object | null>("agent_run_trigger_get", person, { runId });
 
 async function run(name: string, access: string): Promise<string> {
   const runId = id(`run-${name}`);
@@ -97,6 +99,15 @@ describe.skipIf(!hasDb)("the list of schedules on a real database", () => {
     }
   });
 
+  it.each(Object.keys(SCOPES))("%s: one schedule is read by the same people who see it in the list", async (scope) => {
+    const runId = runs.get(scope)!;
+    for (const person of Object.keys(PEOPLE) as Person[]) {
+      const answer = await get(person, runId);
+      if (SCOPES[scope]!.readers.includes(person)) expect({ person, answer }).toMatchObject({ person, answer: { runId, cronExpression: "0 9 * * 1" } });
+      else expect({ person, answer }).toEqual({ person, answer: { error: "forbidden" } });
+    }
+  });
+
   it("the pages and the total hold only schedules the person may see", async () => {
     const seen: string[] = [];
     let cursor: string | undefined;
@@ -116,5 +127,10 @@ describe.skipIf(!hasDb)("the list of schedules on a real database", () => {
     expect(await mine()).toMatchObject({ state: "ended", nextRunAt: null });
     await sql(`DELETE FROM "${SCHEMA}"."agent_run_triggers" WHERE run_id = $1`, [runId]);
     expect(await mine()).toBeUndefined();
+    // Asked one by one: removed, not for this person, and a run that is gone.
+    expect(await get("owner", runId)).toBeNull();
+    expect(await get("member", runId)).toEqual({ error: "forbidden" });
+    await sql(`DELETE FROM "${SCHEMA}"."agent_runs" WHERE id = $1`, [runId]);
+    expect(await get("owner", runId)).toEqual({ error: "run not found" });
   });
 });

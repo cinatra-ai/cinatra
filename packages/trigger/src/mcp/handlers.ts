@@ -14,7 +14,7 @@ import "server-only";
 
 import {
   setRunTriggerForActor,
-  getRunTriggerForActor,
+  handleAgentRunTriggerGet,
   deleteRunTriggerForActor,
   type TriggerActorContext,
 } from "@cinatra-ai/agents";
@@ -67,24 +67,8 @@ export function createTriggerHandlers() {
     "trigger_config_get": async (
       request: PrimitiveInvocationRequest<unknown>,
     ): Promise<unknown> => {
-      const actor = actorContextFromRequest(request.actor);
-      if (!actor) return { error: "unauthorized" };
-      const args = runIdSchema.parse(request.input);
-      const result = await getRunTriggerForActor(actor, args.runId);
-      if (!result.ok) return { error: result.error };
-      const trigger = result.trigger;
-      if (!trigger) return null;
-      return {
-        runId: trigger.runId,
-        triggerType: trigger.triggerType,
-        scheduledAt: trigger.scheduledAt?.toISOString() ?? null,
-        cronExpression: trigger.cronExpression,
-        timezone: trigger.timezone,
-        enabled: trigger.enabled,
-        releasedAt: trigger.releasedAt?.toISOString() ?? null,
-        createdAt: trigger.createdAt.toISOString(),
-        updatedAt: trigger.updatedAt.toISOString(),
-      };
+      // The same reading as agent_run_trigger_get: whoever may read the run.
+      return handleAgentRunTriggerGet({ ...request, input: runIdSchema.parse(request.input) });
     },
 
     "trigger_config_delete": async (

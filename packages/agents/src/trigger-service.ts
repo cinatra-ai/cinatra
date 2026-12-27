@@ -24,7 +24,9 @@ import {
   type TriggerType,
   type TriggerRecord,
 } from "./trigger-store";
-import { agentStartRefusalSentence } from "./auth-policy";
+import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
+import { AuthzError } from "@/lib/authz";
+import { agentStartRefusalSentence, type ActorRoleHints } from "./auth-policy";
 import { scheduleTrigger, cancelTriggerSchedule } from "./trigger-schedule";
 import { newScheduleId } from "./trigger-job-id";
 // Run-start recommendation hold (cinatra#2067 C3 / #2148 finding 3) — the
@@ -159,7 +161,7 @@ const ARMING_SNAPSHOT_RUN_STATUSES: ReadonlySet<string> = new Set([
  * - `userId` MUST be present for any non-public operation. The service
  *   refuses requests with empty userId (defense in depth: even if a
  *   handler somehow forwards an empty actor, the service still rejects).
- * - `role === "admin"` enables ownership bypass for read/cancel paths
+ * - `role === "admin"` enables ownership bypass for cancel paths
  *   (operations support). For setRunTrigger this is a no-op — admins
  *   there is no override: plan (A) §7.2 as amended 2026-08-25 withdrew Run now
  *   from every surface (cinatra#2972).
@@ -982,26 +984,26 @@ export async function setRunTriggerForActor(
 // getRunTriggerForActor — read a run's trigger config on behalf of `actor`.
 // ---------------------------------------------------------------------------
 /**
- * Read a run's trigger config on behalf of `actor`.
+ * Whoever may read the run may read its schedule: the same decision as for the run itself and for
+ * the list of schedules (cinatra#7957). Changing the schedule is another question
+ * (`isOwnerOrAdmin`).
  *
- * Enforces ownership FIRST (read parent agent_run, verify owner) BEFORE
- * returning trigger metadata. Prevents information disclosure of scheduled
- * times / cron expressions / releasedAt from non-owners and keeps trigger
- * metadata behind the same ownership check.
- *
- * Same code path is used by server actions and MCP handlers — direct calls
- * to readRunTriggerByRunId from the MCP layer would bypass this check.
+ * The decision comes BEFORE the trigger is read. A caller can tell three answers apart: no trigger
+ * (`null`), a run that no longer exists ("run not found") and a run the caller may not read
+ * ("forbidden").
  */
 export async function getRunTriggerForActor(
-  actor: TriggerActorContext,
+  actor: PrimitiveActorContext,
   runId: string,
+  roles: ActorRoleHints | undefined,
 ): Promise<GetTriggerForActorResult> {
   if (!actor.userId) return { ok: false, error: "unauthorized" };
 
-  const run = await readAgentRunById(runId);
-  if (!run) return { ok: false, error: "run not found" };
-  if (!isOwnerOrAdmin(actor, run.runBy ?? null)) {
-    return { ok: false, error: "forbidden" };
+  try {
+    await readAgentRunById(runId, actor, roles);
+  } catch (err) {
+    if (!(err instanceof AuthzError)) throw err;
+    return { ok: false, error: (await readAgentRunById(runId)) ? "forbidden" : "run not found" };
   }
 
   const trigger = await readRunTriggerByRunId(runId);

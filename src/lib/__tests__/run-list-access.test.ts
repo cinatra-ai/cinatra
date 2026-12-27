@@ -148,6 +148,9 @@ vi.mock("../../../packages/agents/src/db", async () => {
 import { saveExtensionAccessPolicy } from "../../../packages/extensions/src/permissions-actions";
 import { POST as a2aRoute } from "@/app/api/a2a/route";
 import { createAgentBuilderPrimitiveHandlers, createAgentsPrimitiveHandlers } from "../../../packages/agents/src/mcp/handlers";
+import { createTriggerHandlers } from "../../../packages/trigger/src/mcp/handlers";
+import { registerTriggerPrimitives } from "../../../packages/trigger/src/mcp/registry";
+import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
 
 /** What the screen sends: one selection for finding, reading and running, sharing as it was. */
 const policy = (selection: string[]) => ({
@@ -167,7 +170,7 @@ async function tool(person: string, name: string, input: object, besideSessionOf
   const actor = besideSessionOf
     ? { actorType: "model", source: "agent", userId: person, orgId: PEOPLE[person]!.org }
     : { actorType: "human", source: "ui", userId: person };
-  const handlers = { ...createAgentsPrimitiveHandlers(), ...createAgentBuilderPrimitiveHandlers() } as unknown as Record<string, (request: unknown) => Promise<unknown>>;
+  const handlers = { ...createAgentsPrimitiveHandlers(), ...createAgentBuilderPrimitiveHandlers(), ...createTriggerHandlers() } as unknown as Record<string, (request: unknown) => Promise<unknown>>;
   expect(handlers[name], `the tool ${name}`).toBeTypeOf("function");
   return handlers[name]!({ primitiveName: name, mode: "deterministic", input, actor });
 }
@@ -413,15 +416,17 @@ describe("a list of runs follows the access a person set on each run (cinatra#69
   });
 });
 
+/** Each scope of a run: the access that gives it, and who may then read the run. */
+const named = ["owner", "co-owner", "platform admin"];
+const SCOPES: [string, string, string[]][] = [
+  ["personal", "owner", named],
+  ["team", `team:${TEAM}`, [...named, "teammate"]],
+  ["project", `project:${PROJECT}`, [...named, "project member"]],
+  ["organization", `org:${ORG}`, Object.keys(PEOPLE).filter((person) => person !== "outsider")],
+  ["workspace", "workspace", Object.keys(PEOPLE).filter((person) => person !== "outsider")],
+];
+
 describe("the list of schedules shows a schedule to the people who may read its run (cinatra#7957)", () => {
-  const named = ["owner", "co-owner", "platform admin"];
-  const SCOPES: [string, string, string[]][] = [
-    ["personal", "owner", named],
-    ["team", `team:${TEAM}`, [...named, "teammate"]],
-    ["project", `project:${PROJECT}`, [...named, "project member"]],
-    ["organization", `org:${ORG}`, Object.keys(PEOPLE).filter((person) => person !== "outsider")],
-    ["workspace", "workspace", Object.keys(PEOPLE).filter((person) => person !== "outsider")],
-  ];
   it.each(SCOPES)("%s: the people of the scope see it, nobody else does", async (_scope, access, readers) => {
     await save([access]);
     for (const person of Object.keys(PEOPLE)) {
@@ -481,4 +486,51 @@ describe("the list of schedules shows a schedule to the people who may read its 
     } while (cursor && seen.length < 10);
     expect(seen).toEqual(["run-2", "run-4", "run-5"]);
   });
+});
+
+describe.each(["agent_run_trigger_get", "trigger_config_get"])("%s reads the schedule of one run by the same rule as the list (cinatra#7957)", (name) => {
+  const whole = { runId: "run-1", triggerType: "recurring", cronExpression: "0 9 * * *", timezone: "Europe/Berlin", enabled: true };
+
+  it.each(SCOPES)("%s: the people of the scope read it, nobody else does", async (_scope, access, readers) => {
+    await save([access]);
+    for (const person of Object.keys(PEOPLE)) {
+      const answer = await tool(person, name, { runId: "run-1" });
+      if (readers.includes(person)) expect({ person, answer }).toMatchObject({ person, answer: whole });
+      else expect({ person, answer }).toEqual({ person, answer: { error: "forbidden" } });
+    }
+  });
+
+  it("a call for a person has that person's teams, not those of who is signed in beside it", async () => {
+    await save([`team:${TEAM}`]);
+    expect(await tool("teammate", name, { runId: "run-1" }, "outsider")).toMatchObject(whole);
+    expect(await tool("organization member", name, { runId: "run-1" }, "teammate")).toEqual({ error: "forbidden" });
+  });
+
+  it("a run without a schedule, a run that is gone and a run that may not be read are three answers", async () => {
+    await save([`team:${TEAM}`]);
+    tables.agent_run_triggers = [];
+    expect(await tool("teammate", name, { runId: "run-1" })).toBeNull();
+    expect(await tool("organization member", name, { runId: "run-1" })).toEqual({ error: "forbidden" });
+    tables.agent_runs = [];
+    for (const person of ["teammate", "outsider"]) expect(await tool(person, name, { runId: "run-1" })).toEqual({ error: "run not found" });
+  });
+});
+
+it("trigger_config_get hands on the limits of the call (cinatra#7957)", async () => {
+  await save(["workspace"]);
+  type Call = (input: unknown) => Promise<{ structuredContent: unknown }>;
+  const calls = new Map<string, Call>();
+  registerTriggerPrimitives({ registerTool: (name: string, _config: unknown, call: Call) => calls.set(name, call) } as never);
+  const read = async (limits: object, userId = "teammate") => {
+    signedIn.id = userId;
+    return (await mcpRequestContextStorage.run({ userId, orgId: ORG, ...limits } as never, () => calls.get("trigger_config_get")!({ runId: "run-1" }))).structuredContent;
+  };
+  expect(await read({})).toMatchObject({ runId: "run-1", triggerType: "recurring" });
+  tables.agent_runs![0]!.oboCeiling = JSON.stringify([{ tier: "organization", id: ORG }]);
+  expect(await read({ oboCeiling: [{ tier: "organization", id: ORG }] })).toMatchObject({ runId: "run-1" });
+  expect(await read({ oboCeiling: [{ tier: "organization", id: OTHER_ORG }] })).toEqual({ error: "forbidden" });
+  // A caller recorded under another person's id is a member, whatever that person is.
+  await save(["owner"]);
+  expect(await read({ userIsCaller: true }, "platform admin")).toMatchObject({ runId: "run-1" });
+  expect(await read({ userIsCaller: false }, "platform admin")).toEqual({ error: "forbidden" });
 });

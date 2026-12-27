@@ -96,7 +96,7 @@ export { createAgentsModule, createAgentsModule as createAgentBuilderModule } fr
 export { readReadableRunIds } from "./readable-run-ids";
 export { resolveCallerPlatformRole, resolveStartProbeRoleHints, roleHintsFromActorEnvelope } from "./frame-role-hints";
 export { withRunAccess } from "./run-access";
-export { createAgentsPrimitiveHandlers, createAgentBuilderPrimitiveHandlers } from "./mcp/handlers";
+export { createAgentsPrimitiveHandlers, createAgentBuilderPrimitiveHandlers, handleAgentRunTriggerGet } from "./mcp/handlers";
 export { registerAgentBuilderPrimitives } from "./mcp/registry";
 export { sanitizePackageNameToToolName, setLiveAgentManifestProvider } from "./mcp/agent-tools-registry";
 export type { LiveAgentManifestProvider } from "./mcp/agent-tools-registry";
@@ -220,12 +220,10 @@ export type {
 // run-actions.ts.
 export {
   setRunTriggerForActor,
-  getRunTriggerForActor,
   deleteRunTriggerForActor,
   type TriggerActorContext,
   type SetTriggerForActorArgs,
   type SetTriggerForActorResult,
-  type GetTriggerForActorResult,
   type DeleteTriggerForActorResult,
 } from "./trigger-service";
 export {

@@ -4314,13 +4314,14 @@ export async function handleAgentRunTriggerSet(
 export async function handleAgentRunTriggerGet(
   request: PrimitiveRequest<{ runId: string }>,
 ): Promise<unknown> {
-  const actor = actorContextFromRequest(request);
-  if (!actor) return { error: "unauthorized" };
-  // The service-layer call enforces ownership BEFORE returning trigger
-  // metadata — prevents information disclosure of scheduled times / cron
-  // / releasedAt to non-owners (mitigation).
-  const result = await getRunTriggerForActor(actor, request.input.runId);
-  if (!result.ok) return { error: result.error };
+  const { runId } = request.input;
+  const actor = request.actor as PrimitiveActorContext;
+  // The service decides who may read the run BEFORE it reads the trigger.
+  const result = await getRunTriggerForActor(actor, runId, await resolveRoleHintsFromSession(request.actor as RoleHintsActor));
+  if (!result.ok) {
+    if (result.error === "forbidden") emitReadDenialAudit(actor, runId);
+    return { error: result.error };
+  }
   const trigger = result.trigger;
   if (!trigger) return null;
   // Serialize Date objects to ISO for the wire (MCP transport is JSON).
