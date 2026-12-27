@@ -89,7 +89,10 @@ vi.mock("@cinatra-ai/llm", () => ({
   runResolvedDeterministicLlmTask: runLlmMock,
 }));
 const runEntry = vi.hoisted(() => vi.fn(async (): Promise<{ content: string } | null> => null));
-vi.mock("@cinatra-ai/skills/run-skill", () => ({ runSkillEntry: runEntry }));
+vi.mock("@cinatra-ai/skills/run-skill", () => ({
+  runSkillEntry: runEntry,
+  isSkillNotInstalled: (error: unknown) => (error as { code?: string } | null)?.code === "SKILL_NOT_INSTALLED",
+}));
 vi.mock("@cinatra-ai/skills", () => ({
   listInstalledSkills: listSkillsMock,
   parseFrontmatter: parseFrontmatterMock,
@@ -682,6 +685,30 @@ describe("runArtifactMatch", () => {
     await runArtifactMatch(PAYLOAD, { actorContext: ACTOR });
     const attachments = runLlmMock.mock.calls[0][0].attachments as Array<{ filename?: string }>;
     expect(attachments[0].filename).toBe("marketing-strategy.md");
+  });
+
+  it("a matcher skill without an installation for the organization is skipped; the others still run", async () => {
+    stageExtractedArtifact();
+    const packageName = "@v/pdf-matcher-skill";
+    const otherId = "@v/second-matcher-skill:second-matcher";
+    matcherListMock.mockReturnValue([
+      matcherEntry({ pkg: "@v/pdf-artifact", matcherSkillId: EXTRACTED_SKILL_ID }),
+      matcherEntry({ pkg: "@v/second-artifact", matcherSkillId: otherId }),
+    ]);
+    resolveMatcherEdgeMock.mockImplementation(async (pkg: string) =>
+      pkg === "@v/pdf-artifact"
+        ? { skillId: EXTRACTED_SKILL_ID, packageName }
+        : { skillId: otherId, packageName: "@v/second-matcher-skill" },
+    );
+    listSkillsMock.mockResolvedValue([
+      { id: EXTRACTED_SKILL_ID, packageName, packageSlug: "pdf", content: "first rubric" },
+      { id: otherId, packageName: "@v/second-matcher-skill", packageSlug: "second", content: "second rubric" },
+    ]);
+    runEntry.mockRejectedValueOnce(Object.assign(new Error("not installed"), { code: "SKILL_NOT_INSTALLED" }));
+    await runArtifactMatch(PAYLOAD, { actorContext: ACTOR });
+    expect(runLlmMock).toHaveBeenCalledTimes(1);
+    expect(runLlmMock.mock.calls[0][0].system).toContain("second rubric");
+    expect(runLlmMock.mock.calls[0][0].system).not.toContain("first rubric");
   });
 
   it("foreign-package matcher skill is REJECTED (trust anchor)", async () => {
