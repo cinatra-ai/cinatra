@@ -29,7 +29,7 @@ const host = (name, file) => ({ name, file, issue: "cinatra#1" });
  */
 function treeFor(recorded, { hosts = true } = {}) {
   recorded = hosts ? { [HOST_STAGE]: 3, [HOST_RULE]: [], ...recorded } : recorded;
-  recorded = { "connected-address-path": [], ...recorded };
+  recorded = { "connected-address-path-stage": 2, "connected-address-path": [], ...recorded };
   const code = {};
   for (const h of recorded[HOST_RULE] ?? []) {
     code[h.file] = (code[h.file] ?? "") + `const ${h.name} = "https://api.vendor-zed.example";\nexport const call${h.name} = () => fetch(${h.name});\n`;
