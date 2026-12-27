@@ -40,7 +40,7 @@ async function ask(over: Record<string, string | null> = {}): Promise<{ status: 
   return { status: response.status, body: await response.json() };
 }
 
-// red-first-expect: Cannot find module
+// red-first-expect: "./run-held-calls" is not exported
 describe("the question whether an AI step left calls that wait", () => {
   let logged: ReturnType<typeof vi.spyOn>;
   beforeEach(() => {
