@@ -1608,6 +1608,7 @@ const KIND_TABLE_NAME_RE = /^[A-Za-z0-9_$]*(?:KIND_TABLE|KindTable)$/;
 // files. The compiler already parses a `ScriptKind.JS` file in its JSX variant; naming the kind
 // states that here and keeps it if the compiler's default changes.
 function scriptKindOf(file) {
+  if (file.endsWith(".json")) return ts.ScriptKind.JSON;
   if (/\.tsx$/.test(file)) return ts.ScriptKind.TSX;
   if (/\.[mc]?jsx?$/.test(file)) return ts.ScriptKind.JSX;
   return ts.ScriptKind.TS;
@@ -1961,7 +1962,14 @@ function parseLiteralRuleFile(file, text) {
  *  `JsxText` trimmed, as `{ value, line }`. The same files, parser and exclusions as
  *  scanPackLeafLiterals. The literal spans of a template with a substitution, regular expressions
  *  and identifiers are not tokens of this reading. */
-export function exactStringLiterals({ file, text }) {
+export function exactStringLiterals(source) {
+  return fixedTextPieces(source).map(({ value, jsxText, line }) => ({ value, jsxText, line }));
+}
+
+/** The same tokens with what a reading inside the text needs: `written` is false
+ *  for a tagged template whose written text differs from its cooked text, and
+ *  line offsets in multiline text are reliable when it matches the source. */
+export function fixedTextPieces({ file, text }) {
   const sf = parseLiteralRuleFile(file, text);
   if (!sf) return [];
   const out = [];
@@ -1970,7 +1978,13 @@ export function exactStringLiterals({ file, text }) {
     const jsxText = ts.isJsxText(n);
     if (ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) value = n.text;
     else if (jsxText) value = n.text.trim();
-    if (value) out.push({ value, jsxText, line: sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1 });
+    if (!value) return;
+    const start = n.getStart(sf);
+    const line = sf.getLineAndCharacterOfPosition(start).line + 1;
+    const multiline = /[\r\n]/.test(value) && text.startsWith(value, start + (jsxText ? 0 : 1));
+    const tagged = ts.isTaggedTemplateExpression(n.parent) && n.parent.template === n;
+    const written = !tagged || text.slice(start + 1, n.end - 1) === value;
+    out.push({ value, jsxText, line, multiline, written });
   });
   return out;
 }
@@ -3703,7 +3717,8 @@ export function yamlFiles(repoRoot) {
 
 /** Every file the reading rules read outside PRODUCT_ROOTS, repo-relative and sorted: the root and
  *  config/ JSON files (stages 5 and 6), the files outside the roots (cinatra#5360, stage 1), the two
- *  manifests (stage 2), the YAML files (stage 3) and the build and boot text files (stage 4). The
+ *  manifests (stage 2), the YAML files (stage 3), the build and boot text files (stage 4) and
+ *  the vendor stack files (including pins.lock and <name>.Dockerfile under docker/). The
  *  workflow's path filter must match each of them
  *  (scripts/ci/__tests__/border-floors-base-guard.test.mjs), so a new reading cannot forget its filter. */
 export function readFilesOutsideProductRoots(repoRoot) {
@@ -5988,20 +6003,22 @@ function stackPart(value, id = false) {
 }
 
 // Unlike the pack rules, this reading includes every directory and file name of these kinds,
-// except JSON in a folder of tests under docker/.
+// except JSON and pins.lock in a tests folder under docker/. buildTextFiles already collects Dockerfile.*.
 function vendorStackDataFiles(repoRoot) {
   const files = [];
   collectFiles(repoRoot, CONFIG_JSON_DIR, (name) => name.endsWith(".json"), files);
   collectFiles(repoRoot, YAML_DIR, (name, file) =>
-    YAML_NAME_RE.test(name) || (name.endsWith(".json") && !file.includes("/tests/")), files);
+    YAML_NAME_RE.test(name) ||
+    ((name.endsWith(".json") || name === "pins.lock") && !file.includes("/tests/")) ||
+    (!DOCKERFILE_NAME_RE.test(name) && isStackBuildFile(file)), files);
   return files.sort();
 }
 
 function isStackBuildFile(file) {
   if (!file.startsWith("docker/")) return file === "Dockerfile" || file === "Makefile";
   const name = file.split("/").at(-1);
-  return /^Dockerfile(?:\..+)?$/.test(name) &&
-    !/(?:\.(?:Dockerfile|dockerignore|bak|backup|orig|rej|old|tmp|swp)|~)$/.test(name);
+  return /^(?:Dockerfile(?:\..+)?|.+\.Dockerfile)$/.test(name) &&
+    !/(?:\.(?:dockerignore|bak|backup|orig|rej|old|tmp|swp)|~)$/.test(name);
 }
 
 function stackItemIdentity(item) {
@@ -6016,7 +6033,9 @@ function stackItemIdentity(item) {
 }
 
 function vendorStackPositions(file, text, combined) {
-  const rule = file.startsWith("docker/") || file.startsWith("config/")
+  const pins = file.endsWith("/pins.lock");
+  const rule = pins ? "vendor-name-in-docker-lock-file"
+    : file.startsWith("docker/") || file.startsWith("config/")
     ? "vendor-name-in-docker-and-config-file"
     : VENDOR_STACK_RULE;
   const message = "core's stack file names an outside system of an extension; the extension brings its own service declaration";
@@ -6032,7 +6051,7 @@ function vendorStackPositions(file, text, combined) {
     return out;
   }
 
-  const json = file.endsWith(".json");
+  const json = pins || file.endsWith(".json");
   const lineCounter = new LineCounter();
   const lineOf = (node) => node?.range ? lineCounter.linePos(node.range[0]).line : 1;
   const visit = (node, entry = "", line = 1, depth = 0, key = false, seen = new Set()) => {
@@ -6198,10 +6217,11 @@ export const KNOWN_RULES = new Set([
   "vendor-name-in-package-folder",
   "vendor-named-module-import",
   "vendor-name-in-module-constant",
-  // cinatra#7328, stages 1 through 3.
+  // cinatra#7328, stages 1 through 5.
   "vendor-name-in-stack-file",
   "vendor-client-in-bundle-externals",
   "vendor-name-in-docker-and-config-file",
+  "vendor-name-in-docker-lock-file",
   // cinatra#7395: a settings id as a key of a declared object.
   "settings-id-key-in-core",
 ]);
