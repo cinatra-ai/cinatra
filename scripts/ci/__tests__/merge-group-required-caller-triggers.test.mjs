@@ -199,9 +199,9 @@ describe("a gate's comparison base follows the event", () => {
 });
 
 // cinatra#6874: a push to main reuses the queue's test result. The decision
-// stands once, in the `detect` job. The conditions below are compared as whole
-// strings with what is recorded here; nothing evaluates them. A change to one of
-// them needs this record changed on purpose.
+// stands once, in the `detect` job. Each job's condition is resolved with the
+// outputs that job declares. The places recorded below are also compared as
+// whole strings, so a change to one of them needs this record changed on purpose.
 describe("queue reuse in the main build", () => {
   const { jobs } = parseYaml(read("build-image.yml"));
   // Jobs with a condition of their own: the image path, the three jobs that
@@ -210,17 +210,6 @@ describe("queue reuse in the main build", () => {
   const OWN_CONDITION = ["detect", "image", "build", "publish-nonrelease-image",
     "chat-hitl-held-turn-e2e", "e2e-rbac", "rbac-authz-unit",
     "create-release", "publish-release-image", "release-dispatch", "upgrade-proof"];
-  // Every other job carries one of these, each of which follows a skip output.
-  const FOLLOWS_A_SKIP_OUTPUT = [
-    "${{ needs.detect.outputs.skip != 'true' }}",
-    "${{ needs.detect.outputs.skip_unit != 'true' }}",
-    "${{ needs.detect.outputs.skip_feedback != 'true' }}",
-    "${{ needs.detect.outputs.skip_steps_browser != 'true' }}",
-    "${{ !cancelled() && (needs.detect.result != 'success' || needs.detect.outputs.skip != 'true') }}",
-    "${{ always() && (needs.detect.result != 'success' || needs.detect.outputs.skip != 'true') }}",
-    "${{ github.event_name != 'pull_request' && needs.detect.outputs.skip_runtime != 'true' }}",
-    "${{ always() && github.event_name != 'pull_request' && needs.detect.outputs.skip_runtime != 'true' }}",
-  ];
   // The `if` and `env` of the jobs and steps the reuse touches, as they stand.
   // Who else in the workflow reads the queue's answer is not checked here.
   const RECORDED = {
@@ -255,11 +244,38 @@ describe("queue reuse in the main build", () => {
     }));
   };
 
-  it("gives every job without a condition of its own one that follows a skip output", () => {
-    for (const [id, job] of Object.entries(jobs)) {
-      if (!OWN_CONDITION.includes(id)) expect(FOLLOWS_A_SKIP_OUTPUT, id).toContain(job.if);
-    }
+  // A condition of a push to main whose `detect` job passed. The expressions hold
+  // field names, strings, `!`, `==`, `!=`, `&&`, `||` and two status functions,
+  // which read the same here. An output the job does not declare is empty.
+  const resolve = (condition, counted) => {
+    const context = { github: { event_name: "push" }, needs: { detect: { result: "success", outputs: detectOutputs(counted) } } };
+    const code = condition
+      .replace(/^\$\{\{|\}\}$/g, "")
+      .replace(/\b(?:github|needs)(?:\.[\w-]+)+/g, (name) => JSON.stringify(name.split(".").reduce((at, key) => at?.[key], context) ?? ""))
+      .replace(/\balways\(\)/g, "true")
+      .replace(/\bcancelled\(\)/g, "false");
+    return Boolean(new Function(`return (${code});`)());
+  };
+
+  for (const [id, job] of Object.entries(jobs).filter(([name]) => !OWN_CONDITION.includes(name))) {
+    it(`${id} is skipped when the group's tests count, and runs when they do not`, () => {
+      expect(typeof job.if, "a job without a condition of its own carries one that follows a skip output").toBe("string");
+      expect(resolve(job.if, true)).toBe(false);
+      expect(resolve(job.if, false)).toBe(true);
+    });
+  }
+
+  it("builds the image when the group's tests count", () => {
+    expect(resolve(jobs.image.if, true)).toBe(true);
   });
+
+  for (const id of ["rbac-authz-unit", "e2e-rbac", "chat-hitl-held-turn-e2e"]) {
+    it(`${id} concludes with its stub when the group's tests count`, () => {
+      const stub = jobs[id].steps.find((step) => step.name === "Docs-only stub");
+      expect(resolve(stub.if, true)).toBe(true);
+      expect(resolve(stub.if, false)).toBe(false);
+    });
+  }
 
   it("keeps the recorded conditions and environment of what this change touches", () => {
     for (const [place, recorded] of Object.entries(RECORDED)) {
@@ -271,21 +287,34 @@ describe("queue reuse in the main build", () => {
     expect(jobs["publish-nonrelease-image"].needs).toBe("build");
   });
 
-  it("the build job accepts the reused skips and no other failure", () => {
-    const needs = Object.fromEntries(jobs.build.needs.map((id) => [id, { result: "skipped" }]));
-    needs.detect = { result: "success", outputs: detectOutputs(true) };
-    needs.image.result = "success";
-    needs["chat-hitl-held-turn-e2e"].result = "success";
-    expect(prerequisiteFailures(needs)).toEqual([]);
-    for (const [id, result] of [["test", "failure"], ["chat-hitl-held-turn-e2e", "cancelled"], ["image", "skipped"], ["image", "failure"]]) {
-      expect(prerequisiteFailures({ ...needs, [id]: { result } }), `${id} ${result}`).not.toEqual([]);
-    }
-    expect(prerequisiteFailures({ ...needs, detect: { result: "success", outputs: detectOutputs(false) } })).not.toEqual([]);
-  });
+  // The `build` job judges its prerequisites. Each one is skipped or failed on its
+  // own, with every other prerequisite successful.
+  for (const id of jobs.build.needs.filter((name) => name !== "detect")) {
+    it(`the build job judges a skipped or failed ${id}`, () => {
+      const failures = (counted, result) => {
+        const needs = Object.fromEntries(jobs.build.needs.map((name) => [name, { result: "success" }]));
+        needs.detect = { result: "success", outputs: detectOutputs(counted) };
+        needs[id] = { result };
+        return prerequisiteFailures(needs);
+      };
+      const refused = [expect.stringContaining(`${id}: `)];
+      for (const counted of [true, false]) {
+        expect(failures(counted, "success")).toEqual([]);
+        expect(failures(counted, "failure")).toEqual(refused);
+        expect(failures(counted, "cancelled")).toEqual(refused);
+      }
+      expect(failures(false, "skipped")).toEqual(refused);
+      // The image is built on a push whether the group's tests count or not.
+      expect(failures(true, "skipped")).toEqual(id === "image" ? refused : []);
+    });
+  }
 
   it("a merge group run compares with its base or is red", () => {
-    const scripts = Object.values(jobs).flatMap((job) => (job.steps ?? []).filter((step) => step.id === "base").map((step) => step.run));
-    expect(scripts).toHaveLength(2);
+    const scripts = ["schema-migration-gate", "perpetual-core-gates"].map((id) => {
+      const found = jobs[id].steps.filter((step) => step.id === "base");
+      expect(found, id).toHaveLength(1);
+      return found[0].run;
+    });
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "ci-base-"));
     try {
       const git = (...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid",
