@@ -1838,6 +1838,7 @@ describe("/api/llm-bridge media-input branch: the skills a person set", () => {
   /** The run chose rev-3 of the own skill; the store keeps these files for it. */
   function chooseOwn(files: Array<{ path: string; bytes: Buffer }> | null) {
     skillReads.catalog.mockResolvedValue({ skills: [{ id: CHOSEN_OWN, sourcePath: LATER_SKILL_PATH }] });
+    skillReads.assigned.mockResolvedValue([CHOSEN_OWN]);
     skillReads.chosen.mockReturnValue([{ skillId: CHOSEN_OWN, skillRevisionId: "rev-3" }]);
     skillReads.revision.mockReturnValueOnce({ content: `CHOSEN-ROUTER, read \`${GUIDE}\`` });
     skillReads.files.mockReturnValueOnce(files && { files });
@@ -1864,6 +1865,7 @@ describe("/api/llm-bridge media-input branch: the skills a person set", () => {
   });
 
   it.each(ROADS)("$road: an injected chosen skill's reference file is the chosen revision's", async ({ url, call }) => {
+    skillReads.assigned.mockResolvedValue([CHOSEN]);
     skillReads.chosen.mockReturnValue([{ skillId: CHOSEN, skillRevisionId: "rev-7" }]);
     skillReads.revision.mockReturnValueOnce({ content: `CHOSEN-ROUTER, read \`${GUIDE}\`` });
     skillReads.files.mockReturnValueOnce({ files: chosenGuide() });
@@ -1880,6 +1882,7 @@ describe("/api/llm-bridge media-input branch: the skills a person set", () => {
   });
 
   it("text road: the own skill is mounted with the chosen revision's files, and the model call gets the same read", async () => {
+    skillReads.assigned.mockResolvedValue([OWN]);
     skillReads.chosen.mockReturnValue([{ skillId: OWN, skillRevisionId: "rev-3" }]);
     skillReads.files.mockReturnValueOnce({ files: chosenGuide() });
     const { mounted } = await textStep();
@@ -1890,6 +1893,7 @@ describe("/api/llm-bridge media-input branch: the skills a person set", () => {
   });
 
   it("text road: a chosen own skill whose stored files are missing stops the step and says so", async () => {
+    skillReads.assigned.mockResolvedValue([OWN]);
     skillReads.chosen.mockReturnValue([{ skillId: OWN, skillRevisionId: "rev-3" }]);
     skillReads.files.mockReturnValueOnce(null);
     const req = makeReq({ user: "write", agent_id: AGENT, skill_source_path: SKILL_FIXTURE_PATH });
