@@ -70,18 +70,44 @@ describe("core/extension border — a table that gives an extension a picture", 
     ]);
   });
 
-  it("refuses each form of a picture", () => {
-    for (const [before, value] of [
-      ["", "() => <svg />"],
-      ["", "{ label: 'Site', logo: 'data:image/svg+xml;base64,AA==' }"],
-      ["", "dark ? <svg /> : null"],
-      ['import { QuillMark } from "./marks";', "QuillMark"],
-      ['import mark from "./quill.svg";', "mark"],
-      ["function QuillMark() { return <svg />; }", "QuillMark"],
-      ["const mark = <svg />;", "mark"],
-    ]) {
-      expect(scan(`${before}\nconst T = { quillpress: ${value} };`), value).toEqual(["2 quillpress (object key)"]);
-    }
+  // One row per form: what the file holds before the table, the value beside the name, and whether it is a picture.
+  const FORMS: [string, string, string, boolean][] = [
+    ["JSX", "", "<svg />", true],
+    ["a function that returns JSX", "", "() => <svg />", true],
+    ["a method that returns JSX", "", "{ icon() { return <svg />; } }", true],
+    ["a getter that returns JSX", "", "{ get icon() { return <svg />; } }", true],
+    ["an image address in a nested object", "", "{ label: 'Site', logo: 'data:image/svg+xml;base64,AA==' }", true],
+    ["a condition", "", "dark ? <svg /> : null", true],
+    ["a picture after &&", "", "enabled && <svg />", true],
+    ["a picture after ||", "", "custom || <svg />", true],
+    ["a picture after ??", "", "custom ?? <svg />", true],
+    ["an imported image file", 'import mark from "./quill.svg";', "mark", true],
+    ["an imported component this file draws", 'import { QuillMark } from "./marks";\nconst top = <QuillMark />;', "QuillMark", true],
+    ["an imported value with a capital that is not drawn here", 'import { QuillPolicySchema } from "./policy";', "QuillPolicySchema", false],
+    ["a component of the file", "function QuillMark() { return <svg />; }", "QuillMark", true],
+    ["a function of the file that returns text", 'function QuillLabel() { return "Quill"; }', "QuillLabel", false],
+    ["a constant of the file", "const mark = <svg />;", "mark", true],
+    ["a constant that holds text", 'const mark = "Quill";', "mark", false],
+  ];
+  it.each(FORMS)("reads %s", (_form, before, value, picture) => {
+    const at = before.split("\n").length + 1;
+    expect(scan(`${before}\nconst T = { quillpress: ${value} };`)).toEqual(picture ? [`${at} quillpress (object key)`] : []);
+    expect(scan(`${before}\nconst T = [{ name: "quillpress", value: ${value} }];`)).toEqual(picture ? [`${at} quillpress (record)`] : []);
+    expect(scan(`${before}\nconst T = [["quillpress", ${value}]];`)).toEqual(picture ? [`${at} quillpress (pair)`] : []);
+  });
+
+  // The same name can stand for different things in one file: the one that is known where the row stands counts.
+  const SCOPES: [string, string, boolean][] = [
+    ["a constant inside a component", 'function List() { const mark = <svg />; const rows = [["quillpress", mark]]; return rows; }', true],
+    ["a constant of an outer function", 'function List() { const mark = <svg />; return () => [["quillpress", mark]]; }', true],
+    ["a parameter named like a constant of the file", 'const mark = <svg />; const row = (mark: string) => ["quillpress", mark];', false],
+    ["a destructured name like a constant of the file", 'const mark = <svg />; function List(p: P) { const { mark } = p; return ["quillpress", mark]; }', false],
+    ["a constant of another function", 'function A() { const mark = <svg />; return mark; } function B() { const mark = "Quill"; return ["quillpress", mark]; }', false],
+    ["a constant of another block", 'function A() { const mark = "Quill"; if (x) { const mark = <svg />; } return ["quillpress", mark]; }', false],
+    ["a var of an inner block", 'function A() { if (x) { var mark = <svg />; } return ["quillpress", mark]; }', true],
+  ];
+  it.each(SCOPES)("resolves %s", (_name, text, picture) => {
+    expect(scan(text)).toEqual(picture ? ["1 quillpress (pair)"] : []);
   });
 
   it("passes a table that holds no picture, and a picture that no extension's name stands beside", () => {

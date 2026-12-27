@@ -1785,9 +1785,16 @@ extension that is its package name, with and without the scope. For a connector 
 name, the names the manifest declares (`MANIFEST_NAME_FIELDS`), the display name and the paired brand
 (`cinatra.pairedBrand`, as written and in lower case).
 
-A picture is JSX, an image address (`data:image/…`, or a text that ends in an image file extension), an
-imported component or image file, and a component or constant of the same file that holds one of these;
-also inside a nested object, an array, a condition or a function that returns it.
+A picture is one of these:
+
+- JSX, or an image address (`data:image/…`, or a text that ends in an image file extension)
+- an imported image file, or an imported component that this file draws as JSX itself
+- a component or a constant of the same file that holds a picture, at the top or inside a function
+
+It is also read inside a nested object, an array, a function or method that returns it, and a condition
+(`a ? b : c`, `a && b`, `a || b`, `a ?? b`). A name is read as what it stands for at the place where it
+is used, so a parameter named like a constant of the file is not that constant. An imported name is
+never judged by its spelling: `{ name: "linkedin", schema: SomePolicySchema }` passes.
 
 What passes on purpose:
 
@@ -1809,6 +1816,8 @@ Next stage:
 
 - A display name compared in a condition or a `switch` that returns a picture (the short names there are
   read by the vendor short-name rules).
+- An imported component beside a name in a file that does not draw it (`{ linkedin: LinkedInMark }` in a
+  file of data only). Nothing in that file tells it from another imported value.
 - A picture made without JSX (`createElement`) or reached through a property (`marks.linkedin`).
 - An image file or a hand-drawn mark in core with no extension's name beside it.
 

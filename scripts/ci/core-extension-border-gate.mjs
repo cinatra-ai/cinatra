@@ -4322,45 +4322,80 @@ export function extensionPictureNames(packs, manifests) {
 
 const IMAGE_ADDRESS_RE = /^data:image\/|\.(?:svg|png|jpe?g|webp|gif|avif|ico)(?:[?#].*)?$/i;
 
-/** The names of one file that hold a picture: an imported component (a value import whose local name is
- *  written like a component, `LinkedInMark`), an imported image file, and a top-level `const` or
- *  function of the file itself, which `isPicture` then reads. */
-function pictureBindings(sf) {
-  const imported = new Set();
-  const local = new Map();
-  for (const s of sf.statements) {
-    if (ts.isImportDeclaration(s) && s.importClause && !s.importClause.isTypeOnly && ts.isStringLiteral(s.moduleSpecifier)) {
-      const image = IMAGE_ADDRESS_RE.test(s.moduleSpecifier.text);
-      const { name, namedBindings } = s.importClause;
-      const named = namedBindings && ts.isNamedImports(namedBindings) ? namedBindings.elements.filter((e) => !e.isTypeOnly) : [];
-      for (const { text } of [...(name ? [name] : []), ...named.map((e) => e.name)]) {
-        if (image || /^[A-Z][A-Za-z0-9]*[a-z]/.test(text)) imported.add(text);
-      }
-    } else if (ts.isFunctionDeclaration(s) && s.name) {
-      local.set(s.name.text, s);
-    } else if (ts.isVariableStatement(s)) {
-      for (const d of s.declarationList.declarations) if (ts.isIdentifier(d.name) && d.initializer) local.set(d.name.text, d.initializer);
-    }
+/** The node whose text a declared name is known in: for a `var` and a parameter the function, for any
+ *  other name the nearest block, loop, `catch`, function or file. */
+function scopeOf(node, functionScoped) {
+  let n = node.parent;
+  while (n.parent) {
+    if (ts.isFunctionLike(n)) return n;
+    if (!functionScoped && (ts.isBlock(n) || ts.isCaseBlock(n) || ts.isModuleBlock(n) || ts.isCatchClause(n) || ts.isIterationStatement(n, false))) return n;
+    n = n.parent;
   }
-  return { imported, local };
+  return n;
 }
 
-/** Whether a value holds a picture: JSX, an image address, a name of pictureBindings, a function that
- *  returns one, or an object, array or condition with one in it. */
-function isPicture(node, bindings, seen = new Set()) {
+/** Reads what a name of the file stands for where it is used, as `{ value, image }`, or null for a name
+ *  the file does not declare. `value` is the initializer of a variable or the function itself, and null
+ *  for a parameter, a destructured name, a class and an import; `image` is true for an import that is a
+ *  picture: a value import of an image file, or one this file draws as JSX (`<Mark />`). The spelling of
+ *  an imported name says nothing: a schema and a component are both written with a capital. */
+function nameReader(sf) {
+  const scopes = new Map();
+  const declare = (scope, name, entry) => {
+    if (!scopes.has(scope)) scopes.set(scope, new Map());
+    scopes.get(scope).set(name, entry);
+  };
+  const imports = [];
+  const drawn = [];
+  walk(sf, (n) => {
+    if (ts.isVariableDeclaration(n) || ts.isParameter(n) || ts.isBindingElement(n)) {
+      if (!ts.isIdentifier(n.name)) return;
+      const root = ts.isBindingElement(n) ? ts.walkUpBindingElementsAndPatterns(n) : n;
+      const scope = scopeOf(root, ts.isParameter(root) || (ts.getCombinedNodeFlags(root) & ts.NodeFlags.BlockScoped) === 0);
+      declare(scope, n.name.text, { value: ts.isVariableDeclaration(n) ? (n.initializer ?? null) : null, image: false });
+    } else if ((ts.isFunctionDeclaration(n) || ts.isClassDeclaration(n)) && n.name) {
+      declare(scopeOf(n, false), n.name.text, { value: ts.isFunctionDeclaration(n) ? n : null, image: false });
+    } else if (ts.isImportDeclaration(n) && n.importClause && !n.importClause.isTypeOnly && ts.isStringLiteral(n.moduleSpecifier)) {
+      const image = IMAGE_ADDRESS_RE.test(n.moduleSpecifier.text);
+      const { name, namedBindings } = n.importClause;
+      const named = namedBindings && ts.isNamedImports(namedBindings) ? namedBindings.elements.filter((e) => !e.isTypeOnly) : [];
+      for (const { text } of [...(name ? [name] : []), ...named.map((e) => e.name)]) {
+        const entry = { value: null, image };
+        declare(sf, text, entry);
+        imports.push(entry);
+      }
+    } else if ((ts.isJsxOpeningElement(n) || ts.isJsxSelfClosingElement(n)) && ts.isIdentifier(n.tagName)) {
+      drawn.push(n.tagName);
+    }
+  });
+  const read = (id) => {
+    for (let n = id.parent; n; n = n.parent) {
+      const entry = scopes.get(n)?.get(id.text);
+      if (entry) return entry;
+    }
+    return null;
+  };
+  for (const entry of drawn.map(read)) if (entry && imports.includes(entry)) entry.image = true;
+  return read;
+}
+
+/** Whether a value holds a picture: JSX, an image address, a name that stands for one (nameReader), a
+ *  function that returns one, or an object, array or condition (`a ? b : c`, `a && b`, `a || b`,
+ *  `a ?? b`) with one in it. */
+function isPicture(node, readName, seen = new Set()) {
   const n = node && unwrap(node);
   if (!n) return false;
-  const holds = (x) => isPicture(x, bindings, seen);
+  const holds = (x) => isPicture(x, readName, seen);
   if (ts.isJsxElement(n) || ts.isJsxSelfClosingElement(n) || ts.isJsxFragment(n)) return true;
   const text = stringValue(n);
   if (text !== null) return IMAGE_ADDRESS_RE.test(text);
   if (ts.isIdentifier(n)) {
-    if (bindings.imported.has(n.text)) return true;
-    if (seen.has(n.text) || !bindings.local.has(n.text)) return false;
-    seen.add(n.text);
-    return holds(bindings.local.get(n.text));
+    const entry = readName(n);
+    if (!entry || seen.has(entry)) return false;
+    seen.add(entry);
+    return entry.image || holds(entry.value);
   }
-  if (ts.isArrowFunction(n) || ts.isFunctionExpression(n) || ts.isFunctionDeclaration(n)) {
+  if (ts.isArrowFunction(n) || ts.isFunctionExpression(n) || ts.isFunctionDeclaration(n) || ts.isMethodDeclaration(n) || ts.isGetAccessorDeclaration(n)) {
     if (!n.body) return false;
     if (!ts.isBlock(n.body)) return holds(n.body);
     let found = false;
@@ -4373,16 +4408,18 @@ function isPicture(node, bindings, seen = new Set()) {
     return found;
   }
   if (ts.isConditionalExpression(n)) return holds(n.whenTrue) || holds(n.whenFalse);
+  if (ts.isBinaryExpression(n) && (isLogical(n) || n.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken)) return holds(n.left) || holds(n.right);
   if (ts.isArrayLiteralExpression(n)) return n.elements.some(holds);
   if (ts.isObjectLiteralExpression(n)) return n.properties.some((m) => holds(memberValue(m)));
   return false;
 }
 
-/** The value of one object literal member: of a property, a shorthand property or a method. */
+/** The value of one object literal member: of a property or a shorthand
+ *  property; a method or a getter stands for itself. */
 function memberValue(m) {
   if (ts.isPropertyAssignment(m)) return m.initializer;
   if (ts.isShorthandPropertyAssignment(m)) return m.name;
-  return null;
+  return ts.isMethodDeclaration(m) || ts.isGetAccessorDeclaration(m) ? m : null;
 }
 
 /** The rows of core's tables that give an extension a picture (isPicture), in the files the leaf rule
@@ -4392,7 +4429,7 @@ function memberValue(m) {
 export function scanExtensionPictureTables({ file, text, names }) {
   const sf = parseLiteralRuleFile(file, text);
   if (!sf) return [];
-  const bindings = pictureBindings(sf);
+  const readName = nameReader(sf);
   const out = [];
   const counts = new Map();
   const report = (node, name, position) =>
@@ -4408,14 +4445,14 @@ export function scanExtensionPictureTables({ file, text, names }) {
   walk(sf, (n) => {
     if (ts.isArrayLiteralExpression(n) && n.elements.length > 1) {
       const name = stringValue(n.elements[0]);
-      if (name !== null && names.has(name) && n.elements.slice(1).some((e) => isPicture(e, bindings))) report(n, name, "pair");
+      if (name !== null && names.has(name) && n.elements.slice(1).some((e) => isPicture(e, readName))) report(n, name, "pair");
     }
     if (!ts.isObjectLiteralExpression(n)) return;
     for (const m of n.properties) {
       const key = memberKey(m);
-      if (key !== null && names.has(key) && isPicture(memberValue(m), bindings)) report(m, key, "object key");
+      if (key !== null && names.has(key) && isPicture(memberValue(m), readName)) report(m, key, "object key");
       const value = ts.isPropertyAssignment(m) ? stringValue(m.initializer) : null;
-      if (value !== null && names.has(value) && n.properties.some((o) => o !== m && isPicture(memberValue(o), bindings))) report(m, value, "record");
+      if (value !== null && names.has(value) && n.properties.some((o) => o !== m && isPicture(memberValue(o), readName))) report(m, value, "record");
     }
   });
   return out;
