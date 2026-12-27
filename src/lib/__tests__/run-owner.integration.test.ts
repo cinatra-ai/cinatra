@@ -152,10 +152,12 @@ async function setup() {
 }
 
 async function start(level: Level, launchScopeAnchor: unknown, pending = false) {
-  const input = { orgId: org, runBy: starter, templateId: templates.get(level)!, inputParams: {} };
+  // An agent for "Workspace: Admins only" is started by an administrator of the workspace.
+  const person = level === "admin" ? admin : starter;
+  const input = { orgId: org, runBy: person, templateId: templates.get(level)!, inputParams: {} };
   const { carrier } = await launchAgentRun({
     producer: pending ? "run_page_pending" : "run_page_create_and_trigger",
-    frame: { actorType: "human", source: "ui", userId: starter, orgId: org },
+    frame: { actorType: "human", source: "ui", userId: person, orgId: org },
     launchScopeAnchor,
     create: pending
       ? { kind: "pre_dispatch", input }
