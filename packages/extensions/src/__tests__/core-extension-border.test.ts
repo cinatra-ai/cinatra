@@ -6630,6 +6630,33 @@ describe("core/extension border — vendor-short-name-key-in-core", () => {
     }
   });
 
+  it("names the full property path of a computed lookup and exempts port keys", () => {
+    expect(read([
+      'const registry = { senders: { "quill": 1, relay: 2 }, icons: { quill: 3 }, ui: { labels: { quill: 4 } } };',
+      "registry.senders[id]; registry.icons?.[id]; registry.ui.labels[id];",
+    ].join("\n"))).toEqual([
+      `${RULE} 1 quill vs registry.senders (object key)`,
+      `${RULE} 1 quill vs registry.icons (object key)`,
+      `${RULE} 1 quill vs registry.ui.labels (object key)`,
+    ]);
+  });
+
+  it("skips unread properties, string lookups and tag operands beside a computed lookup", () => {
+    expect(read([
+      "const registry = { unused: { quill: 1 }, labels: { quill: 2 }, tags: { quill: 3 }, icons: { quill: 4 } };",
+      'registry.labels["local"]; registry.tags[source.type]; registry.icons[id];',
+    ].join("\n"))).toEqual([`${RULE} 1 quill vs registry.icons (object key)`]);
+  });
+
+  it("resolves a property on its own object across parameter and local shadows", () => {
+    expect(read([
+      "const other = { inner: { quill: 1 } }; type Outer = typeof other;",
+      "function f(other: Outer) { return other.inner[id]; }",
+      "function g() { const other = load(); return other.inner[id]; }",
+      "const registry = { inner: { quill: 2 } }; registry.inner[id];",
+    ].join("\n"))).toEqual([`${RULE} 4 quill vs registry.inner (object key)`]);
+  });
+
   it("passes the neighbours: core's own key types, values in place, objects not looked up, literal and tag lookups, port tables, closed sets", () => {
     const text = [
       'type ShareNetwork = "quill" | "mail";',
@@ -8816,6 +8843,12 @@ describe("core/extension border — vendor-connection-key-name-in-core", () => {
     expect(hits).toHaveLength(1);
     expect(hits[0].detail).toContain("quill");
     expect(scan(files("local"))).toEqual([]);
+  });
+
+  it("reports a connection key in a property read by computed key", () => {
+    expect(scan(code('const registry = { senders: { "quill": 1 } }; registry.senders[id];'))).toMatchObject([
+      { rule: RULE, detail: "quill vs registry.senders (object key) [vendor-short-name-key-in-core]" },
+    ]);
   });
 
   it("reports only the key in a mixed identity union and ignores an open vocabulary", () => {

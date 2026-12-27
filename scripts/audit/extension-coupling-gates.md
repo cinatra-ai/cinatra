@@ -111,7 +111,23 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      strings); any other form is not judged; it is a rule of its own because a later stage of a rule on main
      is seeded once. `core-app-file-imports-vendor-named-module` reads, the
      same way, the product code files under `src/app` that are no route entry
-     file. Its tests run in the job "Canonical
+     file.
+
+     `vendor-short-name-key-in-core` reads vendor keys in declared identity
+     tables. Without a declared table type, it looks for a computed read in
+     the same file, such as `NAME[id]`, `this.table[id]`, `NAME.inner[id]`
+     or `NAME.a.b?.[id]`. For `const registry = { senders: { quill: a } }`,
+     `registry.senders[id]` names the table `registry.senders`. The TypeScript
+     checker resolves each property to its declaration in the enclosing
+     literal, so a shadowing name does not count. String literal indices and
+     tag operands do not establish a vendor lookup. Host port names stay
+     exempt on this path. `vendor-connection-key-name-in-core` reuses this
+     reading for connection keys with its own tag handling.
+     The property lookup does not follow spreads, imported objects, aliases,
+     `.get()` or `.find()`. Literal keys in type arguments are outside this
+     reading (cinatra#7325).
+
+     Its tests run in the job "Canonical
      extension invariants".
      List: `scripts/ci/core-extension-border-baseline.json`. Against the base, a
      new entry, a new recorded file or a raised count fails (a new rule is

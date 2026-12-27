@@ -3010,7 +3010,9 @@ function heldObjectLiteral(expr, types) {
  *  `NAME = ...` or `#NAME = ...`), else null, and that declaration node, else null. A literal under
  *  `as`, `satisfies` or `<T>` that initializes no declaration gets those types and no name. A literal
  *  held by anything else (an argument, a return value, a member of another object) is not in the map,
- *  with one exception (stage 7): the value of a member of a placed object whose declared table type
+ *  with two exceptions. A direct property assignment can hold a lookup table (#7325), with the
+ *  assignment as decl and its dotted path as name. The other (stage 7) is the
+ *  value of a member of a placed object whose declared table type
  *  gives that member a value type (tableTypeOf, memberValueType: the index signature that matches the
  *  member's key kind) is placed with that value type and the outer object's name, so the inner table of
  *  `Record<string, Record<string, V>>` is read as a table too. */
@@ -3018,11 +3020,16 @@ function objectLiteralPlaces(sf, resolve = null) {
   const places = new Map();
   walk(sf, (n) => {
     if (ts.isObjectLiteralExpression(n) && places.has(n)) {
-      const { types, name } = places.get(n);
+      const { types, name, decl } = places.get(n);
       const table = types.map((t) => tableTypeOf(t, resolve)).find((x) => x !== null);
-      if (!table) return;
       for (const m of n.properties) {
         if (!ts.isPropertyAssignment(m)) continue;
+        if (!table) {
+          if (!decl || !ts.isObjectLiteralExpression(m.initializer)) continue;
+          const key = memberKey(m);
+          if (key !== null) places.set(m.initializer, { types: [], name: `${name}.${key}`, decl: m });
+          continue;
+        }
         const value = memberValueType(table, m);
         if (!value) continue;
         const held = heldObjectLiteral(m.initializer, [value]);
@@ -3040,9 +3047,21 @@ function objectLiteralPlaces(sf, resolve = null) {
   return places;
 }
 
+/** Each dot must resolve to a property written directly in the preceding literal. Checking the
+ *  owner at every step excludes aliases and spreads even when the final symbol is shared. */
+function literalPathDeclaration(node, checker) {
+  const at = ts.isPropertyAccessExpression(node) ? node.name : node;
+  const decl = checker.getSymbolAtLocation(at)?.valueDeclaration;
+  if (!decl) return null;
+  if (ts.isIdentifier(node)) return ts.isVariableDeclaration(decl) ? decl : null;
+  if (!ts.isPropertyAccessExpression(node) || !ts.isPropertyAssignment(decl)) return null;
+  const owner = literalPathDeclaration(unwrap(node.expression), checker);
+  return owner && unwrap(owner.initializer) === decl.parent ? decl : null;
+}
+
 /** The declarations a file reads by a computed key that is no string and no tag operand
  *  (cinatra#5481, stage 6), as a Set of `<start>:<end>` of each declaration node. The receiver is a
- *  name (`NAME[id]`, also `?.[`) or a property of `this` (`this.table[id]`, `this.#table[id]`), and it
+ *  name (`NAME[id]`, also `?.[`), a literal path (`NAME.inner[id]`) or a property of `this` (`this.table[id]`, `this.#table[id]`), and it
  *  is resolved to its declaration by the TypeScript checker over this file alone, so a parameter or
  *  local that shadows a table's name reads that parameter or local, and `this.table` reads the property
  *  of the class `this` stands for (not inside a nested `function`). */
@@ -3056,9 +3075,17 @@ function lookedUpDeclarations(file, text, isTag) {
     let at = null;
     if (ts.isIdentifier(receiver)) at = receiver;
     else if (ts.isPropertyAccessExpression(receiver) && unwrap(receiver.expression).kind === ts.SyntaxKind.ThisKeyword) at = receiver.name;
+    else if (ts.isPropertyAccessExpression(receiver)) {
+      const decl = literalPathDeclaration(receiver, checker);
+      if (decl) out.add(`${decl.getStart(sf)}:${decl.end}`);
+      return;
+    }
     if (!at) return;
     const symbol = checker.getSymbolAtLocation(at);
-    for (const d of symbol?.declarations ?? []) out.add(`${d.getStart(sf)}:${d.end}`);
+    for (const d of symbol?.declarations ?? []) {
+      // Only a checked literal path above can select an object member (not `this` in a method).
+      if (!ts.isPropertyAssignment(d)) out.add(`${d.getStart(sf)}:${d.end}`);
+    }
   });
   return out;
 }
@@ -3080,7 +3107,8 @@ function lookedUpDeclarations(file, text, isTag) {
  *    `Record<string, Record<string, V>>`), named by the outer table.
  *  - LOOKED UP: no table type is declared on the object, it initializes a `const` or class property
  *    NAME, and the same file reads that declaration by a computed key that is no string and no tag
- *    operand (isTagOperand), as `NAME[<key>]` or, for a class property, `this.NAME[<key>]` (also `?.[`;
+ *    operand (isTagOperand), as `NAME[<key>]`, `NAME.inner[<key>]` (also deeper literal paths)
+ *    or, for a class property, `this.NAME[<key>]` (also `?.[`;
  *    lookedUpDeclarations resolves the receiver to its declaration, so a shadowing name reads its own). `<name> vs <NAME> (object key)`. A key that is one of the host port names
  *    the SDK declares (`portNames`, loadHostPortNames) is not read here: an object of port builders is
  *    looked up by port name.
@@ -3091,8 +3119,8 @@ function lookedUpDeclarations(file, text, isTag) {
  *  computed key in its file (a value with named fields, such as the host context's ports).
  *
  *  Stated limits: an object returned or passed in place under a function's declared return or
- *  parameter type, a table looked up in another file or through another name (an alias, another
- *  object's property), a key built at run time (`[QUILL]`, a template with a substitution) and names outside the
+ *  parameter type, a table looked up in another file or through an alias or spread,
+ *  a key built at run time (`[QUILL]`, a template with a substitution) and names outside the
  *  derived vendor set are not read. A table whose key type is named against its meaning takes a
  *  disguise. A table type name imported from another file, or with type parameters, is not read through.
  *  The type position is read by scanVendorTypePositions (stage 7). Next stage: the declared identity
