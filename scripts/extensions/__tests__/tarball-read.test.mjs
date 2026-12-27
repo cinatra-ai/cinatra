@@ -112,6 +112,10 @@ describe("reading a package tarball", () => {
     await expect(readPackageTarball(input)).rejects.toThrow("name in ASCII and pack again");
   });
 
+  it("refuses a type the library does not know", async () => {
+    await refuses(archive(good, renamed("package/a", 156, "Z".charCodeAt(0))), "entry-type", "package/a");
+  });
+
   it("requires the package prefix", async () => {
     await refuses(archive(header("elsewhere/a")), "outside-package", "elsewhere/a");
   });
@@ -148,6 +152,7 @@ describe("reading a package tarball", () => {
     ["a long name block of the old kind", [header("././@LongLink", "OldGnuLongPath", long.length), longName(), short]],
     ["a long link block", [header("././@LongLink", "NextFileHasLongLinkpath", long.length), longName(), short]],
     ["an extended header without its entry", [extended({ path: long })]],
+    ["an extended header larger than the parser reads", [header("package/x", "ExtendedHeader", 2 * 1024 * 1024)]],
   ])("refuses %s", async (_, entries) => {
     await refuses(archive(good, ...entries), "extended-header");
   });
@@ -155,24 +160,15 @@ describe("reading a package tarball", () => {
   const empty = (type) => header("PaxHeader/made-up", type, 0);
   it.each(["ExtendedHeader", "OldExtendedHeader", "GlobalExtendedHeader", "NextFileHasLongPath", "OldGnuLongPath", "NextFileHasLongLinkpath"])(
     "refuses an empty %s, before an entry and alone", async (type) => {
-      await refuses(archive(good, empty(type), short), "extended-header", "package/short");
+      await refuses(archive(good, empty(type), short), "extended-header");
       await refuses(archive(good, empty(type)), "extended-header");
     },
   );
 
-  // The block after the two is damaged: the second is refused before it is read.
-  it.each([
-    ["two extended headers", () => extended({ path: long })],
-    ["two empty extended headers", () => empty("ExtendedHeader")],
-  ])("refuses the second of %s at once", async (_, one) => {
-    const damaged = header("package/bad");
-    damaged[100] ^= 1;
-    await refuses(archive(good, one(), one(), damaged), "extended-header");
-  });
-
-  it("counts a metadata header toward the header limit as it arrives", async () => {
+  it("counts a metadata header toward the header limit before judging it", async () => {
     const folders = Array.from({ length: limits.entries }, (_, i) => folder(`package/d${i}/`));
     await refuses(archive(...folders, extended({ path: long }), good), "too-many-entries");
+    await refuses(archive(...folders.slice(1), empty("ExtendedHeader"), good), "extended-header");
   });
 
   // The content of a file is never read as a header, whatever it looks like.
@@ -182,8 +178,10 @@ describe("reading a package tarball", () => {
     expect(Buffer.from(data.bytes).equals(inner)).toBe(true);
   });
 
-  it("names the file the extended header belongs to, not the one before it", async () => {
-    await refuses(archive(good, extended({ path: long }), short), "extended-header", long);
+  it("reads nothing of an extended header: its name for the file is not used", async () => {
+    const result = readPackageTarball(archive(good, metadata("path=package/from-the-record\n"), short));
+    await expect(result).rejects.toMatchObject({ code: "extended-header" });
+    await expect(result).rejects.not.toThrow("from-the-record");
   });
 
   const nested = (parts) => `package/${"a/".repeat(parts - 1)}b`;
@@ -197,9 +195,33 @@ describe("reading a package tarball", () => {
     await refuses(archive(header(nested(PATH_PARTS_LIMIT + 1))), "path-too-deep");
   });
 
-  it("refuses an extended header larger than the parser reads", async () => {
-    await refuses(archive(good, header("package/x", "ExtendedHeader", 2 * 1024 * 1024)), "entry-type", "package/x");
+  // The size field written anew, with the checksum of the block.
+  const sized = (field, path = "package/a", type = "File") => {
+    const bytes = Buffer.from(header(path, type));
+    bytes.write(field, 124, 12, "latin1");
+    bytes.fill(" ", 148, 156);
+    bytes.write(`${bytes.reduce((sum, value) => sum + value, 0).toString(8).padStart(6, "0")}\0 `, 148);
+    return bytes;
+  };
+
+  it.each([
+    ["a digit that is not octal", "00000000008\0"],
+    ["a letter after the digits", "0000000000x\0"],
+    ["no digits", "\0".repeat(12)],
+    ["spaces before the digits", "         0 \0"],
+    ["no end after the digits", "000000000000"],
+    ["a NUL between the digits", "00000\x000000 \0"],
+    ["the binary form", "\x80" + "\0".repeat(11)],
+  ])("refuses a size field with %s", async (_, field) => {
+    await refuses(archive(good, sized(field)), "invalid-archive", "package/a");
+    await refuses(archive(good, sized(field, "package/d/", "Directory")), "invalid-archive");
   });
+
+  it.each([["ten digits", "0000000000 \0"], ["eleven digits and NUL", "00000000000\0"], ["eleven digits and a space", "00000000000 "]])(
+    "accepts a size field of %s", async (_, field) => {
+      expect((await readPackageTarball(archive(sized(field)))).map((f) => f.path)).toEqual(["a"]);
+    },
+  );
 
   it.each([
     ["repeated file", good, good],
@@ -216,6 +238,7 @@ describe("reading a package tarball", () => {
     ["a file", [file("package/a", "x")], ["a"]],
     ["an empty file", [header("package/a")], ["a"]],
     ["a folder without a size beside a file", [folder("package/d/"), file("package/d/a", "x")], ["d/a"]],
+    ["a file of the old type, a NUL", [renamed("package/a", 156, 0)], ["a"]],
   ])("accepts %s", async (_, entries, paths) => {
     expect((await readPackageTarball(archive(...entries))).map((f) => f.path)).toEqual(paths);
   });
@@ -253,12 +276,13 @@ describe("reading a package tarball", () => {
     ["not in ASCII", "\u00e9"],
   ])("refuses what npm pack writes for a name %s, naming the file and what to do", async (_, name) => {
     const input = await packed([name, "package.json"]);
-    await refuses(input, "extended-header", `package/${name}`);
+    await refuses(input, "extended-header");
+    await expect(readPackageTarball(input)).rejects.toThrow(`("${name.slice(0, 80)}`);
     await expect(readPackageTarball(input)).rejects.toThrow("shorter name in ASCII");
   }, 60_000);
 
   it("refuses parser warnings", async () => {
-    await refuses(archive(good, header("package/link", "Link")), "invalid-archive", "package/link");
+    await refuses(archive(good, header("package/a", "File", 0, "package/ok")), "invalid-archive", "package/a");
   });
 
   it("refuses a broken checksum", async () => {

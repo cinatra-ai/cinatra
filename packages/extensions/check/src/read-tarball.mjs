@@ -1,21 +1,20 @@
 import { createGunzip } from "node:zlib";
-import { Header, Parser } from "tar";
+import { Parser } from "tar";
 import { FILE_LIST_LIMITS as limits, isPlainPath, PATH_PARTS_LIMIT } from "./list-limits.mjs";
 
 const BLOCK = 512;
 // Per entry one header and one block of padding; plus the two end blocks.
 const expandedLimit = limits.totalBytes + (2 * limits.entries + 2) * BLOCK;
 
-// An extended header or a long name block would replace what the next header
-// block says.
-const metadataTypes = new Set(["ExtendedHeader", "OldExtendedHeader", "GlobalExtendedHeader", "NextFileHasLongPath", "OldGnuLongPath", "NextFileHasLongLinkpath"]);
-
-// The library turns a file whose name ends in a slash into a folder, and reads
-// a folder as empty whatever its size field says. A folder therefore has to be
-// one in its header block too, with a size field of zero.
-function folderByItsHeader(block) {
-  return String.fromCharCode(block[156]) === "5" && block.subarray(124, 136).every((byte) => byte === 0 || byte === 0x20 || byte === 0x30);
-}
+// The header block is judged here, from its own bytes, before the library gets
+// it: the library only ever sees a file or a folder, so nothing outside a header
+// block can rename or resize an entry.
+const FILE_TYPES = ["\0", "0"];
+const FOLDER_TYPE = "5";
+// Extended headers and long name blocks of every kind.
+const METADATA_TYPES = ["x", "g", "X", "L", "N", "K"];
+// A size as packers write it: ten or eleven octal digits, then spaces or NUL.
+const SIZE_FIELD = /^([0-7]{10,11})[ \0]+$/;
 
 export class TarballError extends Error {
   constructor(code, message, path) {
@@ -77,44 +76,45 @@ async function scan(input, collect) {
   let closing = false;
   let eof = false;
   let current;
-  let pending = false;
   let block;
   // Blocks after the last header block that are its content, still to come.
   let body = 0;
 
-  // A metadata block over the parser's own limit comes as an ignored entry.
   const parser = new Parser({ strict: true, zstd: false, brotli: false });
   const invalid = (_error, data = _error) => { throw broken(data?.header?.path ?? data?.entry?.path ?? current); };
   parser.on("error", invalid);
   parser.on("warn", (_code, _message, data) => invalid(data ?? {}));
   parser.on("nullBlock", () => { closing = true; });
   parser.on("eof", () => { eof = true; });
-  // No metadata header is taken: the archive is refused, at the entry it belongs
-  // to so that the error can name that file. A second one in a row is refused at
-  // once. The type is read from each header block, as the parser gives no event
-  // for an empty one.
+  // Every header is counted first, then judged by its type and its size.
   function headerBlock() {
-    const header = new Header(block);
-    if (header.nullBlock) return;
-    body = Math.ceil((header.size || 0) / BLOCK);
-    if (!metadataTypes.has(header.type)) return;
-    if (pending) throw extendedHeader();
-    if (++count > limits.entries) throw new TarballError("too-many-entries", "Too many entries.");
-    pending = true;
+    if (block.every((byte) => byte === 0)) return;
+    const nul = block.subarray(0, 100).indexOf(0);
+    const name = block.toString("utf8", 0, nul === -1 ? 100 : nul);
+    if (++count > limits.entries) throw new TarballError("too-many-entries", "Too many entries.", name);
+    const type = String.fromCharCode(block[156]);
+    if (METADATA_TYPES.includes(type)) {
+      // A packer names such a header after the file it stands for.
+      throw extendedHeader(name.startsWith("PaxHeader/") ? name.slice("PaxHeader/".length) : undefined);
+    }
+    if (type !== FOLDER_TYPE && !FILE_TYPES.includes(type)) {
+      throw new TarballError("entry-type", "Only files and folders are allowed.", name);
+    }
+    const digits = SIZE_FIELD.exec(block.toString("latin1", 124, 136))?.[1];
+    if (digits === undefined) throw broken(name);
+    const size = parseInt(digits, 8);
+    if (type === FOLDER_TYPE && size !== 0) throw broken(name);
+    body = Math.ceil(size / BLOCK);
   }
 
   function accept(entry) {
     const { path: name, size, type } = entry;
     current = name;
-    if (pending) throw extendedHeader(name);
     if (closing) throw broken(name);
-    if (++count > limits.entries) throw new TarballError("too-many-entries", "Too many entries.", name);
     const directory = type === "Directory";
-    if (entry.ignore || (!directory && type !== "File")) {
-      throw new TarballError("entry-type", "Only files and folders are allowed.", name);
-    }
-    // Events run inside the write of `block`, the header block of this entry.
-    if (!Number.isSafeInteger(size) || size < 0 || (directory && !folderByItsHeader(block))) throw broken(name);
+    // The library turns a file whose name ends in a slash into a folder. Events
+    // run inside the write of `block`, the header block of this entry.
+    if (directory && String.fromCharCode(block[156]) !== FOLDER_TYPE) throw broken(name);
     if (size > limits.fileBytes) throw new TarballError("file-too-large", "File exceeds the size limit.", name);
     total += size;
     if (total > limits.totalBytes) throw new TarballError("total-too-large", "Files exceed the combined size limit.", name);
@@ -132,7 +132,8 @@ async function scan(input, collect) {
     entry.resume();
   }
   parser.on("entry", accept);
-  parser.on("ignoredEntry", accept);
+  // Never leave an entry out in silence.
+  parser.on("ignoredEntry", (entry) => { throw broken(entry.path); });
 
   // With raw input and every entry drained, parser events run synchronously
   // inside write/end. Throwing stops the parser and closes the gzip iterator.
@@ -154,15 +155,13 @@ async function scan(input, collect) {
           if (block.some((byte) => byte !== 0)) throw broken();
           continue;
         }
-        const content = body > 0;
-        if (content) body--;
+        // Blocks of a file's content are not headers.
+        if (body > 0) body--;
+        else headerBlock();
         parser.write(block);
-        // After the parser, which refuses a header block it cannot read.
-        if (!content) headerBlock();
       }
       rest = data.subarray(at);
     }
-    if (pending) throw extendedHeader();
     // Before `end`: the parser calls an archive without entries unrecognized.
     if (eof && !count) throw noFiles();
     parser.end();
