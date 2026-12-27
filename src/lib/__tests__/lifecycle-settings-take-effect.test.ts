@@ -225,8 +225,13 @@
  *       Declared dependencies that leave fewer places of the cap than the
  *       assigned skills need push one out, and that is a finding.
  *
+ *       Each captured call, text and media, is also read for what must stay out: a
+ *       skill assigned to another agent, an assigned skill beside a choice, a
+ *       chosen skill without a choice or at a later revision.
+ *
  * STAGE 5 LIMITS.
- *   - All installed agents in the fleet have the same assignments.
+ *   - All installed agents in the fleet have the same assignments; one more agent,
+ *     which no step names, has one of its own.
  *   - The catalogue holds only the made-up skills.
  *   - A person who sets more skills than the cap has places loses the rest.
  *     We do not judge that here.
@@ -644,7 +649,10 @@ const DEPENDENCY = "@example/made-up-skill-pack:declared-dependency";
 const CHOSEN = ["chosen-recommended", "chosen-below-threshold", "chosen-adjusted"].map((s) => `@example/made-up-skill-pack:${s}`);
 /** (g) Declared skill dependencies that reach the run as members of its set, each taking a place of the cap. */
 const DECLARED = [1, 2, 3].map((n) => `${DEPENDENCY}-${n}`);
-const CATALOG = [...Object.values(ASSIGNED), ...DECLARED, ...CHOSEN];
+/** (g) A skill a person assigned to another installed agent, one that no step names. */
+const OTHER_AGENT = "@example/made-up-other-agent";
+const OTHER_AGENTS_SKILL = "@example/made-up-skill-pack:assigned-to-another-agent";
+const CATALOG = [...Object.values(ASSIGNED), ...DECLARED, ...CHOSEN, OTHER_AGENTS_SKILL];
 const slugOf = (id: string) => id.split(":")[1]!;
 const bodyOf = (id: string) => `BODY-OF-${slugOf(id)}`;
 /** (c) The revision the choice pinned, and the later revision the skill was revised to after the choice. */
@@ -787,9 +795,10 @@ async function skillReached(call: RecordedCall, transport: Transport, id: string
   return false;
 }
 
-/** Whether a call carries a skill on any way at all: its text, or its name in a container or a reader. */
-function deliveredAnyWay(call: RecordedCall, id: string, body = bodyOf(id)): boolean {
-  if ((call.system ?? "").includes(body)) return true;
+/** Whether a call carries a skill on any way at all: a text of it anywhere, or its name in a container or a reader. */
+function deliveredAnyWay(call: RecordedCall, id: string): boolean {
+  const whole = JSON.stringify(call);
+  if (whole.includes(bodyOf(id)) || whole.includes(pinnedBodyOf(id))) return true;
   return (call.tools ?? []).some((t) => {
     if (t.type === "container_skills") return t.skills.some((s) => s.catalogSkillId === id);
     if (t.type !== "shell") return false;
@@ -798,7 +807,7 @@ function deliveredAnyWay(call: RecordedCall, id: string, body = bodyOf(id)): boo
   });
 }
 
-async function laterRevisionReached(call: GenerateInput, id: string) {
+async function laterRevisionReached(call: RecordedCall, id: string) {
   for (const { transport } of WAYS) {
     if (await skillReached(call, transport, id, bodyOf(id), uploadOf(laterRevOf(id)))) return true;
   }
@@ -842,9 +851,12 @@ function catalogueSkills(name: string, dir: string): void {
     if (existsSync(path.join(skills, slug, "SKILL.md"))) treeSkills.set(deriveSkillRegistration(name, path.basename(name), slug).skillId, path.join(skills, slug));
   }
 }
+/** These agents, each with the person's assignment, and beside them another agent with an assignment of its own. */
 function installAgents(names: string[]): void {
-  bridge.installed = names;
-  bridge.assigned = new Map(names.map((n) => [n, assignmentRows()]));
+  const own = names.filter((n) => n !== OTHER_AGENT);
+  bridge.installed = [...own, OTHER_AGENT];
+  bridge.assigned = new Map(own.map((n) => [n, assignmentRows()]));
+  bridge.assigned.set(OTHER_AGENT, [{ skillId: OTHER_AGENTS_SKILL, scopeKind: "workspace", scopeId: "" }]);
 }
 type StepData = Record<string, unknown>;
 const MADE_UP_STEP: StepData = { agent_id: "made-up-agent", user: "{{ question }}" };
@@ -1015,15 +1027,36 @@ type SkillSetting = {
   selected: () => Array<{ skillId: string; skillRevisionId: string }>;
   body: (id: string) => string;
   upload?: (id: string) => string;
+  /** The skills the person did not set for this run: no call may carry one of them. */
+  notSet: readonly string[];
 };
-const ASSIGNED_SETTING: SkillSetting = { label: "assigned", expected: Object.values(ASSIGNED), selected: () => [], body: bodyOf };
+const ASSIGNED_SETTING: SkillSetting = {
+  label: "assigned",
+  expected: Object.values(ASSIGNED),
+  selected: () => [],
+  body: bodyOf,
+  notSet: [...CHOSEN, OTHER_AGENTS_SKILL],
+};
 const CHOSEN_SETTING: SkillSetting = {
   label: "chosen at run start",
   expected: CHOSEN,
   selected: chosenSelectionRows,
   body: pinnedBodyOf,
   upload: (id) => uploadOf(pinnedRevOf(id)),
+  notSet: [...Object.values(ASSIGNED), OTHER_AGENTS_SKILL],
 };
+/** What one model call carries and must not: a skill the person did not set, or a chosen one at a later revision. */
+async function unwantedIn(call: RecordedCall, setting: SkillSetting): Promise<string[]> {
+  const problems: string[] = [];
+  const notSet = setting.notSet.filter((id) => deliveredAnyWay(call, id));
+  if (notSet.length > 0) problems.push(`the skill(s) ${notSet.map(slugOf).join(", ")} reach the step though the person did not set them for this run`);
+  const later: string[] = [];
+  if (setting.upload) {
+    for (const id of setting.expected) if (JSON.stringify(call).includes(bodyOf(id)) || (await laterRevisionReached(call, id))) later.push(id);
+  }
+  if (later.length > 0) problems.push(`the ${setting.label} skill(s) ${later.map(slugOf).join(", ")} reach the step at a later revision than the person chose`);
+  return problems;
+}
 
 /** (c) One model call of the chosen set (or the given set) on a provider, with no step tool list. */
 async function runChosen(
@@ -1068,6 +1101,7 @@ async function mediaFinding(data: StepData, tree: ExtensionTree, setting: SkillS
   if (problem) return problem;
   const lost = setting.expected.filter((id) => !call.system.includes(setting.body(id)));
   if (lost.length) return `the ${setting.label} skill(s) ${lost.map(slugOf).join(", ")} do not reach the step`;
+  return (await unwantedIn({ system: call.sent }, setting))[0];
 }
 
 /** Findings of (a) or (c) for one agent: each model step and delivery way on which a skill of the setting does not arrive. */
@@ -1152,11 +1186,12 @@ async function skillFindings(
         const elsewhere: string[] = [];
         for (const id of setting.expected) {
           if (call && (await skillReached(call, expected, id, setting.body(id), setting.upload?.(id)))) continue;
-          (call && deliveredAnyWay(call, id, setting.body(id)) ? elsewhere : lost).push(id);
+          (call && deliveredAnyWay(call, id) ? elsewhere : lost).push(id);
         }
-        const where = `${name}: ${FLOW_REL} ${stepId}: on the ${way} way${inline ? " (instruction text)" : ""} the ${setting.label} skill(s)`;
-        if (lost.length > 0) findings.push(`${where} ${lost.map(slugOf).join(", ")} do not reach the step`);
-        if (elsewhere.length > 0) findings.push(`${where} ${elsewhere.map(slugOf).join(", ")} arrive in another form than this way delivers`);
+        const where = `${name}: ${FLOW_REL} ${stepId}: on the ${way} way${inline ? " (instruction text)" : ""}`;
+        if (lost.length > 0) findings.push(`${where} the ${setting.label} skill(s) ${lost.map(slugOf).join(", ")} do not reach the step`);
+        if (elsewhere.length > 0) findings.push(`${where} the ${setting.label} skill(s) ${elsewhere.map(slugOf).join(", ")} arrive in another form than this way delivers`);
+        for (const problem of call ? await unwantedIn(call, setting) : []) findings.push(`${where} ${problem}`);
       }
     }
   }
@@ -1884,6 +1919,11 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
       own: { readFor: ["@example/made-up-agent"], skills: [ASSIGNED.user] },
       child__write: { readFor: ["@example/made-up-child-agent"], skills: [ASSIGNED.team] },
     });
+    // So does each captured call: the step's own agent's skill, and not the other agent's.
+    for (const [step, mine, others] of [[modelStep("own"), ASSIGNED.user, ASSIGNED.team], [partOf("child", childStep), ASSIGNED.team, ASSIGNED.user]] as const) {
+      const own = await skillFindings(MADE_UP, flowOf([step]), () => false, { ...ASSIGNED_SETTING, expected: [mine], notSet: [others] });
+      expect(own).toMatchObject({ steps: 1, findings: [] });
+    }
     // The whole check, with both agents assigned at every scope.
     installAgents(["@example/made-up-agent", "@example/made-up-child-agent"]);
     const r = await skillFindings(MADE_UP, flow, () => false);
@@ -1895,7 +1935,7 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
   it("(g) both media calls get the assignments of the agent the step names", async () => {
     assignParentAndChild();
     const data = { ...MADE_UP_STEP, agent_id: "made-up-child-agent", cinatra_llm: { capabilityRequired: "media_input" } };
-    const setting = { ...ASSIGNED_SETTING, expected: [ASSIGNED.team] };
+    const setting = { ...ASSIGNED_SETTING, expected: [ASSIGNED.team], notSet: [ASSIGNED.user] };
     for (const media of MEDIA_CALLS) {
       expect(await mediaFinding(data, madeUpTree, setting, media)).toBeUndefined();
       expect(bridge.readFor).toEqual([CHILD]);
