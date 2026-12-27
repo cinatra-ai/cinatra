@@ -831,8 +831,12 @@ async function throughRoute(data: StepData, tree: ExtensionTree, selected: typeo
   const quiet = vi.spyOn(console, "info").mockImplementation(() => undefined);
   try {
     // Not sent: the run id (the run token names the run) and the preferred model (no provider connector lists its models here).
+    // Nor the output schemas: the answer is a double's and is not judged here. The route reads them for the answer
+    // and for whether a sandbox is offered, never for the skills.
     const own: StepData = { ...data };
     delete own.agent_run_id;
+    delete own.output_schema;
+    delete own.open_output_schema;
     if (own.cinatra_llm) own.cinatra_llm = { ...(own.cinatra_llm as StepData), preferredModel: undefined };
     const media = mediaCall ? { media: { url: mediaCall.url, kind: "audio" } } : {};
     const res = await modelBridgePost(
@@ -1740,6 +1744,23 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
     const r = await skillFindings("@example/made-up-many-agent", flowOf([modelStep("step", undefined, { agent_id: "made-up-many-agent" })]), () => false);
     expect(r.steps).toBe(1);
     expect(r.findings).toEqual([]);
+  }, 60_000);
+
+  // red-first-pin: (g) a step that requires an output field is judged by its skills alone
+  it("(g) a step that requires an output field is judged by its skills alone", async () => {
+    const schema = { type: "object", properties: { summary: { type: "string" } }, required: ["summary"] };
+    const mediaStep = { ...MADE_UP_STEP, media: { url: MEDIA_URL, kind: "audio" }, cinatra_llm: { capabilityRequired: "media_input" } };
+    for (const setting of [ASSIGNED_SETTING, CHOSEN_SETTING]) {
+      for (const data of [MADE_UP_STEP, mediaStep]) {
+        const flow = flowOf([
+          modelStep("closed", undefined, { ...data, output_schema: schema }),
+          modelStep("open", undefined, { ...data, open_output_schema: schema }),
+        ]);
+        const r = await skillFindings(MADE_UP, flow, () => false, setting);
+        expect(r.steps).toBe(2);
+        expect(r.findings).toEqual([]);
+      }
+    }
   }, 60_000);
 
   // red-first-pin: (g) a step of an inline child flow gets the assignments of the agent the step names
