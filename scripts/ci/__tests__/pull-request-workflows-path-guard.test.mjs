@@ -332,7 +332,8 @@ describe("the small checks that had jobs of their own run inside the gate jobs",
     const { jobs } = parseYaml(fs.readFileSync(path.join(WORKFLOWS_DIR, "gates.yml"), "utf8"));
     // The step's own script is run, so bash says whether a failing call fails
     // the step: `node` and `pnpm` are stand-ins that exit 1 for a call
-    // whose arguments end in all the given words, and 0 otherwise.
+    // in which each given word ends the program name or an argument, so any
+    // path form of a file counts, and 0 otherwise.
     const bin = fs.mkdtempSync(path.join(os.tmpdir(), "gate-calls-"));
     const standIn = [
       "#!/bin/sh",
@@ -354,13 +355,10 @@ describe("the small checks that had jobs of their own run inside the gate jobs",
 
     try {
       for (const [id, script, call] of [
-        ["gates", "actions-pinned-gate.mjs", "node scripts/audit/actions-pinned-gate.mjs"],
-        ["gates", "ci-impact.test.mjs",
-          "node --test scripts/audit/__tests__/actions-pinned-gate.test.mjs scripts/ci/__tests__/ci-impact.test.mjs"],
-        ["gates", "administration-mcp-machine-flow-banned.mjs",
-          "node scripts/audit/administration-mcp-machine-flow-banned.mjs"],
-        ["gates-pnpm", "advertised-url-routes.test.ts",
-          "pnpm vitest run src/__tests__/advertised-url-routes.test.ts"],
+        ["gates", "actions-pinned-gate.mjs", "node actions-pinned-gate.mjs"],
+        ["gates", "ci-impact.test.mjs", "node --test actions-pinned-gate.test.mjs ci-impact.test.mjs"],
+        ["gates", "administration-mcp-machine-flow-banned.mjs", "node administration-mcp-machine-flow-banned.mjs"],
+        ["gates-pnpm", "advertised-url-routes.test.ts", "pnpm vitest run advertised-url-routes.test.ts"],
       ]) {
         expect(reds(id, script, call), `${id}: ${call}`).toBe(true);
       }
