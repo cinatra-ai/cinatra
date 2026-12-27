@@ -485,16 +485,21 @@ export async function captureConnectorConnectionDeclaration(
   };
 }
 
-/** Keep each declaration's rollback independent so a failed restore cannot skip the other. */
+/**
+ * Keep each declaration's rollback independent so a failed restore cannot skip the other.
+ * The assistant declaration's earlier value is read from the row on every install: a retry
+ * of a broken install and the first update of a built-in package have no finalized journal,
+ * and their row can hold a declaration all the same.
+ */
 export async function captureInstallDeclarations(
   deps: InstallPipelineDeps,
   input: { packageName: string; orgId: string | null; storeDir: string; isUpdate: boolean },
   declaration: ResolvedAssistantDeclaration | null,
 ) {
   const connection = await captureConnectorConnectionDeclaration(deps, input);
-  const { packageName, orgId, isUpdate } = input;
+  const { packageName, orgId } = input;
   const persist = deps.persistAssistantDeclaration;
-  const prior = isUpdate && persist
+  const prior = persist
     ? (await deps.readCurrentAssistantDeclaration?.(packageName, orgId)) ?? null
     : null;
   let written = false;
@@ -507,7 +512,7 @@ export async function captureInstallDeclarations(
     },
     async restore(report: (step: "connection-declaration" | "assistant-declaration", reason: string) => void) {
       await connection.restore((reason) => report("connection-declaration", reason));
-      if (!written || !isUpdate || !persist) return;
+      if (!written || !persist) return;
       try {
         await persist({ packageName, orgId, declaration: prior });
       } catch (err) {

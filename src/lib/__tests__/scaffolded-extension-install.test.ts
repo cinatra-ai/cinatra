@@ -204,6 +204,8 @@ async function install(
     persistAccessDeclaration: record("persistAccessDeclaration"),
     persistWidgetAuthTokenKeys: record("persistWidgetAuthTokenKeys"),
     persistConnectorConnectionDeclaration: record("persistConnectorConnectionDeclaration"),
+    readCurrentAssistantDeclaration: async () => null,
+    persistAssistantDeclaration: record("persistAssistantDeclaration"),
     recordRequestedGrant: record("recordRequestedGrant"),
     approveGrant: async (grant) => {
       writes.push("approveGrant");

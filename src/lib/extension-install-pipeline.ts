@@ -1314,10 +1314,10 @@ async function runInstallPipelineCore(
             reason,
           }),
       );
-      await declarations.restore((step, reason) => emitDurableRestoreFailure(deps, {
-        packageName: input.packageName, orgId: input.orgId, step, scope: "pre-finalize", reason,
-      }));
     }
+    await declarations.restore((step, reason) => emitDurableRestoreFailure(deps, {
+      packageName: input.packageName, orgId: input.orgId, step, scope: "pre-finalize", reason,
+    }));
     throw err;
   }
 

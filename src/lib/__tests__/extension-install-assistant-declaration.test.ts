@@ -174,6 +174,19 @@ describe("assistant declaration at finalize", () => {
     return { deps, run, persist, report, read };
   }
 
+  // Neither has a finalized journal: a retry after a crash, and a built-in package's first update.
+  it.each([null, { installOpId: "old", phase: "granted", digest: "old" }])(
+    "clears and restores a row that already holds a declaration (journal %#)", async (op) => {
+      const { deps, run, persist } = setup(false, null);
+      deps.readInstallOp = async () => op as never;
+      await run();
+      expect(persist.mock.calls.map(([p]) => p.declaration)).toEqual([null]);
+      persist.mockClear();
+      deps.finalizeInstallOp = async () => { throw new Error("finalize failed"); };
+      await expect(run()).rejects.toThrow("finalize failed");
+      expect(persist.mock.calls.map(([p]) => p.declaration)).toEqual([null, prior]);
+    });
+
   it("writes the gate result once on a fresh install", async () => {
     const { run, read, persist } = setup(false);
     await run();
