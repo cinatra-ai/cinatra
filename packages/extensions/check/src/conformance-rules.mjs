@@ -2143,14 +2143,15 @@ export function checkMoreRoleRules(pkg, files, readText) {
 //   - `cinatra.requestedHostPorts` is the whole truth about ports: the host
 //     throws on a port that is not requested.
 //   - A capability id is found as a text of the code, whatever is done with it:
-//     in a call, a constant, a table, a sum of texts. Reading it is refused
-//     too: only core's chat reads it.
-// WHICH FILES: every code file but a test file and a file under `__tests__/`,
-// and every file the server entry loads. `node_modules` is left out.
+//     in a call, a constant, a table, a sum of texts, or as the constant of the
+//     SDK that holds it. Reading it is refused too: only core's chat reads it.
+// WHICH FILES: every code file but `*.test.*`, `*.spec.*` and what lies under
+// `__tests__/`, `tests/` or `test/`, and every file the server entry loads. `node_modules` is left out.
 // Limits: a role that needs the jobs or objects port (a CRM, say) is refused
 // too, because no manifest field names such a role yet; another capability id
 // passes, whatever its provider does; the id of a `registerAction` is not
-// judged; an id that comes from a data file or is computed is not read; a
+// judged by its meaning; an id put together from a `let`, a member of an object,
+// another file, a data file or a function call is not read; a
 // package without one of the three marks is not an assistant here.
 // ---------------------------------------------------------------------------
 
@@ -2173,6 +2174,8 @@ export const ASSISTANT_REFUSED_PROVIDERS = Object.freeze({
   "chat-user-context": "it carries text into every conversation",
 });
 
+/** The constant of the SDK that holds a refused id; its name is read like the id. */
+const SDK_ID_CONSTANTS = new Map([["CHAT_USER_CONTEXT_CAPABILITY_ID", "chat-user-context"]]);
 const LONGEST_ID = Math.max(...Object.keys(ASSISTANT_REFUSED_PROVIDERS).map((id) => id.length));
 const VIEWS_REASON = "it draws a card into the chat";
 const RENDERER_REASON = "it draws a step of a run";
@@ -2217,7 +2220,7 @@ function refusedProviderUses(rel, text) {
   };
   const readTextOf = (node) => {
     if (ts.isStringLiteralLike(node)) return node.text;
-    if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isSatisfiesExpression(node)) return textOf(node.expression);
+    if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isSatisfiesExpression(node) || ts.isNonNullExpression(node) || ts.isTypeAssertionExpression(node)) return textOf(node.expression);
     if (ts.isIdentifier(node)) return textOf(bindings.lookup(node));
     const parts = ts.isTemplateExpression(node)
       ? [node.head.text, ...node.templateSpans.flatMap((span) => [textOf(span.expression), span.literal.text])]
@@ -2228,9 +2231,9 @@ function refusedProviderUses(rel, text) {
   };
   const found = [];
   const visit = (node) => {
-    if (ts.isTypeNode(node) && !ts.isExpressionWithTypeArguments(node)) return;
-    if (ts.isStringLiteralLike(node) || ts.isTemplateExpression(node) || ts.isBinaryExpression(node)) {
-      const id = textOf(node);
+    if (ts.isInterfaceDeclaration(node) || (ts.isTypeNode(node) && !ts.isExpressionWithTypeArguments(node))) return;
+    if (ts.isIdentifier(node) || ts.isStringLiteralLike(node) || ts.isTemplateExpression(node) || ts.isBinaryExpression(node)) {
+      const id = ts.isIdentifier(node) ? SDK_ID_CONSTANTS.get(node.text) ?? null : textOf(node);
       if (id !== null && hasOwn(ASSISTANT_REFUSED_PROVIDERS, id)) {
         found.push({ id, line: sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1 });
       }
@@ -2256,7 +2259,7 @@ export function assistantChatFindings(pkg, files, readText) {
     if (hasOwn(ASSISTANT_REFUSED_PORTS, port)) found.push(refused(ASSISTANT_RULES.port, "package.json", `requests the host port ${port}`, ASSISTANT_REFUSED_PORTS[port], port));
   }
   const loaded = filesOfServerEntry(pkg, files, readText).filter((rel) => CODE_FILE_RE.test(rel));
-  const read = files.filter((rel) => isUiImportFile(rel) && !rel.split("/").includes("__tests__"));
+  const read = files.filter((rel) => isUiImportFile(rel) && !/(?:^|\/)(?:tests?|__tests__)\//.test(rel));
   for (const rel of [...new Set([...read, ...loaded])].sort()) {
     const uses = new Map(refusedProviderUses(rel, readText(rel)).reverse().map(({ id, line }) => [id, line]));
     for (const [id, line] of uses) found.push(refused(ASSISTANT_RULES.provider, rel, `uses the capability ${id} (line ${line})`, ASSISTANT_REFUSED_PROVIDERS[id], id));

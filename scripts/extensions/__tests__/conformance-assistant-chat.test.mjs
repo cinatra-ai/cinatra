@@ -1,7 +1,7 @@
 // cinatra#8000: an extension of one assistant brings no chat function of its own.
 // One row per written form the rule reads or does not read; each fault is written
 // out as an extension would write it.
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -95,6 +95,12 @@ describe("the capability ids in the code", () => {
     'const providers = { "chat-user-context": {} }; for (const id in providers) ctx.capabilities.registerProvider(id, providers[id]);',
     'ctx.capabilities.registerProvider("chat\\u002duser-context", {});',
     'const sections = ctx.capabilities.resolveProviders("chat-user-context");',
+    'const ID = "user" satisfies string; ctx.capabilities.registerProvider("chat-" + ID + "-context", {});',
+    'const ID = "user"; ctx.capabilities.registerProvider("chat-" + ID! + "-context", {});',
+    'const ID = "user"; ctx.capabilities.registerProvider("chat-" + <string>ID + "-context", {});',
+    'class Texts extends make("chat-user-context") {}',
+    'const { CHAT_USER_CONTEXT_CAPABILITY_ID: id } = await import("@cinatra-ai/sdk-extensions/internal"); ctx.capabilities.registerProvider(id, {});',
+    'ctx.capabilities.registerProvider(sdk.CHAT_USER_CONTEXT_CAPABILITY_ID, {});',
   ])("reads %s", (line) => {
     expect(inRegister(line)).toEqual([PROVIDER]);
   });
@@ -107,6 +113,7 @@ describe("the capability ids in the code", () => {
     ["a comment", '// ctx.capabilities.registerProvider("chat-user-context")'],
     ["a longer text", 'log("no chat-user-context here");'],
     ["a type", 'type Id = "chat-user-context"; let id: "chat-user-context" | null = null;'],
+    ["an interface", 'interface Texts { "chat-user-context": number; other(id: "chat-user-context"): void }'],
     ["an inner name that hides a const", 'const P = "chat-user"; function id(P) { return P + "-context"; }'],
     ["an id from another place", "ctx.capabilities.registerProvider(table.id, {});"],
   ])("passes %s", (_, line) => {
@@ -122,6 +129,13 @@ describe("the capability ids in the code", () => {
     expect(judge(MODEL, { "src/a.ts": code("x"), "src/b.ts": OWN_TEXT })).toEqual([[PROVIDER, "src/a.ts"], [PROVIDER, "src/b.ts"]]);
   });
 
+  it("reads the constant of the SDK that holds the id, under the name and the id the SDK has", () => {
+    const contract = readFileSync(new URL("../../../packages/sdk-extensions/src/chat-user-context-contract.ts", import.meta.url), "utf8");
+    expect(contract).toContain('export const CHAT_USER_CONTEXT_CAPABILITY_ID = "chat-user-context";');
+    const text = 'import { CHAT_USER_CONTEXT_CAPABILITY_ID as ID } from "@cinatra-ai/sdk-extensions/internal";\nuse(ID);';
+    expect(judge(MODEL, { "src/a.ts": text })).toEqual([[PROVIDER, "src/a.ts"]]);
+  });
+
   it("names the first line", () => {
     const [f] = findings(MODEL, { "src/a.ts": 'const a = 1;\nuse("chat-user-context");\nuse("chat-user-context");\n' });
     expect(f?.detail).toContain("chat-user-context (line 2): it carries text into every conversation.");
@@ -133,7 +147,7 @@ describe("the files", () => {
   it.each(["src/chat/text.ts", "register.mjs", "lib/index.cjs", "src/page.tsx", "dist/a.js"])("reads %s", (path) => {
     expect(at(path)).toEqual([[PROVIDER, path]]);
   });
-  it.each(["src/__tests__/text.ts", "src/text.test.ts"])("leaves out the test file %s, and reads it when the server entry loads it", (path) => {
+  it.each(["src/__tests__/text.ts", "src/text.test.ts", "src/tests/text.ts", "src/test/text.ts"])("leaves out the test file %s, and reads it when the server entry loads it", (path) => {
     expect(at(path, { "src/register.ts": `export * from "./${path.slice(4)}";` })).toEqual([[PROVIDER, path]]);
     expect(at(path)).toEqual([]);
   });
