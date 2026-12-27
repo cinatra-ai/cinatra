@@ -140,7 +140,7 @@ describe.skipIf(!RUN)("the migration for the server-owned answer", () => {
     expect(await newColumns("assistant_turns")).toEqual(NEW_TURN_COLUMNS);
     expect(await newColumns("assistant_threads")).toEqual(NEW_THREAD_COLUMNS);
     expect(await rowsAsBefore()).toEqual(before);
-    expect((await db.query(`SELECT DISTINCT write_version::int AS v FROM ${threads()}`)).rows).toEqual([{ v: 0 }]);
+    expect((await db.query(`SELECT DISTINCT write_version::int AS v FROM ${threads()}`)).rows).toEqual([{ v: 1 }]);
   });
 
   it("does not fail on three old running answers in one conversation, because an old row has no slot", async () => {

@@ -250,7 +250,7 @@ export function assistantThreadSchemaQueries(schemaName: string): { text: string
       ADD COLUMN IF NOT EXISTS stop_requested_by text,
       ADD COLUMN IF NOT EXISTS end_reason text` },
     { text: `ALTER TABLE "${s}"."assistant_threads"
-      ADD COLUMN IF NOT EXISTS write_version bigint NOT NULL DEFAULT 0,
+      ADD COLUMN IF NOT EXISTS write_version bigint NOT NULL DEFAULT 1,
       ADD COLUMN IF NOT EXISTS last_writer_id text,
       ADD COLUMN IF NOT EXISTS last_writer_seq bigint` },
     { text: `DO $$

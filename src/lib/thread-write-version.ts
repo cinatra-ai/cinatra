@@ -15,14 +15,18 @@ import "server-only";
  * of the save, after the row went in. It fails when the save is out of date, and
  * the transaction takes everything back.
  *
- * A conversation that was deleted meanwhile: the save makes the row again, with
- * version 0, and then fails here, because it started from a later version.
+ * VERSION 0 IS A CONVERSATION THAT NO SAVE HAS WRITTEN. Only the INSERT of a save
+ * names it (`buildAssistantThreadMirrorUpsertQuery`); every other row starts at 1.
+ * A page names 0 for a conversation that it has just made up. So a conversation
+ * that was deleted meanwhile does not come back: the late save makes the row again
+ * with 0, and fails here, because it started from 1 or later. One case is left: two
+ * saves of a new conversation, sent before the first answer, with a delete between.
  */
 
 /** What a save says about itself. */
 export type ThreadSaveBase = {
   /**
-   * The version that the save started from.
+   * The version that the save started from; 0 for a new conversation.
    *
    * TRANSITION (2026-12-27): null, a page from before this rule, still goes in.
    * Such a page can be open while the server is updated. Refuse it one release
@@ -35,28 +39,35 @@ export type ThreadSaveBase = {
 
 const OUT_OF_DATE = "conversation-save-out-of-date";
 
-/** The check and the next version, in one statement. Returns `write_version`. */
+/**
+ * The check and the next version, in one statement. Returns the new
+ * `write_version`, which is a bigint and so arrives as text. A conversation that
+ * is not there is refused like an old copy.
+ */
 export function buildThreadWriteVersionQuery(input: {
   schemaName: string;
   threadId: string;
   base: ThreadSaveBase;
 }): { text: string; values: unknown[] } {
   const threads = `"${input.schemaName.replaceAll('"', '""')}"."assistant_threads"`;
-  // The ELSE is text that is no number, so the statement fails with that text in
-  // its message. The synchronous database road hands on nothing but the message.
+  // A refused save changes no row. The ELSE is then text that is no number, so the
+  // statement fails with that text in its message. The synchronous database road
+  // hands on nothing but the message.
+  // The question of a new conversation can arrive before its first save and make
+  // the row: version 1, and no writer.
   return {
-    text: `UPDATE ${threads}
-              SET write_version = CASE
-                    WHEN $2::bigint IS NULL
-                      OR write_version = $2::bigint
-                      OR (last_writer_id = $3::text AND last_writer_seq <= $4::bigint)
-                    THEN write_version + 1
-                    ELSE ('${OUT_OF_DATE}: ' || id)::bigint
-                  END,
-                  last_writer_id = $3::text,
-                  last_writer_seq = $4::bigint
-            WHERE id = $1
-            RETURNING write_version`,
+    text: `WITH saved AS (
+             UPDATE ${threads}
+                SET write_version = write_version + 1, last_writer_id = $3::text, last_writer_seq = $4::bigint
+              WHERE id = $1
+                AND ($2::bigint IS NULL
+                  OR write_version = $2::bigint
+                  OR (last_writer_id = $3::text AND last_writer_seq <= $4::bigint)
+                  OR ($2::bigint = 0 AND write_version = 1 AND last_writer_id IS NULL))
+          RETURNING write_version)
+           SELECT CASE WHEN count(*) = 1 THEN max(write_version)
+                       ELSE ('${OUT_OF_DATE}: ' || count(*))::bigint END AS write_version
+             FROM saved`,
     values: [input.threadId, input.base.version, input.base.writer?.id ?? null, input.base.writer?.seq ?? null],
   };
 }

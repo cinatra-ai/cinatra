@@ -14,8 +14,10 @@
 //   stop_requested_at / _by        somebody pressed "Stop";
 //   end_reason                     done, stopped, error or lost. `status` keeps
 //                                  its three values.
-// On `assistant_threads`: write_version (0 for every old row), last_writer_id and
-// last_writer_seq: which save of the conversation was the last.
+// On `assistant_threads`: write_version, last_writer_id and last_writer_seq: which
+// save of the conversation was the last. Every old row gets version 1; only a save
+// that makes the conversation starts at 0. So a save from an old copy cannot bring
+// a deleted old conversation back.
 //
 // TWO UNIQUE INDEXES, both partial. The first allows one RUNNING answer per place
 // and conversation, the second one answer per message.
@@ -54,7 +56,7 @@ export const serverOwnedAnswersUpSql = [
     ADD COLUMN IF NOT EXISTS stop_requested_by text,
     ADD COLUMN IF NOT EXISTS end_reason text`,
   `ALTER TABLE assistant_threads
-    ADD COLUMN IF NOT EXISTS write_version bigint NOT NULL DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS write_version bigint NOT NULL DEFAULT 1,
     ADD COLUMN IF NOT EXISTS last_writer_id text,
     ADD COLUMN IF NOT EXISTS last_writer_seq bigint`,
   `DO $$
