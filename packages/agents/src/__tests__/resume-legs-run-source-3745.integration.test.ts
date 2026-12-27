@@ -690,8 +690,176 @@ describe.skipIf(!HAS_DB)("reopening a stopped question", () => {
     vi.stubEnv("BETTER_AUTH_SECRET", randomUUID());
     try {
       expect(await reopen()).toEqual({ ok: true });
-      expect(h.events).toMatchObject([{ type: "INTERRUPT", reviewTaskId, values: { reviewTaskId } }]);
+      expect(h.events).toMatchObject([{ type: "INTERRUPT", reviewTaskId, values: {
+        reviewTaskId, reviewSurfaceUrl: `/agents/example/resume-test-agent/${h.runId}?step=${encodeURIComponent(`review:${reviewTaskId}`)}`,
+      } }]);
       expect(await readReviewGate(h.runId, reviewTaskId)).toEqual(review);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  async function stoppedAtReview() {
+    const attempt = await seedDispatchedRun("stopped");
+    await pool(`DELETE FROM ${schema}.agent_run_hitl_gates WHERE run_id = $1`, [h.runId]);
+    vi.stubEnv("BETTER_AUTH_SECRET", randomUUID());
+    return attempt;
+  }
+
+  async function deliver(intent: { gateId: string }) {
+    const { deliverArtifactReviewResumeIntent } = await import("../artifact-review-resume-delivery");
+    return deliverArtifactReviewResumeIntent(intent as never);
+  }
+
+  async function readIntent(gateId: string) {
+    const result = await pool(`SELECT status, attempts, lease_token FROM ${schema}.artifact_review_resume_outbox WHERE gate_id = $1`, [gateId]);
+    return result.rows[0];
+  }
+
+  /** The sweep's own claim, then the delivery: the answer reaches the flow once. */
+  async function expectDeliveredOnce(gateId: string) {
+    const { claimPendingResumeIntents } = await import("../artifact-review-gate-store");
+    expect(h.sends).toBe(0);
+    const claimed = (await claimPendingResumeIntents()).filter(intent => intent.runId === h.runId);
+    expect(claimed.map(intent => intent.gateId)).toEqual([gateId]);
+    expect(await deliver(claimed[0])).toBe("delivered");
+    expect((await claimPendingResumeIntents()).filter(intent => intent.runId === h.runId)).toEqual([]);
+    expect(h.sends).toBe(1);
+  }
+
+  it.each(["closed by the delivery", "not read by the delivery yet", "held by a delivery that finishes late"])(
+    "Resume hands over a review decided during the stop: %s", async state => {
+      await stoppedAtReview();
+      try {
+        const intent = await approveIntent();
+        if (state === "closed by the delivery") {
+          expect(await deliver(intent)).toBe("already-advanced");
+          expect((await readIntent(intent.gateId)).status).toBe("done");
+        } else if (state === "not read by the delivery yet") {
+          await pool(`UPDATE ${schema}.artifact_review_resume_outbox SET status = 'pending', attempts = 0,
+            lease_token = NULL, lease_expires_at = NULL WHERE gate_id = $1`, [intent.gateId]);
+        }
+        const { canResumeStoppedOrchestratorAction } = await import("../orchestrator-actions");
+        expect(await canResumeStoppedOrchestratorAction(h.runId)).toBe(true);
+        expect(await reopen()).toEqual({ ok: true });
+        expect((await rows()).status).toBe("pending_approval");
+        expect(h.events).toMatchObject([{ type: "INTERRUPT", reviewTaskId: intent.reviewTaskId }]);
+        expect(await readIntent(intent.gateId)).toEqual({ status: "pending", attempts: 0, lease_token: null });
+        if (state === "held by a delivery that finishes late") {
+          expect(await deliver(intent)).toBe("lease-lost");
+        }
+        await expectDeliveredOnce(intent.gateId);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
+
+  it("Resume takes a decision made between its check and its write", async () => {
+    await stoppedAtReview();
+    const open = await storeReview();
+    let gateId = "";
+    vi.mocked(serde.assertAgentRunDispatchAuthorized)
+      .mockResolvedValueOnce(undefined)
+      .mockImplementationOnce(async () => {
+        await pool(`DELETE FROM ${schema}.artifact_review_gates WHERE run_id = $1 AND review_task_id = $2`, [h.runId, open]);
+        const intent = await approveIntent();
+        gateId = intent.gateId;
+        expect(await deliver(intent)).toBe("already-advanced");
+      });
+    try {
+      expect(await reopen()).toEqual({ ok: true });
+      await expectDeliveredOnce(gateId);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("a delivery that read the stop waits for Resume and does not close the decision", async () => {
+    await stoppedAtReview();
+    await storeReview();
+    await pool(`CREATE FUNCTION ${schema}.pause_park() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN PERFORM pg_advisory_xact_lock(3745, 7462); RETURN NEW; END; $$;
+      CREATE TRIGGER pause_park BEFORE UPDATE ON ${schema}.agent_runs FOR EACH ROW
+      WHEN (NEW.status = 'pending_approval') EXECUTE FUNCTION ${schema}.pause_park()`);
+    let gateId = "";
+    let delivered: ReturnType<typeof deliver> | undefined;
+    try {
+      await admin(async holder => {
+        await holder.query("SELECT pg_advisory_lock(3745, 7462)");
+        const resumed = reopen();
+        try {
+          const parked = await vi.waitFor(async () => {
+            const waiting = await holder.query(`SELECT pid FROM pg_stat_activity
+              WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid)) AND query ILIKE 'update %agent_runs%'`);
+            expect(waiting.rows).toHaveLength(1);
+            return waiting.rows[0].pid;
+          }, { timeout: 3000 });
+          // Resume has read the open review; the last open leg is decided now.
+          await pool(`DELETE FROM ${schema}.artifact_review_gates WHERE run_id = $1`, [h.runId]);
+          const intent = await approveIntent();
+          gateId = intent.gateId;
+          delivered = deliver(intent);
+          await vi.waitFor(async () => {
+            const behind = await holder.query(
+              "SELECT pid FROM pg_stat_activity WHERE $1::int = ANY(pg_blocking_pids(pid))", [parked]);
+            expect(behind.rows).toHaveLength(1);
+          }, { timeout: 3000 });
+        } finally {
+          await holder.query("SELECT pg_advisory_unlock(3745, 7462)");
+          expect(await resumed).toEqual({ ok: true });
+        }
+      });
+      expect(await delivered).toBe("delivered");
+      expect(h.sends).toBe(1);
+      expect((await readIntent(gateId)).status).toBe("done");
+    } finally {
+      await pool(`DROP TRIGGER pause_park ON ${schema}.agent_runs; DROP FUNCTION ${schema}.pause_park()`);
+      vi.unstubAllEnvs();
+    }
+  }, 10_000);
+
+  it("a decision the flow already took is not handed over again", async () => {
+    const attempt = await stoppedAtReview();
+    try {
+      const intent = await approveIntent();
+      await pool(`UPDATE ${schema}.artifact_review_resume_outbox SET status = 'done', resume_task_result = '{}' WHERE gate_id = $1`,
+        [intent.gateId]);
+      expect(await reopen()).toEqual({ ok: false, error: "no-context" });
+      expect(await rows()).toMatchObject({ status: "stopped", runAttempt: attempt });
+      expect((await readIntent(intent.gateId)).status).toBe("done");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  // State of the change request, can Resume, is the new version's decision handed over
+  it.each([
+    ["the artifact is being made again", true, false],
+    ["its new version is decided", true, true],
+    ["the change request ended the pause", false, false],
+  ] as const)("a review sent back for changes: %s", async (state, allowed, handedOver) => {
+    await stoppedAtReview();
+    try {
+      const reviewTaskId = await storeReview();
+      const changed = (await pool(`UPDATE ${schema}.artifact_review_gates
+        SET status = 'resolved', disposition = 'changes_requested', fingerprint = 'fp-changes', resolved_at = now()
+        WHERE run_id = $1 RETURNING id`, [h.runId])).rows[0].id as string;
+      let successor: string | null = null;
+      if (handedOver) {
+        successor = (await approveIntent()).gateId;
+        await pool(`UPDATE ${schema}.artifact_review_gates SET review_task_id = $2 WHERE id = $1`, [successor, `lifecycle-review:${successor}`]);
+        await pool(`UPDATE ${schema}.artifact_review_resume_outbox SET status = 'done' WHERE gate_id = $1`, [successor]);
+      }
+      await pool(`INSERT INTO ${schema}.lifecycle_repair
+        (id, lineage_id, gate_id, org_id, producer_run_id, base_artifact_id, base_representation_revision_id, expected_base_revision_id,
+         findings, continuation_mode, attempt, route, status, successor_gate_id, idempotency_key, paused_run_generation)
+        VALUES ($1, $2, $2, $3, $4, 'post', 'r1', 'r1', '[]', 'checkpointed', 1, 'producer_repair', $5, $6, $7, $8)`,
+        [randomUUID(), changed, ORG, h.runId, successor ? "repaired" : "requested", successor, randomUUID(),
+          state === "the change request ended the pause" ? 1 : null]);
+      expect(await reopen()).toEqual(allowed ? { ok: true } : { ok: false, error: "no-context" });
+      expect((await rows()).status).toBe(allowed ? "pending_approval" : "stopped");
+      if (allowed) expect(h.events).toMatchObject([{ type: "INTERRUPT", reviewTaskId }]);
+      if (successor) expect((await readIntent(successor)).status).toBe("pending");
     } finally {
       vi.unstubAllEnvs();
     }

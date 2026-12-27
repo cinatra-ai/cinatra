@@ -1570,6 +1570,55 @@ export async function clearOtherResumeClaimsInRunTx(
 }
 
 /**
+ * The latest decision of these gates, when the flow never received it: its
+ * intent has no recorded task. The delivery closes an intent when it finds the
+ * run stopped, so a closed intent without a task is one of them (cinatra#7462).
+ */
+export async function readUndeliveredDecision(
+  gateIds: readonly string[],
+  executor: GateStoreExecutor = db,
+): Promise<string | null> {
+  if (gateIds.length === 0) return null;
+  const [latest] = await executor
+    .select({ gateId: artifactReviewResumeOutbox.gateId, result: artifactReviewResumeOutbox.resumeTaskResult })
+    .from(artifactReviewResumeOutbox)
+    .where(inArray(artifactReviewResumeOutbox.gateId, [...gateIds]))
+    .orderBy(desc(artifactReviewResumeOutbox.createdAt), desc(artifactReviewResumeOutbox.gateId))
+    .limit(1);
+  return latest && latest.result === null ? latest.gateId : null;
+}
+
+/**
+ * Hand such a decision to the delivery again, in the transaction that reopens
+ * the run (cinatra#7462). The lease goes, so a delivery that still holds the old
+ * one can neither send nor close it.
+ */
+export async function rearmUndeliveredDecision(executor: GateStoreExecutor, gateId: string): Promise<boolean> {
+  const rearmed = await executor
+    .update(artifactReviewResumeOutbox)
+    .set({
+      status: "pending", attempts: 0, leaseToken: null, leaseExpiresAt: null,
+      runClaimedAt: null, deadLetteredAt: null, updatedAt: sql`now()`,
+    })
+    .where(and(eq(artifactReviewResumeOutbox.gateId, gateId), isNull(artifactReviewResumeOutbox.resumeTaskResult)))
+    .returning({ gateId: artifactReviewResumeOutbox.gateId });
+  return rearmed.length === 1;
+}
+
+/**
+ * Close the leased intent of a run that is still stopped, under the lock on the
+ * run's row that Resume takes before it reads the review (cinatra#7462). So
+ * either Resume sees the closed intent and arms it again, or this sees the
+ * reopened run and closes nothing. Null when the run is no longer stopped.
+ */
+export async function closeIntentOfStoppedRun(runId: string, gateId: string, leaseToken: string): Promise<boolean | null> {
+  return withRunDecisionLock(runId, async (tx) => {
+    const [run] = await tx.select({ status: agentRuns.status }).from(agentRuns).where(eq(agentRuns.id, runId));
+    return run?.status === "stopped" ? markResumeIntentDelivered(gateId, leaseToken, tx) : null;
+  });
+}
+
+/**
  * Leave a leased intent for a later lease (cinatra#3745). The delivery found
  * another driver holding the run with no witness that this gate's resume was
  * delivered, so it decides nothing now: a claim that fails before its dispatch

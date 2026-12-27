@@ -50,6 +50,9 @@ import {
 import { resolveWayflowUrl } from "./wayflow-url";
 import { ARTIFACT_REVIEW_REDIRECT_RENDERER_ID } from "./agent-builder-ids";
 import { baseReviewTaskId } from "@/lib/artifacts/artifact-review-target";
+import { buildRunStepPath } from "@/lib/agent-url";
+import { canonicalRunPath, parseLaunchScopeAnchor } from "@/lib/launch-scope-anchor";
+import { runReviewGateStepKey } from "./run-surface-rail-step";
 
 /** Stable code carried by AgentTemplateScopeError (cinatra#2485 C) — branch on
  *  the CODE, not `instanceof`, so a refusal is recognized across the dynamic
@@ -259,7 +262,7 @@ async function checkStoppedResume(runId: string): Promise<
     const { hasHitlPromptForStep, readDurableHitlGateForContinue } = await import("./agent-run-hitl-prompts");
     const { hasWaitingConversation } = await import("./waiting-conversation-store");
     const key = `wayflow-${taskId}`;
-    const readQuestion = async (tx?: typeof db): Promise<ReopenedGate | null> => {
+    const readQuestion = async (tx?: typeof db): Promise<(ReopenedGate & { undelivered?: string }) | null> => {
       if (!await hasWaitingConversation(run, tx)) return null;
       const children = (tx ?? db).select({ status: agentRuns.status }).from(agentRuns)
         .where(eq(agentRuns.parentRunId, runId));
@@ -273,19 +276,40 @@ async function checkStoppedResume(runId: string): Promise<
         const { inputSchema: schema, xRenderer, values, fieldName } = gate;
         return { schema, xRenderer, values, fieldName, reviewTaskId: key };
       }
-      const { listReviewGatesForRun } = await import("./artifact-review-gate-store");
-      const review = (await listReviewGatesForRun(runId, tx)).find(
-        g => baseReviewTaskId(g.reviewTaskId) === key && g.status === "pending" &&
-          (g.runGeneration ?? 0) === (run.resetGeneration ?? 0),
+      // The delivery closes a decision of a stopped run under this same lock.
+      if (tx) await tx.select({ id: agentRuns.id }).from(agentRuns).where(eq(agentRuns.id, runId)).for("no key update");
+      const store = await import("./artifact-review-gate-store");
+      const legs = (await store.listReviewGatesForRun(runId, tx)).filter(
+        g => baseReviewTaskId(g.reviewTaskId) === key && (g.runGeneration ?? 0) === (run.resetGeneration ?? 0),
       );
-      if (!review) return null;
+      if (legs.length === 0) return null;
+      let review = legs.find(g => g.status === "pending");
+      let undelivered: string | null = null;
+      if (!review) {
+        // Decided, but the flow has no answer yet: the run waits there again
+        // for the recorded decision, or for the artifact that is made again.
+        const { readRegenerationWait, readReviewFamilyGateIds } = await import("./lifecycle-repair-store");
+        const regeneration = await readRegenerationWait(legs, tx);
+        if (regeneration === "ended") return null;
+        if (regeneration === "none") {
+          undelivered = await store.readUndeliveredDecision(await readReviewFamilyGateIds(legs.map(g => g.id), tx), tx);
+          if (!undelivered) return null;
+        }
+        review = legs.find(g => g.id === undelivered) ?? legs[legs.length - 1];
+      }
       const { reviewTaskId } = review;
       const { encodeLifecycleGateRef } = await import("@/lib/lifecycle/lifecycle-card-ref");
       const lifecycleCardRef = encodeLifecycleGateRef({ runId, reviewTaskId });
-      return lifecycleCardRef ? {
+      if (!lifecycleCardRef) return null;
+      const runPath = canonicalRunPath({
+        agentPackageName: packageName, instanceId: runId, anchor: parseLaunchScopeAnchor(run.launchScopeAnchor),
+      });
+      const reviewSurfaceUrl = buildRunStepPath(runPath, runReviewGateStepKey(reviewTaskId));
+      return {
         schema: { type: "object" }, xRenderer: ARTIFACT_REVIEW_REDIRECT_RENDERER_ID,
-        reviewTaskId, values: { reviewTaskId, lifecycleCardRef },
-      } : null;
+        reviewTaskId, values: { reviewSurfaceUrl, reviewTaskId, lifecycleCardRef },
+        ...(undelivered ? { undelivered } : {}),
+      };
     };
     const question = await readQuestion();
     if (!question) return { ok: false, error: "no-context" };
@@ -304,10 +328,16 @@ async function checkStoppedResume(runId: string): Promise<
       ok: true, authority, actorUserId, taskId, executionAttemptId: run.executionAttemptId ?? null,
       async readQuestion(tx) {
         const current = await readQuestion(tx);
-        // A lifecycle ref is freshly encrypted on each read. Compare the
-        // review identity, not its randomized wire representation.
+        // The same review can be decided after the check above. What is read
+        // here, under the run's lock, is what the run waits for.
         if (question.xRenderer === ARTIFACT_REVIEW_REDIRECT_RENDERER_ID) {
-          return current?.xRenderer === question.xRenderer && current.reviewTaskId === question.reviewTaskId ? current : null;
+          if (current?.xRenderer !== question.xRenderer) return null;
+          const { undelivered, ...reopened } = current;
+          if (undelivered) {
+            const { rearmUndeliveredDecision } = await import("./artifact-review-gate-store");
+            if (!await rearmUndeliveredDecision(tx, undelivered)) return null;
+          }
+          return reopened;
         }
         return isDeepStrictEqual(current, question) ? current : null;
       },

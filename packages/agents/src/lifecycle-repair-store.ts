@@ -1484,6 +1484,43 @@ export async function isRepairLineageOpen(gateId: string, executor: RepairStoreE
   throw new RepairLineageStateError("unknown-gate-status", `successor gate ${latest.successorGateId} has status ${successor.status}`);
 }
 
+/** These legs of one review, and every gate their repair lineages repair or opened as a successor. */
+export async function readReviewFamilyGateIds(legIds: readonly string[], executor: RepairStoreExecutor = db): Promise<string[]> {
+  const family = new Set(legIds);
+  if (family.size === 0) return [];
+  for (const r of await executor
+    .select({ gateId: lifecycleRepair.gateId, successorGateId: lifecycleRepair.successorGateId })
+    .from(lifecycleRepair)
+    .where(inArray(lifecycleRepair.lineageId, [...legIds]))) {
+    family.add(r.gateId);
+    if (r.successorGateId) family.add(r.successorGateId);
+  }
+  return [...family];
+}
+
+/**
+ * What the change requests on a stopped run's review leave to wait for
+ * (cinatra#7462). `open`: an artifact is still being made again, and the run
+ * waits for its next review. `ended`: a change request ended the pause itself
+ * (cinatra#4245), so the run does not go on from it. `none`: nothing.
+ */
+export async function readRegenerationWait(
+  legs: readonly { id: string; disposition: string | null }[],
+  executor: RepairStoreExecutor = db,
+): Promise<"open" | "ended" | "none"> {
+  const settled = legs.filter((leg) => leg.disposition === "changes_requested");
+  if (settled.length === 0) return "none";
+  const repairs = await executor
+    .select({ endedPause: lifecycleRepair.pausedRunGeneration })
+    .from(lifecycleRepair)
+    .where(inArray(lifecycleRepair.gateId, settled.map((leg) => leg.id)));
+  if (repairs.some((repair) => repair.endedPause !== null)) return "ended";
+  for (const leg of settled) {
+    if (await isRepairLineageOpen(leg.id, executor)) return "open";
+  }
+  return "none";
+}
+
 /**
  * cinatra#4312 — CARRY a declared review's decision once a lineage that one of
  * its legs started closes WITHOUT a gate decision: the latest attempt goes
@@ -1587,19 +1624,11 @@ export async function carryDeclaredReviewDecision(
     console.warn(`[lifecycle-repair] no carrier for lineage ${lineageId}: run ${root.runId} is paused at a later review`);
     return null;
   }
-  const legIds = legs.map((g) => g.id);
-  const familyGates = new Set(legIds);
-  for (const r of await executor
-    .select({ gateId: lifecycleRepair.gateId, successorGateId: lifecycleRepair.successorGateId })
-    .from(lifecycleRepair)
-    .where(inArray(lifecycleRepair.lineageId, legIds))) {
-    familyGates.add(r.gateId);
-    if (r.successorGateId) familyGates.add(r.successorGateId);
-  }
+  const familyGates = await readReviewFamilyGateIds(legs.map((g) => g.id), executor);
   const [decision] = await executor
     .select({ kind: artifactReviewResumeOutbox.kind, responseText: artifactReviewResumeOutbox.responseText })
     .from(artifactReviewResumeOutbox)
-    .where(inArray(artifactReviewResumeOutbox.gateId, [...familyGates]))
+    .where(inArray(artifactReviewResumeOutbox.gateId, familyGates))
     .orderBy(desc(artifactReviewResumeOutbox.createdAt), desc(artifactReviewResumeOutbox.gateId))
     .limit(1);
   if (!decision) return null;

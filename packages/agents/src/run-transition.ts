@@ -1325,6 +1325,8 @@ export async function transitionRunStatus(
 }
 
 // Stop and Resume share the row lock. Skip a log update if the run has moved on.
+// After the time limit the lock goes, but a command already sent to Redis can
+// still take effect: the log's expiry is then not ordered with the next change.
 async function withRunLog(runId: string, orgId: string, state: SQL, update: (signal: AbortSignal) => Promise<void>) {
   try {
     await db.transaction(async tx => {
