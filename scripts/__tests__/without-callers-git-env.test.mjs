@@ -1,7 +1,8 @@
 // The tests start without the Git variables of the caller. Each suite whose tests make
-// a repository of their own has its config loaded here under a GIT_DIR that names another one.
+// a repository of their own has its config loaded here under a GIT_DIR and a GIT_INDEX_FILE
+// that name another one.
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -26,5 +27,10 @@ for (const suite of ["", "packages/cli", "packages/extensions"]) {
     await import(path.join(ROOT, suite, "vitest.config.ts"));
     execFileSync("git", ["init", "-q"], { cwd: own });
     expect(execFileSync("git", ["rev-parse", "--absolute-git-dir"], { cwd: own, encoding: "utf8" })).toContain(path.basename(own));
+    // What the test stages goes into its own index; the caller's is never written.
+    writeFileSync(path.join(own, "file.txt"), "x");
+    execFileSync("git", ["add", "file.txt"], { cwd: own });
+    expect(existsSync(path.join(own, ".git/index"))).toBe(true);
+    expect(existsSync(path.join(caller, ".git/index"))).toBe(false);
   });
 }
