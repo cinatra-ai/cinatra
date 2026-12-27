@@ -473,7 +473,7 @@ describe("the launch every run is created by", () => {
     for (const producer of NOT_ASKED) expect(await launch(producer, "organization member")).toBe("started");
   });
 
-  it.each(RUN_PRODUCERS.map((one) => one.key).filter((key) => !NOT_ASKED.includes(key)))("%s", async (producer) => {
+  it.each(RUN_PRODUCERS.filter((one) => one.startAccess === "asked").map((one) => one.key))("%s", async (producer) => {
     agent().agentAuthPolicy = policy([`team:${TEAM}`]);
     expect(await launch(producer, "organization member")).toBe("AGENT_TEMPLATE_SCOPE_DENIED");
     expect(await launch(producer, "teammate")).toBe("started");
