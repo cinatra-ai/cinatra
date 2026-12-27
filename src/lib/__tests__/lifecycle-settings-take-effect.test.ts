@@ -256,7 +256,7 @@ const { bridge, installedGetMock, generateMock, revisionStore } = vi.hoisted(() 
     /** The made-up skills the catalogue holds. */
     skills: [] as string[],
     /** What the route handed the model orchestration. */
-    handed: null as { injectedSkills: unknown; extraTools?: unknown[] } | null,
+    handed: null as { injectedSkills: unknown; readSkillRevisionFiles?: unknown; extraTools?: unknown[] } | null,
     /** The model call of a media step, which the route makes itself. */
     mediaCall: null as { system?: string } | null,
   },
@@ -385,6 +385,11 @@ vi.mock("@/lib/agent-assigned-skills-store", () => ({
 // The real assignment resolver: the root alias points `@/lib/agents-store` at a stub.
 vi.mock("@/lib/agents-store", async () => ({ ...(await vi.importActual<Record<string, unknown>>("../agents-store")) }));
 vi.mock("@/lib/instance-identity-store", () => ({ readInstanceIdentity: () => null }));
+// The files stored with a revision: the route reads them for a media step and hands the read on for the others.
+vi.mock("@/lib/skill-bundle-store", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  readRevisionBundleFromDatabase: (id: string, rev: string) => readRevisionFiles(id, rev),
+}));
 vi.mock("@/lib/run-selected-skill-revisions", () => ({ readRunSelectedSkillRevisions: () => bridge.selected }));
 vi.mock("@/lib/agent-run-actor-resolve", () => ({
   resolveAssignedSkillsActorForRun: async () => ({ ...actor, teamIds: [TEAM], projectIds: [PROJECT], platformRole: "member" }),
@@ -429,7 +434,7 @@ vi.mock("@cinatra-ai/agents", async () => {
 vi.mock("@cinatra-ai/llm", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   ...(await vi.importActual<typeof import("../../../packages/llm/src/tools/skills")>("../../../packages/llm/src/tools/skills")),
-  runResolvedSkillAwareDeterministicLlmTask: async (input: { injectedSkills: unknown; extraTools?: unknown[] }) => {
+  runResolvedSkillAwareDeterministicLlmTask: async (input: { injectedSkills: unknown; readSkillRevisionFiles?: unknown; extraTools?: unknown[] }) => {
     bridge.handed = input;
     return { text: "ok", artifacts: [] };
   },
@@ -772,7 +777,7 @@ function installAgents(names: string[]): void {
 }
 type StepData = Record<string, unknown>;
 const MADE_UP_STEP: StepData = { agent_id: "made-up-agent" };
-type Handed = { injectedSkills: Awaited<ReturnType<typeof resolveInjectedSkillSet>>; mounts: LlmTool[] };
+type Handed = { injectedSkills: Awaited<ReturnType<typeof resolveInjectedSkillSet>>; readSkillRevisionFiles?: unknown; mounts: LlmTool[] };
 /**
  * One step's model call through the real route of the model bridge, for a verified run: the set of skills and the
  * mounted skill readers the route hands the model orchestration, or null when the route calls the model without it.
@@ -802,8 +807,8 @@ async function throughRoute(data: StepData, tree: ExtensionTree, selected: typeo
     cwd.mockRestore();
     quiet.mockRestore();
   }
-  const handed = bridge.handed as { injectedSkills: Handed["injectedSkills"]; extraTools?: LlmTool[] } | null;
-  return handed && { injectedSkills: handed.injectedSkills, mounts: (handed.extraTools ?? []).filter((t) => t.type === "shell") };
+  const handed = bridge.handed as { injectedSkills: Handed["injectedSkills"]; readSkillRevisionFiles?: unknown; extraTools?: LlmTool[] } | null;
+  return handed && { injectedSkills: handed.injectedSkills, readSkillRevisionFiles: handed.readSkillRevisionFiles, mounts: (handed.extraTools ?? []).filter((t) => t.type === "shell") };
 }
 
 /** (g) The set the route's own ports give a run of an agent with these declared skill dependencies, none of them mounted. */
@@ -1012,7 +1017,7 @@ async function skillFindings(
         findings.push(`${name}: ${FLOW_REL} ${stepId}: the step names the agent ${JSON.stringify(data.agent_id ?? null)}, which is no installed agent, so no ${setting.label} skill reaches it`);
         continue;
       }
-      const { injectedSkills, mounts } = handed;
+      const { injectedSkills, readSkillRevisionFiles, mounts } = handed;
       for (const { provider, way } of WAYS) {
         captured = undefined;
         await withActorContext(actor, () =>
@@ -1021,7 +1026,7 @@ async function skillFindings(
             system: "BASE",
             user: "u",
             injectedSkills,
-            readSkillRevisionFiles: readRevisionFiles,
+            readSkillRevisionFiles,
             extraTools: [...(mounts.length > 0 ? mounts : [ownMount()]), mcpServer([...listed, UNLISTED_ACTION])],
             stepToolPolicy: policy as never,
           } as never),
