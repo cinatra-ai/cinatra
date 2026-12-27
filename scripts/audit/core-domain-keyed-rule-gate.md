@@ -54,11 +54,10 @@ local const that reads it, or a same-file function that reads it). A `&&` chain
 requires the id when one of its parts does.
 
 An item records `readsFieldName`, the sorted `literals` it compares with and the
-number of `comparisons`. On main there is none: all six conditions read are
+number of `comparisons`. On main there is none: all five conditions read are
 strict-id (`conditionFor`, the fallback registration,
-`isGroupedSetupFormField`, `isPersonalSkillField`, `isSkillSelectorField` and
-`makeGmailSenderCondition`, which also needs a connected provider with
-addresses).
+`isGroupedSetupFormField`, `isPersonalSkillField` and
+`isSkillSelectorField`).
 
 Caught: a new registration whose condition reads the field name or compares with
 a literal; a new condition module of that kind; widening a listed condition (a
@@ -270,5 +269,5 @@ It has no workflow step of its own.
   written as a string and equal to a kind's text is an item too: an object keyed
   by a kind's text is a kind use.
 - Deliberate disguise, for example a kind's text spelled with escapes
-  (`"cta"`): (d) first looks for a kind's text in a file's raw source and
+  (`"list-picker"`): (d) first looks for a kind's text in a file's raw source and
   does not read a file that does not hold it.

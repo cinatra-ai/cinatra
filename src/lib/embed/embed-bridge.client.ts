@@ -62,12 +62,6 @@ export function mintBridgeNonce(): string {
   return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
-/** The apply-intent payload the embed emits on an explicit end-user gesture
- *  (§5/§6e). Exactly one selector; the parent treats it as UNTRUSTED (§6f). */
-export type ApplyIntentSignal =
-  | { proposalId: string; viewType: "content_change_proposal" }
-  | { changeSetId: string; viewType: "content_change_proposal" };
-
 // ---------------------------------------------------------------------------
 // (§12b) The retained MessageChannel endpoint the iframe uses for the port-bound
 // transport. Structural (a test seam can supply a synchronous double), matching
@@ -152,8 +146,6 @@ export type EmbedBridge = {
   sendFocus(focus: boolean): boolean;
   /** Uplink: mirror an assistant status into the parent aria-live region (§5). */
   sendA11y(liveRegion: string, politeness: "polite" | "assertive"): boolean;
-  /** Uplink: apply-intent signal — ONLY from an explicit user gesture (§6e). */
-  sendApplyIntent(signal: ApplyIntentSignal): boolean;
   /** Detach the message listener. */
   dispose(): void;
 };
@@ -327,9 +319,6 @@ export function installEmbedBridge(options: EmbedBridgeOptions): EmbedBridge {
     sendA11y(liveRegion: string, politeness: "polite" | "assertive"): boolean {
       if (liveRegion.length > 2000) return false;
       return postUplink({ type: EMBED_MESSAGE_TYPES.a11y, liveRegion, politeness });
-    },
-    sendApplyIntent(signal: ApplyIntentSignal): boolean {
-      return postUplink({ type: EMBED_MESSAGE_TYPES.applyIntent, ...signal });
     },
     dispose(): void {
       self.removeEventListener("message", onWindowMessage);

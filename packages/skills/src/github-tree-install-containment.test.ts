@@ -4,7 +4,7 @@
  * or written) while a legitimate entry beside it is written inside the target.
  *
  * github.ts pulls in the DB chain through ./skills-store, so the skills store,
- * the connector client and Octokit are mocked; the skills data root is pinned
+ * the connector client and its repository client are mocked; the skills data root is pinned
  * to a real temp directory.
  */
 import { describe, it, expect, afterAll, vi } from "vitest";
@@ -27,26 +27,25 @@ const { octokitInstance } = vi.hoisted(() => ({
   },
 }));
 
+// Before the fix core asked the connector for a token (getAccessToken) and
+// built its own client; the connector mock here offers only the repository
+// client, so the earlier code fails at that call.
+// red-first-expect: client.getAccessToken is not a
 vi.mock("server-only", () => ({}));
 
 vi.mock("@/lib/connector-client-providers", () => ({
   requireGitHubConnectionClient: () => ({
-    getAccessToken: vi.fn(async () => ({ accessToken: "ghp_test", connection: {} })),
+    openRepositoryClient: vi.fn(async () => ({ client: octokitInstance, connection: {}, repository: null })),
     getStatus: vi.fn(),
     getOAuthSettings: vi.fn(async () => ({ selectedRepositoryFullName: null })),
   }),
   resolveGitHubConnectionClient: () => ({
-    getAccessToken: vi.fn(async () => ({ accessToken: "ghp_test", connection: {} })),
+    openRepositoryClient: vi.fn(async () => ({ client: octokitInstance, connection: {}, repository: null })),
     getStatus: vi.fn(),
     getOAuthSettings: vi.fn(async () => ({ selectedRepositoryFullName: null })),
   }),
 }));
 
-vi.mock("octokit", () => ({
-  Octokit: function MockOctokit() {
-    return octokitInstance;
-  },
-}));
 
 vi.mock("./skills-store", () => ({
   upsertRepositoryBackedSkillPackage: vi.fn(),

@@ -15,6 +15,19 @@ vi.mock("@/lib/auth-session", () => ({
   resolveOrgRoleForSession: async () => "org_admin",
 }));
 
+// The installed connectors that declare the connection keys used below (cinatra#5317).
+const installed = vi.hoisted(() => ({ keysOf: {} as Record<string, string[]> }));
+vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
+  listInstalledExtensions: async () =>
+    Object.entries(installed.keysOf).map(([packageName, connectionKeys]) => ({
+      id: `row-${packageName}`,
+      packageName,
+      kind: "connector",
+      status: "active",
+      connectorConnectionDeclaration: { connectionKeys },
+    })),
+}));
+
 import { NANGO_SYSTEM_CAPABILITY } from "@cinatra-ai/sdk-extensions/internal";
 import {
   registerCapabilityProvider,
@@ -59,6 +72,7 @@ function registerHook(connectorKey: string, scope: "app" | "user" | undefined, r
 }
 
 beforeEach(() => {
+  installed.keysOf = { "@made-up/mail-connector": ["gmail"], "@made-up/people-connector": ["apollo"] };
   __resetCapabilityRegistry();
   registerNangoSurface();
   handleNangoConnectionSaveRequest.mockResolvedValue({
@@ -119,5 +133,17 @@ describe("nango connection-save route — registration-driven post-save hooks", 
     });
     const res = await POST(saveRequest({ connectorKey: "gmail", scope: "user" }));
     expect(res.status).toBe(200);
+  });
+});
+
+describe("nango connection-save route — a key without an owner", () => {
+  it("refuses a key two installed connectors declare, and one none declares, before anything is stored", async () => {
+    const save = () => POST(saveRequest({ connectorKey: "gmail", scope: "user" }));
+    handleNangoConnectionSaveRequest.mockClear();
+    installed.keysOf = { "@made-up/mail-connector": ["gmail"], "@other-vendor/mail-connector": ["gmail"] };
+    expect((await save()).status).toBe(409);
+    installed.keysOf = {};
+    expect((await save()).status).toBe(409);
+    expect(handleNangoConnectionSaveRequest).not.toHaveBeenCalled();
   });
 });

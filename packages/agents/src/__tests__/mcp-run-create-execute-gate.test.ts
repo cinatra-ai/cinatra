@@ -142,6 +142,7 @@ vi.mock("../org-write-run-row", () => runRowMock);
 // auth-policy mock — we let enforceRunAccess's behavior be controlled per-test
 // ---------------------------------------------------------------------------
 const authPolicyMock = vi.hoisted(() => ({
+  OPERATION_PERMISSION: { execute: "run.resume" },
   enforceRunAccess: vi.fn(async () => undefined) as ReturnType<typeof vi.fn>,
 }));
 vi.mock("../auth-policy", () => authPolicyMock);
@@ -340,7 +341,7 @@ describe("agent_run owner-only execute gate", () => {
     await createAgentBuilderPrimitiveHandlers().agent_run({
       primitiveName: "agent_run",
       input: { templateId: "tpl-1" },
-      actor: { actorType: "model", source: "agent", userId: "same-org-member" },
+      actor: { actorType: "model", source: "agent", userId: "same-org-member", orgId: "org-1" },
       mode: "deterministic",
     });
 
@@ -371,7 +372,7 @@ describe("agent_run owner-only execute gate", () => {
     const result = await handlers.agent_run({
       primitiveName: "agent_run",
       input: { templateId: "tpl-1" },
-      actor: { actorType: "model", source: "agent", userId: "admin-user", platformRole: "platform_admin" },
+      actor: { actorType: "model", source: "agent", userId: "admin-user", orgId: "org-1", platformRole: "platform_admin" },
       mode: "deterministic",
     });
 
@@ -401,7 +402,7 @@ describe("agent_run owner-only execute gate", () => {
     const result = await handlers.agent_run({
       primitiveName: "agent_run",
       input: { templateId: "tpl-1" },
-      actor: { actorType: "model", source: "agent", userId: "user-2" },
+      actor: { actorType: "model", source: "agent", userId: "user-2", orgId: "org-1" },
       mode: "deterministic",
     }) as Record<string, unknown>;
 
