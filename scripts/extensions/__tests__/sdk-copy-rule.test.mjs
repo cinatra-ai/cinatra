@@ -57,6 +57,11 @@ describe.each(CHECKS)("%s", (_, check) => {
     expect(found.find((f) => f.rule === RULE).detail).toContain('Move it to "peerDependencies"');
   }, TIMEOUT);
 
+  it("reports every one of them when a package lists all three", () => {
+    const found = check(packageOf({ dependencies: Object.fromEntries(PROVIDED.map((name) => [name, "^2.0.0"])) }));
+    expect(ofRule(found).map((f) => f.item).sort()).toEqual([...PROVIDED].sort());
+  }, TIMEOUT);
+
   it("reports it for a package of every kind", () => {
     for (const kind of EXTENSION_KINDS) {
       expect(ofRule(check(packageOf({ dependencies: { [SDK]: "*" } }, {}, kind))), kind).toEqual([{ file: "package.json", item: SDK }]);
@@ -84,6 +89,11 @@ describe("a manifest without a copy, in the file list and in the repository chec
 
 describe("a copy among the files of the package", () => {
   const manifest = JSON.stringify({ name: SDK, version: "2.0.0", main: "index.js" });
+
+  it.each(PROVIDED)("is reported for the folder of %s", (name) => {
+    const folder = `node_modules/${name}`;
+    expect(ofRule(listed(packageOf({}, { [`${folder}/index.js`]: code })))).toEqual([{ file: `${folder}/index.js`, item: folder }]);
+  });
 
   it("is one finding for each copy, beside the code or inside a library", () => {
     const inside = `node_modules/made-up-library/node_modules/${PROVIDED[1]}`;
@@ -126,10 +136,10 @@ describe("the installation", () => {
   it("refuses the same names in dependencies", () => {
     expect([...HOST_PROVIDED_PACKAGES].sort()).toEqual([...PROVIDED].sort());
     for (const field of ["dependencies", "peerDependencies", "devDependencies"]) {
-      for (const name of [...PROVIDED, `${SDK}-extra`]) {
-        const files = packageOf({ [field]: { [name]: "^2.0.0" } });
+      for (const names of [...PROVIDED.map((name) => [name]), PROVIDED, [`${SDK}-extra`]]) {
+        const files = packageOf({ [field]: Object.fromEntries(names.map((name) => [name, "^2.0.0"])) });
         const verdict = validateBundledDependencies(JSON.parse(files["package.json"]), new Set());
-        expect(ofRule(listed(files)).map((f) => f.item), `${field} ${name}`).toEqual(verdict.ok ? [] : verdict.hostProvidedInDeps);
+        expect(ofRule(listed(files)).map((f) => f.item).sort(), `${field} ${names}`).toEqual(verdict.ok ? [] : [...verdict.hostProvidedInDeps].sort());
       }
     }
   });
