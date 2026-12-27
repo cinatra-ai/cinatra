@@ -216,42 +216,53 @@ def _run_step(
 WRITTEN_PASSTHROUGH = "{{CINATRA_BASE_URL}}/api/agents/passthrough"
 FILLED_PASSTHROUGH = APP_BASE_URL + "/api/agents/passthrough"
 
+STEP_CODE = "passthrough_step_arguments_invalid"
+STEP_ERROR = "The tool does not accept the arguments of this call."
+STEP_REFUSAL = json.dumps({"error": STEP_ERROR, "code": STEP_CODE})
+OTHER_PASSTHROUGH = "https://other.test/api/agents/passthrough"
+
 
 @pytest.mark.parametrize(
-    "written, status, token, expected_url",
+    "body, method, status, written, token, expected_url",
     [
-        (WRITTEN_PASSTHROUGH, 403, BRIDGE_TOKEN, WRITTEN_PASSTHROUGH),
-        ("https://other.test/api/agents/passthrough", 403, BRIDGE_TOKEN, "https://other.test/api/agents/passthrough"),
-        (FILLED_PASSTHROUGH, 403, BRIDGE_TOKEN, FILLED_PASSTHROUGH),
-        ("{{CINATRA_BASE_URL}}/api/llm-bridge", 403, BRIDGE_TOKEN, APP_BASE_URL + "/api/llm-bridge"),
-        (WRITTEN_PASSTHROUGH, 404, BRIDGE_TOKEN, FILLED_PASSTHROUGH),
-        (WRITTEN_PASSTHROUGH, 403, None, FILLED_PASSTHROUGH),
+        (STEP_REFUSAL, "POST", 403, WRITTEN_PASSTHROUGH, BRIDGE_TOKEN, WRITTEN_PASSTHROUGH),
+        (STEP_REFUSAL.replace(STEP_CODE, "unknown"), "POST", 403, WRITTEN_PASSTHROUGH, BRIDGE_TOKEN, FILLED_PASSTHROUGH),
+        (STEP_REFUSAL.replace(STEP_ERROR, "The run's tool call was refused."), "POST", 403, WRITTEN_PASSTHROUGH, BRIDGE_TOKEN, FILLED_PASSTHROUGH),
+        (STEP_REFUSAL[:-1] + ',"extra":true}', "POST", 403, WRITTEN_PASSTHROUGH, BRIDGE_TOKEN, FILLED_PASSTHROUGH),
+        ("{broken}", "POST", 403, WRITTEN_PASSTHROUGH, BRIDGE_TOKEN, FILLED_PASSTHROUGH),
+        (STEP_REFUSAL.replace(",", ",\n"), "POST", 403, WRITTEN_PASSTHROUGH, BRIDGE_TOKEN, FILLED_PASSTHROUGH),
+        (STEP_REFUSAL, "GET", 403, WRITTEN_PASSTHROUGH, BRIDGE_TOKEN, FILLED_PASSTHROUGH),
+        (STEP_REFUSAL, "POST", 404, WRITTEN_PASSTHROUGH, BRIDGE_TOKEN, FILLED_PASSTHROUGH),
+        (STEP_REFUSAL, "POST", 403, OTHER_PASSTHROUGH, BRIDGE_TOKEN, OTHER_PASSTHROUGH),
+        (STEP_REFUSAL, "POST", 403, FILLED_PASSTHROUGH, BRIDGE_TOKEN, FILLED_PASSTHROUGH),
+        (STEP_REFUSAL, "POST", 403, WRITTEN_PASSTHROUGH, None, FILLED_PASSTHROUGH),
+        (STEP_REFUSAL, "POST", 403, "{{CINATRA_BASE_URL}}/api/llm-bridge", BRIDGE_TOKEN, APP_BASE_URL + "/api/llm-bridge"),
     ],
 )
 def test_only_internal_passthrough_refusal_names_the_written_url(
     monkeypatch: pytest.MonkeyPatch, bridge: _CountingBridge,
-    written: str, status: int, token: Optional[str], expected_url: str,
+    body: str, method: str, status: int, written: str, token: Optional[str], expected_url: str,
 ) -> None:
     import agent_loader
 
     bridge.status = status
-    bridge.body = b'{"error":"refused","code":"example"}'
+    bridge.body = body.encode()
     step_class = _patch_loader(monkeypatch, APP_BASE_URL, token)
-    step = _make_step(step_class, path=written.replace("{{CINATRA_BASE_URL}}", APP_BASE_URL), base_url="")
+    step = step_class(
+        url=written.replace("{{CINATRA_BASE_URL}}", APP_BASE_URL),
+        method=method, allow_insecure_http=True,
+    )
     agent_loader._record_written_url(step, written)
     with pytest.raises(RuntimeError) as raised:
         asyncio.run(step._invoke_step_async({}, None))
-    assert str(raised.value) == (
-        f"error executing POST request to {expected_url}: {status}, "
-        '{"error":"refused","code":"example"}'
-    )
+    assert str(raised.value) == f"error executing {method} request to {expected_url}: {status}, {body}"
 
 
 def test_passthrough_step_can_take_its_own_403(
     monkeypatch: pytest.MonkeyPatch, bridge: _CountingBridge
 ) -> None:
     bridge.status = 403
-    bridge.body = {"error": "refused"}
+    bridge.body = STEP_REFUSAL.encode()
     step_class = _patch_loader(monkeypatch, APP_BASE_URL)
     _run_step(step_class, path="/api/agents/passthrough", ignore_bad_http_requests=True)
     assert bridge.requests

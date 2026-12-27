@@ -153,6 +153,7 @@ import {
   type GateValidityStore,
   readSchemaFieldGate,
 } from "./hitl-gate-submit";
+import { readPassthroughStepRefusal } from "./run-status";
 // `resolveFieldLabel` joins it for cinatra#3532 fix leg 3: the answered step
 // reads back under the SAME label the field was asked under, and it comes from
 // the module this file already imports the placeholder token from — no new
@@ -2627,7 +2628,8 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
     rowStatus,
   });
   const interruptContext = stream.interruptContext;
-  const runError = stream.error ?? _initialError;
+  const rawError = stream.error ?? _initialError;
+  const runError = (rawError && readPassthroughStepRefusal(rawError)?.sentence) ?? rawError;
 
   // Review consensus #3: belt-and-suspenders against stale SSE interrupt data.
   // When the run is stopped, suppress any lingering interruptContext so the

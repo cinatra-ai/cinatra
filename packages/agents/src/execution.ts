@@ -618,7 +618,7 @@ import { stepFiresRendererGate, reviewGateNodeSteps, stepForVerifiedPause, ARTIF
 // cinatra#5630: a static import, not a second `import()` split point beside the lazy `./oas-compiler` one (whose static
 // closure already holds this module). That extra split point made the production Turbopack build emit two different
 // chunks to one output path (the same collision as #1507).
-import { readPassthroughStepRefusal, serializeArtifactBindingDeclaration } from "./artifact-binding";
+import { serializeArtifactBindingDeclaration } from "./artifact-binding";
 import {
   GATE_KEYS_NOT_FROM_RUN_INPUTS,
   GATE_OF_REVIEW_STEP,
@@ -3675,13 +3675,9 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
   if (taskState === "failed") {
     const firstFailPart = task.status?.message?.parts?.[0] as { text?: string } | undefined;
     // cinatra#5989: an answer the runtime refused for want of a conversation fails the run with a reason a person can
-    // act on. cinatra#6409: a step the host refused fails it with the host's own sentence, and the runtime's text stays
-    // in the log. Any other failure keeps its own text.
+    // act on; any other failure keeps its own text.
     const refused = refusedAnswerReason((task as { history?: ReadonlyArray<HistoryMessage> }).history);
-    const error = refused ?? firstFailPart?.text ?? "WayFlow task failed";
-    const step = readPassthroughStepRefusal(error);
-    if (step) console.warn(`[wayflow] run=${runId} passthrough step refused code=${step.code}: ${error}`);
-    await failWayflowRun(step?.sentence ?? error, "wayflow failed");
+    await failWayflowRun(refused ?? firstFailPart?.text ?? "WayFlow task failed", "wayflow failed");
     return;
   }
 

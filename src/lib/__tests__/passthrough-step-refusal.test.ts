@@ -1,5 +1,7 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { HOST_PASSTHROUGH_URL, readPassthroughStepRefusal } from "@cinatra-ai/agents/artifact-binding";
+import { HOST_PASSTHROUGH_URL } from "@cinatra-ai/agents/artifact-binding";
+import { PASSTHROUGH_STEP_REFUSALS, readPassthroughStepRefusal } from "@cinatra-ai/agents/run-status";
 import { passthroughStepRefusalText } from "../run-action-refusal";
 
 const prefix = `error executing POST request to ${HOST_PASSTHROUGH_URL}: 403, `;
@@ -8,6 +10,12 @@ const error = "The host could not verify which step of the running agent made th
 const failure = prefix + JSON.stringify({ error, code });
 
 describe("passthrough step failure text", () => {
+  it("uses the same refusal codes and sentences in the WayFlow loader", () => {
+    const loader = readFileSync(new URL("../../../docker/wayflow/agent_loader.py", import.meta.url), "utf8");
+    const pairs = loader.match(/^_PASSTHROUGH_STEP_REFUSALS = (\{[\s\S]*?^\})/m);
+    expect(pairs && JSON.parse(pairs[1]!)).toEqual(PASSTHROUGH_STEP_REFUSALS);
+  });
+
   it.each([
     ["passthrough_step_unverified", "The host could not verify which step of the running agent made this call."],
     ["passthrough_step_tool_not_listed", "This step of the agent's flow does not call this tool."],
@@ -40,7 +48,7 @@ describe("passthrough step failure text", () => {
     ["another method", failure.replace("POST", "GET")],
     ["another sentence", prefix + JSON.stringify({ error: "another sentence", code })],
     ["an unknown code", prefix + JSON.stringify({ error, code: "unknown" })],
-    ["the general sentence", prefix + JSON.stringify({ error: "The run's tool call was refused.", code: "unknown" })],
+    ["the general sentence", prefix + JSON.stringify({ error: "The run's tool call was refused.", code })],
     ["a field too many", prefix + JSON.stringify({ error, code, extra: true })],
     ["no JSON", prefix + "{broken}"],
     ["a list", prefix + "[]"],

@@ -140,7 +140,8 @@ const lastMove = () => storeMock.transitionRunStatus.mock.calls.map((c) => (c as
 
 describe("cinatra#6455 — the resume after a stop runs the decision check", () => {
   it.each([
-    { fields: "one field", schema: { type: "object", properties: { verdict: reviewSchema().properties.verdict } } },
+    { fields: "one optional field", schema: { type: "object", properties: { verdict: { ...reviewSchema().properties.verdict, "x-required": false } } } },
+    { fields: "one required field", schema: { type: "object", properties: { verdict: reviewSchema().properties.verdict } } },
     { fields: "several fields", schema: reviewSchema() },
   ])("returns a run stopped at a decision with $fields to stopped and sends nothing", async ({ schema }) => {
     useSteps(schema);
@@ -199,6 +200,11 @@ describe("cinatra#6455 — the one decision check every road calls reads the fac
   it("accepts a declared answer, with or without the facts sent back unchanged", async () => {
     expect(await check({ verdict: "keep", note: "fine" })).toBeNull();
     expect(await check({ ...GIVEN, verdict: "discard" })).toBeNull();
+  });
+
+  it("keeps the missing and invalid answer reasons outside a stop", async () => {
+    expect(await check({})).toBe('"verdict" has no answer');
+    expect(await check({ verdict: "other" })).toBe('"verdict" is not one of its declared answers');
   });
 
   it("refuses an answer that changes a fact shown read-only", async () => {

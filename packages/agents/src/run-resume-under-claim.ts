@@ -38,6 +38,7 @@ import { choiceAnswerRefusal, isContextSelectorInterruptPayload, readPausedStepC
 import {
   CHOICE_STOP_RESUME_REFUSAL,
   DECISION_STOP_RESUME_REFUSAL,
+  decisionDeclarationFault,
   declaredDecisionRefusal,
   pausedStepSchema,
   schemaDeclaresDecision,
@@ -146,7 +147,8 @@ export async function choiceAnswerRefusalForPause(input: {
  * `afterStop`: the resume of a stopped run, which answers whatever the run's
  * last task waits at, as for a declared choice. A task with no gate record
  * never paused, and a gate the run already answered waits no more: both are
- * nothing to check. The button's fixed text is never a person's answer.
+ * nothing to check. A step that still waits for its decision is checked on the
+ * resume's fixed text, which answers no decision.
  *
  * Stated limit: a decision declared only inside a child flow's gate is not in
  * the run's steps, so it is not checked here.
@@ -179,9 +181,10 @@ export async function decisionAnswerRefusalForPause(input: {
   }
   if (input.afterStop && (gate === null || (await hasHitlPromptForStep(run.id, taskId)))) return null;
   if (gate === null) return "the paused step has no record, so its decision cannot be checked; stop the run and start it again";
-  return input.afterStop
-    ? declaredDecisionRefusal(gate.inputSchema, null, gate.values, DECISION_STOP_RESUME_REFUSAL)
-    : declaredDecisionRefusal(gate.inputSchema, resumeText, gate.values);
+  const refusal = declaredDecisionRefusal(gate.inputSchema, resumeText, gate.values);
+  return input.afterStop && refusal !== null && decisionDeclarationFault(gate.inputSchema) === null
+    ? DECISION_STOP_RESUME_REFUSAL
+    : refusal;
 }
 
 /**

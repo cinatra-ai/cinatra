@@ -1499,7 +1499,7 @@ function declaredDecisions(schema: unknown): { reading: { fields: string[]; requ
  * `oneOf` is not a list of answers, or an answer is not an object whose
  * `const` is a text.
  */
-function decisionDeclarationFault(schema: unknown): string | null {
+export function decisionDeclarationFault(schema: unknown): string | null {
   if (!isPlainSchemaObject(schema) || !isPlainSchemaObject(schema.properties)) return null;
   // The members are read by position; their names only name a reason.
   const names = Object.keys(schema.properties);
@@ -1595,7 +1595,7 @@ export const DECISION_STOP_RESUME_REFUSAL =
 /**
  * Why the text a road sends into a paused step does not answer the step's
  * declared decision, or null (cinatra#6390). `schema` is the gate's own stored
- * schema; `resumeText` is the text the flow receives, or null for a resume after a stop.
+ * schema; `resumeText` is the text the flow receives.
  *
  * It reads, in the schema, each field that declares answers
  * (`readDeclaredAnswers`), whatever screen draws the step. The text is
@@ -1616,9 +1616,7 @@ export const DECISION_STOP_RESUME_REFUSAL =
  * reason. It adds no other rule about the other fields: what an answer means
  * for the flow is the agent's business.
  */
-export function declaredDecisionRefusal(
-  schema: unknown, resumeText: string | null, gateValues?: unknown, missingAnswerMessage?: string,
-): string | null {
+export function declaredDecisionRefusal(schema: unknown, resumeText: string | null, gateValues?: unknown): string | null {
   const fault = decisionDeclarationFault(schema);
   if (fault !== null) return `the step's decision cannot be read: ${fault}`;
   const declared = declaredDecisions(schema);
@@ -1648,7 +1646,7 @@ export function declaredDecisionRefusal(
   for (const { name, answers } of decisions) {
     const value = ownValue(answer, name);
     if (value === undefined) {
-      if (reading.required.includes(name)) return missingAnswerMessage ?? `"${name}" has no answer`;
+      if (reading.required.includes(name)) return `"${name}" has no answer`;
       continue;
     }
     if (typeof value !== "string" || value.trim() === "" || !answers.some((a) => a.value === value)) {
