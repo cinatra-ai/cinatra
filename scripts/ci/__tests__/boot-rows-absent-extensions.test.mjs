@@ -14,6 +14,8 @@ import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
+import { PULL_REQUEST_RUN, dropContentAtBase, makeFloorRepo } from "../../audit/__tests__/floor-base-fixture.mjs";
+
 const HERE = dirname(fileURLToPath(import.meta.url));
 const MODULE = resolve(HERE, "..", "boot-rows-absent-extensions.mjs");
 const LEAF_READING = resolve(HERE, "..", "lib", "pack-leaf-reading.mjs");
@@ -295,6 +297,19 @@ describe("boot-rows-absent-extensions, package names that are not installed (cin
     const verdict = mod.judge({ ...base, rows: [anchor, { table: "cinatra.agent_templates", row: { package_name: LONE } }], packageNames: opts });
     expect(verdict.ok).toBe(false);
     expect(verdict.lines.join("\n")).toContain(`"cinatra.agent_templates /package_name -> ${LONE} (not installed)": "<repo#N>",`);
+  });
+
+  it("a new not-installed finding fails when the script on the base cannot be read", () => {
+    const f = makeFloorRepo({ base: { [mod.LIST_REL]: { findings: {} }, [mod.SCRIPT_REL]: "// fixture script\n" }, head: {} });
+    try {
+      dropContentAtBase(f.root, mod.SCRIPT_REL);
+      const listed = { "cinatra.example /name -> @madeup-vendor/lone (not installed)": "cinatra#1" };
+      const r = mod.checkBase({ repoRoot: f.root, env: PULL_REQUEST_RUN, listed });
+      expect(r.ok).toBe(false);
+      expect(r.lines[0]).toContain(`${mod.SCRIPT_REL} cannot be read on the base "origin/main"`);
+    } finally {
+      f.cleanup();
+    }
   });
 
   it("reads the workspace names and core's reserved assistant identity from the checkout", () => {

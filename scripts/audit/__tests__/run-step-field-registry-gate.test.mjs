@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
-import { NO_PULL_REQUEST_RUN, PULL_REQUEST_RUN } from "./floor-base-fixture.mjs";
+import { NO_PULL_REQUEST_RUN, PULL_REQUEST_RUN, dropContentAtBase } from "./floor-base-fixture.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REAL_ROOT = resolve(HERE, "..", "..", "..");
@@ -350,6 +350,21 @@ describe("the list against the base", () => {
     },
     FIXTURE_TIMEOUT,
   );
+
+  it("a base that holds the list and the gate script but cannot read them fails closed", async () => {
+    const m = await gate();
+    const gateFile = "scripts/audit/run-step-field-registry-gate.mjs";
+    const root = makeRoot({ [SCREEN]: REGISTRY_SCREEN, [gateFile]: "// fixture gate\n" });
+    git(root, "init", "-q");
+    writeList(m, root, {});
+    git(root, "update-ref", "refs/remotes/origin/main", commitAll(root, "base with the gate"));
+    writeList(m, root, { [SCREEN]: entry("PretendRunScreen#1") });
+    commitAll(root, "head grows the list");
+    for (const path of [gateFile, m.LIST_REL]) dropContentAtBase(root, path);
+    const { guard } = m.checkRecord({ repoRoot: root, env: { ...NO_BASE, ...PULL_REQUEST_RUN, FLOOR_BASE_FETCH: "0" } });
+    expect(guard.ok).toBe(false);
+    expect(guard.lines[0]).toContain(`${m.LIST_REL} cannot be read on the base "origin/main"`);
+  });
 });
 
 // The second stage: a rename keeps its recorded item. The count per file (or

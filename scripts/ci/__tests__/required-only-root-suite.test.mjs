@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { parse as parseYaml } from "yaml";
+import { dropContentAtBase } from "../../audit/__tests__/floor-base-fixture.mjs";
 // The module is loaded inside each test.
 let newRows, judgeRecords, parseFullySkipped, SKIP_RULE, fileStatus, LIST_REL, REPO_ROOT, SCRIPT_REL, SUITES, fileStatuses, groupGrowth, parseGroupList, judgeFirstPass, literalGlob, loadsOptional, packageSuite, packagesGrowth, parseList, parsePackagesList, parseShard, runCheck, runSuite, suiteArgv, suiteOf, suitePath, testArgv;
 const load = async () => {
@@ -88,6 +89,34 @@ describe("the list check", () => {
     const r = runCheck({ root, env: ENV });
     expect(r.ok, r.lines.join("\n")).toBe(true);
     expect(r.lines.join("\n")).toMatch(/introducing change/);
+  });
+
+  it("fails a base that holds the list and the script but cannot read them", async () => {
+    await load();
+    const root = repo([], { withList: false });
+    write(root, LIST_REL, listDoc([]));
+    write(root, SCRIPT_REL, "// fixture script\n");
+    git(root, "add", "-A");
+    git(root, "commit", "-q", "-m", "base with the list");
+    write(root, LIST_REL, listDoc(["src/a.test.ts"]));
+    for (const path of [LIST_REL, SCRIPT_REL]) dropContentAtBase(root, path, "HEAD");
+    const r = runCheck({ root, env: ENV });
+    expect(r.ok).toBe(false);
+    expect(r.lines.join("\n")).toContain(`${LIST_REL} cannot be read on the base "HEAD"`);
+  });
+
+  it("fails a test record that grew when the script on the base cannot be read", async () => {
+    await load();
+    const { checkTestRecordsBase } = await import("../required-only-root-suite.mjs");
+    const root = repo([]);
+    write(root, SCRIPT_REL, "// fixture script\n");
+    git(root, "add", "-A");
+    git(root, "commit", "-q", "-m", "base with the script");
+    dropContentAtBase(root, SCRIPT_REL, "HEAD");
+    const tests = { returnsEarlyHere: { "src/a.test.ts": { early: "cinatra#4853" } } };
+    const r = checkTestRecordsBase({ root, env: ENV, suite: suiteOf(), tests, guard: { status: "held" } });
+    expect(r.ok).toBe(false);
+    expect(r.lines.join("\n")).toContain(`${SCRIPT_REL} cannot be read on the base "HEAD"`);
   });
 
   it("refuses an entry without an issue or with a path outside the repository", async () => {

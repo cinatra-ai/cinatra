@@ -102,7 +102,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { compareFloorWithBase, newKeys, readFileAtBase } from "../audit/lib/floor-base-guard.mjs";
+import { compareFloorWithBase, isNotOnBase, newKeys, readFileAtBase } from "../audit/lib/floor-base-guard.mjs";
 import { DEV_LOCK, REQUIRED_LOCK, readLockPackages } from "./boot-log-extension-imports.mjs";
 import { jsonLeafOccurrences, jsonPointer, leafParts, packLeafNames } from "./lib/pack-leaf-reading.mjs";
 
@@ -340,6 +340,7 @@ export function checkBase({ repoRoot, env, listed }) {
     // growth (the rule a new point of the made-up proof follows): today the `(not installed)` reading.
     parse: (text, at) => {
       const script = readFileAtBase(at.repoRoot, at.ref, SCRIPT_REL);
+      if (!script.ok && !isNotOnBase(script)) throw new Error(script.reason);
       return { listed: parseList(text), seedsNotInstalled: !(script.ok && script.text.includes(NOT_INSTALLED_MARK)) };
     },
     grown: (base, head) =>

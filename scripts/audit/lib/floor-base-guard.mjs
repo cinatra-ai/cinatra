@@ -27,8 +27,8 @@
 // FAIL CLOSED. On a pull request's or a merge group's run (or whenever a base is
 // named) a base that cannot be read fails the gate with a line that names the reason: a flag-like
 // or malformed reference, a reference that does not resolve (a shallow
-// checkout), a floor file that is not on the base, a base copy that does not
-// parse. The guard never passes in silence.
+// checkout), a floor file that is not on the base or cannot be read there, a
+// base copy that does not parse. The guard never passes in silence.
 //
 // A CHECKOUT OF ONE COMMIT. A workflow whose checkout takes one commit has no
 // base branch in it. When the base came from the pull request's base branch
@@ -505,21 +505,27 @@ function unresolvedReason(ref) {
 
 /**
  * The text of `path` (repo-relative, forward slashes) at `ref`.
- * Returns `{ ok: true, text }` or `{ ok: false, reason }`.
+ * Returns `{ ok: true, text }` or `{ ok: false, reason }`. The reason says that
+ * the file "is not on the base" only when git lists the commit's tree and the
+ * path is not in it (`isNotOnBase`); a read that fails "cannot be read".
  */
 export function readFileAtBase(repoRoot, ref, path) {
   if (!refResolves(repoRoot, ref)) return { ok: false, reason: unresolvedReason(ref) };
+  const git = (args) =>
+    execFileSync("git", args, { cwd: repoRoot, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: BASE_FLOOR_MAX_BYTES });
   try {
-    const text = execFileSync("git", ["show", `${ref}:${path}`], {
-      cwd: repoRoot,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-      maxBuffer: BASE_FLOOR_MAX_BYTES,
-    });
-    return { ok: true, text };
+    if (git(["--literal-pathspecs", "ls-tree", "--full-tree", "--name-only", "-z", ref, "--", path]) === "") {
+      return { ok: false, reason: `${path} is not on the base "${ref}"` };
+    }
+    return { ok: true, text: git(["show", `${ref}:${path}`]) };
   } catch {
-    return { ok: false, reason: `${path} is not on the base "${ref}"` };
+    return { ok: false, reason: `${path} cannot be read on the base "${ref}"` };
   }
+}
+
+/** True when `read`, an answer of `readFileAtBase`, says that the base does not hold the file. */
+export function isNotOnBase(read) {
+  return !read.ok && read.reason.includes("is not on the base");
 }
 
 /** True when `value` has the declared shape: "array", "object" or `{ arrayAt: key }`. */
@@ -693,7 +699,7 @@ export function compareFloorWithBase({ gate, envVar, floorPath, headFloor, parse
 
   function judgeAt(ref, said) {
     let read = readFileAtBase(repoRoot, ref, floorPath);
-    if (!read.ok && baseFallbackPath && baseFallbackPath !== floorPath) {
+    if (isNotOnBase(read) && baseFallbackPath && baseFallbackPath !== floorPath) {
       const older = readFileAtBase(repoRoot, ref, baseFallbackPath);
       if (older.ok) read = older;
     }
