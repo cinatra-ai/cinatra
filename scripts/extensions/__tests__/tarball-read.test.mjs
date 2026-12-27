@@ -129,10 +129,14 @@ describe("reading a package tarball", () => {
   it("refuses a backslash also where the library turns it into a slash", () => {
     const module = new URL("../../../packages/extensions/check/src/read-tarball.mjs", import.meta.url).href;
     const script = `const { readPackageTarball } = await import(${JSON.stringify(module)});
-      await readPackageTarball(Buffer.from(process.argv[1], "base64")).then(() => console.log("read"), (error) => console.log(error.code));`;
-    const input = archive(header("package/a\\b")).toString("base64");
+      for (const input of process.argv.slice(1)) await readPackageTarball(Buffer.from(input, "base64")).then(() => console.log("read"), (error) => console.log(error.code));`;
+    const prefixed = Buffer.from(header("c"));
+    prefixed.write("package/a\\b", 345);
+    prefixed.fill(" ", 148, 156);
+    prefixed.write(`${prefixed.reduce((sum, value) => sum + value, 0).toString(8).padStart(6, "0")}\0 `, 148);
+    const inputs = [header("package/a\\b"), prefixed].map((entry) => archive(entry).toString("base64"));
     const env = { ...process.env, TESTING_TAR_FAKE_PLATFORM: "win32" };
-    expect(execFileSync(process.execPath, ["--input-type=module", "-e", script, input], { env }).toString().trim()).toBe("unsafe-path");
+    expect(execFileSync(process.execPath, ["--input-type=module", "-e", script, ...inputs], { env }).toString().trim().split(/\s+/)).toEqual(["unsafe-path", "unsafe-path"]);
   }, 60_000);
 
   it("requires the package prefix", async () => {
