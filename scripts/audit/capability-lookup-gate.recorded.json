@@ -1,0 +1,9 @@
+{
+  "stage": 1,
+  "entries": [
+    { "id": "@cinatra-ai/host:mcp-self-client", "issue": "cinatra#7826" },
+    { "id": "@cinatra-ai/host:skills-catalog", "issue": "cinatra#7826" },
+    { "id": "@cinatra-ai/host:anthropic-connection", "issue": "cinatra#7826" },
+    { "id": "email-system", "issue": "cinatra#7826" }
+  ]
+}
