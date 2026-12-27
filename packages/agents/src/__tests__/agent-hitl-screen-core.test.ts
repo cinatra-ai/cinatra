@@ -17,6 +17,7 @@
 //     learns nothing about which runs exist.
 
 import { describe, expect, it, vi } from "vitest";
+import { AuthzError } from "@/lib/authz/errors";
 
 const deriveRunHitlContext = vi.fn();
 vi.mock("../hitl-context", () => ({
@@ -27,7 +28,8 @@ vi.mock("../store", () => ({
 }));
 
 import { ARTIFACT_REVIEW_REDIRECT_RENDERER_ID } from "../agent-builder-ids";
-import { agentHitlScreenStateForRun } from "../agent-hitl-screen-core";
+import { agentHitlScreenStateForRun, resolveAgentHitlScreenStateForActor } from "../agent-hitl-screen-core";
+import { readAgentRunById } from "../store";
 import { WITHHELD_TERMINAL_KEY } from "../run-produced-review-hold";
 
 type Run = Parameters<typeof agentHitlScreenStateForRun>[0];
@@ -144,8 +146,27 @@ describe("which run is asking", () => {
     expect((await agentHitlScreenStateForRun(RUN)).state).toBe("none");
   });
 
-  it("refuses a derivation that THREW, rather than letting it escape", async () => {
-    deriveRunHitlContext.mockRejectedValue(new Error("the interrupt log is gone"));
-    expect((await agentHitlScreenStateForRun(RUN)).state).toBe("none");
+  it("propagates run read failures and hides refusals", async () => {
+    const read = () => resolveAgentHitlScreenStateForActor({
+      runId: RUN.id,
+      who: { actor: { actorType: "human", source: "ui", userId: "reader" }, roleHints: {} },
+    });
+    const error = new Error("store unavailable");
+    vi.mocked(readAgentRunById).mockRejectedValueOnce(error);
+    await expect(read()).rejects.toBe(error);
+    vi.mocked(readAgentRunById).mockRejectedValueOnce(
+      new AuthzError({ statusCode: 404, reason: "hidden" }),
+    );
+    await expect(read()).resolves.toEqual({ state: "none" });
+  });
+
+  it("propagates context read failures and hides refusals", async () => {
+    const error = new Error("the interrupt log is gone");
+    deriveRunHitlContext.mockRejectedValueOnce(error);
+    await expect(agentHitlScreenStateForRun(RUN)).rejects.toBe(error);
+    deriveRunHitlContext.mockRejectedValueOnce(
+      new AuthzError({ statusCode: 403, reason: "forbidden" }),
+    );
+    await expect(agentHitlScreenStateForRun(RUN)).resolves.toEqual({ state: "none" });
   });
 });

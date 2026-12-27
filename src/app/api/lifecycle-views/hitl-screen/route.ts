@@ -5,6 +5,7 @@ import { z } from "zod";
 import { readAgentRunById } from "@cinatra-ai/agents/store";
 import { agentHitlScreenStateForRun } from "@cinatra-ai/agents/agent-hitl-screen-core";
 
+import { AuthzError } from "@/lib/authz/errors";
 import { WIDGET_HITL_SCREEN_READ_GRANT } from "@/lib/lifecycle/widget-lifecycle-actor";
 import {
   resolveWidgetRecommendationCaller,
@@ -72,17 +73,19 @@ export async function POST(request: Request): Promise<Response> {
     return Response.json({ error: "Invalid HITL screen request" }, { status: 400 });
   }
 
-  // The access door first — the SAME door the core runs — so the binding below
-  // never observes a run this reader may not read.
-  const run = await readAgentRunById(
-    parsed.data.runId,
-    caller.actorCtx.actor,
-    caller.actorCtx.roleHints,
-  ).catch(() => null);
-  if (!run || !widgetSessionOwnsRun(run, caller.claims)) {
-    return Response.json(NO_SCREEN, { headers: { "Cache-Control": "no-store" } });
+  const headers = { "Cache-Control": "no-store" };
+  try {
+    const run = await readAgentRunById(
+      parsed.data.runId,
+      caller.actorCtx.actor,
+      caller.actorCtx.roleHints,
+    );
+    if (!run || !widgetSessionOwnsRun(run, caller.claims)) {
+      return Response.json(NO_SCREEN, { headers });
+    }
+    return Response.json(await agentHitlScreenStateForRun(run), { headers });
+  } catch (error) {
+    if (error instanceof AuthzError) return Response.json(NO_SCREEN, { headers });
+    return Response.json({ error: "Internal server error" }, { status: 500, headers });
   }
-
-  const state = await agentHitlScreenStateForRun(run).catch(() => null);
-  return Response.json(state ?? NO_SCREEN, { headers: { "Cache-Control": "no-store" } });
 }

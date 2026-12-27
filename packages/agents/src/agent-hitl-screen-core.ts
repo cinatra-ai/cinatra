@@ -39,6 +39,7 @@
 // ---------------------------------------------------------------------------
 
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
+import { AuthzError } from "@/lib/authz/errors";
 
 import { ARTIFACT_REVIEW_REDIRECT_RENDERER_ID } from "./agent-builder-ids";
 import type { ActorRoleHints } from "./auth-policy";
@@ -69,6 +70,11 @@ export type AgentHitlScreenActor = {
   roleHints: ActorRoleHints;
 };
 
+function nullOnRefusal(error: unknown): null {
+  if (error instanceof AuthzError) return null;
+  throw error;
+}
+
 /**
  * The state for a run already read through the access door.
  *
@@ -96,7 +102,7 @@ export async function agentHitlScreenStateForRun(
   //
   // The stated moment is still read, as PROVENANCE: when the coordinator did
   // record it, its server-checked reference travels with the answer.
-  const context = await deriveRunHitlContext(run).catch(() => null);
+  const context = await deriveRunHitlContext(run).catch(nullOnRefusal);
   if (!context || !context.xRenderer) return AGENT_HITL_SCREEN_NONE;
   // …AND THE PANEL'S EXCLUSION TRAVELS WITH THE PANEL'S CONDITION. A MARKED
   // artifact-review gate parks the run the same way and derives the same shape,
@@ -152,7 +158,7 @@ export async function resolveAgentHitlScreenStateForActor(input: {
     input.runId,
     input.who.actor,
     input.who.roleHints,
-  ).catch(() => null);
+  ).catch(nullOnRefusal);
   if (!run) return AGENT_HITL_SCREEN_NONE;
   return agentHitlScreenStateForRun(run);
 }
