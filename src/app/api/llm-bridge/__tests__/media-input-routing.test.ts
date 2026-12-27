@@ -967,7 +967,8 @@ describe("/api/llm-bridge media-input branch: a declared failure ends the step f
     nativeFetchSpy?.mockRestore();
   });
 
-  // red-first-pin: hands on an empty transcript for a step that requires outputs
+  // red-first-pin: hands on an empty transcript for a step that requires outputs: a web address the provider reads
+  // red-first-pin: hands on an empty transcript for a step that requires outputs: an uploaded file
   it.each([
     ["a web address the provider reads", "https://media.example.com/watch?v=abc", "generate"],
     ["an uploaded file", "https://example.com/clip.mp3", "generateFromMediaFile"],
