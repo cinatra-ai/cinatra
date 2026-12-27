@@ -2411,7 +2411,7 @@ describe("host service members with a free name", () => {
     try {
       writeFileSync(path.join(repoRoot, "tsconfig.json"), JSON.stringify({
         compilerOptions: { strict: true, noEmit: true, module: "esnext", moduleResolution: "bundler", lib: ["esnext"] },
-        include: [],
+        include: ["packages/**/*.ts"],
       }));
       for (const [file, text] of Object.entries(files)) {
         const target = path.join(repoRoot, src, file);
@@ -2508,6 +2508,10 @@ describe("host service members with a free name", () => {
     ["returned function", `type Ink = ${fn}; ${host(open)}`, `${open} => Ink: ${callable}`],
     ["returned object parameter", host("open<T>(): { run(arg: { n: string, v: T }): void }"),
       "open < T > ( ) : { run ( arg : { n : string , v : T } ) : void } => HostQuillService: run ( arg : { n : string , v : T } ) : void"],
+    ["global type of a declaration file", host("run(arg: InkArg): void"), "run ( arg : InkArg ) : void",
+      { "ink.d.ts": `interface InkArg ${fields}` }],
+    ["member a declaration file adds to a returned interface", `import type { Ink } from "./ink"; ${host(open)}`, `${open} => Ink: ${run}`,
+      { "ink.ts": "export interface Ink { note(): void }", "added.d.ts": `export {}; declare module "./ink" { interface Ink { ${method} } }` }, "added.d.ts"],
     ["default argument with the same parameter name", `${generic} ${host("run<T>(arg: R): T")}`],
     ["nested property", host(`run(arg: { inner: ${fields} }): void`)],
     ["split union", host("run(arg: { name: string } | { input: unknown }): void")],
@@ -2516,6 +2520,7 @@ describe("host service members with a free name", () => {
     ["member computed by a mapped type", `type Ink = ${fn}; ${host('open(): Record<"read" | "write", Ink>')}`],
     ["member a mapped type makes over local keys", `interface Ops { run: number } type Ink = { [K in keyof Ops]: ${fn} }; ${host(open)}`],
     ["member typed by a generic argument", `type Fn = ${fn}; interface Ink<T> { run: T } ${host("open(): Ink<Fn>")}`],
+    ["member of a generic interface given type arguments", `interface Ink<T> { ${method}; other: T } ${host("open(): Ink<number>")}`],
     ["overloaded returned member", `interface Ink { ${method}; run(id: number): void } ${host(open)}`],
     ["second return", host(`open(): { next(): { ${method} } }`)],
     ["returned class", `class Ink { ${method} {} } ${host(open)}`],

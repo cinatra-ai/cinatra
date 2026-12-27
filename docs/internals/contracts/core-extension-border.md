@@ -808,6 +808,9 @@ For the host and wired signatures selected above, this rule asks the TypeScript
 checker for the direct properties of each ordinary parameter. One union
 alternative must contain both a plain `string` and an untyped value (`any`,
 `unknown`, or an unconstrained type parameter declared by the signature).
+The checker's program holds the SDK's source files, every declaration file (`.d.ts`,
+`.d.mts`, `.d.cts`) that `tsconfig.json` lists, and every other file of that list with
+`declare module` or `declare global`.
 The checker follows constraints for object parameters, ignores `null` and
 `undefined`, and compares type parameters by identity. An unresolved type
 fails the check.
@@ -859,6 +862,10 @@ A service with the same shape written in any of these forms passes today.
 - A returned member that a mapped type or a generic type argument computes, such
   as a member of a `Record`, and a returned member with more than one
   declaration, such as an overloaded method.
+- For returned services, every member of a generic type given type arguments, also one
+  inherited from it. Two things are not traced to their origin: members an interface
+  inherits from a class are read like its own, and a library property that a mapped
+  type makes without its declaration counts as the repository's own.
 - A returned class, a second level of returned services, nested properties,
   members from external packages, or array and tuple element types.
 - A member with a computed name, such as `["run"]`, or a numeric name.

@@ -4150,7 +4150,12 @@ export function unboundedHostServiceMemberFindings({ repoRoot }) {
   const rel = (abs) => relative(realRoot, abs).split(sep).join("/");
   const rootNames = walkProductFiles(join(realRoot, src), [], realRoot)
     .filter((abs) => parseLiteralRuleFile(rel(abs), readFileSync(abs, "utf8")));
-  const program = ts.createProgram({ rootNames, options: productCompilerOptions(realRoot) });
+  // The SDK's files with the declaration context of the project: every declaration file of
+  // tsconfig.json's file list and every other file of it with `declare module` or `declare global`.
+  const { fileNames } = ts.getParsedCommandLineOfConfigFile(join(realRoot, "tsconfig.json"), {},
+    { ...ts.sys, onUnRecoverableConfigFileDiagnostic: () => { throw new Error("[core-extension-border] tsconfig.json cannot be read"); } });
+  const context = fileNames.filter((file) => /\.d\.[mc]?ts$/.test(file) || /\bdeclare\s+(?:module|global)\b/.test(readFileSync(file, "utf8")));
+  const program = ts.createProgram({ rootNames: [...new Set([...context, ...rootNames])], options: productCompilerOptions(realRoot) });
   const checker = program.getTypeChecker();
   const F = ts.TypeFlags;
   const tokens = (node) => writtenTokens(node, node.getSourceFile()).replace(/ [;,]$/, "");
