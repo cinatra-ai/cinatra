@@ -12,8 +12,6 @@
  * private extension row on a registered vendor instance.
  * Only the data seams and the two server actions are stubbed.
  */
-import { setExtensionInstallOpPhaseReader } from "../../../../../../packages/extensions/src/install-op-phase-hook";
-import { readLatestInstallOpPhase } from "@/lib/extension-install-ops";
 import type { ReactElement, ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
@@ -226,23 +224,21 @@ afterEach(() => {
 describe("Publish on marketplace goes through review (cinatra#6601)", () => {
   const query = vi.fn();
   beforeEach(() => {
-    query.mockReset().mockImplementation((sql: string, values: string[]) => {
-      const expected = sql.includes("version = $2") ? [PACKAGE, "0.0.0", "org"] : [PACKAGE, "org"];
-      if (JSON.stringify(values) !== JSON.stringify(expected)) return { rows: [] };
+    query.mockReset().mockImplementation((_sql: string, values: string[]) => {
+      const [name, version, org] = values;
+      if (name !== PACKAGE || version !== "0.0.0" || !["org", "second"].includes(org)) return { rows: [] };
       return { rows: [{ phase: "finalized", digest: "current" }] };
     });
     vi.stubGlobal("__cinatraInstallOpsPool", { query });
-    setExtensionInstallOpPhaseReader(readLatestInstallOpPhase);
   });
   afterEach(() => {
-    setExtensionInstallOpPhaseReader(null);
     vi.unstubAllGlobals();
   });
 
-  function record(kind: string, integrity: string | undefined, activeDigest?: string) {
+  function record(kind: string, integrity: string | undefined, activeDigest: string | null = "current") {
     return {
       packageName: PACKAGE, kind, status: "active", organizationId: "org",
-      source: { type: "verdaccio", version: VERSION, integrity, activeDigest },
+      source: { type: "verdaccio", version: VERSION, integrity, ...(activeDigest === null ? {} : { activeDigest }) },
     };
   }
 
@@ -276,9 +272,21 @@ describe("Publish on marketplace goes through review (cinatra#6601)", () => {
   // red-first-pin: artifact with unfinished first install
   // red-first-pin: skill with unfinished first install
   it.each(["artifact", "skill"] as const)("%s with unfinished first install", async (kind) => {
-    query.mockResolvedValue({ rows: [{ phase: "writing" }] });
+    query.mockResolvedValue({ rows: [{ phase: "writing", digest: "current" }] });
     const matching = record(kind, MATCH);
     expect(await live(kind, [matching])).toBe(false);
+  });
+
+  // red-first-pin: artifact without an active digest while an older install is finalized
+  // red-first-pin: skill without an active digest while an older install is finalized
+  it.each(["artifact", "skill"] as const)("%s without an active digest while an older install is finalized", async (kind) => {
+    // Default installs share 0.0.0: the finalized entry belongs to an older install.
+    query.mockResolvedValue({ rows: [
+      { phase: "finalized", digest: "older" },
+      { phase: "writing", digest: "current" },
+    ] });
+    const pending = record(kind, MATCH, null);
+    expect(await live(kind, [pending])).toBe(false);
   });
 
   // red-first-pin: artifact with missing checksum

@@ -6,9 +6,6 @@ import { gzipSync } from "node:zlib";
 import { Header } from "tar";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
-import { setExtensionInstallOpPhaseReader } from "../install-op-phase-hook";
-import { readLatestInstallOpPhase } from "../../../../src/lib/extension-install-ops";
-
 const readRows = vi.hoisted(() => vi.fn());
 vi.mock("../canonical-store", () => ({ readInstalledExtensionsByPackageName: readRows }));
 vi.mock("server-only", () => ({}));
@@ -106,23 +103,21 @@ describe("submitExtensionForMarketplaceReview", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     readRows.mockReset().mockResolvedValue([]);
-    query.mockReset().mockImplementation((sql: string, values: string[]) => {
-      const expected = sql.includes("version = $2") ? [PACKAGE, "0.0.0", "org"] : [PACKAGE, "org"];
-      if (JSON.stringify(values) !== JSON.stringify(expected)) return { rows: [] };
+    query.mockReset().mockImplementation((_sql: string, values: string[]) => {
+      const [name, version, org] = values;
+      if (name !== PACKAGE || version !== "0.0.0" || !["org", "second"].includes(org)) return { rows: [] };
       return { rows: [{ phase: "finalized", digest: "current" }] };
     });
     vi.stubGlobal("__cinatraInstallOpsPool", { query });
-    setExtensionInstallOpPhaseReader(readLatestInstallOpPhase);
   });
   afterEach(() => {
-    setExtensionInstallOpPhaseReader(null);
     vi.unstubAllGlobals();
   });
 
-  function record(kind: string, integrity: string | undefined, activeDigest?: string) {
+  function record(kind: string, integrity: string | undefined, activeDigest: string | null = "current") {
     return {
       packageName: PACKAGE, kind, status: "active", organizationId: "org",
-      source: { type: "verdaccio", version: VERSION, integrity, activeDigest },
+      source: { type: "verdaccio", version: VERSION, integrity, ...(activeDigest === null ? {} : { activeDigest }) },
     };
   }
 
@@ -154,9 +149,19 @@ describe("submitExtensionForMarketplaceReview", () => {
   });
 
   it.each(["artifact", "skill"] as const)("%s with unfinished first install", async (kind) => {
-    query.mockResolvedValue({ rows: [{ phase: "writing" }] });
+    query.mockResolvedValue({ rows: [{ phase: "writing", digest: "current" }] });
     const matching = record(kind, MATCH);
     expect(await submit([matching])).toEqual({ ok: false, code: "installed-contents-unknown" });
+  });
+
+  it.each(["artifact", "skill"] as const)("%s without an active digest while an older install is finalized", async (kind) => {
+    // Default installs share 0.0.0: the finalized entry belongs to an older install.
+    query.mockResolvedValue({ rows: [
+      { phase: "finalized", digest: "older" },
+      { phase: "writing", digest: "current" },
+    ] });
+    const pending = record(kind, MATCH, null);
+    expect(await submit([pending])).toEqual({ ok: false, code: "installed-contents-unknown" });
   });
 
   it.each(["artifact", "skill"] as const)("%s with missing checksum", async (kind) => {
@@ -206,7 +211,7 @@ describe("submitExtensionForMarketplaceReview", () => {
 
   // red-first-pin: accepts a version without a matching install record
   it("accepts a version without a matching install record", async () => {
-    const older = { ...record("artifact", OTHER), source: { type: "bundled", version: "1.0.0" } };
+    const older = { ...record("artifact", OTHER), source: { type: "bundled", version: "1.0.0", activeDigest: "current" } };
     expect((await submit([older, record("connector", undefined)])).ok).toBe(true);
   });
 

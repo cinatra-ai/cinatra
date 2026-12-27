@@ -53,20 +53,18 @@ export function setExtensionInstallOpPhaseReader(
 /**
  * Read the install-op journal phase for `(packageName, orgId)` via the injected
  * host reader. Returns `null` when no reader is wired, no journal row exists, or
- * the read throws. Strict callers (publish) propagate read errors. Install and
- * rollback keep the integrity-based fallback.
+ * the read throws (best-effort — a read failure must NOT abort a rollback / install
+ * decision; the caller falls back to the integrity-based check on `null`).
  */
 export async function readExtensionInstallOpPhase(
   packageName: string,
   orgId: string | null,
-  options?: { strict: boolean },
 ): Promise<string | null> {
   const { reader } = readerHolder();
   if (!reader) return null;
   try {
     return await reader(packageName, orgId);
   } catch (err) {
-    if (options?.strict) throw err;
     console.warn(
       `[cinatra:extensions] install-op phase reader threw for "${packageName}" ` +
         "(falling back to integrity-based non-finalized check):",

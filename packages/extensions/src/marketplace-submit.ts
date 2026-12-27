@@ -16,7 +16,6 @@ import {
   maxSatisfyingVersion,
 } from "@cinatra-ai/registries/src/version-compare";
 import { isInstallBlockingEdge } from "./dependency-closure";
-import { isNonFinalizedLiveRowAware } from "./non-finalized-row";
 import { isPlainExactVersion } from "./screens/extension-settings-model";
 import { parseManifestDependencyEdges, versionConstraintToRange } from "./manifest-dependencies";
 
@@ -119,18 +118,15 @@ async function matchesInstalledContents(packageName: string, packageVersion: str
       if (version !== packageVersion) continue;
       if (status !== "active" && status !== "locked") return false;
       if (!("integrity" in source) || !sha512SriMatchesRecord(source.integrity, integrity)) return false;
-      if (await isNonFinalizedLiveRowAware(row, { strict: true })) return false;
-
-      // A prior finalized install can mask an interrupted update.
-      if ("activeDigest" in source && source.activeDigest != null) {
-        const { readInstallOpForVersion } = await import("@/lib/extension-install-ops");
-        const { selectActiveDigest } = await import("@/lib/extension-install-anchor");
-        const namespace = row.isDefault === false ? row.version : "0.0.0";
-        if (!namespace) return false;
-        const op = await readInstallOpForVersion(packageName, row.organizationId ?? null, namespace);
-        if (op?.phase !== "finalized") return false;
-        if (!selectActiveDigest({ activeDigest: source.activeDigest, journalDigest: op.digest }).ok) return false;
-      }
+      // Default versions share a journal namespace, so a finalized op alone can belong to an older install.
+      if (!("activeDigest" in source) || !source.activeDigest?.trim()) return false;
+      const { readInstallOpForVersion } = await import("@/lib/extension-install-ops");
+      const { selectActiveDigest } = await import("@/lib/extension-install-anchor");
+      const namespace = row.isDefault === false ? row.version : "0.0.0";
+      if (!namespace) return false;
+      const op = await readInstallOpForVersion(packageName, row.organizationId ?? null, namespace);
+      if (op?.phase !== "finalized") return false;
+      if (!selectActiveDigest({ activeDigest: source.activeDigest, journalDigest: op.digest }).ok) return false;
     }
     return true;
   } catch {

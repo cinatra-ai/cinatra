@@ -100,7 +100,7 @@ export async function isNonFinalizedLiveRowAware(row: {
   source: unknown;
   packageName: string;
   organizationId?: string | null;
-}, options?: { strict: boolean }): Promise<boolean> {
+}): Promise<boolean> {
   if (row.status !== "active" && row.status !== "locked") return false;
   // Integrity signal (the legacy + fallback path), plus the supplied road's own
   // finalize marker.
@@ -112,7 +112,7 @@ export async function isNonFinalizedLiveRowAware(row: {
   const src = row.source as { integrity?: unknown } | null;
   if (typeof src?.integrity !== "string" && !isSuppliedDigestSource(row.source)) return false;
   const { readExtensionInstallOpPhase } = await import("./install-op-phase-hook");
-  const phase = await readExtensionInstallOpPhase(row.packageName, row.organizationId ?? null, options);
+  const phase = await readExtensionInstallOpPhase(row.packageName, row.organizationId ?? null);
   // null = no journal row / no reader wired → trust the (already-false) integrity
   // check. A known phase that is NOT `finalized` ⇒ non-finalized.
   return phase !== null && phase !== "finalized";
