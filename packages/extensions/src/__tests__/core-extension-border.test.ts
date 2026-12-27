@@ -2395,6 +2395,7 @@ describe("core/extension border — unbounded-port-member", () => {
 
 describe("host service members with a free name", () => {
   const rule = "unbounded-host-service-member";
+  const injected = "unbounded-injected-service-member";
   const src = "packages/sdk-extensions/src";
   const contract = "host-connector-services-contract.ts";
   const other = "quill.ts";
@@ -2420,7 +2421,32 @@ describe("host service members with a free name", () => {
   const scan = (file: string, text: string) => read({ [contract]: body(""), [file]: text });
   const typed = "run(name: string, input: number): void";
   const safeFn = "(name: string, input: number) => void";
+  const store = (member: string) => `interface QuillStore { ${member} }`;
+  const setter = "export function setQuillStore(impl: QuillStore) {}";
+  const wiredAlias = (member: string) =>
+    `export function setQuill(id: string, impl: (Quill | null)) {} type Quill = { ink: { ${member} } }`;
+  const wiredHost = (member: string) =>
+    `export function setQuill(impl: HostQuillService) {} export type HostQuillService = { ink?: ({ ${member} } | null) | undefined }`;
+  const resolver = (type: string) => `export function setQuillResolver(impl: (${type}) | null) {}`;
+  it("an exported function declaration selects the injected type", () => {
+    const declaration = "export function setQuill(impl: Quill) {}";
+    expect(scan(other, `${body(method)} ${declaration}`)).toEqual([`${injected}::${src}/${other}::Quill: ${run}`]);
+    expect(scan(other, `${body(typed)} ${declaration}`)).toEqual([]);
+  });
+
   it.each([
+    ["wired store", `${store(method)} ${setter}`, `${store(typed)} ${setter}`, `QuillStore: ${run}`],
+    ["wired alias", wiredAlias(method), wiredAlias(typed), `Quill.ink: ${run}`],
+    ["resolver", resolver(fn), resolver(safeFn), "setQuillResolver: ( name : string , input : unknown ) => void"],
+  ])("%s checks the injected signature", (_, refused, accepted, detail) => {
+    expect(scan(other, refused)).toEqual([`${injected}::${src}/${other}::${detail}`]);
+    expect(scan(other, accepted)).toEqual([]);
+  });
+
+  it.each([
+    ["nested object", other, `export interface HostQuillService { ink: { ${method} } }`,
+      `export interface HostQuillService { ink: { ${typed} } }`, `HostQuillService.ink: ${run}`],
+    ["wired host service", other, wiredHost(method), wiredHost(typed), `HostQuillService.ink: ${run}`],
     ["contract interface", contract, body(method), body(typed), `Quill: ${run}`],
     ["contract alias", contract, `export type Ink = { ${method} }`, `export type Ink = { ${typed} }`, `Ink: ${run}`],
     ["service name", other, service, body(method), `HostQuillService: ${run}`],
@@ -2454,7 +2480,16 @@ describe("host service members with a free name", () => {
     ["default", other, `export default interface HostQuillService { ${method} }`],
     ["class", other, `export class HostQuillService { ${method} {} }`],
     ["inheritance", other, `interface Ink { ${method} } export interface HostQuillService extends Ink {}`],
-    ["nested object", other, `export interface HostQuillService { ink: { ${method} } }`],
+    ["store without setter", other, store(method)],
+    ["private setter", other, `${store(method)} function setQuillStore(impl: QuillStore) {}`],
+    ["exported arrow", other, `${body(method)} export const setQuill = (impl: Quill) => {}`],
+    ["setter export list", other, `${body(method)} function setQuill(impl: Quill) {} export { setQuill }`],
+    ["aliased setter", other, `${body(method)} function inner(impl: Quill) {} export { inner as setQuill }`],
+    ["union alias parameter", other, `type QuillStore = { ${method} } | null; ${setter}`],
+    ["class parameter", other, `class QuillStore { ${method} {} } ${setter}`],
+    ["function type parameter", other, `interface T { ${method} } export function setValue<T>(value: T) {}`],
+    ["two levels down", other, `export interface HostQuillService { ink: { nib: { ${method} } } }`],
+    ["named object", other, `${store(method)} export interface HostQuillService { ink: QuillStore }`],
     ["return type", other, `export interface HostQuillService { ink(): { ${method} } }`],
     ["rest", contract, body("run(n: string, ...v: unknown): void")],
     ["this", contract, body("run(this: string, v: unknown): void")],
@@ -2513,7 +2548,7 @@ describe("host service members with a free name", () => {
       writeFileSync(baselinePath, JSON.stringify(doc));
       const { violations, stale } = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath });
       expect(violations.map(gate.keyOf)).toEqual([gate.keyOf(found)]);
-      expect(stale).toEqual([`${rule}::${entry.key}`]);
+      expect(stale).toEqual([`${entry.rule}::${entry.key}`]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -2524,20 +2559,26 @@ describe("host service members with a free name", () => {
     expect(() => read({ [contract]: "export const ink = 1", [other]: service })).toThrow(/No host service type selected/);
   });
 
-  it("matches the real ledger and names the issue removing each entry", () => {
-    const entries = gate.readBaseline(BASELINE_PATH).entries.filter((e) => e.rule === rule);
+  it("matches both service rules against the real ledger", () => {
+    const entries = gate.readBaseline(BASELINE_PATH).entries.filter((e) => e.rule === rule || e.rule === injected);
     const found = gate.unboundedHostServiceMemberFindings({ repoRoot: REPO_ROOT });
-    expect(found.map(gate.keyOf).sort()).toEqual(entries.map((e) => `${rule}::${e.key}`).sort());
-    for (const e of entries) expect(e.reason).toMatch(/cinatra#\d+ removes it\.$/);
+    expect(found.map(gate.keyOf).sort()).toEqual(entries.map((e) => `${e.rule}::${e.key}`).sort());
+    for (const e of entries) {
+      if (e.rule === rule) expect(e.reason).toMatch(/cinatra#\d+ removes it\.$/);
+      else expect(e.reason).toContain("cinatra#7329");
+    }
   });
 
   const row = { rule, key: `${src}/${contract}::Quill: ${run}`, reason: "A fixture service accepts any input." };
-  it("allows the seed once and refuses a new row after that", () => {
+  it.each([
+    row,
+    { ...row, rule: injected, key: `${src}/${other}::QuillStore: ${run}` },
+  ])("$rule allows the seed once and refuses a new row after that", (seed) => {
     const rules = [...gate.KNOWN_RULES];
     const growth = (baseRules: string[]) => {
       const f = floorFixture.makeFloorRepo({
         base: { [gate.FLOOR_FILE]: { rules: baseRules, entries: [] } },
-        head: { [gate.FLOOR_FILE]: { rules, entries: [row] } },
+        head: { [gate.FLOOR_FILE]: { rules, entries: [seed] } },
       });
       try {
         return gate.checkFloorAgainstBase({ repoRoot: f.root, env: floorFixture.PULL_REQUEST_RUN });
@@ -2545,8 +2586,8 @@ describe("host service members with a free name", () => {
         f.cleanup();
       }
     };
-    expect(growth(rules.filter((r) => r !== rule)).ok).toBe(true);
-    expect(growth(rules).growth).toEqual([`new entry: ${rule}::${row.key}`]);
+    expect(growth(rules.filter((r) => r !== seed.rule)).ok).toBe(true);
+    expect(growth(rules).growth).toEqual([`new entry: ${seed.rule}::${seed.key}`]);
   });
 
   it("reports a stale row", () => {
@@ -8675,7 +8716,7 @@ describe("core/extension border — vendor-connection-key-name-in-core", () => {
   const connector = "extensions/example-org/nib-connector/package.json";
   const artifact = "extensions/example-org/leaf-artifact/package.json";
 
-  it("omits whole workspace prefixes, carried names, artifacts and unpinned declarations", () => {
+  it("omits whole workspace prefixes, artifacts and unpinned declarations", () => {
     const files = {
       [connector]: manifest(["relay", "relayServer", "relayed", "a2aClient", "a2able", "inkPad", "quill",
         "quillLogin", "skyBlue", "sky-blue-sync", "sable", "brisk_cloud", "plume"]),
@@ -8686,7 +8727,9 @@ describe("core/extension border — vendor-connection-key-name-in-core", () => {
       const workspace = new Set(["@x/relay", "@x/a2a", "@x/ink-pad-connection"]);
       const known = names("quill", "sky-blue", "sable", "briskCloud");
       const derived = keysGate.deriveConnectionKeyShortNames(root, PACKAGES, known, workspace);
-      expect([...derived.keys()].sort()).toEqual(["a2able", "inkPad", "plume", "relayed"]);
+      expect([...derived.keys()].sort()).toEqual([
+        "a2able", "brisk_cloud", "inkPad", "plume", "quill", "quillLogin", "relayed", "sable", "sky-blue-sync", "skyBlue",
+      ]);
       expect(derived.get("plume")).toEqual({ packages: [PACKAGES[0]], host: "the connection key it declares" });
       writeFileSync(path.join(root, connector), "{");
       expect(() => keysGate.deriveConnectionKeyShortNames(root, PACKAGES, known, workspace)).toThrow(/nib-connector/);
@@ -8775,15 +8818,54 @@ describe("core/extension border — vendor-connection-key-name-in-core", () => {
       .toEqual([source === "host" ? "core-page-imports-vendor-named-module" : PROVIDER]);
   });
 
-  it.each(["host", "provider"])("a key carrying a %s name changes no reading", (source) => {
+  it("adds a connector tag comparison and keeps existing host findings", () => {
+    const read = (value: string) => scan(code(value), names(), names("quill"));
+    expect(read('row.connectorKind === "quill"')).toMatchObject([{ rule: RULE }]);
+    expect(read('row /* source */.connectorKind === "quill"')).toMatchObject([{ rule: RULE }]);
+    expect(read('source.type === "quill"')).toEqual([]);
+    expect(read('source /* connector metadata */.type === "quill"')).toEqual([]);
+    expect(read('row.source /* connection metadata */.type === "quill"')).toEqual([]);
+    expect(read('slug === "quill"')).toMatchObject([{ rule: "vendor-short-name-decision-in-core" }]);
+  });
+
+  it.each([
+    'switch (connection.kind) { case "quill": break; }',
+    '["quill"].includes(connector.type)',
+    'activeConnectionKind.includes("quill")',
+    'new Set(["quill"]).has(connectorKind)',
+    'connection.kind.indexOf("quill")',
+    '["quill"].some(connectorKind)',
+    'const table = { quill: 1 }; table[connection.kind]',
+  ])("reads a host key only at a connector or connection tag in %s", (text) => {
+    const read = (value: string) => scan(code(value), names(), names("quill"));
+    expect(read(text)).toMatchObject([{ rule: RULE }]);
+    expect(read(text.replace(/connector|connection/i, "source"))).toEqual([]);
+  });
+
+  it.each(["host", "provider"])("reads a longer key literally and keeps the %s name findings", (source) => {
     const vendors = source === "host" ? names("quill") : names();
     const providers = source === "provider" ? names("quill") : names();
-    for (const key of ["quill", "quillLogin"]) {
-      const files = {
-        [`src/lib/${key}.ts`]: `export const ${key}Client = stored === "${key}" || sourceKind === "${key}";`,
-      };
-      expect(scan(files, providers, vendors, [key])).toEqual(scan(files, providers, vendors, []));
-    }
+    const read = (files: Record<string, string>) => scan(files, providers, vendors, ["quillLogin"]);
+    expect(read(code('slug === "quillLogin"'))).toMatchObject([{ rule: RULE }]);
+    expect(read(code('slug === "heron"'))).toEqual([]);
+    const table = (member: string) => read(code(`const quillLogin = 1; const labels: Record<string, unknown> = { ${member} };`));
+    expect(table("quillLogin: 1")).toEqual([]);
+    expect(table("quillLogin")).toEqual([]);
+    expect(table("quillLogin() { return 1; }")).toEqual([]);
+    expect(table("get quillLogin() { return 1; }")).toEqual([]);
+    expect(table('"quillLogin": 1')).toMatchObject([{ rule: RULE }]);
+    expect(table('["quillLogin"]: 1')).toMatchObject([{ rule: RULE }]);
+    const files = { "src/lib/quillLogin.ts": "export const quillLoginClient = 1;" };
+    const existing = scan(files, providers, vendors, []);
+    expect(existing).toHaveLength(2);
+    expect(read(files)).toEqual(existing);
+  });
+
+  it("leaves a provider key with the provider reading while reading a host key", () => {
+    const files = code('row.connectorKind === "quill" || row.connectorKind === "plume"');
+    const read = (keys: string[]) => scan(files, names("plume"), names("quill", "plume"), keys);
+    expect(read(["quill", "plume"])).toMatchObject([{ rule: PROVIDER }, { rule: RULE }]);
+    expect(read(["plume"])).toEqual(read([]));
   });
 
   const EXPORT = "vendor-short-name-in-core-export";
@@ -9079,6 +9161,29 @@ describe("core/extension border — four more vendor name positions", () => {
     const path = "packages/sample/src/quill.ts";
     expect(scan(CONSTANT, { [path]: 'const QUILL_KEY = 1, KEY = "quill-sable"' }))
       .toEqual([`${path}::value of constant KEY carries sable`]);
+    expect(scan(CONSTANT, { "src/quill/run.ts": "const QUILL_KEY = 1", "packages/quill-tools/src/run.ts": "const QUILL_KEY = 1" }))
+      .toEqual([]);
+  });
+
+  it("reads a name whose words stand in two folders, which the path rule does not report", () => {
+    const text = 'const QUILL_LOGIN_KEY = 1, KEY = "quill-login"';
+    expect(scan(CONSTANT, { "src/lib/quill/login.ts": text })).toEqual([
+      "src/lib/quill/login.ts::constant QUILL_LOGIN_KEY carries quillLogin",
+      "src/lib/quill/login.ts::value of constant KEY carries quillLogin",
+    ]);
+    expect(scan(CONSTANT, { "src/lib/quill-login.ts": text })).toEqual([]);
+  });
+
+  it.each(["quill", "sable"])("reads a connection key that the path rule leaves out beside %s", (name) => {
+    const path = `src/lib/${name}-brisk.ts`;
+    const text = `const ${name.toUpperCase()}_KEY = 1, BRISK_KEY = 1;\nconst BRISK_ID = 1`;
+    expect(scan(CONSTANT, { [path]: text }))
+      .toEqual([`${path}::constant BRISK_ID carries brisk`, `${path}::constant BRISK_KEY carries brisk`]);
+  });
+
+  it.each(["https://quill.example", "//cdn.quill.example/x.js", "wss://quill.example"])("leaves out the web link %s", (link) => {
+    expect(constants(`const LINK = "${link}"`)).toEqual([]);
+    expect(constants(`const LINK = "${link.replace(/^.*\/\//, "")}"`)).toEqual([`${file}::value of constant LINK carries quill`]);
   });
 
   it("keeps a recorded shorter constant match when a longer name is declared", () => {
@@ -9088,14 +9193,14 @@ describe("core/extension border — four more vendor name positions", () => {
     expect(inspect(files, [{ rule: CONSTANT, key }])).toMatchObject({ violations: [], stale: [] });
   });
 
-  it("skips functions, other bindings, nested strings, links, prose and migrations", () => {
+  it("skips functions, other bindings, nested strings, prose and migrations", () => {
     expect(scan(CONSTANT, {
       [file]: [
         "const quillArrow = (() => 1) satisfies () => number, sableFn = (function () {});",
         'let QUILL_KEY = "quill"; var BRISK_KEY = "brisk";',
         'function local() { const SABLE_KEY = "sable" }',
         "const { quill } = data; declare const brisk: string;",
-        'const url = "https://quill.example", text = "use quill";',
+        'const text = "use quill";',
         'const obj = { key: "quill" }, list = ["sable"], dynamic = `brisk-${key}`;',
       ].join("\n"),
       "migrations/core/example.mjs": 'const QUILL_KEY = "sable"',

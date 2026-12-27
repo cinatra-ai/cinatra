@@ -49,8 +49,7 @@
 //
 // HOST PORTS AND SERVICES: unbounded-port-member checks the ports of register(ctx)
 // for a free name paired with an untyped value. unbounded-host-service-member
-// (cinatra#7329, stage 1) checks that pair directly in SDK service declarations
-// with the TypeScript parser.
+// and unbounded-injected-service-member check SDK service declarations (cinatra#7329).
 //
 // SINGLE-FAMILY STEP KINDS (cinatra#5364, rule `single-family-step-kind-in-core`): a kind of a
 // step-screen kind table that carries no pack word but that only one extension family uses, read
@@ -259,8 +258,7 @@
 // (`providerKind === "<provider>"`). This rule only reads provider names declared by pinned packages.
 //
 // CONNECTION KEYS (cinatra#7325, rule `vendor-connection-key-name-in-core`): read pinned non-artifact
-// connection keys in the provider positions, including tags. Omit keys starting with a whole core
-// package name or carrying a host or provider name. Keep existing findings for shared places.
+// connection keys outside core package prefixes. Keep shared names with their existing readings.
 //
 // THREE MORE POSITIONS (cinatra#7326, stage 1): SDK members, host service ids and package
 // folders each keep their own rule and one matching name. Each file records a member once
@@ -2515,14 +2513,25 @@ export const VENDOR_CODE_DECISION_RULE = "vendor-short-name-decision-in-core-cod
  *  the camelCase word part `Type` or `Kind` (`sourceType`, `declaredType`, `sourceKind`). A
  *  comparison of a string with a tag reads the variant of a tagged value of core's own (where an
  *  installed package came from: `source.type === "github"`), not an extension's identity. */
-function isTagOperand(node) {
+function isTagOperand(node, excludedName) {
   const u = node && unwrap(node);
   if (!u) return false;
   let link = u;
-  while (ts.isPropertyAccessExpression(link)) link = link.expression;
+  while (ts.isPropertyAccessExpression(link)) {
+    if (excludedName?.test(link.name.text)) return false;
+    link = link.expression;
+  }
   if (!(ts.isIdentifier(link) || link.kind === ts.SyntaxKind.ThisKeyword)) return false;
+  if (ts.isIdentifier(link) && excludedName?.test(link.text)) return false;
   const last = ts.isIdentifier(u) ? u.text : ts.isPropertyAccessExpression(u) ? u.name.text : null;
   return last !== null && /(?:^(?:type|kind)|(?:Type|Kind))$/.test(last);
+}
+
+function exemptTag(readTags) {
+  if (readTags === "connection") {
+    return (node) => isTagOperand(node, /connector|connection/i);
+  }
+  return readTags ? () => false : isTagOperand;
 }
 
 /** One vendor short name used as a decision key in a core `.ts` file (cinatra#5481, stage 2). Read as
@@ -2542,10 +2551,10 @@ function isTagOperand(node) {
  *  `readTags`, and there a tag operand is read like any other, in every reading that has the
  *  exemption. */
 export function scanVendorCodeDecisions({ file, text, vendors, readTags = false }) {
-  const isTag = readTags ? () => false : isTagOperand;
   if (!CODE_FILE_RE.test(file) || DECLARATION_FILE_RE.test(file)) return [];
   const sf = parseLiteralRuleFile(file, text);
   if (!sf) return [];
+  const isTag = exemptTag(readTags);
   const out = [];
   const counts = new Map();
   const report = (name, operand, node, position) => {
@@ -2612,9 +2621,9 @@ export const VENDOR_LOOKUP_RULE = "vendor-short-name-lookup-in-core";
  *  (`list["includes"](x)`) and a method taken off its receiver (`const has = list.includes.bind(list)`)
  *  are not read, as they take a disguise. */
 export function scanVendorLookups({ file, text, vendors, shortNames = new Map(), readTags = false }) {
-  const isTag = readTags ? () => false : isTagOperand;
   const sf = parseLiteralRuleFile(file, text);
   if (!sf) return [];
+  const isTag = exemptTag(readTags);
   const out = [];
   const counts = new Map();
   const report = (name, operand, node, position) => {
@@ -2674,9 +2683,9 @@ export const VENDOR_INCLUDES_RULE = "vendor-short-name-includes-in-core";
  *  read, and neither is a method taken off its receiver (`list.includes.bind(list)`); each takes a
  *  disguise. */
 export function scanVendorIncludesArguments({ file, text, vendors, readTags = false }) {
-  const isTag = readTags ? () => false : isTagOperand;
   const sf = parseLiteralRuleFile(file, text);
   if (!sf) return [];
+  const isTag = exemptTag(readTags);
   const out = [];
   const counts = new Map();
   walk(sf, (n) => {
@@ -2781,9 +2790,9 @@ function literalListValues(node) {
  *  (`set.has(QUILL)`), and other lookup methods (`.get`, `.find`, `.findIndex`, `.lastIndexOf`,
  *  `.every`, `.filter`), with the bindings and lookup functions above. */
 export function scanVendorCallLookups({ file, text, vendors, portNames = new Set(), shortNames = new Map(), readTags = false }) {
-  const isTag = readTags ? () => false : isTagOperand;
   const sf = parseLiteralRuleFile(file, text);
   if (!sf) return [];
+  const isTag = exemptTag(readTags);
   const out = [];
   const counts = new Map();
   const report = (name, operand, node, position) => {
@@ -3110,13 +3119,14 @@ export function scanVendorObjectKeys({ file, text, vendors, portNames = new Set(
     if (declared) {
       if (!tableKeyTypes(declared, resolve).some(isIdentityKeyType)) return;
       table = name ?? declared.getText(sf);
-    } else if (decl !== null && (lookedUp ??= lookedUpDeclarations(file, text, readTags ? () => false : isTagOperand)).has(`${decl.getStart(sf)}:${decl.end}`)) {
+    } else if (decl !== null && (lookedUp ??= lookedUpDeclarations(file, text, exemptTag(readTags))).has(`${decl.getStart(sf)}:${decl.end}`)) {
       table = name;
       lookup = true;
     } else return;
     n.properties.forEach((member, i) => {
       const key = keys[i];
       if (key === null || !vendors.has(key) || (lookup && portNames.has(key))) return;
+      if (vendors.get(key).literalOnly && ts.isIdentifier(member.name)) return;
       out.push(
         vendorFinding(
           key,
@@ -4120,28 +4130,62 @@ export function unboundedHostServiceMemberFindings({ repoRoot }) {
     while (type && ts.isParenthesizedTypeNode(type)) type = type.type;
     return type;
   };
+  const parts = (type) => {
+    const node = unwrap(type);
+    return ts.isUnionTypeNode(node) ? node.types.flatMap(parts) : [node];
+  };
+  const injectedRule = "unbounded-injected-service-member";
 
   for (const abs of walkProductFiles(join(repoRoot, src), [], repoRoot)) {
     const file = relative(repoRoot, abs).split(sep).join("/");
     const sf = parseLiteralRuleFile(file, readFileSync(abs, "utf8"));
     if (!sf) continue;
+    const injected = new Set();
+    for (const fn of sf.statements) {
+      if (!ts.isFunctionDeclaration(fn) || !fn.name || !/^set[A-Z]/.test(fn.name.text)) continue;
+      if (!fn.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)) continue;
+      for (const param of fn.parameters) {
+        if (!param.type) continue;
+        for (const type of parts(param.type)) {
+          if (ts.isTypeReferenceNode(type) && ts.isIdentifier(type.typeName) && !type.typeArguments) {
+            if (!fn.typeParameters?.some((p) => p.name.text === type.typeName.text)) injected.add(type.typeName.text);
+          } else if (ts.isFunctionTypeNode(type)) {
+            readMembers(fn.name.text, type, injectedRule);
+          }
+        }
+      }
+    }
+
     for (const decl of sf.statements) {
       if (!ts.isInterfaceDeclaration(decl) && !ts.isTypeAliasDeclaration(decl)) continue;
-      if (!decl.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)) continue;
-      if (decl.modifiers.some((m) => m.kind === ts.SyntaxKind.DefaultKeyword)) continue;
       const name = decl.name.text;
-      if (file !== contract && !/^Host.*Service$/.test(name)) continue;
+      const host = (file === contract || /^Host.*Service$/.test(name))
+        && decl.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)
+        && !decl.modifiers.some((m) => m.kind === ts.SyntaxKind.DefaultKeyword);
+      if (!host && !injected.has(name)) continue;
       const body = ts.isInterfaceDeclaration(decl) ? decl : unwrap(decl.type);
       if (!ts.isInterfaceDeclaration(body) && !ts.isTypeLiteralNode(body) && !ts.isFunctionTypeNode(body)) continue;
-      if (file === contract) selected = true;
+      if (host && file === contract) selected = true;
+      readMembers(name, body, host ? "unbounded-host-service-member" : injectedRule);
+    }
 
+    function readMembers(name, body, rule, nested = false) {
       for (const member of ts.isFunctionTypeNode(body) ? [body] : body.members) {
         let signature = member;
         if (ts.isMethodSignature(member) || ts.isPropertySignature(member)) {
           if (!ts.isIdentifier(member.name) && !ts.isStringLiteral(member.name)) continue;
           if (ts.isPropertySignature(member)) {
             signature = unwrap(member.type);
-            if (!signature || !ts.isFunctionTypeNode(signature)) continue;
+            if (!signature) continue;
+            if (!ts.isFunctionTypeNode(signature)) {
+              if (nested) continue;
+              const types = parts(signature).filter((t) => t.kind !== ts.SyntaxKind.UndefinedKeyword
+                && !(ts.isLiteralTypeNode(t) && t.literal.kind === ts.SyntaxKind.NullKeyword));
+              if (types.length === 1 && ts.isTypeLiteralNode(types[0])) {
+                readMembers(`${name}.${member.name.text}`, types[0], rule, true);
+              }
+              continue;
+            }
           }
         } else if (!ts.isCallSignatureDeclaration(member) && !ts.isFunctionTypeNode(member)) continue;
 
@@ -4160,7 +4204,7 @@ export function unboundedHostServiceMemberFindings({ repoRoot }) {
         // The key holds the whole written member, so a recorded entry covers that text only.
         const detail = `${name}: ${writtenTokens(member, sf).replace(/ [;,]$/, "")}`;
         const f = finding(
-          "unbounded-host-service-member", file, sf.getLineAndCharacterOfPosition(member.getStart(sf)).line + 1, detail,
+          rule, file, sf.getLineAndCharacterOfPosition(member.getStart(sf)).line + 1, detail,
           "a host service member takes a free name (a plain string) together with an untyped payload (any, unknown or an unconstrained type parameter): a generic tunnel to any core behaviour; declare the names as a literal union the manifest bounds (cinatra#7329)",
         );
         out.set(keyOf(f), f);
@@ -4826,11 +4870,11 @@ export function deriveConnectionKeyShortNames(repoRoot, pinnedPacks, known, work
   const knownNames = [...known.keys()];
   const names = new Map();
   for (const [name, packages] of loadManifestShortNames(repoRoot, pinnedPacks, fields)) {
-    if (known.has(name)) continue;
     const parts = nameWordParts(name);
     if (core.some((words) => words.length && words.every((word, i) => parts[i] === word))) continue;
-    if (knownNames.some((s) => carriesShortName(parts, s))) continue;
-    names.set(name, { packages, host: "the connection key it declares" });
+    const key = { packages, host: "the connection key it declares" };
+    if (!known.has(name) && knownNames.some((s) => carriesShortName(parts, s))) key.literalOnly = true;
+    names.set(name, key);
   }
   return names;
 }
@@ -5530,9 +5574,11 @@ function positionFinding({ rule, file, line, label, message }, names, baselineKe
   return candidates[0].f;
 }
 
+// With a scheme or without one: `https://…`, `wss://…`, `//…`.
+const WEB_LINK_RE = /^(?:[a-z][a-z\d+.-]*:)?\/\//i;
+
 function moduleConstantReadings(file, sf, combined) {
   const exported = new Set(exportedNamesOf({ sf }).map((x) => x.name));
-  const pathNames = new Set(positionMatches(file, combined));
   const at = (node) => sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
   const out = [];
   for (const { decl } of moduleLevelConsts(sf)) {
@@ -5540,12 +5586,12 @@ function moduleConstantReadings(file, sf, combined) {
     if (init && (ts.isArrowFunction(init) || ts.isFunctionExpression(init))) continue;
     const name = decl.name.text;
     const line = at(decl.name);
-    const names = positionMatches(name, combined).filter((s) => !pathNames.has(s));
+    const names = positionMatches(name, combined);
     if (names.length && !exported.has(name)) out.push({ file, line, label: `constant ${name}`, names });
 
     const value = plainStringValue(init);
-    if (value === null || /\s/.test(value) || endpointHostOf(value) !== null) continue;
-    const remaining = positionMatches(value, combined).filter((s) => !pathNames.has(s) && !names.includes(s));
+    if (value === null || /\s/.test(value) || WEB_LINK_RE.test(value)) continue;
+    const remaining = positionMatches(value, combined).filter((s) => !names.includes(s));
     if (remaining.length) out.push({
       file, line, valueLine: at(init), label: `value of constant ${name}`, names: remaining,
     });
@@ -5554,7 +5600,19 @@ function moduleConstantReadings(file, sf, combined) {
 }
 
 // Only index lines a constant needs. Read all other rules before choosing a name.
-function moduleConstantFindings(readings, findings, combined, baselineKeys) {
+function moduleConstantFindings(readings, findings, pathFindings, combined, baselineKeys) {
+  // The vendors reported for a file or folder name, by its path. Line 1 of such a finding is no code line.
+  const onPath = new Map();
+  const isPath = new Set();
+  for (const f of pathFindings) {
+    isPath.add(`${f.file}::${f.detail}`);
+    const names = f.detail.slice(f.detail.lastIndexOf(" carries ") + " carries ".length).split(", ");
+    onPath.set(f.file, new Set([...(onPath.get(f.file) ?? []), ...names]));
+  }
+  const inPath = (file, name) => {
+    for (let d = file; d !== "."; d = posix.dirname(d)) if (onPath.get(d)?.has(name)) return true;
+    return false;
+  };
   const reported = new Map();
   for (const { file, line, valueLine } of readings) {
     reported.set(`${file}:${line}`, new Set());
@@ -5562,13 +5620,13 @@ function moduleConstantFindings(readings, findings, combined, baselineKeys) {
   }
   for (const f of findings) {
     const names = reported.get(`${f.file}:${f.line}`);
-    if (names) for (const name of namesInText(f.detail, combined)) names.add(name);
+    if (names && !isPath.has(`${f.file}::${f.detail.replace(` [${VENDOR_NAME_RULE}]`, "")}`)) for (const name of namesInText(f.detail, combined)) names.add(name);
   }
   const out = [];
   for (const { file, line, valueLine, label, names } of readings) {
     const onName = reported.get(`${file}:${line}`);
     const onValue = reported.get(`${file}:${valueLine}`);
-    const remaining = names.filter((s) => !onName.has(s) && !onValue?.has(s));
+    const remaining = names.filter((s) => !onName.has(s) && !onValue?.has(s) && !inPath(file, s));
     if (remaining.length) out.push(positionFinding({
       rule: VENDOR_MODULE_CONSTANT_RULE, file, line, label,
       message: "core names a constant after an outside vendor",
@@ -5783,8 +5841,8 @@ export const KNOWN_RULES = new Set([
   "pack-step-kind-in-core",
   "single-family-step-kind-in-core",
   "unbounded-port-member",
-  // cinatra#7329, stage 1.
   "unbounded-host-service-member",
+  "unbounded-injected-service-member",
   "port-shape",
   "pack-slug-in-core",
   "pack-slug-in-core-template-span",
@@ -6168,9 +6226,13 @@ export function scanRepository({
   const nameSets = !vendors ? [] : [{ names: vendors, filed: (found) => found }];
   if (providers.size) nameSets.push({ names: providers, filed: (found) => found.map(asProviderFinding) });
   const knownNames = new Map([...(vendors ?? []), ...declaredProviders]);
-  const keys = connectionKeyShortNames ?? (!vendors || vendorShortNames
+  const declaredKeys = connectionKeyShortNames ?? (!vendors || vendorShortNames
     ? new Map()
     : deriveConnectionKeyShortNames(repoRoot, pinnedPacks, knownNames, workspacePackages));
+  const hostKeys = new Map([...declaredKeys].filter(([name]) => vendors?.has(name) && !declaredProviders.has(name)));
+  const literalKeys = new Map([...declaredKeys].filter(([name]) => !knownNames.has(name)));
+  const literals = new Map([...knownNames, ...literalKeys]);
+  const keys = new Map([...literalKeys].filter(([, key]) => !key.literalOnly));
   const combined = new Map([...knownNames, ...keys]);
   const positions = [];
   const constants = [];
@@ -6218,13 +6280,16 @@ export function scanRepository({
         };
         const found = read(vendors, false);
         findings.push(...found);
-        if (declaredProviders.size && holdsName(text, declaredProviders.keys())) {
+        const additional = (names, readTags, filed) => {
+          if (!names.size || !holdsName(text, names.keys())) return;
           const reported = new Set(found.map((f) => `${f.rule}::${f.detail}`));
-          findings.push(...read(declaredProviders, true).filter((f) => !reported.has(`${f.rule}::${f.detail}`)).map(asProviderFinding));
-        }
+          findings.push(...read(names, readTags).filter((f) => !reported.has(`${f.rule}::${f.detail}`)).map(filed));
+        };
+        additional(declaredProviders, true, asProviderFinding);
+        additional(hostKeys, "connection", asConnectionKeyFinding);
         // A mixed identity union needs the whole vocabulary. Only its connection keys belong here.
-        if (keys.size && holdsName(text, keys.keys())) {
-          findings.push(...read(combined, true).filter((f) => keys.has(f.shortName)).map(asConnectionKeyFinding));
+        if (literalKeys.size && holdsName(text, literalKeys.keys())) {
+          findings.push(...read(literals, true).filter((f) => literalKeys.has(f.shortName)).map(asConnectionKeyFinding));
         }
       }
       findings.push(...scanFlowShapeLiterals({ file, text, shapes }));
@@ -6338,8 +6403,10 @@ export function scanRepository({
   // The real run passes none of the three and derives the vendors from the pinned packages of the
   // universe read above and the extension tree.
   const definedNames = vendors ? coreDefinedNames(repoRoot) : [];
+  const pathFindings = [];
   for (const { names: set, filed, known } of nameSets) {
     const vendorFindings = vendorShortNameFindings({ names: definedNames, vendors: set, known });
+    pathFindings.push(...vendorFindings);
     // A host or provider can name another segment of the same imported path.
     if (!known) {
       for (const f of vendorFindings) knownPaths.add(f.file);
@@ -6362,10 +6429,12 @@ export function scanRepository({
     );
   }
   if (vendors && combined.size) {
-    findings.push(...positions, ...vendorPackageFolders(repoRoot, combined, baseline.keys));
+    const packageFolders = vendorPackageFolders(repoRoot, combined, baseline.keys);
+    pathFindings.push(...packageFolders);
+    findings.push(...positions, ...packageFolders);
   }
   findings.push(...packShapedDomainFindings({ repoRoot, entries: baseline.entries }));
-  if (constants.length) findings.push(...moduleConstantFindings(constants, findings, combined, baseline.keys));
+  if (constants.length) findings.push(...moduleConstantFindings(constants, findings, pathFindings, combined, baseline.keys));
 
   const present = new Set(findings.map(keyOf));
   const stale = [...baseline.keys]
