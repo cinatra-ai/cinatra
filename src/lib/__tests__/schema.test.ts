@@ -82,6 +82,18 @@ describe("project-scoped schema migration", () => {
     expect(alter).toBeGreaterThan(create);
   });
 
+  it("T3f the running answer and the version of a conversation (cinatra#7964)", () => {
+    // Both indexes hold only for rows with a value in a new column, so an old
+    // database with several running answers in one conversation still starts.
+    expect(has("ADD COLUMN IF NOT EXISTS lease_expires_at timestamptz")).toBe(true);
+    expect(has("ADD COLUMN IF NOT EXISTS write_version bigint NOT NULL DEFAULT 0")).toBe(true);
+    expect(has(`assistant_turns_one_running_answer_uniq ON "cinatra_test"."assistant_turns" (thread_id, answer_slot) WHERE status = 'running' AND answer_slot IS NOT NULL`)).toBe(true);
+    expect(has('assistant_turns_answer_message_uniq ON "cinatra_test"."assistant_turns" (thread_id, message_id) WHERE run_id IS NOT NULL AND message_id IS NOT NULL')).toBe(true);
+    const columns = idxOf("ADD COLUMN IF NOT EXISTS answer_slot text");
+    expect(columns).toBeGreaterThan(idxOf('CREATE TABLE IF NOT EXISTS "cinatra_test"."assistant_turns"'));
+    expect(idxOf("assistant_turns_one_running_answer_uniq")).toBeGreaterThan(columns);
+  });
+
   // ---- T4: projects.archived_at ----
   it("T4 projects.archived_at column (nullable, no backfill)", () => {
     expect(has('ALTER TABLE "cinatra_test"."projects" ADD COLUMN IF NOT EXISTS archived_at timestamptz')).toBe(true);

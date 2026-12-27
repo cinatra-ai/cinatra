@@ -4240,6 +4240,14 @@ jobs:
         shell: bash
         run: pnpm test:screen-fill
 
+      # cinatra#7964. One running answer per conversation, a save from an old copy
+      # refused, and the migration up, down and up again: all three are questions
+      # to a real Postgres, and this job has one.
+      - name: Server-owned answer — real-DB tier (cinatra#7964)
+        if: ${{ !cancelled() && needs.detect.outputs.skip_runtime != 'true' }}
+        shell: bash
+        run: pnpm test:server-owned-answer
+
       # cinatra#3027 (epic #3023, lifecycle-c W3). The NON-FILE REVISION READER
       # (enabler 0.10) needs a real Postgres to prove anything: its whole subject
       # is that the substrate agrees about the (organization, artifact,
