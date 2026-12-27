@@ -794,15 +794,33 @@ plain name without type arguments. The name must refer to a top-level interface,
 object type literal or function type declared in the same file, even a private one.
 A type parameter of the function itself selects nothing.
 
+#### `unbounded-host-service-object-member` (cinatra#7627)
+
+For both host and wired services, this rule looks for the same pair in two places.
+
+| Where | Read | Skipped |
+|---|---|---|
+| One ordinary parameter | Direct properties of one object body, as in `run(arg: { name: string, input: unknown })` | Nested properties, pairs split across parameters or union alternatives, rest and `this` parameters |
+| Written return type, after removing one outer `Promise<…>` if present | Direct methods, function-typed properties and call signatures, with the pair in two parameters or one object parameter | Nested objects and services returned by a returned member |
+
+Both readings unwrap parentheses and examine each union alternative separately.
+An object literal supplies its own body. A name without type arguments can refer
+to an interface's own members or a recursively read type alias. The declaration
+can be local or reached by a named relative import within `packages/sdk-extensions/src`,
+including named re-exports and `export *`. Cycles stop at a repeated name.
+
+A returned member's key uses the file that declares it and includes the method
+that returns it, as in `HostQuillService.open(): run ( name : string , input : unknown ) : void`.
+
 #### Limits
 
 Every other form passes without a word.
 
 - A setter written as an arrow or a function expression, named in an export list,
   exported under another name or exported from another file.
-- A parameter type that is imported, has type arguments, names a class, or is
+- A setter parameter type that is imported, has type arguments, names a class, or is
   an alias of another name, a union or an intersection.
-- An inline object type, an array or another composed parameter type.
+- An inline object type, an array or another composed setter parameter type.
 - A free name and an untyped value in the parameters of an exported SDK function
   itself, such as `setExtensionConnectorConfig`. The rule reads service types,
   not the functions that wire them.
@@ -814,13 +832,16 @@ A service with the same shape written in any of these forms passes today.
 - A declaration in a `.d.ts` file.
 - A private type, export list such as `export { X }`, or `export default interface`
   that no `set…` function takes.
-- A re-export, a class, a type inside a namespace, or an ambient module.
+- A service selected only by a re-export, a class, a type inside a namespace, or an ambient module.
 - A contract an extension binds for itself, such as its own configuration store.
 - An object member two levels down or typed by a name.
-- An inherited member or a service returned by a method.
+- An intersection, a name with type arguments, an array, a class, a package
+  import or an inherited interface member when reading object bodies.
+- A nested property inside an object parameter or returned service, or a
+  service returned by a returned member.
 - A member with a computed name, such as `["run"]`, or a numeric name.
 - An index signature, a construct signature or an accessor.
-- A rest parameter, a `this` parameter, or one object parameter holding both values.
+- A rest parameter or a `this` parameter.
 - A function property written as a union
   with `undefined` or `null`, a generic service whose default type argument is a function
   type, a value typed by the service's own type parameter, or a property typed by

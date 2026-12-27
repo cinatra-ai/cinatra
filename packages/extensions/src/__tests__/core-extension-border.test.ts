@@ -2396,6 +2396,7 @@ describe("core/extension border — unbounded-port-member", () => {
 describe("host service members with a free name", () => {
   const rule = "unbounded-host-service-member";
   const injected = "unbounded-injected-service-member";
+  const objectRule = "unbounded-host-service-object-member";
   const src = "packages/sdk-extensions/src";
   const contract = "host-connector-services-contract.ts";
   const other = "quill.ts";
@@ -2469,6 +2470,61 @@ describe("host service members with a free name", () => {
     expect(scan(file, accepted)).toEqual([]);
   });
 
+  const host = (member: string) => `export interface HostQuillService { ${member} }`;
+  const fields = "{ name: string, input: unknown }";
+  const objectMethod = `run(arg: ${fields}): void`;
+  const objectRun = "run ( arg : { name : string , input : unknown } ) : void";
+  const namedRun = "HostQuillService: run ( arg : Request ) : void";
+  const returned = "HostQuillService.open()";
+  const cases: [string, Record<string, string>, string, string][] = [
+    ["literal", { [other]: host(objectMethod) }, other, `HostQuillService: ${objectRun}`],
+    ["optional union", { [other]: host(`run(arg?: (${fields} | null)): void`) }, other,
+      "HostQuillService: run ( arg ? : ( { name : string , input : unknown } | null ) ) : void"],
+    ["local interface", { [other]: `interface Request ${fields} ${host("run(arg: Request): void")}` }, other, namedRun],
+    ["imported alias", {
+      [other]: `import type { Ink as Request } from "./ink"; ${host("run(arg: Request): void")}`,
+      "ink.ts": `export type Ink = ${fields} | undefined`,
+    }, other, namedRun],
+    ["re-export", {
+      [other]: `import { Request } from "./index"; ${host("run(arg: Request): void")}`,
+      "index.ts": 'export * from "./paper"',
+      "paper.ts": 'export { Ink as Request } from "./ink"',
+      "ink.ts": `export interface Ink ${fields}`,
+    }, other, namedRun],
+    ["returned literal", { [other]: host(`open(): { ${method} }`) }, other, `${returned}: ${run}`],
+    ["returned name", {
+      [other]: `import { Ink } from "./ink"; ${host("open(): Ink")}`,
+      "ink.ts": `export interface Ink { run: ${fn} }`,
+    }, "ink.ts", `${returned}: run : ( name : string , input : unknown ) => void`],
+    ["promise", { [other]: `type Ink = { (n: string, v: any): void }; ${host("open(): Promise<Ink | null>")}` },
+      other, `${returned}: ( n : string , v : any ) : void`],
+    ["returned object parameter", { [other]: host("open(): { run<T>(arg: { n: string, v: T }): void }") },
+      other, `${returned}: run < T > ( arg : { n : string , v : T } ) : void`],
+    ["wired object parameter", { [other]: `${store(objectMethod)} ${setter}` }, other, `QuillStore: ${objectRun}`],
+  ];
+  it.each(cases)("%s refuses only the untyped value", (_, files, file, detail) => {
+    const refused = { [contract]: body(""), ...files };
+    const accepted = Object.fromEntries(Object.entries(refused).map(([path, text]) =>
+      [path, text.replace(/: (unknown|any|T)\b/, ": number")]));
+    expect(read(refused)).toEqual([`${objectRule}::${src}/${file}::${detail}`]);
+    expect(read(accepted)).toEqual([]);
+  });
+
+  it("keeps each body separate and stops at direct members", () => {
+    expect(scan(other, `
+      type Ink<T> = ${fields};
+      type Loop = Loop | null;
+      export interface HostQuillService {
+        intersect(arg: ${fields} & {}): void;
+        generic(arg: Ink<number>): void;
+        nested(arg: { inner: ${fields} }): void;
+        split(arg: { name: string } | { input: unknown }): void;
+        cycle(arg: Loop): void;
+        open(): { next(): { ${method} }, inner: { ${method} } };
+      }
+    `)).toEqual([]);
+  });
+
   it.each([
     ["test", "quill.test.ts", service],
     ["test folder", "__tests__/quill.ts", service],
@@ -2490,7 +2546,6 @@ describe("host service members with a free name", () => {
     ["function type parameter", other, `interface T { ${method} } export function setValue<T>(value: T) {}`],
     ["two levels down", other, `export interface HostQuillService { ink: { nib: { ${method} } } }`],
     ["named object", other, `${store(method)} export interface HostQuillService { ink: QuillStore }`],
-    ["return type", other, `export interface HostQuillService { ink(): { ${method} } }`],
     ["rest", contract, body("run(n: string, ...v: unknown): void")],
     ["this", contract, body("run(this: string, v: unknown): void")],
     ["computed name", contract, body('["run"](n: string, v: unknown): void')],
@@ -2498,7 +2553,6 @@ describe("host service members with a free name", () => {
     ["index signature", contract, body(`[key: string]: ${fn}`)],
     ["constructor", contract, body("new (n: string, v: unknown): Quill")],
     ["accessor", contract, body(`get run(): ${fn}`)],
-    ["one object", contract, body("run(arg: { n: string, v: unknown }): void")],
     ["union", other, `export type HostQuillService = { ${method} } | {}`],
     ["intersection", other, `export type HostQuillService = { ${method} } & {}`],
     ["optional union", contract, body(`run?: (${fn}) | undefined`)],
@@ -2559,13 +2613,13 @@ describe("host service members with a free name", () => {
     expect(() => read({ [contract]: "export const ink = 1", [other]: service })).toThrow(/No host service type selected/);
   });
 
-  it("matches both service rules against the real ledger", () => {
-    const entries = gate.readBaseline(BASELINE_PATH).entries.filter((e) => e.rule === rule || e.rule === injected);
+  it("matches the service rules against the real ledger", () => {
+    const entries = gate.readBaseline(BASELINE_PATH).entries.filter((e) => [rule, injected, objectRule].includes(e.rule));
     const found = gate.unboundedHostServiceMemberFindings({ repoRoot: REPO_ROOT });
     expect(found.map(gate.keyOf).sort()).toEqual(entries.map((e) => `${e.rule}::${e.key}`).sort());
     for (const e of entries) {
       if (e.rule === rule) expect(e.reason).toMatch(/cinatra#\d+ removes it\.$/);
-      else expect(e.reason).toContain("cinatra#7329");
+      else expect(e.reason).toContain(e.rule === objectRule ? "cinatra#7627" : "cinatra#7329");
     }
   });
 
@@ -2573,6 +2627,7 @@ describe("host service members with a free name", () => {
   it.each([
     row,
     { ...row, rule: injected, key: `${src}/${other}::QuillStore: ${run}` },
+    { ...row, rule: objectRule, key: `${src}/${other}::HostQuillService: ${objectRun}` },
   ])("$rule allows the seed once and refuses a new row after that", (seed) => {
     const rules = [...gate.KNOWN_RULES];
     const growth = (baseRules: string[]) => {

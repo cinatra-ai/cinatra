@@ -50,6 +50,7 @@
 // HOST PORTS AND SERVICES: unbounded-port-member checks the ports of register(ctx)
 // for a free name paired with an untyped value. unbounded-host-service-member
 // and unbounded-injected-service-member check SDK service declarations (cinatra#7329).
+// unbounded-host-service-object-member checks object parameters and returned services (cinatra#7627).
 //
 // SINGLE-FAMILY STEP KINDS (cinatra#5364, rule `single-family-step-kind-in-core`): a kind of a
 // step-screen kind table that carries no pack word but that only one extension family uses, read
@@ -4125,20 +4126,64 @@ export function unboundedHostServiceMemberFindings({ repoRoot }) {
   if (!existsSync(join(repoRoot, contract))) throw new Error(`Missing host service contract: ${contract}`);
   let selected = false;
   const out = new Map();
-  const unwrap = (type) => {
-    while (type && ts.isParenthesizedTypeNode(type)) type = type.type;
-    return type;
-  };
   const parts = (type) => {
-    const node = unwrap(type);
+    const node = unwrapType(type);
     return ts.isUnionTypeNode(node) ? node.types.flatMap(parts) : [node];
   };
   const injectedRule = "unbounded-injected-service-member";
+  const objectRule = "unbounded-host-service-object-member";
+  const files = new Map();
 
   for (const abs of walkProductFiles(join(repoRoot, src), [], repoRoot)) {
     const file = relative(repoRoot, abs).split(sep).join("/");
     const sf = parseLiteralRuleFile(file, readFileSync(abs, "utf8"));
-    if (!sf) continue;
+    if (sf) files.set(file, sf);
+  }
+
+  function namedType(sf, name, seen, exported = false) {
+    const key = `${sf.fileName}:${name}:${exported}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    const stars = [];
+    for (const decl of sf.statements) {
+      if (ts.isInterfaceDeclaration(decl) || ts.isTypeAliasDeclaration(decl)) {
+        if (decl.name.text !== name) continue;
+        if (!exported || (decl.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)
+          && !decl.modifiers.some((m) => m.kind === ts.SyntaxKind.DefaultKeyword))) return { sf, decl };
+        continue;
+      }
+      if (exported ? !ts.isExportDeclaration(decl) : !ts.isImportDeclaration(decl)) continue;
+      const spec = decl.moduleSpecifier?.text;
+      if (!spec || !/^\.{1,2}(?:\/|$)/.test(spec)) continue;
+      const base = posix.join(posix.dirname(sf.fileName), spec).replace(/\.jsx?$/, "");
+      const target = files.get(base) ?? files.get(`${base}.ts`) ?? files.get(`${base}.tsx`)
+        ?? files.get(`${base}/index.ts`) ?? files.get(`${base}/index.tsx`);
+      if (!target) continue;
+      const bindings = exported ? decl.exportClause : decl.importClause?.namedBindings;
+      if (exported && !bindings) stars.push(target);
+      const item = bindings?.elements?.find((e) => e.name.text === name);
+      if (item) return namedType(target, item.propertyName?.text ?? name, seen, true);
+    }
+    for (const target of stars) {
+      const found = namedType(target, name, seen, true);
+      if (found) return found;
+    }
+  }
+
+  function objectBodies(sf, type, seen = new Set()) {
+    if (!type) return [];
+    return parts(type).flatMap((t) => {
+      if (ts.isTypeLiteralNode(t)) return [{ sf, body: t }];
+      if (!ts.isTypeReferenceNode(t) || !ts.isIdentifier(t.typeName) || t.typeArguments) return [];
+      const found = namedType(sf, t.typeName.text, seen);
+      if (!found) return [];
+      return ts.isInterfaceDeclaration(found.decl)
+        ? [{ sf: found.sf, body: found.decl }]
+        : objectBodies(found.sf, found.decl.type, seen);
+    });
+  }
+
+  for (const [file, sf] of files) {
     const injected = new Set();
     for (const fn of sf.statements) {
       if (!ts.isFunctionDeclaration(fn) || !fn.name || !/^set[A-Z]/.test(fn.name.text)) continue;
@@ -4162,19 +4207,19 @@ export function unboundedHostServiceMemberFindings({ repoRoot }) {
         && decl.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)
         && !decl.modifiers.some((m) => m.kind === ts.SyntaxKind.DefaultKeyword);
       if (!host && !injected.has(name)) continue;
-      const body = ts.isInterfaceDeclaration(decl) ? decl : unwrap(decl.type);
+      const body = ts.isInterfaceDeclaration(decl) ? decl : unwrapType(decl.type);
       if (!ts.isInterfaceDeclaration(body) && !ts.isTypeLiteralNode(body) && !ts.isFunctionTypeNode(body)) continue;
       if (host && file === contract) selected = true;
       readMembers(name, body, host ? "unbounded-host-service-member" : injectedRule);
     }
 
-    function readMembers(name, body, rule, nested = false) {
+    function readMembers(name, body, rule, nested = false, source = sf) {
       for (const member of ts.isFunctionTypeNode(body) ? [body] : body.members) {
         let signature = member;
         if (ts.isMethodSignature(member) || ts.isPropertySignature(member)) {
           if (!ts.isIdentifier(member.name) && !ts.isStringLiteral(member.name)) continue;
           if (ts.isPropertySignature(member)) {
-            signature = unwrap(member.type);
+            signature = unwrapType(member.type);
             if (!signature) continue;
             if (!ts.isFunctionTypeNode(signature)) {
               if (nested) continue;
@@ -4188,25 +4233,43 @@ export function unboundedHostServiceMemberFindings({ repoRoot }) {
           }
         } else if (!ts.isCallSignatureDeclaration(member) && !ts.isFunctionTypeNode(member)) continue;
 
-        let free = false;
-        let untyped = false;
-        for (const param of signature.parameters) {
-          if (!param.type || param.dotDotDotToken || param.name.text === "this") continue;
-          const type = unwrap(param.type);
-          if (type.kind === ts.SyntaxKind.StringKeyword) free = true;
-          else if (type.kind === ts.SyntaxKind.AnyKeyword || type.kind === ts.SyntaxKind.UnknownKeyword) untyped = true;
-          else if (ts.isTypeReferenceNode(type) && ts.isIdentifier(type.typeName) && !type.typeArguments) {
-            if (signature.typeParameters?.some((p) => !p.constraint && p.name.text === type.typeName.text)) untyped = true;
+        function hasPair(fields) {
+          let free = false;
+          let untyped = false;
+          for (const field of fields) {
+            const type = unwrapType(field.type);
+            if (!type) continue;
+            if (type.kind === ts.SyntaxKind.StringKeyword) free = true;
+            else if (type.kind === ts.SyntaxKind.AnyKeyword || type.kind === ts.SyntaxKind.UnknownKeyword) untyped = true;
+            else if (ts.isTypeReferenceNode(type) && ts.isIdentifier(type.typeName) && !type.typeArguments) {
+              if (signature.typeParameters?.some((p) => !p.constraint && p.name.text === type.typeName.text)) untyped = true;
+            }
           }
+          return free && untyped;
         }
-        if (!free || !untyped) continue;
-        // The key holds the whole written member, so a recorded entry covers that text only.
-        const detail = `${name}: ${writtenTokens(member, sf).replace(/ [;,]$/, "")}`;
-        const f = finding(
-          rule, file, sf.getLineAndCharacterOfPosition(member.getStart(sf)).line + 1, detail,
-          "a host service member takes a free name (a plain string) together with an untyped payload (any, unknown or an unconstrained type parameter): a generic tunnel to any core behaviour; declare the names as a literal union the manifest bounds (cinatra#7329)",
-        );
-        out.set(keyOf(f), f);
+        function report(id) {
+          const detail = `${name}: ${writtenTokens(member, source).replace(/ [;,]$/, "")}`;
+          const f = finding(
+            id, source.fileName, source.getLineAndCharacterOfPosition(member.getStart(source)).line + 1, detail,
+            id === objectRule
+              ? "a service member pairs a free name with an untyped value in an object parameter or returned service (cinatra#7627)"
+              : "a host service member takes a free name (a plain string) together with an untyped payload (any, unknown or an unconstrained type parameter): a generic tunnel to any core behaviour; declare the names as a literal union the manifest bounds (cinatra#7329)",
+          );
+          out.set(keyOf(f), f);
+        }
+        const params = signature.parameters.filter((p) => p.type && !p.dotDotDotToken && p.name.text !== "this");
+        if (hasPair(params)) report(rule);
+        if (params.some((p) => objectBodies(source, p.type).some(({ body }) =>
+          hasPair(body.members.filter(ts.isPropertySignature))))) report(objectRule);
+
+        if (rule === objectRule) continue;
+        let result = unwrapType(signature.type);
+        if (result && ts.isTypeReferenceNode(result) && result.typeName.text === "Promise"
+          && result.typeArguments?.length === 1) result = result.typeArguments[0];
+        const path = member.name ? `${name}.${member.name.text}` : name;
+        for (const returned of objectBodies(source, result)) {
+          readMembers(`${path}()`, returned.body, objectRule, true, returned.sf);
+        }
       }
     }
   }
@@ -5780,6 +5843,7 @@ export const KNOWN_RULES = new Set([
   "unbounded-port-member",
   "unbounded-host-service-member",
   "unbounded-injected-service-member",
+  "unbounded-host-service-object-member",
   "port-shape",
   "pack-slug-in-core",
   "pack-slug-in-core-template-span",
