@@ -150,10 +150,7 @@ export function registerCampaignContextType(): void {
   });
 }
 
-// @cinatra-ai/campaigns:recipients stores the recipients list persisted by the
-// recipients-generate ApiNode via objects_save and queried by
-// fetchCampaignRecipients. Uses cinatra_agent_run_id-based identityKey so
-// retried saves dedup correctly.
+// The run id identifies the recipients list so retries save it only once.
 export function registerCampaignRecipientsType(): void {
   objectTypeRegistry.register({
     type: "@cinatra-ai/campaigns:recipients",
@@ -181,10 +178,7 @@ export function registerCampaignRecipientsType(): void {
 // Email draft, followup, and send-attempt bundles use static domain-namespaced
 // types instead of `@cinatra-ai/dynamic:*`. They are run-scoped transient
 // product bundles (one per campaign run), so the identity key is the agent run
-// id, mirroring `:recipients`. Generic renderers suffice because the data is
-// read by the email-outreach stage actions and HITL renderers, not edited
-// inline. Existing `@cinatra-ai/dynamic:*` ids remain accepted on READ for
-// compatibility; writes use the static types.
+// id, mirroring `:recipients`.
 // ---------------------------------------------------------------------------
 
 function registerCampaignBundleTypes(): void {
@@ -570,71 +564,6 @@ function registerLinkedinObjectTypes(): void {
       // draftable-content merge would discard user edits). No stable identity
       // ⇒ null (random UUID, no auto-dedup).
       return runId && destinationId ? `${runId}:${destinationId}` : null;
-    },
-  });
-}
-
-// ---------------------------------------------------------------------------
-// The Drupal external node pointer is not defined here. Its artifact pack
-// declares it in the pack's own namespace, so the artifact bridge registers it
-// from the pack claim under the pack (cinatra#4366).
-//
-// The former host id stays registered as a RETIRED tombstone, because a
-// database that ran the connector's old pointer writer may still hold rows of
-// it. Without a definition those rows would leave the governed path: the
-// projector would emit their raw data, objects_update would write them with no
-// schema, and the artifact reads would lose them. The tombstone keeps them
-// resolvable under their former contract (content category, agent/import
-// sources, the strict inline pointer schema, the former dispositions with
-// projection `artifact-safe`), so they stay in the artifact library and their
-// artifact page opens as before the move. It is marked retired, so
-// objects_save and objects_update refuse it (the rows are read-only) and the
-// type discovery surfaces leave it out. Its identity key is not kept: nothing
-// writes the id any more.
-// ---------------------------------------------------------------------------
-
-function registerRetiredDrupalNodeType(): void {
-  objectTypeRegistry.registerRetired({
-    type: "@cinatra-ai/drupal:node",
-    dispositions: {
-      projection: "artifact-safe",
-      pinnable: false,
-      snapshotPolicy: "none",
-      sensitivity: "normal",
-      mutability: "external",
-    },
-    category: "content",
-    schema: z
-      .object({
-        artifactType: z.literal("connector-ref"),
-        originKind: z.literal("external_link"),
-        mime: z.string().min(1),
-        title: z.string().optional(),
-        excerpt: z.string().optional(),
-        connectorRef: z
-          .object({
-            url: z.string().min(1),
-            connectorId: z.string().min(1),
-            externalId: z.string().min(1),
-            resolver: z.string().min(1).optional(),
-            resolvedMimeType: z.string().min(1).optional(),
-            state: z.enum(["linked", "stale", "dangling"]),
-            lastVerifiedAt: z.string().min(1).optional(),
-            remoteVersion: z.string().min(1).optional(),
-            title: z.string().optional(),
-            excerpt: z.string().optional(),
-          })
-          .strict(),
-      })
-      .passthrough(),
-    lifecycle: {
-      sources: ["agent", "import"],
-      mutableBy: ["agent"],
-    },
-    renderers: {
-      listRow: GenericObjectListRow,
-      card: GenericObjectCard,
-      detail: GenericObjectDetail,
     },
   });
 }
@@ -1041,7 +970,6 @@ export function registerAllObjectTypes(): void {
   registerCampaignBundleTypes();
   registerEmailObjectTypes();
   registerLinkedinObjectTypes();
-  registerRetiredDrupalNodeType();
   registerMemoryConceptType();
   registerWordPressObjectTypes();
   // CRM types (account / contact / list) are registered by the crm-connector

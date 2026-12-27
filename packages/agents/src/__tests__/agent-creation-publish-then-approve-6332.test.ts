@@ -292,6 +292,18 @@ async function serve(req: IncomingMessage, res: ServerResponse) {
 }
 
 beforeAll(async () => {
+  // Keep other test files' proposal folders out of our before and after listings.
+  const previousTmpdir = process.env.TMPDIR;
+  const privateTmpdir = await mkdtemp(path.join(tmpdir(), "cinatra-6332-"));
+  process.env.TMPDIR = privateTmpdir;
+  return async () => {
+    if (previousTmpdir === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = previousTmpdir;
+    await rm(privateTmpdir, { recursive: true, force: true });
+  };
+});
+
+beforeAll(async () => {
   registry.server = createServer((req, res) => void serve(req, res));
   await new Promise<void>((resolve) => registry.server!.listen(0, "127.0.0.1", resolve));
   state.registryUrl = `http://127.0.0.1:${(registry.server.address() as AddressInfo).port}`;
@@ -620,6 +632,29 @@ describe("agent creation: built in a private folder, published under `proposed`,
     expect(pipelineMock.installExtensionWithDependencies).not.toHaveBeenCalled();
   });
 
+  it("a proposal may name every type of license, except one that needs an acknowledgement and an unclear one (cinatra#6986)", async () => {
+    const answers: Record<string, unknown> = {};
+    for (const [index, license] of ["MIT OR Apache-2.0", "BUSL-1.1", "UNLICENSED", "SEE LICENSE IN EULA.txt", "Freeware", "GPL-3.0", "MIT AND GPL-3", "MIT OR UNLICENSED", undefined].entries()) {
+      const input = proposal(`lantern-terms-${index}-agent`, "0.1.0") as { packageJson: Record<string, unknown> };
+      if (license === undefined) delete input.packageJson.license;
+      else input.packageJson.license = license;
+      const out = await propose(input, author);
+      answers[license ?? "none"] = (out.structuredContent?.buildError as { error?: string } | undefined)?.error ?? "published";
+    }
+    expect(answers).toEqual({
+      "MIT OR Apache-2.0": "published",
+      "BUSL-1.1": "published",
+      // A proposal holds no other file, so the refusal says what to write instead.
+      UNLICENSED: expect.stringMatching(/cannot carry a license file.*"Acme Commercial License"/),
+      "SEE LICENSE IN EULA.txt": expect.stringMatching(/cannot carry a license file.*"Acme Commercial License"/),
+      "GPL-3.0": expect.stringContaining("needs no copyleft acknowledgement"),
+      "MIT AND GPL-3": expect.stringContaining("needs no copyleft acknowledgement"),
+      none: expect.stringMatching(/^package\.json names no license\. .*"Acme Commercial License"/),
+      Freeware: "published",
+      "MIT OR UNLICENSED": expect.stringContaining("is unclear"),
+    });
+  });
+
   it("a registry that refuses the write leaves no record on the row; the member is not shown the registry's answer", async () => {
     registry.failPublishOf.add("@fixture-ns/lantern-notes-agent");
 
@@ -786,7 +821,6 @@ describe("agent creation: built in a private folder, published under `proposed`,
       expect(await admit("0.1.0")).toHaveProperty("refusal");
     });
   });
-  // red-first-pin: a registry that is neither the own one nor the private destination is not filtered and not checked
   // cinatra#6400 — a configured private destination: where the publish tools and
   // a proposal build publish when one is configured. The approved-versions rule
   // covers it as it covers the own registry, so the listing, the direct

@@ -10,7 +10,7 @@ import { GENERATED_FIELD_RENDERER_BINDINGS } from "@/lib/generated/agent-binding
 // ---------------------------------------------------------------------------
 //
 // The normalized props every field renderer receives — `FieldRendererProps` and
-// its `FieldRendererContext` / `RendererMode` / `GmailSendAsAliasOption`
+// its `FieldRendererContext` / `RendererMode`
 // supporting types — now live in the design package as the stable PUBLIC MIRROR
 // (`@cinatra-ai/sdk-ui/field-renderer-props`), so a claiming extension can import
 // its renderer's props type through a first-party dep it is actually allowed to
@@ -23,7 +23,6 @@ export type {
   FieldRendererProps,
   FieldRendererContext,
   RendererMode,
-  GmailSendAsAliasOption,
 } from "@cinatra-ai/sdk-ui/field-renderer-props";
 
 // ---------------------------------------------------------------------------
@@ -43,7 +42,7 @@ export type FieldRendererCondition = (
 ) => boolean;
 
 export type FieldRendererEntry = {
-  id: string;                                 // unique, e.g. "gmail-sender"
+  id: string;                                 // unique, e.g. "@scope/agent:local-id"
   priority: number;                           // higher priority wins on ties
   condition: FieldRendererCondition;
   renderer: ComponentType<FieldRendererProps>;
@@ -80,8 +79,8 @@ export type FieldRendererEntry = {
    * ABSENT MEANS UNSAFE, deliberately, and that is the whole value of putting
    * the answer HERE rather than in a list of renderer ids. A wire id does not
    * determine which component is mounted: manifest bindings map an arbitrary id
-   * (`@…/email-drafting-agent:output`) onto a host kind
-   * (`email-drafts-review`), and an extension binding loads a component this
+   * (`@scope/agent:output`) onto a host kind
+   * (`campaign-recipients-review`), and an extension binding loads a component this
    * repository has never seen. Any predicate over the id is therefore guessing.
    * The flag travels with the ENTRY, so every binding of a kind inherits its
    * kind's answer and anything unrecognized stays unsafe by construction.
@@ -114,8 +113,6 @@ export type FieldRendererEntry = {
    * component is mounted.
    */
   drawsOwnSubmit?: boolean;
-  /** cinatra#3035: this kind's component commits a pick as `userResponse`, and a gate drawn by it holds the card's Continue until a pick is made. */
-  holdsContinueUntilPicked?: boolean;
   /**
    * The declaration this entry was made from, as one string (cinatra#5849).
    * The caller knows it; the registry does not (a renderer made from it is a new
@@ -250,14 +247,4 @@ export function declaredBindingKind(xRenderer: string): string | undefined {
 export function hasSetupFormBinding(xRenderer: string): boolean {
   const kind = declaredBindingKind(xRenderer);
   return kind !== undefined && SETUP_FORM_BINDING_KINDS.has(kind);
-}
-
-/** Whether a gate's Continue still waits for a pick: its entry declares the hold and the buffered `userResponse` is not a non-empty string (cinatra#3035). */
-export function continueAwaitsAPick(
-  entry: FieldRendererEntry | null | undefined,
-  buffered: Record<string, unknown>,
-): boolean {
-  if (entry?.holdsContinueUntilPicked !== true) return false;
-  const pick = buffered.userResponse;
-  return !(typeof pick === "string" && pick.length > 0);
 }

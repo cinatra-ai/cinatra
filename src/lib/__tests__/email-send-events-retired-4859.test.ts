@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import { buildCreateStoreSchemaQueries } from "@/lib/drizzle-store";
-import { down, up } from "../../../migrations/core/core__0154_drop-email-send-events.mjs";
-import manifest from "../../../migrations/manifest.d/core__0154_drop-email-send-events.json";
+import { down, up } from "../../../migrations/core/core__0173_drop-email-send-events.mjs";
+import manifest from "../../../migrations/manifest.d/core__0173_drop-email-send-events.json";
 
 describe("email send ledger retirement (cinatra#4859)", () => {
   it("omits the ledger from the bootstrap schema", () => {
@@ -27,8 +27,8 @@ describe("email send ledger retirement (cinatra#4859)", () => {
 
   it("registers the destructive migration", () => {
     expect(manifest).toMatchObject({
-      seq: "0154",
-      file: "core/core__0154_drop-email-send-events.mjs",
+      seq: "0173",
+      file: "core/core__0173_drop-email-send-events.mjs",
       destructive: true,
       tables: ["email_send_events"],
     });

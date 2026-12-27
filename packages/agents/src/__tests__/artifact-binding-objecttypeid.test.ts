@@ -185,7 +185,7 @@ describe("resolveArtifactBindingObjectType — the email-artifacts→email:body 
 
   it("FAILS CLOSED when the extension declares no artifact-safe type", () => {
     const r = resolveArtifactBindingObjectType({
-      extension: "@cinatra-ai/blog-post-artifact",
+      extension: "@example/field-note-artifact",
       declaredArtifactSafeTypeIds: [],
     });
     expect(r.ok).toBe(false);

@@ -166,7 +166,6 @@ const c = "@example-org/" + "demo-agent";`;
   });
 });
 
-// red-first-expect: expected { …(1) } to deeply equal {}
 describe("a file the manifest generator writes is not read (cinatra#6727)", () => {
   const GEN = "src/lib/generated/__tests__/maps.test.ts";
   const naming = `const KEYS = ["${DEMO}::detail"];\nexport { KEYS };\n`;
@@ -254,6 +253,42 @@ describe("the list: per file, a count per pinned package", () => {
   const floor = (files) => ({ note: "test", files });
   const held = floor({ [PIN_TEST]: { [DEMO]: 1 } });
 
+  it("passes a list without reasons and writes it without a reasons key", () => {
+    const root = tree({ [PIN_TEST]: PIN_SRC, [BASELINE_REL]: held });
+    expect(runGate({ root, env: {} }).ok).toBe(true);
+    expect(writeBaseline({ root, env: {} }).ok).toBe(true);
+    expect(JSON.parse(readFileSync(join(root, BASELINE_REL), "utf8"))).not.toHaveProperty("reasons");
+  });
+
+  // red-first-expect: expected true to be false
+  it("fails a reason for a file the committed list does not hold", () => {
+    const other = `${T}other.test.ts`;
+    const reasons = { "It reads the pack.": [other] };
+    // An entry without a count holds nothing either.
+    for (const files of [held.files, { ...held.files, [other]: {} }]) {
+      const root = tree({ [PIN_TEST]: PIN_SRC, [BASELINE_REL]: { ...held, files, reasons } });
+      const r = runGate({ root, env: {} });
+      expect(r.ok).toBe(false);
+      expect(r.lines.join("\n")).toContain(other);
+      expect(r.unlisted).toEqual([other]);
+    }
+  });
+
+  it("refuses malformed reasons on the check and the write, leaving the list alone", () => {
+    const why = "It reads the pack.";
+    for (const reasons of [
+      null, [], "bad", { " ": [PIN_TEST] }, { [why]: [] }, { [why]: PIN_TEST }, { [why]: [1] },
+      { [why]: [PIN_TEST, PIN_TEST] }, { [why]: [PIN_TEST], "It loads the pack.": [PIN_TEST] },
+      { [why]: [`${T}other.test.ts`, PIN_TEST] },
+    ]) {
+      const list = JSON.stringify({ ...held, reasons });
+      const root = tree({ [PIN_TEST]: PIN_SRC, [BASELINE_REL]: list });
+      expect(runGate({ root, env: {} }).ok, list).toBe(false);
+      expect(writeBaseline({ root, env: {} }).ok, list).toBe(false);
+      expect(readFileSync(join(root, BASELINE_REL), "utf8")).toBe(list);
+    }
+  });
+
   it("passes the counts it holds, also after lines move; fails a new mention; fails a count that fell", () => {
     expect(runGate({ root: tree({ [PIN_TEST]: PIN_SRC, [BASELINE_REL]: held }), env: {} }).ok).toBe(true);
     expect(runGate({ root: tree({ [PIN_TEST]: `\n\n// moved\n${PIN_SRC}`, [BASELINE_REL]: held }), env: {} }).ok).toBe(true);
@@ -332,6 +367,19 @@ describe("the list writer only shrinks (--write-baseline)", () => {
   };
   const filesAt = (root) => JSON.parse(readFileSync(join(root, BASELINE_REL), "utf8")).files;
 
+  it("keeps a reason for the files left on the list and drops it with the last one", () => {
+    const why = "It reads the pack.";
+    const files = { [PIN_TEST]: { [DEMO]: 1 }, [OTHER_TEST]: { [OTHER]: 1 } };
+    const root = tree({ [PIN_TEST]: PIN_SRC, [BASELINE_REL]: { files, reasons: { [why]: [PIN_TEST, OTHER_TEST] } } });
+    const list = () => JSON.parse(readFileSync(join(root, BASELINE_REL), "utf8"));
+    expect(runGate({ root, env: {} }).unlisted).toEqual([]); // the other file is stale, still listed
+    expect(writeBaseline({ root, env: {} }).ok).toBe(true);
+    expect(list().reasons).toEqual({ [why]: [PIN_TEST] });
+    writeTree(root, { [PIN_TEST]: "// moved to the pack's own CI\n" });
+    expect(writeBaseline({ root, env: {} }).ok).toBe(true);
+    expect(list()).not.toHaveProperty("reasons");
+  });
+
   it("refuses a missing list when the base holds one; writes nothing", () => {
     const root = repo({ [GATE_REL]: "// check", [PIN_TEST]: PIN_SRC, [BASELINE_REL]: floor({ [PIN_TEST]: { [DEMO]: 1 } }) }, { [OTHER_TEST]: OTHER_SRC });
     rmSync(join(root, BASELINE_REL));
@@ -388,6 +436,7 @@ describe("the list writer only shrinks (--write-baseline)", () => {
     const r = writeBaseline({ root, env });
     expect(r.ok, r.lines.join("\n")).toBe(true);
     expect(r.lines.join("\n")).toMatch(/SEEDED/);
+    expect(JSON.parse(readFileSync(join(root, BASELINE_REL), "utf8"))).not.toHaveProperty("reasons");
     expect(filesAt(root)).toEqual({ [OTHER_TEST]: { [OTHER]: 1 }, [PIN_TEST]: { [DEMO]: 1 } });
   });
 });
@@ -484,6 +533,6 @@ describe("test of record: no core test or fixture names a pinned pack beyond the
       headFloor: parseFloor(readFileSync(join(REPO_ROOT, BASELINE_REL), "utf8")),
     });
     const stale = staleCountsExcusingAbsentPins(r.stale ?? [], absent, readGeneratedFileRule(REPO_ROOT));
-    expect({ guard: guard.ok, added: r.added, stale }, r.lines.join("\n")).toEqual({ guard: true, added: [], stale: [] });
+    expect({ guard: guard.ok, added: r.added, stale, unlisted: r.unlisted }, r.lines.join("\n")).toEqual({ guard: true, added: [], stale: [], unlisted: [] });
   }, 120_000);
 });

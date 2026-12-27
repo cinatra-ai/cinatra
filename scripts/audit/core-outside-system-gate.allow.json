@@ -1,5 +1,5 @@
 {
-  "note": "What core may depend on (cinatra#5059; scripts/audit/core-outside-system-gate.md). dependencies: a package core may list under `dependencies`, mapped to its category. Everything not here and not recorded in core-outside-system-gate.recorded.json fails. An entry nobody uses any more fails too. first-party-endpoint-files: a file where the product defines its own service endpoints (the instance's marketplace and registry); a URL held by a const declared in such a file is not a finding of the host rule (fixed-outside-host-in-call). The exemption is by file, never by host.",
+  "note": "What core may depend on (cinatra#5059; scripts/audit/core-outside-system-gate.md). dependencies: a package core may list under `dependencies`, mapped to its category. Everything not here and not recorded in core-outside-system-gate.recorded.json fails. An entry nobody uses any more fails too. first-party-endpoint-files: a file where the product defines its own service endpoints (the instance's marketplace and registry); a URL held by a const declared in such a file is not a finding of the host rule (fixed-outside-host-in-call). The exemption is by file, never by host. project-tooling-calls: a finding in the project's own tooling under scripts/, by file and name, with its reason (both script rules). install-scripts: exact pnpm install script text and the files under scripts/ that a reviewer says it starts.",
   "categories": {
     "workspace": "a package of this repository (packages/*)",
     "extension-package": "a first-party extension package declared at the root (held by the required-extensions gate)",
@@ -77,7 +77,6 @@
     "@trpc/server": "library",
     "@xyflow/react": "library",
     "better-auth": "library",
-    "bpmn-moddle": "library",
     "bullmq": "library",
     "cheerio": "library",
     "class-variance-authority": "library",
@@ -131,6 +130,16 @@
     "yaml": "library",
     "zod": "library"
   },
+  "install-scripts": [
+    {
+      "manifest": "package.json",
+      "script": "postinstall",
+      "text": "node scripts/vendor-anthropic-skills.mjs --quiet",
+      "starts": ["scripts/vendor-anthropic-skills.mjs"],
+      "reason": "It downloads a skill bundle in development only. cinatra#5320 removes it."
+    }
+  ],
+  "project-tooling-calls": [],
   "first-party-endpoint-files": {
     "src/app/configuration/network/constants.ts": "the product's own registry endpoint",
     "packages/marketplace-mcp-client/src/http-client.ts": "the product's own marketplace endpoint"
