@@ -337,6 +337,7 @@ import { readArtifactClaimIds } from "../audit/extension-produces-deps-gate.mjs"
 import { Modules } from "../audit/connector-artifact-road-gate.mjs";
 import { appDirWalk, appEntryReading } from "../audit/lib/app-entry-file.mjs";
 import { CLAIMED_OBJECT_TYPE_ID_RE } from "../extensions/artifact-objecttypes-claims.mjs";
+import { moduleLoaderCalls } from "./lib/module-loader-calls.mjs";
 import { jsonLeafOccurrences, jsonPointer, KIND_SUFFIX_RE, leafParts, packLeafNames, PATH_PART_SEPARATORS } from "./lib/pack-leaf-reading.mjs";
 import { collectPassthroughSteps } from "./lib/passthrough-steps.mjs";
 import { brandIconSource, installedFontAwesomeBrands } from "./lib/brand-icon-packages.mjs";
@@ -5911,10 +5912,16 @@ function vendorPackageFolders(repoRoot, combined, baselineKeys) {
   return out;
 }
 
-/** `importsByFile` holds every file this rule reads, with its imports (moduleSpecifiersOf). An import
- *  is judged when the compiler, with the options of the product's tsconfig.json and the mode of the
- *  import's place, resolves it to one of these files. A tree without a tsconfig.json is a fixture tree
- *  and has no resolution. */
+function vendorImportsOf(file, text, compilerOptions) {
+  const imports = moduleSpecifiersOf({ file, text, compilerOptions });
+  if (compilerOptions) imports.push(...moduleLoaderCalls({ sf: parseSource(file, text), ts, unwrap }));
+  return imports;
+}
+
+/** `importsByFile` holds every file this rule reads, with its imports and loader calls (vendorImportsOf).
+ *  One is judged when the compiler, with the options of the product's tsconfig.json and the mode of its
+ *  place, resolves it to one of these files. A tree without a tsconfig.json is a fixture tree and has no
+ *  resolution. */
 function vendorModuleImports({ repoRoot, options, importsByFile, definedNames, packageFolders, combined, baselineKeys }) {
   if (!options) return [];
   const root = realpathSync(repoRoot);
@@ -5925,7 +5932,12 @@ function vendorModuleImports({ repoRoot, options, importsByFile, definedNames, p
   for (const [file, imports] of importsByFile) {
     const own = nameWordParts(file);
     const seen = new Set();
-    for (const { specifier, line, mode } of imports) {
+    for (const { specifier, line, mode, madeLoader } of imports) {
+      if (madeLoader) {
+        out.push(finding(VENDOR_MODULE_IMPORT_RULE, file, line, "writes the name createRequire",
+          "write `import` or `require(\"…\")` instead of a made loader, so the check can read what the file loads"));
+        continue;
+      }
       const resolved = ts.resolveModuleName(specifier, join(root, file), options, ts.sys, cache, undefined, mode).resolvedModule;
       if (!resolved) continue;
       const imported = relative(root, realpathSync(resolved.resolvedFileName)).split(sep).join("/");
@@ -6537,7 +6549,7 @@ export function scanRepository({
       findings.push(...scanSinglePackageDeclarationReaders({ file, text, workspaceDirs, aliases }));
       if (vendors) {
         if (combined.size && (file.startsWith("src/") || /^packages\/[^/]+\/src\//.test(file))) {
-          if (!DECLARATION_FILE_RE.test(file)) importsByFile.set(file, moduleSpecifiersOf({ file, text, compilerOptions }));
+          if (!DECLARATION_FILE_RE.test(file)) importsByFile.set(file, vendorImportsOf(file, text, compilerOptions));
           positions.push(...vendorCodePositions(file, text, combined, baseline.keys));
         }
         const read = (names, readTags) => {
