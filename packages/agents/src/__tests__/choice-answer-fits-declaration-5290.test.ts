@@ -18,7 +18,6 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { pauseClaimFake } from "./pause-claim-test-fake";
 
 import { RunTransitionError } from "../run-status";
-import { GATE_HAS_SIGNED_CHOICE_MESSAGE } from "../gate-keys-not-from-run-inputs";
 
 const row = vi.hoisted(() => ({ status: "pending_approval" as string }));
 const gate = vi.hoisted(() => ({ values: {} as Record<string, unknown>, node: null as string | null, absent: false }));
@@ -42,8 +41,8 @@ vi.mock("../agent-run-hitl-prompts", () => ({
     runId,
     reviewTaskId,
     xRenderer: "@example/quill-flow:list",
-    inputSchema: { type: "object", [GATE_HAS_SIGNED_CHOICE_MESSAGE]: gate.node === "pick-quills" },
-    values: gate.node === "pick-quills" ? { ...gate.values, output: JSON.stringify({ quills: gate.values.quills }) } : gate.values,
+    inputSchema: { type: "object" },
+    values: gate.values,
     materializedAt: new Date(0).toISOString(),
   }),
   captureHitlPromptForContinue: async () => "captured-prompt",
