@@ -330,16 +330,23 @@ describe("the small checks that had jobs of their own run inside the gate jobs",
       expect(fs.existsSync(path.join(WORKFLOWS_DIR, removed)), removed).toBe(false);
     }
     const { jobs } = parseYaml(fs.readFileSync(path.join(WORKFLOWS_DIR, "gates.yml"), "utf8"));
-    const runs = (id) => jobs[id].steps.map((step) => step.run ?? "").join("\n");
-    for (const script of [
-      "scripts/audit/actions-pinned-gate.mjs",
-      "scripts/audit/__tests__/actions-pinned-gate.test.mjs",
-      "scripts/ci/__tests__/ci-impact.test.mjs",
-      "scripts/audit/administration-mcp-machine-flow-banned.mjs",
-    ]) {
-      expect(runs("gates"), script).toContain(script);
-    }
-    expect(runs("gates-pnpm")).toContain("src/__tests__/advertised-url-routes.test.ts");
+    // A call is a line of a step's `run` that starts with these words and names
+    // these files; after the start only flags and test files may follow.
+    const called = (id, start, ...files) =>
+      jobs[id].steps
+        .flatMap((step) => (step.run ?? "").split("\n"))
+        .map((line) => line.trim().split(/\s+/))
+        .some((words) =>
+          start.every((word, at) => words[at] === word) &&
+          files.every((file) => words.includes(file)) &&
+          words.slice(start.length).every((word) => /^--|\.test\.(mjs|ts)$/.test(word)));
+
+    expect(called("gates", ["node", "scripts/audit/actions-pinned-gate.mjs"])).toBe(true);
+    expect(called("gates", ["node", "--test"],
+      "scripts/audit/__tests__/actions-pinned-gate.test.mjs", "scripts/ci/__tests__/ci-impact.test.mjs")).toBe(true);
+    expect(called("gates", ["node", "scripts/audit/administration-mcp-machine-flow-banned.mjs"])).toBe(true);
+    expect(called("gates-pnpm", ["cd", "packages/mcp-server", "&&", "pnpm", "exec", "vitest", "run"],
+      "src/__tests__/advertised-url-routes.test.ts")).toBe(true);
   });
 });
 
