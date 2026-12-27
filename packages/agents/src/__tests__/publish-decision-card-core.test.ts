@@ -49,8 +49,6 @@ const names = vi.hoisted(() => ({ readDeciderName: vi.fn() }));
 vi.mock("@/lib/lifecycle/lifecycle-settled-outcome", () => names);
 
 import { PUBLISH_ROWS_MAX } from "../publish-decision-card";
-// red-first-expect: publish-decision-card-transport
-import { parsePublishDecisionCardState } from "../publish-decision-card-transport";
 import * as core from "../publish-decision-card-core";
 import {
   publishDecisionCardStateForRun,
@@ -58,6 +56,9 @@ import {
   resolvePublishDecisionCardStateForActor,
 } from "../publish-decision-card-core";
 import { decodeLifecycleGateRef, decodePublishDecisionIslandRef } from "@/lib/lifecycle/lifecycle-card-ref";
+
+// Loaded where it is used: a tree without this module fails its tests, not the file.
+const parsed = async (card: unknown) => (await import("../publish-decision-card-transport")).parsePublishDecisionCardState(card);
 
 const WHO = {
   actor: { actorType: "human" as const, source: "ui" as const, userId: "user-a" },
@@ -470,9 +471,9 @@ describe("a decision's rows are the ones its template declared at the park (revi
     expect(decodePublishDecisionIslandRef((card.rows[0] as { ref: string }).ref)).toEqual({ runId: "run-1", decisionId: "d1", input });
     const [panel, title] = card.rows;
     const full = { ...card, rows: [panel, ...Array(PUBLISH_ROWS_MAX).fill(title)] };
-    expect(parsePublishDecisionCardState(full)).toEqual(full);
-    expect(parsePublishDecisionCardState({ ...card, rows: [title, panel] })).toBeNull();
-    expect(parsePublishDecisionCardState({ ...card, rows: [...full.rows, title] })).toBeNull();
+    expect(await parsed(full)).toEqual(full);
+    expect(await parsed({ ...card, rows: [title, panel] })).toBeNull();
+    expect(await parsed({ ...card, rows: [...full.rows, title] })).toBeNull();
   });
 
   // cinatra#4738: the artifacts row a decision kept at its park draws with its island ref, whatever the template now says.
@@ -616,7 +617,7 @@ describe("the approved items", () => {
         label: null, ref: expect.any(String), islandSrc: null, headers: [{ revisionId, title: `Draft a${i}` }], target: revisionId,
       })),
     });
-    expect(parsePublishDecisionCardState(card)).toEqual(card);
+    expect(await parsed(card)).toEqual(card);
     expect(decisions.readRevisionsMadeByRun).not.toHaveBeenCalled();
   });
 
@@ -637,7 +638,7 @@ describe("the approved items", () => {
       })),
       { label: "Call to action", value: "Call us" },
     ] });
-    expect(parsePublishDecisionCardState(card)).toEqual(card);
+    expect(await parsed(card)).toEqual(card);
     if (card.state === "none") throw new Error("expected a card");
     expect(decodePublishDecisionIslandRef((card.rows[1] as { ref: string }).ref)).toEqual({ runId: "run-1", decisionId: "d1", input: "emailBodies" });
   });
@@ -678,7 +679,7 @@ describe("the approved items", () => {
     const titles = ids.map((_, i) => `Draft a${i}`);
     expect(row.headers?.map((header) => header.title)).toEqual(
       reason === "denied item" ? titles.slice(1) : titles.slice(0, named));
-    expect(parsePublishDecisionCardState(card)).toEqual(card);
+    expect(await parsed(card)).toEqual(card);
   });
 
   it.each(["another organization", "unreadable run", "item not shown", "unproven revision", "proof error"])("reads no title for %s", async (reason) => {
