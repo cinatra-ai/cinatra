@@ -191,6 +191,11 @@ describe("the count on the bell", () => {
     expect(layoutOf(pill).height).toBe(16);
   });
 
+  it("draws bold mono digits with 4px beside them and no border, in a pill that is a circle for one digit", () => {
+    const classes = [...renderBell(2).classList];
+    expect(classes).toEqual(expect.arrayContaining(["font-mono", "font-bold", "px-1", "border-0", "min-w-4"]));
+  });
+
   it("keeps the line as high as the pill, so that no part of a pixel can lift the digits", () => {
     const layout = layoutOf(renderBell(2));
     expect(layout.lineHeight).toBe(layout.height);

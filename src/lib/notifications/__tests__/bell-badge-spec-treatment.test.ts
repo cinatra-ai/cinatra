@@ -64,11 +64,6 @@ const globalsSrc = [
   .map((rel) => readFileSync(path.join(__dirname, "../../../..", rel), "utf8"))
   .join("\n");
 
-const countBadgeSrc = readFileSync(
-  path.join(__dirname, "../../../components/count-badge.tsx"),
-  "utf8",
-);
-
 const BELL_BADGE_CALL = /<CountBadge className="(absolute [^"]+)">/;
 
 describe("NotificationsBellTrigger badge — steady-state count (spec §IV)", () => {
@@ -84,12 +79,10 @@ describe("NotificationsBellTrigger badge — steady-state count (spec §IV)", ()
     expect(classes).not.toContain("bg-primary");
   });
 
-  it("takes the §IV geometry + type from the shared CountBadge: 16px pill, mono bold digits, 4px x-padding", () => {
-    const shared = countBadgeSrc.match(/cn\("([^"]+)", className\)/)?.[1]?.split(" ");
-    expect(shared).toEqual(
-      expect.arrayContaining(["h-4", "min-w-4", "px-1", "font-mono", "font-bold", "text-micro", "leading-4"]),
-    );
-    // The call site states no size of its own, so it cannot move the digits.
+  it("takes the §IV geometry + type from the shared CountBadge and states no size of its own", () => {
+    // count-badge.test.tsx holds the values: 16px pill, mono bold digits, 4px
+    // x-padding. A size at the call site could move the digits.
+    expect(classes).toBeDefined();
     const own = classes!.split(" ").filter((c) => /^-?(h|min-h|w|min-w|size|p[xytrbl]?|m[xytrbl]?|text-badge|text-micro|leading|border|font)-/.test(c));
     expect(own).toEqual([]);
   });
