@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+// red-first-expect: Element type is invalid
+// red-first-expect: Unable to find an element with the text: Proceed
 /**
  * cinatra#6267 - A FLOW AGENT'S CHOICE STEP IS DRAWN ON ITS RUN PAGE.
  *

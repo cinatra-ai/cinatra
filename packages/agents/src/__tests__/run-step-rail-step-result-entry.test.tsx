@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+// red-first-expect: buildDeclaredStepReplays is not a function
 /**
  * A rail row derived from a step result is not drawn as a step someone can
  * open (cinatra#3002, acceptance criterion 3).

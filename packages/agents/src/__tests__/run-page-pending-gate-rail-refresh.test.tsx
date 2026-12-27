@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+// red-first-expect: buildDeclaredStepReplays is not a function
 /**
  * THE RAIL CARRIES THE PENDING GATE, AND THE PAGE LEARNS OF IT (cinatra#3007, F3).
  *
