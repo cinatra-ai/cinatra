@@ -21,14 +21,15 @@ vi.mock("../store", () => storeMock);
 
 // The revision rows the representation read answers, keyed as the real read is (organization and creating run), and
 // which reader ran it: the pool (the island's subject read) or the run-row lock's transaction (the release action).
-const revs = vi.hoisted(() => ({ rows: [] as unknown[], throws: false, readers: [] as string[] }));
+const revs = vi.hoisted(() => ({ rows: [] as unknown[], current: [] as unknown[], throws: false, readers: [] as string[] }));
 const reader = vi.hoisted(() => (name: string) => ({
-  select: () => ({
+  execute: vi.fn(),
+  select: (columns: Record<string, unknown>) => ({
     from: () => ({
       where: async () => {
         revs.readers.push(name);
         if (revs.throws) throw new Error("db down");
-        return revs.rows;
+        return columns.currentId ? revs.current : revs.rows;
       },
     }),
   }),
@@ -128,6 +129,7 @@ const released = () => decisions.decide.mock.calls.filter((c) => (c as unknown[]
 beforeEach(() => {
   vi.clearAllMocks();
   revs.rows = MADE;
+  revs.current = MADE.map(r => ({ currentId: r.id, artifactId: r.artifactId }));
   revs.throws = false;
   revs.readers = [];
   reviewSeam.listReviews.mockResolvedValue([{ id: "gate-1", status: "resolved", disposition: "approve",
@@ -176,14 +178,22 @@ const NOT_SHOWN: Array<[string, () => void]> = [
   ["the row has more items than the cap (51)", () => {
     useDecision(decision({ surfacedValues: { reviewTargets: Array.from({ length: 51 }, (_, i) => ({ artifactId: `a${i}`, representationRevisionId: `r${i}` })) } }));
   }],
-  ["the decision kept no rows and the template's current artifacts row is not made by the run", () => {
-    useDecision(decision({ declaredRows: null }));
-    storeMock.readAgentTemplateById.mockResolvedValue({ ...TEMPLATE, publishRows: { publish: [ARTIFACTS_ROW] } });
-    revs.rows = MADE.slice(0, 1);
-  }],
 ];
 
 describe("Allow on a decision whose items could not be shown (cinatra#5203)", () => {
+  // Pins publishRowItemsShown's current revision check for the island and locked Allow.
+  it.each([1, 2])("withholds a row of %i items when its last revision was replaced", async (count) => {
+    useDecision(decision({ surfacedValues: { reviewTargets: TARGETS.slice(0, count) } }));
+    storeMock.readAgentTemplateById.mockResolvedValue({ ...TEMPLATE, publishRows: { publish: [ARTIFACTS_ROW] } });
+    const ask = { runId: "run-1", decisionId: "d1", input: "reviewTargets", who: WHO };
+    expect(await readPublishDecisionIslandSubject(ask)).toMatchObject({ targets: TARGETS.slice(0, count) });
+    storeMock.readAgentTemplateById.mockResolvedValue({ ...TEMPLATE, publishRows: {} });
+    revs.current = revs.current.slice(0, count - 1);
+    expect(await readPublishDecisionIslandSubject({ runId: "run-1", decisionId: "d1", input: "reviewTargets", who: WHO })).toBeNull();
+    expect(await approvePublishDecision({ runId: "run-1", actorContext: ACTOR })).toEqual(ITEMS_NOT_SHOWN);
+    expect(released()).toEqual([]);
+  });
+
   it.each(NOT_SHOWN)("release is refused when %s, and the decision stays parked", async (_name, arrange) => {
     arrange();
     expect(await approvePublishDecision({ runId: "run-1", actorContext: ACTOR })).toEqual(ITEMS_NOT_SHOWN);
@@ -213,7 +223,7 @@ describe("Allow on a decision whose items could not be shown (cinatra#5203)", ()
     }));
     expect(await approvePublishDecision({ runId: "run-1", actorContext: ACTOR })).toEqual({ ok: true, resumed: true });
     expect(released()).toHaveLength(1);
-    expect(revs.readers).toEqual(["tx"]);
+    expect(revs.readers).toEqual(["tx", "tx"]);
   });
 
   it("a second artifacts row whose items are not shown refuses the whole decision", async () => {
@@ -254,11 +264,21 @@ describe("Allow on a decision whose items could not be shown (cinatra#5203)", ()
     expect(await approvePublishDecision({ runId: "run-1", actorContext: ACTOR })).toEqual({ ok: true, resumed: true });
     expect(released()).toHaveLength(1);
     expect(revs.readers).toEqual([]);
-    // No rows kept and none on the template: nothing to draw, released as before.
-    vi.clearAllMocks();
-    useDecision(decision({ declaredRows: null, surfacedValues: {} }));
-    decisions.decide.mockImplementation(async (id: string, change: { to: string }) => ({ outcome: "won", decision: decision({ id, status: change.to }) }));
-    expect(await approvePublishDecision({ runId: "run-1", actorContext: ACTOR })).toEqual({ ok: true, resumed: true });
+  });
+
+  it.each(["parked", "released"])("fails the waiting run when a %s decision recorded no rows even if the template now has a valid artifacts row", async (status) => {
+    const target = decision({ status, declaredRows: null, decidedBy: status === "released" ? "user-a" : null });
+    decisions.readOpenDecisionForRun.mockResolvedValue(status === "parked" ? target : null);
+    decisions.readLatestDecisionForRun.mockResolvedValue(target);
+    storeMock.readAgentTemplateById.mockResolvedValue({ ...TEMPLATE, publishRows: { publish: [ARTIFACTS_ROW] } });
+    expect(await approvePublishDecision({ runId: "run-1", actorContext: ACTOR })).toMatchObject({
+      ok: false, code: "publish_decision_not_open",
+    });
+    expect(storeMock.transitionRunStatus).toHaveBeenCalledWith("run-1", "pending_approval", "failed", expect.objectContaining({
+      error: "publish_decision_unrecorded: the publish decision could not be recorded", endParkedDecisions: true,
+    }), expect.anything());
+    expect(released()).toHaveLength(0);
+    expect(sendWayflowResume).not.toHaveBeenCalled();
   });
 });
 

@@ -18,7 +18,7 @@ import {
   insertParkedDecision,
   listParkedOfEndedRuns,
   listSettledWithWaitingRun,
-  publishCardRowsOf,
+  lockDecisionArtifacts,
   publishDecisionItemsShown,
   readDecisionForRunNode,
   readDispatchedPublishRows,
@@ -329,19 +329,26 @@ export async function holdRunAtPublishGate(args: {
   // of this attempt still parked (a gate redelivered after its row parked, before this rule): no parked row outlives
   // the attempt the move ends.
   const endAttempt = { ...attempt, endParkedDecisions: true as const };
+  let filed: Awaited<ReturnType<typeof readDecisionForRunNode>>;
+  let surfacedValues: Record<string, unknown>;
+  let declaredRows: ReturnType<typeof declaredPublishRowsFor> | null;
   let reviewed: boolean;
   try {
-    // cinatra#5649: a run with no review of its own may pass on the items of the card it is about to open (the rows of
-    // its dispatched plan, else the template's, and the values this stop surfaced, as the decision will record them).
+    // A gate delivered again takes its rows and values from the decision filed for it, never from the delivery.
+    const decision = await readDecisionForRunNode(run.id, nodeId, undefined, task.id);
+    filed = decision?.gateTaskId === task.id ? decision : null;
+    surfacedValues = filed ? filed.surfacedValues : surfacedValuesOf(task);
+    declaredRows = filed ? filed.declaredRows : await readDispatchedPublishRows(run.id, nodeId).then(async (snapshot) => {
+      if (snapshot !== null) return snapshot;
+      const map = (await readAgentTemplateById(run.templateId))?.publishRows;
+      return map == null ? null : declaredPublishRowsFor(map, nodeId);
+    }).catch(() => null);
+    // cinatra#5649: on redelivery, check earlier reviews against the items on the filed card.
     reviewed = await reviewFenceHolds({
       runId: run.id, orgId: run.orgId, generation: attempt.attemptGeneration,
       items: {
         releaser: CARD_NOT_ANSWERED,
-        card: async () => ({
-          declared: (await readDispatchedPublishRows(run.id, nodeId)) ??
-            declaredPublishRowsFor((await readAgentTemplateById(run.templateId))?.publishRows, nodeId),
-          surfacedValues: surfacedValuesOf(task),
-        }),
+        card: async () => ({ declared: declaredRows ?? [], surfacedValues }),
       },
     });
   } catch (err) {
@@ -354,7 +361,56 @@ export async function holdRunAtPublishGate(args: {
     return true;
   }
 
-  const surfacedValues = surfacedValuesOf(task);
+  const parkAndPause = async (a2aContextId: string | null): Promise<boolean> => {
+    let park: Awaited<ReturnType<typeof insertParkedDecision>>;
+    try {
+      park = await insertParkedDecision({
+        orgId: run.orgId,
+        runId: run.id,
+        nodeId,
+        gateTaskId: task.id,
+        a2aContextId,
+        surfacedValues,
+        declaredRows,
+        // cinatra#4762: the row is written only while the run is still at this attempt, in the insert's own transaction.
+        attemptGeneration: attempt.attemptGeneration,
+        ...(sendFence ? { sendFence } : {}),
+      });
+      // The stop belongs to an attempt that has ended: an existing row of an earlier reset generation, or a new row
+      // stamped while the run was no longer held at a gate (its attempt failed and may have been reset meanwhile). It
+      // cannot hold this attempt; a new row is closed run_ended at once, so it never waits for a person.
+      if (!park.current) {
+        if (park.inserted) await decide(park.decision.id, { from: "parked", to: "run_ended", actor: null }).catch(() => undefined);
+        throw new Error("superseded");
+      }
+    } catch (err) {
+      // A callback of an attempt a retry's reset ended: the store wrote no row, and nothing of the next attempt moves.
+      if ((err as { code?: unknown } | null)?.code === "stale-attempt") return true;
+      // cinatra#5983: the run left the sender's claim (logged by the store): nothing of this reply is written.
+      if (isSendFenceLost(err)) return true;
+      await moveRun(run.id, fromStatus, "failed", { error: PUBLISH_DECISION_UNRECORDED_TEXT, completedAt: new Date(), ...attempt }, authority);
+      return true;
+    }
+    // A stop this gate task already answered is closed; the newest-decision rule keeps it closed.
+    if (park.decision.status !== "parked" || fromStatus === "pending_approval") return true;
+    let moved: boolean;
+    try {
+      // The pause records its own gate task in the compare-and-set that enters it (and raises its generation), so the
+      // run row names this gate's task for exactly this pause (cinatra#4758).
+      moved = await moveRun(run.id, fromStatus, "pending_approval", { ...attempt, pauseTaskId: task.id }, authority);
+    } catch (err) {
+      // The dispatch records this attempt failed. A row left parked would read as the open stop of the run's next attempt
+      // (a retry), so it is closed run_ended here, as a lost move closes it. A fault on that close does not hide the move's
+      // own fault; the retry's reset closes the row then, in the guarded transaction of its compare-and-set.
+      await decide(park.decision.id, { from: "parked", to: "run_ended", actor: null }).catch(() => undefined);
+      throw err;
+    }
+    if (!moved) await decide(park.decision.id, { from: "parked", to: "run_ended", actor: null });
+    return true;
+  };
+  // Filed values were checked when they were filed: return before every check of a delivery's own values.
+  if (filed) return parkAndPause(filed.a2aContextId);
+
   // A stop that surfaced more than the record holds is refused by name, before any write. The text is fixed: it names
   // the cap, never a value, the step or the size the pack surfaced.
   // The measure itself can fail (a structure nested past the serializer's depth): that stop cannot be recorded either, so
@@ -377,51 +433,7 @@ export async function holdRunAtPublishGate(args: {
     }, authority);
     return true;
   }
-  let park: Awaited<ReturnType<typeof insertParkedDecision>>;
-  try {
-    park = await insertParkedDecision({
-      orgId: run.orgId,
-      runId: run.id,
-      nodeId,
-      gateTaskId: task.id,
-      a2aContextId: contextId ?? null,
-      surfacedValues,
-      declaredRows: await readDispatchedPublishRows(run.id, nodeId).catch(() => null),
-      // cinatra#4762: the row is written only while the run is still at this attempt, in the insert's own transaction.
-      attemptGeneration: attempt.attemptGeneration,
-      ...(sendFence ? { sendFence } : {}),
-    });
-    // The stop belongs to an attempt that has ended: an existing row of an earlier reset generation, or a new row
-    // stamped while the run was no longer held at a gate (its attempt failed and may have been reset meanwhile). It
-    // cannot hold this attempt; a new row is closed run_ended at once, so it never waits for a person.
-    if (!park.current) {
-      if (park.inserted) await decide(park.decision.id, { from: "parked", to: "run_ended", actor: null }).catch(() => undefined);
-      throw new Error("superseded");
-    }
-  } catch (err) {
-    // A callback of an attempt a retry's reset ended: the store wrote no row, and nothing of the next attempt moves.
-    if ((err as { code?: unknown } | null)?.code === "stale-attempt") return true;
-    // cinatra#5983: the run left the sender's claim (logged by the store): nothing of this reply is written.
-    if (isSendFenceLost(err)) return true;
-    await moveRun(run.id, fromStatus, "failed", { error: PUBLISH_DECISION_UNRECORDED_TEXT, completedAt: new Date(), ...attempt }, authority);
-    return true;
-  }
-  // A stop this gate task already answered is closed; the newest-decision rule keeps it closed.
-  if (park.decision.status !== "parked" || fromStatus === "pending_approval") return true;
-  let moved: boolean;
-  try {
-    // The pause records its own gate task in the compare-and-set that enters it (and raises its generation), so the
-    // run row names this gate's task for exactly this pause (cinatra#4758).
-    moved = await moveRun(run.id, fromStatus, "pending_approval", { ...attempt, pauseTaskId: task.id }, authority);
-  } catch (err) {
-    // The dispatch records this attempt failed. A row left parked would read as the open stop of the run's next attempt
-    // (a retry), so it is closed run_ended here, as a lost move closes it. A fault on that close does not hide the move's
-    // own fault; the retry's reset closes the row then, in the guarded transaction of its compare-and-set.
-    await decide(park.decision.id, { from: "parked", to: "run_ended", actor: null }).catch(() => undefined);
-    throw err;
-  }
-  if (!moved) await decide(park.decision.id, { from: "parked", to: "run_ended", actor: null });
-  return true;
+  return parkAndPause(contextId ?? null);
 }
 
 export type PublishDecisionAnswer =
@@ -699,9 +711,11 @@ async function approveWith(enforce: DecisionAccess, input: DecideInput): Promise
       const generation = run.resetGeneration ?? 0;
       const { checkExecutedPublishingCallRoutes } = await import("./oas-compiler");
       const routes = checkExecutedPublishingCallRoutes((await readRunBoundGraph(run.id)) ?? "");
-      if (!routes.ok) {
+      // A retry cannot recover rows the decision never recorded.
+      const declared = target.declaredRows;
+      if (!routes.ok || !Array.isArray(declared)) {
         const ended = await moveRun(run.id, "pending_approval", "failed",
-          { error: routes.error, completedAt: new Date(), attemptGeneration: generation, endParkedDecisions: true }, authority);
+          { error: routes.ok ? PUBLISH_DECISION_UNRECORDED_TEXT : routes.error, completedAt: new Date(), attemptGeneration: generation, endParkedDecisions: true }, authority);
         if (!ended) await giveBack();
         const latest = await readLatestDecisionForRun(run.id);
         return { ok: false, code: PUBLISH_DECISION_NOT_OPEN, currentStatus: latest?.status ?? null };
@@ -718,29 +732,28 @@ async function approveWith(enforce: DecisionAccess, input: DecideInput): Promise
         if (locked?.resetGeneration !== generation || (target.runGeneration ?? generation) !== generation) return null;
         // cinatra#5649: which rule of the fence holds for the card this Allow answers, with the person who answers it;
         // a decision released before keeps the basis it recorded.
+        await lockDecisionArtifacts(tx, target);
         const basis = await reviewFenceBasis({
           runId: run.id, orgId: run.orgId, generation, executor: tx, releaseBasis: target.releaseBasis ?? null,
           items: {
             releaser: deciderId,
-            card: async () => ({ declared: publishCardRowsOf(target, template.publishRows), surfacedValues: target.surfacedValues }),
+            card: async () => ({ declared, surfacedValues: target.surfacedValues }),
           },
         });
         if (basis === null) return null;
         if (!answerOn) return { outcome: "won" as const };
-        // cinatra#5203: no release of items the card could not show. The card's rows (the ones the decision kept at its
-        // park, else the template's current rows, as the card reads them) are asked the island's own answer, in this
-        // transaction; one artifacts row whose items are not shown refuses the Allow. The decision stays parked.
+        // Check the recorded rows with the same item reader as the island.
         const items = await publishDecisionItemsShown({
           run: { id: run.id, orgId: run.orgId },
           decision: target,
-          declared: publishCardRowsOf(target, template.publishRows),
+          declared,
           executor: tx,
           // Recheck the items as the decider under the same review basis as the fence.
           elsewhere: () => cardItemsAdmittedByEarlierReviews({
             runId: run.id, orgId: run.orgId, generation, executor: tx, requiredReview: basis,
             items: {
               releaser: deciderId,
-              card: async () => ({ declared: publishCardRowsOf(target, template.publishRows), surfacedValues: target.surfacedValues }),
+              card: async () => ({ declared, surfacedValues: target.surfacedValues }),
             },
           }),
         });
@@ -1154,6 +1167,8 @@ export async function publishCallAllowed(
         if (!locked || locked.status !== "running") return false;
         const current = await readDecisionForRunNode(run.id, step, tx);
         if (!current || current.id !== row.id || current.status !== "released") return false;
+        const declared = current.declaredRows;
+        if (!Array.isArray(declared)) return false;
         if (current.runGeneration != null && current.runGeneration !== locked.resetGeneration) return false;
         if (!(await reviewFenceHolds({
           runId: run.id, orgId: locked.orgId, generation: current.runGeneration ?? locked.resetGeneration, executor: tx,
@@ -1162,7 +1177,7 @@ export async function publishCallAllowed(
           releaseBasis: current.releaseBasis ?? null,
           items: {
             releaser: current.decidedBy,
-            card: async () => ({ declared: publishCardRowsOf(current, template?.publishRows), surfacedValues: current.surfacedValues }),
+            card: async () => ({ declared, surfacedValues: current.surfacedValues }),
           },
         }))) return false;
         return claimPublishCall(current.id, tx);

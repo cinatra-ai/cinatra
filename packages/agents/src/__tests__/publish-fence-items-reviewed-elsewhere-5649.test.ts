@@ -249,6 +249,57 @@ describe("cinatra#5649 — the park and the call read the card", () => {
     expect(statusMoves()).toEqual([["pending_approval", null]]);
   });
 
+  // red-first-expect: expected true to be false
+  it("keeps the filed card waiting on earlier reviews after the template declaration is removed", async () => {
+    fake.gates.push(approved(A1));
+    decisions.readDispatchedPublishRows.mockResolvedValue(null);
+    const args = { run: runRecord, claim, authority: { orgId: ORG } as never };
+    await holdRunAtPublishGate({ ...args, fromStatus: "running", task: gateTask({ bodies: [A1] }) });
+    expect(statusMoves()).toEqual([["pending_approval", null]]);
+    const filed = { ...decisions.insertParkedDecision.mock.calls[0]![0], id: "dec-1", status: "parked" };
+    vi.clearAllMocks();
+    decisions.readDecisionForRunNode.mockResolvedValueOnce(filed);
+    decisions.insertParkedDecision.mockResolvedValueOnce({ current: true, inserted: false, decision: filed });
+    storeMock.readAgentTemplateById.mockResolvedValue({ ...template, publishRows: {} });
+
+    await holdRunAtPublishGate({ ...args, fromStatus: "pending_approval", task: gateTask({}) });
+
+    expect(statusMoves().some(([status]) => status === "stopped")).toBe(false);
+    expect(storeMock.transitionRunStatus).not.toHaveBeenCalled();
+    expect(decisions.decide).not.toHaveBeenCalled();
+    expect(decisions.insertParkedDecision).toHaveBeenCalledTimes(1);
+    expect(decisions.readDispatchedPublishRows).not.toHaveBeenCalled();
+    expect(storeMock.readAgentTemplateById).not.toHaveBeenCalled();
+  });
+
+  // red-first-expect: expected [ [ 'failed', …(1) ] ] to deeply equal []
+  it("reads nothing of a gate delivered again once its decision is filed", async () => {
+    fake.gates.push(approved(A1));
+    const args = { run: runRecord, claim, authority: { orgId: ORG } as never };
+    await holdRunAtPublishGate({ ...args, fromStatus: "running", task: gateTask({ bodies: [A1] }) });
+    const filed = { ...decisions.insertParkedDecision.mock.calls[0]![0], id: "dec-1", status: "parked" };
+    vi.clearAllMocks();
+    decisions.readDecisionForRunNode.mockResolvedValueOnce(filed);
+    decisions.insertParkedDecision.mockResolvedValueOnce({ current: true, inserted: false, decision: filed });
+
+    // Delivered again with more than a decision may hold: the filed decision stands.
+    await holdRunAtPublishGate({ ...args, fromStatus: "pending_approval", task: gateTask({ bodies: [A1], extra: "x".repeat(70_000) }) });
+
+    expect(statusMoves()).toEqual([]);
+    expect(decisions.insertParkedDecision.mock.calls[0]![0].surfacedValues).toEqual({ bodies: [A1] });
+    expect(decisions.readDecisionForRunNode).toHaveBeenCalledWith(RUN, NODE, undefined, TASK);
+  });
+
+  it("reads the current declaration for another task at the same step", async () => {
+    fake.gates.push(approved(A1));
+    decisions.readDecisionForRunNode.mockResolvedValueOnce({ gateTaskId: "previous", declaredRows: ROWS, surfacedValues: { bodies: [A1] } });
+    decisions.readDispatchedPublishRows.mockResolvedValue(null);
+    storeMock.readAgentTemplateById.mockResolvedValue({ ...template, publishRows: {} });
+    await holdRunAtPublishGate({ run: runRecord, fromStatus: "running", task: gateTask({ bodies: [A1] }), claim, authority: { orgId: ORG } as never });
+    expect(statusMoves()).toEqual([["stopped", REASON]]);
+    expect(storeMock.readAgentTemplateById).toHaveBeenCalledWith(runRecord.templateId);
+  });
+
   it("still stops such a run with the recorded reason when one item was not reviewed", async () => {
     fake.gates.push(approved(A1));
     await holdRunAtPublishGate({ run: runRecord, fromStatus: "running", task: gateTask({ bodies: [A1, A2] }), claim, authority: { orgId: ORG } as never });

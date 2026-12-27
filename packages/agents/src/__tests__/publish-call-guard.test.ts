@@ -36,7 +36,7 @@ const RUN = { id: "run-1", templateId: "tmpl-1" };
 /** The holder of a call that is already over: it runs the release it is handed at once. */
 const ENDED = (release: () => Promise<void>) => { void release(); };
 const template = (publishingSteps: string[] | null | undefined) => ({ id: "tmpl-1", publishingSteps });
-const row = (status: string) => ({ id: "d1", orgId: "org-1", runId: "run-1", nodeId: "publish", status, runGeneration: 0 });
+const row = (status: string) => ({ id: "d1", orgId: "org-1", runId: "run-1", nodeId: "publish", status, declaredRows: [], runGeneration: 0 });
 
 // cinatra#4762: the review store, as the boot-bound gate seam answers it. By default the released decision's attempt holds
 // a review a person approved and no output of it waits for the review orchestration.
@@ -66,6 +66,12 @@ describe("a verified step the template lists as publishing", () => {
     decisions.readDecisionForRunNode.mockResolvedValue(row(status));
     expect(await publishCallAllowed(RUN, "publish", ENDED)).toBe(false);
     expect(decisions.readDecisionForRunNode).toHaveBeenCalledWith("run-1", "publish");
+  });
+
+  it("refuses a release with unknown declarations", async () => {
+    decisions.readDecisionForRunNode.mockResolvedValue({ ...row("released"), declaredRows: null });
+    expect(await publishCallAllowed(RUN, "publish", ENDED)).toBe(false);
+    expect(decisions.claimPublishCall).not.toHaveBeenCalled();
   });
 
   it("is refused when a reset moved the run to a newer attempt after the released decision was read", async () => {
@@ -392,7 +398,6 @@ describe("the decision that governs a call (readGoverningPublishDecision)", () =
     decisions.readRunBoundGraph.mockResolvedValue(JSON.stringify(GRAPH));
     decisions.readDecisionForRunNode.mockImplementation(parentRow("released"));
     for (const child of ["compose", "send", "fanout"]) {
-      // red-first-expect: readGoverningPublishDecision is not a function
       expect(await readGoverningPublishDecision("run-1", child)).toEqual(row("released"));
       expect(await publishCallAllowed(RUN, child, ENDED)).toBe(true);
     }
