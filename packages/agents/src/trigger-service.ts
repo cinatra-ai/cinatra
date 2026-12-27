@@ -322,8 +322,8 @@ function isOwnerOrAdmin(
  * admin's. For the ordinary owner-triggers-own-run path the two coincide.
  *
  * Posture mirrors trigger-release-job's fire gate: a DETERMINATE unconfigured
- * result blocks (the readiness derivation is itself fail-soft→blocking at the
- * probe boundary), while a thrown INFRA error is non-determinate and left to the
+ * result blocks, while a connection that could not be read and a thrown INFRA
+ * error are non-determinate and left to the
  * downstream backstops rather than stranding the trigger call (fail-open).
  */
 async function immediateTriggerConfigBlock(
