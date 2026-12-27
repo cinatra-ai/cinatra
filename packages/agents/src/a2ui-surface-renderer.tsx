@@ -337,11 +337,7 @@ export const A2UI_SURFACE_DRAWERS: Drawers = Object.freeze<Drawers>({
     const optionId = (i: number) => `${elementId}/option-${i}`;
     const detailId = (i: number) => `${optionId(i)}/detail`;
     const titleId = (i: number) => `${optionId(i)}/title`;
-    // Each option is a row card; a picked row takes the primary border. The row
-    // is the label that wraps its control (cinatra#6267), the form an option row
-    // takes so that a conversation's field treatment draws it as an option and
-    // not as a field label (globals.css, `.lifecycle-fields-subordinate label`);
-    // the title keeps the label's own look and slot, and names the control.
+    // The label makes the whole row clickable. The title names the control.
     const option = (o: Picker["options"][number], i: number, control: ReactNode) => (
       <label
         key={o.value}

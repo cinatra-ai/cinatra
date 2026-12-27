@@ -1,45 +1,5 @@
 // @vitest-environment jsdom
-//
-// §I INPUT HIERARCHY — the HITL card's fields, per host (cinatra#2930, W3).
-//
-// The ratified drawing at the contract's pin, §I, "The rule, wherever a card
-// meets a chat box", verbatim:
-//
-//   "Exactly one primary input is drawn per conversation, and it is the chat
-//    box. Any field a card carries is drawn subordinate to it. Where there is
-//    no chat box to be subordinate to — the run page and the review page — the
-//    card's field is the only input there is and takes the primary treatment
-//    instead. The hierarchy is between the two inputs, not a fixed look for
-//    either one."
-//
-// and the two treatments it names:
-//
-//   subordinate — "No box of its own, no fill, no send. A ruled baseline under
-//                  a mono label — it reads as a field on the card, not as
-//                  somewhere to start typing."
-//   primary     — "Its own box on the raised ground, the line-strong edge and
-//                  the send affordance."
-//
-// WHAT IS PINNED HERE. The card mounts arbitrary field renderers, so the
-// treatment cannot ride on any one of them: it is declared ONCE, on the fields
-// region every renderer is drawn inside, and it is keyed by the HOST. A
-// conversation host draws the field subordinate; the run page and the review
-// page keep the primary treatment they already have.
-//
-// THE CARD'S OWN CONTINUE IS NOT AN INPUT. It is the card's control and it
-// stays on every host — what §I moves is the weight of the FIELD. It is drawn
-// OUTSIDE the fields region, which is what makes "no send affordance" a
-// measurable fact about the region rather than a claim about the card.
-//
-// AND "NO SEND" IS THE THIRD GIVE-UP, not an exemption for whoever drew the
-// button. The graded pictures caught a SETUP gate in a conversation drawing the
-// renderer's own filled Continue INSIDE the fields region while the card's own
-// measured zero — a send affordance inside the subordinate field, which is the
-// second primary input §I exists to forbid. So on a conversation host the send
-// is the CARD'S: the card draws its own Continue for a setup gate too, outside
-// the region, and the renderer's own submit is not drawn inside it. The run
-// page and the review page keep the primary treatment and the renderer's own
-// button exactly as they were.
+// All hosts use shared fields. The host determines who draws Continue.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
@@ -148,10 +108,6 @@ function registerFieldFixture(): void {
     condition: (_f, _s, ctx) => ctx.xRenderer === ASKING.gate.xRenderer,
     renderer: () => (
       <div className="flex flex-col gap-2">
-        {/* BESIDE its control, which is how every shipped schema-fallback
-            branch draws it (`schema-field-renderer.tsx`) — a label that wraps
-            its own field is deliberately left alone by the scope, because the
-            mono treatment would inherit into the field it wraps. */}
         <label htmlFor="field-idea">Idea (optional)</label>
         <Textarea
           id="field-idea"
@@ -231,22 +187,15 @@ describe("§I — inside a conversation the card's fields are subordinate", () =
   it.each(SUBORDINATE_HOSTS)("%s: no box of its own and no fill", async (host) => {
     const region = await fieldsRegionOn(host);
     const classes = classesOf(region);
-    // The three the drawing takes away, as they are spelled on this region:
-    // the panel border, the panel radius and the ground.
     expect(classes, "the region's own box").not.toContain("soft-panel");
     expect(classes, "the region's own radius").not.toContain("rounded-panel");
     expect(classes, "the region's own fill").not.toContain("bg-surface-muted");
-    // …and the scope that carries the ruled baseline down to every field the
-    // card can mount, whatever renderer drew it.
+    expect(classes, "the region's own inset").not.toContain("p-4");
     expect(classes, "the §I subordinate scope").toContain("lifecycle-fields-subordinate");
   });
 
   it.each(SUBORDINATE_HOSTS)("%s: the card adds no send affordance to the region", async (host) => {
     const region = await fieldsRegionOn(host);
-    // §I's third give-up, measured as a fact about the REGION'S OWN chrome, the
-    // same scoping proof the review card's note field is held to: the card puts
-    // nothing to press inside the region, and its Continue — the card's control
-    // rather than an input — is drawn outside it.
     expect(region.querySelector("button"), "a send affordance the CARD drew").toBeNull();
     expect(region.querySelector(CONTINUE), "the Continue is not in the region").toBeNull();
   });
@@ -285,98 +234,46 @@ describe("§I — with no chat box to be subordinate to, the field takes the pri
   });
 });
 
-// ---------------------------------------------------------------------------
-// 3. THE SCOPE ITSELF — the ruled baseline under a mono label
-// ---------------------------------------------------------------------------
-//
-// The class the region carries is what reaches a renderer this repository has
-// never read, so what it DECLARES is part of the contract and is read off the
-// stylesheet rather than assumed.
+describe("§V.1 — conversation fields keep shared component styles", () => {
+  const scope = ".lifecycle-fields-subordinate";
+  const send = `${scope}[data-send-affordance="card"]`;
+  const css = readFileSync(GLOBAL_STYLESHEET, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const rules = css
+    .split("}")
+    .filter((block) => block.includes(scope))
+    .flatMap((block) => {
+      const [selectors, body] = block.split("{");
+      const declarations = body!.split(";").map((s) => s.trim()).filter(Boolean).sort();
+      return selectors!.split(",").map((s) => ({
+        selector: s.trim().replace(/\s+/g, " "),
+        declarations,
+      }));
+    });
 
-describe("§I — the subordinate scope declares the drawing's own treatment", () => {
-  const stylesheet = () => readFileSync(GLOBAL_STYLESHEET, "utf8");
-
-  function scopeBlocks(): string {
-    const css = stylesheet();
-    const blocks = css
-      .split("}")
-      .filter((b) => b.includes(".lifecycle-fields-subordinate"))
-      .join("}\n");
-    expect(blocks.length, "the .lifecycle-fields-subordinate scope").toBeGreaterThan(0);
-    return blocks;
-  }
-
-  it("takes the box, the fill and the radius off every field inside it", () => {
-    const blocks = scopeBlocks();
-    expect(blocks).toMatch(/border:\s*0/);
-    expect(blocks).toMatch(/background:\s*transparent/);
-    expect(blocks).toMatch(/border-radius:\s*0/);
+  it("adds no box, fill or inset to the region", () => {
+    expect(rules).toContainEqual({
+      selector: scope,
+      declarations: [
+        "background: transparent",
+        "border-radius: 0",
+        "border: 0",
+        "box-shadow: none",
+        "padding: 0",
+      ],
+    });
   });
 
-  it("keeps the one ruled baseline the drawing names", () => {
-    // `.notefield .nf-input { border: 0; border-bottom: 1px dashed var(--line); … }`
-    expect(scopeBlocks()).toMatch(/border-bottom:\s*1px dashed var\(--line\)/);
-  });
-
-  it("draws the label in the mono treatment", () => {
-    const blocks = scopeBlocks();
-    expect(blocks).toMatch(/font-family:\s*var\(--font-mono\)/);
-    expect(blocks).toMatch(/text-transform:\s*uppercase/);
-  });
-
-  it("and that rule REACHES the label the renderer actually drew", async () => {
-    const region = await fieldsRegionOn("chat_thread");
-    const label = region.querySelector("label");
-    expect(label, "the renderer's own label").not.toBeNull();
-    // The shipped fallback draws the label BESIDE its control, which is the
-    // case the rule is written for — a label that WRAPS its field is excluded
-    // on purpose, so this is the mounted proof rather than a stylesheet grep.
-    expect(
-      label!.querySelector("input, textarea, select"),
-      "a label wrapping its own control is excluded by the rule",
-    ).toBeNull();
-    expect(
-      label!.matches("label:not(:has(input)):not(:has(textarea)):not(:has(select))"),
-    ).toBe(true);
-  });
-
-  it("leaves the controls a reader does not type into alone", () => {
-    // A checkbox, a radio, a file picker, a range and a button-typed input take
-    // none of the treatment — not the baseline, not the focus rule and not the
-    // disabled ground.
-    for (const type of ["checkbox", "radio", "range", "file", "submit", "button"]) {
-      const guarded = scopeBlocks()
-        .split("\n")
-        .filter((line) => line.includes("input:not("))
-        .every((line) => line.includes(`[type="${type}"]`));
-      expect(guarded, `every input rule excludes ${type}`).toBe(true);
-    }
-    // …and the focus rule still leaves a visible mark rather than only removing
-    // one, which is what makes "nothing is hidden" true of the keyboard too.
-    expect(scopeBlocks()).toMatch(/border-bottom-style:\s*solid/);
-  });
-
-  it("treats an input group as ONE field, never as a box with a ruled field inside it", () => {
-    const blocks = scopeBlocks();
-    // The wrapper takes the treatment — it is what owns the box and the ground…
-    expect(blocks).toMatch(/\.lifecycle-fields-subordinate \[data-slot="input-group"\]/);
-    // …and every control arm excludes the control the wrapper holds, or the
-    // group and its own field would each draw a baseline.
-    const arms = blocks
-      .split("\n")
-      .filter((line) => /\b(input|textarea|select):?/.test(line) && line.includes(".lifecycle-fields-subordinate"))
-      .filter((line) => !line.includes('[data-slot="input-group"]'))
-      .filter((line) => /(^|\s)\.lifecycle-fields-subordinate (input|textarea|select)/.test(line));
-    expect(arms.length, "the control arms").toBeGreaterThan(0);
-    for (const arm of arms) {
-      expect(arm, "excludes the group's own control").toContain('[data-slot="input-group-control"]');
+  it("hides only submit controls when the card owns Continue", () => {
+    for (const tag of ["button", "input"]) {
+      expect(rules).toContainEqual({
+        selector: `${send} ${tag}[type="submit"]`,
+        declarations: ["display: none !important"],
+      });
     }
   });
 
-  it("invents no colour — every colour it names is a token the repository already has", () => {
-    const blocks = scopeBlocks();
-    const literals = blocks.match(/#[0-9a-fA-F]{3,8}\b|\brgba?\(|\boklch\(|\bhsla?\(/g) ?? [];
-    expect(literals, "a hard-coded colour in the §I scope").toEqual([]);
+  it("adds no rules for fields, labels, focus rings or disabled states", () => {
+    expect(rules.map((rule) => rule.selector)).toHaveLength(3);
   });
 });
 
@@ -408,34 +305,24 @@ describe("§I — the shipped fallback renderer, drawn inside the region", () =>
     });
   }
 
-  it("draws the field inside the scope, so the treatment reaches it", async () => {
+  it("draws the field inside the conversation region", async () => {
     registerShippedFallback();
     screenStateMock.mockImplementation(async () => SHIPPED_GATE);
     const region = await fieldsRegionOn("chat_thread");
     expect(region.className).toContain("lifecycle-fields-subordinate");
     const field = region.querySelector("textarea, input, [data-slot='input-group']");
     expect(field, "the shipped renderer's own field").not.toBeNull();
-    // The rule reaches it because it is INSIDE the scope — asserted on the
-    // mounted element against the stylesheet's own selector, not inferred.
     expect(
       field!.closest(".lifecycle-fields-subordinate"),
       "the field is inside the scope",
     ).toBe(region);
   });
 
-  it("draws NO send inside the region on a conversation host — §I's third give-up", async () => {
+  it("draws no send inside the conversation region", async () => {
     registerShippedFallback();
     screenStateMock.mockImplementation(async () => SHIPPED_GATE);
     const region = await fieldsRegionOn("chat_thread");
-    // THE DEFECT THE GRADED PICTURES MEASURED, now the rule. The shipped
-    // fallback draws its own Continue; inside a conversation that button is a
-    // send affordance inside the subordinate field, and §I's own example draws
-    // that field with no button at all. The card carries the rule to the
-    // renderer through the SHARED props contract, so it reaches a renderer this
-    // slice does not own.
-    expect([...region.querySelectorAll("button")], "any send inside the field").toHaveLength(0);
-    // …and the region says so on the DOM, which is what the stylesheet's own
-    // containment backstop hangs on and what a picture is graded against.
+    expect(region.querySelector("button"), "any send inside the field").toBeNull();
     expect(region.getAttribute("data-send-affordance")).toBe("card");
   });
 
@@ -798,31 +685,5 @@ describe("§I — the setup takeover only happens where the card can answer", ()
       { idea: { title: "A title", body: "A body" } },
       "idea",
     );
-  });
-});
-
-// ---------------------------------------------------------------------------
-// 6. THE STYLESHEET'S CONTAINMENT BACKSTOP
-// ---------------------------------------------------------------------------
-
-describe("§I — the scope hides a send a renderer drew anyway, and only where the card owns it", () => {
-  const blocks = () =>
-    readFileSync(GLOBAL_STYLESHEET, "utf8")
-      .split("}")
-      .filter((b) => b.includes(".lifecycle-fields-subordinate"))
-      .join("}\n");
-
-  it("hides a submit-typed control, and hangs the rule on the card's own declaration", () => {
-    const rule = blocks()
-      .split("\n")
-      .filter((line) => line.includes('[data-send-affordance="card"]'));
-    expect(rule.length, "the backstop").toBeGreaterThan(0);
-    for (const line of rule) {
-      expect(line, "scoped to the subordinate region").toContain(".lifecycle-fields-subordinate");
-      expect(line, "and to the card's own declaration").toContain(
-        '[data-send-affordance="card"]',
-      );
-      expect(line, "an unambiguous send only").toMatch(/\[type="submit"\]/);
-    }
   });
 });

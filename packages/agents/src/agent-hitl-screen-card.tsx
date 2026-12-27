@@ -199,23 +199,7 @@ const HOST_FRAME: Record<LifecycleCardHost, string> = {
   page_gate_region: "flex w-full min-w-0 flex-col gap-3",
 };
 
-/**
- * §I INPUT HIERARCHY — WHICH TREATMENT THE CARD'S FIELDS TAKE, PER HOST.
- *
- * The ratified drawing at the contract's pin, §I, under "The rule, wherever a
- * card meets a chat box", verbatim:
- *
- *   "Exactly one primary input is drawn per conversation, and it is the chat
- *    box. Any field a card carries is drawn subordinate to it. Where there is
- *    no chat box to be subordinate to — the run page and the review page — the
- *    card's field is the only input there is and takes the primary treatment
- *    instead. The hierarchy is between the two inputs, not a fixed look for
- *    either one."
- *
- * A TOTAL MAP, so a host cannot be added to the epic without deciding which
- * side of that rule it is on. The two conversation hosts have a chat box below
- * them; the run page and the review page do not.
- */
+// Conversation hosts have a separate chat composer.
 const FIELD_PRESENTATION: Record<LifecycleCardHost, HitlFieldPresentation> = {
   chat_thread: "subordinate",
   site_widget: "subordinate",
@@ -225,41 +209,10 @@ const FIELD_PRESENTATION: Record<LifecycleCardHost, HitlFieldPresentation> = {
 
 export type HitlFieldPresentation = "subordinate" | "primary";
 
-/**
- * THE ONE PLACE THE TREATMENT IS APPLIED — the card's FIELDS REGION, which is
- * the single element every field renderer this card can mount is drawn inside.
- *
- * WHY HERE AND NOT PER RENDERER. The card mounts whatever the gate's renderer
- * resolves to: a host-internal kind, a manifest binding onto a host kind, an
- * extension binding loading a component this repository has never read, the
- * grouped-setup form that resolves its own children, or the generic dispatch
- * renderer a presentation hint short-circuits to. A rule that each of those had
- * to opt into would reach the ones that were edited and silently miss the rest,
- * and could not reach an extension component at all. A scope on the REGION
- * reaches every one of them by containment, so a renderer that has never heard
- * of §I is still drawn subordinate inside a conversation.
- *
- * WHAT IT CANNOT REACH, stated rather than implied: anything a renderer draws
- * OUTSIDE this subtree — a popover or dialog portalled to `document.body`, or a
- * field inside a nested browsing context or a shadow root. Nothing shipped in
- * this repository draws a HITL field that way; an extension could, and that
- * would be its own work.
- *
- * The subordinate rules themselves live in the app stylesheet beside the other
- * cross-package card chrome (`src/app/globals.css`,
- * `.lifecycle-fields-subordinate`) — the same place `soft-panel` is defined,
- * which this region has always used.
- */
+// §V.1 keeps the region unboxed and leaves field styling to the components.
 export const HITL_FIELDS_REGION_CLASS: Record<HitlFieldPresentation, string> = {
-  // PRIMARY — the run card and the review page's gate region. §V.1 places the
-  // fields "in their own detail region without a second outer box", so the
-  // region draws no box, ground or inset of its own: the host's detail region
-  // is the only frame. The fields keep the primary treatment of §I, because
-  // nothing here gives up their weight (that is the subordinate class below).
   primary: "flex w-full min-w-0 flex-col gap-4",
-  // SUBORDINATE — the region gives up the box and the fill (the class carries
-  // the same give-ups down to every field inside it), and the card's own frame
-  // around it is unchanged: §I takes the weight off the FIELD, not off the card.
+  // The conversation class also scopes submit hiding when the card owns Continue.
   subordinate: "lifecycle-fields-subordinate flex w-full min-w-0 flex-col gap-4",
 };
 
@@ -294,43 +247,8 @@ export function hitlGateKey(gate: AgentHitlScreenGate): string {
 }
 
 /**
- * §I "NO SEND" — WHOSE CONTROL THE SEND IS, ON A SETUP GATE IN A CONVERSATION.
- *
- * The same clause that decides the treatment decides this, because it is one
- * sentence: where the field is drawn SUBORDINATE it gives up "the enclosing
- * box, the raised ground and the send affordance", and §I's own example draws
- * that field with no button at all. A send drawn INSIDE the subordinate field
- * is the second primary input the rule exists to forbid — it does not stop
- * being one because the component that drew it is a field renderer.
- *
- * On a SETUP gate the card drew no Continue of its own, so the renderer's own
- * button WAS the send and it sat inside the region. That is the shape this
- * moves: on a conversation host the card draws its own Continue outside the
- * region, and the renderer's own submit is not drawn inside it.
- *
- * TWO SHAPES ARE DELIBERATELY LEFT ALONE, and both are stated rather than
- * hidden:
- *
- *   · a MID-RUN gate, where the card ALREADY draws its own Continue and the
- *     renderer keeps whatever control it has. Nothing about that screen moves
- *     here. A mid-run renderer that draws its own send inside the region on a
- *     conversation host is a §I hole this does not close, and closing it means
- *     changing a screen this is not measuring;
- *   · a GROUPED-SETUP form, which owns ONE submit for the whole form and
- *     resolves its own children, so the card draws no Continue for it on any
- *     host and cannot take the form's over. Giving the card that form's send
- *     means the form handing its whole validated value out on demand, which is
- *     its own work.
- *
- * On the run page and the review page the field is the primary input and the
- * renderer keeps its own control — UNLESS IT HAS NONE (cinatra#3532). A
- * renderer whose registry entry declares no submit control of its own
- * (`FieldRendererEntry.drawsOwnSubmit`) leaves the reader nothing to press
- * there, which is not a hierarchy question at all: it is a field that cannot be
- * passed. The wizard's second field, drawn by a pack's own renderer, was exactly
- * that, and no run could be started through it. So on a primary host the card
- * takes the send for that field and only for that field — the fallback field,
- * which draws its own Continue, declares one and keeps it.
+ * For a single setup field, the card owns Continue in conversations.
+ * On page hosts it supplies Continue only if the renderer has no submit.
  */
 export function cardOwnsTheSetupSend(
   host: LifecycleCardHost,
