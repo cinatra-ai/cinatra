@@ -372,14 +372,19 @@ words of core today (`agent-planner`, `artifact-contract`). A reversed slug in a
 regular expression or JSON is not read.
 
 Core readers of the hand catalog (cinatra#5364, rule `hand-catalog-reader-in-core`). A core module
-under `src/` or `packages/`, outside `packages/connectors-catalog` itself, that imports that
+under `src/` or `packages/`, outside `packages/connectors-catalog` itself, that reads that
 package is a finding, one per file at its first read, with the package of the specifier resolved as
 the declaration reader rule resolves it. The shared `moduleValueReads` function counts a specifier
 without its own `type`, a default or namespace import, `export *`, a side-effect import `import "…"`,
-`import x = require("…")` and dynamic `import()`. This rule also counts direct calls to the identifier
-`require` unless it names a parameter, a function declaration or a `const` initialized with an arrow
-or function expression. An undeclared `require` and a `const`, `let` or `var` named `require` initialized
-with `createRequire(import.meta.url)` still count. Both `import()` and `require()` take a string literal
+`import x = require("…")` and dynamic `import()`. A direct call to `require` counts unless the
+TypeScript checker resolves the name in the call's scope to a runtime value of this file.
+Parameters, function implementations, classes and value imports supply values. A `const`, `let`
+or `var` receives a value through an initializer, a loop binding, destructuring or an assignment
+to the same symbol. An unassigned `var require;` leaves the CommonJS loader visible. Ambient
+declarations, bodyless function signatures, interfaces, type aliases and type-only imports supply
+no runtime value. A binding initialized or assigned the result of `createRequire(…)` still counts
+as a loader, including a call through a property or a renamed named import.
+Both `import()` and `require()` take a string literal
 or a template without substitutions. The shared filename check skips runner configuration
 (`vitest.*`, `vite.config.*`, `playwright.config.*`).
 The rule skips `import type`, `export type`,

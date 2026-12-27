@@ -877,16 +877,12 @@ function bindsName(node, name) {
 /** The declaration an identifier refers to, by the lexical scopes of its file: `{ kind: "const", decl }`
  *  for a `const` with a plain identifier name; `{ kind: "import", spec, imported }` for a named import;
  *  `{ kind: "other", what }` for any other binding (a parameter, a `let` or `var`, a destructured
- *  name, a default or namespace import, a function, class or enum); null when the file declares none.
- *  Parameters, functions, classes and enums also carry their declaration in `decl`. */
+ *  name, a default or namespace import, a function or a class); null when the file declares none. */
 function declarationOf(id) {
   const name = id.text;
   let n = id.parent;
   while (n) {
-    if (ts.isFunctionLike(n)) {
-      const parameter = n.parameters?.find((p) => bindsName(p.name, name));
-      if (parameter) return { kind: "other", what: "a parameter", decl: parameter };
-    }
+    if (ts.isFunctionLike(n) && n.parameters?.some((p) => bindsName(p.name, name))) return { kind: "other", what: "a parameter" };
     if ((ts.isForOfStatement(n) || ts.isForInStatement(n) || ts.isForStatement(n)) && n.initializer && ts.isVariableDeclarationList(n.initializer)) {
       if (n.initializer.declarations.some((d) => bindsName(d.name, name))) return { kind: "other", what: "a loop variable" };
     }
@@ -900,7 +896,7 @@ function declarationOf(id) {
           if (bindsName(d.name, name)) return { kind: "other", what: "a destructured name" };
         }
       } else if ((ts.isFunctionDeclaration(st) || ts.isClassDeclaration(st) || ts.isEnumDeclaration(st)) && st.name?.text === name) {
-        return { kind: "other", what: "a function, class or enum", decl: st };
+        return { kind: "other", what: "a function, class or enum" };
       } else if (ts.isImportDeclaration(st) && st.importClause && ts.isStringLiteral(st.moduleSpecifier)) {
         const c = st.importClause;
         if (c.name?.text === name) return { kind: "other", what: "a default import" };
@@ -3987,13 +3983,79 @@ export const HAND_CATALOG_DIR = "packages/connectors-catalog";
  *  in the message, sorted, never in the key. */
 export const HAND_CATALOG_READER_DETAIL = "reads the hand catalog";
 
+/** Match calls across the two parses by position, but match writes only by symbol. A write
+ *  of a loader anywhere on that symbol keeps its calls visible, regardless of source order. */
+function localRequireCalls(file, text) {
+  const { sf, checker } = singleFileChecker(file, text);
+  const calls = new Map();
+  const assigned = new Set();
+  const loaders = new Set();
+  const createsLoader = (value) => {
+    const call = unwrapExpression(value);
+    if (!call || !ts.isCallExpression(call)) return false;
+    const callee = unwrapExpression(call.expression);
+    if (ts.isPropertyAccessExpression(callee)) return callee.name.text === "createRequire";
+    if (!ts.isIdentifier(callee)) return false;
+    if (callee.text === "createRequire") return true;
+    return checker.getSymbolAtLocation(callee)?.declarations?.some(
+      (d) => ts.isImportSpecifier(d) && !ts.isTypeOnlyImportOrExportDeclaration(d) && d.propertyName?.text === "createRequire",
+    );
+  };
+  const recordWrite = (target, value) => {
+    const t = unwrapExpression(target);
+    if (ts.isArrayLiteralExpression(t)) {
+      for (const el of t.elements) recordWrite(ts.isSpreadElement(el) ? el.expression : el);
+    } else if (ts.isObjectLiteralExpression(t)) {
+      for (const p of t.properties) {
+        if (ts.isPropertyAssignment(p)) recordWrite(p.initializer);
+        else if (ts.isSpreadAssignment(p)) recordWrite(p.expression);
+        else if (ts.isShorthandPropertyAssignment(p)) recordWrite(p.name, p.objectAssignmentInitializer);
+      }
+    } else if (ts.isIdentifier(t) && t.text === "require") {
+      const symbol = ts.isShorthandPropertyAssignment(t.parent) ? checker.getShorthandAssignmentValueSymbol(t.parent) : checker.getSymbolAtLocation(t);
+      if (!symbol) return;
+      assigned.add(symbol);
+      if (createsLoader(value)) loaders.add(symbol);
+    }
+  };
+  walk(sf, (n) => {
+    if (ts.isCallExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === "require") {
+      calls.set(n.getStart(sf), checker.getSymbolAtLocation(n.expression));
+    } else if (ts.isBinaryExpression(n) && isAssignmentOperator(n.operatorToken.kind)) {
+      recordWrite(n.left, n.right);
+    } else if ((ts.isForOfStatement(n) || ts.isForInStatement(n)) && !ts.isVariableDeclarationList(n.initializer)) {
+      recordWrite(n.initializer);
+    }
+  });
+  const local = new Set();
+  for (const [at, symbol] of calls) {
+    // JavaScript can supply a require symbol with no declaration in the file.
+    const declarations = symbol?.declarations?.filter((d) => !(d.flags & ts.NodeFlags.Ambient));
+    if (!declarations?.length || loaders.has(symbol)) continue;
+    if (declarations.some((d) => createsLoader(d.initializer))) continue;
+    const hasValue = declarations.some((d) => {
+      if (ts.isParameter(d) || ts.isBindingElement(d) || ts.isClassDeclaration(d) || ts.isClassExpression(d) || ts.isEnumDeclaration(d)) return true;
+      if (ts.isFunctionDeclaration(d) || ts.isFunctionExpression(d)) return !!d.body;
+      if (ts.isImportSpecifier(d) || ts.isImportClause(d) || ts.isNamespaceImport(d) || ts.isImportEqualsDeclaration(d)) {
+        return !ts.isTypeOnlyImportOrExportDeclaration(d);
+      }
+      if (!ts.isVariableDeclaration(d)) return false;
+      const owner = d.parent.parent;
+      return !!d.initializer || assigned.has(symbol) || ts.isForOfStatement(owner) || ts.isForInStatement(owner) || ts.isCatchClause(d.parent);
+    });
+    if (hasValue) local.add(at);
+  }
+  return local;
+}
+
 /** A core module that reads the hand catalog (cinatra#5364): one finding per file, at its first
  *  read. moduleValueReads identifies value imports and re-exports, including `import x =
  *  require(…)` and dynamic `import()`. This rule also reads direct calls to the identifier
- *  `require` unless it names a parameter, a function declaration or a `const` initialized with
- *  an arrow or function expression. An undeclared `require` and one bound by `createRequire`
- *  still count. Both calls take a string literal or a template without substitutions. Computed
- *  arguments and calls through aliases of `require` are skipped. The package of the specifier
+ *  `require` unless the checker resolves it to a runtime value in this file. Ambient and type-only
+ *  declarations, bodyless signatures and variables that never receive a value leave the loader
+ *  visible. A binding initialized or assigned a `createRequire` result (including a property call
+ *  or named import alias) still counts. Both calls take a string literal or a template without
+ *  substitutions. Computed arguments and calls through aliases of `require` are skipped. The package of the specifier
  *  (`specifierOwner`, as the declaration reader rule reads it) must be HAND_CATALOG_DIR. The
  *  catalog's own files, declaration files, test and tooling names and fixture or test helper
  *  modules are not read. A re-export counts only in the re-exporting file. The detail is
@@ -4005,23 +4067,17 @@ export function scanHandCatalogReaders({ file, text, workspaceDirs = new Map(), 
   const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, /*setParentNodes*/ true, scriptKindOf(file));
   let first = null;
   const specifiers = new Set();
+  let localCalls;
   const visit = (n) => {
-    let read = moduleValueReads(n);
-    if (!read && ts.isCallExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === "require") {
-      const specifier = n.arguments[0] ? stringValue(n.arguments[0]) : null;
-      if (specifier !== null) {
-        const binding = declarationOf(n.expression);
-        const decl = binding?.decl;
-        const init = binding?.kind === "const" ? unwrapExpression(decl.initializer) : null;
-        const localFunction =
-          (decl && (ts.isParameter(decl) || ts.isFunctionDeclaration(decl))) || (init && (ts.isArrowFunction(init) || ts.isFunctionExpression(init)));
-        if (!localFunction) read = { specifier, reads: [{ kind: "require", name: null, node: n }] };
-      }
-    }
-    if (read && read.reads.length > 0 && specifierOwner(read.specifier, file, { workspaceDirs, aliases }) === HAND_CATALOG_DIR) {
-      specifiers.add(read.specifier);
+    const read = moduleValueReads(n);
+    const direct = ts.isCallExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === "require";
+    const specifier = direct && n.arguments[0] ? stringValue(n.arguments[0]) : read?.reads.length ? read.specifier : null;
+    if (specifier !== null && specifierOwner(specifier, file, { workspaceDirs, aliases }) === HAND_CATALOG_DIR) {
       const at = n.getStart(sf);
-      if (!first || at < first.at) first = { at };
+      if (!direct || !(localCalls ??= localRequireCalls(file, text)).has(at)) {
+        specifiers.add(specifier);
+        if (!first || at < first.at) first = { at };
+      }
     }
     ts.forEachChild(n, visit);
   };

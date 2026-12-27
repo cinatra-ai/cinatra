@@ -7755,12 +7755,43 @@ describe("core/extension border — reversed connector slugs and hand catalog re
     expect(readers(file, 'require("@cinatra-ai/extensions");\n')).toEqual([]);
   });
 
-  it("skips a require parameter but reads a require bound by createRequire", () => {
-    const file = "src/lib/reader.ts";
-    const call = 'require("@cinatra-ai/connectors-catalog");';
-    expect(readers(file, `function validate(require: (name: string) => void) { ${call} }\n`)).toEqual([]);
-    const text = ['import { createRequire } from "node:module";', "const require = createRequire(import.meta.url);", call].join("\n");
-    expect(readers(file, text)).toEqual([`${READER} ${file}:3 ${CATALOG_DETAIL}`]);
+  const catalogCall = 'require("@cinatra-ai/connectors-catalog");';
+  const requireCases = ["ts", "cts", "js", "cjs"].flatMap((ext) => {
+    const typed = ext === "ts" || ext === "cts";
+    const parameter = typed ? "require: (name: string) => void" : "require";
+    const row = (binding: string, text: string, line: number | null) => ({ ext, binding, text, line });
+    const rows = [
+      row("none", catalogCall, 1),
+      row("const", `{ const require = (name) => name;\n${catalogCall} }`, null),
+      row("let", `{ let require = (name) => name;\n${catalogCall} }`, null),
+      row("var", `var require = (name) => name;\n${catalogCall}`, null),
+      row("function", `function require(name) { return name; }\n${catalogCall}`, null),
+      row("parameter", `function validate(${parameter}) { ${catalogCall} }`, null),
+    ];
+    if (ext === "cjs") {
+      rows.push(
+        row("createRequire", `const { createRequire } = require("node:module");\n{ const require = createRequire(__filename);\n${catalogCall} }`, 3),
+        row("var without a value", `var require;\n${catalogCall}`, 2),
+      );
+    } else {
+      const base = ext === "cts" ? "__filename" : "import.meta.url";
+      rows.push(
+        row("import", `import { require } from "./local";\n${catalogCall}`, null),
+        row("createRequire", `import { createRequire } from "node:module";\nconst require = createRequire(${base});\n${catalogCall}`, 3),
+      );
+    }
+    if (typed) {
+      rows.push(
+        row("declare function", `declare function require(name: string): unknown;\n${catalogCall}`, 2),
+        row("declare const", `declare const require: (name: string) => unknown;\n${catalogCall}`, 2),
+      );
+    }
+    return rows;
+  });
+
+  it.each(requireCases)("resolves require with $binding in .$ext", ({ ext, text, line }) => {
+    const file = `src/lib/reader.${ext}`;
+    expect(readers(file, text)).toEqual(line === null ? [] : [`${READER} ${file}:${line} ${CATALOG_DETAIL}`]);
   });
 
   it("skips Playwright configuration but reads a product module named playwright.ts", () => {
