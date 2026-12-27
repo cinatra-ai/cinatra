@@ -32,6 +32,8 @@ export type BuildAgentPackageInput = {
    * only for backward compatibility with legacy publish paths.
    */
   packageName?: string;
+  /** cinatra#6986: the `license` entry of the package, carried as declared. */
+  license?: unknown;
 };
 
 export type AgentPackageFiles = {
@@ -408,6 +410,7 @@ export function buildAgentPackageFiles(
     name: packageName,
     version: input.semver,
     description,
+    ...(input.license !== undefined && input.license !== null ? { license: input.license } : {}),
     keywords: ["cinatra", "cinatra-agent"],
     publishConfig: {
       registry: config.registryUrl,

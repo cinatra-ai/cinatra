@@ -30,7 +30,8 @@ export { licenseEntryText };
 // LicenseDetectionResult — discriminated union for the tiers.
 // ---------------------------------------------------------------------------
 
-export type LicenseRejectReason = "unknown" | "missing" | "ambiguous" | "multi-license" | "no-text" | "unreadable" | LicenseEntryRefusal;
+export type LicenseRejectReason =
+  | "unknown" | "missing" | "ambiguous" | "multi-license" | "no-text" | "unreadable" | "credential" | LicenseEntryRefusal;
 
 export type LicenseDetectionResult =
   | { tier: "permissive"; spdxId: string }

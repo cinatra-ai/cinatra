@@ -189,11 +189,11 @@ export async function recordOwnRegistryPublish(input: {
  * the package folder that is packed: the same checks agent_source_publish and
  * the approval of a proposal run before their record. The deterministic review
  * of cinatra/oas.json, the sibling-file credential scan, and the license
- * detection, which must find a license that needs no acknowledgement (as the
- * approval road requires; nothing here acknowledges a copyleft license). Null
- * when all pass, else the refusal; a check that cannot run refuses.
+ * detection, which must find a license that needs no acknowledgement, or one
+ * the caller acknowledged. Null when all pass, else the refusal; a check that
+ * cannot run refuses.
  */
-export async function ownRegistryRecordRefusal(packageDir: string): Promise<{ code: string; error: string } | null> {
+export async function ownRegistryRecordRefusal(packageDir: string, licenseAcknowledged = false): Promise<{ code: string; error: string } | null> {
   const oas = JSON.parse(await readFile(join(packageDir, "cinatra", "oas.json"), "utf8")) as Record<string, unknown>;
   const review = runDeterministicReview(oas);
   if (review.blockers.length > 0) {
@@ -212,9 +212,22 @@ export async function ownRegistryRecordRefusal(packageDir: string): Promise<{ co
   }
   const { detectSpdxLicense } = await import("@cinatra-ai/extensions/license-detection");
   const license = await detectSpdxLicense(packageDir);
-  if (license.tier === "reject" || license.tier === "copyleft") {
+  if (license.tier === "reject" || (license.tier === "copyleft" && !licenseAcknowledged)) {
     const why = license.tier === "reject" ? license.message : undefined;
     return { code: "license_refused", error: why ?? "package.json#license must name a license that needs no copyleft acknowledgement (for example MIT)." };
   }
   return null;
+}
+
+/**
+ * cinatra#6986 — the answer of agent_registry_publish when the license check
+ * refused the package: nothing was sent, so the caller names or acknowledges the
+ * license and publishes again. Any other error is thrown on.
+ */
+export async function refusedLicense(err: unknown): Promise<{ code: string; error: string }> {
+  const { LicenseAcknowledgementRequiredError, LicenseDetectionRejectedError } = await import("@cinatra-ai/extensions/license-detection");
+  if (err instanceof LicenseAcknowledgementRequiredError) return { code: err.code, error: err.message };
+  if (!(err instanceof LicenseDetectionRejectedError)) throw err;
+  const orHere = err.reason === "missing" ? ' Or send it with this call as "license".' : "";
+  return { code: err.code, error: `${err.message}${orHere}` };
 }

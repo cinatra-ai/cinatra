@@ -781,6 +781,12 @@ describe("the license entry at import and at publishing", () => {
     expect(await publishWith(license, files)).toMatch(answer);
   });
 
+  // red-first-pin: refuses a package without any license on both roads
+  it("refuses a package without any license on both roads", async () => {
+    expect(await importWith(undefined)).toMatch(/names no license/);
+    expect(await publishWith(undefined)).toMatch(/names no license/);
+  });
+
   it("does not take a symlink for the license text at publishing", async () => {
     stageCanonicalPackage();
     const dir = path.join(state.installDir, "cinatra-ai", PACKAGE_SLUG);

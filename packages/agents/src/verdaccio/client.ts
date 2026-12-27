@@ -25,7 +25,13 @@ import path from "node:path";
 import * as pacoteImpl from "pacote";
 import { c as tarCreate } from "tar";
 import { requireVerdaccioToken, type VerdaccioConfig } from "./config";
-import { licenseEntryText } from "@cinatra-ai/extensions/license-detection";
+import {
+  detectSpdxLicense,
+  LicenseAcknowledgementRequiredError,
+  LicenseDetectionRejectedError,
+  licenseEntryText,
+} from "@cinatra-ai/extensions/license-detection";
+import { LicenseFileUnreadableError, listLicenseFiles, readLicenseFile, readPackageManifest } from "@cinatra-ai/extensions/license-files";
 import { createRedactingPacote, ensureConfig, registryScopedAuthOptions } from "@cinatra-ai/registries";
 
 /**
@@ -53,7 +59,7 @@ import {
 // off every locked route's static graph); only the erased type rides here.
 import type { ConsumedPrimitive } from "@cinatra-ai/sdk-extensions/consumes";
 
-export type PublishAgentPackageInput = BuildAgentPackageInput;
+export type PublishAgentPackageInput = Omit<BuildAgentPackageInput, "license">;
 
 /**
  * Carry a source package.json's `cinatra.consumes` declarations into the
@@ -335,7 +341,67 @@ export type PublishAgentPackageResult = {
   integrity?: string;
   /** cinatra#6400: the refusal of `checkPackageDir` over the files sent, or null when they passed (absent without a check). */
   checkRefusal?: { code: string; error: string } | null;
+  /** cinatra#6986: the license of the package this call published (absent when nothing was published). */
+  license?: string;
 };
+
+/**
+ * The license of a package that is built from a stored template (cinatra#6986).
+ * The template holds none: its author states it in the package.json of the
+ * agent's source folder, so it is read there, with the license files.
+ */
+type TemplateLicense = {
+  /** The `license` entry as declared; absent when nobody states one. */
+  entry?: unknown;
+  /** The license files of the source folder: name and bytes. */
+  files: Array<[name: string, bytes: Uint8Array]>;
+};
+
+/**
+ * `stated` is the license the caller of the publish names. It counts only when
+ * the source folder names none. A folder that belongs to another package, which
+ * a shared slug can find, is not read.
+ */
+async function readTemplateLicense(
+  packageName: string | null | undefined,
+  stated?: string,
+): Promise<TemplateLicense> {
+  const { resolveAgentRootDirForRead } = await import("../mcp/agent-source-paths");
+  const slug = packageName?.split("/").pop();
+  const dir = slug ? resolveAgentRootDirForRead(slug) : null;
+  const manifest = dir ? await readPackageManifest(dir) : null;
+  if (!dir || manifest?.name !== packageName) return { entry: stated, files: [] };
+
+  const found = await detectSpdxLicense(dir);
+  const entry = found.tier === "reject" && found.reason === "missing" ? stated : manifest?.license;
+  const files: TemplateLicense["files"] = [];
+  for (const name of await listLicenseFiles(dir, entry)) {
+    files.push([name, await readLicenseFile(dir, name)]);
+  }
+  return { entry, files };
+}
+
+/**
+ * cinatra#6986 — the license check over the exact folder that is packed. A
+ * package without a license, or without the file its entry names, is refused; so
+ * is a license file that holds a credential. Answers the license.
+ */
+async function checkPackedLicense(packageDir: string, licenseFiles: string[], acceptCopyleft: boolean): Promise<string> {
+  const license = await detectSpdxLicense(packageDir);
+  if (license.tier === "reject") throw new LicenseDetectionRejectedError(license.reason, license.message);
+  if (license.tier === "copyleft" && !acceptCopyleft) throw new LicenseAcknowledgementRequiredError(license.spdxId);
+  if (licenseFiles.length > 0) {
+    const { scanPackageSiblingFilesForLiteralSecrets } = await import("../scan-package-siblings");
+    const blockers = (await scanPackageSiblingFilesForLiteralSecrets(packageDir)).filter(
+      (f) => f.severity === "blocker" && licenseFiles.some((name) => f.location === name || f.location?.startsWith(`${name}:`)),
+    );
+    if (blockers.length > 0) {
+      const where = blockers.map((b) => b.location).join(", ");
+      throw new LicenseDetectionRejectedError("credential", `A license file seems to hold a credential (${where}). Remove it, then publish again.`);
+    }
+  }
+  return license.spdxId;
+}
 
 type RegistryPackument = {
   versions?: Record<string, { deprecated?: string }>;
@@ -448,10 +514,17 @@ export async function publishAgentPackage(
   options: {
     /** cinatra#6400 — run over the exact package folder that is packed, before the registry write; a throw counts as a refusal. Its answer does not stop the publish. */
     checkPackageDir?: (packageDir: string) => Promise<{ code: string; error: string } | null>;
+    /** cinatra#6986 — the license to publish under when the agent's source folder names none. */
+    license?: string;
+    /** cinatra#6986 — publish under a copyleft license; without it such a license asks for the acknowledgement. */
+    acceptCopyleft?: boolean;
   } = {},
 ): Promise<PublishAgentPackageResult> {
   const resolvedConfig = ensureConfig(config, "publishAgentPackage");
-  const packageFiles = buildAgentPackageFiles(input, resolvedConfig);
+  const declared = await readTemplateLicense(input.template.packageName, options.license).catch((error: unknown) => {
+    throw error instanceof LicenseFileUnreadableError ? new LicenseDetectionRejectedError("unreadable", error.message) : error;
+  });
+  const packageFiles = buildAgentPackageFiles({ ...input, license: declared.entry }, resolvedConfig);
 
   if (await isVersionPublished(resolvedConfig, packageFiles.packageName, packageFiles.packageVersion)) {
     return {
@@ -477,6 +550,9 @@ export async function publishAgentPackage(
         await writeFile(dest, contents, "utf8");
       }),
     );
+    // After the built files: a README.md that the entry names as the license text replaces the built one.
+    for (const [name, bytes] of declared.files) await writeFile(path.join(tempDir, name), bytes);
+    const license = await checkPackedLicense(tempDir, declared.files.map(([name]) => name), options.acceptCopyleft === true);
 
     // pacote.tarball() on a local dir requires Arborist in v21+ — use `tar` directly.
     // npm tarballs require all paths prefixed with "package/".
@@ -544,8 +620,10 @@ export async function publishAgentPackage(
       // cinatra#6400 — the sha512 of the exact tarball sent, for the publish record.
       integrity: tarballIntegrity,
       ...(checkRefusal !== undefined ? { checkRefusal } : {}),
+      license,
     };
   } catch (error) {
+    if (error instanceof LicenseDetectionRejectedError || error instanceof LicenseAcknowledgementRequiredError) throw error;
     const message = error instanceof Error ? redactToken(error.message, resolvedConfig.token) : "Verdaccio publish failed.";
     throw new Error(message);
   } finally {

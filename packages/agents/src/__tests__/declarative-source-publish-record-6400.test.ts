@@ -398,6 +398,32 @@ describe("cinatra#6400: an agent version agent_registry_publish sends to the own
     });
   });
 
+  it("agent_registry_publish: an acknowledged copyleft license is recorded, and the license of the call reaches the publisher (cinatra#6986)", async () => {
+    state.agentPackage.license = "GPL-3.0-only";
+
+    const out = (await (createAgentBuilderPrimitiveHandlers() as unknown as Handlers).agent_registry_publish(
+      req("agent_registry_publish", { templateId: "tpl-lantern-courier", semver: "1.2.0", license: "GPL-3.0-only", licenseAcknowledged: true }),
+    )) as Record<string, unknown>;
+
+    expect(agentPublisher.publishAgentPackage.mock.calls[0][2]).toMatchObject({ license: "GPL-3.0-only", acceptCopyleft: true });
+    expect(out).not.toHaveProperty("notRecorded");
+    expect(await judge(COURIER)).toBe("listed");
+  });
+
+  it("agent_registry_publish: a refused license is answered in plain words, and nothing is recorded (cinatra#6986)", async () => {
+    const { LicenseAcknowledgementRequiredError, LicenseDetectionRejectedError } = await import("@cinatra-ai/extensions/license-detection");
+    agentPublisher.publishAgentPackage.mockRejectedValueOnce(new LicenseDetectionRejectedError("missing", "package.json names no license."));
+    expect(await publish()).toEqual({
+      templateId: "tpl-lantern-courier",
+      code: "LICENSE_DETECTION_REJECTED",
+      error: 'package.json names no license. Or send it with this call as "license".',
+    });
+    agentPublisher.publishAgentPackage.mockRejectedValueOnce(new LicenseAcknowledgementRequiredError("GPL-3.0-only"));
+    expect(await publish()).toMatchObject({ code: "LICENSE_ACKNOWLEDGEMENT_REQUIRED", error: expect.stringContaining("GPL-3.0-only") });
+    expect(agentPublisher.publishAgentPackage.mock.calls[1][2]).toMatchObject({ acceptCopyleft: false });
+    expect(state.metadata.size).toBe(0);
+  });
+
   it("agent_registry_publish: a flow the deterministic review blocks is published but not recorded, and stays hidden", async () => {
     state.agentPackage.oas = courierFlow({ Authorization: "Bearer sk-1234567890abcdef1234567890abcdef" });
 

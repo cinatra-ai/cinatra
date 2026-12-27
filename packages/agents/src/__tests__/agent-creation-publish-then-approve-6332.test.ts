@@ -957,12 +957,13 @@ describe("agent creation: built in a private folder, published under `proposed`,
         hasApprovalGates: false,
       },
       registryConfig() as never,
-      { checkPackageDir: (await import("../mcp/agent-source-review-checks")).ownRegistryRecordRefusal },
+      { checkPackageDir: (await import("../mcp/agent-source-review-checks")).ownRegistryRecordRefusal, license: "MIT" },
     );
 
     expect(result.published).toBe(true);
-    // The package a template publish builds names no license, so it is never recorded.
-    expect(result.checkRefusal).toMatchObject({ code: "license_refused" });
+    // The package a template publish builds names its license, so it is recorded.
+    expect(result.checkRefusal).toBeNull();
+    expect(result.license).toBe("MIT");
     const { createHash } = await import("node:crypto");
     const received = Buffer.from(registry.tarballs.get("@fixture-ns/lantern-courier-agent-1.2.0.tgz")!, "base64");
     expect(result.integrity).toBe(`sha512-${createHash("sha512").update(received).digest("base64")}`);

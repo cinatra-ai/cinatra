@@ -5679,6 +5679,8 @@ async function handleAgentBuilderRegistryPublish(
     templateId?: string;
     semver?: string;
     changelog?: string;
+    license?: string;
+    licenseAcknowledged?: boolean;
   }>,
 ): Promise<unknown> {
   // (admin gate BEFORE resolvePublishDestination.
@@ -5689,7 +5691,7 @@ async function handleAgentBuilderRegistryPublish(
     return { error: "Unauthorized — admin session required to publish." };
   }
 
-  const { templateId, semver, changelog = "Initial release" } = request.input;
+  const { templateId, semver, changelog = "Initial release", license, licenseAcknowledged } = request.input;
   if (!templateId) return { error: "templateId is required." };
   if (!semver) return { error: "semver is required." };
 
@@ -5746,6 +5748,7 @@ async function handleAgentBuilderRegistryPublish(
   // `template` carries `executionProvider`; `package-files.ts`
   // reads it directly from `input.template.executionProvider`, so no separate
   // field is threaded through `publishAgentPackage` input.
+  const { ownRegistryRecordRefusal, refusedLicense } = await import("./agent-source-review-checks");
   const result = await publishAgentPackage(
     {
       template,
@@ -5762,8 +5765,13 @@ async function handleAgentBuilderRegistryPublish(
     },
     registryPublishConfig,
     // cinatra#6400 — the checks a version must pass before it is recorded.
-    { checkPackageDir: (await import("./agent-source-review-checks")).ownRegistryRecordRefusal },
-);
+    {
+      checkPackageDir: (dir) => ownRegistryRecordRefusal(dir, licenseAcknowledged === true),
+      license,
+      acceptCopyleft: licenseAcknowledged === true,
+    },
+  ).catch(refusedLicense);
+  if ("error" in result) return { templateId, ...result };
 
   // persist origin coordinates after successful publish.
   // single source of truth: scope comes from registryPublishConfig.packageScope,
@@ -5835,6 +5843,7 @@ async function handleAgentBuilderRegistryPublish(
     registryUrl: result.registryUrl,
     published: result.published,
     alreadyPublished: result.alreadyPublished,
+    ...(result.license ? { license: result.license } : {}),
     detailPath,
     ...(notRecorded ? { notRecorded } : {}),
     ...(namespaceFreezeWarning ? { namespaceFreezeWarning } : {}),
