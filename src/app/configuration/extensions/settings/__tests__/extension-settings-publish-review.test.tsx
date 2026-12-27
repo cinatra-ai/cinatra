@@ -219,7 +219,23 @@ describe("Publish on marketplace goes through review (cinatra#6601)", () => {
     expect(mocks.redirect).toHaveBeenCalledWith(SUBMISSIONS_PATH);
   });
 
-  // red-first-expect: promise rejected "Error: The marketplace submission of
+  it("redirects with each distinct notice code once and no marketplace text", async () => {
+    mocks.submitExtensionForReviewAction.mockResolvedValue({
+      ok: true,
+      notices: [
+        { code: "common_check_findings", message: "First finding" },
+        { code: "too_large_for_zip", message: "ZIP warning" },
+        { code: "common_check_findings", message: "Second finding" },
+      ],
+    });
+    const publish = publishActionOf(await loadPage());
+
+    await expect(publish()).rejects.toThrow("NEXT_REDIRECT");
+    expect(mocks.redirect).toHaveBeenCalledWith(
+      `${SUBMISSIONS_PATH}?notice=common_check_findings&notice=too_large_for_zip`,
+    );
+  });
+
   it("a refused submission returns an error without redirecting or publishing directly", async () => {
     mocks.submitExtensionForReviewAction.mockResolvedValue({ ok: false, code: "credentials-missing" });
     const publish = publishActionOf(await loadPage());

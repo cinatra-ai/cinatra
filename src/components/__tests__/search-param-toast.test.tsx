@@ -1,21 +1,24 @@
-/**
- * SearchParamToast — one-shot URL flash-message island.
- *
- * Source-text contract test: this repo's component tests use source-file
- * assertions because @testing-library/react is not available from the root
- * package.json (vitest env is "node"). Locks the StrictMode-safe +
- * remount-safe behavior the detail-page delete-race fix depends on: a
- * server-side redirect sets ?deleted=1 (and ?saved=1), and this island shows
- * the toast exactly once, then strips the consumed param.
- *
- * The island moved into @cinatra-ai/sdk-ui (cinatra#1108) so extension packages
- * can mount it; the source-text assertions read the sdk-ui module, and the
- * `import * as` below proves the host path (`@/components/search-param-toast`)
- * still re-exports the symbol.
- */
+// @vitest-environment jsdom
+// SearchParamToast, the one-shot URL flash-message island of
+// @cinatra-ai/sdk-ui: its behaviour, and source checks of its guards. The
+// import goes through the host path, which re-exports it.
 import { readFileSync } from "node:fs";
-import { describe, it, expect } from "vitest";
+import { cleanup, render } from "@testing-library/react";
+import { afterEach, describe, it, expect, vi } from "vitest";
 import * as SearchParamToastMod from "@/components/search-param-toast";
+
+const mocks = vi.hoisted(() => ({ query: "", replace: vi.fn(), success: vi.fn() }));
+vi.mock("next/navigation", () => ({
+  useSearchParams: () => new URLSearchParams(mocks.query),
+  usePathname: () => "/items",
+  useRouter: () => ({ replace: mocks.replace }),
+}));
+vi.mock("@cinatra-ai/sdk-ui/toast", () => ({ toast: { success: mocks.success } }));
+
+afterEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+});
 
 const SOURCE = readFileSync("packages/sdk-ui/src/search-param-toast.tsx", "utf-8");
 
@@ -28,9 +31,33 @@ describe("SearchParamToast", () => {
     expect(SOURCE).toMatch(/^"use client";/m);
   });
 
-  it("reads the configured params off the URL", () => {
-    expect(SOURCE).toMatch(/useSearchParams\(\)/);
-    expect(SOURCE).toMatch(/searchParams\.get\(entry\.param\)/);
+  const toasts = [
+    { param: "notice", value: "a", message: "First" },
+    { param: "notice", value: "b", message: "Second" },
+  ];
+
+  it("shows each matching toast once and keeps unrelated params", () => {
+    mocks.query = "notice=a&notice=b&notice=a&page=2";
+    render(<SearchParamToastMod.SearchParamToast toasts={toasts} />);
+    expect(mocks.success.mock.calls).toEqual([
+      ["First", { id: "search-param-toast:notice:a" }],
+      ["Second", { id: "search-param-toast:notice:b" }],
+    ]);
+    expect(mocks.replace).toHaveBeenCalledWith("/items?page=2", { scroll: false });
+  });
+
+  // red-first-pin: ignores an unknown value
+  it("ignores an unknown value", () => {
+    mocks.query = "notice=unknown";
+    render(<SearchParamToastMod.SearchParamToast toasts={toasts} />);
+    expect(mocks.success).not.toHaveBeenCalled();
+    expect(mocks.replace).not.toHaveBeenCalled();
+  });
+
+  it("matches a later non-empty value when no specific value is required", () => {
+    mocks.query = "saved=&saved=1";
+    render(<SearchParamToastMod.SearchParamToast toasts={[{ param: "saved", message: "Saved" }]} />);
+    expect(mocks.success).toHaveBeenCalledTimes(1);
   });
 
   it("guards StrictMode's double effect invocation with a handledKey ref keyed on the param snapshot", () => {

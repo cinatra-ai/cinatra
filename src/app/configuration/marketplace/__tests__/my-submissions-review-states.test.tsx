@@ -6,8 +6,8 @@
 // approved, and rejected. The page reads the list with the same login the
 // product's submit uses: the environment token first, then the stored login of
 // an attached instance. The page runs for real against the test-only
-// marketplace stub; only the session check, the instance identity, the page
-// chrome and the withdraw button are replaced.
+// marketplace stub with mocked session, identity, page chrome, navigation,
+// toast output and withdraw button.
 import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
 import type { ReactNode } from "react";
@@ -17,6 +17,8 @@ import { cleanup, render } from "@testing-library/react";
 const mocks = vi.hoisted(() => ({
   identity: null as unknown,
   resolveToken: vi.fn(),
+  query: "",
+  success: vi.fn(),
 }));
 
 vi.mock("@/lib/auth-session", () => ({ requireAdminSession: async () => undefined }));
@@ -31,7 +33,12 @@ vi.mock("@/lib/marketplace-credentials", async (importActual) => {
 vi.mock("@/components/layout/main", () => ({ Main: ({ children }: { children: ReactNode }) => <main>{children}</main> }));
 vi.mock("@/components/page-header", () => ({ PageHeader: ({ title }: { title: string }) => <h1>{title}</h1> }));
 vi.mock("@/components/page-content", () => ({ PageContent: ({ children }: { children: ReactNode }) => <div>{children}</div> }));
-vi.mock("@/components/search-param-toast", () => ({ SearchParamToast: () => null }));
+vi.mock("next/navigation", () => ({
+  useSearchParams: () => new URLSearchParams(mocks.query),
+  usePathname: () => "/configuration/marketplace/submissions",
+  useRouter: () => ({ replace: vi.fn() }),
+}));
+vi.mock("@cinatra-ai/sdk-ui/toast", () => ({ toast: { success: mocks.success } }));
 vi.mock("../submissions/withdraw-submission-button", () => ({ WithdrawSubmissionButton: () => <span>Withdraw</span> }));
 
 import { createStub, SUBMISSIONS } from "../../../../../tests/e2e/marketplace-approvals/marketplace-mcp-stub.mjs";
@@ -92,12 +99,52 @@ afterEach(async () => {
   cleanup();
   await stop();
   mocks.resolveToken.mockReset();
+  mocks.query = "";
+  mocks.success.mockClear();
 });
 afterAll(() => {
   if (saved.base === undefined) delete process.env.MARKETPLACE_BASE_URL;
   else process.env.MARKETPLACE_BASE_URL = saved.base;
   if (saved.instance === undefined) delete process.env.MARKETPLACE_INSTANCE_TOKEN;
   else process.env.MARKETPLACE_INSTANCE_TOKEN = saved.instance;
+});
+
+describe("My extension submissions notice toasts", () => {
+  const notices = [
+    ["lower_than_published", "This version is lower than the published version."],
+    ["too_large_for_zip", "Nobody can download this version as a ZIP file."],
+    [
+      "common_check_not_run",
+      "The common check could not run, so this version was not checked. Your submission is saved and waits for approval.",
+    ],
+    [
+      "common_check_findings",
+      "The common check found problems in this version. Your submission is saved and waits for approval.",
+    ],
+  ];
+
+  it.each(notices)("shows the static success message for %s", async (code, message) => {
+    await serve([sent("pending")]);
+    mocks.query = `notice=${code}`;
+    render(await VendorSubmissionsPage());
+    expect(mocks.success).toHaveBeenCalledTimes(1);
+    expect(mocks.success).toHaveBeenCalledWith(message, expect.anything());
+  });
+
+  it("shows several notices together", async () => {
+    await serve([sent("pending")]);
+    mocks.query = notices.map(([code]) => `notice=${code}`).join("&");
+    render(await VendorSubmissionsPage());
+    expect(mocks.success.mock.calls.map(([message]) => message)).toEqual(notices.map(([, message]) => message));
+  });
+
+  // red-first-pin: ignores an unknown notice
+  it("ignores an unknown notice", async () => {
+    await serve([sent("pending")]);
+    mocks.query = "notice=unknown";
+    render(await VendorSubmissionsPage());
+    expect(mocks.success).not.toHaveBeenCalled();
+  });
 });
 
 // Main already lists these (the instance login): pins, not first-red tests.

@@ -316,7 +316,11 @@ export async function ExtensionSettingsScreen({
         : `The marketplace submission of ${packageName} failed: ${result.code}`;
       return { ok: false as const, error };
     }
-    redirect(MARKETPLACE_SUBMISSIONS_PATH);
+    const params = new URLSearchParams();
+    for (const code of new Set(result.notices?.map((notice) => notice.code))) {
+      params.append("notice", code);
+    }
+    redirect(params.size ? `${MARKETPLACE_SUBMISSIONS_PATH}?${params}` : MARKETPLACE_SUBMISSIONS_PATH);
   }
   async function forceDeleteAction(formData: FormData) {
     "use server";

@@ -5,8 +5,9 @@
  * adjudication: load failures stay in-page).
  *
  * The action emitters (./actions.ts) redirect with `?ok=<op>` / `?error=<code>`;
- * both map to STATIC messages here (never the URL-supplied text — the raw MCP
- * error is logged server-side, not reflected into a toast).
+ * a submission redirects with `?notice=<code>`, once per code. All map to STATIC
+ * messages here (never the URL-supplied text — the raw MCP error is logged
+ * server-side, not reflected into a toast).
  */
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -35,7 +36,22 @@ const ERROR_MESSAGES: Record<string, string> = {
   "retry-failed":    "Could not retry the promotion. See server logs for details.",
 };
 
+const NOTICE_MESSAGES = {
+  lower_than_published: "This version is lower than the published version.",
+  too_large_for_zip: "Nobody can download this version as a ZIP file.",
+  common_check_not_run:
+    "The common check could not run, so this version was not checked. Your submission is saved and waits for approval.",
+  common_check_findings:
+    "The common check found problems in this version. Your submission is saved and waits for approval.",
+};
+
 export const SUBMISSION_FLASH_TOASTS: SearchParamToastConfig[] = [
+  ...Object.entries(NOTICE_MESSAGES).map(([code, message]) => ({
+    param: "notice",
+    value: code,
+    message,
+    variant: "success" as const,
+  })),
   ...Object.entries(OP_LABELS).map(([op, message]) => ({
     param: "ok" as const,
     value: op,

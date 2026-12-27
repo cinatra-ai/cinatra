@@ -47,9 +47,8 @@ export function SearchParamToast({ toasts }: { toasts: SearchParamToastConfig[] 
 
   useEffect(() => {
     const matched = toasts.filter((entry) => {
-      const raw = searchParams.get(entry.param);
-      if (raw === null) return false;
-      return entry.value === undefined ? raw.length > 0 : raw === entry.value;
+      const values = searchParams.getAll(entry.param);
+      return entry.value === undefined ? values.some(Boolean) : values.includes(entry.value);
     });
 
     if (matched.length === 0) {

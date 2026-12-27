@@ -90,7 +90,7 @@ describe("§V — Marketplace: Publish goes to review, vendor-gated", () => {
       SCREEN.indexOf("async function forceDeleteAction"),
     );
     expect(publish, "publish returns the refusal before redirecting on success").toMatch(
-      /return \{ ok: false as const, error \};\s*\}\s*redirect\(MARKETPLACE_SUBMISSIONS_PATH\);/,
+      /return \{ ok: false as const, error \};\s*\}[\s\S]*redirect\(params\.size \? `\$\{MARKETPLACE_SUBMISSIONS_PATH\}\?\$\{params\}` : MARKETPLACE_SUBMISSIONS_PATH\);/,
     );
     expect(publish).toContain("if (!result.ok)");
     expect(publish).toContain('"message" in result');
@@ -99,7 +99,6 @@ describe("§V — Marketplace: Publish goes to review, vendor-gated", () => {
     expect(VIEW).toContain("action={actions.publish}");
   });
 
-  // red-first-expect: confirm toasts the returned refusal
   it("shows a returned refusal in the confirmation form", () => {
     const confirm = ACTIONS.slice(
       ACTIONS.indexOf("export function ConfirmActionButton"),
