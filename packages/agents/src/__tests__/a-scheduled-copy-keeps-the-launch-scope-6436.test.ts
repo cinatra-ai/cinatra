@@ -1,5 +1,3 @@
-// red-first-pin: a team scope stays on the copy -6436
-
 import { beforeEach, expect, it, vi } from "vitest";
 
 const store = vi.hoisted(() => ({
