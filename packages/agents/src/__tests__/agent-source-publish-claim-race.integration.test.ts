@@ -186,7 +186,8 @@ vi.mock("@/lib/instance-identity-store", () => ({
   readInstanceIdentity: vi.fn(() => null as unknown),
   markFirstPublishedIfCurrentScope: vi.fn(),
 }));
-vi.mock("@cinatra-ai/extensions/license-detection", () => ({
+vi.mock("@cinatra-ai/extensions/license-detection", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@cinatra-ai/extensions/license-detection")>()),
   detectSpdxLicense: vi.fn(async () => ({ tier: "permissive", spdxId: "MIT", reason: null })),
   LicenseDetectionRejectedError: class extends Error { code = "LICENSE_DETECTION_REJECTED"; },
   LicenseAcknowledgementRequiredError: class extends Error {

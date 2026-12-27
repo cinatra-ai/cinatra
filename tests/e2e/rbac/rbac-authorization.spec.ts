@@ -187,9 +187,7 @@ const SWEPT_ROUTES: Array<[route: string, what: string]> = [
   ["/configuration/development", "Development"],
   ["/configuration/telemetry", "Telemetry"],
   ["/configuration/apps", "the apps → llm redirect shim"],
-  ["/configuration/apps/gmail", "the gmail redirect shim"],
-  ["/configuration/apps/openai", "the openai redirect shim"],
-  ["/configuration/apps/openai-skills", "the openai-skills redirect shim"],
+  ["/configuration/apps/some-connector", "the apps slug redirect shim"],
   [
     "/configuration/agents/approvals/rbac-uat-no-such-request",
     "the agent-approval detail (was author-readable)",

@@ -41,12 +41,18 @@
  * judged. On a pull request's run the list is compared with the base's copy through the
  * floor base guard (scripts/audit/lib/floor-base-guard.mjs, own variable
  * TOOL_MARKINGS_BASE): an item the base does not hold is growth and fails.
+ *
+ * THE RECORDED VALUES (cinatra#7223). `scripts/audit/tool-markings-values.recorded.json`
+ * holds the hints of every pinned connector tool that declares at least one, so a value
+ * cannot change unseen when a pin moves. `judgeValues` compares the reading with that list;
+ * `compareValuesWithBase` compares the list with the base's copy: a hint that turns less
+ * careful needs a reason in its entry.
  */
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { compareFloorWithBase, readFileAtBase } from "./lib/floor-base-guard.mjs";
+import { compareFloorWithBase, isPermitReason, readBaseFloor, readFileAtBase } from "./lib/floor-base-guard.mjs";
 
 export const GATE = "tool-markings";
 export const ISSUE = "cinatra#6423";
@@ -63,12 +69,33 @@ const TAG = `[${GATE}]`;
 
 const isPlainObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 
+/** Keep what readMarkings reads before a module reuses the config or its annotations. */
+export function snapshotMarkings(config) {
+  try {
+    const annotations = isPlainObject(config) ? config.annotations : undefined;
+    if (!isPlainObject(annotations)) return {};
+    const copy = {};
+    for (const key of MARKINGS) {
+      try {
+        const value = annotations[key];
+        if (value !== undefined) copy[key] = value;
+      } catch {
+        // Like readMarkings, treat an unreadable marking as missing.
+      }
+    }
+    return { annotations: copy };
+  } catch {
+    return {};
+  }
+}
+
 /**
  * Read the markings of one registration's config. Returns `{ missing, readsAndWrites, key }`:
  * `missing` names each of the five markings the config does not declare in a form the
  * standard gives it (`title` a text that is not empty, a hint `true` or `false`);
  * `readsAndWrites` is true when `readOnlyHint` and `destructiveHint` are both `true`.
  * `key` is the five values as declared, in one text, so two registrations can be compared.
+ * `hints` holds each of the four hints that is declared `true` or `false`.
  * A config or `annotations` that cannot be read misses all five.
  */
 export function readMarkings(config) {
@@ -78,7 +105,7 @@ export function readMarkings(config) {
   } catch {
     annotations = undefined;
   }
-  if (!isPlainObject(annotations)) return { missing: [...MARKINGS], readsAndWrites: false, key: "no annotations" };
+  if (!isPlainObject(annotations)) return { missing: [...MARKINGS], readsAndWrites: false, key: "no annotations", hints: {} };
   const value = (key) => {
     try {
       return annotations[key];
@@ -94,7 +121,8 @@ export function readMarkings(config) {
     const v = value(m);
     return typeof v === "string" || typeof v === "boolean" ? v : v === undefined ? null : `<${typeof v}>`;
   }));
-  return { missing, readsAndWrites: value("readOnlyHint") === true && value("destructiveHint") === true, key };
+  const hints = Object.fromEntries(HINTS.map((hint) => [hint, value(hint)]).filter(([, v]) => typeof v === "boolean"));
+  return { missing, readsAndWrites: value("readOnlyHint") === true && value("destructiveHint") === true, key, hints };
 }
 
 /** Parse the recorded list into `{ items }`; throws when the text is not one. */
@@ -211,4 +239,142 @@ export function compareListWithBase({ repoRoot = REPO_ROOT, env = process.env } 
     }
   }
   return { ok: guard.ok, lines: guard.lines };
+}
+
+// ---------------------------------------------------------------------------
+// The recorded values of the pinned connectors' tools (cinatra#7223).
+// ---------------------------------------------------------------------------
+
+export const VALUES_REL = "scripts/audit/tool-markings-values.recorded.json";
+export const VALUES_ISSUE = "cinatra#7223";
+/** The command that reads the tools and prints the lines to paste into the list. */
+export const VALUES_COMMAND = "pnpm exec vitest run --config vitest.config.ts src/lib/__tests__/tool-markings-gate.test.ts";
+/**
+ * The hints that need a reason when they turn less careful, each with its careful value:
+ * the value the MCP standard gives a tool that does not declare the hint.
+ */
+const CAREFUL = Object.freeze({ readOnlyHint: false, destructiveHint: true, openWorldHint: true });
+
+const shown = (v) => (v === undefined ? "not declared" : String(v));
+/** The hints whose two values differ, a declared one against an undeclared one too. */
+const changedHints = (was, is) => HINTS.filter((h) => was[h] !== is[h]);
+/** The hints that turn from the careful value to the other one. */
+const lessCareful = (was, is) => Object.keys(CAREFUL).filter((h) => (was[h] ?? CAREFUL[h]) === CAREFUL[h] && (is[h] ?? CAREFUL[h]) !== CAREFUL[h]);
+
+/** One line of the list, as it is pasted into it. */
+export function valueLine(item, hints, reason) {
+  const entry = { item, ...Object.fromEntries(HINTS.filter((h) => h in hints).map((h) => [h, hints[h]])) };
+  if (reason !== undefined) entry.reason = reason;
+  return `    ${JSON.stringify(entry)},`;
+}
+
+/** Parse the recorded values into `{ entries }`; throws when the text is not a list of them. */
+export function parseValues(text) {
+  const raw = JSON.parse(text);
+  if (!isPlainObject(raw) || !Array.isArray(raw.values)) throw new Error("the list has no array \"values\"");
+  for (const e of raw.values) {
+    if (!isPlainObject(e) || typeof e.item !== "string" || !/^\S+: \S+$/.test(e.item)) throw new Error(`an entry names no item "<package>: <tool>": ${JSON.stringify(e)}`);
+    const unknown = Object.keys(e).filter((k) => k !== "item" && k !== "reason" && !HINTS.includes(k));
+    if (unknown.length) throw new Error(`the entry "${e.item}" has an unknown key: ${unknown.join(", ")}`);
+    const hints = HINTS.filter((h) => h in e);
+    if (hints.length === 0 || hints.some((h) => typeof e[h] !== "boolean")) throw new Error(`the entry "${e.item}" holds each of its hints as true or false, at least one`);
+    if ("reason" in e && !isPermitReason(e.reason)) throw new Error(`the entry "${e.item}" has a reason that is not a sentence (at least six words of three letters or more)`);
+  }
+  const items = raw.values.map((e) => e.item);
+  if (new Set(items).size !== items.length) throw new Error("the list names an item twice");
+  if (items.some((i, n) => n > 0 && items[n - 1] > i)) throw new Error("the list is not sorted by item");
+  return { entries: raw.values };
+}
+
+/** Read the recorded values of the tree at `repoRoot`. */
+export function readValues(repoRoot = REPO_ROOT) {
+  return parseValues(readFileSync(join(repoRoot, VALUES_REL), "utf8"));
+}
+
+/**
+ * Judge a reading against the recorded values. The tools are the reading's, without core's
+ * own (`coreOwner`; core's tests hold their values): each one that declares at least one hint
+ * has an entry with the same values. `notRead` names the packs that are not on disk; their
+ * entries are not judged. Returns `{ ok, lines, added, changed, gone }`.
+ */
+export function judgeValues(reading, values, { coreOwner, notRead = [] }) {
+  const declared = new Map();
+  for (const t of reading) {
+    const { hints } = readMarkings(t.config);
+    if (t.owner === coreOwner || Object.keys(hints).length === 0) continue;
+    declared.set(itemOf(t), [...(declared.get(itemOf(t)) ?? []), hints]);
+  }
+  const listed = new Map(values.entries.map((e) => [e.item, e]));
+  const skip = new Set(notRead);
+  const added = [...declared.keys()].filter((i) => !listed.has(i)).sort();
+  const gone = [...listed.keys()].filter((i) => !declared.has(i) && !skip.has(packOf(i)));
+  const changed = [];
+  const paste = [];
+  const differences = [];
+  for (const item of [...declared.keys()].sort()) {
+    const entry = listed.get(item);
+    if (!entry) {
+      paste.push(valueLine(item, declared.get(item)[0]));
+      continue;
+    }
+    // Registrations of one tool that differ fail the markings check itself; the first
+    // one that differs from the entry is named here.
+    const hints = declared.get(item).find((h) => changedHints(entry, h).length > 0);
+    if (!hints) continue;
+    changed.push(item);
+    differences.push(...changedHints(entry, hints).map((h) => `  ~ ${item}: ${h} was ${shown(entry[h])}, is ${shown(hints[h])}`));
+    paste.push(valueLine(item, hints, lessCareful(entry, hints).length ? "" : undefined));
+  }
+  const lines = [];
+  if (changed.length) lines.push(`${TAG} FAIL — a connector tool declares another value than ${VALUES_REL} records:`, ...differences);
+  if (added.length) lines.push(`${TAG} FAIL — a connector tool that declares markings is not in ${VALUES_REL}:`, ...added.map((i) => `  + ${i}`));
+  if (gone.length) lines.push(`${TAG} FAIL — an entry of ${VALUES_REL} has no tool that declares markings; remove it:`, ...gone.map((i) => `  - ${i}`));
+  if (paste.length) {
+    lines.push(
+      `${TAG} Paste into ${VALUES_REL}, sorted by item${paste.some((l) => l.includes('"reason":""')) ? ' (fill each empty "reason" with one sentence: why the less careful value is right)' : ""}:`,
+      ...paste,
+    );
+  }
+  const ok = added.length + gone.length + changed.length === 0;
+  if (!ok) lines.push(`${TAG} \`${VALUES_COMMAND}\` prints these lines. See ${VALUES_ISSUE} and ${DOC_REL}.`);
+  else lines.push(`${TAG} OK — the recorded values hold ${declared.size} connector tool(s).`);
+  return { ok, lines, added, changed, gone };
+}
+
+/** A reason as it is compared with the base's: blanks alone make no new one. */
+const reasonText = (reason) => reason?.trim().replace(/\s+/g, " ");
+
+/** Entries whose values turned less careful against the base's without a reason of this change. */
+export function loosenedWithoutReason(base, head) {
+  const was = new Map(base.entries.map((e) => [e.item, e]));
+  const out = [];
+  for (const e of head.entries) {
+    const b = was.get(e.item);
+    if (!b) continue;
+    const hints = lessCareful(b, e);
+    if (hints.length === 0 || (e.reason !== undefined && reasonText(e.reason) !== reasonText(b.reason))) continue;
+    out.push(`${e.item}: ${hints.map((h) => `${h} was ${shown(b[h])}, is ${shown(e[h])}`).join("; ")}`);
+  }
+  return out;
+}
+
+/**
+ * Compare the recorded values with the base's copy (the floor base guard). The change
+ * that introduces the list is not compared: git lists the base's tree and the list is not
+ * in it. A base copy that cannot be read for another reason fails.
+ * Returns `{ ok, lines }`.
+ */
+export function compareValuesWithBase({ repoRoot = REPO_ROOT, env = process.env } = {}) {
+  const guard = compareFloorWithBase({ gate: GATE, envVar: BASE_VAR, floorPath: VALUES_REL, headFloor: readValues(repoRoot), parse: parseValues, grown: loosenedWithoutReason, repoRoot, env });
+  if (!guard.ok && guard.status === "unreadable" && guard.ref && readBaseFloor(repoRoot, guard.ref, VALUES_REL, { arrayAt: "values" }).absent === true) {
+    return { ok: true, lines: [`${TAG} floor base guard: the base "${guard.ref}" does not hold ${VALUES_REL} (the change that introduces it); the values are not compared on this run.`] };
+  }
+  if (guard.status !== "grew") return { ok: guard.ok, lines: guard.lines };
+  return {
+    ok: false,
+    lines: [
+      `${TAG} FAIL — a recorded value turned less careful (a write became a read, a destructive tool not destructive, or an outside system inside) without a reason; give the entry of ${VALUES_REL} a "reason" of one sentence, new for this change:`,
+      ...guard.lines.slice(1),
+    ],
+  };
 }

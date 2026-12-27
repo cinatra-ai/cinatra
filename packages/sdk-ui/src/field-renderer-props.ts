@@ -28,22 +28,14 @@
 /** The props-contract ABI generation. Bump only on a breaking FieldRendererProps change. */
 export const FIELD_RENDERER_PROPS_API_VERSION = 1;
 
-export type GmailSendAsAliasOption = {
-  sendAsEmail: string;
-  displayName?: string;
-  isDefault?: boolean;
-  isPrimary?: boolean;
-};
-
 export type FieldRendererContext = {
   connectedApps: string[];                    // e.g. ["gmail", "apollo"]. Empty array is the default.
-  gmailAliases?: GmailSendAsAliasOption[];    // populated by server when Gmail is connected
   allFieldValues?: Record<string, unknown>;   // full current form state, for HITL renderers that need cross-field data
   runId?: string;                             // agent_run ID from /agents list — used by HITL renderers to look up the campaign without relying on ToolMessage extraction
   templateId?: string;
   // Agent template ID for HITL renderers POSTing to
   // the fill road (cinatra#2934). Optional because non-HITL
-  // renderers (gmail-sender, contact-source, etc.) do not need it.
+  // renderers do not need it.
   // HITL renderers do not subscribe to AI-assist structured actions;
   // suggestions flow through parent-provided props below.
   xRenderer?: string;                         // active x-renderer value; passed through context so renderers receive it even after the schema key is stripped to prevent recursion
@@ -91,13 +83,12 @@ export type FieldRendererProps = {
   onValidityChange?: (valid: boolean) => void;
   /**
    * Immediately persist the given value to the DB (bypasses the normal
-   * "Save & continue" flow). Use for values that must survive a page reload,
-   * e.g. a campaignId created by the renderer on mount.
+   * "Save & continue" flow). Use for values that must survive a page reload.
    */
   saveNow?: (value: unknown) => Promise<void>;
   /**
    * Incremented by SetupWorkspace after every successful AI assist response.
-   * Renderers that maintain server-fetched state (e.g. recipients list) can
+   * Renderers that maintain server-fetched state can
    * watch this to re-fetch when the AI may have changed server-side data.
    */
   assistResponseKey?: number;
@@ -112,7 +103,7 @@ export type FieldRendererProps = {
   /**
    * Called once by the renderer on mount to register a flush function that
    * `SetupWorkspace` will invoke before `onSaveStep`. The flush function
-   * should execute any staged server-side operations (e.g. batch removals)
+   * should execute any staged server-side operations
    * and resolve once persistence is complete. Renderers that do not stage
    * ops can ignore this prop.
    */
@@ -131,7 +122,7 @@ export type FieldRendererProps = {
   /**
    * Stable AI-suggestion payload from the parent's
    * sticky-bottom PromptField. Renderers use `useEffect([aiSuggestions])` to
-   * sync local state (edits, recipient list, sender email, etc.).
+   * sync local state.
    *
    * Unlike `value` (a fresh inline-literal object on every render tick from
    * polling), `aiSuggestions` only changes when the user actually submits a
@@ -139,12 +130,7 @@ export type FieldRendererProps = {
    * does not wipe in-progress user edits between polls.
    */
   aiSuggestions?: Record<string, unknown>;
-  /**
-   * Called by the renderer whenever its local data changes, so the parent
-   * panel can include it as supplemental screen context the fill road reads.
-   * Renderers that manage array state (recipients, drafts) should implement this.
-   * The parent merges the supplied object into currentValue before the fetch.
-   */
+  /** A host can request local renderer values to include in a suggestion request. */
   onHitlContextChange?: (ctx: Record<string, unknown>) => void;
   /**
    * Extension-owned registration metadata (cinatra#151 Stage 5). When the

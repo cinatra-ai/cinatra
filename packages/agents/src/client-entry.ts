@@ -14,7 +14,6 @@ export type {
   FieldRendererEntry,
   FieldRendererCondition,
   RendererMode,
-  GmailSendAsAliasOption,
 } from "./field-renderer-registry";
 
 // AG-UI SSE subscription hook — consumed by the InlineAgentRunCard wrapper in

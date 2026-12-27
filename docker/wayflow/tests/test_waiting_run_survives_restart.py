@@ -9,6 +9,7 @@ between the question and the answer; the host is a small HTTP server in the test
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import os
 import shutil
@@ -319,6 +320,26 @@ def test_a_restart_between_the_question_and_the_answer_goes_on_from_the_step_tha
         assert secret not in kept
         assert secret not in output
     assert STEP_ANSWER not in output
+
+
+def test_a_question_that_shows_no_text_still_names_the_step_that_asked(host: FakeHost, runtime: Runtime) -> None:
+    """The application ends a run of a publishing agent whose pause names no step (cinatra#4860)."""
+    _install(runtime.agents, _flow())
+    runtime.start()
+    context_id = f"ctx-{uuid.uuid4()}"
+    task = runtime.send(context_id, json.dumps({"topic": "the topic"}), answer=False)
+
+    assert task["status"]["state"] == "input-required", task
+    [message] = [message for message in task["history"] if message["role"] == "agent"]
+    assert message["messageId"] == f"cinatra-gate-node-{task['id']}"
+    assert message["parts"] == []
+    signed = hmac.new(b"attest-key-5989", f"g1\n{context_id}\n{task['id']}\nask".encode(), hashlib.sha256)
+    assert message["metadata"] == {
+        "cinatra_gate_node": {"node": "ask", "attestation": f"g1:{signed.hexdigest()}"}
+    }
+    task = runtime.send(context_id, "the reply", answer=True)
+    assert task["status"]["state"] == "completed", task
+    assert [body["reply"] for _, body in host.called("/steps/after")] == ["the reply"]
 
 
 def test_an_agent_installed_again_with_the_same_flow_goes_on_from_the_step_that_asked(

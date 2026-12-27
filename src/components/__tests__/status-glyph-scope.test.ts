@@ -9,11 +9,10 @@
  * two plug-shaped marks in this repo are deliberately NOT status glyphs and
  * must not follow it:
  *
- *   1. `src/components/connector-brand-icons.tsx` — the /connectors grid's
- *      IDENTITY fallback tile. It answers "which service is this?" for a
- *      connector whose brand mark is not mapped yet (#1482 maps the real
- *      logos), never "is it connected?". Swapping it in would put the connected
- *      mark on DISCONNECTED cards, whose badge simultaneously reads Unplug.
+ *   1. `src/components/connector-brand-icons.tsx` — the brand-mark table. An
+ *      unmapped brand gets no mark from it, and no plug either: the tile shows
+ *      the first letter of the name (cinatra#4517). The connected-status glyph
+ *      stays out of it, because identity never says "is it connected?".
  *   2. `src/components/extension-kind-emblem.tsx` — the extension-KIND emblem.
  *      Its connector arm says "this extension is a connector" alongside
  *      Bot / FileText / Package / Sparkles / Workflow for the other kinds;
@@ -46,11 +45,11 @@ const BRAND_ICONS_SRC = read("src/components/connector-brand-icons.tsx");
 const KIND_EMBLEM_SRC = read("src/components/extension-kind-emblem.tsx");
 
 describe("cinatra#2356 — the identity fallback is NOT swapped to the status glyph", () => {
-  it("keeps the neutral lucide PlugZap tile as the unmapped-brand fallback", () => {
-    expect(BRAND_ICONS_SRC).toMatch(
-      /<PlugZap className="h-5 w-5" aria-hidden="true" \/>/,
-    );
-    expect(BRAND_ICONS_SRC).toMatch(/import \{ PlugZap \} from "lucide-react"/);
+  it("draws no plug for an unmapped brand: the letter stands on the tile", () => {
+    // cinatra#4517: no brand mapped = no mark from this map; the tile that asks
+    // shows the first letter of the name.
+    expect(BRAND_ICONS_SRC).not.toContain("PlugZap");
+    expect(BRAND_ICONS_SRC).toMatch(/return ICON_BY_SLUG\.get\(slug\) \?\? null;/);
   });
 
   it("never reaches for the connected-status glyph", () => {

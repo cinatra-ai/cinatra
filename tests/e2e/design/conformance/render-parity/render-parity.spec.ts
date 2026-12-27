@@ -14,7 +14,7 @@
 //      golden (both themes). Renderer drift → RED.
 //   2. Embed-detection parity — chart/mermaid detection + schema validation is
 //      locked against a golden.
-//   3. AG-UI corpus conformance — the S1 AG-UI event sequences + the change-diff
+//   3. AG-UI corpus conformance — the S1 AG-UI event sequences + the renderable-view
 //      DATA_PART are validated against the S1 contract AND each known scenario's
 //      exact event-type sequence is locked (a schema-valid reorder/insert/delete
 //      is caught, not just a malformed event). Payload detail stays owned by S1
@@ -28,7 +28,7 @@
 //     (`RenderTarget`); those targets only implement it.
 //   - The #1214 no-direct-egress assertion inside the embedded E2E.
 //   - The DOM/visual render-compare of the AG-UI interactive layer (tool-call
-//     chips, HITL, RUN_ERROR, the change-diff component) — the components land
+//     chips, HITL, RUN_ERROR, the renderable-view cards) — the components land
 //     in S4 (#1220); this slice schema-locks their wire fixtures now.
 //
 // REGENERATING BASELINES (documented + regenerable — see README.md):
@@ -192,7 +192,7 @@ test.describe("embed-detection parity", () => {
 });
 
 // ---------------------------------------------------------------------------
-// 3. AG-UI corpus schema conformance — lock the S1 event sequences + change-diff.
+// 3. AG-UI corpus schema conformance — lock the S1 event sequences + renderable view.
 // ---------------------------------------------------------------------------
 test.describe("AG-UI corpus schema conformance (S1 contract lock)", () => {
   // Shape lock: the exact event-TYPE sequence of each known scenario, so a
@@ -273,9 +273,9 @@ test.describe("AG-UI corpus schema conformance (S1 contract lock)", () => {
     );
   });
 
-  test("the change-diff is carried as a well-formed renderable-view DATA_PART", () => {
-    // The change-diff (S4's named deliverable) rides the one wire as a typed
-    // DATA_PART whose viewType S4 registers. This slice locks its wire shape.
+  test("the applied change is carried as a well-formed renderable-view DATA_PART", () => {
+    // The applied change rides the one wire as a typed DATA_PART whose
+    // viewType S4 registers. This slice locks its wire shape.
     const dataPart = AG_UI_CORPUS.full_turn.find(
       (e) => e.type === "DATA_PART" && isRenderableViewDataPart(e),
     );
@@ -283,18 +283,17 @@ test.describe("AG-UI corpus schema conformance (S1 contract lock)", () => {
     expect(dataPart!.type).toBe("DATA_PART");
 
     const data = (dataPart as { data: Record<string, unknown> }).data;
-    expect(readViewType(data)).toBe("content_change_proposal");
+    expect(readViewType(data)).toBe("change_history");
 
-    // The change-diff payload shape S4's renderer consumes (before/after fields).
-    const fields = data.fields as Array<Record<string, unknown>>;
-    expect(Array.isArray(fields)).toBe(true);
-    expect(fields.length).toBeGreaterThan(0);
-    for (const f of fields) {
-      expect(typeof f.field).toBe("string");
-      expect(typeof f.before).toBe("string");
-      expect(typeof f.after).toBe("string");
+    // The change_history payload shape S4's renderer consumes.
+    const entries = data.entries as Array<Record<string, unknown>>;
+    expect(Array.isArray(entries)).toBe(true);
+    expect(entries.length).toBeGreaterThan(0);
+    for (const e of entries) {
+      expect(typeof e.runId).toBe("string");
+      expect(typeof e.label).toBe("string");
+      expect(typeof e.undoable).toBe("boolean");
     }
-    expect(typeof data.rich).toBe("boolean");
   });
 
   test("an unknown renderable-view viewType is a safe forward-compat fallback", () => {

@@ -44,6 +44,7 @@ vi.mock("@/lib/extension-package-store", () => ({
 
 vi.mock("@/lib/extension-host-context", () => ({
   createExtensionHostContext: (packageName: string) => ({ packageName }),
+  storeCopyRefusal: () => null,
 }));
 
 vi.mock("@/lib/extension-signature", () => ({
