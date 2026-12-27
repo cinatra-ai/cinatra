@@ -88,7 +88,7 @@ function release() {
     listReviews: async () => [],
     hasPendingProducedReview: async () => false,
     listReviewsOfRevisions: async () => ids.map((item) => ({ ...item, reviews: [
-      { status: "resolved", disposition: "approve", fingerprint: "a".repeat(64), resolvedBy: userId },
+      { runId: "run-earlier", status: "resolved", disposition: "approve", fingerprint: "a".repeat(64), resolvedBy: userId },
     ] })),
     releaserMayReadArtifacts: async () => true,
   });
