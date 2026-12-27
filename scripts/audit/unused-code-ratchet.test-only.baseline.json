@@ -54,7 +54,22 @@
     [
       "exports",
       "packages/agent-ui-protocol/src/contract.ts",
+      "AssistantStreamSurface"
+    ],
+    [
+      "exports",
+      "packages/agent-ui-protocol/src/contract.ts",
+      "TerminalEventType"
+    ],
+    [
+      "exports",
+      "packages/agent-ui-protocol/src/contract.ts",
       "normalizeResumeCursor"
+    ],
+    [
+      "exports",
+      "packages/agent-ui-protocol/src/renderable-views.ts",
+      "RenderableView"
     ],
     [
       "exports",
@@ -90,6 +105,16 @@
       "exports",
       "packages/agent-ui-protocol/src/renderable-views/lifecycle-cards.ts",
       "LIFECYCLE_RUN_CARRIED_KINDS"
+    ],
+    [
+      "exports",
+      "packages/agent-ui-protocol/src/renderable-views/lifecycle-cards.ts",
+      "LifecycleCardCarriage"
+    ],
+    [
+      "exports",
+      "packages/agent-ui-protocol/src/renderable-views/lifecycle-cards.ts",
+      "LifecycleCardStateName"
     ],
     [
       "exports",
@@ -178,6 +203,31 @@
     ],
     [
       "exports",
+      "packages/agents/src/lifecycle-repair-recovery-store.ts",
+      "ORPHAN_RECOVERY_CHANGE_SUMMARY"
+    ],
+    [
+      "exports",
+      "packages/agents/src/lifecycle-repair-recovery-store.ts",
+      "RepairSuccessorRecoveryResult"
+    ],
+    [
+      "exports",
+      "packages/agents/src/lifecycle-repair-recovery-store.ts",
+      "RepairSuccessorRecoverySweepSummary"
+    ],
+    [
+      "exports",
+      "packages/agents/src/lifecycle-repair-recovery-store.ts",
+      "recoverOrphanedRepairSuccessor"
+    ],
+    [
+      "exports",
+      "packages/agents/src/lifecycle-repair-recovery-store.ts",
+      "recoverOrphanedRepairSuccessors"
+    ],
+    [
+      "exports",
       "packages/agents/src/lifecycle-suggestion-producer-lane.ts",
       "produceSuggestionsForNewGate"
     ],
@@ -220,6 +270,86 @@
       "exports",
       "packages/agents/src/run-sharing-actions.ts",
       "addRunCoOwner"
+    ],
+    [
+      "exports",
+      "packages/agents/src/run-started-by.ts",
+      "runStartedByFromFrame"
+    ],
+    [
+      "exports",
+      "packages/agents/src/run-step-tool-policy-store.ts",
+      "RunActionPolicyTx"
+    ],
+    [
+      "exports",
+      "packages/agents/src/run-step-tool-policy-store.ts",
+      "bindRunStepToolPolicy"
+    ],
+    [
+      "exports",
+      "packages/agents/src/run-step-tool-policy-store.ts",
+      "isRunExecutedSourceCurrent"
+    ],
+    [
+      "exports",
+      "packages/agents/src/run-step-tool-policy-store.ts",
+      "readRunStepToolPolicy"
+    ],
+    [
+      "exports",
+      "packages/agents/src/run-step-tool-policy-store.ts",
+      "verifyRunExecutedSource"
+    ],
+    [
+      "exports",
+      "packages/agents/src/run-step-tool-policy-store.ts",
+      "withRunActionPolicyTransaction"
+    ],
+    [
+      "exports",
+      "packages/agents/src/run-step-tool-policy.ts",
+      "RunStepToolPolicy"
+    ],
+    [
+      "exports",
+      "packages/agents/src/run-step-tool-policy.ts",
+      "RunStepToolPolicyRefusal"
+    ],
+    [
+      "exports",
+      "packages/agents/src/run-step-tool-policy.ts",
+      "StepToolReading"
+    ],
+    [
+      "exports",
+      "packages/agents/src/run-step-tool-policy.ts",
+      "assertRunStepToolAllowed"
+    ],
+    [
+      "exports",
+      "packages/agents/src/run-step-tool-policy.ts",
+      "createRunStepToolPolicy"
+    ],
+    [
+      "exports",
+      "packages/agents/src/run-step-tool-policy.ts",
+      "parseRunStepToolPolicy"
+    ],
+    [
+      "exports",
+      "packages/agents/src/run-step-tool-policy.ts",
+      "readTrustedOptionalStepToolLimit"
+    ],
+    [
+      "exports",
+      "packages/agents/src/run-step-tool-policy.ts",
+      "readTrustedStepToolDeclaration"
+    ],
+    [
+      "exports",
+      "packages/agents/src/run-step-tool-policy.ts",
+      "selectWayflowRunStepToolPolicy"
     ],
     [
       "exports",
@@ -303,6 +433,51 @@
     ],
     [
       "exports",
+      "packages/cli/src/dev-local-token-client.mjs",
+      "DEV_LOCAL_TOKEN_FILENAME"
+    ],
+    [
+      "exports",
+      "packages/cli/src/dev-local-token-client.mjs",
+      "DEV_LOCAL_TOKEN_HEADER"
+    ],
+    [
+      "exports",
+      "packages/cli/src/dev-local-token-client.mjs",
+      "FORWARDED_HEADER_NAMES"
+    ],
+    [
+      "exports",
+      "packages/cli/src/dev-local-token-client.mjs",
+      "devLocalRequestHeaders"
+    ],
+    [
+      "exports",
+      "packages/cli/src/dev-local-token-client.mjs",
+      "devLocalTokenPath"
+    ],
+    [
+      "exports",
+      "packages/cli/src/dev-local-token-client.mjs",
+      "fetchLocalInstance"
+    ],
+    [
+      "exports",
+      "packages/cli/src/dev-local-token-client.mjs",
+      "isLoopbackTargetUrl"
+    ],
+    [
+      "exports",
+      "packages/cli/src/dev-local-token-client.mjs",
+      "readDevLocalToken"
+    ],
+    [
+      "exports",
+      "packages/cli/src/dev-local-token-client.mjs",
+      "resolveInstanceDataDir"
+    ],
+    [
+      "exports",
       "packages/cli/src/prod-extension-acquisition.mjs",
       "acquireProdRequiredExtensions"
     ],
@@ -318,8 +493,43 @@
     ],
     [
       "exports",
+      "packages/dashboards/src/components/entity-dashboards-shell.tsx",
+      "EntityDashboardRenderArgs"
+    ],
+    [
+      "exports",
+      "packages/dashboards/src/components/entity-dashboards-shell.tsx",
+      "EntityDashboardsShell"
+    ],
+    [
+      "exports",
+      "packages/dashboards/src/components/entity-dashboards-shell.tsx",
+      "EntityDashboardsShellProps"
+    ],
+    [
+      "exports",
+      "packages/dashboards/src/components/organization-overview-dashboard.tsx",
+      "OrganizationOverviewDashboard"
+    ],
+    [
+      "exports",
+      "packages/dashboards/src/components/organization-overview-dashboard.tsx",
+      "OrganizationOverviewDashboardProps"
+    ],
+    [
+      "exports",
       "packages/dashboards/src/components/seed-configs/artifacts-default.ts",
       "ARTIFACTS_DEFAULT_CONFIG"
+    ],
+    [
+      "exports",
+      "packages/dashboards/src/components/seed-configs/entity-detail-config.ts",
+      "buildOrganizationDetailConfig"
+    ],
+    [
+      "exports",
+      "packages/dashboards/src/components/seed-configs/entity-detail-config.ts",
+      "buildTeamDetailConfig"
     ],
     [
       "exports",
@@ -335,6 +545,16 @@
       "exports",
       "packages/dashboards/src/components/seed-configs/overview-config.ts",
       "buildTeamOverviewConfig"
+    ],
+    [
+      "exports",
+      "packages/dashboards/src/components/team-detail-dashboards.tsx",
+      "TeamDetailDashboards"
+    ],
+    [
+      "exports",
+      "packages/dashboards/src/components/team-detail-dashboards.tsx",
+      "TeamDetailDashboardsProps"
     ],
     [
       "exports",
@@ -375,6 +595,11 @@
       "exports",
       "packages/dashboards/src/cubes/runtime-cube-registry.ts",
       "registerRuntimeCubes"
+    ],
+    [
+      "exports",
+      "packages/dashboards/src/entity-dashboards-contract.ts",
+      "EntityDashboardsDataSource"
     ],
     [
       "exports",
@@ -428,6 +653,21 @@
     ],
     [
       "exports",
+      "packages/dashboards/src/screens/personal-dashboard-data-source.ts",
+      "PersonalDashboardsActions"
+    ],
+    [
+      "exports",
+      "packages/dashboards/src/screens/personal-dashboard-data-source.ts",
+      "bindPersonalDashboardsDataSource"
+    ],
+    [
+      "exports",
+      "packages/dashboards/src/screens/personal-dashboard-data-source.ts",
+      "buildPersonalEntityRef"
+    ],
+    [
+      "exports",
       "packages/dashboards/src/store/entity-identity.ts",
       "parseLegacySurfaceEntityType"
     ],
@@ -440,6 +680,26 @@
       "exports",
       "packages/dashboards/src/store/extension-dashboard-reads.ts",
       "isExtensionDashboardRow"
+    ],
+    [
+      "exports",
+      "packages/dashboards/src/store/schema.ts",
+      "DashboardEntityLinkRow"
+    ],
+    [
+      "exports",
+      "packages/dashboards/src/store/schema.ts",
+      "DashboardRevisionRow"
+    ],
+    [
+      "exports",
+      "packages/dashboards/src/store/schema.ts",
+      "NewDashboardEntityLinkRow"
+    ],
+    [
+      "exports",
+      "packages/dashboards/src/store/schema.ts",
+      "NewDashboardRevisionRow"
     ],
     [
       "exports",
@@ -468,6 +728,86 @@
     ],
     [
       "exports",
+      "packages/extensions/src/dependency-declaration-validator.ts",
+      "ConsumedPrimitiveInput"
+    ],
+    [
+      "exports",
+      "packages/extensions/src/dependency-declaration-validator.ts",
+      "DeclarationFinding"
+    ],
+    [
+      "exports",
+      "packages/extensions/src/dependency-declaration-validator.ts",
+      "DeclarationFindingCode"
+    ],
+    [
+      "exports",
+      "packages/extensions/src/dependency-declaration-validator.ts",
+      "DeclarationValidationResult"
+    ],
+    [
+      "exports",
+      "packages/extensions/src/dependency-declaration-validator.ts",
+      "OwnershipLookup"
+    ],
+    [
+      "exports",
+      "packages/extensions/src/dependency-declaration-validator.ts",
+      "PrimitiveOwnership"
+    ],
+    [
+      "exports",
+      "packages/extensions/src/dependency-declaration-validator.ts",
+      "ValidateDeclarationsInput"
+    ],
+    [
+      "exports",
+      "packages/extensions/src/dependency-declaration-validator.ts",
+      "validateDependencyDeclarations"
+    ],
+    [
+      "exports",
+      "packages/extensions/src/install-profiles.ts",
+      "INSTALL_PROFILE_NAMES"
+    ],
+    [
+      "exports",
+      "packages/extensions/src/install-profiles.ts",
+      "InstallProfileName"
+    ],
+    [
+      "exports",
+      "packages/extensions/src/install-profiles.ts",
+      "_resetCachedInstallProfilesForTesting"
+    ],
+    [
+      "exports",
+      "packages/extensions/src/install-profiles.ts",
+      "isInstallProfileName"
+    ],
+    [
+      "exports",
+      "packages/extensions/src/install-profiles.ts",
+      "parseInstallProfiles"
+    ],
+    [
+      "exports",
+      "packages/extensions/src/install-profiles.ts",
+      "readDeclaredInstallProfiles"
+    ],
+    [
+      "exports",
+      "packages/extensions/src/install-profiles.ts",
+      "targetSupportsDemoProfile"
+    ],
+    [
+      "exports",
+      "packages/extensions/src/install-profiles.ts",
+      "targetSupportsInstallProfile"
+    ],
+    [
+      "exports",
       "packages/extensions/src/permissions-kind-hooks.ts",
       "__resetExtensionKindHooksCacheForTesting"
     ],
@@ -483,8 +823,98 @@
     ],
     [
       "exports",
+      "packages/extensions/src/screens/marketplace-grid-columns.ts",
+      "MARKETPLACE_GRID_BASE_COLUMNS"
+    ],
+    [
+      "exports",
+      "packages/extensions/src/screens/marketplace-grid-columns.ts",
+      "MARKETPLACE_GRID_COLUMN_STEPS"
+    ],
+    [
+      "exports",
+      "packages/extensions/src/screens/marketplace-grid-columns.ts",
+      "MARKETPLACE_GRID_CONTAINER_NAME"
+    ],
+    [
+      "exports",
+      "packages/extensions/src/screens/marketplace-grid-columns.ts",
+      "MARKETPLACE_GRID_GAP_PX"
+    ],
+    [
+      "exports",
+      "packages/extensions/src/screens/marketplace-grid-columns.ts",
+      "SPEC_DRAWN_CARD_WIDTH_PX"
+    ],
+    [
+      "exports",
+      "packages/extensions/src/screens/marketplace-grid-columns.ts",
+      "SPEC_DRAWN_COLUMNS"
+    ],
+    [
+      "exports",
+      "packages/extensions/src/screens/marketplace-grid-columns.ts",
+      "SPEC_DRAWN_CONTAINER_WIDTH_PX"
+    ],
+    [
+      "exports",
+      "packages/extensions/src/screens/marketplace-grid-columns.ts",
+      "SPEC_DRAWN_GAP_PX"
+    ],
+    [
+      "exports",
+      "packages/extensions/src/screens/marketplace-grid-columns.ts",
+      "marketplaceGridCardWidth"
+    ],
+    [
+      "exports",
+      "packages/extensions/src/screens/marketplace-grid-columns.ts",
+      "marketplaceGridColumns"
+    ],
+    [
+      "exports",
       "packages/extensions/src/screens/marketplace-tab-model.ts",
       "isCanonicalTabValue"
+    ],
+    [
+      "exports",
+      "packages/extensions/src/screens/registry-risk.ts",
+      "RegistryRiskLevel"
+    ],
+    [
+      "exports",
+      "packages/extensions/src/screens/registry-risk.ts",
+      "parsePackumentRiskLevel"
+    ],
+    [
+      "exports",
+      "packages/extensions/src/screens/registry-risk.ts",
+      "resolveRiskLevelsByPackageName"
+    ],
+    [
+      "exports",
+      "packages/llm/src/attachments/provider-parts.ts",
+      "anthropicUserContent"
+    ],
+    [
+      "exports",
+      "packages/llm/src/attachments/provider-parts.ts",
+      "geminiUserParts"
+    ],
+    [
+      "exports",
+      "packages/llm/src/attachments/provider-parts.ts",
+      "hasAnthropicDocuments"
+    ],
+    [
+      "exports",
+      "packages/llm/src/attachments/provider-parts.ts",
+      "openaiUserContent"
+    ],
+    [
+      "exports",
+      "packages/llm/src/attachments/provider-parts.ts",
+      "resolvedAttachmentsPerMessage"
     ],
     [
       "exports",
@@ -495,6 +925,31 @@
       "exports",
       "packages/llm/src/mcp-access.ts",
       "_resetPublicMcpReachabilityCacheForTests"
+    ],
+    [
+      "exports",
+      "packages/llm/src/step-tool-offer-policy.ts",
+      "StepToolOfferPolicy"
+    ],
+    [
+      "exports",
+      "packages/llm/src/step-tool-offer-policy.ts",
+      "StepToolPolicyInput"
+    ],
+    [
+      "exports",
+      "packages/llm/src/step-tool-offer-policy.ts",
+      "intersectStepToolNames"
+    ],
+    [
+      "exports",
+      "packages/llm/src/step-tool-offer-policy.ts",
+      "restrictMcpServerOffer"
+    ],
+    [
+      "exports",
+      "packages/llm/src/step-tool-offer-policy.ts",
+      "restrictStepToolOffers"
     ],
     [
       "exports",
@@ -513,6 +968,256 @@
     ],
     [
       "exports",
+      "packages/sdk-ui/src/setup-page-nodes.ts",
+      "SETUP_PAGE_COMPONENTS"
+    ],
+    [
+      "exports",
+      "packages/sdk-ui/src/setup-page-nodes.ts",
+      "SETUP_PAGE_LIMITS"
+    ],
+    [
+      "exports",
+      "packages/sdk-ui/src/setup-page-nodes.ts",
+      "SetupPageActionButtonNode"
+    ],
+    [
+      "exports",
+      "packages/sdk-ui/src/setup-page-nodes.ts",
+      "SetupPageCheck"
+    ],
+    [
+      "exports",
+      "packages/sdk-ui/src/setup-page-nodes.ts",
+      "SetupPageColumnsNode"
+    ],
+    [
+      "exports",
+      "packages/sdk-ui/src/setup-page-nodes.ts",
+      "SetupPageComponent"
+    ],
+    [
+      "exports",
+      "packages/sdk-ui/src/setup-page-nodes.ts",
+      "SetupPageFieldNode"
+    ],
+    [
+      "exports",
+      "packages/sdk-ui/src/setup-page-nodes.ts",
+      "SetupPageLeafNode"
+    ],
+    [
+      "exports",
+      "packages/sdk-ui/src/setup-page-nodes.ts",
+      "SetupPageNode"
+    ],
+    [
+      "exports",
+      "packages/sdk-ui/src/setup-page-nodes.ts",
+      "SetupPageRefusal"
+    ],
+    [
+      "exports",
+      "packages/sdk-ui/src/setup-page-nodes.ts",
+      "SetupPageRefusalCode"
+    ],
+    [
+      "exports",
+      "packages/sdk-ui/src/setup-page-nodes.ts",
+      "SetupPageSecretFieldNode"
+    ],
+    [
+      "exports",
+      "packages/sdk-ui/src/setup-page-nodes.ts",
+      "SetupPageSelectOption"
+    ],
+    [
+      "exports",
+      "packages/sdk-ui/src/setup-page-nodes.ts",
+      "SetupPageStatusCardNode"
+    ],
+    [
+      "exports",
+      "packages/sdk-ui/src/setup-page-nodes.ts",
+      "SetupPageTabNode"
+    ],
+    [
+      "exports",
+      "packages/sdk-ui/src/setup-page-nodes.ts",
+      "SetupPageTabsNode"
+    ],
+    [
+      "exports",
+      "packages/sdk-ui/src/setup-page-nodes.ts",
+      "SetupPageTextNode"
+    ],
+    [
+      "exports",
+      "packages/sdk-ui/src/setup-page-nodes.ts",
+      "checkSetupPage"
+    ],
+    [
+      "exports",
+      "packages/sdk-ui/src/ui/alert.tsx",
+      "Alert"
+    ],
+    [
+      "exports",
+      "packages/sdk-ui/src/ui/alert.tsx",
+      "AlertAction"
+    ],
+    [
+      "exports",
+      "packages/sdk-ui/src/ui/alert.tsx",
+      "AlertDescription"
+    ],
+    [
+      "exports",
+      "packages/sdk-ui/src/ui/alert.tsx",
+      "AlertTitle"
+    ],
+    [
+      "exports",
+      "packages/sdk-ui/src/ui/empty.tsx",
+      "Empty"
+    ],
+    [
+      "exports",
+      "packages/sdk-ui/src/ui/empty.tsx",
+      "EmptyContent"
+    ],
+    [
+      "exports",
+      "packages/sdk-ui/src/ui/empty.tsx",
+      "EmptyDescription"
+    ],
+    [
+      "exports",
+      "packages/sdk-ui/src/ui/empty.tsx",
+      "EmptyHeader"
+    ],
+    [
+      "exports",
+      "packages/sdk-ui/src/ui/empty.tsx",
+      "EmptyMedia"
+    ],
+    [
+      "exports",
+      "packages/sdk-ui/src/ui/empty.tsx",
+      "EmptyTitle"
+    ],
+    [
+      "exports",
+      "packages/sdk-ui/src/ui/spinner.tsx",
+      "Spinner"
+    ],
+    [
+      "exports",
+      "packages/skills/src/exdev-safe-move.ts",
+      "MoveDirExdevSafeDeps"
+    ],
+    [
+      "exports",
+      "packages/skills/src/exdev-safe-move.ts",
+      "moveDirExdevSafe"
+    ],
+    [
+      "exports",
+      "packages/skills/src/lifecycle-store.ts",
+      "TransitionResult"
+    ],
+    [
+      "exports",
+      "packages/skills/src/lifecycle-store.ts",
+      "TransitionSkillLifecycleInput"
+    ],
+    [
+      "exports",
+      "packages/skills/src/lifecycle-store.ts",
+      "transitionSkillLifecycle"
+    ],
+    [
+      "exports",
+      "packages/skills/src/llm-matching/eval-calibration.ts",
+      "CalibrationPair"
+    ],
+    [
+      "exports",
+      "packages/skills/src/llm-matching/eval-calibration.ts",
+      "CalibrationReport"
+    ],
+    [
+      "exports",
+      "packages/skills/src/llm-matching/eval-calibration.ts",
+      "SCORE_BAND_MIDPOINTS"
+    ],
+    [
+      "exports",
+      "packages/skills/src/llm-matching/eval-calibration.ts",
+      "ScoreBand"
+    ],
+    [
+      "exports",
+      "packages/skills/src/llm-matching/eval-calibration.ts",
+      "computeCalibration"
+    ],
+    [
+      "exports",
+      "packages/skills/src/llm-matching/eval-calibration.ts",
+      "spearmanCorrelation"
+    ],
+    [
+      "exports",
+      "packages/skills/src/rollback.ts",
+      "RollbackCustomSkillResult"
+    ],
+    [
+      "exports",
+      "packages/skills/src/rollback.ts",
+      "rollbackCustomSkill"
+    ],
+    [
+      "exports",
+      "packages/skills/src/skill-access-actions.ts",
+      "saveSkillVisibility"
+    ],
+    [
+      "exports",
+      "src/app/api/agents/passthrough/shaper-type-declarations.ts",
+      "PASSTHROUGH_SHAPER_DECLARATIONS"
+    ],
+    [
+      "exports",
+      "src/app/api/agents/passthrough/shaper-type-declarations.ts",
+      "PassthroughShaperDeclaration"
+    ],
+    [
+      "exports",
+      "src/app/api/agents/passthrough/shaper-type-declarations.ts",
+      "PassthroughShaperFinding"
+    ],
+    [
+      "exports",
+      "src/app/api/agents/passthrough/shaper-type-declarations.ts",
+      "auditPassthroughShaperDeclarations"
+    ],
+    [
+      "exports",
+      "src/app/artifacts/[id]/boundary/artifact-detail-cutover-probe.ts",
+      "evaluateArtifactDetailArmCutover"
+    ],
+    [
+      "exports",
+      "src/app/artifacts/[id]/boundary/artifact-detail-cutover-probe.ts",
+      "representationViewerProbe"
+    ],
+    [
+      "exports",
+      "src/app/artifacts/[id]/boundary/artifact-detail-cutover-probe.ts",
+      "semanticRendererProbe"
+    ],
+    [
+      "exports",
       "src/app/artifacts/[id]/renderer-resolution.ts",
       "REPRESENTATION_MIME_ALIAS_PAIRS"
     ],
@@ -520,6 +1225,31 @@
       "exports",
       "src/app/artifacts/[id]/review-target-prepare.ts",
       "prepareArtifactReviewTargets"
+    ],
+    [
+      "exports",
+      "src/app/artifacts/library-import-actions.ts",
+      "LibraryImportError"
+    ],
+    [
+      "exports",
+      "src/app/artifacts/library-import-actions.ts",
+      "LibraryImportResult"
+    ],
+    [
+      "exports",
+      "src/app/artifacts/library-import-actions.ts",
+      "LibraryImportSuccess"
+    ],
+    [
+      "exports",
+      "src/app/artifacts/library-import-actions.ts",
+      "createArtifactFromTemplate"
+    ],
+    [
+      "exports",
+      "src/app/artifacts/library-import-actions.ts",
+      "importArtifactFromUrl"
     ],
     [
       "exports",
@@ -575,6 +1305,26 @@
       "exports",
       "src/app/campaigns/actions.ts",
       "setDefaultImageProviderAction"
+    ],
+    [
+      "exports",
+      "src/app/configuration/network/actions.ts",
+      "cancelRemoteRequestAction"
+    ],
+    [
+      "exports",
+      "src/app/configuration/network/actions.ts",
+      "disconnectRemoteRegistryAction"
+    ],
+    [
+      "exports",
+      "src/app/configuration/network/actions.ts",
+      "requestRemoteAccessAction"
+    ],
+    [
+      "exports",
+      "src/app/configuration/network/actions.ts",
+      "resetRemoteRegistryAction"
     ],
     [
       "exports",
@@ -693,6 +1443,136 @@
     ],
     [
       "exports",
+      "src/app/projects/[projectId]/project-dashboards-tab.tsx",
+      "ProjectDashboardsTab"
+    ],
+    [
+      "exports",
+      "src/app/projects/[projectId]/project-dashboards-tab.tsx",
+      "ProjectDashboardsTabProps"
+    ],
+    [
+      "exports",
+      "src/app/projects/[projectId]/project-overview-dashboard.tsx",
+      "ProjectOverviewDashboard"
+    ],
+    [
+      "exports",
+      "src/app/projects/actions.ts",
+      "deleteProjectAction"
+    ],
+    [
+      "exports",
+      "src/app/projects/actions.ts",
+      "updateProjectAction"
+    ],
+    [
+      "exports",
+      "src/app/projects/admin-actions.ts",
+      "ProjectModerationDeleteReason"
+    ],
+    [
+      "exports",
+      "src/app/projects/admin-actions.ts",
+      "moderationDeleteProject"
+    ],
+    [
+      "exports",
+      "src/app/projects/scope-ratchet.ts",
+      "ScopeRatchetInput"
+    ],
+    [
+      "exports",
+      "src/app/projects/scope-ratchet.ts",
+      "assertScopeRatchet"
+    ],
+    [
+      "exports",
+      "src/components/artifacts/artifact-inline-preview.tsx",
+      "ArtifactInlinePreview"
+    ],
+    [
+      "exports",
+      "src/components/artifacts/artifact-inline-preview.tsx",
+      "ArtifactInlinePreviewProps"
+    ],
+    [
+      "exports",
+      "src/components/data-safety/freshness-actions.ts",
+      "freshnessCheckAction"
+    ],
+    [
+      "exports",
+      "src/components/data-safety/remote-effect-actions.ts",
+      "retryRemoteEffectAction"
+    ],
+    [
+      "exports",
+      "src/components/data-safety/restore-object-version-action.ts",
+      "restoreObjectToVersionAction"
+    ],
+    [
+      "exports",
+      "src/components/data-safety/retention-badge.tsx",
+      "RetentionBadgeProps"
+    ],
+    [
+      "exports",
+      "src/components/data-safety/retention-badge.tsx",
+      "RetentionDisplay"
+    ],
+    [
+      "exports",
+      "src/components/data-safety/retention-badge.tsx",
+      "computeRetentionDisplay"
+    ],
+    [
+      "exports",
+      "src/components/extension-compat-badge.tsx",
+      "ExtensionCompatBadge"
+    ],
+    [
+      "exports",
+      "src/components/marketplace-detail-header.tsx",
+      "MarketplaceDetailBadge"
+    ],
+    [
+      "exports",
+      "src/components/marketplace-detail-header.tsx",
+      "MarketplaceDetailHeader"
+    ],
+    [
+      "exports",
+      "src/components/marketplace-detail-header.tsx",
+      "resolveDetailFreshnessAt"
+    ],
+    [
+      "exports",
+      "src/components/marketplace-detail-header.tsx",
+      "resolveMarketplaceDetailBadge"
+    ],
+    [
+      "exports",
+      "src/components/permissions-form-draft.tsx",
+      "PermissionsFormDraft"
+    ],
+    [
+      "exports",
+      "src/components/permissions-form-draft.tsx",
+      "PermissionsFormDraftProps"
+    ],
+    [
+      "exports",
+      "src/components/permissions-form-draft.tsx",
+      "PermissionsFormDraftValue"
+    ],
+    [
+      "exports",
+      "src/components/permissions-form.tsx",
+      "PermissionsFormSearchResult"
+    ],
+    [
+      "exports",
       "src/lib/a2a-server.ts",
       "refreshA2AMount"
     ],
@@ -733,8 +1613,48 @@
     ],
     [
       "exports",
+      "src/lib/agent-run-write-consent-store.ts",
+      "WriteConsent"
+    ],
+    [
+      "exports",
+      "src/lib/agent-run-write-consent-store.ts",
+      "WriteConsentDeps"
+    ],
+    [
+      "exports",
+      "src/lib/agent-run-write-consent-store.ts",
+      "WriteConsentRefusal"
+    ],
+    [
+      "exports",
+      "src/lib/agent-run-write-consent-store.ts",
+      "endWriteConsent"
+    ],
+    [
+      "exports",
+      "src/lib/agent-run-write-consent-store.ts",
+      "giveWriteConsent"
+    ],
+    [
+      "exports",
+      "src/lib/agent-run-write-consent-store.ts",
+      "listWriteConsents"
+    ],
+    [
+      "exports",
       "src/lib/agent-url.ts",
       "buildAgentSettingsPath"
+    ],
+    [
+      "exports",
+      "src/lib/anthropic-skill-sync-store.ts",
+      "AnthropicSkillLeaseRecord"
+    ],
+    [
+      "exports",
+      "src/lib/anthropic-skill-sync-store.ts",
+      "AnthropicSkillSyncRecord"
     ],
     [
       "exports",
@@ -768,6 +1688,36 @@
     ],
     [
       "exports",
+      "src/lib/artifacts/artifact-blob-verifier.ts",
+      "ArtifactBlobRow"
+    ],
+    [
+      "exports",
+      "src/lib/artifacts/artifact-blob-verifier.ts",
+      "ArtifactBlobVerifierReport"
+    ],
+    [
+      "exports",
+      "src/lib/artifacts/artifact-blob-verifier.ts",
+      "VerifyArtifactBlobsOptions"
+    ],
+    [
+      "exports",
+      "src/lib/artifacts/artifact-blob-verifier.ts",
+      "verifyArtifactBlobs"
+    ],
+    [
+      "exports",
+      "src/lib/artifacts/artifact-content-channel-ports.ts",
+      "incompleteTrailingUtf8Bytes"
+    ],
+    [
+      "exports",
+      "src/lib/artifacts/artifact-content-channel-ports.ts",
+      "readCappedUtf8"
+    ],
+    [
+      "exports",
       "src/lib/artifacts/artifact-content-channel.ts",
       "assertContentProjectionWithinCap"
     ],
@@ -775,6 +1725,21 @@
       "exports",
       "src/lib/artifacts/artifact-data-root.ts",
       "writeArtifactDataRoot"
+    ],
+    [
+      "exports",
+      "src/lib/artifacts/artifact-pinned-text.ts",
+      "artifactTextChannelPorts"
+    ],
+    [
+      "exports",
+      "src/lib/artifacts/artifact-pinned-text.ts",
+      "readPinnedArtifactText"
+    ],
+    [
+      "exports",
+      "src/lib/artifacts/artifact-pinned-text.ts",
+      "readWholePinnedArtifactText"
     ],
     [
       "exports",
@@ -828,6 +1793,66 @@
     ],
     [
       "exports",
+      "src/lib/artifacts/artifact-template.ts",
+      "MaterializeArtifactFromTemplateError"
+    ],
+    [
+      "exports",
+      "src/lib/artifacts/artifact-template.ts",
+      "MaterializeArtifactFromTemplateInput"
+    ],
+    [
+      "exports",
+      "src/lib/artifacts/artifact-template.ts",
+      "MaterializeArtifactFromTemplateResult"
+    ],
+    [
+      "exports",
+      "src/lib/artifacts/artifact-template.ts",
+      "materializeArtifactFromTemplate"
+    ],
+    [
+      "exports",
+      "src/lib/artifacts/artifact-url-import.ts",
+      "ImportArtifactFromUrlError"
+    ],
+    [
+      "exports",
+      "src/lib/artifacts/artifact-url-import.ts",
+      "ImportArtifactFromUrlInput"
+    ],
+    [
+      "exports",
+      "src/lib/artifacts/artifact-url-import.ts",
+      "ImportArtifactFromUrlResult"
+    ],
+    [
+      "exports",
+      "src/lib/artifacts/artifact-url-import.ts",
+      "ImportArtifactFromUrlSuccess"
+    ],
+    [
+      "exports",
+      "src/lib/artifacts/artifact-url-import.ts",
+      "ImportArtifactFromUrlTestInput"
+    ],
+    [
+      "exports",
+      "src/lib/artifacts/artifact-url-import.ts",
+      "ImportArtifactTypeNotRegisteredError"
+    ],
+    [
+      "exports",
+      "src/lib/artifacts/artifact-url-import.ts",
+      "importArtifactFromUrlService"
+    ],
+    [
+      "exports",
+      "src/lib/artifacts/artifact-url-import.ts",
+      "importArtifactFromUrlServiceForTest"
+    ],
+    [
+      "exports",
       "src/lib/artifacts/authoring-recursion-ledger.ts",
       "getConfiguredMaxDepth"
     ],
@@ -875,6 +1900,51 @@
       "exports",
       "src/lib/artifacts/context-selection-finalize.ts",
       "finalizeContextSelectionPin"
+    ],
+    [
+      "exports",
+      "src/lib/artifacts/current-decided-revision-read.ts",
+      "CurrentDecidedRevisionRead"
+    ],
+    [
+      "exports",
+      "src/lib/artifacts/current-decided-revision-read.ts",
+      "OBJECT_WRITER_RUNS_READ_CAP"
+    ],
+    [
+      "exports",
+      "src/lib/artifacts/current-decided-revision-read.ts",
+      "REVIEWED_ARTIFACTS_REQUIRED"
+    ],
+    [
+      "exports",
+      "src/lib/artifacts/current-decided-revision-read.ts",
+      "RUN_FILINGS_READ_CAP"
+    ],
+    [
+      "exports",
+      "src/lib/artifacts/current-decided-revision-read.ts",
+      "ReviewedArtifactsRequiredError"
+    ],
+    [
+      "exports",
+      "src/lib/artifacts/current-decided-revision-read.ts",
+      "listObjectWriterRunIds"
+    ],
+    [
+      "exports",
+      "src/lib/artifacts/current-decided-revision-read.ts",
+      "readCurrentDecidedRevision"
+    ],
+    [
+      "exports",
+      "src/lib/artifacts/current-decided-revision-read.ts",
+      "readRevisionDecisionState"
+    ],
+    [
+      "exports",
+      "src/lib/artifacts/current-decided-revision-read.ts",
+      "runHasFiledReviewArtifacts"
     ],
     [
       "exports",
@@ -1093,6 +2163,71 @@
     ],
     [
       "exports",
+      "src/lib/artifacts/url-import.ts",
+      "PrivateIpReason"
+    ],
+    [
+      "exports",
+      "src/lib/artifacts/url-import.ts",
+      "URL_IMPORT_MAX_RAW_BYTES"
+    ],
+    [
+      "exports",
+      "src/lib/artifacts/url-import.ts",
+      "UrlImportDeps"
+    ],
+    [
+      "exports",
+      "src/lib/artifacts/url-import.ts",
+      "UrlImportError"
+    ],
+    [
+      "exports",
+      "src/lib/artifacts/url-import.ts",
+      "UrlImportResult"
+    ],
+    [
+      "exports",
+      "src/lib/artifacts/url-import.ts",
+      "UrlImportSuccess"
+    ],
+    [
+      "exports",
+      "src/lib/artifacts/url-import.ts",
+      "ValidateUrlError"
+    ],
+    [
+      "exports",
+      "src/lib/artifacts/url-import.ts",
+      "ValidatedUrl"
+    ],
+    [
+      "exports",
+      "src/lib/artifacts/url-import.ts",
+      "__test"
+    ],
+    [
+      "exports",
+      "src/lib/artifacts/url-import.ts",
+      "asUtf8Stream"
+    ],
+    [
+      "exports",
+      "src/lib/artifacts/url-import.ts",
+      "classifyPrivateIp"
+    ],
+    [
+      "exports",
+      "src/lib/artifacts/url-import.ts",
+      "fetchUrlAsMarkdown"
+    ],
+    [
+      "exports",
+      "src/lib/artifacts/url-import.ts",
+      "validateAndResolveUrl"
+    ],
+    [
+      "exports",
       "src/lib/assistant-audience-closure.ts",
       "partitionByCallerAudience"
     ],
@@ -1108,6 +2243,21 @@
     ],
     [
       "exports",
+      "src/lib/assistant-declaration-store-read.ts",
+      "AssistantStoreDeclarationError"
+    ],
+    [
+      "exports",
+      "src/lib/assistant-declaration-store-read.ts",
+      "AssistantStoreRecordView"
+    ],
+    [
+      "exports",
+      "src/lib/assistant-declaration-store-read.ts",
+      "resolveAssistantDeclarationFromStoreRecord"
+    ],
+    [
+      "exports",
       "src/lib/assistant-registry-reader.ts",
       "resolveAssistantBareName"
     ],
@@ -1115,6 +2265,16 @@
       "exports",
       "src/lib/assistant-runtime/chat-system-prefix.ts",
       "CHAT_SYSTEM_USER_CONTROLLED_FRAGMENTS"
+    ],
+    [
+      "exports",
+      "src/lib/assistant-thread-dormant-content-purge.ts",
+      "DormantContentPurgeResult"
+    ],
+    [
+      "exports",
+      "src/lib/assistant-thread-dormant-content-purge.ts",
+      "purgeBackfilledDormantContentTurns"
     ],
     [
       "exports",
@@ -1153,6 +2313,16 @@
     ],
     [
       "exports",
+      "src/lib/assistant-webhook.ts",
+      "MentionPayload"
+    ],
+    [
+      "exports",
+      "src/lib/assistant-webhook.ts",
+      "deliverMentionWebhook"
+    ],
+    [
+      "exports",
       "src/lib/auth-redirect-target.ts",
       "buildSignUpPath"
     ],
@@ -1185,6 +2355,11 @@
       "exports",
       "src/lib/authz/instance-mode.ts",
       "resolveVisibleNavTargets"
+    ],
+    [
+      "exports",
+      "src/lib/authz/resource-ref.ts",
+      "authz.ProjectRefinementTarget"
     ],
     [
       "exports",
@@ -1268,6 +2443,11 @@
     ],
     [
       "exports",
+      "src/lib/blog/application/use-cases.ts",
+      "BlogContentUseCases"
+    ],
+    [
+      "exports",
       "src/lib/blog/generation.ts",
       "readBlogPostsProjectGenerationState"
     ],
@@ -1285,6 +2465,11 @@
       "exports",
       "src/lib/blog/integration/asset-blog-backfill.ts",
       "transformAssetBlogBlobToObjectRows"
+    ],
+    [
+      "exports",
+      "src/lib/blog/mcp/client/deterministic-client.ts",
+      "DeterministicBlogContentClient"
     ],
     [
       "exports",
@@ -1335,6 +2520,41 @@
       "exports",
       "src/lib/connect-rate-limit.ts",
       "__resetConnectRateLimitForTests"
+    ],
+    [
+      "exports",
+      "src/lib/connection-credential-resolver.ts",
+      "AmbiguousSharedConnectionError"
+    ],
+    [
+      "exports",
+      "src/lib/connection-credential-resolver.ts",
+      "ConnectionAvailabilityUnknownError"
+    ],
+    [
+      "exports",
+      "src/lib/connection-credential-resolver.ts",
+      "ConnectionRecordMissingError"
+    ],
+    [
+      "exports",
+      "src/lib/connection-credential-resolver.ts",
+      "NoUsableConnectionError"
+    ],
+    [
+      "exports",
+      "src/lib/connection-credential-resolver.ts",
+      "ResolvedConnectionForUse"
+    ],
+    [
+      "exports",
+      "src/lib/connection-credential-resolver.ts",
+      "hasRequiredConnectorConnectionForUse"
+    ],
+    [
+      "exports",
+      "src/lib/connection-credential-resolver.ts",
+      "resolveConnectionForUse"
     ],
     [
       "exports",
@@ -1528,6 +2748,56 @@
     ],
     [
       "exports",
+      "src/lib/drizzle-store-member-dedup.ts",
+      "MemberDedupRow"
+    ],
+    [
+      "exports",
+      "src/lib/drizzle-store-member-dedup.ts",
+      "compareMemberDedup"
+    ],
+    [
+      "exports",
+      "src/lib/drizzle-store-member-dedup.ts",
+      "memberDedupRoleRank"
+    ],
+    [
+      "exports",
+      "src/lib/drizzle-store-member-dedup.ts",
+      "pickSurvivingMemberRow"
+    ],
+    [
+      "exports",
+      "src/lib/email-system-persistence.ts",
+      "EmailSendEvent"
+    ],
+    [
+      "exports",
+      "src/lib/email-system-persistence.ts",
+      "EmailSendEventStatus"
+    ],
+    [
+      "exports",
+      "src/lib/email-system-persistence.ts",
+      "findRecentlySentRecipients"
+    ],
+    [
+      "exports",
+      "src/lib/email-system-persistence.ts",
+      "listSendEventsForRun"
+    ],
+    [
+      "exports",
+      "src/lib/email-system-persistence.ts",
+      "normalizeRecipientEmail"
+    ],
+    [
+      "exports",
+      "src/lib/email-system-persistence.ts",
+      "recordEmailSendEvent"
+    ],
+    [
+      "exports",
       "src/lib/email-system.ts",
       "findReplyInEmailThread"
     ],
@@ -1575,6 +2845,26 @@
       "exports",
       "src/lib/extension-activation-failure-class.ts",
       "mayDurablyArchiveOnBoot"
+    ],
+    [
+      "exports",
+      "src/lib/extension-activation-routing.ts",
+      "ActivationRoute"
+    ],
+    [
+      "exports",
+      "src/lib/extension-activation-routing.ts",
+      "ActivationRouteInput"
+    ],
+    [
+      "exports",
+      "src/lib/extension-activation-routing.ts",
+      "UntrustedIsolationMode"
+    ],
+    [
+      "exports",
+      "src/lib/extension-activation-routing.ts",
+      "decideActivationRoute"
     ],
     [
       "exports",
@@ -1713,6 +3003,36 @@
     ],
     [
       "exports",
+      "src/lib/extension-update-plan-preview.ts",
+      "UpdatePlanPreview"
+    ],
+    [
+      "exports",
+      "src/lib/extension-update-plan-preview.ts",
+      "UpdatePlanPreviewDeps"
+    ],
+    [
+      "exports",
+      "src/lib/extension-update-plan-preview.ts",
+      "UpdatePlanPreviewMember"
+    ],
+    [
+      "exports",
+      "src/lib/extension-update-plan-preview.ts",
+      "UpdatePlanRefusal"
+    ],
+    [
+      "exports",
+      "src/lib/extension-update-plan-preview.ts",
+      "buildUpdatePlanPreviewMembers"
+    ],
+    [
+      "exports",
+      "src/lib/extension-update-plan-preview.ts",
+      "computeExtensionUpdatePlanPreview"
+    ],
+    [
+      "exports",
       "src/lib/extension-version-keyed-serving.ts",
       "isVersionKeyedServable"
     ],
@@ -1778,6 +3098,196 @@
     ],
     [
       "exports",
+      "src/lib/lifecycle/held-turn-card-contract.ts",
+      "ANY_LIFECYCLE_MOUNT_PROBES"
+    ],
+    [
+      "exports",
+      "src/lib/lifecycle/held-turn-card-contract.ts",
+      "CARRIAGE_ENFORCERS"
+    ],
+    [
+      "exports",
+      "src/lib/lifecycle/held-turn-card-contract.ts",
+      "CHAT_OWNER_MOUNT_OBLIGATIONS"
+    ],
+    [
+      "exports",
+      "src/lib/lifecycle/held-turn-card-contract.ts",
+      "CHAT_THREAD_CARRIAGE_CONTRACT"
+    ],
+    [
+      "exports",
+      "src/lib/lifecycle/held-turn-card-contract.ts",
+      "CarriageEnforcer"
+    ],
+    [
+      "exports",
+      "src/lib/lifecycle/held-turn-card-contract.ts",
+      "ChatCarriageObservation"
+    ],
+    [
+      "exports",
+      "src/lib/lifecycle/held-turn-card-contract.ts",
+      "ChatCarriageViolation"
+    ],
+    [
+      "exports",
+      "src/lib/lifecycle/held-turn-card-contract.ts",
+      "ChatThreadCarriageRow"
+    ],
+    [
+      "exports",
+      "src/lib/lifecycle/held-turn-card-contract.ts",
+      "DECISION_PATH_POINTER_PATTERNS"
+    ],
+    [
+      "exports",
+      "src/lib/lifecycle/held-turn-card-contract.ts",
+      "DecisionPathPointerHit"
+    ],
+    [
+      "exports",
+      "src/lib/lifecycle/held-turn-card-contract.ts",
+      "DecisionPathPointerPattern"
+    ],
+    [
+      "exports",
+      "src/lib/lifecycle/held-turn-card-contract.ts",
+      "HELD_RUN_STATUSES"
+    ],
+    [
+      "exports",
+      "src/lib/lifecycle/held-turn-card-contract.ts",
+      "HELD_TURN_MOUNT_OBLIGATIONS"
+    ],
+    [
+      "exports",
+      "src/lib/lifecycle/held-turn-card-contract.ts",
+      "HELD_TURN_ROW"
+    ],
+    [
+      "exports",
+      "src/lib/lifecycle/held-turn-card-contract.ts",
+      "HeldTurnViolation"
+    ],
+    [
+      "exports",
+      "src/lib/lifecycle/held-turn-card-contract.ts",
+      "LIFECYCLE_CARD_DELIVERIES"
+    ],
+    [
+      "exports",
+      "src/lib/lifecycle/held-turn-card-contract.ts",
+      "LIFECYCLE_CARD_STATE_ANCHOR"
+    ],
+    [
+      "exports",
+      "src/lib/lifecycle/held-turn-card-contract.ts",
+      "LifecycleCardDelivery"
+    ],
+    [
+      "exports",
+      "src/lib/lifecycle/held-turn-card-contract.ts",
+      "ProjectedNode"
+    ],
+    [
+      "exports",
+      "src/lib/lifecycle/held-turn-card-contract.ts",
+      "ProjectedPart"
+    ],
+    [
+      "exports",
+      "src/lib/lifecycle/held-turn-card-contract.ts",
+      "ROOT_DECLARATION_OBLIGATIONS"
+    ],
+    [
+      "exports",
+      "src/lib/lifecycle/held-turn-card-contract.ts",
+      "RULED_KINDS"
+    ],
+    [
+      "exports",
+      "src/lib/lifecycle/held-turn-card-contract.ts",
+      "SHELL_OWNED_CHAT_KINDS"
+    ],
+    [
+      "exports",
+      "src/lib/lifecycle/held-turn-card-contract.ts",
+      "TurnProjection"
+    ],
+    [
+      "exports",
+      "src/lib/lifecycle/held-turn-card-contract.ts",
+      "UNMOUNTED_SURFACE_POINTER_PATTERNS"
+    ],
+    [
+      "exports",
+      "src/lib/lifecycle/held-turn-card-contract.ts",
+      "carriageRowFor"
+    ],
+    [
+      "exports",
+      "src/lib/lifecycle/held-turn-card-contract.ts",
+      "carriesChatOwner"
+    ],
+    [
+      "exports",
+      "src/lib/lifecycle/held-turn-card-contract.ts",
+      "chatCarriageRootAnchorsFor"
+    ],
+    [
+      "exports",
+      "src/lib/lifecycle/held-turn-card-contract.ts",
+      "chatOwnerMountIsOwed"
+    ],
+    [
+      "exports",
+      "src/lib/lifecycle/held-turn-card-contract.ts",
+      "durableTriggerPart"
+    ],
+    [
+      "exports",
+      "src/lib/lifecycle/held-turn-card-contract.ts",
+      "evaluateChatCarriage"
+    ],
+    [
+      "exports",
+      "src/lib/lifecycle/held-turn-card-contract.ts",
+      "evaluateHeldTurnProjection"
+    ],
+    [
+      "exports",
+      "src/lib/lifecycle/held-turn-card-contract.ts",
+      "findDecisionPathPointers"
+    ],
+    [
+      "exports",
+      "src/lib/lifecycle/held-turn-card-contract.ts",
+      "findUnmountedSurfacePointers"
+    ],
+    [
+      "exports",
+      "src/lib/lifecycle/held-turn-card-contract.ts",
+      "heldTurnMountIsOwed"
+    ],
+    [
+      "exports",
+      "src/lib/lifecycle/held-turn-card-contract.ts",
+      "isHeldDispatch"
+    ],
+    [
+      "exports",
+      "src/lib/lifecycle/held-turn-card-contract.ts",
+      "projectsOwnerCard"
+    ],
+    [
+      "exports",
+      "src/lib/lifecycle/held-turn-card-contract.ts",
+      "runIdOf"
+    ],
+    [
+      "exports",
       "src/lib/lifecycle/lent-action-grant.ts",
       "lentActionGrantDigest"
     ],
@@ -1793,8 +3303,108 @@
     ],
     [
       "exports",
+      "src/lib/lifecycle/lifecycle-continuation.ts",
+      "HeldEffectClass"
+    ],
+    [
+      "exports",
+      "src/lib/lifecycle/lifecycle-host-parity-ratchet.ts",
+      "HOST_COMPOSITION_SOURCES"
+    ],
+    [
+      "exports",
+      "src/lib/lifecycle/lifecycle-host-parity-ratchet.ts",
+      "HOST_OBSERVATION_METHODS"
+    ],
+    [
+      "exports",
+      "src/lib/lifecycle/lifecycle-host-parity-ratchet.ts",
+      "HOST_PROVIDER_TAG"
+    ],
+    [
+      "exports",
+      "src/lib/lifecycle/lifecycle-host-parity-ratchet.ts",
+      "HostObservationMethod"
+    ],
+    [
+      "exports",
+      "src/lib/lifecycle/lifecycle-host-parity-ratchet.ts",
+      "HostParityOwedCell"
+    ],
+    [
+      "exports",
+      "src/lib/lifecycle/lifecycle-host-parity-ratchet.ts",
+      "HostParityRatchetRow"
+    ],
+    [
+      "exports",
+      "src/lib/lifecycle/lifecycle-host-parity-ratchet.ts",
+      "HostParityViolation"
+    ],
+    [
+      "exports",
+      "src/lib/lifecycle/lifecycle-host-parity-ratchet.ts",
+      "LIFECYCLE_HOST_PARITY_RATCHET"
+    ],
+    [
+      "exports",
+      "src/lib/lifecycle/lifecycle-host-parity-ratchet.ts",
+      "MANDATORY_HOST"
+    ],
+    [
+      "exports",
+      "src/lib/lifecycle/lifecycle-host-parity-ratchet.ts",
+      "ObservedHostParity"
+    ],
+    [
+      "exports",
+      "src/lib/lifecycle/lifecycle-host-parity-ratchet.ts",
+      "TRANSCRIPT_HOSTS"
+    ],
+    [
+      "exports",
+      "src/lib/lifecycle/lifecycle-host-parity-ratchet.ts",
+      "carriageExpectations"
+    ],
+    [
+      "exports",
+      "src/lib/lifecycle/lifecycle-host-parity-ratchet.ts",
+      "evaluateHostParity"
+    ],
+    [
+      "exports",
+      "src/lib/lifecycle/lifecycle-host-parity-ratchet.ts",
+      "hostParityExpectations"
+    ],
+    [
+      "exports",
+      "src/lib/lifecycle/lifecycle-host-parity-ratchet.ts",
+      "lifecycleAnchorExpectations"
+    ],
+    [
+      "exports",
+      "src/lib/lifecycle/lifecycle-host-parity-ratchet.ts",
+      "ownerTagsFor"
+    ],
+    [
+      "exports",
+      "src/lib/lifecycle/lifecycle-host-parity-ratchet.ts",
+      "scanHostCompositionOwners"
+    ],
+    [
+      "exports",
+      "src/lib/lifecycle/lifecycle-host-parity-ratchet.ts",
+      "scanRegistryOwners"
+    ],
+    [
+      "exports",
       "src/lib/lifecycle/lifecycle-orchestration.ts",
       "autoReviewEventId"
+    ],
+    [
+      "exports",
+      "src/lib/lifecycle/lifecycle-policy.ts",
+      "OrgPolicyLookup"
     ],
     [
       "exports",
@@ -1818,6 +3428,11 @@
     ],
     [
       "exports",
+      "src/lib/lifecycle/lifecycle-produced-event.ts",
+      "ProducedArtifactRef"
+    ],
+    [
+      "exports",
       "src/lib/lifecycle/lifecycle-repair.ts",
       "LIFECYCLE_REVIEW_DISPOSITIONS"
     ],
@@ -1835,6 +3450,61 @@
       "exports",
       "src/lib/lifecycle/lifecycle-target-headers.ts",
       "readReviewTargetHeaders"
+    ],
+    [
+      "exports",
+      "src/lib/lifecycle/review-island-data-capability.ts",
+      "REVIEW_ISLAND_DATA_CAPABILITY_HEADER"
+    ],
+    [
+      "exports",
+      "src/lib/lifecycle/review-island-data-capability.ts",
+      "REVIEW_ISLAND_DATA_CAPABILITY_TTL_SECONDS"
+    ],
+    [
+      "exports",
+      "src/lib/lifecycle/review-island-data-capability.ts",
+      "ReviewIslandDataCapabilityPayload"
+    ],
+    [
+      "exports",
+      "src/lib/lifecycle/review-island-data-capability.ts",
+      "VerifiedReviewIslandDataCapability"
+    ],
+    [
+      "exports",
+      "src/lib/lifecycle/review-island-data-capability.ts",
+      "mintReviewIslandDataCapability"
+    ],
+    [
+      "exports",
+      "src/lib/lifecycle/review-island-data-capability.ts",
+      "verifyReviewIslandDataCapability"
+    ],
+    [
+      "exports",
+      "src/lib/lifecycle/review-island-data-serving.ts",
+      "ISLAND_NO_DATA_STATE"
+    ],
+    [
+      "exports",
+      "src/lib/lifecycle/review-island-data-serving.ts",
+      "IslandDataAdmission"
+    ],
+    [
+      "exports",
+      "src/lib/lifecycle/review-island-data-serving.ts",
+      "IslandDataGateTarget"
+    ],
+    [
+      "exports",
+      "src/lib/lifecycle/review-island-data-serving.ts",
+      "IslandDataServePorts"
+    ],
+    [
+      "exports",
+      "src/lib/lifecycle/review-island-data-serving.ts",
+      "admitIslandDataCall"
     ],
     [
       "exports",
@@ -1860,6 +3530,46 @@
       "exports",
       "src/lib/lifecycle/widget-lifecycle-actor.ts",
       "WIDGET_LIFECYCLE_READ_REQUIRED_SCOPES"
+    ],
+    [
+      "exports",
+      "src/lib/lifecycle/widget-lifecycle-actor.ts",
+      "WidgetLifecycleGrant"
+    ],
+    [
+      "exports",
+      "src/lib/llm-purpose-policy.ts",
+      "LLM_PURPOSE_INVENTORY"
+    ],
+    [
+      "exports",
+      "src/lib/llm-purpose-policy.ts",
+      "LlmPurposeEntry"
+    ],
+    [
+      "exports",
+      "src/lib/llm-purpose-policy.ts",
+      "LlmPurposePolicy"
+    ],
+    [
+      "exports",
+      "src/lib/llm-purpose-policy.ts",
+      "describeMatcherProviderConstraint"
+    ],
+    [
+      "exports",
+      "src/lib/llm-purpose-policy.ts",
+      "findPurpose"
+    ],
+    [
+      "exports",
+      "src/lib/llm-purpose-policy.ts",
+      "pinnedProviderForPurpose"
+    ],
+    [
+      "exports",
+      "src/lib/llm-purpose-policy.ts",
+      "purposesWithPolicy"
     ],
     [
       "exports",
@@ -2038,8 +3748,88 @@
     ],
     [
       "exports",
+      "src/lib/objects/effective-type-catalog.ts",
+      "EffectiveClaimInfo"
+    ],
+    [
+      "exports",
+      "src/lib/objects/effective-type-catalog.ts",
+      "EffectiveTypeCatalogEntry"
+    ],
+    [
+      "exports",
+      "src/lib/objects/effective-type-catalog.ts",
+      "EffectiveTypeEntryKind"
+    ],
+    [
+      "exports",
+      "src/lib/objects/effective-type-catalog.ts",
+      "resolveEffectiveTypeCatalog"
+    ],
+    [
+      "exports",
       "src/lib/objects/memory-row-promotion.ts",
       "__internals"
+    ],
+    [
+      "exports",
+      "src/lib/objects/surface-inventory.ts",
+      "ARTIFACT_SURFACE"
+    ],
+    [
+      "exports",
+      "src/lib/objects/surface-inventory.ts",
+      "CARVE_OUT_MODE"
+    ],
+    [
+      "exports",
+      "src/lib/objects/surface-inventory.ts",
+      "DELEGATED_CHAT_OBJECT_ALLOWLIST"
+    ],
+    [
+      "exports",
+      "src/lib/objects/surface-inventory.ts",
+      "DYNAMIC_TYPES"
+    ],
+    [
+      "exports",
+      "src/lib/objects/surface-inventory.ts",
+      "DynamicTypeEntry"
+    ],
+    [
+      "exports",
+      "src/lib/objects/surface-inventory.ts",
+      "LEGACY_PRIMITIVES"
+    ],
+    [
+      "exports",
+      "src/lib/objects/surface-inventory.ts",
+      "LIST_SURFACE"
+    ],
+    [
+      "exports",
+      "src/lib/objects/surface-inventory.ts",
+      "LegacyPrimitiveEntry"
+    ],
+    [
+      "exports",
+      "src/lib/objects/surface-inventory.ts",
+      "RAW_OBJECT_ACCESS_ALLOWLIST"
+    ],
+    [
+      "exports",
+      "src/lib/objects/surface-inventory.ts",
+      "RawObjectAccessEntry"
+    ],
+    [
+      "exports",
+      "src/lib/objects/surface-inventory.ts",
+      "SKILL_OAS_REFS"
+    ],
+    [
+      "exports",
+      "src/lib/objects/surface-inventory.ts",
+      "SkillOasRefEntry"
     ],
     [
       "exports",
@@ -2050,6 +3840,11 @@
       "exports",
       "src/lib/org-write/authority.ts",
       "isVerifiedRunRef"
+    ],
+    [
+      "exports",
+      "src/lib/org-write/job-system-authority-mint.ts",
+      "mintSystemAuthorityForJob"
     ],
     [
       "exports",
@@ -2070,6 +3865,21 @@
       "exports",
       "src/lib/pm-work-store-selection.ts",
       "setCapabilityProviderChoice"
+    ],
+    [
+      "exports",
+      "src/lib/postgres-sync-inventory.ts",
+      "SYNC_CALLER_CLASSIFICATIONS"
+    ],
+    [
+      "exports",
+      "src/lib/postgres-sync-inventory.ts",
+      "SyncCallerClass"
+    ],
+    [
+      "exports",
+      "src/lib/postgres-sync-inventory.ts",
+      "SyncCallerClassification"
     ],
     [
       "exports",
@@ -2115,6 +3925,16 @@
       "exports",
       "src/lib/project-writable.ts",
       "assertProjectWritableForRow"
+    ],
+    [
+      "exports",
+      "src/lib/projects-store.ts",
+      "NewProjectRecord"
+    ],
+    [
+      "exports",
+      "src/lib/projects-store.ts",
+      "ProjectCoOwnerRecord"
     ],
     [
       "exports",
@@ -2185,6 +4005,66 @@
       "exports",
       "src/lib/static-bundle-lifecycle.ts",
       "readInstalledConnector"
+    ],
+    [
+      "exports",
+      "src/lib/status-adapter.ts",
+      "ApprovalStatus"
+    ],
+    [
+      "exports",
+      "src/lib/status-adapter.ts",
+      "ConnectionStatus"
+    ],
+    [
+      "exports",
+      "src/lib/status-adapter.ts",
+      "LifecycleStatus"
+    ],
+    [
+      "exports",
+      "src/lib/status-adapter.ts",
+      "RunStatus"
+    ],
+    [
+      "exports",
+      "src/lib/status-adapter.ts",
+      "StatusPillStatus"
+    ],
+    [
+      "exports",
+      "src/lib/status-adapter.ts",
+      "WorkflowStatus"
+    ],
+    [
+      "exports",
+      "src/lib/status-adapter.ts",
+      "WorkflowTaskStatus"
+    ],
+    [
+      "exports",
+      "src/lib/status-adapter.ts",
+      "approvalStatusToPill"
+    ],
+    [
+      "exports",
+      "src/lib/status-adapter.ts",
+      "connectionStatusToPill"
+    ],
+    [
+      "exports",
+      "src/lib/status-adapter.ts",
+      "lifecycleStatusToPill"
+    ],
+    [
+      "exports",
+      "src/lib/status-adapter.ts",
+      "runStatusToPill"
+    ],
+    [
+      "exports",
+      "src/lib/status-adapter.ts",
+      "statusToPill"
     ],
     [
       "exports",
@@ -2610,116 +4490,6 @@
       "files",
       "src/lib/status-adapter.ts",
       "status-adapter.ts"
-    ],
-    [
-      "types",
-      "packages/agent-ui-protocol/src/contract.ts",
-      "AssistantStreamSurface"
-    ],
-    [
-      "types",
-      "packages/agent-ui-protocol/src/contract.ts",
-      "TerminalEventType"
-    ],
-    [
-      "types",
-      "packages/agent-ui-protocol/src/renderable-views.ts",
-      "RenderableView"
-    ],
-    [
-      "types",
-      "packages/agent-ui-protocol/src/renderable-views/lifecycle-cards.ts",
-      "LifecycleCardCarriage"
-    ],
-    [
-      "types",
-      "packages/agent-ui-protocol/src/renderable-views/lifecycle-cards.ts",
-      "LifecycleCardStateName"
-    ],
-    [
-      "types",
-      "packages/dashboards/src/entity-dashboards-contract.ts",
-      "EntityDashboardsDataSource"
-    ],
-    [
-      "types",
-      "packages/dashboards/src/store/schema.ts",
-      "DashboardEntityLinkRow"
-    ],
-    [
-      "types",
-      "packages/dashboards/src/store/schema.ts",
-      "DashboardRevisionRow"
-    ],
-    [
-      "types",
-      "packages/dashboards/src/store/schema.ts",
-      "NewDashboardEntityLinkRow"
-    ],
-    [
-      "types",
-      "packages/dashboards/src/store/schema.ts",
-      "NewDashboardRevisionRow"
-    ],
-    [
-      "types",
-      "src/components/permissions-form.tsx",
-      "PermissionsFormSearchResult"
-    ],
-    [
-      "types",
-      "src/lib/anthropic-skill-sync-store.ts",
-      "AnthropicSkillLeaseRecord"
-    ],
-    [
-      "types",
-      "src/lib/anthropic-skill-sync-store.ts",
-      "AnthropicSkillSyncRecord"
-    ],
-    [
-      "types",
-      "src/lib/authz/resource-ref.ts",
-      "authz.ProjectRefinementTarget"
-    ],
-    [
-      "types",
-      "src/lib/blog/application/use-cases.ts",
-      "BlogContentUseCases"
-    ],
-    [
-      "types",
-      "src/lib/blog/mcp/client/deterministic-client.ts",
-      "DeterministicBlogContentClient"
-    ],
-    [
-      "types",
-      "src/lib/lifecycle/lifecycle-continuation.ts",
-      "HeldEffectClass"
-    ],
-    [
-      "types",
-      "src/lib/lifecycle/lifecycle-policy.ts",
-      "OrgPolicyLookup"
-    ],
-    [
-      "types",
-      "src/lib/lifecycle/lifecycle-produced-event.ts",
-      "ProducedArtifactRef"
-    ],
-    [
-      "types",
-      "src/lib/lifecycle/widget-lifecycle-actor.ts",
-      "WidgetLifecycleGrant"
-    ],
-    [
-      "types",
-      "src/lib/projects-store.ts",
-      "NewProjectRecord"
-    ],
-    [
-      "types",
-      "src/lib/projects-store.ts",
-      "ProjectCoOwnerRecord"
     ]
   ]
 }

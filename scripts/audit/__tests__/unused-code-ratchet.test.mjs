@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "vitest";
-import { changesRecord, check, readBase, sameStage, scan, testOnly } from "../unused-code-ratchet.mjs";
+import { changesRecord, check, exportedNames, readBase, sameStage, scan, testOnly, withFileExports } from "../unused-code-ratchet.mjs";
 
 const { reasons } = JSON.parse(readFileSync(
   new URL("../unused-code-ratchet.baseline.json", import.meta.url), "utf8",
@@ -334,3 +334,79 @@ test("knip itself tells apart what only tests use, with the patterns of knip.jso
     rmSync(dir, { recursive: true, force: true });
   }
 }, 60_000);
+
+test("the exports of a file are read by name, without what is tagged @internal", () => {
+  const text = [
+    "export function a() {}",
+    "export const { b, c: [d] } = value, e = 1;",
+    "export class F {}",
+    "export type G = string;",
+    "export interface H {}",
+    "export enum I {\n  one,\n  /** @internal */\n  two,\n}",
+    "export default function () {}",
+    'export { j, k as l } from "./other";',
+    'export * as m from "./other";',
+    'export * from "./other";',
+    "/** @internal */",
+    "export function reset() {}",
+    "function local() {}",
+  ].join("\n");
+  expect(exportedNames(file, text).map(([kind, name]) => `${kind} ${name}`)).toEqual([
+    "exports a", "exports b", "exports d", "exports e", "exports F", "exports G", "exports H", "exports I",
+    "enumMembers I.one", "exports default", "exports j", "exports l", "exports m",
+  ]);
+});
+
+const oldModule = "export function first() {}\nexport function second() {}\nexport type Shape = string;\n";
+const testOfBoth = 'import { first, second, type Shape } from "../lib.ts";\nconst s: Shape = ""; first(); second();\n';
+
+test.each([
+  ["nothing changes", {}, [], []],
+  [
+    "a new function of that file that only a test calls is refused",
+    {
+      "src/lib.ts": `${oldModule}export function fresh() {}\n`,
+      "src/__tests__/lib.test.ts": `${testOfBoth}import { fresh } from "../lib.ts";\nfresh();\n`,
+    },
+    [["exports", "src/lib.ts", "fresh"]],
+    [],
+  ],
+  [
+    "production starts to use one function of that file, and its old ones stay listed",
+    { "src/main.ts": 'import { first } from "./lib.ts";\nfirst();\n' },
+    [],
+    [["exports", "src/lib.ts", "first"], ["files", "src/lib.ts", "lib.ts"]],
+  ],
+])("a file recorded as a whole: %s", (_, edits, refused, struck) => {
+  const root = fileURLToPath(new URL("../../../", import.meta.url));
+  const config = JSON.parse(readFileSync(join(root, "knip.json"), "utf8"));
+  const dir = mkdtempSync(join(tmpdir(), "unused-code-ratchet-"));
+  const write = (files) => {
+    for (const [name, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(dir, name)), { recursive: true });
+      writeFileSync(join(dir, name), text);
+    }
+  };
+  const run = (...extra) => scan(() => spawnSync(
+    join(root, "node_modules/.bin/knip"), [...extra, "--no-exit-code", "--reporter", "json"], { cwd: dir, encoding: "utf8" },
+  ));
+  const second = () => testOnly(withFileExports(run("--production"), (name) => readFileSync(join(dir, name), "utf8")), run(), list());
+  try {
+    write({
+      "package.json": '{"name":"example","type":"module"}',
+      "knip.json": JSON.stringify({ entry: ["src/main.ts!", "src/__tests__/lib.test.ts"], project: config.workspaces["."].project }),
+      "src/main.ts": "export {};\n",
+      "src/lib.ts": oldModule,
+      "src/__tests__/lib.test.ts": testOfBoth,
+    });
+    const record = list(...[...second()].map((key) => JSON.parse(key)));
+    write(edits);
+    const current = second();
+    const key = (parts) => JSON.stringify(parts);
+    expect(check(record, current, null).errors).toEqual(refused.map((parts) => expect.stringContaining(`New unused ${key(parts)}`)));
+    const gone = new Set(record.findings.map(key)).difference(current);
+    expect([...gone].sort()).toEqual(struck.map(key).sort());
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 120_000);
