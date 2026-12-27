@@ -31,7 +31,7 @@ const SLUG = /^core__\d{4}_server-owned-answers\.mjs$/;
 
 const NEW_TURN_COLUMNS = [
   "answer_slot", "end_reason", "lease_expires_at", "message_id",
-  "prompt_message_id", "stop_requested_at", "stop_requested_by",
+  "prompt_message_id", "stop_requested_at",
 ];
 const NEW_THREAD_COLUMNS = ["last_writer_id", "last_writer_seq", "write_version"];
 const ONE_RUNNING = "assistant_turns_one_running_answer_uniq";
@@ -195,6 +195,7 @@ describe.skipIf(!RUN)("the migration for the server-owned answer", () => {
     expect(upgraded.columns).toHaveLength(NEW_TURN_COLUMNS.length + NEW_THREAD_COLUMNS.length);
     expect(upgraded.indexes).toHaveLength(2);
     expect(upgraded.checks).toHaveLength(1);
+    expect(upgraded.checks[0]).not.toContain("NOT VALID");
     expect(only(await shape(FRESH))).toEqual(upgraded);
   });
 

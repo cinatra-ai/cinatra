@@ -18,7 +18,7 @@ import { defineConfig } from "vitest/config";
 // Outside CI it runs only against this computer, and never on the ports that a
 // Postgres or the development stack of this repository uses.
 const root = path.resolve(__dirname, "..", "..");
-const RESERVED_PORTS = ["", "5432", "5434", "5435"];
+const RESERVED_PORTS = ["", "5432", "5434", "5435", "5532"];
 
 function requireScratchDatabase(dsn: string | undefined): void {
   if (!dsn) {
@@ -27,8 +27,10 @@ function requireScratchDatabase(dsn: string | undefined): void {
     );
   }
   if (process.env.CI) return;
-  const { hostname, port } = new URL(dsn);
-  if (!["127.0.0.1", "localhost", "[::1]"].includes(hostname) || RESERVED_PORTS.includes(port)) {
+  const { hostname, port, searchParams } = new URL(dsn);
+  // `pg` prefers a host or port in the query to the one before it.
+  const elsewhere = searchParams.has("host") || searchParams.has("port");
+  if (elsewhere || !["127.0.0.1", "localhost", "[::1]"].includes(hostname) || RESERVED_PORTS.includes(port)) {
     throw new Error(
       "vitest/integration/7964.config.ts: SUPABASE_DB_URL must name a scratch Postgres on this computer, on a port that no installation uses.",
     );
@@ -53,6 +55,7 @@ export default defineConfig({
     include: ["src/lib/__tests__/*-7964.integration.test.ts"],
     exclude: ["**/node_modules/**"],
     // The three files share no schema: each builds its own and drops it.
-    env: { CINATRA_SERVER_OWNED_ANSWER_REALDB: "1" },
+    // A call that stops the whole process must fail soon, not after 30 s.
+    env: { CINATRA_SERVER_OWNED_ANSWER_REALDB: "1", POSTGRES_SYNC_TIMEOUT_MS: "4000" },
   },
 });
