@@ -703,7 +703,6 @@ describe("widget-stream agent map (cinatra.widgetStream)", () => {
     for (const w of widgetStreamAgents) {
       expect(connectorByPackage.has(w.packageName)).toBe(true);
       expect(w.agentSlug).toMatch(/^[a-z0-9]+(-[a-z0-9]+)*$/);
-      // red-first-expect: to not include 'factory'
       expect(Object.keys(w)).not.toContain("factory");
       expect(w.label.length).toBeGreaterThan(0);
       expect(w.subjectNoun.length).toBeGreaterThan(0);
@@ -762,7 +761,6 @@ describe("widget-stream agent map (cinatra.widgetStream)", () => {
     }
 
     it("a connector that declares widgetStream without a chat tool module generates", () => {
-      // red-first-expect: to include 'deriveWidgetStreamAgents'
       expect(Object.keys(generator)).toContain("deriveWidgetStreamAgents");
       const agents = generator.deriveWidgetStreamAgents([fixture("no-module", declaration)]);
       expect(agents).toEqual([
