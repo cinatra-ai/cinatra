@@ -74,7 +74,8 @@ Not read, and so not caught:
   blocks, a table inside an HTML string);
 - an element under another name (an alias), or made by a `createElement` call
   (next stage);
-- an import whose path is not written as one plain string;
+- an import whose path is not written as one plain string (a joined or built
+  path, or a string in parentheses);
 - content read through another module than the four named, or through a
   re-export elsewhere, and a run result drawing handed on by another module;
 - a new list row in an agent's repository until core pins that commit;

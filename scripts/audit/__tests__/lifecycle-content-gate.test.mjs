@@ -87,16 +87,18 @@ describe("what the check refuses in lifecycle code", () => {
     expect(placesIn(`${source}\n`, FILE), source).toEqual(["import of an item content reader"]);
   });
 
-  it("a type-only import and the SDK's module of the same name are not one", () => {
+  it("a type-only import and the SDK's module of the same name are not one; a plain import of a type is one", () => {
     for (const source of [
       'import type { X } from "@/lib/artifacts/artifact-pinned-text";',
       'import { type X } from "@/lib/artifacts/artifact-pinned-text";',
+      'export type { X } from "@/lib/artifacts/artifact-pinned-text";',
       'import { CAPS } from "@cinatra-ai/sdk-extensions/artifact-content-channel";',
       'import { CAPS } from "../../../packages/sdk-extensions/src/artifact-content-channel";',
       'import { CAPS } from "@/../packages/sdk-extensions/src/artifact-content-channel";',
     ]) {
       expect(placesIn(`${source}\n`, FILE), source).toEqual([]);
     }
+    expect(placesIn('import D, { type X } from "@/lib/artifacts/artifact-pinned-text";\n', FILE)).toEqual(["import of an item content reader"]);
     const plain = check({ files: { [FILE]: 'import { PresentationHint } from "@/lib/artifacts/artifact-pinned-text";\n' } });
     expect(text(plain)).toContain(`+ ${FILE} :: import of an item content reader (1 found, 0 listed)`);
     expect(text(plain)).toContain("An import used only for types has to be written `import type`.");
@@ -116,7 +118,7 @@ describe("what the check refuses in lifecycle code", () => {
     }
   });
 
-  it("an import of a run result drawing", () => {
+  it("an import of a run result drawing, except between the drawings of the agents package", () => {
     const file = "packages/agents/src/agentic-run-panel.tsx";
     const r = check({ files: { [file]: 'import { DispatchRenderer } from "./result-renderers";\n' } });
     expect(text(r)).toContain(`+ ${file} :: import of a run result drawing (1 found, 0 listed)`);
@@ -137,11 +139,12 @@ describe("what the check refuses in lifecycle code", () => {
     }
   });
 
-  it("nothing outside the lifecycle files", () => {
-    for (const file of ["packages/agents/src/version-diff-view.tsx", "src/app/artifacts/[id]/page.tsx", "packages/agents/src/__tests__/review.tsx"]) {
+  it("nothing outside the lifecycle files, in tests or under node_modules", () => {
+    for (const file of ["packages/agents/src/version-diff-view.tsx", "src/app/artifacts/[id]/page.tsx", "packages/agents/src/__tests__/review.tsx", "src/lib/lifecycle/a.test.ts"]) {
       expect(isLifecycleFile(file), file).toBe(false);
     }
-    const r = check({ files: { "packages/agents/src/version-diff-view.tsx": "export const C = () => <pre>x</pre>;\n" } });
+    const drawn = "export const C = () => <pre>x</pre>;\n";
+    const r = check({ files: { "packages/agents/src/version-diff-view.tsx": drawn, "packages/chat/src/node_modules/x/a.tsx": drawn } });
     expect(r.ok, text(r)).toBe(true);
   });
 });
@@ -163,11 +166,22 @@ describe("the recorded list only shrinks", () => {
     expect(r.ok, text(r)).toBe(true);
   });
 
-  it("fails when a listed place is gone or has fewer", () => {
+  it("fails when a listed place is gone", () => {
     const r = check({ recorded: { ...EMPTY, code: [entry], flows: [flowEntry] } });
     expect(r.ok).toBe(false);
     expect(text(r)).toContain(`- ${CARD} :: <Table> (0 found, 1 listed)`);
     expect(text(r)).toContain("- @example-org/plain-agent :: cinatra/oas.json (0 found, 1 listed)");
+  });
+
+  it("fails when a listed place has fewer than listed", () => {
+    const r = check({
+      files: { [CARD]: "export const C = () => <Table />;\n" },
+      rows: [LIST_ROW],
+      recorded: { ...EMPTY, code: [{ ...entry, count: 2 }], flows: [{ ...flowEntry, count: 2 }] },
+    });
+    expect(r.ok).toBe(false);
+    expect(text(r)).toContain(`- ${CARD} :: <Table> (1 found, 2 listed)`);
+    expect(text(r)).toContain("- @example-org/plain-agent :: cinatra/oas.json (1 found, 2 listed)");
   });
 
   it("counts a new entry or a higher count against the base as growth", () => {
