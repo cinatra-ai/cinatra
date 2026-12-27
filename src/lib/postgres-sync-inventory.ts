@@ -442,11 +442,6 @@ export const SYNC_CALLER_CLASSIFICATIONS: Record<string, SyncCallerClassificatio
     justification:
       "Semantic-assertion (artifact classification) store on request paths. Migratable to async pooled access.",
   },
-  "src/lib/assistant-profiles.ts": {
-    class: "migratable-request-path",
-    justification:
-      "Assistant-profile store read on request paths. Migratable to async pooled access.",
-  },
   "src/lib/connect-sites-store.ts": {
     class: "migratable-request-path",
     justification:
@@ -501,10 +496,5 @@ export const SYNC_CALLER_CLASSIFICATIONS: Record<string, SyncCallerClassificatio
     class: "migratable-request-path",
     justification:
       "Moves resources between projects on request paths. Migratable to async pooled access.",
-  },
-  "src/lib/webhook-outbound-deadletter.server.ts": {
-    class: "migratable-request-path",
-    justification:
-      "Outbound-webhook dead-letter store touched on the outbound engine request/job path. Migratable to async pooled access.",
   },
 };

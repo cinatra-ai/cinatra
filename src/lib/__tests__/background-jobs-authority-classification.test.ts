@@ -1,7 +1,7 @@
 // cinatra#1941 Stage S1 — runtime proof that every background job is classified
 // and that the unclassified case fails closed. Complements the compile-time
 // fences in background-jobs-authority.types.test.ts:
-//   - completeness: all 35 entries carry authority passing the runtime validator;
+//   - completeness: all 34 entries carry authority passing the runtime validator;
 //   - kind distribution + non-mintable count match the design;
 //   - a literal per-row snapshot so any reclassification is a visible diff;
 //   - the runtime fail-closed guard in dispatchRegisteredJob (D6);
@@ -80,8 +80,8 @@ const registryEntries = Object.entries(BACKGROUND_JOB_REGISTRY) as [
 // ---------------------------------------------------------------------------
 
 describe("background-jobs authority — classification completeness", () => {
-  it("classifies exactly 35 registered jobs (total record)", () => {
-    expect(registryEntries).toHaveLength(35);
+  it("classifies exactly 34 registered jobs (total record)", () => {
+    expect(registryEntries).toHaveLength(34);
   });
 
   it("every entry has authority that passes the runtime validator (fail-closed backstop)", () => {
@@ -95,7 +95,7 @@ describe("background-jobs authority — classification completeness", () => {
     }
   });
 
-  it("kind distribution matches the design (17 / 4 / 2 / 12)", () => {
+  it("kind distribution matches the design (16 / 4 / 2 / 12)", () => {
     const counts: Record<string, number> = {
       "no-org-write": 0,
       "originating-actor": 0,
@@ -104,7 +104,7 @@ describe("background-jobs authority — classification completeness", () => {
     };
     for (const [, handler] of registryEntries) counts[handler.authority.authorityKind]++;
     expect(counts).toEqual({
-      "no-org-write": 17,
+      "no-org-write": 16,
       "originating-actor": 4,
       "grandfathered-run": 2,
       // cinatra#1940 P4 adds LEASE_EXPIRY_FINALIZE (mintable system-maintenance).
@@ -136,7 +136,7 @@ describe("background-jobs authority — classification completeness", () => {
 // ---------------------------------------------------------------------------
 
 describe("background-jobs authority — per-row classification snapshot", () => {
-  it("pins the exact classification of all 35 jobs", () => {
+  it("pins the exact classification of all 34 jobs", () => {
     const actual = Object.fromEntries(
       registryEntries.map(([jobName, handler]) => [
         NAME_BY_VALUE[jobName] ?? jobName,
@@ -181,7 +181,6 @@ describe("background-jobs authority — per-row classification snapshot", () => 
       EXTENSION_AUTO_UPDATE: { kind: "no-org-write", actorSource: "none", orgSource: null, caps: null, runField: null, purposes: null },
       MARKETPLACE_CATALOG_SYNC: { kind: "no-org-write", actorSource: "enqueuer-attribution-only", orgSource: null, caps: null, runField: null, purposes: null },
       VENDOR_APPLICATION_STATE_RECONCILE: { kind: "no-org-write", actorSource: "none", orgSource: null, caps: null, runField: null, purposes: null },
-      WEBHOOK_OUTBOUND_DELIVERY: { kind: "no-org-write", actorSource: "none", orgSource: null, caps: null, runField: null, purposes: null },
       // cinatra#2092 (epic #2086 S5) — the upload-on-install reconcile drain
       // (one-shot commit kick) and its safety-net sweep. Both write only
       // instance-scoped, org-column-free tables (the reconcile outbox, the

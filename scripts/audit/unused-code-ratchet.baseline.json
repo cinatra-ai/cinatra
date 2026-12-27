@@ -192,11 +192,6 @@
     ],
     [
       "exports",
-      "packages/sdk-ui/src/ui/alert-dialog.tsx",
-      "AlertDialogTrigger"
-    ],
-    [
-      "exports",
       "packages/sdk-ui/src/ui/avatar.tsx",
       "AvatarBadge"
     ],
@@ -288,42 +283,12 @@
     [
       "exports",
       "packages/sdk-ui/src/ui/field.tsx",
-      "Field"
-    ],
-    [
-      "exports",
-      "packages/sdk-ui/src/ui/field.tsx",
-      "FieldContent"
-    ],
-    [
-      "exports",
-      "packages/sdk-ui/src/ui/field.tsx",
-      "FieldDescription"
-    ],
-    [
-      "exports",
-      "packages/sdk-ui/src/ui/field.tsx",
-      "FieldGroup"
-    ],
-    [
-      "exports",
-      "packages/sdk-ui/src/ui/field.tsx",
-      "FieldLabel"
-    ],
-    [
-      "exports",
-      "packages/sdk-ui/src/ui/field.tsx",
       "FieldLegend"
     ],
     [
       "exports",
       "packages/sdk-ui/src/ui/field.tsx",
       "FieldSeparator"
-    ],
-    [
-      "exports",
-      "packages/sdk-ui/src/ui/field.tsx",
-      "FieldSet"
     ],
     [
       "exports",
@@ -622,11 +587,6 @@
     ],
     [
       "exports",
-      "src/lib/agent-run-wait-notifications.ts",
-      "RUN_GATE_NOTIFICATION_CONFORMANCE_ID"
-    ],
-    [
-      "exports",
       "src/lib/anthropic-skill-lease-dao.ts",
       "releaseSkillLease"
     ],
@@ -694,16 +654,6 @@
       "exports",
       "src/lib/assignment-scope.ts",
       "assignmentScopeKey"
-    ],
-    [
-      "exports",
-      "src/lib/assistant-profiles.ts",
-      "deleteAssistantProfile"
-    ],
-    [
-      "exports",
-      "src/lib/assistant-profiles.ts",
-      "upsertAssistantProfile"
     ],
     [
       "exports",
@@ -802,11 +752,6 @@
     ],
     [
       "exports",
-      "src/lib/external-mcp/twenty-execute-tool-proxy.ts",
-      "_futureProxyForward"
-    ],
-    [
-      "exports",
       "src/lib/instance-namespace/compose-error-message.ts",
       "composeNamespaceErrorMessage"
     ],
@@ -814,26 +759,6 @@
       "exports",
       "src/lib/launch-scope-anchor.ts",
       "buildRunCreationLaunchScopeAnchor"
-    ],
-    [
-      "exports",
-      "src/lib/lifecycle/__tests__/typed-schedule-adjust-redraw.setup.ts",
-      "setup"
-    ],
-    [
-      "exports",
-      "src/lib/lifecycle/__tests__/typed-schedule-adjust-redraw.setup.ts",
-      "teardown"
-    ],
-    [
-      "exports",
-      "src/lib/lifecycle/__tests__/widget-schedule-grant.setup.ts",
-      "setup"
-    ],
-    [
-      "exports",
-      "src/lib/lifecycle/__tests__/widget-schedule-grant.setup.ts",
-      "teardown"
     ],
     [
       "exports",
@@ -1349,11 +1274,6 @@
       "types",
       "packages/sdk-dashboard/src/adapters/drizzle-cube/cubes/agent-runs.ts",
       "AgentRunsSecurityContext"
-    ],
-    [
-      "types",
-      "packages/sdk-ui/src/setup-page-nodes.ts",
-      "SetupPageAnyNode"
     ],
     [
       "types",

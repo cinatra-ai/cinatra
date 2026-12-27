@@ -50,13 +50,6 @@ CREATE TABLE IF NOT EXISTS public."assistant" (
   "description" text,
   "context" jsonb
 );
-CREATE TABLE IF NOT EXISTS public."assistant_profiles" (
-  "id" text NOT NULL,
-  "webhookUrl" text,
-  "webhookSecret" text,
-  "createdAt" timestamp with time zone DEFAULT now() NOT NULL,
-  "updatedAt" timestamp with time zone DEFAULT now() NOT NULL
-);
 CREATE TABLE IF NOT EXISTS public."assistant_versions" (
   "assistant_id" uuid NOT NULL,
   "version" integer DEFAULT 1 NOT NULL,
@@ -338,11 +331,6 @@ END $$;
 DO $$ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'assistant_pkey' AND connamespace = 'public'::regnamespace) THEN
     ALTER TABLE public."assistant" ADD CONSTRAINT "assistant_pkey" PRIMARY KEY (assistant_id);
-  END IF;
-END $$;
-DO $$ BEGIN
-  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'assistant_profiles_pkey' AND connamespace = 'public'::regnamespace) THEN
-    ALTER TABLE public."assistant_profiles" ADD CONSTRAINT "assistant_profiles_pkey" PRIMARY KEY (id);
   END IF;
 END $$;
 DO $$ BEGIN

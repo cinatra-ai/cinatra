@@ -317,7 +317,6 @@ describe("extension jobs port — a package queues only its own job names (cinat
       BACKGROUND_JOB_NAMES.AGENT_BUILDER_EXECUTION,
       BACKGROUND_JOB_NAMES.AGENT_RUN_TRIGGER_RELEASE,
       BACKGROUND_JOB_NAMES.BLOG_POST_WORDPRESS_DRAFT_CREATION,
-      BACKGROUND_JOB_NAMES.WEBHOOK_OUTBOUND_DELIVERY,
     ]) {
       await expect(jobs().enqueue(name, { runId: "r-1" })).rejects.toThrow(
         new RegExp(`cannot queue the core job "${name}"`),

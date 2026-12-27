@@ -1,12 +1,9 @@
-// SSRF / egress guard for the OUTBOUND webhook engine (engineering#370).
+// SSRF / egress guard (engineering#370).
 //
-// The outbound target URL is operator-configured (an assistant profile's
-// `webhookUrl`), so this is a LOW-severity hardening rather than an
-// arbitrary-user SSRF sink — but a compromised/misconfigured target, an open
-// redirect, or a DNS-rebind can still coerce the host into POSTing a SIGNED
-// payload at an internal address (cloud metadata, RFC1918, loopback…). This
-// module is the single egress-policy authority `deliverOutbound` consults
-// BEFORE it sends.
+// Core reads a page of a registered site for its page capture. A wrong or
+// changed address, an open redirect, or a DNS rebind can still lead that read
+// to an internal address (cloud metadata, RFC1918, loopback…). This module
+// decides BEFORE the request whether the address may be read.
 //
 // Defense, in layers (codex-converged, gpt-5.5):
 //   1. SYNC guard (always, even under a stubbed transport): parse the URL,
@@ -23,8 +20,7 @@
 //      re-resolution to an internal address surfaces as an `EgressBlockedError`
 //      carried on the fetch error's `cause` chain.
 //
-// A block is a PERMANENT failure (the host dead-letters it, no retry storm):
-// re-POSTing the same bytes at the same blocked target will keep failing.
+// A block is final: the same request at the same blocked address keeps failing.
 
 import { isIP } from "node:net";
 import { lookup as dnsLookupCb } from "node:dns";
@@ -395,9 +391,8 @@ export function buildPinnedAgent(
             // An EgressBlockedError here means the re-resolution landed on an
             // internal/denied address (the rebind defense) — surface the block
             // (permanent). A *transient* resolver failure (NXDOMAIN/EAI_AGAIN)
-            // is NOT a block: pass the raw error through so deliverOutbound
-            // classifies it retryable rather than wrongly permanent-DLQ'ing a
-            // deliverable target on a DNS hiccup.
+            // is NOT a block: pass the raw error through, so the
+            // caller can tell a DNS hiccup from a refused address.
             cb(err as Error, []);
           },
         );

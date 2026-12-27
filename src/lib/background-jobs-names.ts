@@ -136,20 +136,6 @@ export const BACKGROUND_JOB_NAMES = {
   // skips, never throws (a PM outage must not poison the queue or alter local
   // schedules). See `@cinatra-ai/pm-schedule-reconcile`.
   PM_SCHEDULE_RECONCILE: "pm-schedule-reconcile",
-  // Host-owned OUTBOUND webhook delivery (cinatra#341). ONE shared engine that
-  // signs every outbound webhook via Standard-Webhooks (#340 `signOutbound`,
-  // through the lib's `deliverOutbound` primitive) and retries with
-  // exponential backoff, dead-lettering exhausted/permanent failures into
-  // `webhook_outbound_dead_letter`. One-shot-per-enqueue (NOT self-
-  // rescheduling): BullMQ's `attempts`/`backoff` (set at the enqueue site,
-  // default attempts:5) drive the retries; the dispatcher arm THROWS on a
-  // `retryable` result so BullMQ consumes an attempt, RETURNS on `delivered`,
-  // and on `permanent` (or last-attempt `retryable`) writes the DLQ row.
-  // Producers identify themselves by `eventKind`; identity-bearing material
-  // (url + secret) is NEVER in the job payload — both are resolved INSIDE the
-  // arm at each attempt (e.g. `assistant.mention` → readAssistantProfile) so
-  // the secret never reaches Redis and url/secret can't drift.
-  WEBHOOK_OUTBOUND_DELIVERY: "webhook-outbound-delivery",
   // Explicit content-addressed extension-store GC reaper (cinatra#796).
   // Daily self-rescheduling maintenance sweep enforcing the `current + 2`
   // per-{kind, slug} retention over the V2 runtime store via the lease-based

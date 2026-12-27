@@ -18,15 +18,6 @@ export type { VerifiedInbound } from "./verify";
 export { signOutbound, signOutboundRaw } from "./sign";
 export type { SignedOutbound } from "./sign";
 
-export { deliverOutbound } from "./outbound";
-export type {
-  OutboundDeliveryRequest,
-  OutboundDeliveryOptions,
-  OutboundDeliveryResult,
-  OutboundTransport,
-  OutboundEgressLookup,
-} from "./outbound-types";
-
 export {
   assertEgressAllowed,
   buildPinnedAgent,

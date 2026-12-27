@@ -1,9 +1,8 @@
 // Standard-Webhooks OUTBOUND signing (cinatra#340).
 //
-// The API surface for signing webhooks the host SENDS. Actual delivery (the
-// BullMQ outbound pipeline) is cinatra#341; this is the verified-correct
-// signing primitive that pipeline will call, shipped now so the round-trip
-// (sign here → verify in verify.ts) is provable as ONE convention.
+// Core sends no webhook itself (cinatra#7960). This signs the way a sender does,
+// so the round-trip (sign here → verify in verify.ts) is provable as ONE
+// convention.
 //
 // Library contract (empirically confirmed against standardwebhooks@1.0.0):
 // `Webhook(secret).sign(msgId, timestamp, payload)` returns ONLY the signature

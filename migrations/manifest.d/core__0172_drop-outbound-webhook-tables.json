@@ -1,0 +1,10 @@
+{
+  "seq": "0172",
+  "file": "core/core__0172_drop-outbound-webhook-tables.mjs",
+  "summary": "Drop the tables of the removed outgoing webhook job (cinatra#7960): webhook_outbound_dead_letter (created by core__0010) and public.assistant_profiles (created on first use by its store; it held only a web address and its secret per assistant). Nothing queued the job; its handler, the writer and the store leave core in the same change, and the fresh-install bootstrap DDL no longer creates the first table. up: DROP TABLE IF EXISTS on both; no foreign key points to or from them; rows a database still holds are lost by design, nothing reads them. Idempotent; runs in the runner's default transaction. down() recreates both tables empty. SEQ 0172: 0151 is the highest sequence on main (2026-12-27) and 0152 to 0171 are named by open changes; a rename-only renumber at merge is normal.",
+  "destructive": true,
+  "tables": [
+    "webhook_outbound_dead_letter",
+    "assistant_profiles"
+  ]
+}
