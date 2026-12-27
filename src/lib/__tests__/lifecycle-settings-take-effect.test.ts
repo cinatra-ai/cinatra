@@ -235,7 +235,7 @@
  *     the form of a user envelope. Whether the route accepts an envelope is not judged.
  *   - Only the model's answer is a double's. What the route makes of it is not judged.
  *   - No provider connector is active: a step's preferred model counts as one its provider lists.
- *   - A skill's files are those of the pinned commit; a link there is left out, as it is from a published package.
+ *   - An agent's own skill is read from its pack as the pinned commit holds it, links included.
  *
  * NEXT STAGES (not read here):
  *   - Whether a skill assigned to an outer agent reaches the steps of its
@@ -250,7 +250,7 @@
  * its fleet cases fail by design.
  */
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, promises as fsp } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync, promises as fsp } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 
@@ -815,21 +815,35 @@ function assignParentAndChild() {
 }
 /** (g) The extensions the route finds on disk; a folder of its own, never the checkout. */
 type ExtensionTree = { root: string };
-type TreePack = { name: string; pkg: unknown; files: Record<string, string | Buffer> };
+type TreePack = { name: string; pkg: unknown; files: Record<string, string> };
 /** Write packs (their package.json, and the files of their skills) as the extensions of an instance. */
 function writeTree(root: string, packs: TreePack[]): ExtensionTree {
   for (const { name, pkg, files } of packs) {
     const dir = path.join(root, "extensions", name.slice(1));
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(path.join(dir, "package.json"), JSON.stringify(pkg), "utf8");
-    for (const [file, content] of Object.entries(files)) {
+    for (const [file, content] of Object.entries({ ...files, "package.json": JSON.stringify(pkg) })) {
       mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
-      writeFileSync(path.join(dir, file), content);
-      const slug = /^skills\/([^/]+)\/SKILL\.md$/.exec(file)?.[1];
-      if (slug) treeSkills.set(deriveSkillRegistration(name, path.basename(name), slug).skillId, path.join(dir, "skills", slug));
+      writeFileSync(path.join(dir, file), content, "utf8");
     }
+    catalogueSkills(name, dir);
   }
   return { root };
+}
+/** The catalogue holds the skills of a written pack. */
+function catalogueSkills(name: string, dir: string): void {
+  const skills = path.join(dir, "skills");
+  for (const slug of existsSync(skills) ? readdirSync(skills) : []) {
+    if (existsSync(path.join(skills, slug, "SKILL.md"))) treeSkills.set(deriveSkillRegistration(name, path.basename(name), slug).skillId, path.join(skills, slug));
+  }
+}
+/** Git writes a pack's commit into an instance: every file and link of it, whatever the pack's checkout holds now. */
+function writePinned(root: string, name: string, checkout: string, sha: string): void {
+  const dir = path.join(root, "extensions", name.slice(1));
+  mkdirSync(dir, { recursive: true });
+  const index = path.join(mkdtempSync(path.join(skillRoot, "index-")), "index");
+  execFileSync("git", ["--no-replace-objects", "-C", checkout, `--work-tree=${dir}`, "checkout", "--quiet", "--force", sha, "--", "."], {
+    env: { ...process.env, GIT_INDEX_FILE: index, GIT_NO_LAZY_FETCH: "1" },
+  });
+  catalogueSkills(name, dir);
 }
 function installAgents(names: string[]): void {
   bridge.installed = names;
@@ -1851,6 +1865,32 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
     }
   }, 60_000);
 
+  // red-first-pin: (g) a pinned pack is read as its commit holds it, a linked reference file included
+  it("(g) a pinned pack is read as its commit holds it, a linked reference file included", async () => {
+    const checkout = mkdtempSync(path.join(skillRoot, "pack-"));
+    const own = path.join(checkout, "skills/made-up-agent");
+    const git = (...args: string[]) =>
+      execFileSync("git", ["-C", checkout, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", ...args], { encoding: "utf8" }).trim();
+    mkdirSync(path.join(own, "references"), { recursive: true });
+    writeFileSync(path.join(checkout, "package.json"), JSON.stringify({ name: MADE_UP, cinatra: { kind: "agent" } }));
+    writeFileSync(path.join(own, "SKILL.md"), `Read \`${GUIDE}\`.\n`);
+    writeFileSync(path.join(own, "references/r\u00e9sum\u00e9.md"), "x".repeat(resolveInlineSkillBudgetBytes(process.env) - 300));
+    symlinkSync("r\u00e9sum\u00e9.md", path.join(own, GUIDE));
+    git("init", "--quiet");
+    git("add", "-A");
+    git("commit", "--quiet", "-m", "pack");
+    const sha = git("rev-parse", "HEAD");
+    // The checkout moves on; the pinned commit is what counts.
+    rmSync(path.join(own, GUIDE));
+    const root = path.join(skillRoot, "linked");
+    writePinned(root, MADE_UP, checkout, sha);
+    expect(git("status", "--porcelain")).toBe(`D skills/made-up-agent/${GUIDE}`);
+    const data = { ...MADE_UP_STEP, media: { url: MEDIA_URL, kind: "audio" }, cinatra_llm: { capabilityRequired: "media_input" } };
+    for (const media of MEDIA_CALLS) {
+      expect(await mediaFinding(data, { root }, ASSIGNED_SETTING, media), media.label).toMatch(/^the assigned skill\(s\) .* do not reach the step$/);
+    }
+  }, 60_000);
+
   // red-first-pin: (g) a step of an inline child flow gets the assignments of the agent the step names
   it("(g) a step of an inline child flow gets the assignments of the agent the step names", async () => {
     const childStep = modelStep("child__write", undefined, { agent_id: "made-up-child-agent" });
@@ -2339,9 +2379,6 @@ function classifyPack(pkg: { cinatra?: { kind?: string } } | null | undefined, h
   if (pkg?.cinatra?.kind !== "agent") return "not-agent";
   return hasFlow ? "with-flow" : "config-only";
 }
-/** A file of a pack at its pinned commit, byte for byte. */
-const pinnedFile = (dir: string, sha: string, file: string): Buffer =>
-  execFileSync("git", ["--no-replace-objects", "-C", dir, "cat-file", "blob", `${sha}:${file}`], { env: { ...process.env, GIT_NO_LAZY_FETCH: "1" }, maxBuffer: 64 << 20 });
 function readPinnedAgents(): { agents: PinnedAgent[]; notRead: string[]; configOnly: ConfigOnlyAgent[]; tree: ExtensionTree } {
   expect(existsSync(path.join(REPO_ROOT, "extensions")), "run `node scripts/ci/sync-dev-extensions.mjs --pinned` first").toBe(true);
   const required = new Set<string>(
@@ -2352,7 +2389,7 @@ function readPinnedAgents(): { agents: PinnedAgent[]; notRead: string[]; configO
   const agents: PinnedAgent[] = [];
   const notRead: string[] = [];
   const configOnly: ConfigOnlyAgent[] = [];
-  const packs: TreePack[] = [];
+  const tree: ExtensionTree = { root: path.join(skillRoot, "pinned") };
   const read: Array<{ name: string; pkg: { cinatra?: { kind?: string } }; flow: unknown }> = [];
   for (const { name, sha } of pinnedPacks(REPO_ROOT) as Array<{ name: string; sha: string }>) {
     if (!existsSync(path.join(REPO_ROOT, "extensions", name.slice(1)))) {
@@ -2361,10 +2398,9 @@ function readPinnedAgents(): { agents: PinnedAgent[]; notRead: string[]; configO
       continue;
     }
     const { dir, rel } = packCheckout(REPO_ROOT, name, sha);
-    const entries = new Map((packFiles(dir, sha, rel) as Array<{ rel: string; mode: string; link: boolean }>).map((e) => [e.rel, e]));
+    const entries = new Map((packFiles(dir, sha, rel) as Array<{ rel: string; mode: string }>).map((e) => [e.rel, e]));
     const pkg = readPinnedJson(dir, sha, entries.get("package.json"), `${rel}/package.json`) as { cinatra?: { kind?: string } };
-    const skillFiles = [...entries.values()].filter((e) => e.rel.startsWith("skills/") && !e.link).map((e) => e.rel);
-    packs.push({ name, pkg, files: Object.fromEntries(skillFiles.map((file) => [file, pinnedFile(dir, sha, file)])) });
+    writePinned(tree.root, name, dir, sha);
     const flowEntry = entries.get(FLOW_REL);
     const packClass = classifyPack(pkg, flowEntry !== undefined);
     if (packClass === "not-agent") {
@@ -2390,7 +2426,7 @@ function readPinnedAgents(): { agents: PinnedAgent[]; notRead: string[]; configO
       judgeTool({ kind: "model", tool, reason: undefined }, { passthrough: new Set(), coreMcp, declared, connectors, builtinKinds: new Set() }) === null;
     agents.push({ name: p.name, pkg: p.pkg, flow: p.flow, served });
   }
-  return { agents, notRead, configOnly, tree: writeTree(path.join(skillRoot, "pinned"), packs) };
+  return { agents, notRead, configOnly, tree };
 }
 
 describe("every pinned agent: what a person sets on the scope assignment screen reaches its runs", () => {
