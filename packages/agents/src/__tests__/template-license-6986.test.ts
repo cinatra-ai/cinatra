@@ -122,21 +122,27 @@ describe("cinatra#6986: the license of a package built from a stored template", 
     return message;
   }
 
+  // red-first-pin: publishes as before without a source folder
   it("publishes as before without a source folder", async () => {
     await unchanged();
   });
 
+  // red-first-pin: skips source lookup without a template package name
   it("skips source lookup without a template package name", async () => {
     await unchanged(null);
     expect(state.root).not.toHaveBeenCalled();
   });
 
+  // red-first-pin: publishes as before without a source manifest
   it("publishes as before without a source manifest", async () => {
     const dir = await writeSource({}, { LICENSE: "Terms" });
     await fs.unlink(path.join(dir, "package.json"));
     await unchanged();
   });
 
+  // red-first-pin: ignores an SPDX header when the entry is undefined
+  // red-first-pin: ignores an SPDX header when the entry is null
+  // red-first-pin: ignores an SPDX header when the entry is ""
   it.each([undefined, null, ""])("ignores an SPDX header when the entry is %j", async (license) => {
     const dir = await writeSource({ license }, { LICENSE: "SPDX-License-Identifier: MIT\n" });
     const reads = vi.spyOn(fs, "readFile");
@@ -144,11 +150,13 @@ describe("cinatra#6986: the license of a package built from a stored template", 
     expect(reads.mock.calls.map(([file]) => file)).not.toContain(path.join(dir, "LICENSE"));
   });
 
+  // red-first-pin: ignores another package with the same slug
   it("ignores another package with the same slug", async () => {
     await writeSource({ name: "@other/lantern-courier-agent", license: "MIT" }, { LICENSE: "Other" });
     await unchanged();
   });
 
+  // red-first-pin: answers an existing version before looking at an invalid source
   it("answers an existing version before looking at an invalid source", async () => {
     held = ["1.2.0"];
     await writeSource({}, { "package.json": "{" });
@@ -163,7 +171,6 @@ describe("cinatra#6986: the license of a package built from a stored template", 
     expect(sent).toEqual([]);
   });
 
-  // red-first-pin: carries the declared entry and license files byte for byte
   it("carries the declared entry and license files byte for byte", async () => {
     const license = "SEE LICENSE IN TERMS.txt";
     const bytes = Buffer.from([0xef, 0xbb, 0xbf, 0x4c, 0xe9, 9, 10, 11, 12, 13, 0xff]);
@@ -175,77 +182,65 @@ describe("cinatra#6986: the license of a package built from a stored template", 
     expect(await fs.readdir(dir)).not.toContain("notes.txt");
   });
 
-  // red-first-pin: preserves an unknown license name verbatim
   it("preserves an unknown license name verbatim", async () => {
     const license = " Lantern Commercial License 2 ";
     await writeSource({ license });
     await carried(license);
   });
 
-  // red-first-pin: preserves the legacy license object in both manifests
   it("preserves the legacy license object in both manifests", async () => {
     const license = { type: "MIT", url: "https://lantern.test/terms" };
     await writeSource({ license });
     await carried(license);
   });
 
-  // red-first-pin: keeps the source README when it is the license text
   it("keeps the source README when it is the license text", async () => {
     const license = "SEE LICENSE IN README.md";
     await writeSource({ license }, { "README.md": "Lantern terms." });
     expect(await readFile(path.join(await carried(license), "README.md"), "utf8")).toBe("Lantern terms.");
   });
 
-  // red-first-pin: refuses to count the generated README as license text
   it("refuses to count the generated README as license text", async () => {
     await writeSource({ license: "SEE LICENSE IN README.md" });
     expect(await refused(/license text.*missing/i)).not.toContain("README.md");
   });
 
-  // red-first-pin: refuses missing named terms without quoting the filename
   it("refuses missing named terms without quoting the filename", async () => {
     await writeSource({ license: "SEE LICENSE IN TERMS.txt" }, { LICENSE: "Other" });
     expect(await refused(/license text.*missing/i)).not.toContain("TERMS.txt");
   });
 
-  // red-first-pin: refuses UNLICENSED without license text
   it("refuses UNLICENSED without license text", async () => {
     await writeSource({ license: "UNLICENSED" });
     await refused(/license text.*missing/i);
   });
 
-  // red-first-pin: refuses a license array
   it("refuses a license array", async () => {
     await writeSource({ license: ["MIT"] });
     await refused(/does not name one license/);
   });
 
-  // red-first-pin: refuses a license over 255 bytes
   it("refuses a license over 255 bytes", async () => {
     await writeSource({ license: "é".repeat(128) });
     await refused(/longer than 255 bytes/);
   });
 
-  // red-first-pin: refuses a copyleft license without quoting it
   it("refuses a copyleft license without quoting it", async () => {
     await writeSource({ license: "GPL-3.0-only" });
     expect(await refused(/copyleft/i)).not.toContain("GPL-3.0");
   });
 
-  // red-first-pin: refuses an expression requiring copyleft
   it("refuses an expression requiring copyleft", async () => {
     await writeSource({ license: "GPL-3.0-or-later AND MIT" });
     expect(await refused(/copyleft/i)).not.toContain("GPL-3.0");
   });
 
-  // red-first-pin: carries an expression offering a permissive choice
   it("carries an expression offering a permissive choice", async () => {
     const license = "MIT OR GPL-3.0-only";
     await writeSource({ license });
     await carried(license);
   });
 
-  // red-first-pin: checks the oversized second file before reading either license file
   it("checks the oversized second file before reading either license file", async () => {
     const dir = await writeSource({ license: "SEE LICENSE IN TERMS.txt" }, { LICENSE: "Small", "TERMS.txt": "x".repeat(1_048_577) });
     const reads = vi.spyOn(fs, "readFile");
@@ -253,7 +248,6 @@ describe("cinatra#6986: the license of a package built from a stored template", 
     expect(reads.mock.calls.map(([file]) => file).filter((file) => String(file).startsWith(dir))).toEqual([path.join(dir, "package.json")]);
   });
 
-  // red-first-pin: refuses an oversized source manifest before reading it
   it("refuses an oversized source manifest before reading it", async () => {
     const dir = await writeSource({ license: "MIT", padding: " ".repeat(1_048_576) });
     const reads = vi.spyOn(fs, "readFile");
@@ -261,25 +255,21 @@ describe("cinatra#6986: the license of a package built from a stored template", 
     expect(reads.mock.calls.map(([file]) => file)).not.toContain(path.join(dir, "package.json"));
   });
 
-  // red-first-pin: refuses a generated manifest that exceeds the scan limit
   it("refuses a generated manifest that exceeds the scan limit", async () => {
     await writeSource({ license: { type: "MIT", url: "x".repeat(1_048_400) } });
     await refused(/package\.json.*too large/);
   });
 
-  // red-first-pin: refuses control bytes in an extensionless license beside MIT
   it("refuses control bytes in an extensionless license beside MIT", async () => {
     await writeSource({ license: "MIT" }, { LICENSE: Buffer.from([65, 27, 66]) });
     await refused(/LICENSE.*not a text file/);
   });
 
-  // red-first-pin: refuses DEL in an extensionless license
   it("refuses DEL in an extensionless license", async () => {
     await writeSource({ license: "MIT" }, { LICENSE: Buffer.from([65, 127]) });
     await refused(/LICENSE.*not a text file/);
   });
 
-  // red-first-pin: refuses a binary extension even on plain text
   it("refuses a binary extension even on plain text", async () => {
     await writeSource({ license: "SEE LICENSE IN TERMS.PDF" }, { "TERMS.PDF": "Terms" });
     await refused(/TERMS\.PDF.*not a text file/);
@@ -287,26 +277,22 @@ describe("cinatra#6986: the license of a package built from a stored template", 
 
   const key = "AKIA" + "QZ7LANTERN2COURI";
 
-  // red-first-pin: refuses a credential in LICENSE without echoing it
   it("refuses a credential in LICENSE without echoing it", async () => {
     await writeSource({ license: "MIT" }, { LICENSE: "Terms\n" + key });
     expect(await refused(/LICENSE:2.*credential/)).not.toMatch(/AKIA|QZ7|LANTERN|COURI/);
   });
 
-  // red-first-pin: scans a GPL-prefixed license file before refusing copyleft
   it("scans a GPL-prefixed license file before refusing copyleft", async () => {
     await writeSource({ license: "GPL-3.0-only" }, { LICENSE: "GPL-3.0-only\n" + key });
     expect(await refused(/LICENSE:2.*credential/)).not.toMatch(/GPL|AKIA|QZ7|LANTERN|COURI/);
   });
 
-  // red-first-pin: refuses a credential in a legacy license URL without echoing it
   it("refuses a credential in a legacy license URL without echoing it", async () => {
     const jwt = ["eyJ" + "hbGciOiJIUzI1NiJ9", "eyJ" + "zdWIiOiJsYW50ZXJuIn0", "bGFudGVybi1zaWduZWQ"].join(".");
     await writeSource({ license: { type: "MIT", url: "https://lantern.test/?token=" + jwt } });
     expect(await refused(/package\.json:\d+.*credential/)).not.toMatch(/eyJ|hbGci|zdWI|bGFud/);
   });
 
-  // red-first-pin: reports an unreadable manifest when stat fails on a symlink loop
   it("reports an unreadable manifest when stat fails on a symlink loop", async () => {
     const file = path.join(await writeSource({}), "package.json");
     await fs.unlink(file);
@@ -317,7 +303,6 @@ describe("cinatra#6986: the license of a package built from a stored template", 
     expect(sent).toEqual([]);
   });
 
-  // red-first-pin: refuses malformed source JSON without exposing its contents
   it("refuses malformed source JSON without exposing its contents", async () => {
     await writeSource({}, { "package.json": "{private-marker" });
     expect(await refused(/package\.json.*cannot be read/)).not.toContain("private-marker");
