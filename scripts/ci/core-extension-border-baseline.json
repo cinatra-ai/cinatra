@@ -1755,17 +1755,7 @@
     },
     {
       "rule": "pack-type-id-in-core",
-      "key": "packages/objects/src/integration/register-types.ts::@cinatra-ai/email:thread",
-      "reason": "standing debt: the host objects registry restates a type id the pack declares, so a pack that is not installed still has its representation known here. cinatra#4523 removes it."
-    },
-    {
-      "rule": "pack-type-id-in-core",
       "key": "packages/objects/src/integration/register-types.ts::@cinatra-ai/linkedin:post-draft",
-      "reason": "standing debt: the host objects registry restates a type id the pack declares, so a pack that is not installed still has its representation known here. cinatra#4523 removes it."
-    },
-    {
-      "rule": "pack-type-id-in-core",
-      "key": "packages/objects/src/integration/register-types.ts::@cinatra-ai/wordpress:post",
       "reason": "standing debt: the host objects registry restates a type id the pack declares, so a pack that is not installed still has its representation known here. cinatra#4523 removes it."
     },
     {
@@ -1967,11 +1957,6 @@
       "rule": "vendor-connection-key-name-in-core",
       "key": "packages/llm/src/scripted-test-provider.ts::drupal vs input.assistantHandle.trim().toLowerCase() (comparison) [vendor-short-name-decision-in-core-code]",
       "reason": "The scripted test provider branches on one site system. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
-    },
-    {
-      "rule": "vendor-connection-key-name-in-core",
-      "key": "packages/objects/src/integration/register-types.ts::export registerWordPressObjectTypes carries wordpress [vendor-short-name-in-core-export]",
-      "reason": "Core registers the object types that an artifact extension declares. It stood in core when this rule landed (cinatra#7325). cinatra#4523 removes it."
     },
     {
       "rule": "vendor-connection-key-name-in-core",
@@ -3252,21 +3237,6 @@
       "rule": "vendor-name-in-module-constant",
       "key": "packages/metric-cost-api/src/pricing/index.ts::constant APOLLO_PRICING carries apollo",
       "reason": "A constant with the prices of one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#5066 removes it."
-    },
-    {
-      "rule": "vendor-name-in-module-constant",
-      "key": "packages/objects/src/integration/register-types.ts::constant WORDPRESS_POST_TYPE_ID carries wordpress",
-      "reason": "A constant for an object type of one site system. It stood in core when this rule landed (cinatra#7326). cinatra#4523 removes it."
-    },
-    {
-      "rule": "vendor-name-in-module-constant",
-      "key": "packages/objects/src/integration/register-types.ts::constant wordpressPostSchema carries wordpress",
-      "reason": "The schema of an object type of one site system. It stood in core when this rule landed (cinatra#7326). cinatra#4523 removes it."
-    },
-    {
-      "rule": "vendor-name-in-module-constant",
-      "key": "packages/objects/src/integration/register-types.ts::value of constant WORDPRESS_POST_TYPE_ID carries wordpress",
-      "reason": "A constant for an object type of one site system. It stood in core when this rule landed (cinatra#7326). cinatra#4523 removes it."
     },
     {
       "rule": "vendor-name-in-module-constant",
