@@ -104,6 +104,27 @@ describe("the arguments of a publishing step's own call", () => {
     expect(servesNumber(written, value)).toBe(NOT_SHOWN);
   });
 
+  const servesFrom = (content: string, value: unknown) => args("{{ y | tojson }}", JSON.stringify(value), { surfaced: { y: value }, contents: [content] });
+  const LONG = String.raw`a \"quoted\": part `.repeat(12_000);
+  it.each([
+    ["true", '{"cinatraCall":{"y":true}}', true],
+    ["false", '{"cinatraCall":{"y":false}}', false],
+    ["a text with escapes", String.raw`{"cinatraCall":{"y":"\u0041 \"b\": \\"}}`, 'A "b": \\'],
+    ["the same name in two objects", '{"y":"A","list":[{"y":"C"},{"y":"D"}],"cinatraCall":{"y":"B"}}', "B"],
+    ["a long text", `{"cinatraCall" : {"y":"${LONG}"}}`, JSON.parse(`"${LONG}"`)],
+  ])("serves %s", (_name, content, value) => {
+    expect(servesFrom(content, value)).toBe(JSON.stringify(value));
+  });
+  it.each([
+    ["a repeated input name", '{"cinatraCall":{"y":"A","y":"B"}}', "B"],
+    ["a repeated input name with an escape", String.raw`{"cinatraCall":{"\u0079":"A","y":"B"}}`, "B"],
+    ["a repeated call", '{"cinatraCall":{"y":"A"},"cinatraCall":{"y":"B"}}', "B"],
+    ["a repeated name inside the value", '{"cinatraCall":{"y":{"to":"A","to":"B"}}}', { to: "B" }],
+    ["JSON after a byte order mark", '\uFEFF{"cinatraCall":{"y":"B"}}', "B"],
+  ])("refuses %s", (_name, content, value) => {
+    expect(servesFrom(content, value)).toBe(NOT_SHOWN);
+  });
+
   it("the step lists a tool only by its own fixed call of the host's route", () => {
     expect(typeof mod.assertPassthroughStepTool).toBe("function");
     const listed = (...nodes: object[]) => {

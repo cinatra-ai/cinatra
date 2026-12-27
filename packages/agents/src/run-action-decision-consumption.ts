@@ -671,16 +671,23 @@ export function assertPassthroughStepTool(source: string, stepId: string, toolNa
   return { flow, data: calls[0] as Json };
 }
 
-/** A number counts only when the approved item writes it exactly as it would be sent. `JSON.parse` rounds some numbers
- *  and drops how a number is written, so every other form becomes a symbol, which equals no frozen value. */
-function onlyNumbersAsWritten(_key: string, value: unknown, context?: { source?: string }): unknown {
-  return typeof value !== "number" || context?.source === JSON.stringify(value) ? value : Symbol("other number form");
+/** The JSON of an approved item, or undefined when `JSON.parse` would hide a part of it: a repeated member name keeps
+ *  only its last value. A number counts only when the item writes it exactly as it would be sent; every other form
+ *  becomes a symbol, which equals no frozen value. */
+function parseAsWritten(text: string): unknown {
+  let members = -1; // The document itself is visited as one more member.
+  const document: unknown = JSON.parse(text, function (this: unknown, _key: string, value: unknown, context?: { source?: string }) {
+    if (!Array.isArray(this)) members += 1;
+    return typeof value !== "number" || context?.source === JSON.stringify(value) ? value : Symbol("other number form");
+  });
+  const names = Array.from(text.matchAll(/"[^"\\]*(?:\\.[^"\\]*)*"(\s*:)?/g)).filter((string) => string[1] !== undefined);
+  return names.length === members ? document : undefined;
 }
 
 function revisionHolds(text: string, name: string, value: unknown): boolean {
   if (isDeepStrictEqual(text, value)) return true;
   let document: unknown;
-  try { document = JSON.parse(text, onlyNumbersAsWritten); } catch { return false; }
+  try { document = parseAsWritten(text); } catch { return false; }
   const call = isRecord(document) && ownValue(document, "cinatraCall");
   return isRecord(call) && isDeepStrictEqual(ownValue(call, name), value);
 }
