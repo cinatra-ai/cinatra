@@ -106,7 +106,7 @@ function OpenGate({ gate, draws }: { gate: string; draws: boolean }): ReactEleme
  * render, so the store answers the first paint the way it would answer a reader
  * who had already pressed. Nothing about the reading is asserted here.
  */
-function ComposerRowFixture({ fixture }: { fixture: LifecycleComposerRowFixture }): ReactElement {
+function ComposerRow({ fixture }: { fixture: LifecycleComposerRowFixture }): ReactElement {
   const store = useMemo<ComposerFocusStore>(() => {
     const created = createComposerFocusStore();
     if (fixture.chosenGate !== null) created.focus(fixture.chosenGate);
@@ -114,17 +114,28 @@ function ComposerRowFixture({ fixture }: { fixture: LifecycleComposerRowFixture 
   }, [fixture.chosenGate]);
 
   return (
+    // The IN-THREAD host: §I's row is drawn where a composer is.
+    <LifecycleCardSurfaceProvider host="chat_thread">
+      <LifecycleComposerFocusProvider store={store}>
+        {fixture.gates.map((gate, index) => (
+          <OpenGate key={gate} gate={gate} draws={index === 0} />
+        ))}
+      </LifecycleComposerFocusProvider>
+    </LifecycleCardSurfaceProvider>
+  );
+}
+
+function ComposerRowFixture({ fixture }: { fixture: LifecycleComposerRowFixture }): ReactElement {
+  return (
     <div data-surface-id={fixture.mount} className="flex flex-col gap-4">
-      {/* The IN-THREAD host: §I's row is drawn where a composer is. */}
-      <LifecycleCardSurfaceProvider host="chat_thread">
-        <LifecycleComposerFocusProvider store={store}>
-          {fixture.gates.map((gate, index) => (
-            <OpenGate key={gate} gate={gate} draws={index === 0} />
-          ))}
-        </LifecycleComposerFocusProvider>
-      </LifecycleCardSurfaceProvider>
+      <ComposerRow fixture={fixture} />
     </div>
   );
+}
+
+/** The row of a review the person replies to, for the prompt box drawn below it. */
+export function ReplyingToReviewRow(): ReactElement {
+  return <ComposerRow fixture={rowFixture("composer-row-bound")} />;
 }
 
 function rowFixture(mount: LifecycleComposerRowMount): LifecycleComposerRowFixture {

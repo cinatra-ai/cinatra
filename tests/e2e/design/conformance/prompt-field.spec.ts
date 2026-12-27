@@ -3,7 +3,7 @@ import { openInPack } from "../pack-state";
 
 const examples = {
   empty: "empty", one: "ready", three: "ready", answering: "answering",
-  "pending-run": "disabled", disabled: "disabled", start: "empty", chat: "empty", run: "empty",
+  "pending-run": "disabled", disabled: "disabled", start: "empty", chat: "empty", review: "empty", run: "empty",
 };
 
 async function measure(field: Locator) {
@@ -92,6 +92,7 @@ for (const pack of ["neutral", "retro"] as const) {
             const inactive = disabled || state === "empty";
             const grey = retro && inactive;
             const menu = !id.endsWith("run");
+            const inChat = id === "chat" || id === "review";
             await expect(send).toHaveAttribute("data-state", state);
             await expect(send).toBeEnabled({ enabled: !inactive });
             await expect(field.getByRole("textbox")).toHaveAttribute("contenteditable", String(!locked));
@@ -105,9 +106,9 @@ for (const pack of ["neutral", "retro"] as const) {
             const m = await measure(field);
             const t = m.tokens;
             expect(m.height, id).toBe((retro ? 50 : 46) + (id === "three" ? (retro ? 48 : 42) : 0));
-            expect(m.corner).toBe(retro ? (id === "chat" ? "8px" : "10px") : "18px");
+            expect(m.corner).toBe(retro ? (inChat ? "8px" : "10px") : "18px");
             expect(m.gap).toBe(retro ? "4px" : "10px");
-            expect(m.edge).toBe(retro ? (id === "chat" ? t.strong : t.line) : "rgba(0, 0, 0, 0)");
+            expect(m.edge).toBe(retro ? (inChat ? t.strong : t.line) : "rgba(0, 0, 0, 0)");
             expect(m.ground).toBe(retro ? t.raised : t.ground);
             expect(m.shadow).toBe(retro ? t.small : "none");
             const padding = retro ? "12px" : "3.5px";
@@ -133,6 +134,14 @@ for (const pack of ["neutral", "retro"] as const) {
             } : null);
           }
 
+          // Below a review: the row of the review says what the person replies to.
+          const review = page.locator("[data-prompt-review]");
+          const row = review.getByRole("button", { name: "Replying to this review" });
+          await expect(row).toBeVisible();
+          const rowBox = (await row.boundingBox())!;
+          const boxBelow = (await example("review").boundingBox())!;
+          expect(rowBox.y + rowBox.height).toBeLessThan(boxBelow.y);
+
           const one = example("one");
           await one.locator('[data-slot="prompt-field-send"]').focus();
           if (!retro) await expect(one).toHaveCSS("box-shadow", "none");
@@ -157,7 +166,7 @@ for (const pack of ["neutral", "retro"] as const) {
           expect(lines.every(Boolean)).toBe(true);
           expect((await measure(start)).height).toBeGreaterThan(retro ? 50 : 46);
 
-          for (const id of ["start", "chat", "run"]) {
+          for (const id of ["start", "chat", "review", "run"]) {
             const field = example(id);
             const { tokens } = await measure(field);
             if (id !== "run") {

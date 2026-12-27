@@ -2,19 +2,22 @@
 
 import { PromptField } from "@cinatra-ai/sdk-ui/prompt-field";
 import { LIFECYCLE_CHAT_COMPOSER_PLACEHOLDER } from "./lifecycle-composer-fixture-data";
+import { ReplyingToReviewRow } from "./lifecycle-composer-fixtures";
+
+const EXAMPLES = ["empty", "one", "three", "answering", "pending-run", "disabled", "start", "chat", "review", "run"];
 
 const noop = () => {};
 
 export function PromptFieldFixtures() {
   return (
     <section className="grid min-w-0 gap-4">
-      {["empty", "one", "three", "answering", "pending-run", "disabled", "start", "chat", "run"].map((id) => {
+      {EXAMPLES.map((id) => {
         const run = id === "run" || id === "pending-run";
-        return (
+        const box = (
           <div
             key={id}
             data-prompt-example={id}
-            data-conversation-composer={id === "chat" ? "" : undefined}
+            data-conversation-composer={id === "chat" || id === "review" ? "" : undefined}
             data-run-window-field={run ? "" : undefined}
           >
             <PromptField
@@ -27,6 +30,13 @@ export function PromptFieldFixtures() {
               disabled={id === "disabled"}
               onSubmit={noop}
             />
+          </div>
+        );
+        if (id !== "review") return box;
+        return (
+          <div key={id} data-prompt-review className="grid min-w-0 gap-4">
+            <ReplyingToReviewRow />
+            {box}
           </div>
         );
       })}
