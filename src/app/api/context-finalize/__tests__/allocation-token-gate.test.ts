@@ -80,7 +80,7 @@ function resolveRequest(): Request {
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
       parentRunId: "run-1",
-      parentPackageName: "@cinatra-ai/blog-draft-writer-agent",
+      parentPackageName: "@example/draft-writer-agent",
       slotId: SLOT_ID,
     }),
   });
@@ -92,7 +92,7 @@ function finalizeRequest(allocationToken?: string): Request {
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
       parentRunId: "run-1",
-      parentPackageName: "@cinatra-ai/blog-draft-writer-agent",
+      parentPackageName: "@example/draft-writer-agent",
       slotId: SLOT_ID,
       selectionMode: "interactive",
       userResponse: JSON.stringify({
@@ -119,8 +119,8 @@ describe("cinatra#2815 S3 part 3 — the allocation token across resolve and fin
       run: { id: "run-1", orgId: "org-1", runBy: "user-1" },
       servedBy: "run_token",
       projectId: undefined,
-      trustedPackageName: "@cinatra-ai/blog-draft-writer-agent",
-      trustedSlotPackageName: "@cinatra-ai/blog-draft-writer-agent",
+      trustedPackageName: "@example/draft-writer-agent",
+      trustedSlotPackageName: "@example/draft-writer-agent",
     });
     loadTrustedSlot.mockResolvedValue(slot());
     resolveCandidates.mockResolvedValue([candidate("a")]);
@@ -223,7 +223,7 @@ describe("cinatra#2815 S3 part 3 — the allocation token across resolve and fin
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
         parentRunId: "run-1",
-        parentPackageName: "@cinatra-ai/blog-draft-writer-agent",
+        parentPackageName: "@example/draft-writer-agent",
         slotId: SLOT_ID,
         selectionMode: "interactive",
         allocationToken: "ContextAllocationTokenV1.plan",
