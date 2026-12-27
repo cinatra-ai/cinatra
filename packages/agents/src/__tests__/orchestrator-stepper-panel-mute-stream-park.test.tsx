@@ -159,12 +159,12 @@ function baseProps(overrides: Partial<PanelProps> = {}): PanelProps {
     // The run page of a run dispatched with the stream on — which is every run
     // the product creates today.
     agUiEnabled: true as boolean | null,
-    agentPackageName: "@cinatra-ai/blog-draft-writer-agent",
+    agentPackageName: "@example/draft-writer-agent",
     inputParams: {},
     stepperSteps: [
       { index: 1, stepNumber: 0, label: "Setup", xRenderer: "grouped-setup-form" },
     ],
-    agentId: "cinatra-ai/blog-draft-writer-agent",
+    agentId: "example/draft-writer-agent",
     lgThreadId: null,
     templateId: "tmpl-3007",
     templateName: "Blog draft writer",

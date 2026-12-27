@@ -287,6 +287,11 @@ export type CinatraManifest = {
    * and from nothing else, and refuses a value of the wrong form at install.
    */
   category?: ConnectorCategoryDeclaration;
+  /**
+   * The non-blank name of the outside system this connector connects to (ABI 2.18.0).
+   * Set `ordinaryWord` if the name is also an ordinary word. It defaults to false.
+   */
+  outsideSystem?: { name: string; ordinaryWord?: boolean };
 
   /**
    * Manifest-declared env-override layer (cinatra#982): a map from a

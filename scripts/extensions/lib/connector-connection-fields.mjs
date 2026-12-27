@@ -1,5 +1,6 @@
-// The five optional fields a connector declares about its tools, its connection
-// (cinatra#5317) and its category (cinatra#7137), and the ONE rule that judges them:
+// The optional fields a connector declares about its tools, its connection
+// (cinatra#5317), its category (cinatra#7137) and the outside system it
+// connects to, and the ONE rule that judges them:
 //
 //   cinatra.mcpPrimitivePrefixes        a list of non-empty strings: the starts of
 //                                       the names of the tools this connector owns.
@@ -21,6 +22,11 @@
 //                                       the field out means no category. The install
 //                                       record keeps it; core does not use it yet
 //                                       (cinatra#7137).
+//   cinatra.outsideSystem               the name of the outside system this connector
+//                                       connects to. `ordinaryWord` says the name is
+//                                       also an ordinary word (default false).
+//                                       The host checks and records it. No product
+//                                       code reads it. A later border check will.
 //
 // Read by the manifest generator (a source checkout and the packages built into
 // the image), by the install road (src/lib/extension-kind-role-install-gate.ts)

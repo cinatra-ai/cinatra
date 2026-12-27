@@ -20,6 +20,7 @@ export const GENERATED_ARTIFACT_KIND_LABELS: Readonly<Record<string, string>> = 
   "@cinatra-ai/cms-snapshot-artifact": "CMS Snapshot",
   "@cinatra-ai/competitive-analysis-artifact": "Competitive Analysis",
   "@cinatra-ai/contract-artifact": "Contract",
+  "@cinatra-ai/crm-artifacts": "CRM records",
   "@cinatra-ai/dashboard-artifact": "Dashboard",
   "@cinatra-ai/document-artifact": "Document",
   "@cinatra-ai/drupal-artifacts": "Drupal Artifacts",

@@ -202,7 +202,7 @@ function pausedTask(claim?: unknown) {
 }
 
 function parkedRow(status = "parked") {
-  return { id: "dec-1", runId: "run-pub-1", nodeId: "publish", status };
+  return { id: "dec-1", runId: "run-pub-1", nodeId: "publish", declaredRows: [{ label: "Title", input: "title" }], status };
 }
 
 async function pause(claim?: unknown, fromStatus: "running" | "pending_approval" = "running") {
@@ -297,15 +297,18 @@ describe("a run that reaches a publish gate (A4 without the moment)", () => {
     decisions.readDispatchedPublishRows.mockResolvedValue([]);
     await pause(sign(GATE));
     expect(decisions.insertParkedDecision).toHaveBeenLastCalledWith(expect.objectContaining({ declaredRows: [] }));
-    // No recorded dispatch rows, or a read that faults, records nothing (null), and the park still goes on.
+    // Missing or unreadable dispatch rows end the attempt.
     for (const read of [async () => null, async () => { throw new Error("run store down"); }]) {
       vi.clearAllMocks();
       decisions.insertParkedDecision.mockResolvedValue({ inserted: true, current: true, decision: parkedRow() });
       storeMock.transitionRunStatus.mockResolvedValue(undefined);
       decisions.readDispatchedPublishRows.mockImplementation(read);
       await pause(sign(GATE));
-      expect(decisions.insertParkedDecision).toHaveBeenLastCalledWith(expect.objectContaining({ declaredRows: null }));
-      expect(transitions()).toEqual([{ from: "running", to: "pending_approval", error: undefined }]);
+      expect(decisions.insertParkedDecision).not.toHaveBeenCalled();
+      expect(transitions()).toEqual([
+        { from: "running", to: "failed", error: "publish_decision_unrecorded: the publish decision could not be recorded" },
+      ]);
+      expect((storeMock.transitionRunStatus.mock.calls[0] as unknown[])[3]).toMatchObject({ endParkedDecisions: true });
     }
   });
 

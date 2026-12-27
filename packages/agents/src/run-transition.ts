@@ -287,6 +287,14 @@ export async function updateAgentRunStatusConditional(
   // `stale_from_status` (fail-closed) instead of mutating another org's row under
   // org A's lock + permit. Dispatch bookkeeping (set clause) unchanged.
   const dtx = tx as unknown as typeof db;
+  if (
+    (expectedStatus === "running" && nextStatus === "pending_approval") ||
+    (expectedStatus === "pending_approval" && nextStatus === "running")
+  ) {
+    await tx.execute(
+      sql`SELECT id FROM ${agentRuns} WHERE id = ${id} AND org_id = ${orgId} FOR NO KEY UPDATE`,
+    );
+  }
   const result = await dtx
     .update(agentRuns)
     .set({
@@ -321,6 +329,23 @@ export async function updateAgentRunStatusConditional(
       // column). running→pending_approval stamps the attempt id; else clears.
       ...(nextStatus === "pending_approval"
         ? { humanWaitAttemptId: expectedStatus === "running" ? sql`${agentRuns.executionAttemptId}` : null }
+        : {}),
+      // cinatra#7240: the time a run waits for a person is not working time. The
+      // edge into the wait saves the seconds the attempt has left; the claimed
+      // answer sets the deadline from them and clears them, in this one UPDATE,
+      // so a second answer (it loses the CAS) adds nothing. No saved seconds, or
+      // a wait of another attempt: no deadline, which every reader refuses.
+      // Lock first because UPDATE computes its values before waiting for the
+      // row and keeps them if the holder only locked it. clock_timestamp()
+      // reads the time after the wait. now() gives the transaction start.
+      // Zero seconds would give a deadline after this transaction's own now().
+      executionSecondsLeft: expectedStatus === "running" && nextStatus === "pending_approval"
+        ? sql`GREATEST(EXTRACT(EPOCH FROM (${agentRuns.executionDeadlineAt} - clock_timestamp())), 0)::double precision`
+        : null,
+      ...(expectedStatus === "pending_approval" && nextStatus === "running"
+        ? { executionDeadlineAt: sql`CASE WHEN ${agentRuns.humanWaitAttemptId} = ${agentRuns.executionAttemptId}
+              AND ${agentRuns.executionSecondsLeft} > 0
+              THEN clock_timestamp() + make_interval(secs => ${agentRuns.executionSecondsLeft}) END` }
         : {}),
       ...pauseClaimSet(nextStatus, pause),
       // cinatra#4150: a retry's reset starts a new attempt: the generation it read, plus 1.

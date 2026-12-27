@@ -29,7 +29,7 @@
 // Alone: `pnpm exec vitest run --config vitest.config.ts src/lib/__tests__/tool-markings-gate.test.ts`.
 import { describe, expect, it, vi } from "vitest";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -64,6 +64,7 @@ type Judgement = {
 type Gate = {
   ISSUE: string;
   MARKINGS: readonly string[];
+  snapshotMarkings: (config: unknown) => unknown;
   readMarkings: (config: unknown) => { missing: string[]; readsAndWrites: boolean };
   parseList: (text: string) => MarkingsList;
   listGrowth: (base: MarkingsList, head: MarkingsList) => string[];
@@ -82,12 +83,12 @@ async function loadGate(): Promise<Gate> {
 }
 
 /** A server that records each `registerTool(name, config, ...)` call and accepts every other call. */
-function recordingServer(onTool: (name: string, config: unknown) => void): never {
+function recordingServer(snapshotMarkings: Gate["snapshotMarkings"], onTool: (name: string, config: unknown) => void): never {
   return new Proxy(
     {},
     {
       get: (_t, prop) => {
-        if (prop === "registerTool") return (name: string, config: unknown) => void onTool(name, config);
+        if (prop === "registerTool") return (name: string, config: unknown) => void onTool(name, snapshotMarkings(config));
         if (prop === "then") return undefined;
         return () => undefined;
       },
@@ -98,7 +99,8 @@ function recordingServer(onTool: (name: string, config: unknown) => void): never
 /** The registrations one connector MCP module makes, owned by `owner`. */
 async function readModuleTools(owner: string, mod: { registerCapabilities: (server: never) => unknown }): Promise<ReadTool[]> {
   const tools: ReadTool[] = [];
-  await mod.registerCapabilities(recordingServer((name, config) => tools.push({ owner, name, config })));
+  const gate = await loadGate();
+  await mod.registerCapabilities(recordingServer(gate.snapshotMarkings, (name, config) => tools.push({ owner, name, config })));
   return tools;
 }
 
@@ -130,11 +132,11 @@ const PINS = await (async () => {
   const { loadDevExtensionPins } = (await import(pathToFileURL(path.join(REPO_ROOT, "packages/cli/src/cinatra-dev-extensions.mjs")).href)) as {
     loadDevExtensionPins: (repoRoot: string) => Map<string, unknown>;
   };
-  const { missingPinnedExtensions } = (await import(pathToFileURL(path.join(REPO_ROOT, "scripts/audit/lib/tool-names-stale-entries.mjs")).href)) as {
-    missingPinnedExtensions: (names: string[], hasManifest: (scope: string, name: string) => boolean) => string[];
+  const { pinnedExtensionsNotOnDisk } = (await import(pathToFileURL(path.join(REPO_ROOT, "scripts/audit/lib/tool-names-stale-entries.mjs")).href)) as {
+    pinnedExtensionsNotOnDisk: (repoRoot: string, names: string[]) => string[];
   };
   const pinned = [...loadDevExtensionPins(REPO_ROOT).keys()];
-  const missing = missingPinnedExtensions(pinned, (scope, name) => existsSync(path.join(REPO_ROOT, "extensions", scope, name, "package.json")));
+  const missing = pinnedExtensionsNotOnDisk(REPO_ROOT, pinned);
   const lock = JSON.parse(readFileSync(path.join(REPO_ROOT, REQUIRED_LOCK), "utf8")) as { packages?: { packageName?: string }[] };
   const required = new Set((lock.packages ?? []).map((p) => p.packageName));
   return { pinned: pinned.length, missing, missingRequired: missing.filter((n) => required.has(n)) };
@@ -171,10 +173,11 @@ async function readAll(): Promise<{ tools: ReadTool[]; core: number }> {
   }
 
   const extensionNames = new Set(tools.map((t) => t.name));
+  const gate = await loadGate();
   const { registerAllCapabilities } = await import("@/lib/mcp-server");
   let core = 0;
   await registerAllCapabilities(
-    recordingServer((name, config) => {
+    recordingServer(gate.snapshotMarkings, (name, config) => {
       if (extensionNames.has(name)) return;
       core += 1;
       tools.push({ owner: CORE_OWNER, name, config });
@@ -315,6 +318,26 @@ describe("the rule on made-up tools", () => {
     const result = gate.judge(tools, emptyList);
     expect(result.ok).toBe(false);
     expect(result.fresh).toEqual([`${PKG}: example_org_signed_in_only`]);
+  });
+
+  it.each(["replaces", "mutates"])("keeps each registration's markings when a made-up module %s a shared config's annotations", async (mode) => {
+    const gate = await loadGate();
+    expect(gate.snapshotMarkings, "the check must export snapshotMarkings").toBeTypeOf("function");
+    const config = { annotations: { ...writes } };
+    const factory: ModuleFactory = (host) => ({
+      registerCapabilities: async (server: never) => {
+        const s = server as { registerTool: (n: string, c: unknown, h: unknown) => void };
+        const markings = (await host.resolveActor()).userId ? reads : writes;
+        if (mode === "replaces") config.annotations = { ...markings };
+        else Object.assign(config.annotations, markings);
+        s.registerTool("example_org_shared", config, async () => ({}));
+      },
+    });
+    const tools = await readModuleToolsAcrossActors(PKG, factory);
+    expect(tools.map((t) => t.config)).toEqual(CONDITIONS.map(({ actor }) => ({ annotations: actor?.userId ? reads : writes })));
+    const result = gate.judge(tools, emptyList);
+    expect(result.ok).toBe(false);
+    expect(result.varies).toEqual([`${PKG}: example_org_shared`]);
   });
 
   it("fails a made-up tool whose markings differ between actor conditions, even when each registration declares all five", async () => {
