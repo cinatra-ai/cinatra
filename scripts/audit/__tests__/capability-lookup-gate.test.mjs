@@ -1,0 +1,210 @@
+// red-first-expect: capability-lookup-gate
+import { mkdirSync, renameSync } from "node:fs";
+import { join } from "node:path";
+import ts from "typescript";
+import { describe, expect, it } from "vitest";
+
+import { requiredOnlyTree } from "../../ci/required-only-root-suite.mjs";
+import { declarations, lookupNames, lookups, runCheck } from "../capability-lookup-gate.mjs";
+import { envWithoutBase, fixtureGit, makeFloorRepo, PULL_REQUEST_RUN } from "./floor-base-fixture.mjs";
+
+const sdk = `
+  export const SAMPLE_CAPABILITY_ID = "sample-id";
+  export const SAMPLE_CAPABILITIES = { item: "item-id" } as const;
+  export const SAMPLE_CAPABILITY_VERSION = 1;
+`;
+const constants = declarations([["sdk.ts", sdk]]);
+
+describe("SDK constants", () => {
+  it("reads scalar and object ids and leaves out versions and feature keys", () => {
+    expect([...declarations([["sdk.ts", sdk + 'const LLM_CAPABILITIES = ["feature"] as const;']])]).toEqual([
+      ["SAMPLE_CAPABILITY_ID", "sample-id"], ["SAMPLE_CAPABILITIES.item", "item-id"],
+    ]);
+  });
+
+  it.each(["compute()", "{ ...other }", "{ id: other }", '["other"]'])("names an unreadable declaration %s", (value) => {
+    expect(() => declarations([["sdk.ts", sdk + `const NEW_CAPABILITY = ${value};`]])).toThrow("NEW_CAPABILITY");
+  });
+});
+
+const registry = "export function resolveCapabilityProviders() {}\nexport function registerCapabilityProvider() {}";
+const port = `export type HostCapabilitiesPort = {
+  registerProvider(id: string): void;
+  resolveProviders(id: string): unknown[];
+  resolveChosenProvider?(id: string): unknown;
+};`;
+
+describe("the names of the lookups", () => {
+  it("reads them from the registry and the port", () => {
+    expect([...lookupNames(registry, port)]).toEqual(["resolveCapabilityProviders", "resolveProviders", "resolveChosenProvider"]);
+  });
+
+  it.each([["the registry", "export const x = 1;", port], ["the port", registry, "export type Other = {};"]])(
+    "fails when %s declares none", (_, first, second) => {
+      expect(() => lookupNames(first, second)).toThrow("No lookup");
+    });
+});
+
+describe("what counts as a lookup", () => {
+  const names = lookupNames(registry, port);
+  const imports = 'import { SAMPLE_CAPABILITY_ID, SAMPLE_CAPABILITY_ID as id, SAMPLE_CAPABILITIES, SAMPLE_CAPABILITIES as group } from "@cinatra-ai/sdk-extensions";\n' +
+    'import * as sdk from "@cinatra-ai/sdk-extensions";\nimport { resolveCapabilityProviders } from "@/lib/extension-capabilities-registry";\n';
+  const found = (code) => [...lookups(ts.createSourceFile("example.ts", imports + code, ts.ScriptTarget.Latest, true), constants, names)];
+  const get = "ctx.capabilities.resolveProviders";
+  const one = (value) => `function find(ctx, key) { return ${get}(${value}); }\n`;
+
+  // One test for each row of the table in capability-lookup-gate.md, each with a wrong version of the form.
+  it.each([
+    ["a text in a lookup called with a dot", `${get}("sample-id")`, 'ctx.capabilities.registerProvider("sample-id")'],
+    ["a lookup member named by a text in brackets", 'ctx.capabilities["resolveProviders"]("sample-id")', 'ctx.capabilities[method]("sample-id")'],
+    ["the lookup of the chosen provider", 'ctx.capabilities.resolveChosenProvider?.("sample-id")', 'ctx.capabilities.chosenProvider("sample-id")'],
+    ["an imported lookup function called by its name", 'resolveCapabilityProviders("sample-id")', 'const resolveProviders = own; resolveProviders("sample-id")'],
+    ["the imported constant", `${get}(SAMPLE_CAPABILITY_ID)`, `const SAMPLE = SAMPLE_CAPABILITY_ID; ${get}(SAMPLE)`],
+    ["the imported constant under an alias", `${get}(id)`, `const other = id; ${get}(other)`],
+    ["GROUP.member", `${get}(group.item)`, `const { item } = group; ${get}(item)`, "item-id"],
+    ['GROUP["member"]', `${get}(SAMPLE_CAPABILITIES["item"])`, `${get}(SAMPLE_CAPABILITIES[key])`, "item-id"],
+    ["a namespace import", `${get}(sdk.SAMPLE_CAPABILITIES.item)`, `${get}(other.SAMPLE_CAPABILITIES.item)`, "item-id"],
+    ["a type assertion on the argument", `${get}(SAMPLE_CAPABILITY_ID as string)`, `${get}(String(SAMPLE_CAPABILITY_ID))`],
+    ["parentheses around the argument", `${get}((SAMPLE_CAPABILITY_ID))`, `${get}((other, SAMPLE_CAPABILITY_ID))`],
+    ["a function of the same file", `${one("key")}find(ctx, id)`, `${one("ctx")}find(ctx, id)`],
+    ["a function held in a const", `const find = (key) => ${get}(key); find(id)`, "const find = (key) => other(key); find(id)"],
+  ])("counts %s", (_, code, wrong, expected = "sample-id") => {
+    expect(found(code)).toEqual([expected]);
+    expect(found(wrong)).toEqual([]);
+  });
+
+  it.each([
+    ["two passing steps", `${one("key")}function outer(ctx, key) { return find(ctx, key); }\nouter(ctx, id)`, `${one("key")}find(ctx, id)`],
+    ["a changed value", `${one("key.trim()")}find(ctx, id)`, `${one("key")}find(ctx, id)`],
+    ["a parameter assigned anew", `function find(ctx, key) { key = key + "x"; return ${get}(key); }\nfind(ctx, id)`, `${one("key")}find(ctx, id)`],
+    ["a local constant", `const CAPABILITY = "sample-id"; ${get}(CAPABILITY)`, `${get}("sample-id")`],
+    ["a choice as the argument", `${get}(flag ? "sample-id" : "item-id")`, `${get}("sample-id")`],
+    ["two texts added", `${get}("sample-" + "id")`, `${get}("sample-id")`],
+    ["a template with a substitution", `${get}(\`\${SAMPLE_CAPABILITY_ID}\`)`, `${get}(\`sample-id\`)`],
+    ["another argument of a lookup", `${get}(key, "sample-id")`, `${get}("sample-id", key)`],
+    ["the argument of a registration", "registerCapabilityProvider(id, {})", "resolveCapabilityProviders(id)"],
+    ["a comparison", "value === SAMPLE_CAPABILITY_ID", `${get}(SAMPLE_CAPABILITY_ID)`],
+    ["a list", 'const all = ["sample-id"]', `${get}("sample-id")`],
+    ["the name of a default import", 'import SAMPLE_CAPABILITIES_ID from "./bridge"; use(SAMPLE_CAPABILITIES_ID)', `${get}(id)`],
+    ["an object key", "register({ impl: { id: 1 } })", `${get}(id)`],
+    ["a type position", 'type Choice = "sample-id"', `${get}("sample-id")`],
+    ["a comment", '// resolveProviders("sample-id")', `${get}("sample-id")`],
+  ])("does not count %s", (_, code, right) => {
+    expect(found(code)).toEqual([]);
+    expect(found(right)).toEqual(["sample-id"]);
+  });
+});
+
+const LIST = "scripts/audit/capability-lookup-gate.recorded.json";
+const GATE = "scripts/audit/capability-lookup-gate.mjs";
+const PACK = "@example/pack";
+const entry = { id: "sample-id", issue: "cinatra#1", reason: "Nothing looks it up." };
+const list = (entries = [], stage = 1) => ({ stage, entries });
+const lookup = 'ctx.capabilities.resolveProviders("sample-id")';
+
+function check({ base = { [LIST]: list([entry]) }, head = list(), core = "", pack = "", missing, dev = false, extra = {} } = {}) {
+  const extension = makeFloorRepo({
+    base: { "src/a.ts": "// λ", "src/index.ts": pack, "src/index.spec.ts": lookup, "fixtures/a.ts": lookup },
+    head: { "src/index.ts": pack ? "" : lookup },
+  });
+  try {
+    const pin = { packageName: PACK, resolvedSha: fixtureGit(extension.root, ["rev-parse", "origin/main"]).trim() };
+    const repo = makeFloorRepo({
+      base,
+      head: {
+        [LIST]: head, [GATE]: "",
+        "package.json": { cinatra: { devExtensions: { [PACK]: {} } } },
+        "cinatra-required-extensions.lock.json": { packages: dev ? [] : [pin] },
+        "cinatra-dev-extensions.lock.json": { packages: dev ? [pin] : [] },
+        "packages/sdk-extensions/src/ids.ts": sdk + lookup,
+        "packages/example/index.ts": 'ctx.capabilities.resolveProviders("item-id")',
+        "src/lib/extension-capabilities-registry.ts": registry,
+        "packages/sdk-extensions/src/host-context.ts": port,
+        "src/index.ts": core,
+        ...extra,
+      },
+    });
+    try {
+      if (!missing) {
+        mkdirSync(join(repo.root, "extensions/example"), { recursive: true });
+        renameSync(extension.root, join(repo.root, "extensions/example/pack"));
+      }
+      return runCheck({ repoRoot: repo.root, env: PULL_REQUEST_RUN });
+    } finally {
+      repo.cleanup();
+    }
+  } finally {
+    extension.cleanup();
+  }
+}
+
+function refuses(options, reason) {
+  const result = check(options);
+  expect(result.ok).toBe(false);
+  expect(result.lines.join("\n")).toContain(reason);
+}
+
+describe("pinned code and recorded ids", () => {
+  it.each([true, false])("reads the pinned commit for a pack (development only = %s)", (dev) => {
+    expect(check({ dev, pack: lookup }).ok).toBe(true);
+    refuses({ dev, extra: {
+      "src/index.test.ts": lookup, "src/__tests__/a.ts": lookup, "src/test-support/a.ts": lookup,
+      "src/mocks/a.ts": lookup, "packages/example/__fixtures__/a.ts": lookup,
+    } }, "No lookup for sample-id");
+  });
+
+  it("reads core's generated folders and leaves out the design fixtures", () => {
+    expect(check({ extra: { "src/lib/generated/map.ts": lookup } }).ok).toBe(true);
+    expect(check({ extra: { "src/lib/authz/__generated__/map.ts": lookup } }).ok).toBe(true);
+    refuses({ extra: { "src/app/design-fixtures/seed.ts": lookup } }, "No lookup for sample-id");
+  });
+
+  it("requires a checkout for a required pin", () => {
+    refuses({ missing: true, core: lookup }, PACK);
+  });
+
+  it("names unread development packs and defers absence, while retaining positive evidence", () => {
+    for (const head of [list(), list([entry])]) {
+      const result = check({ dev: true, missing: true, head });
+      expect(result.ok, result.lines.join("\n")).toBe(true);
+      expect(result.notRead).toEqual([PACK]);
+      expect(result.lines.join("\n")).toContain(PACK);
+    }
+    refuses({ dev: true, missing: true, head: list([entry]), core: lookup }, "lookup found");
+  });
+
+  it("keeps an unused entry until the id leaves the SDK or gains a lookup", () => {
+    const head = list([entry]);
+    expect(check({ head }).ok).toBe(true);
+    refuses({ head, pack: lookup }, "lookup found");
+    refuses({ head, extra: { "packages/sdk-extensions/src/ids.ts": sdk.replace("sample-id", "replacement") } }, "absent from SDK");
+    expect(check({ core: lookup }).ok).toBe(true);
+  });
+
+  it("requires unique ids and numeric issue references", () => {
+    refuses({ head: list([entry, entry]) }, "duplicate");
+    refuses({ head: list([{ ...entry, issue: "cinatra#TBD" }]) }, "cinatra#<digits>");
+    refuses({ head: list([{ ...entry, reason: " " }]) }, "needs a reason");
+  });
+
+  it("admits introduction only when both files are absent", () => {
+    expect(check({ base: { "other.ts": "" }, head: list([entry]) }).ok).toBe(true);
+    refuses({ base: { [GATE]: "" }, head: list([entry]) }, LIST);
+  });
+
+  it("compares only equal stages and refuses later bases", () => {
+    const head = list([entry]);
+    expect(check({ base: { [LIST]: list([], 0) }, head }).ok).toBe(true);
+    refuses({ base: { [LIST]: list() }, head }, entry.id);
+    refuses({ base: { [LIST]: list([], 2) }, head }, "stage");
+    refuses({ head: list([], 2) }, "stage");
+  });
+});
+
+it("holds the recorded list on the repository tree", () => {
+  const requiredOnly = requiredOnlyTree();
+  const result = runCheck({ env: requiredOnly ? envWithoutBase() : process.env });
+  const report = result.lines.join("\n");
+  expect(result.ok, report).toBe(true);
+  if (!requiredOnly) expect(result.notRead, report).toEqual([]);
+}, 120_000);
