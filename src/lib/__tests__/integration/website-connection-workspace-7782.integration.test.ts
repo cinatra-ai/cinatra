@@ -2,8 +2,8 @@ import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { connect, createTestSchema, dropSchema, type Pg } from "./_fixture";
 import { down, up } from "../../../../migrations/core/core__0166_website-connection-workspace.mjs";
 import * as bridge from "@/lib/postgres-sync";
-import { exchangeInstallCode, mintInstallCode } from "@/lib/connect-provisioning";
-import { listActiveConnectSites } from "@/lib/connect-sites-store";
+import { exchangeInstallCode, mintInstallCode, sha256Base64Url } from "@/lib/connect-provisioning";
+import { consumeAuthorizationCode, listActiveConnectSites, revokeConnectSiteRow } from "@/lib/connect-sites-store";
 import { validateConnectServerCredential } from "@/lib/widget-stream-auth";
 import { createPreviewCaptureDeps } from "@/lib/artifacts/registered-page-render";
 
@@ -100,6 +100,45 @@ it("leaves exactly one accepted credential when exchanges race", async () => {
   } finally {
     await other.end();
   }
+});
+
+it("a code is used once, before it expires and only for its own kind", async () => {
+  const consume = (code: string, grantType: "auth_code" | "install_code") =>
+    consumeAuthorizationCode({ codeHash: sha256Base64Url(code), grantType });
+  const origin = "https://codes.test";
+  const once = await mint(origin, admins[0]);
+  expect(consume(once, "auth_code")).toBeNull();
+  const spy = vi.spyOn(bridge, "runPostgresQueriesSync");
+  expect(consume(once, "install_code")?.widgetOrigin).toBe(origin);
+  const [write] = spy.mock.calls.flatMap(([input]) => input.queries);
+  spy.mockRestore();
+  expect(consume(once, "install_code")).toBeNull();
+
+  const expired = await mint(origin, admins[0]);
+  await db.query("UPDATE connect_authorization_codes SET expires_at = now() - interval '1 second' WHERE code_hash = $1", [sha256Base64Url(expired)]);
+  expect(consume(expired, "install_code")).toBeNull();
+
+  // The same statement from two connections at the same moment: one gets the code.
+  const raced = sha256Base64Url(await mint(origin, admins[0]));
+  const other = await connect();
+  try {
+    const rows = await Promise.all([db, other].map((connection) => connection.query(write.text, [raced, "install_code"])));
+    expect(rows.map((result) => result.rowCount).sort()).toEqual([0, 1]);
+  } finally {
+    await other.end();
+  }
+});
+
+it("a website that was disconnected gets a new connection", async () => {
+  const origin = "https://again.test";
+  const first = await exchange(origin, admins[0]);
+  expect(revokeConnectSiteRow({ siteId: first.siteId, actor: admins[0].userId })).toBe(true);
+  expect(accepts(origin, first.credential)).toBe(false);
+  const second = await exchange(origin, admins[0]);
+  expect(second.siteId).not.toBe(first.siteId);
+  expect(listActiveConnectSites().filter((s) => s.widgetOrigin === origin)).toMatchObject([
+    { siteId: second.siteId, credentialVersion: 1 },
+  ]);
 });
 
 async function migrate(direction: typeof up) {

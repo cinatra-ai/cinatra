@@ -156,11 +156,6 @@
       "reason": "The root Vitest config excludes this file and no step runs it directly."
     },
     {
-      "file": "src/lib/__tests__/integration/connect-provisioning-db.test.ts",
-      "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
-      "reason": "The root Vitest config excludes this file and no step runs it directly."
-    },
-    {
       "file": "src/lib/__tests__/integration/dashboard-twin-produced-event-same-tx.integration.test.ts",
       "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
       "reason": "The root Vitest config excludes this file and no step runs it directly."
