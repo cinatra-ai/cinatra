@@ -115,7 +115,7 @@ describe("materializeArtifactFromTemplate", () => {
     const res = await materializeArtifactFromTemplate({
       orgId: "org-a",
       actor: ACTOR,
-      extension: "@cinatra-ai/marketing-icp-artifact",
+      extension: "@example/buyer-profile-artifact",
     });
     expect(res.ok).toBe(false);
     if (res.ok) return;
@@ -151,7 +151,7 @@ describe("materializeArtifactFromTemplate", () => {
 
   it("materializes with the first text-compatible MIME and calls assertSemanticType", async () => {
     listArtifactsMock.mockReturnValue([
-      makeDef("@cinatra-ai/marketing-icp-artifact", [
+      makeDef("@example/buyer-profile-artifact", [
         "text/markdown",
         "text/plain",
       ]),
@@ -159,7 +159,7 @@ describe("materializeArtifactFromTemplate", () => {
     const res = await materializeArtifactFromTemplate({
       orgId: "org-a",
       actor: ACTOR,
-      extension: "@cinatra-ai/marketing-icp-artifact",
+      extension: "@example/buyer-profile-artifact",
       title: "ACME Corp ICP",
     });
     expect(res.ok).toBe(true);
@@ -186,7 +186,7 @@ describe("materializeArtifactFromTemplate", () => {
     expect(assertSemanticTypeMock).toHaveBeenCalledWith({
       orgId: "org-a",
       artifactId: "art-1",
-      extension: "@cinatra-ai/marketing-icp-artifact",
+      extension: "@example/buyer-profile-artifact",
       assertedBy: "user",
       principal: "user-1",
     });
@@ -273,15 +273,15 @@ describe("materializeArtifactFromTemplate", () => {
 
   it("defaults title to the extension short label when not provided", async () => {
     listArtifactsMock.mockReturnValue([
-      makeDef("@cinatra-ai/marketing-icp-artifact", ["text/markdown"]),
+      makeDef("@cinatra-ai/buyer-profile-artifact", ["text/markdown"]),
     ]);
     await materializeArtifactFromTemplate({
       orgId: "org-a",
       actor: ACTOR,
-      extension: "@cinatra-ai/marketing-icp-artifact",
+      extension: "@cinatra-ai/buyer-profile-artifact",
     });
     expect(createSemanticArtifactMock.mock.calls[0][0].title).toBe(
-      "marketing-icp starter",
+      "buyer-profile starter",
     );
   });
 
@@ -290,13 +290,13 @@ describe("materializeArtifactFromTemplate", () => {
   // write site, not merely vanish from a list.
   it("REFUSES the write (access-denied) when the install is disabled — the disable→write-refused negative", async () => {
     listArtifactsMock.mockReturnValue([
-      makeDef("@cinatra-ai/marketing-icp-artifact", ["text/markdown"]),
+      makeDef("@example/buyer-profile-artifact", ["text/markdown"]),
     ]);
     canAccessMock.mockResolvedValue(false); // canonical install row archived.
     const res = await materializeArtifactFromTemplate({
       orgId: "org-a",
       actor: ACTOR,
-      extension: "@cinatra-ai/marketing-icp-artifact",
+      extension: "@example/buyer-profile-artifact",
     });
     expect(res.ok).toBe(false);
     if (res.ok) return;
@@ -308,15 +308,15 @@ describe("materializeArtifactFromTemplate", () => {
 
   it("gates on the extension package name with op=execute", async () => {
     listArtifactsMock.mockReturnValue([
-      makeDef("@cinatra-ai/marketing-icp-artifact", ["text/markdown"]),
+      makeDef("@example/buyer-profile-artifact", ["text/markdown"]),
     ]);
     await materializeArtifactFromTemplate({
       orgId: "org-a",
       actor: ACTOR,
-      extension: "@cinatra-ai/marketing-icp-artifact",
+      extension: "@example/buyer-profile-artifact",
     });
     expect(canAccessMock).toHaveBeenCalledWith(
-      "@cinatra-ai/marketing-icp-artifact",
+      "@example/buyer-profile-artifact",
       ACTOR,
       "execute",
     );

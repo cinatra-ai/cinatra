@@ -126,7 +126,7 @@ describe("uninstallSkillPackage — assignment teardown ordering (cinatra#2350)"
       slugs: ["company-research"],
     });
     removedRows.push({
-      agentPackageName: "@cinatra-ai/web-scrape-agent",
+      agentPackageName: "@example/page-scrape-agent",
       skillId: "@cinatra-ai/chat:company-research",
     });
 
@@ -250,7 +250,7 @@ describe("REINSTALL-NO-RESURRECTION — skill side (cinatra#2350 scope item 3)",
       },
     ];
     removedRows.push({
-      agentPackageName: "@cinatra-ai/web-scrape-agent",
+      agentPackageName: "@example/page-scrape-agent",
       skillId: `${NATIVE_PKG}:list-curation`,
     });
 
