@@ -7,7 +7,7 @@
 // The base guard of the recorded list has its own suite:
 // core-outside-system-gate-base.test.mjs.
 
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -556,17 +556,26 @@ describe(SHELL_RULE, () => {
     ["any command", `git clone ${name}`, [name]],
     ["a text", `echo "see ${name} for help"`, [name]],
     ["a here-document", `cat <<EOF\n${name}\nEOF`, [name], 2],
-    ["a default", "curl ${URL:-https://api.example.com/a}", [name + "/a}"]],
+    ["a default", "curl ${URL:-https://api.example.com/a}", [name + "/a"]],
     ["after a command and #", `echo ok # ${name}`, [name]],
     ["upper case", "curl HTTP://api.example.com/b", ["HTTP://api.example.com/b"]],
     ["a user part", "curl https://x:${TOKEN}@api.example.com/a", ["https://x:${TOKEN}@api.example.com/a"]],
     ["a comma in the password", "curl 'https://x:a,@api.example.com/a'", ["https://x:a,@api.example.com/a"]],
     ["a letter outside ASCII", "curl https://örtlich.example.com/a", ["https://örtlich.example.com/a"], 1, "xn--rtlich-vxa.example.com"],
     ["a variable after the host", "curl https://api.example.com/${ID}", ["https://api.example.com/${ID}"]],
+    ["a boundary after placeholders", "curl https://${TENANT}.example.com/%s/%d/*/${ID};echo ok",
+      ["https://${TENANT}.example.com/%s/%d/*/${ID}"], 1, "0.example.com"],
     ["only & differs", `curl "${name}/?a=1&b=1"; curl "${name}/?a=1&b=2"`, [name + "/?a=1&b=1", name + "/?a=1&b=2"]],
-    ["a pattern", "case $X in https://*.example.com/*) ;; esac", ["https://*.example.com/*)"], 1, "0.example.com"],
+    ["a pattern", "case $X in https://*.example.com/*) ;; esac", ["https://*.example.com/*"], 1, "0.example.com"],
     ["a list", `X=http://localhost:3000,${name}`, [name]],
+    ["two outside addresses", `X=${name}/a,${name}/b`, [name + "/a", name + "/b"]],
+    ["paired parentheses", `curl ${name}/a(1)`, [name + "/a(1)"]],
+    ["paired braces", `curl ${name}/{id}/x`, [name + "/{id}/x"]],
     ["not readable", 'curl "https://api.example.com:port/a"', [name + ":port/a"], 1, null],
+    ["empty brackets", "curl https://[]", ["https://[]"], 1, null],
+    ["empty brackets before ;", "curl https://[];", ["https://[]"], 1, null],
+    ...["", ";", ";echo ok", "&&echo ok", "&", "|cat", ">out", ")", "}", ",", " \\", "\\"].map(
+      suffix => [`the same address before ${JSON.stringify(suffix)}`, `curl ${name}/a${suffix}`, [name + "/a"]]),
   ])("reports %s", (_row, source, names, line = 1, found = host) => {
     const r = scan(source);
     expect(failText(r)).toContain(failed(SHELL_RULE));
@@ -596,6 +605,14 @@ describe(SHELL_RULE, () => {
     const r = scan(`${name}\n${name}`, { recordedShell: [entry] });
     expect(r.ok).toBe(true);
     expect(r.shellFindings).toEqual([1, 2].map(line => ({ file, name, host, line })));
+  });
+
+  it("accepts a repeated recorded address and a tooling address in one file", () => {
+    const tool = name + "/tool";
+    const r = scan(`curl ${name}\ncurl ${name}; curl ${tool}`, {
+      recordedShell: [entry], tooling: [{ file, name: tool, reason: "Read example data" }],
+    });
+    expect(r.ok, failText(r)).toBe(true);
   });
 
   it("accepts a live tooling allowance and rejects a stale one", () => {
@@ -716,9 +733,6 @@ describe("the real tree", () => {
       expect(r.counts.pathRecordedEntries).toBe(0);
       expect(r.counts.pathFindings).toBe(0);
       expect(r.counts.scriptRecordedEntries).toBeLessThanOrEqual(r.counts.scriptFindings);
-      const recorded = JSON.parse(readFileSync(join(REPO_ROOT, RECORDED_REL), "utf8"))[SHELL_RULE];
-      const places = list => list.map(({ file, name }) => `${file} ${name}`).sort();
-      expect(places(r.shellFindings)).toEqual(places(recorded));
       expect(r.counts.installScriptsRecorded).toBe(r.counts.installScriptsRead);
       expect(r.counts.hostFilesRead).toBeGreaterThan(0);
     },

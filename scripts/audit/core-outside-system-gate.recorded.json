@@ -16,10 +16,10 @@
     }
   ],
   "fixed-outside-host-in-shell-script": [
-    { "file": "scripts/ci/works-after/graphiti.sh", "name": "https://api.openai.com/*)", "issue": "cinatra#5114" },
-    { "file": "scripts/wordpress-entrypoint.sh", "name": "https://github.com/WordPress/mcp-adapter/releases/download/v${MCP_ADAPTER_VERSION}/mcp-adapter.zip}", "issue": "cinatra#5374" },
-    { "file": "scripts/wordpress-entrypoint.sh", "name": "https://downloads.wordpress.org/plugin/enable-abilities-for-mcp.${EAFM_VERSION}.zip}", "issue": "cinatra#5374" },
-    { "file": "scripts/wordpress-entrypoint.sh", "name": "https://github.com/wp-cli/wp-cli/releases/download/v${WP_CLI_VERSION}/wp-cli-${WP_CLI_VERSION}.phar}", "issue": "cinatra#5374" }
+    { "file": "scripts/ci/works-after/graphiti.sh", "name": "https://api.openai.com/*", "issue": "cinatra#5114" },
+    { "file": "scripts/wordpress-entrypoint.sh", "name": "https://github.com/WordPress/mcp-adapter/releases/download/v${MCP_ADAPTER_VERSION}/mcp-adapter.zip", "issue": "cinatra#5374" },
+    { "file": "scripts/wordpress-entrypoint.sh", "name": "https://downloads.wordpress.org/plugin/enable-abilities-for-mcp.${EAFM_VERSION}.zip", "issue": "cinatra#5374" },
+    { "file": "scripts/wordpress-entrypoint.sh", "name": "https://github.com/wp-cli/wp-cli/releases/download/v${WP_CLI_VERSION}/wp-cli-${WP_CLI_VERSION}.phar", "issue": "cinatra#5374" }
   ],
   "fixed-outside-host-in-call-stage": 3,
   "fixed-outside-host-in-call": [

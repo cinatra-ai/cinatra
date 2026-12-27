@@ -933,23 +933,37 @@ function scanScripts(repoRoot, files) {
   return { findings, filesRead };
 }
 
-/**
- * Judge one address of a shell script: `{ host }` for an outside system, `{ host: null }` for
- * text that is no readable address, null for anything else. A variable or a pattern sign counts as "0". While the
- * text does not parse, or its host holds a shell end sign, the part after the last end sign goes.
- */
+// Keep offsets in the original spelling, but give URL one zero per placeholder.
 function shellAddress(written) {
-  let text = written.replace(/\$(?:\{[^}]*\}?|\([^)]*\)?|\w+|.)?|%[sd]|\*/g, "0");
-  for (;;) {
-    if (!/^https?:\/\/.*[\p{L}\p{N}]/iu.test(text)) return null;
-    if (URL.canParse(text) && !/[&;(),}]/.test(new URL(text).hostname)) {
-      const host = outsideHostOf(text);
-      return host && { host };
-    }
-    const end = Math.max(...[..."&;|<>(),}"].map(sign => text.lastIndexOf(sign)));
-    if (end < 0) return { host: null };
-    text = text.slice(0, end);
+  const variable = /\$(?:\{[^}]*\}?|\([^)]*\)?|\w+|.)?|%[sd]|\*/g;
+  const masked = written.replace(variable, part => "0".repeat(part.length));
+  const start = masked.indexOf("//") + 2;
+  let end = masked.length;
+  let text = written.replace(variable, "0");
+  while (!URL.canParse(text) || /[&;(),}]/.test(new URL(text).hostname)) {
+    const cut = Math.max(...[..."&;|<>(),}\\"].map(sign => masked.lastIndexOf(sign, end - 1)));
+    if (cut < start) break;
+    end = cut;
+    if (end === start) return null;
+    text = written.slice(0, end).replace(variable, "0");
   }
+  const authority = masked.slice(start, end).match(/^[^/?#\\]*/)[0];
+  let parens = 0, braces = 0;
+  for (let i = start + authority.length; i < end; i++) {
+    const c = masked[i];
+    if (c === "(") parens++;
+    if (c === "{") braces++;
+    if (";|<>".includes(c) || (c === "&" && masked[i + 1] === "&") ||
+        (c === "," && /^https?:\/\//i.test(masked.slice(i + 1))) ||
+        (c === ")" && --parens < 0) || (c === "}" && --braces < 0)) end = i;
+  }
+  while (end > start && "&,\\".includes(masked[end - 1])) end--;
+  if (end === start) return null;
+  const name = written.slice(0, end);
+  text = name.replace(variable, "0");
+  if (!URL.canParse(text)) return { name, host: null };
+  const host = outsideHostOf(text);
+  return host && { name, host };
 }
 
 function scanShell(repoRoot, files) {
@@ -958,10 +972,9 @@ function scanShell(repoRoot, files) {
     const lines = readFileSync(join(repoRoot, file), "utf8").split("\n");
     for (const [i, line] of lines.entries()) {
       if (/^[ \t]*#/.test(line)) continue;
-      for (const { index } of line.matchAll(/https?:\/\//gi)) {
-        const name = line.slice(index).match(/^[^\s"'`]+/)[0];
-        const found = shellAddress(name);
-        if (found) findings.push({ file, name, host: found.host, line: i + 1 });
+      for (const [, written] of line.matchAll(/(?=(https?:\/\/[^\s"'`]*))/gi)) {
+        const found = shellAddress(written);
+        if (found) findings.push({ file, ...found, line: i + 1 });
       }
     }
   }
