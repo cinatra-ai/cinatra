@@ -1,0 +1,509 @@
+{
+  "note": "A change of scripts/audit/connector-behaviour.recorded.json is a change of behaviour and needs a maintainer's approval.",
+  "not compared": {
+    "metadata.value: ciphertext": "Encryption produces different text each time.",
+    "metadata.value: iv": "Encryption uses a new IV each time.",
+    "nango_connection.id": "Each connection gets a random ID.",
+    "nango_connection.created_at": "PostgreSQL defaults to now().",
+    "nango_connection.deleted_at": "PostgreSQL sets now() on deletion.",
+    "extension_access_policy.resource_id": "This is the random connection ID.",
+    "extension_access_policy.updated_at": "PostgreSQL sets now() on write.",
+    "notifications.id": "Each notification gets a random ID.",
+    "notifications.created_at": "PostgreSQL sets now() on insert."
+  },
+  "connectors": {
+    "@cinatra-ai/openai-connector": {
+      "administrator": {
+        "first save": {
+          "answer": {
+            "status": 200,
+            "body": {
+              "result": {
+                "banner": "saved"
+              }
+            }
+          },
+          "requests": [
+            {
+              "method": "GET",
+              "address": "https://api.openai.com/v1/models",
+              "headers": {
+                "authorization": [
+                  "Bearer made-up-first-key"
+                ],
+                "pragma": [
+                  "no-cache"
+                ],
+                "cache-control": [
+                  "no-cache"
+                ]
+              },
+              "body": ""
+            },
+            {
+              "method": "GET",
+              "address": "http://connection-service.invalid/integrations",
+              "headers": {
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": ""
+            },
+            {
+              "method": "POST",
+              "address": "http://connection-service.invalid/integrations",
+              "headers": {
+                "content-type": [
+                  "application/json"
+                ],
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": "{\"provider\":\"openai\",\"unique_key\":\"cinatra-openai\",\"display_name\":\"Cinatra OpenAI\"}"
+            },
+            {
+              "method": "POST",
+              "address": "http://connection-service.invalid/connections",
+              "headers": {
+                "content-type": [
+                  "application/json"
+                ],
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": "{\"provider_config_key\":\"cinatra-openai\",\"connection_id\":\"cinatra-openai\",\"credentials\":{\"type\":\"API_KEY\",\"apiKey\":\"made-up-first-key\"},\"metadata\":{\"projectId\":null,\"organizationId\":null}}"
+            },
+            {
+              "method": "GET",
+              "address": "http://connection-service.invalid/connections/cinatra-openai?provider_config_key=cinatra-openai&force_refresh=true&refresh_token=false&refresh_github_app_jwt_token=false",
+              "headers": {
+                "content-type": [
+                  "application/json"
+                ],
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": ""
+            },
+            {
+              "method": "GET",
+              "address": "http://connection-service.invalid/connections/cinatra-openai?provider_config_key=cinatra-openai&force_refresh=false&refresh_token=false&refresh_github_app_jwt_token=false",
+              "headers": {
+                "content-type": [
+                  "application/json"
+                ],
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": ""
+            }
+          ],
+          "database": [
+            {
+              "table": "metadata",
+              "change": "inserted",
+              "row": {
+                "key": "connector_config:nango_connections",
+                "value": "{\"connections\":{\"a2aServer\":[],\"apify\":[],\"apollo\":[],\"claude\":[],\"drupal\":[],\"gemini\":[],\"github\":[],\"gmail\":[],\"googleCalendar\":[],\"googleOAuth\":[],\"linkedin\":[],\"openai\":[{\"connectorKey\":\"openai\",\"connectedAt\":\"2026-01-02T03:04:05.678Z\",\"scope\":\"app\",\"connectionId\":\"cinatra-openai\",\"providerConfigKey\":\"cinatra-openai\",\"metadata\":{\"projectId\":null,\"organizationId\":null}}],\"tailscale\":[],\"tailscaleOauth\":[],\"wordpress\":[],\"youtube\":[]}}"
+              }
+            },
+            {
+              "table": "nango_connection",
+              "change": "inserted",
+              "row": {
+                "id": "not compared",
+                "created_at": "not compared",
+                "deleted_at": null,
+                "connection_id": "cinatra-openai",
+                "connector_key": "openai",
+                "owner_user_id": "administrator",
+                "organization_id": "sample",
+                "connector_package_id": "@cinatra-ai/openai-connector"
+              }
+            },
+            {
+              "table": "extension_access_policy",
+              "change": "inserted",
+              "row": {
+                "policy": {
+                  "seededDefault": true,
+                  "allowRunSharing": false,
+                  "runDataVisibility": [
+                    "workspace"
+                  ],
+                  "runListVisibility": [
+                    "workspace"
+                  ],
+                  "runExecuteVisibility": [
+                    "workspace"
+                  ]
+                },
+                "updated_at": "not compared",
+                "resource_id": "not compared",
+                "resource_kind": "connection",
+                "installed_by_user_id": "administrator"
+              }
+            },
+            {
+              "table": "metadata",
+              "change": "inserted",
+              "row": {
+                "key": "openai_connection",
+                "value": "{\"defaultModel\":\"gpt-5.5\",\"serviceTier\":\"default\",\"promptCachingEnabled\":true,\"lastValidatedAt\":\"2026-01-02T03:04:05.678Z\",\"availableModels\":[\"gpt-5.5\"],\"apiKey\":{\"__enc\":1,\"ciphertext\":\"not compared\",\"iv\":\"not compared\"}}"
+              }
+            },
+            {
+              "table": "notifications",
+              "change": "inserted",
+              "row": {
+                "id": "not compared",
+                "body": "OpenAI API was successfully connected.",
+                "href": "/configuration/llm",
+                "kind": "success",
+                "title": "OpenAI connected",
+                "topic": "user:administrator",
+                "payload": null,
+                "read_at": null,
+                "user_id": "administrator",
+                "metadata": null,
+                "created_at": "not compared",
+                "dedupe_key": null,
+                "recipient_id": "administrator",
+                "source_job_id": null,
+                "recipient_kind": "user",
+                "source_job_name": null
+              }
+            }
+          ]
+        },
+        "second save": {
+          "answer": {
+            "status": 200,
+            "body": {
+              "result": {
+                "banner": "saved"
+              }
+            }
+          },
+          "requests": [
+            {
+              "method": "GET",
+              "address": "https://api.openai.com/v1/models",
+              "headers": {
+                "authorization": [
+                  "Bearer made-up-second-key"
+                ],
+                "pragma": [
+                  "no-cache"
+                ],
+                "cache-control": [
+                  "no-cache"
+                ]
+              },
+              "body": ""
+            },
+            {
+              "method": "GET",
+              "address": "http://connection-service.invalid/integrations",
+              "headers": {
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": ""
+            },
+            {
+              "method": "PATCH",
+              "address": "http://connection-service.invalid/integrations/cinatra-openai",
+              "headers": {
+                "content-type": [
+                  "application/json"
+                ],
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": "{\"display_name\":\"Cinatra OpenAI\"}"
+            },
+            {
+              "method": "POST",
+              "address": "http://connection-service.invalid/connections",
+              "headers": {
+                "content-type": [
+                  "application/json"
+                ],
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": "{\"provider_config_key\":\"cinatra-openai\",\"connection_id\":\"cinatra-openai\",\"credentials\":{\"type\":\"API_KEY\",\"apiKey\":\"made-up-second-key\"},\"metadata\":{\"projectId\":null,\"organizationId\":null}}"
+            },
+            {
+              "method": "GET",
+              "address": "http://connection-service.invalid/connections/cinatra-openai?provider_config_key=cinatra-openai&force_refresh=true&refresh_token=false&refresh_github_app_jwt_token=false",
+              "headers": {
+                "content-type": [
+                  "application/json"
+                ],
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": ""
+            },
+            {
+              "method": "GET",
+              "address": "http://connection-service.invalid/connections/cinatra-openai?provider_config_key=cinatra-openai&force_refresh=false&refresh_token=false&refresh_github_app_jwt_token=false",
+              "headers": {
+                "content-type": [
+                  "application/json"
+                ],
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": ""
+            }
+          ],
+          "database": [
+            {
+              "table": "metadata",
+              "change": "updated",
+              "row": {
+                "key": "connector_config:nango_connections",
+                "value": "{\"connections\":{\"a2aServer\":[],\"apify\":[],\"apollo\":[],\"claude\":[],\"drupal\":[],\"gemini\":[],\"github\":[],\"gmail\":[],\"googleCalendar\":[],\"googleOAuth\":[],\"linkedin\":[],\"openai\":[{\"connectorKey\":\"openai\",\"connectedAt\":\"2026-01-02T04:04:05.678Z\",\"scope\":\"app\",\"connectionId\":\"cinatra-openai\",\"providerConfigKey\":\"cinatra-openai\",\"metadata\":{\"projectId\":null,\"organizationId\":null}}],\"tailscale\":[],\"tailscaleOauth\":[],\"wordpress\":[],\"youtube\":[]}}"
+              }
+            },
+            {
+              "table": "metadata",
+              "change": "updated",
+              "row": {
+                "key": "openai_connection",
+                "value": "{\"defaultModel\":\"gpt-5.5\",\"serviceTier\":\"default\",\"promptCachingEnabled\":true,\"lastValidatedAt\":\"2026-01-02T04:04:05.678Z\",\"availableModels\":[\"gpt-5.5\"],\"apiKey\":{\"__enc\":1,\"ciphertext\":\"not compared\",\"iv\":\"not compared\"}}"
+              }
+            },
+            {
+              "table": "notifications",
+              "change": "inserted",
+              "row": {
+                "id": "not compared",
+                "body": "OpenAI API was successfully connected.",
+                "href": "/configuration/llm",
+                "kind": "success",
+                "title": "OpenAI connected",
+                "topic": "user:administrator",
+                "payload": null,
+                "read_at": null,
+                "user_id": "administrator",
+                "metadata": null,
+                "created_at": "not compared",
+                "dedupe_key": null,
+                "recipient_id": "administrator",
+                "source_job_id": null,
+                "recipient_kind": "user",
+                "source_job_name": null
+              }
+            }
+          ]
+        },
+        "refused save": {
+          "answer": {
+            "status": 200,
+            "body": {
+              "result": {
+                "banner": "savedWithoutConnectionService"
+              }
+            }
+          },
+          "requests": [
+            {
+              "method": "GET",
+              "address": "https://api.openai.com/v1/models",
+              "headers": {
+                "authorization": [
+                  "Bearer made-up-third-key"
+                ],
+                "pragma": [
+                  "no-cache"
+                ],
+                "cache-control": [
+                  "no-cache"
+                ]
+              },
+              "body": ""
+            },
+            {
+              "method": "GET",
+              "address": "http://connection-service.invalid/integrations",
+              "headers": {
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": ""
+            },
+            {
+              "method": "PATCH",
+              "address": "http://connection-service.invalid/integrations/cinatra-openai",
+              "headers": {
+                "content-type": [
+                  "application/json"
+                ],
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": "{\"display_name\":\"Cinatra OpenAI\"}"
+            },
+            {
+              "method": "POST",
+              "address": "http://connection-service.invalid/connections",
+              "headers": {
+                "content-type": [
+                  "application/json"
+                ],
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": "{\"provider_config_key\":\"cinatra-openai\",\"connection_id\":\"cinatra-openai\",\"credentials\":{\"type\":\"API_KEY\",\"apiKey\":\"made-up-third-key\"},\"metadata\":{\"projectId\":null,\"organizationId\":null}}"
+            },
+            {
+              "method": "DELETE",
+              "address": "http://connection-service.invalid/connections/cinatra-openai?provider_config_key=cinatra-openai",
+              "headers": {
+                "content-type": [
+                  "application/json"
+                ],
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": ""
+            }
+          ],
+          "database": [
+            {
+              "table": "metadata",
+              "change": "updated",
+              "row": {
+                "key": "connector_config:nango_connections",
+                "value": "{\"connections\":{\"a2aServer\":[],\"apify\":[],\"apollo\":[],\"claude\":[],\"drupal\":[],\"gemini\":[],\"github\":[],\"gmail\":[],\"googleCalendar\":[],\"googleOAuth\":[],\"linkedin\":[],\"openai\":[],\"tailscale\":[],\"tailscaleOauth\":[],\"wordpress\":[],\"youtube\":[]}}"
+              }
+            },
+            {
+              "table": "metadata",
+              "change": "updated",
+              "row": {
+                "key": "connector_config:nango_connections",
+                "value": "{\"connections\":{\"a2aServer\":[],\"apify\":[],\"apollo\":[],\"claude\":[],\"drupal\":[],\"gemini\":[],\"github\":[],\"gmail\":[],\"googleCalendar\":[],\"googleOAuth\":[],\"linkedin\":[],\"openai\":[],\"tailscale\":[],\"tailscaleOauth\":[],\"wordpress\":[],\"youtube\":[]}}"
+              }
+            },
+            {
+              "table": "metadata",
+              "change": "updated",
+              "row": {
+                "key": "openai_connection",
+                "value": "{\"defaultModel\":\"gpt-5.5\",\"serviceTier\":\"default\",\"promptCachingEnabled\":true,\"lastValidatedAt\":\"2026-01-02T04:04:05.678Z\",\"availableModels\":[\"gpt-5.5\"],\"apiKey\":{\"__enc\":1,\"ciphertext\":\"not compared\",\"iv\":\"not compared\"}}"
+              }
+            },
+            {
+              "table": "notifications",
+              "change": "inserted",
+              "row": {
+                "id": "not compared",
+                "body": "The OpenAI API key was validated and saved on this instance, so OpenAI is usable now. Copying it to the connection service did not complete, and the remote state could not be confirmed — this instance now holds no verified connection-service credential for OpenAI, and an unverified remote copy may or may not remain. Reason: Request failed with status code 400. Check the connection service, then save the key again so the copy is re-made and verified.",
+                "href": "/configuration/llm",
+                "kind": "warning",
+                "title": "OpenAI connected — connection-service copy not confirmed",
+                "topic": "user:administrator",
+                "payload": null,
+                "read_at": null,
+                "user_id": "administrator",
+                "metadata": null,
+                "created_at": "not compared",
+                "dedupe_key": null,
+                "recipient_id": "administrator",
+                "source_job_id": null,
+                "recipient_kind": "user",
+                "source_job_name": null
+              }
+            }
+          ]
+        },
+        "disconnect": {
+          "answer": {
+            "status": 200,
+            "body": {
+              "result": {
+                "banner": "cleared"
+              }
+            }
+          },
+          "requests": [
+            {
+              "method": "DELETE",
+              "address": "http://connection-service.invalid/connections/cinatra-openai?provider_config_key=cinatra-openai",
+              "headers": {
+                "content-type": [
+                  "application/json"
+                ],
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": ""
+            }
+          ],
+          "database": [
+            {
+              "table": "metadata",
+              "change": "updated",
+              "row": {
+                "key": "connector_config:nango_connections",
+                "value": "{\"connections\":{\"a2aServer\":[],\"apify\":[],\"apollo\":[],\"claude\":[],\"drupal\":[],\"gemini\":[],\"github\":[],\"gmail\":[],\"googleCalendar\":[],\"googleOAuth\":[],\"linkedin\":[],\"openai\":[],\"tailscale\":[],\"tailscaleOauth\":[],\"wordpress\":[],\"youtube\":[]}}"
+              }
+            },
+            {
+              "table": "metadata",
+              "change": "updated",
+              "row": {
+                "key": "openai_connection",
+                "value": "{\"defaultModel\":\"gpt-5.5\",\"serviceTier\":\"default\",\"promptCachingEnabled\":true,\"availableModels\":[]}"
+              }
+            }
+          ]
+        }
+      },
+      "member": {
+        "first save": {
+          "answer": {
+            "status": 500,
+            "body": {
+              "error": "NEXT_REDIRECT"
+            }
+          },
+          "requests": [],
+          "database": []
+        }
+      },
+      "nobody signed in": {
+        "first save": {
+          "answer": {
+            "status": 401,
+            "body": {
+              "error": "Authentication required."
+            }
+          },
+          "requests": [],
+          "database": []
+        }
+      }
+    }
+  }
+}

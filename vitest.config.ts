@@ -532,6 +532,9 @@ export default defineConfig({
     // must run and pass; new `src/**/__tests__` files are gated by default.
     exclude: [
       "**/node_modules/**",
+      // Connector behaviour has its own tier and creates its own database.
+      // Run it with pnpm test:connector-behaviour.
+      "src/lib/__tests__/connector-behaviour*.integration.test.ts",
       // DB-integration file tier (`*.integration.test.ts`): needs a live
       // Postgres, so the default run (and the perpetual-loops-invariants CI
       // job, which has no DB service) excludes it. Lifted by the SAME
