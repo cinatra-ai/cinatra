@@ -260,7 +260,7 @@ import { assertProjectReadAccess } from "@/lib/sealed-room";
 // `agent_run_move_with_outputs` cascade.
 import { assertProjectWritable } from "@/lib/project-writable";
 import { runResourceProjectMove, runAgentRunMoveWithOutputs } from "@/lib/resource-project-move";
-import { getAuthSession, isPlatformAdmin, resolveOrgRoleForUser } from "@/lib/auth-session";
+import { getAuthSession, resolveOrgRoleForUser } from "@/lib/auth-session";
 // cinatra#1939 wave 2: run_stop threads the FORWARDED FRAME authority (§2e —
 // chat/session SESSION auth, or agent_run OBO RUN auth self-bound to its own
 // run); resume grounds on the RESUMING PRINCIPAL (§2d D-OBO-RESUME), minting a
