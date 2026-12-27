@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
 import { runConformanceGate } from "../conformance-gate.mjs";
 import { checkExtensionFiles } from "../../../packages/extensions/check/src/index.mjs";
+import { EXTENSION_KINDS } from "../../../packages/extensions/src/canonical-types";
 import { HOST_PROVIDED_PACKAGES, validateBundledDependencies } from "../../../src/lib/extension-package-store-core";
 import { readKindRoleFindingsFromStore } from "../../../src/lib/extension-kind-role-install-gate";
 
@@ -16,7 +17,6 @@ const TIMEOUT = 60_000;
 const sdkRoot = fileURLToPath(new URL("../../../", import.meta.url));
 const SDK = "@cinatra-ai/sdk-extensions";
 const PROVIDED = [SDK, "@cinatra-ai/sdk-ui", "@cinatra-ai/mcp-client"];
-const KINDS = ["agent", "connector", "artifact", "skill"];
 const code = "export const made = 1;\n";
 
 const temps = [];
@@ -58,7 +58,7 @@ describe.each(CHECKS)("%s", (_, check) => {
   }, TIMEOUT);
 
   it("reports it for a package of every kind", () => {
-    for (const kind of KINDS) {
+    for (const kind of EXTENSION_KINDS) {
       expect(ofRule(check(packageOf({ dependencies: { [SDK]: "*" } }, {}, kind))), kind).toEqual([{ file: "package.json", item: SDK }]);
     }
   }, TIMEOUT);
