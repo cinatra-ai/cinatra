@@ -93,6 +93,18 @@ describe("editArtifactTextAction — gate before effect + server-derived refs", 
     expect(h.objectsUpdateSpy).not.toHaveBeenCalled();
   });
 
+  it("a hidden parent object gets the answer of a missing one", async () => {
+    h.enforceSpy.mockRejectedValueOnce(Object.assign(new Error("Not found."), { statusCode: 404 }));
+    const args = {
+      parentObjectId: "obj1", parentObjectField: "body", refSwapPrimitive: "objects_update", title: "T", content: "hello",
+    };
+    const hidden = await editArtifactTextAction(args);
+    h.getByIdSpy.mockReturnValueOnce(null as never);
+    expect(hidden).toEqual(await editArtifactTextAction(args));
+    expect(hidden).toMatchObject({ ok: false, code: "not_found" });
+    expect(h.authorSpy).not.toHaveBeenCalled();
+  });
+
   it("an undeclared refSwapPrimitive is refused AFTER the gate, before any effect", async () => {
     const res = await editArtifactTextAction({
       parentObjectId: "obj1",

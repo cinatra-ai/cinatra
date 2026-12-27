@@ -25,6 +25,7 @@ import {
   enforceResourceAccess,
   type ResourceForAccessCheck,
 } from "@/lib/authz/enforce-resource-access";
+import { enforceUndoAccess } from "./restore-access";
 import { AuthzError } from "@/lib/authz/errors";
 import { normalizeOwnerLevel } from "@/lib/authz/resource-ref";
 
@@ -128,29 +129,7 @@ export async function assertChangeSetRestoreAccess(
   roleHints?: Parameters<typeof enforceResourceAccess>[3],
 ): Promise<void> {
   for (const event of events) {
-    // The undo of an operation requires the INVERSE write permission:
-    // create→delete, (soft-)delete/tombstone→create, otherwise update.
-    const mode =
-      event.operation === "create"
-        ? "object.delete"
-        : event.operation === "soft-delete" || event.operation === "tombstone"
-          ? "object.create"
-          : "object.update";
-    await enforceResourceAccess(
-      {
-        resourceType: "object",
-        resourceId: event.objectId,
-        organizationId: event.orgId,
-        ownerLevel: normalizeOwnerLevel(event.ownerLevel ?? "organization"),
-        ownerId: event.ownerId ?? "",
-        visibility:
-          (event.visibility as "private" | "team" | "organization" | "public") ??
-          "organization",
-      },
-      actor,
-      mode,
-      roleHints,
-    );
+    await enforceUndoAccess(event, actor, roleHints);
   }
 }
 

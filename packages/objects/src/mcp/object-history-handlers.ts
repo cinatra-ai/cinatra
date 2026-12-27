@@ -35,6 +35,7 @@ import { normalizeOwnerLevel } from "@/lib/authz/resource-ref";
 import type { OrgWriteAuthority } from "@cinatra-ai/org-write-kernel";
 
 import type { PrimitiveInvocationRequest } from "@cinatra-ai/mcp-client";
+import { enforceUndoAccess } from "@/lib/object-history/restore-access";
 import * as schemas from "./schemas";
 
 // Org-write kernel authority (cinatra#1939 wave 3 Stage D): the MCP transport
@@ -83,8 +84,7 @@ function buildObjectResourceCheck(row: ObjectScopeSnapshot): ResourceForAccessCh
     organizationId: row.orgId ?? null,
     ownerLevel: normalizeOwnerLevel(row.ownerLevel ?? "organization"),
     ownerId: row.ownerId ?? "",
-    visibility:
-      (row.visibility as ResourceForAccessCheck["visibility"]) ?? "organization",
+    visibility: (row.visibility as ResourceForAccessCheck["visibility"]) ?? "private",
     // Project-axis identity for the OBO scope-ceiling gate (W2/#1051).
     projectId: row.projectId,
   };
@@ -204,26 +204,7 @@ export function createObjectHistoryPrimitiveHandlers() {
       // Authz: enforce object.update / create / delete on every affected
       // object via the CURRENT actor. All-or-none.
       for (const event of loaded.events) {
-        const ref: ResourceForAccessCheck = {
-          resourceType: "object",
-          resourceId: event.objectId,
-          organizationId: event.orgId,
-          ownerLevel: normalizeOwnerLevel(event.ownerLevel ?? "organization"),
-          ownerId: event.ownerId ?? "",
-          visibility:
-            (event.visibility as ResourceForAccessCheck["visibility"]) ??
-            "organization",
-          // Project-axis identity for the OBO scope-ceiling gate (W2/#1051).
-          projectId: event.projectId,
-        };
-        const mode =
-          event.operation === "create"
-            ? "object.delete"
-            : event.operation === "soft-delete" ||
-                event.operation === "tombstone"
-              ? "object.create"
-              : "object.update";
-        await enforceResourceAccess(ref, request.actor, mode);
+        await enforceUndoAccess(event, request.actor);
       }
 
       // Resolve external freshness for any CMS-tagged events before

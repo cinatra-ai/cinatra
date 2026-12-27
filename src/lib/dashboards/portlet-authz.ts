@@ -71,6 +71,7 @@ export function objectResourceCheck(row: ObjectRecord) {
     organizationId: row.orgId ?? null,
     ownerLevel: normalizeOwnerLevel(row.ownerLevel ?? "organization"),
     ownerId: row.ownerId ?? "",
+    projectId: row.projectId,
     visibility:
       row.visibility === "private" || row.visibility === "team" || row.visibility === "organization" || row.visibility === "public"
         ? row.visibility

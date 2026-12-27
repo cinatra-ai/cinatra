@@ -60,7 +60,10 @@ export async function editArtifactTextAction(args: {
   if (!row) return { ok: false, code: "not_found", message: "Parent object not found." };
   try {
     await enforceResourceAccess(objectResourceCheck(row), authz.primitiveActor, "object.update", authz.roleHints);
-  } catch {
+  } catch (e) {
+    if ((e as { statusCode?: unknown } | null)?.statusCode === 404) {
+      return { ok: false, code: "not_found", message: "Parent object not found." };
+    }
     return { ok: false, code: "forbidden", message: "You cannot edit this object." };
   }
   const swap = resolveRefSwap(args.refSwapPrimitive, args.parentObjectField);

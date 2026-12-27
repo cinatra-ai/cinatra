@@ -60,19 +60,27 @@ export type ResourceForAccessCheck = {
    */
   coOwnerUserIds?: string[];
   /**
-   * Optional PROJECT-axis identity of the resource, consumed ONLY by the
-   * agent-run OBO scope-ceiling gate (W2/#1051). This is the resource's
-   * project refinement:
+   * Project identity for the OBO ceiling and personal object writes:
    *   - objects: `objects.project_id` (nullable);
    *   - projects: the project row's OWN id (a project IS its project axis);
    *   - a create envelope / a resource with no project refinement: omit.
    * A project-tier ceiling denies any resource whose `projectId` does not
    * match (undefined never matches), which is the correct fail-closed
-   * confinement for a project-anchored agent. Absent for every non-ceiling
-   * call path (behaviorally inert when `actor.oboCeiling` is undefined).
+   * confinement for a project-anchored agent.
    */
   projectId?: string | null;
 };
+
+export function isPrivatePersonalObject(resource: ResourceForAccessCheck): boolean {
+  return (
+    resource.resourceType === "object" &&
+    resource.ownerLevel === "user" &&
+    resource.projectId == null &&
+    resource.visibility !== "team" &&
+    resource.visibility !== "organization" &&
+    resource.visibility !== "public"
+  );
+}
 
 /**
  * Co-owner short-circuit op set for projects.
@@ -285,6 +293,7 @@ export type ResourceDecisionActor = {
  * Algorithm (order is load-bearing):
  *   0. OBO scope-ceiling gate — HARD upper bound, before every short-circuit.
  *   1. Owner short-circuit (user-owned resources only).
+ *   1b. Only the owner may update or delete a private personal object.
  *   2. Co-owner short-circuit (read/update/manageMembers only).
  *   2b. Team-admin short-circuit (team-owned resources).
  *   3. Kernel `can()` — cross-org guard + role-grant union.
@@ -352,6 +361,10 @@ export function decideResourceAccess(
     actor.userId === resource.ownerId
   ) {
     return null;
+  }
+
+  if ((op === "object.update" || op === "object.delete") && isPrivatePersonalObject(resource)) {
+    return new AuthzError({ statusCode: 404, reason: "hidden", message: "Not found." });
   }
 
   // 2. Co-owner short-circuit — read/update/manageMembers only.

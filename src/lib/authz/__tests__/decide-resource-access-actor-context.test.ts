@@ -16,6 +16,7 @@ import { describe, it, expect } from "vitest";
 import {
   decideResourceAccessForActorContext,
   enforceResourceAccess,
+  isPrivatePersonalObject,
   type ResourceForAccessCheck,
 } from "@/lib/authz/enforce-resource-access";
 import type { ActorContext } from "@/lib/authz/actor-context";
@@ -222,4 +223,48 @@ describe("cross-surface parity drift-lock (sync core vs async wrapper)", () => {
       }
     }
   }
+});
+
+describe("private personal objects", () => {
+  const personal = resource({
+    ownerLevel: "user", ownerId: "owner", visibility: "private",
+    coOwnerUserIds: ["u1"],
+  });
+  const admin = humanActor({ orgRole: "org_admin" });
+
+  it.each([
+    ["private", true], [null, true], ["legacy", true],
+    ["team", false], ["organization", false], ["public", false],
+  ] as const)("classifies visibility %s", (visibility, expected) => {
+    const row = { ...personal, visibility: visibility as ResourceForAccessCheck["visibility"] };
+    expect(isPrivatePersonalObject(row)).toBe(expected);
+  });
+
+  it.each(["object.update", "object.delete"] as const)("%s requires the owner", (op) => {
+    const row = { ...personal, visibility: null, projectId: undefined };
+    expect(decideResourceAccessForActorContext(row, admin, op)).toMatchObject({
+      statusCode: 404, reason: "hidden", message: "Not found.",
+    });
+    expect(decideResourceAccessForActorContext(row, humanActor({ principalId: "owner" }), op)).toBeNull();
+  });
+
+  it("checks the ceiling before the personal owner", () => {
+    const actor = humanActor({ principalId: "owner", oboCeiling: [{ tier: "project", id: "p" }] });
+    expect(decideResourceAccessForActorContext(personal, actor, "object.update")).toMatchObject({
+      statusCode: 403, reason: "forbidden",
+    });
+  });
+
+  it.each(["object.read", "object.create"] as const)("keeps %s for members", (op) => {
+    expect(decideResourceAccessForActorContext(personal, humanActor({ principalId: "other" }), op)).toBeNull();
+  });
+
+  it.each([
+    { projectId: "project" }, { resourceType: "project" }, { ownerLevel: "team" },
+    { ownerLevel: "organization" }, { ownerLevel: "workspace" },
+  ] as const)("keeps the existing decision for %o", (override) => {
+    const row = { ...personal, ...override, coOwnerUserIds: [] };
+    expect(isPrivatePersonalObject(row)).toBe(false);
+    expect(decideResourceAccessForActorContext(row, admin, "object.update")).toBeNull();
+  });
 });

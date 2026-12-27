@@ -15,7 +15,7 @@ import * as path from "node:path";
 // stubbed store would agree with whatever the code said.
 //
 // The root config deliberately EXCLUDES `**/*.integration.test.ts`; this one
-// includes exactly one file. Point it at a scratch Postgres:
+// also covers personal object writes (#7766). Point it at a scratch Postgres:
 //   SUPABASE_DB_URL='<your scratch-database DSN>' pnpm test:lifecycle-c-w4
 // The suite self-skips without one, so any OTHER config that picks it up keeps
 // the ordinary skip. Mirrors the #3027 tier's shape and reasoning.
@@ -38,9 +38,10 @@ export default defineConfig({
     environment: "node",
     testTimeout: 120_000,
     hookTimeout: 120_000,
-    // Serial: the suite owns ONE shared schema.
+    // Each file sets its own schema before loading the store.
     fileParallelism: false,
     include: [
+      "src/lib/__tests__/integration/personal-result-owner-decides-7766.test.ts",
       "src/lib/artifacts/__tests__/lifecycle-c-w4-object-backed-and-promotion.integration.test.ts",
     ],
     exclude: ["**/node_modules/**"],

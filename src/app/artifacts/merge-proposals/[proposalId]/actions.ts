@@ -54,9 +54,8 @@ export async function approveMergeProposalAction(input: {
         organizationId: target.orgId,
         ownerLevel: normalizeOwnerLevel(target.ownerLevel ?? "organization"),
         ownerId: target.ownerId ?? "",
-        visibility:
-          (target.visibility as "private" | "team" | "organization" | "public") ??
-          "organization",
+        projectId: target.projectId,
+        visibility: target.visibility,
       },
       actorFromSession(session),
       "object.update",
@@ -66,6 +65,7 @@ export async function approveMergeProposalAction(input: {
     );
   } catch (e) {
     if (e instanceof AuthzError) {
+      if (e.statusCode === 404) return { ok: false, reason: "target object not found in this org" };
       return { ok: false, reason: `authz denied: ${e.message}` };
     }
     throw e;
@@ -127,9 +127,8 @@ export async function rejectMergeProposalAction(input: {
         organizationId: target.orgId,
         ownerLevel: normalizeOwnerLevel(target.ownerLevel ?? "organization"),
         ownerId: target.ownerId ?? "",
-        visibility:
-          (target.visibility as "private" | "team" | "organization" | "public") ??
-          "organization",
+        projectId: target.projectId,
+        visibility: target.visibility,
       },
       actorFromSession(session),
       "object.update",
@@ -139,6 +138,7 @@ export async function rejectMergeProposalAction(input: {
     );
   } catch (e) {
     if (e instanceof AuthzError) {
+      if (e.statusCode === 404) return { ok: false, reason: "target object not found in this org" };
       return { ok: false, reason: `authz denied: ${e.message}` };
     }
     throw e;

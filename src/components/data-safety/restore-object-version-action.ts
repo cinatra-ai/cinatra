@@ -64,9 +64,8 @@ export async function restoreObjectToVersionAction(input: {
         organizationId: target.orgId,
         ownerLevel: normalizeOwnerLevel(target.ownerLevel ?? "organization"),
         ownerId: target.ownerId ?? "",
-        visibility:
-          (target.visibility as "private" | "team" | "organization" | "public") ??
-          "organization",
+        projectId: target.projectId,
+        visibility: target.visibility,
       },
       primitiveActor,
       "object.update",
@@ -74,6 +73,7 @@ export async function restoreObjectToVersionAction(input: {
     );
   } catch (e) {
     if (e instanceof AuthzError) {
+      if (e.statusCode === 404) return { ok: false, error: "object not found" };
       return { ok: false, error: `authz denied: ${e.message}` };
     }
     throw e;

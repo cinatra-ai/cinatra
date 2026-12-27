@@ -59,6 +59,7 @@ const mockLlmResolve = resolveConfiguredLlmRuntime as unknown as ReturnType<type
 
 const ACTOR = {
   actorType: "model",
+  userId: "user-1",
   source: "agent",
   ...({ orgId: "org-1", agentId: "a1", runId: "r1" } as unknown as Record<string, unknown>),
 } as never;

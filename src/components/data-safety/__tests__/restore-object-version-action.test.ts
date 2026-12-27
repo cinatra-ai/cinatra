@@ -176,6 +176,16 @@ describe("restoreObjectToVersionAction", () => {
     expect(mocks.restoreObjectToVersion).not.toHaveBeenCalled();
   });
 
+  it("a hidden object gets the answer of a missing one", async () => {
+    mocks.requireAdminSession.mockResolvedValue(SESSION_WITH_ORG);
+    mocks.enforceResourceAccess.mockRejectedValue(
+      Object.assign(new mocks.FakeAuthzError("Not found."), { statusCode: 404 }),
+    );
+    const result = await restoreObjectToVersionAction({ objectId: "obj_1", targetVersion: 2 });
+    expect(result).toEqual({ ok: false, error: "object not found" });
+    expect(mocks.restoreObjectToVersion).not.toHaveBeenCalled();
+  });
+
   it("threads resolved orgRole hints into enforceResourceAccess (no over-deny on org-owned)", async () => {
     mocks.requireAdminSession.mockResolvedValue(SESSION_WITH_ORG);
     await restoreObjectToVersionAction({ objectId: "obj_1", targetVersion: 2 });

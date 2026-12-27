@@ -105,6 +105,7 @@ export default defineConfig({
       // postgres-sync + ensurePostgresSchema, which are not initialised in
       // vitest. The stub provides the same public surface for type-level
       // imports; behaviour tests should vi.mock locally.
+      "@/lib/object-history/restore-access": path.join(root, "src/lib/object-history/restore-access.ts"),
       "@/lib/object-history": path.join(__dirname, "src/__tests__/__stubs__/object-history.ts"),
       // PURE OBO scope-ceiling subpath (W2/#1051) — resolve to the REAL source
       // (no server-only / no heavy deps) so the ceiling logic is exercised, not
