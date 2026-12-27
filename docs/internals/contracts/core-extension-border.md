@@ -1841,7 +1841,8 @@ Under `docker/`, this rule uses the same combined names, whole word comparison
 and occurrence counts as the stack rules above.
 
 - In `.py` and `.php` files it reads single- or double-quoted strings that fit
-  on one line and contain no whitespace. It reads no comment syntax: a quoted
+  on one line and contain no whitespace. A backslash escapes the next character,
+  so an escaped quote does not end a string. It reads no comment syntax: a quoted
   value in a comment counts like one in code and is reworded there. Each name
   counts once per matching line under `<file>::text carries <vendor>`.
 - It reads `.json` files and files named `pins.lock` as JSON, using the same

@@ -9359,6 +9359,25 @@ describe("vendor names in stack files", () => {
     ]);
   });
 
+  it.each([
+    ["a double-quoted value", '"quill"', '"quill is offline"'],
+    ["a single-quoted value", "'quill'", "'quill is offline'"],
+    ["a double-quoted value with an escaped quote", '"quill\\"s"', '"quill\\"s service is offline"'],
+    ["a single-quoted value with an escaped quote", "'quill\\'s'", "'quill\\'s service is offline'"],
+    ["a value after one that holds an escaped quote", "['it\\'s', 'quill']", "['it\\'s quill']"],
+  ])("reads %s whole", (_, refused, accepted) => {
+    const file = "docker/build/seed.php";
+    expect(inspectVendorPositions({ [file]: refused }).violations).toMatchObject([
+      { rule: dockerSource, detail: "text carries quill", line: 1 },
+    ]);
+    expect(inspectVendorPositions({ [file]: accepted }).violations).toEqual([]);
+  });
+
+  it("reads nothing from a quote that is not closed on its line", () => {
+    const file = "docker/build/seed.php";
+    expect(inspectVendorPositions({ [file]: "$a = 'quill\n;" }).violations).toEqual([]);
+  });
+
   it("counts each quoted name once per source line", () => {
     const file = "docker/build/seed.php";
     expect(inspectVendorPositions({ [file]: "['quill', 'quill']\n'quill'" }).violations).toMatchObject([

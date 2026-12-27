@@ -5755,7 +5755,8 @@ function vendorStackPositions(file, text, combined) {
     text.split(/\r?\n/).forEach((line, i) => {
       // A source file has no comment reading: a quoted value counts wherever it stands.
       if (source) {
-        line = (line.match(/"[^"]*"|'[^']*'/g) ?? []).filter((s) => !/\s/.test(s)).join(" ");
+        // A backslash escapes the next character, so an escaped quote does not end the value.
+        line = (line.match(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g) ?? []).filter((s) => !/\s/.test(s)).join(" ");
       } else if (/^\s*#/.test(line)) return;
       for (const name of namesInText(line, combined)) {
         out.push(finding(rule, file, i + 1, occurrenceDetail(counts, rule, `text carries ${name}`), message));
