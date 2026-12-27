@@ -17,13 +17,13 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-function reading(runAt: string) {
+function reading(runAt: string, missingConnection = true) {
   const body: TriggerScheduleProposalViewBody = {
     phase: "settled", version: 1, agentName: "Agent", runId: "run-6981", triggerType: "scheduled",
     schedule: { kind: "scheduled", runAt, timezone: "UTC" },
     scheduleCopy: "Once, at " + runAt, timezone: "UTC", gatedSteps: [],
     released: false, arming: false, canSave: true, canCancel: false,
-    saveRefusal: Date.parse(runAt + "Z") <= Date.now() ? sentence : undefined,
+    saveRefusal: missingConnection && Date.parse(runAt + "Z") <= Date.now() ? sentence : undefined,
   };
   return Response.json({ kind: "trigger_schedule_proposal", state: { state: "settled" }, body });
 }
@@ -46,19 +46,20 @@ async function mount(now = "2027-01-12T10:00Z") {
   const button = await findByText("Save changes");
   const field = (name = "run-at") => container.querySelector<HTMLInputElement>(`[data-field="schedule-${name}"]`)!;
   const lines = () => [...container.querySelectorAll('[data-conformance-id="schedule-proposal-floor"] p')].map(p => p.textContent);
-  const edit = () => fireEvent.change(field(), { target: { value: next } });
+  const edit = (value = next) => fireEvent.change(field(), { target: { value } });
   const focus = async () => {
     const before = read.mock.calls.length;
     await act(async () => { window.dispatchEvent(new Event("focus")); });
     expect(read).toHaveBeenCalledTimes(before + 1);
   };
-  const save = async (afterSave = reading(next)) => {
-    edit();
-    expect(Date.parse(next + "Z")).toBeGreaterThan(Date.now());
+  const save = async (runAt = next, afterSave = reading(runAt)) => {
+    const sentBefore = sent.length;
+    edit(runAt);
+    expect(Date.parse(runAt + "Z")).toBeGreaterThan(Date.now());
     const before = read.mock.calls.length;
     read.mockResolvedValueOnce(afterSave);
     await act(async () => { fireEvent.click(button); });
-    expect(sent).toMatchObject([{ op: "save", schedule: { kind: "scheduled", runAt: next, timezone: "UTC" } }]);
+    expect(sent.slice(sentBefore)).toMatchObject([{ op: "save", schedule: { kind: "scheduled", runAt, timezone: "UTC" } }]);
     expect(read).toHaveBeenCalledTimes(before + 1);
   };
   return { read, field, lines, edit, focus, save };
@@ -77,7 +78,7 @@ it("a failed refresh and an edit after saving keep the old warning hidden -6981"
   const late = Promise.withResolvers<Response>();
   card.read.mockReturnValueOnce(late.promise);
   await card.focus();
-  await card.save(unavailable());
+  await card.save(next, unavailable());
   expect(card.lines()).toEqual(saved);
   await act(async () => { late.resolve(reading(first)); });
   expect(card.lines()).toEqual(saved);
@@ -97,6 +98,11 @@ it("focus replaces Saved with just the warning when the new time is missed too -
   card.read.mockResolvedValueOnce(reading(next));
   await card.focus();
   expect(card.lines()).toEqual([sentence]);
+  card.read.mockResolvedValueOnce(reading(next, false));
+  await card.focus();
+  expect(card.lines()).toEqual([]);
+  await card.save("2027-01-12T13:00");
+  expect(card.lines()).toEqual(saved);
 });
 
 // red-first-pin: a failed focus read keeps the form, edit and warning -6981

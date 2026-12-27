@@ -1230,7 +1230,10 @@ function SettledPhase({
   // A save clears the old warning until the next successful read.
   const readerRefusal = body.saveRefusal ?? null;
   const [lastRead, setLastRead] = useState({ body, saved: false });
-  if (lastRead.body !== body) setLastRead({ body, saved: false });
+  if (lastRead.body !== body) {
+    setLastRead({ body, saved: false });
+    if (readerRefusal) setSaved(false);
+  }
   const warning = lastRead.saved ? null : readerRefusal;
 
   const act = async (op: "cancel") => {
@@ -1370,7 +1373,7 @@ function SettledPhase({
               {refusal}
             </p>
           ) : null}
-          {saved && !refusal && !warning ? (
+          {saved && !refusal ? (
             <p
               data-conformance-id="schedule-saved"
               role="status"
