@@ -1,0 +1,9 @@
+{
+  "seq": "0175",
+  "file": "core/core__0175_drop-cms-snapshot-emitter.mjs",
+  "summary": "The artifact_produced_outbox emitter CHECK no longer admits 'object_cms_snapshot_capture' (cinatra#4847). Its only writer, the CMS page snapshot capture, left core in cinatra#4597; no core code or pinned extension writes it. The same change removes it from the closed emitter set and the fresh-install bootstrap DDL. up: DELETE the rows of this emitter (not carried over; no foreign key points to the outbox), then replace the CHECK. Idempotent; runs in the runner's default transaction. down() admits the emitter again; deleted rows are not restored.",
+  "destructive": true,
+  "tables": [
+    "artifact_produced_outbox"
+  ]
+}

@@ -7,19 +7,12 @@
  * bridge's completer no longer runs. This suite drives a CMS base (an object of
  * the app-owned snapshot type) to a
  * dispatched repair, and reads what the generic completer does with the answer
- * it finishes and the two it must not finish:
+ * it finishes and the one it must not finish:
  *
  *   ACCEPTED          — the repair run answers with a revision of the base's
  *                       own type and MIME. The completer re-files it onto the
  *                       base and the repair completes (`repaired`, with a
  *                       successor gate on the base).
- *   CAPTURE ONLY      — the repair run's only write is a host capture (emitter
- *                       `object_cms_snapshot_capture`). The completer never
- *                       claims it, so the repair stays OPEN and counts
- *                       `unresolved`. The capture is seeded as a revision the
- *                       base's type WOULD accept, so without the emitter
- *                       exclusion it would be re-filed onto the base: the case
- *                       reads that no revision was filed.
  *   ACCEPTS MISMATCH  — the repair run answers with a revision whose MIME the
  *                       snapshot type does not accept. The revision door
  *                       refuses the re-file (`accepts-mismatch`), nothing is
@@ -50,7 +43,6 @@ const q = (s: string) => s.replaceAll('"', '""');
 const ORG = "org-3862-s2-cms-base";
 const MEMBER_USER = "user-3862-s2-cms-base-member";
 const MANIFEST_REPAIR_CAPABLE = JSON.stringify({ repairCapable: true });
-const CMS_SNAPSHOT_EMITTER: ProducedEventEmitter = "object_cms_snapshot_capture";
 const CMS_SNAPSHOT_TYPE = "@cinatra-ai/objects:cms-content-snapshot";
 const CMS_FIELDS_MIME = "application/vnd.cinatra.cms-fields+json";
 
@@ -147,7 +139,7 @@ async function driveToFinishedCmsBaseRepair(): Promise<{ repairId: string; repai
     `INSERT INTO "${q(TEST_SCHEMA)}"."agent_runs" (id, template_id, org_id, run_by, input_params) VALUES ($1,$2,$3,$4,'{}')`,
     [producerRunId, templateId, ORG, MEMBER_USER],
   );
-  const base = producedEvent({ producerRunId, emitter: CMS_SNAPSHOT_EMITTER });
+  const base = producedEvent({ producerRunId });
   await pool(`INSERT INTO "${q(TEST_SCHEMA)}"."objects" (id, type, data, org_id) VALUES ($1, $2, '{}'::jsonb, $3)`, [
     base.artifactId,
     CMS_SNAPSHOT_TYPE,
@@ -245,19 +237,6 @@ afterAll(async () => {
 });
 
 describe.skipIf(!HAS_DB)("cinatra#3862 leg 7 — the generic completer on a captured CMS base", () => {
-  it("CAPTURE ONLY: a repair run whose only write is a host capture is never claimed; the repair stays open, unresolved", async () => {
-    const ctx = await driveToFinishedCmsBaseRepair();
-    // A revision the snapshot type accepts, written by the repair run, but by
-    // the retired capture writer's emitter.
-    await seedRunAnswer({ runId: ctx.repairRunId, type: CMS_SNAPSHOT_TYPE, mime: CMS_FIELDS_MIME, emitter: CMS_SNAPSHOT_EMITTER });
-
-    const summary = await completion.completeDispatchedProducerRepairs({ limit: 50 });
-
-    expect(summary).toEqual({ scanned: 1, completed: 0, pending: 0, unresolved: 1, escalated: 0, failed: 0 });
-    expect(await repairRow(ctx.repairId)).toEqual({ status: "dispatched", successor_gate_id: null });
-    expect(await revisionsOn(ctx.baseArtifactId)).toBe(0);
-  });
-
   it("ACCEPTS MISMATCH: an answer the snapshot type does not accept is refused at the door; the repair stays open on every sweep", async () => {
     const ctx = await driveToFinishedCmsBaseRepair();
     await seedRunAnswer({ runId: ctx.repairRunId, type: "document", mime: "text/html", emitter: "createSemanticArtifact" });

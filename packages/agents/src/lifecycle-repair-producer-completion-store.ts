@@ -55,7 +55,7 @@ import "server-only";
 // the repair is ESCALATED and owes the reviewed run's initiator a notice.
 // ---------------------------------------------------------------------------
 
-import { and, asc, desc, eq, ne, notInArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, notInArray, sql } from "drizzle-orm";
 import { jsonb, pgSchema, text, timestamp } from "drizzle-orm/pg-core";
 
 import { db } from "./db";
@@ -96,14 +96,6 @@ import {
  *  of the segment run (cinatra#4264). */
 export const REGENERATE_FINDING_NOT_DELIVERED =
   "the producing step declares no input for this field, so the run was not given these words";
-
-/** The CMS-snapshot capture emitter, the one emitter this drain does not claim.
- * Its rows were the answers the CMS bridge's retired completer matched on a
- * resource identity; this drain claims by run id only and keeps them out of that claim,
- * so a host capture is never re-filed as a run's answer. The host writer that
- * emitted it left the application (cinatra#3862); its rows stay in the outbox,
- * and the emitter stays in the closed enumeration. */
-const CMS_SNAPSHOT_EMITTER = "object_cms_snapshot_capture";
 
 /** How many candidate rows are read per unit of pass budget — the window that
  * keeps rows this drain cannot finish from starving the rest. See the scan. */
@@ -157,7 +149,6 @@ const segmentClaimDeps: SegmentClaimDeps = {
         and(
           eq(artifactProducedOutbox.orgId, orgId),
           eq(artifactProducedOutbox.producerRunId, runId),
-          ne(artifactProducedOutbox.emitter, CMS_SNAPSHOT_EMITTER),
         ),
       )
       .limit(2),
@@ -262,7 +253,7 @@ const representationRef = appSchema.table("representation", { id: text("id").pri
 
 /**
  * The production this repair run answered with, read from the produced-event
- * outbox, excluding the CMS-snapshot emitter this drain does not claim.
+ * outbox.
  *
  * THE REVIEWED ARTIFACT FIRST (cinatra#6861). A run may write several artifacts.
  * A write to the reviewed artifact itself is the answer, whatever else the run
@@ -319,7 +310,6 @@ async function claimProduction(
         // never be pinned across an org boundary by a single bad write.
         eq(artifactProducedOutbox.orgId, orgId),
         eq(artifactProducedOutbox.producerRunId, producerRunId),
-        ne(artifactProducedOutbox.emitter, CMS_SNAPSHOT_EMITTER),
       ),
     )
     .orderBy(

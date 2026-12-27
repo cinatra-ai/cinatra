@@ -30,7 +30,6 @@ through one of the **enumerated emitters**. The set is closed
 | `dashboard_twin_writer` | The dashboard artifact twin's own transaction. |
 | `object_snapshot_mint` | The mint of an object-backed row's snapshot revision (`src/lib/artifacts/object-content-snapshot.ts`). |
 | `artifact_revision_append` | The same-artifact revision append (`src/lib/artifacts/artifact-revision-append.ts`). |
-| `object_cms_snapshot_capture` | No write path. The CMS content-snapshot capture that wrote it left the application (#3862); the emitter stays in the enumeration and in the database constraint. |
 
 An event row naming any other emitter is rejected at the contract boundary
 (`validateProducedEvent`). Adding a write path means adding it to that
@@ -38,7 +37,7 @@ enumeration — not inventing a private review hook.
 
 ### The produced event
 
-Each emitter with a write path writes one `artifact_produced_outbox` row **in the same transaction
+Each emitter writes one `artifact_produced_outbox` row **in the same transaction
 as the artifact/representation write**, so the event and the artifact commit or
 roll back together. The row's primary key is deterministic —
 `sha256(artifactId ␀ representationRevisionId ␀ eventKind)` — and the insert is
