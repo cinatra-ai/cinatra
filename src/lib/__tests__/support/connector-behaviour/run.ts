@@ -49,7 +49,8 @@ export function harness(service: string, list: Record<string, string>, idList: R
   const tls = () => ({ cert: readFileSync(cert), key: readFileSync(key) })
   let seed: Snapshot
 
-  async function child(db: Database, env: Record<string, string | undefined>, errors: string[] = []) {
+  async function child(db: Database, env: Record<string, string | undefined>, server?: Awaited<ReturnType<typeof serve>>) {
+    const errors = server?.errors ?? []
     const blocked = join(temp, db.name)
     writeFileSync(blocked, "")
     const { PATH, HOME, BETTER_AUTH_URL,
@@ -73,6 +74,7 @@ export function harness(service: string, list: Record<string, string>, idList: R
       worker.kill("SIGKILL")
     }, 60_000)
     const [code] = await once(worker, "close").finally(() => clearTimeout(timer))
+    await server?.ended()
     ids.push(answer?.runId)
     if (answer) checkId(answer.runId)
     const refused = readFileSync(blocked, "utf8")
@@ -107,9 +109,7 @@ export function harness(service: string, list: Record<string, string>, idList: R
           CONNECTOR: name, ACTION: action.action, PERSON: person, INK: ink,
           BODY: JSON.stringify(action.body).replaceAll("<key>", keys[index]),
           PLAIN_PORT: server.plain, SECURE_PORT: server.secure,
-        }, server.errors)
-        await server.ended()
-        if (server.errors.length) throw new Error(redact(server.errors.join("\n"), db.url))
+        }, server)
         const database = await connect(db, changes)
         const result = { answer, requests: server.requests, database }
         checkRaw(result)

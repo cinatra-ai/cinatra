@@ -95,6 +95,7 @@ export async function serve(tls: ServerOptions, state = emptyState(), refuse = f
     try {
       const chunks: Buffer[] = []
       for await (const chunk of req) chunks.push(chunk)
+      if (req.rawTrailers.length) throw new Error()
       const bytes = Buffer.concat(chunks)
       request.body = isUtf8(bytes) ? bytes.toString() : { base64: bytes.toString("base64") }
       if (method === "GET" && address === "https://api.openai.com/v1/models") {
@@ -130,6 +131,7 @@ export async function serve(tls: ServerOptions, state = emptyState(), refuse = f
   })
   const servers = [createServer(handle), https]
   for (const server of servers) {
+    server.maxHeadersCount = 0 // No limit: Node's default ends at 2,000 headers.
     server.on(server === https ? "secureConnection" : "connection", (socket: Duplex) => {
       socket.once("close", () => { if (!used.has(socket)) errors.push("A connection without a request") })
     })

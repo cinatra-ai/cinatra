@@ -4,7 +4,7 @@
 // the connector starts itself.
 // Each child process has a fixed clock. The recorded file lists what is not compared,
 // and random IDs, which are numbered in the order in which they first appear.
-// It doesn't record database reads, other roles or people, or two requests in one
+// It doesn't record the headers of the answer, database reads, other roles or people, or two requests in one
 // process. The registration of the built-in assistants is left out.
 // scripts/audit/connector-behaviour.connectors.json lists the connectors this test runs.
 // To rewrite the recording outside CI, set SUPABASE_DB_URL to a scratch PostgreSQL server
@@ -12,15 +12,16 @@
 import type { Metafile } from "esbuild"
 import { readFileSync, writeFileSync } from "node:fs"
 import { request } from "node:http"
+import { request as secureRequest } from "node:https"
 import { createConnection } from "node:net"
 import { connect as connectTls } from "node:tls"
 import { afterAll, beforeAll, expect, it } from "vitest"
 import { ROOT_SUITE_PLACEHOLDER_DB_URL } from "../../../vitest.placeholder-db-url"
 import { checkInputs } from "./support/connector-behaviour/bundle"
 import { absent, compare, explain, type Rows } from "./support/connector-behaviour/comparison"
-import { keys, privateValues } from "./support/connector-behaviour/made-up-keys"
+import { credentials, keys, privateValues } from "./support/connector-behaviour/made-up-keys"
 import { adminUrl, changes, connect, freshDatabase } from "./support/connector-behaviour/database"
-import { checkRaw, checkUsed, forms, leaveOut, numberIds } from "./support/connector-behaviour/recording"
+import { checkRaw, checkUsed, leaveOut, numberIds } from "./support/connector-behaviour/recording"
 import { harness, type Connector } from "./support/connector-behaviour/run"
 import { readJson, serve } from "./support/connector-behaviour/service"
 
@@ -55,7 +56,8 @@ beforeAll(async () => {
   checkConnectors(names, service)
   run = harness(service, recorded["not compared"], recorded["random ids"])
   metafile = await run.setup(names)
-  const modes = ["normal", "same", "changed", "elsewhere", "unknown", "key in a row", "session", "tunnel", "key as ciphertext"]
+  const modes = ["normal", "same", "changed", "elsewhere", "unknown", "key in a row", "session", "tunnel", "key as ciphertext",
+    "silent connection", "key in the answer"]
   const real = Promise.allSettled(names.map(key => run.observe(key, connectors[key])))
   samples = await Promise.allSettled(modes.map(run.sample))
   observed = await real
@@ -121,7 +123,7 @@ it("keeps the answer, rows and requests equal after an extra read and native fet
   expect(compare({ [name]: normal }, { [name]: value(samples[1]) })).toEqual([])
 })
 
-it("reports the changed answer, body, header, setting and time format, JSON null and both delayed effects separately", () => {
+it("reports the changed answer, body, header, time format in a setting, JSON null and both delayed effects separately", () => {
   const normal = value(samples[0])
   const changed = value(samples[2])
   const differences = compare({ [name]: normal }, { [name]: changed })
@@ -133,7 +135,7 @@ it("reports the changed answer, body, header, setting and time format, JSON null
     ["requests: 3: headers: x-ink", absent, ["paper"]],
     ["database: " + setting + ": row: value",
       '{"color":"blue","at":"2026-01-02T03:04:05.678Z"}',
-      '{"color":"blue","at":"2026-01-02T03:04:05.678000Z","draft":true}'],
+      '{"color":"blue","at":"2026-01-02T03:04:05.678000Z"}'],
     ["database: " + notification + ": JSON null", absent, ["metadata"]],
     ["requests: 4", absent, expect.objectContaining({ method: "GET", address: "http://connection-service.invalid/integrations" })],
     ["database: " + (normal.database.length + 1), absent, {
@@ -144,6 +146,53 @@ it("reports the changed answer, body, header, setting and time format, JSON null
     expect(differences).toContainEqual({ connector: name, line, before, after })
     expect(explain(differences).split("\n")).toContain(name + " — " + line)
   }
+})
+
+const sample = () => ({ administrator: {
+  answer: { status: 200, body: { flag: false } },
+  requests: [
+    { method: "GET", address: "http://one.invalid/", headers: { "x-ink": ["blue"] }, body: "/w==" },
+    { method: "POST", address: "http://two.invalid/", headers: {}, body: "" },
+  ],
+  database: [
+    { table: "metadata", change: "inserted", row: { id: { "random id": 1 } } },
+    { table: "metadata", change: "deleted", row: null },
+  ],
+} })
+it.each<[string, unknown, unknown]>([
+  ["answer: status", 200, 201],
+  ["answer: body: flag", false, null],
+  ["requests: 1: method", "GET", "POST"],
+  ["requests: 1: address", "http://one.invalid/", "http://one.invalid/?"],
+  ["requests: 1: headers: x-ink: 1", "blue", "paper"],
+  ["requests: 1: body", "/w==", { base64: "/w==" }],
+  ["database: 1: table", "metadata", "public.metadata"],
+  ["database: 1: change", "inserted", "updated"],
+  ["database: 1: row: id: random id", 1, 2],
+  ["database: 2: row", null, {}],
+])("reports a change of nothing but %s", (line, before, after) => {
+  const changed = sample()
+  const steps = line.split(": ").map(step => /^\d+$/.test(step) ? Number(step) - 1 : step)
+  const last = steps.pop()!
+  type Level = Record<string | number, unknown>
+  const parent = steps.reduce((value, step) => value[step] as Level, changed.administrator as Level)
+  expect(parent[last]).toEqual(before)
+  parent[last] = after
+  expect(compare({ [name]: sample() }, { [name]: changed })).toEqual([
+    { connector: name, line: "administrator: " + line, before, after },
+  ])
+})
+
+it("reports two requests or two rows in another order, and another person", () => {
+  const { administrator } = sample()
+  const { requests, database } = administrator
+  const lines = (row: Rows[string]) => compare({ [name]: sample() }, { [name]: row }).map(({ line }) => line)
+  expect(lines({ administrator: { ...administrator, requests: requests.toReversed() } })).toEqual(
+    ["1: method", "1: address", "1: headers: x-ink", "1: body", "2: method", "2: address", "2: headers: x-ink", "2: body"]
+      .map(line => "administrator: requests: " + line))
+  expect(lines({ administrator: { ...administrator, database: database.toReversed() } })).toEqual(
+    ["1: change", "1: row", "2: change", "2: row"].map(line => "administrator: database: " + line))
+  expect(lines({ member: administrator })).toEqual(["administrator", "member"])
 })
 
 it("reports an unlisted address even when a private agent's error is caught", () => {
@@ -160,6 +209,14 @@ it("reports the table and column without showing the key", () => {
 
 it("refuses a session cookie sent to the service", () => {
   expect(() => value(samples[6])).toThrow("A test secret reached the recording.")
+})
+
+it("refuses a key in the answer of a run", () => {
+  expect(() => value(samples[10])).toThrow("A test secret reached the recording.")
+})
+
+it("reports a connection that says nothing until the process has ended", () => {
+  expect(() => value(samples[9])).toThrow("A connection without a request")
 })
 
 it("reports a tunnel even when its error is caught", () => {
@@ -181,12 +238,14 @@ it("refuses a missing, malformed or mismatched database marker", () => {
   }
 })
 
-async function record(headers: Record<string, string | string[]> = {}, body?: string | Buffer, path = "/connections") {
-  const server = await serve({})
+async function record(headers: Record<string, string | string[]> = {}, body?: string | Buffer, path = "/connections", secure = false) {
+  const server = await serve(secure ? run.tls() : {})
   try {
     await new Promise<void>((resolve, reject) => {
-      request({
-        hostname: "127.0.0.1", port: server.plain, method: "POST", path,
+      const send = secure ? secureRequest : request
+      send({
+        hostname: "127.0.0.1", port: secure ? server.secure : server.plain, method: "POST", path,
+        ...(secure && { rejectUnauthorized: false }),
         headers: { host: "connection-service.invalid", ...headers },
       }, response => {
         response.on("end", resolve).on("error", reject).resume()
@@ -202,18 +261,21 @@ const getInk = "GET /integrations HTTP/1.1\r\nHost: connection-service.invalid\r
 it.each([
   ["an upgrade", getInk + "Connection: Upgrade\r\nUpgrade: ink\r\n\r\n", "No answer for GET http://connection-service.invalid/integrations"],
   ["an expectation", getInk + "Connection: close\r\nExpect: ink\r\n\r\n", ""],
+  ["fields after the body", getInk + "Connection: close\r\nTransfer-Encoding: chunked\r\n\r\n0\r\nX-Ink: 1\r\n\r\n",
+    "No answer for GET http://connection-service.invalid/integrations"],
   ["bytes that are not HTTP", "???\r\n", "A connection without a request"],
   ["bytes that are not HTTP after a request", getInk + "\r\n???\r\n", "Unreadable request: HPE_"],
   ["a connection that sends nothing", "", "A connection without a request"],
   ["a client that refuses the certificate", "TLS", "A connection without a request"],
-])("keeps a trace of %s", async (_, data, error) => {
+  ["bytes that are not TLS", "???\r\n", "A connection without a request: ERR_SSL_"],
+])("keeps a trace of %s", async (title, data, error) => {
   const server = await serve(run.tls())
   try {
     await new Promise<void>((resolve, reject) => {
       if (data === "TLS") {
         connectTls({ port: Number(server.secure), host: "127.0.0.1" }).on("error", () => resolve())
       } else {
-        const socket = createConnection(Number(server.plain), "127.0.0.1", () => data ? socket.write(data) : socket.end())
+        const socket = createConnection(Number(title.endsWith("TLS") ? server.secure : server.plain), "127.0.0.1", () => data ? socket.write(data) : socket.end())
         socket.on("error", reject).on("close", () => resolve()).resume()
       }
     })
@@ -244,6 +306,14 @@ it("records both authorization headers in order", async () => {
 
 it("records an unknown header", async () => {
   expect((await record({ "x-unknown": "ink" })).headers).toEqual({ "x-unknown": ["ink"] })
+})
+
+it.each([["HTTP", false], ["HTTPS", true]])("reports a change in a header after 2,100 others over %s", async (_, secure) => {
+  const [blue, paper] = await Promise.all(["blue", "paper"].map(ink =>
+    record({ a: Array(2100).fill(""), "x-ink": ink }, undefined, undefined, secure)))
+  expect(compare({ [name]: blue }, { [name]: paper })).toEqual([
+    { connector: name, line: "headers: x-ink: 1", before: "blue", after: "paper" },
+  ])
 })
 
 it("records accept application/json", async () => {
@@ -282,13 +352,24 @@ it("rejects a key stored as ciphertext before leaving it out", () => {
   expect(() => value(samples[8])).toThrow(/^Unsealed key in metadata\.value$/)
 })
 
+// Written out here, not taken from the code under test. The base64 of a longer
+// text shifts the key by none, one or two bytes.
+function encoded(key: string) {
+  const bytes = Buffer.from(key)
+  const longer = ["", "a", "ab"].map(start => Buffer.from(start + key + ":end"))
+  return [
+    key, bytes.toString("hex"), bytes.toString("hex").toUpperCase(),
+    ...[bytes, ...longer].flatMap(text => [text.toString("base64"), text.toString("base64url")]),
+  ]
+}
+
 it("allows made-up keys only in requests, even when encoded or stored as ciphertext", () => {
-  for (const key of Object.values(keys)) {
-    for (const form of forms(key)) {
+  for (const [kind, key] of Object.entries(credentials)) {
+    for (const form of encoded(key)) {
       const value = JSON.stringify({ apiKey: { __enc: 1, ciphertext: form, iv: "x" } })
       const database = [{ table: "metadata", row: { value } }]
       expect(() => checkRaw({ answer: null, requests: [], database })).toThrow(/^Unsealed key in metadata\.value$/)
-      checkRaw({ answer: null, requests: ["Bearer " + form], database: [] })
+      if (kind in keys) checkRaw({ answer: null, requests: ["Bearer " + form], database: [] })
       expect(() => checkRaw({ answer: form, requests: [], database: [] })).toThrow("A test secret reached the recording.")
     }
   }
@@ -296,7 +377,7 @@ it("allows made-up keys only in requests, even when encoded or stored as ciphert
 
 it("refuses sessions, signatures and environment secrets in requests", () => {
   for (const key of Object.values(privateValues)) {
-    for (const form of forms(key)) {
+    for (const form of encoded(key)) {
       for (const text of [form, encodeURIComponent(form)]) {
         expect(() => checkRaw({ answer: null, requests: [text], database: [] })).toThrow("A test secret reached the recording.")
       }
@@ -337,10 +418,19 @@ it("shows whether two rows carry the same random ID, also in a later attempt", (
   expect(rows(c, "fixed")).toEqual([{ "random id": 3 }, "fixed"])
 })
 
-it("names an unused entry when the named value is never text", () => {
+it("names an unused entry of either list when the named value is never text", async () => {
   const list = { "metadata.value: iv": "random" }
   const used = leaveOut([{ table: "metadata", row: { value: '{"iv":1}' } }], list)
   expect(() => checkUsed(list, used)).toThrow("metadata.value: iv")
+  const ids = { "metadata.key": "random" }
+  const numbered = numberIds([{ table: "metadata", row: { key: "ink" } }], ids, new Map())
+  expect(() => checkUsed(ids, numbered)).toThrow("metadata.key")
+  const idle = harness(service, {}, ids)
+  try {
+    expect(() => idle.checkList()).toThrow("metadata.key")
+  } finally {
+    await idle.close()
+  }
 })
 
 it("reports a missing connector", () => {

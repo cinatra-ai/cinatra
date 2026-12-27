@@ -1,4 +1,6 @@
+import { once } from "node:events"
 import { Agent, get, request } from "node:http"
+import { createConnection } from "node:net"
 import type { ExtensionHostContext, HostConnectorConfigService, NormalizedExtensionRecord } from "@cinatra-ai/sdk-extensions"
 import { credentials as keys } from "./made-up-keys"
 import { headers as requestHeaders } from "./headers"
@@ -41,7 +43,6 @@ export function register({ ui, capabilities }: ExtensionHostContext) {
     const at = new Date().toISOString()
     config.write("ink", {
       color: "blue", at: changed ? at.replace("Z", "000Z") : at,
-      ...(changed && { draft: true }),
       ...(mode === "key in a row" && credentials),
       ...(mode === "key as ciphertext" && { apiKey: { __enc: 1, ciphertext: credentials.apiKey, iv: "x" } }),
     })
@@ -73,6 +74,11 @@ export function register({ ui, capabilities }: ExtensionHostContext) {
           .on("error", () => resolve()).end()
       })
     }
-    return { flag: changed ? "false" : false }
+    if (mode === "silent connection") {
+      const socket = createConnection({ host: "connection-service.invalid", port: 80 })
+      await once(socket, "connect")
+      socket.unref()
+    }
+    return { flag: changed ? "false" : false, ...(mode === "key in the answer" && credentials) }
   } })
 }
