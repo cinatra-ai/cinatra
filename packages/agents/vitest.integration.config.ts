@@ -29,6 +29,7 @@
 // The `test.env` override at the bottom of this file is the actual fix; keep
 // BOTH (the process.env assignment still serves config-time consumers such as
 // vitest.config.ts's own .env.local loader).
+import { resolve } from "node:path";
 import baseConfig from "./vitest.config";
 import { requireOwnRedisUrl } from "../../src/lib/test-support/own-redis-url";
 import { defineConfig } from "vitest/config";
@@ -53,6 +54,10 @@ export default defineConfig({
   ...baseConfig,
   test: {
     ...baseConfig.test,
+    setupFiles: [
+      resolve(__dirname, "../../src/lib/test-support/own-queue.ts"),
+      ...[baseConfig.test?.setupFiles ?? []].flat(),
+    ],
     include: ["src/**/*.integration.test.ts"],
     exclude: filteredExclude,
     env: {

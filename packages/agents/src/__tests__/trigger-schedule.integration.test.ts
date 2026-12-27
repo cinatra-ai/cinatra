@@ -58,8 +58,10 @@ import { requireOwnRedisUrl, scheduleCleanup } from "@/lib/test-support/own-redi
 
 const REDIS_KEY = (runId: string) => `trigger:released:${runId}`;
 
-const TEST_ORG_ID = "org-test";
-const TEST_USER_ID = "trigger-schedule-member";
+const suffix = randomUUID();
+const TEST_ORG_ID = `trigger-org-${suffix}`;
+const TEST_USER_ID = `trigger-user-${suffix}`;
+const TEST_MEMBER_ID = `trigger-member-${suffix}`;
 const createdTemplateIds: string[] = [];
 const AUTH = { orgId: TEST_ORG_ID, can: () => true };
 
@@ -96,6 +98,7 @@ describe("trigger-schedule + trigger-release-job", () => {
   let redis: Awaited<ReturnType<typeof getRedisConnection>>;
   const createdRunIds: string[] = [];
   let setupStarted = false;
+  const publicRows: [string, string][] = [];
 
   beforeAll(async () => {
     requireOwnRedisUrl("trigger-schedule.integration.test.ts");
@@ -105,22 +108,21 @@ describe("trigger-schedule + trigger-release-job", () => {
       );
     }
     setupStarted = true;
-    // Keep the shared organization and the run owner's live membership.
     await db.execute(sql`
       INSERT INTO public."organization" (id, name, slug, "createdAt")
       VALUES (${TEST_ORG_ID}, ${"Test Org"}, ${TEST_ORG_ID}, now())
-      ON CONFLICT (id) DO NOTHING
     `);
+    publicRows.unshift(["organization", TEST_ORG_ID]);
     await db.execute(sql`
       INSERT INTO public."user" (id, name, email, "emailVerified", "createdAt", "updatedAt")
       VALUES (${TEST_USER_ID}, ${TEST_USER_ID}, ${`${TEST_USER_ID}@example.test`}, false, now(), now())
-      ON CONFLICT (id) DO NOTHING
     `);
+    publicRows.unshift(["user", TEST_USER_ID]);
     await db.execute(sql`
       INSERT INTO public."member" (id, "organizationId", "userId", role, "createdAt")
-      VALUES (${`m-${TEST_USER_ID}`}, ${TEST_ORG_ID}, ${TEST_USER_ID}, 'member', now())
-      ON CONFLICT (id) DO NOTHING
+      VALUES (${TEST_MEMBER_ID}, ${TEST_ORG_ID}, ${TEST_USER_ID}, 'member', now())
     `);
+    publicRows.unshift(["member", TEST_MEMBER_ID]);
 
     // Keep the worker from executing queued runs before we inspect them.
     runtime = await ensureBackgroundJobRuntime();
@@ -144,16 +146,6 @@ describe("trigger-schedule + trigger-release-job", () => {
       });
     }
     for (const id of runIds) {
-      const releaseId = `trigger-release-${id}`;
-      await attempt(`scheduler ${releaseId}`, () =>
-        runtime.queue.removeJobScheduler(releaseId),
-      );
-      for (const jobId of [releaseId, `agent-builder-${id}`]) {
-        await attempt(jobId, async () => {
-          const job = await runtime.queue.getJob(jobId);
-          await job?.remove();
-        });
-      }
       await attempt(REDIS_KEY(id), () => redis.del(REDIS_KEY(id)));
       // Run deletion also removes the trigger.
       await attempt(`agent_runs ${id}`, () =>
@@ -165,8 +157,13 @@ describe("trigger-schedule + trigger-release-job", () => {
         db.delete(agentTemplates).where(eq(agentTemplates.id, id)),
       );
     }
+    for (const [table, id] of publicRows) {
+      await attempt(`${table} ${id}`, () =>
+        db.execute(sql`DELETE FROM public.${sql.identifier(table)} WHERE id = ${id}`),
+      );
+    }
     await attempt("agent builder pool", () => agentBuilderPool.end());
-    await finish();
+    finish();
   });
 
   // --------------------------------------------------------------------------
