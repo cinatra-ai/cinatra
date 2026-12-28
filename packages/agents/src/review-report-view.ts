@@ -23,7 +23,7 @@
  *
  * Pure: no I/O, no React.
  */
-import { isStoredRuleBlocker, reviewApprovalRefusal } from "./review-merge";
+import { reviewApprovalRefusal } from "./review-merge";
 import { BLOCKER_AUTHORIZED_SOURCES, type ReviewFindingSeverity, type ReviewFindingSource } from "./validate-agent-json";
 
 export type ReviewFindingView = {
@@ -90,7 +90,7 @@ function severityOf(finding: Record<string, unknown>): ReviewFindingSeverity {
   const severity = finding.severity;
   if (severity === "blocker") {
     // Only the fixed rule check may block; a review agent's blocker is advice.
-    return isStoredRuleBlocker(finding) ? "blocker" : "warning";
+    return BLOCKER_AUTHORIZED_SOURCES.has(finding.source as ReviewFindingSource) ? "blocker" : "warning";
   }
   if (severity === "suggestion") return "suggestion";
   return "warning";
@@ -105,7 +105,7 @@ export function groupReviewFindings(report: unknown): ReviewSeverityGroup[] {
     const severity = severityOf(entry);
     const view: ReviewFindingView = {
       code: typeof entry.code === "string" ? entry.code : "",
-      lane: severity === "blocker" ? FIXED_RULE_CHECK_LANE : reviewFindingLane(entry.source),
+      lane: reviewFindingLane(entry.source),
       message: entry.message,
       ...(typeof entry.location === "string" && entry.location !== "" ? { location: entry.location } : {}),
     };

@@ -132,15 +132,6 @@ describe("readReviewReportView", () => {
     expect(view.notices[0].text).toMatch(/found 1 blocker, listed below/);
   });
 
-  it("shows a stored blocker with the rule check's former source as the blocker that refuses the approval", () => {
-    const stored = report([{ code: "B1", severity: "blocker", message: "b", source: "agent-lint-policy" }]);
-    const view = readReviewReportView(stored, opts);
-    expect(view.notices.map((n) => n.kind)).toEqual(["review-blocked"]);
-    expect(groupReviewFindings(stored)).toEqual([
-      { severity: "blocker", title: "Blockers", findings: [{ code: "B1", lane: FIXED_RULE_CHECK_LANE, message: "b" }] },
-    ]);
-  });
-
   it("names the review agents without the stored source prefix", () => {
     const view = readReviewReportView(
       report([], { ranAdvisoryAgents: ["agent-code-reviewer", "agent-security-reviewer"] }),
