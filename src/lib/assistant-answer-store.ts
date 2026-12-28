@@ -120,13 +120,14 @@ export function buildAnswerClaim(request: AnswerRequest): {
         ],
       },
       {
-        // An answer that was lost or left does not stand for its message any more.
+        // An answer that was lost does not stand for its message any more. One whose page
+        // went away does: its page can ask again, and two answers would do everything twice.
         text: `SELECT id, run_id, lease_expires_at::text AS lease,
                       status = 'running' AS running, stop_requested_at IS NOT NULL AS stopping,
                       COALESCE(message_id = $2, false) AS same_message
                  FROM ${TURNS}
                 WHERE thread_id = $1 AND run_id IS NOT NULL
-                  AND ((message_id = $2 AND COALESCE(end_reason, '') NOT IN ('lost', 'left'))
+                  AND ((message_id = $2 AND end_reason IS DISTINCT FROM 'lost')
                        OR (answer_slot = $3 AND status = 'running'))
                 ORDER BY same_message DESC LIMIT 1`,
         values: [request.threadId, request.messageId, request.slot],
@@ -227,9 +228,8 @@ const storable = (_key: string, value: unknown) =>
  */
 export async function endAnswer(input: {
   runId: string;
-  /** `left`: the page that waited for it went away. The same message asked again
-   *  gets a new answer. It is written only until an answer goes on without its page
-   *  (a later step of cinatra#7964). `lost` is not here: a claim writes it. */
+  /** `left`: the page that waited for it went away. It is still the answer of its
+   *  message. `lost` is not here: a claim writes it. */
   reason: "done" | "stopped" | "error" | "left";
   content: Record<string, unknown> | null;
 }): Promise<boolean> {

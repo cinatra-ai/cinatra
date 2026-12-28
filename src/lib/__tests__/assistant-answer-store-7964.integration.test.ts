@@ -314,11 +314,17 @@ describe.skipIf(!RUN)("the running answer of a conversation", () => {
     const second = await start(threadId, { messageId: "m-1" });
     expect(await row(first.runId)).toMatchObject({ end_reason: "lost", message_id: "m-1" });
     expect(await row(second.runId)).toMatchObject({ status: "running", message_id: "m-1" });
-    // Its run ended because the page that waited for it had gone.
-    await store.endAnswer({ runId: second.runId, reason: "left", content: { content: "Fo" } });
-    const third = await start(threadId, { messageId: "m-1" });
-    expect(await row(second.runId)).toMatchObject({ status: "error", end_reason: "left", content: { content: "Fo" }, message_id: "m-1" });
-    expect(await row(third.runId)).toMatchObject({ status: "running", message_id: "m-1" });
+  });
+
+  it("keeps the one answer of a message when its page went away: asked again, it is that answer", async () => {
+    const threadId = await conversation();
+    const first = await start(threadId, { messageId: "m-1" });
+    await store.endAnswer({ runId: first.runId, reason: "left", content: { content: "Fo" } });
+    expect(await claim(threadId, { messageId: "m-1" })).toEqual({ kind: "joined", runId: first.runId, turnId: first.turnId });
+    // The database itself refuses a second one.
+    await expect(db.query(
+      `INSERT INTO ${TURNS} (id, thread_id, run_id, status, message_id) VALUES ('second', $1, 'second', 'running', 'm-1')`, [threadId],
+    )).rejects.toMatchObject({ code: "23505" });
   });
 
   it("lets several assistants answer at the same time", async () => {

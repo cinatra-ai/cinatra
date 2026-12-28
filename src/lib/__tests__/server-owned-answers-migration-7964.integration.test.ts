@@ -220,9 +220,9 @@ describe.skipIf(!RUN)("the migration for the server-owned answer", () => {
       `SELECT indisvalid AS valid, pg_get_indexdef(indexrelid) AS def FROM pg_index WHERE indexrelid = to_regclass('"${SCHEMA}".${BY_MESSAGE}')`,
     );
     expect(rows).toEqual([{ valid: true, def: expect.stringMatching(/\(thread_id, message_id\) WHERE \(message_id IS NOT NULL\)$/) }]);
-    // The unique index leaves out the lost and the left ones, so it cannot answer this.
+    // The unique index leaves out the lost ones, so it cannot answer this.
     await db.query(`INSERT INTO ${turns()} (id, thread_id, run_id, status, message_id, end_reason)
-      SELECT 'n-' || n, 't-new', 'n-' || n, 'completed', 'm-' || n, 'left' FROM generate_series(1, 3000) n`);
+      SELECT 'n-' || n, 't-new', 'n-' || n, 'error', 'm-' || n, 'lost' FROM generate_series(1, 3000) n`);
     await db.query(`ANALYZE ${turns()}`);
     const plan = await db.query(`EXPLAIN SELECT 1 FROM ${turns()} WHERE thread_id = 't-new' AND message_id = 'm-7'`);
     expect(JSON.stringify(plan.rows)).toContain(BY_MESSAGE);
