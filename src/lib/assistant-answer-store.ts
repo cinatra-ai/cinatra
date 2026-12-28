@@ -284,6 +284,34 @@ export async function endAnswer(input: {
 }
 
 /**
+ * Change what is stored of an answer after its end. `change` gets the content and
+ * returns the new one, or null to leave it. False: the answer still runs, or another
+ * writer was faster, so ask again.
+ */
+export async function changeEndedAnswer(
+  runId: string,
+  change: (content: Record<string, unknown> | null) => Record<string, unknown> | null,
+): Promise<boolean> {
+  const run = (text: string, values: unknown[]) =>
+    runPostgresQueriesAsync({ connectionString: getPostgresConnectionString(), queries: [{ text, values }] });
+  const [read] = await run(
+    `SELECT status = 'running' AND lease_expires_at >= clock_timestamp() AS runs, content, md5(content::text) AS mark
+       FROM ${TURNS} WHERE run_id = $1`,
+    [runId],
+  );
+  const row = read?.rows[0];
+  if (row?.runs === true) return false;
+  const changed = row ? change((row.content as Record<string, unknown> | null) ?? null) : null;
+  if (changed === null) return true;
+  const [written] = await run(
+    `UPDATE ${TURNS} SET content = $2::jsonb, updated_at = now()
+      WHERE run_id = $1 AND md5(content::text) IS NOT DISTINCT FROM $3`,
+    [runId, JSON.stringify(changed, storable), row!.mark ?? null],
+  );
+  return written?.rowCount === 1;
+}
+
+/**
  * Ask the run of an answer to stop; it reads this wherever it runs. `answer` is
  * the run, or the message that shows it: a page knows that one before the answer
  * has begun. Null: this conversation has no such answer, or not yet.

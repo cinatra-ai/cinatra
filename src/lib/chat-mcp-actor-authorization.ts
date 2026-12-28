@@ -27,7 +27,7 @@ import { checkAnswer } from "@/lib/assistant-answer-store";
  */
 export async function resolveChatDelegatedActorForTransport(
   input: Parameters<typeof verifyChatMcpActorToken>[0],
-): Promise<ChatMcpActor | null> {
+): Promise<(ChatMcpActor & { answerRunId?: string }) | null> {
   const verified = verifyChatMcpActorToken(input);
   if (!verified) return null;
   const { turnRunId, ...actor } = verified;
@@ -36,5 +36,5 @@ export async function resolveChatDelegatedActorForTransport(
     console.error(`[chat-mcp] the answer of run ${turnRunId} could not be checked:`, err instanceof Error ? err.message : err);
     return "ended" as const;
   });
-  return order === "go-on" ? actor : null;
+  return order === "go-on" ? { ...actor, answerRunId: turnRunId } : null;
 }

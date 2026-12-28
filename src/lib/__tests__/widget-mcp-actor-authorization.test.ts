@@ -167,6 +167,8 @@ describe("the transport-shaped resolver", () => {
       platformRole: "member",
       lifecycleRead: false,
       connectorInstancePin: { connectorKey: "wordpress", instanceId: "inst-canonical" },
+      // The answer that shows an agent of this call (cinatra#7964). It grants nothing.
+      answerRunId: verifyWidgetMcpActorToken(present(issueWidgetMcpActorToken(INPUT)))!.turnRunId,
     });
     // The seals authorized the call; they are not a capability the frame carries.
     expect(actor).not.toHaveProperty("parentJti");
