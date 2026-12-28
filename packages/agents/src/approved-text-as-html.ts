@@ -3,16 +3,19 @@
 // Core reads the HTML only to compare it. It never makes, changes, sends or stores HTML here: the text that goes to a
 // website is written by the agent's own step, and a yes or no is all this module answers.
 //
-// Both sides become one list of elements and texts. The list of the Markdown holds only the elements that Markdown has,
-// so a script, a style, a frame, a form, a comment, an event attribute or any other attribute never equals it. The value
-// must be written in the strict form of `TOKEN`; a tag that is written in another way is refused, not repaired.
-import { Marked, type Tokens } from "marked";
+// Both sides become one list of elements and texts, and both may hold only the elements, attributes and addresses that
+// `partsOf` allows: no script, style, frame, form, comment, event attribute or script address. They must be written in the
+// strict form of `TOKEN`; a tag that is written in another way is refused, not repaired.
+import { Marked, type Token, type Tokens } from "marked";
 
 /** A tag with lower-case names and double-quoted attributes, or text without a `<`. */
 const TOKEN = /<(\/?)([a-z][a-z0-9]*)((?:\s+[a-z]+="[^"<]*")*)\s*\/?>|[^<]+/y;
 const ATTRIBUTE = /([a-z]+)="([^"<]*)"/g;
 const BLOCKS = new Set(["p", "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "li", "blockquote", "pre", "hr", "br",
   "table", "thead", "tbody", "tr", "th", "td"]);
+/** The elements beside `BLOCKS`, and the attributes that an element may have. */
+const INLINE = new Set(["a", "img", "em", "strong", "del", "code"]);
+const ATTRIBUTES: Record<string, string[]> = { a: ["href", "title"], img: ["alt", "src", "title"], ol: ["start"] };
 const NAMED: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: "\u00a0" };
 const CONTROL = /[\u0000-\u001f\u007f-\u009f\p{Cs}]/u;
 
@@ -64,6 +67,7 @@ function partsOf(html: string): Part[] | null {
       add(preformatted ? text : text.replace(/[ \t\n\f]+/g, " "));
       continue;
     }
+    if (!BLOCKS.has(tag) && !INLINE.has(tag)) return null;
     if (tag === "pre") preformatted += slash ? -1 : 1;
     if (slash) {
       if (written) return null;
@@ -73,7 +77,8 @@ function partsOf(html: string): Part[] | null {
     const attributes: Record<string, string> = Object.create(null);
     for (const [, name, value] of written!.matchAll(ATTRIBUTE)) {
       const text = oneSpelling(value!);
-      if (text === null || name! in attributes) return null;
+      if (text === null || name! in attributes || !ATTRIBUTES[tag]?.includes(name!)) return null;
+      if ((name === "href" || name === "src") && address(text) === null) return null;
       attributes[name!] = text;
     }
     if (tag === "img") attributes.alt ??= "";
@@ -83,19 +88,25 @@ function partsOf(html: string): Part[] | null {
   return withoutOwnAddressLinks(parts);
 }
 
+/** The address that a page makes a link of when the words stand alone: a web or mail address written as such. */
+function ownAddress(words: string): string | null {
+  if (/^(?:https?:\/\/|mailto:)\S+$/i.test(words)) return words;
+  if (/^www\.\S+$/i.test(words)) return `http://${words}`;
+  return /^[\w.+-]+@[\w-]+(?:\.[\w-]+)+$/.test(words) ? `mailto:${words}` : null;
+}
+
 /** A link whose words are its own address says no more than the words: both sides may write it as plain text. */
 function withoutOwnAddressLinks(parts: Part[]): Part[] {
   const out: Part[] = [];
+  let inLink = false;
   for (let i = 0; i < parts.length; i += 1) {
     let part = parts[i]!;
     const words = parts[i + 1];
-    const end = parts[i + 2];
-    if ("open" in part && part.open === "a" && isText(words) && end && "close" in end && end.close === "a" &&
-      Object.keys(part.attributes).join() === "href" &&
-      ["", "mailto:", "http://"].some((scheme) => (part as { attributes: Record<string, string> }).attributes.href === scheme + words.text)) {
+    if ("open" in part && part.open === "a" && !inLink && isText(words) && tagOf(parts[i + 2]) === "a" && "close" in parts[i + 2]! &&
+      Object.keys(part.attributes).join() === "href" && part.attributes.href === ownAddress(words.text)) {
       part = { text: words.text };
       i += 2;
-    }
+    } else if (tagOf(part) === "a") inLink = "open" in part;
     const last = out.at(-1);
     if (isText(part) && isText(last)) last.text += part.text;
     else out.push(isText(part) ? { ...part } : part);
@@ -137,16 +148,32 @@ function address(written: string): string | null {
   return /^(?:https?:\/\/|mailto:|\.\.?\/|#|\/[\p{L}\p{N}])/iu.test(text) ? text : null;
 }
 
-/** The HTML of a Markdown text with plain elements only. Null when the text itself has HTML in it: the card draws none. */
+/** The HTML of a Markdown text with plain elements only. Every word, title and address in it goes through `shown`, `escaped`
+ *  or `address`. Null when the text itself has HTML in it, which the card does not draw, or a character no page can show. */
 function plainHtml(markdown: string): string | null {
-  let ownHtml = false;
-  const titled = (title?: string | null) => title ? ` title="${spelled(title) ?? escaped(title)}"` : "";
+  let readable = true;
+  const shown = (words: string): string => {
+    const text = spelled(words);
+    if (text === null) readable = false;
+    return text ?? "";
+  };
+  const titled = (title?: string | null) => title ? ` title="${shown(title)}"` : "";
+  /** The words of a picture's text: no element, and a tag or code in it stands as it is written. */
+  const wordsOf = (tokens: Token[]): string => tokens.map((token) => {
+    if (token.type === "br") return " ";
+    if (token.type === "codespan" || token.type === "html") return escaped(token.text);
+    return "tokens" in token && token.tokens ? wordsOf(token.tokens) : shown((token as Tokens.Text).text);
+  }).join("");
   const marked = new Marked({
     gfm: true, breaks: false, pedantic: false,
     renderer: {
-      html() { ownHtml = true; return ""; },
+      html() { readable = false; return ""; },
+      text(token: Tokens.Text | Tokens.Escape) {
+        return "tokens" in token && token.tokens ? this.parser.parseInline(token.tokens) : shown(token.text);
+      },
       code: ({ text }: Tokens.Code) => `<pre><code>${escaped(text)}\n</code></pre>`,
-      checkbox: ({ checked }: Tokens.Checkbox) => checked ? "[x] " : "[ ] ",
+      codespan: ({ text }: Tokens.Codespan) => `<code>${escaped(text)}</code>`,
+      checkbox: ({ raw }: Tokens.Checkbox) => `${escaped(raw.trim())} `,
       tablecell({ header, tokens }: Tokens.TableCell) {
         const tag = header ? "th" : "td";
         return `<${tag}>${this.parser.parseInline(tokens)}</${tag}>`;
@@ -157,14 +184,14 @@ function plainHtml(markdown: string): string | null {
         return to === null ? words : `<a href="${to}"${titled(title)}>${words}</a>`;
       },
       image({ href, title, text, tokens }: Tokens.Image) {
-        const words = tokens ? this.parser.parseInline(tokens, this.parser.textRenderer) : escaped(text);
+        const words = tokens ? wordsOf(tokens) : escaped(text);
         const from = address(href);
         return from === null ? words : `<img src="${from}" alt="${words}"${titled(title)}>`;
       },
     },
   });
   const html = marked.parse(markdown) as string;
-  return ownHtml ? null : html;
+  return readable ? html : null;
 }
 
 /** Whether `html` shows exactly the words, elements and addresses of the Markdown text, in the same order. */

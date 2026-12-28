@@ -98,6 +98,11 @@ describe("the HTML of the approved text", () => {
     ["a task list as text", "- [ ] a\n- [x] b", "<ul><li>[ ] a</li><li>[x] b</li></ul>"],
     ["code that ends with an empty line", "```\na\n\n```", "<pre><code>a\n\n</code></pre>"],
     ["a picture as a link", "[![a](/b.png)](/c)", '<p><a href="/c"><img src="/b.png" alt="a"></a></p>'],
+    ["a task list with a capital sign", "- [X] done", "<ul><li>[X] done</li></ul>"],
+    ["a picture text with a sign and quotes", '![Tom & "Jerry"](/a.png)', '<p><img src="/a.png" alt="Tom &amp; &quot;Jerry&quot;"></p>'],
+    ["a picture text with emphasis, code and a reference", "![a *b **c*** `d` &copy;](/a.png)", '<p><img src="/a.png" alt="a b c d &copy;"></p>'],
+    ["an address without its scheme as a link", "www.example.com", '<p><a href="http://www.example.com">www.example.com</a></p>'],
+    ["a mail address in the text as a link", "write to a@example.com", '<p>write to <a href="mailto:a@example.com">a@example.com</a></p>'],
   ])("is served for %s", (_name, text, html) => {
     expect(serve(text, html)).toBe(html);
   });
@@ -159,6 +164,64 @@ describe("the HTML of the approved text", () => {
   ])("is refused with %s", (_name, text, right, wrong) => {
     expect(serve(text, right)).toBe(right);
     expect(serve(text, wrong)).toBe(NOT_SHOWN);
+  });
+
+  // One hostile text for each part of the Markdown: its signs are words, and no address but an allowed one is a link.
+  const SCRIPT = '<script src="/a.js"></script>';
+  const SHOWN = "&lt;script src=&quot;/a.js&quot;&gt;&lt;/script&gt;";
+  const TYPED = SCRIPT.replaceAll("<", "\\<");
+  const EVENT = 'a" onerror="b()';
+  const QUOTED = "a&quot; onerror=&quot;b()";
+  it.each([
+    ["a script in a paragraph", TYPED, `<p>${SHOWN}</p>`, `<p>${SCRIPT}</p>`],
+    ["a script written with references", "&lt;script&gt;b()&lt;/script&gt;", "<p>&lt;script&gt;b()&lt;/script&gt;</p>", "<p><script>b()</script></p>"],
+    ["a script in a heading", `# ${TYPED}`, `<h1>${SHOWN}</h1>`, `<h1>${SCRIPT}</h1>`],
+    ["a script in emphasis", `*${TYPED}*`, `<p><em>${SHOWN}</em></p>`, `<p><em>${SCRIPT}</em></p>`],
+    ["a script in strong words", `**${TYPED}**`, `<p><strong>${SHOWN}</strong></p>`, `<p><strong>${SCRIPT}</strong></p>`],
+    ["a script in deleted words", `~~${TYPED}~~`, `<p><del>${SHOWN}</del></p>`, `<p><del>${SCRIPT}</del></p>`],
+    ["a script in a quote", `> ${TYPED}`, `<blockquote><p>${SHOWN}</p></blockquote>`, `<blockquote><p>${SCRIPT}</p></blockquote>`],
+    ["a script in a list", `- ${TYPED}`, `<ul><li>${SHOWN}</li></ul>`, `<ul><li>${SCRIPT}</li></ul>`],
+    ["a script in a task", `- [x] ${TYPED}`, `<ul><li>[x] ${SHOWN}</li></ul>`, `<ul><li>[x] ${SCRIPT}</li></ul>`],
+    ["a script in a table", `| ${TYPED} |\n| --- |\n| ${TYPED} |`, `<table><thead><tr><th>${SHOWN}</th></tr></thead><tbody><tr><td>${SHOWN}</td></tr></tbody></table>`,
+      `<table><thead><tr><th>${SHOWN}</th></tr></thead><tbody><tr><td>${SCRIPT}</td></tr></tbody></table>`],
+    ["a script in code", `\`${SCRIPT}\``, `<p><code>${SHOWN}</code></p>`, `<p><code>${SCRIPT}</code></p>`],
+    ["a script in a code block", `\`\`\`\n${SCRIPT}\n\`\`\``, `<pre><code>${SHOWN}\n</code></pre>`, `<pre><code>${SCRIPT}\n</code></pre>`],
+    ["an event in the language of a code block", '```js"onclick="b()\na\n```', "<pre><code>a\n</code></pre>", '<pre><code class="language-js" onclick="b()">a\n</code></pre>'],
+    ["a script in the words of a link", `[${TYPED}](/c)`, `<p><a href="/c">${SHOWN}</a></p>`, `<p><a href="/c">${SCRIPT}</a></p>`],
+    ["an event in the title of a link", `[c](/c '${EVENT}')`, `<p><a href="/c" title="${QUOTED}">c</a></p>`, `<p><a href="/c" title="${EVENT}">c</a></p>`],
+    ["an event in the address of a link", `[c](</${EVENT}>)`, `<p><a href="/${QUOTED}">c</a></p>`, `<p><a href="/${EVENT}">c</a></p>`],
+    ["a script in the text of a picture", `![${SCRIPT}](/c.png)`, `<p><img src="/c.png" alt="${SHOWN}"></p>`, `<p><img src="/c.png" alt="">${SCRIPT}</p>`],
+    ["a script in the text of a picture that is not drawn", `![${SCRIPT}](data:x)`, `<p>${SHOWN}</p>`, `<p>${SCRIPT}</p>`],
+    ["an event in the text of a picture", `![${EVENT}](/c.png)`, `<p><img src="/c.png" alt="${QUOTED}"></p>`, `<p><img src="/c.png" alt="${EVENT}"></p>`],
+    ["an event in the title of a picture", `![c](/c.png '${EVENT}')`, `<p><img src="/c.png" alt="c" title="${QUOTED}"></p>`, `<p><img src="/c.png" alt="c" title="${EVENT}"></p>`],
+    ["an event in the address of a picture", `![c](</${EVENT}>)`, `<p><img src="/${QUOTED}" alt="c"></p>`, `<p><img src="/${EVENT}" alt="c"></p>`],
+    ["words after a script in the text of a picture", "![<script>](data:x) a < b & c", "<p>&lt;script&gt; a &lt; b &amp; c</p>", "<p><script> a &lt; b &amp; c</p>"],
+    ["a reference that was escaped in the text of a picture", "![\\&copy;](/c.png)", '<p><img src="/c.png" alt="&amp;copy;"></p>', '<p><img src="/c.png" alt="&copy;"></p>'],
+    ["words that are a script address", "javascript:alert(1)", "<p>javascript:alert(1)</p>", '<p><a href="javascript:alert(1)">javascript:alert(1)</a></p>'],
+    ["a script address written with a reference", "[a](java&#115;cript:b)", "<p>a</p>", '<p><a href="java&#115;cript:b">a</a></p>'],
+    ["words that are a data address", "data:text/html,a", "<p>data:text/html,a</p>", '<p><a href="data:text/html,a">data:text/html,a</a></p>'],
+    ["words that start with two slashes", "//example.com/a", "<p>//example.com/a</p>", '<p><a href="//example.com/a">//example.com/a</a></p>'],
+    ["a plain word as a web address", "plan", "<p>plan</p>", '<p><a href="http://plan">plan</a></p>'],
+    ["a plain word as a mail address", "plan", "<p>plan</p>", '<p><a href="mailto:plan">plan</a></p>'],
+    ["a relative address as its own link", "/plan", "<p>/plan</p>", '<p><a href="/plan">/plan</a></p>'],
+    ["a link inside a link", "[https://example.com/a](/b)", '<p><a href="/b">https://example.com/a</a></p>', '<p><a href="/b"><a href="https://example.com/a">https://example.com/a</a></a></p>'],
+    ["a picture with a script address", "![a](javascript:b)", "<p>a</p>", '<p><img src="javascript:b" alt="a"></p>'],
+  ])("is refused with %s made real", (_name, text, right, wrong) => {
+    expect(serve(text, right)).toBe(right);
+    expect(serve(text, wrong)).toBe(NOT_SHOWN);
+  });
+
+  it("is refused for a text with a character that no page can show, in any part", () => {
+    for (const text of ["a &#1; b", "[a](/b 'c &#1;')", "![a &#1;](/b.png)"]) {
+      for (const sign of ["&#1;", "&amp;#1;", ""]) {
+        for (const html of [`<p>a ${sign} b</p>`, `<p><a href="/b" title="c ${sign}">a</a></p>`, `<p><img src="/b.png" alt="a ${sign}"></p>`]) {
+          expect(serve(text, html)).toBe(NOT_SHOWN);
+        }
+      }
+      for (const html of ["<p></p>", '<p><a href="/b" title="">a</a></p>', '<p><a href="/b">a</a></p>', '<p><img src="/b.png" alt=""></p>']) {
+        expect(serve(text, html)).toBe(NOT_SHOWN);
+      }
+    }
   });
 
   it.each([
