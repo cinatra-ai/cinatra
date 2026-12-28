@@ -355,7 +355,7 @@ describe.skipIf(!RUN)("the chat endpoint, with an answer that the server owns", 
     await ask(threadId, held("Half an answer").producer, "m-1");
     expect(await stopAnswer({ threadId, answer: "m-1" })).toBe(true);
     await expect.poll(async () => (await turns(threadId)).map((turn) => [turn.status, turn.end_reason, turn.text]), { timeout: 4_000 })
-      .toEqual([["completed", "left", "Half an answer"], ["completed", "stopped", "Half an answer"]]);
+      .toEqual([["error", "left", "Half an answer"], ["completed", "stopped", "Half an answer"]]);
   });
 
   it("lets three answers run that nobody sees, and asks the oldest one to stop for the next question", async () => {
@@ -372,7 +372,7 @@ describe.skipIf(!RUN)("the chat endpoint, with an answer that the server owns", 
       .toEqual([["error", "Half of m-1"], ["running", null], ["running", null], ["running", null]]);
     // It does not look complete to the person who comes back.
     const { rows } = await db.query(`SELECT content->'error'->>'message' AS why FROM ${TURNS} WHERE thread_id = $1 AND status = 'error'`, [threadId]);
-    expect(rows).toEqual([{ why: "This answer was ended, because newer questions came before it was complete." }]);
+    expect(rows).toEqual([{ why: "This answer was ended before it was complete." }]);
     expect(await states(elsewhere)).toEqual([["running", null]]);
 
     // A question that gets no answer of its own stops nothing.
@@ -419,7 +419,7 @@ describe.skipIf(!RUN)("the chat endpoint, with an answer that the server owns", 
     const newer = held("The newer answer");
     const reading = await ask(threadId, newer.producer, "m-1");
     expect(await stopAnswer({ threadId, answer: gone })).toBe(true);
-    await expect.poll(async () => (await turns(threadId)).map((turn) => turn.status), { timeout: 4_000 }).toEqual(["completed", "running"]);
+    await expect.poll(async () => (await turns(threadId)).map((turn) => turn.status), { timeout: 4_000 }).toEqual(["error", "running"]);
     // A second request for it, now that it has ended, does not reach the newer one either.
     expect(await stopAnswer({ threadId, answer: gone })).toBe(true);
     // Longer than the newer answer needs to read an order from its row.
@@ -427,7 +427,7 @@ describe.skipIf(!RUN)("the chat endpoint, with an answer that the server owns", 
     newer.release();
     expect(await reading.text()).toContain("RUN_FINISHED");
     expect(await turns(threadId)).toMatchObject([
-      { status: "completed", end_reason: "left", text: "The first answer" },
+      { status: "error", end_reason: "left", text: "The first answer" },
       { status: "completed", end_reason: "done", text: "The newer answer" },
     ]);
     const { rows } = await db.query(`SELECT stop_requested_at IS NOT NULL AS asked FROM ${TURNS} WHERE thread_id = $1 ORDER BY created_at`, [threadId]);

@@ -29,13 +29,13 @@ const minutes = (ms: number) => `${ms / 60_000} minutes`;
 
 /** An answer reached a limit. The person reads the text. */
 export class AnswerLimitError extends Error {
-  /** `unseen`: too many answers that nobody sees run in this conversation. */
+  /** `unseen`: its page went away, and somebody asked it to stop. */
   constructor(limit: "silence" | "length" | "unseen") {
     super(
       {
         silence: `The assistant said nothing for ${minutes(SILENCE_LIMIT_MS)}. This answer was ended.`,
         length: `This answer took longer than ${minutes(LENGTH_LIMIT_MS)}. It was ended.`,
-        unseen: "This answer was ended, because newer questions came before it was complete.",
+        unseen: "This answer was ended before it was complete.",
       }[limit],
     );
     this.name = "AnswerLimitError";

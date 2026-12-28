@@ -46,7 +46,10 @@ describe("the answers to join", () => {
     expect(joins().next(read, read.messages, (id) => id === "a1")).toBeNull();
     // The person pressed "Stop", and the server does not know it yet.
     expect(joins().next(read, [asked("q1"), said("a1", "Half")], never)).toBeNull();
-    expect(joins().next(read, [asked("q1"), said("a1", "Half", "The connection was lost.")], never)?.answers).toHaveLength(1);
+    const lost = [asked("q1"), said("a1", "Half", "The connection was lost.")];
+    expect(joins().next(read, lost, never)?.answers).toHaveLength(1);
+    // The page has already saved what it lost.
+    expect(joins().next(thread(lost, [running("a1", "q1")]), lost, never)?.answers).toHaveLength(1);
   });
 });
 
@@ -58,6 +61,10 @@ describe("a joined answer", () => {
     // The text that the person has seen stays, and the error of the connection goes.
     expect(join.placeJoinedAnswer([asked("q1"), said("a1", "Half", "lost"), asked("q2")], bubble, "q1"))
       .toEqual([asked("q1"), { ...said("a1", "Half"), liveStatus: "Thinking" }, asked("q2")]);
+    // Until the joined answer has come as far.
+    for (const text of ["Hal.", "Half of it"]) {
+      expect(join.placeJoinedAnswer([asked("q1"), said("a1", "Half", "lost")], said("a1", text), "q1")).toEqual([asked("q1"), said("a1", text)]);
+    }
     expect(join.placeJoinedAnswer([asked("q2")], bubble, "q1").map((m) => m.id)).toEqual(["q2", "a1"]);
   });
 });

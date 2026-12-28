@@ -278,8 +278,8 @@ export async function startAnswer(
   });
 
   const keeping = keepAnswer(runId, (order) => {
-    // Nobody presses "Stop" for an answer whose page went away. Later questions asked
-    // for this one (`MAX_UNSEEN_ANSWERS`), so it must not look complete.
+    // Nobody saw an answer whose page went away, and mostly it is a later question that
+    // stops it (`MAX_UNSEEN_ANSWERS`). Who comes back must not take it for complete.
     const limit = order === "stop" && left ? new AnswerLimitError("unseen") : order;
     if (limit === "stop" && !adapter.terminal) {
       stopped = true;

@@ -255,7 +255,7 @@ describe("the run of an answer", () => {
       runId: "r-1", reason: "error", left: true,
       content: expect.objectContaining({
         content: "Half an answer",
-        error: expect.objectContaining({ message: "This answer was ended, because newer questions came before it was complete." }),
+        error: expect.objectContaining({ message: "This answer was ended before it was complete." }),
       }),
     });
   });
