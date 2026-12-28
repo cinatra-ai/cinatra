@@ -30,7 +30,10 @@ vi.mock("@/lib/postgres-schema-init", () => ({
 }));
 
 import { buildChatPath } from "@cinatra-ai/chat/chat-path-codec";
-import { findChatConversationPathForAgentRun } from "../agent-run-conversation-path";
+
+// Loaded in the test, so that each test fails by itself where the module is missing.
+const findChatConversationPathForAgentRun = async (runId: string) =>
+  (await import("../agent-run-conversation-path")).findChatConversationPathForAgentRun(runId);
 
 const RUN_ID = "85bd2267-3f9a-4f0d-a1da-bb3a54f1a50d";
 const THREAD_ID = "cc862657-cbad-4aa9-b815-36eb839510da";

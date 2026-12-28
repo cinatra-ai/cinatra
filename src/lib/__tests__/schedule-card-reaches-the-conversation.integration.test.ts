@@ -40,7 +40,12 @@ import { Client } from "pg";
 import { buildCreateStoreSchemaQueries } from "@/lib/drizzle-store";
 import { findChatConversationPathForAgentRun } from "@/lib/agent-run-conversation-path";
 import { reconstructThreadPayload } from "@/lib/assistant-thread-store";
-import { resolveChatRouteForCurrentActor } from "@/lib/chat-route-resolver";
+import { lookupUserIsPlatformAdmin } from "@/lib/better-auth-db";
+import {
+  DEFAULT_CHAT_ROUTE_RESOLVER_DEPS,
+  resolveChatRoute,
+  resolveChatRouteForCurrentActor,
+} from "@/lib/chat-route-resolver";
 import { runPostgresQueriesSync } from "@/lib/postgres-sync";
 import { mintTriggerScheduleProposalToken } from "@/lib/trigger-schedule-proposal-token";
 import { db } from "@cinatra-ai/agents/db";
@@ -57,7 +62,13 @@ vi.mock("@/lib/auth-session", async (importOriginal) => ({
   getAuthSession: async () => signedIn.session,
 }));
 
-// The real store, watched: one case counts how many chats a lookup rebuilds.
+// The real reader; one case lets it fail.
+vi.mock("@/lib/better-auth-db", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@/lib/better-auth-db")>();
+  return { ...real, lookupUserIsPlatformAdmin: vi.fn(real.lookupUserIsPlatformAdmin) };
+});
+
+// The real store, watched: some cases ask which chats a lookup rebuilds.
 vi.mock("@/lib/postgres-sync", async (importOriginal) => {
   const real = await importOriginal<Record<string, unknown>>();
   return { ...real, runPostgresQueriesSync: vi.fn(real.runPostgresQueriesSync as typeof runPostgresQueriesSync) };
@@ -364,7 +375,7 @@ describeDb("a run a person started from a conversation reaches its schedule mome
     store.mockClear();
     await stateRunScheduleMoment(input);
 
-    // The second time the outbox read the turn too, and nothing failed in between.
+    // The second time the outbox read the turn too, and no read failed in between.
     expect(store.mock.results.map((read) => read.type)).toEqual(store.mock.calls.map(() => "return"));
     expect(JSON.stringify(store.mock.results.map((read) => read.value))).toContain(turnId);
     expect(scheduleParts(await readTurnContent(turnId))).toHaveLength(1);
@@ -375,6 +386,7 @@ describeDb("a run confirmed on a schedule card returns to the chat that shows th
   const userId = "reader-x7650";
   const RUN = "run-x7650";
   const DEFAULT_PACKAGE = "@cinatra-ai/cinatra-assistant";
+  const SITE_PACKAGE = "@sample/site-assistant";
 
   /** The id of a named chat: a real one, as the route takes no other. */
   const id = (name: string) =>
@@ -407,6 +419,26 @@ describeDb("a run confirmed on a schedule card returns to the chat that shows th
       `INSERT INTO "${q(TEST_SCHEMA)}"."assistant_handles" (assistant_user_id, handle, package_name)
        VALUES ('assistant-x7650', 'cinatra', $1)`,
       [DEFAULT_PACKAGE],
+    );
+    // An installed assistant that serves websites, for everybody in the workspace.
+    await admin.query(
+      `INSERT INTO "${q(TEST_SCHEMA)}"."agent_templates"
+         (id, name, description, source_nl, compiled_plan, input_schema, approval_policy, status, package_name, org_id, agent_kind, assistant_config, assistant_user_id)
+       VALUES ('tpl-x7650-site', 'Site', '', '', '[]', '{}', '{"steps":[]}', 'published', $1, $2, 'assistant', '{}', 'site-x7650')`,
+      [SITE_PACKAGE, ORG_ID],
+    );
+    await admin.query(
+      `INSERT INTO "${q(TEST_SCHEMA)}"."assistant_handles" (assistant_user_id, handle, package_name) VALUES ('site-x7650', 'site', $1)`,
+      [SITE_PACKAGE],
+    );
+    await admin.query(
+      `INSERT INTO "${q(TEST_SCHEMA)}"."installed_extension" (id, package_name, kind, status, owner_level, owner_id, organization_id, source, version, is_default, required_in_prod, assistant_declaration)
+       VALUES ('ext-x7650-site', $1, 'agent', 'active', 'organization', $2, $2, '{}', '1.0.0', true, false, $3::jsonb)`,
+      [SITE_PACKAGE, ORG_ID, JSON.stringify({ formatVersion: 1, block: { launch: { kind: "remote", targetProvider: "wordpress" } } })],
+    );
+    await admin.query(
+      `INSERT INTO "${q(TEST_SCHEMA)}"."assistant_audience" (package_name, subject_kind) VALUES ($1, 'workspace')`,
+      [SITE_PACKAGE],
     );
   });
 
@@ -503,6 +535,12 @@ describeDb("a run confirmed on a schedule card returns to the chat that shows th
     ]);
   }
 
+  /** The chats that were rebuilt since the last clear, in order; one whose read failed counts too. */
+  const rebuilt = () => vi.mocked(runPostgresQueriesSync).mock.calls
+    .map(([call]) => call)
+    .filter((call) => call.queries[1]?.text.includes(`"assistant_threads" WHERE id = $1`))
+    .map((call) => call.queries[1]!.values![0]);
+
   it.each([
     ["the server recorded", serverCard],
     ["only the page saved, at the call that made it", savedCard],
@@ -549,6 +587,22 @@ describeDb("a run confirmed on a schedule card returns to the chat that shows th
     await confirm(card);
     expect(cardsOf(id("chat-place"))).toEqual([view(card.token)]);
     expect(await openedChat()).toBe(opens ? id("chat-place") : null);
+    if (opens) expect(await findChatConversationPathForAgentRun(RUN)).toBe(`/chat/cinatra-ai/cinatra-assistant/${"slug" in place ? place.slug : id("chat-place")}`);
+  });
+
+  it("keeps the run page for a chat at a website, also where the right to the website is all that is missing", async () => {
+    const card = mint("website");
+    await chat(id("chat-website"), { pack: SITE_PACKAGE, site: "site-1" });
+    await savedCard(id("chat-website"), card.token);
+    await confirm(card);
+    expect(cardsOf(id("chat-website"))).toEqual([view(card.token)]);
+    signedIn.session = { user: { id: userId, role: "user" }, session: { activeOrganizationId: ORG_ID } };
+    const withTheRight = await resolveChatRoute(["sample", "site-assistant", "site-1", id("chat-website")], {
+      ...DEFAULT_CHAT_ROUTE_RESOLVER_DEPS,
+      authorizeInstance: async () => true,
+    }).finally(() => { signedIn.session = null; });
+    expect(withTheRight).toMatchObject({ kind: "resolved", threadId: id("chat-website") });
+    expect(await openedChat()).toBeNull();
   });
 
   it("passes over a newer chat that the page does not open", async () => {
@@ -585,25 +639,27 @@ describeDb("a run confirmed on a schedule card returns to the chat that shows th
       if (call.queries.some((query) => query.values?.[0] === id("chat-read-fails"))) throw new Error("read fails");
       return real(call);
     });
+    store.mockClear();
     try {
       await expect(findChatConversationPathForAgentRun(RUN)).rejects.toThrow("read fails");
+      expect(rebuilt()).toEqual([id("chat-read-fails")]);
     } finally {
       store.mockImplementation(real);
     }
     expect(await openedChat()).toBe(id("chat-read-fails"));
   });
 
-  it("throws when the page's own check cannot be asked", async () => {
+  it("throws when the page's own check cannot be asked, and does not go on to an older chat", async () => {
     const card = mint("check-fails");
+    await chat(id("chat-older"), { minutesOld: 1 });
+    await savedCard(id("chat-older"), card.token);
     await chat(id("chat-check-fails"));
     await savedCard(id("chat-check-fails"), card.token);
     await confirm(card);
-    await admin.query(`ALTER TABLE public."user" RENAME COLUMN role TO role_x7650`);
-    try {
-      await expect(findChatConversationPathForAgentRun(RUN)).rejects.toThrow();
-    } finally {
-      await admin.query(`ALTER TABLE public."user" RENAME COLUMN role_x7650 TO role`);
-    }
+    vi.mocked(runPostgresQueriesSync).mockClear();
+    vi.mocked(lookupUserIsPlatformAdmin).mockRejectedValueOnce(new Error("check fails"));
+    await expect(findChatConversationPathForAgentRun(RUN)).rejects.toThrow("check fails");
+    expect(rebuilt()).toEqual([id("chat-check-fails")]);
     expect(await openedChat()).toBe(id("chat-check-fails"));
   });
 
@@ -621,7 +677,7 @@ describeDb("a run confirmed on a schedule card returns to the chat that shows th
     expect(await row()).toEqual(before);
   });
 
-  it("names no chat that was never saved and cannot be opened", async () => {
+  it("names no chat that was never saved", async () => {
     const card = mint("not-saved");
     await chat(id("chat-not-saved"), { saved: false });
     await serverCard(id("chat-not-saved"), card.token);
@@ -726,13 +782,8 @@ describeDb("a run confirmed on a schedule card returns to the chat that shows th
     }
     await confirm(card);
 
-    const store = vi.mocked(runPostgresQueriesSync);
-    store.mockClear();
+    vi.mocked(runPostgresQueriesSync).mockClear();
     expect(await openedChat()).toBe(id("chat-hit"));
-    const rebuilt = store.mock.calls
-      .map(([call]) => call)
-      .filter((call) => call.queries[1]?.text.includes(`"assistant_threads" WHERE id = $1`))
-      .map((call) => call.queries[1]!.values![0]);
-    expect(rebuilt).toEqual([id("chat-newer-1"), id("chat-newer-2"), id("chat-newer-3"), id("chat-hit")]);
+    expect(rebuilt()).toEqual([id("chat-newer-1"), id("chat-newer-2"), id("chat-newer-3"), id("chat-hit")]);
   });
 });
