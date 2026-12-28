@@ -45,7 +45,7 @@ vi.mock("../store", () => ({
   updateAgentTemplate: (id: string, patch: Record<string, unknown>, claim?: unknown) =>
     updateAgentTemplate(id, patch, claim),
 }));
-vi.mock("../import-export-actions", () => ({
+vi.mock("../local-agent-template", () => ({
   createLocalAgentTemplateVersion: (input: { seed: Record<string, unknown> }) =>
     createLocalAgentTemplateVersion(input),
 }));

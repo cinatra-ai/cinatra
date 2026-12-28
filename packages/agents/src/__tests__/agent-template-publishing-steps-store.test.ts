@@ -41,7 +41,7 @@ vi.mock("../publish-template", () => ({
   publishAgentTemplateAndBindVersion: vi.fn(async () => {}),
 }));
 
-import { createLocalAgentTemplateVersion } from "../import-export-actions";
+import { createLocalAgentTemplateVersion } from "../local-agent-template";
 import { serializeTemplate, deserializeTemplate } from "../store-template-versions";
 import { _runAgentTemplateUpdate } from "../store";
 import type { CreateAgentTemplateInput } from "../store";

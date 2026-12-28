@@ -48,7 +48,7 @@ vi.mock("../publish-template", () => ({
   publishAgentTemplateAndBindVersion: vi.fn(async () => {}),
 }));
 
-import { createLocalAgentTemplateVersion } from "../import-export-actions";
+import { createLocalAgentTemplateVersion } from "../local-agent-template";
 import { collectPublishRows, type PublishRows } from "../oas-compiler";
 import { serializeTemplate, deserializeTemplate } from "../store-template-versions";
 import { _runAgentTemplateUpdate } from "../store";
@@ -377,8 +377,8 @@ const PACKAGE_SRC = fileURLToPath(new URL("../", import.meta.url));
 const WRITERS = [
   "build-agent-template-seed.ts",
   "import-agent-core.ts",
-  "import-export-actions.ts",
   "install-from-package.ts",
+  "local-agent-template.ts",
   "seed-bundled-agent-template.ts",
   "store-template-versions.ts",
 ];
@@ -391,6 +391,13 @@ function count(file: string, re: RegExp): number {
       return !(t.startsWith("//") || t.startsWith("*") || t.startsWith("/*")) && re.test(line);
     }).length;
 }
+
+describe("cinatra#7661 — the function that writes a new agent", () => {
+  it("is not in the file whose exports a browser can call", async () => {
+    // red-first-expect: to deeply equal [ 'importAgentTemplate' ]
+    expect(Object.keys(await import("../import-export-actions"))).toEqual(["importAgentTemplate"]);
+  });
+});
 
 describe("cinatra#4150 — every template writer writes publishRows beside publishingSteps", () => {
   for (const file of WRITERS) {

@@ -53,7 +53,7 @@ import {
 } from "./agent-template-identity";
 import { assertStoredRegenerateHonoured } from "./retained-regenerate";
 import { buildAgentTemplateInstallSeed } from "./build-agent-template-seed";
-import { createLocalAgentTemplateVersion } from "./import-export-actions";
+import { createLocalAgentTemplateVersion } from "./local-agent-template";
 import { readAgentTemplateByPackageName, updateAgentTemplate } from "./store";
 import { normalizeLifecycle, serializeLifecycleConfig } from "@/lib/lifecycle/lifecycle-policy";
 import { parseAgentPackageManifestForInstall } from "./verdaccio/package-contract";

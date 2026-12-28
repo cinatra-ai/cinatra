@@ -112,7 +112,7 @@ vi.mock("../verdaccio/package-contract", async (importOriginal) => {
 vi.mock("../verdaccio/cli-flags", () => ({ buildRegistryAuthArgs: () => [] }));
 
 const createLocal = vi.fn<(...args: unknown[]) => Promise<{ templateId: string; versionId: string }>>(async () => ({ templateId: "tpl-fresh", versionId: "ver-fresh" }));
-vi.mock("../import-export-actions", () => ({
+vi.mock("../local-agent-template", () => ({
   createLocalAgentTemplateVersion: (...a: unknown[]) => createLocal(...(a as [])),
 }));
 
@@ -309,8 +309,8 @@ function propertyCounts(key: string, files: string[]): Record<string, number> {
 const TEMPLATE_WRITERS: Record<string, number> = {
   "packages/agents/src/build-agent-template-seed.ts": 1,
   "packages/agents/src/import-agent-core.ts": 2,
-  "packages/agents/src/import-export-actions.ts": 1,
   "packages/agents/src/install-from-package.ts": 3,
+  "packages/agents/src/local-agent-template.ts": 1,
   "packages/agents/src/seed-bundled-agent-template.ts": 1,
   // The third pair is the seeded-flow digest (cinatra#4903), which digests both columns as the row stores them.
   "packages/agents/src/store-template-versions.ts": 3,

@@ -28,7 +28,7 @@ import {
 // the validated package.json#cinatra block. No materialized `agent.json`
 // formatVersion:2 payload is read, synthesized, or re-parsed on the install path.
 import { buildAgentTemplateInstallSeed } from "./build-agent-template-seed";
-import { createLocalAgentTemplateVersion } from "./import-export-actions";
+import { createLocalAgentTemplateVersion } from "./local-agent-template";
 import {
   updateAgentTemplate,
   readAgentTemplateByPackageName,

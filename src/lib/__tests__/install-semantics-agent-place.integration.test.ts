@@ -105,7 +105,7 @@ describe.skipIf(!HAS_DB)("an agent keeps the place it is installed for (cinatra#
       await expect(access.setExtensionInstallAccess({
         kind: "agent_template", resourceId: id, policy: setting("workspace"), installedFor: TEAM,
         coOwnerUserIds: [REFUSED], installedByUserId: "installer",
-      })).rejects.toThrow();
+      })).rejects.toMatchObject({ cause: { constraint: "refused_7661" } });
       expect(await stored(id)).toEqual(unchanged);
     });
 
