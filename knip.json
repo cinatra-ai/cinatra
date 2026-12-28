@@ -12,6 +12,8 @@
         "src/app/plugins-routes.tsx!",
         "src/app/field-renderer-init.tsx!",
         "src/lib/generated/**/*.{ts,tsx}!",
+        "!**/{__tests__,__fixtures__,__mocks__,__stubs__,test,tests,mock,mocks,fixture,fixtures}/**!",
+        "!**/*.{test,spec}.*!",
         "scripts/**/*.{ts,mjs,mts,js}"
       ],
       "project": [

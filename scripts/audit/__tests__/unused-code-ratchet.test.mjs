@@ -41,6 +41,11 @@ function scanCards() {
     write("src/lib/lifecycle/lantern.ts", "export const lantern = 1;");
     write("src/lib/lifecycle/flame.ts", "export const flame = 1;");
     write("src/lib/soot.ts", "export const soot = 1;");
+    write("src/lib/artifacts/moth.ts", "export const moth = 1;");
+    write("src/lib/generated/__tests__/loaders.test.ts",
+      'import { moth } from "../../artifacts/moth";', "moth;");
+    write("src/lib/artifacts/vendor/parser.ts", "export const parser = 1;");
+    write("src/lib/artifacts/schema.generated.ts", "export const schema = 1;");
     write("src/instrumentation.node.ts",
       'import { lantern } from "./lib/lifecycle/lantern";',
       'export async function register() { await import("./lib/lifecycle/flame"); return lantern; }');
@@ -66,6 +71,9 @@ function scanCards() {
 test.each([
   ["a module that only a test imports", "packages/agents/src/ember.ts", true],
   ["a module that nothing imports", "src/lib/artifacts/ash.ts", true],
+  ["a module that only a test in an entry folder imports", "src/lib/artifacts/moth.ts", true],
+  ["a module in a vendor folder", "src/lib/artifacts/vendor/parser.ts", false],
+  ["a generated module", "src/lib/artifacts/schema.generated.ts", false],
   ["a .mts module that nothing imports", "src/lib/artifacts/card.mts", true],
   ["a module in a folder named tests", "packages/agents/src/tests/glow.ts", false],
   ["a module that product code imports", "src/lib/lifecycle/lantern.ts", false],
