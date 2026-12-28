@@ -48,7 +48,7 @@ async function prepared(assistant?: string) {
 }
 async function run(turn: Awaited<ReturnType<typeof prepared>>) {
   if (!turn.ok) throw new Error("the turn was refused");
-  const own = { send: vi.fn(), signal: new AbortController().signal, turnIdentity: { turnId: "turn-1", runId: "run-1" }, beforeTool: async () => {} };
+  const own = { send: vi.fn(), signal: new AbortController().signal, turnIdentity: { turnId: "turn-1", runId: "run-1" }, beforeTool: (async () => () => {}) as never };
   await turn.runProducer(own.send, own.signal, own.turnIdentity, own.beforeTool);
   return own;
 }
