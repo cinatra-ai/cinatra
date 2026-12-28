@@ -803,7 +803,7 @@ const mcpServer = (names: string[]) => ({
 
 type SkillReader = { execute: (action: { commands: string[] }) => Promise<Array<{ stdout: string }>> };
 type Transport = (typeof WAYS)[number]["transport"];
-type RecordedCall = Pick<GenerateInput, "system" | "tools">;
+type RecordedCall = Pick<GenerateInput, "system" | "tools" | "model">;
 /** The texts of a skill, its file's body and its reference file: as installed, and at the revision a choice pinned. */
 type SkillTexts = { body: string; guide: string };
 const installedTextsOf = (id: string): SkillTexts => ({ body: bodyOf(id), guide: installedGuideOf(id) });
@@ -825,21 +825,22 @@ async function skillReached(call: RecordedCall, transport: Transport, id: string
   return false;
 }
 
-/** All a call carries: each text of it, those its skill readers return included, the readers' skills, and the uploads. */
+/** All a call carries: each text of it, those its skill readers and its sandbox hold included, the skills' names there, and the uploads. */
 async function carriedBy(call: RecordedCall) {
   const texts = [JSON.stringify(call)];
   const readable = new Set<string>();
   const uploads: Array<{ skillId: string; version: string; catalogSkillId?: string }> = [];
   for (const t of call.tools ?? []) {
     if (t.type === "container_skills") uploads.push(...t.skills);
+    if (t.type !== "shell" && t.type !== "sandbox_execution") continue;
+    for (const staged of t.stagedSkills ?? []) {
+      readable.add(staged.skillId);
+      texts.push(...(await staged.resolveFiles()).map((f) => f.content));
+    }
     if (t.type !== "shell") continue;
     for (const { path: at } of t.skills) {
       readable.add(path.basename(at));
       texts.push(...(await t.execute({ commands: [`cat ${at}/SKILL.md`, `cat ${at}/${GUIDE}`] })).map((read) => read.stdout));
-    }
-    for (const staged of t.stagedSkills ?? []) {
-      readable.add(staged.skillId);
-      texts.push(...(await staged.resolveFiles()).map((f) => f.content));
     }
   }
   return { text: texts.join("\n"), readable, uploads };
@@ -909,7 +910,24 @@ function installAgents(names: string[]): void {
 type StepData = Record<string, unknown>;
 const MADE_UP_STEP: StepData = { agent_id: "made-up-agent", user: "{{ question }}" };
 type HandedCall = { injectedSkills: unknown; extraTools?: unknown[] } & Record<string, unknown>;
-type Handed = { injectedSkills: Awaited<ReturnType<typeof resolveInjectedSkillSet>>; tools: LlmTool[]; call: Record<string, unknown> };
+type Handed = {
+  injectedSkills: Awaited<ReturnType<typeof resolveInjectedSkillSet>>;
+  tools: LlmTool[];
+  call: Record<string, unknown>;
+  /** The provider and the model the route picked for the step. */
+  provider: unknown;
+  model: unknown;
+};
+/** The provider and the model a step names itself. */
+function namedBy(data: StepData) {
+  const { preferredProvider, preferredModel } = (data.cinatra_llm ?? {}) as { preferredProvider?: string; preferredModel?: string };
+  return { provider: preferredProvider, model: preferredModel ?? (data.model_id as string | undefined) };
+}
+/** Whether a call runs on the model the step names, when it names one. */
+const modelFinding = (data: StepData, call: RecordedCall): string | undefined => {
+  const { model } = namedBy(data);
+  return model === undefined || call.model === model ? undefined : `the call runs on the model ${JSON.stringify(call.model ?? null)}; the step names ${JSON.stringify(model)}`;
+};
 /**
  * A step's data as the check sends it to the route: the pinned data, a media step with the address of the media call.
  * Left out is what only the run can fill: its id (the run token names the run), its attachments, and the mark of a
@@ -972,12 +990,18 @@ async function throughRoute(
   }
   const [first] = handedCalls();
   if (!first || bridge.calls.length !== 1) return null;
-  // Left out: the provider and the model (each delivery way is tried), the run's MCP server (a double of the check's
-  // own), and the attachments with their reads.
+  // The provider and the model stand apart: each delivery way is tried, and the model goes on the call of its own
+  // provider. Left out: the run's MCP server (a double of the check's own), and the attachments with their reads.
   const { injectedSkills, extraTools, runtime, preferredProvider, preferredModel, model, runModel, cinatraMcpToolOverride, attachments, attachmentResolverPorts, ...call } =
     first;
-  void [runtime, preferredProvider, preferredModel, model, runModel, cinatraMcpToolOverride, attachments, attachmentResolverPorts];
-  return { injectedSkills: injectedSkills as Handed["injectedSkills"], tools: (extraTools ?? []) as LlmTool[], call };
+  void [runModel, cinatraMcpToolOverride, attachments, attachmentResolverPorts];
+  return {
+    injectedSkills: injectedSkills as Handed["injectedSkills"],
+    tools: (extraTools ?? []) as LlmTool[],
+    call,
+    provider: preferredProvider ?? (runtime as { provider?: string } | undefined)?.provider,
+    model: preferredModel ?? model,
+  };
 }
 
 /** (g) The set the route's own ports give a run of an agent with these declared skill dependencies, none of them mounted. */
@@ -1173,6 +1197,8 @@ async function mediaFinding(data: StepData, tree: ExtensionTree, setting: SkillS
   if (problem) return problem;
   const lost = setting.expected.filter((id) => !Object.values(setting.texts(id)).every((text) => call.input.system?.includes(text)));
   if (lost.length) return `the ${setting.label} skill(s) ${lost.map(slugOf).join(", ")} do not reach the step`;
+  const otherModel = modelFinding(data, call.input);
+  if (otherModel) return otherModel;
   return (await unwantedIn(call.input, setting))[0];
 }
 
@@ -1237,6 +1263,11 @@ async function skillFindings(
         if (pack) installAgents(known);
       }
       const { injectedSkills, tools, call: handedCall } = handed;
+      const named = namedBy(data);
+      if (named.provider !== undefined && handed.provider !== named.provider) {
+        findings.push(`${name}: ${FLOW_REL} ${stepId}: the route picks the provider ${JSON.stringify(handed.provider ?? null)}; the step names ${JSON.stringify(named.provider)}`);
+        continue;
+      }
       if (JSON.stringify(handedCall.stepToolPolicy) !== JSON.stringify(policy)) {
         findings.push(`${name}: ${FLOW_REL} ${stepId}: the route hands the model call ${JSON.stringify(handedCall.stepToolPolicy)} as the step's tool list; the flow gives it ${JSON.stringify(policy)}`);
         continue;
@@ -1251,6 +1282,7 @@ async function skillFindings(
           runSkillAwareDeterministicLlmTask({
             ...handedCall,
             provider,
+            ...(provider === handed.provider && handed.model !== undefined ? { model: handed.model } : {}),
             injectedSkills,
             extraTools: [...tools, mcpServer([...listed, UNLISTED_ACTION])],
           } as never),
@@ -1270,6 +1302,8 @@ async function skillFindings(
           if (lost.length > 0) findings.push(`${where} the ${setting.label} skill(s) ${lost.map(slugOf).join(", ")} do not reach the step`);
           if (elsewhere.length > 0) findings.push(`${where} the ${setting.label} skill(s) ${elsewhere.map(slugOf).join(", ")} arrive in another form than this way delivers`);
           for (const problem of await unwantedIn(call, setting)) findings.push(`${where} ${problem}`);
+          const otherModel = provider === handed.provider ? modelFinding(data, call) : undefined;
+          if (otherModel) findings.push(`${where} ${otherModel}`);
         }
       }
     }
@@ -1856,6 +1890,36 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
     ]);
   });
 
+  // red-first-pin: a skill that only the sandbox holds is a finding when it must stay out
+  it("a skill that only the sandbox holds is a finding when it must stay out", async () => {
+    const id = CHOSEN[0]!;
+    const upload = { type: "container_skills", skills: [{ skillId: uploadIdOf(id), version: uploadOf(pinnedRevOf(id)) }] };
+    const staging = (skillId: string, content: string): RecordedCall => ({
+      system: "",
+      tools: [upload, { type: "sandbox_execution", toolName: "t", description: "d", execute: async () => [], stagedSkills: [{ skillId, slug: "s", resolveFiles: async () => [{ path: "SKILL.md", content }] }] }] as unknown as LlmTool[],
+    });
+    expect(await unwantedIn(staging(id, pinnedBodyOf(id)), CHOSEN_SETTING)).toEqual([]);
+    const notSet = `the skill(s) ${slugOf(ASSIGNED.user)} reach the step though the person did not set them for this run`;
+    expect(await unwantedIn(staging(ASSIGNED.user, "another text"), CHOSEN_SETTING)).toEqual([notSet]);
+    expect(await unwantedIn(staging("@example/another:name", bodyOf(ASSIGNED.user)), CHOSEN_SETTING)).toEqual([notSet]);
+    expect(await unwantedIn(staging(id, bodyOf(id)), CHOSEN_SETTING)).toEqual([
+      `the ${CHOSEN_SETTING.label} skill(s) ${slugOf(id)} reach the step at another revision than the person set`,
+    ]);
+  });
+
+  // red-first-pin: a call on another model than the step names is a finding
+  it("a call on another model than the step names is a finding", async () => {
+    const answer = generateMock.getMockImplementation()!;
+    const flow = flowOf([modelStep("write", undefined, { cinatra_llm: { preferredProvider: "openai", preferredModel: "made-up-model" } })]);
+    for (const model of [undefined, "another-model"]) {
+      generateMock.mockImplementation((input: GenerateInput) => answer({ ...input, model } as GenerateInput));
+      const r = await skillFindings(MADE_UP, flow, () => false);
+      expect(r.findings).toEqual([
+        `${MADE_UP}: ${FLOW_REL} write: on the hosted skill reader way the call runs on the model ${JSON.stringify(model ?? null)}; the step names "made-up-model"`,
+      ]);
+    }
+  }, 60_000);
+
   // red-first-pin: a wrong call before the right one is a finding
   it("a wrong call before the right one is a finding", async () => {
     const answer = generateMock.getMockImplementation()!;
@@ -2002,8 +2066,11 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
     expect(tools.filter((t) => t.type === "shell")).toHaveLength(1);
     expect(call).toMatchObject({ system: data.system, user: data.user, maxSteps: 9, declaredToolboxIds: ["cinatra-mcp"], outputSchema: schema });
     expect(handedCalls()[0]!.preferredModel).toBe("made-up-model");
+    generateMock.mockClear();
     const r = await skillFindings(MADE_UP, flowOf([modelStep("write", undefined, data)]), () => false);
     expect(r.findings).toEqual([]);
+    // One call for each way; the model the step names goes to its own provider and to no other.
+    expect(generateMock.mock.calls.map(([input]) => input.model)).toEqual(WAYS.map((w) => (w.provider === "openai" ? "made-up-model" : undefined)));
     const [last, ...more] = adapterCalls();
     expect(more).toEqual([]);
     expect(last).toMatchObject({ prompt: data.user, maxSteps: 9 });
