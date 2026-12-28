@@ -65,9 +65,8 @@ type Thread = {
 
 export type TeamSummary = { id: string; name: string; orgName: string };
 
-export async function fetchChatThreads(userId?: string): Promise<ThreadSummary[]> {
+export async function fetchChatThreads(): Promise<ThreadSummary[]> {
   const session = await requireAuthSession();
-  const effectiveUserId = userId ?? session.user.id;
   const activeOrgId =
     (session.session as { activeOrganizationId?: string | null } | undefined)
       ?.activeOrganizationId ?? null;
@@ -81,7 +80,7 @@ export async function fetchChatThreads(userId?: string): Promise<ThreadSummary[]
   // (the ownerless-quarantine seam). Ordered createdAt DESC by the store op.
   // Fail-closed with an empty list when there is no active org.
   if (!activeOrgId) return [];
-  return listAssistantThreadSummariesForOwnerInOrg(activeOrgId, effectiveUserId).map((t) => ({
+  return listAssistantThreadSummariesForOwnerInOrg(activeOrgId, session.user.id, 200, { forOwner: true }).map((t) => ({
     id: t.id,
     title: t.title ?? "",
     createdAt: t.createdAt,
@@ -159,14 +158,6 @@ export async function ensureTeamThread(teamId: string, teamName: string): Promis
   };
   upsertChatThreadInDatabase(newThread);
   return id;
-}
-
-export async function fetchChatThread(threadId: string): Promise<Thread | null> {
-  // PR2 CUTOVER (cinatra#1037 P5.6): reconstruct from the structured store
-  // (assistant_threads + durable assistant_turns.content), NOT the legacy
-  // chat_threads.payload. A pre-cutover / content-less thread reconstructs to
-  // null → treated as absent (same as the HTTP single-read seam).
-  return (reconstructThreadPayload(threadId) as Thread | null) ?? null;
 }
 
 export async function saveChatThread(thread: Thread): Promise<void> {

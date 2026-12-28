@@ -1168,7 +1168,10 @@ export function readChatThreadForClassifier(input: {
   // sync-leaf assistant-thread-store out of the import-time graph.
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const threadStore = require("@/lib/assistant-thread-store") as typeof import("@/lib/assistant-thread-store");
-  const reconstructed = threadStore.reconstructThreadPayload(input.threadId);
+  const reconstructed = threadStore.reconstructThreadPayload(input.threadId, {
+    actorUserId: input.actorUserId, // the messages of the very thread that was authorized above
+    admits: (t) => t.ownerUserId === (ownerUserId ?? null) && t.teamId === (teamId ?? null) && t.orgId === (row.mirror_org_id ?? null),
+  });
   const rawMessages = Array.isArray(reconstructed?.messages) ? reconstructed.messages : [];
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const leaf = require("@cinatra-ai/objects/classifier-signals") as typeof import("@cinatra-ai/objects/classifier-signals");

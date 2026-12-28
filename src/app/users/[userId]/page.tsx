@@ -52,15 +52,16 @@ export default async function UserProfilePage({ params }: Props) {
 
   if (!profileUser) notFound();
 
-  // PR2 CUTOVER (cinatra#1037 P5.6): the profile's shared-thread list is served
-  // from the structured store, scoped to the VIEWER's active org + the profile
-  // user as owner (#134 org-scoped audience — a cross-org thread is never
-  // surfaced). Durable-content only, createdAt DESC, top 5.
+  // The conversations of the viewer's own profile, from the structured store and in
+  // the active org: a personal chat is its owner's alone (cinatra#7807), so the
+  // query asks for the viewer's rows and for nobody else's. Durable-content only,
+  // createdAt DESC, top 5.
+  const currentUserId = session.user.id;
   const activeOrgId =
     (session.session as { activeOrganizationId?: string | null } | undefined)
       ?.activeOrganizationId ?? null;
-  const sharedThreads = activeOrgId
-    ? listAssistantThreadSummariesForOwnerInOrg(activeOrgId, userId, 5)
+  const sharedThreads = activeOrgId && userId === currentUserId
+    ? listAssistantThreadSummariesForOwnerInOrg(activeOrgId, currentUserId, 5)
     : [];
 
   const initials = (profileUser.name ?? profileUser.email ?? "?")
@@ -69,8 +70,6 @@ export default async function UserProfilePage({ params }: Props) {
     .join("")
     .toUpperCase()
     .slice(0, 2);
-
-  const currentUserId = session.user.id;
 
   return (
     <Main className="min-h-screen">

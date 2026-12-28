@@ -483,7 +483,7 @@ export async function handleListAssistantThreads(): Promise<Response> {
     // Non-admin: the caller's own durable-content threads anchored to the acting
     // org (team + ownerless + cross-org rows are excluded by the store op's
     // owner+org predicate + durable-content EXISTS gate).
-    result = listAssistantThreadSummariesForOwnerInOrg(activeOrgId, userId).map((t) => ({
+    result = listAssistantThreadSummariesForOwnerInOrg(activeOrgId, userId, 200, { forOwner: true }).map((t) => ({
       id: t.id,
       title: t.title ?? "",
       createdAt: t.createdAt,
@@ -576,14 +576,11 @@ export async function handleGetAssistantThreadByIdForWidget(
   // Team-owned threads mirror with a NULL anchor by policy, so they are not
   // readable through a widget — the narrowing direction, stated rather than
   // discovered.
-  const anchored = getAssistantThread(threadId);
-  if (!anchored || anchored.orgId !== principal.orgId) {
-    return Response.json({ error: "Not found" }, { status: 404 });
-  }
   return readAssistantThreadForActor({
     threadId,
     actorUserId: principal.userId,
     isPlatformAdmin: false,
+    orgId: principal.orgId,
   });
 }
 
@@ -596,6 +593,7 @@ async function readAssistantThreadForActor(input: {
   threadId: string;
   actorUserId: string;
   isPlatformAdmin: boolean;
+  orgId?: string;
 }): Promise<Response> {
   // A denied, a missing and a pre-cutover thread (no durable content) all read
   // as null → 404, so a thread's existence is not disclosed.

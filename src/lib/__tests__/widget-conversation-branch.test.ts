@@ -232,16 +232,19 @@ describe("the conversation grants (#2683)", () => {
 describe("the widget thread read is org-walled (#2683)", () => {
   it("refuses a thread anchored in another org, and one with no anchor", async () => {
     vi.resetModules();
-    const getAssistantThread = vi.fn();
-    const loadChatThreadForActorAccess = vi.fn();
+    const storedThread = vi.fn();
     vi.doMock("@/lib/assistant-thread-store", () => ({
-      getAssistantThread: (...a: unknown[]) => getAssistantThread(...a),
-      reconstructThreadPayload: async () => ({ messages: [] }),
+      getAssistantThread: () => null,
+      // The store asks the reader's rule about the row it read (cinatra#7807).
+      reconstructThreadPayload: (id: string, reader: { admits: (thread: object) => boolean }) =>
+        reader.admits({ ownerUserId: "u1", teamId: null, isActorTeamMember: false, ...storedThread(id) })
+          ? { messages: [] }
+          : null,
       listAssistantThreadIdsWithDurableContent: () => [],
       listAssistantThreadSummariesForOwnerInOrg: () => [],
     }));
     vi.doMock("@/lib/chat-thread-store", () => ({
-      loadChatThreadForActorAccess: (...a: unknown[]) => loadChatThreadForActorAccess(...a),
+      loadChatThreadForActorAccess: () => null,
       isActorTeamMemberForChat: () => false,
       readChatThreadOwnershipById: () => null,
     }));
@@ -254,29 +257,23 @@ describe("the widget thread read is org-walled (#2683)", () => {
     const { handleGetAssistantThreadByIdForWidget } = await import(
       "@/lib/assistant-thread-http"
     );
-    loadChatThreadForActorAccess.mockReturnValue({
-      ownerUserId: "u1",
-      teamId: null,
-      isActorTeamMember: false,
-    });
-
     // Another org's thread — the reader may own it, and may read it IN THE APP;
     // through a credential bound elsewhere they may not.
-    getAssistantThread.mockReturnValue({ id: "t", orgId: "org-B" });
+    storedThread.mockReturnValue({ id: "t", orgId: "org-B" });
     expect(
       (await handleGetAssistantThreadByIdForWidget("t", { userId: "u1", orgId: "org-A" }))
         .status,
     ).toBe(404);
 
     // No anchor at all — refused, because the anchor is the proof.
-    getAssistantThread.mockReturnValue({ id: "t", orgId: null });
+    storedThread.mockReturnValue({ id: "t", orgId: null });
     expect(
       (await handleGetAssistantThreadByIdForWidget("t", { userId: "u1", orgId: "org-A" }))
         .status,
     ).toBe(404);
 
     // The token's own org — the shared matrix then decides, as it always did.
-    getAssistantThread.mockReturnValue({ id: "t", orgId: "org-A" });
+    storedThread.mockReturnValue({ id: "t", orgId: "org-A" });
     expect(
       (await handleGetAssistantThreadByIdForWidget("t", { userId: "u1", orgId: "org-A" }))
         .status,
