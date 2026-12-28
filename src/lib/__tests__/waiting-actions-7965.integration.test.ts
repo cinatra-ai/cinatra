@@ -107,6 +107,8 @@ const look = async (threadId: string) =>
   (await import("@/lib/assistant-runtime/waiting-messages")).lookAtWaiting({ threadId, place: PLACE });
 /** At each end of an answer, as the server from its start on, without the timer. */
 const serverLooks = async () => (await import("@/lib/assistant-runtime/watch-waiting-messages")).watchWaitingMessages(AbortSignal.abort());
+/** The assistant is asked a moment after the messages have gone. */
+const begun = (threadId: string) => vi.waitFor(() => expect(answered(threadId)).not.toEqual([]), { timeout: 8_000 });
 const quiet = (threadId: string) => vi.waitFor(async () =>
   expect((await db.query(`SELECT 1 FROM ${TURNS} WHERE thread_id = $1 AND status = 'running'`, [threadId])).rows).toEqual([]), { timeout: 8_000 });
 const shown = (threadId: string) => ((read(threadId)?.messages ?? []) as { role: string; content: string }[])
@@ -376,6 +378,7 @@ describe.skipIf(!RUN)("what a person does with the messages that wait", () => {
       expect(await waits(thread)).toBe("card m-1");
       await card.decide();
       await look(thread);
+      await quiet(thread);
       expect(await waits(thread)).toBe("free");
       await quiet(thread);
       expect(answered(thread)).toEqual(["text of m-2", "text of m-1"]);
@@ -526,6 +529,7 @@ describe.skipIf(!RUN)("what a person does with the messages that wait", () => {
       signIn("u-1", null);
       expect(await ask(thread, "m-2")).toBe("200 answered");
       expect(await waits(thread)).toBe("error m-1");
+      await begun(thread);
     });
   });
 
@@ -537,6 +541,7 @@ describe.skipIf(!RUN)("what a person does with the messages that wait", () => {
       let finish: () => void = () => {};
       fake.answer = (words) => (words === "text of m-2" ? new Promise((resolve) => { finish = resolve; }) : Promise.resolve());
       expect(await sendNow(thread, "m-2")).toBe("204");
+      await quiet(thread);
       await soon(thread, "free m-1 m-3");
       expect((await db.query(`SELECT end_reason FROM ${TURNS} WHERE thread_id = $1 AND message_id = 'a-1'`, [thread])).rows).toEqual([{ end_reason: "stopped" }]);
       await vi.waitFor(() => expect(answered(thread)).toEqual(["text of m-2"]));
@@ -590,6 +595,7 @@ describe.skipIf(!RUN)("what a person does with the messages that wait", () => {
       // The answer was not stopped for that.
       expect((await db.query(`SELECT 1 FROM ${TURNS} WHERE thread_id = $1 AND stop_requested_at IS NOT NULL`, [thread])).rows).toEqual([]);
       await patch(thread, "m-1", { editing: "leave", page: "p-1" });
+      await begun(thread);
       await first.end();
       await soon(thread, "free");
       expect(await sendNow(thread, "m-1")).toBe("409 already-sent");
@@ -614,6 +620,7 @@ describe.skipIf(!RUN)("what a person does with the messages that wait", () => {
     it("takes back a send now also when others write at the same moment", async () => {
       for (let n = 0; n < 5; n += 1) {
         const thread = await conversation();
+      await quiet(thread);
         await question(thread);
         await add(thread, "m-0", "a-1");
         await store.changeWaitingMessage({ threadId: thread, place: PLACE, id: "m-0", page: "", change: { kind: "send-now" } });
@@ -687,6 +694,7 @@ describe.skipIf(!RUN)("what a person does with the messages that wait", () => {
       fake.answer = () => new Promise((resolve) => { finish = resolve; });
       const alone = ask(thread, "m-2");
       await vi.waitFor(() => expect(answered(thread)).toEqual(["text of m-2"]));
+      await begun(thread);
       expect(await stop(thread, "a-1")).toBe("204");
       finish();
       expect(await alone).toBe("200 answered");
