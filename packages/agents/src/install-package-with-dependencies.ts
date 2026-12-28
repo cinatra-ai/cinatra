@@ -33,6 +33,7 @@ import "server-only";
 // ---------------------------------------------------------------------------
 
 import {
+  comparePluginVersions,
   ensureConfig,
   type VerdaccioConfig,
 } from "@cinatra-ai/registries";
@@ -516,6 +517,18 @@ export async function installAgentPackageWithDependencies(
   );
 }
 
+/**
+ * True when the shared template can stay. It is at the planned version, or the
+ * bundled copy serves the member and an organization has installed a newer version.
+ */
+function templateServesMember(
+  templateVersion: string | null | undefined,
+  member: { version: string; usesBundled?: true },
+): boolean {
+  if (templateVersion === member.version) return true;
+  return member.usesBundled === true && comparePluginVersions(templateVersion, member.version) === "installed-newer";
+}
+
 async function _installAgentPackageWithDependenciesImpl(
   input: InstallAgentPackageWithDependenciesInput,
   config?: VerdaccioConfig,
@@ -640,7 +653,7 @@ async function _installAgentPackageWithDependenciesImpl(
       if (isRootNode && input.requireStorePayloadForRoot) continue;
       if (member.alreadyInstalled && !isRootNode) {
         const template = await readAgentTemplateByPackageName(member.packageName);
-        if (template && (member.usesBundled || template.packageVersion === member.version)) continue;
+        if (template && templateServesMember(template.packageVersion, member)) continue;
       }
       const admission = await admitLocalRegistryPackage({
         registryUrl: resolvedConfig.registryUrl,
@@ -671,9 +684,8 @@ async function _installAgentPackageWithDependenciesImpl(
       // Skip only when the template row exists AT THE PLANNED PIN — a
       // version-drifted template (e.g. updated through this direct path while
       // the canonical row stayed behind) reinstalls, exactly as the old blind
-      // path would have. The template of a bundled agent stays as it is: an
-      // organization may have installed another version, and all share the template.
-      if (template && (member.usesBundled || template.packageVersion === member.version)) continue;
+      // path would have.
+      if (template && templateServesMember(template.packageVersion, member)) continue;
     }
     const res = await installAgentFromPackage(
       {

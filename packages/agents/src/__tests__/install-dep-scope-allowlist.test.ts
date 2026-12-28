@@ -211,6 +211,15 @@ describe("installAgentPackageWithDependencies — unified-planner routing", () =
     expect(installAgentFromPackageMock.mock.calls.map((c) => c[0].packageName)).toEqual([ROOT]);
   });
 
+  it("installs a bundled agent again when its shared template is older than the bundled copy", async () => {
+    const ROOT = "@cinatra-ai/root-agent";
+    const DEP = "@cinatra-ai/dep-agent";
+    mockPlan(ROOT, [member(DEP, { alreadyInstalled: true, usesBundled: true }), member(ROOT)]);
+    readAgentTemplateByPackageNameMock.mockResolvedValue({ id: "tpl-existing", packageVersion: "0.9.0" });
+    await installAgentPackageWithDependencies({ packageName: ROOT }, INSTANCE_SCOPED_CONFIG);
+    expect(installAgentFromPackageMock.mock.calls.map((c) => c[0].packageName)).toEqual([DEP, ROOT]);
+  });
+
   it("plans the extension-handler shape at the ANCHOR org scope while leaving template stamping org-less", async () => {
     const ROOT = "@cinatra-ai/root-agent";
     mockPlan(ROOT, [member(ROOT)]);
