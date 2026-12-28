@@ -136,21 +136,30 @@ describe("GET /api/assistants/runs/[runId]/stream", () => {
     expect((readFromElsewhere.mock.calls[1] as [string, AbortSignal])[1].aborted).toBe(true);
   });
 
-  describe("when the answer was closed, or its server is gone, and its log has no end (cinatra#7964)", () => {
+  describe("when the reading ends without the end of the answer (cinatra#7964)", () => {
     const words = [
       { type: "RUN_STARTED", threadId: "th1", runId: "r1" },
       { type: "TEXT_MESSAGE_START", messageId: "m1", role: "assistant" },
       { type: "TEXT_MESSAGE_CONTENT", messageId: "m1", delta: "Half" },
     ];
-    beforeEach(() => {
-      readFromElsewhere.mockResolvedValue(undefined);
+    /** The first words, and then the way in which the reading ends. */
+    const reading = (then: (signal: AbortSignal) => Promise<unknown>) =>
       subscribeToAgUiEventsWithId.mockImplementation(async function* (_run: string, { signal }: { signal: AbortSignal }) {
         for (const [at, event] of words.entries()) yield { id: `${at + 1}-0`, event };
-        if (!signal.aborted) await new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
+        await then(signal);
       });
-    });
+    const closed = () => {
+      readFromElsewhere.mockResolvedValue(undefined);
+      reading(async (signal) => signal.aborted || new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true })));
+    };
 
-    it("ends with an error, and says it once", async () => {
+    it.each([
+      ["the answer was closed, or its server is gone", closed],
+      ["the answer lives, and its log says nothing any more", () => reading(async () => {})],
+      ["the log cannot be read", () => reading(() => Promise.reject(new Error("Redis is gone")))],
+    ])("ends with an error, and says it once: %s", async (_name, arrange) => {
+      arrange();
+      vi.spyOn(console, "error").mockImplementationOnce(() => {});
       const read = (await GET(...req("r1"))).text();
       const body = await Promise.race([read, new Promise<string>((resolve) => setTimeout(resolve, 1_000, "still open"))]);
       const events = body.split("\n").filter((line) => line.startsWith("data: ")).map((line) => JSON.parse(line.slice(6)));
@@ -159,6 +168,7 @@ describe("GET /api/assistants/runs/[runId]/stream", () => {
     });
 
     it("shows a page that lost its connection the first words with an error, and not as a whole answer", async () => {
+      closed();
       // The page of the application, with this road in place of the network.
       vi.stubGlobal("fetch", async (address: string, init?: RequestInit) => {
         if (init?.method !== "POST") return GET(new Request(`https://app.test${address}`), { params: Promise.resolve({ runId: "r1" }) });

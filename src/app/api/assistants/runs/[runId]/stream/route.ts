@@ -213,9 +213,8 @@ export async function GET(request: Request, context: RouteContext) {
     rawLastEventId && /^\d+-\d+$/.test(rawLastEventId) ? rawLastEventId : undefined;
 
   // Ends the reading: the reader went away, or the answer was closed (or its server is
-  // gone) and its log has no end (cinatra#7964). Then the reader hears that: what it has is
-  // not the whole answer. Until then it counts as a reader of the answer, which so keeps
-  // its place in the conversation.
+  // gone) and its log has no end (cinatra#7964). Until then it counts as a reader of the
+  // answer, which so keeps its place in the conversation.
   const tail = new AbortController();
   if (request.signal.aborted) tail.abort();
   request.signal.addEventListener("abort", () => tail.abort(), { once: true });
@@ -225,7 +224,6 @@ export async function GET(request: Request, context: RouteContext) {
     async start(controller) {
       let closed = false;
       let sawEnd = false;
-      let endIsMissing = false;
       const keepalive = setInterval(() => {
         if (closed) return;
         try {
@@ -250,10 +248,7 @@ export async function GET(request: Request, context: RouteContext) {
       request.signal.addEventListener("abort", onAbort, { once: true });
 
       try {
-        void readFromElsewhere(decodedRunId, tail.signal).then(() => {
-          endIsMissing = !tail.signal.aborted;
-          tail.abort();
-        });
+        void readFromElsewhere(decodedRunId, tail.signal).then(() => tail.abort());
         for await (const { id, event } of subscribeToAgUiEventsWithId(decodedRunId, {
           signal: tail.signal,
           inactivityTimeoutMs: READER_WAITS_MS,
@@ -270,22 +265,24 @@ export async function GET(request: Request, context: RouteContext) {
             break;
           }
         }
-        if (endIsMissing && !sawEnd && !closed) {
-          controller.enqueue(encoder.encode(`data: ${JSON.stringify(missingEnd(threadId, decodedRunId))}\n\n`));
-        }
       } catch (err) {
-        // Transport failure — log server-side, no synthetic RUN_ERROR
-        // (RUN_ERROR means the RUN failed; the browser reconnects with its
-        // cached Last-Event-ID).
         console.error(
           `[assistants/runs/stream] SSE transport error for run ${decodedRunId}:`,
           err instanceof Error ? err.message : err,
         );
-      } finally {
-        request.signal.removeEventListener("abort", onAbort);
-        tail.abort();
-        finish();
       }
+      // The page opens this road only once. However the reading ended: without the end, what
+      // this reader has is not the whole answer, and it must hear that (cinatra#7964).
+      if (!sawEnd && !closed) {
+        try {
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify(missingEnd(threadId, decodedRunId))}\n\n`));
+        } catch {
+          /* the reader is already gone */
+        }
+      }
+      request.signal.removeEventListener("abort", onAbort);
+      tail.abort();
+      finish();
     },
     cancel() {
       tail.abort();
