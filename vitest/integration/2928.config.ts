@@ -57,6 +57,9 @@ export default defineConfig({
       // cinatra#7455 — the auditor names only skills delivered to the run.
       "src/lib/__tests__/the-audit-names-delivered-skills-7455.integration.test.ts",
       "src/lib/dashboards/__tests__/integration/dashboard-run-access.integration.test.ts",
+      // cinatra#7281 — each installation keeps its own skill entries. It builds
+      // and drops a schema of its own.
+      "src/lib/__tests__/integration/skill-installations.integration.test.ts",
     ],
     exclude: ["**/node_modules/**"],
     env: {
