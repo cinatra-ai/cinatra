@@ -4476,7 +4476,9 @@ function isPictureName(id, read) {
   if (d?.spec) return isExportedPicture(id.getSourceFile().fileName, d.spec, d.imported, read);
   if (!d?.decl || read.seen.has(d.decl)) return false;
   read.seen.add(d.decl);
-  return isPicture(ts.isVariableDeclaration(d.decl) ? d.decl.initializer : d.decl, read);
+  if (ts.isVariableDeclaration(d.decl)) return isPicture(d.decl.initializer, read);
+  // An overloaded function has several declarations, and only one of them has the body.
+  return d.decl.parent.statements.some((st) => ts.isFunctionDeclaration(st) && st.name?.text === id.text && isPicture(st, read));
 }
 
 /** Whether the module `spec` of `file` exports a picture as `name`: an image file, an icon package, or a
@@ -4487,22 +4489,31 @@ function isExportedPicture(file, spec, name, read) {
   const mod = read.modules && resolveToolTableModule(read.modules, file, spec);
   if (!mod || read.seen.has(`${mod.file}::${name}`)) return false;
   read.seen.add(`${mod.file}::${name}`);
-  return read.modules.parse(mod.file, mod.text).statements.some((st) => {
-    if (ts.isExportAssignment(st)) return name === "default" && isPicture(st.expression, read);
+  const { statements } = read.modules.parse(mod.file, mod.text);
+  // What each statement exports as `name`: the picture question for it, or nothing.
+  const own = statements.flatMap((st) => {
+    if (ts.isExportAssignment(st)) return name === "default" ? [() => isPicture(st.expression, read)] : [];
     if (ts.isExportDeclaration(st)) {
-      const from = st.moduleSpecifier?.text;
-      // `export * from` names nothing, so an icon package behind it does not say that it holds this name.
-      if (!st.exportClause) return name !== "default" && !ICON_PACKAGE_RE.test(from) && isExportedPicture(mod.file, from, name, read);
-      const el = ts.isNamedExports(st.exportClause) && st.exportClause.elements.find((e) => e.name.text === name);
-      if (!el) return false;
-      const own = el.propertyName ?? el.name;
-      return from ? isExportedPicture(mod.file, from, own.text, read) : isPicture(own, read);
+      const el = st.exportClause && ts.isNamedExports(st.exportClause) && st.exportClause.elements.find((e) => e.name.text === name);
+      if (!el) return [];
+      const source = el.propertyName ?? el.name;
+      return [() => (st.moduleSpecifier ? isExportedPicture(mod.file, st.moduleSpecifier.text, source.text, read) : isPicture(source, read))];
     }
     const flags = ts.canHaveModifiers(st) ? ts.getCombinedModifierFlags(st) : 0;
-    if (!(flags & ts.ModifierFlags.Export)) return false;
-    if (ts.isFunctionDeclaration(st)) return (flags & ts.ModifierFlags.Default ? "default" : st.name?.text) === name && isPicture(st, read);
-    if (!ts.isVariableStatement(st) || !(st.declarationList.flags & ts.NodeFlags.Const)) return false;
-    return st.declarationList.declarations.some((d) => ts.isIdentifier(d.name) && d.name.text === name && isPicture(d.initializer, read));
+    if (!(flags & ts.ModifierFlags.Export)) return [];
+    if (ts.isVariableStatement(st)) {
+      const d = st.declarationList.declarations.find((x) => ts.isIdentifier(x.name) && x.name.text === name);
+      return d ? [() => Boolean(st.declarationList.flags & ts.NodeFlags.Const) && isPicture(d.initializer, read)] : [];
+    }
+    if ((flags & ts.ModifierFlags.Default ? "default" : st.name?.text) !== name) return [];
+    return [() => ts.isFunctionDeclaration(st) && isPicture(st, read)];
+  });
+  // A module's own export of a name wins over an `export * from`, which never passes on a default export.
+  if (own.length > 0 || name === "default") return own.some((holds) => holds());
+  return statements.some((st) => {
+    if (!ts.isExportDeclaration(st) || st.exportClause) return false;
+    // `export * from` names nothing, so an icon package behind it does not say that it holds this name.
+    return !ICON_PACKAGE_RE.test(st.moduleSpecifier.text) && isExportedPicture(mod.file, st.moduleSpecifier.text, name, read);
   });
 }
 
