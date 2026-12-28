@@ -236,14 +236,13 @@ export type SandboxExecuteOutput = {
 /**
  * The distinct execution-plane tool (epic #1705 / S1 #1706 / S2 #1707).
  * Deliberately NOT the skill-delivery shell (`LlmShellTool`) — it is a
- * separate union member so it (a) survives Anthropic MCP-mode tool stripping
- * (the injectMcpTools function-tool strip only removes `type:"function"`),
- * (b) is protected from MCP dedup (its `type` is not `"mcp"`), and (c) is
- * translated per-provider by a dedicated path (S2): OpenAI renders it as the
- * SINGLE native `type:"shell"` entry for shell-capable models (with skills
- * staged read-only under /skills/<slug> when present) or as a named function
- * tool for models that reject the native shell; Anthropic and Gemini render a
- * named function tool. Model calls dispatch back to `execute`, whose closure
+ * separate union member so it (a) survives the strip of function tools beside
+ * an MCP server (injectMcpTools only removes `type:"function"`), (b) is
+ * protected from MCP dedup (its `type` is not `"mcp"`), and (c) is translated
+ * by the provider's adapter: into the SINGLE native `type:"shell"` entry for a
+ * model that takes one (with skills staged read-only under /skills/<slug> when
+ * present), or into a named function tool for a model that does not. Model
+ * calls dispatch back to `execute`, whose closure
  * holds the sealed session carrier — the carrier itself never crosses the
  * provider boundary.
  */
@@ -259,7 +258,7 @@ export type LlmSandboxExecutionTool = {
   description: string;
   /**
    * Staged skill snapshots bound into this execution session (the merged
-   * skills+execution case). Listed on the OpenAI native shell declaration;
+   * skills+execution case). Listed on the native shell declaration;
    * content resolved lazily by the executor at stage time.
    */
   stagedSkills?: SandboxStagedSkill[];
