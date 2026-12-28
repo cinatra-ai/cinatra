@@ -511,7 +511,7 @@
     },
     {
      "file": "packages/agents/src/__tests__/recommendation-hold.test.ts",
-     "testName": "a run without a person is refused before anything that leads to a hold (source %s, humanPresent %s)"
+     "testName": "a run without a person is refused before anything that leads to a hold"
     },
     {
      "file": "src/lib/lifecycle/__tests__/lifecycle-surface-matrix-conformance.test.ts",

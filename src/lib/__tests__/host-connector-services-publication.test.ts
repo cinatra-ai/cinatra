@@ -144,6 +144,7 @@ vi.mock("@cinatra-ai/google-oauth-connection", () => ({
 // the transport-DI inversion (cinatra#151 Stage 3) — the transports self-bind
 // at activation. (No @/lib/nango-system mock either: the binder dropped its
 // last nango-system edge with the compat shim, cinatra#151 Stage 7.)
+vi.mock("@/lib/host-content-editor-dispatch", () => ({ dispatchContentEditorViaA2A: async () => "" }));
 
 const wordpressMaterialized: unknown[] = [];
 const wordpressApiCalls: Record<string, unknown[][]> = {
@@ -582,6 +583,7 @@ describe("transport-DI inversion services (cinatra#151 Stage 3)", () => {
     expect(typeof resolveSingle<{ read: unknown }>(svc.skillsCatalog).read).toBe("function");
   });
 
+  // red-first-expect: instead of rejecting
   it("no connector can start a content edit: the published service refuses every call (cinatra#7789)", async () => {
     const service = resolveSingle<HostContentEditorDispatchService>(HOST_CONNECTOR_SERVICE_CAPABILITIES.contentEditorDispatch);
     const call = { agentUrl: "http://localhost/agents/example", payload: {}, timeoutMs: 1 };

@@ -13,7 +13,9 @@
  *   (b) `runBy` only (actor resolved LIVE from the persisted run owner)
  *       — Run button / recommendation-chip release, createAndTriggerRun,
  *         pending/chat run, dev child preview, registry run action, external
- *         A2A action, scheduled + recurring fires, lifecycle repair, enqueue repair.
+ *         A2A action, host content-editor dispatch (BOTH the enqueued identity
+ *         path and the NON-enqueued actorOverride carrier run), scheduled +
+ *         recurring fires, lifecycle repair, enqueue repair.
  *   (c) NEITHER — a genuinely autonomous run, authorized as the template's
  *       persisted installation principal, or refused when there is none.
  *
@@ -340,6 +342,8 @@ describe.each([
   ["dev child preview (startDevChildPreviewRun)"],
   ["registry run action (runFromRegistry)"],
   ["external A2A UI action (a2a-actions external branch)"],
+  ["host content-editor dispatch — identity path"],
+  ["host content-editor dispatch — actorOverride carrier run (NOT BullMQ-enqueued)"],
   ["scheduled fire (trigger-release-job)"],
   ["recurring fire — clone carries the source run's runBy"],
   ["lifecycle repair dispatch (originating human)"],

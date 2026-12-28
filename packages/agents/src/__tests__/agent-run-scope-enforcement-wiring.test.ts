@@ -16,7 +16,7 @@
  * published-template reader may be treated as run authority.
  */
 import { describe, it, expect } from "vitest";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 const PKG = join(__dirname, "..");
@@ -539,6 +539,15 @@ describe("the project dispatch path (cinatra#6285)", () => {
         ["project_instantiate", "project_tick_context", "project_dispatch_worker"].includes(name),
       ),
     ).toEqual([]);
+  });
+});
+
+describe("the content-edit dispatch path (cinatra#7789)", () => {
+  it("is gone: core has neither the module nor its entry in the launch", () => {
+    expect(existsSync(join(REPO, "src/lib/host-content-editor-dispatch.ts"))).toBe(false);
+    const launch = read("packages/agents/src/lifecycle-coordinator.ts");
+    expect(launch).toContain('key: "chat_or_widget_dispatch"');
+    expect(launch).not.toContain('key: "widget_content_edit"');
   });
 });
 

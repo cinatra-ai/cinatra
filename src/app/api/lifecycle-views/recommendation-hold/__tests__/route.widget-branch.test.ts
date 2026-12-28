@@ -234,8 +234,9 @@ describe("an unrelated run cannot be projected into a widget thread", () => {
   });
 
   it("READ: a HEADLESS carrier run (no initiator) is not projectable by id", async () => {
-    // A run with no initiator at all belongs to nobody in particular, and
-    // "anyone in the org" is not a binding to THIS conversation.
+    // A widget content-edit creates a real carrier run bound to {runBy, orgId}
+    // resolved per install; one with no initiator at all belongs to nobody in
+    // particular, and "anyone in the org" is not a binding to THIS conversation.
     readAgentRunById.mockResolvedValue({ ...OWN_RUN, runBy: null });
     const res = await READ(
       request(WIDGET_LIFECYCLE_RECOMMENDATION_READ_ROUTE_PATH, { runId: RUN_ID }, WIDGET_HEADERS),

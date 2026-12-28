@@ -560,6 +560,7 @@ describe("bridge run-token selection for MCP OBO minting", () => {
     expect(allowlistArg as string[]).toContain(MADE_UP_EDITOR_TOOL);
   });
 
+  // red-first-pin: a stored run of the removed content-edit dispatch gets the content editors' tools (cinatra#7789)
   it("a stored run of the removed content-edit dispatch gets the content editors' tools (cinatra#7789)", async () => {
     readAgentRunByTokenHashMock.mockResolvedValue(PROBE);
     readAgentRunByIdMock.mockResolvedValue({ ...VICTIM_RUN, sourceType: "content_editor_dispatch" });

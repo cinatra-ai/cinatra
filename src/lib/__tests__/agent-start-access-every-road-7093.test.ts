@@ -591,8 +591,8 @@ describe("the launch every run is created by", () => {
   it("an administrator who starts under a member's role is asked as a member", async () => {
     agent().agentAuthPolicy = policy(["owner"]);
     const caller = human("platform administrator");
-    expect(await launch("chat_or_widget_dispatch", "platform administrator")).toBe("started");
-    expect(await launch("chat_or_widget_dispatch", "platform administrator", {}, { caller })).toBe("AGENT_TEMPLATE_SCOPE_DENIED");
+    expect(await launch("widget_content_edit", "platform administrator")).toBe("started");
+    expect(await launch("widget_content_edit", "platform administrator", {}, { caller })).toBe("AGENT_TEMPLATE_SCOPE_DENIED");
   });
 
   it("a project does not add to what the credential may do", async () => {

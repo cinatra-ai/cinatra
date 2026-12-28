@@ -28,6 +28,8 @@
  *                            widget verifier (the cookie/chat path is proven
  *                            byte-identical in route.widget-broker T-cookie).
  */
+import { existsSync } from "node:fs";
+import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 // ---------------------------------------------------------------------------
@@ -147,6 +149,14 @@ describe("S5 widget OBO — token to policy (mint → verify → policy)", () =>
 
     // 3. The CLOSED policy lets no connector tool register, the bound kind's own included.
     expect(isDelegatedWidgetMcpToolAllowed(actor!.kind, "wordpress_content_editor_run")).toBe(false);
+  });
+
+  it("the chain ends at the policy: the host has nothing that turns the actor into a content edit (cinatra#7789)", () => {
+    const lib = path.resolve(__dirname, "..");
+    expect(existsSync(path.join(lib, "widget-mcp-actor-token.ts"))).toBe(true);
+    for (const file of ["widget-actor-frame.ts", "host-content-editor-dispatch.ts"]) {
+      expect(existsSync(path.join(lib, file)), file).toBe(false);
+    }
   });
 });
 

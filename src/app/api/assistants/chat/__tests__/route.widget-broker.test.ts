@@ -17,7 +17,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 //
 // The token-verify fail-closed matrix (T1), the 120 s TTL + jti (T6), the mint
 // member-floor (T5 at the token), and the no-downgrade throw (T7) are proven by
-// the W1 widget-mcp-actor-token suite; here we
+// the W1 widget-mcp-actor-token + W2 host-content-editor-dispatch suites; here we
 // prove the ROUTE half + that it threads the principal into the seam.
 // ---------------------------------------------------------------------------
 

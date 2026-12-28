@@ -150,6 +150,7 @@ vi.mock("../../../packages/llm/src/mcp-access", () => ({
   hasLlmMcpAccess: vi.fn(() => true),
   getLlmMcpAccessStatus: vi.fn(() => "granted"),
   getPublicMcpServerUrl: vi.fn(() => "https://example.invalid/api/mcp"),
+  buildA2aBearerToken: vi.fn(),
 }));
 vi.mock("@/lib/external-mcp-registry", () => ({
   buildRegisteredExternalMcpServerTools: vi.fn(async () => []),

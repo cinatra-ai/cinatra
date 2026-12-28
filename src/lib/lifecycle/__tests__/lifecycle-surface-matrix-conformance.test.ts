@@ -51,6 +51,8 @@
  * tried.
  */
 import { describe, expect, it } from "vitest";
+import { existsSync } from "node:fs";
+import path from "node:path";
 
 import {
   LIFECYCLE_CARD_HOSTS,
@@ -136,6 +138,18 @@ describe("the surface matrix — HUMAN surfaces carry every interaction kind", (
     expect((LIFECYCLE_CARD_HOSTS as readonly string[]).includes(undeclared as string)).toBe(
       false,
     );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The BROKER row, leg 1 — core starts no carrier run
+// ---------------------------------------------------------------------------
+
+describe("BROKER exclusion, leg 1: a carrier run emits no recommendation hold", () => {
+  it("core has no module that starts one", () => {
+    const lib = path.resolve(__dirname, "..", "..");
+    expect(existsSync(path.join(lib, "lifecycle"))).toBe(true);
+    expect(existsSync(path.join(lib, "host-content-editor-dispatch.ts"))).toBe(false);
   });
 });
 
