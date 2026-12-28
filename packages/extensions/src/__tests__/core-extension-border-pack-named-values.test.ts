@@ -11,6 +11,8 @@ import { spawnSync } from "node:child_process";
 vi.setConfig({ testTimeout: 180_000 });
 
 const RULE = "pack-named-value-in-core";
+/** A recorded reason names the issue that removes the place, or says after "It stays:" why it stays. */
+const GIVES_A_REASON = /\bcinatra#\d+ removes it\.$|^It stays: (?!It stood in core)\w+(?: [^ ]+){3,}/;
 const REPO_ROOT = path.join(__dirname, "..", "..", "..", "..");
 const LEDGER = path.join(REPO_ROOT, "scripts", "ci", "core-extension-border-baseline.json");
 const PACKS = ["maple-notes-agent", "harbor-chart-artifact", "reed-writing-skill", "quill-mail-connector", "maple-notes-hub-connector", "email-body-matcher-skill", "image-artifact"];
@@ -154,6 +156,16 @@ describe("core/extension border: names written after a pack", () => {
     const found = gate.scanRepository().findings.filter((f) => f.rule === RULE);
     // red-first-expect: The scan finds the recorded places
     expect(found.map((f) => `${f.file}::${f.detail}`).sort(), "The scan finds the recorded places").toEqual(entries.map((entry) => entry.key).sort());
-    expect(entries.filter((entry) => !/\bcinatra#\d+ removes it\.$|^It stays: /.test(entry.reason))).toEqual([]);
+    expect(entries.filter((entry) => !GIVES_A_REASON.test(entry.reason))).toEqual([]);
+  });
+
+  it("refuses a recorded place that names no issue and does not say why it stays", () => {
+    const stood = "It stood in core when this rule landed (cinatra#4866).";
+    const reasons = ["It stays: ", "It stays:", `It stays: ${stood}`, stood, `A job. ${stood}`];
+    expect(reasons.filter((reason) => GIVES_A_REASON.test(reason))).toEqual([]);
+    expect(GIVES_A_REASON.test(`It stays: the job is core's own. ${stood}`)).toBe(true);
+    expect(GIVES_A_REASON.test(`A job. ${stood} cinatra#1 removes it.`)).toBe(true);
+    // red-first-expect: The rule is known
+    expect([...gate.KNOWN_RULES], "The rule is known").toContain(RULE);
   });
 });

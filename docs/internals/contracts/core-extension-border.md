@@ -1334,6 +1334,8 @@ Next stage.
   the settings key `wordpress_widget_auth`. This needs a way to tell them from ordinary words.
 - A name after a connector package whose words are no ordinary words.
 - The words later in a name, names in upper case, and another sign after the words.
+- The keys and values of core's own JSON files.
+- A name written with an escape for one of its letters or signs.
 - A registered background job that nothing queues.
 
 ### `vendor-short-name-in-core-name` (cinatra#5357, stage 1)
