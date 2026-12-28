@@ -9,7 +9,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
 
-type Owner = { userId: string; organizationId: string };
+type Owner = { userId: string; organizationId: string | null };
 type Connection = { id: string; connectionId: string; ownerUserId: string; organizationId: string | null; live: boolean };
 
 const db = vi.hoisted(() => ({
@@ -20,7 +20,7 @@ const db = vi.hoisted(() => ({
   /** Runs before a key is written, with that key. */
   beforeKeyWrite: async (_key: string): Promise<void> => {},
   /** Runs before a connection record is written, with its organization. */
-  beforeRecord: async (_organizationId: string): Promise<void> => {},
+  beforeRecord: async (_organizationId: string | null): Promise<void> => {},
 }));
 
 vi.mock("@/lib/postgres-sync", () => ({
@@ -66,7 +66,7 @@ vi.mock("@cinatra-ai/extensions/connection-identity-store", () => ({
 }));
 // As the real one: a live record stays as it is, and a record of somebody else refuses.
 vi.mock("@/lib/connection-identity-seam", () => ({
-  registerSavedConnectionIdentity: async (input: { connectionId: string; ownerUserId: string; organizationId: string }) => {
+  registerSavedConnectionIdentity: async (input: { connectionId: string; ownerUserId: string; organizationId: string | null }) => {
     await db.beforeRecord(input.organizationId);
     let held = liveAt(input.connectionId);
     if (!held) {
@@ -85,7 +85,7 @@ import { disconnectTwentyConnection, saveTwentyConnection } from "@/lib/external
 const INSTANCE = "https://crm.example.com";
 const FIRST: Owner = { userId: "person-1", organizationId: "org-1" };
 const SECOND: Owner = { userId: "person-2", organizationId: "org-2" };
-const save = (owner: Owner, apiKey: string, instanceUrl = INSTANCE) =>
+const save = (owner: Owner | undefined, apiKey: string, instanceUrl = INSTANCE) =>
   saveTwentyConnection({ instanceUrl, apiKey, owner });
 
 /** Every live connection record with the key the store holds under its id. */
@@ -174,13 +174,31 @@ describe("a key stays with the owner who saved it (cinatra#7169)", () => {
     expect(inUse()).toEqual(["org-1", "key-1-changed"]);
   });
 
+  const WITHOUT: Owner = { ...FIRST, organizationId: null };
+
   it.each([
-    ["another person", SECOND],
-    ["the same person in another organization", { ...FIRST, organizationId: "org-2" }],
-  ])("%s cannot take over the connection at this address", async (_who, owner) => {
-    await save(FIRST, "key-1");
-    await expect(save(owner, "key-2")).rejects.toThrow(/already connected under a different owner/);
-    expect(keysByOwner()).toEqual([["org-1", "key-1"]]);
-    expect(inUse()).toEqual(["org-1", "key-1"]);
+    ["another person", FIRST, SECOND],
+    ["another person, both without an organization", WITHOUT, { ...SECOND, organizationId: null }],
+    ["the same person in another organization", FIRST, { ...FIRST, organizationId: "org-2" }],
+    ["the same person without an organization", FIRST, WITHOUT],
+    ["the same person in an organization, when the connection has none", WITHOUT, FIRST],
+    ["a save that names nobody", FIRST, undefined],
+    ["a save that names nobody, when the connection has no organization", WITHOUT, undefined],
+  ])("%s cannot take over the connection at this address", async (_who, holder, caller) => {
+    // red-first-expect: promise resolved "undefined" instead of rejecting
+    await save(holder, "key-1");
+    const before = structuredClone([db.row, db.connections, db.shared, db.keys]);
+    await expect(save(caller, "key-2")).rejects.toThrow(/already connected under a different owner/);
+    expect([db.row, db.connections, db.shared, db.keys]).toEqual(before);
+  });
+
+  it("changing the own key keeps the connection also when it has no organization", async () => {
+    // red-first-pin: also when it has no organization
+    await save(WITHOUT, "key-1");
+    const before = db.row?.nango_connection_id;
+    await save(WITHOUT, "key-1-changed");
+
+    expect(db.row?.nango_connection_id).toBe(before);
+    expect(inUse()).toEqual([null, "key-1-changed"]);
   });
 });

@@ -1511,29 +1511,27 @@ export async function saveTwentyConnection(
   // It keeps the current id only to replace the caller's own key at the same
   // address, which also keeps the sharing settings of the connection. A current
   // connection of somebody else at this address refuses the save before
-  // anything is written; so does one whose owner cannot be read.
+  // anything is written; so does one whose owner cannot be read. No organization
+  // is a value of its own: it equals no organization only, never any.
   at("row-read");
   const current = getExternalMcpServerByIdFresh(TWENTY_WORKSPACE_ROW_ID);
   const priorConnectionId = current?.nangoConnectionId ?? null;
   let connectionId = `${TWENTY_WORKSPACE_ROW_ID}-${randomUUID()}`;
   at("foreign-owner");
-  if (input.owner && priorConnectionId && current?.serverUrl === mcpUrl) {
+  if (priorConnectionId && current?.serverUrl === mcpUrl) {
     const { readNangoConnectionByNaturalKey } = await import(
       "@cinatra-ai/extensions/connection-identity-store"
     );
     const held = await readNangoConnectionByNaturalKey("externalMcp", priorConnectionId);
     if (
       held &&
-      (held.ownerUserId !== input.owner.userId ||
-        (held.organizationId != null &&
-          input.owner.organizationId != null &&
-          held.organizationId !== input.owner.organizationId))
+      (held.ownerUserId !== input.owner?.userId || held.organizationId !== input.owner.organizationId)
     ) {
       throw new TwentyConnectionError(
         "This Twenty instance is already connected under a different owner or workspace — disconnect it there first.",
       );
     }
-    if (held && held.organizationId === input.owner.organizationId) connectionId = priorConnectionId;
+    if (held) connectionId = priorConnectionId;
   }
   at("nango-import");
   await ensureNangoIntegration({
