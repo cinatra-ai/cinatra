@@ -504,13 +504,18 @@ export type ExtensionSearchResult = {
  * The words of a question or a name that this search compares. The word
  * "artifact" says the kind, which every result has, so it tells no extension
  * from another and counts on neither side.
+ *
+ * An extension may declare its name in any script, so a word is a run of
+ * letters, their marks and digits of any script. A single character is no word
+ * to compare, except in a script without upper and lower case, where it can be
+ * a whole name.
  */
 function tokenize(s: string): string[] {
   return s
+    .normalize("NFKC")
     .toLowerCase()
-    .replaceAll(/[^a-z0-9]+/g, " ")
-    .split(/\s+/)
-    .filter((t) => t.length >= 2 && t !== "artifact" && t !== "artifacts");
+    .split(/[^\p{L}\p{M}\p{N}]+/u)
+    .filter((t) => (t.length >= 2 || /\p{Lo}/u.test(t)) && t !== "artifact" && t !== "artifacts");
 }
 
 /**

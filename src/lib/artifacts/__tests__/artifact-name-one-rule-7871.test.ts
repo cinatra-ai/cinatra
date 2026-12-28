@@ -36,11 +36,19 @@ vi.mock("../resolve-bound-artifact-type", () => ({
     target: { objectTypeId: `${extension}:artifact`, acceptedFileMimeTypes: ["text/markdown"] },
   }),
 }));
-// Both vendors declare a name for the second package and none for the first.
+// Both vendors declare a name for these packages and none for the others.
 vi.mock("@/lib/generated/artifact-kind-labels", () => ({
   GENERATED_ARTIFACT_KIND_LABELS: {
     "@cinatra-ai/trip-log-artifact": "Journey",
     "@acme/trip-log-artifact": "Journey",
+    "@cinatra-ai/report-artifact": "報告書",
+    "@acme/report-artifact": "報告書",
+    "@cinatra-ai/figure-artifact": "図",
+    "@acme/figure-artifact": "図",
+    "@cinatra-ai/menu-artifact": "Café Überblick",
+    "@acme/menu-artifact": "Café Überblick",
+    "@cinatra-ai/letter-artifact": "हिन्दी पत्र",
+    "@acme/letter-artifact": "हिन्दी पत्र",
   },
 }));
 
@@ -64,7 +72,15 @@ const found = async (query: string) =>
 
 beforeEach(() => {
   listArtifactsMock.mockReturnValue(
-    [...both("field-note-artifact"), ...both("trip-log-artifact"), ...both("art-artifact")].map((name) => ({
+    [
+      "field-note-artifact",
+      "trip-log-artifact",
+      "art-artifact",
+      "report-artifact",
+      "figure-artifact",
+      "menu-artifact",
+      "letter-artifact",
+    ].flatMap(both).map((name) => ({
       type: `${name}:artifact`,
       isArtifact: { accepts: { file: { mimeTypes: ["text/markdown"] } }, skills: {} },
     })),
@@ -119,10 +135,30 @@ describe("one name rule for the artifact extensions of every vendor", () => {
   });
 
   // red-first-expect: to deeply equal
+  it.each([
+    ["報告書", "report-artifact"],
+    ["報告書 artifact", "report-artifact"],
+    ["図", "figure-artifact"],
+    ["café überblick", "menu-artifact"],
+    ["Café Überblick".normalize("NFD"), "menu-artifact"],
+    ["हिन्दी पत्र", "letter-artifact"],
+  ])("finds both by the declared name in any script: %s", async (query, name) => {
+    const results = await searchArtifactExtensions({ query });
+    expect(results.map((r) => ({ name: r.packageName, score: r.score }))).toEqual(
+      expect.arrayContaining(both(name).map((packageName) => ({ name: packageName, score: 1 }))),
+    );
+    expect(results).toHaveLength(2);
+  });
+
+  // red-first-expect: to deeply equal
   it("compares no question with a scope or with the word artifact", async () => {
     expect(await found("acme")).toEqual([]);
     expect(await found("cinatra")).toEqual([]);
     expect(await found("artifact")).toEqual([]);
     expect(await found("artifacts")).toEqual([]);
+    // The word is left out of the names too: "art" is a part of it.
+    expect(await found("art")).toEqual(both("art-artifact"));
+    // A word stays whole with its marks: this one shares single letters only.
+    expect(await found("हवा")).toEqual([]);
   });
 });
