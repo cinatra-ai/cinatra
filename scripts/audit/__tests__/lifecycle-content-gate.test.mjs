@@ -339,6 +339,16 @@ describe("two review steps, or two publish steps, in one run", () => {
   const child = (held, key = "subflow", component_type = "FlowNode") => ({ component_type, [key]: held });
   const row = (nodes) => graph(nodes, Object.keys(nodes).slice(1).map((to, i) => [Object.keys(nodes)[i], to]));
   const split = (a, b, more = []) => graph({ pick: BRANCH, a, b, end: STEP }, [["pick", "a"], ["pick", "b"], ["a", "end"], ["b", "end"], ...more]);
+  /** The flow with the held flows of its nodes pointed at one entry of the registry, the one node `a` holds. */
+  const shared = (doc) => {
+    const names = doc.$referenced_components;
+    const held = names.a.subflow ?? names.a.subflows[0];
+    for (const node of [names.a, names.b]) {
+      if (node?.subflow) node.subflow = held;
+      if (node?.subflows) node.subflows = node.subflows.map(() => held);
+    }
+    return doc;
+  };
   // The refused flow; a flow like it that is fine; the pairs.
   const REFUSED = {
     "two reviews, one after the other": [row({ a: REVIEW, b: REVIEW }), row({ a: REVIEW, b: STEP }), [["a", "b"]]],
@@ -356,6 +366,12 @@ describe("two review steps, or two publish steps, in one run", () => {
     "two flows held side by side": [
       row({ a: child([one, one], "subflows", "ParallelFlowNode") }),
       row({ a: child([one, graph({ step: PUBLISH }, [])], "subflows", "ParallelFlowNode") }),
+      [["a[0]/step", "a[1]/step"]],
+    ],
+    "one flow held by two nodes in a row": [shared(row({ a: child(one), b: child(one) })), shared(split(child(one), child(one))), [["a/step", "b/step"]]],
+    "one flow held two times by one node": [
+      shared(row({ a: child([one, one], "subflows", "ParallelFlowNode") })),
+      shared(row({ a: child([one], "subflows", "ParallelFlowNode") })),
       [["a[0]/step", "a[1]/step"]],
     ],
     "a step that holds a flow with another one": [row({ a: { ...REVIEW, subflow: one } }), row({ a: { ...PUBLISH, subflow: one } }), [["a", "a/step"]]],
@@ -402,8 +418,10 @@ describe("two review steps, or two publish steps, in one run", () => {
     expect(refused(r)).toContain(`- ${FLOW_ITEM} :: a, then b (0 found, 1 listed)`);
   });
 
-  it("wants both steps, a reason and an issue for each pair, and each pair once", () => {
-    expect(refused(check({ doc, recorded: listed({ ...entry, second: undefined }) }))).toContain("pairs[0] needs pack and file and first and second (strings)");
+  it("wants the pack, the file, both steps, a reason and an issue for each pair, and each pair once", () => {
+    for (const key of ["pack", "file", "first", "second"]) {
+      expect(refused(check({ doc, recorded: listed({ ...entry, [key]: undefined }) })), key).toContain("pairs[0] needs pack and file and first and second (strings)");
+    }
     expect(refused(check({ doc, recorded: listed({ ...entry, reason: " " }) }))).toContain("pairs[0] needs a reason");
     expect(refused(check({ doc, recorded: listed({ ...entry, issue: "" }) }))).toContain("pairs[0] names no issue");
     expect(refused(check({ doc, recorded: listed(entry, entry) }))).toContain("a second time");
@@ -497,10 +515,10 @@ describe("a flow written in a form the check does not follow", () => {
     onlyRefusal(doc, `${name}: write ${wanted}`);
   });
 
-  it("refuses an end of an edge that is missing", () => {
+  it.each(["from_node", "to_node"])("refuses an edge whose %s is missing", (end) => {
     const doc = fine();
-    delete doc.control_flow_connections[1].to_node;
-    onlyRefusal(doc, `control_flow_connections[1].to_node: write ${REFERENCE}`);
+    delete doc.control_flow_connections[1][end];
+    onlyRefusal(doc, `control_flow_connections[1].${end}: write ${REFERENCE}`);
   });
 
   it.each([

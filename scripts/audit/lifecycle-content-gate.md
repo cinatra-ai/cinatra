@@ -154,7 +154,8 @@ Not read, and so not caught:
   a node under another key than `subflow`, `subflows` and `flow`;
 - a step that no `nodes` list names;
 - two steps whose node ids are chosen so that their printed names are the same (an
-  id with `/` or `[0]` in it): they share one entry under `returns` or `pairs`;
+  id with `/` or `[0]` in it), or two pairs whose names are the same (an id with
+  `, then ` in it): they share one entry under `returns` or `pairs`;
 - a publish step that names no whole revision of an item (next stage).
 
 The views of an item (the artifact renderers and their fallback) are outside the
