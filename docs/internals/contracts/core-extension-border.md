@@ -2076,13 +2076,15 @@ string up to the nearest name:
 | A list, also in `Object.freeze` or `new Set`, a cast, `??`, a choice with `?` | `ROW_KINDS = Object.freeze(["plane"])` | yes |
 | The schema calls `enum`, `literal`, `union`, `or`, `array`, `set`, `optional`, `nullable`, `nullish`, `default`, `catch` | `z.enum(["plane"]).optional()` | yes |
 | The return type or a returned value of a function, an arrow, a method or a getter, from any block in it | `function rowKindSchema() { return z.enum(["plane"]); }` | yes |
-| A type guard, `useState`, an assignment, a named tuple member, a component attribute | `isRowKind(a): a is "plane" \| "run"` | yes |
+| The type after `is` in a type guard, the type argument of `useState`, an assignment, a named tuple member, a component attribute | `isRowKind(a): a is "plane" \| "run"` | yes |
 | The values of a `Map`, `ReadonlyMap` or `Record` under a plural name | `memberKinds: Map<string, "plane" \| "run">` | yes |
 | The keys of such a map, or a map under any other name | `type RowKind = Record<OtherKind, "plane" \| "none">` | no |
 | A nested function under another name or without one, a variable or a statement inside the function that is not returned | `function rowKind() { open(z.enum(["plane"])); … }` | no |
-| Anything else: an argument of another call, `z.record`, `Pick`, `Omit`, an index signature, a mapped type, a tuple without names, a default export without a name | `export default z.enum(["plane"])` | no |
+| Anything else: an argument or a type argument of another call, `z.record`, `Pick`, `Omit`, an index signature, a mapped type, a tuple without names, a default export without a name | `export default z.enum(["plane"])` | no |
 
-Where the answer is no, a string is judged like any other.
+Where the answer is no, a string is judged like any other. A comparison or a `switch` inside such a function
+is judged by the name it compares, not by the function: `value === "plane"` in `isRowKind(value)` is
+reported, `kind === "plane"` is not. In a chain `system = rowKind = …` the name next to the value counts.
 
 When several connectors declare one name, it is an ordinary word only if all of them say so.
 

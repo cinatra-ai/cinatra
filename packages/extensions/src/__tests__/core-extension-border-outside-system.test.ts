@@ -189,6 +189,7 @@ describe("the outside system a connector declares", () => {
     'function open() { row.rowKind = row.k as "lane" | "run"; }', 'function open() { rowKind = row.k as "lane" | "run"; }', 'type Row = [rowKind: "lane" | "run", id: string];',
     'const a = <Row rowKind={row.k as "lane" | "run"} />;', 'interface Row { rowKinds: Map<string, "lane" | "run"> }', 'const rowKinds = a ? a.b : new Map<string, "lane" | "run">();',
     'type RowKinds = ReadonlyMap<string, "lane" | "run">;', 'type RowKinds = Readonly<Record<string, "lane" | "run">>;',
+    'const ROW_KINDS = new Map<string, "lane" | "run">();', 'const rowTypes: Map<string, "lane" | "run"> = x;', 'function getConnection() { return { rowKind: row.k as "lane" | "run" }; }',
   ])("accepts an ordinary word as a value of a kind in %s", (text) => {
     const at = (body: string): Files => ({ "src/lib/mark.tsx": body });
     expect(found(at(text))).toEqual([]);
@@ -204,9 +205,10 @@ describe("the outside system a connector declares", () => {
     'function rowKind() { return SYSTEMS[row.k as "lane" | "run"]; }', 'function rowKind() { return { system: z.enum(["lane"]) }; }', 'function rowKind() { return z.object({ system: z.enum(["lane"]) }); }',
     'function rowKind() { return row.k === (a as "lane" | "run"); }', 'function rowKind() { if (row.k as "lane" | "run") return "run"; }', 'export default z.enum(["lane"]);',
     'const [system, rowKind] = useState<"lane" | "run">("run");', 'const [rowKind] = open<"lane" | "run">();', 'type RowKind = ["lane" | "run", string];', 'connector.kind = row.k as "lane" | "run";',
-    'system = rowKind = row.k as "lane" | "run" as string; system = row.k as "lane" | "run";',
+    'system = row.k as "lane" | "run";', 'const a = <ConnectorRow kind={row.k as "lane" | "run"} />;', 'const a = <x.ConnectionRow kind={row.k as "lane" | "run"}>b</x.ConnectionRow>;',
+    'const rowKindSchema = new Map<string, "lane" | "run">();', 'const rowKind = (row.k as "lane" | "run") ? "a" : "b";', 'const [rowKind] = useReducer<"lane" | "run">(x);',
   ])("refuses an ordinary word that is no value of the kind in %s", (text) => {
-    expect(found(code(text))).toHaveLength(1);
+    expect(found({ "src/lib/mark.tsx": text })).toHaveLength(1);
   });
 
   it("accepts an ordinary word where core asks its own list of kinds", () => {

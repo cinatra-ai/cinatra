@@ -2912,6 +2912,7 @@ function declaresOwnTag(node) {
       continue;
     }
     if (CONNECTION_NAME_RE.test(name) || (ts.isBinaryExpression(n) && namesConnection(n.left))) return false;
+    if (ts.isJsxAttribute(n) && namesConnection(n.parent.parent.tagName)) return false;
     tag ??= isOwnTagName(name) && (!inMap || /s$/i.test(name));
     if (!tag) return false;
   }
