@@ -497,64 +497,56 @@ function matchSkillAccessToken(
  *   - system                 → no tenant/owner/project ⇒ outside EVERY org-floored
  *                              ceiling (a platform-global skill is never within an
  *                              agent's org/user/team/project anchor → denied).
- *   - organization           → owner {organization, org}, orgId = the skill's REAL
- *                              owning org (`resource.organizationId`), so a
- *                              cross-org org-skill fails the ceiling's org floor.
- *   - team | workspace       → owner {tier, ownerId}.
- *   - project                → no owner element. The projects are those the access
- *                              policy names, else ownerId (with a policy it is only
- *                              the label). projectId = the one the ceiling names,
- *                              else one the actor has a grant on, and orgId = the
- *                              actor's organization; without such a one no orgId.
- *                              A policy that names projects and is labelled with a
- *                              wider level has the same projectId and orgId when
- *                              there is such a one, next to the owner of its label.
- *   - personal | agent | ⊥   → owner {user, ownerId} (personal clamps to user tier).
- *
- * For the grant-scoped levels whose ref does not carry an explicit org
- * (team/workspace/personal), orgId falls back to the invoker's active org.
- * That is sound: these are org-scoped grants and an agent-run OBO actor shares the
- * run org that produced the chain's org floor, so the OWNER / PROJECT element does
- * the real narrowing while the org floor stays satisfied for in-org resources
- * (genuine cross-org skills are never resolved into the ref on the in-org OBO path).
+ *   - organization | team | project
+ *                            → a share counts for the actor's organization when the
+ *                              access policy names that organization, or a team or a
+ *                              project which the ceiling names or which the actor has
+ *                              there (`teamIds` and `projectIds` are read for the
+ *                              organization of the call). Then orgId = that
+ *                              organization, else none. teamId and projectId are the
+ *                              ones that count, the ceiling's first. Without a policy
+ *                              the label (level, ownerId) is the share.
+ *   - workspace              → owner {workspace, ownerId}, orgId = the actor's.
+ *   - personal | agent | ⊥   → owner {user, ownerId}, orgId = the actor's.
  */
 function skillResourceToCeilingFacets(
   resource: SkillResourceRef,
   actor: ActorContext,
 ): CeilingResource {
-  const level = resource.level;
+  const { level, ownerId } = resource;
   if (level === "system") {
     return { orgId: null, owner: null, projectId: null };
   }
-  const named = (resource.policy ?? [])
-    .filter((token) => token.startsWith("project:"))
-    .map((token) => token.slice("project:".length));
-  const projects = named.length > 0 || level !== "project" ? named : [resource.ownerId];
-  const projectId =
-    projects.find((id) => actor.oboCeiling?.some((limit) => limit.tier === "project" && limit.id === id)) ??
-    projects.find((id) => id && actor.projectIds?.includes(id)) ??
-    null;
-  if (level === "project") {
-    return { orgId: projectId ? actor.organizationId ?? null : null, owner: null, projectId };
-  }
-  const orgId = (projectId ? null : resource.organizationId) ?? actor.organizationId ?? null;
-  if (level === "team" || level === "workspace") {
-    return resource.ownerId
-      ? { orgId, owner: { tier: level, id: resource.ownerId }, projectId }
-      : { orgId, owner: null, projectId };
-  }
-  if (level === "organization") {
-    return {
-      orgId,
-      owner: orgId ? { tier: "organization", id: orgId } : null,
-      projectId,
-    };
+  const named = (kind: "org" | "team" | "project") =>
+    (resource.policy ?? [])
+      .filter((token) => token.startsWith(`${kind}:`))
+      .map((token) => token.slice(kind.length + 1));
+  // Without a policy the label is the share.
+  const labelled = resource.policy?.length ? undefined : level;
+  const counted = (tier: "team" | "project", held: readonly string[] | undefined) => {
+    const ids = labelled === tier && ownerId ? [ownerId] : named(tier);
+    return (
+      ids.find((id) => actor.oboCeiling?.some((limit) => limit.tier === tier && limit.id === id)) ??
+      ids.find((id) => held?.includes(id)) ??
+      null
+    );
+  };
+  const projectId = counted("project", actor.projectIds);
+  const teamId = counted("team", actor.teamIds);
+  const organizations = labelled === "organization" ? [resource.organizationId] : named("org");
+  const sharedThere =
+    projectId !== null ||
+    teamId !== null ||
+    organizations.some((id) => id && id === actor.organizationId) ||
+    !(level === "project" || level === "team" || level === "organization");
+  const orgId = sharedThere ? actor.organizationId ?? null : null;
+  if (teamId) return { orgId, owner: { tier: "team", id: teamId }, projectId };
+  if (level === "project" || level === "team" || level === "organization" || !ownerId) {
+    return { orgId, owner: null, projectId };
   }
   // personal | agent | undefined ⇒ user-tier owner (personal-skill tools clamp to
   // the invoking user's tier).
-  return resource.ownerId
-    ? { orgId, owner: { tier: "user", id: resource.ownerId }, projectId }
-    : { orgId, owner: null, projectId };
+  return { orgId, owner: { tier: level === "workspace" ? "workspace" : "user", id: ownerId }, projectId };
 }
 
 /**

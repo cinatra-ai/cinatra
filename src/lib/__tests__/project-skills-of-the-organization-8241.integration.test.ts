@@ -173,6 +173,42 @@ describe.skipIf(!enabled)("the project skills of a call", () => {
     expect(await skillsIn(run("cy", "studio", organization("studio")), withOffice)).toEqual([]);
   });
 
+  describe("a run limited to an organization works with the skills shared there", () => {
+    const shared = async (runListVisibility: string[], more: object = {}) => {
+      const { projectSelectionToLevelScope } = await import("../../../packages/skills/src/skill-packages");
+      const label = projectSelectionToLevelScope(runListVisibility as never, undefined);
+      return [skill("shared", {
+        ...label, ...more, accessPolicy: { runListVisibility, runDataVisibility: ["owner"], runExecuteVisibility: ["owner"], allowRunSharing: false },
+      })];
+    };
+    const within = (person: string, id: string) => run(person, id, organization(id));
+
+    it.each([
+      ["the organization", "cy", ["org:studio"]],
+      ["the organization and a project elsewhere", "cy", ["org:studio", "project:office-own"]],
+      ["a team", "bea", ["team:studio-team"]],
+      ["a team and a project elsewhere", "bea", ["team:studio-team", "project:office-own"]],
+      ["a team, for a platform administrator", "ada", ["team:studio-team"]],
+    ])("shared with %s", async (_name, person, policy) => {
+      expect(await skillsIn(within(person, "studio"), await shared(policy))).toEqual(["shared"]);
+      expect(await skillsIn(within("cy", "office"), await shared(policy))).toEqual([]);
+    });
+
+    it.each([["org:office", "org:studio"], ["team:office-team", "team:studio-team"]])("shared with two of them: %s and %s", async (...policy) => {
+      for (const id of ["studio", "office"]) expect(await skillsIn(within("bea", id), await shared(policy))).toEqual(["shared"]);
+      expect(await skillsIn(run("bea", "studio", [...organization("studio"), { tier: "team", id: "studio-team" }]), await shared(policy)))
+        .toEqual(policy[0]!.startsWith("team:") ? ["shared"] : []);
+    });
+
+    it.each([["org:office"], ["team:office-team"], ["team:office-team", "project:office-own"], ["org:office", "project:office-own"]])(
+      "not with one shared elsewhere only: %s", async (...policy) => {
+        const skills = await shared(policy);
+        for (const person of ["ada", "bea", "cy"]) expect(await skillsIn(within(person, "studio"), skills)).toEqual([]);
+        expect(await skillsIn(within("bea", "studio"), await shared(policy, { ownerUserId: "bea" }))).toEqual([]);
+        expect(await skillsIn(within("bea", "office"), skills)).toEqual(["shared"]);
+      });
+  });
+
   it("a run of a platform administrator keeps to the project skills of its organization", async () => {
     expect(await skillsIn(run("ada", "studio", organization("studio")))).toEqual(["studio-of-organization", "studio-of-team"]);
   });
