@@ -1481,32 +1481,41 @@ describeDb("an update stays on the installation it updates (cinatra#7108)", () =
     });
 
     it.each(KINDS.flatMap((kind) => [[kind, "install"], [kind, "update"]] as const))(
-      "%s: an %s uses a bundled dependency that is new enough and is refused before any change when it is not",
+      "%s: an %s installs a dependency that is only bundled and leaves the bundled copy",
       async (kind, rootAction) => {
         const { installExtensionWithDependencies } = await import("@/lib/extension-install-batch");
+        const { readInstalledExtensionById } = await import("@cinatra-ai/extensions/canonical-store");
         const root = nameOf(kind);
         const dep = nameOf(kind);
-        await bundledRow(kind, dep, []);
+        const bundled = await bundledRow(kind, dep, []);
+        const [before] = await rowsOf(dep);
         await publish(kind, dep, "1.1.0");
         await publish(kind, root, "1.0.0");
         if (rootAction === "update") await install(kind, root, ORG_A, WORKSPACE);
-        else if (kind === "connector") await approvePorts(root, ORG_A);
+        // An agent that an extension of the workspace needs belongs to the organization of the person.
+        const organizationId = rootAction === "install" || kind === "agent" ? ORG_A : null;
+        if (kind === "connector") {
+          await approvePorts(dep, organizationId);
+          await approvePorts(root, organizationId);
+        }
         await publish(kind, root, "2.0.0", { dependencies: [needs(dep, "required", "^1.1.0", kind)] });
-        await publish(kind, root, "2.1.0", { dependencies: [needs(dep, "required", "^1.0.0", kind)] });
-        const run = (version: string) => installExtensionWithDependencies({
-          packageName: root, version, rootAction, actor: adminOf(ORG_A),
-        });
-        const before = await Promise.all([everythingOf(root), everythingOf(dep)]);
 
-        expect(await run("2.0.0").catch((error) => error.cause ?? error)).toMatchObject({
-          code: "INSTALLED_VERSION_CONFLICT",
-          message: expect.stringContaining(`${dep} comes with Cinatra at 1.0.0 and is updated together with it.`),
+        await installExtensionWithDependencies({
+          packageName: root, version: "2.0.0", rootAction,
+          // The install page names no platform role.
+          actor: rootAction === "install" ? orgAdminOf(ORG_A) : adminOf(ORG_A),
         });
-        expect(await Promise.all([everythingOf(root), everythingOf(dep)])).toEqual(before);
 
-        await run("2.1.0");
-        expect(await rowsOf(root)).toMatchObject([{ status: "active", source: { version: "2.1.0" } }]);
-        expect(await everythingOf(dep)).toEqual(before[1]);
+        const after = await rowsOf(dep);
+        expect(after).toHaveLength(2);
+        // Installing an agent also writes the time of the last change there.
+        expect(after.find((r) => r.id === bundled)).toEqual({ ...before, updated_at: expect.any(Date) });
+        const installed = after.find((r) => r.id !== bundled)!;
+        expect(installed).toMatchObject({ status: "active", source: { version: "1.1.0" }, organization_id: organizationId });
+        const [rootRow] = await rowsOf(root);
+        expect(rootRow).toMatchObject({ status: "active", source: { version: "2.0.0" } });
+        const [saved] = (await readInstalledExtensionById(rootRow!.id))!.dependencyEdges!;
+        if (rootRow!.organization_id === organizationId) expect(saved).toMatchObject({ resolvedInstallId: installed.id });
       },
     );
 

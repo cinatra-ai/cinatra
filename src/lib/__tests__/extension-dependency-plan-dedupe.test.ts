@@ -18,6 +18,7 @@ import {
   DependencyPlanError,
   type DependencyPlanDeps,
   type MemberSummary,
+  type RowOwnership,
 } from "@/lib/extension-dependency-plan";
 import type { ExtensionDependency, InstalledExtension } from "@cinatra-ai/extensions/canonical-types";
 import { parseManifestDependencyEdges } from "@cinatra-ai/extensions/manifest-dependencies";
@@ -604,7 +605,10 @@ describe("planDependencyInstall — a dependency installed beside its bundled co
   const bundled = (version: string) =>
     ({ ...row(D, version), id: "bundled", source: { type: "bundled", packageName: D, version } }) as InstalledExtension;
   const installed = (version: string, id = "installed") => ({ ...row(D, version), id }) as InstalledExtension;
-  const plan = async (rows: InstalledExtension[], range = "^2.0.0") => {
+  const WORKSPACE = { ownerLevel: "workspace", ownerId: "__platform__", organizationId: null } as const;
+  const ORGANIZATION = { ownerLevel: "organization", ownerId: "org-1", organizationId: "org-1" } as const;
+  const PLATFORM = { ownerLevel: "platform", ownerId: null, organizationId: null } as const;
+  const plan = async (rows: InstalledExtension[], rowOwnership: RowOwnership = WORKSPACE, range = "^2.0.0") => {
     const manifests: Record<string, { version: string; dependencies: ExtensionDependency[] }> = {
       [ROOT]: {
         version: "1.0.0",
@@ -613,7 +617,7 @@ describe("planDependencyInstall — a dependency installed beside its bundled co
       [D]: { version: "2.0.0", dependencies: [] },
     };
     const { ordered } = await planDependencyInstall(
-      { root: { packageName: ROOT, version: "1.0.0" }, orgId: null, closure: null },
+      { root: { packageName: ROOT, version: "1.0.0" }, orgId: rowOwnership.organizationId, rowOwnership, closure: null },
       {
         fetchSummary: async (name) => ({
           resolvedVersion: manifests[name]!.version,
@@ -636,20 +640,26 @@ describe("planDependencyInstall — a dependency installed beside its bundled co
     });
   });
 
-  it.each(["*", ">=1.0.0"])("uses the bundled copy when it alone is there and %s accepts it", async (range) => {
-    expect(await plan([bundled("1.0.0")], range)).toMatchObject({ version: "1.0.0", alreadyInstalled: true });
+  it.each([ORGANIZATION, WORKSPACE])("installs a dependency that is only bundled for the $ownerLevel of the extension", async (owner) => {
+    const member = await plan([bundled("1.0.0")], owner);
+    expect(member).toMatchObject({ action: "install", version: "2.0.0", alreadyInstalled: false, rowOwnership: owner });
+    expect(member).not.toHaveProperty("installedRowId");
   });
 
-  it("uses a bundled copy that is newer than the registry", async () => {
-    expect(await plan([bundled("2.1.0")])).toMatchObject({ version: "2.1.0", alreadyInstalled: true });
+  it.each(["1.0.0", "2.1.0"])("uses the bundled copy at %s for an extension of the platform that accepts it", async (version) => {
+    expect(await plan([bundled(version)], PLATFORM, ">=1.0.0")).toMatchObject({ version, alreadyInstalled: true, edges: [] });
   });
 
-  it.each(["no dependent", "a dependent that needs the old version"])("refuses a bundled copy that is too old, with %s", async (state) => {
-    const old = row("@cinatra-ai/old", "1.0.0", [edge(D, { versionConstraint: { kind: "semver-range", range: "^1.0.0" } })]);
-    await expect(plan([bundled("1.0.0"), ...(state === "no dependent" ? [] : [old])])).rejects.toMatchObject({
+  it("refuses an extension of the platform that does not accept the bundled copy", async () => {
+    await expect(plan([bundled("1.0.0")], PLATFORM)).rejects.toMatchObject({
       code: "INSTALLED_VERSION_CONFLICT",
       message: `${ROOT} needs ${D} at ^2.0.0, but ${D} comes with Cinatra at 1.0.0 and is updated together with it.`,
     });
+  });
+
+  it("refuses a version that a dependent of the bundled copy does not accept", async () => {
+    const old = row("@cinatra-ai/old", "1.0.0", [edge(D, { versionConstraint: { kind: "semver-range", range: "^1.0.0" } })]);
+    await expect(plan([bundled("1.0.0"), old])).rejects.toMatchObject({ code: "INSTALLED_VERSION_CONFLICT" });
   });
 
   it.each(["1.1.0", "2.0.0"])("refuses two installations of which neither is clearly the one in use (%s)", async (version) => {

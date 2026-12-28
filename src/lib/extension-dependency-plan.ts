@@ -972,9 +972,10 @@ export async function planDependencyInstall(
         );
       }
       const installedVersion = row ? currentVersionOfRow(row) : null;
-      if (installedVersion && installedVersion !== pin && closure === null && isStaticBundleAnchorSource(row?.source)) {
-        // The registry cannot update a bundled copy, nor install a version beside it.
-        // It is used as it is, or the plan is refused before anything changes.
+      const bundledOnly = isStaticBundleAnchorSource(row?.source);
+      if (installedVersion && installedVersion !== pin && closure === null && bundledOnly && memberRowOwnership.ownerLevel === "platform") {
+        // An installation for the platform would take the place of the bundled copy itself.
+        // The copy is used as it is, or the plan is refused before anything changes.
         const { from, edge } = requestedBy!;
         const wanted = edge.versionConstraint;
         const accepted =
@@ -988,6 +989,7 @@ export async function planDependencyInstall(
           );
         }
         pin = installedVersion;
+        edges = [];
       }
       if (row && installedVersion && installedVersion !== pin) {
         // DEDUPE-UPWARD (#1039, Option B): classify the conflict and CARRY the
@@ -1027,7 +1029,10 @@ export async function planDependencyInstall(
         // non-null only on the gatekept path — there the compatibility proof is
         // still a hard REFUSE-UP-FRONT gate (durable-restore is deferred), so the
         // switch below runs for every class as before.
-        if (conflict.kind === "upgradable-clean" && closure === null) {
+        if (conflict.kind === "upgradable-clean" && closure === null && bundledOnly) {
+          // The registry cannot update a bundled copy. The version is installed at the
+          // member's own scope, where it overrides the bundled one; `action` stays "install".
+        } else if (conflict.kind === "upgradable-clean" && closure === null) {
           // DECISION 3 (cinatra#1039): a dedupe-upward MUTATES the existing
           // shared row, so before emitting the committed `action:"update"` the
           // requesting principal must be INDEPENDENTLY authorized to mutate THAT
@@ -1065,7 +1070,7 @@ export async function planDependencyInstall(
                 `or have an admin of that scope update ${packageName} to ${pin} first.`,
             );
           }
-        } else if (conflict.kind === "disjoint-dependents" && closure === null) {
+        } else if (conflict.kind === "disjoint-dependents" && closure === null && !bundledOnly) {
           // SIDE-BY-SIDE (cinatra#1040 S3, non-gatekept path only): the
           // admissible-range intersection is EMPTY — the installed default is
           // older AND at least one live dependent's edge refuses the pin, so
