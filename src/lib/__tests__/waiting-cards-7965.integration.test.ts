@@ -124,11 +124,11 @@ const repair = (from: string, to: string) => db.query(
      findings, continuation_mode, attempt, route, idempotency_key, status, successor_gate_id)
    VALUES ($1, $1, $2, 'org-1', 'a', 'r', 'r', '[]', 'checkpointed', 1, 'producer_repair', $1, 'repaired', $3)`, [randomUUID(), from, to],
 );
-async function choiceOfSkills(runId: string) {
+async function choiceOfSkills(runId: string, checkpoint = "recommendation") {
   const id = `park-${randomUUID()}`;
   await db.query(
     `INSERT INTO cinatra."lifecycle_continuation_park" (id, run_id, event_id, checkpoint, protected_effect, ttl_expires_at)
-     VALUES ($1, $2, $1, 'recommendation', 'none', now() + interval '1 day')`, [id, runId],
+     VALUES ($1, $2, $1, $3, 'none', now() + interval '1 day')`, [id, runId, checkpoint],
   );
   return () => db.query(`UPDATE cinatra."lifecycle_continuation_park" SET status = 'released' WHERE id = $1`, [id]);
 }
@@ -279,6 +279,35 @@ describe.skipIf(!RUN)("an open card and the messages that wait", () => {
     await moves(run, "running");
     await moves(run, "pending_approval");
     expect(await after(thread)).toBe("card m-2");
+  });
+
+  it("holds for a new question of an agent that began before the answer", async () => {
+    const thread = await conversation();
+    const run = await agent("pending_approval", { ago: 300 });
+    await db.query(
+      `INSERT INTO cinatra."agent_run_hitl_gates" (run_id, review_task_id, x_renderer, input_schema, gate_values, materialized_at)
+       VALUES ($1, 'task-1', 'form', '{}', '{}', now() - interval '30 seconds')`, [run]);
+    await answer(thread, "a-1", { run }, 60);
+    await add(thread, "m-1", { behind: "a-1" });
+    expect(await after(thread)).toBe("card m-1");
+  });
+
+  it("holds nothing for an agent that waits for a check and not for a person", async () => {
+    const thread = await conversation();
+    const run = await agent("running");
+    await choiceOfSkills(run, "verification");
+    await answer(thread, "a-1", { run });
+    await add(thread, "m-1", { behind: "a-1" });
+    expect(await after(thread)).toBe("free");
+  });
+
+  it("goes on holding when the person writes another message at the open card", async () => {
+    const thread = await conversation();
+    await answer(thread, "a-1", { run: await agent("pending_input") });
+    await add(thread, "m-1", { behind: "a-1" });
+    expect(await after(thread)).toBe("card m-1");
+    await add(thread, "m-2");
+    expect(await after(thread)).toBe("card m-1 m-2");
   });
 
   it("holds nothing for a card that was open when the person wrote after the answer", async () => {
@@ -437,8 +466,11 @@ describe.skipIf(!RUN)("an open card and the messages that wait", () => {
     await answer(thread, "a-1", { run });
     await add(thread, "m-1", { behind: "a-1" });
     const isDue = async () => (await store.lanesToLookAt()).some(({ threadId }) => threadId === thread);
+    const before = await lane(thread);
     expect(await after(thread)).toBe("card m-1");
     const { version } = await lane(thread);
+    // The pages show the hold, so they hear of it once.
+    expect(BigInt(version)).toBe(BigInt(before.version) + 1n);
     expect(await isDue()).toBe(true);
     await look(thread);
     expect(await isDue()).toBe(true);
@@ -451,6 +483,8 @@ describe.skipIf(!RUN)("an open card and the messages that wait", () => {
     expect(rows).toEqual([{ soon: true }]);
     await db.query(`UPDATE cinatra."assistant_waiting_lanes" SET look_after = now() WHERE thread_id = $1`, [thread]);
     expect(await isDue()).toBe(true);
+    await look(thread);
+    expect(await isDue()).toBe(false);
     await moves(run, "running");
     expect(await after(thread)).toBe("free");
   });
