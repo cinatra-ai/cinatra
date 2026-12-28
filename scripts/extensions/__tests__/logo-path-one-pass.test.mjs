@@ -1,22 +1,37 @@
 // Where the path in `cinatra.logo` lies (cinatra#8247): in a list of files, as the package entry and an installation
 // read a package, and in a folder, as the check of a repository reads it.
 
-import * as host from "node:path";
+import defaultPath, * as host from "node:path";
+import { normalize as named } from "node:path";
+import posixPath from "node:path/posix";
 import { describe, expect, it, vi } from "vitest";
 import { checkDeclaredLogo } from "../../../packages/extensions/check/src/conformance-rules.mjs";
 import { packageTree, plainPath } from "../../../packages/extensions/check/src/package-files.mjs";
-import { folderTree, placeInFolder } from "../lib/conformance-rules.mjs";
+import { checkDeclaredLogo as checkDeclaredLogoOfFolder, folderTree, placeInFolder } from "../lib/conformance-rules.mjs";
 
-/** What the path library is asked: `[function, its last argument]` of each call. */
-const asked = vi.hoisted(() => []);
-vi.mock("node:path", async (original) => {
-  const path = await original();
-  const recorded = (from) => Object.fromEntries(["normalize", "join", "resolve"].map((name) => [name, (...parts) => {
-    asked.push([name, parts.at(-1)]);
-    return from[name](...parts);
-  }]));
-  return { ...path, ...recorded(path), posix: { ...path.posix, ...recorded(path.posix) } };
+/** What the path library is asked: the arguments of each call that works out a path. The functions are replaced in the
+ * module itself, before any other module loads, so a caller is seen whichever way it imports them. */
+const asked = vi.hoisted(() => {
+  const calls = [];
+  const path = process.getBuiltinModule("node:path");
+  for (const system of [path.posix, path.win32]) {
+    for (const name of ["normalize", "join", "resolve", "relative"]) {
+      const own = system[name];
+      system[name] = (...parts) => {
+        calls.push(parts);
+        return own(...parts);
+      };
+    }
+  }
+  process.getBuiltinModule("node:module").syncBuiltinESMExports();
+  return calls;
 });
+/** The calls that `run` makes with a path that still has a ".." in it. */
+function askedWithDots(run) {
+  asked.length = 0;
+  run();
+  return asked.filter((parts) => parts.some((part) => String(part).includes("..")));
+}
 
 const svg = { path: "assets/logo.svg", bytes: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>') };
 const list = packageTree([svg]);
@@ -97,13 +112,31 @@ describe("the place of a path", () => {
       expect(steps).toEqual({ push: put, pop: taken });
     });
 
-  it("is found without the path as written being given to the path library", () => {
-    const written = "a/../assets/./logo.svg";
-    asked.length = 0;
-    expect(list.locate(written).rel).toBe("assets/logo.svg");
-    expect(asked).toEqual([]);
-    expect(folderTree(FOLDER).locate(written).rel).toBe("assets/logo.svg");
-    expect(asked).toEqual([["resolve", FOLDER], ["resolve", "./assets/logo.svg"]]);
+  it.each([
+    ["the default import", (path) => defaultPath.posix.normalize(path)],
+    ["a named import", (path) => named(path)],
+    ["the namespace", (path) => host.posix.join("/", path)],
+    ["the module of one system", (path) => posixPath.resolve(path)],
+    ["Windows", (path) => defaultPath.win32.relative("C:\\", path)],
+  ])("a call of the path library is seen through %s", (_, call) => {
+    expect(askedWithDots(() => call("a/../b.svg"))).not.toEqual([]);
+  });
+
+  const written = "a/../assets/./logo.svg";
+  it.each([
+    ["a list", () => list.locate(written)],
+    ["a folder", () => folderTree(FOLDER).locate(written)],
+    ["a folder on Windows", () => placeInFolder(WINDOWS_FOLDER, written, win32)],
+    ["a folder on the other systems", () => placeInFolder("/packages/one", written, posix)],
+    ["the rule for a list", () => checkDeclaredLogo(list, { cinatra: { logo: written } })],
+    ["the rule for a folder", () => checkDeclaredLogoOfFolder(FOLDER, { cinatra: { logo: written } })],
+  ])("is found in %s without the path library working out the path as written", (_, find) => {
+    expect(askedWithDots(find)).toEqual([]);
+  });
+
+  it("is found from a path with parts that go up", () => {
+    expect(list.locate(written)).toEqual({ inside: true, rel: "assets/logo.svg" });
+    expect(folderTree(FOLDER).locate(written)).toEqual({ inside: true, rel: "assets/logo.svg" });
   });
 });
 
