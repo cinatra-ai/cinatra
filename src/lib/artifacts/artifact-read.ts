@@ -186,6 +186,8 @@ export type ServeResolution = {
   sizeBytes: number;
   /** The recorded sha256 of the bytes, for a reader that checks them (cinatra#4893). Never an address or a permission. */
   sha256?: string;
+  /** The bytes are the captured record of a typed row, title included, and not a file of its own (cinatra#7745). */
+  contentSnapshot?: boolean;
   originKind: string;
 };
 
@@ -230,7 +232,12 @@ export function resolveArtifactVersionForServe(input: {
         // resource. The OR-clause below mirrors the invariant:
         // `o.deleted_at IS NULL` OR a pinning artifact_refs row exists on
         // (artifact, representation).
-        text: `SELECT b.storage_key, b.sha256, r.mime, r.size_bytes
+        text: `SELECT b.storage_key, b.sha256, r.mime, r.size_bytes,
+  EXISTS (
+    SELECT 1 FROM "${schema}"."object_content_snapshots" own
+    WHERE own.org_id = rep.org_id AND own.object_id = rep.artifact_id
+      AND own.representation_revision_id = rep.id
+  ) AS content_snapshot
 FROM "${schema}"."representation" rep
 JOIN "${schema}"."resource" r
   ON r.id = rep.resource_id AND r.org_id = rep.org_id
@@ -349,6 +356,7 @@ LIMIT 1`,
         sha256?: string | null;
         mime: string;
         size_bytes: string | number;
+        content_snapshot?: boolean;
       }
     | undefined;
   if (!row || !row.storage_key) return null;
@@ -360,6 +368,7 @@ LIMIT 1`,
       typeof row.size_bytes === "number"
         ? row.size_bytes
         : Number(row.size_bytes),
+    ...(row.content_snapshot === true ? { contentSnapshot: true } : {}),
     // `originKind` is decorative in the serve resolver and is not validated
     // downstream by attachment-resolver ports. Use a static value; semantic
     // identity lives in `semantic_assertion`, and per-row originKind is on

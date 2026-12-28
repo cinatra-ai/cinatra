@@ -436,8 +436,8 @@ export type RunContextAnswerRef = {
 export type RunContextAnswer = {
   parentPackageName: string;
   slotId: string;
-  /** The answer's place among the slot's answers: 1 for the first finalize,
-   *  one more for each later one, in commit order. */
+  /** The answer's place among all answers of the run: 1 for the first
+   *  finalize, one more for each later one, in commit order. */
   answerSeq: number;
   /** The complete ordered ref set; `[]` for an answer of nothing; `null` when
    *  the stored value is not a list of refs (never inherited from). */
@@ -483,6 +483,26 @@ function readAnswerRefs(raw: unknown): RunContextAnswerRef[] | null {
   return refs;
 }
 
+type AnswerRow = {
+  parent_package_name: string;
+  slot_id: string;
+  answer_seq: number | string;
+  refs: unknown;
+  selected_by: RunContextSelectionRow["selectedBy"];
+  selection_mode: RunContextSelectionRow["selectionMode"];
+};
+
+function toRunContextAnswer(row: AnswerRow): RunContextAnswer {
+  return {
+    parentPackageName: row.parent_package_name,
+    slotId: row.slot_id,
+    answerSeq: Number(row.answer_seq),
+    refs: readAnswerRefs(parseStoredRefs(row.refs)),
+    selectedBy: row.selected_by,
+    selectionMode: row.selection_mode,
+  };
+}
+
 /**
  * The LATEST whole answer a run recorded for a slot, under whatever package it
  * was recorded, or null when the run recorded none (a run finalized before the
@@ -509,23 +529,34 @@ LIMIT 1`,
       },
     ],
   });
-  const row = res?.rows?.[0] as
-    | {
-        parent_package_name: string;
-        slot_id: string;
-        answer_seq: number | string;
-        refs: unknown;
-        selected_by: RunContextSelectionRow["selectedBy"];
-        selection_mode: RunContextSelectionRow["selectionMode"];
-      }
-    | undefined;
-  if (!row) return null;
-  return {
-    parentPackageName: row.parent_package_name,
-    slotId: row.slot_id,
-    answerSeq: Number(row.answer_seq),
-    refs: readAnswerRefs(parseStoredRefs(row.refs)),
-    selectedBy: row.selected_by,
-    selectionMode: row.selection_mode,
-  };
+  const row = res?.rows?.[0] as AnswerRow | undefined;
+  return row ? toRunContextAnswer(row) : null;
+}
+
+/**
+ * EVERY answer a run recorded, of every slot, in the order they were committed
+ * (cinatra#7745). A later answer always comes last: `answer_seq` counts through
+ * the run under finalize's lock, never by a clock. So an item keeps its place
+ * in this list, whatever is answered afterwards. Two slots can hold the same
+ * number; the slot id then decides, and the two together are unique in a run.
+ */
+export function readRunContextAnswers(input: {
+  orgId: string;
+  parentRunId: string;
+}): RunContextAnswer[] {
+  ensurePostgresSchema();
+  const schema = q();
+  const [res] = runPostgresQueriesSync({
+    connectionString: conn(),
+    queries: [
+      {
+        text: `SELECT parent_package_name, slot_id, answer_seq, refs, selected_by, selection_mode
+FROM "${schema}"."run_context_answers"
+WHERE org_id = $1 AND parent_run_id = $2
+ORDER BY answer_seq ASC, slot_id ASC`,
+        values: [input.orgId, input.parentRunId],
+      },
+    ],
+  });
+  return ((res?.rows ?? []) as AnswerRow[]).map(toRunContextAnswer);
 }

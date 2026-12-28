@@ -569,8 +569,8 @@ export function finalizeContextSelectionPinsAtomic(
   const lockIds = [...new Set(args.map((a) => a.resourceId))].sort();
   const queries: Array<{ text: string; values: unknown[] }> = [];
   // The answer's own lock comes FIRST, in the two-key advisory space: it
-  // serializes finalizes of the SAME (org, run, slot), so each one's
-  // `answer_seq` is the previous one's plus one in commit order, and it can
+  // serializes finalizes of the SAME (org, run), so each one's `answer_seq` is
+  // the run's previous one plus one in commit order, and it can
   // never contend with the GC's one-key resource locks below.
   if (answer) {
     queries.push({
@@ -621,12 +621,13 @@ export function finalizeContextSelectionPinsAtomic(
 /** The class key of the answer lock's two-key advisory space. */
 const ANSWER_LOCK_CLASS = 3080;
 
-/** The (org, run, slot) the answer lock serializes on. A text key for
- *  `hashtext` (PostgreSQL text holds no NUL, so the parts are joined by "|"; a
- *  hash collision only serializes two unrelated finalizes, never orders one
- *  slot's answers wrongly — the UNIQUE (org, run, slot, seq) index does that). */
+/** The (org, run) the answer lock serializes on: the answers of ALL slots of a
+ *  run have one order, because the short names of its picked items are counted
+ *  through it (cinatra#7745). A text key for `hashtext` (PostgreSQL text holds
+ *  no NUL, so the parts are joined by "|"; a hash collision only serializes two
+ *  unrelated finalizes, never orders one run's answers wrongly). */
 function answerLockKey(answer: ContextSelectionAnswer): string {
-  return ["run_context_answers", answer.orgId, answer.parentRunId, answer.slotId].join("|");
+  return ["run_context_answers", answer.orgId, answer.parentRunId].join("|");
 }
 
 /** Every ref finalized with an answer IS that answer's: the same org, run,
@@ -653,7 +654,7 @@ function assertInputsAreTheAnswer(
 }
 
 /** Append the slot's WHOLE answer: the inputs' refs in order (none for an
- *  empty answer), with the next `answer_seq` of (org, run, slot). The answer
+ *  empty answer), with the next `answer_seq` of (org, run). The answer
  *  lock is already held, so the max read here is the last committed answer. */
 function buildAnswerQuery(
   schema: string,
@@ -675,7 +676,7 @@ function buildAnswerQuery(
 SELECT $1, $2, $3, $4, $5,
   COALESCE((
     SELECT max(answer_seq) FROM "${schema}"."run_context_answers"
-    WHERE org_id = $2 AND parent_run_id = $3 AND slot_id = $5
+    WHERE org_id = $2 AND parent_run_id = $3
   ), 0) + 1,
   $6::jsonb, $7, $8
 RETURNING answer_seq`,

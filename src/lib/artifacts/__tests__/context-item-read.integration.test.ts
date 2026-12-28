@@ -1,0 +1,524 @@
+/**
+ * THE READER OF A PICKED CONTEXT ITEM, ON A REAL POSTGRES (cinatra#7745).
+ *
+ * The picks are recorded by the product's own finalize, the versions resolve
+ * from real rows, the files are read from the real store, the ownership filter
+ * decides in SQL who may still see an item, and the record of a reading is a
+ * row of `audit_events`. Only the user directory is substituted: whether the
+ * run's person has standing, and which teams that person is in.
+ */
+import { createHash, randomUUID } from "node:crypto";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { Client } from "pg";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
+import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
+
+/** This file makes and drops a schema, so it works in one of its own and never
+ *  in the one the environment names. Set before the product code reads it. */
+const SCHEMA = vi.hoisted(() => {
+  const own = `cinatra_context_item_read_${process.pid}_${Date.now()}`;
+  process.env.SUPABASE_SCHEMA = own;
+  return own;
+});
+
+const directory = vi.hoisted(() => ({ standing: true, teams: ["team-1"] }));
+vi.mock("@/lib/agent-run-actor-resolve", () => ({
+  resolveAgentRunMcpActor: async () => (directory.standing ? { platformRole: "member" } : null),
+}));
+vi.mock("@/lib/better-auth-db", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  readTeamsForUser: async () => directory.teams.map((id) => ({ id })),
+  readProjectGrantsForUser: async () => [],
+}));
+
+/** When set, a finalize is not run: its statements are kept here, so that a
+ *  test can run them in a transaction of its own. */
+const held = vi.hoisted(() => ({ statements: null as { text: string; values?: unknown[] }[] | null }));
+vi.mock("@/lib/postgres-sync", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@/lib/postgres-sync")>();
+  return {
+    ...real,
+    runPostgresQueriesSync: (input: Parameters<typeof real.runPostgresQueriesSync>[0]) => {
+      if (held.statements && input.transaction) {
+        held.statements.push(...input.queries);
+        throw new Error("held");
+      }
+      return real.runPostgresQueriesSync(input);
+    },
+  };
+});
+
+const DB_URL = process.env.SUPABASE_DB_URL ?? "";
+const HAS_DB = DB_URL !== "" && !isPlaceholderDbUrl(DB_URL);
+if (process.env.CINATRA_EXTENSION_TABLES_REALDB === "1" && !HAS_DB) {
+  throw new Error("the context item reader is proven on a live Postgres: set SUPABASE_DB_URL");
+}
+const describeDb = HAS_DB ? describe : describe.skip;
+
+const S = `"${SCHEMA}"`;
+const PACK = "@example/reader-note-artifact";
+const OTHER_PACK = "@example/reader-voice-artifact";
+const TYPE = `${PACK}:note`;
+const OUTER_AGENT = "@example/outer-agent";
+const ORG = `org-${randomUUID()}`;
+const PERSON = `usr-${randomUUID()}`;
+const TEAM_CEILING = [{ tier: "team", id: "team-1" }, { tier: "organization", id: ORG }];
+
+let admin: Client;
+let dataRoot: string;
+let counter = 0;
+let schemaMade = false;
+/** The tables of the user directory that this file made. The product names them in `public`. */
+const madePublic: string[] = [];
+
+type Pick = { artifactId: string; revisionId: string; assertionId: string; file: string; extension?: string };
+
+async function seedVersion(artifactId: string, revision: number, content: string | Buffer, mime: string) {
+  const revisionId = `${artifactId}-rev-${revision}`;
+  const bytes = Buffer.from(content as string);
+  const sha = createHash("sha256").update(bytes).digest("hex");
+  const blobId = `blob-${revisionId}`;
+  const storageKey = `orgs/${ORG}/artifacts/${artifactId}/versions/${revisionId}/${blobId}.bin`;
+  const file = join(dataRoot, storageKey);
+  await mkdir(dirname(file), { recursive: true });
+  await writeFile(file, bytes);
+  await admin.query(
+    `INSERT INTO ${S}."artifact_blobs" (id, org_id, storage_backend, storage_key, sha256, size_bytes, mime_detected, created_by)
+     VALUES ($1,$2,'local-disk',$3,$4,$5,$6,$7)`,
+    [blobId, ORG, storageKey, sha, bytes.length, mime, PERSON],
+  );
+  await admin.query(
+    `INSERT INTO ${S}."resource" (id, org_id, kind, substance_key, mime, size_bytes, metadata, created_by)
+     VALUES ($1,$2,'blob',$3,$4,$5,$6::jsonb,$7)`,
+    [`res-${revisionId}`, ORG, `${sha}:${revisionId}`, mime, bytes.length, JSON.stringify({ blobId, storageKey }), PERSON],
+  );
+  await admin.query(
+    `INSERT INTO ${S}."representation" (id, org_id, artifact_id, resource_id, revision, form, created_by)
+     VALUES ($1,$2,$3,$4,$5,'file',$6)`,
+    [revisionId, ORG, artifactId, `res-${revisionId}`, revision, PERSON],
+  );
+  return { revisionId, file };
+}
+
+/** An item that belongs to the team. */
+async function seedItem(title: string, content: string | Buffer, mime = "text/markdown"): Promise<Pick> {
+  const artifactId = `item-${++counter}-${randomUUID()}`;
+  const { revisionId, file } = await seedVersion(artifactId, 1, content, mime);
+  await admin.query(
+    `INSERT INTO ${S}."objects" (id, type, data, org_id, created_by, owner_level, owner_id, visibility, source)
+     VALUES ($1,$2,$3::jsonb,$4,$5,'team','team-1','team','test')`,
+    [artifactId, TYPE, JSON.stringify({ title, mime, latestRepresentationRevisionId: revisionId }), ORG, PERSON],
+  );
+  const assertionId = `sa-${artifactId}`;
+  await admin.query(
+    `INSERT INTO ${S}."semantic_assertion" (id, org_id, artifact_id, extension, asserted_by, eligibility, assertion_basis)
+     VALUES ($1,$2,$3,$4,'agent','eligible','classic')`,
+    [assertionId, ORG, artifactId, PACK],
+  );
+  return { artifactId, revisionId, assertionId, file };
+}
+
+async function seedRun(ceiling: unknown[] | null = TEAM_CEILING): Promise<string> {
+  const runId = `run-${randomUUID()}`;
+  await admin.query(
+    `INSERT INTO ${S}."agent_runs" (id, template_id, input_params, status, org_id, run_by, obo_ceiling)
+     VALUES ($1,'reader-template','{}','running',$2,$3,$4)`,
+    [runId, ORG, PERSON, ceiling && JSON.stringify(ceiling)],
+  );
+  return runId;
+}
+
+/** Record what a slot was answered with, through the product's own finalize. */
+async function choose(runId: string, picks: Pick[], slotId = "sources") {
+  const { finalizeContextSelectionPinsAtomic } = await import("../context-selection-finalize");
+  const answer = {
+    orgId: ORG,
+    parentRunId: runId,
+    parentPackageName: OUTER_AGENT,
+    slotId,
+    selectedBy: "user" as const,
+    selectionMode: "interactive" as const,
+  };
+  finalizeContextSelectionPinsAtomic(
+    picks.map((pick) => ({
+      selection: {
+        ...answer,
+        artifactId: pick.artifactId,
+        representationRevisionId: pick.revisionId,
+        semanticAssertionId: pick.assertionId,
+        extension: pick.extension ?? PACK,
+        sourceScope: "team" as const,
+      },
+      referrerKind: "agent_run" as const,
+      referrerId: runId,
+    })),
+    answer,
+  );
+}
+
+/** The statements of the finalize that `choose` would run. */
+async function statementsOf(runId: string, picks: Pick[], slotId: string) {
+  const statements: { text: string; values?: unknown[] }[] = [];
+  held.statements = statements;
+  try {
+    await expect(choose(runId, picks, slotId)).rejects.toThrow("held");
+  } finally {
+    held.statements = null;
+  }
+  return statements;
+}
+
+async function connect() {
+  const client = new Client({ connectionString: DB_URL });
+  await client.connect();
+  return client;
+}
+
+async function namesOf(runId: string) {
+  const { listPickedContextItems } = await import("../context-item-read");
+  return listPickedContextItems({ orgId: ORG, runId }).map((i) => [i.item, i.artifactId]);
+}
+
+async function recordsOf(runId: string) {
+  const { rows } = await admin.query(
+    `SELECT organization_id, actor_principal_id, resource_type, resource_id, operation, decision, metadata, created_at
+     FROM ${S}."audit_events" WHERE run_id = $1 ORDER BY created_at`,
+    [runId],
+  );
+  return rows;
+}
+
+const read = async (runId: string, item: string, start?: number) =>
+  (await import("../context-item-read")).readPickedContextItem({ runId, item, start });
+
+describeDb("reading a picked context item on a real Postgres (cinatra#7745)", () => {
+  beforeAll(async () => {
+    dataRoot = await mkdtemp(join(tmpdir(), "context-item-read-"));
+    process.env.CINATRA_ARTIFACT_DATA_ROOT = dataRoot;
+    admin = new Client({ connectionString: DB_URL });
+    await admin.connect();
+    const { postgresSchema } = await import("@/lib/postgres-config");
+    if (postgresSchema !== SCHEMA) throw new Error(`the product code uses the schema ${postgresSchema}, not this file's own`);
+    await admin.query(`CREATE SCHEMA ${S}`);
+    schemaMade = true;
+    for (const [name, columns] of [
+      ["user", `id text PRIMARY KEY, username text, name text NOT NULL, email text NOT NULL, "emailVerified" boolean NOT NULL`],
+      ["organization", `id text PRIMARY KEY, slug text NOT NULL, name text NOT NULL, "createdAt" timestamptz NOT NULL, "archivedAt" timestamptz, "archiveEpoch" int`],
+      ["team", `id text PRIMARY KEY, "organizationId" text, name text`],
+      ["teamMember", `id text PRIMARY KEY, "teamId" text, "userId" text`],
+      ["member", `id text PRIMARY KEY, "organizationId" text, "userId" text, "createdAt" timestamptz, role text`],
+      ["oauthClient", `id text PRIMARY KEY, "clientId" text`],
+    ]) {
+      const { rows } = await admin.query("SELECT to_regclass($1) AS known", [`public."${name}"`]);
+      if (rows[0].known) continue;
+      await admin.query(`CREATE TABLE public."${name}" (${columns})`);
+      madePublic.push(name);
+    }
+    const { buildCreateStoreSchemaQueries } = await import("@/lib/drizzle-store");
+    for (const statement of buildCreateStoreSchemaQueries(SCHEMA)) await admin.query(statement.text);
+    const { objectTypeRegistry } = await import("@cinatra-ai/objects/registry");
+    objectTypeRegistry.register(
+      {
+        type: TYPE,
+        category: "content",
+        schema: z.record(z.string(), z.unknown()),
+        lifecycle: { states: ["active"], initial: "active", transitions: {} },
+        renderers: {},
+        isArtifact: true,
+      } as never,
+      PACK,
+    );
+    await admin.query(
+      `INSERT INTO ${S}."agent_templates"
+         (id, name, description, source_nl, compiled_plan, input_schema, approval_policy, status, package_name, org_id)
+       VALUES ('reader-template','reader','','','[]','{}','{"steps":[]}','published',$1,$2)`,
+      [OUTER_AGENT, ORG],
+    );
+  }, 180_000);
+
+  afterAll(async () => {
+    delete process.env.CINATRA_ARTIFACT_DATA_ROOT;
+    if (dataRoot) await rm(dataRoot, { recursive: true, force: true });
+    if (!admin) return;
+    if (schemaMade) await admin.query(`DROP SCHEMA ${S} CASCADE`);
+    for (const name of madePublic) await admin.query(`DROP TABLE public."${name}"`);
+    await admin.end();
+  });
+
+  beforeEach(() => {
+    directory.standing = true;
+    directory.teams = ["team-1"];
+  });
+
+  it("reads a long text in parts, and records each reading", async () => {
+    const text = "a".repeat(45_000) + " the lighthouse " + "b".repeat(1_000);
+    const note = await seedItem("Notes", text);
+    const runId = await seedRun();
+    await choose(runId, [note]);
+
+    const first = await read(runId, "c1");
+    expect(first).toMatchObject({ status: "text", title: "Notes", start: 0, end: 40_000, total: 46_016, next: 40_000 });
+    const second = await read(runId, "c1", 40_000);
+    expect(second).toMatchObject({ start: 40_000, end: 46_016, next: null });
+    expect((first as { text: string }).text + (second as { text: string }).text).toBe(text);
+
+    const records = await recordsOf(runId);
+    expect(records).toHaveLength(2);
+    expect(records[1]).toMatchObject({
+      organization_id: ORG,
+      actor_principal_id: PERSON,
+      resource_type: "artifact",
+      resource_id: note.artifactId,
+      operation: "context_item_read",
+      decision: "allowed",
+      metadata: {
+        item: "c1",
+        representationRevisionId: note.revisionId,
+        start: 40_000,
+        end: 46_016,
+        total: 46_016,
+      },
+      created_at: expect.any(Date),
+    });
+  });
+
+  it("names a picked PDF by its form and gives nothing of it", async () => {
+    const file = await seedItem("A PDF", Buffer.from([0x25, 0x50, 0x00, 0xff]), "application/pdf");
+    const runId = await seedRun();
+    await choose(runId, [file]);
+    expect(await read(runId, "c1")).toMatchObject({ status: "unavailable", reason: "not-text" });
+    expect(await recordsOf(runId)).toHaveLength(0);
+  });
+
+  it("reads inside the ceiling saved with the run, and nothing without one", async () => {
+    const note = await seedItem("Team note", "for the team");
+    const organization = { tier: "organization", id: ORG };
+    for (const [ceiling, wanted] of [
+      [TEAM_CEILING, { status: "text", text: "for the team" }],
+      [[organization], { status: "text", text: "for the team" }],
+      [[{ tier: "team", id: "team-2" }, organization], { reason: "not-allowed" }],
+      [[{ tier: "user", id: PERSON }, organization], { reason: "not-allowed" }],
+      [null, { reason: "no-scope" }],
+    ] as const) {
+      const runId = await seedRun(ceiling && [...ceiling]);
+      await choose(runId, [note]);
+      expect(await read(runId, "c1"), JSON.stringify(ceiling)).toMatchObject(wanted);
+    }
+  });
+
+  it("names the type of the new answer when the same version is chosen again as another type", async () => {
+    const note = await seedItem("Note", "one text, two types");
+    const runId = await seedRun();
+    await choose(runId, [note]);
+    expect(await read(runId, "c1")).toMatchObject({ type: "Reader Note Artifact" });
+    const assertionId = `${note.assertionId}-voice`;
+    await admin.query(
+      `INSERT INTO ${S}."semantic_assertion" (id, org_id, artifact_id, extension, asserted_by, eligibility, assertion_basis)
+       VALUES ($1,$2,$3,$4,'agent','eligible','classic')`,
+      [assertionId, ORG, note.artifactId, OTHER_PACK],
+    );
+    await choose(runId, [{ ...note, assertionId, extension: OTHER_PACK }]);
+    expect(await read(runId, "c1")).toMatchObject({ type: "Reader Voice Artifact", text: "one text, two types" });
+  });
+
+  it("refuses an item that was not picked in this run", async () => {
+    const mine = await seedItem("Mine", "mine");
+    const other = await seedItem("Other", "other");
+    const runId = await seedRun();
+    const otherRun = await seedRun();
+    await choose(runId, [mine]);
+    await choose(otherRun, [mine, other]);
+    for (const item of ["c2", other.artifactId, mine.artifactId]) {
+      expect(await read(runId, item)).toMatchObject({ status: "unavailable", reason: "not-picked" });
+    }
+    expect(await recordsOf(runId)).toHaveLength(0);
+  });
+
+  it("gives nothing to a person who lost the right to the item, or to the organization", async () => {
+    const note = await seedItem("Team note", "for the team");
+    const runId = await seedRun();
+    await choose(runId, [note]);
+    expect(await read(runId, "c1")).toMatchObject({ status: "text" });
+
+    directory.teams = [];
+    expect(await read(runId, "c1")).toMatchObject({ reason: "not-allowed" });
+    directory.teams = ["team-1"];
+    directory.standing = false;
+    expect(await read(runId, "c1")).toMatchObject({ reason: "not-allowed" });
+    expect(await recordsOf(runId)).toHaveLength(1);
+  });
+
+  it("reads the picked version, also when there is a newer one", async () => {
+    const note = await seedItem("Note", "the first version");
+    const runId = await seedRun();
+    await choose(runId, [note]);
+    const newer = await seedVersion(note.artifactId, 2, "the second version", "text/markdown");
+    await admin.query(
+      `UPDATE ${S}."objects" SET data = data || jsonb_build_object('latestRepresentationRevisionId', $2::text) WHERE id = $1`,
+      [note.artifactId, newer.revisionId],
+    );
+    expect(await read(runId, "c1")).toMatchObject({ text: "the first version" });
+  });
+
+  // red-first-expect: the title that was captured
+  it("gives the title that was captured with a record, not one the row got later", async () => {
+    const retitle = (item: Pick, title: string) =>
+      admin.query(`UPDATE ${S}."objects" SET data = data || jsonb_build_object('title', $2::text) WHERE id = $1`, [item.artifactId, title]);
+    const captured = async (record: Record<string, unknown>) => {
+      const item = await seedItem("Captured title", JSON.stringify(record), "application/json");
+      await admin.query(
+        `INSERT INTO ${S}."object_content_snapshots" (id, org_id, object_id, content_digest, effective_base_type,
+           snapshot_schema_version, claim_disposition_fingerprint, representation_revision_id, resource_id, size_bytes)
+         VALUES ($1,$2,$3,'digest',$4,1,'fingerprint',$5,$6,1)`,
+        [`snap-${item.artifactId}`, ORG, item.artifactId, TYPE, item.revisionId, `res-${item.revisionId}`],
+      );
+      return item;
+    };
+    const titled = await captured({ title: "Captured title", body: "one" });
+    const untitled = await captured({ body: "two" });
+    const file = await seedItem("File title", '{"title":"inside the file"}', "application/json");
+    const runId = await seedRun();
+    await choose(runId, [titled, untitled, file]);
+    for (const item of [titled, untitled, file]) await retitle(item, "Later title");
+
+    const first = await read(runId, "c1");
+    expect(first, "the title that was captured").toMatchObject({ status: "text", title: "Captured title" });
+    // A record without a title is named by its type, never by the later title.
+    const second = await read(runId, "c2");
+    expect(second).toMatchObject({ status: "text", title: (second as { type: string }).type });
+    expect(JSON.stringify([first, second])).not.toContain("Later title");
+    // A file has no title of its own, so it goes by the name the item has now.
+    expect(await read(runId, "c3")).toMatchObject({ status: "text", title: "Later title" });
+  });
+
+  it("gives nothing when the record cannot be written", async () => {
+    const note = await seedItem("Note", "words");
+    const runId = await seedRun();
+    await choose(runId, [note]);
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    await admin.query(`ALTER TABLE ${S}."audit_events" RENAME TO "audit_events_away"`);
+    try {
+      const reading = await read(runId, "c1");
+      expect(reading).toMatchObject({ status: "unavailable", reason: "not-recorded" });
+      expect(reading).not.toHaveProperty("text");
+    } finally {
+      await admin.query(`ALTER TABLE ${S}."audit_events_away" RENAME TO "audit_events"`);
+      log.mockRestore();
+    }
+  });
+
+  it("says why an empty, damaged, missing or deleted item cannot be read", async () => {
+    const empty = await seedItem("Empty", "");
+    const damaged = await seedItem("Damaged", "as it was");
+    const missing = await seedItem("Missing", "gone soon");
+    const deleted = await seedItem("Deleted", "deleted soon");
+    const runId = await seedRun();
+    await choose(runId, [empty, damaged, missing, deleted]);
+    await writeFile(damaged.file, "something else");
+    await rm(missing.file);
+    await admin.query(`UPDATE ${S}."objects" SET deleted_at = now() WHERE id = $1`, [deleted.artifactId]);
+    const answers = await Promise.all(["c1", "c2", "c3", "c4"].map((item) => read(runId, item)));
+    expect(answers.map((a) => a.status === "unavailable" && [a.reason, a.message])).toEqual([
+      ["empty", "This item is empty."],
+      ["damaged", "The stored file of this item is damaged and cannot be read."],
+      ["version-gone", "The version of this item that was picked is no longer stored."],
+      ["deleted", "This item was deleted."],
+    ]);
+  });
+
+  it("keeps a given name when a slot that was started earlier is committed later", async () => {
+    const early = await seedItem("Early", "started first");
+    const late = await seedItem("Late", "committed first");
+    const runId = await seedRun();
+    const client = await connect();
+    try {
+      const statements = await statementsOf(runId, [early], "earlySlot");
+      await client.query("BEGIN");
+      await choose(runId, [late], "lateSlot");
+      expect(await namesOf(runId)).toEqual([["c1", late.artifactId]]);
+      for (const statement of statements) await client.query(statement.text, statement.values);
+      await client.query("COMMIT");
+      expect(await namesOf(runId)).toEqual([
+        ["c1", late.artifactId],
+        ["c2", early.artifactId],
+      ]);
+    } finally {
+      await client.end();
+    }
+  });
+
+  it("keeps one order for two slots whose answers hold the same number", async () => {
+    const [b, a] = [await seedItem("B", "b"), await seedItem("A", "a")];
+    const runId = await seedRun();
+    for (const [slot, picked] of [["bSlot", b], ["aSlot", a]] as const) {
+      await choose(runId, [picked], slot);
+    }
+    // Rows that count each slot by itself: both answers hold the number 1.
+    await admin.query(`ALTER TABLE ${S}."run_context_answers" DISABLE TRIGGER USER`);
+    // Without this index the rows come as they lie on disk, so only the query itself orders them.
+    const index = (await admin.query("SELECT indexdef FROM pg_indexes WHERE schemaname = $1 AND indexname = 'rca_run_slot_seq_idx'", [SCHEMA])).rows[0].indexdef as string;
+    await admin.query(`DROP INDEX ${S}."rca_run_slot_seq_idx"`);
+    try {
+      await admin.query(`UPDATE ${S}."run_context_answers" SET answer_seq = 1 WHERE parent_run_id = $1 AND slot_id = 'aSlot'`, [runId]);
+      const wanted = [["c1", a.artifactId], ["c2", b.artifactId]];
+      expect(await namesOf(runId)).toEqual(wanted);
+      // The place of a row on disk changes; the names do not.
+      await admin.query(`UPDATE ${S}."run_context_answers" SET answer_seq = 1 WHERE parent_run_id = $1 AND slot_id = 'aSlot'`, [runId]);
+      expect(await namesOf(runId)).toEqual(wanted);
+    } finally {
+      await admin.query(index);
+      await admin.query(`ALTER TABLE ${S}."run_context_answers" ENABLE TRIGGER USER`);
+    }
+  });
+
+  it("lets the answers of two slots of a run commit only one after the other", async () => {
+    const first = await seedItem("First", "first");
+    const second = await seedItem("Second", "second");
+    const runId = await seedRun();
+    const firstStatements = await statementsOf(runId, [first], "zSlot");
+    const secondStatements = await statementsOf(runId, [second], "aSlot");
+    const [one, two] = [await connect(), await connect()];
+    try {
+      await one.query("BEGIN");
+      for (const statement of firstStatements) await one.query(statement.text, statement.values);
+      const pidOf = async (client: Client) => (await client.query("SELECT pg_backend_pid() AS pid")).rows[0].pid as number;
+      const [firstPid, secondPid] = [await pidOf(one), await pidOf(two)];
+      const following = (async () => {
+        await two.query("BEGIN");
+        for (const statement of secondStatements) await two.query(statement.text, statement.values);
+        await two.query("COMMIT");
+      })();
+      // PostgreSQL itself says that the second transaction waits for the first.
+      await expect
+        .poll(async () => (await admin.query("SELECT pg_blocking_pids($1) AS pids", [secondPid])).rows[0].pids, { timeout: 20_000 })
+        .toEqual([firstPid]);
+      await one.query("COMMIT");
+      await following;
+      expect(await namesOf(runId)).toEqual([
+        ["c1", first.artifactId],
+        ["c2", second.artifactId],
+      ]);
+    } finally {
+      await one.end();
+      await two.end();
+    }
+  });
+
+  it("reads the items of two slots of one run by one list of names", async () => {
+    const outer = await seedItem("Outer", "chosen for the outer agent");
+    const inner = await seedItem("Inner", "chosen for the inner agent");
+    const runId = await seedRun();
+    await choose(runId, [outer], "outerSources");
+    await choose(runId, [inner, outer], "innerSources");
+    expect(await read(runId, "c1")).toMatchObject({ title: "Outer", text: "chosen for the outer agent" });
+    expect(await read(runId, "c2")).toMatchObject({ title: "Inner", text: "chosen for the inner agent" });
+    expect(await read(runId, "c3")).toMatchObject({ reason: "not-picked" });
+
+    await choose(runId, [outer], "innerSources");
+    expect(await read(runId, "c2")).toMatchObject({ reason: "not-picked" });
+    expect(await read(runId, "c1")).toMatchObject({ status: "text" });
+  });
+});
