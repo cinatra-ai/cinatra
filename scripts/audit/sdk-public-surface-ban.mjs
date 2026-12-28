@@ -19,10 +19,34 @@
 // proves the same fence by import-reachability.
 //
 // Caught (any VALUE export of one of these identifiers from index.ts):
-//   - the named 23 fenced constants (HOST_CONNECTOR_SERVICE_CAPABILITIES,
+//   - the named fenced constants (HOST_CONNECTOR_SERVICE_CAPABILITIES,
 //     NANGO_SYSTEM_CAPABILITY, …), AND
 //   - ANY future identifier matching /_CAPABILITY$/ /_CAPABILITY_ID$/ —
 //     fail-closed so a new host capability id can't silently leak.
+//
+// What the source text gate reads (ID = a capability-id constant):
+//
+//   | Written form                                                    | Result   |
+//   | --------------------------------------------------------------- | -------- |
+//   | `export { ID }`, `export { ID as x }`, `export { x as ID }`     | leak     |
+//   | `export const ID = …`, also `let`, `var`, `function`, `class`   | leak     |
+//   | `export const x = ID`, or in a value up to its first semicolon  | leak     |
+//   | `export const x: string = ID`, a type before the value          | leak     |
+//   | `export *` or `export * as x` from a module that defines ids    | leak     |
+//   | `export type { … }`, `export { type x }`                        | none     |
+//   | ID only in the type before the value: `x: typeof ID = …`        | none     |
+//   | ID as default of a type parameter: `x: <T = typeof ID>() => T`  | leak     |
+//   | An export in a comment                                          | none     |
+//   | ID behind a semicolon in the value, as in a function body       | not read |
+//   | A function or class with another name whose body uses ID        | not read |
+//   | A type with braces in braces: `x: { a: { b: string } } = ID`    | not read |
+//   | A local alias: `const x = ID; export { x }`                     | not read |
+//   | `export default`, `async function`, `abstract class`, `enum`    | not read |
+//   | Destructuring: `export const { x } = …`                         | not read |
+//   | `export *` from any other module                                | not read |
+//
+// Text in a string is read like code. The runtime test sees the name of every
+// export, so a name that has the shape of an ID still fails there.
 //
 // Usage:    node scripts/audit/sdk-public-surface-ban.mjs
 // Exit:     0 clean (no capability-id VALUE export on the public root)
@@ -35,6 +59,7 @@ import { readFileSync, realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execSync } from "node:child_process";
+import { stripComments } from "./lib/strip-comments.mjs";
 
 export const INDEX_REL = "packages/sdk-extensions/src/index.ts";
 
@@ -50,6 +75,8 @@ export const FENCED_CONSTANTS = Object.freeze([
   "SOCIAL_POST_CAPABILITY",
   "CRM_PROVIDER_CAPABILITY",
   "PM_PROVIDER_CAPABILITY",
+  "BLOG_PROVIDER_CAPABILITY",
+  "PM_WORK_STORE_CAPABILITY",
   "EMAIL_SEND_CAPABILITY",
   "OBJECT_TYPE_REGISTRAR_CAPABILITY",
   "CRM_POINTER_WRITER_CAPABILITY",
@@ -58,6 +85,8 @@ export const FENCED_CONSTANTS = Object.freeze([
   "SOCIAL_MEDIA_SYSTEM_CAPABILITY",
   "EMAIL_SYSTEM_CAPABILITY",
   "LLM_PROVIDER_SURFACE_CAPABILITY",
+  "LLM_PROVIDER_ADAPTER_CAPABILITY",
+  "LLM_SKILL_DELIVERY_ADAPTER_CAPABILITY",
   "CHAT_USER_CONTEXT_CAPABILITY_ID",
   "CRM_LIST_READER_CAPABILITY_ID",
   "EMAIL_SENDER_IDENTITIES_CAPABILITY_ID",
@@ -69,7 +98,7 @@ export const FENCED_CONSTANTS = Object.freeze([
 ]);
 
 // A capability-id constant follows one of these shapes — fail-closed for any
-// FUTURE id, not just the named 23.
+// FUTURE id, including any missing from the list above.
 const CAPABILITY_IDENT_RE =
   /(?:_CAPABILITY|_CAPABILITY_ID)$|^HOST_CONNECTOR_SERVICE_CAPABILITIES$/;
 
@@ -87,7 +116,9 @@ export const HOST_BUS_CONTRACT_MODULES = Object.freeze([
   "nango-system-contract",
 ]);
 
-// Extract the set of identifiers exported as VALUES from `source`:
+// Each reader below takes the text of a file as it is and strips the comments itself.
+
+// Extract the set of identifiers exported as VALUES from `text`:
 //   - `export { A, B as C } from "…";`   → A, C
 //   - `export const X` / `export function X` / `export class X` → X
 // Deliberately EXCLUDES `export type { … }` and `export type X = …` (TYPE-only
@@ -98,7 +129,8 @@ export const HOST_BUS_CONTRACT_MODULES = Object.freeze([
 // `export type {`). Members written as `type Foo` INSIDE a value block (mixed
 // `export { value, type Foo }` — not used in index.ts but tolerated) are
 // dropped as type-only members.
-export function valueExports(source) {
+export function valueExports(text) {
+  const source = stripComments(text);
   const names = new Set();
 
   // export { ... } [from "..."]; — capture brace body, skip `export type {`.
@@ -131,7 +163,8 @@ export function valueExports(source) {
 // module's ENTIRE value surface (flat, or under a namespace object), which a
 // name-only matcher cannot see into. Returns the list of module specifiers a
 // star re-export targets, paired with the namespace alias (or null for bare `*`).
-export function starReexports(source) {
+export function starReexports(text) {
+  const source = stripComments(text);
   const out = [];
   // export * [as Ns] from "spec";
   const re = /export\s*\*\s*(?:as\s+([A-Za-z_$][\w$]*)\s+)?from\s*["']([^"']+)["']/g;
@@ -156,11 +189,13 @@ function isHostBusContractSpec(spec) {
 // reference to one of the named fenced constants. Conservative: only the explicit
 // FENCED_CONSTANTS identifiers, so legitimate code referencing unrelated values is
 // untouched.
-export function wrapperAliasLeaks(source) {
+export function wrapperAliasLeaks(text) {
+  const source = stripComments(text);
   const leaks = [];
   const fenced = new Set(FENCED_CONSTANTS);
-  // export const|let|var NAME = <init...>;
-  const re = /export\s+(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*([^;]+)/g;
+  // export const|let|var NAME[: <type>] = <init...>; the type may hold `=>` and one level of braces.
+  const re =
+    /export\s+(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::(?:[^={};]|=>|\{[^{}]*\})*)?=\s*([^;]+)/g;
   let m;
   while ((m = re.exec(source)) !== null) {
     const init = m[2];
