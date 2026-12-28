@@ -245,7 +245,7 @@ async function record(headers: Record<string, string | string[]> = {}, body?: st
       const send = secure ? secureRequest : request
       send({
         hostname: "127.0.0.1", port: secure ? server.secure : server.plain, method: "POST", path,
-        ...(secure && { rejectUnauthorized: false }),
+        ...(secure && { ca: run.tls().cert, servername: "connection-service.invalid" }),
         headers: { host: "connection-service.invalid", ...headers },
       }, response => {
         response.on("end", resolve).on("error", reject).resume()

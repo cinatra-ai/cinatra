@@ -111,7 +111,7 @@
               "change": "inserted",
               "row": {
                 "key": "connector_config:nango_connections",
-                "value": "{\"connections\":{\"a2aServer\":[],\"apify\":[],\"apollo\":[],\"claude\":[],\"drupal\":[],\"gemini\":[],\"github\":[],\"gmail\":[],\"googleCalendar\":[],\"googleOAuth\":[],\"linkedin\":[],\"openai\":[{\"connectorKey\":\"openai\",\"connectedAt\":\"2026-01-02T03:04:05.678Z\",\"scope\":\"app\",\"connectionId\":\"cinatra-openai\",\"providerConfigKey\":\"cinatra-openai\",\"metadata\":{\"projectId\":null,\"organizationId\":null}}],\"tailscale\":[],\"tailscaleOauth\":[],\"wordpress\":[],\"youtube\":[]}}"
+                "value": "{\"connections\":{\"a2aServer\":[],\"apify\":[],\"apollo\":[],\"claude\":[],\"drupal\":[],\"gemini\":[],\"github\":[],\"gmail\":[],\"googleCalendar\":[],\"googleOAuth\":[],\"linkedin\":[],\"openai\":[{\"connectedAt\":\"2026-01-02T03:04:05.678Z\",\"scope\":\"app\",\"connectionId\":\"cinatra-openai\",\"providerConfigKey\":\"cinatra-openai\",\"metadata\":{\"projectId\":null,\"organizationId\":null},\"connectorKey\":\"openai\"}],\"tailscale\":[],\"tailscaleOauth\":[],\"wordpress\":[],\"youtube\":[]}}"
               }
             },
             {
@@ -284,7 +284,7 @@
               "change": "updated",
               "row": {
                 "key": "connector_config:nango_connections",
-                "value": "{\"connections\":{\"a2aServer\":[],\"apify\":[],\"apollo\":[],\"claude\":[],\"drupal\":[],\"gemini\":[],\"github\":[],\"gmail\":[],\"googleCalendar\":[],\"googleOAuth\":[],\"linkedin\":[],\"openai\":[{\"connectorKey\":\"openai\",\"connectedAt\":\"2026-01-02T04:04:05.678Z\",\"scope\":\"app\",\"connectionId\":\"cinatra-openai\",\"providerConfigKey\":\"cinatra-openai\",\"metadata\":{\"projectId\":null,\"organizationId\":null}}],\"tailscale\":[],\"tailscaleOauth\":[],\"wordpress\":[],\"youtube\":[]}}"
+                "value": "{\"connections\":{\"a2aServer\":[],\"apify\":[],\"apollo\":[],\"claude\":[],\"drupal\":[],\"gemini\":[],\"github\":[],\"gmail\":[],\"googleCalendar\":[],\"googleOAuth\":[],\"linkedin\":[],\"openai\":[{\"connectedAt\":\"2026-01-02T04:04:05.678Z\",\"scope\":\"app\",\"connectionId\":\"cinatra-openai\",\"providerConfigKey\":\"cinatra-openai\",\"metadata\":{\"projectId\":null,\"organizationId\":null},\"connectorKey\":\"openai\"}],\"tailscale\":[],\"tailscaleOauth\":[],\"wordpress\":[],\"youtube\":[]}}"
               }
             },
             {
@@ -429,7 +429,7 @@
                 "id": {
                   "random id": 3
                 },
-                "body": "The OpenAI API key was validated and saved on this instance, so OpenAI is usable now. Copying it to the connection service did not complete, and the remote state could not be confirmed — this instance now holds no verified connection-service credential for OpenAI, and an unverified remote copy may or may not remain. Reason: Request failed with status code 400. Check the connection service, then save the key again so the copy is re-made and verified.",
+                "body": "The OpenAI API key was validated and saved on this instance, so OpenAI is usable now. Copying it to the connection service did not complete, and the remote state could not be confirmed — this instance now holds no verified connection-service credential for OpenAI, and an unverified remote copy may or may not remain. Reason: The connection service (Nango) could not be reached or did not accept the request. Check that it is running and that this instance uses its secret key, then try again.. Check the connection service, then save the key again so the copy is re-made and verified.",
                 "href": "/configuration/llm",
                 "kind": "warning",
                 "title": "OpenAI connected — connection-service copy not confirmed",
