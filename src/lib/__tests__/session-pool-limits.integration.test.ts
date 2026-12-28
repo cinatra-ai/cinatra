@@ -181,6 +181,25 @@ describe.skipIf(!RUN)("the pool of the sessions, when connections go silent", ()
     await full();
   });
 
+  it("ends the wait for a new connection that goes silent while the pool prepares it, and keeps nothing of it", async () => {
+    const lost = vi.fn();
+    process.on("unhandledRejection", lost);
+    try {
+      await full();
+      postgres.silence();
+      await Promise.all(many(PLACES, page).map((one) => outcome(one)));
+      expect(sessions.betterAuthPool.totalCount).toBe(0);
+      postgres.silenceAt(/client_connection_check_interval/);
+      expect(await outcome(page())).toBe("an error");
+      expect([sessions.betterAuthPool.totalCount, sessions.betterAuthPool.waitingCount]).toEqual([0, 0]);
+      expect(await outcome(page(), 2_000)).toBe("Ada");
+      await full();
+      expect(lost).not.toHaveBeenCalled();
+    } finally {
+      process.off("unhandledRejection", lost);
+    }
+  });
+
   it("leaves nothing behind in Postgres when a lock holds the reads up for longer than the limit", async () => {
     const { runPostgresQueriesAsync } = await import("@/lib/postgres-async");
     const roadsOfLocks = [
