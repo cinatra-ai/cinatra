@@ -131,7 +131,9 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      calculation) is computed. A
      plain write and a delete are no read; `+=` and `++` are. Host port names stay
      exempt on this path. `vendor-connection-key-name-in-core` reuses this
-     reading for connection keys with its own tag handling.
+     reading for connection keys with its own tag handling, and
+     `vendor-outside-system-name-in-core` for the outside system a connector
+     declares (cinatra#7560).
      Next stage (cinatra#7325): a declared type or a wrapper on either object,
      deeper levels, spreads, imported objects, aliases, `.get()`, `.find()` and
      literal keys in type arguments, computed destructuring

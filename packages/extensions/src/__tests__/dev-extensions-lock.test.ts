@@ -102,7 +102,7 @@ describe("dev-extensions clone-back lock (pinned CI universe)", () => {
 const PINNED_FIXES: Record<string, string> = {
   // The Twenty connector reads the event-stream response frame that answers
   // its own request, so the list picker can read the CRM lists.
-  "@cinatra-ai/twenty-connector": "852e24db07118b0557ffe4c3fe17d5d5d8ad73ca",
+  "@cinatra-ai/twenty-connector": "01f0b596bf9beb560f06d3e88f7d38026ed41ad9",
 };
 
 describe("dev-extensions clone-back lock (pinned fixes)", () => {

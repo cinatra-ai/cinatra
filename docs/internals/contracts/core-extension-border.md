@@ -1913,9 +1913,46 @@ target module takes precedence, even when it names a different folder on the pat
 The ledger stores the rule id separately. The key is `<path>::<detail> [<original reading>]`,
 including any occurrence number in the detail.
 
-The Twenty and Plane connectors declare no connection key. The word `plane` also refers to
-core's own execution plane. Both connectors need a manifest field naming the outside system
-for this check to identify it.
+A connector without a connection key names its outside system in `cinatra.outsideSystem`; see
+the next section.
+
+### `vendor-outside-system-name-in-core` (cinatra#7560)
+
+The rule takes `cinatra.outsideSystem.name` of every pinned non-artifact package. A manifest
+that cannot be read or parsed fails the gate. A name whose first words spell a whole core
+workspace package is skipped, as for connection keys.
+
+A name without `ordinaryWord: true` is read in every position connection keys are read in,
+with the same comparison:
+
+- decisions, lookups, object keys, types and tags, by exact spelling
+- file, folder, route, table, job and export names, and the imports of modules so named
+- the positions of the next sections: SDK members, host service ids, package folders,
+  module imports, module constants, local functions, stack files and core addresses
+
+A name with `ordinaryWord: true` is a word core uses itself, as in `execution plane`. The rule
+reads it only as a whole string literal:
+
+| Position | Example | Result |
+| --- | --- | --- |
+| A decision, a lookup, a quoted object key, a type | `provider === "plane"` | finding |
+| The whole value of a module constant | `const SYSTEM = "plane"` | finding |
+| A type or kind that names a connector or a connection | `row.connectorKind === "plane"` | finding |
+| Any other type or kind | `row.kind === "plane"` | none |
+| An object key without quotes | `{ plane: 1 }` | none |
+| The word inside a longer name or text | `execution-plane.ts`, `planeParts` | none |
+| Stack files and addresses | `services.plane` | none |
+| A string in another place, such as a call argument | `open("plane")` | not read |
+
+When several connectors declare one name, it is an ordinary word only if all of them say so.
+
+A place that also carries a host, provider or connection key name stays with that name. For a
+name that is itself a host-derived name, the rule adds only the tags of connectors and
+connections. The findings of all positions carry this rule id, also where the position has a
+rule of its own; the key ends with the reading that found it, in brackets.
+
+Next stage (cinatra#7328): an ordinary word as the whole name of a service, a volume, a
+network or a profile in a stack file.
 
 ### Three more positions of a vendor name (cinatra#7326, stage 1)
 

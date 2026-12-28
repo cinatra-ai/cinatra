@@ -280,6 +280,10 @@
 // CONNECTION KEYS (cinatra#7325, rule `vendor-connection-key-name-in-core`): read pinned non-artifact
 // connection keys outside core package prefixes. Keep shared names with their existing readings.
 //
+// OUTSIDE SYSTEMS (cinatra#7560, rule `vendor-outside-system-name-in-core`): read the name a pinned
+// non-artifact package declares in `cinatra.outsideSystem`, wherever a connection key is read. A name
+// marked as an ordinary word is read as a whole string literal only.
+//
 // THREE MORE POSITIONS (cinatra#7326, stage 1): SDK members, host service ids and package
 // folders each keep their own rule and one matching name. Each file records a member once
 // per owner and an id once.
@@ -5193,16 +5197,36 @@ export const VENDOR_CONNECTION_KEY_RULE = "vendor-connection-key-name-in-core";
 
 export function deriveConnectionKeyShortNames(repoRoot, pinnedPacks, known, workspacePackages) {
   const fields = [["cinatra.connectionKeys", (c) => Array.isArray(c.connectionKeys) ? c.connectionKeys : []]];
+  return declaredShortNames(loadManifestShortNames(repoRoot, pinnedPacks, fields), "the connection key it declares", known, workspacePackages);
+}
+
+function declaredShortNames(declared, host, known, workspacePackages) {
   const core = [...workspacePackages].map((pkg) => nameWordParts(pkg.replace(/^@[^/]+\//, "")));
   const knownNames = [...known.keys()];
   const names = new Map();
-  for (const [name, packages] of loadManifestShortNames(repoRoot, pinnedPacks, fields)) {
+  for (const [name, packages] of declared) {
     const parts = nameWordParts(name);
     if (core.some((words) => words.length && words.every((word, i) => parts[i] === word))) continue;
-    const key = { packages, host: "the connection key it declares" };
-    if (!known.has(name) && knownNames.some((s) => carriesShortName(parts, s))) key.literalOnly = true;
-    names.set(name, key);
+    const entry = { packages, host };
+    if (!known.has(name) && knownNames.some((s) => carriesShortName(parts, s))) entry.literalOnly = true;
+    names.set(name, entry);
   }
+  return names;
+}
+
+export const VENDOR_OUTSIDE_SYSTEM_RULE = "vendor-outside-system-name-in-core";
+
+/** The names the pinned packages declare in `cinatra.outsideSystem`, in the shape of
+ *  deriveConnectionKeyShortNames. A name is an ordinary word when every package that declares it says
+ *  so; it counts as a whole string literal only (`literalOnly`), never inside a longer name. */
+export function deriveOutsideSystemNames(repoRoot, pinnedPacks, known, workspacePackages) {
+  const read = (ordinary) => loadManifestShortNames(repoRoot, pinnedPacks, [["cinatra.outsideSystem", (c) =>
+    (c.outsideSystem?.ordinaryWord === true) === ordinary ? [c.outsideSystem?.name] : []]]);
+  const named = (ordinary) => declaredShortNames(read(ordinary), "the outside system it declares", known, workspacePackages);
+  const names = named(true);
+  for (const entry of names.values()) Object.assign(entry, { ordinaryWord: true, literalOnly: true });
+  for (const [name, entry] of named(false)) names.set(name, entry);
+  for (const entry of names.values()) entry.outsideSystem = true;
   return names;
 }
 
@@ -5212,6 +5236,10 @@ function vendorFinding(name, ...args) {
 }
 
 const asConnectionKeyFinding = (f) => ({ ...asProviderFinding(f), rule: VENDOR_CONNECTION_KEY_RULE });
+const asOutsideSystemFinding = (f) => ({ ...asProviderFinding(f), rule: VENDOR_OUTSIDE_SYSTEM_RULE });
+/** A finding of a rule that reads all vendor names together: one for a declared outside system goes
+ *  to the rule of those names. `entry` is the name's entry in the set the rule reads. */
+const filedByName = (f, entry) => (entry.outsideSystem ? asOutsideSystemFinding(f) : f);
 
 /** Whether `text` holds one of `names`, case and separators aside: a file without one holds no
  *  literal and no identifier of it. */
@@ -5884,9 +5912,14 @@ export const VENDOR_STACK_RULE = "vendor-name-in-stack-file";
 // A part that holds a dot is quoted, so two dotted keys never read alike.
 const keyPart = (name) => (/[."]/.test(name) ? JSON.stringify(name) : name);
 
-function positionMatches(name, combined) {
+/** `value`: `name` is the whole value of a string, the one form an ordinary word is read in. */
+function positionMatches(name, combined, value = false) {
   const parts = nameWordParts(name);
-  return [...combined.keys()].filter((short) => carriesShortName(parts, short));
+  const matches = [...combined.keys()].filter((short) =>
+    combined.get(short).ordinaryWord ? value && name === short : carriesShortName(parts, short));
+  // A place that also carries another vendor name stays with that name.
+  const others = matches.filter((short) => !combined.get(short).outsideSystem);
+  return others.length ? others : matches;
 }
 
 function namesInText(text, combined) {
@@ -5900,9 +5933,9 @@ function namesInText(text, combined) {
   return names;
 }
 
-function positionFinding({ rule, file, line, label, message, suffix = "" }, names, baselineKeys) {
+function positionFinding({ rule, file, line, label, message, suffix = "" }, names, combined, baselineKeys) {
   const candidates = names.map((name) => {
-    const f = finding(rule, file, line, `${label} carries ${name}${suffix}`, message);
+    const f = filedByName(finding(rule, file, line, `${label} carries ${name}${suffix}`, message), combined.get(name));
     return { f, name, recorded: baselineKeys.has(keyOf(f)), length: nameWordParts(name).join("").length };
   });
   candidates.sort((a, b) => Number(b.recorded) - Number(a.recorded) || b.length - a.length ||
@@ -5921,15 +5954,15 @@ function moduleConstantFindings(file, sf, combined, baselineKeys) {
     if (init && (ts.isArrowFunction(init) || ts.isFunctionExpression(init))) continue;
     const name = decl.name.text;
     const line = sf.getLineAndCharacterOfPosition(decl.name.getStart(sf)).line + 1;
-    const add = (label, text) => {
-      const names = positionMatches(text, combined);
+    const add = (label, text, isValue = false) => {
+      const names = positionMatches(text, combined, isValue);
       if (names.length) out.push(positionFinding({
         rule: VENDOR_MODULE_CONSTANT_RULE, file, line, label, message: "core names a constant after an outside vendor",
-      }, names, baselineKeys));
+      }, names, combined, baselineKeys));
     };
     add(`constant ${name}`, name);
     const value = plainStringValue(init);
-    if (value !== null && !/\s/.test(value) && !WEB_LINK_RE.test(value)) add(`value of constant ${name}`, value);
+    if (value !== null && !/\s/.test(value) && !WEB_LINK_RE.test(value)) add(`value of constant ${name}`, value, true);
   }
   return out;
 }
@@ -5967,7 +6000,7 @@ function localFunctionFindings(file, text, sf, combined, baselineKeys) {
       if (names.length) out.push(positionFinding({
         rule: VENDOR_LOCAL_FUNCTION_RULE, file, line: sf.getLineAndCharacterOfPosition(id.getStart(sf)).line + 1,
         label: `function ${id.text}`, message: "core names a function after an outside vendor",
-      }, names, baselineKeys));
+      }, names, combined, baselineKeys));
     }
     ts.forEachChild(n, visit);
   };
@@ -5992,7 +6025,7 @@ function vendorCodePositions(file, text, combined, baselineKeys) {
     const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
     out.push(positionFinding({
       rule, file, line, label, message: "core names a declaration after an outside vendor",
-    }, names, baselineKeys));
+    }, names, combined, baselineKeys));
   };
   const host = HOST_RESERVED_PACKAGE + ":";
   const readDeclaration = (n, prefix = "") => {
@@ -6084,7 +6117,7 @@ function vendorPackageFolders(repoRoot, combined, baselineKeys) {
     if (names.length) out.push(positionFinding({
       rule: VENDOR_PACKAGE_FOLDER_RULE, file: `packages/${e.name}`, line: 1, label: `package folder ${e.name}`,
       message: "core names a package folder after an outside vendor",
-    }, names, baselineKeys));
+    }, names, combined, baselineKeys));
   }
   return out;
 }
@@ -6129,7 +6162,7 @@ function vendorModuleImports({ repoRoot, options, importsByFile, definedNames, p
           rule: VENDOR_MODULE_IMPORT_RULE, file, line,
           label: `imports ${imported} (${part.kind} ${part.name}`, suffix: ")",
           message: "core imports a module named after an outside vendor",
-        }, names, baselineKeys));
+        }, names, combined, baselineKeys));
       }
       const best = candidates.find((c) => baselineKeys.has(keyOf(c))) ?? candidates[0];
       if (best) out.push(best);
@@ -6187,7 +6220,7 @@ function vendorStackPositions(file, text, combined) {
     text.split(/\r?\n/).forEach((line, i) => {
       if (/^\s*#/.test(line)) return;
       for (const name of namesInText(line, combined)) {
-        out.push(finding(rule, file, i + 1, occurrenceDetail(counts, rule, `text carries ${name}`), message));
+        out.push(filedByName(finding(rule, file, i + 1, occurrenceDetail(counts, rule, `text carries ${name}`), message), combined.get(name)));
       }
     });
     return out;
@@ -6205,7 +6238,7 @@ function vendorStackPositions(file, text, combined) {
           const detail = `entry ${entry} carries ${name}`;
           if (seen.has(detail)) continue;
           seen.add(detail);
-          out.push(finding(rule, file, line, occurrenceDetail(counts, rule, detail), message));
+          out.push(filedByName(finding(rule, file, line, occurrenceDetail(counts, rule, detail), message), combined.get(name)));
         }
       }
     } else if (isMap(node)) {
@@ -6355,6 +6388,8 @@ export const KNOWN_RULES = new Set([
   // cinatra#4517: the short-name readings, for the provider names only a manifest declares.
   "vendor-provider-name-in-core",
   "vendor-connection-key-name-in-core",
+  // cinatra#7560: the same readings, for the outside system a connector declares.
+  "vendor-outside-system-name-in-core",
   // cinatra#7326, stage 1.
   "vendor-name-in-sdk-member",
   "vendor-name-in-host-service-id",
@@ -6649,6 +6684,7 @@ export function scanRepository({
   vendorShortNames = null,
   providerShortNames = null,
   connectionKeyShortNames = null,
+  outsideSystemNames = null,
   connectorManifests = null,
   flowShapeRule = null,
   fieldNameRule = null,
@@ -6697,14 +6733,27 @@ export function scanRepository({
     : deriveConnectionKeyShortNames(repoRoot, pinnedPacks, knownNames, workspacePackages));
   const hostKeys = new Map([...declaredKeys].filter(([name]) => vendors?.has(name) && !declaredProviders.has(name)));
   const literalKeys = new Map([...declaredKeys].filter(([name]) => !knownNames.has(name)));
-  const literals = new Map([...knownNames, ...literalKeys]);
   const keys = new Map([...literalKeys].filter(([, key]) => !key.literalOnly));
-  const combined = new Map([...knownNames, ...keys]);
+  // cinatra#7560: the declared outside systems, read where the connection keys are read. A name one of
+  // the sets above holds stays with it.
+  const namesBefore = new Map([...knownNames, ...declaredKeys]);
+  const declaredSystems = outsideSystemNames ?? (!vendors || vendorShortNames
+    ? new Map()
+    : deriveOutsideSystemNames(repoRoot, pinnedPacks, namesBefore, workspacePackages));
+  const hostSystems = new Map([...declaredSystems].filter(([name]) => vendors?.has(name) && !declaredProviders.has(name) && !declaredKeys.has(name)));
+  const systems = new Map([...declaredSystems].filter(([name]) => !namesBefore.has(name)));
+  const ordinaryWords = new Map([...systems].filter(([, system]) => system.ordinaryWord));
+  const systemNames = new Map([...systems].filter(([, system]) => !system.literalOnly));
+  const literals = new Map([...knownNames, ...literalKeys, ...systems]);
+  const combined = new Map([...knownNames, ...keys, ...systemNames, ...ordinaryWords]);
   const positions = [];
   const knownPaths = new Set();
   const importsByFile = new Map();
   const compilerOptions = existsSync(join(repoRoot, "tsconfig.json")) ? productCompilerOptions(repoRoot) : undefined;
   if (keys.size) nameSets.push({ names: keys, known: [...knownNames.keys()], filed: (found) => found.map(asConnectionKeyFinding) });
+  if (systemNames.size) {
+    nameSets.push({ names: systemNames, known: [...knownNames.keys(), ...keys.keys()], filed: (found) => found.map(asOutsideSystemFinding) });
+  }
   // cinatra#5481, stage 3: the short names `pack-short-name-set-in-core` reads, so a lookup on a set
   // that rule reports stays with it.
   const shortNames = packShortNames(packs, declaredNames);
@@ -6712,6 +6761,10 @@ export function scanRepository({
   // these too; the real run reads the manifest of every pinned package, and a missing one fails closed.
   const manifests = connectorManifests ?? (!vendors || vendorShortNames ? new Map() : readPinnedManifests(repoRoot, pinnedPacks));
   const addresses = { names: connectorDeclaredNames(manifests), occurrenceDetail };
+  const systemAddresses = {
+    names: new Set([...declaredSystems].filter(([name, system]) => !system.ordinaryWord && !addresses.names.has(name)).map(([name]) => name)),
+    occurrenceDetail,
+  };
   // cinatra#5481, stage 5: the host port names the SDK declares, read where the vendor rule runs. A
   // fixture tree that passes `vendorShortNames` and holds no SDK file reads none; the real run never
   // sets `vendorShortNames`, so there a missing declaration fails closed.
@@ -6734,6 +6787,9 @@ export function scanRepository({
       findings.push(...scanSinglePackageDeclarationReaders({ file, text, workspaceDirs, aliases }));
       if (vendors) {
         findings.push(...scanAddressShortNames(parseSource(file, text), addresses));
+        if (systemAddresses.names.size && holdsName(text, systemAddresses.names)) {
+          findings.push(...scanAddressShortNames(parseSource(file, text), systemAddresses).map(asOutsideSystemFinding));
+        }
         if (combined.size && (file.startsWith("src/") || /^packages\/[^/]+\/src\//.test(file))) {
           if (!DECLARATION_FILE_RE.test(file)) importsByFile.set(file, vendorImportsOf(file, text, compilerOptions));
           positions.push(...vendorCodePositions(file, text, combined, baseline.keys));
@@ -6760,9 +6816,17 @@ export function scanRepository({
         };
         additional(declaredProviders, true, asProviderFinding);
         additional(hostKeys, "connection", asConnectionKeyFinding);
-        // A mixed identity union needs the whole vocabulary. Only its connection keys belong here.
-        if (literalKeys.size && holdsName(text, literalKeys.keys())) {
-          findings.push(...read(literals, true).filter((f) => literalKeys.has(f.shortName)).map(asConnectionKeyFinding));
+        additional(hostSystems, "connection", asOutsideSystemFinding);
+        // A mixed identity union needs the whole vocabulary. Only its connection keys and outside
+        // systems belong here.
+        if (holdsName(text, [...literalKeys.keys(), ...systems.keys()])) {
+          const all = read(literals, true);
+          findings.push(...all.filter((f) => literalKeys.has(f.shortName)).map(asConnectionKeyFinding));
+          findings.push(...all.filter((f) => systems.has(f.shortName) && !ordinaryWords.has(f.shortName)).map(asOutsideSystemFinding));
+        }
+        // For an ordinary word a tag counts only when it names a connector or a connection.
+        if (holdsName(text, ordinaryWords.keys())) {
+          findings.push(...read(literals, "connection").filter((f) => ordinaryWords.has(f.shortName)).map(asOutsideSystemFinding));
         }
       }
       findings.push(...scanFlowShapeLiterals({ file, text, shapes }));
@@ -6884,10 +6948,6 @@ export function scanRepository({
   const definedNames = vendors ? coreDefinedNames(repoRoot) : [];
   for (const { names: set, filed, known } of nameSets) {
     const vendorFindings = vendorShortNameFindings({ names: definedNames, vendors: set, known });
-    // A host or provider can name another segment of the same imported path.
-    if (!known) {
-      for (const f of vendorFindings) knownPaths.add(f.file);
-    }
     const imports = { repoRoot, vendorFindings, aliases, workspaceDirs, knownPaths: known ? knownPaths : undefined };
     findings.push(
       ...filed([
@@ -6904,6 +6964,8 @@ export function scanRepository({
         ...vendorExportFindings({ repoRoot, vendors: set, known }),
       ]),
     );
+    // An earlier set can name another segment of a path a later set reads.
+    for (const f of vendorFindings) knownPaths.add(f.file);
   }
   if (vendors && combined.size) {
     const packageFolders = vendorPackageFolders(repoRoot, combined, baseline.keys);

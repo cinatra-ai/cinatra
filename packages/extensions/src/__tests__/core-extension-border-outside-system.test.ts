@@ -1,0 +1,236 @@
+// cinatra#7560. The outside system a connector declares, read by the border gate wherever it reads a
+// connection key. A name that is also an ordinary word is read as a whole string literal only.
+import { beforeEach, describe, expect, it } from "vitest";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import * as path from "node:path";
+import { pathToFileURL } from "node:url";
+
+type Finding = { rule: string; file: string; line: number; detail: string };
+type Entry = { rule: string; key: string; reason: string };
+type Names = Map<string, Record<string, unknown>>;
+type Gate = {
+  KNOWN_RULES: Set<string>;
+  FLOOR_FILE: string;
+  deriveConnectionKeyShortNames: (root: string, pinned: string[], known: Names, workspace: Set<string>) => Names;
+  deriveOutsideSystemNames: (root: string, pinned: string[], known: Names, workspace: Set<string>) => Names;
+  scanRepository: (input: Record<string, unknown>) => { findings: Finding[]; violations: Finding[]; stale: string[] };
+  checkFloorAgainstBase: (input: { repoRoot: string; env: Record<string, string> }) => { ok: boolean; growth: string[] };
+};
+type FloorFixture = {
+  makeFloorRepo: (input: { base: Record<string, unknown>; head: Record<string, unknown> }) => { root: string; cleanup: () => void };
+  PULL_REQUEST_RUN: Record<string, string>;
+};
+
+const ROOT = path.join(__dirname, "..", "..", "..", "..");
+const load = (...parts: string[]) => import(pathToFileURL(path.join(ROOT, "scripts", ...parts)).href);
+const gate = (await load("ci", "core-extension-border-gate.mjs")) as unknown as Gate;
+const floor = (await load("audit", "__tests__", "floor-base-fixture.mjs")) as unknown as FloorFixture;
+const RULE = "vendor-outside-system-name-in-core";
+
+beforeEach(() => {
+  expect(gate.KNOWN_RULES.has(RULE), `the gate has the rule ${RULE}`).toBe(true);
+});
+
+/** Two made-up connectors: `quill` is a name of its own, `lane` is also a word core uses. */
+const SYSTEMS: Record<string, unknown> = {
+  "quill-connector": { kind: "connector", outsideSystem: { name: "quill" } },
+  "lane-connector": { kind: "connector", outsideSystem: { name: "lane", ordinaryWord: true } },
+};
+type Files = Record<string, string>;
+type Options = { manifests?: Record<string, unknown>; vendors?: string[]; providers?: string[]; entries?: Entry[] };
+
+function withTree<T>(files: Files, manifests: Record<string, unknown>, read: (root: string, pinned: string[]) => T): T {
+  const root = mkdtempSync(path.join(tmpdir(), "border-outside-system-"));
+  const put = (file: string, content: string) => {
+    mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+    writeFileSync(path.join(root, file), content);
+  };
+  try {
+    spawnSync("git", ["init", "-q"], { cwd: root });
+    const pinned = Object.keys(manifests).map((name) => `@example-org/${name}`);
+    const lock = JSON.stringify({ packages: pinned.map((packageName) => ({ packageName })) });
+    put("cinatra-required-extensions.lock.json", lock);
+    put("cinatra-dev-extensions.lock.json", lock);
+    put("src/app/page.tsx", "export default function P() { return null; }\n");
+    put("packages/agents/src/kind-table.ts", 'const RENDERER_KIND_TABLE = { "note-input": { renderer: C } };');
+    for (const [name, cinatra] of Object.entries(manifests)) {
+      put(`extensions/example-org/${name}/package.json`, JSON.stringify({ cinatra }));
+    }
+    for (const [file, content] of Object.entries(files)) put(file, content);
+    return read(root, pinned);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+const named = (names: string[]): Names => new Map(names.map((name) => [name, { packages: ["@example-org/other-connector"], host: "fixture" }]));
+
+function scan(files: Files, { manifests = SYSTEMS, vendors = [], providers = [], entries = [] }: Options = {}) {
+  return withTree(files, manifests, (root, pinned) => {
+    const baselinePath = path.join(root, "ledger.json");
+    writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries }));
+    const known = named([...vendors, ...providers]);
+    const keys = gate.deriveConnectionKeyShortNames(root, pinned, known, new Set());
+    const result = gate.scanRepository({
+      repoRoot: root, baselinePath, ports: false, coreToolRegistrations: [],
+      declaredTypeIds: new Map(), singleFamilyKinds: new Map(),
+      vendorShortNames: named(vendors), providerShortNames: named(providers), connectionKeyShortNames: keys,
+      outsideSystemNames: gate.deriveOutsideSystemNames(root, pinned, new Map([...known, ...keys]), new Set()),
+      connectorManifests: new Map(Object.entries(manifests).map(([name, cinatra]) => [`@example-org/${name}`, { cinatra }])),
+    });
+    const vendorRules = (f: Finding) => f.rule.startsWith("vendor-") || f.rule.includes("-imports-vendor-") || f.rule.startsWith("connector-short-");
+    return { ...result, violations: result.violations.filter(vendorRules) };
+  });
+}
+
+const found = (files: Files, options?: Options) => scan(files, options).violations.map((f) => `${f.rule}: ${f.detail}`);
+const code = (text: string): Files => ({ "src/lib/mark.ts": text });
+const moduleNamed = (name: string): Files => ({ [`src/lib/${name}-sync.ts`]: "export const value = 1;" });
+
+describe("the outside system a connector declares", () => {
+  /** Where a whole string literal carries the name: read for both kinds of names. */
+  const LITERALS: [place: string, reading: string, files: (name: string) => Files][] = [
+    ["identity comparison", "vendor-short-name-decision-in-core", (n) => code(`const a = provider === "${n}";`)],
+    ["comparison on a screen", "vendor-short-name-decision-in-core-screen", (n) => ({ "src/app/view.tsx": `const a = selected === "${n}";` })],
+    ["comparison in code", "vendor-short-name-decision-in-core-code", (n) => code(`const a = stored === "${n}";`)],
+    ["connector tag", "vendor-short-name-decision-in-core-code", (n) => code(`const a = row.connectorKind === "${n}";`)],
+    ["switch on a connection tag", "vendor-short-name-decision-in-core-code", (n) => code(`switch (connection.kind) { case "${n}": break; }`)],
+    ["list lookup", "vendor-short-name-lookup-in-core", (n) => code(`const a = ["${n}"].includes(stored);`)],
+    ["argument of includes", "vendor-short-name-includes-in-core", (n) => code(`const a = h.includes("${n}");`)],
+    ["call lookup", "vendor-short-name-call-in-core", (n) => code(`const a = enabled.has("${n}");`)],
+    ["object key in quotes", "vendor-short-name-key-in-core", (n) => code(`const A: Record<string, number> = { "${n}": 1 };`)],
+    ["type", "vendor-short-name-type-in-core", (n) => code(`type A = Ctx["${n}"];`)],
+    ["value of a constant", "vendor-name-in-module-constant", (n) => code(`const SYSTEM = "${n}";`)],
+  ];
+  /** Where the name stands inside a name of core's: read only for a name that is no ordinary word. */
+  const NAMES: [place: string, reading: string, files: (name: string) => Files][] = [
+    ["tag of core's own", "vendor-short-name-decision-in-core-code", (n) => code(`const a = row.kind === "${n}";`)],
+    ["object key", "vendor-short-name-key-in-core", (n) => code(`const A: Record<string, number> = { ${n}: 1 };`)],
+    ["file", "vendor-short-name-in-core-name", moduleNamed],
+    ["folder", "vendor-short-name-in-core-name", (n) => ({ [`src/lib/${n}/index.ts`]: "export {};" })],
+    ["route", "vendor-short-name-in-core-name", (n) => ({ [`src/app/${n}/page.tsx`]: "export default function P() { return null; }" })],
+    ["import of a page", "core-page-imports-vendor-named-module", (n) => ({ ...moduleNamed(n), "src/app/page.tsx": `import "../lib/${n}-sync";` })],
+    ["package import of a page", "core-page-imports-vendor-named-package-export", (n) => ({
+      "packages/x/package.json": JSON.stringify({ name: "@example-org/x", exports: { ".": `./src/${n}-sync.ts` } }),
+      [`packages/x/src/${n}-sync.ts`]: "export const value = 1;",
+      "src/app/page.tsx": 'import "@example-org/x";',
+    })],
+    ["import of an app file", "core-app-file-imports-vendor-named-module", (n) => ({ ...moduleNamed(n), "src/app/panel.tsx": `import "../lib/${n}-sync";` })],
+    ["import of a module", "vendor-named-module-import", (n) => ({
+      ...moduleNamed(n), "src/lib/other.ts": `import "./${n}-sync";`, "tsconfig.json": JSON.stringify({ compilerOptions: { moduleResolution: "bundler", module: "esnext" } }),
+    })],
+    ["table", "vendor-short-name-in-core-table", (n) => code(`import { pgTable } from "drizzle-orm/pg-core"; export const t = pgTable("${n}_rows", {});`)],
+    ["job", "vendor-short-name-in-core-job", (n) => ({ "src/lib/background-jobs-names.ts": `export const BACKGROUND_JOB_NAMES = { RUN: "${n}-sync" } as const;` })],
+    ["export", "vendor-short-name-in-core-export", (n) => code(`export const ${n}Parts = () => [];`)],
+    ["name of a constant", "vendor-name-in-module-constant", (n) => code(`const ${n}Limit = 3;`)],
+    ["local function", "vendor-name-in-local-function", (n) => code(`function ${n}Run() {}`)],
+    ["longer value of a constant", "vendor-name-in-module-constant", (n) => code(`const QUEUE = "${n}-sync";`)],
+    ["member of an SDK type", "vendor-name-in-sdk-member", (n) => ({ "packages/sdk-x/src/types.ts": `interface Port { ${n}Id: string }` })],
+    ["host service id", "vendor-name-in-host-service-id", (n) => code(`resolve("@cinatra-ai/host:${n}-link");`)],
+    ["package folder", "vendor-name-in-package-folder", (n) => ({ [`packages/${n}-x/package.json`]: "{}" })],
+    ["Compose service", "vendor-name-in-stack-file", (n) => ({ "docker-compose.yml": `services:\n  ${n}-db:\n    image: x\n` })],
+    ["build file", "vendor-name-in-stack-file", (n) => ({ Dockerfile: `ENV ${n}=1\n` })],
+    ["configuration file", "vendor-name-in-docker-and-config-file", (n) => ({ "config/up.json": JSON.stringify({ services: [{ id: `${n}-db` }] }) })],
+    ["docker lock file", "vendor-name-in-docker-lock-file", (n) => ({ "docker/build/pins.lock": JSON.stringify({ [`${n}-x`]: "1" }) })],
+    ["address", "connector-short-name-in-core-address", (n) => code(`open("/connectors/${n}");`)],
+  ];
+  const hit = (reading: string, name: string) => [expect.stringMatching(new RegExp(`^${RULE}: .*\\b${name}\\b.* \\[${reading}\\]$`))];
+  const at = (files: Files, reading: string) => found(files).filter((f) => f.endsWith(`[${reading}]`));
+
+  it.each([...LITERALS, ...NAMES])("%s: refuses the declared name and accepts another one", (_place, reading, files) => {
+    expect(at(files("quill"), reading)).toEqual(hit(reading, "quill"));
+    expect(found(files("local"))).toEqual([]);
+  });
+
+  it.each(LITERALS)("%s: refuses an ordinary word as a whole string", (_place, reading, files) => {
+    expect(found(files("lane"))).toEqual(hit(reading, "lane"));
+  });
+
+  it.each(NAMES)("%s: accepts an ordinary word", (_place, _reading, files) => {
+    expect(found(files("lane"))).toEqual([]);
+  });
+
+  it("files a finding only under the rule of declared systems", () => {
+    for (const [, , files] of [...LITERALS, ...NAMES]) {
+      expect(found(files("quill")).filter((f) => !f.startsWith(`${RULE}: `))).toEqual([]);
+    }
+  });
+
+  const systems = (manifests: Record<string, unknown>, known: string[] = [], workspace: string[] = []) =>
+    withTree({}, manifests, (root, pinned) => gate.deriveOutsideSystemNames(root, pinned, named(known), new Set(workspace)));
+
+  it("reads the name from pinned packages that are no artifact", () => {
+    const names = systems({ ...SYSTEMS, "leaf-artifact": { kind: "artifact", outsideSystem: { name: "leaf" } }, "plain-connector": { kind: "connector" } });
+    expect([...names.keys()].sort()).toEqual(["lane", "quill"]);
+    expect(names.get("quill")).toMatchObject({ packages: ["@example-org/quill-connector"], host: "the outside system it declares" });
+  });
+
+  it("skips a name that begins with the name of a core package", () => {
+    expect([...systems(SYSTEMS, [], ["@x/quill"]).keys()]).toEqual(["lane"]);
+  });
+
+  it("reads a name everywhere as soon as one connector declares it without the ordinary word mark", () => {
+    const manifests = { ...SYSTEMS, "lane-two-connector": { kind: "connector", outsideSystem: { name: "lane", ordinaryWord: false } } };
+    expect(found(code("export const laneParts = () => [];"), { manifests })).toHaveLength(1);
+  });
+
+  it("fails closed on a manifest that cannot be read", () => {
+    withTree({}, SYSTEMS, (root, pinned) => {
+      writeFileSync(path.join(root, "extensions/example-org/quill-connector/package.json"), "{");
+      expect(() => gate.deriveOutsideSystemNames(root, pinned, new Map(), new Set())).toThrow(/quill-connector/);
+    });
+  });
+
+  it("leaves a place with another vendor name to the rule of that name", () => {
+    const files: Files = {
+      "src/lib/quill-plume.ts": "export const QuillPlume = 1;",
+      "src/app/page.tsx": 'import "../lib/quill-plume";',
+      "docker-compose.yml": "services:\n  quill-plume:\n    image: x\n",
+    };
+    for (const options of [{ vendors: ["plume"] }, { providers: ["plume"] }, { manifests: { ...SYSTEMS, "plume-connector": { kind: "connector", connectionKeys: ["plume"] } } }]) {
+      const all = found(files, options);
+      expect(all.length).toBeGreaterThanOrEqual(5);
+      expect(all.filter((f) => f.startsWith(RULE))).toEqual([]);
+    }
+  });
+
+  it("adds only the connector tag for a name another rule knows", () => {
+    const text = 'const a = row.connectorKind === "quill" || stored === "quill";';
+    expect(found(code(text), { vendors: ["quill"] })).toEqual([
+      expect.stringMatching(/^vendor-short-name-decision-in-core-code: /),
+      expect.stringMatching(new RegExp(`^${RULE}: quill vs row.connectorKind`)),
+    ]);
+  });
+
+  it("passes a recorded place and marks a removed one stale", () => {
+    const entry = { rule: RULE, key: "src/lib/mark.ts::export quillParts carries quill [vendor-short-name-in-core-export]", reason: "A place recorded in the fixture ledger." };
+    expect(scan(code("export const quillParts = () => [];"), { entries: [entry] })).toMatchObject({ violations: [], stale: [] });
+    expect(scan({}, { entries: [entry] }).stale).toEqual([`${RULE}::${entry.key}`]);
+  });
+
+  it("is seeded once against a base without the rule, then a new place is refused", () => {
+    const row = { rule: RULE, key: "src/lib/x.ts::export quillParts carries quill [vendor-short-name-in-core-export]", reason: "A place recorded in the fixture ledger." };
+    const growth = (baseRules: string[]) => {
+      const doc = (rules: string[], entries: Entry[]) => ({ [gate.FLOOR_FILE]: { rules, entries } });
+      const fixture = floor.makeFloorRepo({ base: doc(baseRules, []), head: doc([...gate.KNOWN_RULES], [row]) });
+      try {
+        return gate.checkFloorAgainstBase({ repoRoot: fixture.root, env: floor.PULL_REQUEST_RUN });
+      } finally {
+        fixture.cleanup();
+      }
+    };
+    expect(growth([...gate.KNOWN_RULES].filter((rule) => rule !== RULE)).ok).toBe(true);
+    expect(growth([...gate.KNOWN_RULES]).growth).toEqual([`new entry: ${RULE}::${row.key}`]);
+  });
+
+  it("matches the real tree and names a removing issue for each recorded place", () => {
+    const { entries } = JSON.parse(readFileSync(path.join(ROOT, gate.FLOOR_FILE), "utf8")) as { entries: Entry[] };
+    const recorded = entries.filter((entry) => entry.rule === RULE);
+    const real = gate.scanRepository({ repoRoot: ROOT, baselinePath: path.join(ROOT, gate.FLOOR_FILE) }).findings.filter((f) => f.rule === RULE);
+    expect(recorded.map((entry) => entry.key).sort()).toEqual(real.map((f) => `${f.file}::${f.detail}`).sort());
+    expect(recorded.length).toBeGreaterThan(0);
+    for (const entry of recorded) expect(entry.reason, entry.key).toMatch(/cinatra#\d+ removes it\.$/);
+  }, 240_000);
+});

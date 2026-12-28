@@ -9407,7 +9407,7 @@ describe("core/extension border — vendor-connection-key-name-in-core", () => {
     const places = new Set<string>();
     const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
     for (const { rule, key } of doc.entries as { rule: string; key: string }[]) {
-      const declared = rule === RULE || rule === PROVIDER;
+      const declared = rule === RULE || rule === PROVIDER || rule === "vendor-outside-system-name-in-core";
       const reading = declared ? key.match(/ \[([^\]]+)\]$/)?.[1] : rule;
       if (!reading || !readings.has(reading)) continue;
       const detail = key.replace(/ \[[^\]]+\]$/, "");
