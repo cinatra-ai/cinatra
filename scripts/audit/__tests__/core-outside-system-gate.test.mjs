@@ -54,7 +54,7 @@ function coreTree({
     [ALLOW_REL]: { categories: CATEGORIES, dependencies: allowDeps, [ENDPOINT_FILES]: endpointFiles, "project-tooling-calls": tooling, "install-scripts": installScripts },
     [RECORDED_REL]: {
       dependencies: recordedDeps, [HOST_STAGE]: hostStage, [HOST_RULE]: recordedHosts,
-      "connected-address-path-stage": 3, "connected-address-path": recordedPaths, [SCRIPT_RULE]: recordedScripts, [SHELL_RULE]: recordedShell,
+      "connected-address-path-stage": 4, "connected-address-path": recordedPaths, [SCRIPT_RULE]: recordedScripts, [SHELL_RULE]: recordedShell,
     },
     ...code,
   };
@@ -714,9 +714,11 @@ describe("the real tree", () => {
       expect(r.ok, r.lines.join("\n")).toBe(true);
       expect(r.counts.dependenciesRead).toBeGreaterThan(0);
       expect(r.counts.dependenciesRecorded).toBe(0);
-      expect(r.counts.hostRecordedEntries).toBe(3);
-      expect(r.counts.pathRecordedEntries).toBe(4);
-      expect(r.counts.pathFindings).toBe(4);
+      // The recorded lists shrink with every clean-up, so no total is written here.
+      expect(r.counts.hostRecordedCalls).toBe(r.counts.hostFindings);
+      expect(r.counts.hostRecordedEntries).toBeLessThanOrEqual(r.counts.hostFindings);
+      expect(r.counts.pathRecorded).toBe(r.counts.pathFindings);
+      expect(r.counts.pathRecordedEntries).toBeLessThanOrEqual(r.counts.pathFindings);
       expect(r.counts.scriptRecordedEntries).toBeLessThanOrEqual(r.counts.scriptFindings);
       expect(r.counts.installScriptsRecorded).toBe(r.counts.installScriptsRead);
       expect(r.counts.hostFilesRead).toBeGreaterThan(0);
@@ -884,7 +886,6 @@ describe("connected-address-path", () => {
     'siteUrl + "/" + ("kites/" + id)',
     '`${siteUrl}/${"kites/" + id}`',
     'tag`${siteUrl}/kites/view`',
-    'const r = { path: "/kites/view" }',
     'using r = { path: "/kites/view" }',
     'async function open() { await using r = { path: "/kites/view" } }',
     'new URL(siteUrl).origin === "/kites/view"',

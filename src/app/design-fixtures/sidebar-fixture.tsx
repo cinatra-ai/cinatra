@@ -69,7 +69,7 @@ function makeBody() {
 
 function ExpandedSidebar() {
   return (
-    <div className="relative w-[280px] overflow-hidden rounded-card border border-line bg-surface-strong">
+    <div data-corner="box" className="relative w-[280px] overflow-hidden rounded-xl border border-line bg-surface-strong">
       <SidebarProvider defaultOpen className="min-h-[320px]">
         <Sidebar collapsible="none" className="static h-[320px] border-r border-line">
           <SidebarHeader className="px-3 py-3">
@@ -91,7 +91,7 @@ function CollapsedSidebar() {
   // a SidebarProvider whose `defaultOpen=false` so the menu buttons render
   // in their icon-only chrome.
   return (
-    <div className="relative w-[72px] overflow-hidden rounded-card border border-line bg-surface-strong">
+    <div data-corner="box" className="relative w-[72px] overflow-hidden rounded-xl border border-line bg-surface-strong">
       <SidebarProvider defaultOpen={false} className="min-h-[320px]">
         <Sidebar collapsible="icon" className="static h-[320px] border-r border-line">
           <SidebarHeader className="px-1 py-3">
@@ -112,7 +112,7 @@ function MobileSheetSidebar() {
   // phone-width container, so the visual diff covers the same surface a
   // small-screen user sees when toggling the sheet open.
   return (
-    <div className="relative w-[288px] overflow-hidden rounded-card border border-line bg-sidebar shadow-strong">
+    <div data-corner="box" className="relative w-[288px] overflow-hidden rounded-xl border border-line bg-sidebar shadow-strong">
       <SidebarProvider defaultOpen className="min-h-[360px]">
         <Sidebar collapsible="none" className="static h-[360px] border-0 bg-sidebar text-sidebar-foreground">
           <SidebarHeader className="px-3 py-3">
