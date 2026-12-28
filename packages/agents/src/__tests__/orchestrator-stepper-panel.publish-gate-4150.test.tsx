@@ -437,6 +437,34 @@ describe("OrchestratorStepperPanel at a publish gate (cinatra#4150)", () => {
     await waitFor(() => expect(titleOf(container), "The box of a paused run").toBe(title));
   });
 
+  // The message below the title names the sub-agent of a listed step only while that step is the one that runs.
+  it.each([
+    ["after Allow", "approved", ["Starting agent…", "Agent is running…", "Still running…"]],
+    ["at a listed step", "none", ["Spawning draft writer…", "draft writer is running…", "draft writer still running…"]],
+  ])("the message of a run %s, from its start to a minute", async (_case, state, messages) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      runs("running");
+      publishStateMock.mockImplementation(async () => (state === "none" ? { state } : { ...PENDING, state, deciderName: "Ana" }));
+      const { container } = await mountPanel({
+        initialStatus: "running",
+        stepperSteps: [SETUP, { ...DRAFT, childAgentPackageName: "@example-vendor/draft-writer-agent" }],
+      });
+      expect(publishStateMock, "The decision was read").toHaveBeenCalled();
+      const shown: (string | null | undefined)[] = [];
+      for (const wait of [0, 6_000, 16_000]) {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(wait);
+        });
+        shown.push(container.querySelector('[data-slot="card-title"]')?.closest('[data-slot="card"]')?.querySelector("p")?.textContent);
+      }
+      // red-first-expect: The message below the title
+      expect(shown, "The message below the title").toEqual(messages);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   // BETWEEN A CLICK AND THE STREAM'S ANSWER the title, the message and the button of the box say the same. Each case
   // reads the box before the stream moves.
   const box = (container: HTMLElement) => {
