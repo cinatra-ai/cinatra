@@ -36,6 +36,7 @@ const NEW_TURN_COLUMNS = [
 const NEW_THREAD_COLUMNS = ["last_writer_id", "last_writer_seq", "write_version"];
 const ONE_RUNNING = "assistant_turns_one_running_answer_uniq";
 const ONE_PER_MESSAGE = "assistant_turns_answer_message_uniq";
+const BY_MESSAGE = "assistant_turns_message_idx";
 
 let db: Client;
 const threads = (schema = SCHEMA) => `"${schema}"."assistant_threads"`;
@@ -187,13 +188,13 @@ describe.skipIf(!RUN)("the migration for the server-owned answer", () => {
     await db.query(`CREATE SCHEMA "${FRESH}"`);
     for (const q of assistantThreadSchemaQueries(FRESH)) await db.query(q.text);
     const isNew = (line: string) =>
-      [...NEW_TURN_COLUMNS, ...NEW_THREAD_COLUMNS, ONE_RUNNING, ONE_PER_MESSAGE].some((name) => line.includes(name));
+      [...NEW_TURN_COLUMNS, ...NEW_THREAD_COLUMNS, ONE_RUNNING, ONE_PER_MESSAGE, BY_MESSAGE].some((name) => line.includes(name));
     const only = (s: Awaited<ReturnType<typeof shape>>) => ({
       columns: s.columns.filter(isNew), indexes: s.indexes.filter(isNew), checks: s.checks.filter(isNew),
     });
     const upgraded = only(await shape());
     expect(upgraded.columns).toHaveLength(NEW_TURN_COLUMNS.length + NEW_THREAD_COLUMNS.length);
-    expect(upgraded.indexes).toHaveLength(2);
+    expect(upgraded.indexes).toHaveLength(3);
     expect(upgraded.checks).toHaveLength(1);
     expect(upgraded.checks[0]).not.toContain("NOT VALID");
     expect(only(await shape(FRESH))).toEqual(upgraded);
@@ -207,6 +208,24 @@ describe.skipIf(!RUN)("the migration for the server-owned answer", () => {
     await migrate();
     expect(await shape()).toEqual(booted);
     expect(await ledger()).toHaveLength(1);
+  });
+
+  it("finds the answers of a message by an index, also the lost ones, and builds it again after a failed try", async () => {
+    // A build that broke off leaves an index that holds nothing and that no query uses.
+    for (const q of assistantThreadSchemaQueries(SCHEMA)) await db.query(q.text);
+    await db.query(`CREATE INDEX IF NOT EXISTS ${BY_MESSAGE} ON ${turns()} (thread_id)`);
+    await db.query(`UPDATE pg_index SET indisvalid = false WHERE indexrelid = to_regclass('"${SCHEMA}".${BY_MESSAGE}')`);
+    await migrate();
+    const { rows } = await db.query(
+      `SELECT indisvalid AS valid, pg_get_indexdef(indexrelid) AS def FROM pg_index WHERE indexrelid = to_regclass('"${SCHEMA}".${BY_MESSAGE}')`,
+    );
+    expect(rows).toEqual([{ valid: true, def: expect.stringMatching(/\(thread_id, message_id\) WHERE \(message_id IS NOT NULL\)$/) }]);
+    // The unique index leaves out the lost and the left ones, so it cannot answer this.
+    await db.query(`INSERT INTO ${turns()} (id, thread_id, run_id, status, message_id, end_reason)
+      SELECT 'n-' || n, 't-new', 'n-' || n, 'completed', 'm-' || n, 'left' FROM generate_series(1, 3000) n`);
+    await db.query(`ANALYZE ${turns()}`);
+    const plan = await db.query(`EXPLAIN SELECT 1 FROM ${turns()} WHERE thread_id = 't-new' AND message_id = 'm-7'`);
+    expect(JSON.stringify(plan.rows)).toContain(BY_MESSAGE);
   });
 
   it("gives up after a short wait behind a long reader, and completes at the next try", async () => {
