@@ -21,10 +21,11 @@ export function useConversationOnPage<M>(openedWith: string | null, recalled: ()
     setOnPage((now) => (id === null ? { open: null, of: null, list: [] } : now.open === id ? now : { ...now, open: id }));
   }, []);
 
-  /** A function changes the messages of this conversation while they are the ones held. A list becomes its messages while it is open. */
+  /** Both count only while this conversation is open. A function changes its messages when they are the ones held, too; a list becomes its messages. */
   const setMessages = useCallback((id: string | null, next: M[] | ((list: M[]) => M[])) => {
     setOnPage((now) => {
-      if (typeof next !== "function") return now.open === id ? { open: id, of: id, list: next } : now;
+      if (now.open !== id) return now;
+      if (typeof next !== "function") return { open: id, of: id, list: next };
       const list = now.of === id ? next(now.list) : now.list;
       return list === now.list ? now : { ...now, list };
     });

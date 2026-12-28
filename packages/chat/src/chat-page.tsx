@@ -444,9 +444,9 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
     // ever release them. The registry decides that on the THREAD, not on the
     // stream count: an ended turn stays nameable until its reveal commits, so
     // the ledger outlives the last stream and a switch made after it still has
-    // to drop it (convergence round 2). The stillOnOriginThread guard inside
-    // streamResponse short-circuits any late setMessages chunks arriving after
-    // this point, so an aborted stream cannot mutate the new thread's list.
+    // to drop it (convergence round 2). Every change of the messages
+    // names its conversation (./conversation-on-page) and counts only while that
+    // one is open, so an aborted stream cannot mutate the new thread's list.
     if (streams.resetForThread(activeThreadId)) setStreamingCount(0);
     if (skipNextThreadLoadRef.current) {
       skipNextThreadLoadRef.current = false;

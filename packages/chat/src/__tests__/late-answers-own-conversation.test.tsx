@@ -528,7 +528,9 @@ describe("an answer that arrives late belongs to the conversation it was asked f
     held[THREAD] = new Promise(() => {});
     await openThread(OTHER);
     await openThread(THREAD); // does not load: the page still holds the other list
-    await pass(6_000);
+    // Well before the limit of the wait itself (RUN_ID_SETTLE_TIMEOUT_MS): leaving has ended it.
+    await pass(1_000);
+    expect(texts(stored)).toEqual(["first question", "first answer", "edited"]);
     view.unmount();
     await pass(500);
     expect(texts(stored)).toEqual(["first question", "first answer", "edited"]);
@@ -735,6 +737,25 @@ describe("an answer that arrives late belongs to the conversation it was asked f
       await onlyTheOther(view);
     },
   );
+
+  it.each(STEPS)("%s ends while the opened conversation loads: the page stays as it is", async (_step, start) => {
+    // red-first-pin: an answer that is written ends while the opened conversation loads
+    // red-first-pin: an answer that cannot start ends while the opened conversation loads
+    // red-first-pin: who answers a message ends while the opened conversation loads
+    // red-first-pin: an edit that is saved, one assistant ends while the opened conversation loads
+    // red-first-pin: an edit that is saved, several assistants ends while the opened conversation loads
+    // red-first-pin: an edit that cannot be saved ends while the opened conversation loads
+    // red-first-pin: who answers an edit ends while the opened conversation loads
+    const { view, end } = await start();
+    held[OTHER] = new Promise(() => {});
+    await openThread(OTHER);
+    const drawn = view.container.textContent;
+    end();
+    await pass(1_000);
+    expect(view.container.textContent).toBe(drawn);
+    expect(savesOf(OTHER)).toEqual([]);
+    expect(turns.filter((turn) => turn.threadId === OTHER)).toEqual([]);
+  });
 
   /** The way back: what was read for the other one arrives as the first one is opened again. */
   const BACK = [["arrives, then the first one is opened again", false], ["arrives after the first one was opened again", true]] as const;

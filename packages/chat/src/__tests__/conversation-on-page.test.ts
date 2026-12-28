@@ -17,6 +17,8 @@ describe("the messages on the page and whose they are", () => {
     ["a new chat has none", (p) => p.openConversation(null), { open: null, of: null, list: [] }],
     ["a load, then the switch", (p) => { p.setMessages("A", ["a1", "a2"]); p.openConversation("B"); }, { open: "B", of: "A", list: ["a1", "a2"] }],
     ["the switch, then a load of the one before", (p) => { p.openConversation("B"); p.setMessages("A", ["a1", "a2"]); }, { open: "B", of: "A", list: ["a1"] }],
+    ["the switch, then a line of the one before", (p) => { p.openConversation("B"); p.setMessages("A", (list) => [...list, "a2"]); }, { open: "B", of: "A", list: ["a1"] }],
+    ["the switch and back, then a line", (p) => { p.openConversation("B"); p.openConversation("A"); p.setMessages("A", (list) => [...list, "a2"]); }, { open: "A", of: "A", list: ["a1", "a2"] }],
     ["the load of the opened one, then a line of the one before", (p) => { p.openConversation("B"); p.setMessages("B", ["b1"]); p.setMessages("A", (list) => [...list, "a2"]); }, { open: "B", of: "B", list: ["b1"] }],
     ["a line of the one before, then the load of the opened one", (p) => { p.openConversation("B"); p.setMessages("A", (list) => [...list, "a2"]); p.setMessages("B", ["b1"]); }, { open: "B", of: "B", list: ["b1"] }],
   ] as Array<[string, Parameters<typeof after>[0], unknown]>)("%s", (_name, change, expected) => {
