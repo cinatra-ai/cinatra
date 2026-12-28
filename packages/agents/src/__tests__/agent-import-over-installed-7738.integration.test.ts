@@ -11,7 +11,7 @@
 // vitest.integration.config.ts <this file>
 import { describe, it, expect, vi, beforeAll, afterAll } from "vitest";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { Client } from "pg";
@@ -78,8 +78,7 @@ function oas(packageName: string, contents: string, version: string): string {
   });
 }
 
-async function archive(packageName: string, contents: string, version = "1.0.0"): Promise<string> {
-  const { createZipBuffer } = await import("../zip-helpers");
+function packageFiles(packageName: string, contents: string, version: string): { name: string; content: string }[] {
   const manifest = {
     name: packageName, version, license: "Apache-2.0", description: contents,
     cinatra: {
@@ -88,10 +87,32 @@ async function archive(packageName: string, contents: string, version = "1.0.0")
       type: "leaf", riskLevel: "low", hasApprovalGates: false, toolAccess: [], ownerOrgId: ORG,
     },
   };
-  return createZipBuffer([
+  return [
     { name: "package.json", content: JSON.stringify(manifest) },
     { name: "cinatra/oas.json", content: oas(packageName, contents, version) },
-  ]).toString("base64");
+  ];
+}
+
+async function archive(packageName: string, contents: string, version = "1.0.0"): Promise<string> {
+  const { createZipBuffer } = await import("../zip-helpers");
+  return createZipBuffer(packageFiles(packageName, contents, version)).toString("base64");
+}
+
+/** Puts the files the runtime mounts in place, by the two calls a registry
+ *  installation makes for them (installAgentFromPackage). */
+async function mountFiles(packageName: string, contents: string, version: string): Promise<void> {
+  const { materializeAgentPackageToDisk, commitMaterialize } = await import("../materialize-agent-package");
+  const { resolveAgentRuntimeMountDir } = await import("../agent-runtime-mount");
+  const extractedTempDir = await mkdtemp(path.join(root, "package-"));
+  await mkdir(path.join(extractedTempDir, "cinatra"));
+  for (const { name, content } of packageFiles(packageName, contents, version)) {
+    await writeFile(path.join(extractedTempDir, name), content);
+  }
+  const result = await materializeAgentPackageToDisk({
+    extractedTempDir, packageName, agentInstallDir: resolveAgentRuntimeMountDir(),
+  });
+  if (!result.materialized) throw new Error(result.reason);
+  await commitMaterialize(result);
 }
 
 async function agentImport(zipBase64: string): Promise<Record<string, unknown>> {
@@ -220,7 +241,9 @@ describe.skipIf(!HAS_DB)("agent_import over an installed agent (real DB and stor
 
   it("refuses an archive over a required agent installed from a registry, same version and other contents", async () => {
     const packageName = `@${VENDOR}/registry-${RUN}-agent`;
-    await agentImport(await archive(packageName, "Registry"));
+    const first = await agentImport(await archive(packageName, "Registry"));
+    expect(first).toMatchObject({ templateId: expect.any(String), upserted: false });
+    await mountFiles(packageName, "Registry", "1.0.0");
     const { installExtensionManifest } = await import("@cinatra-ai/extensions/lifecycle-primitive");
     await installExtensionManifest(
       {
@@ -246,7 +269,11 @@ describe.skipIf(!HAS_DB)("agent_import over an installed agent (real DB and stor
       { actor: { source: "worker" }, reason: "registry installation" },
     );
     const installed = await stateOf(packageName);
-    expect(installed.installs).toHaveLength(1);
+    expect(installed.templates.map((t) => [t.id, t.description, t.package_version])).toEqual([[first.templateId, "Registry", "1.0.0"]]);
+    expect(installed.versions.map((v) => v.template_id)).toEqual([first.templateId]);
+    expect(installed.installs.map((r) => [r.status, r.required_in_prod])).toEqual([["locked", true]]);
+    expect(installed.files["cinatra/oas.json"]).toBe(oas(packageName, "Registry", "1.0.0"));
+    expect(JSON.parse(installed.files["package.json"]!)).toMatchObject({ version: "1.0.0", description: "Registry" });
 
     expect(await agentImport(await archive(packageName, "Imported"))).toEqual(refusal(packageName));
     expect(await stateOf(packageName)).toEqual(installed);
