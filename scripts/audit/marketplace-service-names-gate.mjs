@@ -21,6 +21,7 @@ const GATE_REL = "scripts/audit/marketplace-service-names-gate.mjs";
 const RECORDED_REL = "scripts/audit/marketplace-service-names-gate.recorded.json";
 const INTERFACE_REL = "packages/marketplace-mcp-client/src/client.ts";
 const CALLS_REL = "packages/marketplace-mcp-client/src/http-client.ts";
+const TYPES_REL = "packages/marketplace-mcp-client/src/types.ts";
 const INTERFACE = "MarketplaceMcpClient";
 const SENDER = "callMarketplaceTool";
 const TAG = `[${GATE}]`;
@@ -40,24 +41,59 @@ const isCalled = (n) => {
   return !isApart(n) && Boolean(ts.forEachChild(n, isCalled));
 };
 
-/** The names written in the two places, and what cannot be read as a name. */
+/** The names written in the three places, and what cannot be read as a name. */
 function readNames(repoRoot) {
   const members = new Set();
   const services = new Set();
-  const refused = [];
+  const fields = new Map(); // by function
+  const refused = new Set(); // a type that two functions name is refused once
   const parse = (rel) => ts.createSourceFile(rel, readFileSync(join(repoRoot, rel), "utf8"), ts.ScriptTarget.Latest, true);
   const refuse = (node, why) => {
     const sf = node.getSourceFile();
-    refused.push(`${sf.fileName}:${sf.getLineAndCharacterOfPosition(node.getStart()).line + 1} ${why}`);
+    refused.add(`${sf.fileName}:${sf.getLineAndCharacterOfPosition(node.getStart()).line + 1} ${why}`);
+  };
+
+  // A name counts as written when it is an identifier or a text in quotes.
+  const writtenName = (m) => (m.name && (ts.isIdentifier(m.name) || ts.isStringLiteral(m.name)) ? m.name.text : undefined);
+  const readFields = (owner, list, into) => {
+    for (const f of list) {
+      const name = writtenName(f);
+      if (name === undefined) refuse(f, `a field of ${owner} has no written name (give each field its own name)`);
+      else into.add(name);
+    }
+  };
+
+  // A parameter names an interface or writes its fields in place. The fields belong to the function, also when it shares the type.
+  const inputTypes = parse(TYPES_REL).statements.filter(ts.isInterfaceDeclaration);
+  const readParameter = (owner, p) => {
+    const { type } = p;
+    const own = fields.get(owner) ?? new Set();
+    fields.set(owner, own);
+    const isPlainName = type && ts.isTypeReferenceNode(type) && !type.typeArguments && ts.isIdentifier(type.typeName);
+    const bodies = isPlainName ? inputTypes.filter((s) => s.name.text === type.typeName.text) : [];
+    if (type && ts.isTypeLiteralNode(type)) readFields(owner, type.members, own);
+    else if (!bodies.length) refuse(p, `a parameter of ${owner} is neither an interface of ${TYPES_REL} nor written in place (write its fields into such an interface)`);
+    for (const s of bodies) {
+      if (s.heritageClauses) refuse(s, `${s.name.text} extends another type (write its fields into its own body)`);
+      readFields(s.name.text, s.members, own);
+    }
   };
 
   const declared = parse(INTERFACE_REL).statements.filter((s) => ts.isInterfaceDeclaration(s) && s.name.text === INTERFACE);
-  if (!declared.length) refused.push(`${INTERFACE_REL} holds no interface ${INTERFACE}`);
+  if (!declared.length) refused.add(`${INTERFACE_REL} holds no interface ${INTERFACE}`);
   for (const node of declared) {
     if (node.heritageClauses) refuse(node, `the interface ${INTERFACE} extends another type (write its functions into its own body)`);
     for (const m of node.members) {
-      if (m.name && (ts.isIdentifier(m.name) || ts.isStringLiteral(m.name))) members.add(m.name.text);
-      else refuse(m, `a member of ${INTERFACE} has no written name (give each function its own name)`);
+      const name = writtenName(m);
+      if (name === undefined) {
+        refuse(m, `a member of ${INTERFACE} has no written name (give each function its own name)`);
+        continue;
+      }
+      members.add(name);
+      // Only these two are a function: a constructor type and a getter are not.
+      const signature = ts.isMethodSignature(m) ? m : ts.isPropertySignature(m) && m.type && ts.isFunctionTypeNode(m.type) ? m.type : undefined;
+      if (signature) for (const p of signature.parameters) readParameter(name, p);
+      else refuse(m, `${name} is not written out as a function (write its parameters in ${INTERFACE})`);
     }
   }
 
@@ -72,12 +108,14 @@ function readNames(repoRoot) {
     ts.forEachChild(node, visit);
   };
   visit(parse(CALLS_REL));
-  return { members, services, refused };
+  return { members, services, fields, refused: [...refused] };
 }
 
 const isText = (v) => typeof v === "string" && v.trim() !== "";
-/** The names of a list, as lines: a function of the client, or a service of the marketplace. */
-const keys = (list) => list.flatMap((e) => [...(e.name === undefined ? [] : [`function ${e.name}`]), ...(e.service === undefined ? [] : [`service ${e.service}`])]);
+/** The input fields that an entry names. A function that has to leave records only how many it has. */
+const fieldNames = (e) => (typeof e.fields === "number" ? [] : Object.keys(e.fields ?? {}));
+/** The names of a list, as lines: a function of the client, a service of the marketplace, or an input field of a function. */
+const keys = (list) => list.flatMap((e) => [...(e.name === undefined ? [] : [`function ${e.name}`]), ...(e.service === undefined ? [] : [`service ${e.service}`]), ...fieldNames(e).map((f) => `field ${e.name}.${f}`)]);
 
 const NEEDS_LISTS = 'it needs the lists "stays" and "leaving"';
 const hasLists = (recorded) => Array.isArray(recorded?.stays) && Array.isArray(recorded?.leaving);
@@ -91,6 +129,15 @@ function recordProblems(recorded) {
   };
   for (const e of recorded.stays) entry(e, "stays", isPermitReason(e?.reason), "a reason that says why core needs it");
   for (const e of recorded.leaving) entry(e, "leaving", /^cinatra#\d+$/.test(e?.issue ?? ""), "the issue that removes it (cinatra#123)");
+  for (const e of recorded.stays) {
+    const { fields = {} } = e ?? {};
+    if (fields === null || typeof fields !== "object" || Array.isArray(fields) || !Object.values(fields).every(isText)) out.push(`stays: ${JSON.stringify(e)} needs in "fields" what each field says`);
+    else if (e?.name === undefined && e?.fields !== undefined) out.push(`stays: ${JSON.stringify(e)} has fields and names no function`);
+  }
+  for (const e of recorded.leaving) {
+    const { name, fields } = e ?? {};
+    if (name !== undefined && !(Number.isInteger(fields) && fields >= 0)) out.push(`leaving: ${JSON.stringify(e)} needs in "fields" how many input fields it has (0 when it has none)`);
+  }
   if (out.length) return out;
   const all = keys([...recorded.stays, ...recorded.leaving]);
   return all.filter((k, i) => all.indexOf(k) !== i).map((k) => `${k} is recorded twice`);
@@ -99,8 +146,13 @@ function recordProblems(recorded) {
 /** What has to leave can only get less, and nothing of it moves to what stays. */
 function recordedGrowth(base, head) {
   const leaving = new Set(keys(base.leaving));
+  // Compared by the function, wherever its fields stand. Only the change that brings the fields has a base without any, in both lists.
+  const before = new Map(base.leaving.map((e) => [e.name, e.fields ?? 0]));
+  const hasFields = [...base.stays, ...base.leaving].some((e) => e.fields !== undefined);
+  const grown = hasFields ? head.leaving.filter((e) => before.has(e.name) && e.fields > before.get(e.name)) : [];
   return [
     ...keys(head.leaving).filter((k) => !leaving.has(k)).map((k) => `leaving ${k} (new)`),
+    ...grown.map((e) => `leaving fields of ${e.name} (${before.get(e.name)} before, ${e.fields} now)`),
     ...keys(head.stays).filter((k) => leaving.has(k)).map((k) => `stays ${k} (moved from what has to leave)`),
   ].sort();
 }
@@ -149,13 +201,27 @@ export function runCheck({ repoRoot, env }) {
   else lines.push(...guard.lines);
 
   const listed = new Set(keys([...recorded.stays, ...recorded.leaving]));
-  const written = new Set([...[...found.members].map((n) => `function ${n}`), ...[...found.services].map((n) => `service ${n}`)]);
+  const leaving = new Set(recorded.leaving.map((e) => e.name));
+  const written = new Set([...[...found.members].map((n) => `function ${n}`), ...[...found.services].map((n) => `service ${n}`), ...[...found.fields].filter(([owner]) => !leaving.has(owner)).flatMap(([owner, names]) => [...names].map((n) => `field ${owner}.${n}`))]);
   fail("a name cannot be read", found.refused);
-  fail(`the marketplace client has a name that is not recorded in ${RECORDED_REL}. ${WHAT_TO_DO}`, [...written].filter((k) => !listed.has(k)).sort().map((k) => `+ ${k}`));
-  fail(`a recorded name is gone from the client (remove it from ${RECORDED_REL})`, [...listed].filter((k) => !written.has(k)).sort().map((k) => `- ${k}`));
+  // The fields are compared when every name can be read; until then the check fails by the names above.
+  const isWhole = !found.refused.length;
+  const isField = (k) => k.startsWith("field ");
+  const missing = (from, other) => [...from].filter((k) => !other.has(k) && (isWhole || !isField(k))).sort();
+  const added = missing(written, listed);
+  fail(`the marketplace client has a name that is not recorded in ${RECORDED_REL}. ${WHAT_TO_DO}`, added.filter((k) => !isField(k)).map((k) => `+ ${k}`));
+  fail(
+    `the marketplace client has an input field that is not recorded. Unless it carries a price, a product or a decision about an approval, record it with what it says under "fields" of its function in ${RECORDED_REL}. ${WHAT_TO_DO}`,
+    added.filter(isField).map((k) => `+ ${k}`),
+  );
+  const compared = recorded.leaving.filter((e) => isWhole && found.members.has(e.name)).map((e) => ({ ...e, now: found.fields.get(e.name)?.size ?? 0 }));
+  const counts = (e) => `fields of ${e.name} (${e.fields} recorded, ${e.now} written)`;
+  fail(`a function that has to leave takes a new input field. ${WHAT_TO_DO}`, compared.filter((e) => e.now > e.fields).map((e) => `+ ${counts(e)}`));
+  fail(`a function that has to leave takes fewer input fields than recorded (lower "fields" in ${RECORDED_REL})`, compared.filter((e) => e.now < e.fields).map((e) => `- ${counts(e)}`));
+  fail(`a recorded name is gone from the client (remove it from ${RECORDED_REL})`, missing(listed, written).map((k) => `- ${k}`));
 
   const ok = (guard.ok || introduces) && !failed;
-  lines.push(`${TAG} ${ok ? "OK" : "FAILED"} — functions ${found.members.size}, services ${found.services.size}, names that have to leave ${keys(recorded.leaving).length}.`);
+  lines.push(`${TAG} ${ok ? "OK" : "FAILED"} — functions ${found.members.size}, services ${found.services.size}, input fields ${[...found.fields.values()].reduce((n, names) => n + names.size, 0)}, names that have to leave ${keys(recorded.leaving).length}.`);
   return { ok, lines };
 }
 
