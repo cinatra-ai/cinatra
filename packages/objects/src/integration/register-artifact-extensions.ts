@@ -130,8 +130,9 @@ function declaresField(jsonSchema: unknown, field: string): boolean {
 }
 
 // The identity key of a record of a claim-governed type: the declared fields'
-// values, in the declared order, as stored, joined with ':' — null unless every
-// one of them is a string whose trim is not empty.
+// values, in the declared order, as stored — null unless every one of them is a
+// string whose trim is not empty. One field gives its value; several give the
+// JSON text of their list, so two different records never share a key.
 function claimIdentityKey(fields: readonly string[]): (data: unknown) => string | null {
   return (data) => {
     const values: string[] = [];
@@ -140,7 +141,7 @@ function claimIdentityKey(fields: readonly string[]): (data: unknown) => string 
       if (typeof value !== "string" || value.trim() === "") return null;
       values.push(value);
     }
-    return values.join(":");
+    return values.length === 1 ? values[0] : JSON.stringify(values);
   };
 }
 

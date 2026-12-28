@@ -19,6 +19,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
+import { resolveIdentity } from "../identity";
 import { objectTypeRegistry } from "../registry";
 import { registerParsedArtifactManifest } from "../integration/register-artifact-extensions";
 import type { ObjectTypeDefinition, SemanticArtifactManifest } from "../types";
@@ -129,7 +130,7 @@ describe("a pack's own claim governs a type nobody registers", () => {
     expect(def?.schema.safeParse({ runId: "r1", address: "a@example.org" }).success).toBe(true);
     expect(def?.schema.safeParse({ runId: "r1" }).success).toBe(false);
     expect(def?.schema.safeParse({ key: "k1" }).success).toBe(false);
-    expect(def?.identityKey?.({ runId: "r1", key: "k1" })).toBe("r1:k1");
+    expect(def?.identityKey?.({ runId: "r1", key: "k1" })).toBe(JSON.stringify(["r1", "k1"]));
     expect(def?.identityKey?.({ runId: "r1", key: " " })).toBeNull();
     expect(def?.identityKey?.({ runId: "r1", address: "a@example.org" })).toBeNull();
     expect(def?.dispositions).toEqual(DISPOSITIONS);
@@ -223,7 +224,7 @@ describe("a pack's own claim governs a type nobody registers", () => {
     };
 
     it("A10 is named by its path, at any depth", () => {
-      expect(keyOf(nested(["runId", "target.id"]))?.({ runId: "r1", target: { id: "t1" } })).toBe("r1:t1");
+      expect(keyOf(nested(["runId", "target.id"]))?.({ runId: "r1", target: { id: "t1" } })).toBe(JSON.stringify(["r1", "t1"]));
       cleanUp();
       expect(keyOf(nested(["target.site.id"]))?.({ target: { site: { id: "s1" } } })).toBe("s1");
     });
@@ -239,7 +240,7 @@ describe("a pack's own claim governs a type nobody registers", () => {
       ["the other field is absent", { target: { id: "t1" } }],
     ])("A11 gives no key when %s", (_, data) => {
       const key = keyOf(nested(["runId", "target.id"]));
-      expect(key?.({ runId: "r1", target: { id: "t1" } })).toBe("r1:t1");
+      expect(key?.({ runId: "r1", target: { id: "t1" } })).toBe(JSON.stringify(["r1", "t1"]));
       expect(key?.(data)).toBeNull();
     });
 
@@ -258,6 +259,22 @@ describe("a pack's own claim governs a type nobody registers", () => {
       expect(keyOf(nested(identity, target))).toBeUndefined();
       expect(objectTypeRegistry.resolve(RECORD)).toBeNull();
     });
+  });
+
+  it("A13 two records whose parts differ have two ids, whatever the parts contain", () => {
+    registerParsedArtifactManifest(manifest(RECORD, recordSchema(["runId", "key"])), CLAIMANT);
+    const id = (runId: string, key: string) => resolveIdentity(RECORD, { runId, key });
+    expect(id("a:b", "c")).toEqual(expect.any(String));
+    expect(id("a:b", "c")).toBe(id("a:b", "c"));
+    expect(id("a:b", "c")).not.toBe(id("a", "b:c"));
+    expect(id('a","b', "c")).not.toBe(id("a", 'b","c'));
+    expect(id("a\\", "b")).not.toBe(id("a", "\\b"));
+  });
+
+  // red-first-pin: A14 an identity of one field is the value of the field
+  it("A14 an identity of one field is the value of the field", () => {
+    registerParsedArtifactManifest(manifest(RECORD, recordSchema(["runId"])), CLAIMANT);
+    expect(objectTypeRegistry.resolve(RECORD)?.identityKey?.({ runId: "a:b" })).toBe("a:b");
   });
 
   it("A8 the namespace's own package replaces a claim-governed type and keeps it after the claimant leaves", () => {
