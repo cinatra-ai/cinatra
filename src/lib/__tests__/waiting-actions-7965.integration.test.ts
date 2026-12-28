@@ -264,6 +264,17 @@ describe.skipIf(!RUN)("what a person does with the messages that wait", () => {
     expect(shown(thread)).toEqual(["question 1", "[answer 1]", "text of m-1", "[re text of m-1]"]);
   });
 
+  it("stores a question whose answer was taken away, because the person asks it again", async () => {
+    const thread = await conversation();
+    const first = await question(thread);
+    await first.end();
+    await db.query(`UPDATE ${TURNS} SET superseded_at = now() WHERE thread_id = $1 AND message_id = 'a-1'`, [thread]);
+    const second = await question(thread, 2);
+    expect(await add(thread, "q-1", "a-2")).toBe("202 added");
+    expect(await call("one", "DELETE", thread, "q-1")).toBe("204");
+    await second.end();
+  });
+
   describe("a new message at the ordinary endpoint", () => {
     it.each([
       ["a stop", async (thread: string, first: Awaited<ReturnType<typeof question>>) => { await stop(thread, "a-1"); await first.end(); }, "stopped"],
