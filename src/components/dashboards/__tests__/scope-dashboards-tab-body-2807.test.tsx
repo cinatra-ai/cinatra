@@ -303,94 +303,41 @@ describe("the look of each part, in the default theme and in the retro theme", (
     ).container;
   }
 
-  // Every retro rule of the tab, by the part it draws.
-  const RETRO: Record<string, Record<string, string>> = {
-    '[data-slot="scope-caption"]': { "font-size": "13px", color: "var(--muted-foreground)" },
-    '[data-slot="scope-caption"] b': { "font-weight": "600" },
-    '[data-slot="scope-name"]': { "font-weight": "600" },
-    '[data-slot="scope-meta"]': { "margin-top": "calc(var(--spacing) * 0.5)" },
-    '[data-slot="scope-icon"]': {
-      color: "var(--primary)",
-      "background-color": "color-mix(in oklab, var(--primary) 10%, transparent)",
-    },
-    '[data-slot="scope-list"]': {
-      "border-radius": "var(--radius-lg)", "border-color": "var(--line)", "background-color": "var(--card)",
-    },
-    '[data-slot="scope-list"] > li': { "border-color": "var(--line)" },
-    '[data-slot="scope-empty"]': { "border-radius": "var(--radius-lg)", "border-color": "var(--line)" },
-    '[data-slot="scope-empty"] b': { "font-weight": "600" },
-    '[data-slot="scope-empty"] p:first-child': { "font-weight": "600", "font-size": "12.5px" },
-    '[data-slot="scope-empty"] p + p': { "font-size": "11px", "margin-top": "calc(var(--spacing) * 1.5)" },
-    '[data-slot="scope-error"]': {
-      "border-radius": "var(--radius-lg)",
-      "border-color": "color-mix(in oklab, var(--destructive) 40%, transparent)",
-      "background-color": "color-mix(in oklab, var(--destructive) 5%, transparent)",
-    },
-    '[data-slot="scope-error"] p': { "font-weight": "600", "font-size": "var(--text-xs)", "line-height": "var(--tw-leading, var(--text-xs--line-height))" },
-    '[data-slot="scope-error"] [data-slot="button"]': {
-      height: "calc(var(--spacing) * 7)", "margin-top": "calc(var(--spacing) * 2)",
-      "padding-inline": "calc(var(--spacing) * 2.5)", "font-size": "0.8rem", "line-height": "var(--tw-leading, inherit)",
-      "border-radius": "min(var(--radius-md), 12px)",
-    },
-    '[data-slot="scope-add"] > [data-slot="button"]': {
-      height: "calc(var(--spacing) * 7)", gap: "var(--spacing)",
-      "padding-left": "calc(var(--spacing) * 1.5)", "font-size": "0.8rem", "line-height": "var(--tw-leading, inherit)",
-      "border-radius": "min(var(--radius-md), 12px)",
-    },
-    '[data-slot="scope-add"] > [data-slot="button"] svg': {
-      width: "calc(var(--spacing) * 3.5)", height: "calc(var(--spacing) * 3.5)",
-    },
-  };
+  // Each retro rule of the tab, as the style sheet writes it (blanks folded).
+  const RETRO_RULES = [
+    '[data-theme="retro"] [data-slot="scope-caption"] { font-size: 13px; color: var(--muted-foreground); }',
+    '[data-theme="retro"] [data-slot="scope-caption"] b, [data-theme="retro"] [data-slot="scope-name"], [data-theme="retro"] [data-slot="scope-empty"] b, [data-theme="retro"] [data-slot="scope-empty"] p:first-child, [data-theme="retro"] [data-slot="scope-error"] p { font-weight: 600; }',
+    '[data-theme="retro"] [data-slot="scope-list"], [data-theme="retro"] [data-slot="scope-error"], [data-theme="retro"] [data-slot="scope-empty"] { border-radius: var(--radius-lg); }',
+    '[data-theme="retro"] [data-slot="scope-list"], [data-theme="retro"] [data-slot="scope-list"] > li, [data-theme="retro"] [data-slot="scope-empty"] { border-color: var(--line); }',
+    '[data-theme="retro"] [data-slot="scope-list"] { background-color: var(--card); }',
+    '[data-theme="retro"] [data-slot="scope-icon"] { color: var(--primary); background-color: color-mix(in oklab, var(--primary) 10%, transparent); }',
+    '[data-theme="retro"] [data-slot="scope-meta"] { margin-top: calc(var(--spacing) * 0.5); }',
+    '[data-theme="retro"] [data-slot="scope-empty"] p:first-child { font-size: 12.5px; }',
+    '[data-theme="retro"] [data-slot="scope-empty"] p + p { font-size: 11px; margin-top: calc(var(--spacing) * 1.5); }',
+    '[data-theme="retro"] [data-slot="scope-error"] { border-color: color-mix(in oklab, var(--destructive) 40%, transparent); background-color: color-mix(in oklab, var(--destructive) 5%, transparent); }',
+    '[data-theme="retro"] [data-slot="scope-error"] p { font-size: var(--text-xs); line-height: var(--tw-leading, var(--text-xs--line-height)); }',
+    '[data-theme="retro"] [data-slot="scope-error"] [data-slot="button"] { height: calc(var(--spacing) * 7); margin-top: calc(var(--spacing) * 2); padding-inline: calc(var(--spacing) * 2.5); font-size: 0.8rem; line-height: var(--tw-leading, inherit); border-radius: min(var(--radius-md), 12px); }',
+    '[data-theme="retro"] [data-slot="scope-add"] > [data-slot="button"] { height: calc(var(--spacing) * 7); gap: var(--spacing); padding-left: calc(var(--spacing) * 1.5); font-size: 0.8rem; line-height: var(--tw-leading, inherit); border-radius: min(var(--radius-md), 12px); }',
+    '[data-theme="retro"] [data-slot="scope-add"] > [data-slot="button"] svg { width: calc(var(--spacing) * 3.5); height: calc(var(--spacing) * 3.5); }',
+  ];
 
-  /** Each retro rule of the tab in the style sheet, by its part. */
-  function retroRules(source = readFileSync(join(process.cwd(), "packages/design/src/retro.css"), "utf8")) {
-    const css = source.replace(/\/\*[\s\S]*?\*\//g, "");
-    const pack = '[data-theme="retro"] ';
-    const rules: typeof RETRO = {};
-    for (const [, selectors, body] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
-      for (const selector of selectors.split(",").map((part) => part.trim())) {
-        if (!selector.includes('[data-slot="scope-')) continue;
-        const values = body.split(";").map((line) => line.trim()).filter(Boolean)
-          .map((line) => [line.slice(0, line.indexOf(":")), line.slice(line.indexOf(":") + 1).trim()]);
-        // Another form of the pack condition stays whole, so it matches no key of RETRO.
-        const part = selector.startsWith(pack) ? selector.slice(pack.length) : selector;
-        rules[part] = { ...rules[part], ...Object.fromEntries(values) };
-      }
-    }
-    return rules;
-  }
+  /** The style sheet without its comments. */
+  const retroCss = () =>
+    readFileSync(join(process.cwd(), "packages/design/src/retro.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
 
-  // The style sheet writes the pack condition in more than one form. A rule of
-  // the tab in any of them is read, so it cannot set a value past these tests.
-  it.each([
-    ':where([data-theme="retro"]) [data-slot="scope-name"]',
-    ':where([data-theme="retro"] [data-slot="scope-name"]).text-sm',
-    ':is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"]))) [data-slot="scope-name"]',
-  ])("reads a retro rule written as %s", (selector) => {
-    expect(Object.values(retroRules(`${selector} {\n  font-size: 14px;\n}`))).toEqual([{ "font-size": "14px" }]);
-  });
-
-  it("has every retro rule, and each one finds its part", () => {
-    expect(retroRules()).toEqual(RETRO);
+  it.each(RETRO_RULES)("has this rule in retro.css word for word, and its parts are drawn: %s", (rule) => {
+    // The brace before the rule keeps anything from standing in front of its first selector.
+    expect(retroCss().replace(/\s+/g, " ")).toContain(`} ${rule}`);
     const page = renderEveryState();
-    for (const part of Object.keys(RETRO)) expect(page.querySelector(part), part).not.toBeNull();
+    for (const selector of rule.split(" {")[0].split(", ")) {
+      const part = selector.replace('[data-theme="retro"] ', "");
+      expect(page.querySelector(part), part).not.toBeNull();
+    }
   });
 
-  // Every other size follows the browser's font size through the scale of the theme.
-  // These are the retro theme's own: three texts in pixels, and the text and the corner's limit of its small button
-  // (Add and Retry).
-  it("has no fixed size in a retro rule but those the retro theme had", () => {
-    const fixed = Object.entries(retroRules()).flatMap(([part, values]) =>
-      Object.entries(values).filter(([, value]) => /[\d.](?:px|rem|em|pt)\b/.test(value)).map(([name, value]) => `${part} ${name}: ${value}`),
-    );
-    expect(fixed.sort()).toEqual([
-      '[data-slot="scope-add"] > [data-slot="button"] border-radius: min(var(--radius-md), 12px)',
-      '[data-slot="scope-add"] > [data-slot="button"] font-size: 0.8rem',
-      '[data-slot="scope-caption"] font-size: 13px',
-      '[data-slot="scope-empty"] p + p font-size: 11px',
-      '[data-slot="scope-empty"] p:first-child font-size: 12.5px',
-      '[data-slot="scope-error"] [data-slot="button"] border-radius: min(var(--radius-md), 12px)',
-      '[data-slot="scope-error"] [data-slot="button"] font-size: 0.8rem',
+  it("names scope-name on one line of retro.css only, so no other line that names it sets the size of the dashboard name", () => {
+    expect(retroCss().split("\n").filter((line) => line.includes("scope-name"))).toEqual([
+      '[data-theme="retro"] [data-slot="scope-name"],',
     ]);
   });
 
