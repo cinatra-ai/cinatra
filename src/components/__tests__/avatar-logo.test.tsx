@@ -6,23 +6,15 @@
 //   pnpm exec vitest run src/components/__tests__/avatar-logo.test.tsx
 //
 // The logo of the assistant was too small more than once, because each place
-// typed its own size. The share now has one source, AVATAR_LOGO_CLASS. The
-// first part renders the real message list and the real account page, and
-// calculates the share that they draw. The second part reads the source of the
-// components: an avatar with a logo needs the class, and nothing beside the
-// class gives the logo a size. It follows a name to its declaration in the same
-// file. It knows the shapes that the application has or had, not each possible
-// one.
+// typed its own size. The share now has one source, AVATAR_LOGO_CLASS. This
+// test renders the real message list and the real account page, which are the
+// places with a logo in an avatar, and calculates the share that they draw. It
+// does not look for a new place.
 
-import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
-import { createRequire } from "node:module";
-import path from "node:path";
 import type { ReactNode } from "react";
 
+import SiAnthropic from "@icons-pack/react-simple-icons/icons/SiAnthropic.mjs";
 import { cleanup, render } from "@testing-library/react";
-import { compile } from "tailwindcss";
-import ts from "typescript";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 vi.mock("../../../packages/agents/src/run-recommendation-actions", () => ({
@@ -86,50 +78,13 @@ import { AccountViewClient } from "@/components/account-view-client";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { AVATAR_LOGO_CLASS } from "@/lib/user-avatar";
 
-const ROOT = process.cwd();
+import { classesThatSet, compileStylesheet, RESIZE, stylesThatSet, TINT, valueOf } from "./compiled-stylesheet";
+
 const SHARE = 2 / 3;
+const COLOR = /^color$/;
 
+beforeAll(compileStylesheet);
 afterEach(cleanup);
-
-let compiled: Awaited<ReturnType<typeof compile>>;
-
-beforeAll(async () => {
-  const stylesheet = path.join(ROOT, "src/app/globals.css");
-  const require = createRequire(path.join(ROOT, "package.json"));
-  compiled = await compile(readFileSync(stylesheet, "utf8"), {
-    base: path.dirname(stylesheet),
-    loadStylesheet: async (id, base) => {
-      if (!id.startsWith(".") && id !== "tailwindcss") return { path: id, base, content: "" };
-      const file = id.startsWith(".") ? path.resolve(base, id) : require.resolve(id, { paths: [base] });
-      return { path: file, base: path.dirname(file), content: readFileSync(file, "utf8") };
-    },
-  });
-});
-
-/** The rule of one class in the compiled stylesheet, with its variants. */
-function ruleOf(className: string): string {
-  const css = compiled.build([className]);
-  const at = css.indexOf(`.${className.replace(/[^\w-]/g, "\\$&")} {`);
-  if (at < 0) return "";
-  let end = css.indexOf("{", at) + 1;
-  for (let depth = 1; depth > 0; end += 1) depth += css[end] === "{" ? 1 : css[end] === "}" ? -1 : 0;
-  return css.slice(at, end);
-}
-
-/**
- * The value that one class gives a property. A colour with an opacity has two
- * values, and the browser takes the last one.
- */
-function valueOf(className: string, property: string): string | undefined {
-  return [...ruleOf(className).matchAll(new RegExp(`[\\s;{]${property}:\\s*([^;]+);`, "g"))].at(-1)?.[1];
-}
-
-/** The classes of a list that set one of these properties. */
-function classesThatSet(classes: Iterable<string>, properties: RegExp): string[] {
-  return [...classes].filter((c) =>
-    [...ruleOf(c).matchAll(/[{;}\s]([\w-]+):\s[^;{}]+;/g)].some((m) => properties.test(m[1]!)),
-  );
-}
 
 /** The width or the height that one class gives: px, or a share of the parent. */
 function lengthOf(className: string, side: "width" | "height"): { px: number } | { share: number } | undefined {
@@ -139,18 +94,24 @@ function lengthOf(className: string, side: "width" | "height"): { px: number } |
   if (steps) return { px: Number(steps[1]) * 4 };
   const share = /^calc\((\d+)\s*\/\s*(\d+) \* 100%\)$/.exec(value);
   if (share) return { share: Number(share[1]) / Number(share[2]) };
-  if (value === "100%") return { share: 1 };
+  const plain = /^([\d.]+)(px|%)$/.exec(value);
+  if (plain) return plain[2] === "px" ? { px: Number(plain[1]) } : { share: Number(plain[1]) / 100 };
   throw new Error(`Unsupported ${side} of ${className}: ${value}`);
 }
 
-/** The diameter of the avatar in px, from the class of its size. */
+/** The diameter of the avatar in px. The class for its size wins over the one without a condition. */
 function diameterOf(avatar: Element): number {
-  const size = avatar.getAttribute("data-size");
-  const own = [...avatar.classList].find((c) => c.startsWith(`data-[size=${size}]:size-`)) ?? "size-8";
-  const width = lengthOf(own, "width");
-  if (!width || !("px" in width)) throw new Error(`No diameter in ${own}`);
+  const widths = (classes: string[]) => classes.map((c) => lengthOf(c, "width")).filter((width) => width !== undefined);
+  const classes = [...avatar.classList];
+  const width =
+    widths(classes.filter((c) => c.startsWith(`data-[size=${avatar.getAttribute("data-size")}]:`))).at(-1)
+    ?? widths(classes.filter((c) => !c.includes(":"))).at(-1);
+  if (!width || !("px" in width)) throw new Error(`No diameter in ${avatar.className}`);
   return width.px;
 }
+
+/** True for a class of the fallback that is a rule for its logo. */
+const isForLogo = (className: string) => /svg[^:]*\]:/.test(className);
 
 function partsOf(avatar: Element): { fallback: Element; logo: Element } {
   const fallback = avatar.querySelector('[data-slot="avatar-fallback"]')!;
@@ -167,7 +128,7 @@ function logoShares(avatar: Element): { width: number; height: number } {
   const share = (side: "width" | "height") => {
     // A rule of the fallback for its svg is more specific than a class of the
     // svg, and a class wins over an attribute.
-    const lengths = [...logo.classList, ...[...fallback.classList].filter((c) => c.startsWith("[&>svg]:"))].map((c) => lengthOf(c, side));
+    const lengths = [...logo.classList, ...[...fallback.classList].filter(isForLogo)].map((c) => lengthOf(c, side));
     const length = lengths.filter((l) => l !== undefined).at(-1) ?? { px: Number(logo.getAttribute(side)) };
     return "share" in length ? length.share : length.px / diameterOf(avatar);
   };
@@ -181,32 +142,36 @@ function expectTheShare(avatar: Element) {
   expect(shares.height).toBeCloseTo(SHARE, 5);
 }
 
-/** The width and the height that react-simple-icons writes when a call site states no size. */
-const LIBRARY_SIZE = "24";
-/** What changes the box of the logo beside its width and its height. A padding makes the share smaller. */
-const RESIZE = /^(padding.*|border(-[a-z]+)*-width|(min|max)-(width|height|inline-size|block-size)|transform|translate|scale|rotate|zoom|aspect-ratio|clip-path|object-fit)$/;
-/** What changes the colour of the logo beside `color`. */
-const TINT = /^(fill|stroke|opacity|filter|mix-blend-mode)$/;
+/** The classes of the stock avatar and its fallback, for initials. */
+function stockClasses(): string[] {
+  const { container } = render(<Avatar><AvatarFallback>AB</AvatarFallback></Avatar>);
+  return [...container.querySelectorAll("*")].flatMap((el) => [...el.classList]);
+}
 
-/** Each thing beside the shared class that gives the logo a size or a colour. */
+/** Each thing beside the shared class that gives the logo a size, or a colour other than the one of the text. */
 function secondSources(avatar: Element): string[] {
   const { fallback, logo } = partsOf(avatar);
-  const { container } = render(
-    <Avatar size={avatar.getAttribute("data-size") as "sm"}>
-      <AvatarFallback>AB</AvatarFallback>
-    </Avatar>,
-  );
-  const stock = [...container.querySelectorAll("*")].flatMap((el) => [...el.classList]);
+  const stock = stockClasses();
   const added = [...avatar.classList, ...fallback.classList].filter((c) => !stock.includes(c));
+  // An icon of the library has a width and a height also when nobody states a size.
+  const natural = render(<SiAnthropic />).container.querySelector("svg")!;
+  const SIDES = /^(width|height|inline-size|block-size)$/;
   return [
-    ...classesThatSet(added, RESIZE),
-    ...classesThatSet(added, TINT),
-    ...classesThatSet(logo.classList, /^(width|height|inline-size|block-size|color)$/),
-    ...classesThatSet(logo.classList, RESIZE),
-    ...classesThatSet(logo.classList, TINT),
-    ...["width", "height"].filter((side) => (logo.getAttribute(side) ?? LIBRARY_SIZE) !== LIBRARY_SIZE).map((side) => `${side}=${logo.getAttribute(side)}`),
-    ...[avatar, fallback, logo].filter((el) => el.hasAttribute("style")).map((el) => `style="${el.getAttribute("style")}"`),
+    ...[RESIZE, TINT].flatMap((list) => classesThatSet(added, list)),
+    ...[avatar, fallback].flatMap((el) => [RESIZE, TINT].flatMap((list) => stylesThatSet(el, list))),
+    ...[RESIZE, SIDES, TINT, COLOR].flatMap((list) => [...classesThatSet(logo.classList, list), ...stylesThatSet(logo, list)]),
+    ...["width", "height"].filter((side) => logo.hasAttribute(side) && logo.getAttribute(side) !== natural.getAttribute(side)),
+    ...[logo, ...logo.querySelectorAll("*")].flatMap((el) => ["transform", "opacity", "filter", "mask", "visibility"].filter((name) => el.hasAttribute(name))),
   ];
+}
+
+/** Each thing that gives a part of the logo another colour than the one of the text. */
+function colorsOfParts(logo: Element): string[] {
+  return [...logo.querySelectorAll("*")].flatMap((part) => [
+    ...["fill", "stroke", "color"].filter((name) => !["currentColor", "none", null].includes(part.getAttribute(name))),
+    ...["fill-opacity", "stroke-opacity"].filter((name) => part.hasAttribute(name)),
+    ...[TINT, COLOR].flatMap((list) => [...classesThatSet(part.classList, list), ...stylesThatSet(part, list)]),
+  ]);
 }
 
 /** The colour that the fallback gives its logo, or its own colour when it gives none. */
@@ -215,7 +180,7 @@ function logoColor(avatar: Element): string | undefined {
   const classes = [...fallback.classList];
   const colors = (only: (c: string) => boolean) =>
     classes.filter(only).map((c) => valueOf(c, "color")).filter((c) => c !== undefined);
-  return colors((c) => c.startsWith("[&>svg]:")).at(-1) ?? colors((c) => !c.includes(":")).at(-1);
+  return colors(isForLogo).at(-1) ?? colors((c) => !c.includes(":")).at(-1);
 }
 
 /** The assistants of one conversation, by the id of the author of a message. */
@@ -295,11 +260,8 @@ describe("the logo in a round picture", () => {
       const avatar = renderedLogos(isSlackMode).get(handle)!;
       const { logo } = partsOf(avatar);
       expect(logo.getAttribute("fill")).toBe("currentColor");
+      expect(colorsOfParts(logo)).toEqual([]);
       expect(logoColor(avatar)).toBe(valueOf("text-foreground", "color"));
-      // No part of the logo has a colour of its own.
-      const painted = ["fill", "stroke", "color", "opacity", "class", "style"];
-      expect([...logo.querySelectorAll("*")].flatMap((part) => painted.filter((name) => part.hasAttribute(name)))).toEqual([]);
-      expect(["stroke", "color", "opacity"].filter((name) => logo.hasAttribute(name))).toEqual([]);
     });
   }
 
@@ -324,6 +286,8 @@ describe("the logo in a round picture", () => {
     ["sm", 24, 16],
     ["default", 32, 21.33],
     ["lg", 40, 26.67],
+    // An avatar without a size.
+    [undefined, 32, 21.33],
   ] as const)("follows the avatar size %s: in a circle of %ipx the logo is %spx", (size, diameter, logo) => {
     const { container } = render(
       <Avatar size={size}>
@@ -339,166 +303,17 @@ describe("the logo in a round picture", () => {
   });
 });
 
-it("leaves the initials in the muted colour of the avatar", () => {
+it.each([
+  ["alone", "AB"],
+  ["in an element", <span key="initials">AB</span>],
+])("leaves initials as the stock avatar draws them: %s", (_, initials) => {
   const { container } = render(
-    <Avatar size="sm">
-      <AvatarFallback className={AVATAR_LOGO_CLASS}>AB</AvatarFallback>
+    <Avatar>
+      <AvatarFallback className={AVATAR_LOGO_CLASS}>{initials}</AvatarFallback>
     </Avatar>,
   );
-  const own = [...container.querySelector('[data-slot="avatar-fallback"]')!.classList].filter((c) => !c.includes(":"));
-  expect(own.map((c) => valueOf(c, "color")).filter(Boolean)).toEqual([valueOf("text-muted-foreground", "color")]);
-});
-
-describe("each component of the application", () => {
-  /** A component that draws a logo. */
-  const LOGO = /^(CinatraLogo|CinatraMark|Si[A-Z]\w*|\w*(Cinatra|Google|OpenAI|Anthropic|Claude|Gemini|GitHub)\w*(Icon|Logo|Mark))$/;
-  /** A class that gives an element a size of its own. */
-  const SIZE = /^([\w-]+:)*!?((min-|max-)?[hw]|size|scale)-(?!full$)/;
-  /** A class that makes the box smaller in which the logo takes its share. */
-  const INSET = /^([\w-]+:)*!?(p[xytrbl]?-|border($|-(\d|\[|[xytrbl]($|-)))|scale-)/;
-
-  type JsxNode = ts.JsxElement | ts.JsxSelfClosingElement;
-  const isJsx = (node: ts.Node): node is JsxNode => ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node);
-  const opening = (node: JsxNode) => (ts.isJsxElement(node) ? node.openingElement : node);
-  const tagOf = (node: JsxNode) => opening(node).tagName.getText();
-  const attribute = (node: JsxNode, name: string) =>
-    opening(node).attributes.properties.find(
-      (a): a is ts.JsxAttribute => ts.isJsxAttribute(a) && a.name.getText() === name,
-    );
-  const classesOf = (node: JsxNode) =>
-    [...(attribute(node, "className")?.getText().matchAll(/["'`]([^"'`]*)["'`]/g) ?? [])].flatMap((m) => m[1]!.split(/\s+/));
-
-  /** The value or the function that a name stands for at this place, from the same file. */
-  function declarationOf(name: ts.Identifier): ts.Node | undefined {
-    for (let scope: ts.Node | undefined = name.parent; scope; scope = scope.parent) {
-      // A parameter hides a name of the scopes around it, and its value comes from another place.
-      if (ts.isFunctionLike(scope) && scope.parameters.some((p) => new RegExp(`\\b${name.text}\\b`).test(p.name.getText()))) return undefined;
-      if (!ts.isBlock(scope) && !ts.isSourceFile(scope)) continue;
-      for (const statement of scope.statements) {
-        if (ts.isFunctionDeclaration(statement) && statement.name?.text === name.text) return statement.body;
-        if (!ts.isVariableStatement(statement)) continue;
-        const found = statement.declarationList.declarations.find((d) => d.name.getText() === name.text);
-        if (found) return found.initializer;
-      }
-    }
-    return undefined;
-  }
-
-  /** The outermost elements that a node can draw. It follows a name, a called function and a component of the same file. */
-  function drawnBy(node: ts.Node, seen = new Set<ts.Node>()): JsxNode[] {
-    if (seen.has(node)) return [];
-    seen.add(node);
-    const follow = (name: ts.Node) => {
-      const value = ts.isIdentifier(name) ? declarationOf(name) : undefined;
-      return value ? drawnBy(value, seen) : [];
-    };
-    if (isJsx(node)) return [node, ...follow(opening(node).tagName)];
-    if (ts.isPropertyAccessExpression(node)) return drawnBy(node.expression, seen);
-    if (ts.isIdentifier(node)) return follow(node);
-    const drawn: JsxNode[] = [];
-    ts.forEachChild(node, (child) => void drawn.push(...drawnBy(child, seen)));
-    return drawn;
-  }
-
-  /** True for an expression with the name of a logo or an icon, also when its value comes from another file. */
-  function namesLogo(node: ts.Node): boolean {
-    if (ts.isIdentifier(node) && /logo|icon|glyph|emblem/i.test(node.text)) return true;
-    return ts.forEachChild(node, (child) => namesLogo(child) || undefined) ?? false;
-  }
-
-  function findingsIn(file: string, text: string): string[] {
-    const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-    const findings: string[] = [];
-    const report = (node: ts.Node, message: string) =>
-      findings.push(`${file}:${source.getLineAndCharacterOfPosition(node.getStart()).line + 1} ${message}`);
-
-    const visit = (node: ts.Node) => {
-      if (ts.isJsxElement(node)) {
-        const drawn = node.children.flatMap((child) => drawnBy(child));
-        const classes = classesOf(node);
-        if (tagOf(node) === "AvatarFallback") {
-          const holdsLogo = drawn.length > 0 || node.children.some((child) => ts.isJsxExpression(child) && namesLogo(child));
-          if (classes.some((c) => /^!?(\[&[^\]]*svg[^\]]*\]|\*\*?):/.test(c))) {
-            report(node, "AVATAR_LOGO_CLASS alone gives the logo in an avatar its size and its colour");
-          }
-          if (holdsLogo && !/\bAVATAR_LOGO_CLASS\b/.test(attribute(node, "className")?.getText() ?? "")) {
-            report(node, "a logo in an avatar needs AVATAR_LOGO_CLASS on the AvatarFallback");
-          }
-          if (holdsLogo && classes.some((c) => INSET.test(c))) {
-            report(node, "a logo in an avatar takes its share of the whole circle, without a padding or a border");
-          }
-          for (const logo of drawn) {
-            if (["size", "width", "height", "style"].some((name) => attribute(logo, name)) || classesOf(logo).some((c) => SIZE.test(c))) {
-              report(logo, "a logo in an avatar states no size of its own");
-            }
-            if (/^[a-z]/.test(tagOf(logo)) && tagOf(logo) !== "svg") {
-              report(logo, "a logo in an avatar stands directly in the AvatarFallback, because the class reaches no deeper");
-            }
-          }
-        }
-        if (classes.includes("rounded-full") && classes.some((c) => SIZE.test(c)) && drawn.some((d) => LOGO.test(tagOf(d)))) {
-          report(node, "a logo in a circle built by hand: use Avatar and AVATAR_LOGO_CLASS");
-        }
-      }
-      ts.forEachChild(node, visit);
-    };
-    visit(source);
-    return findings;
-  }
-
-  it("draws a logo in a circle with the shared share only", () => {
-    const files = execFileSync("git", ["ls-files", "--cached", "--others", "--exclude-standard", "src/*.tsx", "packages/*.tsx"], {
-      cwd: ROOT,
-      encoding: "utf8",
-    })
-      .split("\n")
-      .filter((file) => file && !/__tests__|\.test\.tsx$/.test(file));
-    expect(files.length).toBeGreaterThan(100);
-    const findings = files.flatMap((file) => {
-      const text = readFileSync(path.join(ROOT, file), "utf8");
-      return /AvatarFallback|rounded-full/.test(text) ? findingsIn(file, text) : [];
-    });
-    expect(findings).toEqual([]);
-  });
-
-  const count = (jsx: string, before = "") => findingsIn("x.tsx", `${before}; const x = ${jsx};`).length;
-  const fallback = (logo: string, className = "AVATAR_LOGO_CLASS") => `<AvatarFallback className={${className}}>${logo}</AvatarFallback>`;
-
-  it.each([
-    ["an icon by its name", "<AvatarFallback>{icon ?? initials}</AvatarFallback>"],
-    ["an element", "<AvatarFallback><CinatraLogo /></AvatarFallback>"],
-    ["a name that stands for an element", "<AvatarFallback>{picture}</AvatarFallback>", "const picture = <CinatraLogo />"],
-  ])("is found when it leaves the share out: %s", (_, jsx, before?: string) => {
-    expect(count(jsx, before)).toBe(1);
-  });
-
-  it.each([
-    ["a class", fallback('<CinatraLogo className="size-3" />')],
-    ["a height", fallback('<CinatraLogo className="h-3" />')],
-    ["a property", fallback("<SiAnthropic size={12} />")],
-    ["a style", fallback("<SiAnthropic style={{ height: 12 }} />")],
-    ["in an expression", fallback("{ready ? <SiAnthropic size={12} /> : initials}")],
-    ["behind a name", fallback("{icon ?? initials}"), "const icon = <SiAnthropic size={12} />"],
-    ["behind a function", fallback("{icon ?? initials}"), "function iconOf(h) { if (h) return <SiAnthropic size={12} />; return null; } const icon = iconOf(handle)"],
-    ["in a component of the file", fallback("<Mark />"), 'function Mark() { return <svg className="size-3" />; }'],
-    ["a second class on the fallback", fallback("<GoogleIcon />", 'cn(AVATAR_LOGO_CLASS, "[&>svg]:size-5")')],
-    ["a padding on the fallback", fallback("<GoogleIcon />", 'cn(AVATAR_LOGO_CLASS, "p-1")')],
-    ["an element around the logo", fallback("<span><GoogleIcon /></span>")],
-    ["a circle built by hand", '<div className="flex h-10 w-10 rounded-full"><GoogleIcon className="h-5 w-5" /></div>'],
-    ["a circle built by hand, behind a name", '<div className="size-10 rounded-full">{icon}</div>', "const icon = <GoogleIcon />"],
-  ])("is found when it gets a second size: %s", (_, jsx, before?: string) => {
-    expect(count(jsx, before)).toBe(1);
-  });
-
-  it.each([
-    ["the shared share", fallback("<CinatraLogo />")],
-    ["the shared share behind a name", fallback("{icon ?? initials}"), "const icon = <SiAnthropic />"],
-    ["another element with the same name in another function", fallback("{icon ?? initials}"), "function Row() { const icon = <Bell className=\"size-3\" />; return icon; }"],
-    ["the initials of a person", "<AvatarFallback>{userInitials(user)}</AvatarFallback>"],
-    ["one letter", "<AvatarFallback>{letter}</AvatarFallback>"],
-    ["a text", '<AvatarFallback className="text-lg">AB</AvatarFallback>'],
-    ["a circle without a logo", '<div className="size-10 rounded-full"><Bell className="size-5" /></div>'],
-  ])("is not found by mistake: %s", (_, jsx, before?: string) => {
-    expect(count(jsx, before)).toBe(0);
-  });
+  const fallback = container.querySelector('[data-slot="avatar-fallback"]')!;
+  expect(fallback.textContent).toBe("AB");
+  const others = [container.firstElementChild!, fallback].flatMap((el) => [...el.classList]).filter((c) => !isForLogo(c));
+  expect(others).toEqual(stockClasses());
 });

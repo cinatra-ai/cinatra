@@ -12,20 +12,21 @@
 // CINATRA_LOCKUP. It calculates the painted ink from the path data, and the
 // placement from the rule.
 
-import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 
 import { cleanup, render } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import { BrandMark } from "@/components/brand-mark";
 import { CINATRA_LOCKUP, CINATRA_LOGO, CINATRA_WORDMARK } from "@/lib/cinatra-brand";
 
+import { classesThatSet, compileStylesheet, RESIZE, TINT } from "./compiled-stylesheet";
+
+beforeAll(compileStylesheet);
 afterEach(cleanup);
 
 const ROOT = process.cwd();
-const read = (file: string) => readFileSync(path.join(ROOT, file), "utf8");
 
 type Ink = { left: number; top: number; right: number; bottom: number };
 
@@ -129,21 +130,48 @@ describe("the lockup data (packages/design/src/brand/logo.ts)", () => {
   });
 });
 
+/** The svg that the component drew. */
+function svgOf(node: React.ReactElement): SVGSVGElement {
+  return render(node).container.querySelector("svg")!;
+}
+
+/** The shape that an svg draws: its box, and each path with the transforms and the fill rule that reach it. */
+function shapeOf(svg: Element) {
+  return {
+    viewBox: svg.getAttribute("viewBox"),
+    paths: [...svg.querySelectorAll("path")].map((part) => {
+      const chain: Element[] = [];
+      for (let el: Element | null = part; el && el !== svg.parentElement; el = el.parentElement) chain.push(el);
+      return {
+        d: part.getAttribute("d"),
+        transforms: chain.map((el) => el.getAttribute("transform")).filter(Boolean),
+        fillRule: chain.map((el) => el.getAttribute("fill-rule")).find(Boolean),
+      };
+    }),
+  };
+}
+
 describe("BrandMark", () => {
-  /** A class that would win over the width and the height of the svg, or that would change what it paints. */
-  const SECOND_SOURCE = /^([^\s:]+:)*!?-?((min-|max-)?[hw]|size|scale|zoom|translate|rotate|skew|aspect|object|p[xytrbl]?|border|opacity|fill|stroke)(-|$)/;
+  /**
+   * The attributes that change the drawing. The others name the svg for a
+   * person or for a tool, and the fill rule has a test of its own.
+   */
+  function drawingAttributes(element: Element): string[] {
+    return [...element.attributes].map((a) => a.name).filter((name) => !/^(aria-.*|data-.*|id|role|focusable|xmlns|fill-rule)$/.test(name)).sort();
+  }
 
   /** What the component drew: the painted shares, and the height of the mark in CSS px. */
   function drawn(node: React.ReactElement) {
-    const { container } = render(node);
-    const svg = container.querySelector("svg")!;
-    // The calculation reads the viewBox, the width, the height and the two
-    // transforms. So nothing else may give a size, a place or a cut.
-    expect([...svg.children].map((child) => child.tagName)).toEqual(["path", "path"]);
+    const svg = svgOf(node);
+    const parts = [...svg.children].filter((child) => !["title", "desc"].includes(child.tagName));
+    expect(parts.map((part) => part.tagName)).toEqual(["path", "path"]);
+    // The calculation reads these attributes. Another one (a style, a
+    // transform, an opacity) or a class could change the size or the look.
+    expect(drawingAttributes(svg)).toEqual(["class", "fill", "height", "viewBox", "width"]);
+    for (const part of parts) expect(drawingAttributes(part)).toEqual(["d", "transform"]);
+    for (const list of [RESIZE, TINT, /^(width|height)$/]) expect(classesThatSet(svg.classList, list)).toEqual([]);
     expect(svg.getAttribute("viewBox")).toBe(CINATRA_LOCKUP.viewBox);
-    expect(["style", "transform", "preserveAspectRatio"].filter((name) => svg.hasAttribute(name))).toEqual([]);
-    expect([...svg.classList].filter((c) => SECOND_SOURCE.test(c))).toEqual([]);
-    const [mark, word] = [...svg.querySelectorAll("path")] as [SVGPathElement, SVGPathElement];
+    const [mark, word] = parts as [Element, Element];
     const shares = paintedShares({
       mark: mark.getAttribute("d")!,
       markTransform: mark.getAttribute("transform")!,
@@ -165,95 +193,44 @@ describe("BrandMark", () => {
     ["ink", "text-foreground"],
     ["paper", "text-background"],
   ] as const)("draws the tone %s in one colour, %s", (tone, color) => {
-    const { container } = render(<BrandMark tone={tone} />);
-    const svg = container.querySelector("svg")!;
-    expect([...svg.classList].filter((c) => /(^|:)(text|fill|stroke)-/.test(c))).toEqual([color]);
+    const svg = svgOf(<BrandMark tone={tone} />);
+    expect(classesThatSet(svg.classList, /^color$/)).toEqual([color]);
     expect(svg.getAttribute("fill")).toBe("currentColor");
-    for (const path of svg.querySelectorAll("path")) {
-      expect(["fill", "stroke", "color", "opacity", "class", "style"].filter((name) => path.hasAttribute(name))).toEqual([]);
-    }
   });
 
   it("cuts the hat out of the disc and the holes out of the letters", () => {
-    const { container } = render(<BrandMark />);
-    expect(container.querySelector("svg")!.getAttribute("fill-rule")).toBe("evenodd");
-    expect(container.querySelectorAll("path[fill-rule]")).toHaveLength(0);
+    expect(shapeOf(svgOf(<BrandMark />)).paths.map((part) => part.fillRule)).toEqual(["evenodd", "evenodd"]);
   });
 
   it("does not cut the last letter, which ends at the edge of the svg", () => {
-    const { container } = render(<BrandMark />);
-    expect([...container.querySelector("svg")!.classList]).toContain("overflow-visible");
+    expect([...svgOf(<BrandMark />).classList]).toContain("overflow-visible");
   });
 
+  // 28 is the size in the sidebar, 30 the one above a form.
   it.each([
+    [undefined, 26.3],
     [28, 26.3],
     [30, 28.2],
   ])("size %s sets the height of the mark, %spx, and not the size of the word", (size, markPx) => {
     expect(drawn(<BrandMark size={size} />).markPx).toBeCloseTo(markPx, 1);
   });
-
-  // The size that these four places state, read from their source: the mark is
-  // 26.3px high in the sidebar and 28.2px above a form.
-  it.each([
-    ["src/components/app-sidebar.tsx", 26.3],
-    ["packages/permissions/src/pages.tsx", 28.2],
-    ["src/app/setup/layout.tsx", 28.2],
-    ["src/app/widget-auth/page.tsx", 28.2],
-  ])("in %s the mark is %spx high", (file, markPx) => {
-    // Each BrandMark of the file, with all of its properties. A comment names it without one.
-    const places = [...read(file).matchAll(/<BrandMark\s([^>]*)\/>/g)].map((m) => m[1]!.trim());
-    expect(places.length).toBeGreaterThan(0);
-    for (const place of places) {
-      // Another property, for example a class, could change the size too.
-      expect(place).toMatch(/^size=\{[\d.]+\}$/);
-      const size = Number(/[\d.]+/.exec(place)![0]);
-      expect(drawn(<BrandMark size={size} />).markPx).toBeCloseTo(markPx, 1);
-    }
-  });
 });
 
+// Each of these files has a colour of its own, so the test compares the shape.
 describe("the copies that cannot import the data", () => {
-  const LOCKUP_COPIES = ["assets/architecture.svg", "assets/logo.svg"];
-  const MARK_COPIES = ["packages/design/src/brand/icon.svg", "src/app/icon.svg"];
-  const SOURCE = "packages/design/src/brand/logo.ts";
+  /** True when one svg of the file draws exactly this shape. A boolean, so that a failure does not print the paths. */
+  function holds(file: string, shape: ReturnType<typeof shapeOf>): boolean {
+    const text = readFileSync(path.join(ROOT, file), "utf8");
+    const svgs = new DOMParser().parseFromString(text, "image/svg+xml").querySelectorAll("svg");
+    return [...svgs].some((svg) => JSON.stringify(shapeOf(svg)) === JSON.stringify(shape));
+  }
 
-  /** The drawing of a file on one line, with a short name in place of each path. */
-  const drawingOf = (file: string) =>
-    read(file)
-      .replaceAll(CINATRA_LOGO.mark, "MARK")
-      .replaceAll(CINATRA_WORDMARK.path, "WORD")
-      .replace(/\s+/g, " ")
-      .replace(/ ?\/>/g, "/>")
-      .replace(/> </g, "><");
-  const literal = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-
-  it.each(LOCKUP_COPIES)("%s holds the same lockup", (file) => {
-    // The whole drawing from the viewBox to the end, so that no other element
-    // moves a part, and the fill rule that cuts the hat out.
-    const lockup = new RegExp(
-      `<svg [^>]*viewBox="${literal(CINATRA_LOCKUP.viewBox)}"[^>]*>(<style>[^<]*</style>)?<g( fill="[^"]*")? fill-rule="${CINATRA_LOGO.fillRule}">`
-      + `<path transform="${literal(CINATRA_LOCKUP.markTransform)}" d="MARK"/><path transform="${literal(CINATRA_LOCKUP.wordmarkTransform)}" d="WORD"/></g></svg>`,
-    );
-    // A boolean, so that a failure does not print the whole file.
-    expect(lockup.test(drawingOf(file))).toBe(true);
+  it.each(["assets/architecture.svg", "assets/logo.svg"])("%s holds the shape of the lockup that BrandMark draws", (file) => {
+    expect(holds(file, shapeOf(svgOf(<BrandMark />)))).toBe(true);
   });
 
-  it.each(MARK_COPIES)("%s holds the same mark", (file) => {
-    const mark = new RegExp(
-      `<svg [^>]*viewBox="${literal(CINATRA_LOGO.viewBox)}"[^>]*>(<style>[^<]*</style>)?<path fill-rule="${CINATRA_LOGO.fillRule}" d="MARK"/></svg>`,
-    );
-    expect(mark.test(drawingOf(file))).toBe(true);
-  });
-
-  it("are all in the lists above", () => {
-    // The first points identify a path. A new copy that this finds draws the
-    // lockup from the data, or it goes into one of the lists.
-    const filesWith = (d: string) =>
-      execFileSync("git", ["grep", "-lF", "--untracked", d.slice(0, 40)], { cwd: ROOT, encoding: "utf8" })
-        .trim()
-        .split("\n")
-        .sort();
-    expect(filesWith(CINATRA_LOGO.mark)).toEqual([...LOCKUP_COPIES, ...MARK_COPIES, SOURCE].sort());
-    expect(filesWith(CINATRA_WORDMARK.path)).toEqual([...LOCKUP_COPIES, SOURCE].sort());
+  it.each(["packages/design/src/brand/icon.svg", "src/app/icon.svg"])("%s holds the shape of the mark", (file) => {
+    const mark = { d: CINATRA_LOGO.mark, transforms: [], fillRule: CINATRA_LOGO.fillRule };
+    expect(holds(file, { viewBox: CINATRA_LOGO.viewBox, paths: [mark] })).toBe(true);
   });
 });

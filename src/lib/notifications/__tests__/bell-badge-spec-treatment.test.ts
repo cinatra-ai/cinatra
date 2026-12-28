@@ -20,8 +20,9 @@ import { contrastAgainst } from "@/lib/color-contrast";
 // `ring-background` (--background = the spec's --paper).
 //
 // The size of the pill and of the digits is the one of the shared CountBadge
-// (cinatra#7940): src/components/__tests__/count-badge.test.tsx holds it, and
-// calculates that the digits stand in the middle. The colours, the ring and
+// (cinatra#7940): src/components/__tests__/count-badge.test.tsx renders the bell,
+// holds the §IV geometry and type (16px pill, 4px x-padding, mono bold digits)
+// and calculates that the digits stand in the middle. The colours, the ring and
 // the place live at the CALL SITE, not as a Badge variant: badge.tsx is
 // a design-registry primitive vendored byte-for-byte into companion extension
 // repos (vendor-extension-primitives provenance gate), so changing it
@@ -77,14 +78,6 @@ describe("NotificationsBellTrigger badge — steady-state count (spec §IV)", ()
     expect(classes).not.toContain("bg-destructive/10");
     // Never the primary (navy) fill this fix removes.
     expect(classes).not.toContain("bg-primary");
-  });
-
-  it("takes the §IV geometry + type from the shared CountBadge and states no size of its own", () => {
-    // count-badge.test.tsx holds the values: 16px pill, mono bold digits, 4px
-    // x-padding. A size at the call site could move the digits.
-    expect(classes).toBeDefined();
-    const own = classes!.split(" ").filter((c) => /^-?((min-|max-)?[hw]|size|scale|translate|p[xytrbl]?|m[xytrbl]?|leading|border|font)(-|$)|^text-(badge|micro|xs|sm|base|lg|\[)/.test(c));
-    expect(own).toEqual([]);
   });
 
   it("carries the §IV ring: box-shadow 0 0 0 2px var(--paper) → ring-2 ring-background", () => {

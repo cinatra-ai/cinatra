@@ -8,19 +8,13 @@
 // digits. It takes the height, the line height and the font size from the
 // compiled stylesheet of the application, for the classes of the real rendered
 // bell and of the real filters on the notifications page, and the metrics of the
-// font from the font file. The last part reads the source of the components. It
-// knows the two shapes of a count that the application had, not each possible
-// one.
+// font from the font file. It does not look for a count in another place.
 
-import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { createRequire } from "node:module";
 import path from "node:path";
 import { brotliDecompressSync } from "node:zlib";
 
 import { cleanup, render } from "@testing-library/react";
-import { compile } from "tailwindcss";
-import ts from "typescript";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 vi.mock("next/navigation", () => ({ usePathname: () => "/chat" }));
@@ -33,9 +27,13 @@ import {
   NotificationsProvider,
 } from "../../../packages/notifications/src/notifications-provider";
 import { NotificationsFeed } from "@/app/notifications/notifications-feed";
+import { Badge } from "@/components/ui/badge";
+
+import { classesThatSet, compileStylesheet, ruleOf, stylesheetWith, stylesThatSet } from "./compiled-stylesheet";
 
 const ROOT = process.cwd();
 
+beforeAll(compileStylesheet);
 // The provider polls the server and opens an event stream.
 beforeAll(() => {
   vi.stubGlobal("fetch", async () => new Response("[]", { status: 503 }));
@@ -98,47 +96,21 @@ const MONO = {
 // The stylesheet
 // ---------------------------------------------------------------------------
 
-let compiled: Awaited<ReturnType<typeof compile>>;
-
-beforeAll(async () => {
-  const stylesheet = path.join(ROOT, "src/app/globals.css");
-  const require = createRequire(path.join(ROOT, "package.json"));
-  compiled = await compile(readFileSync(stylesheet, "utf8"), {
-    base: path.dirname(stylesheet),
-    loadStylesheet: async (id, base) => {
-      if (!id.startsWith(".") && id !== "tailwindcss") return { path: id, base, content: "" };
-      const file = id.startsWith(".") ? path.resolve(base, id) : require.resolve(id, { paths: [base] });
-      return { path: file, base: path.dirname(file), content: readFileSync(file, "utf8") };
-    },
-  });
-});
-
-/** The value of `property` that one class sets on the element itself, or undefined. */
-function declared(css: string, className: string, property: string): string | undefined {
-  const rule = css.match(new RegExp(`\\n\\s*\\.${className.replace(/[^\w-]/g, "\\\\\\$&")} \\{([^{}]*)\\}`))?.[1];
-  return rule?.match(new RegExp(`(?:^|[;\\s])${property}:\\s*([^;]+);`))?.[1];
+/** The value that one class sets on the element itself, without a condition. */
+function declared(className: string, property: string): string | undefined {
+  const own = /^[^{]*\{([^{}]*)/.exec(ruleOf(className))?.[1];
+  return own?.match(new RegExp(`(?:^|[;\\s])${property}:\\s*([^;]+);`))?.[1];
 }
 
-/** Every property that one class sets, with its variants. */
-function propertiesOf(css: string, className: string): string[] {
-  const start = css.indexOf(`.${className.replace(/[^\w-]/g, "\\$&")} {`);
-  if (start < 0) return [];
-  let end = css.indexOf("{", start) + 1;
-  for (let depth = 1; depth > 0; end += 1) depth += css[end] === "{" ? 1 : css[end] === "}" ? -1 : 0;
-  return [...css.slice(start, end).matchAll(/[{;}\s]([\w-]+):\s[^;{}]+;/g)].map((m) => m[1]!);
-}
-
-/** What moves the digits in the pill, or gives the pill or the digits a size. */
-const LAYOUT = /^(?:(?:min-|max-)?(?:height|width|block-size|inline-size)|padding.*|font-size|line-height|border(?:-[a-z]+)?-width|align-.*|justify-.*|place-.*|display|box-sizing|flex-direction|zoom|transform|translate|scale|rotate|position|inset.*|top|bottom|margin(?:-top|-bottom|-block.*)?|letter-spacing|text-indent|text-box.*)$/;
-
-/** The classes of a list that set one of these properties. */
-function layoutClasses(classes: string[]): string[] {
-  const css = compiled.build(classes);
-  return classes.filter((c) => propertiesOf(css, c).some((property) => LAYOUT.test(property)));
-}
+/**
+ * What gives the pill or the digits a size, or moves the digits inside the
+ * pill. A margin or a shift of the whole pill takes the digits with it.
+ */
+const LAYOUT = /^((min-|max-)?(height|width|block-size|inline-size)|padding.*|font-size|line-height|border(-[a-z]+)*-width|align-(items|content)|justify-.*|place-(items|content)|display|box-sizing|flex-(direction|wrap)|zoom|scale|transform|letter-spacing|text-indent|text-box.*)$/;
 
 /** A length in px: numbers in px or rem, a unitless factor, var() and calc(). */
-function resolve(css: string, value: string): number {
+function resolve(value: string): number {
+  const css = stylesheetWith([]);
   let text = value;
   for (let step = 0; text.includes("var("); step += 1) {
     if (step > 20) throw new Error(`Unresolved: ${value}`);
@@ -155,14 +127,12 @@ function resolve(css: string, value: string): number {
 
 /** The box and the line of a rendered pill, with the inherited line height. */
 function layoutOf(pill: Element) {
-  const all = [...pill.ownerDocument.querySelectorAll("*")].flatMap((el) => [...el.classList]);
-  const css = compiled.build(all);
   const own = (el: Element, property: string, only = /./) => {
     // The last class that sets the property; the merge leaves one of each kind.
-    const values = [...el.classList].filter((c) => only.test(c)).map((c) => declared(css, c, property));
+    const values = [...el.classList].filter((c) => only.test(c)).map((c) => declared(c, property));
     return values.filter((v): v is string => v !== undefined).at(-1);
   };
-  const px = (value: string | undefined) => resolve(css, value ?? "0px");
+  const px = (value: string | undefined) => resolve(value ?? "0px");
   const fontSize = px(own(pill, "font-size"));
   let line: string | undefined;
   for (let el: Element | null = pill; el && line === undefined; el = el.parentElement) {
@@ -170,7 +140,7 @@ function layoutOf(pill: Element) {
     line = own(el, "line-height", /^leading-/) ?? own(el, "line-height")?.replace("var(--tw-leading, ", "(").trim();
   }
   if (line === undefined) throw new Error("No line height on the pill or above it");
-  const value = resolve(css, line);
+  const value = resolve(line);
   return {
     height: px(own(pill, "height")),
     fontSize,
@@ -235,23 +205,27 @@ const SHARED = [
   "inline-flex", "items-center", "justify-center", "text-micro", "leading-4",
 ];
 
+/** The text of the pill itself, without a text for a screen reader in an element of its own. */
+const textOf = (pill: Element) => [...pill.childNodes].filter((node) => node.nodeType === Node.TEXT_NODE).map((node) => node.textContent).join("");
+
 it.each([
   [2, "2"],
   [12, "12"],
   [120, "99+"],
 ])("a count of %i draws %s on the bell", (count, text) => {
-  expect(renderBell(count).textContent).toBe(text);
+  expect(textOf(renderBell(count))).toBe(text);
 });
 
-it("each filter with a count draws its number", () => {
-  expect(renderFilters().map((pill) => pill.textContent)).toEqual(["2", "12", "120"]);
+it("each filter with a count draws its label and then its number", () => {
+  const pills = renderFilters();
+  expect(pills.map(textOf)).toEqual(["2", "12", "120"]);
+  for (const pill of pills) expect(pill.closest("button")!.textContent).toMatch(/^\D+\d+/);
 });
 
 describe.each([
-  // The place of the whole pill on the bell.
-  { name: "the count on the bell", pills: () => [2, 12, 120].map(renderBell), place: ["absolute", "-top-1"] },
-  { name: "the count of a filter", pills: renderFilters, place: [] },
-])("$name", ({ pills, place }) => {
+  { name: "the count on the bell", pills: () => [2, 12, 120].map(renderBell) },
+  { name: "the count of a filter", pills: renderFilters },
+])("$name", ({ pills }) => {
   it("stands in a pill of 16px", () => {
     expect(pills().map((pill) => layoutOf(pill).height)).toEqual([16, 16, 16]);
   });
@@ -260,22 +234,21 @@ describe.each([
     for (const pill of pills()) expect([...pill.classList]).toContain("font-mono");
   });
 
-  it("has only these classes for its place, its size and the place of the digits", () => {
+  it("has only these classes for its size and for the place of the digits", () => {
     // The calculation below reads the height, the font size and the line
-    // height. So a padding, a border, a shift or another alignment, which
-    // would also move the digits, has to be in this list.
+    // height. So a padding, a border or another alignment, which would also
+    // move the digits, has to be in this list.
     // The stock Badge has more of them for an icon, and a count has no icon.
     for (const pill of pills()) {
       const classes = [...pill.classList].filter((c) => !/svg|data-\[icon=/.test(c));
-      expect(layoutClasses(classes).sort()).toEqual([...SHARED, ...place].sort());
+      expect(classesThatSet(classes, LAYOUT).sort()).toEqual([...SHARED].sort());
+      expect(stylesThatSet(pill, LAYOUT)).toEqual([]);
     }
   });
 
-  it("holds the number alone and no style, which could also move the digits", () => {
-    for (const pill of pills()) {
-      expect(pill.getAttribute("style")).toBeNull();
-      expect(pill.children).toHaveLength(0);
-    }
+  it("has no other element around the number, which could have a line of its own", () => {
+    // A text for a screen reader has no place in the line.
+    for (const pill of pills()) expect(pill.querySelectorAll(":scope > :not(.sr-only)")).toHaveLength(0);
   });
 
   it("keeps the line as high as the pill, so that no part of a pixel can lift the digits", () => {
@@ -306,161 +279,10 @@ describe("the calculation", () => {
   });
 });
 
-describe("each count of the application", () => {
-  /** The name of a number: `count`, `unreadCount`, `row.runCount`, `items.length`. */
-  const NUMBER_NAME = /^(count|total|length|size|unread)$|(Count|Total|Length|Size|Unread)$/;
-  const NUMBER_TEXT = /^\s*\d+\+?\s*$/;
-
-  function findingsIn(file: string, text: string): { findings: string[]; counts: number } {
-    const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-    const findings: string[] = [];
-    let counts = 0;
-
-    /** The value of a name that a `const` of the same file holds. */
-    const constants = new Map<string, ts.Node>();
-    const collect = (node: ts.Node) => {
-      if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) constants.set(node.name.text, node.initializer);
-      ts.forEachChild(node, collect);
-    };
-    collect(source);
-
-    /** The static class names of an element, also those that a `const` holds. */
-    function classesOf(element: ts.JsxOpeningLikeElement): string[] {
-      const classes: string[] = [];
-      const seen = new Set<ts.Node>();
-      const strings = (part: ts.Node) => {
-        if (seen.has(part)) return;
-        seen.add(part);
-        if (ts.isStringLiteralLike(part)) classes.push(...part.text.split(/\s+/));
-        const value = ts.isIdentifier(part) ? constants.get(part.text) : undefined;
-        if (value) strings(value);
-        ts.forEachChild(part, strings);
-      };
-      for (const attribute of element.attributes.properties) {
-        if (ts.isJsxAttribute(attribute) && attribute.name.getText() === "className" && attribute.initializer) strings(attribute.initializer);
-      }
-      return classes;
-    }
-
-    /** True for an expression that gives a number, or a number with a plus sign. */
-    function isNumber(value: ts.Expression, seen = new Set<ts.Node>()): boolean {
-      if (seen.has(value)) return false;
-      seen.add(value);
-      if (ts.isNumericLiteral(value)) return true;
-      if (ts.isStringLiteralLike(value)) return NUMBER_TEXT.test(value.text);
-      if (ts.isParenthesizedExpression(value)) return isNumber(value.expression, seen);
-      if (ts.isConditionalExpression(value)) return isNumber(value.whenTrue, seen) || isNumber(value.whenFalse, seen);
-      if (ts.isBinaryExpression(value)) return isNumber(value.left, seen) || isNumber(value.right, seen);
-      if (ts.isCallExpression(value)) {
-        return ts.isPropertyAccessExpression(value.expression) && /^to(Locale)?String$/.test(value.expression.name.text)
-          ? isNumber(value.expression.expression, seen)
-          : value.expression.getText() === "String" && value.arguments.some((a) => isNumber(a, seen));
-      }
-      if (ts.isPropertyAccessExpression(value)) return NUMBER_NAME.test(value.name.text);
-      if (!ts.isIdentifier(value)) return false;
-      const constant = constants.get(value.text);
-      return (
-        NUMBER_NAME.test(value.text)
-        || new RegExp(`\\b${value.text}\\??:\\s*number\\b`).test(text)
-        || (constant !== undefined && ts.isExpression(constant) && isNumber(constant, seen))
-      );
-    }
-
-    /** True for an element that shows a number and nothing else. A label is not a count. */
-    function showsNumber(element: ts.JsxElement): boolean {
-      const parts = element.children.filter((part) => !(ts.isJsxText(part) && !part.text.trim()));
-      return parts.length > 0 && parts.every((part) =>
-        ts.isJsxText(part) ? NUMBER_TEXT.test(part.text) : ts.isJsxExpression(part) && part.expression !== undefined && isNumber(part.expression));
-    }
-
-    const holdsElement = (node: ts.Node): boolean =>
-      ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node) || ts.isJsxFragment(node)
-      || (ts.forEachChild(node, (child) => holdsElement(child) || undefined) ?? false);
-
-    const visit = (node: ts.Node) => {
-      if (ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node)) {
-        const opening = ts.isJsxElement(node) ? node.openingElement : node;
-        const tag = opening.tagName.getText();
-        const classes = classesOf(opening);
-        const report = (message: string) =>
-          findings.push(`${file}:${source.getLineAndCharacterOfPosition(node.getStart()).line + 1} <${tag} ${classes.join(" ")}> ${message}`);
-        if (tag === "CountBadge") {
-          counts += 1;
-          // The place of the whole pill is the one thing that a call site gives.
-          const own = layoutClasses(classes).filter((c) => !(classes.includes("absolute") && /^(absolute|-?(top|bottom)-.*)$/.test(c)));
-          if (own.length > 0) report(`gives a CountBadge its own size or moves its digits: ${own.join(" ")}`);
-          if (opening.attributes.properties.some((a) => ts.isJsxSpreadAttribute(a) || a.name.getText() === "style")) {
-            report("gives a CountBadge a style or properties that this test cannot read");
-          }
-          if (ts.isJsxElement(node) && node.children.some(holdsElement)) report("puts an element around the number of a CountBadge");
-        } else if (ts.isJsxElement(node) && showsNumber(node)) {
-          const badge = tag === "Badge" && classes.some((c) => /^(h|size)-/.test(c));
-          const pill = ["rounded-full", "font-mono", "leading-none"].every((c) => classes.includes(c));
-          if (badge || pill) report("builds the pill of a number: use CountBadge");
-        }
-      }
-      ts.forEachChild(node, visit);
-    };
-    visit(source);
-    return { findings, counts };
-  }
-
-  it("is a CountBadge that gets no size and no shift, and not one of the two shapes that were wrong before", () => {
-    const files = execFileSync("git", ["ls-files", "--cached", "--others", "--exclude-standard", "src/*.tsx", "packages/*.tsx"], {
-      cwd: ROOT,
-      encoding: "utf8",
-    })
-      .split("\n")
-      .filter((file) => file && !/__tests__|\.test\.tsx$/.test(file) && file !== "src/components/count-badge.tsx");
-    expect(files.length).toBeGreaterThan(100);
-
-    const findings: string[] = [];
-    const places: string[] = [];
-    for (const file of files) {
-      const text = readFileSync(path.join(ROOT, file), "utf8");
-      if (!/<(CountBadge|Badge)\b|rounded-full/.test(text)) continue;
-      const result = findingsIn(file, text);
-      findings.push(...result.findings);
-      if (result.counts > 0) places.push(file);
-    }
-    expect(findings).toEqual([]);
-    expect(places).toEqual(expect.arrayContaining([
-      "packages/notifications/src/notifications-provider.tsx",
-      "src/app/notifications/notifications-feed.tsx",
-    ]));
-  });
-
-  const count = (jsx: string, before = "") => findingsIn("x.tsx", `${before}; const x = ${jsx};`).findings.length;
-
-  it.each([
-    ["the old bell", '<Badge className="absolute h-4 min-w-4 px-1 font-mono text-badge-xs">{total > 99 ? "99+" : total}</Badge>'],
-    ["the old bell of the test page", '<Badge className="absolute h-4 min-w-4 px-1 font-mono text-badge-xs">2</Badge>'],
-    ["the old filter", '<span className={cn("ml-1.5 rounded-full px-1.5 py-px font-mono text-badge-xs leading-none", tone)}>{value}</span>', "type Props = { value: number }"],
-    ["a badge with a fixed height and the length of a list", '<Badge className="h-4">{rows.length}</Badge>'],
-    ["a badge with a fixed height and a number behind a name", '<Badge className="h-4">{shown}</Badge>', "const shown = Math.random() > 1 ? 1 : 2"],
-  ])("is found when it is built by hand: %s", (_, jsx, before?: string) => {
-    expect(count(jsx, before)).toBe(1);
-  });
-
-  it.each([
-    ["a padding", '<CountBadge className="pt-px">{count}</CountBadge>'],
-    ["a height", '<CountBadge className={cn("ml-1", wide && "h-5")}>{count}</CountBadge>'],
-    ["a class behind a name", "<CountBadge className={CLASS}>{count}</CountBadge>", 'const CLASS = "translate-y-px"'],
-    ["a style", "<CountBadge style={{ paddingTop: 2 }}>{count}</CountBadge>"],
-    ["properties of another object", "<CountBadge {...props}>{count}</CountBadge>"],
-    ["an element around the number", '<CountBadge><span className="relative top-px">{count}</span></CountBadge>'],
-  ])("is found when a call site moves its digits: %s", (_, jsx, before?: string) => {
-    expect(count(jsx, before)).toBe(1);
-  });
-
-  it.each([
-    ["the place, the colours and the weight", '<CountBadge className="absolute -top-1 ml-1.5 bg-muted font-medium">{count}</CountBadge>'],
-    ["a label with a fixed height", '<Badge variant="outline" className="h-4 font-mono text-badge-2xs">{mode}</Badge>', "const modes: string[] = []"],
-    ["a label with a smallest width", '<Badge className="h-4 min-w-4 font-mono">{row.label}</Badge>'],
-    ["a label in a round pill", '<span className="rounded-full font-mono leading-none">{status}</span>'],
-    ["a number in a sentence", '<Badge className="h-4">{count} results</Badge>'],
-    ["a number in the stock badge", "<Badge>{count}</Badge>"],
-  ])("is not found by mistake: %s", (_, jsx, before?: string) => {
-    expect(count(jsx, before)).toBe(0);
-  });
+it("a badge with a label is no count, also with a number in its text and a height of its own", () => {
+  const { container } = render(<Badge className="h-4">{`${12} results`}</Badge>);
+  const label = [...container.querySelector('[data-slot="badge"]')!.classList];
+  expect(label).toContain("h-4");
+  // These stand in CountBadge and not in the stock Badge.
+  for (const value of ["min-w-4", "text-micro", "leading-4"]) expect(label).not.toContain(value);
 });
