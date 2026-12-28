@@ -392,16 +392,21 @@ describe("OrchestratorStepperPanel at a publish gate (cinatra#4150)", () => {
     expect(container.textContent).toContain(WORKING);
   });
 
-  // cinatra#7954: the card under the closed one names the step that runs, never its number.
+  // cinatra#7954: the card under the closed one names the step that runs, never its number. A run works on the listed
+  // step after the last one it reached (step 0 here).
+  const SETUP = { index: 1, stepNumber: 0, label: "Setup" };
   it.each([
-    ["the step the person allowed", { state: "approved", runningStepName: "Create the list" }, "Create the list"],
-    ["a step without a name", { state: "approved" }, "Running"],
-    ["a run past its last listed step", { state: "none" }, "Running"],
-  ])("names %s", async (_case, answer, name) => {
+    ["the step the person allowed", [SETUP], { state: "approved", runningStepName: "Create the list" }, "Create the list"],
+    ["an allowed step without a name", [SETUP, { index: 2, stepNumber: 1, label: "Draft" }], { state: "approved" }, "Running"],
+    ["a listed step", [SETUP, { index: 2, stepNumber: 1, label: "Draft" }], { state: "none" }, "Draft"],
+    ["a listed step without a name", [SETUP, { index: 2, stepNumber: 1, label: "" }], { state: "none" }, "Running"],
+    ["a run past its last listed step", [SETUP], { state: "none" }, "Running"],
+    ["a run without listed steps", [], { state: "none" }, "Running"],
+  ])("names %s", async (_case, stepperSteps, answer, name) => {
     row.status = "running";
     streamState.status = "running";
     publishStateMock.mockImplementation(async () => (answer.state === "none" ? answer : { ...PENDING, ...answer, deciderName: "Ana" }));
-    const { container } = await mountPanel({ initialStatus: "running", stepperSteps: [] });
+    const { container } = await mountPanel({ initialStatus: "running", stepperSteps });
     const title = () => container.querySelector('[data-slot="card-title"]')?.textContent;
     if (answer.state === "approved") {
       await waitFor(() => expect(container.querySelector('[data-conformance-id="publish-card-approved"]')).not.toBeNull());
@@ -409,6 +414,35 @@ describe("OrchestratorStepperPanel at a publish gate (cinatra#4150)", () => {
     // red-first-expect: The running step is named by its name
     expect(title(), "The running step is named by its name").toBe(name);
     expect(container.textContent).toContain("Pause");
+  });
+
+  it.each([
+    ["after Allow", "approved", "Paused"],
+    ["at a listed step", "none", "Draft"],
+  ])("a run paused %s does not read as running", async (_case, state, name) => {
+    row.status = "running";
+    streamState.status = "running";
+    publishStateMock.mockImplementation(async () =>
+      state === "none"
+        ? { state }
+        : { ...PENDING, state, deciderName: "Ana", ...(streamState.status === "running" ? { runningStepName: "Create the list" } : {}) },
+    );
+    const { container, rerenderPanel } = await mountPanel({
+      initialStatus: "running",
+      stepperSteps: [{ index: 1, stepNumber: 0, label: "Setup" }, { index: 2, stepNumber: 1, label: "Draft" }],
+    });
+    const title = () => container.querySelector('[data-slot="card-title"]')?.textContent;
+    // red-first-expect: The running step is named by its name
+    await waitFor(() => expect(title(), "The running step is named by its name").toBe(state === "none" ? "Draft" : "Create the list"));
+    await act(async () => {
+      fireEvent.click([...container.querySelectorAll("button")].find((b) => b.textContent === "Pause")!);
+    });
+    streamState.status = "stopped";
+    row.status = "stopped";
+    await rerenderPanel();
+    await waitFor(() => expect(container.textContent).toContain("Agent paused at current step."));
+    // red-first-expect: A paused run is not named as running
+    await waitFor(() => expect(title(), "A paused run is not named as running").toBe(name));
   });
 });
 
