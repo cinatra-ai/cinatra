@@ -162,7 +162,6 @@ export const RULE_DAYS = Object.freeze({
     "manifest.connector-access-config-invalid-json",
     "manifest.connector-access-config-scope-xor",
     "manifest.connector-missing-access-config",
-    "manifest.connector-sdk-abi-range-advisory",
     "manifest.missing",
     "manifest.sdk-abi-range-malformed",
     "manifest.webhooks-shape",
@@ -312,6 +311,9 @@ export const RULE_DAYS = Object.freeze({
   ],
   "2026-12-25": [
     "manifest.llm-provider-list-not-given",
+  ],
+  "2026-12-28": [
+    "manifest.sdk-abi-range-missing",
   ],
   "2026-12-26": [
     "connector.calls-chat-route",
@@ -3320,6 +3322,21 @@ export function checkManifest(tree, pkg, rules, options = {}) {
     }
   }
 
+  // cinatra#7023: no statement, an empty one, `*` and a value that is no text let
+  // the package run on every host (`isSdkAbiRangeSatisfied`; the loader reads
+  // only a text), so nobody learns that a new major version of the SDK breaks
+  // it. A warning, never an error: such packages install and load as before.
+  const range = cinatra.sdkAbiRange;
+  if (["agent", "connector", "skill"].includes(kind) && (typeof range !== "string" || ["", "*"].includes(range.trim()))) {
+    const major = rules.sdkAbiVersion.split(".")[0];
+    findings.push({
+      rule: "manifest.sdk-abi-range-missing",
+      file: "package.json",
+      severity: "advisory",
+      detail: `the ${kind} does not state the version of the SDK it works with: cinatra.sdkAbiRange is ${range === undefined ? "missing" : JSON.stringify(range)}, so every version takes it. Write "sdkAbiRange": "^${major}" into the cinatra block, the major version of the present SDK.`,
+    });
+  }
+
   if (kind === "artifact") {
     const extraneous = Object.keys(cinatra).filter((k) => !rules.artifactAllowedCinatraKeys.has(k));
     if (extraneous.length > 0) {
@@ -3357,14 +3374,6 @@ export function checkManifest(tree, pkg, rules, options = {}) {
     // cinatra#3821 class 4: a connector declares no produced type, claims no
     // artifact type and registers no artifact display.
     appendAll(findings, checkConnectorManifestBorder(tree, pkg, rules));
-    if (!("sdkAbiRange" in cinatra)) {
-      findings.push({
-        rule: "manifest.connector-sdk-abi-range-advisory",
-        file: "package.json",
-        severity: "advisory",
-        detail: 'connector extensions SHOULD declare cinatra.sdkAbiRange (recommend "^2" or a >=2.2 floor) for minimum-minor port refinement + a green compat badge. Not required — advisory only.',
-      });
-    }
   } else if (kind === "agent") {
     appendAll(findings, checkAgentManifest(tree, pkg));
   }

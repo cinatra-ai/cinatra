@@ -235,27 +235,27 @@ describe("checkManifest's unusedRules option (cinatra#6387)", () => {
 
   const fixtures = {
     "a logo that ships": {
-      pkg: { name: "made-up", version: "1.0.0", files: ["assets"], cinatra: { kind: "skill", logo: "./assets/logo.svg" } },
+      pkg: { name: "made-up", version: "1.0.0", files: ["assets"], cinatra: { sdkAbiRange: "^2", kind: "skill", logo: "./assets/logo.svg" } },
       files: { "assets/logo.svg": "<svg/>" },
       ships: ["package.json", "assets/logo.svg"],
     },
     "a logo that does not ship": {
-      pkg: { name: "made-up", version: "1.0.0", files: ["src"], cinatra: { kind: "skill", logo: "./assets/logo.svg" } },
+      pkg: { name: "made-up", version: "1.0.0", files: ["src"], cinatra: { sdkAbiRange: "^2", kind: "skill", logo: "./assets/logo.svg" } },
       files: { "assets/logo.svg": "<svg/>", "src/index.js": "" },
       ships: ["package.json", "src/index.js"],
     },
     "an agent": {
-      pkg: { name: "made-up", version: "1.0.0", files: ["cinatra"], cinatra: { kind: "agent" } },
+      pkg: { name: "made-up", version: "1.0.0", files: ["cinatra"], cinatra: { sdkAbiRange: "^2", kind: "agent" } },
       files: { "cinatra/oas.json": "{}\n" },
       ships: ["package.json", "cinatra/oas.json"],
     },
     "a package with a files list": {
-      pkg: { name: "made-up", version: "1.0.0", files: ["src"], cinatra: { kind: "skill" } },
+      pkg: { name: "made-up", version: "1.0.0", files: ["src"], cinatra: { sdkAbiRange: "^2", kind: "skill" } },
       files: { "src/index.js": "" },
       ships: ["package.json", "src/index.js"],
     },
     "a package without a files list": {
-      pkg: { name: "made-up", version: "1.0.0", cinatra: { kind: "skill" } },
+      pkg: { name: "made-up", version: "1.0.0", cinatra: { sdkAbiRange: "^2", kind: "skill" } },
       files: { "index.js": "" },
       ships: ["package.json", "index.js"],
     },
