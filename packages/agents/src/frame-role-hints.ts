@@ -66,7 +66,7 @@ export function roleHintsFromActorEnvelope(
   };
 }
 
-/** What an actor envelope says about its caller, as far as the platform role needs it. */
+/** What an actor envelope says about its caller, as far as the caller's rights need it. */
 export type CallerEnvelope = {
   actorType?: string;
   userId?: string | null;
@@ -74,6 +74,8 @@ export type CallerEnvelope = {
   tokenScopes?: unknown;
   oboCeiling?: unknown;
 };
+
+type OrganizationCaller = CallerEnvelope & { orgId?: string | null };
 
 /** Whether a person calls for themselves, directly or in the chat: no agent, no run, no bounded or borrowed identity. */
 function isPersonalCall(actor: CallerEnvelope): boolean {
@@ -89,6 +91,32 @@ function isPersonalCall(actor: CallerEnvelope): boolean {
 /** Whether the call is made for a person by something else, the chat's model included. */
 function actsOnBehalf(actor: CallerEnvelope): boolean {
   return !isPersonalCall(actor) || Boolean(mcpRequestContextStorage.getStore()?.delegatedActor);
+}
+
+/** The session of the request, only when it is the caller's own. */
+async function callerSession(actor: CallerEnvelope) {
+  const { getAuthSession } = await import("@/lib/auth-session");
+  const session = await getAuthSession();
+  return session?.user?.id === actor.userId ? session : undefined;
+}
+
+/**
+ * THE ORGANIZATION OF A CALL: the one the request states, else the active one of
+ * the caller's own session. A session can outlive a membership, so it counts only
+ * while the caller is a member. A call made for a person has only the stated one.
+ */
+export async function resolveCallerOrganization(actor: OrganizationCaller): Promise<string | undefined> {
+  const { orgId, userId } = actor;
+  if (orgId) return orgId;
+  if (!userId || actsOnBehalf(actor)) return undefined;
+  try {
+    const active = (await callerSession(actor))?.session?.activeOrganizationId;
+    if (!active) return undefined;
+    const { readUserIsOrgMember } = await import("@/lib/better-auth-db");
+    return (await readUserIsOrgMember(userId, active)) ? active : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -128,17 +156,52 @@ export async function resolveCallerPlatformRole(
   if (!userId) return undefined;
   if (actsOnBehalf(actor)) return "member";
   try {
-    const { getAuthSession, isPlatformAdmin } = await import("@/lib/auth-session");
-    const session = await getAuthSession();
-    if (session?.user?.id === userId) return isPlatformAdmin(session) ? "platform_admin" : "member";
+    const session = await callerSession(actor);
+    if (session) {
+      const { isPlatformAdmin } = await import("@/lib/auth-session");
+      return isPlatformAdmin(session) ? "platform_admin" : "member";
+    }
   } catch {
     // No request, or a failed session read: the stored role decides.
   }
   try {
-    const { readUserIsPlatformAdmin } = await import("@/lib/better-auth-db");
-    return (await readUserIsPlatformAdmin(userId)) ? "platform_admin" : "member";
+    const { lookupUserIsPlatformAdmin } = await import("@/lib/better-auth-db");
+    return (await lookupUserIsPlatformAdmin(userId)) ? "platform_admin" : "member";
   } catch {
     return undefined;
+  }
+}
+
+type CallerRights = Pick<ActorRoleHints, "platformRole" | "teamIds" | "projectGrants"> & {
+  organizationId?: string;
+  roleNames?: string[];
+};
+
+/**
+ * THE CALLER'S OWN RIGHTS, OR NONE. The platform role as above, and the teams,
+ * project grants and role names of the caller's own user id in the resolved
+ * organization. These three are read only for a person's own call, and together:
+ * when one read fails, none of them is returned.
+ */
+export async function resolveCallerRights(actor: OrganizationCaller): Promise<CallerRights> {
+  const { userId } = actor;
+  const orgId = await resolveCallerOrganization(actor);
+  const platformRole = await resolveCallerPlatformRole(actor);
+  const rights: CallerRights = {
+    ...(orgId && { organizationId: orgId }),
+    ...(platformRole && { platformRole }),
+  };
+  if (!platformRole || !userId || !orgId || !isPersonalCall(actor)) return rights;
+
+  try {
+    const { readTeamsForUser, readProjectGrantsForUser } = await import("@/lib/better-auth-db");
+    const { resolveEffectiveRoleNamesForUser } = await import("@/lib/authz/role-grant-store");
+    const teamIds = (await readTeamsForUser(userId, orgId)).map((team) => team.id);
+    const projectGrants = await readProjectGrantsForUser(userId, orgId, { teamIds });
+    const roleNames = await resolveEffectiveRoleNamesForUser(userId, orgId);
+    return { ...rights, teamIds, projectGrants, roleNames };
+  } catch {
+    return rights;
   }
 }
 

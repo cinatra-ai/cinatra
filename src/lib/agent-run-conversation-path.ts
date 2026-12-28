@@ -1,6 +1,6 @@
 // The conversation an agent run belongs to. A file of its own, because
-// `database.ts` loads the thread store on every page, the sign-in page included,
-// and the schema of the chat's cards is read only here.
+// `database.ts` brings the thread store into the module graph of every page, the
+// sign-in page included, and the store itself does not need the card schema.
 import { parseRenderableView } from "@cinatra-ai/agent-ui-protocol/renderable-views";
 import {
   proposalConsumeKey,
