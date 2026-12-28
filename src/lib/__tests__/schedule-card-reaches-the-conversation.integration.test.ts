@@ -33,7 +33,7 @@
 import { readFileSync } from "node:fs";
 import * as path from "node:path";
 
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { Client } from "pg";
 
 import { buildCreateStoreSchemaQueries } from "@/lib/drizzle-store";
@@ -419,36 +419,67 @@ describeDb("a run confirmed on a schedule card returns to its conversation", () 
     expect(findChatConversationPathForAgentRun("run-switched")).toBe(path);
   });
 
-  // The search stops at 200 cards, so newer cards of others must not come first.
-  it("looks in the person's own chats, then in the organization's, before all others", async () => {
-    await admin.query(
-      `INSERT INTO ${THREADS} (id, org_id, owner_user_id) VALUES ('busy', 'org-busy', 'busy-reader')`,
-    );
-    await admin.query(
-      `INSERT INTO ${TURNS} (id, thread_id, role, status, content)
-       SELECT 'busy-' || n, 'busy', 'assistant', 'completed',
-              '{"dataParts":[{"viewType":"trigger_schedule_proposal","schemaVersion":1,"ref":"other"}]}'::jsonb
-       FROM generate_series(1, 200) n`,
-    );
-    const own = mint("own-first");
-    const ownPath = await confirm("run-own-first", own, own.token);
-    const shared = mint("shared");
-    const sharedPath = await confirm("run-shared", shared, shared.token);
-    await admin.query(`UPDATE ${THREADS} SET org_id = 'org-first' WHERE id = 'chat-run-own-first'`);
-    await admin.query(`UPDATE ${THREADS} SET owner_user_id = NULL WHERE id = 'chat-run-shared'`);
-    await admin.query(
-      `UPDATE ${TURNS} SET created_at = now() - interval '1 hour'
-       WHERE thread_id IN ('chat-run-own-first', 'chat-run-shared')`,
-    );
-    expect(findChatConversationPathForAgentRun("run-own-first")).toBe(ownPath);
-    expect(findChatConversationPathForAgentRun("run-shared")).toBe(sharedPath);
+  describe("the search stops at 200 cards, and as many newer cards of others are there", () => {
+    /** 200 cards in a chat of another person. */
+    async function crowd(threadId: string, organizationId: string | null) {
+      await admin.query(
+        `INSERT INTO ${THREADS} (id, org_id, owner_user_id) VALUES ($1, $2, 'busy-reader')`,
+        [threadId, organizationId],
+      );
+      await admin.query(
+        `INSERT INTO ${TURNS} (id, thread_id, role, status, content)
+         SELECT $1 || '-' || n, $1, 'assistant', 'completed',
+                '{"dataParts":[{"viewType":"trigger_schedule_proposal","schemaVersion":1,"ref":"other"}]}'::jsonb
+         FROM generate_series(1, 200) n`,
+        [threadId],
+      );
+    }
+
+    async function confirmOlder(runId: string, chat: { org_id: string; owner_user_id: string | null }) {
+      const card = mint(runId);
+      const path = await confirm(runId, card, card.token);
+      await admin.query(
+        `UPDATE ${THREADS} SET org_id = $2, owner_user_id = $3 WHERE id = $1`,
+        [`chat-${runId}`, chat.org_id, chat.owner_user_id],
+      );
+      await admin.query(
+        `UPDATE ${TURNS} SET created_at = now() - interval '1 hour' WHERE thread_id = $1`,
+        [`chat-${runId}`],
+      );
+      return path;
+    }
+
+    afterEach(async () => {
+      await admin.query(`DELETE FROM ${TURNS} WHERE thread_id LIKE 'busy-%'`);
+      await admin.query(`DELETE FROM ${THREADS} WHERE id LIKE 'busy-%'`);
+    });
+
+    it("looks in the person's own chats before the organization's", async () => {
+      await crowd("busy-same", ORG_ID);
+      const path = await confirmOlder("run-own-first", { org_id: "org-first", owner_user_id: userId });
+      expect(findChatConversationPathForAgentRun("run-own-first")).toBe(path);
+    });
+
+    it.each([
+      ["another organization", "org-busy"],
+      ["no organization", null],
+    ])("looks in the organization's chats before those of %s", async (_label, organizationId) => {
+      await crowd("busy-other", organizationId);
+      const runId = `run-shared-${organizationId ?? "none"}`;
+      const path = await confirmOlder(runId, { org_id: ORG_ID, owner_user_id: null });
+      expect(findChatConversationPathForAgentRun(runId)).toBe(path);
+    });
   });
 
   // A run's own schedule card stands beside the proposal and is no proposal.
+  // The search takes the newest card first, so the other run's card is read first.
   it("passes over the schedule card of another run in the same chat", async () => {
+    const other = encodeScheduleRunRef({ runId: "run-direct" })!;
     const card = mint("beside");
-    const path = await confirm("run-beside", card, encodeScheduleRunRef({ runId: "run-direct" }) ?? "", card.token);
+    const path = await confirm("run-beside", card, card.token, other);
     expect(findChatConversationPathForAgentRun("run-beside")).toBe(path);
+    await confirm("run-beside-alone", mint("beside-alone"), other);
+    expect(findChatConversationPathForAgentRun("run-beside-alone")).toBeNull();
   });
 
   it("ignores a chat holding a different proposal", async () => {

@@ -1558,7 +1558,7 @@ function readConfirmedProposalThread(runId: string): Record<string, unknown> | n
                WHERE c.run_id = $1
                  AND tt.content @> '{"dataParts":[{"viewType":"trigger_schedule_proposal"}]}'::jsonb
                ORDER BY (th.owner_user_id IS NOT DISTINCT FROM c.consumed_by) DESC,
-                        (th.org_id IS NULL OR th.org_id = c.org_id) DESC,
+                        (th.org_id IS NOT DISTINCT FROM c.org_id) DESC,
                         (tt.created_at <= c.consumed_at) DESC, tt.created_at DESC, tt.id
                LIMIT 200`,
         values: [runId],
