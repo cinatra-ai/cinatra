@@ -280,3 +280,39 @@ describe("assertUpdateDoesNotBreakDependents over resolved edges", () => {
     ).not.toThrow();
   });
 });
+
+describe("a bundled copy that an installation overrides", () => {
+  const bundled = (id: string) => {
+    const copy = ext("d", "active", { id });
+    copy.source = { type: "bundled", packageName: "d", version: "1.0.0" };
+    return copy;
+  };
+  const installed = ext("d", "active", { id: "id-m", version: "1.1.0" });
+
+  it.each(["id-a", "id-z"])("is not what an unresolved edge finds (%s)", (id) => {
+    expect(makeScopedManifestLookup([bundled(id), installed], null)("d")?.id).toBe("id-m");
+  });
+
+  it("is found again when the installation is archived", () => {
+    const archived = { ...installed, status: "archived" as const };
+    expect(makeScopedManifestLookup([bundled("id-a"), archived], null)("d")?.id).toBe("id-a");
+  });
+
+  it("does not hide a dependent that was bound to it before the installation", () => {
+    const dependent = ext("a", "active", { edges: [reqEdge("d", "id-a", "^1.0.0")] });
+    const rows = [bundled("id-a"), installed, dependent];
+    expect(() =>
+      assertUpdateDoesNotBreakDependents("d", "2.0.0", rows, { installedRow: { id: installed.id, kind: "connector" } }),
+    ).toThrow(/a requires d/);
+  });
+
+  it("does not hide a dependent of an organization that installed its own later", () => {
+    const dependent = ext("a", "active", { organizationId: "org1", edges: [reqEdge("d", "id-a", "^1.0.0")] });
+    const elsewhere = ext("b", "active", { organizationId: "org2", edges: [reqEdge("d", "id-a", "^1.0.0")] });
+    const own = ext("d", "active", { id: "id-own", organizationId: "org1", version: "1.1.0" });
+    const update = (rows: InstalledExtension[]) => () =>
+      assertUpdateDoesNotBreakDependents("d", "2.0.0", rows, { installedRow: { id: own.id, kind: "connector" } });
+    expect(update([bundled("id-a"), own, dependent])).toThrow(/a requires d/);
+    expect(update([bundled("id-a"), own, elsewhere])).not.toThrow();
+  });
+});

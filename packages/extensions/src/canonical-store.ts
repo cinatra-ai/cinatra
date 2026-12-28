@@ -26,6 +26,7 @@ import type {
   ResolvedDependencyEdge,
   VersionConstraint,
 } from "./canonical-types";
+import { rowsInUse } from "./static-bundle-anchor";
 import { PLATFORM_OWNER_SENTINEL, currentVersionOfRow, findReanchorConflict } from "./canonical-types";
 
 const schemaName = process.env.SUPABASE_SCHEMA?.trim() || "cinatra";
@@ -335,13 +336,17 @@ async function resolveDeclaredEdges(
     return true; // git-ref: not evaluable against a registry version
   };
   const pickInScope = (dep: ExtensionDependency, scopeOrg: string | null) => {
-    const inScope = candidates
-      .filter(
-        (c) =>
-          c.packageName === dep.packageName &&
-          (scopeOrg === null ? c.organizationId === null : c.organizationId === scopeOrg),
-      )
-      .sort(
+    // The bundled copy that an installation overrides is no candidate: the planner and
+    // the update guard read the same rows (`rowsInUse`).
+    const inScope = rowsInUse(
+      candidates
+        .filter(
+          (c) =>
+            c.packageName === dep.packageName &&
+            (scopeOrg === null ? c.organizationId === null : c.organizationId === scopeOrg),
+        )
+        .map((c) => ({ ...c, source: c.source as ExtensionSource })),
+    ).sort(
         (a, b) =>
           // A SATISFYING version outranks a non-satisfying one (side-by-side:
           // the dependent binds the sibling version that admits its range,

@@ -34,7 +34,7 @@ import {
   DependencyClosureError,
   edgesOf,
   isInstallBlockingEdge,
-  makeScopedManifestLookup,
+  rowUpdatedUnderEdge,
 } from "@cinatra-ai/extensions/dependency-closure";
 import { isDevVersion } from "@cinatra-ai/extensions/dev-version";
 import {
@@ -141,8 +141,8 @@ function resolveLiveRow(
   packageName: string,
   orgId: string | null,
 ): InstalledExtension | null {
-  // The planner's own two steps, so the preview never names a row the apply path would
-  // refuse: the first scope level with a live row, then that level's single default.
+  // The planner's own two steps: the first scope level with a live row, then that level's
+  // single default.
   return defaultLiveRow(findLiveRowsInScope(rows, packageName, orgId ?? null));
 }
 
@@ -212,10 +212,7 @@ export function buildUpdatePlanPreviewMembers(input: {
             (edge) =>
               edge.packageName === m.packageName &&
               isInstallBlockingEdge(edge) &&
-              (edge.resolvedInstallId != null
-                ? edge.resolvedInstallId === targetRow.id
-                : makeScopedManifestLookup(installedRows, row.organizationId)(m.packageName)
-                    ?.id === targetRow.id),
+              rowUpdatedUnderEdge(edge, row, installedRows)?.id === targetRow.id,
           );
           if (!binds) continue;
           reboundSeen.add(row.packageName);
@@ -432,7 +429,7 @@ export async function computeExtensionUpdatePlanPreview(
   // dependents stay server-side (#685).
   try {
     assertUpdateDoesNotBreakDependents(packageName, target, installedRows, {
-      organizationId: orgId,
+      installedRow: liveRow,
     });
   } catch (err) {
     if (err instanceof DependencyClosureError && err.code === "UPDATE_BREAKS_DEPENDENTS") {

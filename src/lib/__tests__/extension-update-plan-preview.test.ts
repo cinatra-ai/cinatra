@@ -402,4 +402,30 @@ describe("computeExtensionUpdatePlanPreview — guards (outcomes 4/5)", () => {
     expect(refusal.message).toContain("@acme/summarizer");
     expect(deps.plan).not.toHaveBeenCalled();
   });
+
+  it("refuses an update from an organization when a workspace dependent of the workspace installation breaks", async () => {
+    const deps = makeDeps({
+      readInstalledRows: async () => [
+        row(ROOT, "0.1.2"),
+        row("@acme/summarizer", "2.2.0", { dependencies: [edge(ROOT, "0.1.2")] }),
+      ],
+    });
+    const refusal = await expectRefusal(deps, "denied-entitlement", { orgId: "org-1" });
+    expect(refusal.message).toContain("@acme/summarizer");
+  });
+
+  it("plans when the dependent is bound to another version installed side by side", async () => {
+    const deps = makeDeps({
+      readInstalledRows: async () => [
+        row(ROOT, "0.1.2"),
+        row(ROOT, "0.1.1", { id: "row-sibling", isDefault: false }),
+        row("@acme/summarizer", "2.2.0", {
+          dependencyEdges: [
+            { ...edge(ROOT, "0.1.1"), resolvedInstallId: "row-sibling", resolutionReason: "scoped:platform" },
+          ],
+        }),
+      ],
+    });
+    await expect(computeExtensionUpdatePlanPreview({ packageName: ROOT, orgId: null }, deps)).resolves.toBeDefined();
+  });
 });

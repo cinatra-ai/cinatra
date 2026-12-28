@@ -1315,10 +1315,23 @@ describeDb("an update stays on the installation it updates (cinatra#7108)", () =
     await install("agent", pkg, ORG_A, WORKSPACE);
     const template = await templateOf(pkg);
     await publish("agent", pkg, "2.0.0", { brokenFlow: true });
+    // The way back installs the previous version again: that adds to the journal, sets the
+    // time of the row and leaves the downloaded files of the new version in the store.
+    const kept = ({ files: _files, ops: _ops, rows, ...rest }: Awaited<ReturnType<typeof everythingOf>>) => ({
+      ...rest,
+      rows: rows.map(({ updated_at: _at, ...row }) => row),
+    });
+    const before = await everythingOf(pkg);
+    requests.length = 0;
 
-    await expect(update("agent", pkg, "2.0.0", ORG_A)).rejects.toThrow();
+    const error = await update("agent", pkg, "2.0.0", ORG_A).catch((err) => err);
 
-    expect(await rowsOf(pkg)).toMatchObject([{ status: "active", source: { version: "1.0.0" } }]);
+    expect(error.message).toMatch(/failed to compile cinatra\/oas\.json for .*@2\.0\.0/);
+    expect(requests.some((url) => url.endsWith("2.0.0.tgz"))).toBe(true);
+    const after = await everythingOf(pkg);
+    expect(kept(after)).toEqual(kept(before));
+    expect(after.files).toEqual(expect.arrayContaining(before.files));
+    expect(before.rows).toMatchObject([{ status: "active", source: { version: "1.0.0" } }]);
     expect(await templateOf(pkg)).toEqual(template);
   });
 
@@ -1352,9 +1365,9 @@ describeDb("an update stays on the installation it updates (cinatra#7108)", () =
   );
 
   describe("beside a bundled row of the same package", () => {
-    const needs = (packageName: string, requirement: "required" | "optional", range = "^1.0.0") => ({
+    const needs = (packageName: string, requirement: "required" | "optional", range = "^1.0.0", kind: Kind = "artifact") => ({
       packageName,
-      kind: "artifact" as const,
+      kind,
       edgeType: "runtime" as const,
       requirement,
       versionConstraint: { kind: "semver-range" as const, range },
@@ -1414,6 +1427,37 @@ describeDb("an update stays on the installation it updates (cinatra#7108)", () =
     const orgAdminOf = (orgId: string) =>
       ({ actorType: "human", source: "ui", userId: `org-admin-${orgId}`, orgId, orgRole: "org_admin" }) as Actor;
 
+    it.each(KINDS.flatMap((kind) => (["before", "after", "later"] as const).map((order) => [kind, order] as const)))(
+      "%s: a dependent holds the installation, not its bundled copy (%s)",
+      async (kind, order) => {
+        const { readInstalledExtensionById } = await import("@cinatra-ai/extensions/canonical-store");
+        const dep = nameOf(kind);
+        await publish(kind, dep, "1.0.0");
+        await publish(kind, dep, "2.0.0");
+        const needed = [needs(dep, "required", "^1.0.0", kind)];
+        let bundled: string;
+        let dependent: string;
+        if (order === "later") {
+          // The dependency was saved while the bundled copy was the only one.
+          bundled = await bundledRow(kind, dep, []);
+          dependent = await bundledRow("connector", nameOf("connector"), needed);
+          await install(kind, dep, ORG_A, WORKSPACE);
+        } else {
+          await install(kind, dep, ORG_A, WORKSPACE);
+          bundled = await bundledRow(kind, dep, [], order === "before");
+          dependent = await bundledRow("connector", nameOf("connector"), needed);
+          const installed = (await rowsOf(dep)).find((r) => r.id !== bundled)!.id;
+          const [edge] = (await readInstalledExtensionById(dependent))!.dependencyEdges!;
+          expect(edge!.resolvedInstallId).toBe(installed);
+        }
+        const before = await everythingOf(dep);
+
+        await expect(update(kind, dep, "2.0.0", ORG_A)).rejects.toMatchObject({ code: "UPDATE_BREAKS_DEPENDENTS" });
+
+        expect(await everythingOf(dep)).toEqual(before);
+      },
+    );
+
     it.each(KINDS)("%s: refuses a bundled target before updating its dependency", async (kind) => {
       const { installExtensionWithDependencies } = await import("@/lib/extension-install-batch");
       const root = nameOf(kind);
@@ -1443,16 +1487,16 @@ describeDb("an update stays on the installation it updates (cinatra#7108)", () =
       async (kind, order) => {
         const { installExtensionWithDependencies } = await import("@/lib/extension-install-batch");
         const root = nameOf(kind);
-        const dep = nameOf("artifact");
-        await publish("artifact", dep, "1.0.0");
-        await install("artifact", dep, ORG_A, WORKSPACE);
-        const bundled = await bundledRow("artifact", dep, [], order === "after");
+        const dep = nameOf(kind);
+        await publish(kind, dep, "1.0.0");
+        await install(kind, dep, ORG_A, WORKSPACE);
+        const bundled = await bundledRow(kind, dep, [], order === "after");
         const before = await rowsOf(dep);
         const installed = before.find((r) => r.id !== bundled)!.id;
         await publish(kind, root, "1.0.0");
         await install(kind, root, ORG_A, WORKSPACE);
-        await publish("artifact", dep, "2.0.0");
-        await publish(kind, root, "2.0.0", { dependencies: [needs(dep, "required", "^2.0.0")] });
+        await publish(kind, dep, "2.0.0");
+        await publish(kind, root, "2.0.0", { dependencies: [needs(dep, "required", "^2.0.0", kind)] });
 
         await installExtensionWithDependencies({
           packageName: root, version: "2.0.0", rootAction: "update", actor: adminOf(ORG_A),

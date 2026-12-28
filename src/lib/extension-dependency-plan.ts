@@ -47,7 +47,7 @@ import {
   assertUpdateDoesNotBreakDependents,
   DependencyClosureError,
 } from "@cinatra-ai/extensions/dependency-closure";
-import { narrowByInstallSourcePrecedence } from "@cinatra-ai/extensions/lifecycle-target-resolver";
+import { rowsInUse } from "@cinatra-ai/extensions/static-bundle-anchor";
 
 /** One exact-pinned closure member ({name, version}) — structurally identical
  *  to the marketplace authorize closure entries (the vendored
@@ -397,13 +397,6 @@ function kindToTypeId(
     );
   }
   return kind;
-}
-
-/** One scope level without the bundled copy that an installation overrides, by the rule
- *  every lifecycle operation uses. Versions installed side by side stay. */
-function rowsInUse(live: InstalledExtension[]): InstalledExtension[] {
-  const defaults = narrowByInstallSourcePrecedence(live.filter((r) => r.isDefault !== false));
-  return live.filter((r) => r.isDefault === false || defaults.includes(r));
 }
 
 /**
