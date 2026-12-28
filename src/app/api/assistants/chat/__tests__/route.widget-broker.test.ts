@@ -238,7 +238,7 @@ describe("broker-auth happy path — builds the WidgetPrincipal and drives the s
     // The producer is captured; invoke it to inspect the runAssistantTurn args.
     const producer = streamAgUiChatTurn.mock.calls[0][0].runProducer;
     const send = vi.fn();
-    const beforeTool = async () => {};
+    const beforeTool = async () => () => {};
     await producer(send, undefined, undefined, beforeTool);
     expect(runAssistantTurn).toHaveBeenCalledTimes(1);
     const [cfg, args] = runAssistantTurn.mock.calls[0];

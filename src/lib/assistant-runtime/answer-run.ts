@@ -18,6 +18,8 @@ import "server-only";
  * "STOP" ENDS IT AT ONCE. The text so far is the answer. The assistant is told,
  * and nobody waits for it: a tool that already runs goes on to its end, and what
  * the assistant still says is ignored.
+ *
+ * TWO LIMITS IN TIME end it in the same way, with an error (`answer-limits.ts`).
  */
 import { addAbortListener } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
@@ -36,6 +38,7 @@ import {
   requestAnswerStop,
 } from "@/lib/assistant-answer-store";
 import { createAgUiSinkAdapter } from "@/lib/assistant-runtime/ag-ui-sink-adapter";
+import { AnswerLimitError, watchAnswer } from "@/lib/assistant-runtime/answer-limits";
 import { classifyAssistantRuntimeError } from "@/lib/assistant-runtime/ports";
 import { openTurnStop, stopTurn } from "@/lib/assistant-runtime/turn-stop";
 
@@ -48,12 +51,13 @@ const STOP_WAIT_MS = 25_000;
 const LOG_MS = 10_000;
 
 /** Lets the assistant answer. `identity` names the row and the log of the answer.
- *  `beforeTool` is asked before a tool starts (see `keepAnswer`). */
+ *  `beforeTool` is asked before a tool starts, and its result is called when the tool
+ *  has ended (see `keepAnswer`). */
 export type AnswerProducer = (
   send: (event: string, data: unknown) => void,
   signal: AbortSignal,
   identity: { turnId: string; runId: string },
-  beforeTool: () => Promise<void>,
+  beforeTool: () => Promise<() => void>,
 ) => Promise<void>;
 
 export type RunningAnswer = {
@@ -114,32 +118,37 @@ export function readAnswer(runId: string): () => void {
   };
 }
 
+/** Why a run has to end. */
+export type AnswerEnd = Exclude<AnswerOrder, "go-on"> | AnswerLimitError;
+
 /**
  * Renew the answer of a run, and say once when the run has to end: somebody asked
- * for it, or the answer was closed.
+ * for it, the answer was closed, or it reached a limit in time.
  *
  * `stop` ends the renewals. `leave` gives up the place now, and the renewals go on.
- * `beforeTool` looks at once, and rejects when the run has to end or when it cannot
- * know. A process that stood still needs this: it can wake up in front of a tool, and
- * another answer can have the place. The provider reads why a tool did not start, so
- * that text says nothing about the database.
+ * `heard`: the provider said something. `beforeTool` looks at once, and rejects when
+ * the run has to end or when it cannot know. A process that stood still needs this: it
+ * can wake up in front of a tool, and another answer can have the place. The provider
+ * reads why a tool did not start, so that text says nothing about the database.
  */
 export function keepAnswer(
   runId: string,
-  onOrder: (order: Exclude<AnswerOrder, "go-on">) => void,
-): { stop: () => void; leave: () => void; beforeTool: () => Promise<void> } {
+  onOrder: (order: AnswerEnd) => void,
+): { stop: () => void; leave: () => void; heard: () => void; beforeTool: () => Promise<() => void> } {
   let on = true;
   let left = false;
   const here = openTurnStop(stopKey(runId));
   const stop = (): void => {
     on = false;
     here.close();
+    limits.stop();
   };
-  const end = (order: Exclude<AnswerOrder, "go-on">): void => {
+  const end = (order: AnswerEnd): void => {
     if (!on) return;
     stop();
     onOrder(order);
   };
+  const limits = watchAnswer(runId, end);
   addAbortListener(here.signal, () => end("stop"));
   const failed = (err: unknown): void =>
     console.error(`[answer-run] run ${runId} could not ask for its order:`, err instanceof Error ? err.message : err);
@@ -165,14 +174,16 @@ export function keepAnswer(
       left = true;
       void look(true);
     },
+    heard: limits.heard,
     beforeTool: async () => {
       const order = await checkAnswer(runId, { renew: false }).catch((err) => {
         failed(err);
         throw new Error("The tool did not start: the state of this answer is not known.");
       });
-      if (order === "go-on") return;
-      end(order);
-      throw new Error(`assistant answer ${order}`);
+      // An answer that reached its limit has ended here before its row says so.
+      if (order === "go-on" && on) return limits.tool();
+      if (order !== "go-on") end(order);
+      throw new Error(`assistant answer ${order === "go-on" ? "ended" : order}`);
     },
   };
 }
@@ -242,6 +253,7 @@ export async function startAnswer(
   const abort = new AbortController();
   let left = false;
   let stopped = false;
+  let limited = false;
   let logFailure: unknown = null;
   let cut = (): void => {};
   const wasCut = new Promise<void>((resolve) => { cut = resolve; });
@@ -270,8 +282,13 @@ export async function startAnswer(
       stopped = true;
       adapter.ensureTerminal(); // The text so far is the answer, and no error.
     }
-    end(new Error(`assistant answer ${order}`));
+    limited = order instanceof AnswerLimitError;
+    end(order instanceof AnswerLimitError ? order : new Error(`assistant answer ${order}`));
   });
+  const send: typeof adapter.send = (event, data) => {
+    keeping.heard();
+    adapter.send(event, data);
+  };
   answersHere.set(runId, {
     readers: 0,
     leave: () => {
@@ -284,7 +301,7 @@ export async function startAnswer(
   const produced = (async () => {
     adapter.start();
     try {
-      await produce(adapter.send, abort.signal, { turnId, runId }, keeping.beforeTool);
+      await produce(send, abort.signal, { turnId, runId }, keeping.beforeTool);
       // An assistant that was cut off and says nothing on its end did not finish.
       if (!adapter.terminal) abort.signal.throwIfAborted();
       adapter.ensureTerminal();
@@ -297,23 +314,28 @@ export async function startAnswer(
       console.error(`[answer-run] the assistant threw in run ${runId} (classified ${classified.code}):`, err);
     }
   })();
-  const ended = (async () => {
-    await Promise.race([produced, wasCut]);
-    // A log can take an event and never reply. The answer must not wait for that.
-    await inTime(adapter.drain()).catch((err) => {
-      logFailure = logFailure ?? err;
-    });
+  const close = () => {
     keeping.stop();
-    answersHere.delete(runId);
-    if (logFailure !== null) {
-      console.error(`[answer-run] the log of run ${runId} broke:`, logFailure);
-    }
-    await closeAnswer({
+    return closeAnswer({
       runId,
       reason: stopped ? "stopped" : logFailure !== null || adapter.outcome === "error" ? "error" : "done",
       ...(left ? { left } : {}),
       content: adapter.durableContent(),
     });
+  };
+  const ended = (async () => {
+    await Promise.race([produced, wasCut]);
+    // The provider can call tools for as long as the row runs, and a log can hang.
+    if (limited) await close();
+    // A log can take an event and never reply. The answer must not wait for that.
+    await inTime(adapter.drain()).catch((err) => {
+      logFailure = logFailure ?? err;
+    });
+    answersHere.delete(runId);
+    if (logFailure !== null) {
+      console.error(`[answer-run] the log of run ${runId} broke:`, logFailure);
+    }
+    if (!limited) await close();
     await inTime(expireRunStream(runId)).catch(() => {});
     return { logComplete: logFailure === null };
   })();

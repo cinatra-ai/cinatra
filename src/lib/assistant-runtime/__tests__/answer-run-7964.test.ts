@@ -2,7 +2,7 @@
 // `src/lib/__tests__/answer-run-7964.integration.test.ts` runs it on real ones.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const store = vi.hoisted(() => ({ claimAnswer: vi.fn(), checkAnswer: vi.fn(), endAnswer: vi.fn(), requestAnswerStop: vi.fn(), answerRuns: vi.fn() }));
+const store = vi.hoisted(() => ({ claimAnswer: vi.fn(), checkAnswer: vi.fn(), endAnswer: vi.fn(), requestAnswerStop: vi.fn(), answerRuns: vi.fn(), answerToolQuietMs: vi.fn(), noteAnswerTool: vi.fn() }));
 const log = vi.hoisted(() => ({ xaddRunEvent: vi.fn(), expireRunStream: vi.fn() }));
 vi.mock("@/lib/assistant-answer-store", () => ({ ANSWER_RENEW_MS: 3_000, CONVERSATION_SLOT: "conversation", ...store }));
 vi.mock("@cinatra-ai/a2a", () => log);
@@ -64,6 +64,7 @@ describe("the run of an answer", () => {
     store.claimAnswer.mockResolvedValue({ kind: "started", runId: "r-1", turnId: "turn-1" });
     store.checkAnswer.mockResolvedValue("go-on");
     store.endAnswer.mockResolvedValue(true);
+    store.answerToolQuietMs.mockResolvedValue(3_600_000);
     log.xaddRunEvent.mockResolvedValue("1-0");
     log.expireRunStream.mockResolvedValue(undefined);
   });
@@ -342,6 +343,114 @@ describe("the run of an answer", () => {
     await expect(answer.ended).resolves.toEqual({ logComplete: true });
     const text = expect.objectContaining({ content: "All of it" });
     expect(store.endAnswer.mock.calls.map(([end]) => end.content)).toEqual([text, text, null]);
+  });
+
+  describe("has a limit in time", () => {
+    const MINUTE = 60_000;
+    const ended = () => store.endAnswer.mock.calls.map(([end]) => [end.reason, end.content?.error?.message ?? null]);
+
+    it("ends with an error when the provider says nothing for two minutes, although it does not listen", async () => {
+      const answer = await run(hangs);
+      await vi.advanceTimersByTimeAsync(2 * MINUTE - 1_000);
+      expect(store.endAnswer).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1_100);
+      await answer.ended;
+      expect(ended()).toEqual([["error", "The assistant said nothing for 2 minutes. This answer was ended."]]);
+      expect(store.endAnswer.mock.calls[0]![0].content).toMatchObject({ content: "Half an answer" });
+      expect(types().at(-1)).toBe("RUN_ERROR");
+    });
+
+    it("goes on for as long as the provider says something, and ends after ten minutes", async () => {
+      let further: Promise<unknown> = Promise.resolve();
+      let signal: AbortSignal | undefined;
+      const steps: number[] = [];
+      const answer = await run(async (send, given, _identity, beforeTool) => {
+        signal = given;
+        for (let step = 1; ; step += 1) {
+          send("thinking_start", { round: step });
+          await new Promise((resolve) => setTimeout(resolve, 110_000));
+          further = beforeTool().then(() => steps.push(step), () => "refused");
+          await further;
+        }
+      });
+      await vi.advanceTimersByTimeAsync(10 * MINUTE - 1_000);
+      expect([steps, signal?.aborted]).toEqual([[1, 2, 3, 4, 5], false]);
+      expect(store.endAnswer).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1_100);
+      await answer.ended;
+      expect(signal?.aborted).toBe(true);
+      expect(ended()).toEqual([["error", "This answer took longer than 10 minutes. It was ended."]]);
+      // The row says "go on" here, as in the moment before it is closed.
+      await vi.advanceTimersByTimeAsync(2 * MINUTE);
+      expect([await further, steps.length]).toEqual(["refused", 5]);
+    });
+
+    it("does not count the time in which a tool of the application works, but ends after ten minutes", async () => {
+      const answer = await run(async (send, _signal, _identity, beforeTool) => {
+        const toolEnds = await beforeTool();
+        await new Promise((resolve) => setTimeout(resolve, 5 * MINUTE));
+        toolEnds();
+        await new Promise((resolve) => setTimeout(resolve, 1.9 * MINUTE));
+        send("text", { content: "The tool is ready." });
+        await beforeTool();
+        await new Promise(() => {});
+      });
+      await vi.advanceTimersByTimeAsync(9.9 * MINUTE);
+      expect(store.endAnswer).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(0.2 * MINUTE);
+      await answer.ended;
+      expect(ended()).toEqual([["error", "This answer took longer than 10 minutes. It was ended."]]);
+    });
+
+    it("counts a tool that the provider calls by itself, from whichever server, and goes on when it cannot know", async () => {
+      // Such a tool notes in the row that it works. Then the row is silent too.
+      store.answerToolQuietMs.mockResolvedValueOnce(20_000).mockRejectedValueOnce(new Error("no database")).mockResolvedValue(125_000);
+      const answer = await run(hangs);
+      await vi.advanceTimersByTimeAsync(2 * MINUTE + 99_000);
+      expect(store.answerToolQuietMs.mock.calls).toEqual([["r-1"]]);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(store.answerToolQuietMs).toHaveBeenCalledTimes(2);
+      expect(store.endAnswer).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(5_000);
+      await answer.ended;
+      expect(ended()).toHaveLength(1);
+    });
+
+    it("goes on when the provider speaks while the row is asked, as after a pause of the process", async () => {
+      let speak = (): void => {};
+      store.answerToolQuietMs.mockImplementationOnce(async () => {
+        speak();
+        return 125_000;
+      });
+      const answer = await run(async (send) => {
+        speak = () => send("text", { content: "I am here." });
+        await new Promise(() => {});
+      });
+      await vi.advanceTimersByTimeAsync(3.9 * MINUTE);
+      expect(store.endAnswer).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(0.2 * MINUTE);
+      await answer.ended;
+      expect(ended()).toHaveLength(1);
+    });
+
+    it("closes its row at once, so that the provider can start no tool while the log still hangs", async () => {
+      const answer = await run(hangs);
+      await vi.advanceTimersByTimeAsync(MINUTE);
+      log.xaddRunEvent.mockReturnValue(new Promise(() => {}));
+      await vi.advanceTimersByTimeAsync(MINUTE + 100);
+      expect(store.endAnswer).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(20_000);
+      await expect(answer.ended).resolves.toEqual({ logComplete: false });
+      expect(store.endAnswer).toHaveBeenCalledOnce();
+    });
+
+    it("watches no answer that has ended", async () => {
+      await (await run(async (send) => { send("done", {}); })).ended;
+      await vi.advanceTimersByTimeAsync(20 * MINUTE);
+      expect(store.answerToolQuietMs).not.toHaveBeenCalled();
+      expect(store.endAnswer).toHaveBeenCalledOnce();
+      expect(vi.getTimerCount()).toBe(0);
+    });
   });
 
   it("tells a reader of another run when that answer is closed", async () => {
