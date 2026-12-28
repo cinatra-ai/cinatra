@@ -99,6 +99,14 @@ it.each([
   expect(gate(files)).toEqual([refusal(chat, folderIndex)]);
 });
 
+it.each([
+  ["ask.tsx", "ask.ts"], ["ask.ts", "ask.jsx"], ["ask.jsx", "ask.js"], ["ask.js", "ask.mjs"], ["ask/index.js", "ask/index.mjs"], ["ask/index.ts", "ask.mjs"],
+])("the gate takes %s before %s for a name without extension, as the build does", (first, second) => {
+  const load = fixture('import "../shared/ask";');
+  expect(gate({ ...load, [`shared/${first}`]: request, [`shared/${second}`]: "export {};" })).toEqual([refusal(chat, `shared/${first}`)]);
+  expect(gate({ ...load, [`shared/${first}`]: "export {};", [`shared/${second}`]: request })).toEqual([]);
+});
+
 it("the gate reads a server entry outside src that is not published", () => {
   const files = { ...fixture("export {};", { exports: { "./register": "./server/register.ts" }, serverEntry: "./register" }),
     "server/register.ts": `export const register = () => ${request}` };
@@ -132,6 +140,8 @@ it.each([
   [`import caps from "${sdk}"; caps["contentEditorDispatch" as const];`, starts],
   [`import caps from "${sdk}"; function run({ services: { contentEditorDispatch } = caps }) {}`, starts],
   [`import { contentEditorDispatch } from "${sdk}";`, starts],
+  [`export { contentEditorDispatch } from "${sdk}";`, starts],
+  [`export * from "${sdk}"; caps.contentEditorDispatch;`, starts],
   [`import SDK = require("${sdk}"); caps.contentEditorDispatch;`, starts],
   [`import type SDK = require("${sdk}/internal"); caps.contentEditorDispatch;`, starts],
   [`import type { Caps } from "${sdk}/internal"; const obj = { contentEditorDispatch: true };`, starts],
@@ -185,6 +195,8 @@ it.each([
   'fetch("/api/\\x63hat"); // /api/chat',
   `use("Missing ${id}");`,
   'import { contentEditorDispatch } from "@example-org/services";',
+  'export { contentEditorDispatch } from "@example-org/services";',
+  'const contentEditorDispatch = 1; export { contentEditorDispatch };',
   'import services = require("@example-org/services"); services.contentEditorDispatch;',
   'import services = Example.services; services.contentEditorDispatch;',
   'const obj = { contentEditorDispatch: true };',

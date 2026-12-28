@@ -1461,7 +1461,7 @@ export function uiImportFindings(pkg, files, readText) {
  * A connector starts no agent and calls no chat route (cinatra#7330).
  *
  * Read "@cinatra-ai/host:content-editor-dispatch" anywhere as a whole string.
- * With a static import of @cinatra-ai/sdk-extensions or a subpath (also
+ * With a static import or re-export of @cinatra-ai/sdk-extensions or a subpath (also
  * `import x = require()`, type imports included), also read contentEditorDispatch as any identifier or whole string.
  * Read /api/chat or /api/assistants/chat only as the first argument of
  * fetch, x.fetch or x["fetch"]. Strings include templates without substitutions.
@@ -1486,7 +1486,7 @@ function connectorWorkInFile(rel, text) {
   const literal = (node) => ts.isStringLiteralLike(node) ? node.getText(sf).slice(1, -1) : undefined;
   const sdk = "@cinatra-ai/sdk-extensions";
   const importsSdk = sf.statements.some((statement) => {
-    const from = ts.isImportDeclaration(statement) ? statement.moduleSpecifier
+    const from = ts.isImportDeclaration(statement) || ts.isExportDeclaration(statement) ? statement.moduleSpecifier
       : ts.isImportEqualsDeclaration(statement) && ts.isExternalModuleReference(statement.moduleReference) ? statement.moduleReference.expression
       : undefined;
     const source = from && literal(from);
@@ -2569,13 +2569,15 @@ export function runtimeModuleSpecifiers(rel, text) {
   return [...found].sort();
 }
 
-const RUNTIME_EXTENSIONS = Object.freeze([".ts", ".tsx", ".mts", ".cts", ".mjs", ".cjs", ".js", ".jsx"]);
+// The endings the build of the server entry tries for a name without one, in its order (esbuild's default).
+const RUNTIME_EXTENSIONS = Object.freeze([".tsx", ".ts", ".jsx", ".js"]);
 
 /**
  * The file of the package a specifier of `from` loads, or null: a relative path to a file (with or without its
  * extension) or to a folder's index file, or the package's own name through an exact key of `exports`.
- * LIMITS, no finding: a key with a pattern (`"./*"`), a target under other or nested conditions (`import` is taken
- * before `default` and `require`, for `require()` too), and a folder whose own package.json names its file.
+ * LIMITS, not followed: a key with a pattern (`"./*"`), a target in a list or under other or nested conditions
+ * (`import` is taken before `default` and `require`, for `require()` too, in whatever order they are written), a
+ * folder whose own package.json names its file, and a link.
  */
 function packageFileOf(pkg, files, from, spec) {
   let path = null;

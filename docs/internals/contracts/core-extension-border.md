@@ -2022,9 +2022,9 @@ belong to the shared extension check (`packages/extensions/check`), not to the b
 judge packages of the kind connector only.
 
 - `connector.starts-agent` refuses the capability id `@cinatra-ai/host:content-editor-dispatch` as a
-  whole string. In a file with a static import of `@cinatra-ai/sdk-extensions` or a subpath of it
-  (`import … from`, `import "…"` or `import x = require("…")`, type imports included), it also refuses
-  `contentEditorDispatch` as a name or a whole string.
+  whole string. In a file with a static import or re-export of `@cinatra-ai/sdk-extensions` or a subpath
+  of it (`import … from`, `import "…"`, `import x = require("…")` or `export … from`, type imports
+  included), it also refuses `contentEditorDispatch` as a name or a whole string.
 - `connector.calls-chat-route` refuses `/api/chat` or `/api/assistants/chat` as the first argument of
   `fetch`, `x.fetch` or `x["fetch"]`. Parentheses, `x as T`, `<T>x`, `x satisfies T` and `x!` around the
   route, the called function or the key `"fetch"` change nothing.
@@ -2036,10 +2036,12 @@ code loads at run time, step by step. Both leave out tests, type declarations an
 A file is loaded by `import`, `export … from`, `import x = require()`, `import()` or `require()` with one
 of these names, written as a plain string:
 
-- a relative path to a file, with or without its extension, or to a folder with an index file;
+- a relative path to a file, with or without its extension, or to a folder with an index file. Without an
+  extension, `.tsx`, `.ts`, `.jsx` and `.js` are tried in this order and no other, as the build of the
+  server entry does;
 - the package's own name with an exact key of an `exports` object, whose target is a `./` path or an
   object with such a path directly under `import`, `default` or `require`. The first of these three that
-  is present is taken, for every way of loading.
+  is present is taken, for every way of loading and in whatever order they are written.
 
 #### Limits
 
@@ -2047,14 +2049,16 @@ These limits concern only a file outside `src/` that is neither published nor th
 check of a package folder does not follow a load of such a file through:
 
 - an `exports` key with a pattern, such as `"./*"`, or `exports` without keys for paths;
-- other or nested conditions, such as `react-server`, and a separate target for `require()`;
-- a folder whose own `package.json` names its file;
+- a target in a list, other or nested conditions, such as `react-server`, conditions in another order, and
+  a separate target for `require()`;
+- a folder whose own `package.json` names its file, and a link;
 - an import alias (`imports` in `package.json`, or `paths` in a TypeScript configuration).
 
 No pinned connector has one of these forms for such a file. The rule `imports.host-peer-value-import` of
-the same check uses the same walk and has the same limits. In every file, a route or an id built from
-parts or taken from a constant, a longer route such as `/api/chat/undo-candidate`, an escaped spelling
-and a comment are not read, and neither is the SDK taken through `import()` or a `require()` call.
+the same check uses the same walk and has the same limits. In every file, these are not
+read: a route or an id built from parts or taken from a constant, a longer route such as
+`/api/chat/undo-candidate`, an escaped spelling, a call of `fetch` in any other form, a comment, and the
+SDK taken through `import()` or a `require()` call.
 
 #### Next stage
 
