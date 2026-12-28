@@ -157,10 +157,12 @@ describe("the outside system a connector declares", () => {
   const at = (files: Files, reading: string) => found(files).filter((f) => f.endsWith(`[${reading}]`));
 
   const OWN_TAGS = ["rows[0].kind", "rows[0]?.kind", "getRow().kind", "row!.kind", "(row as Row).kind", 'row["kind"]', "(await load()).kind", "row.getKind()", "rowKind()", "row /* connector */.kind", "rows[0] /* connection */.kind",
-    "ROW_KIND", "ROW_TYPE", "KIND", "rows.ROW_KIND", "kindOf(row)", "rowTypeOf(row)"];
+    "ROW_KIND", "ROW_TYPE", "KIND", "rows.ROW_KIND", "kindOf(row)", "rowTypeOf(row)",
+    "event.actor_kind", "actor_kind", 'row["owner_type"]'];
   const CONNECTION_TAGS = ["connectors[0].kind", "getConnection().kind", "connector!.kind", "(row as ConnectorRow).kind", 'connection["kind"]', "row.getConnectorKind()", "CONNECTOR_KIND", "connectionKindOf(row)"];
   // A name that says what stands behind a kind is no kind.
-  const KEYED_BY_TAG = ["systemByKind(row.kind)", "row.systemByType", "SYSTEM_BY_KIND", "labelForKind(row.kind)", "SYSTEM_PER_TYPE", "SYSTEMS[row.kind]", "kinds.system"];
+  const KEYED_BY_TAG = ["systemByKind(row.kind)", "row.systemByType", "SYSTEM_BY_KIND", "labelForKind(row.kind)", "SYSTEM_PER_TYPE", "SYSTEMS[row.kind]", "kinds.system",
+    "row.system_by_kind", "by_type", "rowkind", "row.connector_kind"];
   const compared = (tag: string, name: string): [string, string][] => ["ts", "tsx"].flatMap((kind) =>
     [`const a = ${tag} === "${name}";`, `switch (${tag}) { case "${name}": break; }`].map((text): [string, string] => [`src/lib/mark.${kind}`, text]));
 
@@ -184,6 +186,7 @@ describe("the outside system a connector declares", () => {
 
   it.each([
     'export const rowKindSchema = z.enum(["lane", "run"]);',
+    'interface Row { actor_kind: "lane" | "run" }', 'const row = z.object({ actor_kind: z.enum(["lane"]) });', 'const row = z.object({ owner_type: z.literal("lane") });',
     'const ROW_KIND = "lane";', 'type RowKind = ("lane" | "run")[];', 'type RowKind = readonly ("lane" | "run")[];', 'type RowKinds = ReadonlySet<"lane" | "run">;',
     'type RowKind = "lane" | (string & {});', 'type RowKind<T> = T extends string ? "lane" | "run" : never;', 'type RowKind = Exclude<"lane" | "run", "run">;',
     'const ROW_KINDS = new Set(["lane", "run"]);', 'const ROW_KINDS = Object.freeze(["lane", "run"] as const);',
@@ -203,6 +206,8 @@ describe("the outside system a connector declares", () => {
     'type A = Record<RowKind, "lane" | "none">;', 'const a = new Map<RowKind, "lane" | "none">();', 'function openConnector(kind: "lane" | "none") {}',
     'interface Port { openConnection(kind: "lane" | "none"): void }', 'function connectorKind(): "lane" | "none" { return "none"; }', 'function rowKind() { let a: "lane" | "none"; }',
     // The name of the declaration says kind, the string is no value of it.
+    'interface SystemKinds { [id: string]: "lane" | "none" }', 'class SystemKinds { [id: string]: "lane" | "none"; }', 'type SystemKinds = { [id: string]: "lane" | "none" };',
+    'interface Row { system_by_kind: "lane" | "none" }',
     'type SystemByKind = Record<RowKind, "lane" | "none">;', 'type SystemByKind = "lane" | "none";', 'type RowKind = Record<OtherKind, "lane" | "none">;',
     'type RowKind = { [K in OtherKind]: "lane" | "none" };', 'type RowKind = Map<OtherKind, "lane" | "none">;', 'type RowKind<T extends "lane" | "none"> = T;',
     'const rowKinds = new Map<string, "lane" | "none">();', 'function rowKind(): Record<string, "lane" | "none"> { return {}; }', 'const SYSTEM_BY_KIND = "lane";',

@@ -2805,11 +2805,11 @@ function namesConnection(node) {
   return ts.forEachChild(node, namesConnection) ?? false;
 }
 
-// The names core gives a tag of its own, one or many: `RowKind`, `ROW_KIND`, `kindOf`, `ROW_KINDS`,
+// The names core gives a tag of its own, one or many: `RowKind`, `row_kind`, `ROW_KIND`, `kindOf`, `ROW_KINDS`,
 // `rowKindSchema`, `KIND_ORDER`. A name that says what stands behind a tag (`systemByKind`,
 // `labelForType`, `SYSTEM_PER_KIND`) is none.
-const OWN_TAG_RE = /(?:^(?:type|kind)s?|(?:Type|Kind)s?|(?:^|_)(?:TYPE|KIND)S?)(?:Of|_?(?:Schema|Enum|Set|List|Order|SCHEMA|ENUM|SET|LIST|ORDER))?$/;
-const KEYED_BY_TAG_RE = /(?:^(?:by|for|per)|By|For|Per)(?:Type|Kind)|(?:^|_)(?:BY|FOR|PER)_(?:TYPE|KIND)/;
+const OWN_TAG_RE = /(?:(?:^|_)(?:type|kind)s?|(?:Type|Kind)s?|(?:^|_)(?:TYPE|KIND)S?)(?:Of|_?(?:Schema|Enum|Set|List|Order|SCHEMA|ENUM|SET|LIST|ORDER))?$/;
+const KEYED_BY_TAG_RE = /(?:^(?:by|for|per)|By|For|Per)(?:Type|Kind)|(?:^|_)(?:by|for|per)_(?:type|kind)|(?:^|_)(?:BY|FOR|PER)_(?:TYPE|KIND)/;
 const isOwnTagName = (name) => OWN_TAG_RE.test(name) && !KEYED_BY_TAG_RE.test(name);
 
 /** Does this expression end in a tag of core's own? Its last name is one (`row.kind`, `rows[0].kind`,
@@ -2853,6 +2853,7 @@ function keepsValues(n, child) {
   if (ts.isConditionalTypeNode(n)) return child === n.trueType || child === n.falseType;
   if (ts.isConditionalExpression(n)) return child !== n.condition;
   if (ts.isBinaryExpression(n)) return [ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.BarBarToken].includes(n.operatorToken.kind);
+  if (ts.isIndexSignatureDeclaration(n)) return false;
   if (ts.isFunctionLike(n)) return child === n.type || child === n.body;
   return ts.isLiteralTypeNode(n) || ts.isUnionTypeNode(n) || ts.isIntersectionTypeNode(n) || ts.isParenthesizedTypeNode(n) || ts.isArrayTypeNode(n) ||
     ts.isTypeOperatorNode(n) || ts.isArrayLiteralExpression(n) || ts.isObjectLiteralExpression(n) || ts.isPropertyAccessExpression(n) ||

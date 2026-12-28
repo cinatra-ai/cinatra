@@ -2059,19 +2059,19 @@ reads it only as a whole string literal:
 | A string in another place, such as a call argument | `open("plane")` | not read |
 
 A type or kind belongs to a connector or a connection when its own name or a name around it says so:
-`connectorKind`, `connection.kind`, `interface ConnectorRow { kind: … }`,
-`function openConnector(kind: …)`. Stated limits: a kind of anything else, `providerKind` too, is
-core's own. A name is one of a kind when it ends in `type` or `kind`, in any case, also in the plural or
-with `Of`, `Schema`, `Enum`, `Set`, `List` or `Order` after it. Any other name is judged like the rest:
-`ROW_KIND_VALUES`, and a name that says what stands behind a kind, with `By`, `For` or `Per` before it,
-such as `SystemByKind` or `labelForKind(row.kind)`. So is a kind that is changed before the comparison,
-such as `(row.kind ?? "run") === "plane"`.
+`connectorKind`, `connection.kind`, `interface ConnectorRow { kind: … }`, `function openConnector(kind: …)`.
+Stated limits: a kind of anything else, `providerKind` too, is core's own. A name is one of a kind when it
+ends in the word `type` or `kind`, such as `rowKind`, `actor_kind` or `ROW_KIND`, not `rowkind` or
+`mimetype`; also in the plural or with `Of`, `Schema`, `Enum`, `Set`, `List` or `Order` after it. Any other
+name is judged like the rest: `ROW_KIND_VALUES`, and a name that says what stands behind a kind, with `By`,
+`For` or `Per` before it, such as `SystemByKind`, `system_by_kind` or `labelForKind(row.kind)`. So is a kind
+that is changed before the comparison, such as `(row.kind ?? "run") === "plane"`.
 
 In a declaration the name is not enough: the string has to be a value of the kind. Unions, arrays, `Set`,
 `Promise`, `Readonly`, `NonNullable`, `Extract`, `Exclude`, a returned value, a list in `Object.freeze` or
 `new Set`, and the schema calls `enum`, `literal`, `union`, `or`, `array`, `set`, `optional`, `nullable`,
-`nullish`, `default` and `catch` keep it one. Behind anything else, such as `Record`, `Map`, `z.record` or
-a mapped type, a string is judged like any other.
+`nullish`, `default` and `catch` keep it one. Behind anything else, such as `Record`, `Map`, `z.record`, an
+index signature or a mapped type, a string is judged like any other.
 
 When several connectors declare one name, it is an ordinary word only if all of them say so.
 
