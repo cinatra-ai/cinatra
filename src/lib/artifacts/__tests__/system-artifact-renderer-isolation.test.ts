@@ -52,7 +52,8 @@ vi.mock("@/lib/generated/artifact-renderers", () => ({
       resolution: "required",
       packageName: "@example/page-artifact",
       slot: "detail",
-      representations: ["text/html", "application/xhtml+xml"],
+      // The last form is another package's declaration, so it binds nothing here.
+      representations: ["text/html", "application/xhtml+xml", "application/x-example-report"],
       propsApiVersion: 1,
       load: async () => ({}),
     },
@@ -81,6 +82,23 @@ vi.mock("@/lib/generated/artifact-renderers", () => ({
       propsApiVersion: 1,
       load: async () => ({}),
     },
+    // Its preview is not a system one, so it does not count as a declaration.
+    "@example/mixed-artifact::detail": {
+      resolution: "required",
+      packageName: "@example/mixed-artifact",
+      slot: "detail",
+      representations: ["application/x-example-mixed"],
+      propsApiVersion: 1,
+      load: async () => ({}),
+    },
+    "@example/mixed-artifact::preview": {
+      resolution: "guardedOptional",
+      packageName: "@example/mixed-artifact",
+      slot: "preview",
+      representations: ["application/x-example-mixed"],
+      propsApiVersion: 1,
+      load: async () => ({}),
+    },
     "@vendor/marketplace-artifact::detail": {
       resolution: "guardedOptional",
       packageName: "@vendor/marketplace-artifact",
@@ -95,6 +113,7 @@ vi.mock("@/lib/generated/artifact-renderers", () => ({
 // The real preview route over the real registrar and registry: only the session,
 // the stored row and the blob are made up.
 const stored = vi.hoisted(() => ({ mime: "" }));
+const blob = vi.hoisted(() => ({ open: vi.fn(), openRange: vi.fn() }));
 vi.mock("@/lib/auth-session", () => ({
   getAuthSession: async () => ({ user: { id: "u" }, session: { activeOrganizationId: "org_route_4847" } }),
   requireActorContext: async () => ({ principalType: "User", principalId: "u" }),
@@ -103,7 +122,8 @@ vi.mock("@/lib/artifacts/artifact-service", () => ({ getArtifact: () => ({ artif
 vi.mock("@/lib/artifacts/artifact-refs-store", () => ({ isRepresentationPinned: () => false }));
 vi.mock("@/lib/artifacts/local-disk-blob-store", () => ({
   createLocalDiskBlobStore: () => ({
-    openByStorageKey: async () => ({ stream: new Response("bytes").body, sizeBytes: 5 }),
+    openByStorageKey: blob.open,
+    openRangeByStorageKey: blob.openRange,
   }),
 }));
 vi.mock("@/lib/artifacts/artifact-read", async (importOriginal) => ({
@@ -174,23 +194,48 @@ describe("a system base is bound to the forms it declares inline (cinatra#4847)"
     expect([...new Set(report.map((s) => s.packageName))]).toEqual(["@example/report-artifact"]);
   });
 
-  it("answers through the real preview route: every bound form inline, every other one 415", async () => {
-    const answer = async (mime: string) => {
-      stored.mime = mime;
-      const res = await GET(new Request("http://localhost/preview"), {
-        params: Promise.resolve({ artifactId: "a1", versionId: "v1" }),
-      });
-      return `${res.status} ${res.headers.get("Content-Disposition")?.split(";")[0] ?? "none"}`;
-    };
-    const bound = new Set(systemRepresentationProviderSpecs().map((s) => s.pattern));
-    expect(bound).toContain("application/x-example-report");
-    for (const mime of bound) expect(await answer(mime), mime).toBe("200 inline");
-    for (const mime of ["font/woff2", "text/html", "application/xhtml+xml", "application/x-example-archive"]) {
-      expect(await answer(mime), mime).toBe("415 none");
-    }
+  // Written out: the five image forms of the host list and the declared one.
+  const SERVED = [
+    "application/x-example-report",
+    "image/gif",
+    "image/jpeg",
+    "image/png",
+    "image/svg+xml",
+    "image/webp",
+  ];
+  // Declared, but each refused for its own reason: an unserved transport class,
+  // script-capable, detail only, and a preview that is not a system one.
+  const REFUSED = [
+    "font/woff2",
+    "text/html",
+    "application/xhtml+xml",
+    "application/x-example-archive",
+    "application/x-example-mixed",
+  ];
+
+  async function answer(mime: string) {
+    stored.mime = mime;
+    blob.open.mockReset().mockImplementation(async () => ({ stream: new Response("bytes").body, sizeBytes: 5 }));
+    blob.openRange.mockReset();
+    const res = await GET(new Request("http://localhost/preview"), {
+      params: Promise.resolve({ artifactId: "a1", versionId: "v1" }),
+    });
+    return `${res.status} ${res.headers.get("Content-Disposition")?.split(";")[0] ?? "none"}`;
+  }
+
+  it("binds exactly the served forms", () => {
+    expect([...new Set(systemRepresentationProviderSpecs().map((s) => s.pattern))].sort()).toEqual(SERVED);
   });
 
-  it("opens no bytes for a base that only ships a detail renderer for the form", () => {
-    expect(isInlineTransportEligible(ORG, "application/x-example-archive")).toBe(false);
+  it.each(SERVED)("the real preview route serves %s inline", async (mime) => {
+    expect(await answer(mime)).toBe("200 inline");
+    expect(blob.open).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(REFUSED)("the real preview route answers 415 for %s and opens no bytes", async (mime) => {
+    expect(isInlineTransportEligible(ORG, mime)).toBe(false);
+    expect(await answer(mime)).toBe("415 none");
+    expect(blob.open).not.toHaveBeenCalled();
+    expect(blob.openRange).not.toHaveBeenCalled();
   });
 });

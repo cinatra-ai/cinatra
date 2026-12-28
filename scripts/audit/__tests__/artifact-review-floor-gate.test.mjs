@@ -191,7 +191,8 @@ test("a form a base names exactly on its own preview is bound without the allowl
   const base = { resolution: "required", packageName: "@acme/report-artifact" };
   const entries = [
     ...ENTRIES,
-    { ...base, slot: "detail", representations: ["application/x-report", "application/x-shell", "text/html", "font/woff2"] },
+    { ...base, slot: "detail", representations: ["application/x-report", "application/x-shell", "application/x-optional", "text/html", "font/woff2"] },
+    { ...base, resolution: "guardedOptional", slot: "preview", representations: ["application/x-optional"] },
     { ...base, slot: "preview", representations: ["application/x-report", "text/html", "font/woff2"] },
   ];
   assert.ok(floorGate.inlineFormsOf(entries, ALLOW, base.packageName, classes).has("application/x-report"));
@@ -199,6 +200,7 @@ test("a form a base names exactly on its own preview is bound without the allowl
   const bound = boundRepresentationProviders(entries, ALLOW, "detail", classes);
   assert.equal(bound.get("application/x-report"), base.packageName);
   assert.equal(bound.get("application/x-shell"), undefined);
+  assert.equal(bound.get("application/x-optional"), undefined);
   assert.equal(bound.get("text/html"), undefined);
   // The preview route serves no font: a declaration of one binds nothing.
   assert.equal(bound.get("font/woff2"), undefined);
@@ -210,6 +212,8 @@ test("isScriptCapableForm mirrors its canonical TS implementation", () => {
   const fn = ts.match(/export function isScriptCapableForm\([\s\S]*?\n\}/);
   assert.ok(forms && fn, "canonical isScriptCapableForm not found");
   for (const [, form] of forms[1].matchAll(/"([^"]+)"/g)) assert.ok(floorGate.isScriptCapableForm(form), form);
+  for (const form of ["text/html", "application/xhtml+xml"]) assert.equal(floorGate.isScriptCapableForm(form), true, form);
+  for (const form of ["image/svg+xml", "application/pdf"]) assert.equal(floorGate.isScriptCapableForm(form), false, form);
   const gate = src("scripts/audit/artifact-review-floor-gate.mjs");
   assert.ok(gate.includes(`const SCRIPT_CAPABLE_FORMS = new Set([${forms[1]}])`));
   const normalize = (s) => s.replace(/:\s*(string|boolean)\b/g, "").replace(/\s+/g, " ").trim();
@@ -235,6 +239,7 @@ test("the served transport classes are read from the route's own caps, FAIL CLOS
 
 test("only the slot the review path resolves at is projected", () => {
   const bound = boundRepresentationProviders(ENTRIES, ALLOW, "detail", CLASSES);
+  assert.equal(bound.size, 2);
   for (const pkg of bound.values()) assert.equal(pkg, "@acme/image-artifact");
 });
 

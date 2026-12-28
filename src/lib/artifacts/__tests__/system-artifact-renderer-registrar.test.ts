@@ -12,11 +12,9 @@
 import { afterEach, describe, expect, it } from "vitest";
 
 import { PREVIEW_INLINE_MIME_ALLOWLIST_FOR_TESTS } from "@/lib/artifacts/artifact-read";
-import { GENERATED_ARTIFACT_RENDERERS } from "@/lib/generated/artifact-renderers";
 import type { EffectiveIdentity } from "@cinatra-ai/objects/effective-identity";
 import {
   semanticRendererRegistry,
-  representationMatchSpecificity,
   representationProviderRegistry,
 } from "@cinatra-ai/objects/artifact-renderer-registry";
 
@@ -97,21 +95,49 @@ describe("system base set + specs are projected from the generated build map", (
 });
 
 describe("a form its package declares inline needs no line on the host list (cinatra#4847)", () => {
-  it("binds exactly what the list bound while it still named application/pdf", () => {
-    const former = [...PREVIEW_INLINE_MIME_ALLOWLIST_FOR_TESTS, "application/pdf"];
-    const key = (pkg: string, form: string, slot: string) => `${pkg} ${form} ${slot}`;
-    const before = new Set<string>();
-    for (const entry of Object.values(GENERATED_ARTIFACT_RENDERERS)) {
-      if (entry.resolution !== "required") continue;
-      for (const pattern of entry.representations) {
-        for (const form of former) {
-          if (representationMatchSpecificity(pattern, form) >= 0) before.add(key(entry.packageName, form, entry.slot));
-        }
-      }
-    }
-    const now = systemRepresentationProviderSpecs().map((s) => key(s.packageName, s.pattern, s.slot));
+  // Written out from the bindings made while the host list still named
+  // application/pdf, never computed: an entry that gives a binding and goes
+  // missing from the generated map, or a form no longer bound, fails here.
+  const BINDINGS = [
+    "@cinatra-ai/audio-artifact audio/aac detail",
+    "@cinatra-ai/audio-artifact audio/flac detail",
+    "@cinatra-ai/audio-artifact audio/mp4 detail",
+    "@cinatra-ai/audio-artifact audio/mpeg detail",
+    "@cinatra-ai/audio-artifact audio/ogg detail",
+    "@cinatra-ai/audio-artifact audio/wav detail",
+    "@cinatra-ai/audio-artifact audio/webm detail",
+    "@cinatra-ai/audio-artifact audio/x-m4a detail",
+    "@cinatra-ai/audio-artifact audio/x-wav detail",
+    "@cinatra-ai/image-artifact image/gif detail",
+    "@cinatra-ai/image-artifact image/gif preview",
+    "@cinatra-ai/image-artifact image/jpeg detail",
+    "@cinatra-ai/image-artifact image/jpeg preview",
+    "@cinatra-ai/image-artifact image/png detail",
+    "@cinatra-ai/image-artifact image/png preview",
+    "@cinatra-ai/image-artifact image/svg+xml detail",
+    "@cinatra-ai/image-artifact image/svg+xml preview",
+    "@cinatra-ai/image-artifact image/webp detail",
+    "@cinatra-ai/image-artifact image/webp preview",
+    "@cinatra-ai/json-artifact application/json detail",
+    "@cinatra-ai/json-artifact application/json preview",
+    "@cinatra-ai/markdown-artifact text/markdown detail",
+    "@cinatra-ai/markdown-artifact text/markdown preview",
+    "@cinatra-ai/pdf-artifact application/pdf detail",
+    "@cinatra-ai/pdf-artifact application/pdf preview",
+    "@cinatra-ai/text-artifact text/csv detail",
+    "@cinatra-ai/text-artifact text/plain detail",
+    "@cinatra-ai/video-artifact video/mp4 detail",
+    "@cinatra-ai/video-artifact video/ogg detail",
+    "@cinatra-ai/video-artifact video/webm detail",
+  ];
+
+  it("binds exactly the 30 bindings the host list gave", () => {
+    const now = systemRepresentationProviderSpecs().map((s) => `${s.packageName} ${s.pattern} ${s.slot}`);
+    expect(now.sort()).toEqual(BINDINGS);
+  });
+
+  it("the host list no longer names application/pdf", () => {
     expect(PREVIEW_INLINE_MIME_ALLOWLIST_FOR_TESTS.has("application/pdf")).toBe(false);
-    expect(now.sort()).toEqual([...before].sort());
   });
 });
 

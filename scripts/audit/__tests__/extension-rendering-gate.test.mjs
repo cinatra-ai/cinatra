@@ -621,6 +621,8 @@ describe("extension-rendering-gate — a form drawn by a required content-type d
       { package: ETA, forms: [{ form, by: PREVIEW }] },
     ]);
     expectDeficit(classifyEta({ file: { mimeTypes: [form] } }, map.slice(0, 1)));
+    // The preview declaration counts for its own package only.
+    expectDeficit(classifyEta({ file: { mimeTypes: [form] } }, [mapLine(TEXT, "detail", "required", [form]), map[1]]));
     // A transport class the preview route does not serve is no inline form.
     const font = "font/x-declared";
     const fontMap = [mapLine(PREVIEW, "detail", "required", [font]), mapLine(PREVIEW, "preview", "required", [font])];

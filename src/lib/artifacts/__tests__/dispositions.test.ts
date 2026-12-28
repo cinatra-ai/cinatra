@@ -14,6 +14,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   downloadDispositionFor,
+  previewByteCapFor,
   previewDispositionFor,
   PREVIEW_INLINE_MIME_ALLOWLIST_FOR_TESTS,
 } from "@/lib/artifacts/artifact-read";
@@ -125,5 +126,20 @@ describe("host safe-transport format set (the registrar's system-base wildcard b
     // eligibility gate (that resolves through the capability), but the bound itself
     // is still host safe-transport policy and is pinned here.
     expect(new Set(PREVIEW_INLINE_MIME_ALLOWLIST_FOR_TESTS)).toEqual(expected);
+  });
+});
+
+describe("previewByteCapFor — the served transport classes and their caps", () => {
+  const MB = 1024 * 1024;
+  it.each([
+    ["text/plain", 10 * MB],
+    ["image/png", 25 * MB],
+    ["application/pdf", 100 * MB],
+    ["audio/mpeg", 100 * MB],
+    ["video/mp4", 500 * MB],
+    ["font/woff2", undefined],
+    ["constructor/x", undefined],
+  ])("%s", (mime, cap) => {
+    expect(previewByteCapFor(mime)).toBe(cap);
   });
 });
