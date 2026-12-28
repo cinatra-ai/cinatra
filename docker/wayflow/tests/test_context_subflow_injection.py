@@ -500,6 +500,20 @@ def test_slot_bounds_the_loader_refuses_7743(bounds) -> None:
         inject_context_subflows(_slim_spec([_listed_slot(**bounds)]), "t")
 
 
+@pytest.mark.parametrize("field, value", _ENTRIES["acceptedValues"], ids=json.dumps)
+def test_slot_values_the_loader_accepts_7743(field, value) -> None:
+    _, report = inject_context_subflows(_slim_spec([_listed_slot(**{field: value})]), "t")
+    assert [r["slot"] for r in report] == ["ideaContext"]
+
+
+@pytest.mark.parametrize("field", _ENTRIES["requiredFields"])
+def test_a_slot_without_a_required_field_is_refused_7743(field) -> None:
+    slot = _listed_slot()
+    del slot[field]
+    with pytest.raises(ContextInjectionError, match=field):
+        inject_context_subflows(_slim_spec([slot]), "t")
+
+
 @pytest.mark.parametrize("field, value", _ENTRIES["refusedValues"], ids=json.dumps)
 def test_slot_values_the_loader_refuses_7743(field, value) -> None:
     with pytest.raises(ContextInjectionError, match=f"invalid {field}"):

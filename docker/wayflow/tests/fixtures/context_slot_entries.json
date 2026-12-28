@@ -64,6 +64,14 @@
     {"resolutionMode": "override", "minItems": 2, "maxItems": 5},
     {"resolutionMode": "accumulate", "minItems": 3, "maxItems": 2}
   ],
+  "acceptedValues": [
+    ["selectionMode", "autonomous"],
+    ["resolutionMode", "accumulate"],
+    ["maxItems", 1],
+    ["readableOnly", true],
+    ["readableOnly", false]
+  ],
+  "requiredFields": ["slotId", "acceptedArtifactExtensions", "selectionMode", "resolutionMode"],
   "refusedValues": [
     ["minItems", 1.5],
     ["minItems", -1],

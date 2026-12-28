@@ -16,6 +16,8 @@ const table = JSON.parse(
   refusedSlotIds: unknown[][];
   acceptedBounds: Record<string, unknown>[];
   refusedBounds: Record<string, unknown>[];
+  acceptedValues: [string, unknown][];
+  requiredFields: string[];
   refusedValues: [string, unknown][];
   flows: Record<string, unknown>[];
   noFlows: Record<string, unknown>[];
@@ -70,13 +72,39 @@ describe("the slots of a flow file, as the package check reads them", () => {
 
   it.each(table.refusedBounds.map((bounds) => [JSON.stringify(bounds), bounds] as const))("refuses %s", (_text, bounds) => {
     expect(contextSlotProblemsInFlow(file([{ ...slot("voice"), ...bounds }]))).toEqual([
-      expect.stringMatching(/^context slot "voice": minItems must be /),
+      expect.stringMatching(/^context slot "voice": minItems must be (≤ maxItems|0 or 1 when resolutionMode is override)$/),
     ]);
+  });
+
+  // The whole sentence of each field: with "override" a second rule starts with "minItems must be" too.
+  const wanted: Record<string, string> = {
+    selectionMode: "selectionMode must be interactive or autonomous",
+    resolutionMode: "resolutionMode must be override or accumulate",
+    minItems: "minItems must be a whole number from 0",
+    maxItems: "maxItems must be a whole number from 1",
+    readableOnly: "readableOnly must be true or false",
+  };
+
+  it.each(table.acceptedValues)("accepts the %s %j", (field, value) => {
+    expect(contextSlotProblemsInFlow(file([{ ...slot("voice"), [field]: value }]))).toEqual([]);
+  });
+
+  it.each(table.requiredFields)("refuses a slot without %s", (field) => {
+    const without: Record<string, unknown> = slot("voice");
+    delete without[field];
+    expect(contextSlotProblemsInFlow(file([without]))).toEqual([expect.stringContaining(`: ${field} must be `)]);
   });
 
   it.each(table.refusedValues)("refuses the %s %j", (field, value) => {
     expect(contextSlotProblemsInFlow(file([{ ...slot("voice"), [field]: value }]))).toEqual([
-      expect.stringMatching(new RegExp(`^context slot "voice": ${field} must be `)),
+      `context slot "voice": ${wanted[field]}`,
+    ]);
+  });
+
+  // Not in the shared table: the loader takes these counts.
+  it.each(["minItems", "maxItems"])("refuses a %s that JavaScript cannot hold exactly", (field) => {
+    expect(contextSlotProblemsInFlow(file([{ ...slot("voice"), resolutionMode: "accumulate", [field]: 2 ** 53 }]))).toEqual([
+      `context slot "voice": ${wanted[field]}`,
     ]);
   });
 
