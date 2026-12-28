@@ -29,6 +29,7 @@
 // (exit 2), never a pass.
 
 import { createRequire } from "node:module";
+import { LOGO_FORM, MAX_LOGO_BYTES, sanitizeSvgToDataUri } from "./logo-content.mjs";
 // The assistant validator the manifest rules read (a mirror of the product's
 // assistant schema).
 import {
@@ -321,6 +322,8 @@ export const RULE_DAYS = Object.freeze({
     "manifest.agent-llm-requirements-malformed",
     "manifest.connector-settings-owner-advisory",
     "manifest.file-name-case",
+    "manifest.logo-not-shown",
+    "manifest.logo-too-large",
   ],
 });
 
@@ -3475,13 +3478,9 @@ export function checkManifest(tree, pkg, rules, options = {}) {
 // with no host generator to lean on and must reach the same verdict on the same
 // manifest.
 //
-// It deliberately does NOT reproduce the CONTENT half: the SVG sanitizer verdict
-// and the inline size budget stay solely with `resolveDeclaredLogo`, which is
-// the only producer of the data URI anything renders. So this gate is a
-// NECESSARY, not sufficient, condition — a logo that passes here can still be
-// rejected at manifest generation on content grounds, which is the correct
-// direction for the asymmetry (the gate never green-lights something the
-// generator would then render unsafely).
+// Of the CONTENT only the size refuses. Whether the host shows the file is asked of the
+// function that makes its picture, `sanitizeSvgToDataUri` (./logo-content.mjs), and the
+// answer is a hint: that function reads by patterns, so it also turns down valid files.
 //
 // The `files`-scope check has NO counterpart anywhere else, and it is the one
 // this gate uniquely can make (codex round-7). A package with
@@ -3564,6 +3563,22 @@ export function checkDeclaredLogo(tree, pkg, { unusedRules } = {}) {
       detail: `cinatra.logo "${raw}" does not resolve to a readable file inside the package.`,
     });
     return findings;
+  }
+
+  // The size is asked first: a package is untrusted, so an oversize file is never read.
+  if (tree.size(rel) > MAX_LOGO_BYTES) {
+    findings.push({
+      rule: "manifest.logo-too-large",
+      file: rel,
+      detail: `The file that cinatra.logo names is larger than ${MAX_LOGO_BYTES} bytes, so the application does not read it. Export the logo again as a smaller SVG.`,
+    });
+  } else if (sanitizeSvgToDataUri(tree.readText(rel)) === null) {
+    findings.push({
+      rule: "manifest.logo-not-shown",
+      file: rel,
+      severity: "advisory",
+      detail: `The application does not show the file that cinatra.logo names, and shows the general picture of the kind instead. It shows ${LOGO_FORM}. This is a hint and refuses nothing. To have the logo shown, export it again as a plain SVG with shapes and gradients only.`,
+    });
   }
 
   // SHIPMENT — proved against npm's OWN packlist, not a `files` heuristic
