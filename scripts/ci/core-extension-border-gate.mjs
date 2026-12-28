@@ -5401,7 +5401,7 @@ export function deriveConnectionKeyShortNames(repoRoot, pinnedPacks, known, work
   return declaredShortNames(loadManifestShortNames(repoRoot, pinnedPacks, fields), "the connection key it declares", known, workspacePackages);
 }
 
-function declaredShortNames(declared, host, known, workspacePackages = []) {
+function declaredShortNames(declared, host, known, workspacePackages) {
   const core = [...workspacePackages].map((pkg) => nameWordParts(pkg.replace(/^@[^/]+\//, "")));
   const knownNames = [...known.keys()];
   const names = new Map();
@@ -5426,24 +5426,23 @@ function nameSpellings(name) {
   return new Set([name, name.toLowerCase(), camel, ...["", "-", "_", " "].flatMap((mark) => [words.join(mark), plain.join(mark)])].filter(Boolean));
 }
 
-/** The names the pinned packages declare in `cinatra.outsideSystem`, in the shape of
- *  deriveConnectionKeyShortNames, with their spellings. Any non-empty text is a valid name. A name is an
- *  ordinary word when every package that declares it says so; it counts as a whole string literal only
- *  (`literalOnly`), never inside a longer name, and so does a name without a letter or a digit. No
- *  package name of core takes a declared name out. */
-export function deriveOutsideSystemNames(repoRoot, pinnedPacks, known) {
+/** The names the pinned packages declare in `cinatra.outsideSystem`, as Map<name, { packages, host,
+ *  outsideSystem, spellings }>. A name is an ordinary word when every package that declares it says so;
+ *  it counts as a whole string literal only (`literalOnly`), never inside a longer name. No package name
+ *  of core and no other declared name takes one out. A name without a letter or a digit is not read
+ *  (next stage, cinatra#7328). */
+export function deriveOutsideSystemNames(repoRoot, pinnedPacks) {
   const read = (ordinary) => loadManifestShortNames(repoRoot, pinnedPacks, [["cinatra.outsideSystem", (c) => {
     const { name, ordinaryWord } = c.outsideSystem ?? {};
-    return typeof name === "string" && (ordinaryWord === true) === ordinary ? [name.trim()] : [];
+    return typeof name === "string" && joinedWords(name) && (ordinaryWord === true) === ordinary ? [name.trim()] : [];
   }]]);
-  const named = (ordinary) => declaredShortNames(read(ordinary), "the outside system it declares", known);
-  const names = named(true);
-  for (const entry of names.values()) Object.assign(entry, { ordinaryWord: true, literalOnly: true });
-  for (const [name, entry] of named(false)) {
-    if (!name.replaceAll(OTHER_SIGNS_RE, "")) entry.literalOnly = true;
-    names.set(name, entry);
+  const names = new Map();
+  for (const ordinary of [true, false]) {
+    for (const [name, packages] of read(ordinary)) {
+      const word = ordinary ? { ordinaryWord: true, literalOnly: true } : {};
+      names.set(name, { packages, host: "the outside system it declares", outsideSystem: true, spellings: nameSpellings(name), ...word });
+    }
   }
-  for (const [name, entry] of names) Object.assign(entry, { outsideSystem: true, spellings: nameSpellings(name) });
   return names;
 }
 
@@ -6130,15 +6129,15 @@ export const VENDOR_STACK_RULE = "vendor-name-in-stack-file";
 // A part that holds a dot is quoted, so two dotted keys never read alike.
 const keyPart = (name) => (/[."]/.test(name) ? JSON.stringify(name) : name);
 
-/** `value`: `name` is the whole value of a string, the one form a `literalOnly` name is read in. An
- *  ordinary word does not count where a tag of core's own is declared (`ownTag`). A text with a space
+/** `value`: `name` is the whole value of a string, the one form an ordinary word is read in. It
+ *  does not count where a tag of core's own is declared (`ownTag`). A text with a space
  *  counts only when it is a declared outside system as a whole. */
 function positionMatches(name, combined, { value = false, ownTag = false } = {}) {
   const parts = nameWordParts(name);
   const spaced = /\s/.test(name);
   const matches = [...combined.keys()].filter((short) => {
     const entry = combined.get(short);
-    if (entry.literalOnly) return value && !(ownTag && entry.ordinaryWord) && Boolean(entry.spellings?.has(name));
+    if (entry.ordinaryWord) return value && !ownTag && entry.spellings.has(name);
     if (value && spaced) return Boolean(entry.outsideSystem) && sameWords(name, short);
     return carriesShortName(parts, short);
   });
@@ -6158,10 +6157,6 @@ function namesInText(text, combined) {
   for (const reading of new Set([text, text.replace(/\\[abfnrtv]/g, " ")])) {
     for (const piece of reading.match(/[\p{L}\p{Nd}._-]+/gu) ?? []) {
       for (const name of positionMatches(piece, combined)) names.add(name);
-    }
-    // A declared name of several words stands across the pieces.
-    for (const [short, entry] of combined) {
-      if (entry.outsideSystem && !entry.literalOnly && /[^\p{L}\p{Nd}._-]/u.test(short) && carriesShortName(nameWordParts(reading), short)) names.add(short);
     }
   }
   return names;
@@ -6581,9 +6576,13 @@ function vendorStackPositions(file, text, combined) {
     if (isScalar(node)) {
       const value = node.value;
       if (typeof value === "string") {
-        // A JSON text with spaces is prose: it counts only when it is a name as a whole.
-        const prose = json && !key && /\s/.test(value);
-        for (const name of prose ? positionMatches(value, combined, { value: true, ownTag: true }) : namesInText(value, combined)) {
+        // A JSON text with spaces is prose. A declared name of several words counts as a whole text,
+        // unless the text carries another vendor name.
+        const names = json && !key && /\s/.test(value) ? new Set() : namesInText(value, combined);
+        if ([...names].every((name) => combined.get(name).outsideSystem)) {
+          for (const [name, system] of combined) if (system.outsideSystem && !system.ordinaryWord && sameWords(value, name)) names.add(name);
+        }
+        for (const name of names) {
           const detail = `entry ${entry} carries ${name}`;
           if (seen.has(detail)) continue;
           seen.add(detail);
@@ -7126,7 +7125,7 @@ export function scanRepository({
   const namesBefore = new Map([...knownNames, ...declaredKeys]);
   const declaredSystems = outsideSystemNames ?? (!vendors || vendorShortNames
     ? new Map()
-    : deriveOutsideSystemNames(repoRoot, pinnedPacks, namesBefore));
+    : deriveOutsideSystemNames(repoRoot, pinnedPacks));
   // Each spelling of a declared system, for the readings that compare a whole string. A plain name
   // stands after the ordinary words, so its entry wins.
   const spelled = new Map([...declaredSystems].flatMap(([, system]) => [...system.spellings].map((spelling) => [spelling, system])));

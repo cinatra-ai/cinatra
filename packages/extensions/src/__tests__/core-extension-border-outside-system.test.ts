@@ -2,7 +2,7 @@
 // connection key. A name that is also an ordinary word is read as a whole string literal only.
 import { beforeEach, describe, expect, it } from "vitest";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -14,7 +14,7 @@ type Gate = {
   KNOWN_RULES: Set<string>;
   FLOOR_FILE: string;
   deriveConnectionKeyShortNames: (root: string, pinned: string[], known: Names, workspace: Set<string>) => Names;
-  deriveOutsideSystemNames: (root: string, pinned: string[], known: Names, workspace: Set<string>) => Names;
+  deriveOutsideSystemNames: (root: string, pinned: string[]) => Names;
   scanRepository: (input: Record<string, unknown>) => { findings: Finding[]; violations: Finding[]; stale: string[] };
   checkFloorAgainstBase: (input: { repoRoot: string; env: Record<string, string> }) => { ok: boolean; growth: string[] };
 };
@@ -77,7 +77,7 @@ function scan(files: Files, { manifests = SYSTEMS, vendors = [], providers = [],
       repoRoot: root, baselinePath, ports: false, coreToolRegistrations: [],
       declaredTypeIds: new Map(), singleFamilyKinds: new Map(),
       vendorShortNames: named(vendors), providerShortNames: named(providers), connectionKeyShortNames: keys,
-      outsideSystemNames: gate.deriveOutsideSystemNames(root, pinned, new Map([...known, ...keys]), new Set()),
+      outsideSystemNames: gate.deriveOutsideSystemNames(root, pinned),
       connectorManifests: new Map(Object.entries(manifests).map(([name, cinatra]) => [`@example-org/${name}`, { cinatra }])),
     });
     const vendorRules = (f: Finding) => f.rule.startsWith("vendor-") || f.rule.includes("-imports-vendor-") || f.rule.startsWith("connector-short-");
@@ -212,8 +212,8 @@ describe("the outside system a connector declares", () => {
     }
   });
 
-  const systems = (manifests: Record<string, unknown>, known: string[] = [], workspace: string[] = []) =>
-    withTree({}, manifests, (root, pinned) => gate.deriveOutsideSystemNames(root, pinned, named(known), new Set(workspace)));
+  const systems = (manifests: Record<string, unknown>) =>
+    withTree({}, manifests, (root, pinned) => gate.deriveOutsideSystemNames(root, pinned));
 
   it("reads the name from pinned packages that are no artifact", () => {
     const names = systems({ ...SYSTEMS, "leaf-artifact": { kind: "artifact", outsideSystem: { name: "leaf" } }, "plain-connector": { kind: "connector" } });
@@ -222,7 +222,6 @@ describe("the outside system a connector declares", () => {
   });
 
   it("reads a name that a core package carries too", () => {
-    expect([...systems(SYSTEMS, [], ["@x/quill", "@x/lane"]).keys()].sort()).toEqual(["lane", "quill"]);
     const files = { ...code('const a = stored === "quill";'), "packages/quill/package.json": JSON.stringify({ name: "@cinatra-ai/quill" }) };
     expect(found(files)).toEqual([
       expect.stringMatching(/\[vendor-short-name-decision-in-core-code\]$/), expect.stringMatching(/\[vendor-name-in-package-folder\]$/),
@@ -238,6 +237,10 @@ describe("the outside system a connector declares", () => {
   const literalPlaces = (text: string) => [
     `const SYSTEM = ${text};`, `const LIST = [${text}];`, `const A = z.enum([${text}]);`, `type A = ${text} | "none";`,
     `const a = stored === ${text};`, `const a = provider === ${text};`, `const a = enabled.has(${text});`, `type A = Ctx[${text}];`, `const A: Record<string, number> = { ${text}: 1 };`,
+  ];
+
+  const stackValues = (text: string): Files[] => [
+    { "docker-compose.yml": `services:\n  db:\n    label: ${JSON.stringify(text)}\n` }, { "config/up.json": JSON.stringify({ services: [text] }) },
   ];
 
   it.each(FORMS)("reads the declared name %j in every place", (declared, id, identifier) => {
@@ -264,9 +267,46 @@ describe("the outside system a connector declares", () => {
     ] as Files[]) expect(found(files, word), JSON.stringify(files)).toEqual([]);
   });
 
-  it("reads a name without a letter or a digit as a whole string", () => {
-    for (const place of literalPlaces('"!!!"')) expect(found(code(place), declaring("!!!")), place).toHaveLength(1);
-    expect(found(code('const TEXT = "!"; const OTHER = "a!!!";'), declaring("!!!"))).toEqual([]);
+  // Next stage: cinatra#7328.
+  it.each(["!!!", "&", "+ +"])("reads the name %j, without a letter or a digit, nowhere", (name) => {
+    expect([...systems({ "any-connector": { kind: "connector", outsideSystem: { name } } }).keys()]).toEqual([]);
+    for (const files of [...literalPlaces(JSON.stringify(name)).map(code), ...stackValues(name)]) expect(found(files, declaring(name)), JSON.stringify(files)).toEqual([]);
+  });
+
+  const KNOWN: [kind: string, options: Options][] = [
+    ["host", { vendors: ["quill"] }], ["provider", { providers: ["quill"] }],
+    ["connection key", { manifests: { "key-connector": { kind: "connector", connectionKeys: ["quill"] } } }],
+  ];
+  const besideKnown = (options: Options) => ({ ...options, manifests: { ...options.manifests, ...declaring("Quill Box").manifests } });
+
+  it.each(KNOWN)("reads a declared name beside a shorter known name of a %s", (_kind, options) => {
+    for (const [place, , files] of [...LITERALS, ...NAMES]) {
+      // The known name does not match in one word: the declared name is found.
+      expect(found(files("quillbox"), besideKnown(options)).filter((f) => f.startsWith(`${RULE}: `)), place).not.toEqual([]);
+      // Where the known name matches, its own rule reports the place, and only that one.
+      const rules = found(files("quill_box"), besideKnown(options)).map((f) => f.startsWith(`${RULE}: `));
+      expect(new Set(rules).size, place).toBe(1);
+    }
+    for (const place of literalPlaces('"Quill Box"')) expect(found(code(place), besideKnown(options)), place).toHaveLength(1);
+    for (const files of stackValues("Quill Box")) expect(found(files, besideKnown(options)), JSON.stringify(files)).toHaveLength(1);
+  });
+
+  it("reads a name of several words in a stack file as one word or as a whole text", () => {
+    const names = declaring("North Star");
+    for (const text of ["North Star", "north star", "north-star", "run north_star now"]) expect(found(stackValues(text)[0]!, names), text).toHaveLength(1);
+    expect(found({ "docker-compose.yml": 'services:\n  "North Star":\n    image: x\n' }, names)).toHaveLength(1);
+    expect(found({ Dockerfile: "ENV A=north-star\n" }, names)).toHaveLength(1);
+    for (const files of stackValues("Q&A")) expect(found(files, declaring("Q&A")), JSON.stringify(files)).toHaveLength(1);
+    for (const text of ["North Star is up", "the north star", "north and star"]) {
+      for (const files of [...stackValues(text), { Dockerfile: `LABEL a="${text}"\nLABEL b=${text}\n` }]) expect(found(files, names), JSON.stringify(files)).toEqual([]);
+    }
+  });
+
+  it("reads a YAML text word by word for a name of one word, as for a connection key", () => {
+    const [yaml, json] = stackValues("quill is up");
+    expect(found(yaml!)).toHaveLength(1);
+    expect(found(yaml!, KNOWN[2]![1])).toHaveLength(1);
+    expect(found(json!)).toEqual([]);
   });
 
   it("accepts a text that only holds the words of a name", () => {
@@ -282,7 +322,7 @@ describe("the outside system a connector declares", () => {
   it("fails closed on a manifest that cannot be read", () => {
     withTree({}, SYSTEMS, (root, pinned) => {
       writeFileSync(path.join(root, "extensions/example-org/quill-connector/package.json"), "{");
-      expect(() => gate.deriveOutsideSystemNames(root, pinned, new Map(), new Set())).toThrow(/quill-connector/);
+      expect(() => gate.deriveOutsideSystemNames(root, pinned)).toThrow(/quill-connector/);
     });
   });
 
@@ -327,13 +367,4 @@ describe("the outside system a connector declares", () => {
     expect(growth([...gate.KNOWN_RULES].filter((rule) => rule !== RULE)).ok).toBe(true);
     expect(growth([...gate.KNOWN_RULES]).growth).toEqual([`new entry: ${RULE}::${row.key}`]);
   });
-
-  it("matches the real tree and names a removing issue for each recorded place", () => {
-    const { entries } = JSON.parse(readFileSync(path.join(ROOT, gate.FLOOR_FILE), "utf8")) as { entries: Entry[] };
-    const recorded = entries.filter((entry) => entry.rule === RULE);
-    const real = gate.scanRepository({ repoRoot: ROOT, baselinePath: path.join(ROOT, gate.FLOOR_FILE) }).findings.filter((f) => f.rule === RULE);
-    expect(recorded.map((entry) => entry.key).sort()).toEqual(real.map((f) => `${f.file}::${f.detail}`).sort());
-    expect(recorded.length).toBeGreaterThan(0);
-    for (const entry of recorded) expect(entry.reason, entry.key).toMatch(/cinatra#\d+ removes it\.$/);
-  }, 240_000);
 });

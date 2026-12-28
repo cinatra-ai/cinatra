@@ -10477,3 +10477,16 @@ describe("vendor names in stack files", () => {
     }
   }, 120_000);
 });
+
+// cinatra#7560. The made-up cases stand in core-extension-border-outside-system.test.ts.
+describe("core/extension border — vendor-outside-system-name-in-core", () => {
+  it("the real tree: every finding is recorded with the issue that removes it, and nothing else is", () => {
+    const rule = "vendor-outside-system-name-in-core";
+    const { findings } = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
+    const doc: { entries: { rule: string; key: string; reason: string }[] } = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+    const recorded = doc.entries.filter((entry) => entry.rule === rule);
+    expect(recorded.length).toBeGreaterThan(0);
+    expect(recorded.map((entry) => entry.key).sort()).toEqual(findings.filter((f) => f.rule === rule).map((f) => `${f.file}::${f.detail}`).sort());
+    for (const entry of recorded) expect(entry.reason, entry.key).toMatch(/cinatra#\d+ removes it\.$/);
+  }, 120_000);
+});

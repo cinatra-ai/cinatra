@@ -2014,11 +2014,11 @@ The rule takes `cinatra.outsideSystem.name` of every pinned non-artifact package
 that cannot be read or parsed fails the gate. No package name of core takes a declared name
 out: a core package `packages/quill` is a finding for a declared `quill`.
 
-Any text that is not empty is a valid name. Where the rule compares a whole string, it reads the
-name as declared and the lower-case ids code makes of it: for `North Star` also `north star`,
-`north-star`, `north_star`, `northstar` and `northStar`. Signs such as `&` are left out of an id. A
-name without a letter or a digit is read only as a whole string. A name that comes down to a
-common word or a single letter without its signs needs `ordinaryWord: true`.
+Any text with a letter or a digit is read as a name. Where the rule compares a whole string, it
+reads the name as declared and the lower-case ids code makes of it: for `North Star` also
+`north star`, `north-star`, `north_star`, `northstar` and `northStar`. Signs such as `&` are left
+out of an id. A name that comes down to a common word or a single letter without its signs needs
+`ordinaryWord: true`.
 
 A name without `ordinaryWord: true` is read in every position connection keys are read in,
 with the same comparison:
@@ -2055,18 +2055,24 @@ plural or with `Schema`, `Enum`, `Set`, `List` or `Order` after it; a list with 
 as `ROW_KIND_VALUES`, is a finding. So is a kind that is changed before the comparison, such as
 `(row.kind ?? "run") === "plane"`.
 
-A text with spaces, such as a constant's value, is a finding only when it is the declared name as a
-whole. `"North Star is up"` is no finding.
+In code and in JSON files, a text with spaces is a finding only when it is the declared name as a
+whole: `"North Star"`, not `"North Star is up"`. YAML texts and the lines of build files are read
+word by word, as for connection keys: `label: "quill is up"` is a finding for a declared `quill`.
+There a name of several words counts as one word (`north-star`), and in YAML also as a whole text.
 
 When several connectors declare one name, it is an ordinary word only if all of them say so.
 
-A place that also carries a host, provider or connection key name stays with that name. For a
-name that is itself a host-derived name, the rule adds only the tags of connectors and
-connections. The findings of all positions carry this rule id, also where the position has a
-rule of its own; the key ends with the reading that found it, in brackets.
+A place that also carries a host, provider or connection key name stays with that name. A shorter
+known name changes nothing where it does not match: beside a host name `quill`, a declared
+`Quill Box` is still found in `quillbox-sync.ts`. For a name that is itself a host-derived name,
+the rule adds only the tags of connectors and connections. The findings of all positions carry this
+rule id, also where the position has a rule of its own; the key ends with the reading that found it,
+in brackets.
 
 Next stage (cinatra#7328): an ordinary word as the whole name of a service, a volume, a
-network or a profile in a stack file.
+network or a profile in a stack file; a declared name without a letter or a digit, which is read
+nowhere now; a name of several words, or with a sign such as `&`, written as declared in a line of a
+build file.
 
 ### `vendor-name-in-type-union` (cinatra#7326)
 
