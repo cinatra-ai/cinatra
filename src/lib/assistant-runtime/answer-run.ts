@@ -51,6 +51,8 @@ const STOP_WAIT_MS = 25_000;
 const LOG_MS = 10_000;
 
 /** Lets the assistant answer. `identity` names the row and the log of the answer.
+ *  `signal` says that the answer has to end, whatever the reason. The runtime takes it as
+ *  its `stopSignal`: with its `signal` a provider that does not listen would go on.
  *  `beforeTool` is asked before a tool starts, and its result is called when the tool
  *  has ended (see `keepAnswer`). */
 export type AnswerProducer = (

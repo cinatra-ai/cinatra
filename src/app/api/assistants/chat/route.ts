@@ -622,7 +622,7 @@ async function handleWidgetBrokerTurn(request: Request, citToken: string): Promi
     : null;
   const runProducer: Parameters<typeof streamAgUiChatTurn>[0]["runProducer"] = (
     send,
-    signal,
+    stopSignal,
     turnIdentity,
     beforeTool,
   ) =>
@@ -637,7 +637,7 @@ async function handleWidgetBrokerTurn(request: Request, citToken: string): Promi
       platformRole: widgetPrincipal.platformRole,
       sessionOrgId: widgetPrincipal.orgId,
       send,
-      signal,
+      stopSignal,
       beforeTool,
       // cinatra#2240 — the harness-bound turn/run identity keys this turn's
       // durable skill-delivery record.
@@ -855,7 +855,7 @@ async function handleCookieSessionTurn(request: Request): Promise<Response> {
   // on the historical @cinatra binding, which names no assistant principal.
   let producerAssistantUserId: string | null = null;
   if (parsed.data.assistant === undefined) {
-    runProducer = (send, signal, turnIdentity, beforeTool) =>
+    runProducer = (send, stopSignal, turnIdentity, beforeTool) =>
       runChatTurn({
         messages,
         actorContext,
@@ -863,7 +863,7 @@ async function handleCookieSessionTurn(request: Request): Promise<Response> {
         platformRole,
         sessionOrgId,
         send,
-        signal,
+        stopSignal,
         beforeTool,
         // cinatra#2240 — keys this turn's durable skill-delivery record.
         turnIdentity,
@@ -902,7 +902,7 @@ async function handleCookieSessionTurn(request: Request): Promise<Response> {
     }
     producerAssistantUserId = assistantUserId;
     const runtimeConfig = resolved.runtimeConfig;
-    runProducer = (send, signal, turnIdentity, beforeTool) =>
+    runProducer = (send, stopSignal, turnIdentity, beforeTool) =>
       runAssistantTurn(runtimeConfig, {
         messages,
         actorContext,
@@ -910,7 +910,7 @@ async function handleCookieSessionTurn(request: Request): Promise<Response> {
         platformRole,
         sessionOrgId,
         send,
-        signal,
+        stopSignal,
         beforeTool,
         // cinatra#2240 — keys this turn's durable skill-delivery record.
         turnIdentity,
