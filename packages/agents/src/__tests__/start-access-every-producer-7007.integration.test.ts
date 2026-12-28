@@ -200,7 +200,6 @@ const LAUNCHES: Record<string, Start> = {
       kind: "pre_dispatch",
       dispatch: { kind: "await_trigger", why: "the schedule starts it" },
     }),
-  widget_content_edit: (person) => launch("widget_content_edit", person),
 };
 const STARTS = { ...ACTIONS, ...LAUNCHES };
 /** Their run waits for a later act of the person or of the schedule. */

@@ -509,7 +509,6 @@ describe.each([
   ["MCP: published-agent-as-tool", "packages/agents/src/mcp/agent-tools-registry.ts"],
   ["A2A: public executor mount", "src/lib/a2a-server.ts"],
   ["A2A: UI action (external + in-process)", "packages/agents/src/a2a-actions.ts"],
-  ["host content-editor dispatch", "src/lib/host-content-editor-dispatch.ts"],
   ["scheduled + recurring fires", "packages/agents/src/trigger-release-job.ts"],
   ["lifecycle repair dispatch", "packages/agents/src/lifecycle-repair-dispatch-store.ts"],
 ])("enumerated path — %s", (_label, file) => {
@@ -568,18 +567,6 @@ describe("paths that carry an explicit actor thread it into the perimeter", () =
     const guard = read("packages/agents/src/agent-run-serde.ts");
     expect(guard).toContain("resolveOrgRoleForUser");
     expect(guard).toMatch(/principalType === "HumanUser"[\s\S]{0,120}pushHuman/);
-  });
-
-  it("the non-BullMQ content-editor carrier run is covered by the CREATION layer", () => {
-    const src = read("src/lib/host-content-editor-dispatch.ts");
-    // Two carrier-creating call sites; the actorOverride one is never enqueued,
-    // which is exactly why an enqueue-only guard would miss it. Since
-    // cinatra#2929 both reach the creation perimeter THROUGH the coordinator's
-    // launch entry — the guard is unmoved (it lives inside the creator the
-    // coordinator calls), only the road to it is.
-    expect((src.match(/await launchAgentRun\(/g) ?? []).length).toBe(2);
-    expect(src).not.toContain("createAgentRun(");
-    expect(src).not.toContain("enqueueAgentRun");
   });
 });
 

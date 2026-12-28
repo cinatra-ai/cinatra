@@ -100,7 +100,6 @@ vi.mock("@cinatra-ai/google-oauth-connection", () => ({
   googleApiFetch: async () => ({}),
   refreshGoogleOAuthAccessTokenIfNeeded: async () => ({}),
 }));
-vi.mock("@/lib/host-content-editor-dispatch", () => ({ dispatchContentEditorViaA2A: async () => "" }));
 vi.mock("@/lib/wordpress-mcp-connection", () => ({
   probeWordPressInstanceMcpAdapter: async () => ({}),
   probeWordPressInstanceMcpServer: async () => ({}),

@@ -144,6 +144,31 @@ describe("maybeHoldRunForRecommendation", () => {
     expect(recommendSkillsForAgentTask).not.toHaveBeenCalled();
   });
 
+  // The source types core knows on a run, and none, with each way of saying that no person is there.
+  it.each(
+    ["public_site_widget", "content_editor_dispatch", "agent_builder", "lifecycle_repair", null].flatMap((sourceType) =>
+      [false, null, undefined].map((humanPresent) => [sourceType, humanPresent] as const),
+    ),
+  )("a run without a person is refused before anything that leads to a hold (source %s, humanPresent %s)", async (sourceType, humanPresent) => {
+    // Everything after the refusal would hold this run: a park stands, and the scorer has a candidate.
+    readContinuationParksForRun.mockResolvedValue([{ id: "park-1", checkpoint: "recommendation", status: "parked" }]);
+    const out = await maybeHoldRunForRecommendation({
+      run: { ...run({ sourceType }), humanPresent: humanPresent as boolean | null },
+      template: template(),
+    });
+    expect(out).toEqual({ held: false, reason: "headless" });
+    for (const leadsToAHold of [
+      maybeParkCheckpoint,
+      readContinuationParksForRun,
+      resolveOrgPolicyRule,
+      resolveAssignedSkillsActorForRun,
+      getAssignedSkillIdsForAgent,
+      recommendSkillsForAgentTask,
+    ]) {
+      expect(leadsToAHold).not.toHaveBeenCalled();
+    }
+  });
+
   it("a null-presence run (pre-backfill / worker origin) never parks", async () => {
     const out = await maybeHoldRunForRecommendation({
       run: run({ humanPresent: null }),

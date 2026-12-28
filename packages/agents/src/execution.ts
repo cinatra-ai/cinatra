@@ -192,8 +192,8 @@ import {
 // id) AND `packageVersion` (the resolved semver). `resolveVersionBeforeRun` sets
 // BOTH only for an explicit `requestedVersion` (a default resolution returns the
 // semver but NO snapshot id). EVERY OTHER run producer sets AT MOST ONE —
-// createAgentRunPendingInput, runFromRegistry, and the workflow / project /
-// host-content-editor dispatch paths all set `versionId`-ONLY (an inert
+// createAgentRunPendingInput, runFromRegistry, and the workflow / project
+// dispatch paths all set `versionId`-ONLY (an inert
 // latest-snapshot pin the worker has never honored); a default A2A resolution
 // sets `packageVersion`-ONLY. The A2A InProcessAgentExecutor is the SOLE
 // createAgentRun caller that sets `packageVersion`, and (S7) it now also threads
