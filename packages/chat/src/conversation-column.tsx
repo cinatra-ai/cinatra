@@ -202,6 +202,8 @@ export type ConversationColumnProps = {
 
   // ----- the list -----
   messages: UiMessage[];
+  /** The conversation that `messages` belong to, when the host can show another one for a while. */
+  messagesOf?: string | null;
   isSlackMode: boolean;
   animating: boolean;
   theme: ThemeName;
@@ -259,6 +261,7 @@ export type ConversationColumnProps = {
 export function ConversationColumn({
   host,
   messages,
+  messagesOf,
   isSlackMode,
   animating,
   theme,
@@ -477,6 +480,7 @@ export function ConversationColumn({
         <div ref={messagesContentRef}>
           <ChatMessagesView
             messages={messages}
+            messagesOf={messagesOf}
             isSlackMode={isSlackMode}
             animating={animating}
             theme={theme}

@@ -1116,6 +1116,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
         // `/chat` states its host EXPLICITLY: the first-party cookie surface.
         host={chatHostAdapter}
         messages={shownMessages}
+        messagesOf={onPage.of}
         isSlackMode={isSlackMode}
         animating={animating}
         theme={theme}

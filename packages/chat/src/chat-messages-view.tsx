@@ -2650,6 +2650,8 @@ function MessageCitations({ message }: { message: UiMessage }) {
 
 export type ChatMessagesViewProps = {
   messages: UiMessage[];
+  /** The conversation that `messages` belong to. A row keeps nothing (an open edit) for a message of another one. */
+  messagesOf?: string | null;
   isSlackMode: boolean;
   animating: boolean;
   theme: ThemeName;
@@ -2700,6 +2702,7 @@ export type ChatMessagesViewComponent = ComponentType<ChatMessagesViewProps>;
 
 export function ChatMessagesView({
   messages,
+  messagesOf,
   isSlackMode,
   animating,
   theme,
@@ -2810,6 +2813,8 @@ export function ChatMessagesView({
     }
   }, []);
 
+  const rowKey = (messageId: string) => `${messagesOf ?? ""}/${messageId}`;
+
   // The signed-in person's avatar ground (cinatra#4292): their persisted
   // accent, else one derived from their stable id. Assistants keep their own.
   const sessionUserAccent = userAvatarAccent({
@@ -2850,7 +2855,7 @@ export function ChatMessagesView({
           const assistantIcon = !isUser ? getAssistantProviderIcon(messageHandle ?? undefined) : null;
           return (
             <div
-              key={message.id}
+              key={rowKey(message.id)}
               className={cn(
                 "group flex flex-col gap-1",
                 animating && "animate-slack-slide-left",
@@ -3120,7 +3125,7 @@ export function ChatMessagesView({
         const nmAssistantIcon = !isUser ? getAssistantProviderIcon(nmHandle ?? undefined) : null;
         const nmInitials = !isUser ? getParticipantInitials(nmHandle ?? undefined) : nmUserInitials;
         return (
-          <div key={message.id} className={cn("flex flex-col gap-1", isUser && "items-end")}>
+          <div key={rowKey(message.id)} className={cn("flex flex-col gap-1", isUser && "items-end")}>
             {showParticipantHeaders && (
               isUser ? (
                 <div className="flex items-center gap-2">

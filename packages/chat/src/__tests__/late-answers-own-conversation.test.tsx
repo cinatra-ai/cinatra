@@ -102,6 +102,9 @@ let negotiated: Promise<boolean> | undefined;
 let answering: Promise<void> | undefined;
 /** The turns that Cinatra was asked to answer. */
 const turns: Turn[] = [];
+/** Another one in each test: the page remembers messages per person. */
+let person = "";
+let tests = 0;
 vi.mock("../ag-ui-chat-client", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../ag-ui-chat-client")>()),
   ensureAssistantChatWireNegotiated: vi.fn(async () => (await negotiated) ?? true),
@@ -163,7 +166,7 @@ async function mount(together = false, more: Record<string, unknown> = {}) {
     return json({});
   }));
   const { ChatPage } = await import("../chat-page");
-  const view = render(<ChatPage initialThreadId={THREAD} userId="u-1" {...more} />);
+  const view = render(<ChatPage initialThreadId={THREAD} userId={person} {...more} />);
   await waitFor(() => expect(view.container.querySelector('[data-testid="chat-prompt-input"]')).not.toBeNull(), { timeout: 10_000 });
   // The message list sits behind a lazy boundary.
   await act(async () => {
@@ -238,6 +241,9 @@ beforeEach(() => {
   stored = [];
   otherStored = [{ id: "u9", role: "user", content: "another question" }];
   saves.length = 0;
+  person = `u-${(tests += 1)}`;
+  window.localStorage.clear(); // a text that was not sent
+  for (const id of Object.keys(savedSettings)) delete savedSettings[id];
   for (const id of Object.keys(held)) delete held[id]; create = async () => new Response("{}"); waitingReads = 0; otherReads = 0; answering = undefined; saving = undefined; negotiated = undefined; settings = {}; ownSettings = {};
   resolveMessageRouting.mockReset();
   resolveMessageRouting.mockResolvedValue(CINATRA);
@@ -778,6 +784,22 @@ describe("an answer that arrives late belongs to the conversation it was asked f
   });
 
   const newChat = () => void window.dispatchEvent(new CustomEvent("cinatra:chat:new"));
+  it.each(LAYOUTS)("an open edit ends with its conversation, also when the opened one has a message with the same id (%s)", async (_layout, together) => {
+    // red-first-expect: expected [ 'edited' ] to deeply equal [ 'another question'
+    stored = FIRST;
+    otherStored = [{ id: "u1", role: "user", content: ANOTHER }, { id: "b2", role: "user", content: ANOTHER }];
+    settings = { slackMode: together };
+    const view = await mount(together);
+    await editMessage(view, 0, () => openThread(OTHER));
+    const field = view.container.querySelector("textarea");
+    view.unmount();
+    await pass(500);
+    expect(texts(otherStored)).toEqual([ANOTHER, ANOTHER]);
+    expect(field).toBeNull();
+    expect(turns).toEqual([]);
+    expect(texts(stored)).toEqual(texts(FIRST));
+  });
+
   it.each(LAYOUTS)("a new chat and the same conversation again, before either is drawn: its messages and its layout are back (%s)", async (_layout, together) => {
     // red-first-expect: to deeply equal { assistants: [ 'as-9' ]
     // red-first-pin: its messages and its layout are back (one assistant)
@@ -888,7 +910,7 @@ describe("an answer that arrives late belongs to the conversation it was asked f
     held["thr-new"] = new Promise(() => {}); // no test has shown this one before
     await openThread("thr-new");
     const { ChatPage } = await import("../chat-page");
-    view.rerender(<ChatPage key="new" initialThreadId="thr-new" userId="u-1" />);
+    view.rerender(<ChatPage key="new" initialThreadId="thr-new" userId={person} />);
     await pass(500);
     expect(on(view).first).toBe(false);
   });
