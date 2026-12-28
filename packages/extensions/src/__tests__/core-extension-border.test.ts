@@ -9848,7 +9848,10 @@ describe("core/extension border — more vendor name positions", () => {
       'const KINDS = new Set(["quill"])', 'const KINDS = new Set<string>(["quill"] as const)', 'const KINDS = Object.freeze(["quill"])', 'const KINDS = Object.freeze(new Set(["quill"]))',
     ]],
     ["a list elsewhere", null, ['function run() { const KINDS = ["quill"] }', 'const KINDS = pick(["quill"])', 'const KINDS = ["quill"].map(run)', 'const KINDS = new Map(["quill"])']],
-    ["another declaration", null, ['let KINDS = ["quill"]', 'var KINDS = ["quill"]', 'declare const KINDS: ["quill"]']],
+    ["another declaration", null, [
+      'let KINDS = ["quill"]', 'var KINDS = ["quill"]', 'declare const KINDS: ["quill"]',
+      'using KINDS = ["quill"]', 'await using KINDS = ["quill"]', 'const [KINDS] = ["quill"]',
+    ]],
     ["an object or list inside a list", null, ['const KINDS = [{ id: "quill" }]', 'const KINDS = [["quill", 1]]']],
     ["a string that is not written out", null, ["const KINDS = [`quill-${other}`]", 'const KINDS = ["qu" + "ill"]', "const s = z.literal(QUILL)", "const s = z.enum(quillKinds)"]],
     ["a text or a web link", null, ['const KINDS = ["use quill"]', 'const KINDS = ["https://quill.example"]', 'const s = z.string().default("use quill")']],
@@ -9872,6 +9875,15 @@ describe("core/extension border — more vendor name positions", () => {
     ["src/lib/run.test.ts", 0], ["src/lib/generated/run.ts", 0], ["src/lib/run.d.ts", 0], ["packages/sample/run.ts", 0],
   ])("reads the permitted values of %s: %i", (path, count) => {
     expect(values('const KINDS = ["quill"]', path)).toEqual(count ? ["list KINDS value quill carries quill"] : []);
+  });
+
+  it("finds a list that a schema of another file takes by name where the list stands", () => {
+    const files = (value: string) => ({
+      "src/lib/kinds.ts": `export const KINDS = ["${value}"];`,
+      "src/lib/schema.ts": 'import { KINDS } from "./kinds";\nexport const s = z.enum(KINDS);',
+    });
+    expect(scan(VALUE, files("quill"))).toEqual(["src/lib/kinds.ts::list KINDS value quill carries quill"]);
+    expect(scan(VALUE, files("neutral"))).toEqual([]);
   });
 
   it("reads a schema in a source file and not the same schema in a .json file", () => {
