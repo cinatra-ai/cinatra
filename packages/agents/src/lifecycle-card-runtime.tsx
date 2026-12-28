@@ -3527,13 +3527,15 @@ export function useRunReviewSlot({
                 // the pending one. An indeterminate probe keeps that authorized
                 // identity too; a refusal, non-pending answer or known new gate
                 // gives way to the new ticket and its own authorized resolve.
-                const onlyTheTicketMoved =
-                  parkedStatus &&
+                // A finished run is read again only for a changed answer of the
+                // server, so its ticket for the same gate stays on file without
+                // that probe. The order beside the publish decision is no part
+                // of the gate: it is taken, and the ticket stays.
+                const sameGateNewTicket =
                   last.ref !== null &&
                   merged.ref !== null &&
                   merged.ref !== last.ref &&
                   merged.awaiting === last.awaiting &&
-                  Boolean(merged.beforePublishDecision) === Boolean(last.beforePublishDecision) &&
                   merged.producedReviewPark === last.producedReviewPark &&
                   // Display identity grants no authority, but a different gate
                   // must resolve its own ticket even if the old gate is pending.
@@ -3541,9 +3543,10 @@ export function useRunReviewSlot({
                   last.reviewTaskId.trim().length > 0 &&
                   merged.reviewTaskId === last.reviewTaskId;
                 const keepTheTicketOnFile =
-                  onlyTheTicketMoved &&
-                  (await reviewTicketStillPending(last.ref as string, auth, abort.signal)) !==
-                    "withdrawn";
+                  sameGateNewTicket &&
+                  (!parkedStatus ||
+                    (await reviewTicketStillPending(last.ref as string, auth, abort.signal)) !==
+                      "withdrawn");
                 if (lookEpochRef.current !== epoch) return;
                 // The ticket reading above is a second wait: the server's gate
                 // can be adopted while it is open (cinatra#3035). The drop asks
@@ -3553,11 +3556,23 @@ export function useRunReviewSlot({
                   setRereadAsk((n) => n + 1);
                   return;
                 }
-                if (!keepTheTicketOnFile) {
+                const orderMoved =
+                  Boolean(merged.beforePublishDecision) !== Boolean(last.beforePublishDecision);
+                if (keepTheTicketOnFile) {
+                  if (orderMoved) {
+                    const reordered: RunReviewSlot = {
+                      ...last,
+                      beforePublishDecision: merged.beforePublishDecision,
+                    };
+                    changed = true;
+                    lastAnswerRef.current = reordered;
+                    setSlot(reordered);
+                  }
+                } else {
                   changed =
                     merged.ref !== last.ref ||
                     merged.awaiting !== last.awaiting ||
-                    Boolean(merged.beforePublishDecision) !== Boolean(last.beforePublishDecision) ||
+                    orderMoved ||
                     merged.producedReviewPark !== last.producedReviewPark;
                   lastAnswerRef.current = merged;
                   setSlot(merged);

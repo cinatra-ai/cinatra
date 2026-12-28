@@ -321,3 +321,43 @@ describe("the review gate card over a pending gate is mounted once (cinatra#3007
     expect(empty.length, `${empty.length} of ${samples.length} readings drew the empty plate while the gate was pending`).toBe(0);
   }, 120_000);
 });
+
+describe("the review card of a finished run stands through a changed order (cinatra#7458)", () => {
+  it("resolves the review once when only its order beside the publish decision changed", async () => {
+    const TASK = "review-task-7458";
+    const gate = (beforePublishDecision: boolean) => ({
+      ref: freshTicket(), awaiting: false, producedReviewPark: false, reviewTaskId: TASK, beforePublishDecision,
+    });
+    let runReads = 0;
+    const resolvedTickets: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: unknown, init?: RequestInit) => {
+      const json = (body: unknown) =>
+        new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+      if (String(input).includes("/api/agents/runs/")) {
+        runReads += 1;
+        return json({ ...parkedRow(), status: "completed", hitlContext: null, lifecycleMoment: null, reviewGate: gate(true) });
+      }
+      const body = JSON.parse(String(init?.body ?? "{}")) as { viewType?: string; ref?: string };
+      if (body.viewType === "artifact_review_gate" && body.ref) resolvedTickets.push(body.ref);
+      return json(RESOLVE_PENDING);
+    }));
+    streamState.status = "completed";
+    const { AgenticRunPanel } = await import("../agentic-run-panel");
+    const panel = (initialReviewGate: ReturnType<typeof gate>) => (
+      <AgenticRunPanel runId={RUN_ID} initialStatus="completed" initialError={null} initialMessages={[]} agUiEnabled
+        agentId="example/draft-writer-agent" agentPackageName="@example/draft-writer-agent" templateId="tmpl-7458"
+        initialReviewGate={initialReviewGate} inputStepInRail railDrawsTheFrame />
+    );
+    const first = gate(false);
+    const { rerender } = render(panel(first));
+    await waitFor(() => expect(document.querySelector(REVIEW_CARD)).not.toBeNull(), { timeout: 10_000 });
+    const card = document.querySelector(REVIEW_CARD);
+    const before = runReads;
+    rerender(panel(gate(true)));
+    await waitFor(() => expect(runReads).toBeGreaterThan(before), { timeout: 10_000 });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 200)); });
+    // red-first-expect: The review is resolved under its first ticket only
+    expect(resolvedTickets, "The review is resolved under its first ticket only").toEqual([first.ref]);
+    expect(document.querySelector(REVIEW_CARD)).toBe(card);
+  }, 40_000);
+});

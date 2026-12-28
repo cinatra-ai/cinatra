@@ -60,6 +60,10 @@
  *       goes back to its cadence after the last one (no spin).
  * H16 - a settled slot of a completed run does not cancel the owed reread.
  * H17 - the read belt of a completed run does not cancel the owed reread.
+ * H18 - a completed run whose review only changed its order beside the publish
+ *       decision keeps its ticket through the reread, which brings a new one.
+ * H19 - a look of a parked run that changes only the order keeps a ticket that
+ *       is still pending.
  *
  *   pnpm --filter @cinatra-ai/agents exec vitest run \
  *     src/__tests__/run-review-slot-adopts-the-next-gate-3035.test.tsx
@@ -595,5 +599,47 @@ describe("useRunReviewSlot: the immediate reread", () => {
     expect(controlled.answers.length, "the belt cancelled the reread of an adoption").toBe(1);
     await answerLook(controlled, 0, awaiting("c"));
     expect(result.current.slot.ref).toBe("lcr-3035-await-c");
+  });
+
+  it("H18 keeps the ticket of a completed run whose review only changed its order", async () => {
+    const review = (ticket: string, beforePublishDecision: boolean): RunReviewSlot => ({
+      ref: `lcr-7458-${ticket}`,
+      awaiting: false,
+      producedReviewPark: false,
+      reviewTaskId: "task-7458",
+      beforePublishDecision,
+    });
+    const reader = controlledReader();
+    const { result, rerender } = mount(reader, { status: "completed", initial: null });
+    await advance(0);
+    await answerLook(reader, 0, review("first", false));
+
+    rerender({ status: "completed", initial: review("render", true) });
+    expect(result.current.slot).toEqual(review("first", true));
+    await advance(0);
+    await answerLook(reader, 1, review("reread", true));
+    // red-first-expect: The reread keeps the ticket of the same review
+    expect(result.current.slot, "The reread keeps the ticket of the same review").toEqual(review("first", true));
+
+    // The server's newest word on the order is taken, the ticket still stays.
+    rerender({ status: "completed", initial: review("render-2", false) });
+    await advance(0);
+    await answerLook(reader, 2, review("reread-2", true));
+    expect(result.current.slot).toEqual(review("first", true));
+  });
+
+  it("H19 keeps a pending ticket when a look of a parked run changes only the order", async () => {
+    const resolveRoute = vi.fn(async () => new Response(
+      JSON.stringify({ kind: "artifact_review_gate", state: { state: "pending", canDecide: true, canComment: true }, body: null }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    ));
+    vi.stubGlobal("fetch", resolveRoute);
+    const reader = controlledReader();
+    const { result } = mount(reader);
+    await advance(0);
+    await answerLook(reader, 0, { ...POST_GATE, ref: "lcr-3035-post-gate-reminted", beforePublishDecision: true });
+    await advance(0);
+    expect(resolveRoute).toHaveBeenCalledTimes(1);
+    expect(result.current.slot).toEqual({ ...POST_GATE, beforePublishDecision: true });
   });
 });
