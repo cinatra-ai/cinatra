@@ -57,6 +57,8 @@ export type WaitingMessage = {
   editingBy: string | null;
   /** That page still holds it. False also when the page was closed and its time is over. */
   beingEdited: boolean;
+  /** The person had no right when it was to be sent. A change of its text asks again. */
+  refused: boolean;
 };
 
 type State = { version: string; messages: WaitingMessage[] };
@@ -69,7 +71,8 @@ const readState = ({ threadId, place }: WaitingLane) => ({
                 (SELECT COALESCE(jsonb_agg(jsonb_build_object(
                           'id', m.message_id, 'content', m.content, 'askedByUserId', m.asked_by_user_id,
                           'askedInOrgId', m.asked_in_org_id, 'assistant', m.assistant,
-                          'editingBy', m.editing_by, 'beingEdited', COALESCE(m.editing_until > clock_timestamp(), false))
+                          'editingBy', m.editing_by, 'beingEdited', COALESCE(m.editing_until > clock_timestamp(), false),
+                          'refused', m.refused_at IS NOT NULL)
                         ORDER BY m.position), '[]'::jsonb)
                    FROM ${MESSAGES} m WHERE m.thread_id = l.thread_id AND m.place = l.place) AS messages
            FROM ${LANES} l WHERE l.thread_id = $1 AND l.place = $2`,
@@ -128,7 +131,7 @@ export type AddedMessage =
 
 /** Store a message as the last one that waits, and pin its files. */
 export async function addWaitingMessage(
-  input: WaitingLane & Omit<WaitingMessage, "editingBy" | "beingEdited">,
+  input: WaitingLane & Omit<WaitingMessage, "editingBy" | "beingEdited" | "refused">,
 ): Promise<AddedMessage> {
   const files = extractAttachmentRefsFromThreadPayload({ id: input.threadId, messages: [input.content] });
   const makeLane = {
@@ -220,7 +223,7 @@ export async function changeWaitingMessage(
         // The files stay readable for the one who attached them, so a person who
         // changes an own message keeps the organization in which it was written.
         return update(
-          `content = jsonb_set(m.content, '{content}', $5::jsonb), editing_by = NULL, editing_until = NULL, updated_at = now(),
+          `content = jsonb_set(m.content, '{content}', $5::jsonb), editing_by = NULL, editing_until = NULL, refused_at = NULL, updated_at = now(),
            asked_in_org_id = CASE WHEN m.asked_by_user_id = $6 THEN m.asked_in_org_id ELSE $7 END, asked_by_user_id = $6`,
           JSON.stringify(wanted.text, storable), wanted.userId, wanted.orgId,
         );

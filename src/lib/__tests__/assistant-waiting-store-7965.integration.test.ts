@@ -50,7 +50,8 @@ async function conversation(owner = "u-1"): Promise<string> {
 async function file() {
   const id = randomUUID();
   await db.query(
-    `INSERT INTO ${t("resource")} (id, org_id, kind, substance_key, mime) VALUES ($1, 'org-1', 'blob', $1, 'text/plain')`, [`res-${id}`],
+    `INSERT INTO ${t("resource")} (id, org_id, kind, substance_key, mime, metadata)
+     VALUES ($1, 'org-1', 'blob', $1, 'text/plain', '{"storageKey": "not-on-this-disk", "blobId": "none"}')`, [`res-${id}`],
   );
   await db.query(
     `INSERT INTO ${t("representation")} (id, org_id, artifact_id, resource_id, revision, form) VALUES ($1, 'org-1', $2, $3, 1, 'file')`,
@@ -120,7 +121,7 @@ describe.skipIf(!RUN)("the messages that wait in a conversation", () => {
     expect(await add(thread, "m-3", { user: "u-2", org: null })).toBe("added");
     expect(await add(thread, "m-2", { text: "sent again" })).toBe("waits-already");
     expect(await waiting(thread)).toEqual([
-      expect.objectContaining({ id: "m-1", askedByUserId: "u-1", askedInOrgId: "org-1", assistant: null, beingEdited: false }),
+      expect.objectContaining({ id: "m-1", askedByUserId: "u-1", askedInOrgId: "org-1", assistant: null, beingEdited: false, refused: false }),
       expect.objectContaining({ id: "m-2", content: message("m-2", "text of m-2", [f]) }),
       expect.objectContaining({ id: "m-3", askedByUserId: "u-2", askedInOrgId: null }),
     ]);
@@ -163,6 +164,16 @@ describe.skipIf(!RUN)("the messages that wait in a conversation", () => {
     expect(await change(thread, "m-2", "page-b", save("of another person", "u-2", "org-2"))).toBe("done");
     expect((await waiting(thread))[1]).toMatchObject({ askedByUserId: "u-2", askedInOrgId: "org-2" });
     expect(files.map(pinned)).toEqual([true, true]);
+  });
+
+  it("asks again for the right of the person when a refused message gets a new text", async () => {
+    const thread = await conversation();
+    for (const id of ["m-1", "m-2"]) await add(thread, id);
+    await db.query(`UPDATE ${t("assistant_waiting_messages")} SET refused_at = now() WHERE thread_id = $1`, [thread]);
+    await change(thread, "m-1", "page-a", { kind: "edit" });
+    expect((await waiting(thread)).map((m) => m.refused)).toEqual([true, true]);
+    await change(thread, "m-1", "page-a", save("new", "u-2"));
+    expect((await waiting(thread)).map((m) => m.refused)).toEqual([false, true]);
   });
 
   it("lets one page change a message at a time", async () => {
@@ -214,6 +225,9 @@ describe.skipIf(!RUN)("the messages that wait in a conversation", () => {
     expect(answers.filter((a) => a === "added")).toHaveLength(20);
     expect(answers.filter((a) => a === "waits-already")).toHaveLength(20);
     expect((await waiting(thread)).map((m) => m.id).sort()).toEqual([...ids].sort());
+    // Each has a place of its own: the next one stands behind all of them.
+    await add(thread, "last");
+    expect((await waiting(thread)).at(-1)?.id).toBe("last");
   });
 
   it("keeps a file as long as a message has it, also when a page saves the conversation", async () => {
@@ -230,8 +244,18 @@ describe.skipIf(!RUN)("the messages that wait in a conversation", () => {
 
     await change(thread, "m-1", "page-a", { kind: "delete" });
     expect(pinned(f)).toBe(true);
+    // The clean-up may take a file that nobody keeps in the library any more (none of
+    // the files here is there), but not from a message that waits.
+    const cleanUp = async () => {
+      const { runResourceBlobGc } = await import("@/lib/artifacts/artifact-retention");
+      await runResourceBlobGc({ orgId: "org-1", limit: 1_000 });
+      const { rows } = await db.query(`SELECT id FROM ${t("resource")} WHERE id = ANY($1)`, [[f, onlyInPage].map((x) => x.artifactId.replace("art-", "res-"))]);
+      return rows.map((row) => row.id);
+    };
+    expect(await cleanUp()).toEqual([f.artifactId.replace("art-", "res-")]);
     await change(thread, "m-2", "page-a", { kind: "delete" });
     expect(pinned(f)).toBe(false);
+    expect(await cleanUp()).toEqual([]);
   });
 
   it("goes with its conversation, and no other one loses a file", async () => {
@@ -292,10 +316,10 @@ describe.skipIf(!RUN)("the messages that wait in a conversation", () => {
     for (const q of assistantThreadSchemaQueries(SCHEMA)) await db.query(q.text);
     expect(await all()).toEqual(before);
     expect(before).toHaveLength(1);
-    // The answer of a page has no person of its own here.
+    // The answer of a page has neither of the two new values.
     await db.query(`INSERT INTO ${t("assistant_turns")} (id, thread_id) VALUES ($1, $2)`, [`turn-${thread}`, thread]);
-    const { rows } = await db.query(`SELECT asked_by_user_id FROM ${t("assistant_turns")} WHERE thread_id = $1`, [thread]);
-    expect(rows).toEqual([{ asked_by_user_id: null }]);
+    const { rows } = await db.query(`SELECT asked_by_user_id, after_message_id FROM ${t("assistant_turns")} WHERE thread_id = $1`, [thread]);
+    expect(rows).toEqual([{ asked_by_user_id: null, after_message_id: null }]);
     await expect(db.query(`UPDATE ${t("assistant_waiting_lanes")} SET hold = 'later' WHERE thread_id = $1`, [thread])).rejects.toThrow("hold");
   });
 });
