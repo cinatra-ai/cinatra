@@ -32,7 +32,8 @@ function scanCards() {
   try {
     copyFileSync(join(root, "knip.json"), join(dir, "knip.json"));
     write("package.json", JSON.stringify({ name: "lantern", workspaces: ["packages/*"] }));
-    write("packages/agents/package.json", JSON.stringify({ name: "@example-org/agents" }));
+    write("packages/agents/package.json", JSON.stringify({ name: "@example-org/agents", exports: { "./horn": "./src/horn.ts" } }));
+    write("packages/agents/src/horn.ts", "export const horn = 1;");
     write("packages/agents/src/index.ts", "export const lamp = 1;");
     write("packages/agents/src/ember.ts", "export const ember = 1;");
     write("packages/agents/src/__tests__/spark.ts", "export const spark = 1;");
@@ -71,6 +72,7 @@ function scanCards() {
 test.each([
   ["a module that only a test imports", "packages/agents/src/ember.ts", true],
   ["a module that nothing imports", "src/lib/artifacts/ash.ts", true],
+  ["a module that its package names in exports", "packages/agents/src/horn.ts", false],
   ["a module that only a test in an entry folder imports", "src/lib/artifacts/moth.ts", true],
   ["a module in a vendor folder", "src/lib/artifacts/vendor/parser.ts", false],
   ["a generated module", "src/lib/artifacts/schema.generated.ts", false],
