@@ -354,7 +354,7 @@ function listRowValue(row: PublishDecisionCardListRow): ReactElement {
   const more = row.total - row.items.length;
   return (
     <dd className="min-w-0" data-publish-row-kind="list">
-      <div data-slot="publish-table" className="mt-1 min-w-0 max-w-full overflow-x-auto rounded-2xl border border-line">
+      <div data-slot="publish-table" data-corner="box" className="mt-1 min-w-0 max-w-full overflow-x-auto rounded-xl border border-line">
         <Table>
           <TableHeader>
             <TableRow>

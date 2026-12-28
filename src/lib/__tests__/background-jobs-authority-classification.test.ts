@@ -1,7 +1,7 @@
 // cinatra#1941 Stage S1 — runtime proof that every background job is classified
 // and that the unclassified case fails closed. Complements the compile-time
 // fences in background-jobs-authority.types.test.ts:
-//   - completeness: all 34 entries carry authority passing the runtime validator;
+//   - completeness: all 35 entries carry authority passing the runtime validator;
 //   - kind distribution + non-mintable count match the design;
 //   - a literal per-row snapshot so any reclassification is a visible diff;
 //   - the runtime fail-closed guard in dispatchRegisteredJob (D6);
@@ -80,8 +80,8 @@ const registryEntries = Object.entries(BACKGROUND_JOB_REGISTRY) as [
 // ---------------------------------------------------------------------------
 
 describe("background-jobs authority — classification completeness", () => {
-  it("classifies exactly 34 registered jobs (total record)", () => {
-    expect(registryEntries).toHaveLength(34);
+  it("classifies exactly 35 registered jobs (total record)", () => {
+    expect(registryEntries).toHaveLength(35);
   });
 
   it("every entry has authority that passes the runtime validator (fail-closed backstop)", () => {
@@ -95,7 +95,7 @@ describe("background-jobs authority — classification completeness", () => {
     }
   });
 
-  it("kind distribution matches the design (17 / 3 / 2 / 12)", () => {
+  it("kind distribution matches the design (17 / 4 / 2 / 12)", () => {
     const counts: Record<string, number> = {
       "no-org-write": 0,
       "originating-actor": 0,
@@ -105,7 +105,7 @@ describe("background-jobs authority — classification completeness", () => {
     for (const [, handler] of registryEntries) counts[handler.authority.authorityKind]++;
     expect(counts).toEqual({
       "no-org-write": 17,
-      "originating-actor": 3,
+      "originating-actor": 4,
       "grandfathered-run": 2,
       // cinatra#1940 P4 adds LEASE_EXPIRY_FINALIZE (mintable system-maintenance).
       "system-maintenance": 12,
@@ -136,7 +136,7 @@ describe("background-jobs authority — classification completeness", () => {
 // ---------------------------------------------------------------------------
 
 describe("background-jobs authority — per-row classification snapshot", () => {
-  it("pins the exact classification of all 34 jobs", () => {
+  it("pins the exact classification of all 35 jobs", () => {
     const actual = Object.fromEntries(
       registryEntries.map(([jobName, handler]) => [
         NAME_BY_VALUE[jobName] ?? jobName,
@@ -145,10 +145,11 @@ describe("background-jobs authority — per-row classification snapshot", () => 
     );
 
     const expected: Record<string, AuthoritySummary> = {
-      // originating-actor (3)
+      // originating-actor (4)
       BLOG_POST_WORDPRESS_DRAFT_CREATION: { kind: "originating-actor", actorSource: "enqueuer-actor-context", orgSource: "actor-context", caps: ["content.write"], runField: null, purposes: null },
       BLOG_POST_LINKEDIN_DRAFT_PUBLISH: { kind: "originating-actor", actorSource: "enqueuer-actor-context", orgSource: "actor-context", caps: ["content.write"], runField: null, purposes: null },
       TWENTY_POINTER_REPAIR: { kind: "originating-actor", actorSource: "payload-principal", orgSource: "payload", caps: ["content.write"], runField: null, purposes: null },
+      CRM_POINTER_REPAIR: { kind: "originating-actor", actorSource: "payload-principal", orgSource: "payload", caps: ["content.write"], runField: null, purposes: null },
       // grandfathered-run (2)
       AGENT_BUILDER_EXECUTION: { kind: "grandfathered-run", actorSource: "run-row", orgSource: "run-row", caps: ["run.execute", "run.complete"], runField: "runId", purposes: ["agent-run-dispatch"] },
       AGENT_RUN_TRIGGER_RELEASE: { kind: "grandfathered-run", actorSource: "run-row", orgSource: "run-row", caps: ["run.execute", "run.complete"], runField: "runId", purposes: ["agent-run-dispatch"] },

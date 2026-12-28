@@ -4,7 +4,7 @@ import "server-only";
 // THE PUBLISH-DECISION ISLAND'S SUBJECT (cinatra#4150 W4 C1b): the agents-domain half of the island loader.
 //
 // "Which artifact revisions does this artifacts row of this publish card show this reader?" Answered from the run, its
-// NEWEST decision (the one the card shows) and the template's declared rows, through the same access door the card's
+// NEWEST decision (the one the card shows) and its recorded rows, through the same access door the card's
 // own read takes (publish-decision-card-core.ts). The targets come from the decision's surfaced values, which are frozen
 // at park, so the reader sees the exact revisions the decision is about; they are NEVER taken from a caller.
 //
@@ -25,7 +25,7 @@ import type { ArtifactReviewTarget } from "@/lib/artifacts/artifact-review-targe
 import type { ActorRoleHints } from "./auth-policy";
 import { CARD_NOT_ANSWERED, cardItemsAdmittedByEarlierReviews } from "./declared-review-pause";
 import { publishRowKind } from "./publish-decision-card";
-import { publishCardRowsOf, publishRowItemsShown, readLatestDecisionForRun } from "./publish-decision-store";
+import { publishRowItemsShown, readLatestDecisionForRun } from "./publish-decision-store";
 import { readAgentRunById, readAgentTemplateById } from "./store";
 
 /** The proven row: the run's organization, whether the decision is settled, and the frozen targets (1 to 50). */
@@ -62,17 +62,15 @@ async function openCardOfRun(runId: string, who: Who) {
   // but not its move), the card's own rule: a run stopped, queued or back in pending_input is parked at no gate.
   if (decision.status === "parked" && run.status !== "pending_approval" && run.status !== "running") return null;
   if (decision.orgId !== null && decision.orgId !== run.orgId) return null;
-  // 3. The declared rows. The rows the decision kept at its park are the card's rows; only a decision older than that
-  //    record (declaredRows null) reads the template's current rows, as the card does.
   const template = await readAgentTemplateById(run.templateId);
   if (!template) return null;
-  return { run: { id: run.id, orgId: run.orgId }, decision, declared: publishCardRowsOf(decision, template.publishRows) };
+  return { run: { id: run.id, orgId: run.orgId }, decision, declared: decision.declaredRows ?? [] };
 }
 
 /**
  * Prove one artifacts row of the run's open card for one verified reader, in this order: the run access door ("read"),
  * the run's newest decision is the named one and still a card (not run_ended) of this run and its organization, the
- * template declares an artifacts row over the named input for the decision's own node, and the decision's frozen value
+ * decision recorded an artifacts row for the named input, and the decision's frozen value
  * for that input is a valid target list (one malformed entry refuses the whole set).
  */
 export async function readPublishDecisionIslandSubject(input: {
@@ -122,7 +120,6 @@ export async function readPublishDecisionIslandRows(input: {
 // cinatra#5203: the revision read and the one "are the items shown?" answer live in the decision store, which the island
 // and the release action (publish-decision-actions.ts) both import, so the card and the server ask the same function.
 export {
-  publishCardRowsOf,
   publishDecisionItemsShown,
   publishRowItemsShown,
   readRevisionsMadeByRun,
