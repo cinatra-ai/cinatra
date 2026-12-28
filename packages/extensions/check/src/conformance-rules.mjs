@@ -1278,12 +1278,16 @@ function localBindings(ts) {
     if (!declared.has(scope)) declared.set(scope, new Map());
     declared.get(scope).set(name, value);
   };
+  // Where a `var` counts: the body of its function, never the default values of
+  // the function's parameters, which read the names outside the function.
+  const isVarScope = (scope) =>
+    ts.isSourceFile(scope) || ts.isModuleBlock(scope) || ts.isClassStaticBlockDeclaration(scope) || (ts.isFunctionLike(scope.parent) && scope.parent.body === scope);
   const scopeOf = (node) => {
     if (ts.isParameter(node) || ts.isCatchClause(node.parent)) return node.parent;
     const list = node.parent;
     let scope = ts.isVariableStatement(list.parent) ? list.parent.parent : list.parent;
     if (ts.isCaseOrDefaultClause(scope)) scope = scope.parent;
-    if ((list.flags & ts.NodeFlags.BlockScoped) === 0) while (!ts.isSourceFile(scope) && !ts.isFunctionLike(scope)) scope = scope.parent;
+    if ((list.flags & ts.NodeFlags.BlockScoped) === 0) while (!isVarScope(scope)) scope = scope.parent;
     return scope;
   };
   const collect = (node) => {
@@ -2182,10 +2186,10 @@ export function checkMoreRoleRules(pkg, files, readText, stepReading) {
 //     also under another name (`as`). A nearer declaration of the name counts first.
 //     Any other form passes, so it is never a wrong finding.
 // WHICH FILES: every code file of the package, whoever loads it. Only a test the
-// package does not publish is left out: `*.test.*`, `*.spec.*` and what lies
+// package does not publish is left out: `*.test.<ending>`, `*.spec.<ending>` and what lies
 // under `__tests__/`, `tests/` or `test/`, when `files` does not list it or
 // takes it out (`publishedReader`). `node_modules` is left out. A code file that
-// does not parse is an error.
+// does not parse is an error, and so is a JavaScript file with type syntax.
 // Limits: a role that needs the jobs or objects port (a CRM, say) is refused
 // too, because no manifest field names such a role yet; another capability id
 // passes, whatever its provider does; the id of a `registerAction` is not
@@ -2236,10 +2240,35 @@ export function assistantMarkOf(pkg, files, readText) {
   }
 }
 
+/**
+ * A JavaScript file with syntax that only TypeScript has is an error: Node cannot
+ * load it. The parser alone accepts it; the compiler reports it per file.
+ */
+function refuseTypeSyntax(ts, rel, sf) {
+  if (scriptKindOf(ts, rel) !== ts.ScriptKind.JS && scriptKindOf(ts, rel) !== ts.ScriptKind.JSX) return;
+  const host = {
+    getSourceFile: (name) => (name === rel ? sf : undefined),
+    fileExists: (name) => name === rel,
+    readFile: () => undefined,
+    writeFile: () => {},
+    getDefaultLibFileName: () => "lib.d.ts",
+    getCurrentDirectory: () => "",
+    getCanonicalFileName: (name) => name,
+    useCaseSensitiveFileNames: () => true,
+    getNewLine: () => "\n",
+  };
+  const program = ts.createProgram([rel], { allowJs: true, noLib: true, noResolve: true, types: [] }, host);
+  const [first] = program.getSyntacticDiagnostics(sf);
+  if (!first) return;
+  const { line, character } = sf.getLineAndCharacterOfPosition(first.start ?? 0);
+  throw new ScannerError(`${rel} is no valid JavaScript (${ts.flattenDiagnosticMessageText(first.messageText, " ")} at ${line + 1}:${character + 1}); the check fails closed`);
+}
+
 /** The registrations of a refused capability id in the code file `rel`: `{ id, line }` each. */
 function refusedRegistrations(rel, text) {
   const ts = loadTypeScriptParser();
   const sf = parseCodeFile(ts, rel, text, rel);
+  refuseTypeSyntax(ts, rel, sf);
   const bindings = localBindings(ts);
   // The SDK's constants that this file imports by name: the name here, and the id.
   const imported = new Map();
