@@ -54,9 +54,9 @@
  * destination `contextSlotBindings` on every agent. The WayFlow loader accepts a
  * consumer input titled `contextSlotBindings` only when the definition declares
  * exactly one slot, and `<slotId>ContextSlotBindings` always
- * (docker/wayflow/context_subflow_injection.py:604-614). It refuses the bare name
- * in a multi-slot definition (:663-669), and the parent-satisfied hand-down
- * always writes the qualified name (:832). So a single-slot agent may use either
+ * (docker/wayflow/context_subflow_injection.py:625-635). It refuses the bare name
+ * in a multi-slot definition (:684-690), and the parent-satisfied hand-down
+ * always writes the qualified name (:853). So a single-slot agent may use either
  * name, and a multi-slot agent must use the qualified name of the slot the
  * FlowNode resolves.
  *
@@ -64,7 +64,7 @@
  * node by its marker, `metadata.cinatra.purpose` =
  * `author-placed-context-resolution-for-<slotId>` (or the
  * `loader-injected-` form), read on the definition's own nodes and never in
- * a nested definition (:56-57, :394-429); it never reads the node's id. A
+ * a nested definition (:57-58, :415-450); it never reads the node's id. A
  * marked slot gets no injected node, whatever component carries the marker,
  * so this gate refuses a declared slot whose marker no context FlowNode of
  * the definition carries: nothing would resolve it (cinatra#4418). This gate
@@ -74,7 +74,7 @@
  * slot stays declaration-only, as the loader sees it; one in a multi-slot
  * agent, or one whose marker names no declared slot, is refused. A component
  * reference is read in both forms the loader reads, a plain string and
- * `{ "$component_ref": … }` (:534-538), in `start_node`, `nodes`, the
+ * `{ "$component_ref": … }` (:555-559), in `start_node`, `nodes`, the
  * subflow, the control edges and the data edges.
  *
  * DECLARATION-ONLY SLOTS (cinatra#1194, cinatra#3032, cinatra#4314). Since
@@ -82,54 +82,56 @@
  * loader injects the canonical context-resolution subflow at mount
  * (context_subflow_injection.py:1-4), and a parent that satisfies the slot hands
  * its pick down instead (cinatra#3032). The hand-down REQUIRES the parent's slot
- * to be injected, not author-placed (:954-973). Such a slot counts as covered by
+ * to be injected, not author-placed (:975-994). Such a slot counts as covered by
  * the injected node only when ALL of these hold, and fails otherwise:
  *   - the agent declares the required runtime context-selection-agent edge of (1);
  *   - a work node declares the input the loader feeds. The StartNode never
  *     counts: the loader excludes it only on the parent-satisfied road
- *     (:903-909), and this gate asks for a work node on both roads;
+ *     (:924-930), and this gate asks for a work node on both roads;
  *   - no DataFlowEdge already feeds that input (the loader refuses to
- *     double-wire, :674-680); and
+ *     double-wire, :695-701); and
  *   - no node trips one of the loader's two mount refusals: a component that
  *     declares both `contextSlotBindings` and `<slotId>ContextSlotBindings`
- *     (:655-659), or, in a multi-slot agent, any component that declares the
- *     bare `contextSlotBindings` (:663-669).
- *   - the loader can inject into the definition at all (:975-1027): an owner
+ *     (:676-680), or, in a multi-slot agent, any component that declares the
+ *     bare `contextSlotBindings` (:684-690).
+ *   - the loader can inject into the definition at all (:996-1048): an owner
  *     package is found, from the definition's own
  *     `metadata.cinatra.packageName` and every FlowNode whose subflow names
- *     it, and exactly one (:475-526); the definition has
+ *     it, and exactly one (:496-547); the definition has
  *     `$referenced_components`, `nodes`, `control_flow_connections` and a
- *     `start_node` that is defined (:980-1000); `data_flow_connections`, if
- *     present, is an array (:1001-1005); the StartNode has an outgoing
- *     control edge (:1007-1016); and no id the injection adds
+ *     `start_node` that is defined (:1001-1021); `data_flow_connections`, if
+ *     present, is an array (:1022-1026); the StartNode has an outgoing
+ *     control edge (:1028-1037); and no id the injection adds
  *     (`context-<slotId>-subflow`, `context_<slotId>`, `ctx-<slotId>-<kind>`,
- *     :185-201) is already an id or a `$referenced_components` key anywhere
- *     in the document (:370-391, :1018-1027); and the hidden inputs the
+ *     :198-214) is already an id or a `$referenced_components` key anywhere
+ *     in the document (:391-412, :1039-1048); and the hidden inputs the
  *     loader adds for each such slot (`cinatra_run_id`, `projectId`,
  *     `<slotId>ParentPackageName`, `<slotId>SlotId`) fit the definition and
  *     its StartNode: `inputs`, where present, is an array, and an input of
  *     the same title is a string, whose default is the owner package or the
- *     slot id for the last two (`_ensure_input`, :541-591, called at
- *     :1054-1063).
+ *     slot id for the last two (`_ensure_input`, :562-612, called at
+ *     :1075-1084).
  * The anti-stub hitlScreen case below accepts such a covered slot as the
  * renderer's backing, as it accepts a context FlowNode.
  *
  * WHAT THE LOADER REFUSES (cinatra#4314). A present `contextSlots` value is
  * executable input: the loader refuses the mount on its first malformed
- * entry (`_validate_declared_slots`, :240-306). It must be an array of
+ * entry (`_validate_declared_slots`, :253-327). It must be an array of
  * objects with only the keys `slotId`, `acceptedArtifactExtensions`,
  * `selectionMode`, `resolutionMode`, `minItems`, `maxItems` and
- * `readableOnly`; a non-empty `slotId` without the template token, and no
- * duplicate; a non-empty array of non-empty `acceptedArtifactExtensions`; a
+ * `readableOnly`; a non-empty `slotId` of the letters A to Z, digits, `-`
+ * and `_`, without the template token, and no duplicate; a non-empty array of package names in
+ * `acceptedArtifactExtensions`; a
  * `selectionMode` and a `resolutionMode` from their sets; an integral
- * `minItems` >= 0 and `maxItems` >= 1 that are in order; a boolean
+ * `minItems` >= 0 and `maxItems` >= 1 that are in order, with `minItems` at
+ * most 1 when `resolutionMode` is `override`; a boolean
  * `readableOnly`. This gate refuses the same, on every road. It reads a
  * count as a JavaScript number, so it refuses a count outside the safe
  * integer range, which the loader, reading the JSON's exact integers, may
  * accept: there this gate is stricter than the loader.
  *
  * WHAT THIS GATE DOES NOT MODEL. It reads the root definition only, and it
- * does not model `parentSatisfiedContextSlots` (:309-362, :709-913): a slot a
+ * does not model `parentSatisfiedContextSlots` (:330-383, :730-934): a slot a
  * parent satisfies is checked here as if the loader injected it. The
  * refusals it models are those of the root definition's own injection
  * (`_validate_declared_slots` and `_inject_into_definition` with the
@@ -140,6 +142,8 @@ import { describe, it, expect } from "vitest";
 import { readFileSync, readdirSync, existsSync } from "node:fs";
 import { join } from "node:path";
 
+import { SCOPED_PACKAGE_NAME_RE } from "../../check/src/constants.mjs";
+import { SLOT_ID_RE } from "../../check/src/context-slots.mjs";
 import { parseManifestDependencyEdges } from "../manifest-dependencies";
 
 const EXT = join(__dirname, "..", "..", "..", "..", "extensions");
@@ -188,7 +192,7 @@ function refs(oas: Ref): Record<string, Ref> {
 }
 /** A component reference in either form the loader reads: a plain string, or
  *  `{ "$component_ref": "<id>" }` (`_component_ref`,
- *  context_subflow_injection.py:534-538). */
+ *  context_subflow_injection.py:555-559). */
 function componentRef(value: unknown): string | undefined {
   if (typeof value === "string") return value;
   if (isObject(value)) {
@@ -244,7 +248,7 @@ function declaredSlots(oas: Ref): SlotDecl[] {
 }
 
 /* The loader's reading of a PRESENT contextSlots value
- * (`_validate_declared_slots`, context_subflow_injection.py:240-306). It fails
+ * (`_validate_declared_slots`, context_subflow_injection.py:253-327). It fails
  * the mount on the first malformed entry, so this returns at most one problem. */
 const ALLOWED_SLOT_KEYS = new Set([
   "slotId",
@@ -273,12 +277,13 @@ function slotDeclarationProblems(oas: Ref): string[] {
     if (unknown.length > 0) return refused(`has unknown key(s) ${unknown.join(", ")}`);
     const slotId = entry.slotId;
     if (typeof slotId !== "string" || slotId === "") return refused("has a missing or empty slotId");
+    if (!SLOT_ID_RE.test(slotId)) return refused("slotId must have only the letters A to Z, digits, - and _");
     if (slotId.includes("__SLOT__")) return refused("slotId contains the reserved template token");
     if (seen.has(slotId)) return refused(`duplicate slotId ${slotId}`);
     seen.add(slotId);
     const exts = entry.acceptedArtifactExtensions;
-    if (!Array.isArray(exts) || exts.length === 0 || !exts.every((e) => typeof e === "string" && e !== "")) {
-      return refused("acceptedArtifactExtensions must be a non-empty array of non-empty strings");
+    if (!Array.isArray(exts) || exts.length === 0 || !exts.every((e) => typeof e === "string" && SCOPED_PACKAGE_NAME_RE.test(e))) {
+      return refused("acceptedArtifactExtensions must be a non-empty array of package names");
     }
     if (!SELECTION_MODES.has(entry.selectionMode as string)) return refused("invalid selectionMode");
     if (!RESOLUTION_MODES.has(entry.resolutionMode as string)) return refused("invalid resolutionMode");
@@ -296,6 +301,7 @@ function slotDeclarationProblems(oas: Ref): string[] {
     if ("minItems" in entry && (!isIntegral(min) || min < 0)) return refused("invalid minItems");
     if ("maxItems" in entry && (!isIntegral(max) || max < 1)) return refused("invalid maxItems");
     if (isIntegral(min) && isIntegral(max) && min > max) return refused("minItems must be <= maxItems");
+    if (entry.resolutionMode === "override" && isIntegral(min) && min > 1) return refused("minItems must be 0 or 1 when resolutionMode is override");
     if ("readableOnly" in entry && typeof entry.readableOnly !== "boolean") return refused("invalid readableOnly");
   }
   return [];
@@ -313,7 +319,7 @@ function hasRequiredContextSelectionEdge(pkg: unknown): boolean {
   return !!edge && edge.edgeType === "runtime" && edge.requirement === "required";
 }
 
-/* The loader's marker grammar (context_subflow_injection.py:56-57). */
+/* The loader's marker grammar (context_subflow_injection.py:57-58). */
 const MARKER_PREFIXES = ["author-placed-context-resolution-for-", "loader-injected-context-resolution-for-"];
 function markerOf(node: Ref): string | undefined {
   const purpose = metadataCinatra(node)?.purpose;
@@ -323,7 +329,7 @@ function markerOf(node: Ref): string | undefined {
   }
   return undefined;
 }
-/** `_is_flow_definition` (:218-224). */
+/** `_is_flow_definition` (:231-237). */
 function isFlowDefinition(node: Ref): boolean {
   return typeof node.id === "string" && (
     isObject(node["$referenced_components"])
@@ -332,7 +338,7 @@ function isFlowDefinition(node: Ref): boolean {
   );
 }
 /** The slots a marker carries in this definition, never in a nested definition
- *  (`_definition_local_marker_slots`, :394-429). The loader injects no subflow
+ *  (`_definition_local_marker_slots`, :415-450). The loader injects no subflow
  *  for these; every other declared slot is declaration-only. */
 function markerSlots(oas: Ref): Set<string> {
   const slots = new Set<string>();
@@ -351,7 +357,7 @@ function markerSlots(oas: Ref): Set<string> {
   return slots;
 }
 /** Every `id` string and every `$referenced_components` key in the document
- *  (`_collect_all_ids`, :370-391). */
+ *  (`_collect_all_ids`, :391-412). */
 function allIds(doc: unknown): Set<string> {
   const ids = new Set<string>();
   const walk = (x: unknown): void => {
@@ -368,7 +374,7 @@ function allIds(doc: unknown): Set<string> {
   walk(doc);
   return ids;
 }
-/** Every id the injection of `slotId` adds (`_injected_component_ids`, :185-201). */
+/** Every id the injection of `slotId` adds (`_injected_component_ids`, :198-214). */
 const INJECTED_KINDS = [
   "start",
   "resolve_context",
@@ -384,11 +390,11 @@ function injectedIds(slotId: string): string[] {
 }
 
 /** Why the loader cannot inject the declaration-only slots `pending` into this
- *  definition at all (`_inject_into_definition`, :975-1027): no owner package
- *  (:978, `_resolve_owner_package` :475-526), an unsupported shape (:980-1005),
- *  no outgoing control edge from the StartNode (:1007-1016), an injected id
- *  that is already taken (:1018-1027), or a hidden input it cannot add
- *  (`_ensure_input`, :541-591, called at :1054-1063). Empty means it can
+ *  definition at all (`_inject_into_definition`, :996-1048): no owner package
+ *  (:999, `_resolve_owner_package` :496-547), an unsupported shape (:1001-1026),
+ *  no outgoing control edge from the StartNode (:1028-1037), an injected id
+ *  that is already taken (:1039-1048), or a hidden input it cannot add
+ *  (`_ensure_input`, :562-612, called at :1075-1084). Empty means it can
  *  inject. */
 function injectionProblems(oas: Ref, pending: string[]): string[] {
   if (pending.length === 0) return [];
@@ -474,7 +480,7 @@ function injectionProblems(oas: Ref, pending: string[]): string[] {
 
 /** Why the loader-injected node does NOT cover the declaration-only slot
  *  `slotId` (see "DECLARATION-ONLY SLOTS"); an empty list means it is covered.
- *  The consumer scan mirrors `_consumer_edges_for_slot` (:594-706). */
+ *  The consumer scan mirrors `_consumer_edges_for_slot` (:615-727). */
 function injectedCoverageProblems(oas: Ref, pkg: unknown, slotId: string, slotIds: string[], pending: string[]): string[] {
   const problems: string[] = [];
   if (!hasRequiredContextSelectionEdge(pkg)) {
@@ -501,8 +507,8 @@ function injectedCoverageProblems(oas: Ref, pkg: unknown, slotId: string, slotId
     if (isFlowDefinition(c) && c.component_type === "Flow") continue;
     if (!Array.isArray(c.inputs)) continue;
     const titles = new Set(c.inputs.filter(isObject).map((i) => i.title).filter((t) => typeof t === "string"));
-    // The loader's two mount refusals (:655-659, :663-669) and its double-wire
-    // refusal (:674-680). A refused component is still the consumer it names.
+    // The loader's two mount refusals (:676-680, :684-690) and its double-wire
+    // refusal (:695-701). A refused component is still the consumer it names.
     let input: string | undefined;
     let refusal: string | undefined;
     if (titles.has("contextSlotBindings") && titles.has(qualified)) {
@@ -559,7 +565,7 @@ function wiringProblems(oas: Ref, pkg: unknown): string[] {
     if (subOut.includes("contextRefs")) problems.push(`${fnId}: the contextRefs stub output is forbidden`);
 
     // The loader knows an author-placed node by its marker, never by its id
-    // (:394-429); an unmarked one in a single-slot agent is read as that slot's.
+    // (:415-450); an unmarked one in a single-slot agent is read as that slot's.
     const marker = markerOf(fn);
     const slotId = marker !== undefined
       ? slotIds.find((id) => id === marker)
@@ -588,7 +594,7 @@ function wiringProblems(oas: Ref, pkg: unknown): string[] {
   }
 
   // A marker takes its slot off the injection road wherever the definition
-  // carries it (:394-429), so a slot whose marker no context FlowNode carries
+  // carries it (:415-450), so a slot whose marker no context FlowNode carries
   // has no resolution at all (cinatra#4418). At least one context FlowNode of
   // this definition must carry the marker; the same marker repeated on an
   // ordinary node beside that FlowNode is accepted.
@@ -682,7 +688,7 @@ describe("every contextSlots agent carries explicit context-resolution wiring", 
     try {
       const oas = JSON.parse(readFileSync(f.oasPath, "utf8"));
       const slots = oas?.metadata?.cinatra?.contextSlots;
-      // The loader reads every PRESENT value (:240-306); null or absent declares
+      // The loader reads every PRESENT value (:253-327); null or absent declares
       // nothing, and so does an empty array.
       return slots !== undefined && slots !== null && !(Array.isArray(slots) && slots.length === 0);
     } catch {
@@ -992,14 +998,17 @@ describe("the gate refuses what the loader refuses (cinatra#4314)", () => {
 
   it("refuses a slot declaration the loader refuses", () => {
     const cases: Array<[(doc: Ref) => void, string]> = [
-      [(d) => { delete slot(d)[0].acceptedArtifactExtensions; }, "contextSlots[0]: acceptedArtifactExtensions must be a non-empty array of non-empty strings; the loader refuses the mount"],
-      [(d) => { slot(d)[0].acceptedArtifactExtensions = []; }, "contextSlots[0]: acceptedArtifactExtensions must be a non-empty array of non-empty strings; the loader refuses the mount"],
-      [(d) => { slot(d)[0].acceptedArtifactExtensions = [""]; }, "contextSlots[0]: acceptedArtifactExtensions must be a non-empty array of non-empty strings; the loader refuses the mount"],
+      [(d) => { delete slot(d)[0].acceptedArtifactExtensions; }, "contextSlots[0]: acceptedArtifactExtensions must be a non-empty array of package names; the loader refuses the mount"],
+      [(d) => { slot(d)[0].acceptedArtifactExtensions = []; }, "contextSlots[0]: acceptedArtifactExtensions must be a non-empty array of package names; the loader refuses the mount"],
+      [(d) => { slot(d)[0].acceptedArtifactExtensions = [""]; }, "contextSlots[0]: acceptedArtifactExtensions must be a non-empty array of package names; the loader refuses the mount"],
+      [(d) => { slot(d)[0].acceptedArtifactExtensions = ["   "]; }, "contextSlots[0]: acceptedArtifactExtensions must be a non-empty array of package names; the loader refuses the mount"],
       [(d) => { delete slot(d)[0].resolutionMode; }, "contextSlots[0]: invalid resolutionMode; the loader refuses the mount"],
       [(d) => { delete slot(d)[0].selectionMode; }, "contextSlots[0]: invalid selectionMode; the loader refuses the mount"],
       [(d) => { slot(d)[0].selectionMode = "manual"; }, "contextSlots[0]: invalid selectionMode; the loader refuses the mount"],
       [(d) => { slot(d)[0].label = "Voice"; }, "contextSlots[0]: has unknown key(s) label; the loader refuses the mount"],
       [(d) => { slot(d)[0].slotId = ""; }, "contextSlots[0]: has a missing or empty slotId; the loader refuses the mount"],
+      [(d) => { slot(d)[0].slotId = "   "; }, "contextSlots[0]: slotId must have only the letters A to Z, digits, - and _; the loader refuses the mount"],
+      [(d) => { slot(d)[0].slotId = "a.b"; }, "contextSlots[0]: slotId must have only the letters A to Z, digits, - and _; the loader refuses the mount"],
       [(d) => { slot(d)[0].slotId = "a__SLOT__"; }, "contextSlots[0]: slotId contains the reserved template token; the loader refuses the mount"],
       [(d) => { slot(d).push({ ...slot(d)[0] }); }, "contextSlots[1]: duplicate slotId a; the loader refuses the mount"],
       [(d) => { slot(d)[0].minItems = -1; }, "contextSlots[0]: invalid minItems; the loader refuses the mount"],
@@ -1007,6 +1016,7 @@ describe("the gate refuses what the loader refuses (cinatra#4314)", () => {
       [(d) => { slot(d)[0].maxItems = 0; }, "contextSlots[0]: invalid maxItems; the loader refuses the mount"],
       [(d) => { slot(d)[0].maxItems = true; }, "contextSlots[0]: invalid maxItems; the loader refuses the mount"],
       [(d) => { slot(d)[0].minItems = 3; slot(d)[0].maxItems = 2; }, "contextSlots[0]: minItems must be <= maxItems; the loader refuses the mount"],
+      [(d) => { slot(d)[0].minItems = 2; slot(d)[0].resolutionMode = "override"; }, "contextSlots[0]: minItems must be 0 or 1 when resolutionMode is override; the loader refuses the mount"],
       [(d) => { slot(d)[0].readableOnly = "yes"; }, "contextSlots[0]: invalid readableOnly; the loader refuses the mount"],
       [(d) => { slot(d)[0] = "a" as unknown as Ref; }, "contextSlots[0]: is not an object; the loader refuses the mount"],
     ];

@@ -7,6 +7,8 @@
 // (docker/wayflow/context_subflow_injection.py); both are tested on one table,
 // docker/wayflow/tests/fixtures/context_slot_entries.json.
 
+import { SCOPED_PACKAGE_NAME_RE } from "./constants.mjs";
+
 const SLOT_KEYS = new Set([
   "slotId",
   "acceptedArtifactExtensions",
@@ -20,7 +22,14 @@ const SELECTION_MODES = ["interactive", "autonomous"];
 const RESOLUTION_MODES = ["override", "accumulate"];
 
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
-const isName = (value) => typeof value === "string" && value.length > 0;
+const isPackageName = (value) => typeof value === "string" && SCOPED_PACKAGE_NAME_RE.test(value);
+const isText = (value) => typeof value === "string" && value.length > 0;
+
+/**
+ * The flow loader builds the names of a flow's inputs and of a request's sender
+ * from a slot's id; they take no space, no punctuation and no other letters.
+ */
+export const SLOT_ID_RE = /^[A-Za-z0-9_-]+$/;
 
 /** The flow loader writes a slot's id in the place of this text. */
 const RESERVED = "__SLOT__";
@@ -45,7 +54,8 @@ export function isFlowDefinition(node) {
 /** @param {any} slot @returns {string | null} what is wrong with one slot */
 function slotProblem(slot) {
   if (!isObject(slot)) return "must be an object";
-  if (!isName(slot.slotId)) return "slotId must be a text";
+  if (!isText(slot.slotId)) return "slotId must be a text";
+  if (!SLOT_ID_RE.test(slot.slotId)) return 'slotId must have only the letters A to Z, digits, "-" and "_"';
   if (slot.slotId.includes(RESERVED)) return `slotId must not contain ${RESERVED}`;
   const unknown = Object.keys(slot).filter((key) => !SLOT_KEYS.has(key));
   if (unknown.length > 0) return `has the unknown key ${unknown.join(", ")}`;
@@ -53,7 +63,7 @@ function slotProblem(slot) {
   if (!Array.isArray(accepted) || accepted.length === 0) {
     return "acceptedArtifactExtensions must be a list with at least one entry";
   }
-  const wrong = accepted.findIndex((entry) => !isName(entry));
+  const wrong = accepted.findIndex((entry) => !isPackageName(entry));
   if (wrong !== -1) return `acceptedArtifactExtensions[${wrong}] must be a package name`;
   if (!SELECTION_MODES.includes(slot.selectionMode)) return `selectionMode must be ${SELECTION_MODES.join(" or ")}`;
   if (!RESOLUTION_MODES.includes(slot.resolutionMode)) return `resolutionMode must be ${RESOLUTION_MODES.join(" or ")}`;
@@ -65,6 +75,8 @@ function slotProblem(slot) {
     return "maxItems must be a whole number from 1";
   }
   if (minItems !== undefined && maxItems !== undefined && minItems > maxItems) return "minItems must be ≤ maxItems";
+  // Such a slot takes one selection at most, so a second required one never comes.
+  if (slot.resolutionMode === "override" && minItems > 1) return "minItems must be 0 or 1 when resolutionMode is override";
   if (readableOnly !== undefined && typeof readableOnly !== "boolean") return "readableOnly must be true or false";
   return null;
 }
@@ -78,7 +90,7 @@ export function contextSlotsProblem(slots) {
   if (!Array.isArray(slots)) return "contextSlots must be a list";
   for (const [index, slot] of slots.entries()) {
     const problem = slotProblem(slot);
-    if (problem) return `context slot ${isName(slot?.slotId) ? `"${slot.slotId}"` : `number ${index + 1}`}: ${problem}`;
+    if (problem) return `context slot ${isText(slot?.slotId) ? `"${slot.slotId}"` : `number ${index + 1}`}: ${problem}`;
   }
   return null;
 }

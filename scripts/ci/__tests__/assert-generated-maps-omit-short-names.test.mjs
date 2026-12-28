@@ -34,7 +34,7 @@ const COPIED = [
   "scripts/extensions/artifact-objecttypes-claims.mjs",
   "scripts/extensions/lib/conformance-rules.mjs",
   // The rules files of the package folder; a tree from before the folder holds none.
-  ...["conformance-rules", "assistant-declaration", "context-slots"]
+  ...["conformance-rules", "assistant-declaration", "constants", "context-slots"]
     .map((name) => `packages/extensions/check/src/${name}.mjs`)
     .filter((rel) => existsSync(path.join(REPO_ROOT, rel))),
   ...(generatorSource.includes(path.basename(CONNECTION_FIELDS)) ? [CONNECTION_FIELDS] : []),

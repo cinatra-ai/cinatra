@@ -464,6 +464,24 @@ def test_slot_entries_the_loader_refuses_7743(entries) -> None:
         inject_context_subflows(doc, "t")
 
 
+@pytest.mark.parametrize("slot_id", _ENTRIES["acceptedSlotIds"], ids=json.dumps)
+def test_slot_ids_the_loader_accepts_7743(slot_id) -> None:
+    _, report = inject_context_subflows(_slim_spec([_slot(slotId=slot_id)]), "t")
+    assert [r["slot"] for r in report] == [slot_id]
+
+
+@pytest.mark.parametrize("bounds", _ENTRIES["acceptedBounds"], ids=json.dumps)
+def test_slot_bounds_the_loader_accepts_7743(bounds) -> None:
+    _, report = inject_context_subflows(_slim_spec([_slot(**bounds)]), "t")
+    assert [r["slot"] for r in report] == ["ideaContext"]
+
+
+@pytest.mark.parametrize("bounds", _ENTRIES["refusedBounds"], ids=json.dumps)
+def test_slot_bounds_the_loader_refuses_7743(bounds) -> None:
+    with pytest.raises(ContextInjectionError, match="minItems must be "):
+        inject_context_subflows(_slim_spec([_slot(**bounds)]), "t")
+
+
 @pytest.mark.parametrize("ids", _ENTRIES["refusedSlotIds"], ids=json.dumps)
 def test_slot_ids_the_loader_refuses_7743(ids) -> None:
     with pytest.raises(ContextInjectionError, match="slotId"):

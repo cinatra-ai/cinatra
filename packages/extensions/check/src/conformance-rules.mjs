@@ -37,6 +37,7 @@ import {
   hasConnectorExecutorBlock,
   validateAssistantConfig,
 } from "./assistant-declaration.mjs";
+import { SCOPED_PACKAGE_NAME_RE } from "./constants.mjs";
 import { contextSlotProblemsInFlow } from "./context-slots.mjs";
 
 /**
@@ -336,10 +337,6 @@ export const RULE_DAYS = Object.freeze({
 
 /** The fields, in the order they are read and reported. */
 export const CONNECTOR_CONNECTION_FIELDS = Object.freeze(["mcpPrimitivePrefixes", "consumesConnectionFrom", "connectionConfigurationOnly", "connectionKeys", "category", "outsideSystem"]);
-
-// The scoped shape the connector handler requires of a connector's own package
-// name (SCOPED_PACKAGE_NAME_RE in packages/extensions/src/connector-handler.ts).
-const SCOPED_PACKAGE_NAME_RE = /^@[a-z0-9][a-z0-9-]*\/[a-z0-9][a-z0-9-]*$/;
 
 /**
  * The fields of one `cinatra` block that are present, values as written, or

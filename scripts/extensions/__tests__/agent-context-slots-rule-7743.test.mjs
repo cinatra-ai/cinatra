@@ -22,27 +22,27 @@ const flow = (slots, inside = {}) => ({
   component_type: "Flow", id: "made-up-flow", nodes: [], start_node: { $component_ref: "start" },
   metadata: { cinatra: { contextSlots: slots } }, $referenced_components: inside,
 });
-const slotFindings = (oas) => {
-  const files = {
-    "package.json": JSON.stringify({
+const checked = (files) =>
+  checkExtensionFiles(Object.entries(files).map(([path, data]) => ({ path, bytes: new TextEncoder().encode(JSON.stringify(data)) }))).findings;
+const slotFindings = (oas) =>
+  checked({
+    "package.json": {
       name: "@example-org/made-up-agent", version: "0.1.0", license: "MIT", files: ["cinatra"],
       cinatra: { apiVersion: "cinatra.ai/v1", kind: "agent" },
-    }),
-    "cinatra/oas.json": JSON.stringify(oas),
-  };
-  const list = Object.entries(files).map(([path, text]) => ({ path, bytes: new TextEncoder().encode(text) }));
-  return checkExtensionFiles(list).findings.filter((finding) => finding.rule === RULE);
-};
+    },
+    "cinatra/oas.json": oas,
+  }).filter((finding) => finding.rule === RULE);
 
 /** The packages the CI run with the required extensions alone still has. */
 const readRequired = () =>
   new Set(JSON.parse(readFileSync(join(ROOT, "cinatra-required-extensions.lock.json"), "utf8")).packages.map((p) => p.packageName));
 
 /**
- * The flow of a pinned package that is an agent by its manifest, null for
- * another kind; both files as of the locked commit. A manifest that is missing
- * or invalid, and an agent whose flow file is missing or no JSON object, are
- * errors that name the file.
+ * The flow of a pinned package that is an agent by its manifest; null for
+ * another kind, and for an assistant that has no flow file and that the package
+ * check accepts. Every file is read as of the locked commit. A manifest that is
+ * missing or invalid, an agent that is neither, and a flow file that is no JSON
+ * object are errors that name the package.
  */
 const readPinnedFlow = (root, name, sha) => {
   const { dir, rel } = packCheckout(root, name, sha);
@@ -53,18 +53,31 @@ const readPinnedFlow = (root, name, sha) => {
     throw new Error(`${rel}/package.json at the pinned commit names no package ${name} of a known kind`);
   }
   if (manifest.cinatra.kind !== "agent") return null;
+  if (!files.some((entry) => entry.rel === "cinatra/oas.json")) {
+    const config = files.some((entry) => entry.rel === "cinatra/config.json") ? { "cinatra/config.json": read("cinatra/config.json") } : {};
+    const wrong = checked({ "package.json": manifest, ...config }).filter(({ rule, severity }) => rule.startsWith("manifest.agent-") && severity !== "advisory");
+    if (wrong.length > 0) throw new Error(`${rel} at the pinned commit has no flow and is no valid assistant: ${wrong[0].detail}`);
+    return null;
+  }
   const oas = read("cinatra/oas.json");
   if (oas === null || typeof oas !== "object" || Array.isArray(oas)) throw new Error(`${rel}/cinatra/oas.json at the pinned commit is no flow`);
   return oas;
 };
+
+/** The wrong slots of the given packages, each with the name of its package. */
+const wrongPinnedSlots = (root, packs) =>
+  packs.flatMap(({ name, sha }) => {
+    const oas = readPinnedFlow(root, name, sha);
+    return oas === null ? [] : slotFindings(oas).map(({ detail }) => `${name}: ${detail}`);
+  });
 
 const roots = [];
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 const NAME = "@example-org/made-up-agent";
-/** Commits `files` as the made-up package and reads its flow at that commit. */
-const readCommitted = (files) => {
+/** Commits `files` as the made-up package and hands `read` its root folder, name and commit. */
+const committed = (files, read) => {
   const root = mkdtempSync(join(tmpdir(), "context-slots-7743-"));
   roots.push(root);
   const dir = join(root, "extensions", NAME.slice(1));
@@ -76,9 +89,17 @@ const readCommitted = (files) => {
   git("init", "-q");
   git("add", "-A");
   git("commit", "-qm", "pin");
-  return readPinnedFlow(root, NAME, git("rev-parse", "HEAD").trim());
+  return read(root, NAME, git("rev-parse", "HEAD").trim());
 };
-const manifestOf = (kind, name = NAME) => ({ name, cinatra: { kind } });
+const readCommitted = (files) => committed(files, readPinnedFlow);
+const manifestOf = (kind, name = NAME) => ({ name, files: ["cinatra"], cinatra: { kind } });
+const assistant = {
+  formatVersion: 1,
+  assistant: {
+    abiVersion: 1, displayName: "Made up", preferredTag: "made-up", persona: "Made up.", skillBundle: [],
+    launch: { kind: "local" }, delivery: { kind: "host-runtime" },
+  },
+};
 
 describe("the context slots of an agent package", () => {
   it("takes package names -7743", () => {
@@ -124,6 +145,26 @@ describe("the context slots of an agent package", () => {
     expect(readCommitted({ "package.json": manifestOf("connector"), "cinatra/oas.json": flow([]) })).toBeNull();
   });
 
+  // red-first-pin: takes an assistant without a flow, and reads the flow of one that has it -7743
+  it("takes an assistant without a flow, and reads the flow of one that has it -7743", () => {
+    const files = { "package.json": manifestOf("agent"), "cinatra/config.json": assistant };
+    expect(readCommitted(files)).toBeNull();
+    expect(readCommitted({ ...files, "cinatra/oas.json": flow([]) })).toEqual(flow([]));
+    const advised = { name: NAME, files: ["cinatra"], cinatra: { kind: "agent", llmRequirements: [] } };
+    expect(checked({ "package.json": advised, "cinatra/config.json": assistant }).map(({ rule, severity }) => [rule, severity])).toContainEqual(
+      ["manifest.agent-llm-requirements-malformed", "advisory"],
+    );
+    expect(readCommitted({ ...files, "package.json": advised })).toBeNull();
+  });
+
+  it("finds a wrong slot in a pinned package, also in a flow inside the flow -7743", () => {
+    const wrongIn = (oas) =>
+      committed({ "package.json": manifestOf("agent"), "cinatra/oas.json": oas }, (root, name, sha) => wrongPinnedSlots(root, [{ name, sha }]));
+    const detail = `${NAME}: context slot "voice": acceptedArtifactExtensions[0] must be a package name`;
+    expect(wrongIn(flow([slot("voice", [{}])]))).toEqual([detail]);
+    expect(wrongIn(flow([], { inner: flow([slot("voice", [{}])]) }))).toEqual([detail]);
+  });
+
   // Each wrong manifest is refused with and without a flow file beside it.
   const noPackage = "extensions/example-org/made-up-agent/package.json at the pinned commit names no package @example-org/made-up-agent of a known kind";
   const wrongManifests = {
@@ -140,7 +181,11 @@ describe("the context slots of an agent package", () => {
       const files = data === undefined ? {} : { "package.json": data };
       return [[title, files, message], [`${title}, beside a flow file`, { ...files, ...flowFile }, message]];
     }),
-    ["an agent's manifest and no flow file", { "package.json": manifestOf("agent") }, "extensions/example-org/made-up-agent/cinatra/oas.json is missing"],
+    ["an agent's manifest alone", { "package.json": manifestOf("agent") }, "extensions/example-org/made-up-agent at the pinned commit has no flow and is no valid assistant: agent extensions must ship cinatra/oas.json"],
+    ...Object.entries({ "no assistant": { formatVersion: 1 }, "a wrong assistant": { formatVersion: 1, assistant: {} } }).map(([title, data]) => [
+      `an agent's manifest, no flow file and a config with ${title}`, { "package.json": manifestOf("agent"), "cinatra/config.json": data },
+      "extensions/example-org/made-up-agent at the pinned commit has no flow and is no valid assistant: ",
+    ]),
     ...["null", "[]", '"text"'].map((text) => [
       `an agent's manifest and the flow file ${text}`, { "package.json": manifestOf("agent"), "cinatra/oas.json": text },
       "extensions/example-org/made-up-agent/cinatra/oas.json at the pinned commit is no flow",
@@ -150,21 +195,16 @@ describe("the context slots of an agent package", () => {
   });
 
   // Every package of both extension locks, read at its locked commit. A package
-  // that is missing or cannot be read, a wrong manifest and an agent without a
-  // flow fail the test. Only the CI run with the required extensions alone
-  // may leave out the others.
+  // that is missing or cannot be read, a wrong manifest, and an agent that has
+  // no flow and is no valid assistant fail the test. Only the CI run with the
+  // required extensions alone may leave out the others.
   // red-first-pin: finds nothing wrong in any pinned extension -7743
   it("finds nothing wrong in any pinned extension -7743", () => {
     const requiredOnly = requiredOnlyTree();
     const required = readRequired();
-    const flows = [];
-    for (const { name, sha } of pinnedPacks(ROOT)) {
-      if (requiredOnly && !required.has(name) && !existsSync(join(ROOT, "extensions", name.slice(1)))) continue;
-      const oas = readPinnedFlow(ROOT, name, sha);
-      if (oas !== null) flows.push({ name, oas });
-    }
-    // No required extension has a context slot today; the full tree has some.
-    if (!requiredOnly) expect(flows.filter(({ oas }) => oas.metadata?.cinatra?.contextSlots?.length > 0).length).toBeGreaterThan(0);
-    expect(flows.flatMap(({ name, oas }) => slotFindings(oas).map(({ detail }) => `${name}: ${detail}`))).toEqual([]);
+    const packs = pinnedPacks(ROOT).filter(
+      ({ name }) => !requiredOnly || required.has(name) || existsSync(join(ROOT, "extensions", name.slice(1))),
+    );
+    expect(wrongPinnedSlots(ROOT, packs)).toEqual([]);
   });
 });

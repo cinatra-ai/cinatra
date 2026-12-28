@@ -12,7 +12,10 @@ const table = JSON.parse(
 ) as {
   accepted: unknown[][];
   refused: unknown[][];
+  acceptedSlotIds: string[];
   refusedSlotIds: unknown[][];
+  acceptedBounds: Record<string, unknown>[];
+  refusedBounds: Record<string, unknown>[];
   flows: Record<string, unknown>[];
   noFlows: Record<string, unknown>[];
 };
@@ -54,6 +57,20 @@ describe("the slots of a flow file, as the package check reads them", () => {
   });
   const slot = (slotId: unknown) => ({
     slotId, acceptedArtifactExtensions: [VOICE], selectionMode: "interactive", resolutionMode: "override",
+  });
+
+  it.each(table.acceptedSlotIds)("accepts the slot id %j", (id) => {
+    expect(contextSlotProblemsInFlow(file([slot(id)]))).toEqual([]);
+  });
+
+  it.each(table.acceptedBounds.map((bounds) => [JSON.stringify(bounds), bounds] as const))("accepts %s", (_text, bounds) => {
+    expect(contextSlotProblemsInFlow(file([{ ...slot("voice"), ...bounds }]))).toEqual([]);
+  });
+
+  it.each(table.refusedBounds.map((bounds) => [JSON.stringify(bounds), bounds] as const))("refuses %s", (_text, bounds) => {
+    expect(contextSlotProblemsInFlow(file([{ ...slot("voice"), ...bounds }]))).toEqual([
+      expect.stringMatching(/^context slot "voice": minItems must be /),
+    ]);
   });
 
   it.each(table.refusedSlotIds.map((ids) => [JSON.stringify(ids), ids] as const))("refuses the slot ids %s", (_text, ids) => {

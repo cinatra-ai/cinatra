@@ -2,6 +2,13 @@
 // SDK of this repository; scripts/extensions/__tests__/extension-check-package.test.mjs
 // fails when one of them differs from it.
 
+/**
+ * The scoped name of an extension package. The install takes no other name for a
+ * connector or an artifact (SCOPED_PACKAGE_NAME_RE in connector-handler.ts and
+ * artifact-handler.ts of packages/extensions/src).
+ */
+export const SCOPED_PACKAGE_NAME_RE = /^@[a-z0-9][a-z0-9-]*\/[a-z0-9][a-z0-9-]*$/;
+
 const VALUES = {
   hostPortNames: ["db", "settings", "secrets", "nango", "authSession", "mcp", "objects", "jobs", "notifications", "ui", "logger", "runtime", "capabilities", "telemetry"],
   artifactAllowedCinatraKeys: ["kind", "apiVersion", "artifact", "dependencies", "roles", "displayName", "vendor", "logo", "views", "fieldRenderers", "dashboardContribution", "declaredTables"],
