@@ -154,17 +154,17 @@ export function requiredOutputMismatch(text: string, answer: unknown, schema: un
 
 /**
  * Reads the step's answer. The JSON may stand in a code fence or between other
- * text (`parseStructuredJson`). `said` is that JSON as the model wrote it; in it
- * the route looks for a failure the step reports. `text` is what goes on to the
- * next step, `removed` names the levels that lost an undeclared field, and
- * `mismatch` is the sentence that stops the step when the answer does not hold
- * its declared outputs.
+ * text (`parseStructuredJson`). `said` is that JSON, parsed, or the words where
+ * there is none; in it the route looks for a failure the step reports, before
+ * any `mismatch`. `text` is what goes on to the next step, `removed` names the
+ * levels that lost an undeclared field, and `mismatch` is the sentence that stops
+ * the step when the answer does not hold its declared outputs.
  */
 export function readOpenOutputs(
   raw: string,
   schema: OpenOutputSchema,
-): { said: string; text: string; removed: string[]; mismatch: string | null } {
-  const stopped = (said: string, reason: string) => ({ said, text: said, removed: [], mismatch: sentence(reason) });
+): { said: unknown; text: string; removed: string[]; mismatch: string | null } {
+  const stopped = (said: unknown, reason: string) => ({ said, text: raw, removed: [], mismatch: sentence(reason) });
   if (!raw.trim()) {
     const optional = !(schema.required as string[] | undefined)?.length;
     return optional ? { said: raw, text: raw, removed: [], mismatch: null } : stopped(raw, EMPTY_ANSWER);
@@ -174,15 +174,14 @@ export function readOpenOutputs(
     const names = Object.keys((schema.properties ?? {}) as object).join(", ");
     return stopped(raw, `its answer is not a JSON object with the declared outputs ${names}`);
   }
-  if (isTooDeep(parsed)) return stopped(raw, TOO_DEEP);
-  const said = JSON.stringify(parsed);
+  if (isTooDeep(parsed)) return stopped(parsed, TOO_DEEP);
   const removed = new Set<string>();
   try {
     const text = JSON.stringify(checked(parsed, schema, "", removed));
-    return { said, text, removed: [...removed], mismatch: null };
+    return { said: parsed, text, removed: [...removed], mismatch: null };
   } catch (err) {
     if (!(err instanceof Misfit)) throw err;
-    return stopped(said, `its answer does not fit the declared outputs: ${err.message}`);
+    return stopped(parsed, `its answer does not fit the declared outputs: ${err.message}`);
   }
 }
 
@@ -197,7 +196,7 @@ export function readMediaAnswer(
   raw: string,
   schema: unknown,
   openSchema: OpenOutputSchema | undefined,
-): { said: string; answer: Record<string, unknown>; removed: string[]; mismatch: string | null } {
+): { said: unknown; answer: Record<string, unknown>; removed: string[]; mismatch: string | null } {
   const words = { text: raw };
   if (openSchema) {
     const { said, text, removed, mismatch } = readOpenOutputs(raw, openSchema);
@@ -209,9 +208,9 @@ export function readMediaAnswer(
   }
   // No provider holds the model to the schema here: the JSON may stand in a code fence.
   const own = raw.trim() ? parseStructuredJson<unknown>(raw) : null;
-  if (isTooDeep(own)) return { said: raw, answer: words, removed: [], mismatch: sentence(TOO_DEEP) };
+  if (isTooDeep(own)) return { said: own, answer: words, removed: [], mismatch: sentence(TOO_DEEP) };
   const mismatch = requiredOutputMismatch(raw, own, schema, false);
   return isObject(own)
-    ? { said: JSON.stringify(own), answer: own, removed: [], mismatch }
+    ? { said: own, answer: own, removed: [], mismatch }
     : { said: raw, answer: words, removed: [], mismatch };
 }

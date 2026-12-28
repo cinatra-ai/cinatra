@@ -1203,10 +1203,10 @@ type DeclaredStepFailureBody = {
 /**
  * The ONE outcome rule for a model's answer, read at EVERY branch of this route
  * that calls a model (the text path and both media-input paths): the body of
- * the 422 STEP_DECLARED_FAILURE answer when the answer `text` is a JSON object
- * whose top-level `error` declares a failure the step does not list as
- * completed (readDeclaredStepFailure), else null and the branch answers as
- * before. Text that is not JSON (a transcript, prose) is never a declared
+ * the 422 STEP_DECLARED_FAILURE answer when `said`, the answer as parsed by the
+ * check of its outputs or else its text, is a JSON object whose top-level
+ * `error` declares a failure the step does not list as completed
+ * (readDeclaredStepFailure), else null and the branch answers as before. Text that is not JSON (a transcript, prose) is never a declared
  * failure. The log line names the bounded code and the caller's agent label,
  * each as one cut, JSON-escaped token (logToken). Neither the log line nor the
  * body names the model's message.
@@ -1216,15 +1216,17 @@ type DeclaredStepFailureBody = {
  * route is built at the place that returns it.
  */
 function declaredStepFailureBody(
-  text: string,
+  said: unknown,
   completedCodes: readonly string[] | undefined,
   agentLabel: string,
 ): DeclaredStepFailureBody | null {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(text);
-  } catch {
-    return null;
+  let parsed = said;
+  if (typeof said === "string") {
+    try {
+      parsed = JSON.parse(said);
+    } catch {
+      return null;
+    }
   }
   const declaredFailure = readDeclaredStepFailure(parsed, completedCodes);
   if (!declaredFailure) return null;

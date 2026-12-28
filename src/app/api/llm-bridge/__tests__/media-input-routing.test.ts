@@ -1025,7 +1025,12 @@ describe("/api/llm-bridge media-input branch: a declared failure ends the step f
       for (const text of [`{${deep}}`, `{"transcript":"hello",${deep}}`]) {
         expect(await answerOf(text, schema)).toEqual(stopped("its answer is nested deeper than 100 levels"));
       }
-      expect(await answerOf(FAILURE_ANSWER.replace(/\}\s*$/, `,${deep}}`), schema)).toEqual({ status: 422, body: FAILURE_RESPONSE });
+      const failure = FAILURE_ANSWER.replace(/\}\s*$/, `,${deep}}`);
+      for (const text of [failure, `\`\`\`json\n${failure}\n\`\`\``, `Here it is: ${failure}`]) {
+        for (const extra of [schema, { open_output_schema: OPEN }]) {
+          expect(await answerOf(text, extra)).toEqual({ status: 422, body: FAILURE_RESPONSE });
+        }
+      }
     });
 
     // red-first-expect: to deeply equal
