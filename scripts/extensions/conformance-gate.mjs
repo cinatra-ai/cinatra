@@ -100,6 +100,7 @@ import {
   checkManifestShape,
   hostPeerValueImportFindings,
   readmeFindings,
+  sdkCopyFindings,
   ScannerError,
   SOURCE_EXTENSIONS,
   candidateFile,
@@ -1206,6 +1207,7 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
     // cinatra#3828: what the install or the loader refuses in any package (the manifest's
     // dependencies, ports, server entry, setup form, artifact descriptor; a host peer at run time).
     findings.push(...checkManifestShape(pkg, regularFiles, rules), ...hostPeerValueImportFindings(pkg, regularFiles, readText));
+    findings.push(...sdkCopyFindings(pkg, published));
     findings.push(...sharingPanelsImportFindings(pkg, regularFiles, readText, SHARING_PANELS_SPECIFIERS));
     // cinatra#3828: five more role rules (extension tool steps, UI dependencies, HITL
     // declarations outside an agent, design primitive copies, screen files of a skill or workflow).
