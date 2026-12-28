@@ -790,6 +790,9 @@ const FILING_TOOL_REQUIRED_TEXT = new Map<string, readonly string[]>([
 /** cinatra#5542: the one form of a step `url` that calls the host's passthrough route. */
 export const HOST_PASSTHROUGH_URL = "{{CINATRA_BASE_URL}}/api/agents/passthrough";
 
+/** The definition file of an agent package, relative to its folder: the one flow the install compiles. */
+export const AGENT_DEFINITION_FILE = "cinatra/oas.json";
+
 /** True when a step's `url` calls the host's passthrough route: the exact string, compared whole. The publish check,
  *  the artifact collectors and the runtime lint all read a step through this one function. */
 export function isHostPassthroughUrl(url: unknown): boolean {

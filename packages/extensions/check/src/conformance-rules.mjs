@@ -1005,6 +1005,8 @@ export const AGENT_ROLE_RULES = Object.freeze({
 });
 
 const AGENT_KIND = "agent";
+/** A manifest of the agent kind: the one whose definition the manifest rules read and the install compiles. */
+export const isAgentManifest = (pkg) => kindOf(pkg) === AGENT_KIND;
 const hasOwn = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
 const absent = (v) => v === undefined || v === null;
 
@@ -1991,15 +1993,29 @@ const isNoJson = (err, tree, rel) => err instanceof SyntaxError || (tree.exists(
 /** A flow file of a package: `cinatra/<name>.json` at the package root. */
 export const FLOW_FILE_RE = /^cinatra\/[^/]+\.json$/;
 
-/** The steps of one parsed flow that call `extension_tool`, and the API steps whose call cannot be read, each as `{ id, what }`. */
-export function extensionToolSteps(flow) {
-  const steps = [];
-  const unreadable = [];
+/** Visits every object of a parsed document, whatever key holds it. */
+function everyObject(document, visit) {
   const seen = new WeakSet();
   const walk = (v) => {
     if (!v || typeof v !== "object" || seen.has(v)) return;
     seen.add(v);
-    if (Array.isArray(v)) return v.forEach(walk);
+    if (!Array.isArray(v)) visit(v);
+    for (const c of Object.values(v)) walk(c);
+  };
+  walk(document);
+}
+
+/**
+ * The steps of one parsed flow that call `extension_tool`, and the API steps
+ * whose call cannot be read, each as `{ id, what }`. `walkFlow(flow, visit)`
+ * gives the objects that are read. A host that has the compiler passes a walk
+ * over the passthrough calls of a flow, so neither a payload nor a request to
+ * another address is read as a step; without it every object is read.
+ */
+export function extensionToolSteps(flow, walkFlow = everyObject) {
+  const steps = [];
+  const unreadable = [];
+  walkFlow(flow, (v) => {
     if (Object.prototype.hasOwnProperty.call(v, "data")) {
       const id = typeof v.id === "string" && v.id ? v.id : typeof v.name === "string" && v.name ? v.name : "(no id)";
       const apiShape = Object.prototype.hasOwnProperty.call(v, "url") || Object.prototype.hasOwnProperty.call(v, "http_method") || v.component_type === "ApiNode";
@@ -2020,16 +2036,19 @@ export function extensionToolSteps(flow) {
         }
       }
     }
-    for (const c of Object.values(v)) walk(c);
-  };
-  walk(flow);
+  });
   return { steps, unreadable };
 }
 
-/** RULE: no flow step calls `extension_tool`. `files` are the package's regular files, `readText(rel)` reads one. */
-export function extensionToolStepFindings(pkg, files, readText) {
+/**
+ * RULE: no flow step calls `extension_tool`. `files` are the package's regular
+ * files, `readText(rel)` reads one. `isFlowFile(rel)` names the files that are
+ * read as flows: every `cinatra/*.json` file, unless a host passes the one file
+ * its compiler reads.
+ */
+export function extensionToolStepFindings(pkg, files, readText, { isFlowFile = (rel) => FLOW_FILE_RE.test(rel), walkFlow } = {}) {
   const out = [];
-  for (const rel of files.filter((f) => FLOW_FILE_RE.test(f)).sort()) {
+  for (const rel of files.filter((f) => isFlowFile(f)).sort()) {
     let flow;
     try {
       flow = JSON.parse(readText(rel));
@@ -2043,7 +2062,7 @@ export function extensionToolStepFindings(pkg, files, readText) {
       }
       continue;
     }
-    const { steps, unreadable } = extensionToolSteps(flow);
+    const { steps, unreadable } = extensionToolSteps(flow, walkFlow);
     for (const s of steps) {
       out.push(finding(MORE_ROLE_RULES.extensionToolStep, rel, `the step ${JSON.stringify(s.id)} of a package of kind ${kindLabel(pkg)}: ${s.what}. The host runs no module of an extension in a flow: such a step uses a generic host step, a connector tool or an agent.`, `steps[${JSON.stringify(s.id)}]`));
     }
@@ -2134,8 +2153,8 @@ export function screenFileFindings(pkg, files) {
 }
 
 /** The five rules over one package: its manifest, its regular files and their text. */
-export function checkMoreRoleRules(pkg, files, readText) {
-  return [...extensionToolStepFindings(pkg, files, readText), ...uiDependencyFindings(pkg, files), ...hitlDeclarationFindings(pkg, files), ...primitiveCopyFindings(pkg, files), ...screenFileFindings(pkg, files)];
+export function checkMoreRoleRules(pkg, files, readText, stepReading) {
+  return [...extensionToolStepFindings(pkg, files, readText, stepReading), ...uiDependencyFindings(pkg, files), ...hitlDeclarationFindings(pkg, files), ...primitiveCopyFindings(pkg, files), ...screenFileFindings(pkg, files)];
 }
 
 // ---------------------------------------------------------------------------
@@ -3387,7 +3406,7 @@ export function checkManifest(tree, pkg, rules, options = {}) {
         detail: 'A connector with a setup page should declare who owns its settings in cinatra.settingsOwner. Use "person", "organization" or "installation", or a list of at least two different values when each row states its owner.',
       });
     }
-  } else if (kind === "agent") {
+  } else if (isAgentManifest(pkg)) {
     appendAll(findings, checkAgentManifest(tree, pkg));
   }
   // kind === "workflow" | "skill": metadata-only, no rule (#979 addendum).

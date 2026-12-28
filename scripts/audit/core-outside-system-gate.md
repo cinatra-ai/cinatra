@@ -26,7 +26,7 @@ its manifest and the issue that removes it. The record can only shrink.
 | File | Holds |
 |---|---|
 | `core-outside-system-gate.allow.json` | `dependencies`: a package mapped to a category. Each category is named and explained in `categories`. `first-party-endpoint-files` maps a file to its reason for the host and address rules. `project-tooling-calls` lists `{ file, name, reason }` for both script rules. `install-scripts` lists `{ manifest, script, text, starts, reason }`. |
-| `core-outside-system-gate.recorded.json` | `dependencies` holds `{ name, manifest, issue }`. `fixed-outside-host-in-call` holds `{ file, name, issue }`. `fixed-outside-host-in-call-stage` names the host rule stage (`HOST_RULE_STAGE`, now 3). `connected-address-path` holds `{ file, name, path, issue }`. `connected-address-path-stage` names the path rule stage (`PATH_RULE_STAGE`, now 3). `fixed-outside-host-in-script` and `fixed-outside-host-in-shell-script` each hold `{ file, name, issue }`. |
+| `core-outside-system-gate.recorded.json` | `dependencies` holds `{ name, manifest, issue }`. `fixed-outside-host-in-call` holds `{ file, name, issue }`. `fixed-outside-host-in-call-stage` names the host rule stage (`HOST_RULE_STAGE`, now 3). `connected-address-path` holds `{ file, name, path, issue }`. `connected-address-path-stage` names the path rule stage (`PATH_RULE_STAGE`, now 4). `fixed-outside-host-in-script` and `fixed-outside-host-in-shell-script` each hold `{ file, name, issue }`. |
 
 The recorded dependencies today: none. A new one is not recorded; it fails.
 
@@ -181,6 +181,23 @@ The examples assume core serves only `/api/a2a`.
 | B | If the first operand on a `+` chain’s left spine is an address, read later text, split untagged templates into text and substitutions, and count each other operand as one expression. | `serverUrl + "/kites/" + id` | `serverUrl + "/api/" + "a2a"` |
 | C | In `new URL(first, address)` with identifier `URL`, read a text, an untagged template or a left-spine `+` chain starting with text and continuing as in B. | `new URL("/kites/" + id, siteUrl)` | `new URL("/api/./a2a", siteUrl)` |
 
+Stage 4 also reads tables of paths. The declaration is a `const` with one plain
+name, at the top of a file or in a function. Its value is an object literal, alone
+or as the argument of `Object.freeze`. No address has to be near it.
+
+| Position | What the rule reads | Refused | Accepted |
+|---|---|---|---|
+| D | Each `key: value` property with a text as its value, also in an object literal that is such a value. The key does not matter. | `const PAGES = { kite: { open: "/kites/view" } }` | `const PAGES = { open: "/api/a2a" }` |
+| D, core's own path | A path that a page or route file under `src/app` serves, or that is the beginning of such a route, passes. | `{ open: "/api/kites" }` | `{ open: "/api/a2a" }`, and `{ base: "/api/v1" }` when a route is below it |
+| D, other texts | The text starts with `/`, has no white space and has at least two path segments. A text below a top folder of a file system is a file path (see below); `.` and `..` are resolved first. | `{ open: "/kites/view?id=1" }` | `{ open: "/kites" }`, `{ out: "/tmp/kites/view" }` |
+
+The top folders are those of the Filesystem Hierarchy Standard 3.0 (`/bin`, `/boot`,
+`/dev`, `/etc`, `/home`, `/lib`, `/lib32`, `/lib64`, `/libx32`, `/media`, `/mnt`, `/opt`, `/proc`,
+`/root`, `/run`, `/sbin`, `/srv`, `/sys`, `/tmp`, `/usr`, `/var`), those of macOS
+(`/Applications`, `/Library`, `/Network`, `/System`, `/Users`, `/Volumes`, `/cores`, `/private`) and the two
+of the application's own container (`/app`, `/data`). Upper and lower case count.
+No recorded path starts with one of them.
+
 Every template is checked independently against A, even at the start of an excluded chain.
 B checks each left spine once. In A–C, an expression after a slash contributes
 one marker (shown as `${}`). Elsewhere it ends the read and leaves the prefix.
@@ -195,11 +212,26 @@ segments must match exactly and cannot match a segment containing `${}`.
 Dynamic segments match one segment, catch-alls require at least one remaining
 segment and optional catch-alls allow none.
 
-The record key is file, name and pathname. The name comes from
-`enclosingName`, which falls back to `(module)`. A new finding or
+The record key is file, name and pathname. In D the name is the constant's.
+In A to C it comes from `enclosingName`, which falls back to `(module)`. A new finding or
 a stale record fails the gate.
 
-### Limit
+### Limits
+
+D takes an address of a connected system below one of the top folders above, such as
+`/media/kites`, for a file path and does not find it. A to C still read it.
+
+D does not know what a text of this form means. In a table it also refuses:
+
+- a path that a library of core answers below one of core's own routes, written
+  without that route
+- a path that core answers without a page or route file under `src/app`: its
+  execution service (`/exec/v1/rpc`), a file in `public/`, a redirect in `next.config.ts`
+- a file path below another folder, such as `/tls/ca.crt`
+- a JSON pointer, such as `/form/name`
+
+A file that needs such a table goes on the list `first-party-endpoint-files` with
+its reason. No file on main needs this.
 
 The check treats a page or route file inside a Next.js private folder (a folder
 whose name starts with an underscore) as a served route. This can exempt a path
@@ -218,7 +250,13 @@ that core does not serve.
 - The contents of substitutions after the address in A, or in path templates in B and C.
 - `new globalThis.URL` or any constructor expression other than the identifier
   `URL`, and any first argument outside C's forms.
-- Values stored in object literals, tables or lists.
+- Paths in lists, in `new Map` or `new Set`, in an object literal that is passed
+  to another call, returned or exported as default, and in a `let`, a `var`, a
+  `using` declaration or a destructured declaration.
+- `Object.freeze` around an object literal that is a value inside the table.
+- Shorthand, spread and method properties in D, and a path there that is not a
+  text or has one segment only.
+- The columns of database tables.
 - Parameters and return values under other names. The rule does not inspect
   a helper's body to decide what its call returns.
 - Values assigned to `let` or `var`, and declarations in other files.
@@ -229,8 +267,6 @@ These paths remain in core. This stage does not find them.
 
 | File | Function or constant | Path |
 |---|---|---|
-| `src/lib/connect-provisioning.ts` | `CLIENT_CALLBACK_CONTRACT` | `/wp-admin/admin-post.php` |
-| `src/lib/connect-provisioning.ts` | `CLIENT_CALLBACK_CONTRACT` | the Drupal CMS callback path |
 | `src/lib/connector-instance-server-enrollment.ts` | `reduceManualRouteInput` | `/wp-json/` |
 | `src/lib/external-mcp-registry.ts` | `canonicalizeMcpEndpointUrl` | `/index.php` |
 | `src/lib/external-mcp-registry.ts` | `canonicalizeMcpEndpointUrl` | `/wp-json` |
@@ -383,7 +419,7 @@ Special cases:
 
 - A base without `connected-address-path` allows its initial entries. The
   head must always have that array, even when empty. Its
-  `connected-address-path-stage` must equal `PATH_RULE_STAGE` (3).
+  `connected-address-path-stage` must equal `PATH_RULE_STAGE` (4).
   A missing stage on the base means stage 1. When the base stage is lower,
   the guard prints one line and skips the path comparison for that run.
   At the same or a higher base stage, each new path entry fails.
