@@ -269,13 +269,16 @@ describe("row anatomy", () => {
 });
 
 describe("the look of each part, in the default theme and in the retro theme", () => {
-  /** The list, the empty box, the error with Retry and the loading bars. */
+  /** The list, the empty box, the workspace caption, the error with Retry and the loading bars. */
   function renderEveryState() {
     const caption = { kind: "entity", entityLabel: "Team: Growth" } as const;
     return render(
       <>
         <ScopeDashboardsTab data={data({ rows: [ROW] })} caption={caption} />
         <ScopeDashboardsTab data={data({ rows: [] })} caption={caption} />
+        <div data-testid="workspace-tab">
+          <ScopeDashboardsTab data={data({ rows: [ROW] })} caption={{ kind: "workspace" }} />
+        </div>
         <ScopeDashboardsTabError onRetry={() => {}} />
         <ScopeDashboardsTabLoading />
       </>,
@@ -335,6 +338,7 @@ describe("the look of each part, in the default theme and in the retro theme", (
   it.each([
     ['[data-slot="scope-caption"]', "text-scope-caption text-foreground"],
     ['[data-slot="scope-caption"] b', "font-medium text-foreground"],
+    ['[data-testid="workspace-tab"] [data-slot="scope-caption"] b', "font-medium text-foreground"],
     ['[data-slot="scope-list"]', "rounded-2xl border border-border divide-y divide-border bg-surface-strong"],
     ['[data-slot="scope-icon"]', "rounded-lg bg-surface-muted text-muted-foreground"],
     ['[data-slot="scope-name"]', "text-sm font-medium text-foreground"],
