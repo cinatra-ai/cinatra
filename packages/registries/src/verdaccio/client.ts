@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import * as pacoteModule from "pacote";
 import * as semver from "semver";
+import { vendorScopeOfPackage } from "../scope";
 import { createRedactingPacote, pickSha512Sri, registryScopedAuthOptions } from "./registry-auth";
 import type {
   AgentPackageDetail,
@@ -1406,8 +1407,8 @@ function toPackageSummary(
 /**
  * Visibility predicate matching the marketplace's vendor visibility state
  * machine: `null` (legacy) → grandfather public; `public` / `locked_public`
- * → visible to everyone; `private` → visible only to packages in
- * `viewerScope`. Centralised so listExtensionPackages, listAgentPackages,
+ * → visible to everyone; `private` → visible only when the package's name and
+ * its declared scope are both of `viewerScope`. Centralised so listExtensionPackages, listAgentPackages,
  * and any future read paths apply identical semantics.
  *
  * Exported so unit tests can pin the contract without spinning up a real
@@ -1435,7 +1436,12 @@ export function isPackageVisible(
     return true;
   }
   if (summary.origin.visibility === "private") {
-    return viewerScope !== undefined && summary.origin.scope === viewerScope;
+    // The name decides whose package it is; the declared scope is the publisher's own word and only narrows it.
+    return (
+      viewerScope !== undefined &&
+      summary.origin.scope === viewerScope &&
+      vendorScopeOfPackage(summary.packageName) === viewerScope
+    );
   }
   return false;
 }
