@@ -622,7 +622,7 @@ async function handleWidgetBrokerTurn(request: Request, citToken: string): Promi
     : null;
   const runProducer: Parameters<typeof streamAgUiChatTurn>[0]["runProducer"] = (
     send,
-    signal,
+    stopSignal,
     turnIdentity,
     beforeTool,
   ) =>
@@ -637,7 +637,7 @@ async function handleWidgetBrokerTurn(request: Request, citToken: string): Promi
       platformRole: widgetPrincipal.platformRole,
       sessionOrgId: widgetPrincipal.orgId,
       send,
-      signal,
+      stopSignal,
       beforeTool,
       // cinatra#2240 — the harness-bound turn/run identity keys this turn's
       // durable skill-delivery record.

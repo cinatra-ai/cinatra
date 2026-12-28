@@ -104,7 +104,7 @@ describe.skipIf(!RUN)("a tool that the provider calls for an answer", () => {
   it("runs while the answer runs, and does not start after a request to stop it", async () => {
     const { threadId, runId, token } = await answer();
     expect(await callTool(token)).toBe("the tool ran");
-    await store.requestAnswerStop({ threadId, runId });
+    await store.requestAnswerStop({ threadId, answer: runId });
     expect(await callTool(token)).toBe("401");
   });
 
@@ -130,7 +130,7 @@ describe.skipIf(!RUN)("a tool that the provider calls for an answer", () => {
     const running = new Promise<void>((resolve) => { began = resolve; });
     const call = callTool(token);
     await running;
-    await store.requestAnswerStop({ threadId, runId });
+    await store.requestAnswerStop({ threadId, answer: runId });
     release();
     expect(await call).toBe("the tool ran");
     expect(await callTool(token)).toBe("401");
@@ -147,7 +147,7 @@ describe.skipIf(!RUN)("a tool that the provider calls for an answer", () => {
       delegation: "agent_run", userId: "u-1", orgId: "org-1", runId: "agent-run-1", platformRole: "member",
       oboCeiling: [{ tier: "organization", id: "org-1" }],
     });
-    await store.requestAnswerStop({ threadId, runId });
+    await store.requestAnswerStop({ threadId, answer: runId });
     expect((await ask(agent, "tools/list", {})).status).toBe(200);
   });
 
@@ -181,7 +181,7 @@ describe.skipIf(!RUN)("a tool that the provider calls for an answer", () => {
     const { readAssistantTurnActivityByRunId } = await import("@/lib/assistant-thread-store");
     const { threadId, runId } = await answer();
     expect(readAssistantTurnActivityByRunId(runId)).toBe("active");
-    await store.requestAnswerStop({ threadId, runId });
+    await store.requestAnswerStop({ threadId, answer: runId });
     expect(readAssistantTurnActivityByRunId(runId)).toBe("ended");
   });
 });

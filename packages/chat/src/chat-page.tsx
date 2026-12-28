@@ -59,6 +59,7 @@ import type { ChatViewComponents } from "./chat-messages-view";
 import type { ChatPageProps } from "./chat-page-props";
 import { editAndResend as runEditAndResend } from "./message-edit-flow";
 import { createTurnStreamRegistry, type TurnStreamToken } from "./turn-stream-registry";
+import { stopAnswers } from "./stop-answer";
 import {
   saveChatThreadInOrder,
   fetchThreadList,
@@ -1141,9 +1142,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
         canSubmitEmpty={hasActiveEmbed}
         onSubmit={(value) => void sendMessage(value)}
         submitAriaLabel={hasActiveEmbed ? "Save form" : "Send message"}
-        onStop={() => {
-          streams.abortAll();
-        }}
+        onStop={() => stopAnswers(activeThreadId, streams.abortAll())}
         onAttachmentsSelected={handleAttachmentsSelected}
         autosave={autosaveProp}
         remoteChat={remoteChat}

@@ -166,7 +166,7 @@ const getSchema = z
 const TOOL_META = {
   assistant_send: {
     description:
-      "Send a message to a platform assistant by its registry handle and wait (bounded) for the reply. You supply { handle, threadId?, message, waitMs? }; the host derives your identity and organization from the authenticated request — never pass a user/org/client identity. Omit threadId to start a new thread. Returns { status: 'completed', runId, threadId, finalMessage, streamRef } when the turn finishes within the wait window, or { status: 'running', runId, threadId, streamRef } on timeout — the turn keeps running; poll assistant_thread_get until the turn's status is 'completed' and read its text. A thread gives one answer at a time: while another one runs, the message is not sent and the result is ANSWER_RUNNING. An unknown handle or an inaccessible thread returns NOT_FOUND.",
+      "Send a message to a platform assistant by its registry handle and wait (bounded) for the reply. You supply { handle, threadId?, message, waitMs? }; the host derives your identity and organization from the authenticated request — never pass a user/org/client identity. Omit threadId to start a new thread. Returns { status: 'completed', runId, threadId, finalMessage, streamRef } when the turn finishes within the wait window, or { status: 'running', runId, threadId, streamRef } on timeout — the turn keeps running; poll assistant_thread_get until the turn's status is 'completed' and read its text. A thread gives one answer at a time: while another one runs, the message is not sent and the result is ANSWER_RUNNING. When somebody stops the answer, finalMessage holds the text so far and stopped is true; without any text the result is ANSWER_STOPPED. An unknown handle or an inaccessible thread returns NOT_FOUND.",
     inputSchema: sendSchema,
     annotations: { title: "Send a message to an assistant", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true } satisfies McpToolMarkings,
   },
@@ -678,12 +678,13 @@ async function handleSend(input: unknown) {
     runId,
     threadId: thread.id,
     finalMessage: outcome.text,
+    ...(outcome.stopped ? { stopped: true } : {}),
     streamRef: streamRefFor(runId),
   });
 }
 
 type TurnOutcome =
-  | { ok: true; text: string }
+  | { ok: true; text: string; /** Somebody stopped it: the text is cut. */ stopped: boolean }
   | { ok: false; code: string; message: string };
 
 /** Run one assistant turn to terminal state and persist EVERYTHING (turn-row
@@ -701,7 +702,16 @@ async function driveTurn(args: {
   let runtimeError: string | null = null;
   const toolResults: Array<{ name: string; resultLabel: string }> = [];
   const abort = new AbortController();
-  const keeping = keepAnswer(runId, (order) => abort.abort(new Error(`assistant answer ${order}`)));
+  // An order does not wait for the assistant (cinatra#7964). After "Stop" the text so
+  // far counts. An answer that somebody closed ends as a failure.
+  let order: "stop" | "ended" | null = null;
+  let obey = (): void => {};
+  const ordered = new Promise<void>((resolve) => { obey = resolve; });
+  const keeping = keepAnswer(runId, (given) => {
+    order = given;
+    obey();
+    abort.abort(new Error(`assistant answer ${given}`));
+  });
   try {
     // The caller's FULL actor context (teams, project grants) — resolved
     // server-side from the verified identity, exactly like the legacy MCP
@@ -710,7 +720,7 @@ async function driveTurn(args: {
       activeOrganizationId: caller.orgId,
       platformRole: caller.platformRole,
     });
-    await runAssistantTurn(runtimeConfig, {
+    const answering = runAssistantTurn(runtimeConfig, {
       messages,
       actorContext: userCtx.actorContext,
       userId: caller.userId,
@@ -721,9 +731,10 @@ async function driveTurn(args: {
       // skill-delivery record so an MCP-driven chat turn is as auditable as a
       // browser one.
       turnIdentity: { turnId, runId },
-      signal: abort.signal,
+      stopSignal: abort.signal,
       beforeTool: keeping.beforeTool,
       send: (event, data) => {
+        if (order) return;
         const d = (data ?? {}) as Record<string, unknown>;
         if (event === "text") {
           if (typeof d.content === "string" && d.content) text += d.content;
@@ -737,6 +748,7 @@ async function driveTurn(args: {
         }
       },
     });
+    await Promise.race([answering, ordered]);
     if (!text && toolResults.length > 0) {
       text =
         "The assistant completed the following actions:\n" +
@@ -750,6 +762,19 @@ async function driveTurn(args: {
     keeping.stop();
   }
 
+  // Read again: an order can come at any moment, which the compiler cannot see.
+  const given = order as "stop" | "ended" | null;
+  if (given === "ended") {
+    const message = "the answer was closed before its end";
+    await finalizeTurn(runId, { error: message });
+    return { ok: false, code: "TURN_FAILED", message };
+  }
+  const stopped = given === "stop";
+  if (stopped && !text) {
+    const message = "the answer was stopped before it had any text";
+    await finalizeTurn(runId, { error: message }, "stopped");
+    return { ok: false, code: "ANSWER_STOPPED", message };
+  }
   if (runtimeError) {
     if (!text) {
       // Runtime 'error' events can carry upstream provider/SDK text (the LLM
@@ -768,16 +793,20 @@ async function driveTurn(args: {
     sanitize(`runtime error(${runId}) after partial text`, runtimeError, "");
   }
 
-  await finalizeTurn(runId, { text });
-  return { ok: true, text };
+  await finalizeTurn(runId, { text }, stopped ? "stopped" : "done");
+  return { ok: true, text, stopped };
 }
 
 /** Terminal persistence for one turn: the end of its answer (`closeAnswer` tries
  *  twice; assistant_thread_get repairs what it could not write from the frame),
  *  the terminal event frame, and the stream TTL. */
-async function finalizeTurn(runId: string, terminal: { text: string } | { error: string }): Promise<void> {
+async function finalizeTurn(
+  runId: string,
+  terminal: { text: string } | { error: string },
+  reason: "done" | "stopped" | "error" = "error",
+): Promise<void> {
   const isError = "error" in terminal;
-  await closeAnswer({ runId, reason: isError ? "error" : "done", content: null });
+  await closeAnswer({ runId, reason, content: null });
   try {
     await xaddRunEvent(
       runId,

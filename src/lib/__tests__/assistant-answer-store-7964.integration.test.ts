@@ -53,7 +53,7 @@ async function start(threadId: string, over: Partial<Parameters<Store["claimAnsw
   return got;
 }
 
-const stop = (threadId: string, runId: string) => store.requestAnswerStop({ threadId, runId });
+const stop = (threadId: string, answer: string) => store.requestAnswerStop({ threadId, answer });
 
 /** What a living run does all the time. Ends with the test. */
 function keepAlive(runId: string): () => void {
@@ -162,7 +162,7 @@ describe.skipIf(!RUN)("the running answer of a conversation", () => {
     const threadId = await conversation();
     const first = await start(threadId);
     const quiet = keepAlive(first.runId);
-    expect(await stop(threadId, first.runId)).toBe(true);
+    expect(await stop(threadId, first.runId)).toEqual({ runId: first.runId, running: true });
     const next = claim(threadId);
     expect(await store.checkAnswer(first.runId, { renew: false })).toBe("stop");
     // The new message arrives while the old answer still holds the place.
@@ -191,7 +191,39 @@ describe.skipIf(!RUN)("the running answer of a conversation", () => {
   it("asks only a run of this conversation to stop", async () => {
     const [mine, other] = [await conversation(), await conversation()];
     const { runId } = await start(other);
-    expect(await stop(mine, runId)).toBe(false);
+    expect(await stop(mine, runId)).toBeNull();
+    expect(await store.checkAnswer(runId, { renew: false })).toBe("go-on");
+  });
+
+  it("finds the answer to stop by the message that shows it, in its own conversation only", async () => {
+    const [mine, other] = [await conversation(), await conversation()];
+    const { runId } = await start(mine, { messageId: "m-shown" });
+    expect(await stop(other, "m-shown")).toBeNull();
+    expect(await store.checkAnswer(runId, { renew: false })).toBe("go-on");
+    expect(await stop(mine, "m-shown")).toEqual({ runId, running: true });
+    expect(await store.checkAnswer(runId, { renew: false })).toBe("stop");
+    await store.endAnswer({ runId, reason: "stopped", content: null });
+    expect(await stop(mine, "m-shown")).toEqual({ runId, running: false });
+  });
+
+  it("knows an answer that ends while the request to stop waits for its row", async () => {
+    const threadId = await conversation();
+    const { runId } = await start(threadId, { messageId: "m-ending" });
+    const ending = new Client({ connectionString: DB_URL });
+    await ending.connect();
+    await ending.query("BEGIN");
+    await ending.query(`UPDATE ${TURNS} SET status = 'completed', end_reason = 'done' WHERE run_id = $1`, [runId]);
+    const asked = stop(threadId, "m-ending");
+    await delay(200);
+    await ending.query("COMMIT");
+    await ending.end();
+    expect(await asked).toEqual({ runId, running: false });
+  });
+
+  it("keeps nothing of a stop that comes before the answer", async () => {
+    const threadId = await conversation();
+    expect(await stop(threadId, "m-early")).toBeNull();
+    const { runId } = await start(threadId, { messageId: "m-early" });
     expect(await store.checkAnswer(runId, { renew: false })).toBe("go-on");
   });
 
@@ -211,7 +243,7 @@ describe.skipIf(!RUN)("the running answer of a conversation", () => {
     // A late writer of the dead answer changes nothing, not even with a text.
     expect(await store.checkAnswer(runId, { renew: true })).toBe("ended");
     expect(await store.endAnswer({ runId, reason: "done", content: { content: "Too late" } })).toBe(false);
-    expect(await stop(threadId, runId)).toBe(false);
+    expect(await stop(threadId, runId)).toEqual({ runId, running: false });
     expect(await row(runId)).toMatchObject({ status: "error", end_reason: "lost", content: null });
     expect(await store.checkAnswer(next.runId, { renew: false })).toBe("go-on");
   });

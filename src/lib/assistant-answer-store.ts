@@ -284,23 +284,35 @@ export async function endAnswer(input: {
 }
 
 /**
- * Ask the run of an answer to stop; it reads this wherever it runs. False: no
- * such answer runs in this conversation.
+ * Ask the run of an answer to stop; it reads this wherever it runs. `answer` is
+ * the run, or the message that shows it: a page knows that one before the answer
+ * has begun. Null: this conversation has no such answer, or not yet.
  */
 export async function requestAnswerStop(input: {
   threadId: string;
-  runId: string;
-}): Promise<boolean> {
-  const [asked] = await runPostgresQueriesAsync({
+  answer: string;
+}): Promise<{ runId: string; running: boolean } | null> {
+  const [found] = await runPostgresQueriesAsync({
     connectionString: getPostgresConnectionString(),
     queries: [
       {
-        text: `UPDATE ${TURNS}
-                  SET stop_requested_at = COALESCE(stop_requested_at, clock_timestamp())
-                WHERE thread_id = $1 AND run_id = $2 AND status = 'running'`,
-        values: [input.threadId, input.runId],
+        // The second SELECT sees the rows as they were before the UPDATE. It also names
+        // a row that was still running then: when the UPDATE had to wait for it, and the
+        // answer ended in the meantime, this is the only place that knows it.
+        text: `WITH asked AS (
+                 UPDATE ${TURNS}
+                    SET stop_requested_at = COALESCE(stop_requested_at, clock_timestamp())
+                  WHERE thread_id = $1 AND (run_id = $2 OR message_id = $2) AND status = 'running'
+                 RETURNING run_id)
+               SELECT run_id, true AS running FROM asked
+               UNION ALL
+               SELECT run_id, false FROM ${TURNS}
+                WHERE thread_id = $1 AND (run_id = $2 OR message_id = $2) AND run_id IS NOT NULL
+               ORDER BY running DESC LIMIT 1`,
+        values: [input.threadId, input.answer],
       },
     ],
   });
-  return asked?.rowCount === 1;
+  const row = found?.rows[0];
+  return row ? { runId: String(row.run_id), running: row.running === true } : null;
 }

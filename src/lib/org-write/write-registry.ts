@@ -1581,11 +1581,11 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
     exportName: "requestAnswerStop",
     capability: "content.write",
     orgIdExtractor:
-      "none at the store boundary (thread- and run-scoped UPDATE; the caller authorizes the thread)",
+      "none at the store boundary (thread-scoped UPDATE of one answer; the stop route authorizes the thread)",
     storageReferences: ["assistant_turns"],
     cascadeOwnership: "inert-history",
     importBanned: true,
-    allowedImporters: [],
+    allowedImporters: ["src/lib/assistant-runtime/answer-run.ts"],
   },
 
   {
