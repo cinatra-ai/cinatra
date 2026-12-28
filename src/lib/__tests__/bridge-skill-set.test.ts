@@ -18,7 +18,8 @@
 // assigned or chosen. Each answers any question as its store would for that
 // world, so a question about another run, agent, person or scope brings another
 // set or none. Which questions the route asks, how often and in which order is
-// not judged. Only a store function that the doubles do not have ends the test.
+// not judged. Each answer is a new object, as from a store, so a change of it in the
+// route changes no fixture. Only a store function that the doubles do not have ends the test.
 // The older table of assignments is empty here and not tried; the person that the
 // route hands on with the question for assigned skills is read for it alone.
 //
@@ -71,8 +72,8 @@ const { RUN, sent, hashOf, isRun } = vi.hoisted(() => {
 vi.mock("@cinatra-ai/agents", async () => ({
   ...(await import("@cinatra-ai/agents/llm-provider-policy")),
   publishCallAllowed: async () => true,
-  readAgentRunByContextId: async (id: string) => (id === sent.context ? { ...RUN } : null),
-  readAgentRunById: async (id: string) => (isRun(id) ? { ...RUN } : null),
+  readAgentRunByContextId: async (id: string) => (id === sent.context ? structuredClone(RUN) : null),
+  readAgentRunById: async (id: string) => (isRun(id) ? structuredClone(RUN) : null),
   readAgentRunByTokenHash: async (hash: string) => (hash === hashOf(sent.token) ? { id: RUN.id, orgId: RUN.orgId, runBy: RUN.runBy } : null),
   readAgentRunTokenHashById: async (id: string) => (isRun(id) ? hashOf(sent.token) : null),
   readAgentTemplateById: async () => null,
@@ -107,7 +108,7 @@ vi.mock("@/lib/agent-run-actor-resolve", () => ({
 
 // --- what the person set ----------------------------------------------------
 vi.mock("@/lib/run-selected-skill-revisions", () => ({
-  readRunSelectedSkillRevisions: (run: string) => (isRun(run) ? bridge.chosen.toSorted((a, b) => (a.skillId < b.skillId ? -1 : 1)) : []),
+  readRunSelectedSkillRevisions: (run: string) => (isRun(run) ? bridge.chosen.toSorted((a, b) => (a.skillId < b.skillId ? -1 : 1)).map((row) => ({ ...row })) : []),
 }));
 /** The rows of a package, by their scopes as the store gives them. */
 const assignedRows = (pkg: string) => (bridge.assigned.get(pkg) ?? [])
@@ -214,7 +215,7 @@ const idOf = (pkg: string) => pkg.slice(1).replace("/", "--");
 /** The skills a person assigned to an agent, one at each scope. They bear the full name of its package. */
 const SCOPES: Array<[string, string]> = [["project", "project-1"], ["user", "user-1"], ["team", "team-1"], ["organization", "org-1"], ["workspace", WORKSPACE]];
 const rowsOf = (pkg: string): Row[] => SCOPES.map(([scopeKind, scopeId]) => ({ skillId: `@example/skills-of-${idOf(pkg)}:at-${scopeKind}`, scopeKind, scopeId }));
-const CHOSEN: Chosen[] = ["third", "first", "second"].map((name) => ({ skillId: `@example/chosen-skills:${name}`, skillRevisionId: `${name}-rev-1` }));
+const CHOSEN: Chosen[] = ["third", "first", "second"].map((name) => Object.freeze({ skillId: `@example/chosen-skills:${name}`, skillRevisionId: `${name}-rev-1` }));
 
 const personalFor = (pkg: string): Member => [`personal-skill-for-${idOf(pkg)}`, "personal_delta", "personal-rev-1"];
 const assignedTo = (pkg: string): Member[] => rowsOf(pkg).map((row) => [row.skillId, "recommendation", null]);
