@@ -11,7 +11,6 @@
  * delegated chat may call: core's chat class comes from the host's own declaration.
  */
 // red-first-expect: expected undefined to be false
-// red-first-pin: a core tool's plan, and so its chat class, is the same with and without the markings
 import { describe, expect, it } from "vitest";
 
 import { HOST_PRIMITIVE_OWNER_PACKAGE, HOST_PRIMITIVE_RELEASE_VERSION, planPrimitiveRegistration } from "@cinatra-ai/mcp-server/capability-plan";
@@ -79,7 +78,7 @@ describe("the markings of core's metric and dashboard tools", () => {
     });
   });
 
-  it("a core tool's plan, and so its chat class, is the same with and without the markings", () => {
+  it("a core tool's chat class and the rest of its plan, apart from onlyReads, are the same with and without the markings", () => {
     const all: Registered = {
       ...registrationsOf(registerMetricCostPrimitives),
       ...registrationsOf(registerMetricUsagePrimitives),

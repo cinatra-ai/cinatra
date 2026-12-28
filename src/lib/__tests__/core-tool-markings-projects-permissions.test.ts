@@ -8,7 +8,6 @@
  * of these registries fails until the table is changed with it.
  */
 // red-first-expect: expected undefined to be false
-// red-first-pin: a core tool's plan, and so its chat class, is the same with and without the markings
 import { describe, expect, it, vi } from "vitest";
 
 // Only the registrations are read, no handler is called: the sign-in modules, which need
@@ -87,7 +86,7 @@ describe("the markings of core's project, permission and role grant tools", () =
     });
   });
 
-  it("a core tool's plan, and so its chat class, is the same with and without the markings", () => {
+  it("a core tool's chat class and the rest of its plan, apart from onlyReads, are the same with and without the markings", () => {
     const all: Registered = {
       ...registrationsOf(registerProjectsPrimitives),
       ...registrationsOf(registerPermissionsPrimitives),

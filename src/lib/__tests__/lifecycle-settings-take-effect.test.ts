@@ -590,17 +590,13 @@ async function injectedSet() {
 let injectedSetCache: ReturnType<typeof injectedSet> | undefined;
 const injectedSetPromise = () => (injectedSetCache ??= injectedSet());
 
-/** Keep each occurrence for the identity check, even when child flows reuse an id. */
+/** Every occurrence, also when child flows reuse an id. */
 function modelSteps(flow: unknown) {
   const steps: Array<{ id: string; node: Record<string, unknown> }> = [];
   forEachRunStep(flow, ({ node, id }) => {
     if (id !== null && isModelBridgeApiNode(node)) steps.push({ id, node });
   });
   return steps;
-}
-
-function modelStepIds(flow: unknown): string[] {
-  return [...new Set(modelSteps(flow).map(({ id }) => id))].sort();
 }
 
 /** The identity fields readAgentPopulationSource takes from readAgentsForSkillMatching (src/lib/agents-store.ts). */
@@ -731,7 +727,7 @@ async function skillFindings(
     vi.stubEnv("CINATRA_EXECUTION_PLANE_ROLLOUT", "on");
     vi.stubEnv("EXECUTION_BROKER_SECRET", "broker-secret-under-test-0123456789abcdef");
   }
-  const steps = modelStepIds(flow);
+  const steps = modelSteps(flow).map(({ id }) => id);
   const source = JSON.stringify(flow);
   for (const stepId of steps) {
     let policy: Awaited<ReturnType<typeof modelPolicy>>;
@@ -1274,8 +1270,8 @@ const partOf = (id: string, step: Record<string, unknown>) => ({ component_type:
 /** A shared id is restricted when either occurrence is optional. */
 const sharedIdCollision = () =>
   flowOf([
-    partOf("optional-part", asOptionalStep(modelStep("collision", ["container_skills"]))),
-    partOf("plain-part", modelStep("collision", ["web_search"])),
+    partOf("optional-part", asOptionalStep(modelStep("collision"))),
+    partOf("plain-part", modelStep("collision")),
   ]);
 
 describe("made-up agents: a declaration that keeps the setting passes, one that cancels it fails", () => {
@@ -1336,11 +1332,13 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
 
   it("(a) (c) two model steps sharing an id retain assigned and chosen skills", async () => {
     const flow = sharedIdCollision();
+    const { scanOasForRuntimeInvariantFindings } = await import("../../../packages/agents/src/validate-oas-runtime-invariants");
+    expect(scanOasForRuntimeInvariantFindings(flow).filter((f) => f.severity === "blocker")).toEqual([]);
     expect(await modelPolicy(JSON.stringify(flow), "collision", madeUpServed)).toMatchObject({ kind: "declared", tools: [CONTEXT_READ_TOOL] });
     for (const setting of [ASSIGNED_SETTING, CHOSEN_SETTING]) {
       const r = await skillFindings(MADE_UP, flow, madeUpServed, setting);
-      expect(r.optionalSteps).toEqual(["collision"]);
-      expect(r.steps).toBe(1);
+      expect(r.optionalSteps).toEqual(["collision", "collision"]);
+      expect(r.steps).toBe(2);
       expect(r.findings).toEqual([]);
     }
   }, 60_000);

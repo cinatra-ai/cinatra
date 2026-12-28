@@ -9,7 +9,6 @@
  * changed with it.
  */
 // red-first-expect: expected undefined to be false
-// red-first-pin: a core tool's plan, and so its chat class, is the same with and without the markings
 import { beforeAll, describe, expect, it, vi } from "vitest";
 
 // Only the registrations are read, no handler is called: the sign-in modules and the
@@ -108,7 +107,7 @@ describe("the markings of core's agent definition, source and proposal tools", (
     expect(declared(PROPOSALS)).toStrictEqual(PROPOSALS);
   });
 
-  it("a core tool's plan, and so its chat class, is the same with and without the markings", () => {
+  it("a core tool's chat class and the rest of its plan, apart from onlyReads, are the same with and without the markings", () => {
     const names = Object.keys({ ...TEMPLATES, ...SOURCES, ...PROPOSALS });
     expect(names).toHaveLength(32);
     const host = { packageName: HOST_PRIMITIVE_OWNER_PACKAGE, version: HOST_PRIMITIVE_RELEASE_VERSION };

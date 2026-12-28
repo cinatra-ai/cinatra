@@ -13,7 +13,6 @@
  */
 // red-first-expect: expected undefined to be false
 // red-first-pin: a tool that core's classification table counts as a write does not declare itself a read
-// red-first-pin: a core tool's plan, and so its chat class, is the same with and without the markings
 import { describe, expect, it } from "vitest";
 
 import { HOST_PRIMITIVE_OWNER_PACKAGE, HOST_PRIMITIVE_RELEASE_VERSION, planPrimitiveRegistration } from "@cinatra-ai/mcp-server/capability-plan";
@@ -110,7 +109,7 @@ describe("the markings of core's skill and extension tools", () => {
     expect(readsAgainstTheTable).toStrictEqual([]);
   });
 
-  it("a core tool's plan, and so its chat class, is the same with and without the markings", () => {
+  it("a core tool's chat class and the rest of its plan, apart from onlyReads, are the same with and without the markings", () => {
     const all: Registered = { ...registrationsOf(registerSkillsPrimitives), ...registrationsOf(registerExtensionsPrimitives) };
     expect(Object.keys(all)).toHaveLength(33);
     const host = { packageName: HOST_PRIMITIVE_OWNER_PACKAGE, version: HOST_PRIMITIVE_RELEASE_VERSION };
