@@ -58,7 +58,7 @@ import type { UiMessage as Message, UiThread as Thread, UiThreadSummary as Threa
 import type { ChatViewComponents } from "./chat-messages-view";
 import type { ChatPageProps } from "./chat-page-props";
 import { editAndResend as runEditAndResend } from "./message-edit-flow";
-import { useExternalReplyWait } from "./use-external-reply-wait";
+import { isTakenBack, takeBack, useExternalReplyWait } from "./use-external-reply-wait";
 import { createTurnStreamRegistry, type TurnStreamToken } from "./turn-stream-registry";
 import {
   saveChatThreadInOrder,
@@ -490,7 +490,9 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
     };
   }, [activeThreadId, hasActiveStream, startThreadNameRead]);
 
-  const { pendingExternalHandle, startExternalWait, endExternalWait } = useExternalReplyWait(activeThreadId, messages);
+  const { pendingExternalHandle, startExternalWait } = useExternalReplyWait(activeThreadId, messages, ({ contextMessages, promptId, boundCard, settled }) => {
+    void streamResponse(contextMessages, "cinatra", undefined, undefined, undefined, promptId, boundCard).finally(settled);
+  });
 
   // Poll the thread list so new conversations created externally (e.g. via MCP) appear in the
   // sidebar without a reload. Runs always (not gated on activeThreadId) at a slower cadence.
@@ -762,7 +764,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
         activeAssistantHandle,
         setActiveAssistantHandle,
         taggedAssistantUserIds, pausedParticipants, assistantHandleMap, userId, streamResponse,
-        endExternalWait, waitForExternalReply,
+        takeBack, isTakenBack, waitForExternalReply,
       },
       messageId,
       newContent,
@@ -774,9 +776,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
   function waitForExternalReply(threadId: string | null, handle: string, contextMessages: Message[], promptId: string, boundCard?: Parameters<typeof streamResponse>[6], settled?: () => void) {
     // The reader may have opened another conversation while it was found out who answers.
     if (activeThreadIdRef.current !== threadId) return;
-    startExternalWait({ threadId, handle, promptId }, () => {
-      void streamResponse(contextMessages, "cinatra", undefined, undefined, undefined, promptId, boundCard).finally(settled);
-    });
+    startExternalWait({ threadId, handle, promptId, contextMessages, boundCard, settled });
   }
 
   async function sendMessage(text: string) {

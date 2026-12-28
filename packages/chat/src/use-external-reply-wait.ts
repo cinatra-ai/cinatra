@@ -6,57 +6,108 @@ import { useEffect, useRef, useState } from "react";
 import { EXTERNAL_TAKEOVER_MS } from "./chat-routing";
 import type { UiMessage as Message } from "./types";
 
-type Wait = { threadId: string | null; handle: string; promptId: string };
+type Wait = {
+  threadId: string | null;
+  handle: string;
+  /** The message that waits for its answer, and what is sent when Cinatra gives it. */
+  promptId: string;
+  contextMessages: Message[];
+  boundCard?: { refs: string[]; focused: string | null };
+  settled?: () => void;
+};
+type Page = {
+  threadId: string | null;
+  show: (handle: string | null) => void;
+  takeOver: (wait: Wait) => void;
+};
 
-export function useExternalReplyWait(activeThreadId: string | null, messages: Message[]) {
+// Outside the component, because the page can be mounted afresh while the reader
+// stays: the first message changes the address, and when the server's answer to
+// "who answers?" also renews the session cookie, the router rebuilds the page.
+// The rebuilt page then shows the wait, can end it, and gives the answer.
+const pages = new Set<Page>();
+const waits = new Map<string | null, { wait: Wait; timer: number }>();
+const takenBack = new Set<string>();
+/** The message of each edit, and the messages that the edit removes. */
+const edits = new Map<string, ReadonlySet<string>>();
+
+const pagesOf = (threadId: string | null) => [...pages].filter((page) => page.threadId === threadId);
+
+function endWait(threadId: string | null) {
+  const open = waits.get(threadId);
+  if (!open) return;
+  clearTimeout(open.timer);
+  waits.delete(threadId);
+  pagesOf(threadId).forEach((page) => page.show(null));
+}
+
+/** Whether an edit removed this message, or a later edit replaced its own. */
+export const isTakenBack = (messageId: string) => takenBack.has(messageId);
+
+/** An edit begins: nobody may answer the messages it removes any more. */
+export function takeBack(removed: ReadonlySet<string>, editedMessageId: string) {
+  removed.forEach((id) => takenBack.add(id));
+  // An earlier edit of the same messages can still be on its way: its message is
+  // not in the list yet, so this edit cannot name it.
+  for (const [id, removedByIt] of edits) {
+    if ([...removedByIt].some((one) => removed.has(one))) takenBack.add(id);
+  }
+  edits.set(editedMessageId, removed);
+  for (const [threadId, { wait }] of waits) if (isTakenBack(wait.promptId)) endWait(threadId);
+}
+
+function startExternalWait(wait: Wait) {
+  const { threadId } = wait;
+  if (isTakenBack(wait.promptId) || pagesOf(threadId).length === 0) return;
+  endWait(threadId);
+  pagesOf(threadId).forEach((page) => page.show(wait.handle));
+  const timer = window.setTimeout(() => {
+    waits.delete(threadId);
+    // Launch the stream FIRST: beginStream() registers the abort controller in the
+    // render batch that clears the handle (no visible gap before the indicator).
+    pagesOf(threadId)[0]?.takeOver(wait);
+    pagesOf(threadId).forEach((page) => page.show(null));
+  }, EXTERNAL_TAKEOVER_MS);
+  waits.set(threadId, { wait, timer });
+}
+
+/** `takeOver` lets Cinatra answer the message that was waited for. */
+export function useExternalReplyWait(
+  activeThreadId: string | null,
+  messages: Message[],
+  takeOver: (wait: Wait) => void,
+) {
   const [pendingExternalHandle, setPendingExternalHandle] = useState<string | null>(null);
-  const waitRef = useRef<(Wait & { timer: number }) | null>(null);
-  // Messages an edit removed, also before anybody was waited for: it can be open
-  // who answers a message while the reader edits it.
-  const removedRef = useRef(new Set<string>());
-  const pageLeftRef = useRef(false);
-
-  /** End the wait. With `removed`, only when its message is one of them. */
-  function endExternalWait(removed?: ReadonlySet<string>) {
-    removed?.forEach((id) => removedRef.current.add(id));
-    const wait = waitRef.current;
-    if (!wait || (removed && !removed.has(wait.promptId))) return;
-    clearTimeout(wait.timer);
-    waitRef.current = null;
-    setPendingExternalHandle(null);
-  }
-
-  function startExternalWait(wait: Wait, onSilent: () => void) {
-    if (pageLeftRef.current || removedRef.current.has(wait.promptId)) return;
-    endExternalWait();
-    setPendingExternalHandle(wait.handle);
-    const timer = window.setTimeout(() => {
-      waitRef.current = null;
-      // Launch the stream FIRST: beginStream() registers the abort controller in the
-      // render batch that clears the handle (no visible gap before the indicator).
-      onSilent();
-      setPendingExternalHandle(null);
-    }, EXTERNAL_TAKEOVER_MS);
-    waitRef.current = { ...wait, timer };
-  }
-
-  // The wait ends when its answer arrives (from the assistant through the poll, or
-  // from Cinatra), and when the reader opens another conversation.
+  const takeOverRef = useRef(takeOver);
   useEffect(() => {
-    const wait = waitRef.current;
-    if (!wait) return;
-    if (wait.threadId !== activeThreadId || messages[messages.length - 1]?.role === "assistant") endExternalWait();
+    takeOverRef.current = takeOver;
+  });
+
+  // The wait ends when no page shows its conversation any more: the reader left,
+  // or opened another one. A page that is mounted afresh is there before the
+  // microtask runs.
+  useEffect(() => {
+    const page: Page = {
+      threadId: activeThreadId,
+      show: setPendingExternalHandle,
+      takeOver: (wait) => takeOverRef.current(wait),
+    };
+    pages.add(page);
+    page.show(waits.get(activeThreadId)?.wait.handle ?? null);
+    return () => {
+      pages.delete(page);
+      queueMicrotask(() => {
+        if (pagesOf(activeThreadId).length === 0) endWait(activeThreadId);
+      });
+    };
+  }, [activeThreadId]);
+
+  // It ends as well when its answer arrives, from the assistant through the poll
+  // or from Cinatra. A page that still loads the conversation says nothing yet.
+  useEffect(() => {
+    const promptId = waits.get(activeThreadId)?.wait.promptId;
+    if (messages.at(-1)?.role === "assistant" && messages.some((m) => m.id === promptId)) endWait(activeThreadId);
   }, [activeThreadId, messages, pendingExternalHandle]);
 
-  // It also ends with the page.
-  useEffect(() => {
-    pageLeftRef.current = false;
-    return () => {
-      pageLeftRef.current = true;
-      if (waitRef.current) clearTimeout(waitRef.current.timer);
-      waitRef.current = null;
-    };
-  }, []);
-
-  return { pendingExternalHandle, startExternalWait, endExternalWait };
+  return { pendingExternalHandle, startExternalWait: startExternalWait };
 }

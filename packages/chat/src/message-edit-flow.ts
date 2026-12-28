@@ -68,8 +68,10 @@ export type EditAndResendDeps = {
   taggedAssistantUserIds: string[];
   pausedParticipants: string[];
   assistantHandleMap: Map<string, string>;
-  /** End the wait for an outside assistant when it belongs to a removed message. */
-  endExternalWait: (removedMessageIds: ReadonlySet<string>) => void;
+  /** Nobody may answer the removed messages any more (`./use-external-reply-wait`). */
+  takeBack: (removedMessageIds: ReadonlySet<string>, editedMessageId: string) => void;
+  /** Whether a later edit replaced this message meanwhile. */
+  isTakenBack: (messageId: string) => boolean;
   /** Wait for an outside assistant, with the takeover a sent message has. */
   waitForExternalReply: (threadId: string | null, handle: string, contextMessages: Message[], promptId: string) => void;
   userId?: string;
@@ -139,7 +141,7 @@ export async function editAndResend(
   const removedIdSet = new Set(removedMessageIds);
   // Nobody may still take over for a message this edit removes. Before the
   // awaits below, so that the takeover cannot start while one of them is open.
-  deps.endExternalWait(removedIdSet);
+  deps.takeBack(removedIdSet, editedMessage.id);
   // THE PRE-`RUN_STARTED` HOLD. The page registers a turn BEFORE it dispatches
   // and learns the server's name for it only at `RUN_STARTED`, and Slack mode is
   // exactly the mode that lets a reader edit while a turn streams. An edit
@@ -292,6 +294,8 @@ export async function editAndResend(
   if (!stillOnOriginThread()) return;
 
   setMessages(truncated);
+  // The reader edited again while this edit was being saved: only that text counts.
+  if (deps.isTakenBack(editedMessage.id)) return;
 
   // THE DISPATCH CONTEXT ENDS AT THE EDITED PROMPT, AND IS NOT THE PAYLOAD.
   // `truncated` is the PERSISTENCE payload and is right for that job: a save
@@ -373,6 +377,9 @@ export async function editAndResend(
     // the legacy stream this falls through to is still the edit's turn.
     if (!stillOnOriginThread()) return;
   }
+
+  // The same while it was open who answers.
+  if (deps.isTakenBack(editedMessage.id)) return;
 
   if (editDeclined) {
     // Attach any pending push mentions for the connector poll (send-path parity).

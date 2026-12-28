@@ -68,6 +68,10 @@ vi.mock("../inline-agent-run-card", () => ({
 }));
 
 type Turn = { threadId: string; messages: unknown };
+/** What the server has stored of the conversation. */
+let stored: unknown[] = [];
+/** Set: a save stays open until this ends. */
+let saving: Promise<void> | undefined;
 /** The turns that Cinatra was asked to answer. */
 const turns: Turn[] = [];
 vi.mock("../ag-ui-chat-client", async (importOriginal) => ({
@@ -116,8 +120,14 @@ async function mount(together = false) {
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
     const path = String(url);
     const json = (value: unknown) => new Response(JSON.stringify(value));
-    if (path === "/api/assistants/threads") return json(init?.method === "POST" ? {} : [thread(THREAD, []), thread(OTHER, [])]);
-    if (path === `/api/assistants/threads/${THREAD}`) return json({ ...thread(THREAD, []), slackMode: together });
+    if (path === "/api/assistants/threads" && init?.method === "POST") {
+      const sent = JSON.parse(String(init.body)) as { id: string; messages: unknown[] };
+      await saving;
+      if (sent.id === THREAD) stored = sent.messages;
+      return json({});
+    }
+    if (path === "/api/assistants/threads") return json([thread(THREAD, []), thread(OTHER, [])]);
+    if (path === `/api/assistants/threads/${THREAD}`) return json({ ...thread(THREAD, stored), slackMode: together });
     if (path === `/api/assistants/threads/${OTHER}`) return json(thread(OTHER, [{ id: "u9", role: "user", content: "another question" }]));
     if (path.startsWith("/api/assistants/threads/")) return json(null);
     if (path === "/api/assistants/list") return json({ assistants: [] });
@@ -147,7 +157,7 @@ async function send(view: View, text: string) {
   await pass(100);
 }
 
-async function editTo(view: View, text: string) {
+async function submitEdit(view: View, text: string) {
   fireEvent.click(view.container.querySelectorAll('[title="Edit message"]')[0]!);
   const draft = await waitFor(() => {
     const field = view.container.querySelector("textarea");
@@ -157,7 +167,18 @@ async function editTo(view: View, text: string) {
   fireEvent.change(draft, { target: { value: text } });
   fireEvent.keyDown(draft, { key: "Enter" });
   await pass(200);
+}
+
+async function editTo(view: View, text: string) {
+  await submitEdit(view, text);
   expect(view.getByText(text)).toBeTruthy();
+}
+
+/** The router builds the page anew while the reader stays. */
+async function rebuild(view: View) {
+  const { ChatPage } = await import("../chat-page");
+  await act(async () => view.rerender(<ChatPage key="rebuilt" initialThreadId={THREAD} userId="u-1" />));
+  await pass(200);
 }
 
 async function openThread(threadId: string) {
@@ -167,6 +188,8 @@ async function openThread(threadId: string) {
 
 beforeEach(() => {
   turns.length = 0;
+  stored = [];
+  saving = undefined;
   resolveMessageRouting.mockReset();
   resolveMessageRouting.mockResolvedValue(OUTSIDE);
 });
@@ -249,7 +272,69 @@ describe("the wait for an assistant behind an outside service", () => {
     expect(JSON.stringify(turns[0].messages)).not.toContain("what is new?");
   });
 
-  it("in a conversation with one assistant, an edited message is answered once", async () => {
+  it("goes on in a page that is built anew while the reader stays", async () => {
+    // red-first-pin: goes on in a page that is built anew while the reader stays
+    const view = await mount();
+    await send(view, "@acme what is new?");
+    await rebuild(view);
+    expect(turns).toHaveLength(0);
+    await passTheWait();
+    expect(turns).toHaveLength(1);
+    expect(JSON.stringify(turns[0].messages)).toContain("what is new?");
+    await passTheWait();
+    expect(turns).toHaveLength(1);
+  });
+
+  it("starts in the page that was built anew while it was open who answers", async () => {
+    // red-first-pin: starts in the page that was built anew while it was open who answers
+    const asked = Promise.withResolvers<unknown>();
+    resolveMessageRouting.mockReturnValueOnce(asked.promise);
+    const view = await mount();
+    await send(view, "@acme what is new?");
+    await rebuild(view);
+    asked.resolve(OUTSIDE);
+    await pass(100);
+    await passTheWait();
+    expect(turns).toHaveLength(1);
+  });
+
+  it.each([
+    ["the page is left", async (view: View) => view.unmount()],
+    ["another conversation is opened", async () => openThread(OTHER)],
+    ["the message is edited", async (view: View) => {
+      resolveMessageRouting.mockResolvedValue({ shouldCallLlm: false, isBroadcast: true });
+      await editTo(view, "@acme never mind");
+    }],
+  ])("ends in the page that was built anew when %s", async (_what, leave) => {
+    const view = await mount(true);
+    await send(view, "@acme what is new?");
+    await rebuild(view);
+    await leave(view);
+    await passTheWait();
+    expect(turns).toHaveLength(0);
+  });
+
+  it.each([
+    ["an assistant behind an outside service", OUTSIDE],
+    ["Cinatra", { shouldCallLlm: true, activeHandle: "cinatra" }],
+  ])("a text for %s that was edited again before it was saved is never answered", async (_who, first) => {
+    const view = await mount(true);
+    await send(view, "@acme what is new?");
+    const save = Promise.withResolvers<void>();
+    saving = save.promise;
+    resolveMessageRouting.mockImplementation(async (text: string) =>
+      text.includes("old") ? first : { shouldCallLlm: false, isBroadcast: true });
+    await submitEdit(view, "@acme what is old?");
+    await submitEdit(view, "@acme never mind");
+    saving = undefined;
+    save.resolve();
+    await pass(300);
+    expect(view.getByText("@acme never mind")).toBeTruthy();
+    await passTheWait();
+    expect(turns).toHaveLength(0);
+  });
+
+  it("in the ordinary layout, an edited message is answered once", async () => {
     // red-first-expect: to have a length of 1 but got 2
     const view = await mount();
     await send(view, "@acme what is new?");
