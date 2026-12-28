@@ -716,6 +716,24 @@ describe("driveAssistantChatTurn", () => {
     expect(f.messages[0]).toMatchObject({ content: "Hello", error: "The assistant stream failed. Please try again." });
   });
 
+  it("shows no text of a joined answer whose log has lost its beginning (cinatra#7964)", async () => {
+    const cancelled = vi.fn();
+    const body = new ReadableStream({
+      // The answer still runs, so the log has no end yet.
+      start: (stream) => stream.enqueue(new TextEncoder().encode(
+        turnFrames().slice(1, 3).map(({ event }) => `data: ${JSON.stringify(event)}\n\n`).join(""))),
+      cancel: cancelled,
+    });
+    globalThis.fetch = vi.fn(async () => new Response(body, { status: 200 })) as unknown as typeof fetch;
+    const f = fakePort();
+    await driveAssistantChatTurn({
+      threadId: "th1", assistantId: "a1", joinRunId: "r1", messages: [], slack: false,
+      signal: new AbortController().signal, ui: f.port,
+    });
+    expect(f.messages[0]).toMatchObject({ content: "", error: "The assistant stream failed. Please try again." });
+    expect(cancelled).toHaveBeenCalledOnce();
+  });
+
   it("shows the general error when another answer runs in the conversation (cinatra#7964)", async () => {
     const fetchMock = vi.fn(async () =>
       Response.json({ code: "answer-running", error: "Another answer is still running.", runId: "r9" }, { status: 409 }));

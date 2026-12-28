@@ -325,6 +325,8 @@ async function foldSseBody(
 }
 
 const GENERIC_TURN_REJECTION = "Chat request failed.";
+/** What a page says that cannot read an answer from its first word to its end. */
+const NO_WHOLE_ANSWER = "The assistant stream failed. Please try again.";
 
 /**
  * The ONE rejection code whose server-supplied reason this client will render.
@@ -428,10 +430,20 @@ export async function streamAssistantTurn(
     });
     if (!resume.ok || !resume.body) throw new Error("Chat request failed.");
     let fresh = initialConversationState();
-    fresh = await foldSseBody(resume.body, fresh, (event, next) => {
-      fresh = next;
-      emit(event, next);
-    });
+    let first = true;
+    try {
+      fresh = await foldSseBody(resume.body, fresh, (event, next) => {
+        // The log of a very long answer has lost its beginning. A text without its
+        // first words is worse than none: the stored answer comes at the end.
+        if (first && options.joinRunId && event.type !== "RUN_STARTED") throw new Error(NO_WHOLE_ANSWER);
+        first = false;
+        fresh = next;
+        emit(event, next);
+      });
+    } catch (err) {
+      void resume.body.cancel().catch(() => {});
+      throw err;
+    }
     return fresh;
   };
 
@@ -439,7 +451,7 @@ export async function streamAssistantTurn(
     const joined = await resumeOnce(options.joinRunId);
     // The log has no end: the answer was closed from outside, or its server is gone.
     if (joined.status !== "finished" && joined.status !== "error") {
-      throw new Error("The assistant stream failed. Please try again.");
+      throw new Error(NO_WHOLE_ANSWER);
     }
     return joined;
   }
