@@ -1897,15 +1897,17 @@ It is also read inside a nested object, an array, a condition (`a ? b : c`, `a &
 `a ?? b`), and a function, method or getter that returns it.
 
 A name is followed to its declaration (stage 2), so `{ twenty: TwentyLogo }` is a finding when `TwentyLogo` is
-a picture. How the name is spelled decides nothing. These declarations are followed, by the scopes of the file:
+a picture. How the name is spelled decides nothing. TypeScript's own checker finds it
+in the scopes of the file. These declarations are followed:
 
 - a `const`: its value is read
 - a function declaration: what it returns is read
 - a named or default import from a file of the repository, a workspace package too, found by TypeScript's
   own module resolution: the exported `const`, function or default export of that name is read, also when the
-  module passes the name on from another one (`export { … } from`, `export * from`)
+  module passes the name on from another one (`export { … } from`, `export * from`); behind an `export * from` of an icon package, the
+  names that the installed package exports are icons
 
-Not followed: a parameter, a `let` or `var`, a destructured name, a class, a namespace import, and an import
+Not followed: a parameter, a `let` or `var`, a caught error, a destructured name, a class, a namespace import, and an import
 from any other package.
 
 What passes on purpose:

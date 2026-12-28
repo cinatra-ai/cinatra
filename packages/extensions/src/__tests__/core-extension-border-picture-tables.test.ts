@@ -111,6 +111,7 @@ describe("core/extension border — a table that gives an extension a picture", 
     ["an icon of an entry of an icon package", 'import { FaPen } from "react-icons/fa6";', "FaPen", true],
     ["the default export of an icon's own module", 'import SiQuill from "@icons-pack/react-simple-icons/icons/SiQuill.mjs";', "SiQuill", true],
     ["a value of any other package", 'import { QuillSchema } from "zod";', "QuillSchema", false],
+    ["a variable that is no constant", "let mark = <svg />;", "mark", false],
     ["a constant that holds text", 'const QuillLogo = "Quill";', "QuillLogo", false],
     ["a function that returns text", 'function QuillLogo() { return "Quill"; }', "QuillLogo", false],
     ["a name that nothing in the file declares", "", "QuillLogo", false],
@@ -129,6 +130,10 @@ describe("core/extension border — a table that gives an extension a picture", 
     expect(scan(`${mark}function rows() {\n  const mark = "Quill";\n  return { quillpress: mark };\n}`)).toEqual([]);
     expect(scan(`function rows() {\n  const mark = <svg />;\n  return { quillpress: mark };\n}`)).toEqual(["3 quillpress (object key)"]);
     expect(scan(`${mark}const T = [{ name: "quillpress", mark }];`)).toEqual(["2 quillpress (record)"]);
+    expect(scan(`${mark}try { run(); } catch (mark) {\n  log({ name: "quillpress", mark }, { quillpress: mark });\n}`)).toEqual([]);
+    expect(scan(`${mark}function rows() {\n  if (on) { var mark = "Quill"; }\n  return { quillpress: mark };\n}`)).toEqual([]);
+    expect(scan(`${mark}const f = function mark() {\n  return { quillpress: mark };\n};`)).toEqual([]);
+    expect(scan(`${mark}for (const mark of names) use({ quillpress: mark });`)).toEqual([]);
   });
 
   it("passes a table that holds no picture, and a picture that no extension's name stands beside", () => {
@@ -213,6 +218,12 @@ describe("core/extension border — the recorded picture tables", () => {
     expect(run(manifests, table, {})).toEqual(["Quill Cloud (object key)", "quill-site (pair)", "quillpress (pair)"]);
   });
 
+  /** An installed icon package that holds one icon, passed on from another of its files. */
+  const ICONS = {
+    "node_modules/lucide-react/package.json": '{ "name": "lucide-react", "types": "./index.d.ts" }',
+    "node_modules/lucide-react/index.d.ts": 'export * from "./icons";',
+    "node_modules/lucide-react/icons.d.ts": "export declare const Check: (props: object) => unknown;",
+  };
   // One row per road from a name in the table to its declaration in another file of the repository.
   const IMPORTS: [string, string, Record<string, string>, boolean][] = [
     ["a component", 'import { Mark } from "@/marks";', { "src/marks.tsx": "export function Mark() { return <svg />; }" }, true],
@@ -233,7 +244,8 @@ describe("core/extension border — the recorded picture tables", () => {
     ["a class over a picture of the module it passes on", 'import { Mark } from "./marks";', { "src/marks.tsx": 'export * from "./quill";\nexport class Mark {}', "src/quill.tsx": "export const Mark = <svg />;" }, false],
     ["an exported variable that is no constant", 'import { Mark } from "./marks";', { "src/marks.tsx": "export let Mark = <svg />;" }, false],
     ["a default export behind a module that passes all names on", 'import Mark from "./marks";', { "src/marks.tsx": 'export * from "./quill";', "src/quill.tsx": "export default () => <svg />;" }, false],
-    ["an icon package behind a module that passes all names on", 'import { Mark } from "./marks";', { "src/marks.ts": 'export * from "lucide-react";' }, false],
+    ["an icon behind a module that passes all names of its package on", 'import { Check as Mark } from "./marks";', { "src/marks.ts": 'export * from "lucide-react";', ...ICONS }, true],
+    ["another value of a module that passes on an icon package too", 'import { Policy as Mark } from "./marks";', { "src/marks.ts": 'export * from "lucide-react";\nexport * from "./policy";', "src/policy.ts": "export const Policy = 1;", ...ICONS }, false],
     ["two modules that pass a name to each other", 'import { Mark } from "./marks";', { "src/marks.ts": 'export * from "./more";', "src/more.ts": 'export * from "./marks";' }, false],
     ["a module that is not there", 'import { Mark } from "./gone";', {}, false],
   ];

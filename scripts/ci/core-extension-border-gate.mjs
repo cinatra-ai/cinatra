@@ -909,8 +909,7 @@ function bindsName(node, name) {
 /** The declaration an identifier refers to, by the lexical scopes of its file: `{ kind: "const", decl }`
  *  for a `const` with a plain identifier name; `{ kind: "import", spec, imported }` for a named import;
  *  `{ kind: "other", what }` for any other binding (a parameter, a `let` or `var`, a destructured
- *  name, a default or namespace import, a function or a class), with the module of a default import and
- *  the declaration of a function, class or enum; null when the file declares none. */
+ *  name, a default or namespace import, a function or a class); null when the file declares none. */
 function declarationOf(id) {
   const name = id.text;
   let n = id.parent;
@@ -929,10 +928,10 @@ function declarationOf(id) {
           if (bindsName(d.name, name)) return { kind: "other", what: "a destructured name" };
         }
       } else if ((ts.isFunctionDeclaration(st) || ts.isClassDeclaration(st) || ts.isEnumDeclaration(st)) && st.name?.text === name) {
-        return { kind: "other", what: "a function, class or enum", decl: st };
+        return { kind: "other", what: "a function, class or enum" };
       } else if (ts.isImportDeclaration(st) && st.importClause && ts.isStringLiteral(st.moduleSpecifier)) {
         const c = st.importClause;
-        if (c.name?.text === name) return { kind: "other", what: "a default import", spec: st.moduleSpecifier.text, imported: "default" };
+        if (c.name?.text === name) return { kind: "other", what: "a default import" };
         const b = c.namedBindings;
         if (b && ts.isNamespaceImport(b) && b.name.text === name) return { kind: "other", what: "a namespace import" };
         if (b && ts.isNamedImports(b)) {
@@ -3124,11 +3123,13 @@ function declaredTypeNames(sf) {
 }
 
 /** A program over one file alone, with the TypeScript checker (cinatra#5481, stage 6): no library, no
- *  module resolution, so an imported name resolves to its import and nothing outside the file is read. */
-function singleFileChecker(file, text) {
+ *  module resolution, so an imported name resolves to its import and nothing outside the file is read.
+ *  A caller that holds the parsed file passes it as `parsed`, so the checker answers for its nodes. */
+function singleFileChecker(file, text, parsed = null) {
   const kind = scriptKindOf(file);
-  const name = `/core-border-lookup/file${kind === ts.ScriptKind.TSX ? ".tsx" : kind === ts.ScriptKind.JSX ? ".jsx" : ".ts"}`;
-  const sf = ts.createSourceFile(name, text, ts.ScriptTarget.Latest, /*setParentNodes*/ true, kind);
+  // The program gives the file the name it asked for, so a parsed file keeps its own.
+  const name = parsed?.fileName ?? `/core-border-lookup/file${kind === ts.ScriptKind.TSX ? ".tsx" : kind === ts.ScriptKind.JSX ? ".jsx" : ".ts"}`;
+  const sf = parsed ?? ts.createSourceFile(name, text, ts.ScriptTarget.Latest, /*setParentNodes*/ true, kind);
   const host = {
     getSourceFile: (f) => (f === name ? sf : undefined),
     getDefaultLibFileName: () => "/core-border-lookup/lib.d.ts",
@@ -4467,18 +4468,44 @@ const IMAGE_ADDRESS_RE = /^data:image\/|\.(?:svg|png|jpe?g|webp|gif|avif|ico)(?:
 /** The packages core takes icons from. Every value they export counts as a picture. */
 const ICON_PACKAGE_RE = /^(?:lucide-react|react-icons|@icons-pack\/react-simple-icons)(?:\/|$)/;
 
-/** Whether what a name stands for is a picture. The name is followed to its declaration by the scopes of
- *  its file (declarationOf): a `const` is read by its value, a function by what it returns, an import in
- *  the module it comes from (isExportedPicture). Any other declaration (a parameter, a `let`, a class, a
- *  destructured name, a namespace import) is not followed. */
+/** The checker of each file whose names were followed (singleFileChecker). */
+const nameCheckers = new WeakMap();
+
+/** Whether what a name stands for is a picture. TypeScript's own checker gives the declarations of the
+ *  name in its scope: a `const` is read by its value, a function declaration by what it returns, a named
+ *  or default import in the module it comes from (isExportedPicture). Any other declaration (a parameter,
+ *  a `let`, a caught error, a class, a destructured name, a namespace import) is not followed. */
 function isPictureName(id, read) {
-  const d = declarationOf(id);
-  if (d?.spec) return isExportedPicture(id.getSourceFile().fileName, d.spec, d.imported, read);
-  if (!d?.decl || read.seen.has(d.decl)) return false;
-  read.seen.add(d.decl);
-  if (ts.isVariableDeclaration(d.decl)) return isPicture(d.decl.initializer, read);
-  // An overloaded function has several declarations, and only one of them has the body.
-  return d.decl.parent.statements.some((st) => ts.isFunctionDeclaration(st) && st.name?.text === id.text && isPicture(st, read));
+  const sf = id.getSourceFile();
+  if (!nameCheckers.has(sf)) nameCheckers.set(sf, singleFileChecker(sf.fileName, sf.text, sf).checker);
+  const checker = nameCheckers.get(sf);
+  const symbol = ts.isShorthandPropertyAssignment(id.parent)
+    ? checker.getShorthandAssignmentValueSymbol(id.parent)
+    : ts.isExportSpecifier(id.parent)
+      ? checker.getExportSpecifierLocalTargetSymbol(id.parent)
+      : checker.getSymbolAtLocation(id);
+  return (symbol?.declarations ?? []).some((d) => {
+    if (read.seen.has(d)) return false;
+    read.seen.add(d);
+    if (ts.isImportSpecifier(d)) return isExportedPicture(sf.fileName, d.parent.parent.parent.moduleSpecifier.text, (d.propertyName ?? d.name).text, read);
+    if (ts.isImportClause(d)) return isExportedPicture(sf.fileName, d.parent.moduleSpecifier.text, "default", read);
+    if (ts.isVariableDeclaration(d)) return Boolean(ts.getCombinedNodeFlags(d) & ts.NodeFlags.Const) && isPicture(d.initializer, read);
+    return ts.isFunctionDeclaration(d) && isPicture(d, read);
+  });
+}
+
+/** Whether the installed icon package `spec` exports `name`, read by TypeScript from the package's own
+ *  types. A package that is not installed fails closed. */
+function iconPackageExports(file, spec, name, modules) {
+  modules.icons ??= new Map();
+  if (!modules.icons.has(spec)) {
+    const at = ts.resolveModuleName(spec, join(modules.realRoot, file), modules.compilerOptions, ts.sys).resolvedModule?.resolvedFileName;
+    if (!at) throw new Error(`[core-extension-border] ${file} passes on the icon package ${spec}, which does not resolve — the gate fails closed`);
+    const program = ts.createProgram({ rootNames: [at], options: { ...modules.compilerOptions, types: [], noLib: true } });
+    const symbol = program.getTypeChecker().getSymbolAtLocation(program.getSourceFile(at));
+    modules.icons.set(spec, new Set((symbol ? program.getTypeChecker().getExportsOfModule(symbol) : []).map((e) => e.name)));
+  }
+  return modules.icons.get(spec).has(name);
 }
 
 /** Whether the module `spec` of `file` exports a picture as `name`: an image file, an icon package, or a
@@ -4512,8 +4539,9 @@ function isExportedPicture(file, spec, name, read) {
   if (own.length > 0 || name === "default") return own.some((holds) => holds());
   return statements.some((st) => {
     if (!ts.isExportDeclaration(st) || st.exportClause) return false;
-    // `export * from` names nothing, so an icon package behind it does not say that it holds this name.
-    return !ICON_PACKAGE_RE.test(st.moduleSpecifier.text) && isExportedPicture(mod.file, st.moduleSpecifier.text, name, read);
+    const from = st.moduleSpecifier.text;
+    // `export * from` names nothing, so an icon package behind it is asked whether it holds this name.
+    return ICON_PACKAGE_RE.test(from) ? iconPackageExports(mod.file, from, name, read.modules) : isExportedPicture(mod.file, from, name, read);
   });
 }
 
