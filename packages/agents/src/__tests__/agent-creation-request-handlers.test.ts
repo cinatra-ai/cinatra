@@ -1410,6 +1410,17 @@ describe("agent_creation_request handlers", () => {
       expect(innerHandlersMock.createAgentBuilderPrimitiveHandlers).not.toHaveBeenCalled();
     });
 
+    it("refuses an approve on a stored report whose only blocker has the rule check's former source", async () => {
+      const stored = { ...lintBlocker, source: "agent-lint-policy" };
+      storeMock.readAgentCreationRequestById.mockReturnValue(
+        rowWith({ ...CLEAN_REPORT, ok: false, blockers: [stored], findings: [stored] }),
+      );
+      const out = await decide("approve");
+      expect(out.code).toBe("review_blocked");
+      expect(out.blockers).toEqual([stored]);
+      expect(storeMock.decideAgentCreationRequestCas).not.toHaveBeenCalled();
+    });
+
     it("allows an approve when the report holds warnings only, including a blocker a review agent claimed", async () => {
       storeMock.readAgentCreationRequestById.mockReturnValue(
         rowWith({

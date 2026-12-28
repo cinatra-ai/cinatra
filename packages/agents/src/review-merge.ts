@@ -100,9 +100,8 @@ export function mergeReviewLanes(perLane: PerLaneFindings): MergedReviewReport {
  *   or edit path stored `reviewError`, or no report at all). The request is not
  *   approvable until a review ran.
  * - `review_blocked`: the report holds a blocker from the fixed rule check
- *   (a source in BLOCKER_AUTHORIZED_SOURCES). The finding source is read again
- *   here, so a blocker of a review agent never blocks; review agents give
- *   advice only.
+ *   (`isStoredRuleBlocker`). The finding source is read again here, so a
+ *   blocker of a review agent never blocks; review agents give advice only.
  *
  * Pure: the caller reads the report of the snapshot it approves.
  */
@@ -133,18 +132,23 @@ export function reviewApprovalRefusal(report: unknown): ReviewApprovalRefusal | 
   };
 }
 
-/** The blockers of the fixed rule check in a review report; a review agent's
- *  finding is never one of them, whatever severity it names. */
+/** The rule check's source in a report stored before the source was named after
+ *  its duty. Only read here: a new finding never blocks with it, because
+ *  `normalizeReviewFindings` makes it a warning before the report is stored. */
+const FORMER_RULE_CHECK_SOURCE = "agent-lint-policy";
+
+/** Whether a finding of a STORED report is a blocker of the fixed rule check.
+ *  A review agent's finding never is, whatever severity it names. */
+export function isStoredRuleBlocker(finding: unknown): finding is ReviewFinding {
+  if (!finding || typeof finding !== "object") return false;
+  const { severity, source } = finding as ReviewFinding;
+  return severity === "blocker" && (BLOCKER_AUTHORIZED_SOURCES.has(source) || source === FORMER_RULE_CHECK_SOURCE);
+}
+
+/** The blockers of the fixed rule check in a review report. */
 function fixedRuleBlockersOf(report: unknown): ReviewFinding[] {
   const found = report && typeof report === "object" ? (report as { blockers?: unknown }).blockers : undefined;
-  if (!Array.isArray(found)) return [];
-  return found.filter(
-    (f): f is ReviewFinding =>
-      !!f &&
-      typeof f === "object" &&
-      (f as ReviewFinding).severity === "blocker" &&
-      BLOCKER_AUTHORIZED_SOURCES.has((f as ReviewFinding).source),
-  );
+  return Array.isArray(found) ? found.filter(isStoredRuleBlocker) : [];
 }
 
 /**
