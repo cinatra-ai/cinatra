@@ -34,10 +34,10 @@ const flow = (publishRows = []) => ({
 });
 const TEXT_ROW = { label: "Title", input: "title" };
 const LIST_ROW = { kind: "list", label: "Rows", input: "rows", columns: [{ label: "Name", field: "name" }] };
-const EMPTY = { note: "fixture", code: [], flows: [] };
+const EMPTY = { note: "fixture", code: [], flows: [], returns: [] };
 const CARD = "packages/agents/src/publish-decision-card-view.tsx";
 
-function makeRoot({ files = {}, recorded = EMPTY, rows = [TEXT_ROW] } = {}) {
+function makeRoot({ files = {}, recorded = EMPTY, rows = [TEXT_ROW], doc = flow(rows) } = {}) {
   const at = mkdtempSync(join(tmpdir(), "lifecycle-content-"));
   roots.push(at);
   for (const [rel, text] of Object.entries(files)) writeFile(join(at, rel), text);
@@ -45,7 +45,7 @@ function makeRoot({ files = {}, recorded = EMPTY, rows = [TEXT_ROW] } = {}) {
   const name = "@example-org/plain-agent";
   const base = join(at, "extensions", "example-org", "plain-agent");
   writeFile(join(base, "package.json"), { name, version: "1.0.0", cinatra: { kind: "agent" } });
-  writeFile(join(base, "cinatra", "oas.json"), flow(rows));
+  writeFile(join(base, "cinatra", "oas.json"), doc);
   git(base, "init", "-q");
   git(base, "add", "-A");
   git(base, "commit", "-qm", "pin");
@@ -161,6 +161,107 @@ describe("what the check refuses in a flow file", () => {
     const r = check({ rows: [TEXT_ROW, LIST_ROW] });
     expect(r.ok).toBe(false);
     expect(text(r)).toContain("+ @example-org/plain-agent :: cinatra/oas.json (1 found, 0 listed)");
+  });
+});
+
+/** A flow from its nodes (by id) and its control edges `[from, to]`. */
+const graph = (nodes, edges, id = "f") => ({
+  component_type: "Flow",
+  id,
+  nodes: Object.keys(nodes).map((n) => ({ $component_ref: n })),
+  control_flow_connections: edges.map(([from, to]) => ({
+    component_type: "ControlFlowEdge",
+    from_node: { $component_ref: from },
+    to_node: { $component_ref: to },
+  })),
+  $referenced_components: Object.fromEntries(Object.entries(nodes).map(([n, node]) => [n, { id: n, ...node }])),
+});
+const STEP = { component_type: "ApiNode" };
+const BRANCH = { component_type: "BranchingNode" };
+const ASK = { component_type: "InputMessageNode" };
+const REVIEW = { component_type: "InputMessageNode", metadata: { cinatra: { artifactReview: { targetsInput: "reviewTargets" } } } };
+const PUBLISH = { component_type: "ApiNode", metadata: { cinatra: { publishes: true } } };
+/** `make`, then `step`, then a branch that goes back to `make` or on. */
+const around = (step) => graph({ make: STEP, step, more: BRANCH, end: STEP }, [["make", "step"], ["step", "more"], ["more", "make"], ["more", "end"]]);
+const FLOW_ITEM = "@example-org/plain-agent :: cinatra/oas.json";
+const returned = (step) => `+ ${FLOW_ITEM} :: ${step} (comes back to one review or publish step)`;
+
+describe("a flow that comes back to a review or publish step", () => {
+  const inner = graph({ review: REVIEW }, [], "inner");
+  const REFUSED = {
+    "a review step on a loop": [around(REVIEW), "step"],
+    "a publish step on a loop": [around(PUBLISH), "step"],
+    "a review step that leads to itself": [graph({ review: REVIEW }, [["review", "review"]]), "review"],
+    "a review step in a flow that a MapNode runs for each part": [graph({ each: { component_type: "MapNode", subflow: inner } }, []), "each/review"],
+    "a review step in a flow that a ParallelMapNode runs for each part": [graph({ each: { component_type: "ParallelMapNode", subflow: inner } }, []), "each/review"],
+    "a review step in a flow that stands on a loop": [around({ component_type: "FlowNode", subflow: inner }), "step/review"],
+    "a loop inside an embedded flow": [graph({ child: { component_type: "FlowNode", subflow: around(REVIEW) } }, []), "child/step"],
+    "a loop inside one of several parallel flows": [graph({ both: { component_type: "ParallelFlowNode", subflows: [inner, around(REVIEW)] } }, []), "both[1]/step"],
+    "a loop inside the flow of a catch node": [graph({ guard: { component_type: "PluginCatchExceptionNode", flow: around(REVIEW) } }, []), "guard/step"],
+  };
+  it.each(Object.entries(REFUSED))("refuses %s", (_name, [doc, step]) => {
+    // red-first-expect: to contain '+ @example-org/plain-agent :: cinatra
+    const r = check({ doc });
+    expect(text(r)).toContain(returned(step));
+    expect(r.ok).toBe(false);
+  });
+
+  it("reads an edge and a flow named by reference, also from the flow around", () => {
+    // red-first-expect: to contain '+ @example-org/plain-agent :: cinatra
+    const doc = graph({ child: { component_type: "FlowNode", subflow: { $component_ref: "shared" } } }, []);
+    const shared = around(REVIEW);
+    shared.control_flow_connections.forEach((edge, n) => (doc.$referenced_components[`edge${n}`] = edge));
+    shared.control_flow_connections = shared.control_flow_connections.map((_, n) => ({ $component_ref: `edge${n}` }));
+    doc.$referenced_components.shared = shared;
+    expect(text(check({ doc }))).toContain(returned("child/step"));
+  });
+
+  const ACCEPTED = {
+    "one review and one publish step in a row": graph({ make: STEP, review: REVIEW, publish: PUBLISH }, [["make", "review"], ["review", "publish"]]),
+    "two reviews, one after the other": graph({ first: REVIEW, second: REVIEW }, [["first", "second"]]),
+    "two ways that meet at one review": graph({ pick: BRANCH, a: STEP, b: STEP, review: REVIEW }, [["pick", "a"], ["pick", "b"], ["a", "review"], ["b", "review"]]),
+    "a loop before the review": graph({ make: STEP, more: BRANCH, review: REVIEW }, [["make", "more"], ["more", "make"], ["more", "review"]]),
+    "a loop through an input step that reviews no item": around(ASK),
+    "a MapNode whose flow holds no review": graph({ each: { component_type: "MapNode", subflow: graph({ make: STEP }, [], "inner") }, review: REVIEW }, [["each", "review"]]),
+    "a review in an embedded flow that runs once": graph({ child: { component_type: "FlowNode", subflow: inner } }, []),
+  };
+  it.each(Object.entries(ACCEPTED))("accepts %s", (_name, doc) => {
+    const r = check({ doc });
+    expect(r.ok, text(r)).toBe(true);
+  });
+
+  const entry = { pack: "@example-org/plain-agent", file: "cinatra/oas.json", step: "step", issue: "cinatra#1", reason: "A refused item comes back as a new revision." };
+  const listed = (e) => ({ ...EMPTY, returns: [e] });
+
+  it("accepts a recorded step, and only that step", () => {
+    // red-first-expect: to contain '+ @example-org/plain-agent :: cinatra
+    const r = check({ doc: around(REVIEW), recorded: listed(entry) });
+    expect(r.ok, text(r)).toBe(true);
+    const other = check({ doc: graph({ step: REVIEW, other: REVIEW }, [["step", "other"], ["other", "step"]]), recorded: listed(entry) });
+    expect(text(other)).toContain(returned("other"));
+    expect(text(other)).not.toContain(returned("step"));
+  });
+
+  it("fails when a recorded step is gone", () => {
+    // red-first-expect: to contain '- @example-org/plain-agent :: cinatra
+    expect(text(check({ recorded: listed(entry) }))).toContain(`- ${FLOW_ITEM} :: step (0 found, 1 listed)`);
+  });
+
+  it("wants a reason and an issue for each recorded step, and each step once", () => {
+    // red-first-expect: returns[0] needs a reason
+    expect(text(check({ doc: around(REVIEW), recorded: listed({ ...entry, reason: " " }) }))).toContain("returns[0] needs a reason");
+    expect(text(check({ doc: around(REVIEW), recorded: listed({ ...entry, issue: "" }) }))).toContain("returns[0] names no issue");
+    expect(text(check({ doc: around(REVIEW), recorded: { ...EMPTY, returns: [entry, entry] } }))).toContain("a second time");
+  });
+
+  it("a new recorded step with its reason passes against the base", () => {
+    const at = makeRoot({ doc: around(REVIEW) });
+    git(at, "init", "-q");
+    git(at, "add", "-A", "--", ".", ":!extensions");
+    git(at, "commit", "-qm", "base");
+    writeFile(join(at, RECORDED_REL), listed(entry));
+    const r = runCheck({ repoRoot: at, env: { ...envWithoutBase(), LIFECYCLE_CONTENT_BASE: "HEAD" } });
+    expect(r.ok, text(r)).toBe(true);
   });
 });
 

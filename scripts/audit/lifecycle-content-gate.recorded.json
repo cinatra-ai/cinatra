@@ -1,5 +1,5 @@
 {
-  "note": "The places on main where the agent lifecycle draws rows or raw content itself, and the pinned agents whose flow passes a list row to the publish card, when the check landed (cinatra#7909; see scripts/audit/lifecycle-content-gate.md). This list only shrinks: a place not on it fails, a listed place that is gone fails until its entry is lowered or removed, and against the base branch a new entry or a higher count fails.",
+  "note": "The places on main where the agent lifecycle draws rows or raw content itself, and the pinned agents whose flow passes a list row to the publish card, when the check landed (cinatra#7909; see scripts/audit/lifecycle-content-gate.md). This list only shrinks: a place not on it fails, a listed place that is gone fails until its entry is lowered or removed, and against the base branch a new entry or a higher count fails. Under returns stands a review or publish step that a flow has to come back to, each with its reason; a new one may be added there.",
   "code": [
     {"file":"packages/agents/src/agent-hitl-screen-card.tsx","what":"import of a run result drawing","count":1,"issue":"cinatra#7909"},
     {"file":"packages/agents/src/agentic-run-panel.tsx","what":"import of a run result drawing","count":1,"issue":"cinatra#7909"},
@@ -17,5 +17,6 @@
     {"pack":"@cinatra-ai/email-delivery-agent","file":"cinatra/oas.json","count":1,"issue":"cinatra#7909"},
     {"pack":"@cinatra-ai/email-outreach-agent","file":"cinatra/oas.json","count":1,"issue":"cinatra#7909"},
     {"pack":"@cinatra-ai/email-test-delivery-agent","file":"cinatra/oas.json","count":1,"issue":"cinatra#7909"}
-  ]
+  ],
+  "returns": []
 }
