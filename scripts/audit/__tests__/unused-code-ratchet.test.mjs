@@ -340,35 +340,60 @@ test("knip itself tells apart what only tests use, with the patterns of knip.jso
   }
 }, 60_000);
 
-test("a package's src/index is an entry only when its package.json names it", () => {
-  const root = fileURLToPath(new URL("../../../", import.meta.url));
-  const config = JSON.parse(readFileSync(join(root, "knip.json"), "utf8"));
+// Every workspace below `packages/`, nested ones too, read from the tree and from knip.json: no list of names here.
+const repoRoot = fileURLToPath(new URL("../../../", import.meta.url));
+const tracked = (...patterns) => execFileSync("git", ["ls-files", "-z", "--", ...patterns], { cwd: repoRoot, encoding: "utf8" }).split("\0").filter(Boolean);
+const leaves = (value) => (typeof value === "string" ? [value] : Object.values(value ?? {}).flatMap(leaves));
+const { workspaces } = JSON.parse(readFileSync(join(repoRoot, "knip.json"), "utf8"));
+
+test("in every package a file is an entry only as long as its package.json declares it", () => {
   const dir = mkdtempSync(join(tmpdir(), "unused-code-ratchet-"));
-  const files = {
-    "package.json": '{"name":"example","type":"module","workspaces":["packages/*"]}',
-    "knip.json": JSON.stringify({ workspaces: { "packages/*": config.workspaces["packages/*"], "packages/agents": config.workspaces["packages/agents"] } }),
-    "packages/named/package.json": '{"name":"@example-org/named","type":"module","exports":{".":"./src/index.ts"}}',
-    "packages/named/src/index.ts": "export function lamp() {}\n",
-    "packages/unnamed/package.json": '{"name":"@example-org/unnamed","type":"module"}',
-    "packages/unnamed/src/index.ts": "export function horn() {}\n",
-    "packages/agents/package.json": '{"name":"@example-org/agents","type":"module"}',
-    "packages/agents/src/index.ts": "export function ember() {}\n",
+  const write = (name, text) => {
+    mkdirSync(dirname(join(dir, name)), { recursive: true });
+    writeFileSync(join(dir, name), text);
+  };
+  const manifests = tracked("packages/**/package.json").map((path) => {
+    const { name, main, module, exports, bin } = JSON.parse(readFileSync(join(repoRoot, path), "utf8"));
+    const declared = leaves([main, module, exports, bin]).filter((target) => /\.[cm]?[jt]sx?$/.test(target));
+    return { path, name, entries: { main, module, exports, bin }, files: declared.map((target) => join(dirname(path), target)) };
+  });
+  const declared = [...new Set(manifests.flatMap(({ files }) => files))].sort();
+  const indexes = manifests.map(({ path }) => join(dirname(path), "src/index.ts"));
+  const unusedFiles = (withEntries) => {
+    for (const { path, name, entries } of manifests) {
+      write(path, JSON.stringify({ name, type: "module", ...(withEntries ? entries : {}) }));
+    }
+    const run = spawnSync(join(repoRoot, "node_modules/.bin/knip"), ["--production", "--no-exit-code", "--reporter", "json"], { cwd: dir, encoding: "utf8" });
+    return new Set([...scan(() => run)].map((key) => JSON.parse(key)).filter(([kind]) => kind === "files").map(([, path]) => path));
   };
   try {
-    for (const [name, text] of Object.entries(files)) {
-      mkdirSync(dirname(join(dir, name)), { recursive: true });
-      writeFileSync(join(dir, name), text);
-    }
-    const found = [...scan(() => spawnSync(
-      join(root, "node_modules/.bin/knip"), ["--production", "--no-exit-code", "--reporter", "json"], { cwd: dir, encoding: "utf8" },
-    ))];
-    expect(found.filter((key) => key.includes("/named/"))).toEqual([]);
-    expect(found.filter((key) => key.includes("/unnamed/"))).not.toEqual([]);
-    expect(found.filter((key) => key.includes("/agents/"))).not.toEqual([]);
+    write("package.json", '{"name":"example","type":"module","workspaces":["packages/*"]}');
+    write("knip.json", JSON.stringify({ workspaces }));
+    for (const path of [...declared, ...indexes]) write(path, "export {};\n");
+    expect(declared).not.toEqual([]);
+    const undeclared = unusedFiles(false);
+    expect([...declared, ...indexes].filter((path) => !undeclared.has(path))).toEqual([]);
+    const reported = unusedFiles(true);
+    expect(declared.filter((path) => reported.has(path))).toEqual([]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-}, 60_000);
+}, 120_000);
+
+test("an entry that no package.json declares is still named by what starts it or by tsconfig.json", () => {
+  const places = ["tsconfig.json", ...tracked("Dockerfile", "docker/**/Dockerfile", "scripts/build-*.mjs")];
+  const code = (path) => readFileSync(join(repoRoot, path), "utf8").split("\n").filter((line) => !/^\s*(#|\/\/|\*)/.test(line)).join("\n");
+  // Quotes and spaces end a path, so a path stands here whole: the file, or its folder when the image copies that.
+  const named = new Set(places.flatMap((path) => code(path).split(/[\s"',]+/)).map((word) => word.replace(/^(\.\/|\/app\/)/, "")));
+  const left = Object.entries(workspaces).filter(([name]) => name !== ".").flatMap(([name, { entry }]) =>
+    entry.filter((pattern) => pattern.endsWith("!") && !pattern.startsWith("!")).map((pattern) => [name, pattern.slice(0, -1)]));
+  expect(left).not.toEqual([]);
+  expect(left.filter(([name, path]) => {
+    const { scripts = {} } = JSON.parse(readFileSync(join(repoRoot, name, "package.json"), "utf8"));
+    return !named.has(`${name}/${path}`) && !named.has(dirname(`${name}/${path}`))
+      && !Object.values(scripts).some((script) => script.split(" ").includes(path));
+  })).toEqual([]);
+});
 
 // A file that only tests use as a whole, and `main` itself run on a made-up project.
 const lib = "export function first() {}\nexport function second() {}\nexport type Shape = string;\n";

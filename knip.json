@@ -41,9 +41,7 @@
       ]
     },
     "packages/extensions/check": {
-      "entry": [
-        "src/{index,conformance-rules,assistant-declaration}.mjs!"
-      ],
+      "entry": [],
       "project": [
         "**/*.{js,mjs,cjs,jsx,ts,tsx,mts,cts}!",
         "!**/__tests__/**!",
