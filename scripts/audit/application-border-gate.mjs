@@ -337,13 +337,16 @@ function bindingNames(name, out) {
   }
 }
 
-/** Class 3 measure: the number of distinct top-level value names (functions, classes, variables). */
+/** Class 3 measure: the number of distinct top-level value names (functions, classes, variables
+ *  and enums; a `declare` or `const enum` declaration exports no value and is not counted). */
 export function countTopLevelValueNames(text, rel) {
   const sf = parse(rel, text);
   const names = new Set();
   for (const st of sf.statements) {
     if ((ts.isFunctionDeclaration(st) || ts.isClassDeclaration(st)) && st.name) names.add(st.name.text);
-    else if (ts.isVariableStatement(st)) {
+    else if (ts.isEnumDeclaration(st) && !(ts.getCombinedModifierFlags(st) & (ts.ModifierFlags.Const | ts.ModifierFlags.Ambient))) {
+      names.add(st.name.text);
+    } else if (ts.isVariableStatement(st)) {
       for (const decl of st.declarationList.declarations) bindingNames(decl.name, names);
     }
   }

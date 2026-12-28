@@ -335,7 +335,7 @@ export type SuppliedArchiveInstallResult = {
  * The kind is not a parameter: it comes from the archive's own manifest through
  * the shared resolver, and it is what the store placement and the pipeline's
  * trust decision are both told. This is the twin of the repository road's
- * `installGitHubSuppliedPackage`; the SCREEN takes the dispatcher-driven road
+ * `installRepositorySuppliedPackage`; the SCREEN takes the dispatcher-driven road
  * (src/lib/supplied-package-install.ts), which runs this same pipeline through
  * the activate hook AND then the kind's native handler in its declared order.
  */

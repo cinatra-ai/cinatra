@@ -289,6 +289,13 @@ export type ObjectTypeDefinition<T = unknown> = {
    */
   publishedFields?: readonly PublishedFieldDeclaration[];
   /**
+   * The path of the ONE field of this type's JSON content that holds the address
+   * of the item's own record (cinatra#3092), read at registration from the
+   * `x-cinatra-record-address` keyword of the claim over a type the pack owns
+   * (`parseClaimRecordAddress` in `./claims`). Absent: the type names none.
+   */
+  recordAddressPath?: string;
+  /**
    * Optional function returning a stable identity key for dedup lookup before
    * Graphiti writes. Return `null` when the data has no natural identifier
    * (e.g. a free-form note without email/url/slug).

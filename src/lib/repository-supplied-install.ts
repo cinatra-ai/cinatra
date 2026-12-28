@@ -27,9 +27,9 @@
 import { isContentDigest } from "@cinatra-ai/extension-types";
 import {
   COMMIT_SHA_PATTERN,
-  fetchGitHubSuppliedPackageAtPin,
-  type GitHubSuppliedPackagePreview,
-  type GitHubTreeClient,
+  fetchRepositorySuppliedPackageAtPin,
+  type RepositorySuppliedPackagePreview,
+  type RepositoryTreeClient,
 } from "@cinatra-ai/skills/repository-package-intake";
 import {
   installExtensionFromSuppliedSnapshot,
@@ -40,33 +40,30 @@ import type { ExtensionStoreKind } from "@/lib/extension-package-store-core";
 import { writeSuppliedSnapshot } from "@/lib/extension-package-store";
 import { buildNpmLayoutTarball } from "@/lib/supplied-package-tarball";
 
-export { previewGitHubSuppliedPackage } from "@cinatra-ai/skills/repository-package-intake";
-export type { GitHubSuppliedPackagePreview, GitHubTreeClient };
-
 /**
  * What the caller echoes back from the preview. Both halves are checked: the sha
  * says which commit was approved, the digest says which bytes were read at it,
  * and an install that cannot reproduce BOTH is not the install that was
  * previewed.
  */
-export type GitHubSuppliedInstallPin = {
+export type RepositorySuppliedInstallPin = {
   resolvedSha: string;
   contentDigest: string;
 };
 
-export type GitHubSuppliedInstallInput = {
-  client: GitHubTreeClient;
+export type RepositorySuppliedInstallInput = {
+  client: RepositoryTreeClient;
   owner: string;
   repo: string;
   /** The ref the operator submitted — recorded on the row, never re-resolved here. */
   ref: string;
-  pin: GitHubSuppliedInstallPin;
+  pin: RepositorySuppliedInstallPin;
   /**
    * The preview the pin came from, when the caller still holds it. Passing it
    * lets the driver refuse a pin that was never previewed at all — the caller
    * side of the same mismatch the staging echo-check catches on the server side.
    */
-  preview?: GitHubSuppliedPackagePreview;
+  preview?: RepositorySuppliedPackagePreview;
   orgId?: string | null;
   actorUserId?: string | null;
   storeRoot?: string;
@@ -81,10 +78,10 @@ export type GitHubSuppliedInstallInput = {
   stageSnapshot?: (contentDigest: string, tarball: Uint8Array) => Promise<string>;
 };
 
-export type GitHubSuppliedInstallResult = {
+export type RepositorySuppliedInstallResult = {
   result: InstallPipelineResult;
   /** What was actually read at the pin — the row's own account of the install. */
-  package: GitHubSuppliedPackagePreview;
+  package: RepositorySuppliedPackagePreview;
 };
 
 /**
@@ -92,7 +89,7 @@ export type GitHubSuppliedInstallResult = {
  * made. A malformed pin is a caller bug, and the cheapest place to say so is
  * before the network.
  */
-export function assertWellFormedPin(pin: GitHubSuppliedInstallPin): void {
+export function assertWellFormedPin(pin: RepositorySuppliedInstallPin): void {
   if (!COMMIT_SHA_PATTERN.test(pin.resolvedSha)) {
     throw new Error(
       `[github-install] "${pin.resolvedSha}" is not an immutable 40-character commit sha — ` +
@@ -114,8 +111,8 @@ export function assertWellFormedPin(pin: GitHubSuppliedInstallPin): void {
  * pin can be perfectly well-formed and still be somebody else's commit.
  */
 export function assertPinMatchesPreview(
-  preview: GitHubSuppliedPackagePreview,
-  pin: GitHubSuppliedInstallPin,
+  preview: RepositorySuppliedPackagePreview,
+  pin: RepositorySuppliedInstallPin,
 ): void {
   if (preview.resolvedSha !== pin.resolvedSha) {
     throw new Error(
@@ -140,16 +137,16 @@ export function assertPinMatchesPreview(
  * downstream by the trust boundary leg 1 established — correctly, and without
  * this module needing to know why.
  */
-export async function installGitHubSuppliedPackage(
-  input: GitHubSuppliedInstallInput,
+export async function installRepositorySuppliedPackage(
+  input: RepositorySuppliedInstallInput,
   deps: SuppliedInstallPipelineDeps,
-): Promise<GitHubSuppliedInstallResult> {
+): Promise<RepositorySuppliedInstallResult> {
   assertWellFormedPin(input.pin);
   if (input.preview) assertPinMatchesPreview(input.preview, input.pin);
 
-  // Re-read AT THE PIN. `fetchGitHubSuppliedPackageAtPin` does not resolve the
+  // Re-read AT THE PIN. `fetchRepositorySuppliedPackageAtPin` does not resolve the
   // ref again, and it refuses a commit that comes back under a different id.
-  const staged = await fetchGitHubSuppliedPackageAtPin({
+  const staged = await fetchRepositorySuppliedPackageAtPin({
     client: input.client,
     owner: input.owner,
     repo: input.repo,

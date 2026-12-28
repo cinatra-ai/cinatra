@@ -116,6 +116,28 @@ beforeEach(() => {
 });
 
 describe("importAgentTemplate upload path goes live (cinatra#2653)", () => {
+  it("keeps the creator without assigning an owner or warning when access is omitted", async () => {
+    const result = await importAgentTemplate("emlwLXBheWxvYWQ=", undefined, {
+      redirect: false,
+      requireRuntimeMount: false,
+    });
+    expect(importAgentTemplateCore.mock.calls[0][2]).toMatchObject({ creatorId: "admin-1" });
+    expect(saveExtensionAccessPolicy).not.toHaveBeenCalled();
+    expect(setExtensionInstaller).not.toHaveBeenCalled();
+    expect(result.warnings).toEqual([]);
+  });
+
+  it.each(["refused", "thrown"])("skips the owner after a %s access save", async (failure) => {
+    if (failure === "refused") saveExtensionAccessPolicy.mockResolvedValueOnce({ ok: false });
+    else saveExtensionAccessPolicy.mockRejectedValueOnce(new Error("save failed"));
+    const result = await importAgentTemplate("emlwLXBheWxvYWQ=", undefined, {
+      redirect: false,
+      permissions: { policy: uploadPolicy },
+    });
+    expect(setExtensionInstaller).not.toHaveBeenCalled();
+    expect(result.warnings).toEqual(["Could not save access policy — re-save from the agent template detail page."]);
+  });
+
   it("publishes through the ONE atomic op, AFTER the scope policy is saved", async () => {
     const result = await importAgentTemplate("emlwLXBheWxvYWQ=", undefined, {
       redirect: false,
@@ -128,7 +150,10 @@ describe("importAgentTemplate upload path goes live (cinatra#2653)", () => {
       createdBy: "admin-1",
       claim: { kind: "organization", orgId: "org-1" },
     });
-    // The scope is saved BEFORE go-live, so the agent surfaces already scoped.
+    expect(setExtensionInstaller).toHaveBeenCalledWith("agent_template", "tpl-1", "admin-1");
+    expect(saveExtensionAccessPolicy.mock.invocationCallOrder[0]).toBeLessThan(
+      setExtensionInstaller.mock.invocationCallOrder[0],
+    );
     expect(saveExtensionAccessPolicy.mock.invocationCallOrder[0]).toBeLessThan(
       publishAgentTemplateAndBindVersion.mock.invocationCallOrder[0],
     );
