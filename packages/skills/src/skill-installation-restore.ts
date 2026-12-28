@@ -29,7 +29,7 @@ export async function writeMissingSkillInstallationEntries(): Promise<void> {
       await installSkillPackageFromVerdaccio({ packageName: row.packageName, orgId });
     } catch (error) {
       console.warn(
-        `[skills] no catalog entry could be written for ${row.packageName} (${orgId ?? "workspace"}); its runs may read the shared catalog.`,
+        `[skills] no catalog entry could be written for ${row.packageName} (${orgId ?? "workspace"}); until then its runs read the shared catalog, or stop when another installation of the package has entries.`,
         error,
       );
     }
