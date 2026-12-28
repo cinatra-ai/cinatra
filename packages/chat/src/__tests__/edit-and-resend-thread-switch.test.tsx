@@ -623,6 +623,19 @@ describe("an answer that still runs when the page opens (cinatra#7964)", () => {
     expect(joined).toHaveLength(1);
   }, 15_000);
 
+  it("is completed by the regular read when this page lost its connection", async () => {
+    const question = { id: "a-u2", role: "user", content: "second question" };
+    const having = (answer: Record<string, unknown>) => ({ ...A, messages: [...A.messages, question, { id: "a-a2", role: "assistant", ...answer }] });
+    BODIES[THREAD_A] = having({ content: "Half", error: "The connection was lost." });
+    chatNetwork();
+    const view = await mountOnOriginThread();
+    await waitFor(() => expect(view.getByText(/The connection was lost/)).toBeTruthy());
+    // The conversation has the same number of messages, and only one of them is longer.
+    BODIES[THREAD_A] = having({ content: "Half and the rest" });
+    await waitFor(() => expect(view.getByText("Half and the rest")).toBeTruthy(), { timeout: 5_000 });
+    expect(view.queryByText(/The connection was lost/)).toBeNull();
+  }, 10_000);
+
   it("is not joined when the person has left the conversation by then", async () => {
     BODIES[THREAD_A] = open;
     let ready = (): void => {};
