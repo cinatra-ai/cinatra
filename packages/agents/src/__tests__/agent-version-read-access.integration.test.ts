@@ -137,21 +137,25 @@ type Tool = typeof tools[number];
 type Ids = Awaited<ReturnType<typeof seedAgent>>;
 type Answer = "found" | "not found" | "cannot be read";
 
-async function checkTool(tool: Tool, person: Person, ids: Ids, answer: Answer) {
-  const { templateId, fromVersionId, toVersionId } = ids;
+async function callTool(tool: Tool, person: Person, ids: Ids): Promise<unknown> {
   const inputs = {
-    agent_version_list: { templateId },
-    agent_version_get: { versionId: fromVersionId },
+    agent_version_list: { templateId: ids.templateId },
+    agent_version_get: { versionId: ids.fromVersionId },
     agent_version_diff: ids,
   };
+  return handlers[tool]({
+    primitiveName: tool, input: inputs[tool], actor: actorFor(person), mode: "deterministic",
+  });
+}
+
+async function checkTool(tool: Tool, person: Person, ids: Ids, answer: Answer) {
+  const { templateId, fromVersionId, toVersionId } = ids;
   const found = {
     agent_version_list: { total: 2, items: [{ id: toVersionId }, { id: fromVersionId }] },
     agent_version_get: { id: fromVersionId, templateId, snapshot: { name: "first" } },
     agent_version_diff: { from: { id: fromVersionId }, to: { id: toVersionId } },
   };
-  const result = handlers[tool]({
-    primitiveName: tool, input: inputs[tool], actor: actorFor(person), mode: "deterministic",
-  });
+  const result = callTool(tool, person, ids);
   if (answer === "found") {
     expect(await result).toMatchObject(found[tool]);
     return;
@@ -434,8 +438,8 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("template tools follow the stor
         const agents = globalThis.__cinatraAgentBuilderPool!;
         const there = vi.spyOn(agents, "connect").mockImplementation(() => elsewhere.connect());
         try {
-          // No people there at all: the read fails.
-          await expect(checkTool(tool, "teammate", ids, "found")).rejects.toThrow();
+          // No people there at all: the read itself fails, on the missing table.
+          await expect(callTool(tool, "teammate", ids)).rejects.toMatchObject({ cause: { code: "42P01" } });
           expect(there).toHaveBeenCalledOnce();
           // The tables are there and do not know the caller: refused, not looked up here.
           await elsewhere.query('CREATE TABLE public."user" (id text, role text)');
