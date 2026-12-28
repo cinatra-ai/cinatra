@@ -7,6 +7,7 @@ import {
 } from "./artifact-creation";
 import { assertSemanticType } from "./semantic-assertion-store";
 import { canAccessArtifactExtension } from "./artifact-extension-access";
+import { artifactKindLabelFor } from "./artifact-kind-label";
 import { resolveBoundArtifactTarget } from "./resolve-bound-artifact-type";
 import type { ActorContext } from "@/lib/authz/actor-context";
 
@@ -57,7 +58,7 @@ export type MaterializeArtifactFromTemplateInput = {
    *  pack; a single-artifact-safe-type pack resolves from `extension` alone. */
   objectTypeId?: string;
   /** Optional title for the new artifact (defaults to the extension's
-   *  short label). */
+   *  name and the word "starter"). */
   title?: string;
 };
 
@@ -75,11 +76,6 @@ export type MaterializeArtifactFromTemplateResult =
 /** Build a single-pass AsyncIterable<Uint8Array> from a string. */
 async function* asUtf8Stream(s: string): AsyncIterable<Uint8Array> {
   yield new TextEncoder().encode(s);
-}
-
-function shortExtensionLabel(ext: string): string {
-  if (!ext.startsWith("@cinatra-ai/")) return ext;
-  return ext.replace(/^@cinatra-ai\//, "").replace(/-artifact$/, "");
 }
 
 /**
@@ -183,7 +179,7 @@ export async function materializeArtifactFromTemplate(
   // Fallback content: empty-content markdown placeholder. This gives the user
   // a usable starter representation they can edit when no template is
   // declared.
-  const templateContent = `# ${input.title ?? shortExtensionLabel(input.extension)}\n\n_Empty starter template created by Cinatra. Edit me!_\n`;
+  const templateContent = `# ${input.title ?? artifactKindLabelFor(input.extension)}\n\n_Empty starter template created by Cinatra. Edit me!_\n`;
 
   // `originKind` should reflect the truth of the creation channel. No agent
   // ran, and no live external generator fetched content. `upload` is the
@@ -204,7 +200,7 @@ export async function materializeArtifactFromTemplate(
     createdBy: input.actor.principalId ?? null,
     ownerLevel: "organization",
     ownerId: input.orgId,
-    title: input.title ?? `${shortExtensionLabel(input.extension)} starter`,
+    title: input.title ?? `${artifactKindLabelFor(input.extension)} starter`,
     declaredMime: textCompatibleMime,
     originKind: "upload",
     stream: asUtf8Stream(templateContent),

@@ -65,6 +65,7 @@
 // HOST PORTS AND SERVICES: unbounded-port-member checks the ports of register(ctx)
 // for a free name paired with an untyped value. unbounded-host-service-member
 // and unbounded-injected-service-member check SDK service declarations (cinatra#7329).
+// unbounded-host-service-object-member checks object parameters and returned services (cinatra#7627).
 //
 // SINGLE-FAMILY STEP KINDS (cinatra#5364, rule `single-family-step-kind-in-core`): a kind of a
 // step-screen kind table that carries no pack word but that only one extension family uses, read
@@ -267,6 +268,9 @@
 // icon. A generic icon of a package that also holds brands is no finding. See the border document.
 // In react-icons/lia, which draws Font Awesome again, the names of Font Awesome's brands are marks too.
 //
+// EXTENSION PICTURE TABLES (cinatra#7997, rule `extension-picture-table-in-core`): a row of a table in
+// core that gives a pinned extension, under any of its own names, a picture. See the border document.
+//
 // CONNECTOR ADDRESSES (cinatra#7772, rule `connector-short-name-in-core-address`): a name that the
 // manifest of a connector declares, as a whole path segment or query value of a string or template
 // in core that starts with one slash. See the border document for the forms it reads.
@@ -280,6 +284,8 @@
 // CONNECTION KEYS (cinatra#7325, rule `vendor-connection-key-name-in-core`): read pinned non-artifact
 // connection keys outside core package prefixes. Keep shared names with their existing readings.
 //
+// TYPE UNIONS (cinatra#7326): read the string members of every type union.
+//
 // THREE MORE POSITIONS (cinatra#7326, stage 1): SDK members, host service ids and package
 // folders each keep their own rule and one matching name. Each file records a member once
 // per owner and an id once.
@@ -289,6 +295,8 @@
 // LOCAL FUNCTIONS (cinatra#7326): read the names of functions that a file does not export.
 //
 // PERMITTED VALUES (cinatra#7326): read the strings a schema or a top-level constant list permits.
+//
+// CALL ARGUMENTS (cinatra#7326): read the plain strings core hands to a call.
 //
 // IMPORTS (cinatra#7326): the TypeScript compiler says which file an import names.
 //
@@ -345,7 +353,7 @@ import { readArtifactClaimIds } from "../audit/extension-produces-deps-gate.mjs"
 import { Modules } from "../audit/connector-artifact-road-gate.mjs";
 import { appDirWalk, appEntryReading } from "../audit/lib/app-entry-file.mjs";
 import { CLAIMED_OBJECT_TYPE_ID_RE } from "../extensions/artifact-objecttypes-claims.mjs";
-import { moduleLoaderCalls } from "./lib/module-loader-calls.mjs";
+import { isModuleLoaderCall, moduleLoaderCalls } from "./lib/module-loader-calls.mjs";
 import { jsonLeafOccurrences, jsonPointer, KIND_SUFFIX_RE, leafParts, packLeafNames, PATH_PART_SEPARATORS } from "./lib/pack-leaf-reading.mjs";
 import { collectPassthroughSteps } from "./lib/passthrough-steps.mjs";
 import { brandIconSource, installedFontAwesomeBrands } from "./lib/brand-icon-packages.mjs";
@@ -4419,6 +4427,131 @@ export function scanBrandIconImports({ file, text }) {
   return out;
 }
 
+/** `extension-picture-table-in-core` (cinatra#7997): the rule id of a table row in core that gives a
+ *  pinned extension a picture. */
+export const EXTENSION_PICTURE_TABLE_RULE = "extension-picture-table-in-core";
+
+/** The connector names that are common words of the product: core may draw a generic icon for e-mail or a
+ *  blog, or for the action to send something again. The connectors' package names are still read. */
+export const GENERIC_CONNECTOR_NAMES = new Set([
+  ...["email", "Email", "crm", "CRM", "blog", "Blog", "social-media", "Social Media", "media-feeds", "Media Feeds"],
+  ...["mcp-client", "MCP Clients", "mcp-server", "MCP Servers", "a2a-server", "A2A Servers", "resend", "Resend"],
+]);
+
+/** The names a picture row is read for, as Map<name, packages (sorted)>, for the packages the locks pin,
+ *  whatever their names end in: the package name of each, and for each whose manifest says
+ *  `kind: "connector"` also the package name without the scope, without the kind at its end, the names the
+ *  manifest declares (MANIFEST_NAME_FIELDS), the display name and the paired brand (`cinatra.pairedBrand`,
+ *  as written and in lower case), minus GENERIC_CONNECTOR_NAMES. Any other package is read without its
+ *  scope only when its name ends in a kind: without it, the name can be a common word. */
+export function extensionPictureNames(packs, manifests) {
+  const names = new Map();
+  for (const p of packs) {
+    const c = manifests.get(p)?.cinatra;
+    const leaf = String(p).replace(/^@[^/]+\//, "");
+    const own = [String(p)];
+    if (KIND_SUFFIX_RE.test(leaf)) own.push(leaf);
+    if (c?.kind === "connector") {
+      const brand = typeof c.pairedBrand === "string" ? c.pairedBrand.trim() : "";
+      own.push(leaf.replace(KIND_SUFFIX_RE, ""), c.displayName, brand, brand.toLowerCase(), ...MANIFEST_NAME_FIELDS.flatMap(([, read]) => read(c)));
+    }
+    for (const name of own) {
+      if (typeof name !== "string" || !name || GENERIC_CONNECTOR_NAMES.has(name)) continue;
+      names.set(name, [...new Set([...(names.get(name) ?? []), String(p)])].sort());
+    }
+  }
+  return names;
+}
+
+const IMAGE_ADDRESS_RE = /^data:image\/|\.(?:svg|png|jpe?g|webp|gif|avif|ico)(?:[?#].*)?$/i;
+
+/** The names a file imports from an image file. Each counts in the whole file: a function that uses the
+ *  same name for something else is not told apart. */
+function importedImages(sf) {
+  const images = new Set();
+  for (const n of sf.statements) {
+    if (!ts.isImportDeclaration(n) || !n.importClause || !ts.isStringLiteral(n.moduleSpecifier) || !IMAGE_ADDRESS_RE.test(n.moduleSpecifier.text)) continue;
+    const { name, namedBindings } = n.importClause;
+    if (name) images.add(name.text);
+    if (namedBindings && ts.isNamedImports(namedBindings)) for (const e of namedBindings.elements) images.add(e.name.text);
+  }
+  return images;
+}
+
+/** Whether a value written in a row holds a picture: JSX, an image address, a name from an
+ *  image file (importedImages), a function written there that returns one, or an object, array or condition
+ *  (`a ? b : c`, `a && b`, `a || b`, `a ?? b`) with one in it. Any other name is not followed. */
+function isPicture(node, pictures) {
+  const n = node && unwrap(node);
+  if (!n) return false;
+  const holds = (x) => isPicture(x, pictures);
+  if (ts.isJsxElement(n) || ts.isJsxSelfClosingElement(n) || ts.isJsxFragment(n)) return true;
+  const text = stringValue(n);
+  if (text !== null) return IMAGE_ADDRESS_RE.test(text);
+  if (ts.isIdentifier(n)) return pictures.has(n.text);
+  if (ts.isArrowFunction(n) || ts.isFunctionExpression(n) || ts.isMethodDeclaration(n) || ts.isGetAccessorDeclaration(n)) {
+    if (!n.body) return false;
+    if (!ts.isBlock(n.body)) return holds(n.body);
+    let found = false;
+    const visit = (x) => {
+      if (found || ts.isFunctionLike(x)) return;
+      if (ts.isReturnStatement(x)) found = holds(x.expression);
+      ts.forEachChild(x, visit);
+    };
+    ts.forEachChild(n.body, visit);
+    return found;
+  }
+  if (ts.isConditionalExpression(n)) return holds(n.whenTrue) || holds(n.whenFalse);
+  if (ts.isBinaryExpression(n) && (isLogical(n) || n.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken)) return holds(n.left) || holds(n.right);
+  if (ts.isArrayLiteralExpression(n)) return n.elements.some(holds);
+  if (ts.isObjectLiteralExpression(n)) return n.properties.some((m) => holds(memberValue(m)));
+  return false;
+}
+
+/** The value of one object literal member: of a property or a shorthand
+ *  property; a method or a getter stands for itself. */
+function memberValue(m) {
+  if (ts.isPropertyAssignment(m)) return m.initializer;
+  if (ts.isShorthandPropertyAssignment(m)) return m.name;
+  return ts.isMethodDeclaration(m) || ts.isGetAccessorDeclaration(m) ? m : null;
+}
+
+/** The rows of core's tables that give an extension a picture (isPicture), in the files the leaf rule
+ *  reads. A row names the extension by EXACTLY one of `names` in one of three places: as an object key
+ *  (`{ linkedin: <Mark /> }`), as the first member of a pair (`["linkedin", <Mark />]`, the row of a
+ *  `Map`), or as a property beside the picture (`{ name: "LinkedIn", logo: "/marks/x.svg" }`). */
+export function scanExtensionPictureTables({ file, text, names }) {
+  const sf = parseLiteralRuleFile(file, text);
+  if (!sf) return [];
+  const pictures = importedImages(sf);
+  const out = [];
+  const counts = new Map();
+  const report = (node, name, position) =>
+    out.push(
+      finding(
+        EXTENSION_PICTURE_TABLE_RULE,
+        file,
+        sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1,
+        occurrenceDetail(counts, EXTENSION_PICTURE_TABLE_RULE, `${name} (${position})`),
+        `core holds a picture for the extension ${names.get(name).join(", ")}; core holds no extension's logo, the extension declares its own (\`cinatra.logo\`)`,
+      ),
+    );
+  walk(sf, (n) => {
+    if (ts.isArrayLiteralExpression(n) && n.elements.length > 1) {
+      const name = stringValue(n.elements[0]);
+      if (name !== null && names.has(name) && n.elements.slice(1).some((e) => isPicture(e, pictures))) report(n, name, "pair");
+    }
+    if (!ts.isObjectLiteralExpression(n)) return;
+    for (const m of n.properties) {
+      const key = memberKey(m);
+      if (key !== null && names.has(key) && isPicture(memberValue(m), pictures)) report(m, key, "object key");
+      const value = ts.isPropertyAssignment(m) ? stringValue(m.initializer) : null;
+      if (value !== null && names.has(value) && n.properties.some((o) => o !== m && isPicture(memberValue(o), pictures))) report(m, value, "record");
+    }
+  });
+  return out;
+}
+
 const KIND_KEY_RE = /^(.*?)::(.+?) \((@[^()]+)\)(?: \(occurrence (\d+)\))?$/;
 
 /** A kind finding keeps the detail its ledger entry recorded while every
@@ -4455,20 +4588,100 @@ export function unboundedHostServiceMemberFindings({ repoRoot }) {
   if (!existsSync(join(repoRoot, contract))) throw new Error(`Missing host service contract: ${contract}`);
   let selected = false;
   const out = new Map();
-  const unwrap = (type) => {
-    while (type && ts.isParenthesizedTypeNode(type)) type = type.type;
-    return type;
-  };
   const parts = (type) => {
-    const node = unwrap(type);
+    const node = unwrapType(type);
     return ts.isUnionTypeNode(node) ? node.types.flatMap(parts) : [node];
   };
   const injectedRule = "unbounded-injected-service-member";
+  const objectRule = "unbounded-host-service-object-member";
+  const realRoot = realpathSync(repoRoot);
+  const rel = (abs) => relative(realRoot, abs).split(sep).join("/");
+  const rootNames = walkProductFiles(join(realRoot, src), [], realRoot)
+    .filter((abs) => parseLiteralRuleFile(rel(abs), readFileSync(abs, "utf8")));
+  // The SDK's files with every declaration file of tsconfig.json's file list.
+  const { fileNames } = ts.getParsedCommandLineOfConfigFile(join(realRoot, "tsconfig.json"), {},
+    { ...ts.sys, onUnRecoverableConfigFileDiagnostic: () => { throw new Error("[core-extension-border] tsconfig.json cannot be read"); } });
+  const declarations = fileNames.filter((file) => /\.d\.[mc]?ts$/.test(file));
+  const program = ts.createProgram({ rootNames: [...new Set([...declarations, ...rootNames])], options: productCompilerOptions(realRoot) });
+  const checker = program.getTypeChecker();
+  const F = ts.TypeFlags;
+  const tokens = (node) => writtenTokens(node, node.getSourceFile()).replace(/ [;,]$/, "");
+  const local = (decl) => {
+    const sf = decl.getSourceFile();
+    const file = rel(sf.fileName);
+    return !program.isSourceFileDefaultLibrary(sf) && !file.startsWith("../") && !file.split("/").includes("node_modules");
+  };
+  const properties = (type) => checker.getPropertiesOfType(type).filter((p) => !p.declarations?.length || p.declarations.some(local));
 
-  for (const abs of walkProductFiles(join(repoRoot, src), [], repoRoot)) {
-    const file = relative(repoRoot, abs).split(sep).join("/");
-    const sf = parseLiteralRuleFile(file, readFileSync(abs, "utf8"));
-    if (!sf) continue;
+  function readObjects(detail, member, signature) {
+    const primary = checker.getSignatureFromDeclaration(signature);
+    function checked(type, symbol) {
+      if (type.flags & F.Any && (type.intrinsicName === "error" || type.intrinsicName === "unresolved")) {
+        const field = symbol ? ` (${symbol.name})` : "";
+        throw new Error(`[core-extension-border] could not resolve a type of ${detail}${field}`);
+      }
+      return type;
+    }
+    const typeOf = (symbol) => checked(checker.getTypeOfSymbol(symbol), symbol);
+    const alternatives = (t) => (checked(t).isUnion() ? t.types : [t]).filter((a) => !(a.flags & (F.Null | F.Undefined)));
+    function inspect(sig, returned) {
+      const own = new Set([...(primary.typeParameters ?? []), ...(sig.typeParameters ?? [])].filter((t) => !t.getConstraint()));
+      function pair(types) {
+        const single = types.map(alternatives).filter((values) => values.length === 1).flat();
+        return single.some((t) => t.flags & F.String) && single.some((t) => t.flags & (F.Any | F.Unknown) || own.has(t));
+      }
+      // The checker keeps the this parameter separate.
+      const params = sig.parameters.filter((p) => !p.valueDeclaration?.dotDotDotToken).map(typeOf);
+      let found = returned && pair(params);
+      for (const param of params.flatMap(alternatives)) {
+        const constraint = param.isTypeParameter() ? checker.getBaseConstraintOfType(param) : undefined;
+        for (const type of alternatives(constraint ?? param)) {
+          if (!(type.flags & (F.Object | F.Intersection)) || checker.isArrayType(type) || checker.isTupleType(type)) continue;
+          if (pair(properties(type).map(typeOf))) found = true;
+        }
+      }
+      if (!found) return;
+      const node = returned ?? member;
+      const sf = node.getSourceFile();
+      // A returned member is named by the declaration that stands in the returned type.
+      let owner = returned;
+      while (owner && !ts.isInterfaceDeclaration(owner) && !ts.isTypeAliasDeclaration(owner)) owner = owner.parent;
+      const f = finding(objectRule, rel(sf.fileName), sf.getLineAndCharacterOfPosition(node.getStart()).line + 1,
+        returned ? `${rel(member.getSourceFile().fileName)}::${detail} => ${owner?.name.text ?? "module"}: ${tokens(returned)}` : detail,
+        "a service member pairs a free name with an untyped value in an object parameter or returned service (cinatra#7627)");
+      // One key, one record: the same method in two alternatives of one returned union is one.
+      out.set(keyOf(f), f);
+    }
+    function calls(type, member) {
+      for (const sig of type.getCallSignatures()) {
+        const node = member ?? sig.getDeclaration();
+        if (node && local(node)) inspect(sig, node);
+      }
+    }
+    inspect(primary);
+    for (const result of alternatives(primary.getReturnType())) {
+      const promised = result.getSymbol()?.name === "Promise" ? checker.getTypeArguments(result)[0] : undefined;
+      // The parts of an intersection are read as types of their own.
+      for (const service of alternatives(promised ?? result).flatMap((t) => (t.isIntersection() ? t.types : [t]))) {
+        // A generic class arrives as a reference to it.
+        if ((service.target ?? service).isClass()) continue;
+        calls(service);
+        for (const prop of properties(service)) {
+          // A member is read only when one declaration makes it and the type checker gives the property
+          // that declaration's own symbol. It does not always: a generic type given type arguments gets
+          // a new symbol for each named member, and so can an interface that uses `this` or extends
+          // another type. Those members are not read.
+          const [declared, second] = prop.declarations ?? [];
+          if (!declared?.name || second || checker.getSymbolAtLocation(declared.name) !== prop) continue;
+          for (const type of alternatives(typeOf(prop))) calls(type, declared);
+        }
+      }
+    }
+  }
+
+  for (const abs of rootNames) {
+    const file = rel(abs);
+    const sf = program.getSourceFile(abs);
     const injected = new Set();
     for (const fn of sf.statements) {
       if (!ts.isFunctionDeclaration(fn) || !fn.name || !/^set[A-Z]/.test(fn.name.text)) continue;
@@ -4492,7 +4705,7 @@ export function unboundedHostServiceMemberFindings({ repoRoot }) {
         && decl.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)
         && !decl.modifiers.some((m) => m.kind === ts.SyntaxKind.DefaultKeyword);
       if (!host && !injected.has(name)) continue;
-      const body = ts.isInterfaceDeclaration(decl) ? decl : unwrap(decl.type);
+      const body = ts.isInterfaceDeclaration(decl) ? decl : unwrapType(decl.type);
       if (!ts.isInterfaceDeclaration(body) && !ts.isTypeLiteralNode(body) && !ts.isFunctionTypeNode(body)) continue;
       if (host && file === contract) selected = true;
       readMembers(name, body, host ? "unbounded-host-service-member" : injectedRule);
@@ -4504,7 +4717,7 @@ export function unboundedHostServiceMemberFindings({ repoRoot }) {
         if (ts.isMethodSignature(member) || ts.isPropertySignature(member)) {
           if (!ts.isIdentifier(member.name) && !ts.isStringLiteral(member.name)) continue;
           if (ts.isPropertySignature(member)) {
-            signature = unwrap(member.type);
+            signature = unwrapType(member.type);
             if (!signature) continue;
             if (!ts.isFunctionTypeNode(signature)) {
               if (nested) continue;
@@ -4518,11 +4731,13 @@ export function unboundedHostServiceMemberFindings({ repoRoot }) {
           }
         } else if (!ts.isCallSignatureDeclaration(member) && !ts.isFunctionTypeNode(member)) continue;
 
+        const detail = `${name}: ${tokens(member)}`;
+        readObjects(detail, member, signature);
         let free = false;
         let untyped = false;
         for (const param of signature.parameters) {
           if (!param.type || param.dotDotDotToken || param.name.text === "this") continue;
-          const type = unwrap(param.type);
+          const type = unwrapType(param.type);
           if (type.kind === ts.SyntaxKind.StringKeyword) free = true;
           else if (type.kind === ts.SyntaxKind.AnyKeyword || type.kind === ts.SyntaxKind.UnknownKeyword) untyped = true;
           else if (ts.isTypeReferenceNode(type) && ts.isIdentifier(type.typeName) && !type.typeArguments) {
@@ -4530,8 +4745,6 @@ export function unboundedHostServiceMemberFindings({ repoRoot }) {
           }
         }
         if (!free || !untyped) continue;
-        // The key holds the whole written member, so a recorded entry covers that text only.
-        const detail = `${name}: ${writtenTokens(member, sf).replace(/ [;,]$/, "")}`;
         const f = finding(
           rule, file, sf.getLineAndCharacterOfPosition(member.getStart(sf)).line + 1, detail,
           "a host service member takes a free name (a plain string) together with an untyped payload (any, unknown or an unconstrained type parameter): a generic tunnel to any core behaviour; declare the names as a literal union the manifest bounds (cinatra#7329)",
@@ -5882,6 +6095,7 @@ export const VENDOR_MODULE_IMPORT_RULE = "vendor-named-module-import";
 export const VENDOR_MODULE_CONSTANT_RULE = "vendor-name-in-module-constant";
 export const VENDOR_LOCAL_FUNCTION_RULE = "vendor-name-in-local-function";
 export const VENDOR_PERMITTED_VALUE_RULE = "vendor-name-in-permitted-value";
+export const VENDOR_CALL_ARGUMENT_RULE = "vendor-name-in-call-argument";
 export const VENDOR_STACK_RULE = "vendor-name-in-stack-file";
 
 // A part that holds a dot is quoted, so two dotted keys never read alike.
@@ -5955,7 +6169,8 @@ function holdsFunction(node) {
     return fallback && (holdsFunction(n.left) || holdsFunction(n.right));
   }
   if (!ts.isCallExpression(n)) return false;
-  const callee = ts.isPropertyAccessExpression(n.expression) ? n.expression.name : n.expression;
+  let callee = unwrap(n.expression);
+  if (ts.isPropertyAccessExpression(callee) && unwrap(callee.expression).getText() === "React") callee = callee.name;
   return ts.isIdentifier(callee) && callee.text === "useCallback" && holdsFunction(n.arguments[0]);
 }
 
@@ -6016,6 +6231,15 @@ function isJsonSchema(object) {
   return place !== null && (SCHEMA_PLACES.has(place.name.text) || named(place));
 }
 
+/** The method this call names on a schema that starts with `z`, or null. */
+function schemaMethod(call) {
+  const callee = ts.isCallExpression(call) ? unwrap(call.expression) : null;
+  if (!callee || !ts.isPropertyAccessExpression(callee)) return null;
+  let root = unwrap(callee.expression);
+  while (ts.isCallExpression(root) || ts.isPropertyAccessExpression(root)) root = unwrap(root.expression);
+  return ts.isIdentifier(root) && root.text === "z" ? callee.name.text : null;
+}
+
 /** One finding per name in a string that a schema or a top-level constant list permits. A schema that
  *  takes its list by name is covered at the list. */
 function permittedValueFindings(file, sf, combined, baselineKeys) {
@@ -6036,16 +6260,47 @@ function permittedValueFindings(file, sf, combined, baselineKeys) {
     for (const member of listMembers(decl.initializer)) add(`list ${decl.name.text}`, member);
   }
   const visit = (n) => {
-    if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && n.arguments.length) {
-      let root = n.expression.expression;
-      while (ts.isCallExpression(root) || ts.isPropertyAccessExpression(root)) root = root.expression;
-      if (ts.isIdentifier(root) && root.text === "z") {
-        const method = n.expression.name.text;
-        if (method === "literal" || method === "default") add("schema", n.arguments[0]);
-        if (method === "literal" || method === "enum") for (const member of listMembers(n.arguments[0])) add("schema", member);
-      }
+    const method = schemaMethod(n);
+    if (method !== null && n.arguments.length) {
+      if (method === "literal" || method === "default") add("schema", n.arguments[0]);
+      if (method === "literal" || method === "enum") for (const member of listMembers(n.arguments[0])) add("schema", member);
     } else if (ts.isPropertyAssignment(n) && n.name.text === "enum" && isJsonSchema(n.parent)) {
       for (const member of listMembers(n.initializer)) add("schema", member);
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  return out;
+}
+
+/** Is the first argument of this call no name that core hands over? It is the address of `import(…)`
+ *  or of a loader call, which the import rule reads, the value of a `z` schema's `literal` or
+ *  `default`, which the permitted value rule reads, or the text of its `describe`. */
+function firstArgumentIsExempt(call) {
+  return call.expression.kind === ts.SyntaxKind.ImportKeyword || isModuleLoaderCall(call, { ts, unwrap }) ||
+    ["literal", "default", "describe"].includes(schemaMethod(call));
+}
+
+/** One finding per called name and plain string argument of a file, for calls and `new`. */
+function callArgumentFindings(file, sf, combined, baselineKeys) {
+  const out = [];
+  const seen = new Set();
+  const visit = (n) => {
+    if (ts.isCallExpression(n) || ts.isNewExpression(n)) {
+      const callee = unwrap(n.expression);
+      const called = ts.isPropertyAccessExpression(callee) ? callee.name.text : ts.isIdentifier(callee) ? callee.text : "a call";
+      for (const arg of (n.arguments ?? []).slice(firstArgumentIsExempt(n) ? 1 : 0)) {
+        const value = nameValue(arg);
+        if (value === null) continue;
+        const label = `argument ${value.replace(/\p{Cc}/gu, "")} of ${called}`;
+        if (seen.has(label)) continue;
+        seen.add(label);
+        const names = positionMatches(value, combined);
+        if (names.length) out.push(positionFinding({
+          rule: VENDOR_CALL_ARGUMENT_RULE, file, line: sf.getLineAndCharacterOfPosition(arg.getStart(sf)).line + 1,
+          label, message: "core hands a call a value named after an outside vendor",
+        }, names, baselineKeys));
+      }
     }
     ts.forEachChild(n, visit);
   };
@@ -6061,6 +6316,7 @@ function vendorCodePositions(file, text, combined, baselineKeys) {
   const out = moduleConstantFindings(file, sf, combined, baselineKeys);
   out.push(...localFunctionFindings(file, text, sf, combined, baselineKeys));
   out.push(...permittedValueFindings(file, sf, combined, baselineKeys));
+  out.push(...callArgumentFindings(file, sf, combined, baselineKeys));
   const seen = new Set();
   const add = (node, rule, kind, name) => {
     const label = kind + keyPart(name);
@@ -6151,6 +6407,43 @@ function vendorCodePositions(file, text, combined, baselineKeys) {
     if (sdk) readDeclaration(statement);
     visit(statement);
   }
+  return out;
+}
+
+export const VENDOR_TYPE_UNION_RULE = "vendor-name-in-type-union";
+
+/** One finding per file for each string member of a type union that carries a vendor name. A member
+ *  that `pack-short-name-set-in-core` reports in the same union stays with that rule. */
+function typeUnionFindings(file, text, combined, shortNames, baselineKeys) {
+  const sf = parseLiteralRuleFile(file, text);
+  if (!sf) return [];
+  const out = [];
+  const seen = new Set();
+  const nested = new Set();
+  const members = (type) => {
+    const t = unwrapType(type);
+    if (!ts.isUnionTypeNode(t)) return [{ node: t, value: literalTypeValue(t) }];
+    nested.add(t);
+    return t.types.flatMap(members);
+  };
+  const visit = (n) => {
+    if (ts.isUnionTypeNode(n) && !nested.has(n)) {
+      const all = members(n);
+      const set = shortNameSetMembers(all.map((m) => m.value), shortNames)?.found ?? [];
+      for (const { node, value } of all) {
+        if (value === null || seen.has(value) || set.includes(value) || /\s/.test(value) || WEB_LINK_RE.test(value)) continue;
+        const names = positionMatches(value, combined);
+        if (!names.length) continue;
+        seen.add(value);
+        out.push(positionFinding({
+          rule: VENDOR_TYPE_UNION_RULE, file, line: sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1,
+          label: `type union member ${keyPart(value)}`, message: "core names a member of a type union after an outside vendor",
+        }, names, baselineKeys));
+      }
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
   return out;
 }
 
@@ -6406,6 +6699,7 @@ export const KNOWN_RULES = new Set([
   "unbounded-port-member",
   "unbounded-host-service-member",
   "unbounded-injected-service-member",
+  "unbounded-host-service-object-member",
   "port-shape",
   "pack-slug-in-core",
   "pack-slug-in-core-template-span",
@@ -6458,6 +6752,8 @@ export const KNOWN_RULES = new Set([
   "vendor-short-name-key-in-core",
   // cinatra#5481, stage 7: one vendor short name in a type position that picks one extension's entry.
   "vendor-short-name-type-in-core",
+  // cinatra#7326: a string member of a type union.
+  "vendor-name-in-type-union",
   // cinatra#4517: a vendor mark imported from a brand icon package.
   "brand-icon-import-in-core",
   // cinatra#7772: a connector short name in a core address.
@@ -6473,11 +6769,14 @@ export const KNOWN_RULES = new Set([
   "vendor-name-in-module-constant",
   "vendor-name-in-local-function",
   "vendor-name-in-permitted-value",
+  "vendor-name-in-call-argument",
   // cinatra#7328, stages 1 through 5.
   "vendor-name-in-stack-file",
   "vendor-client-in-bundle-externals",
   "vendor-name-in-docker-and-config-file",
   "vendor-name-in-docker-lock-file",
+  // cinatra#7997: a table row that gives a pinned extension a picture.
+  "extension-picture-table-in-core",
 ]);
 
 /** Rules removed from the gate on purpose (cinatra#5060: the word-based rules). A base ledger that
@@ -6772,6 +7071,8 @@ export function scanRepository({
   // cinatra#5490: the names the pinned manifests declare, read where the extension tree is read (a
   // fixture tree that passes `declaredTypeIds` has none).
   const declaredNames = declaredTypeIds ? new Map() : loadManifestShortNames(repoRoot, pinnedPacks);
+  // cinatra#7997: every name of a pinned extension that a table row in core may give a picture.
+  const pictureNames = extensionPictureNames(pinnedPacks, declaredTypeIds ? new Map() : readPinnedManifests(repoRoot, pinnedPacks));
   // cinatra#5512: the capability skill names, by the same reader.
   const skillNames = declaredTypeIds ? new Map() : loadManifestSkillNames(repoRoot, pinnedPacks);
   // `singleFamilyKinds` likewise (cinatra#5364); the real run reads the manifests.
@@ -6846,6 +7147,7 @@ export function scanRepository({
       if (vendors) {
         findings.push(...scanAddressShortNames(parseSource(file, text), addresses));
         if (combined.size && (file.startsWith("src/") || /^packages\/[^/]+\/src\//.test(file))) {
+          positions.push(...typeUnionFindings(file, text, combined, shortNames, baseline.keys));
           if (!DECLARATION_FILE_RE.test(file)) importsByFile.set(file, vendorImportsOf(file, text, compilerOptions));
           positions.push(...vendorCodePositions(file, text, combined, baseline.keys));
         }
@@ -6879,6 +7181,7 @@ export function scanRepository({
       findings.push(...scanFlowShapeLiterals({ file, text, shapes }));
       findings.push(...scanHandCatalogReaders({ file, text, workspaceDirs, aliases }));
       findings.push(...scanBrandIconImports({ file, text }));
+      findings.push(...scanExtensionPictureTables({ file, text, names: pictureNames }));
       const kinds = scanStepScreenKindTables({ file, text, packs, singleFamilyKinds: families, declaredKinds });
       findings.push(...kinds.findings);
       kindTables += kinds.tables;

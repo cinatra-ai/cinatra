@@ -65,6 +65,7 @@ import {
   isLoadedExtensionIdentityCurrent,
   isLoadedExtensionIdentityMinted,
   type LoadedExtensionIdentity,
+  type RegistrationCommit,
 } from "@/lib/extension-capabilities-registry";
 // The host-internal SYSTEM capability id(s) — fenced behind the `/internal`
 // subpath (host modules are the sanctioned value-importer; see
@@ -465,6 +466,12 @@ export type ExtensionRecordIdentityInput = {
    * makes an extension first-party. Omitted = not first-party.
    */
   imageCode?: boolean;
+  /**
+   * cinatra#4893: whether the load attempt this ctx belongs to was registered,
+   * from the loader's `createRegistrationCommits`. `ctx.mcp.readStoredFile`
+   * works only with it. Omit it for a ctx that registers nothing.
+   */
+  registration?: RegistrationCommit;
 };
 
 function effectiveIdentity(identity: ExtensionRecordIdentityInput | undefined): {
@@ -916,6 +923,38 @@ function makeCallPrimitive(
   };
 }
 
+type StoredFileRequest = Parameters<NonNullable<ExtensionHostContext["mcp"]["readStoredFile"]>>[0];
+
+/** The extension's request as it is at the call, each field read once: the extension can change its object while the
+ *  read waits. Only unreadable fields leave us without a copy. */
+function copiedStoredFileRequest(input: StoredFileRequest): StoredFileRequest | undefined {
+  try {
+    const { artifactId, representationRevisionId, mimeTypes, maxBytes } = input ?? {};
+    return { artifactId, representationRevisionId, mimeTypes: Array.isArray(mimeTypes) ? [...mimeTypes] : [], maxBytes };
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * `ctx.mcp.readStoredFile` (cinatra#4893), the one implementation of every host
+ * context. The run of the call is judged in the read, never this package. A
+ * context whose registration was not committed, or that no loader registers (a
+ * probe, a teardown, a seeder), is refused there too, so the refusal is recorded.
+ */
+function makeReadStoredFile(
+  packageName: string,
+  identity: ExtensionRecordIdentityInput | undefined,
+): NonNullable<ExtensionHostContext["mcp"]["readStoredFile"]> {
+  return async (input) => {
+    const request = copiedStoredFileRequest(input);
+    const registered = identity?.registration?.isCommitted() === true;
+    const reader = { packageName, version: identity?.version ?? null };
+    const { readStoredFileForCall } = await import("@/lib/artifacts/extension-artifact-reads");
+    return readStoredFileForCall({ reader, registered, request });
+  };
+}
+
 function makeMcp(
   packageName: string,
   identity?: ExtensionRecordIdentityInput,
@@ -932,6 +971,7 @@ function makeMcp(
         loadedIdentity: identity?.loadedIdentity ?? null,
       }),
     callPrimitive: makeCallPrimitive(packageName, identity),
+    readStoredFile: makeReadStoredFile(packageName, identity),
     listExternalServers: async () => {
       const { listEnabledGlobalExternalMcpServers } = await import("@/lib/external-mcp-registry");
       return listEnabledGlobalExternalMcpServers();
@@ -1766,6 +1806,7 @@ export function createExtensionProbeHostContext(
     },
     listExternalServers: async () => [],
     getPublicBaseUrl: async () => ({ publicBaseUrl: null }),
+    readStoredFile: makeReadStoredFile(packageName, identity),
   };
   const probeCapabilities: ExtensionHostContext["capabilities"] = {
     registerProvider: (capability, provider) => {

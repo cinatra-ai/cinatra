@@ -29,6 +29,7 @@
 // (exit 2), never a pass.
 
 import { createRequire } from "node:module";
+import { LOGO_FORM, MAX_LOGO_BYTES, sanitizeSvgToDataUri } from "./logo-content.mjs";
 // The assistant validator the manifest rules read (a mirror of the product's
 // assistant schema).
 import {
@@ -317,12 +318,19 @@ export const RULE_DAYS = Object.freeze({
   "2026-12-27": [
     "manifest.sdk-copy-in-package",
   ],
+  "2026-12-28": [
+    "manifest.agent-llm-requirements-malformed",
+    "manifest.connector-settings-owner-advisory",
+    "manifest.logo-not-shown",
+    "manifest.logo-too-large",
+  ],
 });
 
 // ---------------------------------------------------------------------------
-// The fields a connector declares about its tools, its connection (cinatra#5317)
-// and its category (cinatra#7137), and the ONE rule that judges them. What each
-// field means is stated in ./connector-connection-fields.mjs, the module the generator, the
+// The fields a connector declares about its tools, its connection (cinatra#5317),
+// its category (cinatra#7137), the outside system it connects to and who owns its
+// settings (cinatra#7175), and the ONE rule that judges them. What each field means is
+// stated in scripts/extensions/lib/connector-connection-fields.mjs, the module the generator, the
 // install road and the runtime package store import; `checkManifest` (below)
 // judges them as rule manifest.connector-connection-fields, so the check in a
 // connector's own repository (../conformance-gate.mjs) and the install road
@@ -330,7 +338,7 @@ export const RULE_DAYS = Object.freeze({
 // ---------------------------------------------------------------------------
 
 /** The fields, in the order they are read and reported. */
-export const CONNECTOR_CONNECTION_FIELDS = Object.freeze(["mcpPrimitivePrefixes", "consumesConnectionFrom", "connectionConfigurationOnly", "connectionKeys", "category", "outsideSystem"]);
+export const CONNECTOR_CONNECTION_FIELDS = Object.freeze(["mcpPrimitivePrefixes", "consumesConnectionFrom", "connectionConfigurationOnly", "connectionKeys", "category", "outsideSystem", "settingsOwner"]);
 
 // The scoped shape the connector handler requires of a connector's own package
 // name (SCOPED_PACKAGE_NAME_RE in packages/extensions/src/connector-handler.ts).
@@ -400,6 +408,16 @@ export function connectorConnectionProblems(declaration, ownName) {
       Object.keys(outsideSystem).some((key) => key !== "name" && key !== "ordinaryWord")
     ) {
       problems.push(`cinatra.outsideSystem must be {"name": a non-empty string, "ordinaryWord": true or false}, the second optional, such as {"name":"examplecrm"}; it is ${JSON.stringify(outsideSystem)}.`);
+    }
+  }
+  if (has("settingsOwner")) {
+    const owner = declaration.settingsOwner;
+    const owners = ["person", "organization", "installation"];
+    const valid = Array.isArray(owner)
+      ? owner.length >= 2 && new Set(owner).size === owner.length && owner.every((value) => owners.includes(value))
+      : typeof owner === "string" && owners.includes(owner);
+    if (!valid) {
+      problems.push(`cinatra.settingsOwner must be "person", "organization" or "installation", or a list of at least two distinct values from these three, but the declared value is ${JSON.stringify(owner)}.`);
     }
   }
   return problems;
@@ -3411,8 +3429,17 @@ export function checkManifest(tree, pkg, rules, options = {}) {
         detail: 'connector extensions SHOULD declare cinatra.sdkAbiRange (recommend "^2" or a >=2.2 floor) for minimum-minor port refinement + a green compat badge. Not required — advisory only.',
       });
     }
+    if (cinatra.uiSurface != null && !("settingsOwner" in cinatra)) {
+      findings.push({
+        rule: "manifest.connector-settings-owner-advisory",
+        file: "package.json",
+        severity: "advisory",
+        detail: 'A connector with a setup page should declare who owns its settings in cinatra.settingsOwner. Use "person", "organization" or "installation", or a list of at least two different values when each row states its owner.',
+      });
+    }
   } else if (isAgentManifest(pkg)) {
     appendAll(findings, checkAgentManifest(tree, pkg));
+    appendAll(findings, checkWrittenLlmRequirements(cinatra, rules));
   }
   // kind === "workflow" | "skill": metadata-only, no rule (#979 addendum).
 
@@ -3448,13 +3475,9 @@ export function checkManifest(tree, pkg, rules, options = {}) {
 // with no host generator to lean on and must reach the same verdict on the same
 // manifest.
 //
-// It deliberately does NOT reproduce the CONTENT half: the SVG sanitizer verdict
-// and the inline size budget stay solely with `resolveDeclaredLogo`, which is
-// the only producer of the data URI anything renders. So this gate is a
-// NECESSARY, not sufficient, condition — a logo that passes here can still be
-// rejected at manifest generation on content grounds, which is the correct
-// direction for the asymmetry (the gate never green-lights something the
-// generator would then render unsafely).
+// Of the CONTENT only the size refuses. Whether the host shows the file is asked of the
+// function that makes its picture, `sanitizeSvgToDataUri` (./logo-content.mjs), and the
+// answer is a hint: that function reads by patterns, so it also turns down valid files.
 //
 // The `files`-scope check has NO counterpart anywhere else, and it is the one
 // this gate uniquely can make (codex round-7). A package with
@@ -3537,6 +3560,22 @@ export function checkDeclaredLogo(tree, pkg, { unusedRules } = {}) {
       detail: `cinatra.logo "${raw}" does not resolve to a readable file inside the package.`,
     });
     return findings;
+  }
+
+  // The size is asked first: a package is untrusted, so an oversize file is never read.
+  if (tree.size(rel) > MAX_LOGO_BYTES) {
+    findings.push({
+      rule: "manifest.logo-too-large",
+      file: rel,
+      detail: `The file that cinatra.logo names is larger than ${MAX_LOGO_BYTES} bytes, so the application does not read it. Export the logo again as a smaller SVG.`,
+    });
+  } else if (sanitizeSvgToDataUri(tree.readText(rel)) === null) {
+    findings.push({
+      rule: "manifest.logo-not-shown",
+      file: rel,
+      severity: "advisory",
+      detail: `The application does not show the file that cinatra.logo names, and shows the general picture of the kind instead. It shows ${LOGO_FORM}. This is a hint and refuses nothing. To have the logo shown, export it again as a plain SVG with shapes and gradients only.`,
+    });
   }
 
   // SHIPMENT — proved against npm's OWN packlist, not a `files` heuristic
@@ -4637,6 +4676,59 @@ function publishedFiles(tree, pkg) {
 
 const notPublishedHow = (viaDryRun, shippedBy) =>
   viaDryRun ? ` (per ${shippedBy})` : ' (per the "files" allowlist; `npm pack --dry-run` was unavailable)';
+
+// A written `cinatra.llmRequirements` (cinatra#7022) is judged by its form
+// alone, whether or not the package ships a flow. The provider has the one form
+// of a provider name, so an expression that a template engine fills in is none;
+// whether a provider of that name exists is not asked.
+function checkWrittenLlmRequirements(cinatra, rules) {
+  const written = cinatra.llmRequirements;
+  if (written === undefined) return [];
+  const problem = llmRequirementsProblem(written, rules);
+  if (problem === undefined) return [];
+  return [
+    {
+      rule: "manifest.agent-llm-requirements-malformed",
+      file: "package.json",
+      severity: "advisory",
+      detail:
+        `cinatra.llmRequirements ${problem}. Write a list with at least one item; each item holds preferredProvider ` +
+        `(a provider name of 1–64 characters in lowercase kebab case), capabilityRequired (${rules.llmCapabilities.join(", ")}) or both, and no other key.`,
+    },
+  ];
+}
+
+// What the advice shows of a value it did not expect: at most the first 40
+// characters of a text, and only the type of anything else. A manifest can hold
+// a text of any length and lists nested deeper than a serializer can follow.
+const shownText = (text) => (text.length > 40 ? `${JSON.stringify(text.slice(0, 40))} and ${text.length - 40} more characters` : JSON.stringify(text));
+
+function shownValue(value) {
+  if (typeof value === "string") return shownText(value);
+  if (value === null) return "null";
+  if (Array.isArray(value)) return "a list";
+  return typeof value === "object" ? "an object" : `a ${typeof value}`;
+}
+
+/** Why a written entry is badly formed, or `undefined` when it is well formed. */
+function llmRequirementsProblem(written, rules) {
+  if (!Array.isArray(written)) return "is not a list";
+  if (written.length === 0) return "is an empty list";
+  const holds = {
+    preferredProvider: (value) => typeof value === "string" && new RegExp(rules.llmProviderIdPattern).test(value),
+    capabilityRequired: (value) => rules.llmCapabilities.includes(value),
+  };
+  for (const [index, item] of written.entries()) {
+    if (!isPlainObject(item)) return `has an item ${index} that is not an object`;
+    const keys = Object.keys(item);
+    if (keys.length === 0) return `has an item ${index} without a key`;
+    for (const key of keys) {
+      if (!Object.hasOwn(holds, key)) return `has an item ${index} with the unknown key ${shownText(key)}`;
+      if (!holds[key](item[key])) return `has an item ${index} whose ${key} is none of the values it can have (got ${shownValue(item[key])})`;
+    }
+  }
+  return undefined;
+}
 
 function checkAgentManifest(tree, pkg) {
   const published = publishedFiles(tree, pkg);
