@@ -134,12 +134,12 @@ async function choiceOfSkills(runId: string, checkpoint = "recommendation") {
 }
 
 /** The agent asks whether it may publish. */
-async function publishes(runId: string, over: { ago?: number; attempt?: number } = {}) {
+async function publishes(runId: string, over: { ago?: number; attempt?: number; status?: string } = {}) {
   const id = `publish-${randomUUID()}`;
   await db.query(
-    `INSERT INTO cinatra."agent_run_publish_decisions" (id, org_id, run_id, node_id, gate_task_id, surfaced_values, created_at, expires_at, run_generation)
-     VALUES ($1, 'org-1', $2, 'post', $1, '[]', now() - $3 * interval '1 second', now() + interval '1 day', $4)`,
-    [id, runId, over.ago ?? 30, over.attempt ?? 0],
+    `INSERT INTO cinatra."agent_run_publish_decisions" (id, org_id, run_id, node_id, gate_task_id, surfaced_values, created_at, expires_at, run_generation, status)
+     VALUES ($1, 'org-1', $2, 'post', $1, '[]', now() - $3 * interval '1 second', now() + interval '1 day', $4, $5)`,
+    [id, runId, over.ago ?? 30, over.attempt ?? 0, over.status ?? "parked"],
   );
 }
 /** A tool that destroys something waits for the word of the person, since `ago` seconds. */
@@ -314,9 +314,10 @@ describe.skipIf(!RUN)("an open card and the messages that wait", () => {
     expect(await after(thread)).toBe("card m-2");
   });
 
-  it("holds for a new question of an agent that began before the answer", async () => {
+  it("holds for a new question of an agent that began before the answer, and that has published before", async () => {
     const thread = await conversation();
     const run = await agent("pending_approval", { ago: 300 });
+    await publishes(run, { ago: 200, status: "released" });
     await db.query(
       `INSERT INTO cinatra."agent_run_hitl_gates" (run_id, review_task_id, x_renderer, input_schema, gate_values, materialized_at)
        VALUES ($1, 'task-1', 'form', '{}', '{}', now() - interval '30 seconds')`, [run]);
@@ -351,28 +352,43 @@ describe.skipIf(!RUN)("an open card and the messages that wait", () => {
     expect([await holds("u-1"), await holds("u-2")]).toEqual(["card m-1", "card m-1"]);
   });
 
-  it.each([
-    ["of another person", () => parked({ user: "u-2" })],
-    ["from before the answer", () => parked({ ago: 90 })],
-    ["that came after the answer, so from another conversation", () => parked({ ago: -5 })],
-    ["that did not come from a conversation", () => parked({ surface: "session" })],
-    ["whose time is over", async () => (await parked()).late()],
-  ])("holds nothing for a tool %s", async (_which, make) => {
-    const thread = await conversation();
-    await make();
-    await answer(thread, "a-1", { content: "Something else." }, 60);
-    await add(thread, "m-1", { behind: "a-1" });
-    expect(await after(thread)).toBe("free");
-  });
+  describe("a tool that waits for a yes", () => {
+    /** Asked without the cards that the person knew: whether there is one at all. */
+    const waits = (threadId: string) =>
+      cards.cardWaitsFor({ threadId, messages: (read(threadId)?.messages ?? []) as Record<string, unknown>[], known: [], userId: "u-1", orgId: "org-1" });
 
-  it("holds nothing for a tool of an answer that the person asked again", async () => {
-    const thread = await conversation();
-    await parked();
-    await answer(thread, "a-1", { content: "Shall I delete it?" }, 60);
-    await db.query(`UPDATE cinatra."assistant_turns" SET superseded_at = now() WHERE thread_id = $1`, [thread]);
-    await answer(thread, "a-2", { content: "Something else." }, 5);
-    await add(thread, "m-1", { behind: "a-2" });
-    expect(await after(thread)).toBe("free");
+    it.each([
+      ["of another person", () => parked({ user: "u-2" })],
+      ["from before the answer", () => parked({ ago: 90 })],
+      ["that came after the answer", () => parked({ ago: -5 })],
+      ["that did not come from a conversation", () => parked({ surface: "session" })],
+      ["whose time is over", async () => (await parked()).late()],
+    ])("holds nothing when it is one %s", async (_which, make) => {
+      const thread = await conversation();
+      await make();
+      await answer(thread, "a-1", { content: "Something else." }, 60);
+      expect(await waits(thread)).toBe(false);
+    });
+
+    it("holds in the conversation whose answer called it, and not in another one", async () => {
+      const [thread, other] = [await conversation(), await conversation()];
+      await parked();
+      for (const id of [thread, other]) await answer(id, "a-1", { content: "Shall I delete it?" }, 60);
+      // Its answer was over before that. Its page has saved the question again since then.
+      await db.query(`UPDATE cinatra."assistant_turns" SET updated_at = now() - interval '50 seconds' WHERE thread_id = $1 AND run_id IS NOT NULL`, [other]);
+      await db.query(`UPDATE cinatra."assistant_turns" SET created_at = now() - interval '60 seconds' WHERE thread_id = $1 AND run_id IS NULL`, [other]);
+      expect([await waits(thread), await waits(other)]).toEqual([true, false]);
+    });
+
+    it("holds nothing when the person asked again", async () => {
+      const thread = await conversation();
+      await parked();
+      await answer(thread, "a-1", { content: "Shall I delete it?" }, 60);
+      expect(await waits(thread)).toBe(true);
+      await db.query(`UPDATE cinatra."assistant_turns" SET superseded_at = now() WHERE thread_id = $1`, [thread]);
+      await answer(thread, "a-2", { content: "Something else." }, 5);
+      expect(await waits(thread)).toBe(false);
+    });
   });
 
   it("holds nothing for an agent that waits for a check and not for a person", async () => {
