@@ -3,7 +3,14 @@ import { describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
 
-import { showStoredAnswers, type StoredAnswer, storedAnswersOf } from "@/lib/assistant-answer-read";
+import type { StoredAnswer } from "@/lib/assistant-answer-read";
+
+// Loaded here, so a missing module is a failed test and not a file that does not load.
+const read = (await import("@/lib/assistant-answer-read").catch(() => ({}))) as typeof import("@/lib/assistant-answer-read");
+const showStoredAnswers: typeof read.showStoredAnswers = (...args) => {
+  expect(read.showStoredAnswers, "stored answers can be shown").toBeTypeOf("function");
+  return read.showStoredAnswers(...args);
+};
 
 const question = (id: string) => ({ id, role: "user", content: `question ${id}` });
 const said = (id: string, content: string, more: Record<string, unknown> = {}) => ({ id, role: "assistant", content, ...more });
@@ -81,7 +88,8 @@ describe("an answer that the page saved", () => {
 
 it("a row without the id of a message is not an answer of a message", () => {
   const row = { prompt_message_id: "q1", stopped: false };
-  expect([...storedAnswersOf([{ ...row, id: "t1", message_id: null }, { ...row, id: "t2", message_id: "a1" }]).values()]).toEqual([
+  expect(read.storedAnswersOf, "stored answers can be read").toBeTypeOf("function");
+  expect([...read.storedAnswersOf([{ ...row, id: "t1", message_id: null }, { ...row, id: "t2", message_id: "a1" }]).values()]).toEqual([
     { turnId: "t2", messageId: "a1", promptMessageId: "q1", stopped: false },
   ]);
 });
