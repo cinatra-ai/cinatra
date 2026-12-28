@@ -650,7 +650,7 @@ and 6, and the declared identity property of cinatra#5481.
 Stage 8 (cinatra#5481, stage 6, rule `vendor-short-name-key-in-core`) reads a vendor short name (the
 same derived set) as a key of an object literal that is a lookup table, in a product file of any
 source kind. A key is a written key: a property, a shorthand, a method, a getter or a setter, named by
-an identifier, a string or a bracketed string. The object is a lookup table at one of two positions:
+an identifier, a string or a bracketed string. The object is a lookup table at one of three positions:
 
 - declared: a type declared on the object (`as T`, `satisfies T`, the angle-bracket cast, or the type
   of the `const` or class property it initializes, also through `Object.freeze(...)`) is a table type,
@@ -683,9 +683,9 @@ provider's output schema policy and its skill delivery mechanism, and one connec
 fields.
 
 Stated limits of stage 8: an object returned or passed in place under a function's declared return or
-parameter type, a table looked up in another file or through an alias, a table that is a member of
-another object in any form but the one above (a declared type or a wrapper on either object, a deeper
-level, a spread, an imported object, a computed member name, a computed destructuring, a value
+parameter type, a table looked up in another file or through an alias, a table without a declared
+table type that is a member of another object in any form but the one above (another declared type or
+a wrapper on either object, a deeper level, a spread, an imported object, a computed member name, a computed destructuring, a value
 assigned after the declaration), a key built at run time (`[QUILL]`, a template with a substitution) and names outside the
 vendor set are not read. A table whose key type is named against its meaning takes a disguise.
 
@@ -1833,9 +1833,14 @@ these names too. A place they find stands under the id of that rule.
 The ledger stores the rule id separately. The key is `<path>::<detail> [<original reading>]`,
 including any occurrence number in the detail.
 
-Not read: whatever the reading in use does not read, as its stage above states. For a lookup that is
-a name passed to `.get` or `.find`, a named list or set, and a literal key in the type arguments of a
-generic type other than `Pick`, `Omit`, `Extract` and `Exclude`.
+Not read: whatever the reading in use does not read, as its stage above states. Among them are:
+
+- a name passed to a call other than `.includes`, `.has` and `.indexOf`, such as `.get`;
+- a name held in a named list or set that is asked with a variable (`NAMES.includes(id)`);
+- a literal key in the type arguments of a generic type other than `Pick`, `Omit`, `Extract` and
+  `Exclude`;
+- a longer key that carries a host or provider name, as an object key without quotes
+  (`{ quillLogin: 1 }`).
 
 The Twenty and Plane connectors declare no connection key. The word `plane` also refers to
 core's own execution plane. Both connectors need a manifest field naming the outside system
