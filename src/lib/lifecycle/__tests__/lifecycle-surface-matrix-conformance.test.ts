@@ -177,7 +177,11 @@ describe("BROKER exclusion, leg 1: a carrier run emits no recommendation hold", 
     const visit = (node: ts.Node): void => {
       if (ts.isIdentifier(node) && LAUNCHES.includes(node.text)) launches = true;
       if (ts.isObjectLiteralElementLike(node) && node.name && /^["']?sourceType["']?$/.test(node.name.getText())) {
-        const value = ts.isPropertyAssignment(node) ? node.initializer : node;
+        let value: ts.Node = ts.isPropertyAssignment(node) ? node.initializer : node;
+        while (
+          ts.isAsExpression(value) || ts.isSatisfiesExpression(value) || ts.isTypeAssertionExpression(value) ||
+          ts.isNonNullExpression(value) || ts.isParenthesizedExpression(value)
+        ) value = value.expression;
         if (!ts.isStringLiteralLike(value) || !LAUNCH_SOURCE_TYPES.includes(value.text)) found.push(node.getText());
       }
       ts.forEachChild(node, visit);
@@ -205,16 +209,27 @@ describe("BROKER exclusion, leg 1: a carrier run emits no recommendation hold", 
     expect(launching.filter(({ found }) => found.length > 0)).toEqual([]);
   });
 
+  const launch = (input: string) =>
+    `await launchAgentRun({ producer: "run_page_pending", interactive: true, frame: { userId }, create: { kind: "full", input: { id, ${input} } } });`;
+
   it.each([
     ["the site widget's", 'sourceType: "public_site_widget"'],
     ["the removed content edit's", 'sourceType: "content_editor_dispatch"'],
+    ["a typed literal's", 'sourceType: ("public_site_widget" as const)'],
     ["one behind a name", "sourceType"],
     ["one that is worked out", "sourceType: carrierType()"],
   ])("NEGATIVE CONTROL: a launch with a person present is refused with %s source type", (_what, stated) => {
-    const launch = (input: string) =>
-      `await launchAgentRun({ producer: "run_page_pending", interactive: true, frame: { userId }, create: { kind: "full", input: { id, ${input} } } });`;
     expect(otherSourceTypes("src/lib/made-up.ts", launch(stated))).toEqual([stated]);
-    expect(otherSourceTypes("src/lib/made-up.ts", launch('sourceType: "agent_builder"'))).toEqual([]);
+  });
+
+  it.each([
+    'sourceType: "agent_builder"',
+    'sourceType: "agent_builder" as const',
+    'sourceType: "lifecycle_repair" satisfies string',
+    'sourceType: ("agent_builder")!',
+    'sourceType: <const>"agent_builder"',
+  ])("an ordinary launch passes: %s", (stated) => {
+    expect(otherSourceTypes("src/lib/made-up.ts", launch(stated))).toEqual([]);
   });
 
   it("the refusal is the FIRST run-shaped gate in the evaluator — nothing can precede it into a park", () => {

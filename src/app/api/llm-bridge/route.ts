@@ -2527,6 +2527,9 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
                 // build map ∪ approved runtime grants) covers the
                 // non-widget dispatch surfaces of the same relay agents.
                 runForPorts.sourceType === "public_site_widget" ||
+                  // ...same construction argument for the headless/legacy
+                  // content-editor carrier discriminator.
+                  runForPorts.sourceType === "content_editor_dispatch" ||
                   (await isInAdminCmsContentEditorPackage(
                     template?.packageName,
                   ));
