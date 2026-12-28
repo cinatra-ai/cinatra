@@ -8,6 +8,7 @@ import {
   SETUP_PAGE_FILES,
   SHARING_PANELS_SPECIFIERS,
   ScannerError,
+  agentFlowFindings,
   checkAgentKindRoles,
   checkKindRoles,
   checkManifest,
@@ -93,6 +94,7 @@ export function checkExtensionFiles(files, { expectedKind, llmProviders, rules =
       ...sharingPanelsImportFindings(pkg, regular, readText, SHARING_PANELS_SPECIFIERS),
       ...checkMoreRoleRules(pkg, regular, readText),
       ...programFileInAgentFindings(pkg, tree.paths.map((rel) => ({ rel, link: false }))),
+      ...agentFlowFindings(pkg, regular, readText),
     ],
   };
 }

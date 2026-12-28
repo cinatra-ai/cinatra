@@ -343,6 +343,7 @@ import { appDirWalk, appEntryReading } from "../audit/lib/app-entry-file.mjs";
 import { CLAIMED_OBJECT_TYPE_ID_RE } from "../extensions/artifact-objecttypes-claims.mjs";
 import { moduleLoaderCalls } from "./lib/module-loader-calls.mjs";
 import { jsonLeafOccurrences, jsonPointer, KIND_SUFFIX_RE, leafParts, packLeafNames, PATH_PART_SEPARATORS } from "./lib/pack-leaf-reading.mjs";
+import { NESTING_KEYS } from "../../packages/extensions/check/src/agent-flow.mjs";
 import { collectPassthroughSteps } from "./lib/passthrough-steps.mjs";
 import { brandIconSource, installedFontAwesomeBrands } from "./lib/brand-icon-packages.mjs";
 import { connectorDeclaredNames, scanAddressShortNames } from "./lib/address-short-names.mjs";
@@ -1477,24 +1478,6 @@ export function scanFlowShapeLiterals({ file, text, shapes }) {
 }
 
 const FIELD_RULE = "single-family-field-name-in-core";
-const NESTING_SOURCE = new URL("../../packages/agents/src/artifact-binding.ts", import.meta.url);
-
-/** The compiler's list of the keys through which a component holds other components. Its walker is
- *  TypeScript that plain Node cannot load, so the list is read from its source. */
-function compilerNestingKeys() {
-  const source = ts.createSourceFile("artifact-binding.ts", readFileSync(NESTING_SOURCE, "utf8"), ts.ScriptTarget.Latest);
-  for (const statement of source.statements) {
-    for (const declaration of statement.declarationList?.declarations ?? []) {
-      let value = declaration.initializer;
-      while (value && ts.isAsExpression(value)) value = value.expression;
-      if (declaration.name.text === "NESTING_KEYS" && value && ts.isArrayLiteralExpression(value)
-        && value.elements.length && value.elements.every((element) => ts.isStringLiteral(element))) {
-        return value.elements.map((element) => element.text);
-      }
-    }
-  }
-  throw flowRuleFailure(FIELD_RULE, "the compiler's list NESTING_KEYS cannot be read");
-}
 const DECISION_FILES = [
   "packages/agents/src/hitl-gate-submit.ts",
   "packages/agents/src/review-task-actions.ts",
@@ -1506,7 +1489,6 @@ const DECISION_FILES = [
 ];
 
 function singleFamilyFields(repoRoot) {
-  const nestingKeys = compilerNestingKeys();
   const manifests = readLockedManifests(repoRoot, "the flows of the pinned extensions");
   const users = new Map();
   for (const { name, flow } of lockedFlows(repoRoot, manifests, FIELD_RULE)) {
@@ -1542,7 +1524,7 @@ function singleFamilyFields(repoRoot) {
         }
       }
       readSchema(metadata?.cinatra?.inputMessageSchema);
-      for (const key of nestingKeys) {
+      for (const key of NESTING_KEYS) {
         if (!Object.hasOwn(component, key)) continue;
         visit(key === "$referenced_components" ? Object.values(component[key] ?? {}) : component[key]);
       }
