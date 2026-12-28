@@ -8,6 +8,7 @@
     "scripts/audit/__tests__/core-extension-instance-coupling-ban.test.mjs": "cinatra#5323",
     "scripts/audit/__tests__/lifecycle-content-gate.test.mjs": "cinatra#7909",
     "scripts/config/__tests__/generate-build-config.test.mjs": "cinatra#5323",
+    "scripts/extensions/__tests__/agent-context-slots-rule-7743.test.mjs": "cinatra#5323",
     "src/lib/__tests__/optional-model-price-coverage-7621.test.ts": "cinatra#7621"
   },
   "machinery": {

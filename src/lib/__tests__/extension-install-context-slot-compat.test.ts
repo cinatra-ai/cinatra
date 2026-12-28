@@ -198,6 +198,31 @@ describe("the install gate reads every carrier, and reads a present declaration 
     expect(bad.compatible === false && bad.conflicts.join(" ")).toContain("malformed");
   });
 
+  it("a wrong slot list is a refusal that names the agent and the slot (cinatra#7743)", () => {
+    const wrong = { acceptedArtifactExtensions: [{}] };
+    const says = "acceptedArtifactExtensions[0] must be a package name";
+    expect(verdict({ lines: [], parentSlot: wrong })).toEqual({
+      compatible: false,
+      conflicts: [`${PARENT}: context slot "brandVoice": ${says}`],
+    });
+    expect(verdict({ lines: [], childSlot: wrong })).toEqual({
+      compatible: false,
+      conflicts: [`${CHILD}: context slot "ideaContext": ${says}`],
+    });
+  });
+
+  it("a slot id declared twice is a refusal that names the agent and the slot (cinatra#7743)", () => {
+    const doc = composed({ lines: [] });
+    const refusal = (c: Record<string, unknown>) => checkParentSatisfiedContextSlots(readContextSlotComposition(c));
+    const slotsOf = (flow: unknown) => (flow as { metadata: { cinatra: { contextSlots: unknown[] } } }).metadata.cinatra.contextSlots;
+    expect(refusal(doc)).toEqual({ compatible: true });
+    slotsOf(doc).push(slot("brandVoice"));
+    expect(refusal(doc)).toEqual({ compatible: false, conflicts: [`${PARENT}: context slot "brandVoice": is declared twice`] });
+    slotsOf(doc).pop();
+    slotsOf((doc.$referenced_components as Record<string, unknown>)["idea-flow"]).push(slot("ideaContext"));
+    expect(refusal(doc)).toEqual({ compatible: false, conflicts: [`${CHILD}: context slot "ideaContext": is declared twice`] });
+  });
+
   it("an ABSENT declaration is still compatible", () => {
     const c = readContextSlotComposition(composed({ lines: [] }));
     expect(checkParentSatisfiedContextSlots(c)).toEqual({ compatible: true });

@@ -271,7 +271,7 @@ def _validate_declared_slots(raw: Any, where: str) -> List[Dict[str, Any]]:
             or not all(isinstance(e, str) and e for e in exts)
         ):
             raise ContextInjectionError(
-                f"{loc}: acceptedArtifactExtensions must be a non-empty "
+                f"{loc} ({slot_id!r}): acceptedArtifactExtensions must be a non-empty "
                 "array of non-empty strings"
             )
         if entry.get("selectionMode") not in _SELECTION_MODES:
