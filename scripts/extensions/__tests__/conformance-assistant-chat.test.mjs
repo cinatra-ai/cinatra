@@ -184,6 +184,20 @@ describe("the files", () => {
     const left = [["lib"], ["lib", "*.md", "LICENSE*", "dist/**/*.js"], ["*.ts", "*.mjs"], ["src/*.js"], ["sr"], ["src", `!${path}`], ["src", "!src/**"], ["src", "!**/*text.*"], ...(fold === "src" ? [] : [["src", `!${fold}`], ["src", `!${fold}/`], ["src", `!${fold}/**`], ["src", `!**/${fold.slice(4)}`], ["src", "!src/*t*s*"]])];
     for (const files of left) expect(at(path, { files }), JSON.stringify(files)).toEqual([]);
   });
+  it.each([
+    ["!*.test.ts", "src/a/text.test.ts", 0],
+    ["!TESTS", "src/a/tests/text.ts", 0],
+    ["!tests/", "src/tests/text.ts", 0],
+    ["!text.ts", "src/tests/text.ts", 0],
+    ["!/*.test.ts", "src/text.test.ts", 1],
+    ["!/tests", "src/tests/text.ts", 1],
+    ["!a/tests", "src/a/tests/text.ts", 1],
+    ["!./src/tests", "src/tests/text.ts", 1],
+    ["!./tests", "src/tests/text.ts", 1],
+    ["!src/./tests", "src/tests/text.ts", 1],
+  ])("src with the entry %s publishes %s: %i, as npm packs it", (entry, path, count) => {
+    expect(at(path, { files: ["src", entry] })).toHaveLength(count);
+  });
   it("leaves out a declaration file, which holds no program", () => {
     const text = 'export declare const ids: ["chat-user-context"];\nexport { CHAT_USER_CONTEXT_CAPABILITY_ID } from "./ids";';
     expect(judge(MODEL, { "src/ids.d.ts": text })).toEqual([]);

@@ -2293,17 +2293,21 @@ function entryNames(parts, path) {
 
 /**
  * Does the package publish `rel`? The entries of `files` are read in their
- * order, without case, as npm reads them; an entry with `!` takes out. An entry
- * with a pattern other than `*`, `**` and `?` lists every file and takes out
- * none, and a package without a list publishes every file.
+ * order, without case, as npm reads them; an entry with `!` takes out: a single
+ * name in every folder, and nothing when one of its parts is `.`. An entry with
+ * a pattern other than `*`, `**` and `?` lists every file and takes out none,
+ * and a package without a list publishes every file.
  */
 function publishedReader(pkg) {
   const field = pkg.files;
   if (!Array.isArray(field) || field.length === 0 || field.some((e) => typeof e !== "string")) return () => true;
   const entries = field.map((e) => {
     const out = e.startsWith("!");
-    const parts = (out ? e.slice(1) : e).toLowerCase().split("/").filter((part) => part !== "" && part !== ".");
-    return { out, parts, unread: (out && parts.length === 0) || parts.some((part) => part === ".." || /[[\]{}()|\\]/.test(part)) };
+    const named = (out ? e.slice(1) : e).toLowerCase().split("/");
+    const parts = named.filter((part) => part !== "" && part !== ".");
+    const unread = (out && (parts.length === 0 || named.includes("."))) || parts.some((part) => part === ".." || /[[\]{}()|\\]/.test(part));
+    if (out && parts.length === 1 && named[0] !== "") parts.unshift("**");
+    return { out, parts, unread };
   });
   return (rel) => {
     const path = rel.toLowerCase().split("/");
