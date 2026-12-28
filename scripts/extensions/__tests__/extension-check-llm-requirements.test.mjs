@@ -60,6 +60,10 @@ describe("cinatra.llmRequirements in the shared check (cinatra#7022)", () => {
     expect(rules(undefined, flow)).toEqual(["manifest.agent-llm-requirements-missing"]);
   });
 
+  it("asks for no entry when a model step has no data", () => {
+    expect(rules(undefined, flowOf({ ask: { ...step(TOOLS), data: undefined } }))).toEqual([]);
+  });
+
   it("reads no step whose address only begins like the model bridge", () => {
     expect(rules(undefined, flowOf({ ask: step(TOOLS, "/api/llm-bridge/status") }))).toEqual([]);
   });
@@ -70,6 +74,7 @@ describe("cinatra.llmRequirements in the shared check (cinatra#7022)", () => {
     ["a provider that is no text", { ask: step({ preferredProvider: 7 }) }, `${AT}.cinatra_llm.preferredProvider`],
     ["a provider that a template fills in", { ask: step({ preferredProvider: "{{ provider }}" }) }, `${AT}.cinatra_llm.preferredProvider`],
     ["settings that are no object", { ask: step("function_tools") }, `${AT}.cinatra_llm`],
+    ["data that is a list", { ask: { ...step(TOOLS), data: [{ cinatra_llm: TOOLS }] } }, AT],
     ["data that is no JSON", { ask: { ...step(TOOLS), data: '{ "cinatra_llm": {{ need }} }' } }, AT],
   ])("says where a need cannot be read: %s", (_, components, place) => {
     const found = findings(undefined, flowOf(components));

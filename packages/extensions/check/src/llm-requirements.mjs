@@ -38,17 +38,19 @@ function needOf(block, place) {
   return item(block);
 }
 
-/** The `data` of a step: an object as it is, a text that holds a JSON object as that object. */
+/** The `data` of a step: an object as it is, a text that holds a JSON object as that object; a step without data states no need. */
 function stepData(data, place) {
-  if (typeof data !== "string") return isObject(data) ? data : {};
-  let parsed;
-  try {
-    parsed = JSON.parse(data);
-  } catch {
-    parsed = undefined;
+  if (data === undefined) return {};
+  let value = data;
+  if (typeof data === "string") {
+    try {
+      value = JSON.parse(data);
+    } catch {
+      value = undefined;
+    }
   }
-  if (!isObject(parsed)) throw new UnreadableNeed(`${place} is a text that holds no JSON object`);
-  return parsed;
+  if (!isObject(value)) throw new UnreadableNeed(`${place} is no JSON object`);
+  return value;
 }
 
 /**
