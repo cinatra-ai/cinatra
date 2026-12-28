@@ -320,15 +320,17 @@ export const RULE_DAYS = Object.freeze({
   ],
   "2026-12-28": [
     "manifest.agent-llm-requirements-malformed",
+    "manifest.connector-settings-owner-advisory",
     "manifest.logo-not-shown",
     "manifest.logo-too-large",
   ],
 });
 
 // ---------------------------------------------------------------------------
-// The fields a connector declares about its tools, its connection (cinatra#5317)
-// and its category (cinatra#7137), and the ONE rule that judges them. What each
-// field means is stated in ./connector-connection-fields.mjs, the module the generator, the
+// The fields a connector declares about its tools, its connection (cinatra#5317),
+// its category (cinatra#7137), the outside system it connects to and who owns its
+// settings (cinatra#7175), and the ONE rule that judges them. What each field means is
+// stated in scripts/extensions/lib/connector-connection-fields.mjs, the module the generator, the
 // install road and the runtime package store import; `checkManifest` (below)
 // judges them as rule manifest.connector-connection-fields, so the check in a
 // connector's own repository (../conformance-gate.mjs) and the install road
@@ -336,7 +338,7 @@ export const RULE_DAYS = Object.freeze({
 // ---------------------------------------------------------------------------
 
 /** The fields, in the order they are read and reported. */
-export const CONNECTOR_CONNECTION_FIELDS = Object.freeze(["mcpPrimitivePrefixes", "consumesConnectionFrom", "connectionConfigurationOnly", "connectionKeys", "category", "outsideSystem"]);
+export const CONNECTOR_CONNECTION_FIELDS = Object.freeze(["mcpPrimitivePrefixes", "consumesConnectionFrom", "connectionConfigurationOnly", "connectionKeys", "category", "outsideSystem", "settingsOwner"]);
 
 // The scoped shape the connector handler requires of a connector's own package
 // name (SCOPED_PACKAGE_NAME_RE in packages/extensions/src/connector-handler.ts).
@@ -406,6 +408,16 @@ export function connectorConnectionProblems(declaration, ownName) {
       Object.keys(outsideSystem).some((key) => key !== "name" && key !== "ordinaryWord")
     ) {
       problems.push(`cinatra.outsideSystem must be {"name": a non-empty string, "ordinaryWord": true or false}, the second optional, such as {"name":"examplecrm"}; it is ${JSON.stringify(outsideSystem)}.`);
+    }
+  }
+  if (has("settingsOwner")) {
+    const owner = declaration.settingsOwner;
+    const owners = ["person", "organization", "installation"];
+    const valid = Array.isArray(owner)
+      ? owner.length >= 2 && new Set(owner).size === owner.length && owner.every((value) => owners.includes(value))
+      : typeof owner === "string" && owners.includes(owner);
+    if (!valid) {
+      problems.push(`cinatra.settingsOwner must be "person", "organization" or "installation", or a list of at least two distinct values from these three, but the declared value is ${JSON.stringify(owner)}.`);
     }
   }
   return problems;
@@ -3415,6 +3427,14 @@ export function checkManifest(tree, pkg, rules, options = {}) {
         file: "package.json",
         severity: "advisory",
         detail: 'connector extensions SHOULD declare cinatra.sdkAbiRange (recommend "^2" or a >=2.2 floor) for minimum-minor port refinement + a green compat badge. Not required — advisory only.',
+      });
+    }
+    if (cinatra.uiSurface != null && !("settingsOwner" in cinatra)) {
+      findings.push({
+        rule: "manifest.connector-settings-owner-advisory",
+        file: "package.json",
+        severity: "advisory",
+        detail: 'A connector with a setup page should declare who owns its settings in cinatra.settingsOwner. Use "person", "organization" or "installation", or a list of at least two different values when each row states its owner.',
       });
     }
   } else if (isAgentManifest(pkg)) {

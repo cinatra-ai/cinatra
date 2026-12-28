@@ -337,13 +337,6 @@ function isAgentRunByIdPath(pathname: string) {
   return AGENT_RUN_BY_ID_PATH.test(pathname);
 }
 
-const SETUP_PATH_PREFIXES = [
-  "/setup",
-  "/configuration/llm/initial-setup",
-  "/configuration/llm/openai",
-  "/configuration/apps/openai",
-];
-
 function isPublicPath(pathname: string, method: string) {
   if (pathname.startsWith("/_next")) {
     return true;
@@ -427,10 +420,6 @@ function isPublicPath(pathname: string, method: string) {
   }
 
   return PUBLIC_PATH_PREFIXES.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`));
-}
-
-function isSetupPath(pathname: string) {
-  return SETUP_PATH_PREFIXES.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`));
 }
 
 // cinatra#1221 S5 Lane B §7 — apply the per-request `frame-ancestors` CSP to the

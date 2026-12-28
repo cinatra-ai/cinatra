@@ -36,7 +36,6 @@
       "packages/agents/src/__tests__/email-outreach-agent-followup-cleanup.test.ts",
       "packages/agents/src/__tests__/email-recipient-selection-list-only.test.ts",
       "packages/agents/src/__tests__/lifecycle-config-loader-path.integration.test.ts",
-      "packages/agents/src/__tests__/lifecycle-d-w6-fleet-declarations.test.ts",
       "packages/agents/src/__tests__/lifecycle-repair-drupal-producer.integration.test.ts",
       "packages/agents/src/__tests__/repair-findings-input-road-4424.test.ts",
       "packages/extensions/src/__tests__/blog-agent-declarations.test.ts",
@@ -192,14 +191,6 @@
       "@cinatra-ai/email-drafting-agent": 1,
       "@cinatra-ai/email-follow-up-agent": 1,
       "@cinatra-ai/media-transcript-agent": 1
-    },
-    "packages/agents/src/__tests__/lifecycle-d-w6-fleet-declarations.test.ts": {
-      "@cinatra-ai/context-selection-agent": 1,
-      "@cinatra-ai/email-artifacts": 2,
-      "@cinatra-ai/json-artifact": 1,
-      "@cinatra-ai/list-curator-agent": 2,
-      "@cinatra-ai/podcast-artifacts": 4,
-      "@cinatra-ai/text-artifact": 2
     },
     "packages/agents/src/__tests__/lifecycle-repair-drupal-producer.integration.test.ts": {
       "@cinatra-ai/drupal-agent": 1
@@ -523,9 +514,6 @@
     },
     "packages/objects/src/__tests__/blog-image-artifact-manifest.test.ts": {
       "@cinatra-ai/blog-image-artifact": 2
-    },
-    "packages/objects/src/__tests__/register-types-wordpress.test.ts": {
-      "@cinatra-ai/wordpress-mcp-connector": 1
     },
     "packages/objects/src/__tests__/registry-package-provenance.test.ts": {
       "@cinatra-ai/email-artifacts": 2
@@ -1313,25 +1301,11 @@
       "@cinatra-ai/screenshot-artifact": 2,
       "@cinatra-ai/slide-deck-artifact": 2
     },
-    "src/lib/artifacts/__tests__/context-attestation-1151-stale-install.test.ts": {
-      "@cinatra-ai/blog-draft-writer-agent": 1,
-      "@cinatra-ai/blog-idea-artifact": 1,
-      "@cinatra-ai/blog-idea-generator-agent": 1,
-      "@cinatra-ai/blog-pipeline-agent": 2,
-      "@cinatra-ai/blog-post-artifact": 1,
-      "@cinatra-ai/brand-voice-artifact": 3
-    },
-    "src/lib/artifacts/__tests__/context-attestation-declaration.test.ts": {
-      "@cinatra-ai/brand-voice-artifact": 1
-    },
     "src/lib/artifacts/__tests__/context-attestation.test.ts": {
       "@cinatra-ai/blog-pipeline-agent": 1
     },
     "src/lib/artifacts/__tests__/context-resolver-dashboard-exclusion.integration.test.ts": {
       "@cinatra-ai/dashboard-artifact": 2
-    },
-    "src/lib/artifacts/__tests__/context-route-declaration-gate.test.ts": {
-      "@cinatra-ai/brand-voice-artifact": 1
     },
     "src/lib/artifacts/__tests__/context-route-multivendor-oas.test.ts": {
       "@cinatra-ai/brand-voice-artifact": 1
