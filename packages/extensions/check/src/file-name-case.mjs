@@ -26,11 +26,11 @@ import {
   OLD_AGENT_DEFINITIONS,
   SETUP_PAGE_FILES,
   declaredServerEntry,
+  normalizePackagePath,
 } from "./conformance-rules.mjs";
 import { namedLicenseFile } from "./license-declaration.mjs";
-import { packageTree } from "./package-files.mjs";
 
-const lower = (name) => name.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+const lower = (name) => name.replace(/[A-Z]+/g, (letters) => letters.toLowerCase());
 
 /** The paths the check looks up in a package with the files `present`, each with what it is. */
 function expectedFiles(pkg, present, { isPublished, readme, license }) {
@@ -46,9 +46,10 @@ function expectedFiles(pkg, present, { isPublished, readme, license }) {
   const licenseFile = license ? namedLicenseFile(pkg) : null;
   if (licenseFile !== null) names.push([licenseFile, "the license file"]);
   const logo = pkg?.cinatra?.logo;
-  if (typeof logo === "string" && lower(logo.trim()).endsWith(".svg")) {
+  if (typeof logo === "string" && lower(logo.trim().slice(-4)) === ".svg") {
     // A path outside the package names none of its files.
-    names.push([packageTree([]).locate(logo).rel, "cinatra.logo"]);
+    const path = logo.startsWith("/") ? null : normalizePackagePath(logo);
+    if (path !== null) names.push([path, "cinatra.logo"]);
   }
   const server = pkg?.cinatra ? declaredServerEntry(pkg) : null;
   if (server?.rel) names.push([server.rel, "cinatra.serverEntry"]);
@@ -65,10 +66,20 @@ function expectedFiles(pkg, present, { isPublished, readme, license }) {
 export function fileNameCaseFindings(pkg, files, { published = files, readme = false, license = false } = {}) {
   const found = new Map();
   for (const names of published === files ? [files] : [files, published]) {
+    // Each name is folded once, and an expected path only when a file is as long:
+    // a manifest can name a very long path, and a package can hold many files.
     const present = new Set(names);
+    const sameFold = new Map();
+    let longest = 0;
+    for (const name of present) {
+      const folded = lower(name);
+      if (sameFold.has(folded)) sameFold.get(folded).push(name);
+      else sameFold.set(folded, [name]);
+      longest = Math.max(longest, name.length);
+    }
     for (const [expected, what] of expectedFiles(pkg, present, { isPublished: names === published, readme, license })) {
-      if (present.has(expected)) continue;
-      for (const spelled of [...present].filter((name) => lower(name) === lower(expected)).sort()) {
+      if (present.has(expected) || expected.length > longest) continue;
+      for (const spelled of [...(sameFold.get(lower(expected)) ?? [])].sort()) {
         found.set(JSON.stringify([spelled, expected]), {
           rule: FILE_NAME_RULES.fileNameCase,
           file: spelled,

@@ -2,12 +2,12 @@
 // from a path the check looks up only in capitals is reported, in a list of
 // files, in a folder and in the published files. One test per row of the table.
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { checkExtensionFiles } from "../../../packages/extensions/check/src/index.mjs";
+import { checkExtensionFiles, fileNameCaseFindings } from "../../../packages/extensions/check/src/index.mjs";
 import { runConformanceGate } from "../conformance-gate.mjs";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
@@ -241,5 +241,47 @@ describe("the check of a folder", () => {
   it("counts every file as published where npm gives no list", () => {
     const files = packageOf("agent", { manifest: { files: ["cinatra"], workspaces: [] }, files: { "Agent.json": "{}" } });
     expect(named(inFolder(files))).toEqual([["Agent.json", "agent.json"]]);
+  });
+});
+
+describe("the work of the check", () => {
+  it("reads a logo path with many parts that go up in one pass", () => {
+    const normalize = vi.spyOn(posix, "normalize");
+    try {
+      const logo = `./assets${"/a/..".repeat(2000)}/x.svg`;
+      expect(fileNameCaseFindings({ cinatra: { kind: "agent", logo } }, ["Assets/x.svg", "package.json"]).map((f) => [f.file, f.item])).toEqual([["Assets/x.svg", "assets/x.svg"]]);
+      // Node's own function copies the whole path again at each such part.
+      expect(normalize).not.toHaveBeenCalled();
+    } finally {
+      normalize.mockRestore();
+    }
+  });
+  it.each(["/assets/x.svg", "../assets/x.svg", "assets/../../assets/x.svg"])("reports nothing for the logo path %s, which leaves the package", (logo) => {
+    expect(fileNameCaseFindings({ cinatra: { kind: "agent", logo } }, ["Assets/x.svg", "package.json"])).toEqual([]);
+  });
+  it("still reports a very long name, wherever it stands among the files", () => {
+    const logo = `assets/${"a".repeat(3000)}.svg`;
+    const spelled = logo.replace("assets", "Assets");
+    for (const files of [[spelled, "package.json"], ["package.json", spelled]]) {
+      expect(fileNameCaseFindings({ cinatra: { kind: "agent", logo } }, files).map((f) => [f.file, f.item])).toEqual([[spelled, logo]]);
+    }
+  });
+  it.each([
+    ["longer than every file", 50_000],
+    ["as long as the longest file", 2000],
+  ])("folds each file name once beside a named path that is %s", (_, length) => {
+    const files = ["package.json", "b".repeat(2004), ...Array.from({ length: 1000 }, (_, i) => `Docs/${i}.md`)];
+    const letters = files.join("").length;
+    const folds = vi.spyOn(String.prototype, "replace");
+    try {
+      const pkg = { cinatra: { kind: "agent", logo: `${"A".repeat(length)}.svg` } };
+      // Both lists of files are judged, so each name is folded twice.
+      expect(fileNameCaseFindings(pkg, files, { published: [...files], readme: true })).toEqual([]);
+      const folded = folds.mock.calls.reduce((sum, [pattern], i) => (String(pattern) === "/[A-Z]+/g" ? sum + folds.mock.contexts[i].length : sum), 0);
+      expect(folded).toBeGreaterThanOrEqual(2 * letters);
+      expect(folded).toBeLessThan(3 * letters);
+    } finally {
+      folds.mockRestore();
+    }
   });
 });

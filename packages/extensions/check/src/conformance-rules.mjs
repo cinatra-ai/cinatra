@@ -2428,7 +2428,7 @@ export function declaredServerEntry(pkg) {
 }
 
 /** A relative path without `.` and empty parts, `..` applied; null when it leaves the package. */
-function normalizePackagePath(path) {
+export function normalizePackagePath(path) {
   const out = [];
   for (const part of path.split("/")) {
     if (part === "" || part === ".") continue;
