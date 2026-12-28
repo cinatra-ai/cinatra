@@ -28,6 +28,7 @@ import { closeLostAnswers, sendWaitingMessages } from "@/lib/assistant-answer-st
 import { runAnswer } from "@/lib/assistant-runtime/answer-run";
 import { rightsOfAsker } from "@/lib/assistant-runtime/asker-rights";
 import { prepareChatTurn, type ChatTurn } from "@/lib/assistant-runtime/chat-turn";
+import { amongFewReads } from "@/lib/assistant-runtime/few-reads";
 import { cardWaitsFor } from "@/lib/assistant-runtime/waiting-cards";
 import { reconstructThreadPayload, touchAssistantThread } from "@/lib/assistant-thread-store";
 import {
@@ -115,24 +116,23 @@ async function send(lane: WaitingLane, state: Lane, { messages, ordered }: Extra
     return false;
   };
 
-  const person = await rightsOfAsker({ userId: askedByUserId, orgId: askedInOrgId, threadId });
+  const person = await amongFewReads(() => rightsOfAsker({ userId: askedByUserId, orgId: askedInOrgId, threadId }));
   if (!person || !askedInOrgId) return refuse();
   const before = (reconstructThreadPayload(threadId)?.messages ?? []) as StoredMessage[];
-  const known = state.knownCards;
-  if (!ordered && (await cardWaitsFor({ threadId, messages: before, known, userId: askedByUserId, orgId: askedInOrgId }))) {
-    return holdLane(lane, state.version, "card");
-  }
-  // The connector of the provider takes the organization of its settings from this frame.
+  const cards = { threadId, messages: before, known: state.knownCards, userId: askedByUserId, orgId: askedInOrgId };
+  if (!ordered && (await amongFewReads(() => cardWaitsFor(cards)))) return holdLane(lane, state.version, "card");
+  // The connector of the provider takes the organization of its settings from this frame. A
+  // provider that does not reply keeps no connection to the database, so it takes no place.
   if (await withActorContext(person.actorContext, describeLlmRuntimeUnavailability)) return hold();
 
-  const turn: ChatTurn = await prepareChatTurn({
+  const turn: ChatTurn = await amongFewReads(() => prepareChatTurn({
     person,
     threadId,
     messages: [...before.map(asAsked), ...messages.map(({ content }) => ({ ...asAsked(content as StoredMessage), role: "user" as const }))],
     assistant: assistant ?? undefined,
     boundCard: null,
     withoutSession: true,
-  });
+  }));
   if (!turn.ok) {
     if (turn.why === "unread") throw new Error("the settings of the assistant could not be read");
     return turn.why === "hidden" ? refuse() : hold();
