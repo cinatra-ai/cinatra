@@ -211,6 +211,7 @@ export default defineConfig({
         __dirname,
         "../../src/components/extension-kind-emblem.tsx",
       ),
+      "@/components/ui/avatar": path.join(__dirname, "../../src/components/ui/avatar.tsx"),
       "@/components/ui/button": path.join(__dirname, "../../src/components/ui/button.tsx"),
       "@/lib/extension-accent": path.join(__dirname, "../../src/lib/extension-accent.ts"),
       "@/lib/extension-compat-badge": path.join(__dirname, "../../src/lib/extension-compat-badge.ts"),

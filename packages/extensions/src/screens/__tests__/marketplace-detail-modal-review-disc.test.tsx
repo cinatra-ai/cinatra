@@ -9,10 +9,11 @@
  * opaque white ink, and every other surface that draws it already pins that
  * pair and its ratio (src/components/__tests__/extension-card.test.tsx and
  * src/lib/__tests__/extension-accent-guard.test.ts). This file pins the same
- * pair and the same floor on this disc. The initials are 14px extra-bold
+ * pair and the same floor on this disc. The initials are 14px
  * text, ordinary text by the contrast rule, so the floor is 4.5 in the retro
  * pack. The default pack draws the stock grey pair; the palette guard records
- * its ratio.
+ * its ratio. The disc is the shared Avatar, so its size and its ring are the
+ * ones of each other avatar.
  *
  * This package's vitest environment is `node` and its component tests read
  * server markup (marketplace-installed-anchor-recognition.test.tsx). The
@@ -124,7 +125,9 @@ function authorDisc(): HTMLElement {
     li.textContent?.includes(AUTHOR),
   );
   expect(row, "the review row names its author").toBeDefined();
-  const disc = row!.querySelector<HTMLElement>(':scope > span[aria-hidden="true"]');
+  const disc = row!.querySelector<HTMLElement>(
+    ':scope > [data-slot="avatar"][aria-hidden="true"] > [data-slot="marketplace-review-initials"]',
+  );
   expect(disc, "the row opens with the author's disc").not.toBeNull();
   return disc!;
 }

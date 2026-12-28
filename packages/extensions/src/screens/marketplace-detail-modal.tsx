@@ -40,6 +40,7 @@ import {
   DialogClose,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
@@ -273,13 +274,14 @@ export function MarketplaceDetailModal({
         showCloseButton={false}
         // The hero renders the visible title; a screen-reader title is always
         // present for the dialog label. No description → suppress the Radix
-        // missing-description warning explicitly. The className reshapes the
-        // centered dialog into a below-navbar, internally-scrolling panel.
+        // missing-description warning explicitly. The window stands where each
+        // stock dialog stands, in the middle; its height ends 80px from the
+        // edges, so it stays below the navbar and scrolls inside.
         aria-describedby={undefined}
         className={cn(
           // §V chrome: 720px wide, radius 12, on the page surface
           // (`--paper`/background), not the white `surface-strong` card level.
-          "top-20 flex max-h-[calc(100vh-6rem)] w-[calc(100%-2rem)] max-w-[720px] translate-y-0 flex-col gap-0 overflow-hidden rounded-[12px] p-0 sm:max-w-[720px]",
+          "flex max-h-[calc(100vh-10rem)] w-[calc(100%-2rem)] max-w-[720px] flex-col gap-0 overflow-hidden rounded-[12px] p-0 sm:max-w-[720px]",
           "bg-background",
         )}
       >
@@ -769,14 +771,11 @@ function ReviewItem({ review, isLast }: { review: MarketplaceDetailReview; isLas
   const { bg, fg } = ACCENT_PALETTE[deriveExtensionAccent(review.author)];
   return (
     <li className={cn("flex gap-3.25 py-3.75", !isLast && "border-b border-line")}>
-      <span
-        aria-hidden="true"
-        data-slot="marketplace-review-initials"
-        className="flex size-9.5 shrink-0 items-center justify-center rounded-full font-sans text-sm font-normal"
-        style={{ background: bg, color: fg }}
-      >
-        {reviewInitials(review.author)}
-      </span>
+      <Avatar size="lg" aria-hidden="true">
+        <AvatarFallback data-slot="marketplace-review-initials" style={{ background: bg, color: fg }}>
+          {reviewInitials(review.author)}
+        </AvatarFallback>
+      </Avatar>
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
           <span className="text-sm font-bold text-foreground">{review.author}</span>
