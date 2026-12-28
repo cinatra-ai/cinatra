@@ -105,6 +105,8 @@ const soon = (threadId: string, what: string) => vi.waitFor(async () => expect(a
 const answered = (threadId: string) => fake.asked.filter(({ thread }) => thread === threadId).map(({ words }) => words.at(-1));
 const look = async (threadId: string) =>
   (await import("@/lib/assistant-runtime/waiting-messages")).lookAtWaiting({ threadId, place: PLACE });
+/** At each end of an answer, as the server from its start on, without the timer. */
+const serverLooks = async () => (await import("@/lib/assistant-runtime/watch-waiting-messages")).watchWaitingMessages(AbortSignal.abort());
 const quiet = (threadId: string) => vi.waitFor(async () =>
   expect((await db.query(`SELECT 1 FROM ${TURNS} WHERE thread_id = $1 AND status = 'running'`, [threadId])).rows).toEqual([]), { timeout: 8_000 });
 const shown = (threadId: string) => ((read(threadId)?.messages ?? []) as { role: string; content: string }[])
@@ -212,8 +214,7 @@ describe.skipIf(!RUN)("what a person does with the messages that wait", () => {
       stop: await import("@/app/api/assistants/threads/[threadId]/stop/route") as unknown as Record<string, Handler>,
     };
     chat = (await import("@/app/api/assistants/chat/route")).POST;
-    // As the server from its start on, without the timer.
-    (await import("@/lib/assistant-runtime/watch-waiting-messages")).watchWaitingMessages(AbortSignal.abort());
+    await serverLooks();
   }, 240_000);
   afterAll(async () => {
     await db?.end();
@@ -226,7 +227,10 @@ describe.skipIf(!RUN)("what a person does with the messages that wait", () => {
     fake.asked.length = 0;
     fake.answer = async () => {};
   });
-  afterEach(() => vi.restoreAllMocks());
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    await serverLooks();
+  });
 
   it("stores three messages while an answer runs, shows them in order, and sends them after it", async () => {
     const thread = await conversation();
@@ -294,16 +298,16 @@ describe.skipIf(!RUN)("what a person does with the messages that wait", () => {
       runs.onAnswerEnded(() => {});
       for (const [name, end] of Object.entries(ends)) {
         const thread = await conversation();
-        const card = await agentAsks(-1);
-        await showed(thread, card.runId);
         const first = await question(thread);
         await add(thread, "m-1", "a-1");
+        await showed(thread, (await agentAsks(0)).runId);
         await end(thread, first);
         expect(await ask(thread, "m-2"), name).toBe("202 added");
+        await soon(thread, "free");
+        await quiet(thread);
+        expect(answered(thread), name).toEqual(["text of m-2"]);
         await first.end();
-        await card.decide();
       }
-      (await import("@/lib/assistant-runtime/watch-waiting-messages")).watchWaitingMessages(AbortSignal.abort());
     });
 
     it("is answered once when it is sent twice at the same moment", async () => {
@@ -580,7 +584,7 @@ describe.skipIf(!RUN)("what a person does with the messages that wait", () => {
       runs.onAnswerEnded(() => {});
       await first.end();
       expect(await stop(thread, "a-1")).toBe("204");
-      (await import("@/lib/assistant-runtime/watch-waiting-messages")).watchWaitingMessages(AbortSignal.abort());
+      await serverLooks();
       await look(thread);
       expect(await waits(thread)).toBe("stopped m-1");
       expect(fake.asked).toEqual([]);
@@ -673,7 +677,6 @@ describe.skipIf(!RUN)("what a person does with the messages that wait", () => {
         expect([left, sent]).toEqual(sent === 1 ? ["free", 1] : ["stopped m-1", 0]);
         results.add(left);
       }
-      (await import("@/lib/assistant-runtime/watch-waiting-messages")).watchWaitingMessages(AbortSignal.abort());
       expect(results.size).toBeGreaterThan(0);
     });
   });
