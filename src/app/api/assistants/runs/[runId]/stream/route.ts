@@ -2,6 +2,8 @@ import "server-only";
 
 import { getAuthSession, isPlatformAdmin } from "@/lib/auth-session";
 import { findAssistantTurnByRunId, getAssistantThread } from "@/lib/assistant-thread-store";
+import { READER_WAITS_MS } from "@/lib/assistant-runtime/answer-limits";
+import { missingEnd, readFromElsewhere } from "@/lib/assistant-runtime/answer-run";
 import { loadChatThreadForActorAccess } from "@/lib/chat-thread-store";
 import { evaluateChatThreadAccess } from "@/lib/chat-thread-access";
 import { subscribeToAgUiEventsWithId } from "@cinatra-ai/agent-ui-protocol/server";
@@ -108,6 +110,7 @@ export async function GET(request: Request, context: RouteContext) {
 
   const session = await getAuthSession();
   const actorUserId = session?.user?.id ?? null;
+  let threadId: string;
 
   if (actorUserId) {
     // ----- MODE 1: SESSION (byte-identical to before S5) -----
@@ -143,6 +146,7 @@ export async function GET(request: Request, context: RouteContext) {
     if (!allowed) {
       return new Response("Not Found", { status: 404 });
     }
+    threadId = turn.threadId;
   } else {
     // ----- MODE 2: BROKER RESUME TOKEN (S5, cinatra#1221 — option A) -----
     // Verify a DISTINCT run-bound resume token, BOUND to this exact runId. A
@@ -199,6 +203,7 @@ export async function GET(request: Request, context: RouteContext) {
     if (!turn) {
       return new Response("Not Found", { status: 404, headers: corsHeaders });
     }
+    threadId = turn.threadId;
   }
 
   // Last-Event-ID resume cursor; malformed values are treated as absent
@@ -207,10 +212,20 @@ export async function GET(request: Request, context: RouteContext) {
   const fromId =
     rawLastEventId && /^\d+-\d+$/.test(rawLastEventId) ? rawLastEventId : undefined;
 
+  // Ends the reading: the reader went away, or the answer was closed (or its server is
+  // gone) and its log has no end (cinatra#7964). Then the reader hears that: what it has is
+  // not the whole answer. Until then it counts as a reader of the answer, which so keeps
+  // its place in the conversation.
+  const tail = new AbortController();
+  if (request.signal.aborted) tail.abort();
+  request.signal.addEventListener("abort", () => tail.abort(), { once: true });
+
   const encoder = new TextEncoder();
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
       let closed = false;
+      let sawEnd = false;
+      let endIsMissing = false;
       const keepalive = setInterval(() => {
         if (closed) return;
         try {
@@ -235,11 +250,17 @@ export async function GET(request: Request, context: RouteContext) {
       request.signal.addEventListener("abort", onAbort, { once: true });
 
       try {
+        void readFromElsewhere(decodedRunId, tail.signal).then(() => {
+          endIsMissing = !tail.signal.aborted;
+          tail.abort();
+        });
         for await (const { id, event } of subscribeToAgUiEventsWithId(decodedRunId, {
-          signal: request.signal,
+          signal: tail.signal,
+          inactivityTimeoutMs: READER_WAITS_MS,
           fromId,
         })) {
           if (closed) break;
+          sawEnd = event.type === "RUN_FINISHED" || event.type === "RUN_ERROR";
           const frame = id
             ? `id: ${id}\ndata: ${JSON.stringify(event)}\n\n`
             : `data: ${JSON.stringify(event)}\n\n`;
@@ -248,6 +269,9 @@ export async function GET(request: Request, context: RouteContext) {
           } catch {
             break;
           }
+        }
+        if (endIsMissing && !sawEnd && !closed) {
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify(missingEnd(threadId, decodedRunId))}\n\n`));
         }
       } catch (err) {
         // Transport failure — log server-side, no synthetic RUN_ERROR
@@ -259,8 +283,12 @@ export async function GET(request: Request, context: RouteContext) {
         );
       } finally {
         request.signal.removeEventListener("abort", onAbort);
+        tail.abort();
         finish();
       }
+    },
+    cancel() {
+      tail.abort();
     },
   });
 

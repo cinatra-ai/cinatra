@@ -18,7 +18,7 @@ import {
   recordMcpRunContextServedBy,
 } from "./agent-run-context-durable";
 import { readAgentRunByTokenHash } from "@cinatra-ai/agents";
-import { verifyChatMcpActorToken } from "./chat-mcp-actor-token";
+import { resolveChatDelegatedActorForTransport } from "./chat-mcp-actor-authorization";
 import { verifyAgentRunMcpActorToken } from "./agent-run-mcp-actor-token";
 import { resolveWidgetDelegatedActorForTransport } from "./widget-mcp-actor-authorization";
 import { sessionAuthorityFromResolvedRole } from "./org-write/authority";
@@ -738,7 +738,8 @@ export const mcpServerMount = createMcpServerMount({
   // Verify delegated MCP on-behalf-of tokens. Two flavors:
   //   1. chat-OBO (`cinatra.chat.mcp-obo`): the chat user calling via
   //      OpenAI's hosted MCP relay. Resolves to `delegation: "chat"` →
-  //      declaration-bound chat admission applies.
+  //      declaration-bound chat admission applies. Refused when the answer
+  //      that it names has ended or was asked to stop (cinatra#7964).
   //   2. agent-run-OBO (`cinatra.agent-run.mcp-obo`): an agent dispatched
   //      by the chat, calling cinatra-mcp through the bridge. Resolves to
   //      `delegation: "agent_run"` → unrestricted at registration time,
@@ -766,7 +767,7 @@ export const mcpServerMount = createMcpServerMount({
   // about which path is more common — a non-matching type can never be
   // mis-resolved by the wrong verifier.
   verifyDelegatedActorToken: async (input) => {
-    const chatActor = await verifyChatMcpActorToken(input);
+    const chatActor = await resolveChatDelegatedActorForTransport(input);
     if (chatActor) return chatActor;
     // The agent-run verifier already surfaces the NORMALIZED
     // `connectorInstancePin` from its signed `pin:{ck,iid}` claim (cinatra#2017

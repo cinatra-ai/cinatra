@@ -167,6 +167,8 @@ describe("the transport-shaped resolver", () => {
       platformRole: "member",
       lifecycleRead: false,
       connectorInstancePin: { connectorKey: "wordpress", instanceId: "inst-canonical" },
+      // The answer that shows an agent of this call (cinatra#7964). It grants nothing.
+      answerRunId: verifyWidgetMcpActorToken(present(issueWidgetMcpActorToken(INPUT)))!.turnRunId,
     });
     // The seals authorized the call; they are not a capability the frame carries.
     expect(actor).not.toHaveProperty("parentJti");
@@ -343,7 +345,7 @@ describe("the MCP transport resolves widget actors through THIS layer", () => {
     // other verifier call fails here.
     expect(body).toBe(
       [
-        "const chatActor = await verifyChatMcpActorToken(input);",
+        "const chatActor = await resolveChatDelegatedActorForTransport(input);",
         "if (chatActor) return chatActor;",
         "const agentRunActor = await verifyAgentRunMcpActorToken(input);",
         "if (agentRunActor) return agentRunActor;",

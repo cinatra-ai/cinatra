@@ -98,6 +98,9 @@ import {
 } from "./ag-ui-chat-client";
 import { buildTruncationIntent, buildRemovedRunIntent } from "./truncation-intent";
 import { createTurnStreamRegistry } from "./turn-stream-registry";
+import { stopAnswers } from "./stop-answer";
+import { useLateAnswer } from "./join-running-answer";
+import { fetchStoredConversation } from "./conversation-services";
 import { startScrollSettlePin, type ScrollSettlePass } from "./scroll-settle";
 import {
   COMPOSER_RESERVED_SPACE_FLOOR_PX,
@@ -714,6 +717,7 @@ export function useConversationColumnTurns({
   widgetManifests = EMPTY_WIDGET_MANIFESTS,
   initialMessages,
   onTurnStatusChange,
+  onAnswerStarted,
   takePendingAttachments,
 }: {
   threadId: string;
@@ -725,6 +729,9 @@ export function useConversationColumnTurns({
   /** The reduced turn status after every list write, so a host can mirror it
    *  (the embed's `data-turn-status` observability hook). */
   onTurnStatusChange?: (status: ConversationTurnStatus) => void;
+  /** The server gives an answer to `history`, and it goes on without this window
+   *  (cinatra#7964). So this is the time to store the question. */
+  onAnswerStarted?: (history: UiMessage[]) => void;
   /**
    * The attachments the composer has uploaded and not yet sent (cinatra#2683,
    * epic #2564 S8f). Called ONCE at submit and expected to clear its own buffer,
@@ -821,6 +828,17 @@ export function useConversationColumnTurns({
     [turnStreams],
   );
 
+  useLateAnswer({
+    threadId,
+    read: () => fetchStoredConversation(threadId, transport),
+    opened: initialMessages,
+    isReading: () => turnStreams.size() > 0,
+    update: (change) => {
+      const next = change(listRef.current);
+      if (next !== listRef.current) writeMessages(next);
+    },
+  });
+
   // A COMMITTED transcript releases the BUBBLE-ID half of every ended turn it
   // carries — the same effect `/chat` runs, for the same reason: from here the
   // edit's own snapshot names the turn, so the ledger has nothing to add. The
@@ -878,10 +896,12 @@ export function useConversationColumnTurns({
         ...(m.attachments && m.attachments.length > 0 ? { attachments: m.attachments } : {}),
       }));
       let failed = false;
+      let started = false;
       try {
         await driveAssistantChatTurn({
           threadId,
           assistantId,
+          promptMessageId: history[history.length - 1]?.id ?? null,
           messages: wire,
           slack: false,
           signal: abort.signal,
@@ -901,6 +921,8 @@ export function useConversationColumnTurns({
             // port is idempotent; the driver reports on every fold.
             noteRunId: (runId) => {
               turnStreams.noteRunId(token, runId);
+              if (!started) onAnswerStarted?.(history);
+              started = true;
             },
             isWidgetRefreshTool: widgetRuntime.isWidgetRefreshTool,
             onWidgetRefresh: () => setWidgetRefreshKey((k) => k + 1),
@@ -915,7 +937,7 @@ export function useConversationColumnTurns({
         onTurnStatusChange?.(failed ? "error" : abort.signal.aborted ? "idle" : "finished");
       }
     },
-    [onTurnStatusChange, threadId, transport, turnStreams, widgetRuntime.isWidgetRefreshTool, writeMessages],
+    [onAnswerStarted, onTurnStatusChange, threadId, transport, turnStreams, widgetRuntime.isWidgetRefreshTool, writeMessages],
   );
 
   const onSubmit = useCallback(
@@ -1062,8 +1084,8 @@ export function useConversationColumnTurns({
     // NOT a reset: stopping does not leave the thread, so each aborted turn is
     // ended by its own drive into the ledger and stays nameable — which is the
     // whole point of stopping one.
-    turnStreams.abortAll();
-  }, [turnStreams]);
+    stopAnswers(threadId, turnStreams.abortAll(), transport);
+  }, [threadId, transport, turnStreams]);
 
   // Abort every in-flight turn when the column goes away (codex round 2). The
   // embed used to hold its own controller and abort it when the bridge tore
