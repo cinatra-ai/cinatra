@@ -289,8 +289,7 @@ info "Starting infrastructure (Postgres + Redis$WAYFLOW_LABEL)..."
 # variable of this shell reaches the indexer.
 # Whole-stack starts leave the indexer keyless. With the application running,
 # npm run kg:refresh supplies its key (in production npm run kg:up:prod).
-# Each make dev or npm run services
-# starts it without a key again.
+# Each make dev or npm run services starts it without a key again.
 # shellcheck disable=SC2086
 env -u LLM__PROVIDER -u LLM__PROVIDERS__OPENAI__API_KEY -u LLM__PROVIDERS__OPENAI__API_URL -u LLM__PROVIDERS__ANTHROPIC__API_KEY -u EMBEDDER__PROVIDER -u EMBEDDER__MODEL -u EMBEDDER__DIMENSIONS -u EMBEDDER__PROVIDERS__OPENAI__API_URL -u EMBEDDER__PROVIDERS__OPENAI__API_KEY -u OPENAI_API_KEY docker compose -f docker-compose.yml -f docker-compose.dev.yml $COMPOSE_PROFILE_ARGS up -d
 

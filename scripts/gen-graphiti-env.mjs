@@ -14,7 +14,6 @@ import {
   realpathSync,
 } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { parse } from "yaml";
 
 import { containsKeyShapedValue, findKeyShapedLines } from "./lib/key-shaped-values.mjs";
 
@@ -500,7 +499,9 @@ export function composeChildEnv(env, baseEnv = process.env) {
 }
 
 /** The providers the indexer's image runs with, in the order of its own configuration. */
-export function imageProviders() {
+export async function imageProviders() {
+  // Loaded here: the setup imports this file before the dependencies are installed.
+  const { parse } = await import("yaml");
   const config = parse(readFileSync(path.join(repoRoot, "docker/graphiti/config.yaml"), "utf8"));
   return Object.keys(config.llm.providers);
 }
@@ -513,7 +514,7 @@ async function resolveKey({ baseEnv }) {
   try {
     const { encryptSecret, decryptSecret } = await import("../src/lib/instance-secrets.ts");
     const value = randomBytes(32).toString("hex");
-    const providers = imageProviders();
+    const providers = await imageProviders();
     const request = encryptSecret(JSON.stringify({ value, providers }), "knowledge-graph-indexer-key:request");
     const response = await fetch(`http://127.0.0.1:${port}/api/knowledge-graph/indexer-key`, {
       headers: { "x-cinatra-indexer-request": JSON.stringify(request) },

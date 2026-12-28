@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { cpSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { GRAPHITI_KEY_NAMES, GRAPHITI_NO_LLM_SENTINEL, generateGraphitiEnv, imageProviders, parseArgs } from "../gen-graphiti-env.mjs";
 import { decryptSecret, encryptSecret } from "../../src/lib/instance-secrets.ts";
 
@@ -63,7 +66,7 @@ const configured = value => seal(value, { state: "configured", provider, key });
 test("passes the extraction key after one request", async () => {
   const result = await attempt(configured, { baseEnv: { ...baseEnv, CINATRA_ENCRYPTION_KEY: process.env.CINATRA_ENCRYPTION_KEY } });
   expect(result.requests).toHaveLength(1);
-  expect(opened(result.requests[0].headers).providers).toEqual(imageProviders());
+  expect(opened(result.requests[0].headers).providers).toEqual(await imageProviders());
   expect(result.container[GRAPHITI_KEY_NAMES[0]]).toBe(key);
   expect(result.container.CINATRA_ENCRYPTION_KEY).toBeUndefined();
   expect(result.container.CINATRA_BRIDGE_TOKEN).toBe(undefined);
@@ -129,6 +132,28 @@ test("lets the setup take an argument", () => {
   expect(scripts["setup:prod"]).toMatch(/&& npm run kg:sweep -- --production$/);
   expect(scripts["kg:sweep"]).toMatch(/--sweep-only$/);
 });
+
+test("what the setup starts before the first install needs no installed package", () => {
+  const root = fileURLToPath(new URL("../..", import.meta.url));
+  const [before, after] = readFileSync(path.join(root, "scripts/setup.sh"), "utf8").split(/^pnpm install$/m);
+  expect(after).toBeDefined();
+  const files = [...new Set(before.match(/(?<=\bnode )scripts\/\S+\.mjs/g))];
+  expect(files).toContain("scripts/dev-compose-env.mjs");
+  const fresh = mkdtempSync(path.join(tmpdir(), "fresh-clone-"));
+  try {
+    // The scripts and the one folder outside them that they import from.
+    for (const folder of ["scripts", "packages/cli/src"]) cpSync(path.join(root, folder), path.join(fresh, folder), { recursive: true, filter: file => !/[\\/](__tests__|node_modules)$/.test(file) });
+    const load = name => spawnSync(process.execPath, ["--input-type=module", "-e", `await import(${JSON.stringify(name)})`],
+      { cwd: fresh, env: { PATH: process.env.PATH, HOME: fresh }, encoding: "utf8" });
+    expect(load("yaml").stderr).toContain("ERR_MODULE_NOT_FOUND");
+    for (const file of files) {
+      const { status, stderr } = load(pathToFileURL(path.join(fresh, file)).href);
+      expect({ file, status, stderr }).toMatchObject({ file, status: 0 });
+    }
+  } finally {
+    rmSync(fresh, { recursive: true, force: true });
+  }
+}, 30_000);
 
 // The last step of scripts/setup.sh, run by the shell with an npm that only says what it was given.
 test.each([["production", " -- --production"], ["development", ""]])("the setup ends for %s with its own command", (mode, flag) => {

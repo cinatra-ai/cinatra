@@ -433,8 +433,8 @@ describe("the materialization seam", () => {
     expect(warning).toContain("npm run kg:refresh");
   });
 
-  it("gives each image provider its own extraction arm and config block", () => {
-    const providers = imageProviders();
+  it("gives each image provider its own extraction arm and config block", async () => {
+    const providers = await imageProviders();
     expect(providers).toEqual(["openai", "anthropic"]);
     for (const id of providers) {
       const { env } = buildGraphitiEnv(FAKE_KEY, id);
