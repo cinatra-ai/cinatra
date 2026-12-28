@@ -13,7 +13,6 @@ import ts from "typescript";
 import { PULL_REQUEST_RUN, envWithoutBase, makeFloorRepo } from "./floor-base-fixture.mjs";
 
 // Before the check exists, each test fails because its module is missing:
-// red-first-expect: Cannot find module '/scripts/audit/marketplace-service-names-gate.mjs'
 const load = () => import("../marketplace-service-names-gate.mjs");
 const GATE = "scripts/audit/marketplace-service-names-gate.mjs";
 const RECORDED = "scripts/audit/marketplace-service-names-gate.recorded.json";
