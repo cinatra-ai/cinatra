@@ -42,7 +42,7 @@ function makeRequest(over: {
     body: JSON.stringify(
       over.body ?? {
         parentRunId: "run-1",
-        parentPackageName: "@cinatra-ai/blog-draft-writer-agent",
+        parentPackageName: "@example/draft-writer-agent",
         slotId: "draftContext",
       },
     ),
@@ -120,8 +120,8 @@ describe("/api/context-resolve — #1197 rejection observability", () => {
       run: { id: "run-1", orgId: "org-1", runBy: "user-1" },
       servedBy: "run_token",
       projectId: undefined,
-      trustedPackageName: "@cinatra-ai/blog-draft-writer-agent",
-      trustedSlotPackageName: "@cinatra-ai/blog-draft-writer-agent",
+      trustedPackageName: "@example/draft-writer-agent",
+      trustedSlotPackageName: "@example/draft-writer-agent",
     });
     loadTrustedSlot.mockResolvedValue({
       slotId: "draftContext",

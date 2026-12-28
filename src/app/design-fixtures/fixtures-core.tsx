@@ -110,7 +110,7 @@ export function CorePrimitives() {
       </PrimitiveRow>
 
       <PrimitiveRow name="Badge" spec="@/components/ui/badge" conformance="Dumb chip — status semantics use StatusPill; badge for raw labels.">
-        <Badge>New</Badge>
+        <Badge variant="secondary">New</Badge>
         <Badge variant="outline">Outline</Badge>
         <Badge variant="secondary">Secondary</Badge>
         <Badge variant="destructive">Destructive</Badge>

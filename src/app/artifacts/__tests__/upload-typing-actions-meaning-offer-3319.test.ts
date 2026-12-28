@@ -199,7 +199,7 @@ vi.mock("@/lib/objects/presentation-identity", () => ({
 }));
 
 const IDEA = "@cinatra-ai/blog-idea-artifact";
-const POST = "@cinatra-ai/blog-post-artifact";
+const POST = "@example/field-note-artifact";
 const MARKDOWN = "@cinatra-ai/markdown-artifact:artifact";
 const TYPES = [
   {
@@ -209,7 +209,7 @@ const TYPES = [
     extensionLabel: "Blog Idea",
   },
   {
-    objectTypeId: "@cinatra-ai/blog-post-artifact:post",
+    objectTypeId: "@example/field-note-artifact:post",
     extension: POST,
     displayName: "Post",
     extensionLabel: "Blog Post",

@@ -1421,9 +1421,8 @@ END $$`,
     { text: `CREATE INDEX IF NOT EXISTS agent_run_trigger_waits_expected_release_at_idx ON "${schemaName.replaceAll('"', '""')}"."agent_run_trigger_waits" (expected_release_at) WHERE expected_release_at IS NOT NULL` },
     // email_send_events: append-only ledger of every
     // delivery attempt. Keyed by (org_id, recipient_email_normalized, ...)
-    // so recipient-selection can apply a configurable cooldown filter
-    // (default 30 days, configurable via cinatra.json) to prevent
-    // re-spamming contacts who were emailed recently in any campaign.
+    // so recipient selection can filter out contacts emailed recently
+    // in any campaign. The caller supplies cooldownDays, defaulting to 30.
     // Status enum: attempted (started), sent (delivered), skipped (filtered
     // by cooldown or dev-mode redirect), failed (provider error), replied
     // (reply received within cooldown window). idempotency_key UNIQUE

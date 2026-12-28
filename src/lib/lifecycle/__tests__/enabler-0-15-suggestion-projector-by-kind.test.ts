@@ -46,7 +46,7 @@ import {
   resolveSuggestionProjectorForKind,
 } from "@/lib/lifecycle/suggestion-projector-registry";
 
-const DRAFT_KIND = "@cinatra-ai/blog-post-artifact:post";
+const DRAFT_KIND = "@example/field-note-artifact:post";
 const IMAGE_KIND = "@cinatra-ai/blog-image-artifact:image";
 
 /** A target whose disclosed lead needs canonicalizing — R1 fires on it. */
@@ -71,14 +71,14 @@ describe("0.15 — the host resolves the projector BY KIND", () => {
   it("resolves the projector an extension declared for its type", () => {
     registerSuggestionProjector({
       typeId: DRAFT_KIND,
-      projectorId: "@cinatra-ai/blog-post-artifact#draft",
+      projectorId: "@example/field-note-artifact#draft",
       create: () => () => ({
         projection: { includedFields: { title: "x " }, excludedFields: [] },
         authzDecision: "authorized",
       }),
     });
     expect(resolveSuggestionProjectorForKind(DRAFT_KIND)?.projectorId).toBe(
-      "@cinatra-ai/blog-post-artifact#draft",
+      "@example/field-note-artifact#draft",
     );
     expect(listRegisteredSuggestionProjectorKinds()).toEqual([DRAFT_KIND]);
   });
@@ -107,8 +107,8 @@ describe("0.15 — the snapshot is multi-target", () => {
   it("holds one payload per pinned target, each naming its kind and projector", () => {
     const built = buildMultiTargetGateSuggestions({
       targets: [
-        entry("art-a", DRAFT_KIND, "@cinatra-ai/blog-post-artifact#draft"),
-        entry("art-b", DRAFT_KIND, "@cinatra-ai/blog-post-artifact#draft", " another  "),
+        entry("art-a", DRAFT_KIND, "@example/field-note-artifact#draft"),
+        entry("art-b", DRAFT_KIND, "@example/field-note-artifact#draft", " another  "),
       ],
     });
     expect(isMultiTargetSnapshotPayload(built.payload)).toBe(true);
@@ -116,7 +116,7 @@ describe("0.15 — the snapshot is multi-target", () => {
     expect(built.payload.targets.map((t) => t.target.artifactId)).toEqual(["art-a", "art-b"]);
     for (const t of built.payload.targets) {
       expect(t.kind).toBe(DRAFT_KIND);
-      expect(t.projectorId).toBe("@cinatra-ai/blog-post-artifact#draft");
+      expect(t.projectorId).toBe("@example/field-note-artifact#draft");
       expect(t.suggestions.length).toBeGreaterThan(0);
       // The provenance names the target's OWN revision, never the gate's first.
       expect(t.provenance.targetRevisionId).toBe(t.target.representationRevisionId);
@@ -126,7 +126,7 @@ describe("0.15 — the snapshot is multi-target", () => {
   it("serves a batch gate with SEVERAL KINDS alike", () => {
     const built = buildMultiTargetGateSuggestions({
       targets: [
-        entry("art-draft", DRAFT_KIND, "@cinatra-ai/blog-post-artifact#draft"),
+        entry("art-draft", DRAFT_KIND, "@example/field-note-artifact#draft"),
         entry("art-image", IMAGE_KIND, "@cinatra-ai/blog-image-artifact#image", " caption "),
       ],
     });
@@ -137,7 +137,7 @@ describe("0.15 — the snapshot is multi-target", () => {
   it("records a kind WITHOUT a projector: null projector, no suggestions, entry still present", () => {
     const built = buildMultiTargetGateSuggestions({
       targets: [
-        entry("art-draft", DRAFT_KIND, "@cinatra-ai/blog-post-artifact#draft"),
+        entry("art-draft", DRAFT_KIND, "@example/field-note-artifact#draft"),
         entry("art-image", IMAGE_KIND, null),
       ],
     });
