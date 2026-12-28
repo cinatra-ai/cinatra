@@ -53,6 +53,21 @@ type DefaultProvidersCardProps = {
   agentCreationPinActive?: boolean;
 };
 
+/**
+ * The value a select shows: the person's choice, else the stored value, and ""
+ * when that is not offered. The page can refresh with other props while the card
+ * stays mounted: a choice is dropped for good when it is no longer offered or
+ * when the stored value it was made against changes.
+ */
+function useOfferedValue(stored: string, offered: readonly string[]) {
+  const [choice, setChoice] = useState({ value: stored, stored });
+  const ended =
+    choice.stored !== stored || (choice.value !== stored && !offered.includes(choice.value));
+  if (ended) setChoice({ value: stored, stored });
+  const value = ended ? stored : choice.value;
+  return [offered.includes(value) ? value : "", (next: string) => setChoice({ value: next, stored })] as const;
+}
+
 export function DefaultProvidersCard({
   defaultLlmProvider,
   defaultCapableProviders = [],
@@ -80,10 +95,8 @@ export function DefaultProvidersCard({
 
   // A stored default whose connector is not active is not in the list: nothing is
   // selected then, so no other provider is shown as the committed one.
-  const [llmValue, setLlmValue] = useState(
-    defaultCapableProviders.includes(defaultLlmProvider) ? defaultLlmProvider : "",
-  );
-  const [imageValue, setImageValue] = useState(imageLocked ? imageLockedValue : defaultImageProvider);
+  const [llmValue, setLlmValue] = useOfferedValue(defaultLlmProvider, defaultCapableProviders);
+  const [imageValue, setImageValue] = useOfferedValue(defaultImageProvider, imageConnectedProviders);
 
   // Agent-creation per-purpose override.
   // Initialize coherently — a stored model is only adopted when it belongs to
@@ -115,7 +128,7 @@ export function DefaultProvidersCard({
     const formData = new FormData();
     // Settings-only: the global default LLM provider is DELIBERATELY not
     // submitted here — its change is the explicit transactional action below.
-    formData.set("imageProvider", imageValue);
+    formData.set("imageProvider", imageLocked ? imageLockedValue : imageValue);
     // Per-purpose agent-creation override. Only submit these fields when the
     // readiness pin is active — the row is hidden while it is inert, and the
     // server action ignores them anyway, but not sending them keeps the hidden

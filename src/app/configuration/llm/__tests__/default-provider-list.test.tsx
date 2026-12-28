@@ -14,6 +14,7 @@ import { createExtensionHostContext } from "@/lib/extension-host-context";
 import APIsPage from "../apis-page";
 
 const stored = vi.hoisted(() => ({ provider: "" }));
+const connected = vi.hoisted(() => new Set<string>());
 vi.mock("@/lib/database", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   readDefaultLlmProviderFromDatabase: () => stored.provider,
@@ -25,8 +26,18 @@ vi.mock("@/lib/database", async (importOriginal) => ({
 const sent = vi.hoisted(() => vi.fn());
 vi.mock("@/app/campaigns/actions", () => ({
   setDefaultLlmProviderAction: async (form: FormData) => sent(form.get("provider")),
+  setDefaultProvidersAction: async (form: FormData) => sent(form.get("imageProvider")),
 }));
-vi.mock("@/lib/connector-modules.server", () => ({ loadConnectorModule: async () => null }));
+// The two connections the image provider is chosen from.
+vi.mock("@/lib/connector-modules.server", () => ({
+  loadConnectorModule: async (slug: string) =>
+    connected.has(slug)
+      ? {
+          getConfiguredOpenAIConnection: async () => ({ apiKey: "made-up" }),
+          getGeminiAPIStatus: () => ({ status: "connected" }),
+        }
+      : null,
+}));
 vi.mock("@/lib/connectors-registry.server", () => ({}));
 vi.mock("@/lib/connector-setup-pages", () => ({}));
 vi.mock("@/components/connector-settings-dialog", () => ({ ConnectorSettingsDialog: () => null }));
@@ -83,23 +94,30 @@ async function list() {
   const container = document.createElement("div");
   const root = createRoot(container);
   roots.push(root);
-  const page = await APIsPage({});
-  await act(async () => root.render(page));
-  const select = container.querySelector('[data-testid="default-llm-provider-select"]')!.parentElement!;
-  const change = container.querySelector<HTMLButtonElement>('[data-testid="default-llm-provider-change"]')!;
-  const options = [...select.querySelectorAll<HTMLElement>("[data-option]")];
+  // A refresh draws the page again under the same root, so the card keeps its state.
+  const refresh = async () => {
+    const page = await APIsPage({});
+    await act(async () => root.render(page));
+  };
+  await refresh();
+  const select = () => container.querySelector('[data-testid="default-llm-provider-select"]')!.parentElement!;
+  const change = () => container.querySelector<HTMLButtonElement>('[data-testid="default-llm-provider-change"]')!;
+  const options = () => [...select().querySelectorAll<HTMLElement>("[data-option]")];
   return {
-    options: options.map((option) => option.dataset.option),
-    chosen: select.dataset.chosen,
-    canChange: !change.disabled,
-    choose: async (provider: string) => act(async () => options.find((o) => o.dataset.option === provider)!.click()),
-    send: async () => act(async () => change.click()),
+    get options() { return options().map((option) => option.dataset.option); },
+    get chosen() { return select().dataset.chosen; },
+    get canChange() { return !change().disabled; },
+    container,
+    refresh,
+    choose: async (provider: string) => act(async () => options().find((o) => o.dataset.option === provider)!.click()),
+    send: async () => act(async () => change().click()),
   };
 }
 
 beforeEach(() => {
   for (const provider of LLM_PROVIDERS) invalidateProvidersForPackage(packageOf(provider));
   stored.provider = FIRST;
+  connected.clear();
   sent.mockClear();
 });
 
@@ -142,4 +160,54 @@ it("shows the stored default as the chosen one", async () => {
   activate(SECOND);
   stored.provider = SECOND;
   expect(await list()).toMatchObject({ options: [FIRST, SECOND], chosen: SECOND, canChange: false });
+});
+
+it("a choice stays over a refresh, and ends when its connector stops", async () => {
+  activate(FIRST);
+  activate(SECOND);
+  const shown = await list();
+  await shown.choose(SECOND);
+  await shown.refresh();
+  expect(shown).toMatchObject({ options: [FIRST, SECOND], chosen: SECOND, canChange: true });
+  invalidateProvidersForPackage(packageOf(SECOND));
+  await shown.refresh();
+  expect(shown).toMatchObject({ options: [FIRST], chosen: FIRST, canChange: false });
+  activate(SECOND);
+  await shown.refresh();
+  expect(shown).toMatchObject({ options: [FIRST, SECOND], chosen: FIRST, canChange: false });
+  invalidateProvidersForPackage(packageOf(SECOND));
+  invalidateProvidersForPackage(packageOf(FIRST));
+  await shown.refresh();
+  expect(shown).toMatchObject({ options: [], chosen: "", canChange: false });
+  await shown.send();
+  expect(sent).not.toHaveBeenCalled();
+});
+
+it("a choice ends when the stored default changes", async () => {
+  activate(FIRST);
+  activate(SECOND);
+  const shown = await list();
+  await shown.choose(SECOND);
+  stored.provider = SECOND;
+  await shown.refresh();
+  stored.provider = FIRST;
+  await shown.refresh();
+  expect(shown).toMatchObject({ options: [FIRST, SECOND], chosen: FIRST, canChange: false });
+});
+
+it("the image provider follows its connections over a refresh as well", async () => {
+  connected.add("openai-connector");
+  const { container, refresh } = await list();
+  const image = () => container.querySelectorAll<HTMLElement>("[data-chosen]")[1];
+  const save = async () =>
+    act(async () => [...container.querySelectorAll("button")].find((b) => b.textContent === "Save defaults")!.click());
+  expect(image().dataset.chosen).toBe("openai");
+  // With both connected and nothing saved, the page gives the second one as the default.
+  connected.add("gemini-connector");
+  await refresh();
+  expect(image().dataset.chosen).toBe("gemini");
+  await save();
+  await act(async () => image().querySelector<HTMLElement>('[data-option="openai"]')!.click());
+  await save();
+  expect(sent.mock.calls).toEqual([["gemini"], ["openai"]]);
 });
