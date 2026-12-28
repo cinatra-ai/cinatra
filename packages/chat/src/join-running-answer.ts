@@ -11,17 +11,17 @@ export type AnswersToJoin = { threadId: string; answers: JoinableAnswer[] };
 export type AnswerJoins = {
   /** A conversation was opened: each of its answers can be joined again. */
   opened: () => void;
-  /** The answers to join now. Each run comes once, so a page that cannot read it does
-   *  not try again and again. */
-  next: (thread: UiThread, shown: UiMessage[], isReading: (messageId: string) => boolean) => AnswersToJoin | null;
+  /** Tell `join` the answers to join now, if there are any. Each run comes once, so a page
+   *  that cannot read it does not try again and again. */
+  next: (thread: UiThread, shown: UiMessage[], isReading: (messageId: string) => boolean) => void;
 };
 
-export function createAnswerJoins(): AnswerJoins {
+export function createAnswerJoins(join: (answers: AnswersToJoin) => void): AnswerJoins {
   const tried = new Set<string>();
   return {
     opened: () => tried.clear(),
     next: (thread, shown, isReading) => {
-      if (thread.slackMode ?? (thread.taggedAssistantUserIds ?? []).length > 0) return null;
+      if (thread.slackMode ?? (thread.taggedAssistantUserIds ?? []).length > 0) return;
       const answers = (thread.runningAnswers ?? []).filter((answer) => {
         const { runId, messageId } = answer;
         const here = shown.find((message) => message.id === messageId);
@@ -31,7 +31,7 @@ export function createAnswerJoins(): AnswerJoins {
         tried.add(runId);
         return true;
       });
-      return answers.length > 0 ? { threadId: thread.id, answers } : null;
+      if (answers.length > 0) join({ threadId: thread.id, answers });
     },
   };
 }

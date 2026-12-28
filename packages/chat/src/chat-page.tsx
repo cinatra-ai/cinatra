@@ -238,8 +238,8 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
   const loadedThreadCreatedAtRef = useRef<string | null>(null);
   // In-flight turns + ended-but-uncommitted ones (./turn-stream-registry).
   const streams = useMemo(() => createTurnStreamRegistry(), []);
-  const joins = useMemo(() => createAnswerJoins(), []);
   const [toJoin, setToJoin] = useState<AnswersToJoin | null>(null);
+  const joins = useMemo(() => createAnswerJoins(setToJoin), []);
   // Latest-value ref for messages so re-entrant senders never read a stale
   // snapshot when building the next request's context.
   const messagesRef = useRef<Message[]>([]);
@@ -461,8 +461,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
         // Mark this thread's data as fully loaded — unblocks the persist effect.
         loadedThreadIdRef.current = activeThreadId;
         joins.opened();
-        const running = joins.next(thread, loadedMessages, streams.has);
-        if (running) setToJoin(running);
+        joins.next(thread, loadedMessages, streams.has);
       }
     });
   }, [activeThreadId, releaseHeldTranscript, startThreadNameRead]);
@@ -491,8 +490,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
             return serverIds;
           });
         }
-        const running = joins.next(thread, messagesRef.current, streams.has);
-        if (running) setToJoin(running);
+        joins.next(thread, messagesRef.current, streams.has);
       });
     }, 3000);
 
@@ -680,8 +678,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
 
   // Read the answers that still run at the server (cinatra#7964, ./join-running-answer).
   useEffect(() => {
-    if (!toJoin) return;
-    void ensureAssistantChatWireNegotiated().then((ready) => {
+    if (toJoin) void ensureAssistantChatWireNegotiated().then((ready) => {
       if (!ready || activeThreadIdRef.current !== toJoin.threadId) return;
       for (const answer of toJoin.answers) if (!streams.has(answer.messageId)) void streamAgUiResponse([], toJoin.threadId, undefined, answer.authorUserId ?? undefined, undefined, undefined, answer.promptMessageId, undefined, answer);
     });
