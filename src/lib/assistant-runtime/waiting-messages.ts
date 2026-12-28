@@ -13,6 +13,9 @@ import "server-only";
  * WHAT IT CANNOT KNOW, IT DOES NOT DECIDE. A read that fails stores nothing, and the timer
  * looks again. Only a clear "no" refuses a message or holds the lane.
  *
+ * AN OPEN CARD HOLDS THEM until the person has answered it (`waiting-cards.ts`). Only "Send
+ * now" goes before it, and then the card goes on holding the others.
+ *
  * THE MESSAGES ARE NEVER THE ANSWER TO A CARD. Their turn names no card, and without one the
  * server gives no permission to press its buttons.
  */
@@ -25,6 +28,7 @@ import { closeLostAnswers, sendWaitingMessages } from "@/lib/assistant-answer-st
 import { runAnswer } from "@/lib/assistant-runtime/answer-run";
 import { rightsOfAsker } from "@/lib/assistant-runtime/asker-rights";
 import { prepareChatTurn, type ChatTurn } from "@/lib/assistant-runtime/chat-turn";
+import { cardWaitsFor } from "@/lib/assistant-runtime/waiting-cards";
 import { reconstructThreadPayload, touchAssistantThread } from "@/lib/assistant-thread-store";
 import {
   holdLane, readLane, refuseWaitingMessages, type Lane, type LaneHold, type WaitingLane, type WaitingMessage,
@@ -38,7 +42,8 @@ export type Step =
   | { do: "rest" }
   | { do: "hold"; hold: LaneHold | null }
   | { do: "close-lost" }
-  | { do: "send"; messages: WaitingMessage[] };
+  /** `ordered`: the person wants it now, whatever holds the others. */
+  | { do: "send"; messages: WaitingMessage[]; ordered?: true };
 
 const REST: Step = { do: "rest" };
 
@@ -64,7 +69,7 @@ export function nextStep(lane: Lane): Step {
   if (lane.place === "taken") return REST; // Its end looks again.
   if (lane.place === "lost") return { do: "close-lost" };
 
-  if (ordered) return ordered.beingEdited ? REST : { do: "send", messages: [ordered] };
+  if (ordered) return ordered.beingEdited ? REST : { do: "send", messages: [ordered], ordered: true };
   if (heldForPerson) return REST;
   if (lane.stopped) return { do: "hold", hold: "stopped" };
   if (lane.failed) return { do: "hold", hold: "error" };
@@ -91,13 +96,13 @@ async function look(lane: WaitingLane): Promise<void> {
     if (!state || step.do === "rest") return;
     if (step.do === "close-lost") await closeLostAnswers(lane.threadId);
     else if (step.do === "hold") await holdLane(lane, state.version, step.hold);
-    else if (await send(lane, state, step.messages)) return;
+    else if (await send(lane, state, step)) return;
   }
   throw new Error("somebody else changed it all the time");
 }
 
 /** Send messages of one person, or store why they cannot be sent. False: look again. */
-async function send(lane: WaitingLane, state: Lane, messages: WaitingMessage[]): Promise<boolean> {
+async function send(lane: WaitingLane, state: Lane, { messages, ordered }: Extract<Step, { do: "send" }>): Promise<boolean> {
   const { threadId, place } = lane;
   const { askedByUserId, askedInOrgId, assistant } = messages[0]!;
   const refuse = async () => {
@@ -111,11 +116,15 @@ async function send(lane: WaitingLane, state: Lane, messages: WaitingMessage[]):
   };
 
   const person = await rightsOfAsker({ userId: askedByUserId, orgId: askedInOrgId, threadId });
-  if (!person) return refuse();
+  if (!person || !askedInOrgId) return refuse();
+  const before = (reconstructThreadPayload(threadId)?.messages ?? []) as StoredMessage[];
+  const known = state.knownCards;
+  if (!ordered && (await cardWaitsFor({ threadId, messages: before, known, userId: askedByUserId, orgId: askedInOrgId }))) {
+    return holdLane(lane, state.version, "card");
+  }
   // The connector of the provider takes the organization of its settings from this frame.
   if (await withActorContext(person.actorContext, describeLlmRuntimeUnavailability)) return hold();
 
-  const before = (reconstructThreadPayload(threadId)?.messages ?? []) as StoredMessage[];
   const turn: ChatTurn = await prepareChatTurn({
     person,
     threadId,

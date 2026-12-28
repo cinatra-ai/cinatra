@@ -1990,7 +1990,7 @@ export async function readGateAuditRows(gateId: string): Promise<ReviewAuditRowR
 export async function enforceReviewRunAccess(
   runId: string,
   actor: PrimitiveActorContext,
-  op: "read" | ReviewRunAccessOp,
+  op: "read" | "execute" | ReviewRunAccessOp,
   roles?: ActorRoleHints,
   options?: { includeOrgId: true },
 ): Promise<RunAccessOutcome> {

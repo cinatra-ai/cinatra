@@ -1,0 +1,190 @@
+import "server-only";
+/**
+ * The cards and forms of a conversation that wait for a person (cinatra#7965). When an
+ * answer or its agent asked something, the messages that wait stay until the person has
+ * answered it: they were written before the question was there.
+ *
+ * WHAT WAITS IS ASKED WHERE IT IS DECIDED, and not in the message that shows it: the run, the
+ * review, the choice of skills and the schedule have a state of their own. Only a form in the
+ * text has none. It is open as long as no later message of an assistant stands behind it,
+ * which is also when the page offers it.
+ *
+ * ONLY A CARD THAT THIS PERSON MAY ANSWER HOLDS. The others would hold for ever. The right is
+ * the one that the button of the card needs.
+ *
+ * A CARD FROM BEFORE HOLDS NOTHING. The person saw it and wrote all the same, so its name is
+ * kept with the messages. A run that asks again has a new name each time.
+ *
+ * A read that fails throws: nobody knows whether a card waits, and the server looks again.
+ */
+import { createHash } from "node:crypto";
+
+import { enforceReviewRunAccess } from "@cinatra-ai/agents/artifact-review-gate-store";
+import { PERSON_WAIT_RUN_STATUSES } from "@cinatra-ai/agents/run-status";
+import { resolveProposalForReader } from "@cinatra-ai/agents/trigger-schedule-proposal-service";
+
+import { resolveBoundTurnActor } from "@/lib/lifecycle/bound-turn-actor";
+import { decodeLifecycleGateRef, decodeScheduleRunRef } from "@/lib/lifecycle/lifecycle-card-ref";
+import { runPostgresQueriesAsync } from "@/lib/postgres-async";
+import { getPostgresConnectionString, postgresSchema } from "@/lib/postgres-config";
+import { getAllManifests } from "@/lib/wizard-manifest-registry";
+
+/** A message as the conversation is read (`reconstructThreadPayload`). */
+type Message = Record<string, unknown>;
+type Person = { userId: string; orgId: string };
+
+type Card = {
+  /** The same card has the same name in each look. */
+  name: string;
+  /** It was open before the answer that runs began. */
+  before: boolean;
+  mayAnswer: (person: Person) => Promise<boolean>;
+};
+
+const listOf = (value: unknown): Message[] => (Array.isArray(value) ? value : []);
+const table = (name: string) => `"${postgresSchema.replaceAll('"', '""')}"."${name}"`;
+
+/** `[widget:<form>:<id>]`, or `[confirm-<kind>:<id>]` after its last step. */
+const FORM = /\[(?:widget:([a-z0-9.-]+)|confirm-([a-z_-]+)):[a-f0-9-]{36}\]/gi;
+
+/** The names of the cards that were open before the answer in the message `behind` began.
+ *  Null: of all that are open now. They are stored with the first message that waits. */
+export async function cardsFromBefore(input: {
+  threadId: string;
+  messages: Message[];
+  behind: string | null;
+}): Promise<string[]> {
+  const cards = await openCards(input.threadId, input.messages, input.behind);
+  return cards.filter((card) => card.before).map((card) => card.name);
+}
+
+/** Whether a card waits for this person that is not one of `known`. */
+export async function cardWaitsFor(input: Person & {
+  threadId: string;
+  messages: Message[];
+  known: readonly string[];
+}): Promise<boolean> {
+  for (const card of await openCards(input.threadId, input.messages, null)) {
+    if (!input.known.includes(card.name) && (await card.mayAnswer(input))) return true;
+  }
+  return false;
+}
+
+async function openCards(threadId: string, messages: Message[], behind: string | null): Promise<Card[]> {
+  const shown = messages.filter((message) => message.role === "assistant");
+  const calls = shown.flatMap((message) => [...listOf(message.parts), ...listOf(message.lifecycleParts)]);
+  const runs = calls.flatMap((call) => (typeof call.runId === "string" ? [call.runId] : []));
+  const reviews: { runId: string; reviewTaskId: string }[] = [];
+  const proposals: Card[] = [];
+  for (const message of shown) {
+    const own = [...listOf(message.parts), ...listOf(message.lifecycleParts)].flatMap((call) => listOf(call.views));
+    for (const { viewType, ref } of [...listOf(message.dataParts), ...own]) {
+      if (typeof ref !== "string") continue;
+      if (viewType === "artifact_review_gate") {
+        const review = decodeLifecycleGateRef(ref);
+        if (review) reviews.push(review);
+      } else if (viewType === "trigger_schedule_proposal") {
+        const run = decodeScheduleRunRef(ref);
+        if (run) runs.push(run.runId);
+        else proposals.push({
+          name: `schedule:${createHash("sha256").update(ref).digest("hex").slice(0, 32)}`,
+          before: message.id !== behind,
+          mayAnswer: async (person) => {
+            const proposal = await resolveProposalForReader(ref, person);
+            return proposal.phase === "proposal" && proposal.canConfirm;
+          },
+        });
+      }
+    }
+  }
+  return [...(await openForm(shown.at(-1), behind)), ...proposals, ...(await cardsOfRuns(threadId, behind, runs, reviews))];
+}
+
+/** The page offers only the form in the last message of an assistant, and only when the
+ *  extension that has it is there. */
+async function openForm(last: Message | undefined, behind: string | null): Promise<Card[]> {
+  const signs = typeof last?.content === "string" ? [...last.content.matchAll(FORM)] : [];
+  if (signs.length === 0) return [];
+  const manifests = await getAllManifests();
+  const offered = signs.some(([, form, kind]) => manifests.some(({ id, wizard }) =>
+    form
+      ? form.startsWith(`${id}.`) || wizard?.steps.some((step) => step.widgetId === form)
+      : wizard?.confirmation.resourceType === kind));
+  return offered ? [{ name: `form:${last!.id}`, before: last!.id !== behind, mayAnswer: async () => true }] : [];
+}
+
+/** What an answer to each kind of card needs, as its button asks for it. */
+const RIGHTS = {
+  question: ["execute", "approveHitl"],
+  start: ["execute"],
+  review: ["approveHitl"],
+} as const;
+
+/**
+ * The questions of these runs, and of the runs that they started as their parts. A review
+ * goes on in the next one when the work was changed. `since` of a question is the time of its
+ * screen; a run that has none waits from its beginning.
+ */
+async function cardsOfRuns(
+  threadId: string,
+  behind: string | null,
+  runs: string[],
+  reviews: { runId: string; reviewTaskId: string }[],
+): Promise<Card[]> {
+  if (runs.length === 0 && reviews.length === 0) return [];
+  const [found] = await runPostgresQueriesAsync({
+    connectionString: getPostgresConnectionString(),
+    queries: [
+      {
+        text: `WITH RECURSIVE
+            run AS (
+              SELECT id, status, pause_generation, created_at FROM ${table("agent_runs")} WHERE id = ANY($3::text[])
+              UNION
+              SELECT part.id, part.status, part.pause_generation, part.created_at
+                FROM run JOIN ${table("agent_runs")} part ON part.parent_run_id = run.id),
+            review AS (
+              SELECT id, run_id, status, created_at FROM ${table("artifact_review_gates")}
+               WHERE run_id IN (SELECT id FROM run)
+                  OR (run_id, review_task_id) IN (SELECT * FROM unnest($4::text[], $5::text[]))
+              UNION
+              SELECT next.id, next.run_id, next.status, next.created_at
+                FROM review JOIN ${table("lifecycle_repair")} repair ON repair.gate_id = review.id
+                JOIN ${table("artifact_review_gates")} next ON next.id = repair.successor_gate_id),
+            card AS (
+              SELECT concat_ws(':', 'run', id, status, pause_generation) AS name, id AS run_id,
+                     CASE status WHEN 'pending_approval' THEN 'question' ELSE 'start' END AS kind,
+                     COALESCE((SELECT max(screen.materialized_at) FROM ${table("agent_run_hitl_gates")} screen
+                                WHERE screen.run_id = run.id), created_at) AS since
+                FROM run WHERE status = ANY($6::text[])
+              UNION ALL
+              SELECT 'review:' || id, run_id, 'review', created_at FROM review WHERE status = 'pending'
+              UNION ALL
+              SELECT 'skills:' || id, run_id, 'start', created_at FROM ${table("lifecycle_continuation_park")}
+               WHERE run_id IN (SELECT id FROM run) AND checkpoint = 'recommendation' AND status = 'parked')
+          SELECT name, run_id AS "runId", kind,
+                 since < COALESCE((SELECT max(created_at) FROM ${table("assistant_turns")}
+                                    WHERE thread_id = $1 AND message_id = $2 AND run_id IS NOT NULL), clock_timestamp()) AS before
+            FROM card ORDER BY since`,
+        values: [
+          threadId, behind, runs, reviews.map((review) => review.runId), reviews.map((review) => review.reviewTaskId),
+          [...PERSON_WAIT_RUN_STATUSES],
+        ],
+      },
+    ],
+  });
+  return ((found?.rows ?? []) as { name: string; runId: string; kind: keyof typeof RIGHTS; before: boolean }[])
+    .map(({ name, runId, kind, before }) => ({
+      name,
+      before,
+      mayAnswer: async (person) => {
+        const as = await resolveBoundTurnActor(person);
+        // The caller has just found this person in the organization.
+        if (!as) throw new Error("the rights of the person could not be read");
+        for (const right of RIGHTS[kind]) {
+          const access = await enforceReviewRunAccess(runId, as.actor, right, as.roleHints);
+          if (!access.ok) return false;
+        }
+        return true;
+      },
+    }));
+}
