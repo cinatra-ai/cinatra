@@ -89,7 +89,7 @@ const findChatConversationPathForAgentRun = vi.fn<(runId: string) => string | nu
 
 // Side-effect host-adapter registration — a no-op in the test.
 vi.mock("@/lib/notifications-host", () => ({}));
-vi.mock("@/lib/assistant-thread-store", () => ({
+vi.mock("@/lib/agent-run-conversation-path", () => ({
   findChatConversationPathForAgentRun,
 }));
 vi.mock("@cinatra-ai/agents", () => ({ readAgentRunById, deriveRunHitlContext, resolveRunCoOwnerUserIds, runWaitsForDecision }));

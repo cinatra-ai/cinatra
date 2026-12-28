@@ -466,7 +466,7 @@ export const runWaitNotifier: RunWaitNotifier = {
       let href = runHref;
       if (reason === "pending_approval") {
         const { findChatConversationPathForAgentRun } = await import(
-          "@/lib/assistant-thread-store"
+          "@/lib/agent-run-conversation-path"
         );
         const conversationHref = await Promise.resolve()
           .then(() => findChatConversationPathForAgentRun(runId))
@@ -706,7 +706,7 @@ export const runWaitNotifier: RunWaitNotifier = {
       // destination an unanswered input field gets. Best-effort: no resolvable
       // conversation keeps the run page, the pre-existing destination.
       const { findChatConversationPathForAgentRun } = await import(
-        "@/lib/assistant-thread-store"
+        "@/lib/agent-run-conversation-path"
       );
       const conversationHref = await Promise.resolve()
         .then(() => findChatConversationPathForAgentRun(runId))

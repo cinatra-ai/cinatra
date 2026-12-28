@@ -25,7 +25,7 @@ vi.mock("@/lib/postgres-schema-init", () => ({
 }));
 
 import { buildChatPath } from "@cinatra-ai/chat/chat-path-codec";
-import { findChatConversationPathForAgentRun } from "../assistant-thread-store";
+import { findChatConversationPathForAgentRun } from "../agent-run-conversation-path";
 
 const RUN_ID = "85bd2267-3f9a-4f0d-a1da-bb3a54f1a50d";
 const THREAD_ID = "cc862657-cbad-4aa9-b815-36eb839510da";
