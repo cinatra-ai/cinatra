@@ -2,6 +2,7 @@
 // red-first-pin: openai: the one owner is asked for the stored connection
 // red-first-pin: anthropic: the one owner is asked for the stored connection
 // The stored connection goes only to the package that owns the provider (cinatra#5115).
+import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, expect, it, vi } from "vitest";
 import {
   LLM_PROVIDER_ABI_VERSION,
@@ -55,7 +56,7 @@ it.each(steps)("%s: a package that is not the owner never gets the stored connec
   declares(provider);
   registers(OTHER, provider);
   expect(await ready()).toBe(false);
-  await Step({ keyReopened: false });
+  expect(renderToStaticMarkup(await Step({ keyReopened: false }))).toContain("connector unavailable");
   expect(readStored).not.toHaveBeenCalled();
   expect(getConfiguredConnection).not.toHaveBeenCalled();
   expect(isConnectionReady).not.toHaveBeenCalled();
@@ -65,6 +66,7 @@ it.each(steps)("%s: the one owner is asked for the stored connection", async (pr
   declares(provider);
   registers(OWNER, provider);
   expect(await ready()).toBe(true);
-  await Step({ keyReopened: false });
+  expect(renderToStaticMarkup(await Step({ keyReopened: false }))).not.toContain("connector unavailable");
   expect(getConfiguredConnection).toHaveBeenCalledTimes(2);
+  if (provider === "openai") expect(getConfiguredConnection.mock.calls).toEqual([[stored], [stored]]);
 });

@@ -89,8 +89,11 @@ function submission() {
   return form;
 }
 
-const cardIsDisabled = async () =>
-  /<button(?=[^>]*setup-provider-openai)(?=[^>]* disabled="")/.test(renderToStaticMarkup(await SetupAiPage({})));
+async function card(): Promise<"missing" | "disabled" | "enabled"> {
+  const button = renderToStaticMarkup(await SetupAiPage({})).match(/<button[^>]*setup-provider-openai[^>]*>/)?.[0];
+  if (!button) return "missing";
+  return button.includes(' disabled=""') ? "disabled" : "enabled";
+}
 
 beforeEach(() => {
   __resetCapabilityRegistry();
@@ -109,7 +112,7 @@ describe("without one owner nothing is offered and no key is handed over", () =>
   ])("%s", async (_name, arrange) => {
     arrange();
     expect(getLlmProviderSurfacePackageName("openai")).toBeNull();
-    expect(await cardIsDisabled()).toBe(true);
+    expect(await card()).toBe("disabled");
 
     await expect(selectSetupProviderAction(submission())).rejects.toThrow("setup-provider-invalid");
     expect(await continueSetupModelStepAction(null, submission())).toMatchObject({ ok: false, code: "connector-unavailable" });
@@ -124,9 +127,11 @@ describe("without one owner nothing is offered and no key is handed over", () =>
 it("offers the provider of the one owner and hands the key to that package", async () => {
   registers(A);
   declares(A);
-  expect(await cardIsDisabled()).toBe(false);
+  expect(await card()).toBe("enabled");
   await expect(selectSetupProviderAction(submission())).rejects.toThrow(/^\/setup\/model\?stay=1$/);
+  expect(stored).toHaveBeenCalledWith(expect.any(String), "openai");
   await continueSetupModelStepAction(null, submission());
+  expect(claim).toHaveBeenCalledOnce();
   expect(handOver).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({
       installId: `the install of ${A}`,

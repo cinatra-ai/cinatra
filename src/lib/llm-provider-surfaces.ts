@@ -81,6 +81,15 @@ export function getLlmProviderSurfacePackageName(providerId: string): string | n
   return registering.size === 1 && declaring !== undefined && registering.has(declaring) ? declaring : null;
 }
 
+/**
+ * The surface of the one package that owns the provider, or null without an
+ * owner. The setup step and what decides whether it is ready read only this one,
+ * so no other package is asked for a credential or gets the stored connection.
+ */
+export function getOwnedLlmProviderSurface(providerId: string): LlmProviderSurface | null {
+  return getLlmProviderSurfacePackageName(providerId) === null ? null : getLlmProviderSurface(providerId);
+}
+
 /** Fail-loud variant for actions that cannot proceed without the provider. */
 export function requireLlmProviderSurface(providerId: string): LlmProviderSurface {
   const surface = getLlmProviderSurface(providerId);

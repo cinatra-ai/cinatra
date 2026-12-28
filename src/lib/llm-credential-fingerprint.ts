@@ -39,7 +39,7 @@ import "server-only";
 
 import { createHmac } from "node:crypto";
 
-import { getLlmProviderSurface } from "@/lib/llm-provider-surfaces";
+import { getOwnedLlmProviderSurface } from "@/lib/llm-provider-surfaces";
 
 export const CREDENTIAL_FINGERPRINT_VERSION_PREFIX = "cfv1:";
 
@@ -108,7 +108,7 @@ export async function readLiveCredentialFingerprint(
   surfaceOverride?: { getConfiguredAPIKey?: () => Promise<string | null> } | null,
 ): Promise<LiveCredentialFingerprint> {
   const surface =
-    surfaceOverride !== undefined ? surfaceOverride : getLlmProviderSurface(provider);
+    surfaceOverride !== undefined ? surfaceOverride : getOwnedLlmProviderSurface(provider);
   if (!surface) {
     return { status: "unreadable", reason: "connector-unavailable" };
   }

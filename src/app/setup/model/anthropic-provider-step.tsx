@@ -36,21 +36,16 @@ import { Field, FieldLabel } from "@/components/ui/field";
 
 import { SetupProviderKeyInput } from "@/app/setup/model/provider-key-input";
 
-import { getLlmProviderSurface, getLlmProviderSurfacePackageName } from "@/lib/llm-provider-surfaces";
+import { getOwnedLlmProviderSurface } from "@/lib/llm-provider-surfaces";
 import { isAnthropicUploadOptInStanding } from "@/lib/setup-readiness-saga";
 import { ANTHROPIC_SETUP_CONSENT_FIELD } from "@/app/setup/model/readiness-state";
 
 /** The Anthropic key-console page the helper links to (pinned by cinatra#2389). */
 const ANTHROPIC_KEY_CONSOLE_URL = "https://console.anthropic.com/settings/keys";
 
-/** The surface of the one package that owns the provider; no other package gets the stored connection. */
-function ownedSurface() {
-  return getLlmProviderSurfacePackageName("anthropic") === null ? null : getLlmProviderSurface("anthropic");
-}
-
 /** Does this host have a live, ready Anthropic connection? Used by the orchestrator. */
 export async function isAnthropicConnectionReady(): Promise<boolean> {
-  const surface = ownedSurface();
+  const surface = getOwnedLlmProviderSurface("anthropic");
   if (!surface) return false;
   const configured = (await surface.getConfiguredConnection?.()) as
     | { apiKey?: string }
@@ -65,7 +60,7 @@ export async function isAnthropicConnectionReady(): Promise<boolean> {
 }
 
 export async function SetupAnthropicProviderStep({ keyReopened }: { keyReopened?: boolean }) {
-  const surface = ownedSurface();
+  const surface = getOwnedLlmProviderSurface("anthropic");
   if (!surface) {
     return (
       <Alert>

@@ -53,7 +53,7 @@ const optInStanding = { value: false };
 // A surface that exists but reports NOT ready — the uncommitted first-run
 // state, which is the one that renders a key field.
 vi.mock("@/lib/llm-provider-surfaces", () => ({
-  getLlmProviderSurface: () => ({
+  getOwnedLlmProviderSurface: () => ({
     getConfiguredConnection: async () => null,
     isConnectionReady: () => false,
   }),

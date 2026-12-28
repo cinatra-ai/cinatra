@@ -22,7 +22,7 @@ import "server-only";
 import type { LlmProvider } from "@cinatra-ai/agents/llm-provider-policy";
 import type { LlmNativeSkillsProbeResult } from "@cinatra-ai/sdk-extensions";
 
-import { getLlmProviderSurface } from "@/lib/llm-provider-surfaces";
+import { getOwnedLlmProviderSurface } from "@/lib/llm-provider-surfaces";
 import {
   readAnthropicSkillSyncEnabledFromDatabase,
   readDefaultLlmProviderFromDatabase,
@@ -55,7 +55,7 @@ export function createSetupReadinessPorts(options?: {
 
   return {
     async validateCredential(provider) {
-      const surface = getLlmProviderSurface(provider);
+      const surface = getOwnedLlmProviderSurface(provider);
       if (!surface) {
         return {
           ok: false,
@@ -101,7 +101,7 @@ export function createSetupReadinessPorts(options?: {
     },
 
     async isSurfaceReady(provider) {
-      const surface = getLlmProviderSurface(provider);
+      const surface = getOwnedLlmProviderSurface(provider);
       if (!surface) return false;
       if (!surface.isConnectionReady) return true; // nothing to assert against
       const connection = await surface.getConfiguredConnection?.();
@@ -181,7 +181,7 @@ export function createSetupReadinessPorts(options?: {
     },
 
     async probeNativeSkills(input): Promise<LlmNativeSkillsProbeResult> {
-      const surface = getLlmProviderSurface("anthropic");
+      const surface = getOwnedLlmProviderSurface("anthropic");
       if (!surface?.probeNativeSkills) {
         // FAIL CLOSED. A connector that cannot be probed cannot be proven to
         // deliver skills, and "we could not check" must never read as ready.
