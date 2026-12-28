@@ -44,10 +44,18 @@ function isOpenQuestion(messages: UiMessage[], { messageId, promptMessageId }: J
   return next?.role !== "assistant" || next.id === messageId;
 }
 
+/** A joined answer is read from its first word. Until it has come as far as the copy
+ *  that is on the page, the copy stays: the person can press "Stop" at any moment, and
+ *  the page then saves what it shows. */
+export function furtherCopy(copy: UiMessage, joined: UiMessage): UiMessage {
+  if (copy.content.length <= joined.content.length) return joined;
+  return { ...copy, error: undefined, errorRaw: undefined, liveStatus: joined.liveStatus };
+}
+
 /** Put a joined answer in place of its own copy, else behind its question. */
 export function placeJoinedAnswer(messages: UiMessage[], answer: UiMessage, promptMessageId?: string | null): UiMessage[] {
   if (messages.some((message) => message.id === answer.id)) {
-    return messages.map((message) => (message.id === answer.id ? answer : message));
+    return messages.map((message) => (message.id === answer.id ? furtherCopy(message, answer) : message));
   }
   const question = messages.findIndex((message) => message.id === promptMessageId);
   return question < 0 ? [...messages, answer] : messages.toSpliced(question + 1, 0, answer);
