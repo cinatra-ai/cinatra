@@ -67,7 +67,7 @@ const TOKEN = "ContextAllocationTokenV1.resolve-3080";
 function theOneSlot(over: Partial<AgentContextSlot> = {}): AgentContextSlot {
   return {
     slotId: SLOT,
-    acceptedArtifactExtensions: ["@cinatra-ai/blog-idea-artifact"],
+    acceptedArtifactExtensions: ["@example/topic-idea-artifact"],
     selectionMode: "interactive",
     resolutionMode: "accumulate",
     minItems: 0,
@@ -81,7 +81,7 @@ function candidate(id: string): ContextCandidate {
     artifactId: id,
     representationRevisionId: `${id}-rev`,
     semanticAssertionId: `${id}-sem`,
-    extension: "@cinatra-ai/blog-idea-artifact",
+    extension: "@example/topic-idea-artifact",
     sourceScope: "user",
     ownerId: "user-1",
   };
@@ -295,7 +295,7 @@ describe("/api/context-resolve — a repair inherits its producing run's answere
   it("S8 keeps the screen when the latest recorded answer was recorded under ANOTHER package", async () => {
     readLatestRunContextAnswer.mockReturnValue({
       ...recorded([candidate("a")]),
-      parentPackageName: "@cinatra-ai/web-research-agent",
+      parentPackageName: "@example/desk-research-agent",
     });
     context(repairRun());
     const body = await resolve();

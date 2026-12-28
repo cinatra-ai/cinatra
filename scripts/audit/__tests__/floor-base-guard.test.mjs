@@ -1,8 +1,6 @@
 // Tests for the shared floor base guard (cinatra#3832): a gate's committed
 // floor is compared with the copy on the base branch, failing closed.
 //
-// red-first-expect: expected { kind: 'none' } to deeply equal { kind: 'ref',
-//
 // Every comparison runs against a real git fixture (a base commit published as
 // origin/main and a head commit on top), never against a mocked git.
 
@@ -12,6 +10,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import * as guard from "../lib/floor-base-guard.mjs";
 import { deriveFingerprint } from "../artifact-ui-boundary-gate.mjs";
 import {
   BASE_FLOOR_MAX_BYTES,
@@ -40,6 +39,7 @@ import {
   NO_PULL_REQUEST_RUN,
   PULL_REQUEST_RUN,
   UNREADABLE_BASE_RUN,
+  dropContentAtBase,
   fixtureGit,
   makeFloorRepo,
   makeOneCommitCheckout,
@@ -236,6 +236,73 @@ describe("compareFloorWithBase — against a git fixture", () => {
     const f = makeFloorRepo({ base: { [FLOOR]: "base\n" }, head: { [FLOOR]: "head\n" } });
     fixtures.push(f);
     expect(readFileAtBase(f.root, "origin/main", FLOOR)).toEqual({ ok: true, text: "base\n" });
+  });
+
+  const compareMoved = (repoRoot, floorPath) =>
+    compareFloorWithBase({
+      gate: "demo-gate",
+      floorPath,
+      baseFallbackPath: "older.json",
+      headFloor: { a: 5 },
+      parse: (text) => JSON.parse(text).counts,
+      grown: raisedCounts,
+      repoRoot,
+      env: PULL_REQUEST_RUN,
+    });
+
+  it("readFileAtBase tells a file the base does not hold from one it cannot read, and from a base that does not resolve", () => {
+    const f = makeFloorRepo({ base: { [FLOOR]: "base\n" }, head: {} });
+    fixtures.push(f);
+    dropContentAtBase(f.root, FLOOR);
+    const read = (ref, path) => readFileAtBase(f.root, ref, path);
+    expect(read("origin/main", FLOOR)).toEqual({ ok: false, reason: `${FLOOR} cannot be read on the base "origin/main"` });
+    expect(read("origin/main", "absent.json")).toEqual({ ok: false, reason: 'absent.json is not on the base "origin/main"' });
+    expect(read("origin/no-such-base", FLOOR)).toEqual({ ok: false, reason: expect.stringMatching(/did not resolve/) });
+  });
+
+  it("a moved floor that cannot be read on the base FAILS, and its older place is not read instead", () => {
+    const f = makeFloorRepo({ base: { [FLOOR]: { counts: { a: 1 } }, "older.json": { counts: { a: 9 } } }, head: {} });
+    fixtures.push(f);
+    dropContentAtBase(f.root, FLOOR);
+    const r = compareMoved(f.root, FLOOR);
+    expect(r.status).toBe("unreadable");
+    expect(r.lines[0]).toContain(`${FLOOR} cannot be read on the base "origin/main"`);
+  });
+
+  it("a moved floor whose older place cannot be read on the base FAILS and names the older place", () => {
+    const f = makeFloorRepo({ base: { "older.json": { counts: { a: 9 } } }, head: {} });
+    fixtures.push(f);
+    dropContentAtBase(f.root, "older.json");
+    const r = compareMoved(f.root, FLOOR);
+    expect(r.status).toBe("unreadable");
+    expect(r.lines[0]).toContain('older.json cannot be read on the base "origin/main"');
+  });
+
+  it("a list is introduced only when the base holds neither it nor a script that knows it", () => {
+    expect(guard.introducesList).toBeTypeOf("function");
+    const [LIST, SCRIPT] = ["list.json", "gate.mjs"];
+    const lists = { absent: null, readable: "{}\n", unreadable: "{ }\n" };
+    const scripts = { absent: null, unreadable: "// no answer\n", silent: "// names no list\n", naming: `// reads ${LIST}\n` };
+    const answers = [];
+    for (const [list, listText] of Object.entries(lists)) {
+      for (const [script, scriptText] of Object.entries(scripts)) {
+        const f = makeFloorRepo({
+          base: { "README.md": "x\n", ...(listText && { [LIST]: listText }), ...(scriptText && { [SCRIPT]: scriptText }) },
+          head: {},
+        });
+        fixtures.push(f);
+        if (list === "unreadable") dropContentAtBase(f.root, LIST);
+        if (script === "unreadable") dropContentAtBase(f.root, SCRIPT);
+        for (const unnamed of [false, true]) {
+          if (guard.introducesList(f.root, "origin/main", { list: LIST, script: SCRIPT, unnamed })) answers.push([list, script, unnamed]);
+        }
+      }
+    }
+    expect(answers).toEqual([
+      ["absent", "absent", false],
+      ["absent", "absent", true],
+      ["absent", "silent", true],
+    ]);
   });
 });
 
@@ -704,8 +771,7 @@ describe("readBaseFloor", () => {
     for (const ref of ["origin/example-org-absent", "--output=x"]) {
       expect(readBaseFloor(root, ref, FLOOR, "array").problem).toBeTypeOf("string");
     }
-    const blob = fixtureGit(root, ["rev-parse", `origin/main:${FLOOR}`]).trim();
-    rmSync(join(root, ".git", "objects", blob.slice(0, 2), blob.slice(2)), { force: true });
+    dropContentAtBase(root, FLOOR);
     expect(readBaseFloor(root, "origin/main", FLOOR, "array")).toEqual({ problem: expect.stringMatching(/cannot be read/) });
   });
 });

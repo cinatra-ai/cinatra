@@ -1,0 +1,313 @@
+#!/usr/bin/env node
+/**
+ * The agent lifecycle never draws or cuts the content of an item (cinatra#7909).
+ *
+ * THE RULE. An item handles its content: its own view draws it, in pages when
+ * it is long, and that view is the same in the review, on the publish card and
+ * on the item's page. The lifecycle (review, publish card, chat views, run
+ * page) carries the item and its revision and asks the view to draw it. An
+ * agent passes the item on; it does not pass rows to a card.
+ *
+ * WHAT IT READS, exactly: the files of CODE_PATTERNS below (tests excluded) and
+ * the flow files of every pinned pack, read at the pinned commit by the same
+ * reader as the other checks over pinned packs. The table of what is refused,
+ * the recorded list and the stated limits:
+ * scripts/audit/lifecycle-content-gate.md.
+ *
+ * WHERE IT RUNS. In the root vitest suite (`pnpm test:root`) through its test of
+ * record scripts/audit/__tests__/lifecycle-content-gate.test.mjs, and on its own
+ * with `node scripts/audit/lifecycle-content-gate.mjs` (`--census` prints what
+ * it finds as list entries). It needs the pinned packs checked out.
+ */
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { dirname, join, posix } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import ts from "typescript";
+
+import { ScannerError } from "../../packages/extensions/check/src/conformance-rules.mjs";
+import { packCheckout, packFiles, pinnedPacks, readPinnedJson } from "./lib/assert-extensions-cloned.mjs";
+import { compareFloorWithBase, readFileAtBase } from "./lib/floor-base-guard.mjs";
+
+export const GATE = "lifecycle-content";
+export const ISSUE = "cinatra#7909";
+export const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
+export const GATE_REL = "scripts/audit/lifecycle-content-gate.mjs";
+export const RECORDED_REL = "scripts/audit/lifecycle-content-gate.recorded.json";
+export const BASE_VAR = "LIFECYCLE_CONTENT_BASE";
+const TAG = `[${GATE}]`;
+const REQUIRED_LOCK = "cinatra-required-extensions.lock.json";
+const FLOW_RE = /^cinatra\/[^/]+\.json$/;
+const ISSUE_RE = /^cinatra#\d+$/;
+
+/** The lifecycle code, by repo-relative path. */
+export const CODE_PATTERNS = Object.freeze([
+  /^packages\/agents\/src\/(publish-decision|review|agent-hitl|agentic-run|hitl|run|verification|lifecycle|a2ui|schema-field)[^/]*\.[jt]sx?$/,
+  /^packages\/agents\/src\/result-renderers\/.+\.[jt]sx?$/,
+  /^packages\/chat\/src\/.+\.[jt]sx?$/,
+  /^src\/app\/agents\/(.+\/)?review\/.+\.[jt]sx?$/,
+  /^src\/app\/lifecycle\/.+\.[jt]sx?$/,
+  /^src\/lib\/lifecycle\/.+\.[jt]sx?$/,
+]);
+const CODE_ROOTS = ["packages/agents/src", "packages/chat/src", "src/app/agents", "src/app/lifecycle", "src/lib/lifecycle"];
+const TEST_RE = /(^|\/)__tests__\/|\.test\.[jt]sx?$/;
+
+/** The elements that draw rows or raw content. */
+export const DRAWING_ELEMENTS = Object.freeze(new Set(["Table", "PaginatedTable", "table", "pre"]));
+/** The modules that read an item's content, by the last part of their path. */
+const CONTENT_READER_RE = /(^|\/)(artifact-representation-text|artifact-pinned-text|artifact-content-channel|artifact-content-substance-reader)$/;
+/** The SDK holds types and limits, also in a module named like a reader. */
+const SDK_RE = /^packages\/sdk-extensions\//;
+/** The drawings of rows, cards and text sections a run hands over. */
+const RESULT_DRAWING_RE = /(^|\/)result-renderers(\/|$)/;
+
+/**
+ * Which module an import in `file` means: a repo-relative path without a file
+ * ending for a relative, `@/` or SDK path; any other package name as written.
+ */
+export function moduleOf(specifier, file) {
+  let at = specifier.replace(/\.[jt]sx?$/, "");
+  if (at.startsWith(".")) at = posix.join(posix.dirname(file), at);
+  else if (at.startsWith("@/")) at = posix.join("src", at.slice(2));
+  return at.replace(/^@cinatra-ai\/sdk-extensions(?=\/|$)/, "packages/sdk-extensions/src");
+}
+
+export const WHAT_TO_DO =
+  "Carry the item and its revision and let the item's own view draw its content; " +
+  "an agent files an item and passes that item on instead of rows. " +
+  "An import used only for types has to be written `import type`.";
+
+const isPlainObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+
+export const isLifecycleFile = (rel) => !TEST_RE.test(rel) && CODE_PATTERNS.some((p) => p.test(rel));
+
+/** True for an import or re-export that brings in no value. */
+function isTypeOnly(node) {
+  const clause = ts.isImportDeclaration(node) ? node.importClause : node;
+  if (!clause) return false;
+  if (clause.isTypeOnly) return true;
+  if (ts.isImportDeclaration(node) && clause.name) return false;
+  const named = ts.isImportDeclaration(node) ? clause.namedBindings : clause.exportClause;
+  return !!named && (ts.isNamedImports(named) || ts.isNamedExports(named)) && named.elements.length > 0 && named.elements.every((e) => e.isTypeOnly);
+}
+
+/** The refused places of one lifecycle file: one string per place. */
+export function placesIn(source, file) {
+  const sf = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, /\.jsx?$/.test(file) ? ts.ScriptKind.JSX : file.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+  const out = [];
+  const imported = (specifier) => {
+    if (!specifier || !ts.isStringLiteralLike(specifier)) return;
+    const module = moduleOf(specifier.text, file);
+    if (CONTENT_READER_RE.test(module) && !SDK_RE.test(module)) out.push("import of an item content reader");
+    // Inside that folder the drawings import one another.
+    if (RESULT_DRAWING_RE.test(module) && !file.startsWith("packages/agents/src/result-renderers/")) out.push("import of a run result drawing");
+  };
+  const walk = (n) => {
+    if (ts.isJsxOpeningElement(n) || ts.isJsxSelfClosingElement(n)) {
+      // `<Table>` and the member form `<Ui.Table>`.
+      const tag = ts.isPropertyAccessExpression(n.tagName) ? n.tagName.name : n.tagName;
+      if (ts.isIdentifier(tag) && DRAWING_ELEMENTS.has(tag.text)) out.push(`<${tag.text}>`);
+    }
+    if ((ts.isImportDeclaration(n) || ts.isExportDeclaration(n)) && !isTypeOnly(n)) imported(n.moduleSpecifier);
+    if (ts.isCallExpression(n) && (n.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(n.expression) && n.expression.text === "require"))) {
+      imported(n.arguments[0]);
+    }
+    if (ts.isImportEqualsDeclaration(n) && !n.isTypeOnly && ts.isExternalModuleReference(n.moduleReference)) imported(n.moduleReference.expression);
+    ts.forEachChild(n, walk);
+  };
+  walk(sf);
+  return out;
+}
+
+function filesUnder(root, rel) {
+  const dir = join(root, rel);
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
+    e.isDirectory() ? (e.name === "node_modules" ? [] : filesUnder(root, `${rel}/${e.name}`)) : [`${rel}/${e.name}`],
+  );
+}
+
+/** Every refused place of the lifecycle code: `{ file, what, count }`, sorted. */
+export function scanCode(root) {
+  const counts = new Map();
+  const files = CODE_ROOTS.flatMap((r) => filesUnder(root, r)).filter(isLifecycleFile).sort();
+  for (const file of files) {
+    for (const what of placesIn(readFileSync(join(root, file), "utf8"), file)) {
+      const key = `${file} :: ${what}`;
+      const item = counts.get(key) ?? { file, what, count: 0 };
+      item.count += 1;
+      counts.set(key, item);
+    }
+  }
+  return { items: [...counts.values()], filesRead: files.length };
+}
+
+/** The rows of kind "list" that the steps of a parsed flow declare. */
+function listRows(doc) {
+  let count = 0;
+  const walk = (n) => {
+    if (Array.isArray(n)) return n.forEach(walk);
+    if (!isPlainObject(n)) return;
+    const rows = n.metadata?.cinatra?.publishRows;
+    if (Array.isArray(rows)) count += rows.filter((r) => r?.kind === "list").length;
+    for (const v of Object.values(n)) walk(v);
+  };
+  walk(doc);
+  return count;
+}
+
+/** The pinned packs' flow files that declare list rows: `{ pack, file, count }`; and the packs not read. */
+export function scanFlows(root) {
+  if (!existsSync(join(root, "extensions"))) throw new ScannerError("no extensions/ tree: run `node scripts/ci/sync-dev-extensions.mjs --pinned` first");
+  const lock = JSON.parse(readFileSync(join(root, REQUIRED_LOCK), "utf8"));
+  const required = new Set((lock?.packages ?? []).map((p) => p?.packageName));
+  const items = [];
+  const notRead = [];
+  const packs = pinnedPacks(root);
+  const counts = { pinned: packs.length, packsRead: 0, flowsRead: 0 };
+  for (const { name, sha } of packs) {
+    if (!existsSync(join(root, "extensions", name.slice(1)))) {
+      if (required.has(name)) throw new ScannerError(`the pack ${name} is pinned by ${REQUIRED_LOCK} and is not checked out`);
+      notRead.push(name);
+      continue;
+    }
+    const { dir, rel } = packCheckout(root, name, sha);
+    counts.packsRead += 1;
+    for (const e of packFiles(dir, sha, rel).filter((x) => FLOW_RE.test(x.rel))) {
+      const parsed = readPinnedJson(dir, sha, e, `${rel}/${e.rel}`);
+      if (!isPlainObject(parsed) || parsed.component_type !== "Flow") continue;
+      counts.flowsRead += 1;
+      const count = listRows(parsed);
+      if (count) items.push({ pack: name, file: e.rel, count });
+    }
+  }
+  return { items, notRead: notRead.sort(), counts };
+}
+
+const codeKey = (e) => `${e.file} :: ${e.what}`;
+const flowKey = (e) => `${e.pack} :: ${e.file}`;
+const SECTIONS = [["code", codeKey], ["flows", flowKey]];
+
+/** What is wrong with the shape of the recorded list (one line each). */
+export function dataProblems(recorded) {
+  if (!isPlainObject(recorded)) return ["the list is not an object"];
+  const out = SECTIONS.filter(([s]) => !Array.isArray(recorded[s])).map(([s]) => `${s} is not an array`);
+  if (out.length) return out;
+  for (const [s, keyOf] of SECTIONS) {
+    const seen = new Set();
+    recorded[s].forEach((e, i) => {
+      const names = s === "code" ? ["file", "what"] : ["pack", "file"];
+      if (!isPlainObject(e) || names.some((k) => typeof e[k] !== "string")) return out.push(`${s}[${i}] needs ${names.join(" and ")} (strings)`);
+      if (!Number.isInteger(e.count) || e.count < 1) out.push(`${s}[${i}] needs a count of 1 or more`);
+      if (typeof e.issue !== "string" || !ISSUE_RE.test(e.issue)) out.push(`${s}[${i}] names no issue (cinatra#<n>)`);
+      if (seen.has(keyOf(e))) out.push(`${s}[${i}] records ${keyOf(e)} a second time`);
+      seen.add(keyOf(e));
+    });
+  }
+  return out;
+}
+
+/** The growth of the recorded list against the base's copy: a new entry or a higher count. */
+export function recordedGrowth(base, head) {
+  const out = [];
+  for (const [s, keyOf] of SECTIONS) {
+    const have = new Map((Array.isArray(base?.[s]) ? base[s] : []).map((e) => [keyOf(e), e.count]));
+    for (const e of Array.isArray(head?.[s]) ? head[s] : []) {
+      if (!(e.count <= have.get(keyOf(e)))) out.push(`${s} ${keyOf(e)} (${have.get(keyOf(e)) ?? 0} on the base, ${e.count} now)`);
+    }
+  }
+  return out.sort();
+}
+
+/** Run the check. A pinned pack that is not checked out fails by name, except in the required-only tree. */
+export function runCheck({ repoRoot = REPO_ROOT, env = process.env, requiredOnly = false } = {}) {
+  const lines = [];
+  const fail = (title, items, mark) => {
+    if (!items.length) return;
+    lines.push(`${TAG} FAIL — ${title}:`);
+    for (const i of items) lines.push(`  ${mark} ${i}`);
+  };
+  let recorded;
+  try {
+    recorded = JSON.parse(readFileSync(join(repoRoot, RECORDED_REL), "utf8"));
+  } catch (e) {
+    return { ok: false, lines: [`${TAG} FAIL — ${RECORDED_REL} cannot be read: ${e?.message ?? e}`], counts: null };
+  }
+  const shape = dataProblems(recorded);
+  if (shape.length) {
+    fail(`${RECORDED_REL} is not well formed`, shape, "!");
+    return { ok: false, lines, counts: null };
+  }
+
+  const guard = compareFloorWithBase({
+    gate: GATE,
+    envVar: BASE_VAR,
+    floorPath: RECORDED_REL,
+    headFloor: recorded,
+    parse: (text) => JSON.parse(text),
+    grown: recordedGrowth,
+    repoRoot,
+    env,
+  });
+  let guardOk = guard.ok;
+  if (!guard.ok && guard.status === "unreadable" && guard.ref) {
+    const notOnBase = (path) => {
+      const r = readFileAtBase(repoRoot, guard.ref, path);
+      return !r.ok && r.reason.includes("is not on the base");
+    };
+    if (notOnBase(GATE_REL) && notOnBase(RECORDED_REL)) {
+      guardOk = true;
+      lines.push(`${TAG} floor base guard: the base "${guard.ref}" holds neither ${GATE_REL} nor ${RECORDED_REL} (the change that introduces the check); the list is not compared on this run.`);
+    }
+  }
+  if (guard.ok || !guardOk) lines.push(...guard.lines);
+
+  let code;
+  let flows;
+  try {
+    code = scanCode(repoRoot);
+    flows = scanFlows(repoRoot);
+  } catch (e) {
+    return { ok: false, lines: [...lines, `${TAG} scanner error (never a pass): ${e?.message ?? e}`], counts: null };
+  }
+
+  const absent = new Set(requiredOnly ? flows.notRead : []);
+  const more = [];
+  const fewer = [];
+  for (const [s, keyOf, found] of [["code", codeKey, code.items], ["flows", flowKey, flows.items]]) {
+    const listed = new Map(recorded[s].filter((e) => !absent.has(e.pack)).map((e) => [keyOf(e), e.count]));
+    const seen = new Map(found.map((e) => [keyOf(e), e.count]));
+    for (const key of new Set([...listed.keys(), ...seen.keys()])) {
+      const [f, l] = [seen.get(key) ?? 0, listed.get(key) ?? 0];
+      if (f > l) more.push(`${key} (${f} found, ${l} listed)`);
+      if (f < l) fewer.push(`${key} (${f} found, ${l} listed)`);
+    }
+  }
+  fail(`the lifecycle draws or is handed the content of an item in a place that is not on the list. ${WHAT_TO_DO}`, more.sort(), "+");
+  fail(`a listed place is gone (lower or remove its entry in ${RECORDED_REL}; the list only shrinks)`, fewer.sort(), "-");
+  if (flows.notRead.length && requiredOnly) lines.push(`${TAG} not read (the tree holds only the required extensions; pinned only for development): ${flows.notRead.join(", ")}.`);
+  else fail("a pinned pack is not checked out, so its flows are not read (run `node scripts/ci/sync-dev-extensions.mjs --pinned --shallow`)", flows.notRead, "!");
+
+  const ok = guardOk && !lines.some((l) => l.startsWith(`${TAG} FAIL`));
+  const counts = { ...flows.counts, codeFiles: code.filesRead };
+  lines.push(`${TAG} ${ok ? "OK" : "FAILED"} — lifecycle files read ${counts.codeFiles}, packs read ${counts.packsRead}, flows read ${counts.flowsRead}. See scripts/audit/lifecycle-content-gate.md (${ISSUE}).`);
+  return { ok, lines, counts };
+}
+
+/** What is found, as list entries (`--census`). */
+export function census(repoRoot = REPO_ROOT) {
+  return {
+    code: scanCode(repoRoot).items.map((e) => ({ ...e, issue: ISSUE })),
+    flows: scanFlows(repoRoot).items.map((e) => ({ ...e, issue: ISSUE })),
+  };
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  if (process.argv.includes("--census")) {
+    console.log(JSON.stringify(census(), null, 2));
+  } else {
+    const r = runCheck();
+    for (const l of r.lines) (r.ok ? console.log : console.error)(l);
+    process.exit(r.ok ? 0 : 1);
+  }
+}
