@@ -71,7 +71,7 @@ const actor = {
   source: "ui" as const,
   actorType: "human" as const,
 };
-const AGENT_PKG = "@cinatra-ai/web-scrape-agent";
+const AGENT_PKG = "@example/page-scrape-agent";
 const ref = { registryUrl: "https://r.example.com", packageName: AGENT_PKG, version: "1.0.0" };
 
 beforeEach(() => {
@@ -134,7 +134,7 @@ describe("agent extension uninstall — direct skill-assignment teardown", () =>
     await createAgentExtensionHandler().uninstall(ref, actor);
     expect(mocks.deleteAssignedSkillsForAgentPackage).toHaveBeenCalledWith(AGENT_PKG);
     // The sibling agent-skill cleanup keys on the SLUG — a different key space.
-    expect(mocks.deleteAgentSkillsForSlugs).toHaveBeenCalledWith(["cinatra-ai-web-scrape-agent"]);
+    expect(mocks.deleteAgentSkillsForSlugs).toHaveBeenCalledWith(["example-page-scrape-agent"]);
   });
 
   it("ABORTS the uninstall when the sweep fails — nothing destructive has run", async () => {

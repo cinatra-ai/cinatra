@@ -5,12 +5,9 @@
  * and content are fictional. Domains use the RFC 2606 reserved `.example` TLD
  * to avoid collision with real-world systems.
  *
- * CRM seeding note (Twenty migration): the account/contact/list rows this
- * script writes land in the legacy `cinatra.objects` substrate. After the
- * Twenty cutover (the operator wipe-and-reseed), CRM records live in Twenty
- * and cinatra holds only pointer rows — so a post-cutover `pnpm seed` can no
- * longer rely on these object pointer rows for CRM fixtures. CRM-native
- * reseeding is owned by the cutover path (`crm_*` facade), not this script.
+ * CRM seeding note: the contact and company entries this script writes into
+ * `cinatra.objects` belong to no CRM. They say that they are demo data
+ * (scripts/lib/seed-demo-crm-entries.mjs), and the demo lists name only them.
  *
  * Org structure (4 organizations):
  *   ACME Group              — parent holding company
@@ -57,6 +54,7 @@ import pg from "pg";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { seedV64CanonicalDemo } from "./lib/seed-v64-canonical-demo.mjs";
+import { DEMO_CRM_ENTRY_SOURCE, demoCrmLists } from "./lib/seed-demo-crm-entries.mjs";
 
 const { Pool } = pg;
 
@@ -143,7 +141,7 @@ async function wipeSeedableData(protectedUserIds) {
   await q(`DELETE FROM cinatra.dashboard_revisions WHERE dashboard_id LIKE 'dash-seed-v65-%'`);
   await q(`DELETE FROM cinatra.dashboards WHERE id LIKE 'dash-seed-v65-%'`);
   await q(`DELETE FROM cinatra.chat_threads WHERE id LIKE 'chat-seed-v65-%'`);
-  await q(`DELETE FROM cinatra.objects WHERE source = 'seed-v65-lists'`);
+  await q(`DELETE FROM cinatra.objects WHERE source = ANY($1::text[])`, [["seed-v65-lists", DEMO_CRM_ENTRY_SOURCE]]);
   // Team-scope role grants are wiped by user CASCADE below for seeded users
   // (subject_user_id FK ON DELETE CASCADE); explicit DELETE here handles
   // grants whose subject_user_id might survive the user wipe (defensive).
@@ -848,7 +846,7 @@ function makeStartup({ id, slug, companyName, website, country, city, founded, s
   };
 }
 
-async function seedCrmData() {
+async function seedCrmData(orgMap, adminUserId) {
   console.log("Seeding CRM data (accounts + contacts)…");
 
   const startups = [
@@ -1038,6 +1036,27 @@ async function seedCrmData() {
   }
 
   console.log(`  created ${startups.length} accounts with contacts`);
+
+  const { entries, lists } = demoCrmLists(startups, orgMap);
+  for (const entry of entries) {
+    await writeSeedObject({ ...entry, source: DEMO_CRM_ENTRY_SOURCE, createdBy: adminUserId });
+  }
+  console.log(`  wrote ${entries.length} demo entries across list owners' organizations`);
+  return lists;
+}
+
+/** One row of the `objects` substrate. Idempotent on the id. */
+async function writeSeedObject({ id, type, data, source, owner, createdBy }) {
+  await q(
+    `INSERT INTO cinatra.objects
+       (id, type, data, source, owner_level, owner_id, org_id, created_by, created_at, updated_at)
+     VALUES ($1, $2, $3::jsonb, $4, $5, $6, $7, $8, NOW(), NOW())
+     ON CONFLICT (id) DO UPDATE SET
+       data = EXCLUDED.data,
+       source = EXCLUDED.source,
+       updated_at = NOW()`,
+    [id, type, JSON.stringify(data), source, owner.level, owner.id, owner.orgId, createdBy],
+  );
 }
 // Campaign types
 // ---------------------------------------------------------------------------
@@ -1299,66 +1318,8 @@ async function seedDashboards(orgMap, adminUserId) {
 // Idempotent on objects.source = 'seed-v65-lists'.
 // ---------------------------------------------------------------------------
 
-async function seedLists(orgMap, adminUserId) {
+async function seedLists(adminUserId, lists) {
   console.log("Seeding lists…");
-
-  // Resolve a small pool of existing contact + account objects from the CRM
-  // fixture so lists point at real members. If the pools are smaller than
-  // needed, lists shrink gracefully.
-  const contactRows = await q(
-    `SELECT id FROM cinatra.objects WHERE type = '@cinatra-ai/entity-contacts:contact' ORDER BY id LIMIT 24`,
-  );
-  const accountRows = await q(
-    `SELECT id FROM cinatra.objects WHERE type = '@cinatra-ai/entity-accounts:account' ORDER BY id LIMIT 12`,
-  );
-  const contactIds = contactRows.rows.map(r => r.id);
-  const accountIds = accountRows.rows.map(r => r.id);
-  const contactRef = (id) => ({ objectType: "@cinatra-ai/entity-contacts:contact", objectId: id });
-  const accountRef = (id) => ({ objectType: "@cinatra-ai/entity-accounts:account", objectId: id });
-
-  const orgAcme = orgMap["acme-group"] ?? "org-acme-group";
-  const lists = [
-    {
-      id: "obj-list-seed-v65-icp-robotics",
-      name: "ICP — fast-growing robotics startups",
-      description: "Target accounts for the Robotics Q3 outreach play.",
-      memberType: "account",
-      members: accountIds.slice(0, 5).map(accountRef),
-      owner: { level: "team", id: "team-rob-hardware", orgId: orgMap["acme-robotics"] ?? orgAcme },
-    },
-    {
-      id: "obj-list-seed-v65-cloud-q3-prospects",
-      name: "Top 10 Q3 cloud prospects",
-      description: "Cloud platform — biggest deals in flight this quarter.",
-      memberType: "account",
-      members: accountIds.slice(2, 10).map(accountRef),
-      owner: { level: "team", id: "team-cloud-platform", orgId: orgMap["acme-cloud"] ?? orgAcme },
-    },
-    {
-      id: "obj-list-seed-v65-press-contacts",
-      name: "Press contacts (recent)",
-      description: "Journalists we briefed in the last quarter.",
-      memberType: "contact",
-      members: contactIds.slice(0, 8).map(contactRef),
-      owner: { level: "organization", id: "org-acme-group", orgId: orgAcme },
-    },
-    {
-      id: "obj-list-seed-v65-brand-stakeholders",
-      name: "Brand refresh stakeholders",
-      description: "Internal + external reviewers for the ACME Group brand refresh.",
-      memberType: "contact",
-      members: contactIds.slice(4, 12).map(contactRef),
-      owner: { level: "user", id: "usr-alice-cooper", orgId: orgAcme },
-    },
-    {
-      id: "obj-list-seed-v65-hardware-launch-partners",
-      name: "Hardware launch partners",
-      description: "Channel + integration partners coordinating around the Q3 launch.",
-      memberType: "account",
-      members: accountIds.slice(0, 6).map(accountRef),
-      owner: { level: "team", id: "team-rob-fieldops", orgId: orgMap["acme-robotics"] ?? orgAcme },
-    },
-  ];
 
   let inserted = 0;
   for (const l of lists) {
@@ -1369,19 +1330,17 @@ async function seedLists(orgMap, adminUserId) {
       memberType: l.memberType,
       membership: { kind: "static", memberRefs: l.members },
     };
-    await q(
-      `INSERT INTO cinatra.objects
-         (id, type, data, source, owner_level, owner_id, org_id, created_by, created_at, updated_at)
-       VALUES ($1, '@cinatra-ai/lists:list', $2::jsonb, 'seed-v65-lists', $3, $4, $5, $6, NOW(), NOW())
-       ON CONFLICT (id) DO UPDATE SET
-         data = EXCLUDED.data,
-         source = EXCLUDED.source,
-         updated_at = NOW()`,
-      [l.id, JSON.stringify(data), l.owner.level, l.owner.id, l.owner.orgId, adminUserId],
-    );
+    await writeSeedObject({
+      id: l.id,
+      type: "@cinatra-ai/lists:list",
+      data,
+      source: "seed-v65-lists",
+      owner: l.owner,
+      createdBy: adminUserId,
+    });
     inserted += 1;
   }
-  console.log(`  seeded ${inserted} lists (${contactIds.length} contacts + ${accountIds.length} accounts available as members)`);
+  console.log(`  seeded ${inserted} lists`);
 }
 
 // ---------------------------------------------------------------------------
@@ -1480,10 +1439,8 @@ async function seedChatThreads() {
 // + /teams demo data is one org-switch away via the switcher (acme-group /
 // acme-cloud / acme-robotics / acme-studios).
 //
-// NOTE: `pnpm seed` does NOT create org-scoped CRM account/contact OBJECTS in any
-// org — `seedCrmData` writes the legacy `cinatra.startups` table, while /entities/*
-// reads `cinatra.objects`. /entities/* + data-safety are populated only where
-// app-created data already lives, not by a fresh seed.
+// Demo contacts and companies live in the organizations with demo lists.
+// Default has no demo lists.
 // ---------------------------------------------------------------------------
 
 async function seedUser1ActiveOrg(adminUserId) {
@@ -1554,12 +1511,12 @@ async function main() {
   await seedTeams(orgMap, admin.id);
   await seedProjects(orgMap, admin.id);
   await seedRbacGrants(orgMap, admin.id);
-  await seedCrmData();
+  const lists = await seedCrmData(orgMap, admin.id);
   await seedCampaignTypes();
   await seedCanonicalBlogFixtures();
   await seedV64CanonicalDemo({ q, schema: "cinatra", orgAcmeId: orgMap["acme-group"] ?? "org-acme-group" });
   await seedDashboards(orgMap, admin.id);
-  await seedLists(orgMap, admin.id);
+  await seedLists(admin.id, lists);
   await seedChatThreads();
   await seedUser1ActiveOrg(admin.id);
 
