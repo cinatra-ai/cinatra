@@ -241,10 +241,9 @@ export type StreamAssistantTurnOptions = {
     screenRunIds?: readonly string[];
   };
   /** What this answer belongs to (cinatra#7964), sent as `body.answer`: the
-   *  message that will show it, the message that it answers, and whether several
-   *  assistants answer here at the same time. The server gives one answer per
-   *  message, and one at a time in a conversation with one assistant. */
-  answer?: { messageId: string; promptMessageId?: string | null; several?: boolean };
+   *  message that will show it, and the message that it answers. The server gives
+   *  one answer per message, and one at a time in a conversation with one assistant. */
+  answer?: { messageId: string; promptMessageId?: string | null };
   resumeEndpointFor?: (runId: string) => string;
   // ----- S5 Lane B embed seams (cinatra#1221 §9.1) — ADDITIVE; every field is
   // optional and defaults to today's session behaviour so `/chat` is
@@ -728,7 +727,7 @@ export async function driveAssistantChatTurn(
         // bound message into an unbound one.
         ...(options.boundCard ? { boundCard: options.boundCard } : {}),
         // The retry names the SAME message, so the server never answers it twice.
-        answer: { messageId: assistantId, promptMessageId: options.promptMessageId ?? null, several: slack },
+        answer: { messageId: assistantId, promptMessageId: options.promptMessageId ?? null },
         // Propagated on BOTH the initial attempt and the retry (this closure
         // is re-invoked for the retry-once path) so the producer endpoint +
         // assistant selector are never silently downgraded to the default

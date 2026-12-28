@@ -136,7 +136,7 @@ describe.skipIf(!RUN)("a tool that the provider calls for an answer", () => {
     expect(await callTool(token)).toBe("401");
   });
 
-  it("starts for a token from before this rule, which names no answer", async () => {
+  it("starts for a token that names no answer, as the box under a run has it", async () => {
     expect(await callTool(tokens.issueChatMcpActorToken(PERSON, { audience: MCP_URL }))).toBe("the tool ran");
   });
 
