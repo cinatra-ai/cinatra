@@ -305,7 +305,7 @@ describe("cinatra#4762: each writer splices the run lock before its first write 
     const create = read("artifact-creation.ts");
     expect(after(create, "values: [artifactId],\n        },\n").trimStart().startsWith("...runLockOps,")).toBe(true);
     expect(create).toMatch(/const runLockOps = producerRunLockOps\(schema, persistedRunId, producedEventOp\);/);
-    expect(create).toMatch(/const PRODUCER_OPS_OFFSET = 4 \+ runLockOps\.length;/);
+    expect(create).toMatch(/const PRODUCER_OPS_OFFSET = 4 \+ runLockOps\.length \+ projectLockOps\.length;/);
     expect(create).toMatch(/\.\.\.\(producedEventOp \? \[producedEventOp\] : \[\]\),/);
     // The run's revision append: its leading ops are the lock of the same event it appends.
     const append = read("artifact-revision-append.ts");

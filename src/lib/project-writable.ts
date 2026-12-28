@@ -258,6 +258,36 @@ export function assertProjectWritableSync(projectId: string): void {
   }
 }
 
+const PROJECT_NOT_WRITABLE = "project_missing_or_archived";
+
+/**
+ * The archive gate as the statement of a writer's own transaction. It locks the
+ * project row until the transaction ends, so an archive that is under way is
+ * waited for, and a later one waits for this write. When the project is missing
+ * or archived, the cast fails and the whole transaction rolls back; the writer
+ * passes that error to `projectNotWritableOr`.
+ */
+export function projectWritableLockOp(schema: string, projectId: string): { text: string; values: unknown[] } {
+  return {
+    text: `WITH active AS MATERIALIZED (
+  SELECT id FROM "${schema}"."projects" WHERE id = $1 AND archived_at IS NULL FOR SHARE
+)
+SELECT (CASE WHEN EXISTS (SELECT 1 FROM active) THEN '1' ELSE '${PROJECT_NOT_WRITABLE}' END)::integer`,
+    values: [projectId],
+  };
+}
+
+/** The typed refusal behind an abort of `projectWritableLockOp`; any other error as it was. */
+export function projectNotWritableOr(error: unknown, projectId: string | null): unknown {
+  if (projectId === null || !(error instanceof Error) || !error.message.includes(PROJECT_NOT_WRITABLE)) return error;
+  try {
+    assertProjectWritableSync(projectId);
+  } catch (refusal) {
+    return refusal;
+  }
+  return error;
+}
+
 /**
  * Synchronous variant for hot-path call sites that need to gate inside
  * a transaction we've already opened (e.g. the move SQL composes

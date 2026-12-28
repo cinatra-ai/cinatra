@@ -230,6 +230,36 @@ describe.skipIf(!hasDb)("run output scope", () => {
       await expect(write(writer, run)).rejects.toThrow(writer === "first filing" ? /write_refused/ : /archived/);
       expect(await counts()).toEqual(before);
     });
+
+    it("waits for an archive that is under way, then files nothing", async () => {
+      const project = "late-" + randomUUID();
+      await db.query(
+        `INSERT INTO "${schema}".projects (id, name, slug, owner_level, owner_id, organization_id)
+         VALUES ($1, $1, $1, 'organization', $2, $2)`, [project, orgId],
+      );
+      const run = await seedRun("project", project);
+      const before = await counts();
+      const other = new Client({ connectionString });
+      await other.connect();
+      try {
+        await other.query("BEGIN");
+        await other.query(`UPDATE "${schema}".projects SET archived_at = now() WHERE id = $1`, [project]);
+        // The writer blocks this thread, so the database itself commits once the writer waits for the archive.
+        const archived = other.query(`DO $$ BEGIN
+          FOR i IN 1..200 LOOP
+            PERFORM pg_stat_clear_snapshot();
+            IF EXISTS (SELECT 1 FROM pg_stat_activity WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid))) THEN RETURN; END IF;
+            PERFORM pg_sleep(0.05);
+          END LOOP;
+          RAISE EXCEPTION 'No writer waited for the archive';
+        END $$; COMMIT`).then(() => "committed", (error: Error) => error.message);
+        await expect(write(writer, run)).rejects.toThrow(writer === "first filing" ? /write_refused/ : /archived/);
+        expect(await archived).toBe("committed");
+        expect(await counts()).toEqual(before);
+      } finally {
+        await other.end();
+      }
+    });
   });
 
   it("keeps chat authoring organization-owned", async () => {

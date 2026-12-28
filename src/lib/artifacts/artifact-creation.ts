@@ -46,7 +46,7 @@ import {
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
 import { resolveProjectInheritanceForType } from "@/lib/project-inheritance";
 // Sync archive gate. Reject artifact creation when the resolved projectId points at an archived row.
-import { assertProjectWritableSync } from "@/lib/project-writable";
+import { assertProjectWritableSync, projectNotWritableOr, projectWritableLockOp } from "@/lib/project-writable";
 // Leaf-subpath import. NOT the heavy `@cinatra-ai/objects` barrel
 // (which pulls mcp/registries surface).
 import {
@@ -871,7 +871,8 @@ WHERE org_id = $1 AND id = $2 LIMIT 1`,
   // Archive gate. Resolved projectId is non-NULL iff the run's scope or the
   // frame names a project AND the type is not on the substrate exclusion list
   // (semantic artifacts are NEVER substrate). When projectIdForRow is set and
-  // the target project is archived, reject before opening the held-lock tx.
+  // the target project is archived, reject before opening the held-lock tx. An
+  // archive after this read is caught inside the tx (projectLockOps).
   if (projectIdForRow !== null) {
     assertProjectWritableSync(projectIdForRow);
   }
@@ -910,12 +911,14 @@ WHERE org_id = $1 AND id = $2 LIMIT 1`,
   // ran before the first write. Empty when no event is spliced or no run is
   // named; see `producerRunLockOps`.
   const runLockOps = producerRunLockOps(schema, persistedRunId, producedEventOp);
+  // After the run lock, so that no archive waits while this write waits for the run.
+  const projectLockOps = projectIdForRow === null ? [] : [projectWritableLockOp(schema, projectIdForRow)];
   // The fixed leading queries before the producer ops: lock(1) + the run lock
-  // (0 or 1) + objects/outbox(1) + representation(1) + audit(1). Each
+  // (0 or 1) + the project lock (0 or 1) + objects/outbox(1) + representation(1) + audit(1). Each
   // `buildAssertSemanticTypeQueries` contributes exactly 2 ops
   // (archive, insert-RETURNING) — parseResult locates its
   // insert-RETURNING relative to the spliced offset.
-  const PRODUCER_OPS_OFFSET = 4 + runLockOps.length;
+  const PRODUCER_OPS_OFFSET = 4 + runLockOps.length + projectLockOps.length;
   // ---------------------------------------------------------------------
   // Binding reconcile, IN Tx2 (cinatra#1868).
   //
@@ -1025,6 +1028,7 @@ WHERE org_id = $1 AND id = $2 LIMIT 1`,
           values: [artifactId],
         },
         ...runLockOps,
+        ...projectLockOps,
         // objects + outbox via the single-CTE pattern (objects-store.ts
         // invariant — outbox INSERT only fires when the upsert actually
         // wrote, so a cross-tenant collision NEVER spawns a phantom
@@ -1169,7 +1173,7 @@ VALUES ($1::text, $2::text, $3::text, $4::text)`,
     }
     // cinatra#4762: the in-flight fence of the produced event is surfaced typed
     // (PublishCallInFlightError); any other failure is thrown as it was.
-    throw publishCallInFlightOr(err);
+    throw projectNotWritableOr(publishCallInFlightOr(err), projectIdForRow);
   }
 
   // -------------------------------------------------------------------
