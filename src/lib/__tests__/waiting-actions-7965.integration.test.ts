@@ -748,6 +748,22 @@ describe.skipIf(!RUN)("what a person does with the messages that wait", () => {
       await quiet(thread);
     });
 
+    it("is over for a page that slept while another one sent the message now", async () => {
+      const thread = await conversation();
+      const first = await question(thread);
+      await add(thread, "m-1", "a-1");
+      await patch(thread, "m-1", { editing: "begin", page: "p-1" });
+      await db.query(`UPDATE cinatra."assistant_waiting_messages" SET editing_until = now() - interval '1 second' WHERE thread_id = $1`, [thread]);
+      // It names no answer, so it is sent when the one that runs ends.
+      expect(await sendNow(thread, "m-1", null)).toBe("204");
+      expect(await patch(thread, "m-1", { editing: "renew", page: "p-1" })).toBe("409 already-sent");
+      expect((await seen(thread)).messages).toMatchObject([{ next: true, beingEdited: false }]);
+      await first.end();
+      await soon(thread, "free");
+      await quiet(thread);
+      expect(answered(thread)).toEqual(["text of m-1"]);
+    });
+
     it("by another person makes it the word of that person, who needs an organization for it", async () => {
       const thread = await conversation("the team");
       const first = await question(thread);
