@@ -81,7 +81,7 @@ describe("evaluateAssignability — the three conjuncts, fail-closed", () => {
       { level: "team", scope: "team_123" },
       { level: "project", scope: "proj_9" },
       { level: "organization", scope: "org_1" },
-      { level: "agent", agentId: "@cinatra-ai/web-scrape-agent" },
+      { level: "agent", agentId: "@example/page-scrape-agent" },
       { isCustomSkill: true },
       { isCustom: true },
       { ownerUserId: "user_42" },
@@ -269,8 +269,8 @@ describe("resolveSkillPackageRoles — authoritative manifest data only", () => 
     const roles = resolveSkillPackageRoles([
       descriptor({}),
       descriptor({
-        pkgName: "@cinatra-ai/web-scrape-agent",
-        pkgDirName: "web-scrape-agent",
+        pkgName: "@example/page-scrape-agent",
+        pkgDirName: "page-scrape-agent",
         kind: "agent",
         slugs: [],
         dependencies: [

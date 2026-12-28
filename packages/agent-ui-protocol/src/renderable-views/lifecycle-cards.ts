@@ -1181,6 +1181,11 @@ export type LifecycleTargetHeader = {
    *  `targetHeaderRenderers`), a key such a client ignores, and the parser
    *  folds it back onto its header. */
   drawnBy?: string;
+  /** The address of the reviewed item's own record in the system it belongs to
+   *  (cinatra#3092): the ONE address this card may open for the item. Read by the
+   *  server from the pinned revision, at the field the item's type names. Never
+   *  drawn. Absent when the type names none or the content holds none. */
+  recordAddress?: string;
 };
 
 /** Ceilings on one header. Bounded like every other field on this wire. */
@@ -1216,6 +1221,8 @@ export const LIFECYCLE_TARGET_HEADER_FACTS_MAX =
  * a key such a client ignores.
  */
 export const LIFECYCLE_TARGET_HEADER_WIRE_FACTS_MAX = 8;
+/** Ceiling on a header's record address, the bound its server read applies. */
+export const LIFECYCLE_TARGET_RECORD_ADDRESS_MAX_LENGTH = 2048;
 
 const boundedText = z.string().min(1).max(LIFECYCLE_TARGET_HEADER_MAX_TEXT);
 
@@ -1948,6 +1955,7 @@ export const lifecycleTargetHeaderSchema: z.ZodType<LifecycleTargetHeader> = z
     objectType: z.string().max(LIFECYCLE_TARGET_HEADER_MAX_TEXT),
     revisionId: boundedText,
     facts: z.array(boundedText).max(LIFECYCLE_TARGET_HEADER_WIRE_FACTS_MAX),
+    recordAddress: z.string().min(1).max(LIFECYCLE_TARGET_RECORD_ADDRESS_MAX_LENGTH).optional(),
   })
   .strict();
 

@@ -5,11 +5,11 @@
  * THE REPRO (the instance in the issue): the blog pipeline's packages were
  * present in the workspace at their current versions and LOADED at boot —
  *
- *   [cinatra:extensions:agent] @cinatra-ai/blog-draft-writer-agent (version 0.1.2)
+ *   [cinatra:extensions:agent] @example/draft-writer-agent (version 0.1.2)
  *       skipped — already up to date (bump packageVersion to force re-import)
  *
  * — while `SELECT count(*) FROM cinatra.installed_extension WHERE package_name
- * IN ('@cinatra-ai/blog-post-artifact','@cinatra-ai/blog-draft-writer-agent')`
+ * IN ('@cinatra-ai/blog-post-artifact','@example/draft-writer-agent')`
  * returned 0 and `artifact_type_claims` was EMPTY. The version signal lives on
  * `agent_templates`, so it survived a reset/reinstall that the install rows did
  * not, and the loader kept declaring the package healthy on every boot. The
@@ -27,28 +27,28 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
-const OAS_PATH = "/extensions/cinatra-ai/blog-draft-writer-agent/cinatra/oas.json";
+const OAS_PATH = "/extensions/example/draft-writer-agent/cinatra/oas.json";
 /** The dir the repair must be handed — the agent's own manifest dir. */
-const PACKAGE_DIR = "/extensions/cinatra-ai/blog-draft-writer-agent";
+const PACKAGE_DIR = "/extensions/example/draft-writer-agent";
 
 const OAS_CONTENT = JSON.stringify({
   agentspec_version: "26.1.0",
   component_type: "Flow",
   name: "Blog Draft Writer",
-  metadata: { cinatra: { packageName: "@cinatra-ai/blog-draft-writer-agent" } },
+  metadata: { cinatra: { packageName: "@example/draft-writer-agent" } },
 });
 
 /** The real blog-pipeline producer shape: it `produces` the artifact but does
  *  not declare it as a dependency (that catalog-side defect is cinatra#2537 —
  *  this instance-level repair must stand alone regardless of it). */
 const PKG_CONTENT = JSON.stringify({
-  name: "@cinatra-ai/blog-draft-writer-agent",
+  name: "@example/draft-writer-agent",
   version: "0.1.2",
   license: "Apache-2.0",
   cinatra: {
     type: "flow",
     dependencies: [{ packageName: "@cinatra-ai/context-selection-agent", kind: "agent" }],
-    produces: [{ extension: "@cinatra-ai/blog-post-artifact" }],
+    produces: [{ extension: "@example/field-note-artifact" }],
   },
 });
 
@@ -73,7 +73,7 @@ vi.mock("../store", () => ({
 
 const { importAgentTemplateCoreMock } = vi.hoisted(() => ({
   importAgentTemplateCoreMock: vi.fn(async (..._args: unknown[]) => ({
-    templateId: "tpl-blog-draft-writer",
+    templateId: "tpl-draft-writer",
     upserted: true,
   })),
 }));
@@ -102,7 +102,7 @@ import { ensureAgentPackage, ensureAgentPackageFromGitFile } from "../ensure-age
 
 /** The DB row the loader compares against — current version, no drift. */
 const CURRENT_TEMPLATE = {
-  id: "tpl-blog-draft-writer",
+  id: "tpl-draft-writer",
   packageVersion: "0.1.2",
   lifecycleConfig: null,
 };
@@ -155,7 +155,7 @@ describe("cinatra#2536 — a version match alone is not 'already up to date'", (
     // what proves the package's identity before any row is minted.
     expect(heal.calls).toEqual([
       {
-        packageName: "@cinatra-ai/blog-draft-writer-agent",
+        packageName: "@example/draft-writer-agent",
         kind: "agent",
         packageDir: PACKAGE_DIR,
         version: "0.1.2",
@@ -174,7 +174,7 @@ describe("cinatra#2536 — a version match alone is not 'already up to date'", (
     });
 
     expect(result.skipped).toBe(true);
-    expect(result.templateId).toBe("tpl-blog-draft-writer");
+    expect(result.templateId).toBe("tpl-draft-writer");
     expect(importAgentTemplateCoreMock).not.toHaveBeenCalled();
     expect(logged(infoSpy)).toContain("skipped — already up to date");
     expect(logged(warnSpy)).toBe("");
@@ -287,7 +287,7 @@ describe("cinatra#2536 — a version match alone is not 'already up to date'", (
     expect(importAgentTemplateCoreMock).toHaveBeenCalledTimes(1);
     expect(heal.calls).toEqual([
       {
-        packageName: "@cinatra-ai/blog-draft-writer-agent",
+        packageName: "@example/draft-writer-agent",
         kind: "agent",
         packageDir: PACKAGE_DIR,
         version: "0.1.2",
@@ -314,7 +314,7 @@ describe("cinatra#2536 — the DEFAULT wiring (no injected seam) reaches the rep
 
     expect(healMissingInstallRecordMock).toHaveBeenCalledTimes(1);
     expect(healMissingInstallRecordMock).toHaveBeenCalledWith({
-      packageName: "@cinatra-ai/blog-draft-writer-agent",
+      packageName: "@example/draft-writer-agent",
       kind: "agent",
       packageDir: PACKAGE_DIR,
       version: "0.1.2",
@@ -331,8 +331,8 @@ describe("cinatra#2536 — the system-ZIP loader surfaces the same state", () =>
     });
 
     const result = await ensureAgentPackage({
-      zipFileName: "blog-draft-writer-agent.zip",
-      packageName: "@cinatra-ai/blog-draft-writer-agent",
+      zipFileName: "draft-writer-agent.zip",
+      packageName: "@example/draft-writer-agent",
       packageVersion: "0.1.2",
       healInstallRecord: heal.fn,
     });
@@ -347,8 +347,8 @@ describe("cinatra#2536 — the system-ZIP loader surfaces the same state", () =>
     const heal = healerReturning("already-live", { rowId: "iext_live0001" });
 
     const result = await ensureAgentPackage({
-      zipFileName: "blog-draft-writer-agent.zip",
-      packageName: "@cinatra-ai/blog-draft-writer-agent",
+      zipFileName: "draft-writer-agent.zip",
+      packageName: "@example/draft-writer-agent",
       packageVersion: "0.1.2",
       healInstallRecord: heal.fn,
     });
