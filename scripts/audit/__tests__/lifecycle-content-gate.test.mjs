@@ -2,7 +2,6 @@
 // of an item (cinatra#7909), one for each row of what it reads. The fixtures are
 // made-up files and made-up packs (`@example-org/...`); one test runs the check
 // over the real tree (the test of record: this file runs in the root suite).
-// red-first-expect: lifecycle-content-gate
 
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
