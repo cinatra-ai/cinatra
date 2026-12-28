@@ -143,6 +143,16 @@ describe("the type of a picked item comes from the current answers", () => {
     h.answers.mockReturnValue([...both, answer("b", 3, [])]);
     expect(await typesOf()).toEqual([["c1", "one", TYPE]]);
   });
+
+  it("takes the newest answer also when its slot was the first one answered", async () => {
+    const NEWEST = "@example/plan-artifact";
+    h.answers.mockReturnValue([
+      answer("a", 1, [ref("one", "rev-1", TYPE)]),
+      answer("b", 2, [ref("one", "rev-1", OTHER)]),
+      answer("a", 3, [ref("one", "rev-1", NEWEST)]),
+    ]);
+    expect(await typesOf()).toEqual([["c1", "one", NEWEST]]);
+  });
 });
 
 describe("a text comes in parts", () => {
