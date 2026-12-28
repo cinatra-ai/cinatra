@@ -71,6 +71,7 @@ async function findConfirmedProposalPath(agentRunId: string): Promise<string | n
     }
     return null;
   } catch {
+    // Meant: whatever fails here, the notification still goes out with the run link.
     return null;
   }
 }

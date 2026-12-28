@@ -9,6 +9,7 @@
 // The postgres sync leaves are mocked, so this exercises the exact query the
 // resolver assembles and the path it builds, without a database. The path is
 // pinned against the CHAT CODEC's own builder, so the two can never drift.
+// red-first-expect: Cannot find module '/src/lib/agent-run-conversation-path'
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const runPostgresQueriesSync = vi.fn();
@@ -16,6 +17,7 @@ const runPostgresQueriesSync = vi.fn();
 vi.mock("@/lib/postgres-sync", () => ({
   runPostgresQueriesSync: (...a: unknown[]) => runPostgresQueriesSync(...a),
 }));
+vi.mock("@/lib/chat-route-resolver", () => ({ chatThreadOpenedFor: vi.fn() }));
 vi.mock("@/lib/postgres-config", () => ({
   getPostgresConnectionString: () => "postgres://test",
   postgresSchema: "app_test",
@@ -37,6 +39,13 @@ const THREAD_ID = "cc862657-cbad-4aa9-b815-36eb839510da";
 // the two answers come out of one row rather than two queries.
 const TURN_ID = "3f0a1f5e-7b3c-4a51-9a2e-1e5f5cbb90aa";
 
+// The lookup answers null for a failure too, so a test of "no conversation" says
+// how each of its two reads ended: the turn that names the run, then the chats of
+// the person who confirmed it on a schedule card.
+const readsEnded = () => runPostgresQueriesSync.mock.results.map((read) => read.type);
+const queryOf = (read: number) =>
+  (runPostgresQueriesSync.mock.calls[read]![0] as { queries: Array<{ text: string; values: unknown[] }> }).queries[0]!;
+
 function rowsOnce(rows: Array<Record<string, unknown>>) {
   runPostgresQueriesSync.mockReturnValueOnce([{ rows }]);
 }
@@ -48,12 +57,12 @@ beforeEach(() => {
 describe("findChatConversationPathForAgentRun", () => {
   it("asks for the turn whose persisted parts carry THIS agent run", async () => {
     rowsOnce([]);
+    rowsOnce([]);
 
     await findChatConversationPathForAgentRun(RUN_ID);
 
-    const call = runPostgresQueriesSync.mock.calls[0]![0] as {
-      queries: Array<{ text: string; values: unknown[] }>;
-    };
+    expect(readsEnded()).toEqual(["return", "return"]);
+    const call = { queries: [queryOf(0)] };
     expect(call.queries[0]!.text).toContain("assistant_turns");
     expect(call.queries[0]!.text).toContain("assistant_threads");
     expect(call.queries[0]!.text).toContain("@>");
@@ -82,6 +91,7 @@ describe("findChatConversationPathForAgentRun", () => {
         titleSlug: "draft-a-blog-post",
       }),
     );
+    expect(readsEnded()).toEqual(["return"]);
   });
 
   it("keeps the site instance for an instance-scoped thread", async () => {
@@ -103,6 +113,7 @@ describe("findChatConversationPathForAgentRun", () => {
         titleSlug: "weekly-sync",
       }),
     );
+    expect(readsEnded()).toEqual(["return"]);
   });
 
   it("addresses a thread by its id before a title slug is minted", async () => {
@@ -123,6 +134,7 @@ describe("findChatConversationPathForAgentRun", () => {
         titleSlug: THREAD_ID,
       }),
     );
+    expect(readsEnded()).toEqual(["return"]);
   });
 
   it("puts an UNBOUND thread in the implicit-default container", async () => {
@@ -143,12 +155,17 @@ describe("findChatConversationPathForAgentRun", () => {
         titleSlug: "draft-a-blog-post",
       }),
     );
+    expect(readsEnded()).toEqual(["return"]);
   });
 
   it("returns null when no conversation carries the run", async () => {
     rowsOnce([]);
+    rowsOnce([]);
 
     expect(await findChatConversationPathForAgentRun(RUN_ID)).toBeNull();
+    expect(readsEnded()).toEqual(["return", "return"]);
+    expect(queryOf(1).text).toContain("trigger_schedule_proposal_consumes");
+    expect(queryOf(1).values[0]).toBe(RUN_ID);
   });
 
   it("returns null for an empty run id, without asking the store", async () => {
@@ -156,11 +173,17 @@ describe("findChatConversationPathForAgentRun", () => {
     expect(runPostgresQueriesSync).not.toHaveBeenCalled();
   });
 
-  it("returns null when the store cannot answer", async () => {
-    runPostgresQueriesSync.mockImplementationOnce(() => {
-      throw new Error("db down");
-    });
+  // Meant: a failure is no conversation, so the caller keeps the run link.
+  it.each([
+    ["first", ["throw", "return"]],
+    ["second", ["return", "throw"]],
+  ])("returns null when the store cannot answer the %s read", async (_name, ends) => {
+    for (const end of ends) {
+      if (end === "return") rowsOnce([]);
+      else runPostgresQueriesSync.mockImplementationOnce(() => { throw new Error("db down"); });
+    }
 
     expect(await findChatConversationPathForAgentRun(RUN_ID)).toBeNull();
+    expect(readsEnded()).toEqual(ends);
   });
 });

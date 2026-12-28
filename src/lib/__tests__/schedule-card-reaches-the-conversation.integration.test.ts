@@ -313,6 +313,14 @@ describeDb("a run a person started from a conversation reaches its schedule mome
     // …and the conversation gets nothing, because nothing invents a reference it
     // was not given.
     expect(scheduleParts(await readTurnContent(turnId))).toHaveLength(0);
+
+    // The outbox swallows a failure, so show that the reference alone was missing.
+    await stateRunScheduleMoment({
+      run: { id: runId, orgId: ORG_ID },
+      cardRef: encodeScheduleRunRef({ runId, fromScheduleStep: true }),
+      authority: writeAuthority(),
+    });
+    expect(scheduleParts(await readTurnContent(turnId))).toHaveLength(1);
   });
 
   it("writes nothing for a run that is not playing out in a conversation", async () => {
@@ -320,11 +328,16 @@ describeDb("a run a person started from a conversation reaches its schedule mome
     await seedWaitingRun(runId);
     // No thread, no turn — a schedule firing, another agent, an outside system.
 
+    const store = vi.mocked(runPostgresQueriesSync);
+    store.mockClear();
     await stateRunScheduleMoment({
       run: { id: runId, orgId: ORG_ID },
       cardRef: encodeScheduleRunRef({ runId, fromScheduleStep: true }),
       authority: writeAuthority(),
     });
+    // The outbox never throws, so say that it asked for the turn and got an answer.
+    const asked = store.mock.calls.findIndex(([call]) => JSON.stringify(call.queries[0]!.values).includes(runId));
+    expect(store.mock.results[asked]).toMatchObject({ type: "return", value: [{ rows: [] }] });
 
     const triple = await readTriple(runId);
     expect(triple?.lifecycle_card_ref).not.toBeNull();
@@ -347,8 +360,13 @@ describeDb("a run a person started from a conversation reaches its schedule mome
     };
 
     await stateRunScheduleMoment(input);
+    const store = vi.mocked(runPostgresQueriesSync);
+    store.mockClear();
     await stateRunScheduleMoment(input);
 
+    // The second time the outbox read the turn too, and nothing failed in between.
+    expect(store.mock.results.map((read) => read.type)).toEqual(store.mock.calls.map(() => "return"));
+    expect(JSON.stringify(store.mock.results.map((read) => read.value))).toContain(turnId);
     expect(scheduleParts(await readTurnContent(turnId))).toHaveLength(1);
   });
 });
@@ -367,10 +385,18 @@ describeDb("a run confirmed on a schedule card returns to the chat that shows th
    * keeps its own page. The /chat page's own resolver answers, with the person
    * signed in and the organization of Confirm active. A link that the page would
    * refuse fails here.
+   *
+   * The lookup answers null for a failure too. So a null counts only when the same
+   * lookup, over the same chats, still gets to an older chat that shows the card.
    */
   async function openedChat(): Promise<string | null> {
     const link = await findChatConversationPathForAgentRun(RUN);
-    if (link === null) return null;
+    if (link === null) {
+      const older = await chat(id("chat-older-control"), { minutesOld: 100_000 });
+      await savedCard(older, confirmedToken);
+      expect(await findChatConversationPathForAgentRun(RUN), "the lookup ran to its end").toContain(older);
+      return null;
+    }
     signedIn.session = { user: { id: userId, role: "user" }, session: { activeOrganizationId: ORG_ID } };
     const opened = await resolveChatRouteForCurrentActor(link.split("/").slice(2)).finally(() => { signedIn.session = null; });
     expect(opened.kind, `the page opens ${link}`).toBe("resolved");
@@ -463,7 +489,9 @@ describeDb("a run confirmed on a schedule card returns to the chat that shows th
   }
 
   /** What Confirm stores, with the write Confirm itself uses. */
+  let confirmedToken = "";
   async function confirm(card: ReturnType<typeof mint>) {
+    confirmedToken = card.token;
     await seedWaitingRun(RUN);
     await db.transaction((tx) => spendProposalWithinTx(tx, {
       consumeKey: card.consumeKey,
@@ -540,6 +568,7 @@ describeDb("a run confirmed on a schedule card returns to the chat that shows th
     await chat(id("chat-does-not-open"), { pack: null, org: "org-first" });
     await savedCard(id("chat-does-not-open"), card.token);
     await confirm(card);
+    expect(cardsOf(id("chat-does-not-open"))).toEqual([view(card.token)]);
     expect(await openedChat()).toBe(id("chat-opens"));
   });
 
@@ -549,6 +578,7 @@ describeDb("a run confirmed on a schedule card returns to the chat that shows th
     await savedCard(id("chat-with-card"), card.token);
     await chat(id("chat-same-title"), { slug: "plan-the-report" });
     await confirm(card);
+    expect(cardsOf(id("chat-with-card"))).toEqual([view(card.token)]);
     expect(await openedChat()).toBeNull();
   });
 
@@ -557,7 +587,10 @@ describeDb("a run confirmed on a schedule card returns to the chat that shows th
     await chat(id("chat-only-read"), { pack: null });
     await savedCard(id("chat-only-read"), card.token);
     await confirm(card);
-    const row = async () => (await admin.query(`SELECT * FROM ${THREADS}`)).rows;
+    const row = async () => [
+      (await admin.query(`SELECT * FROM ${THREADS}`)).rows,
+      (await admin.query(`SELECT * FROM ${TURNS} ORDER BY id`)).rows,
+    ];
     const before = await row();
     expect(await findChatConversationPathForAgentRun(RUN)).toContain(id("chat-only-read"));
     expect(await row()).toEqual(before);
@@ -592,6 +625,7 @@ describeDb("a run confirmed on a schedule card returns to the chat that shows th
       id: "answered", role: "assistant", content: "", dataParts: [{ ...view(card.token), schemaVersion: 99 }],
     });
     await confirm(card);
+    expect(cardsOf(id("chat-cannot-show-it"))).toEqual([{ ...view(card.token), schemaVersion: 99 }]);
     expect(await openedChat()).toBe(id("chat-shows-it"));
   });
 
@@ -606,6 +640,7 @@ describeDb("a run confirmed on a schedule card returns to the chat that shows th
     await savedMessage(id("chat-own-message"), 1, { id: "asked-again", role: "user", content: "Again.", ...place(card.token) });
     await savedCard(id("chat-own-message"), mint("another-card").token, 2);
     await confirm(card);
+    expect(cardsOf(id("chat-own-message"))).toContainEqual(view(card.token));
     expect(await openedChat()).toBe(id("chat-shows-it"));
   });
 
