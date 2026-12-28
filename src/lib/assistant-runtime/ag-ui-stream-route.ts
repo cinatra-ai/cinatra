@@ -1,6 +1,6 @@
 import "server-only";
 
-import { type AnswerProducer, readFromElsewhere, startAnswer } from "@/lib/assistant-runtime/answer-run";
+import { type AnswerProducer, missingEnd, readFromElsewhere, startAnswer } from "@/lib/assistant-runtime/answer-run";
 import {
   bindThreadContainerIfUnbound,
   createAssistantThread,
@@ -14,7 +14,6 @@ import {
   readChatThreadOwnershipById,
 } from "@/lib/chat-thread-store";
 import { subscribeToAgUiEventsWithId } from "@cinatra-ai/agent-ui-protocol/server";
-import type { AgUiEvent } from "@cinatra-ai/agent-ui-protocol";
 import { WIDGET_CHAT_RESUME_TOKEN_HEADER } from "@/lib/widget-chat-resume-token";
 
 // ---------------------------------------------------------------------------
@@ -413,14 +412,7 @@ export async function streamAgUiChatTurn(params: {
           // The log is missing its end, so deliver one directly to THIS
           // consumer before closing (a resume would see an incomplete log).
           try {
-            const synthetic: AgUiEvent = {
-              type: "RUN_ERROR",
-              threadId,
-              runId,
-              message: "The assistant stream failed. Please try again.",
-              timestamp: Date.now(),
-            };
-            controller.enqueue(encoder.encode(`data: ${JSON.stringify(synthetic)}\n\n`));
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify(missingEnd(threadId, runId))}\n\n`));
           } catch {
             /* consumer already gone */
           }
