@@ -1288,7 +1288,9 @@ export const RESERVED_LEGACY_MIRROR_TURN_ID_PREFIX = "legacy:";
 
 /** Append a turn (one AG-UI run) to a thread; returns the persisted record. The
  *  FK guarantees the thread exists. Does not touch the durable event log.
- *  Fail-loud rejects explicit ids in the reserved legacy-mirror namespace. */
+ *  Fail-loud rejects explicit ids in the reserved legacy-mirror namespace.
+ *  @internal Only tests write a turn this way now: an answer gets its turn together
+ *  with its place in the conversation (cinatra#7964). */
 export function appendAssistantTurn(input: AppendAssistantTurnInput): AssistantTurn {
   ensurePostgresSchema();
   if (input.id?.startsWith(RESERVED_LEGACY_MIRROR_TURN_ID_PREFIX)) {
