@@ -141,7 +141,7 @@ import {
 import { assertNotReservedAgentPackageName } from "../reserved-workspace-slugs";
 /** Stable code carried by AgentTemplateScopeError (cinatra#2485 C) — branch on
  *  the CODE, not `instanceof`, so a refusal is recognized across bundle /
- *  module-mock boundaries (the site-level pattern `project-dispatch.ts` uses
+ *  module-mock boundaries (the site-level pattern `agent-executor.ts` uses
  *  for OBO_CEILING_DISJOINT_CODE). */
 const AGENT_TEMPLATE_SCOPE_DENIED_CODE = "AGENT_TEMPLATE_SCOPE_DENIED";
 const isScopeDenial = (err: unknown): err is { reason: string } =>
@@ -4288,8 +4288,8 @@ export async function handleAgentRunTriggerSet(
   request: PrimitiveRequest<{
     runId: string;
     triggerType: "immediate" | "scheduled" | "recurring";
-    scheduledAt?: string;
-    cronExpression?: string;
+    scheduledAt?: string | null;
+    cronExpression?: string | null;
     timezone?: string;
     enabled?: boolean;
   }>,
@@ -4299,8 +4299,8 @@ export async function handleAgentRunTriggerSet(
   const args: SetTriggerForActorArgs = {
     runId: request.input.runId,
     triggerType: request.input.triggerType,
-    scheduledAt: request.input.scheduledAt,
-    cronExpression: request.input.cronExpression,
+    scheduledAt: request.input.scheduledAt ?? undefined,
+    cronExpression: request.input.cronExpression ?? undefined,
     timezone: request.input.timezone,
     enabled: request.input.enabled,
   };
@@ -5018,12 +5018,11 @@ async function handleSkillSourcePublish(
 }
 
 // ---------------------------------------------------------------------------
-// Shared declarative-publish path for the artifact + skill kinds (SDK-P5).
-// Mirrors handleArtifactSourcePublish exactly (admin gate → on-disk
-// validation gate → SPDX license gate → public strict-semver guard → publish-
-// destination resolution → publishExtensionPackageFromDir({kind})), parametric
-// over the kind + its on-disk validator + its path resolver. The artifact path
-// stays separate because its validator (BPMN sidecar) has a distinct signature.
+// Shared declarative-publish path for the artifact + skill kinds (SDK-P5):
+// admin gate → on-disk validation gate → SPDX license gate → public strict-
+// semver guard → publish-destination resolution →
+// publishExtensionPackageFromDir({kind}), parametric over the kind + its
+// on-disk validator + its path resolver.
 // ---------------------------------------------------------------------------
 async function publishDeclarativePackage(
   request: PrimitiveRequest<{ packageSlug?: string; destination?: "private" | "public"; changelog?: string | null; licenseAcknowledged?: boolean }>,

@@ -17,7 +17,7 @@ import {
 // ---------------------------------------------------------------------------
 
 const FAN_OUT = {
-  extension: "@cinatra-ai/blog-idea-artifact",
+  extension: "@example/topic-idea-artifact",
   contentFrom: "ideas",
   declaredMime: "text/plain",
   fanOut: { mode: "member", titleFrom: "first-line", titlePrefix: "Title:" },
@@ -58,7 +58,7 @@ describe("artifactOutputBindingSchema — fan-out", () => {
 
   it("still requires titleFrom on a scalar (non-fan-out) binding", () => {
     const parsed = artifactOutputBindingSchema.safeParse({
-      extension: "@cinatra-ai/blog-post-artifact",
+      extension: "@example/field-note-artifact",
       contentFrom: "content",
       declaredMime: "text/markdown",
     });
@@ -86,7 +86,7 @@ describe("collectArtifactBindingsFromOasDocument — fan-out member shape", () =
   it("collects a fan-out binding over an array output whose members are declared plain strings", () => {
     const result = collectArtifactBindingsFromOasDocument(
       ideasEndNodeDoc([PLAIN_STRING_IDEAS_OUTPUT]),
-      { produces: ["@cinatra-ai/blog-idea-artifact"] },
+      { produces: ["@example/topic-idea-artifact"] },
     );
     expect(result.errors).toEqual([]);
     expect(result.bindings).toHaveLength(1);
@@ -108,7 +108,7 @@ describe("collectArtifactBindingsFromOasDocument — fan-out member shape", () =
           type: "string",
           cinatra: {
             artifact: {
-              extension: "@cinatra-ai/blog-idea-artifact",
+              extension: "@example/topic-idea-artifact",
               contentFrom: "ideas[0]",
               titleFrom: "ideaTitle",
               declaredMime: "text/plain",
@@ -116,7 +116,7 @@ describe("collectArtifactBindingsFromOasDocument — fan-out member shape", () =
           },
         },
       ]),
-      { produces: ["@cinatra-ai/blog-idea-artifact"] },
+      { produces: ["@example/topic-idea-artifact"] },
     );
     expect(result.bindings).toHaveLength(1);
     expect(result.bindings[0]!.outputId).toBe("ideas");
@@ -128,7 +128,7 @@ describe("collectArtifactBindingsFromOasDocument — fan-out member shape", () =
       ideasEndNodeDoc([
         { title: "ideas", type: "string", cinatra: { artifact: FAN_OUT } },
       ]),
-      { produces: ["@cinatra-ai/blog-idea-artifact"] },
+      { produces: ["@example/topic-idea-artifact"] },
     );
     expect(result.bindings).toEqual([]);
     expect(result.errors.join("\n")).toContain("array");
@@ -139,7 +139,7 @@ describe("collectArtifactBindingsFromOasDocument — fan-out member shape", () =
       ideasEndNodeDoc([
         { title: "ideas", type: "array", cinatra: { artifact: FAN_OUT } },
       ]),
-      { produces: ["@cinatra-ai/blog-idea-artifact"] },
+      { produces: ["@example/topic-idea-artifact"] },
     );
     expect(result.bindings).toEqual([]);
     expect(result.errors.join("\n")).toContain("member");
@@ -157,7 +157,7 @@ describe("collectArtifactBindingsFromOasDocument — fan-out member shape", () =
           cinatra: { artifact: FAN_OUT },
         },
       ]),
-      { produces: ["@cinatra-ai/blog-idea-artifact"] },
+      { produces: ["@example/topic-idea-artifact"] },
     );
     expect(result.bindings).toEqual([]);
     expect(result.errors.join("\n")).toContain("plain string");
@@ -174,7 +174,7 @@ describe("collectArtifactBindingsFromOasDocument — fan-out member shape", () =
           cinatra: { artifact: { ...FAN_OUT, contentFrom: "notes" } },
         },
       ]),
-      { produces: ["@cinatra-ai/blog-idea-artifact"] },
+      { produces: ["@example/topic-idea-artifact"] },
     );
     expect(result.bindings).toEqual([]);
     expect(result.errors.join("\n")).toContain("contentFrom");
@@ -190,7 +190,7 @@ describe("collectArtifactBindingsFromOasDocument — fan-out member shape", () =
 // ---------------------------------------------------------------------------
 
 const EPISODES_FAN_OUT = {
-  extension: "@cinatra-ai/podcast-artifacts",
+  extension: "@example/radio-show-artifacts",
   contentFrom: "episodes",
   declaredMime: "application/json",
   fanOut: { mode: "member", titleFrom: "member-field", titleField: "title" },
@@ -249,7 +249,7 @@ describe("collectArtifactBindingsFromOasDocument — member-field fan-out", () =
   it("collects, with no error, a member-field fan-out over declared object members with a string title field", () => {
     const result = collectArtifactBindingsFromOasDocument(
       ideasEndNodeDoc([episodesOutput(EPISODE_ITEMS)]),
-      { produces: ["@cinatra-ai/podcast-artifacts"] },
+      { produces: ["@example/radio-show-artifacts"] },
     );
     expect(result.errors).toEqual([]);
     expect(result.bindings).toHaveLength(1);
@@ -266,7 +266,7 @@ describe("collectArtifactBindingsFromOasDocument — member-field fan-out", () =
       ideasEndNodeDoc([
         episodesOutput({ type: "object", properties: { audioUrl: { type: "string" } } }),
       ]),
-      { produces: ["@cinatra-ai/podcast-artifacts"] },
+      { produces: ["@example/radio-show-artifacts"] },
     );
     expect(result.bindings).toEqual([]);
     expect(result.errors).toHaveLength(1);
@@ -279,7 +279,7 @@ describe("collectArtifactBindingsFromOasDocument — member-field fan-out", () =
       ideasEndNodeDoc([
         episodesOutput({ type: "object", properties: { title: { type: "number" } } }),
       ]),
-      { produces: ["@cinatra-ai/podcast-artifacts"] },
+      { produces: ["@example/radio-show-artifacts"] },
     );
     expect(result.bindings).toEqual([]);
     expect(result.errors).toHaveLength(1);
@@ -290,7 +290,7 @@ describe("collectArtifactBindingsFromOasDocument — member-field fan-out", () =
   it("errors when the members are not declared as objects under the member-field shape", () => {
     const result = collectArtifactBindingsFromOasDocument(
       ideasEndNodeDoc([episodesOutput({ type: "string" })]),
-      { produces: ["@cinatra-ai/podcast-artifacts"] },
+      { produces: ["@example/radio-show-artifacts"] },
     );
     expect(result.bindings).toEqual([]);
     expect(result.errors).toHaveLength(1);
@@ -303,7 +303,7 @@ describe("collectArtifactBindingsFromOasDocument — member-field fan-out", () =
       ideasEndNodeDoc([
         episodesOutput(EPISODE_ITEMS, { ...EPISODES_FAN_OUT, declaredMime: "text/plain" }),
       ]),
-      { produces: ["@cinatra-ai/podcast-artifacts"] },
+      { produces: ["@example/radio-show-artifacts"] },
     );
     expect(declaredText.bindings).toEqual([]);
     expect(declaredText.errors).toHaveLength(1);
@@ -320,7 +320,7 @@ describe("collectArtifactBindingsFromOasDocument — member-field fan-out", () =
         }),
         { title: "episodeMime", type: "string" },
       ]),
-      { produces: ["@cinatra-ai/podcast-artifacts"] },
+      { produces: ["@example/radio-show-artifacts"] },
     );
     expect(runtimeMime.bindings).toEqual([]);
     expect(runtimeMime.errors).toHaveLength(1);

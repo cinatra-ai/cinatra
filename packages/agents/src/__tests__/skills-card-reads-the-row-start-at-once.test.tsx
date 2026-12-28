@@ -61,7 +61,7 @@ import { resetDrawnRecommendationReadings } from "../run-recommendation-reading-
 
 const RUN_ID = "run-3062-row-start-at-once";
 const PKG = "@example/draft-writer-agent";
-const SKILL_ID = "@cinatra-ai/blog-writing-skill:blog-writing";
+const SKILL_ID = "@example/article-writing-skill:blog-writing";
 /** The stamp the round read on the run row once the run had started. */
 const STARTED_AT = "2026-09-28T09:24:38.762Z";
 

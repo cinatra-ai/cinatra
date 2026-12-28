@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 
 // WAVE 3 OF `PLAN: Agents Lifecycle (D) — Review` (cinatra#3091, epic #3087) —
 // THE PROPS VERSION AND THE REFERENCE IT CARRIES.
@@ -31,6 +31,7 @@ import {
   hostSupportedPropsApiVersions,
   negotiatePropsApiVersion,
 } from "@/lib/artifacts/props-version-negotiation";
+import { objectTypeRegistry } from "@cinatra-ai/objects/registry";
 import { resolveArtifactContentClass } from "@/lib/artifacts/artifact-content-channel";
 import type { ArtifactSummary } from "@/lib/artifacts/artifact-service";
 
@@ -289,6 +290,18 @@ describe("wave 3 — the content channel refuses the six media forms by construc
   });
 
   it("projects the three browser fetchers' forms as text, so no display fetches", () => {
+    // The CMS snapshot's form is projected because a registered type declares it.
+    const declaring = "@fixture/cms-fields-artifact";
+    objectTypeRegistry.register(
+      {
+        type: `${declaring}:artifact`,
+        label: "Fixture fields",
+        category: "content",
+        isArtifact: { accepts: { file: { mimeTypes: ["application/vnd.cinatra.cms-fields+json"] } } },
+      } as unknown as Parameters<typeof objectTypeRegistry.register>[0],
+      declaring,
+    );
+    onTestFinished(() => void objectTypeRegistry.removeByPackage(declaring));
     for (const mime of [
       "application/json",
       "application/vnd.cinatra.cms-fields+json",

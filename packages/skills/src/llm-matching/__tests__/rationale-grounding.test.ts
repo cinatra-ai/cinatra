@@ -16,7 +16,7 @@ import {
 import type { AgentForMatching, SkillForMatching } from "../types";
 
 const baseAgent: AgentForMatching = {
-  packageId: "@cinatra-ai/email-outreach-agent",
+  packageId: "@example/outreach-agent",
   name: "Email Outreach Agent",
   description: "Drafts cold emails to leads in a contact list.",
   tags: ["email", "outreach", "cold-email", "sales"],

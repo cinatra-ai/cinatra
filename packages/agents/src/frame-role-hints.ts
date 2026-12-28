@@ -113,6 +113,19 @@ export async function resolveCallerOrganization(actor: OrganizationCaller): Prom
 }
 
 /**
+ * Whether the roles a person holds in `organizationId` count for this call: the
+ * person calls for themselves, never when the request names another person, and in
+ * the chat only in the organization the chat acts in.
+ */
+export function ownRolesCountIn(organizationId: string, actor: CallerEnvelope): boolean {
+  const frame = mcpRequestContextStorage.getStore();
+  const delegated = frame?.delegatedActor;
+  return isPersonalCall(actor) &&
+    (!frame?.userId || frame.userId === actor.userId) &&
+    (!delegated || delegated.orgId === organizationId);
+}
+
+/**
  * THE PLATFORM ROLE OF A CALL. It comes from the caller's own identity:
  *
  *   1. the role the envelope states, `member` included;

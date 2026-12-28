@@ -8,7 +8,6 @@ import type { SQL } from "drizzle-orm";
 // a review a person approved, in another run of the run's organization, and none open or settled otherwise; once someone
 // answers the card, that person must be able to read every one of the artifacts. A run that has a review of its own
 // keeps the rule it had. Made-up fixtures only: no extension is read.
-// red-first-expect: expected true to be false
 
 type Gate = {
   runId: string; orgId: string; status: string; pinnedTargets: Array<{ artifactId: string; representationRevisionId: string }>;
@@ -60,7 +59,6 @@ const decisions = vi.hoisted(() => ({
     fn(fake.db, { orgId: "org-a", resetGeneration: 0, status: "running" })),
   claimPublishCall: vi.fn(async () => true),
   endPublishCall: vi.fn(async () => undefined),
-  publishCardRowsOf: (decision: { declaredRows: unknown }) => decision.declaredRows ?? [],
 }));
 vi.mock("../publish-decision-store", () => decisions);
 vi.mock("@/lib/authz/build-actor-context-from-run", () => ({
@@ -240,12 +238,13 @@ describe("cinatra#5649 — the park and the call read the card", () => {
     process.env.CINATRA_CONTEXT_ATTEST_KEY = KEY;
     storeMock.readAgentTemplateById.mockResolvedValue(template);
     decisions.readDispatchedPublishRows.mockResolvedValue(ROWS);
-    decisions.insertParkedDecision.mockResolvedValue({ current: true, inserted: true, decision: { id: "dec-1", status: "parked" } });
+    decisions.insertParkedDecision.mockResolvedValue({ current: true, inserted: true, decision: { id: "dec-1", status: "parked", declaredRows: ROWS } });
   });
 
   it("opens the card of a run with no review of its own when its items were approved in an earlier run", async () => {
     fake.gates.push(approved(A1), approved(A2));
     await holdRunAtPublishGate({ run: runRecord, fromStatus: "running", task: gateTask({ bodies: [A1, A2] }), claim, authority: { orgId: ORG } as never });
+    expect(decisions.readDispatchedPublishRows).toHaveBeenCalledTimes(1);
     expect(statusMoves()).toEqual([["pending_approval", null]]);
   });
 

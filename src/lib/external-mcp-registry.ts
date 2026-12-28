@@ -520,7 +520,7 @@ export async function resolveExternalMcpServerBearer(
   // "externalMcp") but NO blob pointer record — they are connection-ADDRESSED
   // (use-gate only; no candidate selection; no blob lookup). The mint is
   // audited as an InternalWorker BOUND to the identity row's organization. A
-  // missing identity row (pre-seed deployments run core__0015) or a deny
+  // missing identity row or a deny
   // fails CLOSED into the callers' `null = no auth header` contract — no
   // credential is ever fetched past a deny.
   const gated = await gateExternalMcpConnectionUse(row);
@@ -1594,7 +1594,7 @@ export async function saveTwentyConnection(
   // (5) Identity-seam insert (cinatra#952 W2): the external-MCP connection
   // gets its identity row (connector_key "externalMcp", owner = the
   // connecting admin) + the owner-scoped grant seed. Without an owner
-  // (legacy programmatic path) the row is left for the core__0015 seed.
+  // (legacy programmatic path) the row gets none.
   at("identity");
   if (input.owner) {
     const { registerSavedConnectionIdentity } = await import(

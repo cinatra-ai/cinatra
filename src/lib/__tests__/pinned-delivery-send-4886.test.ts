@@ -15,7 +15,8 @@ import {
 } from "../../../packages/agents/src/schema";
 import { mcpRequestContextStorage, type McpRequestContext } from "../../../packages/mcp-server/src/request-context";
 
-const db = vi.hoisted(() => ({ select: vi.fn(), insert: vi.fn() }));
+// `execute` takes the revision writers' lock in the call's transaction.
+const db = vi.hoisted(() => ({ select: vi.fn(), insert: vi.fn(), execute: vi.fn(async () => ({ rows: [] })) }));
 vi.mock("../../../packages/agents/src/db", () => ({ db }));
 vi.mock("../../../packages/agents/src/org-write-run-seam", () => ({
   guardedRunWrite: (_authority: unknown, _options: unknown, body: (tx: typeof db) => unknown) => body(db),
@@ -93,7 +94,7 @@ function release() {
     releaserMayReadArtifacts: async () => true,
   });
   const used = new Map<string, { gateId: string; consumedAt: Date }>();
-  db.select.mockImplementation(() => ({
+  db.select.mockImplementation((shape?: Record<string, unknown>) => ({
     from(table: Table) {
       if (table === agentRuns) return {
         innerJoin: () => ({ where: () => [{ run, binding }] }),
@@ -104,7 +105,10 @@ function release() {
         where: () => ({ orderBy: () => ({ for: () => [decision], limit: () => [decision] }) }),
       };
       if (table === artifactReviewActionConsumptions) return { where: () => [...used.values()] };
-      if (getTableName(table) === "representation") return { where: () => [] };
+      // This run made none of the revisions, and each is still its artifact's current one.
+      if (getTableName(table) === "representation") return { where: () => shape && "currentId" in shape
+        ? approved.map((item) => ({ currentId: item.representationRevisionId, artifactId: item.artifactId }))
+        : [] };
       throw Error(`Unexpected table ${getTableName(table)}`);
     },
   }));

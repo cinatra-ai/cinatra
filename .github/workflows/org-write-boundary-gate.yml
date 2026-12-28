@@ -15,7 +15,7 @@
 #      vitest include set.
 #
 # A dedicated workflow keeps the enforcement heart's gates independent of the
-# build job (mcp-route-gate precedent).
+# build job.
 
 name: Org-Write Boundary Gate
 

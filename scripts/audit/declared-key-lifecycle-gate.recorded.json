@@ -87,8 +87,12 @@
         {
           "function": "schedule",
           "item": "stands-in-for-the-runtime",
-          "open": "cinatra#6457",
-          "note": "The published value stands in for a missing runtime when the trigger mode is derived; no test declares it."
+          "tests": [
+            {
+              "file": "src/lib/__tests__/schedule-setting-takes-effect.test.ts",
+              "name": "the runs start at the person's times when the published provider stands in for a missing runtime"
+            }
+          ]
         }
       ]
     },
@@ -97,8 +101,12 @@
         {
           "function": "schedule",
           "item": "risk-class-of-a-gate-step",
-          "open": "cinatra#6457",
-          "note": "The risk class of a gate step makes the step wait for the schedule; no test declares gate steps."
+          "tests": [
+            {
+              "file": "src/lib/__tests__/schedule-setting-takes-effect.test.ts",
+              "name": "the runs start at the person's times when the agent declares gate steps, one of them with a risk class"
+            }
+          ]
         }
       ]
     },
@@ -185,14 +193,22 @@
         {
           "function": "assigned-skills",
           "item": "tool-named-container-skills",
-          "open": "cinatra#6457",
-          "note": "A model step inside an optional step keeps its tool list; a list that names container_skills while a declared connector serves a tool of that name loses the skills. No pinned agent declares it; the lifecycle test reports such an agent."
+          "tests": [
+            {
+              "file": "packages/agents/src/__tests__/optional-step-declaration-6415.test.ts",
+              "name": "a built-in kind that runs code or touches files cannot be named by a model step in an optional step"
+            }
+          ]
         },
         {
           "function": "run-start-skills",
           "item": "tool-named-container-skills",
-          "open": "cinatra#6457",
-          "note": "As for the assigned skills."
+          "tests": [
+            {
+              "file": "packages/agents/src/__tests__/optional-step-declaration-6415.test.ts",
+              "name": "a built-in kind that runs code or touches files cannot be named by a model step in an optional step"
+            }
+          ]
         },
         {
           "function": "context",
@@ -203,8 +219,16 @@
         {
           "function": "code-execution",
           "item": "sandbox-not-listed",
-          "open": "cinatra#6457",
-          "note": "A model step inside an optional step keeps its tool list; without the sandbox in it, the step has none although a person switched code execution on. Not read by a test."
+          "tests": [
+            {
+              "file": "packages/llm/src/execution-plane/__tests__/entry-point-injection.test.ts",
+              "name": "a step whose list leaves the sandbox out gets no sandbox, and no call tells it that it has one"
+            },
+            {
+              "file": "packages/agents/src/__tests__/optional-step-declaration-6415.test.ts",
+              "name": "a built-in kind that runs code or touches files cannot be named by a model step in an optional step"
+            }
+          ]
         },
         {
           "function": "publish-decision",

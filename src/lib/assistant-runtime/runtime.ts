@@ -886,11 +886,11 @@ export async function runAssistantTurn(
   // can answer (the endpoint's pre-stream availability gate — today
   // `describeLlmRuntimeUnavailability` — shares the blind spot; fixed in
   // registry.ts). When the deterministic provider is enabled, stream
-  // the deterministic content-editor reply directly through the SAME `send` sink
-  // the real turn uses — text → sentinel; an edit intent → a
-  // `*_content_editor_run` tool_call + tool_result — then finish.
+  // the deterministic reply directly through the SAME `send` sink the real turn
+  // uses — text → sentinel; a tool call only where the reply's own branches make
+  // one, never for an edit request — then finish.
   //
-  // SCOPE. The CMS stand-in above stays gated to the widget path
+  // SCOPE. The widget stand-in above stays gated to the widget path
   // (`widgetPrincipal` present); the cookie-session `@cinatra` chat-mcp e2e —
   // which DOES configure a provider and relies on the host `stream()`'s own
   // scripted seam for tool orchestration — keeps resolving its adapter. The ONE
@@ -932,8 +932,8 @@ export async function runAssistantTurn(
     // the sink's recognizer, so it may only ride a result this frame KNOWS came
     // back from the cinatra self-MCP. `dispatchedResults` is that knowledge:
     // every string the dispatcher actually returned, recorded by the dispatcher
-    // itself. A result the provider composed — the content-editor stand-in, or a
-    // hypothetical invented envelope — is not in that set and is emitted with NO
+    // itself. A result the provider composed, or a
+    // hypothetical invented envelope, is not in that set and is emitted with NO
     // label, so `recognizeLifecycleViewEnvelope` refuses it and no card mints.
     // The anti-fabrication property is therefore structural: the provider cannot
     // put a lifecycle card on screen, only the producer can.
