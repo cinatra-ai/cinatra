@@ -8,6 +8,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { afterEach, describe, expect, it } from "vitest";
+import ts from "typescript";
 
 import { PULL_REQUEST_RUN, envWithoutBase, makeFloorRepo } from "./floor-base-fixture.mjs";
 
@@ -158,9 +159,6 @@ describe("only calls of the sender are read, wherever else its name stands", () 
     ["a parameter", "const wrap = (callMarketplaceTool: Send) => callMarketplaceTool;"],
     ["a value", "const sender = callMarketplaceTool;"],
     ["a value handed on", "const sender = withLog(callMarketplaceTool);"],
-    ["a value in a function that is called at once", "const sender = (() => callMarketplaceTool)();"],
-    ["a value handed on, and the answer is called", 'const sent = withLog(callMarketplaceTool)("submit_for_review", {});'],
-    ["a type in what is called", "const ids = (wire as Awaited<ReturnType<typeof callMarketplaceTool>>).items.map(String);"],
     ["a type given to another call", "const box = open<typeof callMarketplaceTool>(send);"],
     ["a member of it", "const label = callMarketplaceTool.name;"],
     ["a decorator", "@callMarketplaceTool class Sender {}"],
@@ -171,28 +169,99 @@ describe("only calls of the sender are read, wherever else its name stands", () 
   });
 });
 
-it.each([
-  ["with a non-null assertion", 'callMarketplaceTool!("submit_for_review", input)'],
-  ["in brackets", '(callMarketplaceTool)("submit_for_review", input)'],
-  ["with a cast", '(callMarketplaceTool as Send)<void>("submit_for_review", input)'],
-  ["with a cast in front", '(<Send>callMarketplaceTool)("submit_for_review", input)'],
-  ["with a checked type", '(callMarketplaceTool satisfies Send)("submit_for_review", input)'],
-  ["with its type given apart", '(callMarketplaceTool<void>)("submit_for_review", input)'],
-  ["as a member", 'sender.callMarketplaceTool("submit_for_review", input)'],
-  ["as an optional member", 'sender?.callMarketplaceTool("submit_for_review", input)'],
-  ["as a member named in brackets", 'sender["callMarketplaceTool"]("submit_for_review", input)'],
-  ["as a member named by a template", 'sender[`callMarketplaceTool`]("submit_for_review", input)'],
-  ["as a member of this", 'this.callMarketplaceTool("submit_for_review", input)'],
-  ["through call", 'callMarketplaceTool.call(null, "submit_for_review", input)'],
-  ["through apply", 'callMarketplaceTool.apply(null, ["submit_for_review", input])'],
-  ["through a bound copy", 'callMarketplaceTool.bind(null)("submit_for_review", input)'],
-  ["after a comma", '(0, callMarketplaceTool)("submit_for_review", input)'],
-  ["when it is there", '(callMarketplaceTool ?? send)("submit_for_review", input)'],
-  ["as one of two", '(input.old ? send : callMarketplaceTool)("submit_for_review", input)'],
-])("a call of the sender %s is refused, also for a recorded service", async (_, call) => {
-  const r = await run({ files: { [HTTP]: http(`  other: (input) => ${call},`) } });
-  expect(r.ok).toBe(false);
-  expect(r.findings).toEqual([expect.stringMatching(/^packages\/marketplace-mcp-client\/src\/http-client\.ts:\d+ callMarketplaceTool is called in another form than by its plain name/)]);
+describe("what a call calls, by the kind of each node", () => {
+  /** Whether a node of this kind stands in what some call of the text calls. */
+  const inCallee = (text, kind) => {
+    const holds = (n) => n.kind === ts.SyntaxKind[kind] || Boolean(ts.forEachChild(n, holds));
+    const some = (n) => (ts.isCallExpression(n) && holds(n.expression)) || Boolean(ts.forEachChild(n, some));
+    return some(ts.createSourceFile("row.ts", text, ts.ScriptTarget.Latest, true));
+  };
+  const check = async (kind, expression) => {
+    expect(inCallee(`const other = async function* (input) { ${expression}; }`, kind)).toBe(true);
+    return run({ files: { [HTTP]: http(`  other: async function* (input) { ${expression}; },`) } });
+  };
+
+  // The name stands in what is called: the call has to be written by the plain name, also for a recorded service. A shape nobody thought of is refused too.
+  it.each([
+    ["PropertyAccessExpression", 'sender.callMarketplaceTool("submit_for_review", input)'],
+    ["PropertyAccessExpression", 'sender?.callMarketplaceTool("submit_for_review", input)'],
+    ["PropertyAccessExpression", 'this.callMarketplaceTool("submit_for_review", input)'],
+    ["PropertyAccessExpression", 'callMarketplaceTool.call(null, "submit_for_review", input)'],
+    ["PropertyAccessExpression", 'sender.callMarketplaceTool.call(null, "submit_for_review", input)'],
+    ["PropertyAccessExpression", 'callMarketplaceTool.apply(null, ["submit_for_review", input])'],
+    ["PropertyAccessExpression", 'callMarketplaceTool.bind(null)("submit_for_review", input)'],
+    ["ElementAccessExpression", 'sender["callMarketplaceTool"]("submit_for_review", input)'],
+    ["ElementAccessExpression", 'sender?.[`callMarketplaceTool`]("submit_for_review", input)'],
+    ["ElementAccessExpression", 'callMarketplaceTool["call"](null, "submit_for_review", input)'],
+    ["ParenthesizedExpression", '(callMarketplaceTool)("submit_for_review", input)'],
+    ["NonNullExpression", 'callMarketplaceTool!("submit_for_review", input)'],
+    ["AsExpression", '(callMarketplaceTool as Send)<void>("submit_for_review", input)'],
+    ["TypeAssertionExpression", '(<Send>callMarketplaceTool)("submit_for_review", input)'],
+    ["SatisfiesExpression", '(callMarketplaceTool satisfies Send)("submit_for_review", input)'],
+    ["ExpressionWithTypeArguments", '(callMarketplaceTool<void>)("submit_for_review", input)'],
+    ["AwaitExpression", '(await callMarketplaceTool)("submit_for_review", input)'],
+    ["YieldExpression", '(yield callMarketplaceTool)("submit_for_review", input)'],
+    ["ConditionalExpression", '(input.old ? send : callMarketplaceTool)("submit_for_review", input)'],
+    ["ConditionalExpression", '(input.old ? callMarketplaceTool : send)("submit_for_review", input)'],
+    ["BinaryExpression", '(callMarketplaceTool ?? send)("submit_for_review", input)'],
+    ["BinaryExpression", '(callMarketplaceTool || send)("submit_for_review", input)'],
+    ["BinaryExpression", '(send ?? callMarketplaceTool)("submit_for_review", input)'],
+    ["BinaryExpression", '(send || callMarketplaceTool)("submit_for_review", input)'],
+    ["BinaryExpression", '(input.old && callMarketplaceTool)("submit_for_review", input)'],
+    ["BinaryExpression", '(0, callMarketplaceTool)("submit_for_review", input)'],
+    ["BinaryExpression", '(last = callMarketplaceTool)("submit_for_review", input)'],
+    ["BinaryExpression", '(last ??= callMarketplaceTool)("submit_for_review", input)'],
+    ["BinaryExpression", '(last ||= callMarketplaceTool)("submit_for_review", input)'],
+    ["BinaryExpression", '(last &&= callMarketplaceTool)("submit_for_review", input)'],
+    ["BinaryExpression", '(sender.callMarketplaceTool ??= send)("submit_for_review", input)'],
+    ["BinaryExpression", '(sender.callMarketplaceTool ||= send)("submit_for_review", input)'],
+  ])("%s, called: %s is refused", async (kind, call) => {
+    const r = await check(kind, call);
+    expect(r.ok).toBe(false);
+    expect(r.findings).toEqual([expect.stringMatching(/^packages\/marketplace-mcp-client\/src\/http-client\.ts:\d+ callMarketplaceTool is called in another form than by its plain name/)]);
+  });
+
+  // The name stands there as a value, or a member of it is used: neither read nor refused.
+  it.each([
+    ["PropertyAccessExpression", "bySender[callMarketplaceTool.name](input)"],
+    ["PropertyAccessExpression", "callMarketplaceTool.name.trim()"],
+    ["PropertyAccessExpression", "callMarketplaceTool.toString()"],
+    ["PropertyAccessExpression", "sender.callMarketplaceTool.name.trim()"],
+    ["ElementAccessExpression", "bySender[callMarketplaceTool](input)"],
+    ["ElementAccessExpression", "callMarketplaceTool[input.key](input)"],
+    ["ParenthesizedExpression", "(bySender.get(callMarketplaceTool))(input)"],
+    ["NonNullExpression", "bySender.get(callMarketplaceTool)!(input)"],
+    ["AsExpression", "(input as Awaited<ReturnType<typeof callMarketplaceTool>>).items.map(String)"],
+    ["TypeAssertionExpression", "(<typeof callMarketplaceTool>send)(input)"],
+    ["SatisfiesExpression", "(send satisfies typeof callMarketplaceTool)(input)"],
+    ["ExpressionWithTypeArguments", "(send<typeof callMarketplaceTool>)(input)"],
+    ["AwaitExpression", '(await callMarketplaceTool("submit_for_review", input)).items.map(String)'],
+    ["BinaryExpression", "(callMarketplaceTool === send).toString()"],
+    ["BinaryExpression", "(send === callMarketplaceTool).toString()"],
+    ["CallExpression", "withLog(callMarketplaceTool)(input)"],
+    ["CallExpression", "withLog(callMarketplaceTool).send(input)"],
+    ["NewExpression", "new Wrapper(callMarketplaceTool).send(input)"],
+    ["NewExpression", "new Wrapper({ send: callMarketplaceTool }).send(input)"],
+    ["NewExpression", "new Wrapper(callMarketplaceTool)(input)"],
+    ["ArrowFunction", "(() => callMarketplaceTool)()"],
+    ["FunctionExpression", "(function () { return callMarketplaceTool; })()"],
+    ["ClassExpression", "(class { static send = callMarketplaceTool; }).toString()"],
+    ["ArrayLiteralExpression", "[callMarketplaceTool].map(String)"],
+    ["SpreadElement", "[...callMarketplaceTool.name].map(String)"],
+    ["ObjectLiteralExpression", "({ callMarketplaceTool }).toString()"],
+    ["TemplateExpression", "`${callMarketplaceTool.name}`.trim()"],
+    ["TaggedTemplateExpression", "label`${callMarketplaceTool}`.trim()"],
+    ["StringLiteral", '"callMarketplaceTool".trim()'],
+    ["StringLiteral", '(senders.get(input.key) ?? named("send") ?? "callMarketplaceTool")(input)'],
+    ["NoSubstitutionTemplateLiteral", "`callMarketplaceTool`.trim()"],
+    ["TypeOfExpression", "(typeof callMarketplaceTool).trim()"],
+    ["VoidExpression", "(void callMarketplaceTool)?.toString()"],
+    ["DeleteExpression", "(delete callMarketplaceTool.label).toString()"],
+    ["PrefixUnaryExpression", "(!callMarketplaceTool).toString()"],
+    ["PostfixUnaryExpression", "(callMarketplaceTool.count++).toString()"],
+  ])("%s, a value: %s passes", async (kind, expression) => {
+    expect(await check(kind, expression)).toMatchObject({ ok: true, findings: [] });
+  });
 });
 
 describe("what cannot be read as a name is refused", () => {

@@ -28,10 +28,17 @@ const WHAT_TO_DO =
   "Prices, products and the approval of an extension belong on the marketplace; core submits an extension and shows the state, the date and a link. " +
   "See scripts/audit/marketplace-service-names-gate.md";
 
-/** Not part of what a call calls: a type, and an inner call or function, whose own calls are read for themselves. */
-const isApart = (n) => ts.isCallExpression(n) || ts.isFunctionLike(n) || (ts.isTypeNode(n) && !ts.isExpressionWithTypeArguments(n));
-/** Whether the name of the sender stands in what a call calls. */
-const namesSender = (n) => n.text === SENDER || (!isApart(n) && Boolean(ts.forEachChild(n, namesSender)));
+/** Never part of what a call calls: a type, and an inner call, constructor or function, whose own calls are read for themselves. */
+const isApart = (n) => ts.isCallExpression(n) || ts.isNewExpression(n) || ts.isFunctionLike(n) || (ts.isTypeNode(n) && !ts.isExpressionWithTypeArguments(n));
+/** Members of a function that call it. */
+const CALLS_IT = new Set(["call", "apply", "bind"]);
+const memberName = (n) => (ts.isPropertyAccessExpression(n) ? n.name.text : ts.isStringLiteralLike(n.argumentExpression) ? n.argumentExpression.text : undefined);
+/** Whether a call calls the sender: its name stands in the called expression, in any shape. Of a member access only the name counts, and what stands before `.call`, `.apply` or `.bind`. */
+const isCalled = (n) => {
+  if (ts.isIdentifier(n)) return n.text === SENDER;
+  if (ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n)) return memberName(n) === SENDER || (CALLS_IT.has(memberName(n)) && isCalled(n.expression));
+  return !isApart(n) && Boolean(ts.forEachChild(n, isCalled));
+};
 
 /** The names written in the two places, and what cannot be read as a name. */
 function readNames(repoRoot) {
@@ -54,9 +61,9 @@ function readNames(repoRoot) {
     }
   }
 
-  // One form of call is read: the sender by its plain name. Any other call with that name in what it calls is refused.
+  // One form of call is read: the sender by its plain name. Any other call of it is refused.
   const visit = (node) => {
-    if (ts.isCallExpression(node) && namesSender(node.expression)) {
+    if (ts.isCallExpression(node) && isCalled(node.expression)) {
       const [service] = node.arguments;
       if (!ts.isIdentifier(node.expression)) refuse(node, `${SENDER} is called in another form than by its plain name (write ${SENDER}("service", …))`);
       else if (service && ts.isStringLiteralLike(service)) services.add(service.text);

@@ -36,13 +36,11 @@ and no name moves from it to `stays`.
 
 ## What it refuses
 
-- **Any other call with the name `callMarketplaceTool` in what it calls**, also for
-  a recorded service: as a member (`sender.callMarketplaceTool(…)`,
-  `sender["callMarketplaceTool"](…)`), in brackets, with `!`, a cast,
-  `satisfies` or type arguments in brackets, through `.call`, `.apply` or
-  `.bind`, or as part of a larger expression. A form that is not listed here is
-  refused too. Write the call by the plain name. A type, an inner call and an
-  inner function are not part of what a call calls.
+- **Every other call with the name `callMarketplaceTool` in what it calls**, also
+  for a recorded service and in whatever shape: as a member
+  (`sender.callMarketplaceTool(…)`, `sender["callMarketplaceTool"](…)`), in
+  brackets, with a cast, through `.call`, `.apply` or `.bind`, or in a larger
+  expression. Write the call by the plain name.
 - A call that does not write its service out as plain text.
 - A member of the interface whose name is not an identifier or a text in
   quotes: a computed name, a number, a call or index signature.
@@ -51,6 +49,11 @@ and no name moves from it to `stays`.
 
 A call whose answer is used at once, such as
 `callMarketplaceTool("service", …).then(…)`, is read as the plain call it holds.
+
+Neither read nor refused is the name in what stands before a member other than
+`call`, `apply` or `bind` (`callMarketplaceTool.name.trim()`), in an argument list,
+in a type, and in an inner call, constructor or function, whose own calls are read
+for themselves.
 
 ## When it fails
 
@@ -67,8 +70,8 @@ A call whose answer is used at once, such as
 - Which files and pages of core use a function.
 - A place where the name `callMarketplaceTool` stands and is not called: a
   declaration, an import, an export, a type, or the function as a value. It is
-  not refused either. A value is also the function handed to another function,
-  or returned by one, whose answer is then called.
+  not refused either. A value is also the function handed to another function
+  or a constructor, or returned by a function, whose answer is then used.
 - A private member of that name (`#callMarketplaceTool`).
 - What the package exports, its other files, and requests that do not go through
   `callMarketplaceTool`: the public catalog, or a direct `callTool`.
