@@ -2295,6 +2295,11 @@ export const BUILTIN_TOOL_MODEL_FACING_NAMES: Readonly<Record<StepBuiltinToolTyp
   web_search: Object.freeze(["web_search"]),
   sandbox_execution: Object.freeze(["sandbox_execution", SANDBOX_FACING_NAME, "shell"]),
 });
+/** The names that no built-in has. An offer of a built-in's name from a server would suppress the built-in too. */
+export function withoutBuiltinToolNames(names: readonly string[]): string[] {
+  const builtinNames = new Set(Object.values(BUILTIN_TOOL_MODEL_FACING_NAMES).flat());
+  return names.filter((name) => !builtinNames.has(name));
+}
 /** The names a non-MCP tool is offered to the model under: a function tool's own name; for a
  * built-in, every name of BUILTIN_TOOL_MODEL_FACING_NAMES (and the sandbox's own toolName). */
 function modelFacingToolNames(tool: LlmTool): string[] {

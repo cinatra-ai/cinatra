@@ -68,8 +68,11 @@
  *     applies the production resolver's project rule and override cut).
  *     Reading the assignment rows from the database is held by the bridge's
  *     own tests (src/app/api/llm-bridge/__tests__/).
- *   - Cinatra's server has a marked context read and a write.
- *     Other servers can share names with the read and built-ins.
+ *   - Cinatra's server has a marked context read, a write, and a marked read
+ *     under every name a built-in has. Other servers can share these names.
+ *     The names of the offer are core's own cut (`withoutBuiltinToolNames`);
+ *     that core's server makes its offer with it is read by
+ *     src/lib/__tests__/tool-markings-gate.test.ts.
  *
  * STAGE 2 adds, in the same form, over every pinned agent:
  *   (c) The SKILLS a person chooses at run start reach every model step on
@@ -378,7 +381,7 @@ vi.mock("@/lib/agent-assigned-context-store", () => ({
       .map((r) => ({ ...r, createdBy: "admin-1", createdAt: "" })),
 }));
 
-import { runSkillAwareDeterministicLlmTask } from "../../../packages/llm/src/index";
+import { BUILTIN_TOOL_MODEL_FACING_NAMES, runSkillAwareDeterministicLlmTask } from "../../../packages/llm/src/index";
 import { createLocalSkillShellTool } from "../../../packages/llm/src/tools/skills";
 import { resetAnthropicSkillSyncMap, setAnthropicSkillSyncMap } from "../../../packages/llm/src/tools/anthropic-skill-sync-map";
 import { withActorContext } from "../../../packages/llm/src/actor-context";
@@ -524,7 +527,10 @@ const UNLISTED_ACTION = "made_up_action_the_list_does_not_name";
 type Served = (tool: string) => boolean;
 /** Core's MCP tool for reading a bound context ref. */
 const CONTEXT_READ_TOOL = "artifact_representation_get";
+/** Every name a built-in has for the model. */
+const builtinNames = [...new Set(Object.values(BUILTIN_TOOL_MODEL_FACING_NAMES).flat())];
 const registrations = {
+  ...Object.fromEntries(builtinNames.map((name) => [name, { annotations: { readOnlyHint: true } }])),
   [CONTEXT_READ_TOOL]: { annotations: { readOnlyHint: true } },
   [UNLISTED_ACTION]: { annotations: { readOnlyHint: false } },
 };
@@ -542,9 +548,11 @@ async function modelPolicy(source: string, stepId: string, served: Served) {
   const { readTrustedOptionalModelStep } = await import("../../../packages/agents/src/agent-run-serde");
   if (!readTrustedOptionalModelStep(source, stepId)) return { kind: "undeclared" } as const;
   const { isMarkedReadOnly } = await import("../../../packages/mcp-server/src/delegated-chat-tool-policy");
-  const tools = Object.entries(registrations)
+  const { withoutBuiltinToolNames } = await import("../../../packages/llm/src/index");
+  const reads = Object.entries(registrations)
     .filter(([name, config]) => served(name) && isMarkedReadOnly(config))
     .map(([name]) => name);
+  const tools = withoutBuiltinToolNames(reads);
   const builtinTools = ["shell", "container_skills", "web_search", "sandbox_execution"] as const;
   return { kind: "declared", tools, builtinTools, ownServer: (server: LlmMcpServerTool) => server === own } as const;
 }

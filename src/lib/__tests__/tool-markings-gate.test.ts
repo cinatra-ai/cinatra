@@ -39,15 +39,15 @@ import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
 
+import { BUILTIN_TOOL_MODEL_FACING_NAMES, restrictStepToolOffers, withoutBuiltinToolNames } from "../../../packages/llm/src/index";
 import { CONDITIONS } from "./helpers/served-connector-tool-statements";
 
 // The boot loader's two lifecycle reads answer "every bundled record is live", as in the
 // tool-name border test; nothing else of the loader is replaced.
-// The root config maps this package to one of its small modules, without the table of the built-in names. A core read
-// stands in it here, so the case below shows that a name of the table is left out although the tool only reads.
+// The root config maps this package to one of its small modules, without the cut of the built-in names.
 vi.mock("@cinatra-ai/llm", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
-  BUILTIN_TOOL_MODEL_FACING_NAMES: { shell: ["artifacts_list"] },
+  withoutBuiltinToolNames: (names: string[]) => withoutBuiltinToolNames(names),
 }));
 vi.mock("@/lib/static-bundle-lifecycle", () => ({ ensureStaticBundleLifecycleAnchors: async () => undefined }));
 vi.mock("@cinatra-ai/extensions", async (importOriginal) => ({
@@ -284,7 +284,6 @@ describe("every MCP tool registration declares the five markings (cinatra#6423)"
     const { listAgentRunServedReadOnlyToolNames, registerAllCapabilities } = await import("@/lib/mcp-server");
     const { registerExtensionMcpTool, removeExtensionMcpToolsForPackage } = await import("@/lib/extension-mcp-registry");
     const { readOutwardStatement } = await import("@cinatra-ai/mcp-server/capability-plan");
-    const { BUILTIN_TOOL_MODEL_FACING_NAMES } = await import("@cinatra-ai/llm");
     // No run row to read here: an empty id gives every extension tool at its default version.
     const verifiedAgentRunId = "";
     // Today no installed tool is marked as reading and states that it acts outward, so a made-up pack brings one.
@@ -292,6 +291,9 @@ describe("every MCP tool registration declares the five markings (cinatra#6423)"
     const read = { inputSchema: z.object({}), annotations: { readOnlyHint: true }, handler: async () => ({}) };
     registerExtensionMcpTool(pack, { ...read, name: "example_org_looks_up" });
     registerExtensionMcpTool(pack, { ...read, name: "example_org_sends", outward: {} });
+    // A marked read under every name that a built-in has for the model.
+    const builtinNames = new Set(Object.values(BUILTIN_TOOL_MODEL_FACING_NAMES).flat());
+    for (const name of builtinNames) registerExtensionMcpTool(pack, { ...read, name });
     try {
       const offered = await listAgentRunServedReadOnlyToolNames(verifiedAgentRunId);
 
@@ -305,7 +307,6 @@ describe("every MCP tool registration declares the five markings (cinatra#6423)"
       );
       // The runtime server brings its own tools beside the registration pass.
       for (const { owner, name, config } of booted.tools) if (owner === CORE_OWNER && BUILTIN_TOOLS.includes(name)) record(name, config);
-      const builtinNames = new Set(Object.values(BUILTIN_TOOL_MODEL_FACING_NAMES).flat());
       const reads = [...recorded].filter(([name, configs]) => !builtinNames.has(name) && configs.every((config) => {
         const { annotations, statement } = config as { annotations?: { readOnlyHint?: unknown }; statement?: string };
         return annotations?.readOnlyHint === true && statement !== "acts-outward";
@@ -313,10 +314,17 @@ describe("every MCP tool registration declares the five markings (cinatra#6423)"
       expect(offered).toEqual(reads.map(([name]) => name).sort());
       // Both sides hold reads of core and of an extension, and the recording holds each kind that must stay out.
       expect(offered).toEqual(expect.arrayContaining(["artifact_representation_get", "example_org_looks_up"]));
-      for (const left of ["objects_save", "objects_delete", "artifacts_tombstone", "artifacts_list", "example_org_sends"]) {
+      for (const left of ["objects_save", "objects_delete", "artifacts_tombstone", "example_org_sends", ...builtinNames]) {
         expect([...recorded.keys()], left).toContain(left);
         expect(offered).not.toContain(left);
       }
+      // With this offer every built-in reaches the step beside Cinatra's own server, the container of the skills included.
+      const own = { type: "mcp", serverLabel: "cinatra", serverUrl: "https://cinatra.example.invalid/api/mcp", allowedTools: [...recorded.keys()] };
+      const builtins = (["shell", "container_skills", "web_search", "sandbox_execution"] as const).map((type) => ({ type, skills: [] }));
+      const kept = restrictStepToolOffers([...builtins, own] as never, {
+        kind: "declared", tools: offered, builtinTools: builtins.map(({ type }) => type), ownServer: (server) => server === (own as never),
+      });
+      expect(kept).toEqual([...builtins, { ...own, allowedTools: own.allowedTools.filter((name) => offered.includes(name)) }]);
     } finally {
       removeExtensionMcpToolsForPackage(pack);
     }

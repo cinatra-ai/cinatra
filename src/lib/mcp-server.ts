@@ -60,7 +60,7 @@ import { readLiveAgentPackageNames } from "@/lib/a2a-manifest-gate";
 import { auth } from "@/lib/auth";
 import { getAuthSession } from "@/lib/auth-session";
 import { readConnectorConfigFromDatabase, writeConnectorConfigToDatabase } from "@/lib/database";
-import { BUILTIN_TOOL_MODEL_FACING_NAMES, resolveProviderAdapter } from "@cinatra-ai/llm";
+import { resolveProviderAdapter, withoutBuiltinToolNames } from "@cinatra-ai/llm";
 import {
   listExtensionMcpTools,
   markEffectiveExtensionMcpTools,
@@ -503,12 +503,8 @@ export async function listAgentRunServedReadOnlyToolNames(verifiedAgentRunId: st
     },
   });
   if (!captured) return [];
-  // A second offer under a built-in name would suppress the built-in too.
-  const builtinNames = new Set(Object.values(BUILTIN_TOOL_MODEL_FACING_NAMES).flat());
-  return captured.servable
-    .filter((entry) => entry.onlyReads && !builtinNames.has(entry.registeredName))
-    .map((entry) => entry.registeredName)
-    .sort();
+  const reads = captured.servable.filter((entry) => entry.onlyReads).map((entry) => entry.registeredName);
+  return withoutBuiltinToolNames(reads).sort();
 }
 
 /** A captured MCP tool handler — the SDK callback `(args, extra) => CallToolResult`. */
