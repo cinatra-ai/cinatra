@@ -447,6 +447,18 @@ describe.skipIf(!RUN)("the running answer of a conversation", () => {
     });
   });
 
+  it("tells a reader at once that an answer without its page is no longer renewed", async () => {
+    expect(store.readAgain, "a reader is known to the answer").toBeTypeOf("function");
+    const { runId } = await start(await conversation(), { messageId: "m-1" });
+    await store.checkAnswer(runId, { renew: true, left: true });
+    // Its server ended 25 seconds ago, and nobody has read it since.
+    await db.query(`UPDATE ${TURNS} SET lease_expires_at = lease_expires_at - interval '25 seconds' WHERE run_id = $1`, [runId]);
+    expect(await store.readAgain(runId, "reader-1")).toMatchObject({ alive: false });
+    // The server only stood still.
+    await store.checkAnswer(runId, { renew: true, left: true });
+    expect(await store.readAgain(runId, "reader-1")).toMatchObject({ alive: true });
+  });
+
   it("waits as long for an answer that lost its page as for another one, when its message is asked again", async () => {
     const threadId = await conversation();
     const first = await start(threadId, { messageId: "m-1" });
