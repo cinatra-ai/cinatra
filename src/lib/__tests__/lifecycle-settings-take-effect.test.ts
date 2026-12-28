@@ -259,6 +259,7 @@
  * its fleet cases fail by design.
  */
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync, promises as fsp } from "node:fs";
+import { createHmac } from "node:crypto";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 
@@ -267,6 +268,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 const { bridge, installedGetMock, generateMock, revisionStore } = vi.hoisted(() => ({
   /** (g) What the model bridge's route reads beside its own code, and what it hands the model orchestration. */
   bridge: {
+    /** The flow the run is bound to. */
+    source: "",
     /** The installed agent packages. */
     installed: [] as string[],
     /** The skills a person assigned to an agent package (one row per scope). */
@@ -422,7 +425,14 @@ vi.mock("@cinatra-ai/agents/agent-runtime-mount", () => ({
   resolveAgentRuntimeMountDir: () => "/nonexistent-install-dir",
   resolveDevExtensionSourceRoot: () => "/nonexistent-install-dir",
 }));
-vi.mock("@cinatra-ai/agents/store", () => ({
+vi.mock("@cinatra-ai/a2a", async (importOriginal) => ({ ...(await importOriginal<Record<string, unknown>>()), openModelStepAnswer: async () => "made-up-invocation" }));
+// The run is bound to the flow the step stands in (`bridge.source`); the route reads the step's tool list from it itself.
+vi.mock("@cinatra-ai/agents/store", async () => ({
+  verifyRunExecutedSource: async (_runId: string, _orgId: string, proof: { stepId: string }) => proof,
+  readCurrentRunStepToolPolicy: async () => ({ source: bridge.source }),
+  readTrustedOptionalStepToolLimit: (await vi.importActual<typeof import("../../../packages/agents/src/agent-run-serde")>("../../../packages/agents/src/agent-run-serde")).readTrustedOptionalStepToolLimit,
+  filedAnswerOutputs: () => [],
+  rememberFiledAnswer: async () => undefined,
   readInstalledAgentTemplates: async () => bridge.installed.map((packageName) => ({ packageName, name: packageName, description: "" })),
 }));
 // No provider connector is active here, so what each provider can do is stated: gemini alone takes media, and
@@ -449,7 +459,7 @@ vi.mock("@cinatra-ai/agents", async () => {
   });
   return {
     publishCallAllowed: async () => true,
-    readAgentRunByContextId: async () => null,
+    readAgentRunByContextId: async () => run(),
     readAgentRunById: async () => run(),
     readAgentRunByTokenHash: async () => ({ id: "run-1", orgId: "org-1", runBy: "user-1" }),
     readAgentRunTokenHashById: async () => null,
@@ -591,6 +601,10 @@ import { injectedSkillMembers, resolveInjectedSkillSet, resolveInlineSkillBudget
 import { deriveSkillRegistration } from "../../../packages/skills/src/extension-skill-resolver";
 import { resolveCanonicalAgentPackageFrom, type AgentIdentityCandidate } from "@cinatra-ai/skills/agent-package-resolver";
 import { POST as modelBridgePost, buildAgentRunInjectionPorts } from "@/app/api/llm-bridge/route";
+import {
+  RUN_DECLARATION_SOURCE_HEADER, RUN_EXECUTED_SOURCE_HEADER, RUN_EXECUTION_ATTEMPT_HEADER, RUN_RAW_SOURCE_HEADER,
+  RUN_STEP_ATTESTATION_HEADER, RUN_STEP_NODE_HEADER,
+} from "@/lib/agent-run-token";
 import { WORKSPACE_SCOPE_SENTINEL } from "@/lib/assignment-scope";
 import { readTrustedContextSlots } from "@/lib/scope-assignment/context-slot-manifest.server";
 import { __clearContextAllocationGateCache, planAllocationForGate } from "@/lib/artifacts/context-allocation-gate";
@@ -661,9 +675,14 @@ const pinnedRevOf = (id: string) => `${slugOf(id)}-rev-1`;
 const laterRevOf = (id: string) => `${slugOf(id)}-rev-2`;
 /** (c) The pinned revision's body; the installed (later) revision's body is `bodyOf`. */
 const pinnedBodyOf = (id: string) => `CHOSEN-REVISION-TEXT-${slugOf(id)}`;
-/** (c) The reference file a chosen skill names, and its text at a revision. */
+/** The reference file every made-up skill names, and its text at a revision. */
 const GUIDE = "references/guide.md";
-const guideOf = (id: string, rev: string) => `GUIDE-TEXT-${slugOf(id)}-AT-${rev}`;
+const guideMark = (id: string) => `GUIDE-TEXT-${slugOf(id)}-AT-`;
+const guideOf = (id: string, rev: string) => `${guideMark(id)}${rev}`;
+/** The reference file of a skill as it is installed: a chosen skill's is the later revision's. */
+const installedGuideOf = (id: string) => guideOf(id, CHOSEN.includes(id) ? laterRevOf(id) : "installed");
+/** A skill file with this body; it names the reference file. */
+const skillFileOf = (id: string, body: string) => `# ${slugOf(id)}\n${body}\nRead \`${GUIDE}\`.\n`;
 /** (c) Core's read of the files stored with a revision, over the revision table. */
 const readRevisionFiles = (id: string, rev: string) =>
   revisionStore.content.has(`${id}@${rev}`) ? { files: [{ path: GUIDE, bytes: Buffer.from(guideOf(id, rev)) }] } : null;
@@ -673,6 +692,7 @@ const uploadIdOf = (id: string) => `skill_${slugOf(id)}`;
 const FIRST_UPLOAD = "1";
 const uploadOf = (rev: string) => `upload-of-${rev}`;
 const BRIDGE_TOKEN = "made-up-bridge-token-0123456789";
+const STEP_KEY = "made-up-step-key-0123456789";
 const MEDIA_URL = "https://media.example.invalid/a.mp3";
 const MEDIA_CALLS = [
   { member: "generate", label: "an address the provider reads", url: MEDIA_URL },
@@ -691,8 +711,9 @@ beforeAll(() => {
   // The route compares real paths; the temporary folder may stand behind a link.
   skillRoot = realpathSync(mkdtempSync(path.join(tmpdir(), "lifecycle-settings-6457-")));
   for (const id of CATALOG) {
-    mkdirSync(dirOf(id), { recursive: true });
-    writeFileSync(path.join(dirOf(id), "SKILL.md"), `# ${slugOf(id)}\n${bodyOf(id)}\n`, "utf8");
+    mkdirSync(path.join(dirOf(id), "references"), { recursive: true });
+    writeFileSync(path.join(dirOf(id), "SKILL.md"), skillFileOf(id, bodyOf(id)), "utf8");
+    writeFileSync(path.join(dirOf(id), GUIDE), installedGuideOf(id), "utf8");
   }
 });
 afterAll(() => rmSync(skillRoot, { recursive: true, force: true }));
@@ -725,6 +746,7 @@ const adapterCalls = () => bridge.calls.flatMap((c) => (c.at === "adapter" ? [c.
 beforeEach(() => {
   bridge.calls.length = 0;
   process.env.CINATRA_BRIDGE_TOKEN = BRIDGE_TOKEN;
+  process.env.CINATRA_CONTEXT_ATTEST_KEY = STEP_KEY;
   process.env.BETTER_AUTH_SECRET = "made-up-auth-secret-0123456789-0123456789";
   bridge.skills = CATALOG;
   // (g) Every installed agent has the person's assignment at each scope.
@@ -734,8 +756,8 @@ beforeEach(() => {
   revisionStore.content.clear();
   revisionStore.mirror.clear();
   for (const id of CHOSEN) {
-    revisionStore.content.set(`${id}@${pinnedRevOf(id)}`, `# ${slugOf(id)}\n${pinnedBodyOf(id)}\n`);
-    revisionStore.content.set(`${id}@${laterRevOf(id)}`, `# ${slugOf(id)}\n${bodyOf(id)}\n`);
+    revisionStore.content.set(`${id}@${pinnedRevOf(id)}`, skillFileOf(id, pinnedBodyOf(id)));
+    revisionStore.content.set(`${id}@${laterRevOf(id)}`, skillFileOf(id, bodyOf(id)));
     revisionStore.active.set(id, laterRevOf(id));
     revisionStore.mirror.set(id, pinnedRevOf(id));
   }
@@ -782,8 +804,12 @@ const mcpServer = (names: string[]) => ({
 type SkillReader = { execute: (action: { commands: string[] }) => Promise<Array<{ stdout: string }>> };
 type Transport = (typeof WAYS)[number]["transport"];
 type RecordedCall = Pick<GenerateInput, "system" | "tools">;
-async function skillReached(call: RecordedCall, transport: Transport, id: string, body = bodyOf(id), upload = FIRST_UPLOAD): Promise<boolean> {
-  if (transport === "system_prompt_inline") return (call.system ?? "").includes(body);
+/** The texts of a skill, its file's body and its reference file: as installed, and at the revision a choice pinned. */
+type SkillTexts = { body: string; guide: string };
+const installedTextsOf = (id: string): SkillTexts => ({ body: bodyOf(id), guide: installedGuideOf(id) });
+const pinnedTextsOf = (id: string): SkillTexts => ({ body: pinnedBodyOf(id), guide: guideOf(id, pinnedRevOf(id)) });
+async function skillReached(call: RecordedCall, transport: Transport, id: string, { body, guide } = installedTextsOf(id), upload = FIRST_UPLOAD): Promise<boolean> {
+  if (transport === "system_prompt_inline") return [body, guide].every((text) => (call.system ?? "").includes(text));
   for (const t of call.tools ?? []) {
     if (transport === "provider_container") {
       if (t.type === "container_skills" && t.skills.some((s) => s.skillId === uploadIdOf(id) && s.version === upload)) return true;
@@ -793,8 +819,9 @@ async function skillReached(call: RecordedCall, transport: Transport, id: string
     const skills = (t as { skills?: Array<{ id?: string; name?: string; slug?: string }> }).skills;
     if (!Array.isArray(skills)) continue;
     if (skills.some((s) => s.id === id || s.name === slugOf(id) || s.slug === slugOf(id))) {
-      const [read] = await (t as unknown as SkillReader).execute({ commands: [`cat /skills/${slugOf(id)}/SKILL.md`] });
-      if (read?.stdout.includes(body)) return true;
+      const at = `cat /skills/${slugOf(id)}`;
+      const [file, reference] = await (t as unknown as SkillReader).execute({ commands: [`${at}/SKILL.md`, `${at}/${GUIDE}`] });
+      if (file?.stdout.includes(body) && reference?.stdout.includes(guide)) return true;
     }
   }
   return false;
@@ -810,8 +837,7 @@ async function carriedBy(call: RecordedCall) {
     if (t.type !== "shell") continue;
     for (const { path: at } of t.skills) {
       readable.add(path.basename(at));
-      const [read] = await t.execute({ commands: [`cat ${at}/SKILL.md`] });
-      texts.push(read?.stdout ?? "");
+      texts.push(...(await t.execute({ commands: [`cat ${at}/SKILL.md`, `cat ${at}/${GUIDE}`] })).map((read) => read.stdout));
     }
     for (const staged of t.stagedSkills ?? []) {
       readable.add(staged.skillId);
@@ -822,10 +848,13 @@ async function carriedBy(call: RecordedCall) {
 }
 type Carried = Awaited<ReturnType<typeof carriedBy>>;
 
-/** Whether a call carries a skill on any way at all: a text of it anywhere, its upload, or its name in a reader. */
+/**
+ * Whether a call carries a skill on any way at all: a text of it anywhere, its upload, or its name in a reader. An
+ * upload is told by the provider's id, as in `skillReached`: the provider gets no catalogue id.
+ */
 const deliveredAnyWay = ({ text, readable, uploads }: Carried, id: string): boolean =>
-  text.includes(bodyOf(id)) || text.includes(pinnedBodyOf(id)) || readable.has(id) || readable.has(slugOf(id)) ||
-  uploads.some((u) => u.skillId === uploadIdOf(id) || u.catalogSkillId === id);
+  [bodyOf(id), pinnedBodyOf(id), guideMark(id)].some((mark) => text.includes(mark)) || readable.has(id) || readable.has(slugOf(id)) ||
+  uploads.some((u) => u.skillId === uploadIdOf(id));
 
 /** Whether a call carries a skill's upload at another version than this one. */
 const otherUpload = ({ uploads }: Carried, id: string, version: string): boolean =>
@@ -833,7 +862,7 @@ const otherUpload = ({ uploads }: Carried, id: string, version: string): boolean
 
 /** Whether a call carries a chosen skill at another revision than the pinned one. */
 const otherRevisionReached = (carried: Carried, id: string): boolean =>
-  carried.text.includes(bodyOf(id)) || otherUpload(carried, id, uploadOf(pinnedRevOf(id)));
+  [bodyOf(id), guideOf(id, laterRevOf(id))].some((later) => carried.text.includes(later)) || otherUpload(carried, id, uploadOf(pinnedRevOf(id)));
 
 /** The assigned skills of a run in every scope: one row per scope, through the run's own chain. */
 function assignedSkillIds(): string[] {
@@ -894,11 +923,34 @@ function asSent(data: StepData, media?: MediaCall): StepData {
   if (media) sent.media = { ...(data.media as StepData | undefined), url: media.url };
   return sent;
 }
+/** Where a step stands: the flow its run is bound to, and its id there. */
+type StepPlace = { source: string; stepId: string };
+/** The headers the flow runtime signs a step's call with, over its context, its attempt and its source. */
+function signedStep(stepId: string): Record<string, string> {
+  const [context, attempt, hash, expiry] = ["made-up-context", "made-up-attempt", "0".repeat(64), Math.floor(Date.now() / 1000) + 60];
+  const signature = createHmac("sha256", STEP_KEY).update(["s2", context, stepId, attempt, hash, hash, hash, expiry].join("\n")).digest("hex");
+  return {
+    "x-cinatra-a2a-context-id": context,
+    [RUN_STEP_NODE_HEADER]: stepId,
+    [RUN_STEP_ATTESTATION_HEADER]: `s2:${expiry}:${signature}`,
+    [RUN_EXECUTION_ATTEMPT_HEADER]: attempt,
+    [RUN_RAW_SOURCE_HEADER]: hash,
+    [RUN_EXECUTED_SOURCE_HEADER]: hash,
+    [RUN_DECLARATION_SOURCE_HEADER]: hash,
+  };
+}
 /**
  * One step's model call through the real route of the model bridge, for a verified run: what the route hands the
  * model orchestration, or null when the route makes any other call, or more than this one.
  */
-async function throughRoute(data: StepData, tree: ExtensionTree, selected: typeof bridge.selected = [], mediaCall?: MediaCall): Promise<Handed | null> {
+async function throughRoute(
+  data: StepData,
+  tree: ExtensionTree,
+  selected: typeof bridge.selected = [],
+  mediaCall?: MediaCall,
+  at: StepPlace = { source: JSON.stringify(flowOf([modelStep("write", undefined, data)])), stepId: "write" },
+): Promise<Handed | null> {
+  bridge.source = at.source;
   bridge.calls.length = 0;
   bridge.readFor = [];
   bridge.selected = selected;
@@ -910,7 +962,7 @@ async function throughRoute(data: StepData, tree: ExtensionTree, selected: typeo
     const res = await modelBridgePost(
       new Request("http://localhost:3000/api/llm-bridge", {
         method: "POST",
-        headers: { "content-type": "application/json", "x-cinatra-bridge-token": BRIDGE_TOKEN, "x-cinatra-run-token": "made-up-run-token" },
+        headers: { "content-type": "application/json", "x-cinatra-bridge-token": BRIDGE_TOKEN, "x-cinatra-run-token": "made-up-run-token", ...signedStep(at.stepId) },
         body: JSON.stringify(asSent(data, mediaCall)),
       }),
     );
@@ -1045,7 +1097,7 @@ type SkillSetting = {
   expected: readonly string[];
   /** The run's stored selection (none for the assigned skills). */
   selected: () => Array<{ skillId: string; skillRevisionId: string }>;
-  body: (id: string) => string;
+  texts: (id: string) => SkillTexts;
   upload: (id: string) => string;
   /** The skills the person did not set for this run: no call may carry one of them. */
   notSet: readonly string[];
@@ -1054,7 +1106,7 @@ const ASSIGNED_SETTING: SkillSetting = {
   label: "assigned",
   expected: Object.values(ASSIGNED),
   selected: () => [],
-  body: bodyOf,
+  texts: installedTextsOf,
   upload: () => FIRST_UPLOAD,
   notSet: [...CHOSEN, OTHER_AGENTS_SKILL],
 };
@@ -1062,7 +1114,7 @@ const CHOSEN_SETTING: SkillSetting = {
   label: "chosen at run start",
   expected: CHOSEN,
   selected: chosenSelectionRows,
-  body: pinnedBodyOf,
+  texts: pinnedTextsOf,
   upload: (id) => uploadOf(pinnedRevOf(id)),
   notSet: [...Object.values(ASSIGNED), OTHER_AGENTS_SKILL],
 };
@@ -1113,15 +1165,15 @@ function assignmentFinding(data: StepData, setting: SkillSetting): string | unde
   }
 }
 
-async function mediaFinding(data: StepData, tree: ExtensionTree, setting: SkillSetting, media: MediaCall) {
-  const handed = await throughRoute(data, tree, setting.selected(), media);
+async function mediaFinding(data: StepData, tree: ExtensionTree, setting: SkillSetting, media: MediaCall, at?: StepPlace) {
+  const handed = await throughRoute(data, tree, setting.selected(), media, at);
   const [call] = bridge.calls;
   if (handed || bridge.calls.length !== 1 || call?.at !== "adapter" || call.member !== media.member) {
     return `the route must call only adapter.${media.member} exactly once`;
   }
   const problem = assignmentFinding(data, setting);
   if (problem) return problem;
-  const lost = setting.expected.filter((id) => !call.input.system?.includes(setting.body(id)));
+  const lost = setting.expected.filter((id) => !Object.values(setting.texts(id)).every((text) => call.input.system?.includes(text)));
   if (lost.length) return `the ${setting.label} skill(s) ${lost.map(slugOf).join(", ")} do not reach the step`;
   return (await unwantedIn(call.input, setting))[0];
 }
@@ -1144,8 +1196,8 @@ async function skillFindings(
   const steps = modelStepIds(flow);
   const source = JSON.stringify(flow);
   for (const stepId of steps) {
-    // The policy the model bridge applies to the step today: only a model step inside an optional
-    // step keeps its list (cinatra#6459).
+    // The list the flow gives the step: only a model step inside an optional step keeps its list (cinatra#6459).
+    // It says what to expect. The route reads the list itself, and the call below runs with what the route hands on.
     let policy: ReturnType<typeof readTrustedOptionalStepToolLimit>;
     try {
       policy = readTrustedOptionalStepToolLimit(source, stepId);
@@ -1168,12 +1220,12 @@ async function skillFindings(
         if (pack) installAgents([...known, pack]);
         if (data.media !== undefined) {
           for (const media of MEDIA_CALLS) {
-            const problem = await mediaFinding(data, tree, setting, media);
+            const problem = await mediaFinding(data, tree, setting, media, { source, stepId });
             if (problem) findings.push(`${name}: ${FLOW_REL} ${stepId}: on the media call for ${media.label} ${problem}`);
           }
           continue;
         }
-        handed = await throughRoute(data, tree, setting.selected());
+        handed = await throughRoute(data, tree, setting.selected(), undefined, { source, stepId });
         if (!handed) {
           findings.push(`${name}: ${FLOW_REL} ${stepId}: the route must hand the model orchestration exactly one call and make no other`);
           continue;
@@ -1187,6 +1239,10 @@ async function skillFindings(
         if (pack) installAgents(known);
       }
       const { injectedSkills, tools, call: handedCall } = handed;
+      if (JSON.stringify(handedCall.stepToolPolicy) !== JSON.stringify(policy)) {
+        findings.push(`${name}: ${FLOW_REL} ${stepId}: the route hands the model call ${JSON.stringify(handedCall.stepToolPolicy)} as the step's tool list; the flow gives it ${JSON.stringify(policy)}`);
+        continue;
+      }
       for (const { provider, way, transport } of WAYS) {
         // A kept list can exclude the container or give a reader name to an action.
         const inline = (transport === "provider_container" && policy.kind === "declared" && !policy.tools.includes("container_skills")) ||
@@ -1199,7 +1255,6 @@ async function skillFindings(
             provider,
             injectedSkills,
             extraTools: [...tools, mcpServer([...listed, UNLISTED_ACTION])],
-            stepToolPolicy: policy as never,
           } as never),
         );
         const where = `${name}: ${FLOW_REL} ${stepId}: on the ${way} way${inline ? " (instruction text)" : ""}`;
@@ -1211,7 +1266,7 @@ async function skillFindings(
           const elsewhere: string[] = [];
           const carried = await carriedBy(call);
           for (const id of setting.expected) {
-            if (await skillReached(call, expected, id, setting.body(id), setting.upload(id))) continue;
+            if (await skillReached(call, expected, id, setting.texts(id), setting.upload(id))) continue;
             (deliveredAnyWay(carried, id) ? elsewhere : lost).push(id);
           }
           if (lost.length > 0) findings.push(`${where} the ${setting.label} skill(s) ${lost.map(slugOf).join(", ")} do not reach the step`);
@@ -1741,7 +1796,7 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
         const call = await runChosen(provider, async () => handed!.injectedSkills);
         expect(call).toBeDefined();
         for (const id of setting.expected) {
-          expect(await skillReached(call!, transport, id, setting.body(id), setting.upload(id)), id).toBe(true);
+          expect(await skillReached(call!, transport, id, setting.texts(id), setting.upload(id)), id).toBe(true);
         }
       });
     }
@@ -1758,7 +1813,7 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
   // red-first-pin: instruction text cannot replace a hosted reader
   it("instruction text cannot replace a hosted reader", async () => {
     const id = CHOSEN[0]!;
-    expect(await skillReached({ system: pinnedBodyOf(id) }, "hosted_shell", id, pinnedBodyOf(id))).toBe(false);
+    expect(await skillReached({ system: Object.values(pinnedTextsOf(id)).join("\n") }, "hosted_shell", id, pinnedTextsOf(id))).toBe(false);
   });
 
   // red-first-pin: an upload is told by the provider's id and version, not by the catalogue id beside it
@@ -1766,15 +1821,39 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
     const holding = (...skills: Array<{ skillId: string; version: string; catalogSkillId?: string }>): RecordedCall => ({ system: "", tools: [{ type: "container_skills", skills }] });
     const id = CHOSEN[0]!;
     const right = { skillId: uploadIdOf(id), version: uploadOf(pinnedRevOf(id)) };
-    const reached = (call: RecordedCall) => skillReached(call, "provider_container", id, pinnedBodyOf(id), right.version);
+    const reached = (call: RecordedCall) => skillReached(call, "provider_container", id, pinnedTextsOf(id), right.version);
     expect(await reached(holding(right))).toBe(true);
     expect(await reached(holding({ ...right, skillId: "skill_of-another", catalogSkillId: id }))).toBe(false);
     expect(await unwantedIn(holding(right), CHOSEN_SETTING)).toEqual([]);
+    // The right upload stays right beside another agent's catalogue id.
+    expect(await reached(holding({ ...right, catalogSkillId: OTHER_AGENTS_SKILL }))).toBe(true);
+    expect(await unwantedIn(holding({ ...right, catalogSkillId: OTHER_AGENTS_SKILL }), CHOSEN_SETTING)).toEqual([]);
     // A skill that must stay out, and the chosen one at another version, neither with a catalogue id.
     expect(await unwantedIn(holding(right, { skillId: uploadIdOf(OTHER_AGENTS_SKILL), version: FIRST_UPLOAD }), CHOSEN_SETTING)).toEqual([
       `the skill(s) ${slugOf(OTHER_AGENTS_SKILL)} reach the step though the person did not set them for this run`,
     ]);
     expect(await unwantedIn(holding(right, { ...right, version: "latest" }), CHOSEN_SETTING)).toEqual([
+      `the ${CHOSEN_SETTING.label} skill(s) ${slugOf(id)} reach the step at another revision than the person set`,
+    ]);
+  });
+
+  it("the right skill file beside the later revision's reference file is a finding", async () => {
+    const id = CHOSEN[0]!;
+    const answering = (guide: string): RecordedCall => ({
+      system: "",
+      tools: [{
+        type: "shell",
+        skills: [{ name: slugOf(id), description: "d", path: `/skills/${slugOf(id)}` }],
+        execute: async ({ commands }: { commands: string[] }) =>
+          commands.map((c) => ({ stdout: c.endsWith(GUIDE) ? guide : pinnedBodyOf(id), stderr: "", outcome: { type: "exit", exitCode: 0 } })),
+      }] as unknown as LlmTool[],
+    });
+    const pinned = answering(guideOf(id, pinnedRevOf(id)));
+    expect(await skillReached(pinned, "hosted_shell", id, pinnedTextsOf(id))).toBe(true);
+    expect(await unwantedIn(pinned, CHOSEN_SETTING)).toEqual([]);
+    const later = answering(guideOf(id, laterRevOf(id)));
+    expect(await skillReached(later, "hosted_shell", id, pinnedTextsOf(id))).toBe(false);
+    expect(await unwantedIn(later, CHOSEN_SETTING)).toEqual([
       `the ${CHOSEN_SETTING.label} skill(s) ${slugOf(id)} reach the step at another revision than the person set`,
     ]);
   });
@@ -2125,7 +2204,7 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
       const call = await runChosen(provider);
       expect(call, way).toBeDefined();
       for (const id of CHOSEN) {
-        expect(await skillReached(call!, transport, id, pinnedBodyOf(id), uploadOf(pinnedRevOf(id))), `${way}: ${slugOf(id)} at the pinned revision`).toBe(true);
+        expect(await skillReached(call!, transport, id, pinnedTextsOf(id), uploadOf(pinnedRevOf(id))), `${way}: ${slugOf(id)} at the pinned revision`).toBe(true);
         expect(otherRevisionReached(await carriedBy(call!), id), `${way}: ${slugOf(id)} at the later revision`).toBe(false);
       }
       // The choice takes the place of the assignment: no way delivers an assigned skill.
@@ -2136,9 +2215,6 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
 
   it("(c) a chosen skill revised after the run-start choice brings its pinned revision's reference file, not the one on disk", async () => {
     const id = CHOSEN[0]!;
-    revisionStore.content.set(`${id}@${pinnedRevOf(id)}`, `# ${slugOf(id)}\n${pinnedBodyOf(id)}\nRead \`${GUIDE}\`.\n`);
-    mkdirSync(path.join(dirOf(id), "references"), { recursive: true });
-    writeFileSync(path.join(dirOf(id), GUIDE), guideOf(id, laterRevOf(id)), "utf8");
     const asText = await runChosen("gemini");
     expect(asText!.system).toContain(guideOf(id, pinnedRevOf(id)));
     expect(asText!.system).not.toContain(guideOf(id, laterRevOf(id)));
@@ -2172,7 +2248,7 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
       const call = await runChosen(provider);
       expect(call, way).toBeDefined();
       for (const id of CHOSEN) {
-        expect(await skillReached(call!, transport, id, pinnedBodyOf(id), uploadOf(pinnedRevOf(id))), `${way}: ${slugOf(id)} at the active pinned revision`).toBe(true);
+        expect(await skillReached(call!, transport, id, pinnedTextsOf(id), uploadOf(pinnedRevOf(id))), `${way}: ${slugOf(id)} at the active pinned revision`).toBe(true);
         expect(otherRevisionReached(await carriedBy(call!), id), `${way}: ${slugOf(id)} from the disk`).toBe(false);
       }
     }
@@ -2206,7 +2282,7 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
     for (const { provider, way, transport } of WAYS) {
       const call = await runChosen(provider, both);
       expect(call, way).toBeDefined();
-      expect(await skillReached(call!, transport, id, pinnedBodyOf(id), uploadOf(pinnedRevOf(id))), `${way}: at the chosen revision`).toBe(true);
+      expect(await skillReached(call!, transport, id, pinnedTextsOf(id), uploadOf(pinnedRevOf(id))), `${way}: at the chosen revision`).toBe(true);
       expect(otherRevisionReached(await carriedBy(call!), id), `${way}: at the later revision`).toBe(false);
     }
   });
