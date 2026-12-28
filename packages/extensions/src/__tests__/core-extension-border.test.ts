@@ -6820,6 +6820,110 @@ describe("core/extension border — vendor-short-name-key-in-core", () => {
     }
   });
 
+  it("reads a plain literal one level deep, by dot or quoted name, and exempts port keys", () => {
+    expect(read([
+      'const registry = { senders: { "quill": 1, relay: 2 }, icons: { quill: 3 }, "mail-icons": { quill: 4 } };',
+      'registry.senders[id]; registry.icons?.[id]; registry["mail-icons"][id];',
+    ].join("\n"))).toEqual([
+      `${RULE} 1 quill vs registry.senders (object key)`,
+      `${RULE} 1 quill vs registry.icons (object key)`,
+      `${RULE} 1 quill vs registry.mail-icons (object key)`,
+    ]);
+  });
+
+  it("skips unread members and keys written as one literal beside a computed lookup", () => {
+    expect(read([
+      "const registry = { unused: { quill: 1 }, labels: { quill: 2 }, slots: { quill: 3 }, icons: { quill: 4 } };",
+      'registry.labels["local"]; registry.slots[0]; registry.icons[id];',
+    ].join("\n"))).toEqual([`${RULE} 1 quill vs registry.icons (object key)`]);
+  });
+
+  it("resolves a member on its own object across parameter and local shadows", () => {
+    expect(read([
+      "const other = { inner: { quill: 1 } };",
+      "function f(other) { return other.inner[id]; }",
+      "function g() { const other = load(); return other.inner[id]; }",
+      "const registry = { inner: { quill: 2 } }; registry.inner[id];",
+    ].join("\n"))).toEqual([`${RULE} 4 quill vs registry.inner (object key)`]);
+  });
+
+  it.each([
+    ["a string literal", 'const r = { inner: { quill: 1 } }; r.inner["local"];'],
+    ["a number literal", "const r = { inner: { 0: 1, quill: 2 } }; r.inner[0];"],
+    ["a template without a substitution", "const r = { inner: { quill: 1 } }; r.inner[`local`];"],
+  ])("takes %s written at the place as a fixed key", (_label, text) => {
+    expect(read(text)).toEqual([]);
+  });
+
+  it.each([
+    ["a union of literal keys", "const r = { inner: { quill: 1, relay: 2 } }; function f(k: keyof typeof r.inner) { return r.inner[k]; }"],
+    ["a calculation", "const r = { inner: { quill: 1 } }; r.inner[Math.floor(n)];"],
+    ["a name of type number", "const r = { inner: { quill: 1 } }; function f(n: number) { return r.inner[n]; }"],
+    ["a const holding a literal", 'const r = { inner: { quill: 1 } }; const k = "local"; r.inner[k];'],
+    ["a tag operand", "const r = { inner: { quill: 1 } }; r.inner[source.type];"],
+    ["an asserted literal", 'const r = { inner: { quill: 1, relay: 2 } }; r.inner["quill" as keyof typeof r.inner];'],
+    ["a compound write", "const r = { inner: { quill: 1 } }; r.inner[id] += 1;"],
+    ["an increment", "const r = { inner: { quill: 1 } }; r.inner[id]++;"],
+    ["an element access behind an asserted receiver", "const r = { inner: { quill: 1 } }; (r.inner as Table)[id];"],
+    ["an element access behind a non-null receiver", "const r = { inner: { quill: 1 } }; r!.inner![id];"],
+    ["a negative number", "const r = { inner: { quill: 1 } }; r.inner[-1];"],
+    ["a called member", "const r = { inner: { quill: 1 } }; r.inner[id]();"],
+  ])("reports a read by %s", (_label, text) => {
+    expect(read(text)).toEqual([`${RULE} 1 quill vs r.inner (object key)`]);
+  });
+
+  it.each([
+    ["a plain write", "const r = { inner: { quill: 1 } }; r.inner[id] = 2;"],
+    ["a destructuring target", "const r = { inner: { quill: 1 } }; [r.inner[id]] = next;"],
+    ["a delete", "const r = { inner: { quill: 1 } }; delete r.inner[id];"],
+  ])("does not take %s for a read", (_label, text) => {
+    expect(read(text)).toEqual([]);
+  });
+
+  it.each([
+    ["before the literal", "var r; var r = { inner: { quill: 1 } }; r.inner[id];"],
+    ["after the literal", "var r = { inner: { quill: 1 } }; var r; r.inner[id];"],
+  ])("reads every declaration of the name, one without a value %s", (_label, text) => {
+    expect(read(text)).toEqual([`${RULE} 1 quill vs r.inner (object key)`]);
+  });
+
+  it("reads each declaration that writes a literal", () => {
+    expect(read([
+      "var r = { inner: { quill: 1 } };",
+      "var r = { inner: { quill: 2 } };",
+      "r.inner[id];",
+    ].join("\n"))).toEqual([
+      `${RULE} 1 quill vs r.inner (object key)`,
+      `${RULE} 2 quill vs r.inner (object key) (occurrence 2)`,
+    ]);
+  });
+
+  it.each([
+    ["number", "r[0]"],
+    ["quoted number", 'r["0"]'],
+  ])("reads a member with a number name, selected by %s", (_label, member) => {
+    expect(read(`const r = { 0: { quill: 1 } }; ${member}[id];`)).toEqual([`${RULE} 1 quill vs r.0 (object key)`]);
+  });
+
+  // Next stage (cinatra#7325): none of these is read yet.
+  it.each([
+    ["a declared type on the outer object", "const r: { inner: { quill: number } } = { inner: { quill: 1 } }; r.inner[id];"],
+    ["a wrapper on the outer object", "const r = { inner: { quill: 1 } } as const; r.inner[id];"],
+    ["a wrapper on the inner object", "const r = { inner: { quill: 1 } as const }; r.inner[id];"],
+    ["a second level", "const r = { a: { b: { quill: 1 } } }; r.a.b[id];"],
+    ["a spread object", "const base = { inner: { quill: 1 } }; const r = { ...base }; r.inner[id];"],
+    ["an imported object", 'import { r } from "./r"; r.inner[id];'],
+    ["an alias", "const r = { inner: { quill: 1 } }; const a = r.inner; a[id];"],
+    ["a get or find call", "const r = { inner: { quill: 1 } }; r.inner.get(id); r.inner.find(id);"],
+    ["an assignment after the declaration", "let r; r = { inner: { quill: 1 } }; r.inner[id];"],
+    ["computed destructuring", "const r = { inner: { quill: 1 } }; const { [id]: value } = r.inner;"],
+    ["a computed member name", 'const r = { ["inner"]: { quill: 1 } }; r.inner[id];'],
+    ["a computed number name", "const r = { [0]: { quill: 1 } }; r[0][id];"],
+    ["a negative member name", "const r = { [-1]: { quill: 1 } }; r[-1][id];"],
+  ])("does not yet read through %s", (_label, text) => {
+    expect(read(text)).toEqual([]);
+  });
+
   it("passes the neighbours: core's own key types, values in place, objects not looked up, literal and tag lookups, port tables, closed sets", () => {
     const text = [
       'type ShareNetwork = "quill" | "mail";',
@@ -9016,6 +9120,12 @@ describe("core/extension border — vendor-connection-key-name-in-core", () => {
     expect(scan(files("local"))).toEqual([]);
   });
 
+  it("reports a connection key in a property read by computed key", () => {
+    expect(scan(code('const registry = { senders: { "quill": 1 } }; registry.senders[id];'))).toMatchObject([
+      { rule: RULE, detail: "quill vs registry.senders (object key) [vendor-short-name-key-in-core]" },
+    ]);
+  });
+
   it("reports only the key in a mixed identity union and ignores an open vocabulary", () => {
     for (const [providers, vendors] of [[names("plume"), names()], [names(), names("plume")]]) {
       const read = (extra: string) => scan(code(`type ConnectorKey = "quill" | "plume"${extra};`), providers, vendors);
@@ -9433,6 +9543,8 @@ describe("core/extension border — five more vendor name positions", () => {
     ["src/lib/run.ts", 'import x from "@example-org/local"', "import"],
     ["src/lib/run.ts", 'import("@example-org/local")', "import"],
     ["src/lib/run.ts", 'import type X = require("@example-org/local")', "require"],
+    ["src/lib/run.ts", 'require("@example-org/local")', "require"],
+    ["src/lib/run.ts", 'require.resolve("@example-org/local")', "require"],
     ["src/lib/run.ts", 'import type { X } from "@example-org/local" with { "resolution-mode": "require" }', "require"],
     ["src/lib/run.cts", 'import x from "@example-org/local"', "require"],
     ["src/lib/run.mts", 'import x from "@example-org/local"', "import"],
@@ -9448,10 +9560,62 @@ describe("core/extension border — five more vendor name positions", () => {
     expect(found(other, branch)).toEqual([]);
   });
 
+  // One entry per row of the border document's table: the texts, and what the rule makes of them.
+  const LOADER_ROWS: Record<string, [texts: string[], result: string]> = {
+    '`require("…")`': [
+      ['require("./quill-sync")', "require(`./quill-sync`)", 'require("@/lib/quill-sync")', '(require as Loader)("./quill-sync" as const)', '(<Loader>require)!("./quill-sync")', '(require satisfies Loader)(("./quill-sync"))', 'const { a } = require("./quill-sync") as Quill'],
+      "judged",
+    ],
+    '`module.require("…")`': [['module.require("./quill-sync")', '(module!).require("./quill-sync")', '(module.require as Loader)("./quill-sync")'], "judged"],
+    '`require.resolve("…")`': [['require.resolve("./quill-sync")', '(require as Loader).resolve("./quill-sync")'], "judged"],
+    '`module.require.resolve("…")`': [['module.require.resolve("./quill-sync")', '(module.require!).resolve("./quill-sync")'], "judged"],
+    "One of these four in a file that declares `require` or `module`": [
+      ['declare const require: Loader; require("./quill-sync")', 'declare function require(id: string): unknown; require.resolve("./quill-sync")', 'declare const module: Host; module.require("./quill-sync")', 'type module = Host; declare const module: module; module.require.resolve("./quill-sync")', 'const require = local; require("./quill-sync")', 'function run(module: Host) { module.require("./quill-sync") }'],
+      "judged",
+    ],
+    "The name `createRequire` in any place of the code": [
+      ['import { createRequire } from "node:module"; createRequire(import.meta.url)("./quill-sync")', 'import { createRequire as make } from "module"; make(base)("./local")', 'import * as mod from "node:module"; const load = mod.createRequire(base); load("./quill-sync")', 'import mod from "module"; type Load = Loader; const Load: Load = mod.createRequire(base); Load("./quill-sync")', 'const { createRequire } = module; createRequire(base)("./quill-sync")', "function createRequire() {}"],
+      "refused",
+    ],
+    "`require` or `module` under another name": [['const load = require; load("./quill-sync")', 'const m = module; m.require("./quill-sync")'], "not read"],
+    "`require` as a member of anything but `module`": [['host.require("./quill-sync")', 'this.require("./quill-sync")', 'globalThis.require("./quill-sync")', 'host.module.require("./quill-sync")'], "not read"],
+    "A member in square brackets": [['module["require"]("./quill-sync")', 'require["resolve"]("./quill-sync")'], "not read"],
+    "A computed address": [['const at = "./quill-sync"; require(at)', "require(`./quill-${at}`)", 'require("./quill" + "-sync")', "require()"], "not read"],
+  };
+
+  it("has one entry here for each row of the border document's loader table", () => {
+    const doc = readFileSync(path.join(REPO_ROOT, "docs/internals/contracts/core-extension-border.md"), "utf8");
+    const section = doc.split("### `vendor-named-module-import`")[1].split("\n### ")[0];
+    const rows = section.split("\n").filter((line) => line.startsWith("| ")).slice(2).map((row) => row.split(" | "));
+    expect(rows.map(([form, result]) => [form.slice(2), result.replace(" |", "")])).toEqual(
+      Object.entries(LOADER_ROWS).map(([form, [, result]]) => [form, result]),
+    );
+  });
+
+  it("reads no loader call in a file the walk skips", () => {
+    const page = 'const page = require("../../../lib/quill-sync"); export default page';
+    expect(imports({ ...modules, "src/app/build/_fixtures/page.tsx": page })).toEqual([]);
+    expect(imports({ ...modules, "src/app/shop/_fixtures/page.tsx": page })).toHaveLength(1);
+  });
+
+  it.each(Object.entries(LOADER_ROWS))("loader call: %s", (_form, [texts, result]) => {
+    const scanLoader = (text: string) => imports({ ...modules, [run]: text }, {}, { "@/*": ["./src/*"] });
+    const expected = {
+      judged: [`${run}::imports src/lib/quill-sync.ts (file quill-sync carries quill)`],
+      refused: [`${run}::writes the name createRequire`],
+      "not read": [],
+    }[result];
+    for (const text of texts) {
+      expect(scanLoader(text), text).toEqual(expected);
+      if (result === "judged") expect(scanLoader(text.replace("quill-sync", "local")), text).toEqual([]);
+    }
+  });
+
   it.each([
     'import "./quill-gone"', 'import "quill"', 'declare module "./quill-sync" {}', 'const at = "./quill-sync"; import(at)',
-    'import(("./quill-sync"))', 'require("./quill-sync")', 'require.resolve("./quill-sync")',
-    'import { createRequire } from "node:module"; createRequire(import.meta.url)("./quill-sync")',
+    'import(("./quill-sync"))',
+    '// require("./quill-sync")',
+    'const text = `require("./quill-sync")`',
   ])("does not read %s", (source) => {
     expect(imports({ ...modules, [run]: source })).toEqual([]);
   });
