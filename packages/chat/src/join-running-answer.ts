@@ -86,8 +86,8 @@ const BETWEEN_READS_MS = 3_000;
 const FAILED_READS = 20;
 
 /**
- * A window that opens on a question without an answer reads the conversation again
- * until no answer runs there. It looks twice: an answer that ends during a read is
+ * A window that opens on a question without an answer, or on an answer that it lost,
+ * reads the conversation again until no answer runs there. It looks twice: an answer that ends during a read is
  * neither in its messages nor among the running ones.
  */
 export function useLateAnswer(input: {
@@ -105,7 +105,8 @@ export function useLateAnswer(input: {
     latest.current = input;
   });
   const { threadId } = input;
-  const waits = input.opened?.at(-1)?.role === "user";
+  const last = input.opened?.at(-1);
+  const waits = last?.role === "user" || Boolean(last?.error);
   useEffect(() => {
     if (!waits) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -116,7 +117,7 @@ export function useLateAnswer(input: {
       const stored = latest.current.isReading() ? undefined : await latest.current.read();
       if (!open) return;
       if (stored) {
-        latest.current.update((shown) => addLateAnswers(shown, stored.messages));
+        latest.current.update((shown) => addLateAnswers(repairBrokenAnswers(shown, stored.messages), stored.messages));
         quiet = stored.runningAnswers.length > 0 ? 0 : quiet + 1;
       }
       failed = stored === null ? failed + 1 : 0;

@@ -56,6 +56,16 @@ describe("a window that opens while an answer runs", () => {
     ]);
   });
 
+  it("completes an answer that it lost in the middle", async () => {
+    const half = { ...answer, content: "The whole", error: "The connection was lost." };
+    reads.mockReturnValue({ messages: [...before, answer] });
+    reads.mockReturnValueOnce({ messages: [...before, half], runningAnswers: [running] });
+    const window = await open([...before, half], 0);
+    expect(window.result.current.messages).toEqual([...before, half]);
+    await act(() => vi.advanceTimersByTimeAsync(3_000));
+    expect(window.result.current.messages).toEqual([...before, answer]);
+  });
+
   it("does not read when the last question has its answer", async () => {
     await open([...before, answer], 3);
     expect(reads).not.toHaveBeenCalled();
