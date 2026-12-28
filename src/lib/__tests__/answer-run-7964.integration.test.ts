@@ -288,6 +288,33 @@ describe.skipIf(!RUN)("the chat endpoint, with an answer that the server owns", 
       .toEqual([["completed", "left", "Half an answer"], ["completed", "stopped", "Half an answer"]]);
   });
 
+  it("stops only the answer whose page has gone when the request names its run, not the newer one to the same message", async () => {
+    const { stopAnswer } = await import("@/lib/assistant-runtime/answer-run");
+    const threadId = await conversation();
+    const page = new AbortController();
+    const first = held("The first answer");
+    await (await ask(threadId, first.producer, "m-1", page.signal)).body!.getReader().read();
+    page.abort();
+    await expect.poll(async () => (await turns(threadId))[0].end_reason).toBe("left");
+    const newer = held("The newer answer");
+    const reading = await ask(threadId, newer.producer, "m-1");
+    const gone = (await turns(threadId))[0].run_id;
+    expect(await stopAnswer({ threadId, answer: gone })).toBe(true);
+    await expect.poll(async () => (await turns(threadId)).map((turn) => turn.status), { timeout: 4_000 }).toEqual(["completed", "running"]);
+    // A second request for it, now that it has ended, does not reach the newer one either.
+    expect(await stopAnswer({ threadId, answer: gone })).toBe(true);
+    // Longer than the newer answer needs to read an order from its row.
+    await delay(3_500);
+    newer.release();
+    expect(await reading.text()).toContain("RUN_FINISHED");
+    expect(await turns(threadId)).toMatchObject([
+      { status: "completed", end_reason: "left", text: "The first answer" },
+      { status: "completed", end_reason: "done", text: "The newer answer" },
+    ]);
+    const { rows } = await db.query(`SELECT stop_requested_at IS NOT NULL AS asked FROM ${TURNS} WHERE thread_id = $1 ORDER BY created_at`, [threadId]);
+    expect(rows).toEqual([{ asked: true }, { asked: false }]);
+  });
+
   it("stops an answer that runs on another server than the request", async () => {
     const threadId = await conversation();
     const one = await ask(threadId, held("Half an answer").producer, "m-1");
