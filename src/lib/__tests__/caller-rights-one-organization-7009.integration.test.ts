@@ -65,9 +65,13 @@ const seed = `
   INSERT INTO cinatra.project_access VALUES ('of-the-workspace', 'read', 'workspace', '__workspace__', NULL, NULL, NULL);
   INSERT INTO cinatra.project_co_owners VALUES ('studio-co-owned', 'bea'), ('office-co-owned', 'bea');
 `;
-const kinds = ["personal", "of-team", "of-organization", "shared-person", "shared-team", "shared-organization", "co-owned"];
+/** Each kind of project of an organization, with the role a person has on it through a tool. */
+const kinds = {
+  personal: "owner", "of-team": "read", "of-organization": "read",
+  "shared-person": "write", "shared-team": "write", "shared-organization": "write", "co-owned": "admin",
+};
 
-type Tool = (input: unknown) => Promise<{ structuredContent: { items: { id: string }[] } }>;
+type Tool = (input: unknown) => Promise<{ structuredContent: { items: { id: string; effectiveRole: string }[] } }>;
 const tools: Record<string, Tool> = {};
 let db: Client;
 
@@ -119,17 +123,33 @@ describe.skipIf(!enabled)("the rights of a caller with two organizations", () =>
     request.access.mockReset().mockRejectedValue(new Error("stop"));
   });
 
+  /** The request as the transport builds it: the role is the one stored for its organization. */
+  async function requestIn(orgId: string | null): Promise<McpRequestContext> {
+    const { resolveOrgRoleFromMembership } = await import("../../../packages/mcp-server/src/actor-identity");
+    const { betterAuthPool } = await import("@/lib/better-auth-db");
+    return { userId: "bea", orgId, orgRole: await resolveOrgRoleFromMembership({ orgId, userId: "bea", pool: betterAuthPool }) };
+  }
+
   async function rights(frame: McpRequestContext) {
     const { mcpRequestContextStorage } = await import("@cinatra-ai/mcp-server/request-context");
     return mcpRequestContextStorage.run(frame, async () => {
-      const listed = (await tools.projects_list!({ limit: 100 })).structuredContent.items.map((item) => item.id).sort();
+      const listed = (await tools.projects_list!({ limit: 100 })).structuredContent.items;
       await expect(tools.projects_create!({ name: "P", ownerLevel: "user", ownerId: "bea" })).rejects.toThrow("stop");
-      return { listed, actor: request.access.mock.lastCall![1] as Record<string, unknown> };
+      const actor = request.access.mock.lastCall![1] as Record<string, unknown> & { projectGrants?: { projectId: string; effectiveRole: string }[] };
+      return {
+        actor,
+        listed: Object.fromEntries(listed.map((item) => [item.id, item.effectiveRole])),
+        granted: Object.fromEntries((actor.projectGrants ?? []).map((grant) => [grant.projectId, grant.effectiveRole])),
+      };
     });
   }
-  const projectsOf = (organization: string) =>
-    ["own", "of-the-workspace", `${organization}-without-organization`, ...kinds.map((kind) => `${organization}-${kind}`),
-      ...(organization === "office" ? ["office-team-without-organization"] : [])].sort();
+  const projectsOf = (organization: string): Record<string, string> => ({
+    own: "owner",
+    "of-the-workspace": "read",
+    [`${organization}-without-organization`]: "read",
+    ...Object.fromEntries(Object.entries(kinds).map(([kind, role]) => [`${organization}-${kind}`, role])),
+    ...(organization === "office" && { "office-team-without-organization": "read" }),
+  });
 
   describe.each([
     ["studio", "office", "developer", "member"],
@@ -141,17 +161,32 @@ describe.skipIf(!enabled)("the rights of a caller with two organizations", () =>
         user: { id: "bea", role: "user", image: "/a" },
         session: { activeOrganizationId: stated ? other : organization },
       };
-      const { listed, actor } = await rights({ userId: "bea", orgId: stated ? organization : null });
+      const { listed, granted, actor } = await rights(await requestIn(stated ? organization : null));
       expect(listed).toEqual(projectsOf(organization));
-      expect(actor.projectIds).toEqual(projectsOf(organization));
+      expect(granted).toEqual(projectsOf(organization));
+      expect(actor.projectIds).toEqual(Object.keys(projectsOf(organization)).sort());
       expect(actor).toMatchObject({ organizationId: organization, teamIds: [`${organization}-team`], roles: [roleName] });
+      // The tools take the role in the organization from the request only; one from the session has none.
+      expect(actor.orgRole).toBe(stated ? orgRole : undefined);
       expect(JSON.stringify(actor)).not.toContain(other);
     });
 
-    it("the role in the organization is read for that organization", async () => {
-      const { resolveOrgRoleFromMembership } = await import("../../../packages/mcp-server/src/actor-identity");
-      const { betterAuthPool } = await import("@/lib/better-auth-db");
-      expect(await resolveOrgRoleFromMembership({ orgId: organization, userId: "bea", pool: betterAuthPool })).toBe(orgRole);
+    it("a role that the request states without an organization is not taken for the one of the session", async () => {
+      request.session = { user: { id: "bea", role: "user", image: "/a" }, session: { activeOrganizationId: organization } };
+      const { granted, actor } = await rights({ userId: "bea", orgId: null, orgRole: "org_owner" });
+      expect(actor.organizationId).toBe(organization);
+      expect(actor).not.toHaveProperty("orgRole");
+      expect(granted).toEqual(projectsOf(organization));
+    });
+
+    it.each([
+      ["a run", { runId: "run" }],
+      ["an id that is not the caller's own", { userIsCaller: false }],
+    ])("%s without an organization does not get the one of the session", async (_, made) => {
+      request.session = { user: { id: "bea", role: "user", image: "/a" }, session: { activeOrganizationId: organization } };
+      const { listed, actor } = await rights({ ...(await requestIn(null)), ...made });
+      expect(listed).toEqual({});
+      for (const key of ["organizationId", "orgRole", "teamIds", "projectIds", "projectGrants", "roles"]) expect(actor).not.toHaveProperty(key);
     });
   });
 
@@ -159,9 +194,9 @@ describe.skipIf(!enabled)("the rights of a caller with two organizations", () =>
     await db.query("DELETE FROM public.member WHERE id = 'm2'");
     try {
       request.session = { user: { id: "bea", role: "user", image: "/a" }, session: { activeOrganizationId: "office" } };
-      const { listed, actor } = await rights({ userId: "bea", orgId: null });
-      expect(listed).toEqual([]);
-      for (const key of ["organizationId", "teamIds", "projectIds", "roles"]) expect(actor).not.toHaveProperty(key);
+      const { listed, actor } = await rights(await requestIn(null));
+      expect(listed).toEqual({});
+      for (const key of ["organizationId", "orgRole", "teamIds", "projectIds", "roles"]) expect(actor).not.toHaveProperty(key);
     } finally {
       await db.query("INSERT INTO public.member VALUES ('m2', 'bea', 'office', 'admin')");
     }
