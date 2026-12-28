@@ -42,6 +42,7 @@ import {
   loadUnpinnedManifests,
   sha256Hex,
   upstreamByteHashes,
+  predecessorNotice,
   type ConformanceManifest,
   type ManifestPack,
   type ManifestSurface,
@@ -419,11 +420,16 @@ function describePack(pack: ManifestPack): void {
         );
         const res = await request.get(pm.publishedUrl);
         expect(res.ok(), `could not fetch published manifest ${pm.publishedUrl} (HTTP ${res.status()})`).toBe(true);
-        const body = await res.body();
+        const publishedSha256 = sha256Hex(await res.body());
         expect(
           upstreamByteHashes(pm.pin),
           `UPSTREAM DRIFT: ${pm.publishedUrl} matches neither the pin nor any temporary predecessor for ${pm.pin.id}. Review the spec change, update manifests/${pm.pin.file} and both hashes, and adjust coverage together.`,
-        ).toContain(sha256Hex(body));
+        ).toContain(publishedSha256);
+        const notice = predecessorNotice(pm.pin, publishedSha256);
+        if (notice) {
+          test.info().annotations.push({ type: "notice", description: notice });
+          console.log(`::notice::${notice}`);
+        }
       });
 
       for (const surface of pm.manifest.surfaces) {

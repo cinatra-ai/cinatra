@@ -88,7 +88,8 @@ manifest's embedded spec-source hash) must both agree. A mismatch fails
 `source: "repo"`, the suite verifies against the committed artifact only.
 With `source: "published"` it also fetches the published manifest. During the
 default-theme rollout, only the pin's byte hash or the same id's exact byte
-hash in `../conformance-predecessors.json` passes that check. Any other
+hash in `../conformance-predecessors.json` passes that check; a predecessor
+match is named in a notice. Any other
 body fails `UPSTREAM DRIFT`. Delete the predecessor file once all five URLs
 serve the new pins. Local integrity always requires the new hashes.
 

@@ -109,3 +109,23 @@ describe("refuseDuplicatePackSurfaces", () => {
     ).not.toThrow();
   });
 });
+
+describe("published manifest check", () => {
+  it("is not skipped for any of the five published pins", async () => {
+    const { loadSpecPins } = await loader();
+    const published = loadSpecPins().manifests.filter((pin) => pin.source === "published").map((pin) => pin.id);
+    expect(published).toEqual(
+      expect.arrayContaining(["app", "app-components", "app-extensions", "app-connectors", "app-notifications"]),
+    );
+  });
+
+  it("gives the checker's notice only when the predecessor alone matches", async () => {
+    const { loadSpecPins, predecessorNotice } = await loader();
+    const previous = JSON.parse(readFileSync(path.resolve(__dirname, "../design/conformance-predecessors.json"), "utf8"));
+    for (const pin of loadSpecPins().manifests) {
+      expect(predecessorNotice(pin, previous[pin.id].manifestSha256)).toBe(`Matched only by predecessor: ${pin.id}`);
+      expect(predecessorNotice(pin, pin.manifestSha256)).toBeNull();
+      expect(predecessorNotice(pin, "0".repeat(64))).toBeNull();
+    }
+  });
+});

@@ -141,6 +141,16 @@ export function upstreamByteHashes(pin: SpecPin): string[] {
 }
 
 /**
+ * The line scripts/ci/design-pin-drift.mjs prints for a published body that
+ * matched only by its temporary predecessor; null for the pin and for a body
+ * that matches neither.
+ */
+export function predecessorNotice(pin: SpecPin, publishedSha256: string): string | null {
+  if (publishedSha256 === pin.manifestSha256 || !upstreamByteHashes(pin).includes(publishedSha256)) return null;
+  return `Matched only by predecessor: ${pin.id}`;
+}
+
+/**
  * Allowlist entry (shrink-only ratchet). WITHOUT `aspects`: the whole surface
  * is exempt (pre-#986 shape). WITH `aspects` (cinatra#986): ONLY the named
  * aspects — "field:<name>" / "action:<name>" / "state:<state>" — are exempt;

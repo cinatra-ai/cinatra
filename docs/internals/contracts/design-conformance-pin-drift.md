@@ -1148,8 +1148,9 @@ Only `app-extensions` gains a surface. The existing card fixture and driver
 cover `extension-listing-card-no-logo`, including its display name and
 `kind:skill` state. It uses the shared listing-card test-ID contract.
 
-The functional suite also accepts the same id's predecessor byte hash for
-its three `published` pins. Once all five URLs serve the pinned bytes,
+All five pins read `published`, so the functional suite checks each published
+file. It also accepts the same id's predecessor byte hash and gives the same
+notice as the checker when only that matches. Once all five URLs serve the pinned bytes,
 delete the predecessor file and remove its global paths, selector rule,
 fallback code and temporary tests. Keep the staged retro drawings.
 

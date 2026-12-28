@@ -5,7 +5,7 @@
     {
       "id": "app",
       "file": "app.json",
-      "source": "repo",
+      "source": "published",
       "manifestSha256": "722062ba8dc03328d4a38d488a1258d65b239ec584ac452cf7e6b6bfe1c2adf9",
       "specContentHash": "sha256:d816721d6aaec059f644ed33497c2a0921306507dca8b2e9982d8b1d730a3298"
     },
@@ -33,7 +33,7 @@
     {
       "id": "app-notifications",
       "file": "app-notifications.json",
-      "source": "repo",
+      "source": "published",
       "manifestSha256": "408dbc406cdbc3726d2b9f3e8e26fe02e69b59eb6df6254a9b2c6043f856cc2a",
       "specContentHash": "sha256:3b218fa89fbaf1af04ed886eea2859bdb3c5c27f27523c63bd9f5150e43b0477"
     }
