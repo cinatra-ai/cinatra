@@ -216,6 +216,23 @@ describe("a folder that bears the name of a file is not that file", () => {
   });
 });
 
+// [what is asked, kind, the file in the misspelled folder, a file of the exact
+// folder the rule judges otherwise or not at all, one it judges the same way,
+// the folder as spelled, the exact folder]
+const BESIDE = [
+  ["a flow file beside one whose ending is not read", "connector", "Cinatra/flow.json", "cinatra/flow.JSON", "cinatra/Flow.json", "Cinatra", "cinatra"],
+  ["a copy of a design primitive beside a test file", "skill", "src/Components/ui/button.Test.ts", "src/components/ui/button.test.ts", "src/components/ui/Button.Test.ts", "src/Components/ui", "src/components/ui"],
+  ["a program file of an agent beside a test file", "agent", "Src/tool.Test.ts", "src/tool.test.ts", "src/Tool.Test.ts", "Src", "src"],
+];
+
+describe("a folder in other capitals beside the exact one", () => {
+  it.each(BESIDE)("reports %s", (_, kind, file, otherwise, same, spelled, exact) => {
+    const of = (there) => named(inList(packageOf(kind, { files: { [file]: "{}", [there]: "{}" } })));
+    expect(of(otherwise)).toEqual([[spelled, exact]]);
+    expect(of(same)).toEqual([]);
+  });
+});
+
 describe("the check of a folder", () => {
   it.each([
     ["cinatra/Config.json", "connector", { "cinatra/config.json": null }, "cinatra/config.json", ACCESS],
@@ -240,6 +257,41 @@ describe("the check of a folder", () => {
     expect(of(spelled, true)).toEqual([[spelled, "src/setup-page.tsx"]]);
     expect(of(spelled, false)).toEqual([]);
     expect(of("src/setup-page.tsx", true)).toEqual([]);
+  }, 60_000);
+
+  // The findings on a page folder `page` in the package's folder `at`, or in a folder outside that `at` links to.
+  const pageFolder = (at, page, linked) => {
+    const outside = mkdtempSync(join(tmpdir(), "file-name-case-outside-"));
+    roots.push(outside);
+    return inFolder(packageOf("skill"), (root) => {
+      const pages = linked ? outside : join(root, at);
+      mkdirSync(join(pages, page), { recursive: true });
+      writeFileSync(join(pages, page, "index.tsx"), code);
+      if (linked) symlinkSync(outside, join(root, at));
+    }).filter((f) => f.rule === RULE || f.rule === "roles.setup-page-file-outside-connector");
+  };
+
+  it.each([
+    ["Src", "setup-page.tsx", RULE],
+    ["Src", "Settings-page.tsx", RULE],
+    ["src", "Setup-page.tsx", RULE],
+    ["src", "setup-page.tsx", "roles.setup-page-file-outside-connector"],
+  ])("reads no page folder behind the link %s to a folder that holds %s", (at, page, rule) => {
+    expect(pageFolder(at, page, false).map((f) => f.rule)).toEqual([rule]);
+    expect(pageFolder(at, page, true)).toEqual([]);
+  }, 60_000);
+
+  it("reads the package folder also through a link", () => {
+    const outside = mkdtempSync(join(tmpdir(), "file-name-case-outside-"));
+    roots.push(outside);
+    let blocking;
+    inFolder(packageOf("skill", { files: { "real.tsx": code } }), (root) => {
+      mkdirSync(join(root, "src/Setup-page.tsx"), { recursive: true });
+      symlinkSync(join(root, "real.tsx"), join(root, "src/Setup-page.tsx/index.tsx"));
+      symlinkSync(root, join(outside, "package"));
+      blocking = runConformanceGate({ packageDir: join(outside, "package"), sdkRoot: REPO_ROOT, baseline: {} }).blocking;
+    });
+    expect(named(blocking)).toEqual([["src/Setup-page.tsx", "src/setup-page.tsx"]]);
   }, 60_000);
 
   it("leaves an old agent definition alone that is not published", () => {

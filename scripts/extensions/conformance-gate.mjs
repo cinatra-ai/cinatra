@@ -231,15 +231,19 @@ function agentShippedFiles(root, published) {
  * reading of the pinned commit, so a page file the package does not publish
  * counts too), each published regular file, and `<path>/` for each
  * SETUP_PAGE_FILES path that is a folder holding an entry (a link inside it
- * included). A link at such a path is not read; a folder with no entry (a
- * submodule that is not checked out) holds nothing. A folder is listed as it is
+ * included). A link at such a path is not read, nor is anything behind a linked
+ * folder on the way to it (core reads no link entry, and the other two lists
+ * hold none); the package folder itself may be reached by a link. A folder with
+ * no entry (a submodule that is not checked out) holds nothing. A folder is listed as it is
  * spelled, whatever its capitals: the setup rule judges the exact path, the
  * names rule (cinatra#7010) the others.
  */
 function setupPageRuleFiles(packageDir, treeFiles, publishedRegular) {
+  // The entries of a real folder; none for a link or a file. "" is the package.
   const entries = (rel) => {
     try {
-      return readdirSync(join(packageDir, rel));
+      const at = join(packageDir, rel);
+      return rel === "" || lstatSync(at).isDirectory() ? readdirSync(at) : [];
     } catch {
       return [];
     }
@@ -247,7 +251,7 @@ function setupPageRuleFiles(packageDir, treeFiles, publishedRegular) {
   const spelled = (p) =>
     p.split("/").reduce((at, name) => at.flatMap((dir) => entries(dir).filter((e) => e.toLowerCase() === name).map((e) => (dir ? `${dir}/${e}` : e))), [""]);
   const folders = SETUP_PAGE_FILES.flatMap(spelled)
-    .filter((rel) => lstatSync(join(packageDir, rel), { throwIfNoEntry: false })?.isDirectory() && entries(rel).length > 0)
+    .filter((rel) => entries(rel).length > 0)
     .map((rel) => `${rel}/`);
   return [...new Set([...treeFiles, ...publishedRegular, ...folders])].sort();
 }

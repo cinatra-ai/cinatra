@@ -20,9 +20,10 @@
 //     agent, a skill or a workflow. One finding per spelling of the folder.
 //
 // NOT A FINDING: a name beside the exact file (a folder of that name is not the
-// file). For a folder that is asked of each
-// file: `Skills/a.md` is none where `skills/` holds that file too, in whatever
-// capitals. `otherSpellings` answers both.
+// file). For a folder that is asked of each file: `Skills/a.md` is none where
+// `skills/` holds a file of that name, in whatever capitals, that the folder's
+// rule judges the same way. `cinatra/flow.JSON` is read by no rule, so it does
+// not stand for `Cinatra/flow.json`.
 // LIMITS: not read are the names an import statement spells, the targets of a
 // display's `exports` key, a flow file whose ending is not `.json`, and a name
 // that differs in more than capitals.
@@ -30,8 +31,10 @@
 import {
   AGENT_DEFINITION_PATHS,
   AGENT_HOST_READ_DIRS,
+  DECLARATION_FILE_RE,
   FILE_NAME_RULES,
   FLOW_FILE_RE,
+  isContent,
   OLD_AGENT_DEFINITIONS,
   PRIMITIVE_COPY_DIR,
   SETUP_PAGE_FILES,
@@ -68,12 +71,12 @@ function listing(files) {
     files: [...fileSet].sort(),
     /**
      * The other spellings of the file `name` in the list; none when one of them is
-     * a FILE that is `place` or stands in the folder `place`. A folder that bears
-     * the name of the file does not count as the file.
+     * a FILE that `isThere` takes for it (the exact name, unless the caller says
+     * otherwise). A folder that bears the name of the file does not count as the file.
      */
-    otherSpellings: (name, place = name) => {
+    otherSpellings: (name, isThere = (spelled) => spelled === name) => {
       const all = spellings.get(lower(name)) ?? [];
-      const there = all.some((spelled) => fileSet.has(spelled) && (spelled === place || spelled.startsWith(`${place}/`)));
+      const there = all.some((spelled) => fileSet.has(spelled) && isThere(spelled));
       return there ? [] : all.filter((spelled) => spelled !== name);
     },
     exactTree: { isFile: (rel) => fileSet.has(rel), exists: (rel) => names.has(rel) },
@@ -136,12 +139,15 @@ function expectedNames(pkg, list, { isPublished, readme, license }) {
   return names;
 }
 
-/** The folders a rule reads files by, each with the files it takes there, as `[folder, takes(rel)]`. */
+/**
+ * The folders a rule reads files by, as `[folder, judged(rel)]`: how the rule
+ * judges the file `rel` of that folder, false where it does not read it.
+ */
 function expectedFolders(pkg, list) {
   const kind = pkg?.cinatra?.kind;
   const entries = list.files.map((rel) => ({ rel }));
   const folders = [["cinatra", (rel) => FLOW_FILE_RE.test(rel)]];
-  if (isAgentPack(kind, entries)) for (const folder of AGENT_HOST_READ_DIRS) folders.push([folder, () => true]);
+  if (isAgentPack(kind, entries)) for (const folder of AGENT_HOST_READ_DIRS) folders.push([folder, (rel) => (isContent(rel) || DECLARATION_FILE_RE.test(rel) || isTestFile(rel) ? "content" : "program")]);
   if (isRolePack(kind, entries)) folders.push([PRIMITIVE_COPY_DIR.slice(0, -1), (rel) => !isTestFile(rel)]);
   return folders;
 }
@@ -174,12 +180,14 @@ export function fileNameCaseFindings(pkg, files, { published = files, readme = f
         add(spelled, expected, what);
       }
     }
-    for (const [folder, takes] of expectedFolders(pkg, list)) {
+    for (const [folder, judged] of expectedFolders(pkg, list)) {
       for (const rel of list.files) {
         const spelled = rel.slice(0, folder.length);
         if (spelled === folder || rel[folder.length] !== "/" || lower(spelled) !== folder || reported.has(rel)) continue;
         const right = folder + rel.slice(folder.length);
-        if (takes(right) && list.otherSpellings(right, folder).length > 0) add(spelled, folder, "a folder the check reads");
+        // Only a file of the folder that the rule judges the same way stands for this one.
+        const isThere = (other) => other.startsWith(`${folder}/`) && judged(other) === judged(right);
+        if (judged(right) && list.otherSpellings(right, isThere).length > 0) add(spelled, folder, "a folder the check reads");
       }
     }
   }
