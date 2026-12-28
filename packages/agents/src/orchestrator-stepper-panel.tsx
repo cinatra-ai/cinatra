@@ -3321,10 +3321,11 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
   const parkedAtPublishGate = publishGateIsOpen(publishRead, status);
   // THE NAME OF THE STEP THAT RUNS, NEVER A NUMBER (cinatra#7954). A listed step has the name of the list. After "Allow"
   // the run works on the allowed step, which is no entry of the list, so no listed name is shown from then on. Without a
-  // name the box reads "Running", or "Paused" while the run is paused.
+  // name the box reads "Running" or "Paused" by the same local state as its icon, message and button, so they agree
+  // between a click on Pause or Resume and the stream's answer.
   const listedName =
     publishRead.state?.state === "approved" ? undefined : stepperSteps.find((s) => s.index === spinnerStepIndex)?.label;
-  const spinnerLabel = listedName || (status === "stopped" ? "Paused" : "Running");
+  const spinnerLabel = listedName || (isPaused && !isResuming ? "Paused" : "Running");
   // THE DECIDE DOOR (cinatra#4758) for this panel's transport: Allow and Do not allow go live for a reader who may decide.
   const publishDecide = usePublishDecisionDecide(ambientLifecycleAuth);
   // Keyed by the run alone under this panel's own `run_card` declaration; it draws nothing with no decision.
