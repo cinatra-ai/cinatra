@@ -97,7 +97,7 @@ import {
 } from "./trigger-store";
 import { scheduleTrigger } from "./trigger-schedule";
 import { setRunTriggerForActor } from "./trigger-service";
-import { resolveTemplateInputSchema } from "./input-schema-resolver";
+import { resolveTemplateInputSchema, runNeedsInputs } from "./input-schema-resolver";
 import { assertAgentPackageRunnable } from "./runtime-install-gate";
 import {
   ProposalAlreadyConsumedError,
@@ -243,6 +243,8 @@ export async function confirmTriggerScheduleProposal(
     // Standalone proposals can rely on required defaults. Materialize those
     // answers at Confirm so the normal worker sees them when the trigger fires.
     const schema = await resolveTemplateInputSchema(template);
+    // The card may be older than a field the agent requires now.
+    if (await runNeedsInputs(schema, template)) return { ok: false, error: PROPOSAL_REFUSALS.invalid };
     const defaults = Object.fromEntries(schema.required
       .filter(name => schema.properties[name]?.default !== undefined)
       .map(name => [name, schema.properties[name]!.default]));

@@ -125,15 +125,10 @@ async function mintProposal(
     } catch {
       return { ok: false, reason: "unknown_agent" };
     }
-    const { resolveTemplateInputSchema, openRunInputs } = await import("./input-schema-resolver");
-    const schema = await resolveTemplateInputSchema(template);
-    const open = await openRunInputs({
-      schema, inputParams: {}, packageName: template.packageName ?? "<unknown agent>",
-      packageVersion: template.packageVersion,
-    });
-    if (open.some(name => !schema.hidden?.includes(name) && schema.properties[name]?.default === undefined)) {
-      return { ok: false, reason: "needs_inputs" };
-    }
+  }
+  const { resolveTemplateInputSchema, runNeedsInputs } = await import("./input-schema-resolver");
+  if (await runNeedsInputs(await resolveTemplateInputSchema(template), template)) {
+    return { ok: false, reason: "needs_inputs" };
   }
 
   // A schedule with a past `runAt` would be refused at Confirm by the trigger

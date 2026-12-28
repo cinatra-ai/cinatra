@@ -508,3 +508,55 @@ describe("GroupedSetupFormRenderer — specialized renderer grouped-mode coverag
     ).toBeTruthy();
   });
 });
+
+describe("GroupedSetupFormRenderer — answers a person did not type", () => {
+  async function sent(
+    field: Record<string, unknown>,
+    value: Record<string, unknown>,
+    act: () => void = () => {},
+  ) {
+    const onChange = vi.fn<(answers: unknown) => Promise<void>>(async () => undefined);
+    render(
+      <GroupedSetupFormRenderer
+        fieldName="_grouped"
+        schema={{ type: "object", properties: { answer: { title: "Answer", ...field } }, required: ["answer"] }}
+        value={value}
+        onChange={onChange}
+        label=""
+        context={BASE_CONTEXT}
+        schemaOnly
+      />,
+    );
+    act();
+    fireEvent.click(screen.getByRole("button", { name: /Save & start run/i }));
+    await waitFor(() => expect(onChange).toHaveBeenCalledTimes(1));
+    return (onChange.mock.calls[0]![0] as { answer: unknown }).answer;
+  }
+  const type = (text: string) => () =>
+    void fireEvent.change(screen.getByLabelText(/^Answer/), { target: { value: text } });
+  const numbers = { type: "array", items: { type: "integer" } };
+
+  it("sends an untouched list as it was given -7454", async () => {
+    expect(await sent(numbers, { answer: [1, 2] })).toEqual([1, 2]);
+    cleanup();
+    expect(await sent({ type: "array", items: { type: "string" } }, { answer: ["one\ntwo", " three"] }))
+      .toEqual(["one\ntwo", " three"]);
+  });
+
+  it("sends an edited list of numbers as numbers -7454", async () => {
+    expect(await sent(numbers, { answer: [1, 2] }, type("1\n3"))).toEqual([1, 3]);
+  });
+
+  it("puts the default back into a cleared required field -7454", async () => {
+    expect(await sent({ type: "string", default: "weekly" }, { answer: "daily" }, type(""))).toBe("weekly");
+  });
+
+  it.each([[undefined, false], [true, true]])(
+    "sends an untouched required box as shown, default %s -7454",
+    async (preset, expected) => {
+      const field = preset === undefined ? { type: "boolean" } : { type: "boolean", default: preset };
+      expect(await sent(field, {}, () =>
+        expect(screen.getByRole("checkbox").getAttribute("aria-checked")).toBe(String(expected)))).toBe(expected);
+    },
+  );
+});

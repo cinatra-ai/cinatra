@@ -15,7 +15,7 @@ import {
   type FieldRendererProps,
 } from "./field-renderer-registry";
 import { jsonSchemaToZod } from "./json-schema-to-zod";
-import { SchemaFieldRenderer, SchemaOnlyFloorRenderer } from "./schema-field-renderer";
+import { isBlankSubValue, SchemaFieldRenderer, SchemaOnlyFloorRenderer } from "./schema-field-renderer";
 import { GROUPED_SETUP_FORM_RENDERER_ID } from "./agent-builder-ids";
 import { resolveFieldLabel } from "./humanize-field-name";
 
@@ -102,7 +102,15 @@ export function GroupedSetupFormRenderer(props: FieldRendererProps & { schemaOnl
   // run as child effects before this parent effect fires.
   useEffect(() => {
     const current = form.getValues();
-    form.reset({ ...current, ...((value ?? {}) as Record<string, unknown>) });
+    const next: Record<string, unknown> = { ...current, ...((value ?? {}) as Record<string, unknown>) };
+    // A required box nobody touches is sent as it is shown, never as nothing.
+    if (!reading) {
+      for (const name of required) {
+        const field = properties[name];
+        if (field?.type === "boolean" && isBlankSubValue(next[name])) next[name] = field.default === true;
+      }
+    }
+    form.reset(next);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [value]); // form is stable across renders; including it would reset on every re-render
 
@@ -151,6 +159,11 @@ export function GroupedSetupFormRenderer(props: FieldRendererProps & { schemaOnl
     try {
       // 1. Flush buffered values from every sub-renderer into form state
       await Promise.all([...flushRegistry.current.values()].map((fn) => fn()));
+      // A required field left blank is answered by its declared default (cinatra#3452).
+      for (const name of required) {
+        const fallback = properties[name]?.default;
+        if (fallback !== undefined && isBlankSubValue(form.getValues(name))) form.setValue(name, fallback);
+      }
       // 2. Trigger Zod validation (now reads flushed values)
       const isValid = await form.trigger();
       if (!isValid) {

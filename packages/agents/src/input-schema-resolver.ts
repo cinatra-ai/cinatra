@@ -678,7 +678,24 @@ export async function openRunInputs({
   });
 }
 
+/** Whether a run started with no stated inputs still needs an answer from a person. */
+export async function runNeedsInputs(
+  schema: ResolvedInputSchema,
+  template: { packageName?: string | null; packageVersion?: string | null },
+): Promise<boolean> {
+  const open = await openRunInputs({
+    schema, inputParams: {}, packageName: template.packageName ?? "<unknown agent>",
+    packageVersion: template.packageVersion,
+  });
+  return open.some(name => !schema.hidden?.includes(name) && schema.properties[name]?.default === undefined);
+}
+
 export const REVIEW_COMPLETE_CONVERSATION_INPUTS = true;
+
+/** A list box holds one line of text per entry, so it cannot show such a list. */
+function isListOfObjects(value: unknown): boolean {
+  return Array.isArray(value) && value.some(entry => typeof entry === "object" && entry !== null);
+}
 
 export function conversationSetupForm(
   schema: ResolvedInputSchema,
@@ -688,7 +705,7 @@ export function conversationSetupForm(
   reviewComplete = REVIEW_COMPLETE_CONVERSATION_INPUTS,
 ) {
   const visible = Object.keys(schema.properties).filter(name =>
-    !schema.hidden?.includes(name) && !schema.properties[name]?.["x-hidden"]);
+    !schema.hidden?.includes(name) && !schema.properties[name]?.["x-hidden"] && !isListOfObjects(values[name]));
   if (!visible.length) return null;
   const required = schema.required.filter(name => visible.includes(name));
   if ((resumed || !reviewComplete) && !required.some(name => open.includes(name))) return null;

@@ -129,7 +129,7 @@ test.describe("a run started in the chat :: cinatra#7454", () => {
     await expect(schedule).not.toHaveAttribute("data-schedule-reading", "first-shown", STEP);
     await expect(confirm).toHaveCount(0);
     const line = OPTION === "immediate"
-      ? /^(The run started|The schedule is confirmed)\.$/
+      ? /^The run started\.$/
       : /^The schedule is confirmed\.$/;
     await expect(page.getByText(line)).toBeVisible(STEP);
     if (PREAMBLE) {
