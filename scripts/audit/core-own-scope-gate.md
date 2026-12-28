@@ -63,8 +63,7 @@ it cannot come back without a new entry.
 
 ## Why it is built
 
-- Wrong code stands in core today: the recorded places, and among them the two
-  naming rules of cinatra#7871.
+- Wrong code stands in core today: the recorded places.
 - A place that is cleaned up must not come back.
 
 The check reads core only, no extension.
