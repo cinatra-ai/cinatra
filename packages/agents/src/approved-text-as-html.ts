@@ -104,13 +104,16 @@ function readAsText(approved: Part[], value: Part[]): Part[] {
   for (let i = 0; i < approved.length; i += 1) {
     let part = approved[i]!;
     const words = approved[i + 1];
-    if ("open" in part && part.open === "a" && isText(words) && tagOf(approved[i + 2]) === "a" && tagOf(value[out.length]) !== "a" &&
+    const before = out.at(-1);
+    const there = value[out.length - 1];
+    // The value has a link at this place only when the text before it ends here too.
+    const linked = tagOf(value[out.length]) === "a" && (!isText(before) || (isText(there) && there.text === before.text));
+    if ("open" in part && part.open === "a" && isText(words) && tagOf(approved[i + 2]) === "a" && !linked &&
       Object.keys(part.attributes).join() === "href" && part.attributes.href === ownAddress(words.text)) {
       part = words;
       i += 2;
     }
-    const last = out.at(-1);
-    if (isText(part) && isText(last)) last.text += part.text;
+    if (isText(part) && isText(before)) before.text += part.text;
     else out.push(isText(part) ? { ...part } : part);
   }
   return out;

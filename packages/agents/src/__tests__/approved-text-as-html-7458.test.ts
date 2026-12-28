@@ -104,6 +104,11 @@ describe("the HTML of the approved text", () => {
     ["an address without its scheme as a link", "www.example.com", '<p><a href="http://www.example.com">www.example.com</a></p>'],
     ["a mail address in the text as a link", "write to a@example.com", '<p>write to <a href="mailto:a@example.com">a@example.com</a></p>'],
     ["several addresses, each as a link or as text", "https://example.com/a and https://example.com/b, a@example.com", '<p>https://example.com/a and <a href="https://example.com/b">https://example.com/b</a>, a@example.com</p>'],
+    ["an address as text before another link", "See https://example.com/a or [the plan](/plan).", '<p>See https://example.com/a or <a href="/plan">the plan</a>.</p>'],
+    ["an address as a link before another link", "See https://example.com/a or [the plan](/plan).", '<p>See <a href="https://example.com/a">https://example.com/a</a> or <a href="/plan">the plan</a>.</p>'],
+    ["two addresses, the last one as a link", "See https://example.com/a and https://example.com/b", '<p>See https://example.com/a and <a href="https://example.com/b">https://example.com/b</a></p>'],
+    ["two addresses, the first one as a link", "See https://example.com/a and https://example.com/b", '<p>See <a href="https://example.com/a">https://example.com/a</a> and https://example.com/b</p>'],
+    ["the same address twice, the last one as a link", "a https://example.com/a a https://example.com/a", '<p>a https://example.com/a a <a href="https://example.com/a">https://example.com/a</a></p>'],
     ["an address alone in a list and in strong words", "- https://example.com/a\n- **https://example.com/b**", '<ul><li>https://example.com/a</li><li><strong><a href="https://example.com/b">https://example.com/b</a></strong></li></ul>'],
   ])("is served for %s", (_name, text, html) => {
     expect(serve(text, html)).toBe(html);
