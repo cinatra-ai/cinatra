@@ -599,11 +599,6 @@
     },
     {
       "rule": "pack-named-value-in-core",
-      "key": "packages/agents/src/agent-creation-review.ts::lint_policy_agent_not_dispatched",
-      "reason": "A message code named after one of core's two fixed agent roles, which are named after two extensions. It stood in core when this rule landed (cinatra#4866). cinatra#8060 removes it."
-    },
-    {
-      "rule": "pack-named-value-in-core",
       "key": "packages/mcp-server/src/capability-plan.ts::email_outreach_campaign_get",
       "reason": "A row for one tool in core's plan of what the assistant is offered. It stood in core when this rule landed (cinatra#4866). cinatra#5365 removes it."
     },
