@@ -231,6 +231,13 @@ describe.skipIf(!enabled)("the project skills of a call", () => {
       expect(await from(run("cy", "studio", organization("studio")), ["workspace"], label)).toEqual(["packaged"]);
     });
 
+    it.each([["owner"], ["admin"]])("shared with nobody (%s): only by its label", async (only) => {
+      const limited = run("ada", "studio", organization("studio"));
+      expect(await from(limited, [only], { level: "organization", scope: "org" })).toEqual([]);
+      expect(await from(limited, [only], { level: "workspace" })).toEqual(["packaged"]);
+      expect(await from(run("cy", "studio", organization("studio")), [only], { level: "workspace" })).toEqual([]);
+    });
+
     it("stays with its person in a run limited to that person", async () => {
       const limit: Ceiling = [{ tier: "user", id: "bea" }, ...organization("studio")];
       expect(await from(run("bea", "studio", limit), ["team:studio-team"], { level: "personal", scope: "bea" })).toEqual(["packaged"]);

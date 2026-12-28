@@ -503,7 +503,8 @@ function matchSkillAccessToken(
  *                              names or which the actor has there (`teamIds` and
  *                              `projectIds` are read for the organization of the call),
  *                              when it names the workspace, or when it names nobody
- *                              but the owner or the administrators. Without a policy
+ *                              but the owner or the administrators and the label is
+ *                              not organization. Without a policy
  *                              the label (level, ownerId) is the share.
  *   - projectId              → the project that counts, the ceiling's first.
  *   - owner                  → {team, id} when the ceiling names a team of the skill;
@@ -543,7 +544,8 @@ function skillResourceToCeilingFacets(
     teamId !== null ||
     organizations.some((id) => id && id === actor.organizationId) ||
     (policy
-      ? policy.includes("workspace") || policy.every((token) => token === "owner" || token === "admin")
+      ? policy.includes("workspace") ||
+        (level !== "organization" && policy.every((token) => token === "owner" || token === "admin"))
       : !(level === "project" || level === "team" || level === "organization"));
   const orgId = sharedThere ? actor.organizationId ?? null : null;
   if (teamId && limitedTo("team", teamId)) return { orgId, owner: { tier: "team", id: teamId }, projectId };
@@ -562,8 +564,8 @@ function skillResourceToCeilingFacets(
  * A person's own call takes them from the one place the pages use
  * (`resolveActorGrantsForUserInOrg`). A call from a run, from another agent or
  * with a bounded token gets the memberships without team roles. Both have the
- * project grants of `orgId`, and of projects that belong to no organization. A failed read of the memberships is never read
- * as "none": it stops the call.
+ * project grants of `orgId`, and of projects that belong to no organization. A
+ * failed read of the memberships is never read as "none": it stops the call.
  *
  * PRECONDITION: actor.userId and orgId must both be non-null for DB queries
  * to run. If either is falsy, teamIds/projectIds remain undefined and any
