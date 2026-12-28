@@ -1291,6 +1291,7 @@ def test_first_embedded_context_call(monkeypatch, tmp_path):
     from types import SimpleNamespace
 
     import httpx
+    from wayflowcore.agentserver.server import A2AServer
     from wayflowcore.agentspec import AgentSpecLoader
     from wayflowcore.steps import ApiCallStep
 
@@ -1355,10 +1356,23 @@ def test_first_embedded_context_call(monkeypatch, tmp_path):
     now = _RECORDS["expiry"] - al._CONTEXT_ATTESTATION_TTL_SECONDS
     monkeypatch.setattr(al, "time", SimpleNamespace(time=lambda: now))
 
+    # The task runner of the loader sets the context id and the records.
+    al._patch_serve_agent_flow_validation()
+    al._patch_a2a_storage_scrub_run_token()
+    al._patch_wayflow_flow_skip_pre_execute()
+    server = A2AServer()
+    server.serve_agent(flow, url="http://runtime.test/agents/cinatra/under-test/")
+    message = {
+        "kind": "message",
+        "role": "user",
+        "message_id": "first",
+        "parts": [{"kind": "text", "text": json.dumps({"brief": "test"})}],
+    }
+
     async def run():
-        al._WAYFLOW_CONTEXT_ID.set(_RECORDS["contextId"])
-        al._set_context_records_for(flow)
-        await flow.start_conversation({"brief": "test"}).execute_async()
+        context_id = _RECORDS["contextId"]
+        task = await server._storage.submit_task(context_id, message)
+        await server._worker.run_task({"id": task["id"], "context_id": context_id, "message": message})
 
     with pytest.raises(FirstCall):
         asyncio.run(run())
