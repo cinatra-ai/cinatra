@@ -1325,12 +1325,6 @@ export class TwentyConnectionError extends Error {
   }
 }
 
-/** Current Twenty connection state for the setup page (never returns the key). */
-export type TwentyConnectionState = {
-  connected: boolean;
-  instanceUrl: string | null;
-};
-
 /**
  * True for a hostname that is loopback, RFC-1918 private, or link-local (incl.
  * the 169.254.169.254 cloud-metadata address). The probe + the LLM-facing proxy
@@ -1428,14 +1422,6 @@ async function probeTwentyKey(
   } finally {
     clearTimeout(timer);
   }
-}
-
-/** Read the current Twenty connection state from the singleton row. */
-export function getTwentyConnectionState(): TwentyConnectionState {
-  const row = getExternalMcpServerById(TWENTY_WORKSPACE_ROW_ID);
-  if (!row) return { connected: false, instanceUrl: null };
-  const instanceUrl = row.serverUrl.replace(/\/mcp$/i, "");
-  return { connected: row.enabled && Boolean(row.nangoConnectionId), instanceUrl };
 }
 
 /**

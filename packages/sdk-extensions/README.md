@@ -359,6 +359,17 @@ digits, with single hyphens between them. A connector cannot be the category con
 same category. A value of another form is refused at install and by the
 conformance check.
 
+## `cinatra.settingsOwner` — who owns a connector's settings (NOT part of the ABI)
+
+Settings include everything the connector saves, including keys and connections.
+Use `"person"`, `"organization"` or `"installation"` for settings that belong to
+one person, one organization or the whole installation. When each stored row
+states its own owner, list at least two different values, each only once.
+
+The host reads ownership only from this field. A connector that saves nothing
+leaves it out. For a connector with a setup page, the check reports a missing
+field as an advisory. A missing value never implies any of the three owners.
+
 ## `cinatra.devServices` — the connector's development services (NOT part of the ABI)
 
 A connector MAY declare `cinatra.devServices`: the package-relative path of one
