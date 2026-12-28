@@ -96,6 +96,9 @@ describe("the outside system a connector declares", () => {
     ["comparison on a screen", "vendor-short-name-decision-in-core-screen", (n) => ({ "src/app/view.tsx": `const a = selected === "${n}";` })],
     ["comparison in code", "vendor-short-name-decision-in-core-code", (n) => code(`const a = stored === "${n}";`)],
     ["connector tag", "vendor-short-name-decision-in-core-code", (n) => code(`const a = row.connectorKind === "${n}";`)],
+    ["connector tag on a screen", "vendor-short-name-decision-in-core-screen", (n) => ({ "src/app/view.tsx": `const a = row.connectorKind === "${n}";` })],
+    ["kind of a connector as a type", "vendor-name-in-type-union", (n) => code(`interface ConnectorRow { kind: "${n}" | "none" }`)],
+    ["kind of a connection in a schema", "vendor-name-in-permitted-value", (n) => code(`const connectionRow = z.object({ kind: z.enum(["${n}"]) });`)],
     ["switch on a connection tag", "vendor-short-name-decision-in-core-code", (n) => code(`switch (connection.kind) { case "${n}": break; }`)],
     ["list lookup", "vendor-short-name-lookup-in-core", (n) => code(`const a = ["${n}"].includes(stored);`)],
     ["argument of includes", "vendor-short-name-includes-in-core", (n) => code(`const a = h.includes("${n}");`)],
@@ -110,6 +113,16 @@ describe("the outside system a connector declares", () => {
   /** Where the name stands inside a name of core's: read only for a name that is no ordinary word. */
   const NAMES: [place: string, reading: string, files: (name: string) => Files][] = [
     ["tag of core's own", "vendor-short-name-decision-in-core-code", (n) => code(`const a = row.kind === "${n}";`)],
+    ["tag of core's own on a screen", "vendor-short-name-decision-in-core-screen", (n) => ({ "src/app/view.tsx": `const a = row.kind === "${n}";` })],
+    ["switch on a tag on a screen", "vendor-short-name-decision-in-core-screen", (n) => ({ "src/app/view.tsx": `switch (row.kind) { case "${n}": break; }` })],
+    ["kind as a type", "vendor-name-in-type-union", (n) => code(`interface Row { kind: "${n}" | "none" }`)],
+    ["named kind type", "vendor-name-in-type-union", (n) => code(`type RowKind = "${n}" | "none";`)],
+    ["pick from a kind", "vendor-short-name-type-in-core", (n) => code(`type A = Extract<Row["kind"], "${n}">;`)],
+    ["condition on a kind", "vendor-short-name-type-in-core", (n) => code(`type A<RowKind> = RowKind extends "${n}" ? 1 : 2;`)],
+    ["kind in a schema", "vendor-name-in-permitted-value", (n) => code(`const row = z.object({ kind: z.enum(["${n}"]) });`)],
+    ["kind in a JSON schema", "vendor-name-in-permitted-value", (n) => code(`const row = { type: "object", properties: { kind: { type: "string", enum: ["${n}"] } } };`)],
+    ["list of kinds", "vendor-name-in-permitted-value", (n) => code(`const ROW_KINDS = ["${n}"] as const;`)],
+    ["constant kind", "vendor-name-in-module-constant", (n) => code(`const ROW_KIND = "${n}";`)],
     ["object key", "vendor-short-name-key-in-core", (n) => code(`const A: Record<string, number> = { ${n}: 1 };`)],
     ["file", "vendor-short-name-in-core-name", moduleNamed],
     ["folder", "vendor-short-name-in-core-name", (n) => ({ [`src/lib/${n}/index.ts`]: "export {};" })],
@@ -155,6 +168,13 @@ describe("the outside system a connector declares", () => {
     expect(found(files("lane"))).toEqual([]);
   });
 
+  it.each([...LITERALS, ...NAMES].filter(([, , files]) => "src/lib/mark.ts" in files("x")))("%s: reads a screen file as a code file", (_place, _reading, files) => {
+    for (const name of ["quill", "lane"]) {
+      const text = files(name)["src/lib/mark.ts"]!;
+      expect(found({ "src/lib/mark.tsx": text })).toHaveLength(found(code(text)).length);
+    }
+  });
+
   it("files a finding only under the rule of declared systems", () => {
     for (const [, , files] of [...LITERALS, ...NAMES]) {
       expect(found(files("quill")).filter((f) => !f.startsWith(`${RULE}: `))).toEqual([]);
@@ -170,8 +190,56 @@ describe("the outside system a connector declares", () => {
     expect(names.get("quill")).toMatchObject({ packages: ["@example-org/quill-connector"], host: "the outside system it declares" });
   });
 
-  it("skips a name that begins with the name of a core package", () => {
-    expect([...systems(SYSTEMS, [], ["@x/quill"]).keys()]).toEqual(["lane"]);
+  it("reads a name that a core package carries too", () => {
+    expect([...systems(SYSTEMS, [], ["@x/quill", "@x/lane"]).keys()].sort()).toEqual(["lane", "quill"]);
+    const files = { ...code('const a = stored === "quill";'), "packages/quill/package.json": JSON.stringify({ name: "@cinatra-ai/quill" }) };
+    expect(found(files)).toEqual([
+      expect.stringMatching(/\[vendor-short-name-decision-in-core-code\]$/), expect.stringMatching(/\[vendor-name-in-package-folder\]$/),
+    ]);
+  });
+
+  // Every non-empty string is a valid declared name (packages/extensions/check).
+  const FORMS: [declared: string, id: string, identifier: string][] = [
+    ["North Star", "north-star", "northStar"], ["Quill", "quill", "quill"], ["QuillBox", "quill-box", "quillBox"], [" north  star ", "north_star", "NorthStar"],
+    ["quill.io", "quill-io", "quillIo"], ["Ben & Jerry", "ben-jerry", "benJerry"], ["O'Quill", "o-quill", "oQuill"], ["Größe Neun", "größe-neun", "größeNeun"],
+  ];
+  const declaring = (name: string, ordinaryWord = false) => ({ manifests: { "any-connector": { kind: "connector", outsideSystem: { name, ordinaryWord } } } });
+  const literalPlaces = (text: string) => [
+    `const SYSTEM = ${text};`, `const LIST = [${text}];`, `const A = z.enum([${text}]);`, `type A = ${text} | "none";`,
+    `const a = stored === ${text};`, `const a = provider === ${text};`, `const a = enabled.has(${text});`, `type A = Ctx[${text}];`, `const A: Record<string, number> = { ${text}: 1 };`,
+  ];
+
+  it.each(FORMS)("reads the declared name %j in every place", (declared, id, identifier) => {
+    const plain = declaring(declared);
+    for (const text of [declared.trim(), id]) {
+      for (const place of literalPlaces(JSON.stringify(text))) expect(found(code(place), plain), place).toHaveLength(1);
+    }
+    for (const files of [
+      code(`export const ${identifier}Parts = () => [];`), code(`function ${identifier}Run() {}`), moduleNamed(id),
+      code(`open("/connectors/${id}");`), code(`open("/connectors/${encodeURIComponent(declared.trim())}");`),
+      { "docker-compose.yml": `services:\n  ${id}-db:\n    image: x\n` }, { "docker-compose.yml": `services:\n  db:\n    label: ${JSON.stringify(declared.trim())}\n` },
+      { "config/up.json": JSON.stringify({ services: [declared.trim()] }) },
+    ] as Files[]) expect(found(files, plain).length, JSON.stringify(files)).toBeGreaterThan(0);
+  });
+
+  it.each(FORMS)("reads the ordinary word %j as a whole string only", (declared, id, identifier) => {
+    const word = declaring(declared, true);
+    for (const text of [declared.trim(), id]) {
+      for (const place of literalPlaces(JSON.stringify(text))) expect(found(code(place), word), place).toHaveLength(1);
+    }
+    for (const files of [
+      code(`const a = row.kind === ${JSON.stringify(declared.trim())};`), code(`export const ${identifier}Parts = () => [];`), moduleNamed(id),
+      code(`const TEXT = "the ${declared.trim()} here";`), { "config/up.json": JSON.stringify({ services: [declared.trim()] }) },
+    ] as Files[]) expect(found(files, word), JSON.stringify(files)).toEqual([]);
+  });
+
+  it("reads a name without a letter or a digit as a whole string", () => {
+    for (const place of literalPlaces('"!!!"')) expect(found(code(place), declaring("!!!")), place).toHaveLength(1);
+    expect(found(code('const TEXT = "!"; const OTHER = "a!!!";'), declaring("!!!"))).toEqual([]);
+  });
+
+  it("accepts a text that only holds the words of a name", () => {
+    for (const text of ["North Star is up", "the north star", "North"]) expect(found(code(`const TEXT = "${text}";`), declaring("North Star"))).toEqual([]);
   });
 
   it("reads a name everywhere as soon as one connector declares it without the ordinary word mark", () => {

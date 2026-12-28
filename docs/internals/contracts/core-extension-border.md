@@ -2011,13 +2011,18 @@ the next section.
 ### `vendor-outside-system-name-in-core` (cinatra#7560)
 
 The rule takes `cinatra.outsideSystem.name` of every pinned non-artifact package. A manifest
-that cannot be read or parsed fails the gate. A name whose first words spell a whole core
-workspace package is skipped, as for connection keys.
+that cannot be read or parsed fails the gate. No package name of core takes a declared name
+out: a core package `packages/quill` is a finding for a declared `quill`.
+
+Any text that is not empty is a valid name. Where the rule compares a whole string, it reads the
+name as declared and the lower-case ids code makes of it: for `North Star` also `north star`,
+`north-star`, `north_star`, `northstar` and `northStar`. Signs such as `&` are left out of an id. A
+name without a letter or a digit is read only as a whole string.
 
 A name without `ordinaryWord: true` is read in every position connection keys are read in,
 with the same comparison:
 
-- decisions, lookups, object keys, types and tags, by exact spelling
+- decisions, lookups, object keys, types and tags, by the spellings above
 - file, folder, route, table, job and export names, and the imports of modules so named
 - the positions of the next sections: SDK members, host service ids, package folders,
   module imports, module constants, local functions, permitted values, type unions, stack files and
@@ -2033,11 +2038,19 @@ reads it only as a whole string literal:
 | A value that a schema or a top-level constant list permits | `z.enum(["plane"])` | finding |
 | A member of a type union | `type System = "plane" \| "none"` | finding |
 | A type or kind that names a connector or a connection | `row.connectorKind === "plane"` | finding |
-| Any other type or kind | `row.kind === "plane"` | none |
+| Any other type or kind, compared in a `.ts` or a `.tsx` file | `row.kind === "plane"` | none |
+| The declaration of such a type or kind: a type, a schema, a constant, a list | `type RowKind = "plane" \| "run"`, `ROW_KINDS = ["plane"]` | none |
+| A pick from such a type or kind | `Extract<Row["kind"], "plane">` | none |
 | An object key without quotes | `{ plane: 1 }` | none |
 | The word inside a longer name or text | `execution-plane.ts`, `planeParts` | none |
 | Stack files and addresses | `services.plane` | none |
 | A string in another place, such as a call argument | `open("plane")` | not read |
+
+A type or kind belongs to a connector or a connection when its own name or a name around it says so:
+`connectorKind`, `connection.kind`, `interface ConnectorRow { kind: … }`.
+
+A text with spaces, such as a constant's value, is a finding only when it is the declared name as a
+whole. `"North Star is up"` is no finding.
 
 When several connectors declare one name, it is an ordinary word only if all of them say so.
 

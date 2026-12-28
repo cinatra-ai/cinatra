@@ -2733,8 +2733,10 @@ const CODE_FILE_RE = /\.[cm]?[jt]s$/;
  *  access (`x["name"]`) and object keys (stage 3, scanVendorLookups, reads the first two).
  *
  *  Stage 3 (cinatra#5481): a `.jsx` file is a screen file too and is read here the same way. */
-export function scanVendorScreenDecisions({ file, text, vendors }) {
+export function scanVendorScreenDecisions({ file, text, vendors, readTags = false }) {
   if (!SCREEN_FILE_RE.test(file)) return [];
+  // A screen's tags are read, except for the names whose tags count at a connection only.
+  const isTag = readTags === "connection" ? exemptTag(readTags) : () => false;
   const sf = parseLiteralRuleFile(file, text);
   if (!sf) return [];
   const out = [];
@@ -2756,11 +2758,11 @@ export function scanVendorScreenDecisions({ file, text, vendors }) {
     if (isEquality(n)) {
       for (const [lit, other] of [[n.left, n.right], [n.right, n.left]]) {
         const name = stringValue(lit);
-        if (name === null || !vendors.has(name) || identityOperandText(other, sf)) continue;
+        if (name === null || !vendors.has(name) || identityOperandText(other, sf) || isTag(other)) continue;
         report(name, unwrap(other).getText(sf), n, "comparison");
       }
     } else if (ts.isSwitchStatement(n)) {
-      if (identityOperandText(n.expression, sf)) return;
+      if (identityOperandText(n.expression, sf) || isTag(n.expression)) return;
       for (const c of n.caseBlock.clauses) {
         if (!ts.isCaseClause(c)) continue;
         const name = stringValue(c.expression);
@@ -2775,6 +2777,9 @@ export function scanVendorScreenDecisions({ file, text, vendors }) {
  *  `.ts` files. Its own rule id for the same reason as stage 1: the base guard never lets a rule it
  *  already ratchets gain an entry, so this reading is seeded once and then only shrinks. */
 export const VENDOR_CODE_DECISION_RULE = "vendor-short-name-decision-in-core-code";
+
+const TAG_NAME_RE = /(?:^(?:type|kind)|(?:Type|Kind))$/;
+const CONNECTION_NAME_RE = /connector|connection/i;
 
 /** True when `node` (after unwrap) is a TAG position: an identifier, or a chain of property accesses
  *  (`?.` allowed) down to an identifier or `this`, whose last name is `type` or `kind`, or ends in
@@ -2792,14 +2797,42 @@ function isTagOperand(node, excludedName) {
   if (!(ts.isIdentifier(link) || link.kind === ts.SyntaxKind.ThisKeyword)) return false;
   if (ts.isIdentifier(link) && excludedName?.test(link.text)) return false;
   const last = ts.isIdentifier(u) ? u.text : ts.isPropertyAccessExpression(u) ? u.name.text : null;
-  return last !== null && /(?:^(?:type|kind)|(?:Type|Kind))$/.test(last);
+  return last !== null && TAG_NAME_RE.test(last);
 }
 
 function exemptTag(readTags) {
   if (readTags === "connection") {
-    return (node) => isTagOperand(node, /connector|connection/i);
+    return (node) => isTagOperand(node, CONNECTION_NAME_RE);
   }
   return readTags ? () => false : isTagOperand;
+}
+
+/** A type that names a tag of core's own: `RowKind`, `Row["kind"]`. */
+function isTagType(type) {
+  const t = unwrapType(type);
+  if (!t || CONNECTION_NAME_RE.test(t.getText())) return false;
+  if (ts.isIndexedAccessTypeNode(t)) return TAG_NAME_RE.test(literalTypeValue(t.indexType) ?? "");
+  return ts.isTypeReferenceNode(t) && ts.isIdentifier(t.typeName) && TAG_NAME_RE.test(t.typeName.text);
+}
+
+/** Does this string or type stand in the declaration of a tag of core's own? The nearest declared name
+ *  is a tag (`kind`, `RowKind`, `ROW_KINDS`) and no name around it is one of a connector or a
+ *  connection, or the string picks from a tag (`Extract<Row["kind"], "…">`). */
+function declaresOwnTag(node) {
+  let tag = null;
+  for (let n = node.parent, child = node; n; child = n, n = n.parent) {
+    if (tag === null && ts.isTypeReferenceNode(n) && n.typeArguments?.[1] === child && isTagType(n.typeArguments[0])) return true;
+    if (tag === null && ts.isConditionalTypeNode(n) && n.extendsType === child && isTagType(n.checkType)) return true;
+    const named = ts.isPropertySignature(n) || ts.isPropertyDeclaration(n) || ts.isPropertyAssignment(n) || ts.isParameter(n) ||
+      ts.isVariableDeclaration(n) || ts.isTypeAliasDeclaration(n) || ts.isInterfaceDeclaration(n) || ts.isClassDeclaration(n);
+    const name = named ? n.name?.text : undefined;
+    // `enum` is the keyword of a JSON schema, no name.
+    if (name === undefined || (ts.isPropertyAssignment(n) && name === "enum")) continue;
+    if (CONNECTION_NAME_RE.test(name)) return false;
+    tag ??= TAG_NAME_RE.test(name) || /(?:^|[a-z]|_)(?:Types|Kinds|TYPES?|KINDS?)$|^(?:types|kinds)$/.test(name);
+    if (!tag) return false;
+  }
+  return tag === true;
 }
 
 /** One vendor short name used as a decision key in a core `.ts` file (cinatra#5481, stage 2). Read as
@@ -3531,7 +3564,7 @@ function literalTypeValue(type) {
  *  substitution, a literal type reached through another type name, and names outside the derived
  *  vendor set are not read. An identity value declared under a name that does not end like one takes
  *  a disguise. */
-export function scanVendorTypePositions({ file, text, vendors, portNames = new Set(), shortNames = new Map() }) {
+export function scanVendorTypePositions({ file, text, vendors, portNames = new Set(), shortNames = new Map(), readTags = false }) {
   const sf = parseLiteralRuleFile(file, text);
   if (!sf) return [];
   const out = [];
@@ -3567,6 +3600,8 @@ export function scanVendorTypePositions({ file, text, vendors, portNames = new S
   const readPick = (n) => {
     if (ts.isIndexedAccessTypeNode(n)) {
       read(n.indexType, n.objectType.getText(sf), n, "indexed access type");
+    } else if (readTags === "connection" && isTagType(ts.isConditionalTypeNode(n) ? n.checkType : n.typeArguments?.[0])) {
+      return false;
     } else if (ts.isConditionalTypeNode(n)) {
       read(n.extendsType, n.checkType.getText(sf), n, "conditional type");
     } else if (ts.isTypeReferenceNode(n) && ts.isIdentifier(n.typeName) && PICKING_UTILITY_TYPES.has(n.typeName.text) && n.typeArguments?.length === 2) {
@@ -5199,12 +5234,22 @@ export function nameWordParts(name) {
     .map((p) => p.toLowerCase());
 }
 
+const OTHER_SIGN_RE = /[^\p{L}\p{N}\s_/.:[\]()@-]/u;
+const OTHER_SIGNS_RE = /[^\p{L}\p{N}]/gu;
+
+/** The words of a short name in one piece. A declared name can hold other signs (`Ben & Jerry`), and
+ *  code drops them. */
+function joinedWords(shortName) {
+  return nameWordParts(shortName).join("").replaceAll(OTHER_SIGNS_RE, "");
+}
+
 /** True when a run of whole word parts of `parts`, joined, equals the short name's own word parts
  *  joined (nameWordParts on both sides, so `-`, `.` and `_` in a package name count the same as in a
  *  core name): `github` is carried by `GitHub` (git + hub) and by `skills-github-pat`, not by
  *  `githubs`; `acme_cloud` is carried by `acme-cloud-client`. */
 export function carriesShortName(parts, shortName) {
-  const want = nameWordParts(shortName).join("");
+  const want = joinedWords(shortName);
+  if (OTHER_SIGN_RE.test(shortName)) parts = parts.map((part) => part.replaceAll(OTHER_SIGNS_RE, "")).filter(Boolean);
   if (!want) return false;
   for (let i = 0; i < parts.length; i += 1) {
     let run = "";
@@ -5332,7 +5377,7 @@ export function deriveConnectionKeyShortNames(repoRoot, pinnedPacks, known, work
   return declaredShortNames(loadManifestShortNames(repoRoot, pinnedPacks, fields), "the connection key it declares", known, workspacePackages);
 }
 
-function declaredShortNames(declared, host, known, workspacePackages) {
+function declaredShortNames(declared, host, known, workspacePackages = []) {
   const core = [...workspacePackages].map((pkg) => nameWordParts(pkg.replace(/^@[^/]+\//, "")));
   const knownNames = [...known.keys()];
   const names = new Map();
@@ -5348,17 +5393,33 @@ function declaredShortNames(declared, host, known, workspacePackages) {
 
 export const VENDOR_OUTSIDE_SYSTEM_RULE = "vendor-outside-system-name-in-core";
 
+/** The spellings of a declared name that are read as a whole string: the name itself and the
+ *  lower-case ids code makes of it (`North Star`: `north-star`, `north_star`, `northStar`, …). */
+function nameSpellings(name) {
+  const words = nameWordParts(name.replaceAll(OTHER_SIGNS_RE, " "));
+  const camel = words.map((word, i) => (i ? word[0].toUpperCase() + word.slice(1) : word)).join("");
+  const plain = nameWordParts(name).map((part) => part.replaceAll(OTHER_SIGNS_RE, "")).filter(Boolean);
+  return new Set([name, name.toLowerCase(), camel, ...["", "-", "_", " "].flatMap((mark) => [words.join(mark), plain.join(mark)])].filter(Boolean));
+}
+
 /** The names the pinned packages declare in `cinatra.outsideSystem`, in the shape of
- *  deriveConnectionKeyShortNames. A name is an ordinary word when every package that declares it says
- *  so; it counts as a whole string literal only (`literalOnly`), never inside a longer name. */
-export function deriveOutsideSystemNames(repoRoot, pinnedPacks, known, workspacePackages) {
-  const read = (ordinary) => loadManifestShortNames(repoRoot, pinnedPacks, [["cinatra.outsideSystem", (c) =>
-    (c.outsideSystem?.ordinaryWord === true) === ordinary ? [c.outsideSystem?.name] : []]]);
-  const named = (ordinary) => declaredShortNames(read(ordinary), "the outside system it declares", known, workspacePackages);
+ *  deriveConnectionKeyShortNames, with their spellings. Any non-empty text is a valid name. A name is an
+ *  ordinary word when every package that declares it says so; it counts as a whole string literal only
+ *  (`literalOnly`), never inside a longer name, and so does a name without a letter or a digit. No
+ *  package name of core takes a declared name out. */
+export function deriveOutsideSystemNames(repoRoot, pinnedPacks, known) {
+  const read = (ordinary) => loadManifestShortNames(repoRoot, pinnedPacks, [["cinatra.outsideSystem", (c) => {
+    const { name, ordinaryWord } = c.outsideSystem ?? {};
+    return typeof name === "string" && (ordinaryWord === true) === ordinary ? [name.trim()] : [];
+  }]]);
+  const named = (ordinary) => declaredShortNames(read(ordinary), "the outside system it declares", known);
   const names = named(true);
   for (const entry of names.values()) Object.assign(entry, { ordinaryWord: true, literalOnly: true });
-  for (const [name, entry] of named(false)) names.set(name, entry);
-  for (const entry of names.values()) entry.outsideSystem = true;
+  for (const [name, entry] of named(false)) {
+    if (!name.replaceAll(OTHER_SIGNS_RE, "")) entry.literalOnly = true;
+    names.set(name, entry);
+  }
+  for (const [name, entry] of names) Object.assign(entry, { outsideSystem: true, spellings: nameSpellings(name) });
   return names;
 }
 
@@ -5999,7 +6060,7 @@ export function exportedNamesOf({ file, text }) {
  *  name and is not parsed. */
 export function vendorExportFindings({ repoRoot, vendors, known }) {
   const shorts = [...vendors.keys()].sort();
-  const wants = shorts.map((s) => nameWordParts(s).join("")).filter(Boolean);
+  const wants = shorts.map(joinedWords).filter(Boolean);
   const declared = [];
   if (!wants.length) return [];
   for (const dir of vendorReadCodeRoots(repoRoot)) {
@@ -6045,15 +6106,24 @@ export const VENDOR_STACK_RULE = "vendor-name-in-stack-file";
 // A part that holds a dot is quoted, so two dotted keys never read alike.
 const keyPart = (name) => (/[."]/.test(name) ? JSON.stringify(name) : name);
 
-/** `value`: `name` is the whole value of a string, the one form an ordinary word is read in. */
-function positionMatches(name, combined, value = false) {
+/** `value`: `name` is the whole value of a string, the one form a `literalOnly` name is read in. An
+ *  ordinary word does not count where a tag of core's own is declared (`ownTag`). A text with a space
+ *  counts only when it is a declared outside system as a whole. */
+function positionMatches(name, combined, { value = false, ownTag = false } = {}) {
   const parts = nameWordParts(name);
-  const matches = [...combined.keys()].filter((short) =>
-    combined.get(short).ordinaryWord ? value && name === short : carriesShortName(parts, short));
+  const spaced = /\s/.test(name);
+  const matches = [...combined.keys()].filter((short) => {
+    const entry = combined.get(short);
+    if (entry.literalOnly) return value && !(ownTag && entry.ordinaryWord) && Boolean(entry.spellings?.has(name));
+    if (value && spaced) return Boolean(entry.outsideSystem) && sameWords(name, short);
+    return carriesShortName(parts, short);
+  });
   // A place that also carries another vendor name stays with that name.
   const others = matches.filter((short) => !combined.get(short).outsideSystem);
   return others.length ? others : matches;
 }
+
+const sameWords = (a, b) => a.replaceAll(OTHER_SIGNS_RE, "").toLowerCase() === b.replaceAll(OTHER_SIGNS_RE, "").toLowerCase();
 
 function namesInText(text, combined) {
   const names = new Set();
@@ -6061,6 +6131,10 @@ function namesInText(text, combined) {
   for (const reading of new Set([text, text.replace(/\\[abfnrtv]/g, " ")])) {
     for (const piece of reading.match(/[\p{L}\p{Nd}._-]+/gu) ?? []) {
       for (const name of positionMatches(piece, combined)) names.add(name);
+    }
+    // A declared name of several words stands across the pieces.
+    for (const [short, entry] of combined) {
+      if (entry.outsideSystem && !entry.literalOnly && /[^\p{L}\p{Nd}._-]/u.test(short) && carriesShortName(nameWordParts(reading), short)) names.add(short);
     }
   }
   return names;
@@ -6079,10 +6153,10 @@ function positionFinding({ rule, file, line, label, message, suffix = "" }, name
 // With a scheme or without one: `https://…`, `wss://…`, `//…`.
 const WEB_LINK_RE = /^(?:[a-z][a-z\d+.-]*:)?\/\//i;
 
-/** A plain string that can be a name: no whitespace and no web link. Else null. */
+/** A plain string that can be a name: no web link. Else null. */
 function nameValue(node) {
   const value = plainStringValue(node);
-  return value !== null && !/\s/.test(value) && !WEB_LINK_RE.test(value) ? value : null;
+  return value !== null && !WEB_LINK_RE.test(value) ? value : null;
 }
 
 /** One finding for a constant's name and one for its value, whatever another rule reports there. */
@@ -6093,15 +6167,15 @@ function moduleConstantFindings(file, sf, combined, baselineKeys) {
     if (init && (ts.isArrowFunction(init) || ts.isFunctionExpression(init))) continue;
     const name = decl.name.text;
     const line = sf.getLineAndCharacterOfPosition(decl.name.getStart(sf)).line + 1;
-    const add = (label, text, isValue = false) => {
-      const names = positionMatches(text, combined, isValue);
+    const add = (label, text, reading) => {
+      const names = positionMatches(text, combined, reading);
       if (names.length) out.push(positionFinding({
         rule: VENDOR_MODULE_CONSTANT_RULE, file, line, label, message: "core names a constant after an outside vendor",
       }, names, combined, baselineKeys));
     };
     add(`constant ${name}`, name);
     const value = nameValue(init);
-    if (value !== null) add(`value of constant ${name}`, value, true);
+    if (value !== null) add(`value of constant ${name}`, value, { value: true, ownTag: declaresOwnTag(decl.initializer) });
   }
   return out;
 }
@@ -6188,8 +6262,8 @@ function permittedValueFindings(file, sf, combined, baselineKeys) {
     const value = nameValue(node);
     const label = `${place} value ${value}`;
     if (value === null || seen.has(label)) return;
-    seen.add(label);
-    const names = positionMatches(value, combined, true);
+    const names = positionMatches(value, combined, { value: true, ownTag: declaresOwnTag(node) });
+    if (names.length) seen.add(label);
     if (names.length) out.push(positionFinding({
       rule: VENDOR_PERMITTED_VALUE_RULE, file, line: sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1,
       label, message: "core permits a value named after an outside vendor",
@@ -6338,8 +6412,8 @@ function typeUnionFindings(file, text, combined, shortNames, baselineKeys) {
       const all = members(n);
       const set = shortNameSetMembers(all.map((m) => m.value), shortNames)?.found ?? [];
       for (const { node, value } of all) {
-        if (value === null || seen.has(value) || set.includes(value) || /\s/.test(value) || WEB_LINK_RE.test(value)) continue;
-        const names = positionMatches(value, combined, true);
+        if (value === null || seen.has(value) || set.includes(value) || WEB_LINK_RE.test(value)) continue;
+        const names = positionMatches(value, combined, { value: true, ownTag: declaresOwnTag(node) });
         if (!names.length) continue;
         seen.add(value);
         out.push(positionFinding({
@@ -6479,8 +6553,10 @@ function vendorStackPositions(file, text, combined) {
     if (!node || isAlias(node)) return;
     if (isScalar(node)) {
       const value = node.value;
-      if (typeof value === "string" && (key || !json || !/\s/.test(value))) {
-        for (const name of namesInText(value, combined)) {
+      if (typeof value === "string") {
+        // A JSON text with spaces is prose: it counts only when it is a name as a whole.
+        const prose = json && !key && /\s/.test(value);
+        for (const name of prose ? positionMatches(value, combined, { value: true, ownTag: true }) : namesInText(value, combined)) {
           const detail = `entry ${entry} carries ${name}`;
           if (seen.has(detail)) continue;
           seen.add(detail);
@@ -7023,13 +7099,17 @@ export function scanRepository({
   const namesBefore = new Map([...knownNames, ...declaredKeys]);
   const declaredSystems = outsideSystemNames ?? (!vendors || vendorShortNames
     ? new Map()
-    : deriveOutsideSystemNames(repoRoot, pinnedPacks, namesBefore, workspacePackages));
-  const hostSystems = new Map([...declaredSystems].filter(([name]) => vendors?.has(name) && !declaredProviders.has(name) && !declaredKeys.has(name)));
-  const systems = new Map([...declaredSystems].filter(([name]) => !namesBefore.has(name)));
+    : deriveOutsideSystemNames(repoRoot, pinnedPacks, namesBefore));
+  // Each spelling of a declared system, for the readings that compare a whole string. A plain name
+  // stands after the ordinary words, so its entry wins.
+  const spelled = new Map([...declaredSystems].flatMap(([, system]) => [...system.spellings].map((spelling) => [spelling, system])));
+  const hostSystems = new Map([...spelled].filter(([name]) => vendors?.has(name) && !declaredProviders.has(name) && !declaredKeys.has(name)));
+  const systems = new Map([...spelled].filter(([name]) => !namesBefore.has(name)));
   const ordinaryWords = new Map([...systems].filter(([, system]) => system.ordinaryWord));
-  const systemNames = new Map([...systems].filter(([, system]) => !system.literalOnly));
+  const positionSystems = new Map([...declaredSystems].filter(([name]) => !namesBefore.has(name)));
+  const systemNames = new Map([...positionSystems].filter(([, system]) => !system.literalOnly));
   const literals = new Map([...knownNames, ...literalKeys, ...systems]);
-  const combined = new Map([...knownNames, ...keys, ...systemNames, ...ordinaryWords]);
+  const combined = new Map([...knownNames, ...keys, ...positionSystems]);
   const positions = [];
   const knownPaths = new Set();
   const importsByFile = new Map();
@@ -7046,7 +7126,8 @@ export function scanRepository({
   const manifests = connectorManifests ?? (!vendors || vendorShortNames ? new Map() : readPinnedManifests(repoRoot, pinnedPacks));
   const addresses = { names: connectorDeclaredNames(manifests), occurrenceDetail };
   const systemAddresses = {
-    names: new Set([...declaredSystems].filter(([name, system]) => !system.ordinaryWord && !addresses.names.has(name)).map(([name]) => name)),
+    names: new Set([...spelled].filter(([, system]) => !system.ordinaryWord)
+      .flatMap(([name]) => [name, encodeURIComponent(name)]).filter((name) => !addresses.names.has(name))),
     occurrenceDetail,
   };
   // cinatra#5481, stage 5: the host port names the SDK declares, read where the vendor rule runs. A
