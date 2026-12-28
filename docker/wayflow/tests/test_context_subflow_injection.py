@@ -453,48 +453,63 @@ _ENTRIES = json.loads(
 )
 
 
+def _listed_slot(**fields: Any) -> Dict[str, Any]:
+    """A slot for a row of the list: the required fields, and what the row says.
+
+    Unlike ``_slot`` it adds no ``minItems`` and no ``maxItems``, so a row
+    without one is tested without one.
+    """
+    return {
+        "slotId": "ideaContext",
+        "acceptedArtifactExtensions": ["@example/voice-artifact"],
+        "selectionMode": "interactive",
+        "resolutionMode": "override",
+        **fields,
+    }
+
+
 @pytest.mark.parametrize("entries", _ENTRIES["accepted"], ids=json.dumps)
 def test_slot_entries_the_loader_accepts_7743(entries) -> None:
-    doc = _slim_spec([_slot(acceptedArtifactExtensions=entries)])
+    doc = _slim_spec([_listed_slot(acceptedArtifactExtensions=entries)])
     _, report = inject_context_subflows(doc, "t")
     assert [r["slot"] for r in report] == ["ideaContext"]
 
 
 @pytest.mark.parametrize("entries", _ENTRIES["refused"], ids=json.dumps)
 def test_slot_entries_the_loader_refuses_7743(entries) -> None:
-    doc = _slim_spec([_slot(acceptedArtifactExtensions=entries)])
+    doc = _slim_spec([_listed_slot(acceptedArtifactExtensions=entries)])
     with pytest.raises(ContextInjectionError, match="'ideaContext'.*acceptedArtifactExtensions"):
         inject_context_subflows(doc, "t")
 
 
 @pytest.mark.parametrize("slot_id", _ENTRIES["acceptedSlotIds"], ids=json.dumps)
 def test_slot_ids_the_loader_accepts_7743(slot_id) -> None:
-    _, report = inject_context_subflows(_slim_spec([_slot(slotId=slot_id)]), "t")
+    _, report = inject_context_subflows(_slim_spec([_listed_slot(slotId=slot_id)]), "t")
     assert [r["slot"] for r in report] == [slot_id]
 
 
 @pytest.mark.parametrize("bounds", _ENTRIES["acceptedBounds"], ids=json.dumps)
 def test_slot_bounds_the_loader_accepts_7743(bounds) -> None:
-    _, report = inject_context_subflows(_slim_spec([_slot(**bounds)]), "t")
+    _, report = inject_context_subflows(_slim_spec([_listed_slot(**bounds)]), "t")
     assert [r["slot"] for r in report] == ["ideaContext"]
 
 
 @pytest.mark.parametrize("bounds", _ENTRIES["refusedBounds"], ids=json.dumps)
 def test_slot_bounds_the_loader_refuses_7743(bounds) -> None:
     with pytest.raises(ContextInjectionError, match="minItems must be "):
-        inject_context_subflows(_slim_spec([_slot(**bounds)]), "t")
+        inject_context_subflows(_slim_spec([_listed_slot(**bounds)]), "t")
 
 
 @pytest.mark.parametrize("field, value", _ENTRIES["refusedValues"], ids=json.dumps)
 def test_slot_values_the_loader_refuses_7743(field, value) -> None:
     with pytest.raises(ContextInjectionError, match=f"invalid {field}"):
-        inject_context_subflows(_slim_spec([_slot(**{field: value})]), "t")
+        inject_context_subflows(_slim_spec([_listed_slot(**{field: value})]), "t")
 
 
 @pytest.mark.parametrize("ids", _ENTRIES["refusedSlotIds"], ids=json.dumps)
 def test_slot_ids_the_loader_refuses_7743(ids) -> None:
     with pytest.raises(ContextInjectionError, match="slotId"):
-        inject_context_subflows(_slim_spec([_slot(slotId=slot_id) for slot_id in ids]), "t")
+        inject_context_subflows(_slim_spec([_listed_slot(slotId=slot_id) for slot_id in ids]), "t")
 
 
 @pytest.mark.parametrize(
@@ -504,7 +519,7 @@ def test_slot_ids_the_loader_refuses_7743(ids) -> None:
 )
 def test_a_wrong_list_counts_only_in_a_flow_7743(node, flow) -> None:
     # A list that is wrong, once in a flow inside the flow and once in plain data.
-    doc = _slim_spec([_slot()])
+    doc = _slim_spec([_listed_slot()])
     doc["$referenced_components"]["inside"] = {**node, "metadata": {"cinatra": {"contextSlots": 7}}}
     if flow:
         with pytest.raises(ContextInjectionError, match="must be an array"):

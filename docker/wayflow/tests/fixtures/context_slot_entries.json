@@ -55,6 +55,7 @@
   ],
   "acceptedBounds": [
     {"resolutionMode": "override", "minItems": 0},
+    {"resolutionMode": "override", "maxItems": 5},
     {"resolutionMode": "override", "minItems": 1, "maxItems": 5},
     {"resolutionMode": "accumulate", "minItems": 2, "maxItems": 2}
   ],
