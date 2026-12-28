@@ -20,10 +20,6 @@ import { resolveAgentRunMcpActor } from "@/lib/agent-run-actor-resolve";
 import { buildActorContextFromPrimitive } from "@/lib/authz/build-actor-context";
 import { resolveAssignmentScopeChain } from "@cinatra-ai/agents/effective-assigned-skills";
 import type { ActorContext } from "@/lib/authz/actor-context";
-import {
-  deriveOboCeilingChain,
-  oboCeilingContains,
-} from "@cinatra-ai/mcp-server/obo-ceiling";
 import { readTeamsForUser, readProjectGrantsForUser } from "@/lib/better-auth-db";
 import { resolveContextSlot } from "./context-resolver";
 import { captureSnapshotsForContextSlot } from "./object-content-snapshot";
@@ -360,6 +356,13 @@ export async function deriveContextRouteContext(
       "parent run has no org/runBy — refusing unscoped context resolution",
     );
   }
+  if (!run.oboCeiling) {
+    throw new ContextRouteError(
+      403,
+      "run_scope_missing",
+      "parent run has no saved scope ceiling — refusing context resolution",
+    );
+  }
   // 3. Forged-body defense. The RUN's TEMPLATE package is the trust root
   //    (server-derived; an AgentRunRecord carries no packageName). A missing
   //    run package fails closed.
@@ -432,25 +435,9 @@ export async function deriveContextRouteContext(
     },
   ) as unknown as ActorContext;
 
-  // Carry the agent's OBO scope-ceiling on this actor (same derivation as the
-  // bridge mint path). Re-derive from the run's LOCKED template anchor + project
-  // launch; prefer the run's PERSISTED chain when it contains the re-derived
-  // elements (superset-safe for composed-child parent elements), else the fresh
-  // derivation. A corrupt anchor derives null → no ceiling carried. No surface
-  // enforces it yet; this path attaches (never hard-fails on this internal
-  // context-resolution seam).
-  const recomputedCeiling = deriveOboCeilingChain({
-    ownerLevel: template?.ownerLevel ?? null,
-    ownerId: template?.ownerId ?? null,
-    orgId: run.orgId,
-    projectId: run.projectId,
-  });
-  if (recomputedCeiling) {
-    actor.oboCeiling =
-      run.oboCeiling && oboCeilingContains(run.oboCeiling, recomputedCeiling)
-        ? run.oboCeiling
-        : recomputedCeiling;
-  }
+  // The scopes saved with the run at its start, for a child run also when they
+  // were composed with those of its parent. None is derived here.
+  actor.oboCeiling = run.oboCeiling;
 
   // THE PERSONAL LAYER BELONGS TO A PERSON (cinatra#2815 S3, epic #2812).
   //
