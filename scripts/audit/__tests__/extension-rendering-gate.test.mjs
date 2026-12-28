@@ -92,6 +92,9 @@ function mapLine(pkg, slot = "detail", resolution = "required", representations 
 // The two application sources the content-type rule reads beside the build
 // map, in the shapes the floor gate's readers parse.
 const ALLOWLIST_FILE = "src/lib/artifacts/artifact-read.ts";
+const CAPS_FILE = "src/lib/artifacts/preview-transport-class-caps-mb.json";
+// The transport classes with a byte cap: "font/x-listed" is listed without one.
+const FIXTURE_CAPS = { text: 10, image: 25, application: 100 };
 const DASHBOARD_FILE = "src/lib/dashboards/dashboard-artifact-twin-writer.ts";
 const FIXTURE_ALLOWLIST = ["text/markdown", "text/plain", "application/pdf", "image/png", "application/x-example", "font/x-listed"];
 const FIXTURE_DASHBOARD_MIME = "application/vnd.example.dashboard+json";
@@ -102,12 +105,6 @@ function allowlistSource(mimes) {
     "const PREVIEW_INLINE_MIME_ALLOWLIST: ReadonlySet<string> = new Set([",
     ...mimes.map((m) => `  "${m}",`),
     "]);",
-    // The transport classes with a byte cap: "font/x-listed" is listed without one.
-    "const PREVIEW_TRANSPORT_CLASS_BYTE_CAPS: Readonly<Record<string, number>> = {",
-    "  text: 10 * ONE_MB,",
-    "  image: 25 * ONE_MB,",
-    "  application: 100 * ONE_MB,",
-    "};",
     "",
   ].join("\n");
 }
@@ -147,6 +144,7 @@ function makeTree({ packs = fleet(), map = DEFAULT_MAP, floor = TODAY, lockExtra
   for (const p of packs) write(root, `extensions/example-org/${p.dir}/package.json`, p.manifest);
   write(root, MAP_FILE, buildMap(map));
   write(root, ALLOWLIST_FILE, allowlistSource(FIXTURE_ALLOWLIST));
+  write(root, CAPS_FILE, FIXTURE_CAPS);
   write(root, DASHBOARD_FILE, `const DASHBOARD_RESOURCE_MIME = "${FIXTURE_DASHBOARD_MIME}";\n`);
   write(root, "cinatra-required-extensions.lock.json", {
     packages: [...packs.map((p) => ({ packageName: p.manifest.name })), ...lockExtra.map((n) => ({ packageName: n }))],
@@ -172,7 +170,10 @@ function classifyFixture(root) {
   return classifyRendering({
     extensions: readClaimingExtensions(join(root, "extensions")),
     generatedEntries: readGeneratedRendererEntries(readFileSync(join(root, MAP_FILE), "utf8")),
-    mimeAllowlist: readMimeAllowlist(readFileSync(join(root, ALLOWLIST_FILE), "utf8")),
+    mimeAllowlist: readMimeAllowlist(
+      readFileSync(join(root, ALLOWLIST_FILE), "utf8"),
+      readFileSync(join(root, CAPS_FILE), "utf8"),
+    ),
     dashboardMime: readDashboardMime(readFileSync(join(root, DASHBOARD_FILE), "utf8")),
   });
 }
@@ -639,9 +640,9 @@ describe("extension-rendering-gate — a form drawn by a required content-type d
     expect(stale[0]).toContain("--write-baseline");
   });
 
-  it("(k) a tree without the allowlist source is a scanner error", () => {
+  it.each([ALLOWLIST_FILE, CAPS_FILE])("(k) a tree without %s is a scanner error", (file) => {
     const root = makeTree();
-    rmSync(join(root, ALLOWLIST_FILE));
+    rmSync(join(root, file));
     const res = runGate(root);
     expect(res.status).toBe(2);
     expect(res.stderr).toContain("SCANNER ERROR");

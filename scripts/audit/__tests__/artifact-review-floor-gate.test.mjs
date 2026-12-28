@@ -35,6 +35,7 @@ import * as floorGate from "../artifact-review-floor-gate.mjs";
 
 const GATE = fileURLToPath(new URL("../artifact-review-floor-gate.mjs", import.meta.url));
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
+const CAPS_FILE = "src/lib/artifacts/preview-transport-class-caps-mb.json";
 const BASELINE_REL = "scripts/audit/artifact-review-floor.baseline.json";
 
 const src = (rel) => readFileSync(join(REPO_ROOT, rel), "utf8");
@@ -67,7 +68,7 @@ function fixtureTree(packs) {
 // ---------------------------------------------------------------------------
 
 test("the MIME allowlist is read from the host's live safe-transport set", () => {
-  const allow = readMimeAllowlist(src(CANONICAL_SOURCES.mimeAllowlist));
+  const allow = readMimeAllowlist(src(CANONICAL_SOURCES.mimeAllowlist), src(CAPS_FILE));
   assert.ok(allow.has("text/markdown"));
   assert.ok(allow.has("application/pdf"));
   assert.ok(allow.has("image/png"));
@@ -81,7 +82,7 @@ test("the MIME allowlist is read from the host's live safe-transport set", () =>
 test("the allowlist reader REFUSES a set literal it cannot fully account for", () => {
   const doctored =
     'const PREVIEW_INLINE_MIME_ALLOWLIST: ReadonlySet<string> = new Set([\n  "text/plain",\n  ...EXTRA_MIMES,\n]);';
-  assert.throws(() => readMimeAllowlist(doctored), InfraError);
+  assert.throws(() => readMimeAllowlist(doctored, src(CAPS_FILE)), InfraError);
 });
 
 const LIVE_LIST = [
@@ -92,26 +93,32 @@ const LIVE_LIST = [
   "video/mp4", "video/ogg", "video/webm",
 ];
 
-test("every form on the live host list is served: the filter drops none of the 23", () => {
-  assert.deepEqual([...readMimeAllowlist(src(CANONICAL_SOURCES.mimeAllowlist))].sort(), LIVE_LIST);
+test("the live host list names these 23 forms, and the filter drops none of them", () => {
+  const live = src(CANONICAL_SOURCES.mimeAllowlist);
+  // The list as written first: a listed form that is not served must show here.
+  assert.deepEqual([...floorGate.readListedForms(live)].sort(), LIVE_LIST);
+  assert.deepEqual([...readMimeAllowlist(live, src(CAPS_FILE))].sort(), LIVE_LIST);
 });
 
 test("a listed form without a byte cap, or able to run script, is not counted as served (cinatra#4847)", () => {
   const live = src(CANONICAL_SOURCES.mimeAllowlist);
   const doctored = live.replace('  "text/plain",\n', '  "text/plain",\n  "font/woff2",\n  "text/html",\n');
-  assert.notEqual(doctored, live);
-  assert.deepEqual([...readMimeAllowlist(doctored)].sort(), LIVE_LIST);
+  assert.equal(floorGate.readListedForms(doctored).length, LIVE_LIST.length + 2);
+  assert.deepEqual([...readMimeAllowlist(doctored, src(CAPS_FILE))].sort(), LIVE_LIST);
   // Without the image cap no image form is served any more.
-  const noImage = live.replace(/\n  image: 25 \* ONE_MB,/, "");
-  assert.notEqual(noImage, live);
-  assert.deepEqual([...readMimeAllowlist(noImage)].sort(), LIVE_LIST.filter((form) => !form.startsWith("image/")));
+  const { image, ...noImage } = JSON.parse(src(CAPS_FILE));
+  assert.equal(image, 25);
+  const served = readMimeAllowlist(live, JSON.stringify(noImage));
+  assert.deepEqual([...served].sort(), LIVE_LIST.filter((form) => !form.startsWith("image/")));
 });
 
-test("the byte caps are read FAIL CLOSED", () => {
-  const live = src(CANONICAL_SOURCES.mimeAllowlist);
-  assert.throws(() => readMimeAllowlist(live.replace("  text: 10 * ONE_MB,", "  ...MORE,")), InfraError);
-  assert.throws(() => readMimeAllowlist(live.replace("  text: 10 * ONE_MB,", "  text: 0 * ONE_MB,")), InfraError);
-  assert.throws(() => readMimeAllowlist(live.replace("const PREVIEW_TRANSPORT_CLASS_BYTE_CAPS", "const OTHER")), InfraError);
+test("the audits load the byte caps the app loads: any spelling of a positive number, else FAIL CLOSED", () => {
+  assert.equal(CANONICAL_SOURCES.previewCaps, CAPS_FILE);
+  assert.ok(src(CANONICAL_SOURCES.mimeAllowlist).includes('from "./preview-transport-class-caps-mb.json"'));
+  assert.deepEqual([...floorGate.readTransportClasses('{"text":1e1,"image":2.5}')], ["text", "image"]);
+  for (const caps of ['{"text":0}', '{"text":-1}', '{"text":"10"}', '{"text":null}', "{}", "[10]", "null", "", undefined]) {
+    assert.throws(() => floorGate.readTransportClasses(caps), InfraError, String(caps));
+  }
 });
 
 test("isScriptCapableForm mirrors its canonical TS implementation", () => {

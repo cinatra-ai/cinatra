@@ -121,6 +121,7 @@ const DEFAULT_REPO_ROOT = resolve(__dirname, "..", "..");
 
 export const CANONICAL_SOURCES = Object.freeze({
   mimeAllowlist: "src/lib/artifacts/artifact-read.ts",
+  previewCaps: "src/lib/artifacts/preview-transport-class-caps-mb.json",
   dashboardMime: "src/lib/dashboards/dashboard-artifact-twin-writer.ts",
   generatedRenderers: "src/lib/generated/artifact-renderers.ts",
 });
@@ -140,21 +141,20 @@ function readSource(repoRoot, relPath) {
 // a silently narrower rule set.
 // ---------------------------------------------------------------------------
 
-/** The transport classes the preview route serves: the keys of its byte caps. */
-export function readTransportClasses(text) {
-  const m = stripComments(text).match(
-    /const PREVIEW_TRANSPORT_CLASS_BYTE_CAPS: Readonly<Record<string, number>> = \{([\s\S]*?)\n\};/,
-  );
-  if (!m) throw new InfraError("could not read PREVIEW_TRANSPORT_CLASS_BYTE_CAPS");
-  const lines = m[1].split("\n").map((l) => l.trim()).filter((l) => l.length > 0);
-  if (lines.length === 0) throw new InfraError("PREVIEW_TRANSPORT_CLASS_BYTE_CAPS parsed empty");
-  return new Set(
-    lines.map((line) => {
-      const entry = line.match(/^([a-z]+): [1-9]\d* \* ONE_MB,$/);
-      if (!entry) throw new InfraError(`PREVIEW_TRANSPORT_CLASS_BYTE_CAPS carries unparsed syntax (${line.slice(0, 40)})`);
-      return entry[1];
-    }),
-  );
+/** The transport classes the preview route serves: the keys of the byte-cap file
+ * the app itself loads. Anything but a positive number is refused. */
+export function readTransportClasses(capsJson) {
+  let caps;
+  try {
+    caps = JSON.parse(capsJson);
+  } catch {
+    throw new InfraError("could not read the preview byte caps");
+  }
+  const entries = caps !== null && typeof caps === "object" && !Array.isArray(caps) ? Object.entries(caps) : [];
+  if (entries.length === 0 || entries.some(([, mb]) => !(Number.isFinite(mb) && mb > 0))) {
+    throw new InfraError("the preview byte caps must name at least one class, each with a positive number");
+  }
+  return new Set(entries.map(([transportClass]) => transportClass));
 }
 
 // BYTE-MIRROR of `isScriptCapableForm` in the same TS leaf as
@@ -165,12 +165,8 @@ export function isScriptCapableForm(mime) {
   return SCRIPT_CAPABLE_FORMS.has(essence);
 }
 
-/**
- * The host-listed forms the preview route really serves: a listed form counts
- * only when its transport class has a byte cap and it cannot run script — the
- * one filter `systemRepresentationProviderSpecs()` applies to the same list.
- */
-export function readMimeAllowlist(text) {
+/** Every form the host list names, served or not. */
+export function readListedForms(text) {
   const m = stripComments(text).match(
     /const PREVIEW_INLINE_MIME_ALLOWLIST: ReadonlySet<string> = new Set\(\[([\s\S]*?)\n\]\);/,
   );
@@ -185,9 +181,19 @@ export function readMimeAllowlist(text) {
       `PREVIEW_INLINE_MIME_ALLOWLIST carries unparsed syntax (${residue.slice(0, 40)}) — this gate cannot derive it`,
     );
   }
-  const classes = readTransportClasses(text);
+  return mimes;
+}
+
+/**
+ * The host-listed forms the preview route really serves: a listed form counts
+ * only when its transport class has a byte cap and it cannot run script — the
+ * one filter `systemRepresentationProviderSpecs()` applies to the same list.
+ */
+export function readMimeAllowlist(text, capsJson) {
+  const listed = readListedForms(text);
+  const classes = readTransportClasses(capsJson);
   return new Set(
-    mimes.filter((mime) => classes.has(mime.slice(0, mime.indexOf("/"))) && !isScriptCapableForm(mime)),
+    listed.filter((mime) => classes.has(mime.slice(0, mime.indexOf("/"))) && !isScriptCapableForm(mime)),
   );
 }
 
@@ -671,7 +677,10 @@ export function main(argv = process.argv.slice(2)) {
   let baseline;
   let grew = [];
   try {
-    const mimeAllowlist = readMimeAllowlist(readSource(repoRoot, CANONICAL_SOURCES.mimeAllowlist));
+    const mimeAllowlist = readMimeAllowlist(
+      readSource(repoRoot, CANONICAL_SOURCES.mimeAllowlist),
+      readSource(repoRoot, CANONICAL_SOURCES.previewCaps),
+    );
     const dashboardMime = readDashboardMime(readSource(repoRoot, CANONICAL_SOURCES.dashboardMime));
     const generatedEntries = readGeneratedRendererEntries(
       readSource(repoRoot, CANONICAL_SOURCES.generatedRenderers),

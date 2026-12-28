@@ -27,6 +27,8 @@ import {
 } from "@cinatra-ai/objects/registry";
 import { registerAllObjectTypes } from "@/lib/register-all-object-types";
 
+import previewClassCapsMb from "./preview-transport-class-caps-mb.json";
+
 // The artifact type set, the canonical `object.*` row gate and the authorised
 // row read of `getArtifact` (`./artifact-service`) live here, in a module that
 // reaches no artifact creation code, so a read that needs only the row can
@@ -618,17 +620,12 @@ export const PREVIEW_INLINE_MIME_ALLOWLIST_FOR_TESTS = PREVIEW_INLINE_MIME_ALLOW
 // (audio/video) is range-served (never buffered wholesale), so the cap bounds
 // which artifacts are previewable — not per-request transfer size.
 //
-// THE ONE LIST of the classes the preview route serves (cinatra#4847): the route
-// reads it for the cap, the system registrar binds no form outside it, and the
-// two display audits under scripts/audit/ read this constant's text.
+// THE ONE LIST of the classes the preview route serves (cinatra#4847) is
+// `preview-transport-class-caps-mb.json` (class to MB): the route reads it for the
+// cap, the system registrar binds no form outside it, and the two display audits
+// under scripts/audit/ load the same file.
 const ONE_MB = 1024 * 1024;
-const PREVIEW_TRANSPORT_CLASS_BYTE_CAPS: Readonly<Record<string, number>> = {
-  text: 10 * ONE_MB,
-  image: 25 * ONE_MB,
-  application: 100 * ONE_MB,
-  audio: 100 * ONE_MB,
-  video: 500 * ONE_MB,
-};
+const PREVIEW_CLASS_CAPS_MB: Readonly<Record<string, number>> = previewClassCapsMb;
 
 /** The transport class (top-level MIME type) a byte cap is keyed by. */
 function transportClassOf(mime: string): string {
@@ -640,8 +637,8 @@ function transportClassOf(mime: string): string {
  * class is not served (the route then answers 415). */
 export function previewByteCapFor(mime: string): number | undefined {
   const transportClass = transportClassOf(mime);
-  return Object.hasOwn(PREVIEW_TRANSPORT_CLASS_BYTE_CAPS, transportClass)
-    ? PREVIEW_TRANSPORT_CLASS_BYTE_CAPS[transportClass]
+  return Object.hasOwn(PREVIEW_CLASS_CAPS_MB, transportClass)
+    ? PREVIEW_CLASS_CAPS_MB[transportClass] * ONE_MB
     : undefined;
 }
 
