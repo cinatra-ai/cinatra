@@ -35,21 +35,82 @@ describe("tool answers", () => {
     }
   });
 
-  it("answers with one sentence for a value that JSON cannot express, never with null", () => {
-    for (const value of [undefined, () => 1, Symbol("a"), BigInt(1), { count: BigInt(1) }, { run() {} }]) {
-      expect(prepareLlmToolAnswer(value, input, "test")).toEqual(unreadable);
-    }
+  // Each row: what the tool returns and the JSON the model gets, or null for the sentence.
+  const twice = { a: 1 };
+  const cycle: Record<string, unknown> = { a: 1 };
+  cycle.self = [cycle];
+  const hidden = Object.defineProperty({ a: 1 }, "b", { value: 2, enumerable: false });
+  it.each<[string, unknown, string | null]>([
+    ["nothing", undefined, null],
+    ["NaN", NaN, null],
+    ["Infinity", Infinity, null],
+    ["-Infinity in a field", { a: -Infinity }, null],
+    ["NaN in a list", [1, NaN], null],
+    ["a BigInt", BigInt(1), null],
+    ["a BigInt in a field", { a: BigInt(1) }, null],
+    ["a function", () => 1, null],
+    ["a function in a field", { a: 1, run() {} }, null],
+    ["a symbol", Symbol("a"), null],
+    ["a symbol in a field", { a: Symbol("a") }, null],
+    ["a symbol as a key", { a: 1, [Symbol("b")]: 2 }, null],
+    ["a hidden field", hidden, null],
+    ["undefined in a list", [1, undefined], null],
+    ["a hole in a list", [1, , 2], null],
+    ["a field written on a list", Object.assign([1], { a: 2 }), null],
+    ["a Date", new Date(0), null],
+    ["a Date in a field", { at: new Date(0) }, null],
+    ["a Map", new Map([["a", 1]]), null],
+    ["a Set in a field", { a: new Set([1]) }, null],
+    ["an Error", new Error("a"), null],
+    ["a class object", new (class Row { a = 1; })(), null],
+    ["a boxed number", Object(1), null],
+    ["bytes outside a file part", { a: new Uint8Array([1]) }, null],
+    ["a cycle", cycle, null],
+    ["a getter that throws", { get a() { throw new Error("a"); } }, null],
+    ["-0", { a: -0 }, '{"a":0}'],
+    ["an undefined field", { a: 1, b: undefined }, '{"a":1}'],
+    ["a getter", { get a() { return 1; } }, '{"a":1}'],
+    ["the same object twice", [twice, { b: twice }], '[{"a":1},{"b":{"a":1}}]'],
+    ["an object without a prototype", Object.assign(Object.create(null), { a: 1 }), '{"a":1}'],
+    ["a field named __proto__", JSON.parse('{"__proto__":{"a":1}}'), '{"__proto__":{"a":1}}'],
+    ["parsed JSON", JSON.parse('{"a":[null,true,1.5,"b",{}]}'), '{"a":[null,true,1.5,"b",{}]}'],
+  ])("reads a plain answer: %s", (_name, value, json) => {
+    expect(prepareLlmToolAnswer(value, input, "test")).toEqual(
+      json === null ? unreadable : { answer: [text(json)], message: [] },
+    );
   });
 
-  it("copies the answer once: a field is read once, and later changes do not reach the result", () => {
+  it("reads every field of a tool once", () => {
+    const reads: string[] = [];
+    const once = <T,>(name: string, value: T) => ({ enumerable: true, get() { reads.push(name); return value; } });
+    const inner = Object.defineProperties({}, { b: once("b", 2) });
+    const plain = Object.defineProperties({}, { cinatraToolAnswer: once("mark", 0), a: once("a", inner) });
+    expect(prepareLlmToolAnswer(plain, input, "test").answer).toEqual([text('{"cinatraToolAnswer":0,"a":{"b":2}}')]);
+    expect(reads.splice(0).sort()).toEqual(["a", "b", "mark"]);
+
+    const fields = Object.entries(file).map(([key, value]) => [key, once(key, value)]);
+    const part = Object.defineProperties({}, Object.fromEntries(fields));
+    const value = Object.defineProperties({}, { cinatraToolAnswer: once("mark", 1), parts: once("parts", [part]) });
+    expect(prepareLlmToolAnswer(value, input, "test").answer).toEqual([file]);
+    expect(reads.sort()).toEqual(["bytes", "mark", "mimeType", "name", "parts", "type"]);
+  });
+
+  it("stops at a cycle at once and does not run on until the stack is full", () => {
     let reads = 0;
-    const value = { get cinatraToolAnswer() { return reads++; }, count: 42 };
-    expect(prepareLlmToolAnswer(value, input, "test").answer).toEqual([text('{"cinatraToolAnswer":0,"count":42}')]);
+    const loop = { get self() { reads++; return loop; } } as object;
+    expect(prepareLlmToolAnswer({ loop }, input, "test")).toEqual(unreadable);
     expect(reads).toBe(1);
-    const bytes = new Uint8Array([7]);
-    const { answer } = prepareLlmToolAnswer(marked({ ...file, bytes }), input, "test");
-    bytes[0] = 8;
-    expect(answer).toEqual([{ ...file, bytes: new Uint8Array([7]) }]);
+  });
+
+  it("gives the bytes memory of their own, so the tool cannot change them later", () => {
+    for (const memory of [new ArrayBuffer(1), new SharedArrayBuffer(1)]) {
+      const bytes = new Uint8Array(memory);
+      bytes[0] = 7;
+      const { answer } = prepareLlmToolAnswer(marked({ ...file, bytes }), input, "test");
+      bytes[0] = 8;
+      expect(answer).toEqual([{ ...file, bytes: new Uint8Array([7]) }]);
+      expect(answer[0]!.type === "file" && answer[0]!.bytes.buffer).toBeInstanceOf(ArrayBuffer);
+    }
   });
 
   it("keeps the data of a plain answer whose own field has the name of the mark", () => {
@@ -147,6 +208,10 @@ describe("tool answers", () => {
       const results = [
         { cinatraToolAnswer: 1, parts: [file, { ...image, bytes: [3] }] },
         { cinatraToolAnswer: 1, parts: [file, { ...image, bytes: gone }] },
+        { cinatraToolAnswer: 1, parts: [file, { ...image, bytes: new Proxy(new Uint8Array([1]), {}) }] },
+        { cinatraToolAnswer: 1, parts: [file, { ...image, bytes: Object.create(Uint8Array.prototype) }] },
+        { cinatraToolAnswer: 1, parts: [file, { ...text("a"), text: 1 }] },
+        { cinatraToolAnswer: 1, parts: [file, { ...image, get name() { throw new Error("a"); } }] },
         { cinatraToolAnswer: 1, parts: [file, { ...image, mimeType: "image/" }] },
         { cinatraToolAnswer: 1, parts: [file, null] },
         { cinatraToolAnswer: 1, parts: new Array(1) },

@@ -70,7 +70,12 @@ export type LlmToolAnswerPart =
   | { type: "image"; mimeType: string; name: string; bytes: Uint8Array }
   | { type: "file"; mimeType: string; name: string; bytes: Uint8Array };
 
-/** Return this literal from execute to opt into parts. Any other value that JSON can express keeps its JSON form. */
+/**
+ * Return this literal from execute to opt into parts. A plain answer of null,
+ * strings, booleans, finite numbers, lists and plain objects keeps its JSON
+ * form. For anything else, a Date too, the model reads "The tool's answer could
+ * not be read.": return a date as text, for example with `toISOString()`.
+ */
 export type LlmToolAnswer = {
   readonly cinatraToolAnswer: 1;
   readonly parts: readonly LlmToolAnswerPart[];
