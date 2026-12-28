@@ -134,12 +134,12 @@ async function choiceOfSkills(runId: string, checkpoint = "recommendation") {
 }
 
 /** The agent asks whether it may publish. */
-async function publishes(runId: string, over: { ago?: number; attempt?: number } = {}) {
+async function publishes(runId: string, over: { ago?: number; attempt?: number; status?: string } = {}) {
   const id = `publish-${randomUUID()}`;
   await db.query(
-    `INSERT INTO cinatra."agent_run_publish_decisions" (id, org_id, run_id, node_id, gate_task_id, surfaced_values, created_at, expires_at, run_generation)
-     VALUES ($1, 'org-1', $2, 'post', $1, '[]', now() - $3 * interval '1 second', now() + interval '1 day', $4)`,
-    [id, runId, over.ago ?? 30, over.attempt ?? 0],
+    `INSERT INTO cinatra."agent_run_publish_decisions" (id, org_id, run_id, node_id, gate_task_id, surfaced_values, created_at, expires_at, run_generation, status)
+     VALUES ($1, 'org-1', $2, 'post', $1, '[]', now() - $3 * interval '1 second', now() + interval '1 day', $4, $5)`,
+    [id, runId, over.ago ?? 30, over.attempt ?? 0, over.status ?? "parked"],
   );
 }
 /** A tool that destroys something waits for the word of the person, since `ago` seconds. */
@@ -314,9 +314,10 @@ describe.skipIf(!RUN)("an open card and the messages that wait", () => {
     expect(await after(thread)).toBe("card m-2");
   });
 
-  it("holds for a new question of an agent that began before the answer", async () => {
+  it("holds for a new question of an agent that began before the answer, and that has published before", async () => {
     const thread = await conversation();
     const run = await agent("pending_approval", { ago: 300 });
+    await publishes(run, { ago: 200, status: "released" });
     await db.query(
       `INSERT INTO cinatra."agent_run_hitl_gates" (run_id, review_task_id, x_renderer, input_schema, gate_values, materialized_at)
        VALUES ($1, 'task-1', 'form', '{}', '{}', now() - interval '30 seconds')`, [run]);
