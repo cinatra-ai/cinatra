@@ -1,0 +1,217 @@
+// The strict pass over the file of a declared logo (cinatra#8023): what it reads, what it refuses and
+// with which sentence. The XML reading of jsdom is the judge: a text that the pass accepts is valid XML.
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { JSDOM } from "jsdom";
+import { describe, expect, it } from "vitest";
+import { checkExtensionFiles } from "../../../packages/extensions/check/src/index.mjs";
+import * as content from "../../../packages/extensions/check/src/logo-content.mjs";
+import { resolveDeclaredLogoInPackage } from "../lib/declared-logo.mjs";
+
+const SVG = "http://www.w3.org/2000/svg";
+const PATH = '<path d="M0 0h8v8z"/>';
+const svg = (inner = PATH, attrs = "") => `<svg xmlns="${SVG}" viewBox="0 0 8 8"${attrs}>${inner}</svg>`;
+const { window } = new JSDOM("");
+/** Whether jsdom reads the text as XML whose root is an SVG element. */
+const isSvg = (text) => {
+  const root = new window.DOMParser().parseFromString(text, "image/svg+xml").documentElement;
+  return root.localName === "svg" && root.namespaceURI === SVG && root.ownerDocument.getElementsByTagName("parsererror").length === 0;
+};
+const shown = (text) => content.sanitizeSvgToDataUri(text) !== null;
+const problem = (text) => content.logoProblem?.(text);
+
+const ACCEPTED = [
+  ["an XML line with an encoding", `<?xml version="1.0" encoding="UTF-8"?>\n${svg()}`],
+  ["an XML line in single quotes, with standalone", `<?xml version='1.0' encoding='utf-8' standalone='no' ?>${svg()}`],
+  ["a comment before the document", `<!-- Generator: made up 28.0 -->\n${svg()}`],
+  ["a comment after the document", `${svg()}\n<!-- end -->`],
+  ["a comment with an equals sign", svg(`<!-- size = 24 -->${PATH}`)],
+  ["a comment with a tag, a bare & and a backslash", svg(`<!-- <use> & C:\\logo was here -->${PATH}`)],
+  ["a title with an equals sign", svg(`<title>Plan A = B</title>${PATH}`)],
+  ["a title with a written &", svg(`<title>Salt &amp; Pepper</title>${PATH}`)],
+  ["a title outside ASCII", svg(`<title>Étoile 星</title><g id="étoile">${PATH}</g>`)],
+  ["single quotes, line ends and spaces in a tag", svg("<path\n  fill = '#123456'\n  d=\"M0 0h8v8z\"\n/>")],
+  ["an end tag with a space", svg(`<g>${PATH}</g >`)],
+];
+
+const REFUSED = [
+  ["a file that is cut off inside a tag", `<svg xmlns="${SVG}"><path d="M0 0h8v8z"`, "Line 1: the tag <path> is cut off"],
+  ["a file that is cut off after a tag", `<svg xmlns="${SVG}">\n<g>${PATH}`, "Line 2: <g> has no end tag"],
+  ["a missing end tag", svg(`<g>${PATH}`), "Line 1: </svg> stands where </g> belongs"],
+  ["an end tag without a start", `${svg()}</g>`, "Line 1: </g> closes nothing"],
+  ["a bare & in a title", svg("<title>Salt & Pepper</title>"), 'Line 1: write "&" as "&amp;"'],
+  ["a bare & in an attribute", svg('<g id="a&b"/>'), 'Line 1: write "&" as "&amp;"'],
+  ["an attribute twice", svg('<path fill="#000" d="M0 0" fill="#fff"/>'), 'Line 1: <path> has the attribute "fill" twice'],
+  ["an attribute without quotes", svg('<path fill=red d="M0 0"/>'), "Line 1: the tag <path> is cut off or not written correctly"],
+  ["two attributes without a space", svg('<path fill="red"d="M0 0"/>'), "Line 1: the tag <path> is cut off or not written correctly"],
+  ["two documents", `${svg()}\n${svg()}`, "Line 2: a second element starts after </svg>"],
+  ["text after the document", `${svg()}\nexport default`, "Line 2: text stands outside of <svg>"],
+  ["a no-break space outside of the document", `${svg()}\u00a0<!-- made -->`, "Line 1: text stands outside of <svg>"],
+  ["text before the document", `logo ${svg()}`, "Line 1: text stands outside of <svg>"],
+  ["an element name outside ASCII", svg("<étoile/>"), "Line 1: a logo may not hold the element <étoile>"],
+  ["an attribute name outside ASCII", svg('<g étiquette="x"/>'), 'Line 1: a logo may not hold the attribute "étiquette"'],
+  ["the root in capitals", `<SVG xmlns="${SVG}">${PATH}</SVG>`, "Line 1: write <SVG> as <svg>"],
+  ["an element in other letters", svg("<LinearGradient/>"), "Line 1: write <LinearGradient> as <linearGradient>"],
+  ["an attribute in other letters", `<svg xmlns="${SVG}" viewbox="0 0 8 8">${PATH}</svg>`, 'Line 1: write the attribute "viewbox" as "viewBox"'],
+  ["no xmlns", `<svg viewBox="0 0 8 8">${PATH}</svg>`, `Line 1: add xmlns="${SVG}" to <svg>`],
+  ["another xmlns", `<svg xmlns="http://made.example/up">${PATH}</svg>`, `Line 1: xmlns has to be "${SVG}"`],
+  ["another xmlns further in", svg('<g xmlns=""/>'), `Line 1: xmlns has to be "${SVG}"`],
+  ["a prefix without an address", svg(PATH, ' xmlns:made=""'), 'Line 1: "xmlns:made" may not stand in a logo'],
+  ["a prefix that XML keeps for itself", svg(PATH, ' xmlns:xml="http://made.example/up"'), 'Line 1: "xmlns:xml" may not stand in a logo'],
+  ["an address that XML keeps for itself", svg(PATH, ' xmlns:made="http://www.w3.org/2000/xmlns/"'), 'Line 1: "xmlns:made" may not stand in a logo'],
+  ["another encoding", `<?xml version="1.0" encoding="ISO-8859-1"?>${svg()}`, "Line 1: the XML line has to be"],
+  ["an XML line in capitals", `<?XML VERSION="1.0"?>${svg()}`, "Line 1: the XML line has to be"],
+  ["an XML line with a word in capitals", `<?xml version="1.0" standalone="YES"?>${svg()}`, "Line 1: the XML line has to be"],
+  ["an instruction inside", svg("<?made up?>"), 'Line 1: remove the instruction that starts with "<?"'],
+  ["a comment without an end", svg("<!-- made"), 'Line 1: a comment has no end or holds "--"'],
+  ["a comment with two dashes", svg("<!-- made -- up -->"), 'Line 1: a comment has no end or holds "--"'],
+  ["a document type", `<!DOCTYPE svg>${svg()}`, 'Line 1: remove the part that starts with "<!"'],
+  ["a part that is not read as markup", svg("<title><![CDATA[made]]></title>"), 'Line 1: remove the part that starts with "<!"'],
+  ["a bare <", svg("<title>1 < 2</title>"), 'Line 1: write "<" as "&lt;"'],
+  ["the end of a part in a text", svg("<title>a]]>b</title>"), 'Line 1: write "]]>" as "]]&gt;"'],
+  ["a sign that XML does not know", svg("<title>a\u0001b</title>"), "Line 1: the file holds a control character"],
+  ["a numbered character", svg("<title>&#65;</title>"), "Line 1: write the character itself instead of a reference"],
+  ["a numbered & sign", svg("<title>A &#38; B</title>"), "for a sign of the markup &amp;, &lt;, &gt; or &quot;"],
+  ["a reference in written quotes", svg('<path fill="url(&quot;#g&quot;)"/>'), 'Line 1: write url(#id) without quotes in the attribute "fill"'],
+  ["a file in UTF-16", Buffer.from(`\uFEFF${svg()}`, "utf16le").toString("utf8"), "Line 1: the file is not saved as UTF-8. Save it as UTF-8"],
+  ["empty lines before a fault", `\n\n${svg("<title>a & b</title>")}`, 'Line 3: write "&" as "&amp;"'],
+  ["a fault further down in a text", svg("<title>a\nb\nc & d</title>"), 'Line 3: write "&" as "&amp;"'],
+  ["a closing part further down in a text", svg("<title>a\nb ]]> c</title>"), 'Line 2: write "]]>"'],
+  ["a fault further down in a tag", svg('<path\n  d="M0 0"\n  onload="made()"/>'), 'Line 3: a logo may not hold the attribute "onload"'],
+  ["a named character", svg("<title>&nbsp;</title>"), "Line 1: write the character itself instead of a reference"],
+  ["no element", "<!-- made -->", "The file holds no <svg> element"],
+  ["an empty file", "", "The file holds no <svg> element"],
+  ["another root", `<g xmlns="${SVG}">${PATH}</g>`, "Line 1: the first element has to be <svg>"],
+];
+
+/** Each is valid XML, so only the rule it names can refuse it. */
+const HOSTILE = [
+  ["a script", svg("<script>made()</script>"), "a logo may not hold the element <script>"],
+  ["a style element", svg("<style>path{fill:red}</style>"), "a logo may not hold the element <style>"],
+  ["a picture", svg('<image width="8"/>'), "a logo may not hold the element <image>"],
+  ["an event handler", svg(PATH, ' onload="made()"'), 'a logo may not hold the attribute "onload"'],
+  ["a link", svg('<path href="#a"/>'), 'a logo may not hold the attribute "href"'],
+  ["an element with a prefix", svg("<made:path/>", ` xmlns:made="${SVG}"`), "a logo may not hold the element <made:path>"],
+  ["a copy of another file", svg('<use xlink:href="https://logo.example/a#b"/>', ' xmlns:xlink="http://www.w3.org/1999/xlink"'), "a logo may not hold the element <use>"],
+  ["an animation", svg('<animate attributeName="x"/>'), "a logo may not hold the element <animate>"],
+  ["a filter that loads a picture", svg('<feImage width="8"/>'), "a logo may not hold the element <feImage>"],
+  ["a style attribute", svg('<path style="fill:red"/>'), 'a logo may not hold the attribute "style"'],
+  ["an attribute of the author's own", svg('<path data-x="1"/>'), 'a logo may not hold the attribute "data-x"'],
+  ["another kind of address", svg('<path fill="foo://bar"/>'), 'the attribute "fill" names something outside of the logo'],
+  ["a mask from outside", svg('<path mask="url(https://logo.example/m.svg#m)"/>'), 'the attribute "mask" names something outside of the logo'],
+  ["an outside address", svg('<path fill="https://logo.example/a"/>'), 'the attribute "fill" names something outside of the logo'],
+  ["an outside file", svg('<path fill="url(other.svg#a)"/>'), 'the attribute "fill" names something outside of the logo'],
+  ["an outside file in written quotes", svg('<path fill="url(&quot;other.svg&quot;)"/>'), 'the attribute "fill" names something outside of the logo'],
+  ["a function that loads a picture", svg("<path fill=\"image-set('a')\"/>"), 'the attribute "fill" names something outside of the logo'],
+  ["a function of one browser", svg('<path fill="-webkit-canvas(made)"/>'), 'the attribute "fill" names something outside of the logo'],
+  ["a backslash", svg('<path fill="u\\72l(#g)"/>'), 'the attribute "fill" holds a backslash'],
+];
+
+describe("the strict pass", () => {
+  it.each(ACCEPTED)("accepts %s and changes nothing but the white space around it", (_, text) => {
+    expect(isSvg(text)).toBe(true);
+    expect(content.sanitizeSvgToDataUri(`\uFEFF${text}\n`)).toBe(`data:image/svg+xml;base64,${Buffer.from(text).toString("base64")}`);
+    expect(problem(text)).toBeNull();
+  });
+
+  it("only these refused cases are valid SVG: they are the limits of a logo, the others are broken files", () => {
+    const allowed = REFUSED.filter(([, text]) => isSvg(text)).map(([what]) => what);
+    expect(allowed).toEqual([
+      "an element name outside ASCII", "an attribute name outside ASCII", "an element in other letters", "an attribute in other letters",
+      "another xmlns further in", "another encoding", "an instruction inside", "a document type", "a part that is not read as markup", "a numbered character", "a numbered & sign",
+      "a reference in written quotes", "a fault further down in a tag",
+    ]);
+  });
+
+  it.each(REFUSED)("refuses %s and says what to correct", (_, text, sentence) => {
+    expect(shown(text)).toBe(false);
+    expect(problem(text)).toContain(sentence);
+  });
+
+  it.each(HOSTILE)("refuses %s for that reason, in a valid file", (_, text, sentence) => {
+    expect(isSvg(text)).toBe(true);
+    expect(shown(text)).toBe(false);
+    expect(problem(text)).toContain(sentence);
+  });
+
+  it("the hint of the check carries the sentence and stays a hint", () => {
+    const files = { "package.json": JSON.stringify({ name: "@example-org/made-up-connector", version: "0.1.0", cinatra: { kind: "connector", logo: "./logo.svg" } }), "logo.svg": svg("<title>Salt & Pepper</title>") };
+    const { findings } = checkExtensionFiles(Object.entries(files).map(([path, text]) => ({ path, bytes: new TextEncoder().encode(text) })));
+    const [hint] = findings.filter((f) => f.rule === "manifest.logo-not-shown");
+    expect(hint).toMatchObject({ file: "logo.svg", severity: "advisory" });
+    expect(hint.detail).toContain('Line 1: write "&" as "&amp;"');
+  });
+
+  it("the error of the generator carries the sentence", () => {
+    const dir = mkdtempSync(join(tmpdir(), "logo-content-reader-"));
+    try {
+      writeFileSync(join(dir, "logo.svg"), svg("<title>Salt & Pepper</title>"));
+      expect(resolveDeclaredLogoInPackage(dir, "./logo.svg")).toEqual({ dataUri: null, error: expect.stringMatching(/REJECTED by the SVG sanitizer — Line 1: write "&" as "&amp;"\. It must be /) });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("made-up texts, the same in every run", () => {
+  /** Numbers from a fixed seed (mulberry32). */
+  const numbers = (seed) => () => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const maker = (seed) => {
+    const next = numbers(seed);
+    const below = (n) => Math.floor(next() * n);
+    const pick = (list) => list[below(list.length)];
+    return { below, pick };
+  };
+  const PIECES = ["<", ">", "/", "=", '"', "'", "&", "&amp;", "&#65;", "&lt;", " ", "\n", "\u00a0", "\u0001", "\uFFFE", "\\", "é", "-", "--", "<!--", "-->", "]]>", "<?", "?>", "<![CDATA[", "<g>", "</g>", "<g/>", "</svg>", ' id="a"', " id='b'", ' xmlns=""', ' xmlns:a="b"', " xmlns:a=''", ' xmlns:xml="b"', ' xmlns:1="b"', ' a:id="x"', "xml", ":", "1"];
+  const BASES = [
+    ...ACCEPTED.map(([, text]) => text),
+    svg(`<defs><linearGradient id="g"><stop offset="0"/></linearGradient></defs><g><path d="M0 0" fill="url(#g)"/></g>`, ' xmlns:made="http://made.example/up"'),
+  ];
+
+  it("whatever the pass accepts, jsdom reads as an SVG document", () => {
+    const { below, pick } = maker(8023);
+    let accepted = 0;
+    let broken = 0;
+    for (let n = 0; n < 6000; n++) {
+      let text = pick(BASES);
+      for (let changes = 1 + below(3); changes > 0; changes--) {
+        const at = below(text.length + 1);
+        const cut = below(3) === 0 ? 0 : below(3) === 0 ? below(12) : 1;
+        text = text.slice(0, at) + (below(4) === 0 ? "" : pick(PIECES)) + text.slice(at + cut);
+      }
+      if (!shown(text)) {
+        broken += isSvg(text.trim()) ? 0 : 1;
+        continue;
+      }
+      accepted++;
+      expect(isSvg(text.trim()), JSON.stringify(text)).toBe(true);
+    }
+    // Both sides have to be met often, or the test says nothing.
+    expect(accepted).toBeGreaterThan(500);
+    expect(broken).toBeGreaterThan(1000);
+  });
+
+  it("a document put together by the rules is accepted", () => {
+    const { below, pick } = maker(328);
+    const space = () => pick([" ", "\n", "\t", "  "]);
+    const attributes = () => ["id", "fill", "class", "opacity"].filter(() => below(3) === 0).map((name) => space() + name + pick(["=", " = ", "=\n"]) + pick(['"a b"', "'x > y'", '"&amp;"', "'it is \"so\"'", '"url(#g)"', '""'])).join("");
+    const comment = () => pick(["<!---->", "<!-- a = b -->", "<!-- <g> & -->", "<!-- - - -->"]);
+    const inner = (depth) => Array.from({ length: below(4) }, () => {
+      if (below(4) === 0) return comment();
+      if (below(3) === 0) return pick(["a = b", " > ", "é &lt; &quot;", "\n"]);
+      const name = pick(["g", "path", "linearGradient", "text", "clipPath"]);
+      return depth === 0 || below(3) === 0 ? `<${name}${attributes()}${pick(["", " "])}/>` : `<${name}${attributes()}>${inner(depth - 1)}</${name}${pick(["", " "])}>`;
+    }).join("");
+    for (let n = 0; n < 1000; n++) {
+      const text = `${pick(["", '<?xml version="1.0"?>', '<?xml version="1.0" encoding="utf-8"?>\n'])}${pick(["", comment()])}${svg(inner(3), attributes())}${pick(["", `\n${comment()}`])}`;
+      expect(isSvg(text), JSON.stringify(text)).toBe(true);
+      expect(problem(text), JSON.stringify(text)).toBeNull();
+    }
+  });
+});

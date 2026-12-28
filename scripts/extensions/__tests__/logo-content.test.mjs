@@ -70,15 +70,17 @@ const NOT_SHOWN = [
 ];
 
 const VALID_NOT_SHOWN = [
-  ["an XML line with an encoding", `<?xml version="1.0" encoding="UTF-8"?>\n${GOOD}`],
-  ["a comment before the document", `<!-- made up -->\n${GOOD}`],
+  ["a name outside ASCII", svg('<g étiquette="x"/>')],
+  ["an element that is not in the list", svg("<switch/>")],
 ];
 const SHOWN = [
   ["shapes and an inner gradient", GOOD],
   ["an XML line with a version", `<?xml version="1.0"?>\n${GOOD}`],
   ["spaces around the equals signs", GOOD.replace('viewBox="0 0 8 8"', 'viewBox = "0 0 8 8"').replace('id="g"', 'id =\n"g"')],
   ["a second namespace declaration", svg('<path d="M0 0h8v8z"/>', ' xmlns:made="http://made.example/up" xml:space="preserve"')],
-  ["names outside ASCII", svg('<g id="étoile"><étoile étiquette="x"/></g>')],
+  ["an XML line with an encoding", `<?xml version="1.0" encoding="UTF-8"?>\n${GOOD}`],
+  ["a comment before the document", `<!-- made up -->\n${GOOD}`],
+  ["values and titles outside ASCII", svg('<title>Étoile = star</title><g id="étoile"/>')],
 ];
 
 // References to a gradient of the logo itself, in each written form.

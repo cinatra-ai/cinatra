@@ -9,7 +9,7 @@
 
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { resolve, sep } from "node:path";
-import { LOGO_FORM, MAX_LOGO_BYTES, sanitizeSvgToDataUri } from "../../../packages/extensions/check/src/logo-content.mjs";
+import { LOGO_FORM, logoProblem, MAX_LOGO_BYTES, sanitizeSvgToDataUri } from "../../../packages/extensions/check/src/logo-content.mjs";
 
 /**
  * Resolve a DECLARED `cinatra.logo` to `{ dataUri, error }` (cinatra#1482).
@@ -93,7 +93,7 @@ export function resolveDeclaredLogoInPackage(packageRoot, logoRel) {
     return {
       dataUri: null,
       error:
-        `cinatra.logo "${rel}" was REJECTED by the SVG sanitizer — it must be ${LOGO_FORM}`,
+        `cinatra.logo "${rel}" was REJECTED by the SVG sanitizer — ${logoProblem(svg)} It must be ${LOGO_FORM}`,
     };
   }
   return { dataUri, error: null };
