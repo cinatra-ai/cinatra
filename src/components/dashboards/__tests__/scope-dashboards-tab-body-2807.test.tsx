@@ -6,9 +6,7 @@
 // The third proof round graded the body absent or replaced on four of the five
 // scopes. Every assertion below quotes the sentence it locks:
 //
-//   - "The dashboards in <b>Team: Growth</b>." — a muted 13px line naming the
-//     ENTITY, drawn as `font-size:13px; color:var(--muted)` with the entity in
-//     ink inside it. NOT a bold heading naming the scope kind.
+//   - The caption names the entity in body text.
 //   - "On a personal scope the tab shows the acting user's own dashboards" —
 //     drawn with the caption "The dashboards you own."
 //   - "a personal user scope and the whole-workspace scope are not add-to-scope
@@ -22,6 +20,8 @@
 //   - "The panel sits inside the tab body: no bespoke panel, and no page-wide
 //     dashed frame" (the Application Design page's Workspace section).
 //   - the empty reading: "No dashboards in this scope yet".
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { createElement, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
@@ -35,10 +35,17 @@ vi.mock("next/navigation", () => ({
 }));
 
 import { Button } from "@/components/ui/button";
-import { ScopeDashboardsTab } from "@/components/dashboards/scope-dashboards-tab";
+import {
+  ScopeDashboardsTab,
+  ScopeDashboardsTabError,
+} from "@/components/dashboards/scope-dashboards-tab";
+import { ScopeAddDashboardButton } from "@/components/dashboards/scope-add-dashboard-button";
+import { ScopeAddSourcesProvider } from "@/components/dashboards/scope-add-sources";
+import { WorkspaceAddDashboardButton } from "@/components/dashboards/workspace-add-dashboard-button";
 import type {
   ScopeDashboardsTabData,
   ScopeDashboardTabRow,
+  ScopeReferenceSource,
 } from "@/components/dashboards/scope-dashboards-contract";
 
 afterEach(cleanup);
@@ -57,7 +64,7 @@ function data(over: Partial<ScopeDashboardsTabData> = {}): ScopeDashboardsTabDat
 }
 
 describe("the drawn caption", () => {
-  it("names the ENTITY in a muted, non-bold 13px line — not a kind-named heading", () => {
+  it("names the entity in a 14px foreground caption", () => {
     render(
       <ScopeDashboardsTab
         data={data()}
@@ -65,16 +72,14 @@ describe("the drawn caption", () => {
       />,
     );
     const caption = screen.getByTestId("scope-dashboards-caption");
-    // The drawn treatment: 13px, the muted ink token, and NOT a heading.
     expect(caption.className).toContain("text-scope-caption");
-    expect(caption.className).toContain("text-muted-foreground");
+    expect(caption.className).toContain("text-foreground");
     expect(caption.className).not.toContain("font-semibold");
     expect(caption.tagName).toBe("P");
     expect(caption.textContent).toBe("The dashboards in Team: Growth.");
-    // The entity itself is the ink half of that line.
     const entity = caption.querySelector("b");
     expect(entity?.textContent).toBe("Team: Growth");
-    expect(entity?.className).toContain("text-foreground");
+    expect(entity?.className).toContain("font-medium text-foreground");
     // The kind-named heading the third round graded is gone.
     expect(document.querySelector("h2")).toBeNull();
     expect(caption.textContent).not.toContain("Dashboards in this team");
@@ -169,9 +174,6 @@ describe("the ORGANIZATION scope draws the whole drawn body (fix leg 5)", () => 
 });
 
 describe("the empty block, at the drawn type step and under the drawing's own suppression rule (fix leg 5)", () => {
-  // The load-states drawing gives the empty panel two lines at two different
-  // steps: the headline at `font-weight:600; font-size:12.5px; color:var(--ink)`
-  // over the helper at `font-size:11px; color:var(--muted); line-height:1.5`.
   it("draws the headline one step over the helper, at the drawn sizes", () => {
     render(
       <ScopeDashboardsTab
@@ -181,12 +183,14 @@ describe("the empty block, at the drawn type step and under the drawing's own su
     );
     const headline = screen.getByText("No dashboards in this scope yet");
     expect(headline.className).toContain("text-scope-empty-title");
-    expect(headline.className).toContain("font-semibold");
+    expect(headline.className).toContain("font-medium");
     expect(headline.className).toContain("text-foreground");
     const helper = screen.getByText(/an existing dashboard, or create one/);
     expect(helper.className).toContain("text-scope-empty-help");
     expect(helper.className).not.toContain("font-semibold");
     expect(helper.className).toContain("text-muted-foreground");
+    expect(helper.className).toContain("mt-1.25");
+    expect(helper.querySelector("b")?.className).toContain("font-medium text-foreground");
     // The two steps are distinct — the round graded them equal.
     expect(headline.className).not.toContain("text-scope-empty-help");
     expect(helper.className).not.toContain("text-scope-empty-title");
@@ -264,5 +268,170 @@ describe("row anatomy", () => {
     expect(container.textContent).not.toContain("Listed");
     expect(container.textContent).not.toContain("home:");
     expect(screen.queryByRole("button", { name: "Remove" })).toBeNull();
+  });
+});
+
+describe("the look of each part, in the default theme and in the retro theme", () => {
+  /** The list, the empty box, the workspace caption, the error with Retry and
+   *  the two Add buttons. */
+  function renderEveryState() {
+    const caption = { kind: "entity", entityLabel: "Team: Growth" } as const;
+    return render(
+      <>
+        <ScopeAddSourcesProvider scopeLabel="Team: Growth" reference={{} as ScopeReferenceSource}>
+          <ScopeDashboardsTab
+            data={data({ rows: [ROW] })}
+            caption={caption}
+            add={<ScopeAddDashboardButton />}
+          />
+        </ScopeAddSourcesProvider>
+        <ScopeDashboardsTab data={data({ rows: [] })} caption={caption} />
+        <div data-testid="workspace-tab">
+          <ScopeDashboardsTab
+            data={data({ rows: [ROW] })}
+            caption={{ kind: "workspace" }}
+            add={
+              <WorkspaceAddDashboardButton
+                createDashboard={async () => ({ ok: true }) as never}
+                reference={null}
+              />
+            }
+          />
+        </div>
+        <ScopeDashboardsTabError onRetry={() => {}} />
+      </>,
+    ).container;
+  }
+
+  // Every retro rule of the tab, by the part it draws.
+  const RETRO: Record<string, Record<string, string>> = {
+    '[data-slot="scope-caption"]': { "font-size": "13px", color: "var(--muted-foreground)" },
+    '[data-slot="scope-caption"] b': { "font-weight": "600" },
+    '[data-slot="scope-name"]': { "font-weight": "600" },
+    '[data-slot="scope-meta"]': { "margin-top": "calc(var(--spacing) * 0.5)" },
+    '[data-slot="scope-icon"]': {
+      color: "var(--primary)",
+      "background-color": "color-mix(in oklab, var(--primary) 10%, transparent)",
+    },
+    '[data-slot="scope-list"]': {
+      "border-radius": "var(--radius-lg)", "border-color": "var(--line)", "background-color": "var(--card)",
+    },
+    '[data-slot="scope-list"] > li': { "border-color": "var(--line)" },
+    '[data-slot="scope-empty"]': { "border-radius": "var(--radius-lg)", "border-color": "var(--line)" },
+    '[data-slot="scope-empty"] b': { "font-weight": "600" },
+    '[data-slot="scope-empty"] p:first-child': { "font-weight": "600", "font-size": "12.5px" },
+    '[data-slot="scope-empty"] p + p': { "font-size": "11px", "margin-top": "calc(var(--spacing) * 1.5)" },
+    '[data-slot="scope-error"]': {
+      "border-radius": "var(--radius-lg)",
+      "border-color": "color-mix(in oklab, var(--destructive) 40%, transparent)",
+      "background-color": "color-mix(in oklab, var(--destructive) 5%, transparent)",
+    },
+    '[data-slot="scope-error"] p': { "font-weight": "600", "font-size": "var(--text-xs)", "line-height": "var(--tw-leading, var(--text-xs--line-height))" },
+    '[data-slot="scope-error"] [data-slot="button"]': {
+      height: "calc(var(--spacing) * 7)", "margin-top": "calc(var(--spacing) * 2)",
+      "padding-inline": "calc(var(--spacing) * 2.5)", "font-size": "0.8rem", "line-height": "var(--tw-leading, inherit)",
+      "border-radius": "min(var(--radius-md), 12px)",
+    },
+    '[data-slot="scope-add"] > [data-slot="button"]': {
+      height: "calc(var(--spacing) * 7)", gap: "var(--spacing)",
+      "padding-left": "calc(var(--spacing) * 1.5)", "font-size": "0.8rem", "line-height": "var(--tw-leading, inherit)",
+      "border-radius": "min(var(--radius-md), 12px)",
+    },
+    '[data-slot="scope-add"] > [data-slot="button"] svg': {
+      width: "calc(var(--spacing) * 3.5)", height: "calc(var(--spacing) * 3.5)",
+    },
+  };
+
+  /** Each retro rule of the tab in the style sheet, by its part. */
+  function retroRules() {
+    const css = readFileSync(join(process.cwd(), "packages/design/src/retro.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+    const pack = '[data-theme="retro"] ';
+    const rules: typeof RETRO = {};
+    for (const [, selectors, body] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+      for (const selector of selectors.split(",").map((part) => part.trim())) {
+        if (!selector.startsWith(`${pack}[data-slot="scope-`)) continue;
+        const values = body.split(";").map((line) => line.trim()).filter(Boolean)
+          .map((line) => [line.slice(0, line.indexOf(":")), line.slice(line.indexOf(":") + 1).trim()]);
+        const part = selector.slice(pack.length);
+        rules[part] = { ...rules[part], ...Object.fromEntries(values) };
+      }
+    }
+    return rules;
+  }
+
+  it("has every retro rule, and each one finds its part", () => {
+    expect(retroRules()).toEqual(RETRO);
+    const page = renderEveryState();
+    for (const part of Object.keys(RETRO)) expect(page.querySelector(part), part).not.toBeNull();
+  });
+
+  // Every other size follows the browser's font size through the scale of the theme.
+  // These are the retro theme's own: three texts in pixels, and the text and the corner's limit of its small button
+  // (Add and Retry).
+  it("has no fixed size in a retro rule but those the retro theme had", () => {
+    const fixed = Object.entries(retroRules()).flatMap(([part, values]) =>
+      Object.entries(values).filter(([, value]) => /[\d.](?:px|rem|em|pt)\b/.test(value)).map(([name, value]) => `${part} ${name}: ${value}`),
+    );
+    expect(fixed.sort()).toEqual([
+      '[data-slot="scope-add"] > [data-slot="button"] border-radius: min(var(--radius-md), 12px)',
+      '[data-slot="scope-add"] > [data-slot="button"] font-size: 0.8rem',
+      '[data-slot="scope-caption"] font-size: 13px',
+      '[data-slot="scope-empty"] p + p font-size: 11px',
+      '[data-slot="scope-empty"] p:first-child font-size: 12.5px',
+      '[data-slot="scope-error"] [data-slot="button"] border-radius: min(var(--radius-md), 12px)',
+      '[data-slot="scope-error"] [data-slot="button"] font-size: 0.8rem',
+    ]);
+  });
+
+  it.each([
+    ['[data-slot="scope-caption"]', "m-0 min-w-0 flex-1 text-scope-caption text-foreground"],
+    ['[data-slot="scope-caption"] b', "font-medium text-foreground"],
+    ['[data-testid="workspace-tab"] [data-slot="scope-caption"] b', "font-medium text-foreground"],
+    ['[data-slot="scope-list"]', "divide-y divide-border overflow-hidden rounded-2xl border border-border bg-surface-strong"],
+    ['[data-slot="scope-icon"]', "grid size-[34px] flex-none place-items-center rounded-lg bg-surface-muted text-muted-foreground"],
+    ['[data-slot="scope-name"]', "text-sm font-medium text-foreground"],
+    ['[data-slot="scope-meta"]', "mt-0.75 text-xs text-muted-foreground"],
+    ['[data-slot="scope-empty"]', "rounded-2xl border border-dashed border-border px-3 py-[18px] text-center"],
+    ['[data-slot="scope-empty"] p:first-child', "text-scope-empty-title font-medium text-foreground"],
+    ['[data-slot="scope-empty"] p + p', "mx-auto mt-1.25 max-w-sm text-scope-empty-help text-muted-foreground"],
+    ['[data-slot="scope-empty"] b', "font-medium text-foreground"],
+    ['[data-slot="scope-error"]', "rounded-2xl border border-destructive/34 bg-destructive/6 px-3 py-3.5 text-center"],
+    ['[data-slot="scope-error"] p', "text-sm font-medium text-foreground"],
+  ])("draws %s with the default classes and no other", (part, classes) => {
+    const drawn = Array.from(renderEveryState().querySelector(part)?.classList ?? []);
+    expect(drawn.sort()).toEqual(classes.split(" ").sort());
+  });
+
+  it("draws both Add buttons at the default button size", () => {
+    const buttons = renderEveryState().querySelectorAll('[data-slot="scope-add"] > [data-slot="button"]');
+    expect(buttons.length).toBe(2);
+    for (const button of buttons) {
+      expect(button.getAttribute("data-size")).toBe("default");
+      expect(button.classList.contains("h-8")).toBe(true);
+    }
+  });
+
+  // jsdom lays nothing out: the classes that make the row break are held here.
+  // The name has a width to start from, so the row's controls take a new line
+  // before they squeeze the name or lie over it.
+  it("lets a row's controls flow to a new line, in both themes", () => {
+    const name = renderEveryState().querySelector('[data-slot="scope-name"]')?.parentElement;
+    expect(name?.className).toBe("min-w-0 flex-[1_1_9rem] break-words");
+    const row = Array.from(name?.parentElement?.classList ?? []);
+    expect(row).toEqual(expect.arrayContaining(["flex", "flex-wrap"]));
+  });
+
+  // A name may be one long word, which has to break inside its column.
+  it("breaks a long word of a name inside the text column", () => {
+    const long = "P".repeat(40);
+    render(<ScopeDashboardsTab data={data({ rows: [{ ...ROW, name: long }] })} caption={{ kind: "own" }} />);
+    const column = screen.getByText(long).parentElement;
+    expect(column?.classList.contains("break-words")).toBe(true);
+    expect(column?.classList.contains("min-w-0")).toBe(true);
+  });
+
+  it("draws Retry as the extra small button", () => {
+    const drawn = Array.from(renderEveryState().querySelector('[data-slot="scope-error"] [data-slot="button"]')?.classList ?? []);
+    expect(drawn).toEqual(expect.arrayContaining("mt-2.25 h-6 gap-1 px-2.5 text-xs rounded-2xl".split(" ")));
   });
 });
