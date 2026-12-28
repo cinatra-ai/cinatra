@@ -53,14 +53,14 @@ const DECLARATION = JSON.stringify({
       nodeId: "endNode",
       outputId: "ideas",
       binding: {
-        extension: "@cinatra-ai/blog-idea-artifact",
+        extension: "@example/topic-idea-artifact",
         contentFrom: "ideas",
         declaredMime: "text/plain",
         fanOut: { mode: "member", titleFrom: "first-line", titlePrefix: "Title:" },
       },
     },
   ],
-  producesRefs: [{ extension: "@cinatra-ai/blog-idea-artifact" }],
+  producesRefs: [{ extension: "@example/topic-idea-artifact" }],
 });
 
 const rowInput = () => createTemplate.mock.calls[0]?.[0] as Record<string, unknown>;
@@ -74,7 +74,7 @@ describe("cinatra#3208 — createLocalAgentTemplateVersion carries the executed 
     await createLocalAgentTemplateVersion({
       seed: {
         name: "Blog Idea Generator",
-        packageName: "@cinatra-ai/blog-idea-generator-agent",
+        packageName: "@example/topic-finder-agent",
         packageVersion: "0.1.0",
         hasArtifactBindings: true,
         artifactBindings: DECLARATION,
@@ -86,7 +86,7 @@ describe("cinatra#3208 — createLocalAgentTemplateVersion carries the executed 
   it("FRESH install: artifactBindings and packageVersion land in the SAME create input (one write, so the version pin can trust the pair)", async () => {
     await createLocalAgentTemplateVersion({
       seed: {
-        packageName: "@cinatra-ai/blog-idea-generator-agent",
+        packageName: "@example/topic-finder-agent",
         packageVersion: "0.1.0",
         hasArtifactBindings: true,
         artifactBindings: DECLARATION,

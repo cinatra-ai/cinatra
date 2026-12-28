@@ -1944,6 +1944,7 @@ export async function readAgentRunsByTemplate(
 // ---------------------------------------------------------------------------
 
 export type ReadAgentRunsOptions = {
+  runBy?: string;
   templateId?: string;
   templateIds?: string[];
   status?: string;
@@ -1964,6 +1965,7 @@ export type ReadAgentRunsOptions = {
 /** Which runs a run list asks for, before anybody's access is looked at. */
 export function runListWhere(opts: Omit<ReadAgentRunsOptions, "limit" | "offset">): SQL | undefined {
   const conditions: SQL[] = [];
+  if (opts.runBy !== undefined) conditions.push(eq(agentRuns.runBy, opts.runBy));
   // templateIds takes precedence over templateId
   if (opts.templateIds && opts.templateIds.length > 0) {
     conditions.push(inArray(agentRuns.templateId, opts.templateIds));
@@ -2092,28 +2094,21 @@ export async function bulkStopAgentRuns(
   const rows = await db
     .select({ id: agentRuns.id, status: agentRuns.status, orgId: agentRuns.orgId })
     .from(agentRuns)
-    .where(inArray(agentRuns.id, runIds));
+    // Bind one array so large batches stay below PostgreSQL's 65,535 parameter limit.
+    .where(sql`${agentRuns.id} = any(${sql.param(runIds)}::text[])`);
   const toStop = rows.filter((r) => BULK_STOPPABLE_STATUSES.includes(r.status as AgentRunStatus));
   const counts = { stopped: 0, alreadyTerminal: rows.length - toStop.length, resuming: 0 };
   for (const row of toStop) counts[await stopRunOrSwallowStale(row, authority)] += 1;
   return { ...counts, total: rows.length };
 }
 
-/**
- * Stop all active runs for a template (same canonical-transition rewrite as
- * bulkStopAgentRuns; the SQL pre-filters to the stoppable set). cinatra#1940 P1.
- */
-export async function bulkStopAgentRunsByTemplate(
-  templateId: string,
-  authority: OrgWriteAuthority | undefined,
-): Promise<BulkStopResult> {
+/** Select active runs for the caller's per-run access check. */
+export async function readStoppableRunIdsByTemplate(templateId: string): Promise<string[]> {
   const rows = await db
-    .select({ id: agentRuns.id, status: agentRuns.status, orgId: agentRuns.orgId })
+    .select({ id: agentRuns.id })
     .from(agentRuns)
     .where(and(eq(agentRuns.templateId, templateId), inArray(agentRuns.status, BULK_STOPPABLE_STATUSES)));
-  const counts = { stopped: 0, alreadyTerminal: 0, resuming: 0 };
-  for (const row of rows) counts[await stopRunOrSwallowStale(row, authority)] += 1;
-  return { ...counts, total: rows.length };
+  return rows.map((row) => row.id);
 }
 
 /**
@@ -2275,11 +2270,7 @@ export async function updateAgentRunAuthPolicy(
     .where(eq(agentRuns.id, id));
 }
 
-// `updateAgentTemplateAuthPolicy` (admin-parity P4 dual-write, cinatra#1129) is
-// a vertical-slice extraction into ./store-agent-template-policy to keep this
-// hub under the file-size ratchet ceiling; re-exported here so
-// `@cinatra-ai/agents/store` consumers are unchanged.
-export { updateAgentTemplateAuthPolicy } from "./store-agent-template-policy";
+export { writeAgentTemplateAccessPolicy } from "./store-agent-template-policy";
 
 // ---------------------------------------------------------------------------
 // run_co_owners DAO — extracted to `./run-co-owners-store` (cinatra#2569).

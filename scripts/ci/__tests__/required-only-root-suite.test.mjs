@@ -7,10 +7,11 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { parse as parseYaml } from "yaml";
+import { dropContentAtBase } from "../../audit/__tests__/floor-base-fixture.mjs";
 // The module is loaded inside each test.
-let newRows, judgeRecords, parseFullySkipped, SKIP_RULE, fileStatus, LIST_REL, REPO_ROOT, SCRIPT_REL, SUITES, fileStatuses, groupGrowth, parseGroupList, judgeFirstPass, literalGlob, loadsOptional, packageSuite, packagesGrowth, parseList, parsePackagesList, parseShard, runCheck, runSuite, suiteArgv, suiteOf, suitePath, testArgv;
+let newRows, judgeRecords, parseFullySkipped, SKIP_RULE, TEST_RECORD_RULE, fileStatus, LIST_REL, REPO_ROOT, SCRIPT_REL, SUITES, fileStatuses, groupGrowth, parseGroupList, judgeFirstPass, literalGlob, loadsOptional, packageSuite, packagesGrowth, parseList, parsePackagesList, parseShard, runCheck, runSuite, suiteArgv, suiteOf, suitePath, testArgv;
 const load = async () => {
-  ({ newRows, judgeRecords, parseFullySkipped, SKIP_RULE, fileStatus, LIST_REL, REPO_ROOT, SCRIPT_REL, SUITES, fileStatuses, groupGrowth, parseGroupList, judgeFirstPass, literalGlob, loadsOptional, packageSuite, packagesGrowth, parseList, parsePackagesList, parseShard, runCheck, runSuite, suiteArgv, suiteOf, suitePath, testArgv } =
+  ({ newRows, judgeRecords, parseFullySkipped, SKIP_RULE, TEST_RECORD_RULE, fileStatus, LIST_REL, REPO_ROOT, SCRIPT_REL, SUITES, fileStatuses, groupGrowth, parseGroupList, judgeFirstPass, literalGlob, loadsOptional, packageSuite, packagesGrowth, parseList, parsePackagesList, parseShard, runCheck, runSuite, suiteArgv, suiteOf, suitePath, testArgv } =
     await import("../required-only-root-suite.mjs"));
 };
 
@@ -40,6 +41,8 @@ function repo(baseFiles, { withList = true } = {}) {
   return root;
 }
 const ENV = { REQUIRED_ONLY_LIST_BASE: "HEAD" };
+// The paths of LIST_REL and SCRIPT_REL, for a table that is read before the module is loaded.
+const [LIST, SCRIPT] = ["scripts/ci/required-only-root-suite.list.json", "scripts/ci/required-only-root-suite.mjs"];
 
 describe("the list check", () => {
   it("passes a list that holds against the base", async () => {
@@ -88,6 +91,38 @@ describe("the list check", () => {
     const r = runCheck({ root, env: ENV });
     expect(r.ok, r.lines.join("\n")).toBe(true);
     expect(r.lines.join("\n")).toMatch(/introducing change/);
+  });
+
+  it.each([
+    ["the list and the script cannot be read", true, [LIST, SCRIPT], LIST],
+    ["the list cannot be read and there is no script", false, [LIST], LIST],
+    ["the script cannot be read", true, [SCRIPT], SCRIPT],
+  ])("fails a base where %s", async (_label, withScript, unreadable, named) => {
+    await load();
+    expect([LIST, SCRIPT]).toEqual([LIST_REL, SCRIPT_REL]);
+    const root = repo([], { withList: false });
+    write(root, LIST, listDoc(["src/a.test.ts"]));
+    if (withScript) write(root, SCRIPT, "// fixture script\n");
+    git(root, "add", "-A");
+    git(root, "commit", "-q", "-m", "base with the list");
+    for (const path of unreadable) dropContentAtBase(root, path, "HEAD");
+    const r = runCheck({ root, env: ENV });
+    expect(r.ok).toBe(false);
+    expect(r.lines.join("\n")).toContain(`${named} cannot be read on the base "HEAD"`);
+  });
+
+  it("fails a test record that grew when the script on the base cannot be read", async () => {
+    await load();
+    const { checkTestRecordsBase } = await import("../required-only-root-suite.mjs");
+    const root = repo([]);
+    write(root, SCRIPT_REL, "// fixture script\n");
+    git(root, "add", "-A");
+    git(root, "commit", "-q", "-m", "base with the script");
+    dropContentAtBase(root, SCRIPT_REL, "HEAD");
+    const tests = { returnsEarlyHere: { "src/a.test.ts": { early: "cinatra#4853" } } };
+    const r = checkTestRecordsBase({ root, env: ENV, suite: suiteOf(), tests, guard: { status: "held" } });
+    expect(r.ok).toBe(false);
+    expect(r.lines.join("\n")).toContain(`${SCRIPT_REL} cannot be read on the base "HEAD"`);
   });
 
   it("refuses an entry without an issue or with a path outside the repository", async () => {
@@ -1386,6 +1421,40 @@ describe("the workflow jobs", () => {
   const shardOf = (id) => runs(job(id)).find((r) => r.includes("--run"));
   const nameOf = (id) => header(job(id), "name");
 
+  const plainGuard = "github.event_name != 'pull_request' && needs.detect.outputs.skip_runtime != 'true'";
+
+  // Only formatting may vary. Equivalent reorderings and extra parentheses intentionally fail.
+  function normalizeCondition(condition) {
+    if (typeof condition !== "string") return null;
+    return condition.trim()
+      .replace(/^\$\{\{(.*)\}\}$/s, "$1")
+      .replace(/'(?:''|[^'])*'|\s+/g, (part) => part.startsWith("'") ? part : "");
+  }
+
+  it.each([
+    ["${{ " + plainGuard + " }}", true],
+    [plainGuard, true],
+    ["${{ github.event_name!='pull_request' && needs.detect.outputs.skip_runtime!='true' }}", true],
+    ["github.event_name!='pull_request'&&needs.detect.outputs.skip_runtime!='true'", true],
+    ["needs.detect.outputs.skip_runtime != 'true'", false],
+    [plainGuard.replace("!=", "=="), false],
+    [plainGuard.replace("pull_request", "push"), false],
+    [plainGuard.replace("pull_request", "pull_request "), false],
+    [false, false],
+  ])("normalizes presence condition %s (matches=%s)", (condition, matches) => {
+    expect(normalizeCondition(condition) === normalizeCondition(plainGuard)).toBe(matches);
+  });
+
+  it("excludes only pull_request from every presence-degraded job, including the gathering jobs", () => {
+    const jobs = Object.entries(parseYaml(workflow).jobs).filter(([id]) => id.startsWith("presence-degraded-"));
+    expect(jobs.length).toBeGreaterThan(0);
+    for (const [id, job] of jobs) {
+      const gather = Array.isArray(job.needs) && job.needs.some((need) => need.startsWith("presence-degraded-"));
+      const expected = gather ? `always() && ${plainGuard}` : plainGuard;
+      expect(normalizeCondition(job.if), `${id}: ${job.if}`).toBe(normalizeCondition(expected));
+    }
+  });
+
   // The packages suite (cinatra#5310) runs the same way in its own job (cinatra#3477).
   const PACKAGES = "presence-degraded-packages-suite";
   it.each([
@@ -1565,5 +1634,414 @@ describe("the workflow jobs", () => {
         expect(contexts).toContain(nameOf(`${RI}-verdict`));
       });
     });
+  });
+});
+
+describe("a listed test file that is renamed (cinatra#8167)", () => {
+  const ISSUE = "cinatra#4853";
+  /** The text of a test file; two texts of different words have no case in common. */
+  const cases = (word, n = 20) => Array.from({ length: n }, (_, i) => `it("${word} ${i}", () => expect(${word}(${i})).toBe(${i}));\n`).join("");
+  const RF = "src/lib/__tests__/integration";
+  const rfDocOf = (names) => ({
+    note: "t",
+    tests: Object.fromEntries(names.map((f) => [f, { [f]: ISSUE }])),
+    fullySkipped: [names[0]],
+    env: Object.fromEntries(names.map((f) => [f, { A: "1", B: "2" }])),
+    fullTree: Object.fromEntries(names.map((f) => [f, { workflow: "w.yml", step: "s" }])),
+  });
+  const plain = (names) => ({ note: "t", files: Object.fromEntries(names.map((f) => [f, ISSUE])), fullySkipped: [names[0]] });
+  const under = (key, member) => (names) => ({ note: "t", [key]: { [member]: Object.fromEntries(names.map((f) => [f, ISSUE])) } });
+  // Every list: two listed files, the new name of the first, and the list's text for given names.
+  const LISTS = {
+    root: { files: ["src/one.test.ts", "src/two.test.ts"], to: "src/deep/new.test.ts", doc: plain },
+    agents: { files: ["packages/agents/src/one.test.ts", "packages/agents/src/two.test.ts"], to: "packages/agents/src/new.test.ts", doc: plain },
+    "agents-integration": { files: ["packages/agents/src/one.integration.test.ts", "packages/agents/src/two.integration.test.ts"], to: "packages/agents/src/new.integration.test.ts", doc: plain },
+    packages: { files: ["packages/demo/src/one.test.ts", "packages/demo/src/two.test.ts"], to: "packages/demo/src/new.test.ts", doc: under("packages", "packages/demo") },
+    "root-integration": { files: ["src/one.integration.test.ts", "src/two.integration.test.ts"], to: "src/new.integration.test.ts", doc: under("scripts", "test:demo") },
+    "root-integration-files": { files: [`${RF}/one.test.ts`, `${RF}/two.test.ts`], to: `${RF}/one.integration.test.ts`, doc: rfDocOf },
+  };
+  /** A repository whose base holds the list and its files; `extra` are more files of the base. */
+  function start(suite, extra = {}) {
+    const { files, doc } = LISTS[suite];
+    const root = mkdtempSync(join(tmpdir(), "required-only-rename-"));
+    dirs.push(root);
+    git(root, "init", "-q");
+    git(root, "config", "user.email", "t@example.invalid");
+    git(root, "config", "user.name", "t");
+    write(root, "package.json", JSON.stringify({ scripts: { "test:demo": "vitest run" } }));
+    write(root, "packages/demo/package.json", JSON.stringify({ scripts: { test: "vitest run" } }));
+    write(root, SCRIPT_REL, `// ${suiteOf(suite).list} ${SKIP_RULE}\n`);
+    write(root, files[0], cases("first"));
+    write(root, files[1], cases("second"));
+    for (const [f, text] of Object.entries(extra)) write(root, f, text);
+    write(root, suiteOf(suite).list, JSON.stringify(doc(files)));
+    git(root, "add", "-A");
+    git(root, "commit", "-q", "-m", "base");
+    return root;
+  }
+  /** The run after `change` is committed: `{ ok, text, grown }`, `grown` the names it refuses as growth. */
+  function after(suite, root, change, list, env = ENV_AT_BASE) {
+    change(root);
+    write(root, suiteOf(suite).list, JSON.stringify(list));
+    git(root, "add", "-A");
+    git(root, "commit", "-q", "-m", "change");
+    const r = runCheck({ root, env, suite });
+    return { ok: r.ok, text: r.lines.join("\n"), grown: r.lines.filter((l) => l.startsWith("  + ")).map((l) => l.slice(4)) };
+  }
+  const ENV_AT_BASE = { REQUIRED_ONLY_LIST_BASE: "HEAD~1" };
+  const move = (from, to, text) => (root) => {
+    rmSync(join(root, from));
+    write(root, to, text);
+  };
+  /** What a refused new name is reported as: the old member that left, or the added row. */
+  const refusedAs = (suite, from, to) => (suite === "root-integration-files" ? [`${from} (the file left the run)`] : [to]);
+
+  it("the table names every list", async () => {
+    await load();
+    expect(Object.keys(LISTS).sort()).toEqual(Object.keys(SUITES).sort());
+  });
+
+  describe.each(Object.entries(LISTS))("in the list %s", (suite, { files: [one, two], to, doc }) => {
+    it("passes with its entry carried over, as it was and with one case changed", async () => {
+      await load();
+      for (const text of [cases("first"), cases("first").replace("first 3", "first three")]) {
+        const r = after(suite, start(suite), move(one, to, text), doc([to, two]));
+        expect(r.ok, r.text).toBe(true);
+        expect(r.text).toContain(`renamed with its entry: ${one} -> ${to}`);
+      }
+    });
+
+    it("fails when the file under the new name is another one", async () => {
+      await load();
+      const r = after(suite, start(suite), move(one, to, cases("other")), doc([to, two]));
+      expect(r.ok, r.text).toBe(false);
+      expect(r.grown).toEqual(refusedAs(suite, one, to));
+      expect(r.text).toContain("passes only when git pairs the old and the new file as a rename");
+    });
+
+    it("fails when more than half of the file is gone under the new name, and passes with less", async () => {
+      await load();
+      const few = after(suite, start(suite), move(one, to, cases("first", 9)), doc([to, two]));
+      expect(few.ok, few.text).toBe(false);
+      expect(few.grown).toEqual(refusedAs(suite, one, to));
+      // The stated limit: git still pairs the two files.
+      const most = after(suite, start(suite), move(one, to, cases("first", 11)), doc([to, two]));
+      expect(most.ok, most.text).toBe(true);
+    });
+
+    it("fails when its entry changes with the rename", async () => {
+      await load();
+      const changed = JSON.parse(JSON.stringify(doc([to, two])).replace(`"${to}":"${ISSUE}"`, `"${to}":"cinatra#1"`));
+      expect(changed).not.toEqual(doc([to, two]));
+      const r = after(suite, start(suite), move(one, to, cases("first")), changed);
+      expect(r.ok, r.text).toBe(false);
+      expect(r.grown).toEqual(refusedAs(suite, one, to));
+    });
+
+    it("fails when the old file stays and the entry names its copy", async () => {
+      await load();
+      const r = after(suite, start(suite), (root) => write(root, to, cases("first")), doc([to, two]));
+      expect(r.ok, r.text).toBe(false);
+      expect(r.grown).toEqual(refusedAs(suite, one, to));
+    });
+
+    it("fails when the new file is the rename of a file that is not listed", async () => {
+      await load();
+      const [from, dir] = [`${to.replace(/[^/]*$/, "")}unlisted.test.ts`, start(suite, { [`${to.replace(/[^/]*$/, "")}unlisted.test.ts`]: cases("first", 19) })];
+      const r = after(suite, dir, (root) => {
+        rmSync(join(root, one));
+        move(from, to, cases("first", 19))(root);
+      }, doc([to, two]));
+      expect(r.ok, r.text).toBe(false);
+      expect(r.grown).toEqual(refusedAs(suite, one, to));
+    });
+
+    it("fails on the old name alone, which is not on disk", async () => {
+      await load();
+      const r = after(suite, start(suite), move(one, to, cases("first")), doc([one, two]));
+      expect(r.ok, r.text).toBe(false);
+      expect(r.text).toMatch(/not on disk; REMOVE/);
+    });
+
+    it("compares with the base of a pull request", async () => {
+      await load();
+      const env = { GITHUB_EVENT_NAME: "pull_request", GITHUB_BASE_REF: "main" };
+      for (const [text, ok] of [[cases("first"), true], [cases("other"), false]]) {
+        const root = start(suite);
+        git(root, "update-ref", "refs/remotes/origin/main", "HEAD");
+        const r = after(suite, root, move(one, to, text), doc([to, two]), env);
+        expect(r.ok, r.text).toBe(ok);
+      }
+    });
+  });
+
+  const RFS = "root-integration-files";
+  const [A, B] = LISTS[RFS].files;
+  const NEW = LISTS[RFS].to;
+
+  it("fails a member that is dropped, alone and beside a true rename", async () => {
+    await load();
+    const alone = after(RFS, start(RFS), (root) => rmSync(join(root, B)), rfDocOf([A]));
+    expect(alone.ok, alone.text).toBe(false);
+    expect(alone.grown).toEqual([`${B} (the file left the run)`]);
+    const beside = after(RFS, start(RFS), (root) => {
+      move(A, NEW, cases("first"))(root);
+      rmSync(join(root, B));
+    }, rfDocOf([NEW]));
+    expect(beside.ok, beside.text).toBe(false);
+    expect(beside.grown).toEqual([`${B} (the file left the run)`]);
+    expect(beside.text).toContain(`renamed with its entry: ${A} -> ${NEW}`);
+  });
+
+  it("fails when anything else the list says of the file changes with the rename", async () => {
+    await load();
+    const edits = {
+      "its mark in fullySkipped": (d) => { d.fullySkipped = []; },
+      "a variable of its env": (d) => { d.env[NEW].A = "2"; },
+      "one variable less": (d) => { delete d.env[NEW].B; },
+      "its full-tree step": (d) => { d.fullTree[NEW].step = "other"; },
+      "no full-tree step": (d) => { delete d.fullTree[NEW]; },
+    };
+    for (const [name, edit] of Object.entries(edits)) {
+      const list = rfDocOf([NEW, B]);
+      edit(list);
+      const r = after(RFS, start(RFS), move(A, NEW, cases("first")), list);
+      expect(r.ok, name).toBe(false);
+      expect(r.grown, name).toEqual([`${A} (the file left the run)`]);
+    }
+  });
+
+  it("reads a member that lists no file", async () => {
+    await load();
+    const bare = (names) => ({ ...rfDocOf(names), tests: Object.fromEntries(names.map((f) => [f, {}])), fullySkipped: [] });
+    for (const [text, ok] of [[cases("first"), true], [cases("other"), false]]) {
+      const root = start(RFS);
+      write(root, suiteOf(RFS).list, JSON.stringify(bare([A, B])));
+      git(root, "commit", "-q", "-a", "-m", "base 2");
+      const r = after(RFS, root, move(A, NEW, text), bare([NEW, B]));
+      expect(r.ok, r.text).toBe(ok);
+      expect(r.grown).toEqual(ok ? [] : [`${A} (the file left the run)`]);
+    }
+  });
+
+  it("passes two renames at once, and fails two whose entries are exchanged", async () => {
+    await load();
+    const [C, D] = [`${RF}/three.test.ts`, `${RF}/four.test.ts`];
+    const both = (root) => {
+      move(A, C, cases("first"))(root);
+      move(B, D, cases("second"))(root);
+    };
+    const right = after(RFS, start(RFS), both, rfDocOf([C, D]));
+    expect(right.ok, right.text).toBe(true);
+    // The mark in `fullySkipped` belongs to the first file; here it stands on the second.
+    const crossed = after(RFS, start(RFS), both, { ...rfDocOf([C, D]), fullySkipped: [D] });
+    expect(crossed.ok, crossed.text).toBe(false);
+    expect(crossed.grown).toEqual([A, B].map((f) => `${f} (the file left the run)`).sort());
+  });
+
+  it("does not take the order of the variables, or of the entries, for a change", async () => {
+    await load();
+    const list = rfDocOf([NEW, B]);
+    list.env[NEW] = { B: "2", A: "1" };
+    list.tests = Object.fromEntries(Object.entries(list.tests).reverse());
+    const r = after(RFS, start(RFS), move(A, NEW, cases("first")), list);
+    expect(r.ok, r.text).toBe(true);
+  });
+
+  it("reads a name with a space and a letter outside ASCII", async () => {
+    await load();
+    const [{ files: [one, two], doc }, to] = [LISTS.root, "src/neu \u00fc.test.ts"];
+    const r = after("root", start("root"), move(one, to, cases("first")), doc([to, two]));
+    expect(r.ok, r.text).toBe(true);
+  });
+
+  // `returnsEarlyHere` records tests by file and name; the unit suites' lists take it.
+  describe.each(["root", "agents", "packages"])("in `returnsEarlyHere` of the list %s", (suite) => {
+    const { files: [one, two], to, doc } = LISTS[suite];
+    const NONE = "a reason";
+    /** The list that records `rows`, with `none` in `countsNothingAnywhere`, and lists no file. */
+    const records = (rows, none = {}) => ({ ...(suite === "packages" ? { packages: { "packages/demo": {} } } : { files: {} }), note: "t", returnsEarlyHere: rows, countsNothingAnywhere: none });
+    const EARLY = { early: ISSUE, late: ISSUE };
+    const other = { [two]: { other: ISSUE } };
+    const grownBy = (file, ...tests) => tests.map((test) => `${file} > ${JSON.stringify(test)}`);
+    function recordRepo(list = records({ [one]: EARLY, ...other }), extra = {}) {
+      const root = start(suite, extra);
+      write(root, SCRIPT_REL, `// ${suiteOf(suite).list} ${SKIP_RULE} ${TEST_RECORD_RULE}\n`);
+      write(root, suiteOf(suite).list, JSON.stringify(list));
+      git(root, "commit", "-q", "-a", "-m", "base 2");
+      return root;
+    }
+    const RENAMED = `renamed with its entry: ${one} -> ${to}`;
+
+    it("passes with its tests carried over, while git pairs the files", async () => {
+      await load();
+      for (const text of [cases("first"), cases("first").replace("first 3", "first three"), cases("first", 11)]) {
+        const r = after(suite, recordRepo(), move(one, to, text), records({ ...other, [to]: { late: ISSUE, early: ISSUE } }));
+        expect(r.ok, r.text).toBe(true);
+        expect(r.text).toContain(RENAMED);
+      }
+    });
+
+    it("fails another file under the new name, one with more than half gone, and a copy", async () => {
+      await load();
+      const list = records({ [to]: EARLY, ...other });
+      for (const change of [move(one, to, cases("other")), move(one, to, cases("first", 9)), (root) => write(root, to, cases("first"))]) {
+        const r = after(suite, recordRepo(), change, list);
+        expect(r.ok, r.text).toBe(false);
+        expect(r.grown).toEqual(grownBy(to, "early", "late"));
+        expect(r.text).not.toContain(RENAMED);
+        expect(r.text).toContain("passes only when git pairs the old and the new file as a rename");
+      }
+    });
+
+    it("fails the rename of a file that has no entry", async () => {
+      await load();
+      const from = `${to.replace(/[^/]*$/, "")}unlisted.test.ts`;
+      const r = after(suite, recordRepo(undefined, { [from]: cases("third") }), move(from, to, cases("third")), records({ [one]: EARLY, ...other, [to]: { third: ISSUE } }));
+      expect(r.ok, r.text).toBe(false);
+      expect(r.grown).toEqual(grownBy(to, "third"));
+    });
+
+    it("fails when what the list says of the file changes with the rename", async () => {
+      await load();
+      const changed = {
+        "another issue": [{ early: "cinatra#1", late: ISSUE }, ["early", "late"]],
+        "another test name": [{ earlier: ISSUE, late: ISSUE }, ["earlier", "late"]],
+        "one test more": [{ ...EARLY, more: ISSUE }, ["early", "late", "more"]],
+        "one test less": [{ early: ISSUE }, ["early"]],
+      };
+      for (const [name, [tests, grown]] of Object.entries(changed)) {
+        const r = after(suite, recordRepo(), move(one, to, cases("first")), records({ [to]: tests, ...other }));
+        expect(r.ok, name).toBe(false);
+        expect(r.grown, name).toEqual(grownBy(to, ...grown));
+      }
+      // The same file's record in `countsNothingAnywhere` belongs to what the list says of it.
+      const both = records({ [one]: EARLY, ...other }, { [one]: { none: NONE } });
+      const kept = after(suite, recordRepo(both), move(one, to, cases("first")), records({ [to]: EARLY, ...other }, { [to]: { none: NONE } }));
+      expect(kept.ok, kept.text).toBe(true);
+      const lost = after(suite, recordRepo(both), move(one, to, cases("first")), records({ [to]: EARLY, ...other }));
+      expect(lost.ok, lost.text).toBe(false);
+      expect(lost.grown).toEqual(grownBy(to, "early", "late"));
+    });
+
+    it("fails a rename that takes all of the file's tests off the list, and passes when they leave without one", async () => {
+      await load();
+      const left = `${one} (its tests left the list with its rename to ${to}; take them off in a change of their own)`;
+      // As the only file of the list, beside another one, and with the file's other record kept.
+      for (const [base, head] of [
+        [records({ [one]: EARLY }), records({})],
+        [records({ [one]: EARLY }), records(undefined)],
+        [records({ [one]: EARLY, ...other }), records(other)],
+        [records({ [one]: EARLY, ...other }, { [one]: { none: NONE } }), records(other, { [to]: { none: NONE } })],
+      ]) {
+        const r = after(suite, recordRepo(base), move(one, to, cases("first")), head);
+        expect(r.ok, r.text).toBe(false);
+        expect(r.grown).toEqual([left]);
+        expect(r.text).not.toContain(RENAMED);
+        // The same list without the rename only got shorter.
+        const kept = after(suite, recordRepo(base), () => {}, JSON.parse(JSON.stringify(head).replaceAll(to, one)));
+        expect(kept.ok, kept.text).toBe(true);
+        // So it did when the file is gone and git pairs it with no other.
+        if (head.countsNothingAnywhere[to]) continue;
+        const gone = after(suite, recordRepo(base), move(one, to, cases("other")), head);
+        expect(gone.ok, gone.text).toBe(true);
+      }
+      // A file that has no entry is renamed freely, also beside a list that gets shorter.
+      const from = `${to.replace(/[^/]*$/, "")}unlisted.test.ts`;
+      const free = after(suite, recordRepo(undefined, { [from]: cases("third") }), move(from, to, cases("third")), records(other));
+      expect(free.ok, free.text).toBe(true);
+    });
+
+    it("fails only the rename that takes its tests off the list, beside one that carries them", async () => {
+      await load();
+      const moved = two.replace("two.", "moved.");
+      const r = after(suite, recordRepo(), (root) => {
+        move(one, to, cases("first"))(root);
+        move(two, moved, cases("second"))(root);
+      }, records({ [moved]: { other: ISSUE } }));
+      expect(r.ok, r.text).toBe(false);
+      expect(r.grown).toEqual([`${one} (its tests left the list with its rename to ${to}; take them off in a change of their own)`]);
+      expect(r.text).toContain(`renamed with its entry: ${two} -> ${moved}`);
+    });
+
+    it("leaves a file that stands only in `countsNothingAnywhere` free to be renamed", async () => {
+      await load();
+      const r = after(suite, recordRepo(records(other, { [one]: { none: NONE } })), move(one, to, cases("first")), records(other, { [to]: { none: NONE } }));
+      expect(r.ok, r.text).toBe(true);
+    });
+
+    it("fails when git cannot read the renames", async () => {
+      await load();
+      const r = after(suite, recordRepo(), (root) => {
+        move(one, to, cases("first").replace("first 3", "first three"))(root);
+        dropContentAtBase(root, one, "HEAD");
+      }, records(other));
+      expect(r.ok, r.text).toBe(false);
+      expect(r.text).toContain("git cannot read the renames");
+    });
+
+    it("fails a new test beside a true rename, and names only that test", async () => {
+      await load();
+      const r = after(suite, recordRepo(), move(one, to, cases("first")), records({ [to]: EARLY, [two]: { other: ISSUE, added: ISSUE } }));
+      expect(r.ok, r.text).toBe(false);
+      expect(r.grown).toEqual(grownBy(two, "added"));
+      expect(r.text).toContain(RENAMED);
+      expect(r.text).toContain("`returnsEarlyHere` only shrinks");
+    });
+
+    it("fails on the old name alone, which is not on disk", async () => {
+      await load();
+      const r = after(suite, recordRepo(), move(one, to, cases("first")), records({ [one]: EARLY, ...other }));
+      expect(r.ok, r.text).toBe(false);
+      expect(r.text).toMatch(/not on disk; REMOVE/);
+      expect(r.grown).toEqual([]);
+    });
+
+    it("passes beside the rename of a file in `files`, and compares with the base of a pull request", async () => {
+      await load();
+      const [LISTED, MOVED] = [two, two.replace("two.", "moved.")];
+      const mixed = (row, listed) => ({ ...doc([listed]), fullySkipped: undefined, returnsEarlyHere: { [row]: EARLY } });
+      const env = { GITHUB_EVENT_NAME: "pull_request", GITHUB_BASE_REF: "main" };
+      for (const [text, ok] of [[cases("first"), true], [cases("other"), false]]) {
+        const root = recordRepo(mixed(one, LISTED));
+        git(root, "update-ref", "refs/remotes/origin/main", "HEAD");
+        const r = after(suite, root, (at) => {
+          move(one, to, text)(at);
+          // The base is not the parent of the last commit.
+          git(at, "add", "-A");
+          git(at, "commit", "-q", "-m", "first");
+          move(LISTED, MOVED, cases("second"))(at);
+        }, mixed(to, MOVED), env);
+        expect(r.ok, r.text).toBe(ok);
+        expect(r.grown).toEqual(ok ? [] : grownBy(to, "early", "late"));
+        expect(r.text).toContain(`renamed with its entry: ${LISTED} -> ${MOVED}`);
+        // Each rename is printed once, and none that did not pass.
+        expect(r.text.match(/renamed with its entry/g)).toHaveLength(ok ? 2 : 1);
+      }
+    });
+  });
+
+  it("fails a file that moves with its entry to another listed package", async () => {
+    await load();
+    const [from, to] = [LISTS.packages.files[0], "packages/other/src/one.test.ts"];
+    const root = start("packages");
+    write(root, "packages/other/package.json", JSON.stringify({ scripts: { test: "vitest run" } }));
+    const rows = (demo, other) => ({ note: "t", packages: { "packages/demo": demo, "packages/other": other } });
+    write(root, suiteOf("packages").list, JSON.stringify(rows({ [from]: ISSUE }, {})));
+    git(root, "add", "-A");
+    git(root, "commit", "-q", "-m", "base 2");
+    const r = after("packages", root, move(from, to, cases("first")), rows({}, { [to]: ISSUE }));
+    expect(r.ok, r.text).toBe(false);
+    expect(r.grown).toEqual([to]);
+  });
+
+  // The test of record: this file runs in the root suite, also on a pull request, where the
+  // lists are compared with its base before the merge queue runs the jobs that use them.
+  it("every committed list holds against the base of this run", async () => {
+    await load();
+    for (const suite of Object.keys(SUITES)) {
+      const r = runCheck({ root: REPO_ROOT, env: process.env, suite });
+      expect(r.ok, r.lines.join("\n")).toBe(true);
+    }
   });
 });

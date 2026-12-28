@@ -103,7 +103,7 @@ import {
 
 const USER = "user-1";
 const RUN_ID = "run-3047";
-const PKG = "@cinatra-ai/blog-draft-writer-agent";
+const PKG = "@example/draft-writer-agent";
 /** The ref the held card handed the step — this run, this park. */
 const HOLD_REF = JSON.stringify({ runId: RUN_ID, holdId: "park-live" });
 /** The ref of a hold the run has already left behind. */

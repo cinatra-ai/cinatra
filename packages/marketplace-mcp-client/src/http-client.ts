@@ -69,8 +69,6 @@ import type {
   MarketplaceExtensionSubmitForReviewOutput,
   MarketplaceInstanceAttachSelfInput,
   MarketplaceInstanceAttachSelfOutput,
-  MarketplacePackageSyncFromRegistryInput,
-  MarketplacePackageSyncFromRegistryOutput,
   MarketplaceVendorApplicationApplyInput,
   MarketplaceVendorApplicationApplyOutput,
   MarketplaceVendorApplicationApproveInput,
@@ -1177,12 +1175,6 @@ export function createHttpMarketplaceMcpClient(
 
     vendorApply: (input: MarketplaceVendorApplyInput) =>
       callMarketplaceTool<MarketplaceVendorApplyOutput>("vendor_apply", input as unknown as Record<string, unknown>, opts),
-    packageSyncFromRegistry: (input: MarketplacePackageSyncFromRegistryInput) =>
-      callMarketplaceTool<MarketplacePackageSyncFromRegistryOutput>(
-        "registry_sync_package",
-        input as unknown as Record<string, unknown>,
-        opts,
-      ),
 
     vendorRegisterSelf: (input: MarketplaceVendorRegisterSelfInput) =>
       callMarketplaceTool<MarketplaceVendorRegisterSelfOutput>(
@@ -1211,10 +1203,10 @@ export function createHttpMarketplaceMcpClient(
         input as unknown as Record<string, unknown>,
         opts,
       ),
-    extensionSubmissionListSelf: () =>
+    extensionSubmissionListSelf: (input) =>
       callMarketplaceTool<MarketplaceExtensionSubmissionListSelfOutput>(
         "extension_submission_list_self",
-        {},
+        input ?? {},
         opts,
       ),
     extensionSubmissionListAdmin: (input: MarketplaceExtensionSubmissionListAdminInput = {}) =>
