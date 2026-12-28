@@ -186,7 +186,7 @@ const people: Array<{ person: Person } & Record<Setting, "" | "export" | "change
   { person: "developer",     team: "",       organization: "both",   unset: "export" },
   { person: "orgAdmin",      team: "export", organization: "both",   unset: "export" },
   { person: "platformAdmin", team: "both",   organization: "both",   unset: "both" },
-  { person: "former",        team: "",       organization: "",       unset: "export" },
+  { person: "former",        team: "",       organization: "",       unset: "" },
   { person: "stranger",      team: "",       organization: "",       unset: "" },
   { person: "demoted",       team: "",       organization: "",       unset: "" },
 ];
@@ -264,11 +264,16 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("changing and exporting an agen
     `UPDATE "${schema}".extension_access_policy SET policy = $2::jsonb
      WHERE resource_kind = 'agent_template' AND resource_id = $1`, [templateId, policyFor(name)]);
 
-  /** The two real pools. Each is made at its first use. */
+  /** The three real pools. Each is made at its first use. */
   async function pools() {
     await (await import("../db")).agentBuilderPool.query("SELECT 1");
     await (await import("@/lib/better-auth-db")).betterAuthPool.query("SELECT 1");
-    return { agents: globalThis.__cinatraAgentBuilderPool!, people: globalThis.__cinatraBetterAuthPool! };
+    await (await import("@/lib/authz/role-grant-store")).readRoleGrantsForUser(users.member, org);
+    const { getPooledDb } = await import("@/lib/db/pooled");
+    return {
+      agents: globalThis.__cinatraAgentBuilderPool!, people: globalThis.__cinatraBetterAuthPool!,
+      grants: getPooledDb({ name: "role-grant-store" }),
+    };
   }
 
   for (const { person, ...may } of people) {
@@ -346,10 +351,21 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("changing and exporting an agen
     }
   });
 
+  it("a call without a person exports only an agent without a setting, and changes nothing", async () => {
+    const nobody = { userId: undefined };
+    for (const [setting, open] of [["unset", true], ["organization", false]] as const) {
+      const templateId = await seedAgent(setting);
+      await stage(templateId);
+      if (open) expectExported(templateId, await exportOf("member", templateId, nobody));
+      else await expectRefused(templateId, () => exportOf("member", templateId, nobody));
+      await expectRefused(templateId, () => update("member", templateId, nobody));
+    }
+  });
+
   it("a call without an organization is refused before anything is read", async () => {
     const templateId = await seedAgent("unset");
-    const { agents, people: records } = await pools();
-    const used = [agents, records].flatMap(pool => [vi.spyOn(pool, "query"), vi.spyOn(pool, "connect")]);
+    const { agents, people: records, grants } = await pools();
+    const used = [agents, records, grants].flatMap(pool => [vi.spyOn(pool, "query"), vi.spyOn(pool, "connect")]);
     try {
       for (const person of ["creator", "platformAdmin"] as const) {
         for (const tool of [update, exportOf]) {
@@ -363,8 +379,10 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("changing and exporting an agen
   });
 
   it("the caller's rights, the change and its version are one transaction", async () => {
-    const { agents, people: records } = await pools();
-    const beside = [vi.spyOn(records, "query"), vi.spyOn(records, "connect"), vi.spyOn(agents, "query")];
+    const { agents, people: records, grants } = await pools();
+    const beside = [
+      ...[records, grants].flatMap(pool => [vi.spyOn(pool, "query"), vi.spyOn(pool, "connect")]), vi.spyOn(agents, "query"),
+    ];
     const opened = vi.spyOn(agents, "connect");
     try {
       const templateId = await seedAgent("organization");
@@ -383,25 +401,23 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("changing and exporting an agen
     await expectRefused(templateId, () => update("creator", templateId), { error: expect.stringMatching(/^Update failed: /) });
   });
 
-  it("an old setting is never joined with a new membership", async () => {
-    const templateId = await seedAgent("team");
-    await stage(templateId);
-    for (const tool of [update, exportOf]) {
-      await setPolicy(templateId, `team:${team}`);
+  // Neither person has the right in the old state or in the new one: only a mix of the two gives it.
+  for (const [name, tool, person] of [["agent_update", update, "orgAdmin"], ["agent_export", exportOf, "member"]] as const) {
+    it(`${name} never joins an old setting with a new membership`, async () => {
+      const templateId = await seedAgent("team");
+      await stage(templateId);
       during.beforeRights = async () => {
         await setPolicy(templateId, `team:${randomUUID()}`);
-        await setTeam("orgAdmin", true);
+        await setTeam(person, true);
       };
       try {
-        const result = await tool("orgAdmin", templateId);
-        if (tool === update) expect(result).toEqual(notFound(templateId));
-        else expectExported(templateId, result);
+        expect(await tool(person, templateId)).toEqual(notFound(templateId));
       } finally {
-        await setTeam("orgAdmin", false);
+        await setTeam(person, false);
       }
-    }
-    expect((await stored(templateId)).agent.name).toBe("first");
-  });
+      expect((await stored(templateId)).agent.name).toBe("first");
+    });
+  }
 
   it("a change beside another writer is decided again on the new state", async () => {
     const allowed = await seedAgent("organization");

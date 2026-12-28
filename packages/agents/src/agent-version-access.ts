@@ -38,17 +38,21 @@ async function decide(
   if (!agentTemplateWithinOboCeiling(actor?.oboCeiling, agent)) return "denied";
   if (admin) return "allowed";
   if (agent.orgId !== orgId) return "denied";
+  // A user id that is not the caller's own does not make the caller a person.
+  const ownUserId = actor?.userId && !hasBorrowedUserId(actor) ? actor.userId : null;
+  if (ownUserId) {
+    // A person has to be a current member, with or without a setting.
+    // A membership can have a role outside the set recognized by the grants reader.
+    const { listAccessibleOrgIdsForUser } = await import("@/lib/better-auth-db");
+    if (!(await listAccessibleOrgIdsForUser(ownUserId, tx)).includes(orgId)) return "denied";
+  }
   const unset = !extension && agent.agentAuthPolicy === null;
   if (unset && operation === "read") return "allowed";
   // A setting names persons, and only a person changes an agent.
-  // A user id that is not the caller's own does not make the caller one.
-  if (!actor?.userId || hasBorrowedUserId(actor)) return "denied";
+  if (!actor || !ownUserId) return "denied";
 
-  // A membership can have a role outside the set recognized by the grants reader.
-  const { listAccessibleOrgIdsForUser } = await import("@/lib/better-auth-db");
-  if (!(await listAccessibleOrgIdsForUser(actor.userId, tx)).includes(orgId)) return "denied";
   const owners = agent.creatorId ? [...coOwners, agent.creatorId] : coOwners;
-  if (operation !== "read" && [...owners, extension?.installed_by_user_id].includes(actor.userId)) return "allowed";
+  if (operation !== "read" && [...owners, extension?.installed_by_user_id].includes(ownUserId)) return "allowed";
   let setting: AgentAuthPolicy | null = null;
   if (!unset) {
     const stored = AgentAuthPolicySchema.safeParse(extension ? extension.policy : parseSetting(agent.agentAuthPolicy ?? ""));
@@ -57,14 +61,14 @@ async function decide(
   }
 
   const { resolveActorGrantsForUserInOrg } = await import("@/lib/auth-session");
-  const standing = await resolveActorGrantsForUserInOrg(actor.userId, orgId, tx);
+  const standing = await resolveActorGrantsForUserInOrg(ownUserId, orgId, tx);
   const person = buildActorContextFromPrimitive(
     { ...actor, actorType: "human", platformRole: "member" }, orgId,
     { ...standing, actorOrganizationId: orgId, platformRole: "member" },
   );
   if (operation !== "read" || !setting) {
     const { readRoleGrantsForUser } = await import("@/lib/authz/role-grant-store");
-    const grants = await readRoleGrantsForUser(actor.userId, orgId, tx);
+    const grants = await readRoleGrantsForUser(ownUserId, orgId, tx);
     return roleAllowsAgentUpdate(person, orgId, agent, setting, grants) ? "allowed" : "denied";
   }
   const { evaluateExtensionAccess } = await import("@cinatra-ai/extensions/enforce-extension-access");
