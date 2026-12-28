@@ -135,9 +135,9 @@ describe("core/extension border: names written after a pack", () => {
   it("finds on the product's own tree exactly the recorded places, each with its issue or the reason it stays", () => {
     const doc = JSON.parse(readFileSync(LEDGER, "utf8")) as { rules: string[]; entries: { rule: string; key: string; reason: string }[] };
     const entries = doc.entries.filter((entry) => entry.rule === RULE);
-    const found = gate.scanRepository().findings.filter((f) => f.rule === RULE);
     // red-first-expect: The recorded list names the rule
     expect(doc.rules, "The recorded list names the rule").toContain(RULE);
+    const found = gate.scanRepository().findings.filter((f) => f.rule === RULE);
     expect(found.map((f) => `${f.file}::${f.detail}`).sort()).toEqual(entries.map((entry) => entry.key).sort());
     expect(entries.filter((entry) => !/\bcinatra#\d+ removes it\.$|^It stays: /.test(entry.reason))).toEqual([]);
   });
