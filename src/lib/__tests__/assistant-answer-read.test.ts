@@ -42,6 +42,25 @@ describe("an answer that no page saved", () => {
     expect(showStoredAnswers(messages, [stored("a1", "q1", "old")], false)).toEqual(messages);
   });
 
+  it("is not added when another assistant of ours has answered its message since", () => {
+    const messages = [question("q1"), said("a2", "new", { authorUserId: "second" })];
+    expect(showStoredAnswers(messages, [stored("a1", "q1", "old", { authorUserId: "first" })], false)).toEqual(messages);
+  });
+
+  it.each([
+    ["an earlier message", { "q-0": "helper", q1: undefined }],
+    ["the same message", { "q-0": undefined, q1: "helper" }],
+  ])("is added behind the late reply of an assistant from outside to %s", (_what, to) => {
+    const ask = (id: "q-0" | "q1") => ({ ...question(id), ...(to[id] ? { mentionState: { [to[id]]: "handled" } } : {}) });
+    const reply = said("reply", "late", { authorUserId: "helper" });
+    const messages = [ask("q-0"), ask("q1"), reply, question("q2")];
+    const own = stored("a1", "q1", "one", { authorUserId: "first" });
+    expect(ids(showStoredAnswers(messages, [own], false))).toEqual(["q-0", "q1", "reply", "a1", "q2"]);
+    // An answer that the page saved still counts.
+    const saved = said("a1-new", "new");
+    expect(ids(showStoredAnswers([ask("q-0"), ask("q1"), reply, saved], [own], false))).toEqual(["q-0", "q1", "reply", "a1-new"]);
+  });
+
   it("is added beside a card that the server put behind the same message", () => {
     const shown = showStoredAnswers([question("q1"), said("turn-old", "")], [stored("a1", "q1", "one")], false, new Set(["q1"]));
     expect(ids(shown)).toEqual(["q1", "turn-old", "a1"]);

@@ -1,17 +1,18 @@
 /**
- * The pool of the sessions has the time limits of the shared pools (cinatra#7965). What they
- * do with a real Postgres stands in `session-pool-limits.integration.test.ts`.
+ * The pools that the server asks for a session, for rights and for an assistant have the time
+ * limits of the shared runner (cinatra#7965). What they do with a real Postgres stands in
+ * `session-pool-limits.integration.test.ts`.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const built = vi.hoisted(() => [] as { options: Record<string, unknown>; onConnect: (client: unknown) => void }[]);
+type Built = { options: Record<string, unknown> & { onConnect?: (client: unknown) => Promise<void> } };
+const built = vi.hoisted(() => [] as Built[]);
 vi.mock("pg", () => {
   class Pool {
     totalCount = 0;
-    onConnect = (): void => {};
-    constructor(readonly options: Record<string, unknown>) { built.push(this); }
+    constructor(readonly options: Built["options"]) { built.push(this); }
     listenerCount() { return 0; }
-    on(event: string, listener: () => void) { if (event === "connect") this.onConnect = listener; return this; }
+    on() { return this; }
   }
   const types = { setTypeParser: () => undefined, getTypeParser: () => (value: unknown) => value };
   return { Pool, types, default: { Pool, types } };
@@ -26,15 +27,20 @@ async function pool(limit?: string) {
 /** A client of this pool, whose statements end in this way. */
 async function client(end: () => unknown) {
   const given: unknown[] = [];
+  let ready = false;
   const one = {
     on: () => one,
     query: (...args: unknown[]): unknown => {
       const back = args.at(-1);
+      if (!ready) return Promise.resolve();
       return typeof back === "function" ? void back(new Error("Query read timeout")) : Promise.resolve().then(end);
     },
     release: (error?: unknown): void => { given.push(error); },
   };
-  (await pool()).onConnect(one);
+  const { onConnect } = (await pool()).options;
+  expect(onConnect, "each new client is prepared").toBeTypeOf("function");
+  await onConnect!(one);
+  ready = true;
   return { one, given };
 }
 const ranOut = () => { throw new Error("Query read timeout"); };
@@ -49,6 +55,34 @@ beforeEach(() => {
 afterEach(() => {
   delete globalThis.__cinatraBetterAuthPool;
   vi.unstubAllEnvs();
+});
+
+describe("the pools on the way of a page and of a look", () => {
+  it.each([
+    ["the sessions", async () => (await import("@/lib/better-auth-db")).betterAuthPool.totalCount],
+    ["the projects", async () => (await import("@/lib/projects-store")).projectsPool.totalCount],
+    ["the shared runner", async () => (await import("@/lib/postgres-async")).getPostgresAsyncPool("postgres://nobody@127.0.0.1:1/none").totalCount],
+    ["the agents", async () => (await import("../../../../packages/agents/src/db")).agentBuilderPool.totalCount],
+    ["the extensions", async () => (await import("../../../../packages/extensions/src/canonical-store")).listInstalledExtensions({}).catch(() => 0)],
+  ] as [string, () => Promise<unknown>][])("%s: a time for a connection and for an answer", async (_what, use) => {
+    await use();
+    expect(built).toHaveLength(1);
+    expect(built[0]!.options).toMatchObject({ connectionTimeoutMillis: 30_000, query_timeout: 30_000 });
+    expect(built[0]!.options.onConnect).toBeTypeOf("function");
+  });
+
+  it.each([[undefined, 10_000], ["1500", 500], ["1e10", 10_000]])("lets Postgres look for a client that is gone, within the limit: %s", async (limit, every) => {
+    const said: string[] = [];
+    const { onConnect } = (await pool(limit)).options;
+    await onConnect!({ query: async (text: string) => { said.push(text); } });
+    expect(said).toEqual([`SET client_connection_check_interval = ${every}`]);
+  });
+
+  it("goes on when Postgres does not know that setting, and closes a client that says nothing", async () => {
+    const { onConnect } = (await pool()).options;
+    await onConnect!({ query: async () => { throw new Error("unrecognized configuration parameter"); } });
+    await expect(onConnect!({ query: async () => ranOut() })).rejects.toThrow("Query read timeout");
+  });
 });
 
 describe("the pool of the sessions", () => {

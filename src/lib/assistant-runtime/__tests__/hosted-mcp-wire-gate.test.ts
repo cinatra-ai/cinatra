@@ -1297,9 +1297,13 @@ describe.each<Provider>(["openai", "anthropic"])("an answer that has to end, wit
     answers.answerToolQuietMs.mockResolvedValue(3_600_000);
   });
 
+  /** A missing module is a failed test here, and not a file that does not load. */
+  const answerRun = () => import("../answer-run").catch(() => ({}) as typeof import("../answer-run"));
+
   /** The answer as the route starts it. Comes back when "Half" has arrived. */
   async function ask() {
-    const { startAnswer } = await import("../answer-run");
+    const { startAnswer } = await answerRun();
+    expect(startAnswer, "an answer runs on its own").toBeTypeOf("function");
     const spoke = door();
     const answer = await startAnswer({
       threadId: "t-1", assistantUserId: null, messageId: "m-2", promptMessageId: "m-1", several: false,
@@ -1314,7 +1318,7 @@ describe.each<Provider>(["openai", "anthropic"])("an answer that has to end, wit
     return answer;
   }
   const stop = async () => {
-    const { stopAnswer } = await import("../answer-run");
+    const { stopAnswer } = await answerRun();
     expect(stopAnswer, "a person can stop an answer").toBeTypeOf("function");
     await stopAnswer({ threadId: "t-1", answer: "r-1" });
   };
@@ -1326,12 +1330,15 @@ describe.each<Provider>(["openai", "anthropic"])("an answer that has to end, wit
   // red-first-pin: starts the tool and the next paid step of openai when nobody ends it
   // red-first-pin: starts the tool and the next paid step of anthropic when nobody ends it
   it(`starts the tool and the next paid step of ${provider} when nobody ends it`, async () => {
-    const answer = await ask();
+    // The turn alone, without the answer around it: this holds before the stop exists, too.
+    const said: unknown[] = [];
     goOn.open();
     toolEnds.open();
-    await answer.ended;
+    await runAssistantTurn(buildCinatraAssistantRuntimeConfig(), turnArgs((event, data) => {
+      if (event === "text") said.push((data as { content?: unknown }).content);
+    }, surfaces()[0]));
     expect([lookUp.mock.calls.length, captured.length]).toEqual([1, 2]);
-    endedAs("done", "Halfok");
+    expect(said.join("")).toBe("Halfok");
   });
 
   it("starts no tool and no further paid step after \"Stop\" while it speaks", async () => {
