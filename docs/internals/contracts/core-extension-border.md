@@ -2113,9 +2113,82 @@ Not read: whatever the reading in use does not read, as its stage above states. 
 - a longer key that carries a host or provider name, as an object key without quotes
   (`{ quillLogin: 1 }`).
 
-The Twenty and Plane connectors declare no connection key. The word `plane` also refers to
-core's own execution plane. Both connectors need a manifest field naming the outside system
-for this check to identify it.
+A connector without a connection key names its outside system in `cinatra.outsideSystem`; see
+the next section.
+
+### `vendor-outside-system-name-in-core` (cinatra#7560)
+
+The rule takes `cinatra.outsideSystem.name` of every pinned non-artifact package. A manifest
+that cannot be read or parsed fails the gate.
+
+Read is a name that is one lower-case word: the letters `a` to `z` and digits, with at least one
+letter, such as `quill` or `quill2`. Stated limit: any other declared name is not read at all, such
+as `North Star`, `Quill`, `quill-box` or `Q&A`. The check does not report such a declaration.
+
+A name without `ordinaryWord: true` goes through the readings of connection keys, with the same
+comparison and the same limits:
+
+- decisions, lookups, quoted and unquoted object keys, types and tags compare the exact name:
+  `stored === "quill"`, not `stored === "Quill"`
+- file, folder, route, table, job and export names, and the imports of modules so named, carry the name
+  as whole word parts
+- so do the positions of the next sections: SDK members, host service ids, package folders, module
+  imports, module constants, local functions, permitted values, call arguments, type unions and stack
+  files
+- an address in core names it as a segment
+
+Stated limit: a plain name that is also an English word, such as `twenty`, is reported in these places
+too: `TWENTY_MINUTES` and `["ten", "twenty"]` are findings. Write such a name another way.
+
+A string value with a space, in code or in a JSON file, is no finding: `"Quill %"`, `"quill is up"`.
+A JSON value without a space is read by its words, so `"Quill%"` is a finding.
+YAML texts, the lines of build files, JSON keys and the names of tables, jobs and SDK members are read
+word by word. One difference to connection keys: no package name of core takes a declared name out, so a
+core package `packages/quill` is a finding for a declared `quill`.
+
+A name with `ordinaryWord: true` is a word core uses itself, as in `execution plane`. The rule
+reads it only as a whole string literal:
+
+| Position | Example | Result |
+| --- | --- | --- |
+| A decision, a lookup, a quoted object key, a type | `provider === "plane"` | finding |
+| The whole value of a module constant | `const SYSTEM = "plane"` | finding |
+| A value that a schema or a top-level constant list permits | `z.enum(["plane"])` | finding |
+| A member of a type union | `type System = "plane" \| "none"` | finding |
+| A type or kind that names a connector or a connection | `row.connectorKind === "plane"` | finding |
+| Any other type or kind, compared in a `.ts` or a `.tsx` file | `row.kind === "plane"`, `rows[0].kind`, `getRow().kind`, `rowKind()`, `ROW_KIND`, `kindOf(row)`, `ROW_KINDS.includes("plane")` | none |
+| One value picked from such a type or kind | `Extract<Row["kind"], "plane">` | none |
+| A declaration of such a type or kind (stated limit) | `type RowKind = "plane" \| "run"`, `ROW_KINDS = ["plane"]`, `rowKindSchema = z.enum(["plane"])` | finding |
+| An object key without quotes | `{ plane: 1 }` | none |
+| The word inside a longer name or text | `execution-plane.ts`, `planeParts` | none |
+| Stack files and addresses | `services.plane` | none |
+| A string in another place, such as a call argument | `open("plane")` | not read |
+
+A type or kind belongs to a connector or a connection when its own name or a name around it says so:
+`connectorKind`, `connection.kind`, `interface ConnectorRow { kind: … }`, `function openConnector(kind: …)`.
+Stated limits: a kind of anything else, `providerKind` too, is core's own. A name is one of a kind when it
+ends in the word `type` or `kind`, such as `rowKind`, `actor_kind` or `ROW_KIND`, not `rowkind` or
+`mimetype`; also in the plural or with `Of`, `Enum`, `Set`, `List` or `Order` after it. Any other
+name is judged like the rest: `ROW_KIND_VALUES`, and a name that says what stands behind a kind, with `By`,
+`For` or `Per` before it, such as `SystemByKind`, `system_by_kind` or `labelForKind(row.kind)`. So is a kind
+that is changed before the comparison, such as `(row.kind ?? "run") === "plane"`.
+
+Stated limit: the rule does not follow a string to the name it is declared under. A kind of core's own that
+is declared with the ordinary word is a finding, as every other declaration is, and so is a pick of several
+values, `Extract<Row["kind"], "plane" | "run">`. Core declares no such kind today. Write a longer word, such
+as `type RowKind = "core-plane" | "run"`: it is accepted in every position, and the message of the finding
+says so.
+
+When several connectors declare one name, it is an ordinary word only if all of them say so.
+
+A place that also carries a host, provider or connection key name stays with that name. For a name that
+is itself a host-derived name, the rule adds only the tags of connectors and connections. The findings of
+all positions carry this rule id, also where the position has a rule of its own; the key ends with the
+reading that found it, in brackets.
+
+Next stage (cinatra#7328): declared names that are not one lower-case word; an ordinary word that core
+declares as a kind of its own; an ordinary word as the whole name of a service, a volume, a network or a
+profile in a stack file.
 
 ### `vendor-name-in-type-union` (cinatra#7326)
 
