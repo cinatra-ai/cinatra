@@ -71,6 +71,9 @@ function dashboardBody(
   );
 }
 
+// Not "Workspace": the page falls back to that word, so it would prove nothing.
+const WORKSPACE_NAME = "Example workspace";
+
 // Each shell owns its main landmark, title and crumbs on a separate harness URL.
 export function WorkspaceFixture({ variant }: { variant: Variant | "assistants" }) {
   const assistants = variant === "assistants";
@@ -78,12 +81,12 @@ export function WorkspaceFixture({ variant }: { variant: Variant | "assistants" 
     <div
       data-surface-id={assistants ? "workspace-scope-empty-tab" : "workspace-scope-page"}
       data-variant={assistants ? "empty" : variant}
-      data-identity-display-name="Workspace"
+      data-identity-display-name={WORKSPACE_NAME}
     >
       <ScopeSurfacePage
         scope={{ kind: "workspace" }}
         tab={assistants ? "assistants" : "dashboards"}
-        title="Workspace"
+        title={WORKSPACE_NAME}
         description="Everything in this application — the scope above every organization."
         body={assistants ? <ScopeSurfaceTabEmpty tab="assistants" read /> : dashboardBody("workspace", variant)}
       />

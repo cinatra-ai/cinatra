@@ -2814,7 +2814,7 @@ const WORKSPACE_SCOPE_PAGE_DRIVER: SurfaceDriver = {
     name: {
       source: "identity.displayName",
       assert: async (_page, root) => {
-        await expect(root).toHaveAttribute("data-identity-display-name", "Workspace");
+        await expect(root).toHaveAttribute("data-identity-display-name", "Example workspace");
         await expect(root.locator("h1")).toHaveText((await root.getAttribute("data-identity-display-name"))!);
       },
     },

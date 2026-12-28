@@ -114,9 +114,11 @@ describe("§IX conformance id: scope-dashboards-tab (the scope's Dashboards tab)
     expect(TAB).toContain("border-destructive/34 bg-destructive/6");
     expect(TAB.match(/h-\[38px\] bg-surface-muted/g)).toHaveLength(3);
     const retro = read("../../../packages/design/src/retro.css");
-    expect(retro).toContain("var(--primary) 10%, transparent");
-    expect(retro).toContain("var(--destructive) 40%, transparent");
-    expect(retro).toContain("var(--destructive) 5%, transparent");
+    // Each colour is read in the rule of its own slot; other rules use the same ones.
+    const rule = (slot: string) => retro.split(`\n[data-theme="retro"] [data-slot="${slot}"] {`)[1]?.split("}")[0] ?? "";
+    expect(rule("scope-icon")).toContain("background-color: color-mix(in oklab, var(--primary) 10%, transparent)");
+    expect(rule("scope-error")).toContain("border-color: color-mix(in oklab, var(--destructive) 40%, transparent)");
+    expect(rule("scope-error")).toContain("background-color: color-mix(in oklab, var(--destructive) 5%, transparent)");
   });
 
   it("wires Open and Remove on the panel and Add in its slot", () => {
