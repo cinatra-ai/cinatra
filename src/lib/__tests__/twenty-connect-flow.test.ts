@@ -167,7 +167,7 @@ describe("saveTwentyConnection", () => {
     expect(upsertValues()).toBeUndefined();
   });
 
-  it("imports under the shared provider (URL-derived id) + writes the singleton row on a good probe", async () => {
+  it("imports under the shared provider (an id of its own) + writes the singleton row on a good probe", async () => {
     mockFetch(200);
     await saveTwentyConnection({ instanceUrl: "https://crm.example.com/", apiKey: SECRET });
 
@@ -177,14 +177,14 @@ describe("saveTwentyConnection", () => {
     const importArgs = importNangoConnection.mock.calls[0][0];
     expect(importArgs.providerConfigKey).toBe("cinatra-external-mcp");
     expect(importArgs.credentials).toEqual({ type: "API_KEY", apiKey: SECRET });
-    expect(importArgs.connectionId).toMatch(/^twenty-workspace-[0-9a-f]{16}$/);
+    expect(importArgs.connectionId).toMatch(/^twenty-workspace-[0-9a-f-]{36}$/);
 
     // Row INSERT values: [id, label, server_url, nango_connection_id, scope, org_id, user_id, enabled, allowed_tools, allowed_catalog_tools]
     const v = upsertValues();
     expect(v).toBeDefined();
     expect(v![0]).toBe(TWENTY_WORKSPACE_ROW_ID);
     expect(v![2]).toBe("https://crm.example.com/mcp");
-    expect(v![3]).toBe(importArgs.connectionId); // row binds the same url-derived connection id
+    expect(v![3]).toBe(importArgs.connectionId); // row binds the same connection id
     expect(v![4]).toBe("workspace");
     expect(v![9]).toEqual(["find_companies", "find_people", "find_one_company", "find_one_person", "get_views"]);
     // The key is never among the persisted row values.
