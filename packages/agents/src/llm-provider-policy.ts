@@ -40,12 +40,16 @@ import { z } from "zod";
 // ===========================================================================
 
 // ---------------------------------------------------------------------------
-// Provider + capability vocabulary — the closed sets the platform supports.
+// Provider ids and the capabilities core supports.
 // Every existing `import { LLM_PROVIDERS, LlmProvider, ... } from
 // "./llm-provider-policy"` (and the `@cinatra-ai/agents/llm-provider-policy`
 // public subpath) is unchanged. Anything outside these enums is rejected at
 // validate-time by the OAS LLM-provider validator with a stable finding code.
 // ---------------------------------------------------------------------------
+// Declaration ids use strict lowercase kebab case, up to 64 characters, like other SDK ids.
+export const LLM_PROVIDER_ID_PATTERN = "^(?=.{1,64}$)[a-z0-9]+(?:-[a-z0-9]+)*$";
+
+// Core offers and routes calls to these providers.
 export const LLM_PROVIDERS = ["openai", "anthropic", "gemini"] as const;
 export type LlmProvider = (typeof LLM_PROVIDERS)[number];
 
@@ -146,7 +150,7 @@ export const LlmProviderModelsSchema = z
 export const LlmProviderDeclarationSchema = z
   .object({
     abiVersion: z.literal(LLM_PROVIDER_ABI_VERSION),
-    provider: z.enum(LLM_PROVIDERS),
+    provider: z.string().regex(new RegExp(LLM_PROVIDER_ID_PATTERN)),
     capabilities: LlmProviderCapabilitiesSchema,
     models: LlmProviderModelsSchema,
     // --- ABI v2 (cinatra#2093, epic #2086 S6) ------------------------------
@@ -296,7 +300,7 @@ export function resolveEffectiveProviderCapability(
 // ---------------------------------------------------------------------------
 
 export function canProviderSatisfyCapability(
-  provider: LlmProvider,
+  provider: string,
   capability: LlmCapability,
 ): boolean {
   const declaration = findActivatedLlmProviderDeclaration(provider);

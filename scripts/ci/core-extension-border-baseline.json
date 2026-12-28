@@ -1968,11 +1968,6 @@
     },
     {
       "rule": "vendor-connection-key-name-in-core",
-      "key": "packages/llm/src/scripted-test-provider.ts::drupal vs input.assistantHandle.trim().toLowerCase() (comparison) [vendor-short-name-decision-in-core-code]",
-      "reason": "The scripted test provider branches on one site system. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
-    },
-    {
-      "rule": "vendor-connection-key-name-in-core",
       "key": "packages/objects/src/integration/register-types.ts::export registerWordPressObjectTypes carries wordpress [vendor-short-name-in-core-export]",
       "reason": "Core registers the object types that an artifact extension declares. It stood in core when this rule landed (cinatra#7325). cinatra#4523 removes it."
     },
