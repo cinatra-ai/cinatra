@@ -20,11 +20,9 @@ import "server-only";
  *  - project:<id>:  platform_admin OR actor in project.ownerUserIds OR
  *                   actor.teamRoles[project.owningTeamId] === "team_admin"
  *
- * NOTE: Production today does NOT load `actor.teamRoles` from any canonical
- * store (Better Auth's teamMember table has no role column). Team-target
- * installs by non-platform_admin actors are disabled by default unless
- * team_admin role loading supplies those roles. The picker's disabled state
- * reflects this naturally, with no special-case branch needed here.
+ * NOTE: the caller decides whether `actor.teamRoles` is filled; the picker
+ * (./install-target-picker.ts) leaves it out. Without it, team targets are
+ * disabled for everyone but a platform_admin.
  */
 
 export type InstallTargetLevel =

@@ -280,11 +280,17 @@
 // CONNECTION KEYS (cinatra#7325, rule `vendor-connection-key-name-in-core`): read pinned non-artifact
 // connection keys outside core package prefixes. Keep shared names with their existing readings.
 //
+// TYPE UNIONS (cinatra#7326): read the string members of every type union.
+//
 // THREE MORE POSITIONS (cinatra#7326, stage 1): SDK members, host service ids and package
 // folders each keep their own rule and one matching name. Each file records a member once
 // per owner and an id once.
 //
 // MODULE CONSTANTS (cinatra#7326): read top-level constant names and plain string values.
+//
+// LOCAL FUNCTIONS (cinatra#7326): read the names of functions that a file does not export.
+//
+// PERMITTED VALUES (cinatra#7326): read the strings a schema or a top-level constant list permits.
 //
 // IMPORTS (cinatra#7326): the TypeScript compiler says which file an import names.
 //
@@ -346,7 +352,7 @@ import { jsonLeafOccurrences, jsonPointer, KIND_SUFFIX_RE, leafParts, packLeafNa
 import { collectPassthroughSteps } from "./lib/passthrough-steps.mjs";
 import { brandIconSource, installedFontAwesomeBrands } from "./lib/brand-icon-packages.mjs";
 import { connectorDeclaredNames, scanAddressShortNames } from "./lib/address-short-names.mjs";
-import { Document, LineCounter, isAlias, isMap, isScalar, isSeq, parseAllDocuments } from "yaml";
+import { Document, LineCounter, isAlias, isMap, isScalar, isSeq, parse as parseYaml, parseAllDocuments } from "yaml";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_REPO_ROOT = join(__dirname, "..", "..");
@@ -1552,6 +1558,63 @@ function singleFamilyFields(repoRoot) {
   return singleFamilyUsers(users, familyGraph(manifests));
 }
 
+/** The expression whose value a string token gives unchanged: through parentheses, type wrappers,
+ *  the branches of a conditional and the operands of `??`, `||` and `&&`. */
+function stringPlace(node) {
+  let place = node;
+  for (;;) {
+    const p = place.parent;
+    const passes = ts.isParenthesizedExpression(p) || ts.isAsExpression(p) || ts.isSatisfiesExpression(p)
+      || ts.isTypeAssertionExpression(p) || ts.isNonNullExpression(p)
+      || (ts.isConditionalExpression(p) && p.condition !== place)
+      || (ts.isBinaryExpression(p) && ts.isLogicalOrCoalescingBinaryOperator(p.operatorToken.kind));
+    if (!passes) return place;
+    place = p;
+  }
+}
+
+/** Whether a type parameter stands anywhere in a type. The field rule does not judge a string by such
+ *  a type. The compiler writes the type out in full, also a type alias of a function's own scope, and
+ *  ends its own cycles. A parameter that the written type itself declares (`<Q>(v: Q) => Q`, the `P` of
+ *  `[P in Part]`, `infer U`) does not count. An interface or class declared inside a generic
+ *  function or class can use that one's parameters, so its name counts. */
+function hasTypeParameter(checker, type, sf) {
+  const written = checker.typeToTypeNode(type, sf, ts.NodeBuilderFlags.NoTruncation | ts.NodeBuilderFlags.IgnoreErrors);
+  if (!written) return true;
+  const own = new Set();
+  const used = [];
+  let usesThis = false;
+  walk(written, (n) => {
+    if (n.kind === ts.SyntaxKind.ThisType) usesThis = true;
+    else if (ts.isTypeParameterDeclaration(n)) own.add(n.name.symbol);
+    else if (ts.isIdentifier(n) && n.symbol) used.push(n.symbol);
+  });
+  return usesThis || used.some((symbol) => symbol.flags & ts.SymbolFlags.TypeParameter
+    ? !own.has(symbol)
+    : symbol.flags & (ts.SymbolFlags.Interface | ts.SymbolFlags.Class)
+      && checker.getDeclaredTypeOfSymbol(symbol).outerTypeParameters?.length > 0);
+}
+
+/** Whether a string token stands in a position the field rule reads and no literal type there
+ *  names it. The positions: an initializer or default, a call argument, a list element, a side of an
+ *  equality comparison and a `case`. */
+function isUntypedFieldString(checker, node, sf) {
+  const place = stringPlace(node);
+  const p = place.parent;
+  let other;
+  if (ts.isBinaryExpression(p) && ts.isEqualityOperatorKind(p.operatorToken.kind)) other = p.left === place ? p.right : p.left;
+  else if (ts.isCaseClause(p) && p.expression === place) other = p.parent.parent.expression;
+  else if (!(
+    ((ts.isVariableDeclaration(p) || ts.isParameter(p) || ts.isBindingElement(p)) && p.initializer === place)
+    || (ts.isCallExpression(p) && p.arguments.includes(place))
+    || ts.isArrayLiteralExpression(p)
+  )) return false;
+  // The type is asked for without what the string itself would make a type parameter.
+  const types = [checker.getContextualType(node, ts.ContextFlags.IgnoreNodeInferences), other && checker.getTypeAtLocation(other)];
+  return !types.some((type) => type && (hasTypeParameter(checker, type, sf)
+    || (type.isUnion() ? type.types : [type]).some((t) => t.isStringLiteral() && t.value === node.text)));
+}
+
 function fieldNameFindings(repoRoot) {
   const fields = singleFamilyFields(repoRoot);
   // The program is the project as tsc sees it, so that global declarations are known.
@@ -1572,24 +1635,38 @@ function fieldNameFindings(repoRoot) {
     }
     const counts = new Map();
     walk(sf, (node) => {
-      if (!ts.isIdentifier(node)) return;
+      const isString = ts.isStringLiteralLike(node);
+      if (!ts.isIdentifier(node) && !isString) return;
       const users = fields.get(node.text);
       if (!users) return;
-      const p = node.parent;
+      const place = isString ? stringPlace(node) : node;
+      const p = place.parent;
       let symbol, source;
-      if (ts.isPropertyAccessExpression(p) && p.name === node) {
+      if (ts.isPropertyAccessExpression(p) ? p.name === node : isString && ts.isElementAccessExpression(p) && p.argumentExpression === place) {
         // The compiler says which access only writes; it has no write for `delete`.
-        if (ts.isWriteOnlyAccess(node) || ts.isDeleteExpression(ts.walkUpParenthesizedExpressions(p.parent))) return;
-        symbol = checker.getSymbolAtLocation(node);
+        if (ts.isWriteOnlyAccess(p) || ts.isDeleteExpression(ts.walkUpParenthesizedExpressions(p.parent))) return;
         source = p.expression;
+        if (isString && hasTypeParameter(checker, checker.getTypeAtLocation(source), sf)) return;
+        symbol = isString
+          ? checker.getPropertyOfType(checker.getNonNullableType(checker.getTypeAtLocation(source)), node.text)
+          : checker.getSymbolAtLocation(node);
+      } else if (isString && ts.isBinaryExpression(p) && p.operatorToken.kind === ts.SyntaxKind.InKeyword && p.left === place) {
+        // `in` asks which member of a union it is, so one member that declares the name is enough.
+        source = p.right;
+        const type = checker.getTypeAtLocation(source);
+        if (hasTypeParameter(checker, type, sf)) return;
+        const declarations = (type.isUnion() ? type.types : [type])
+          .flatMap((t) => checker.getPropertyOfType(t, node.text)?.declarations ?? []);
+        symbol = { declarations };
       } else if (ts.isBindingElement(p) && !p.dotDotDotToken && (p.propertyName ?? p.name) === node && ts.isObjectBindingPattern(p.parent)) {
         const decl = p.parent.parent;
         if (!ts.isParameter(decl) && !ts.isVariableDeclaration(decl)) return;
+        if (isString && hasTypeParameter(checker, checker.getTypeAtLocation(p.parent), sf)) return;
         symbol = checker.getPropertyOfType(checker.getNonNullableType(checker.getTypeAtLocation(p.parent)), node.text);
         // A `for of` binding has no initializer; what it reads is the list.
         const loop = decl.parent?.parent;
         source = loop && ts.isForOfStatement(loop) ? loop.expression : decl.initializer;
-      } else return;
+      } else if (!isString || !isUntypedFieldString(checker, node, sf)) return;
 
       if (symbol?.declarations?.some((d) =>
         !source || !ts.isTypeLiteralNode(d.parent) ||
@@ -3194,7 +3271,9 @@ function heldObjectLiteral(expr, types) {
  *  `NAME = ...` or `#NAME = ...`), else null, and that declaration node, else null. A literal under
  *  `as`, `satisfies` or `<T>` that initializes no declaration gets those types and no name. A literal
  *  held by anything else (an argument, a return value, a member of another object) is not in the map,
- *  with one exception (stage 7): the value of a member of a placed object whose declared table type
+ *  with two exceptions. One level deep, a plain literal written in a plain literal (#7325,
+ *  plainLiteralMembers) is placed with the member as decl and `NAME.member` as name. The other
+ *  (stage 7) is the value of a member of a placed object whose declared table type
  *  gives that member a value type (tableTypeOf, memberValueType: the index signature that matches the
  *  member's key kind) is placed with that value type and the outer object's name, so the inner table of
  *  `Record<string, Record<string, V>>` is read as a table too. */
@@ -3202,11 +3281,18 @@ function objectLiteralPlaces(sf, resolve = null) {
   const places = new Map();
   walk(sf, (n) => {
     if (ts.isObjectLiteralExpression(n) && places.has(n)) {
-      const { types, name } = places.get(n);
+      const { types, name, decl } = places.get(n);
       const table = types.map((t) => tableTypeOf(t, resolve)).find((x) => x !== null);
-      if (!table) return;
       for (const m of n.properties) {
         if (!ts.isPropertyAssignment(m)) continue;
+        if (!table) {
+          // #7325, one level: a plain literal written in a plain literal (plainLiteralMembers).
+          const key = writtenMemberName(m);
+          if (key !== null && decl && ts.isVariableDeclaration(decl) && !decl.type && decl.initializer === n && ts.isObjectLiteralExpression(m.initializer)) {
+            places.set(m.initializer, { types: [], name: `${name}.${key}`, decl: m });
+          }
+          continue;
+        }
         const value = memberValueType(table, m);
         if (!value) continue;
         const held = heldObjectLiteral(m.initializer, [value]);
@@ -3224,9 +3310,42 @@ function objectLiteralPlaces(sf, resolve = null) {
   return places;
 }
 
+/** The name of a property written as a plain identifier, string or number; a computed name
+ *  (`["a"]`, `[-1]`) is not read (next stage). */
+function writtenMemberName(member) {
+  const name = member.name;
+  return name && (ts.isIdentifier(name) || ts.isStringLiteral(name) || ts.isNumericLiteral(name)) ? name.text : null;
+}
+
+/** Every declaration of the name written at `at`: the one lookup both readings below share. */
+function declarationsOfName(at, checker) {
+  return checker.getSymbolAtLocation(at)?.declarations ?? [];
+}
+
+/** The members a computed lookup's receiver names, one written level deep (#7325): `NAME.inner`,
+ *  `NAME["inner"]` or `NAME[0]`. Each declaration of NAME is read that is a variable without a declared
+ *  type whose initializer is an object literal as written, with the member written in it as an object
+ *  literal as written. Anything else (a wrapper, a declared type, a deeper path) names none. The
+ *  receiver may stand behind parentheses, an assertion or `!`, as on a table read by its own name. */
+function plainLiteralMembers(receiver, checker) {
+  const node = unwrap(receiver);
+  let name = null;
+  if (ts.isPropertyAccessExpression(node)) name = node.name.text;
+  else if (ts.isElementAccessExpression(node)) {
+    name = ts.isNumericLiteral(node.argumentExpression) ? node.argumentExpression.text : stringValue(node.argumentExpression);
+  }
+  const table = name === null ? null : unwrap(node.expression);
+  if (!table || !ts.isIdentifier(table)) return [];
+  return declarationsOfName(table, checker).flatMap((decl) => {
+    if (!ts.isVariableDeclaration(decl) || decl.type || !decl.initializer || !ts.isObjectLiteralExpression(decl.initializer)) return [];
+    const member = [...decl.initializer.properties].reverse().find((m) => writtenMemberName(m) === name);
+    return member && ts.isPropertyAssignment(member) && ts.isObjectLiteralExpression(member.initializer) ? [member] : [];
+  });
+}
+
 /** The declarations a file reads by a computed key that is no string and no tag operand
  *  (cinatra#5481, stage 6), as a Set of `<start>:<end>` of each declaration node. The receiver is a
- *  name (`NAME[id]`, also `?.[`) or a property of `this` (`this.table[id]`, `this.#table[id]`), and it
+ *  name (`NAME[id]`, also `?.[`), a plain member one level deep (`NAME.inner[id]`, plainLiteralMembers) or a property of `this` (`this.table[id]`, `this.#table[id]`), and it
  *  is resolved to its declaration by the TypeScript checker over this file alone, so a parameter or
  *  local that shadows a table's name reads that parameter or local, and `this.table` reads the property
  *  of the class `this` stands for (not inside a nested `function`). */
@@ -3235,14 +3354,27 @@ function lookedUpDeclarations(file, text, isTag) {
   const out = new Set();
   walk(sf, (n) => {
     if (!ts.isElementAccessExpression(n)) return;
+    // #7325: on a member, only a key written as one string or number literal is fixed.
+    const members = plainLiteralMembers(n.expression, checker);
+    if (members.length) {
+      // Only a bare literal is fixed: an assertion around it can name any key.
+      const key = n.argumentExpression;
+      if (ts.isStringLiteral(key) || ts.isNoSubstitutionTemplateLiteral(key) || ts.isNumericLiteral(key)) return;
+      // A plain write and a delete read nothing. `+=` and `++` read first, and are not write-only.
+      if (ts.isDeleteExpression(ts.walkUpParenthesizedExpressions(n.parent)) || ts.isWriteOnlyAccess(n)) return;
+      for (const member of members) out.add(`${member.getStart(sf)}:${member.end}`);
+      return;
+    }
     if (stringValue(n.argumentExpression) !== null || isTag(n.argumentExpression)) return;
     const receiver = unwrap(n.expression);
     let at = null;
     if (ts.isIdentifier(receiver)) at = receiver;
     else if (ts.isPropertyAccessExpression(receiver) && unwrap(receiver.expression).kind === ts.SyntaxKind.ThisKeyword) at = receiver.name;
     if (!at) return;
-    const symbol = checker.getSymbolAtLocation(at);
-    for (const d of symbol?.declarations ?? []) out.add(`${d.getStart(sf)}:${d.end}`);
+    for (const d of declarationsOfName(at, checker)) {
+      // Only plainLiteralMembers above selects an object member (not `this` in a method).
+      if (!ts.isPropertyAssignment(d)) out.add(`${d.getStart(sf)}:${d.end}`);
+    }
   });
   return out;
 }
@@ -3264,7 +3396,8 @@ function lookedUpDeclarations(file, text, isTag) {
  *    `Record<string, Record<string, V>>`), named by the outer table.
  *  - LOOKED UP: no table type is declared on the object, it initializes a `const` or class property
  *    NAME, and the same file reads that declaration by a computed key that is no string and no tag
- *    operand (isTagOperand), as `NAME[<key>]` or, for a class property, `this.NAME[<key>]` (also `?.[`;
+ *    operand (isTagOperand), as `NAME[<key>]`, `NAME.inner[<key>]` (one level, plain literals only)
+ *    or, for a class property, `this.NAME[<key>]` (also `?.[`;
  *    lookedUpDeclarations resolves the receiver to its declaration, so a shadowing name reads its own). `<name> vs <NAME> (object key)`. A key that is one of the host port names
  *    the SDK declares (`portNames`, loadHostPortNames) is not read here: an object of port builders is
  *    looked up by port name.
@@ -3275,8 +3408,8 @@ function lookedUpDeclarations(file, text, isTag) {
  *  computed key in its file (a value with named fields, such as the host context's ports).
  *
  *  Stated limits: an object returned or passed in place under a function's declared return or
- *  parameter type, a table looked up in another file or through another name (an alias, another
- *  object's property), a key built at run time (`[QUILL]`, a template with a substitution) and names outside the
+ *  parameter type, a table looked up in another file or through an alias or spread,
+ *  a key built at run time (`[QUILL]`, a template with a substitution) and names outside the
  *  derived vendor set are not read. A table whose key type is named against its meaning takes a
  *  disguise. A table type name imported from another file, or with type parameters, is not read through.
  *  The type position is read by scanVendorTypePositions (stage 7). Next stage: the declared identity
@@ -5749,6 +5882,8 @@ export const VENDOR_HOST_SERVICE_ID_RULE = "vendor-name-in-host-service-id";
 export const VENDOR_PACKAGE_FOLDER_RULE = "vendor-name-in-package-folder";
 export const VENDOR_MODULE_IMPORT_RULE = "vendor-named-module-import";
 export const VENDOR_MODULE_CONSTANT_RULE = "vendor-name-in-module-constant";
+export const VENDOR_LOCAL_FUNCTION_RULE = "vendor-name-in-local-function";
+export const VENDOR_PERMITTED_VALUE_RULE = "vendor-name-in-permitted-value";
 export const VENDOR_STACK_RULE = "vendor-name-in-stack-file";
 
 // A part that holds a dot is quoted, so two dotted keys never read alike.
@@ -5783,6 +5918,12 @@ function positionFinding({ rule, file, line, label, message, suffix = "" }, name
 // With a scheme or without one: `https://…`, `wss://…`, `//…`.
 const WEB_LINK_RE = /^(?:[a-z][a-z\d+.-]*:)?\/\//i;
 
+/** A plain string that can be a name: no whitespace and no web link. Else null. */
+function nameValue(node) {
+  const value = plainStringValue(node);
+  return value !== null && !/\s/.test(value) && !WEB_LINK_RE.test(value) ? value : null;
+}
+
 /** One finding for a constant's name and one for its value, whatever another rule reports there. */
 function moduleConstantFindings(file, sf, combined, baselineKeys) {
   const out = [];
@@ -5798,9 +5939,119 @@ function moduleConstantFindings(file, sf, combined, baselineKeys) {
       }, names, baselineKeys));
     };
     add(`constant ${name}`, name);
-    const value = plainStringValue(init);
-    if (value !== null && !/\s/.test(value) && !WEB_LINK_RE.test(value)) add(`value of constant ${name}`, value);
+    const value = nameValue(init);
+    if (value !== null) add(`value of constant ${name}`, value);
   }
+  return out;
+}
+
+/** Is this the value of a variable that holds a function? A function as written, one inside
+ *  `useCallback(…)`, and one that stands in after `??`, `||` or in a condition. */
+function holdsFunction(node) {
+  const n = unwrap(node);
+  if (!n) return false;
+  if (ts.isArrowFunction(n) || ts.isFunctionExpression(n)) return true;
+  if (ts.isConditionalExpression(n)) return holdsFunction(n.whenTrue) || holdsFunction(n.whenFalse);
+  if (ts.isBinaryExpression(n)) {
+    const fallback = [ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.BarBarToken].includes(n.operatorToken.kind);
+    return fallback && (holdsFunction(n.left) || holdsFunction(n.right));
+  }
+  if (!ts.isCallExpression(n)) return false;
+  const callee = ts.isPropertyAccessExpression(n.expression) ? n.expression.name : n.expression;
+  return ts.isIdentifier(callee) && callee.text === "useCallback" && holdsFunction(n.arguments[0]);
+}
+
+/** One finding per name of a function that the file declares at any depth and does not export under
+ *  that name. The export rule reads an exported name. */
+function localFunctionFindings(file, text, sf, combined, baselineKeys) {
+  const out = [];
+  const exported = new Set(exportedNamesOf({ file, text }).map((x) => x.name));
+  const seen = new Set();
+  const visit = (n) => {
+    let statement = null;
+    if (ts.isFunctionDeclaration(n)) statement = n;
+    else if (ts.isVariableDeclaration(n) && holdsFunction(n.initializer)) statement = n.parent.parent;
+    const id = statement && n.name;
+    if (id && ts.isIdentifier(id) && !seen.has(id.text) && !(statement.parent === sf && exported.has(id.text))) {
+      seen.add(id.text);
+      const names = positionMatches(id.text, combined);
+      if (names.length) out.push(positionFinding({
+        rule: VENDOR_LOCAL_FUNCTION_RULE, file, line: sf.getLineAndCharacterOfPosition(id.getStart(sf)).line + 1,
+        label: `function ${id.text}`, message: "core names a function after an outside vendor",
+      }, names, baselineKeys));
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  return out;
+}
+
+/** The members of a list as written: `[…]`, `new Set([…])` or `Object.freeze([…])`. */
+function listMembers(node) {
+  const n = unwrap(node);
+  if (!n) return [];
+  if (ts.isArrayLiteralExpression(n)) return n.elements;
+  const callee = ts.isNewExpression(n) || ts.isCallExpression(n) ? n.expression.getText() : "";
+  const holder = ts.isNewExpression(n) ? callee === "Set" : callee === "Object.freeze";
+  return holder ? listMembers(n.arguments?.[0]) : [];
+}
+
+const SCHEMA_DATA = new Set(["examples", "default", "const", "enum"]);
+const SCHEMA_PLACES = new Set(["items", "anyOf", "oneOf", "allOf"]);
+const SCHEMA_MAPS = new Set(["properties", "$defs"]);
+
+/** Is this object a JSON schema? It has a `type`, or it stands directly at a keyword that takes
+ *  schemas. Example data, a default, `const` and the members of an `enum` are data, not schemas. */
+function isJsonSchema(object) {
+  const holder = (node) => {
+    let n = node.parent;
+    while (ts.isArrayLiteralExpression(n) || unwrap(n) !== n) n = n.parent;
+    return ts.isPropertyAssignment(n) ? n : null;
+  };
+  // Under `properties` and `$defs` a key is a free name, no keyword.
+  const named = (property) => SCHEMA_MAPS.has(holder(property.parent)?.name.text);
+  for (let n = object.parent; n && !ts.isFunctionLike(n); n = n.parent) {
+    if (ts.isPropertyAssignment(n) && SCHEMA_DATA.has(n.name.text) && !named(n)) return false;
+  }
+  if (object.properties.some((p) => p.name?.text === "type")) return true;
+  const place = holder(object);
+  return place !== null && (SCHEMA_PLACES.has(place.name.text) || named(place));
+}
+
+/** One finding per name in a string that a schema or a top-level constant list permits. A schema that
+ *  takes its list by name is covered at the list. */
+function permittedValueFindings(file, sf, combined, baselineKeys) {
+  const out = [];
+  const seen = new Set();
+  const add = (place, node) => {
+    const value = nameValue(node);
+    const label = `${place} value ${value}`;
+    if (value === null || seen.has(label)) return;
+    seen.add(label);
+    const names = positionMatches(value, combined);
+    if (names.length) out.push(positionFinding({
+      rule: VENDOR_PERMITTED_VALUE_RULE, file, line: sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1,
+      label, message: "core permits a value named after an outside vendor",
+    }, names, baselineKeys));
+  };
+  for (const { decl } of moduleLevelConsts(sf)) {
+    for (const member of listMembers(decl.initializer)) add(`list ${decl.name.text}`, member);
+  }
+  const visit = (n) => {
+    if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && n.arguments.length) {
+      let root = n.expression.expression;
+      while (ts.isCallExpression(root) || ts.isPropertyAccessExpression(root)) root = root.expression;
+      if (ts.isIdentifier(root) && root.text === "z") {
+        const method = n.expression.name.text;
+        if (method === "literal" || method === "default") add("schema", n.arguments[0]);
+        if (method === "literal" || method === "enum") for (const member of listMembers(n.arguments[0])) add("schema", member);
+      }
+    } else if (ts.isPropertyAssignment(n) && n.name.text === "enum" && isJsonSchema(n.parent)) {
+      for (const member of listMembers(n.initializer)) add("schema", member);
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
   return out;
 }
 
@@ -5810,6 +6061,8 @@ function vendorCodePositions(file, text, combined, baselineKeys) {
   if (!sf) return [];
   const sdk = /^packages\/sdk-[^/]+\/src\//.test(file);
   const out = moduleConstantFindings(file, sf, combined, baselineKeys);
+  out.push(...localFunctionFindings(file, text, sf, combined, baselineKeys));
+  out.push(...permittedValueFindings(file, sf, combined, baselineKeys));
   const seen = new Set();
   const add = (node, rule, kind, name) => {
     const label = kind + keyPart(name);
@@ -5900,6 +6153,43 @@ function vendorCodePositions(file, text, combined, baselineKeys) {
     if (sdk) readDeclaration(statement);
     visit(statement);
   }
+  return out;
+}
+
+export const VENDOR_TYPE_UNION_RULE = "vendor-name-in-type-union";
+
+/** One finding per file for each string member of a type union that carries a vendor name. A member
+ *  that `pack-short-name-set-in-core` reports in the same union stays with that rule. */
+function typeUnionFindings(file, text, combined, shortNames, baselineKeys) {
+  const sf = parseLiteralRuleFile(file, text);
+  if (!sf) return [];
+  const out = [];
+  const seen = new Set();
+  const nested = new Set();
+  const members = (type) => {
+    const t = unwrapType(type);
+    if (!ts.isUnionTypeNode(t)) return [{ node: t, value: literalTypeValue(t) }];
+    nested.add(t);
+    return t.types.flatMap(members);
+  };
+  const visit = (n) => {
+    if (ts.isUnionTypeNode(n) && !nested.has(n)) {
+      const all = members(n);
+      const set = shortNameSetMembers(all.map((m) => m.value), shortNames)?.found ?? [];
+      for (const { node, value } of all) {
+        if (value === null || seen.has(value) || set.includes(value) || /\s/.test(value) || WEB_LINK_RE.test(value)) continue;
+        const names = positionMatches(value, combined);
+        if (!names.length) continue;
+        seen.add(value);
+        out.push(positionFinding({
+          rule: VENDOR_TYPE_UNION_RULE, file, line: sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1,
+          label: `type union member ${keyPart(value)}`, message: "core names a member of a type union after an outside vendor",
+        }, names, baselineKeys));
+      }
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
   return out;
 }
 
@@ -6071,6 +6361,33 @@ function vendorStackPositions(file, text, combined) {
   return out;
 }
 
+// The names of the packages that the allowed dependencies of core's own manifests bring, at any depth.
+function packagesOfAllowedDependencies(repoRoot, allowed) {
+  const { importers, snapshots } = parseYaml(readFileSync(join(repoRoot, YAML_EXCLUDED_ROOT_FILE), "utf8")) ?? {};
+  const empty = (value) => Object.keys(value ?? {}).length === 0;
+  if (empty(importers?.["."]?.dependencies) || empty(snapshots)) throw new Error(`[core-extension-border] cannot read the packages of ${YAML_EXCLUDED_ROOT_FILE}`);
+  const open = [];
+  for (const [folder, importer] of Object.entries(importers)) {
+    if (folder !== "." && !folder.startsWith("packages/")) continue;
+    for (const [name, { version }] of Object.entries(importer?.dependencies ?? {})) {
+      if (Object.hasOwn(allowed, name)) open.push([name, version]);
+    }
+  }
+  const names = new Set();
+  const seen = new Set();
+  while (open.length) {
+    const [name, version] = open.pop();
+    // An alias holds the whole key of the package it stands for.
+    const key = Object.hasOwn(snapshots, version) ? version : `${name}@${version}`;
+    if (!Object.hasOwn(snapshots, key)) continue;
+    names.add(name);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    open.push(...Object.entries({ ...snapshots[key]?.dependencies, ...snapshots[key]?.optionalDependencies }));
+  }
+  return names;
+}
+
 function vendorBundleExternals(repoRoot, pinnedPacks, file, text) {
   const rule = "vendor-client-in-bundle-externals";
   const message = "core's hand-kept build list names the client package of an outside system. The connector that uses it declares it.";
@@ -6099,9 +6416,13 @@ function vendorBundleExternals(repoRoot, pinnedPacks, file, text) {
     }
   }
 
+  const isClient = (name) => clients.has(name) || scopes.some((scope) => name.startsWith(scope));
+  const unlisted = [...names].filter((name) => !isClient(name) && !Object.hasOwn(allowed, name));
+  const brought = unlisted.length ? packagesOfAllowedDependencies(repoRoot, allowed) : new Set();
+  const unlistedMessage = "core's hand-kept build list names a package that is not on the allow list of core's dependencies, and no package of that list brings it. The connector that uses it declares it; an entry that nothing installs is removed.";
   return [...names]
-    .filter((name) => clients.has(name) || scopes.some((scope) => name.startsWith(scope)))
-    .map((name) => finding(rule, file, 1, `external package ${name}`, message));
+    .filter((name) => isClient(name) || (unlisted.includes(name) && !brought.has(name)))
+    .map((name) => finding(rule, file, 1, `external package ${name}`, isClient(name) ? message : unlistedMessage));
 }
 
 export const KNOWN_RULES = new Set([
@@ -6176,6 +6497,8 @@ export const KNOWN_RULES = new Set([
   "vendor-short-name-key-in-core",
   // cinatra#5481, stage 7: one vendor short name in a type position that picks one extension's entry.
   "vendor-short-name-type-in-core",
+  // cinatra#7326: a string member of a type union.
+  "vendor-name-in-type-union",
   // cinatra#4517: a vendor mark imported from a brand icon package.
   "brand-icon-import-in-core",
   // cinatra#7772: a connector short name in a core address.
@@ -6189,6 +6512,8 @@ export const KNOWN_RULES = new Set([
   "vendor-name-in-package-folder",
   "vendor-named-module-import",
   "vendor-name-in-module-constant",
+  "vendor-name-in-local-function",
+  "vendor-name-in-permitted-value",
   // cinatra#7328, stages 1 through 5.
   "vendor-name-in-stack-file",
   "vendor-client-in-bundle-externals",
@@ -6562,6 +6887,7 @@ export function scanRepository({
       if (vendors) {
         findings.push(...scanAddressShortNames(parseSource(file, text), addresses));
         if (combined.size && (file.startsWith("src/") || /^packages\/[^/]+\/src\//.test(file))) {
+          positions.push(...typeUnionFindings(file, text, combined, shortNames, baseline.keys));
           if (!DECLARATION_FILE_RE.test(file)) importsByFile.set(file, vendorImportsOf(file, text, compilerOptions));
           positions.push(...vendorCodePositions(file, text, combined, baseline.keys));
         }
