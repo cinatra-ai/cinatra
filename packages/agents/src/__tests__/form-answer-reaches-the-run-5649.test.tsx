@@ -1105,10 +1105,13 @@ describe.each(SURFACES.filter(([name]) => name !== "conversation card"))("%s: a 
     await act(async () => fireEvent.click(button()!));
   };
 
-  it(`${surface}: a component that sends values the question does not declare`, async () => {
+  it.each<[string, unknown, unknown]>([
+    ["values the question does not declare", { picked: "a" }, { type: "object", properties: {} }],
+    ["a blank value", "", { type: "string" }],
+  ])(`${surface}: a component that sends %s`, async (_what, value, schema) => {
     const id = "@cinatra-test/drawn-agent:sends";
-    component(id, { picked: "a" }, { drawsOwnSubmit: true });
-    ask(id, { type: "object", properties: {} });
+    component(id, value, { drawsOwnSubmit: true });
+    ask(id, schema);
     draw();
     await attachFile();
     await handOver();
