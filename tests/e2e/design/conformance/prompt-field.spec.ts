@@ -178,6 +178,29 @@ for (const pack of ["neutral", "retro"] as const) {
               await page.mouse.click(box.x + x, box.y + y);
               await expect(field.getByRole("textbox"), `${id}: ${name}`).toBeFocused();
             }
+            if (plus) {
+              // The plus keeps its own press: the text never takes the focus, not even for a moment.
+              await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+              // An open menu hides the page from a search by role.
+              const editor = field.locator('[data-slot="prompt-field-text"]');
+              await editor.evaluate((node) => {
+                node.addEventListener("focus", () => node.setAttribute("data-took-focus", ""), { once: true });
+              });
+              await field.locator('[data-slot="prompt-field-menu"]').click();
+              await expect(page.getByRole("menu")).toBeVisible();
+              await expect(editor, `${id}: plus`).not.toBeFocused();
+              await page.keyboard.press("Escape");
+              await expect(page.getByRole("menu")).toHaveCount(0);
+              await expect(editor, `${id}: plus`).not.toHaveAttribute("data-took-focus");
+              if (id === "one") {
+                // So does the send button. The release outside it sends nothing.
+                await page.mouse.move(send.x + send.width / 2, send.y + send.height / 2);
+                await page.mouse.down();
+                await page.mouse.move(box.x + box.width / 2, box.y - 4);
+                await page.mouse.up();
+                await expect(editor, `${id}: send`).not.toHaveAttribute("data-took-focus");
+              }
+            }
           }
 
           const one = example("one");
