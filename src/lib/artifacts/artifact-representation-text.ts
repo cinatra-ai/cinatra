@@ -53,6 +53,16 @@ export type ExtensionArtifactContent = {
   totalBytes: number;
 };
 
+/** Exactly the text that these bytes hold, a byte order mark included, or null
+ *  when they are not valid UTF-8. No byte is ever replaced. */
+export function exactUtf8Text(bytes: Uint8Array): string | null {
+  try {
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
 /**
  * THE ONE READER of a representation's text, capped. No admission and no audit
  * of its own: the two callers differ only in the perimeter around them — the
@@ -145,14 +155,14 @@ export async function readArtifactRepresentationText(input: {
         `artifact_content_read: the bytes read of representation ${revisionId} are not the whole recorded revision`,
       );
     }
-    try {
-      text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(buf);
-    } catch {
+    const exact = exactUtf8Text(buf);
+    if (exact === null) {
       throw new ArtifactContentRefusal(
         "not-utf8",
         `artifact_content_read: representation ${revisionId} is not valid UTF-8`,
       );
     }
+    text = exact;
   } else {
     text = buf.toString("utf8");
   }

@@ -121,6 +121,26 @@ async function seedItem(title: string, content: string | Buffer, mime = "text/ma
   return { artifactId, revisionId, assertionId, file };
 }
 
+/** The same version of an item, as an item of a second type. */
+async function voiceOf(item: Pick): Promise<Pick> {
+  const assertionId = `${item.assertionId}-voice`;
+  await admin.query(
+    `INSERT INTO ${S}."semantic_assertion" (id, org_id, artifact_id, extension, asserted_by, eligibility, assertion_basis)
+     VALUES ($1,$2,$3,$4,'agent','eligible','classic')`,
+    [assertionId, ORG, item.artifactId, OTHER_PACK],
+  );
+  return { ...item, assertionId, extension: OTHER_PACK };
+}
+
+/** The slots a run answered and the numbers of the answers, in that order. */
+async function numbersOf(runId: string) {
+  const { rows } = await admin.query(
+    `SELECT slot_id, answer_seq FROM ${S}."run_context_answers" WHERE parent_run_id = $1 ORDER BY answered_at`,
+    [runId],
+  );
+  return rows.map((row) => [row.slot_id, Number(row.answer_seq)]);
+}
+
 async function seedRun(ceiling: unknown[] | null = TEAM_CEILING): Promise<string> {
   const runId = `run-${randomUUID()}`;
   await admin.query(
@@ -289,7 +309,11 @@ describeDb("reading a picked context item on a real Postgres (cinatra#7745)", ()
     const file = await seedItem("A PDF", Buffer.from([0x25, 0x50, 0x00, 0xff]), "application/pdf");
     const runId = await seedRun();
     await choose(runId, [file]);
-    expect(await read(runId, "c1")).toMatchObject({ status: "unavailable", reason: "not-text" });
+    expect(await read(runId, "c1")).toMatchObject({
+      status: "unavailable",
+      reason: "not-text",
+      message: "This item is a file of the form application/pdf. Only a text can be read.",
+    });
     expect(await recordsOf(runId)).toHaveLength(0);
   });
 
@@ -314,13 +338,7 @@ describeDb("reading a picked context item on a real Postgres (cinatra#7745)", ()
     const runId = await seedRun();
     await choose(runId, [note]);
     expect(await read(runId, "c1")).toMatchObject({ type: "Reader Note Artifact" });
-    const assertionId = `${note.assertionId}-voice`;
-    await admin.query(
-      `INSERT INTO ${S}."semantic_assertion" (id, org_id, artifact_id, extension, asserted_by, eligibility, assertion_basis)
-       VALUES ($1,$2,$3,$4,'agent','eligible','classic')`,
-      [assertionId, ORG, note.artifactId, OTHER_PACK],
-    );
-    await choose(runId, [{ ...note, assertionId, extension: OTHER_PACK }]);
+    await choose(runId, [await voiceOf(note)]);
     expect(await read(runId, "c1")).toMatchObject({ type: "Reader Voice Artifact", text: "one text, two types" });
   });
 
@@ -415,17 +433,20 @@ describeDb("reading a picked context item on a real Postgres (cinatra#7745)", ()
     const damaged = await seedItem("Damaged", "as it was");
     const missing = await seedItem("Missing", "gone soon");
     const deleted = await seedItem("Deleted", "deleted soon");
+    // Text at its beginning, and its recorded hash is the hash of these bytes.
+    const notUtf8 = await seedItem("Not UTF-8", Buffer.concat([Buffer.from("a".repeat(512)), Buffer.from([0xff])]), "text/plain");
     const runId = await seedRun();
-    await choose(runId, [empty, damaged, missing, deleted]);
+    await choose(runId, [empty, damaged, missing, deleted, notUtf8]);
     await writeFile(damaged.file, "something else");
     await rm(missing.file);
     await admin.query(`UPDATE ${S}."objects" SET deleted_at = now() WHERE id = $1`, [deleted.artifactId]);
-    const answers = await Promise.all(["c1", "c2", "c3", "c4"].map((item) => read(runId, item)));
+    const answers = await Promise.all(["c1", "c2", "c3", "c4", "c5"].map((item) => read(runId, item)));
     expect(answers.map((a) => a.status === "unavailable" && [a.reason, a.message])).toEqual([
       ["empty", "This item is empty."],
       ["damaged", "The stored file of this item is damaged and cannot be read."],
       ["version-gone", "The version of this item that was picked is no longer stored."],
       ["deleted", "This item was deleted."],
+      ["damaged", "The stored file of this item is damaged and cannot be read."],
     ]);
   });
 
@@ -450,28 +471,18 @@ describeDb("reading a picked context item on a real Postgres (cinatra#7745)", ()
     }
   });
 
-  it("keeps one order for two slots whose answers hold the same number", async () => {
-    const [b, a] = [await seedItem("B", "b"), await seedItem("A", "a")];
+  it("counts the answers of all slots through the run, so the newest answer names the type", async () => {
+    const note = await seedItem("Note", "one text, two types");
+    const asVoice = await voiceOf(note);
     const runId = await seedRun();
-    for (const [slot, picked] of [["bSlot", b], ["aSlot", a]] as const) {
-      await choose(runId, [picked], slot);
-    }
-    // Rows that count each slot by itself: both answers hold the number 1.
-    await admin.query(`ALTER TABLE ${S}."run_context_answers" DISABLE TRIGGER USER`);
-    // Without this index the rows come as they lie on disk, so only the query itself orders them.
-    const index = (await admin.query("SELECT indexdef FROM pg_indexes WHERE schemaname = $1 AND indexname = 'rca_run_slot_seq_idx'", [SCHEMA])).rows[0].indexdef as string;
-    await admin.query(`DROP INDEX ${S}."rca_run_slot_seq_idx"`);
-    try {
-      await admin.query(`UPDATE ${S}."run_context_answers" SET answer_seq = 1 WHERE parent_run_id = $1 AND slot_id = 'aSlot'`, [runId]);
-      const wanted = [["c1", a.artifactId], ["c2", b.artifactId]];
-      expect(await namesOf(runId)).toEqual(wanted);
-      // The place of a row on disk changes; the names do not.
-      await admin.query(`UPDATE ${S}."run_context_answers" SET answer_seq = 1 WHERE parent_run_id = $1 AND slot_id = 'aSlot'`, [runId]);
-      expect(await namesOf(runId)).toEqual(wanted);
-    } finally {
-      await admin.query(index);
-      await admin.query(`ALTER TABLE ${S}."run_context_answers" ENABLE TRIGGER USER`);
-    }
+    // The slot that is answered last comes first in the alphabet.
+    await choose(runId, [note], "zSlot");
+    await choose(runId, [asVoice], "aSlot");
+    expect(await numbersOf(runId)).toEqual([["zSlot", 1], ["aSlot", 2]]);
+    expect(await read(runId, "c1")).toMatchObject({ type: "Reader Voice Artifact" });
+    await choose(runId, [note], "zSlot");
+    expect(await numbersOf(runId)).toEqual([["zSlot", 1], ["aSlot", 2], ["zSlot", 3]]);
+    expect(await read(runId, "c1")).toMatchObject({ type: "Reader Note Artifact" });
   });
 
   it("lets the answers of two slots of a run commit only one after the other", async () => {
@@ -497,6 +508,7 @@ describeDb("reading a picked context item on a real Postgres (cinatra#7745)", ()
         .toEqual([firstPid]);
       await one.query("COMMIT");
       await following;
+      expect((await numbersOf(runId)).map(([, number]) => number).sort()).toEqual([1, 2]);
       expect(await namesOf(runId)).toEqual([
         ["c1", first.artifactId],
         ["c2", second.artifactId],

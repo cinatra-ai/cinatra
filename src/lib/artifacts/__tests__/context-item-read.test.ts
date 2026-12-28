@@ -260,6 +260,18 @@ describe("nothing is given without a right and a record", () => {
     expect(h.audit).not.toHaveBeenCalled();
   });
 
+  it("gives nothing of a text whose bytes are not all valid UTF-8", async () => {
+    const { readPickedContextItem } = await load();
+    store(Buffer.concat([Buffer.from("a".repeat(512)), Buffer.from([0xff])]), "text/plain");
+    expect(await readPickedContextItem({ runId: "run", item: "c1" })).toEqual({
+      status: "unavailable",
+      item: "c1",
+      reason: "damaged",
+      message: "The stored file of this item is damaged and cannot be read.",
+    });
+    expect(h.audit).not.toHaveBeenCalled();
+  });
+
   it("gives nothing when the record cannot be written", async () => {
     const { readPickedContextItem } = await load();
     const log = vi.spyOn(console, "error").mockImplementation(() => {});

@@ -8,7 +8,7 @@ import { getObjectById } from "@/lib/objects-store";
 import { baseMime } from "./artifact-content-channel";
 import { artifactKindLabelFor } from "./artifact-kind-label";
 import { resolveArtifactVersionForServe } from "./artifact-read";
-import { isExtensionArtifactTextMime } from "./artifact-representation-text";
+import { exactUtf8Text, isExtensionArtifactTextMime } from "./artifact-representation-text";
 import { deriveContextPersonForRun } from "./context-route-io";
 import { createLocalDiskBlobStore } from "./local-disk-blob-store";
 import { readRunContextAnswers } from "./run-context-selections-store";
@@ -215,10 +215,13 @@ export async function readPickedContextItem(input: {
   }
   const bytes = await readStoredBytes(orgId, version.storageKey);
   if (!bytes) return gone();
-  if (version.sha256 && createHash("sha256").update(bytes).digest("hex") !== version.sha256) {
+  const intact =
+    !version.sha256 || createHash("sha256").update(bytes).digest("hex") === version.sha256;
+  const text = intact ? exactUtf8Text(bytes) : null;
+  if (text === null) {
     return unavailable("damaged", "The stored file of this item is damaged and cannot be read.");
   }
-  if (bytes.length === 0) return unavailable("empty", "This item is empty.");
+  if (text.trim() === "") return unavailable("empty", "This item is empty.");
 
   const type = artifactKindLabelFor(picked.extension);
   const facts: ItemFacts = {
@@ -252,9 +255,7 @@ export async function readPickedContextItem(input: {
     return reading;
   };
 
-  const text = new TextDecoder("utf-8").decode(bytes);
   const total = text.length;
-  if (text.trim() === "") return unavailable("empty", "This item is empty.");
 
   const asked = input.start ?? 0;
   if (!Number.isInteger(asked) || asked < 0) {

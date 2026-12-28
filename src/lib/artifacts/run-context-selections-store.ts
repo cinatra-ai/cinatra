@@ -537,8 +537,7 @@ LIMIT 1`,
  * EVERY answer a run recorded, of every slot, in the order they were committed
  * (cinatra#7745). A later answer always comes last: `answer_seq` counts through
  * the run under finalize's lock, never by a clock. So an item keeps its place
- * in this list, whatever is answered afterwards. Two slots can hold the same
- * number; the slot id then decides, and the two together are unique in a run.
+ * in this list, whatever is answered afterwards.
  */
 export function readRunContextAnswers(input: {
   orgId: string;
