@@ -179,10 +179,22 @@ describe("vendor names in the members of a type union", () => {
     expect(growth([...gate.KNOWN_RULES]).growth).toEqual([`new entry: ${RULE}::${row.key}`]);
   });
 
-  it("names the issue that removes each recorded place", () => {
+  // The recorded places that stay in core. Every other one names the issue that removes it.
+  const STAYS = new Set([
+    "packages/agents/src/schema.ts::type union member github carries github",
+    "packages/chat/src/syntax-highlight.ts::type union member github-dark carries github",
+    "packages/chat/src/syntax-highlight.ts::type union member github-light carries github",
+    "packages/skills/src/skill-package-source.ts::type union member github carries github",
+    "packages/skills/src/skill-source.ts::type union member github carries github",
+    "src/lib/marketplace-detail-view.ts::type union member linkedin carries linkedin",
+  ]);
+
+  it("names the issue that removes each recorded place, except the six that stay", () => {
     const doc = JSON.parse(readFileSync(path.join(ROOT, gate.FLOOR_FILE), "utf8")) as { entries: Entry[] };
     const entries = doc.entries.filter((entry) => entry.rule === RULE);
     expect(entries.length).toBeGreaterThan(0);
-    for (const entry of entries) expect(entry.reason, entry.key).toMatch(/cinatra#\d+ removes it\.$|It stays in core: /);
+    for (const entry of entries) {
+      expect(entry.reason, entry.key).toMatch(STAYS.has(entry.key) ? /It stays in core: / : /cinatra#\d+ removes it\.$/);
+    }
   });
 });
