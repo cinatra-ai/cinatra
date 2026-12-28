@@ -127,6 +127,7 @@
                 "connector_key": "openai",
                 "owner_user_id": "administrator",
                 "organization_id": "sample",
+                "ended_by_disconnect": null,
                 "connector_package_id": "@cinatra-ai/openai-connector"
               }
             },
@@ -487,6 +488,23 @@
               "row": {
                 "key": "openai_connection",
                 "value": "{\"defaultModel\":\"gpt-5.5\",\"serviceTier\":\"default\",\"promptCachingEnabled\":true,\"availableModels\":[]}"
+              }
+            },
+            {
+              "table": "nango_connection",
+              "change": "updated",
+              "row": {
+                "id": {
+                  "random id": 1
+                },
+                "created_at": "not compared",
+                "deleted_at": "not compared",
+                "connection_id": "cinatra-openai",
+                "connector_key": "openai",
+                "owner_user_id": "administrator",
+                "organization_id": "sample",
+                "ended_by_disconnect": true,
+                "connector_package_id": "@cinatra-ai/openai-connector"
               }
             }
           ]

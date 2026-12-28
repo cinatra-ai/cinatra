@@ -10,6 +10,7 @@ const ORG = "org-1";
 const state = vi.hoisted(() => ({
   rows: [] as ConnectionRow[],
   policies: new Map<string, Record<string, unknown>>(),
+  sharingFails: false,
 }));
 
 vi.mock("@/lib/postgres-sync", () => ({
@@ -56,6 +57,10 @@ vi.mock("@cinatra-ai/extensions/canonical-store", () => {
 });
 vi.mock("@cinatra-ai/extensions/permissions-store", () => ({
   seedExtensionAccessPolicyIfAbsent: async (_kind: string, id: string, policy: Record<string, unknown>) => {
+    if (state.sharingFails) {
+      state.sharingFails = false;
+      throw new Error("the store is unreachable");
+    }
     if (state.policies.has(id)) return false;
     state.policies.set(id, policy);
     return true;
@@ -83,6 +88,7 @@ const live = () => state.rows.filter((row) => !row.deleted_at && row.connection_
 beforeEach(() => {
   state.rows = [];
   state.policies.clear();
+  state.sharingFails = false;
   vi.stubGlobal("__cinatraConnectionIdentityPool", {
     query: (sql: string, values: unknown[]) => queryConnectionTable(state.rows, sql, values),
   });
@@ -132,4 +138,22 @@ it("gives the former registration back after the declared disconnect, and only o
   // The same registration, ended by another road the next time.
   await revokeConnection({ connectorKey: "madeUp", connectionId: ID, providerConfigKey: "made-up" });
   expect((await save("madeUp")).id).not.toBe(former.id);
+});
+
+it("gives new registrations after a hand-over that failed half-way", async () => {
+  const former = await save("externalMcp");
+  setDevActorForExternalMcp({ userId: "admin-b", organizationId: ORG });
+  state.sharingFails = true;
+  expect(
+    await devReownRefusedFixtureConnection({ serverId: "server-1", refusedFixtureUserId: "admin-a", checkKey: async () => "ok" }),
+  ).toBe("deferred");
+  const [restored] = live();
+  expect(restored).toMatchObject({ owner_user_id: "admin-a" });
+  expect(restored.id).not.toBe(former.id);
+  const attempt = state.rows.find((row) => row.owner_user_id === "admin-b")!;
+  await disconnectExternalMcpServerConnection("server-1");
+  const next = await registerSavedConnectionIdentity({
+    connectorKey: "externalMcp", connectionId: ID, ownerUserId: "admin-b", organizationId: ORG, seed: "workspace",
+  });
+  expect(next.id).not.toBe(attempt.id);
 });

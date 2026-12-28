@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const query = vi.fn();
+const runPostgresQueriesSync = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/postgres-sync", () => ({ runPostgresQueriesSync }));
+vi.mock("@/lib/database", () => ({ getPostgresConnectionString: () => "postgres://test", postgresSchema: "cinatra" }));
 beforeEach(() => {
   query.mockReset();
   vi.stubGlobal("__cinatraConnectionIdentityPool", { query });
@@ -61,4 +64,20 @@ it("passes any other store error on", async () => {
   query.mockRejectedValueOnce(new Error("the store is unreachable"));
   await expect(insert()).rejects.toThrow("the store is unreachable");
   expect(query).toHaveBeenCalledOnce();
+});
+
+it.each([
+  ["replaces only an untouched default when asked to", { replaceUntouched: true },
+    "DO UPDATE SET policy = EXCLUDED.policy, updated_at = now() " +
+      "WHERE extension_access_policy.policy ->> 'seededDefault' = 'true' RETURNING resource_id"],
+  ["leaves every stored sharing alone otherwise", undefined, "DO NOTHING RETURNING resource_id"],
+])("%s", async (_, options, onConflict) => {
+  runPostgresQueriesSync.mockReturnValueOnce([{ rows: [], rowCount: 0 }]);
+  const { seedExtensionAccessPolicyIfAbsent } = await import("../permissions-store");
+  const policy: Parameters<typeof seedExtensionAccessPolicyIfAbsent>[2] = {
+    runListVisibility: ["workspace"], runDataVisibility: ["workspace"], runExecuteVisibility: ["workspace"], allowRunSharing: false,
+  };
+  expect(await seedExtensionAccessPolicyIfAbsent("connection", "row-1", policy, "u-1", options)).toBe(false);
+  const [{ text }] = runPostgresQueriesSync.mock.lastCall![0].queries;
+  expect(text.replace(/\s+/g, " ").split("ON CONFLICT (resource_kind, resource_id) ")[1]).toBe(onConflict);
 });
