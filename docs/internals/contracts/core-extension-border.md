@@ -2017,7 +2017,8 @@ out: a core package `packages/quill` is a finding for a declared `quill`.
 Any text that is not empty is a valid name. Where the rule compares a whole string, it reads the
 name as declared and the lower-case ids code makes of it: for `North Star` also `north star`,
 `north-star`, `north_star`, `northstar` and `northStar`. Signs such as `&` are left out of an id. A
-name without a letter or a digit is read only as a whole string.
+name without a letter or a digit is read only as a whole string. A name that comes down to a
+common word or a single letter without its signs needs `ordinaryWord: true`.
 
 A name without `ordinaryWord: true` is read in every position connection keys are read in,
 with the same comparison:
@@ -2038,8 +2039,8 @@ reads it only as a whole string literal:
 | A value that a schema or a top-level constant list permits | `z.enum(["plane"])` | finding |
 | A member of a type union | `type System = "plane" \| "none"` | finding |
 | A type or kind that names a connector or a connection | `row.connectorKind === "plane"` | finding |
-| Any other type or kind, compared in a `.ts` or a `.tsx` file | `row.kind === "plane"` | none |
-| The declaration of such a type or kind: a type, a schema, a constant, a list | `type RowKind = "plane" \| "run"`, `ROW_KINDS = ["plane"]` | none |
+| Any other type or kind, compared in a `.ts` or a `.tsx` file | `row.kind === "plane"`, `rows[0].kind`, `getRow().kind`, `rowKind()` | none |
+| The declaration of such a type or kind: a type, a schema, a constant, a list | `type RowKind = "plane" \| "run"`, `ROW_KINDS = ["plane"]`, `rowKindSchema`, `function rowKind(): "plane" \| "run"` | none |
 | A pick from such a type or kind | `Extract<Row["kind"], "plane">` | none |
 | An object key without quotes | `{ plane: 1 }` | none |
 | The word inside a longer name or text | `execution-plane.ts`, `planeParts` | none |
@@ -2047,7 +2048,9 @@ reads it only as a whole string literal:
 | A string in another place, such as a call argument | `open("plane")` | not read |
 
 A type or kind belongs to a connector or a connection when its own name or a name around it says so:
-`connectorKind`, `connection.kind`, `interface ConnectorRow { kind: … }`.
+`connectorKind`, `connection.kind`, `interface ConnectorRow { kind: … }`,
+`function openConnector(kind: …)`. Stated limit: a kind of anything else, `providerKind` too, is
+core's own.
 
 A text with spaces, such as a constant's value, is a finding only when it is the declared name as a
 whole. `"North Star is up"` is no finding.

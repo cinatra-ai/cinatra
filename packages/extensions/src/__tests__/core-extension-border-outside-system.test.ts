@@ -155,6 +155,37 @@ describe("the outside system a connector declares", () => {
   const hit = (reading: string, name: string) => [expect.stringMatching(new RegExp(`^${RULE}: .*\\b${name}\\b.* \\[${reading}\\]$`))];
   const at = (files: Files, reading: string) => found(files).filter((f) => f.endsWith(`[${reading}]`));
 
+  const OWN_TAGS = ["rows[0].kind", "rows[0]?.kind", "getRow().kind", "row!.kind", "(row as Row).kind", 'row["kind"]', "(await load()).kind", "row.getKind()", "rowKind()", "row /* connector */.kind", "rows[0] /* connection */.kind"];
+  const CONNECTION_TAGS = ["connectors[0].kind", "getConnection().kind", "connector!.kind", "(row as ConnectorRow).kind", 'connection["kind"]', "row.getConnectorKind()"];
+  const compared = (tag: string, name: string): [string, string][] => ["ts", "tsx"].flatMap((kind) =>
+    [`const a = ${tag} === "${name}";`, `switch (${tag}) { case "${name}": break; }`].map((text): [string, string] => [`src/lib/mark.${kind}`, text]));
+
+  it.each(OWN_TAGS)("accepts an ordinary word where core compares %s", (tag) => {
+    for (const [file, text] of compared(tag, "lane")) expect(found({ [file]: text }), file).toEqual([]);
+    for (const [file, text] of compared(tag, "quill")) expect(found({ [file]: text }), file).toHaveLength(1);
+  });
+
+  it.each(CONNECTION_TAGS)("refuses an ordinary word where core compares %s", (tag) => {
+    for (const [file, text] of compared(tag, "lane")) expect(found({ [file]: text }), file).toHaveLength(1);
+  });
+
+  it.each([
+    'export const rowKindSchema = z.enum(["lane", "run"]);', 'const ROW_KIND_SCHEMA = z.enum(["lane"]);', 'function rowKind(): "lane" | "run" { return "run"; }',
+    'class Row { rowKind(): "lane" | "run" { return "run"; } }', 'interface Row { getKind(): "lane" | "run" }', 'type A = Extract<NonNullable<Row["kind"]>, "lane" | "run">;',
+    'function listConnectors() { type RowKind = "lane" | "run"; }',
+    'type A = Extract<Row /* connector */["kind"], "lane" | "run">;',
+  ])("accepts an ordinary word in the declaration %s", (text) => {
+    expect(found(code(text))).toEqual([]);
+    expect(found(code(text.replaceAll('"lane"', '"quill"'))).length).toBeGreaterThan(0);
+  });
+
+  it.each([
+    'type A = Record<RowKind, "lane" | "none">;', 'const a = new Map<RowKind, "lane" | "none">();', 'function openConnector(kind: "lane" | "none") {}',
+    'interface Port { openConnection(kind: "lane" | "none"): void }', 'function connectorKind(): "lane" | "none" { return "none"; }', 'function rowKind() { let a: "lane" | "none"; }',
+  ])("refuses an ordinary word in the declaration %s", (text) => {
+    expect(found(code(text))).toHaveLength(1);
+  });
+
   it.each([...LITERALS, ...NAMES])("%s: refuses the declared name and accepts another one", (_place, reading, files) => {
     expect(at(files("quill"), reading)).toEqual(hit(reading, "quill"));
     expect(found(files("local"))).toEqual([]);
@@ -240,6 +271,7 @@ describe("the outside system a connector declares", () => {
 
   it("accepts a text that only holds the words of a name", () => {
     for (const text of ["North Star is up", "the north star", "North"]) expect(found(code(`const TEXT = "${text}";`), declaring("North Star"))).toEqual([]);
+    expect(found(code('const TEXT = "to day";'), declaring("today"))).toEqual([]);
   });
 
   it("reads a name everywhere as soon as one connector declares it without the ordinary word mark", () => {

@@ -2786,50 +2786,74 @@ const CONNECTION_NAME_RE = /connector|connection/i;
  *  the camelCase word part `Type` or `Kind` (`sourceType`, `declaredType`, `sourceKind`). A
  *  comparison of a string with a tag reads the variant of a tagged value of core's own (where an
  *  installed package came from: `source.type === "github"`), not an extension's identity. */
-function isTagOperand(node, excludedName) {
+function isTagOperand(node) {
   const u = node && unwrap(node);
   if (!u) return false;
   let link = u;
   while (ts.isPropertyAccessExpression(link)) {
-    if (excludedName?.test(link.name.text)) return false;
     link = link.expression;
   }
   if (!(ts.isIdentifier(link) || link.kind === ts.SyntaxKind.ThisKeyword)) return false;
-  if (ts.isIdentifier(link) && excludedName?.test(link.text)) return false;
   const last = ts.isIdentifier(u) ? u.text : ts.isPropertyAccessExpression(u) ? u.name.text : null;
+  return last !== null && TAG_NAME_RE.test(last);
+}
+
+/** Does a name or a string in this expression or type say connector or connection? A comment does not. */
+function namesConnection(node) {
+  if ((ts.isIdentifier(node) || ts.isPrivateIdentifier(node) || ts.isStringLiteralLike(node)) && CONNECTION_NAME_RE.test(node.text)) return true;
+  return ts.forEachChild(node, namesConnection) ?? false;
+}
+
+/** Does this expression end in a tag of core's own? Its last name is a tag (`row.kind`, `rows[0].kind`,
+ *  `getRow().kind`, `row["kind"]`, `rowKind()`), and the expression names no connector and no connection. */
+function isOwnTagOperand(node) {
+  let u = node && unwrap(node);
+  if (!u || namesConnection(node)) return false;
+  while (ts.isCallExpression(u) || ts.isAwaitExpression(u)) u = unwrap(u.expression);
+  const last = ts.isIdentifier(u) ? u.text
+    : ts.isPropertyAccessExpression(u) ? u.name.text
+    : ts.isElementAccessExpression(u) ? stringValue(u.argumentExpression) : null;
   return last !== null && TAG_NAME_RE.test(last);
 }
 
 function exemptTag(readTags) {
   if (readTags === "connection") {
-    return (node) => isTagOperand(node, CONNECTION_NAME_RE);
+    return isOwnTagOperand;
   }
   return readTags ? () => false : isTagOperand;
 }
 
-/** A type that names a tag of core's own: `RowKind`, `Row["kind"]`. */
+/** A type that names a tag of core's own: `RowKind`, `Row["kind"]`, `NonNullable<Row["kind"]>`. */
 function isTagType(type) {
   const t = unwrapType(type);
-  if (!t || CONNECTION_NAME_RE.test(t.getText())) return false;
+  if (!t || namesConnection(t)) return false;
   if (ts.isIndexedAccessTypeNode(t)) return TAG_NAME_RE.test(literalTypeValue(t.indexType) ?? "");
-  return ts.isTypeReferenceNode(t) && ts.isIdentifier(t.typeName) && TAG_NAME_RE.test(t.typeName.text);
+  if (!ts.isTypeReferenceNode(t) || !ts.isIdentifier(t.typeName)) return false;
+  return t.typeName.text === "NonNullable" ? isTagType(t.typeArguments?.[0]) : TAG_NAME_RE.test(t.typeName.text);
 }
 
+// The names core gives the declaration of a tag: `RowKind`, `ROW_KINDS`, `rowKindSchema`, `KIND_ORDER`.
+const TAG_DECLARATION_RE = /(?:^(?:type|kind)s?|(?:Type|Kind)s?|(?:^|_)(?:TYPE|KIND)S?)(?:_?(?:Schema|Enum|Set|List|Order|SCHEMA|ENUM|SET|LIST|ORDER))?$/;
+
 /** Does this string or type stand in the declaration of a tag of core's own? The nearest declared name
- *  is a tag (`kind`, `RowKind`, `ROW_KINDS`) and no name around it is one of a connector or a
- *  connection, or the string picks from a tag (`Extract<Row["kind"], "…">`). */
+ *  is a tag (TAG_DECLARATION_RE; for a return type the function's name) and no name around it is one of
+ *  a connector or a connection, or the string picks from a tag (`Extract<Row["kind"], "…">`). Nothing
+ *  outside a function's body counts for a declaration in it. */
 function declaresOwnTag(node) {
   let tag = null;
   for (let n = node.parent, child = node; n; child = n, n = n.parent) {
-    if (tag === null && ts.isTypeReferenceNode(n) && n.typeArguments?.[1] === child && isTagType(n.typeArguments[0])) return true;
+    if (tag === null && ts.isTypeReferenceNode(n) && ts.isIdentifier(n.typeName) && PICKING_UTILITY_TYPES.has(n.typeName.text) &&
+      n.typeArguments?.[1] === child && isTagType(n.typeArguments[0])) return true;
     if (tag === null && ts.isConditionalTypeNode(n) && n.extendsType === child && isTagType(n.checkType)) return true;
+    if (ts.isFunctionLike(n) && n.body === child && ts.isBlock(child)) return tag === true;
     const named = ts.isPropertySignature(n) || ts.isPropertyDeclaration(n) || ts.isPropertyAssignment(n) || ts.isParameter(n) ||
-      ts.isVariableDeclaration(n) || ts.isTypeAliasDeclaration(n) || ts.isInterfaceDeclaration(n) || ts.isClassDeclaration(n);
+      ts.isVariableDeclaration(n) || ts.isTypeAliasDeclaration(n) || ts.isInterfaceDeclaration(n) || ts.isClassDeclaration(n) ||
+      ts.isFunctionDeclaration(n) || ts.isMethodDeclaration(n) || ts.isMethodSignature(n) || ts.isGetAccessor(n);
     const name = named ? n.name?.text : undefined;
     // `enum` is the keyword of a JSON schema, no name.
     if (name === undefined || (ts.isPropertyAssignment(n) && name === "enum")) continue;
     if (CONNECTION_NAME_RE.test(name)) return false;
-    tag ??= TAG_NAME_RE.test(name) || /(?:^|[a-z]|_)(?:Types|Kinds|TYPES?|KINDS?)$|^(?:types|kinds)$/.test(name);
+    tag ??= TAG_DECLARATION_RE.test(name);
     if (!tag) return false;
   }
   return tag === true;
@@ -6123,7 +6147,10 @@ function positionMatches(name, combined, { value = false, ownTag = false } = {})
   return others.length ? others : matches;
 }
 
-const sameWords = (a, b) => a.replaceAll(OTHER_SIGNS_RE, "").toLowerCase() === b.replaceAll(OTHER_SIGNS_RE, "").toLowerCase();
+function sameWords(a, b) {
+  const words = (name) => nameWordParts(name.replaceAll(OTHER_SIGNS_RE, " ")).join(" ");
+  return words(a) === words(b);
+}
 
 function namesInText(text, combined) {
   const names = new Set();
