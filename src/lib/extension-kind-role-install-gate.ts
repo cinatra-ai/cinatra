@@ -27,21 +27,18 @@ import "server-only";
 // read nothing else. A package with a finding is refused, whatever its name: the
 // list of known findings CI keeps (scripts/audit/extension-conformance-known-findings.json)
 // is not read here, so no package is excused at install.
-// NOT YET AT INSTALL: the agent rule's crossings for a tool module
-// (`cinatra.tools`) and for a renderer component (`cinatra.fieldRenderers[].component`).
-// The product still runs both for an agent (the extension tool dispatch, the
-// agent's own gate component); the generic host steps (cinatra#5571) and the
-// A2UI step drawing (cinatra#5290) replace them, and core's own check
-// (src/lib/__tests__/made-up-extension-border-proof.test.ts) proves today that a
-// made-up agent using both installs and runs. CI records the pinned ones
-// (cinatra#5107). They join this road with those issues.
+// An agent brings no program code: neither a tool module (`cinatra.tools`, or a
+// flow step that calls `extension_tool`) nor a renderer component
+// (`cinatra.fieldRenderers[].component`). A connector brings the tool, and the
+// shared fields draw a step's form. The files such a declaration names are
+// program files like any other.
+//
 // Who meets this road: a package installed while the app runs (the registry,
 // a supplied archive or repository, an update). The extensions pinned in the
 // two lock files do not: they are built into the image and activated from the
 // generated manifest at boot, and boot reconciliation re-activates an installed
-// row without this pipeline. So the pinned agents with recorded findings
-// (cinatra#5107) still boot; a runtime install or update of such a version is
-// refused with the rule named.
+// row without this pipeline.
+//
 // The UI imports rule and the program file rule run here too (cinatra#3828). The
 // UI imports rule needs the TypeScript parser. The application already runs it
 // (extension-package-store-core.ts imports it, and the generated build config
@@ -52,9 +49,10 @@ import "server-only";
 // skill, a workflow or a connector that declares a HITL step, an agent, a skill
 // or a workflow that keeps copies of the product's design primitives, and a
 // skill or a workflow that keeps a screen file (`.tsx` or `.jsx`, cinatra#3828)
-// are refused. NOT YET AT INSTALL of these: a flow step that calls `extension_tool`
-// (it stands with the tool module it runs, above) and a dependency on a UI
-// package (cinatra#5107 removes the last ones).
+// are refused, and so is a step of the agent's definition file that calls
+// `extension_tool`: that file is the one flow the compiler reads. NOT YET AT
+// INSTALL of these: a dependency on a UI package (cinatra#5107 removes the last
+// ones).
 //
 // The fields a connector declares about its tools and its connection
 // (cinatra#5317) are judged here too, by the function the manifest generator
@@ -119,6 +117,7 @@ import {
   extensionKindFindings,
   checkMoreRoleRules,
   fileListFindings,
+  isAgentManifest,
   isAgentPack,
   loadTypeScriptParser,
   MORE_ROLE_RULES,
@@ -129,6 +128,7 @@ import {
   sharingPanelsImportFindings,
   uiImportFindings,
 } from "../../packages/extensions/check/src/index.mjs";
+import { AGENT_DEFINITION_FILE, forEachNestedObject, isHostPassthroughUrl } from "@cinatra-ai/agents/artifact-binding";
 import { CONNECTOR_ACCESS_CONFIG_FORMAT_VERSION } from "@cinatra-ai/sdk-extensions/access-config";
 import { HOST_DASHBOARD_COMPOSITION_MODULE, HOST_DESIGN_PRIMITIVES_MODULE } from "@cinatra-ai/sdk-extensions/artifact-client-bundle";
 import {
@@ -223,6 +223,18 @@ async function regularFilesUnder(storeDir: string, rel: string, sizes?: Map<stri
 }
 
 /**
+ * The calls of a flow that the step rule reads at install: the API steps among
+ * the components the compiler walks whose URL passes the compiler's own
+ * passthrough check. A request to another address and a payload are no call.
+ * The compiler refuses every other written form of that URL.
+ */
+function passthroughCalls(flow: unknown, visit: (step: Record<string, unknown>) => void): void {
+  forEachNestedObject(flow, (step) => {
+    if (step.component_type === "ApiNode" && isHostPassthroughUrl(step.url)) visit(step);
+  });
+}
+
+/**
  * The kind role findings of the package materialized at `storeDir`. A store
  * dir without a package.json has no manifest for these rules to read; the
  * skill-packaging verdict, which runs just before, refuses such a package.
@@ -256,24 +268,29 @@ export async function readKindRoleFindingsFromStore(storeDir: string, expectedKi
   for (const f of fileListFindings(sized)) console.warn(`[kind-role-rules] ${storeDir}: [${f.rule}] ${f.detail}`);
   // The shared rules use the application's own copy of the parser.
   loadTypeScriptParser(() => ts);
-  const declared = declaredCodeFiles(judged, new Set(files));
   const outsideModules = files.filter((rel) => !rel.split("/").includes("node_modules"));
   const readText = (rel: string) => readFileSync(path.join(storeDir, rel), "utf8");
   const judgedAsAgent = isAgentPack(kind, files.map((rel) => ({ rel })));
   const shipped: string[] = wholeTree && judgedAsAgent ? agentFilesShippedFromTree(judged, files, readText) : files;
+  // cinatra#5421: the manifest rules of the conformance check, the same code
+  // (`checkManifest`, `checkManifestShape`, `extensionKindFindings`), over the
+  // store dir. An advisory finding of the check does not refuse.
+  const manifest = manifestFindings(storeDir, judged, files);
+  // One fault, one finding: where the manifest rules already report a
+  // definition that does not parse, the step rule does not report it again.
+  const definitionReported = manifest.some((f) => f.rule === "manifest.agent-oas-invalid-json");
   return [
     ...checkKindRoles(judged, published),
-    // cinatra#5421: the manifest rules of the conformance check, the same code
-    // (`checkManifest`, `checkManifestShape`, `extensionKindFindings`), over the
-    // store dir. An advisory finding of the check does not refuse.
-    ...manifestFindings(storeDir, judged, files),
-    ...checkAgentKindRoles(judged).filter((f) => !NOT_YET_AT_INSTALL.test(f.item ?? "")),
+    ...manifest,
+    ...checkAgentKindRoles(judged),
     ...uiImportFindings(judged, outsideModules, readText),
     ...sharingPanelsImportFindings(judged, outsideModules, readText, SHARING_PANELS_SPECIFIERS),
-    ...checkMoreRoleRules(judged, outsideModules, readText).filter((f) => !RULES_NOT_YET_AT_INSTALL.has(f.rule)),
-    // The files of a declared tool module and renderer component stand with their
-    // declarations, not refused at install yet (NOT YET AT INSTALL above).
-    ...programFileInAgentFindings(judged, shipped.map((rel) => ({ rel, link: false }))).filter((f) => !declared.has(f.file)),
+    // The step rule reads the one flow the compiler reads, and its calls only,
+    // and only for an agent: nothing compiles a definition of another kind.
+    ...checkMoreRoleRules(judged, outsideModules, readText, { isFlowFile: (rel: string) => isAgentManifest(judged) && rel === AGENT_DEFINITION_FILE, walkFlow: passthroughCalls }).filter(
+      (f) => !RULES_NOT_YET_AT_INSTALL.has(f.rule) && !(definitionReported && f.file === AGENT_DEFINITION_FILE && f.item === "json"),
+    ),
+    ...programFileInAgentFindings(judged, shipped.map((rel) => ({ rel, link: false }))),
   ];
 }
 
@@ -345,40 +362,8 @@ const MANIFEST_RULES_NOT_AT_INSTALL: ReadonlySet<string> = new Set([
   "manifest.connector-access-config-scope-xor",
 ]);
 
-/**
- * The files of a package that its declared tool modules and renderer components
- * name, resolved as the product resolves them: a tool module by its exact
- * package-relative path (extension-tool-module-loader.ts,
- * `resolveDeclaredToolModulePath`), a renderer component by its entry, then the
- * entry with `.ts` or `.tsx` (generate-extension-manifest.mjs). Only paths that
- * stay inside the package and name a file of it count.
- */
-function declaredCodeFiles(pkg: { cinatra?: unknown }, files: ReadonlySet<string>): Set<string> {
-  const out = new Set<string>();
-  const block = pkg.cinatra !== null && typeof pkg.cinatra === "object" ? (pkg.cinatra as Record<string, unknown>) : {};
-  const rel = (p: unknown): string | null => {
-    if (typeof p !== "string" || !p.trim().startsWith("./")) return null;
-    const norm = path.posix.normalize(p.trim().slice(2));
-    return norm.startsWith("../") || norm === ".." || path.posix.isAbsolute(norm) ? null : norm;
-  };
-  for (const t of Array.isArray(block.tools) ? block.tools : []) {
-    const r = rel((t as { module?: unknown } | null)?.module);
-    if (r !== null && files.has(r)) out.add(r);
-  }
-  for (const b of Array.isArray(block.fieldRenderers) ? block.fieldRenderers : []) {
-    const r = rel((b as { component?: { entry?: unknown } } | null)?.component?.entry);
-    if (r === null) continue;
-    const hit = [r, `${r}.ts`, `${r}.tsx`].find((c) => files.has(c));
-    if (hit) out.add(hit);
-  }
-  return out;
-}
-
-/** The agent rule's items not refused at install yet (see NOT YET AT INSTALL above). */
-const NOT_YET_AT_INSTALL = /^cinatra\.(?:tools|fieldRenderers)(?:\[|$)/;
-
 /** The shared rules not refused at install yet (see NOT YET AT INSTALL of these above). */
-const RULES_NOT_YET_AT_INSTALL: ReadonlySet<string> = new Set([MORE_ROLE_RULES.extensionToolStep, MORE_ROLE_RULES.uiDependency]);
+const RULES_NOT_YET_AT_INSTALL: ReadonlySet<string> = new Set([MORE_ROLE_RULES.uiDependency]);
 
 /** Refuses the install on a kind role finding; GCs the store dir unless it is the live one. */
 export async function enforceKindRoleRulesInertly(

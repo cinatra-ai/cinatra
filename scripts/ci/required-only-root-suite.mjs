@@ -492,13 +492,10 @@ export const SUITES = {
       "--no-file-parallelism",
       ...[
         "extension-handler",
-        "lifecycle-repair-dispatch",
-        "lifecycle-repair-successor-batch",
         "store-auth-policy",
         "trigger-gate",
         "trigger-gate-integration",
         "trigger-handlers",
-        "trigger-schedule",
       ].flatMap((name) => ["--exclude", `**/${name}.integration.test.ts`]),
     ],
   },

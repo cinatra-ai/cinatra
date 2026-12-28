@@ -48,8 +48,7 @@ export function normalizeRecipientEmail(email: string): string {
  * the cooldown window for the given org. Used by recipient-selection HITL
  * to display "N contacts filtered (last sent within N days)" + a toggle.
  *
- * Default cooldown 30 days; configurable via cinatra.json
- * (`limits.cooldownDays`).
+ * The cooldownDays argument sets the window in days and defaults to 30.
  */
 export function findRecentlySentRecipients(input: {
   orgId: string;

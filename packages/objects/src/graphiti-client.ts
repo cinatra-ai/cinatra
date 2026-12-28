@@ -1,6 +1,13 @@
 import "server-only";
-import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
-import type { VersionNegotiationOptions } from "@modelcontextprotocol/client";
+import {
+  Client,
+  ProtocolError,
+  SdkError,
+  SdkHttpError,
+  StreamableHTTPClientTransport,
+  type VersionNegotiationOptions,
+} from "@modelcontextprotocol/client";
+import { z } from "zod";
 import { createHash, randomUUID } from "crypto";
 // The usage-event bus leaf (NOT @cinatra-ai/metric-usage-api, whose entry also
 // re-exports an MCP module). cinatra#2582: this module is a registered usage
@@ -113,43 +120,22 @@ const GRAPHITI_VERSION_NEGOTIATION: VersionNegotiationOptions = { mode: "legacy"
 // Next.js server context where module-level state is not guaranteed to persist
 // across invocations.
 //
-// ERROR TAXONOMY across the cinatra#2218 L2a client migration. The error
-// classes this module RE-THROWS from the library changed, measured against the
-// pinned peer and against synthetic HTTP failures:
-//
-//   failure mode                 sdk@1.29.0                client@2.0.0
-//   ---------------------------  ------------------------  ---------------------
-//   peer unreachable             TypeError "fetch failed"  TypeError "fetch failed"
-//   peer answers HTTP 4xx/5xx    StreamableHTTPError       SdkHttpError
-//                                (name "Error", message    (name "SdkHttpError",
-//                                 prefixed "Streamable      same message without
-//                                 HTTP error: ")            the prefix)
-//   peer answers non-JSON        SyntaxError               SyntaxError
-//
-// This is stated rather than normalized because NO caller of this module
-// discriminates on those classes. Audited, whole-repo:
-//
-//   - `graphiti-projector.ts` and the `objects_list` recall path in
-//     `mcp/handlers.ts` catch broadly and LOG the error object, then degrade;
-//   - `graphiti-rebuild.ts` records `err instanceof Error ? err.message :
-//     String(err)` into the journal's `last_error`;
-//   - `src/lib/register-objects-provider.ts` (the CRM episode adapter) does not
-//     catch at all — the error propagates to its own caller, which stringifies;
-//   - `getStatus` below maps the error to a `detail` string.
-//
-// `instanceof Error` and a non-empty `.message` are therefore the whole
-// consumer-visible contract, and both hold identically before and after —
-// locked by tests. Reconstructing v1's class and message prefix would be dead
-// abstraction and would discard v2's richer error identity.
-//
-// (For contrast: the marketplace client surface DOES discriminate by class, in
-// `src/app/configuration/instance/actions.ts`. That is a different lane's
-// migration and a different constraint; nothing on this path shares it.)
-//
-// Errors raised by this module itself — the unexpected-response-format error,
-// the `JSON.parse` SyntaxError, and the zod parse errors in the exported
-// functions — are unchanged.
+// ERROR TAXONOMY: callers log and store messages. Replace malformed answers
+// and SDK failures with plain errors carrying only the failure kind and code.
+// Connection failures, aborts and local errors pass through. Result schemas
+// run outside callMcp, so their validation errors also reach callers intact.
 // ---------------------------------------------------------------------------
+function graphitiError(toolName: string, error: unknown): unknown {
+  const prefix = `Graphiti ${toolName}: `;
+  if (error instanceof SyntaxError) return new Error(prefix + "the answer is not valid JSON");
+  if (error instanceof z.ZodError) return new Error(prefix + "the answer has an unexpected shape");
+  // SdkHttpError extends SdkError.
+  if (error instanceof SdkHttpError) return new Error(`${prefix}HTTP ${error.status}`);
+  if (error instanceof ProtocolError) return new Error(`${prefix}protocol error ${error.code}`);
+  if (error instanceof SdkError) return new Error(`${prefix}client error ${error.code}`);
+  return error;
+}
+
 async function callMcp(toolName: string, args: Record<string, unknown>): Promise<unknown> {
   const baseUrl = getGraphitiUrl();
   const transport = new StreamableHTTPClientTransport(new URL(`${baseUrl}/mcp`), {
@@ -179,6 +165,8 @@ async function callMcp(toolName: string, args: Record<string, unknown>): Promise
       throw new Error(`Graphiti ${toolName}: unexpected response format (no text content)`);
     }
     return JSON.parse(textItem.text);
+  } catch (error) {
+    throw graphitiError(toolName, error);
   } finally {
     await client.close().catch(() => {});
   }
