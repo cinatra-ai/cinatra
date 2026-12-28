@@ -173,6 +173,9 @@ model check (OAS-LLM-002) for such a provider. The model:
   `packages/sdk-extensions/src/llm-provider-contract.ts`. Host-side byte-mirror
   (schema + activated-declaration store + resolvers + enforcement):
   `packages/agents/src/llm-provider-policy.ts`.
+- `provider` accepts any id matching `LLM_PROVIDER_ID_PATTERN` (strict lowercase
+  kebab case, up to 64 characters). Core still offers and calls only providers
+  in `LLM_PROVIDERS`.
 - `capabilities.native_mcp.status` ∈ `"native" | "unsupported" | "dormant"`.
   Only `"native"` satisfies `native_mcp`; `"dormant"` means the translator code
   ships ahead of the declaration flip (the dormant-Gemini ordering) and is

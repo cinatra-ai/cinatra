@@ -192,7 +192,7 @@ describe("agent extension uninstall — direct skill-assignment teardown", () =>
     });
 
     const uninstalling = createAgentExtensionHandler().uninstall(ref, actor);
-    const assigning = withInstallLock("@cinatra-ai/list-curation-skill", async () => {
+    const assigning = withInstallLock("@example/list-keeping-skill", async () => {
       observed.push("assign");
     });
 
@@ -213,7 +213,7 @@ describe("agent extension uninstall — direct skill-assignment teardown", () =>
 
 describe("REINSTALL-NO-RESURRECTION — agent side (cinatra#2350 scope item 3)", () => {
   it("reinstalling the same agent does NOT bring back the swept assignments", async () => {
-    const rows = new Map<string, string[]>([[AGENT_PKG, ["@cinatra-ai/list-curation-skill:list-curation"]]]);
+    const rows = new Map<string, string[]>([[AGENT_PKG, ["@example/list-keeping-skill:list-curation"]]]);
     mocks.deleteAssignedSkillsForAgentPackage.mockImplementation(async (pkg: string) => {
       const removed = (rows.get(pkg) ?? []).map((skillId) => ({ agentPackageName: pkg, skillId }));
       rows.delete(pkg);

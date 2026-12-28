@@ -31,11 +31,11 @@ async function narrow(): Promise<Narrow> {
   return mod.narrowMeaningOfferToOffered;
 }
 
-const IDEA = "@cinatra-ai/blog-idea-artifact";
+const IDEA = "@example/topic-idea-artifact";
 const POST = "@example/field-note-artifact";
 const TYPES = [
   {
-    objectTypeId: "@cinatra-ai/blog-idea-artifact:blog-idea",
+    objectTypeId: "@example/topic-idea-artifact:blog-idea",
     extension: IDEA,
     displayName: "Blog idea",
     extensionLabel: "Blog Idea",
