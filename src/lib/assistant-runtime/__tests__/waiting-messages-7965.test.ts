@@ -35,7 +35,7 @@ const message = (id: string, over: Partial<Message> = {}): Message => ({
 });
 const lane = (over: Partial<Lane> = {}): Lane => ({
   version: "7", messages: [message("m-1"), message("m-2")], hold: null, sendNext: null,
-  behind: "none", place: "free", stopped: false, failed: false, lastQuestion: null, ...over,
+  behind: "none", place: "free", stopped: false, failed: false, newestAnswer: "turn-0", lastQuestion: null, ...over,
 });
 
 describe("what the server does with the messages that wait", () => {
@@ -139,7 +139,7 @@ describe("a look at the messages that wait", () => {
       ],
     });
     expect(answers.sendWaitingMessages).toHaveBeenCalledExactlyOnceWith({
-      threadId: "t-1", slot: "conversation", version: "7", messageIds: ["m-1", "m-2"], after: "q-1",
+      threadId: "t-1", slot: "conversation", version: "7", newestAnswer: "turn-0", messageIds: ["m-1", "m-2"], after: "q-1",
       assistantUserId: "a-1", messageId: expect.any(String),
     });
     expect(run.runAnswer).toHaveBeenCalledExactlyOnceWith({ runId: "run-1", turnId: "turn-1", threadId: "t-1", produce: "the answer" });

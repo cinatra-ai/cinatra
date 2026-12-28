@@ -54,12 +54,13 @@ const lane = async (threadId: string) => (await waiting.readLane(laneOf(threadId
 
 const request = (threadId: string, version: string, messageIds: string[], over: object = {}) => ({
   threadId, assistantUserId: null, messageId: `answer-${randomUUID()}`, slot: PLACE, leaseMs: LEASE_MS,
-  version, messageIds, after: "q-0", ...over,
+  version, newestAnswer: null, messageIds, after: "q-0", ...over,
 });
 /** Send all that wait, as a look that has just read the lane. */
 async function send(threadId: string, ids: string[], over: object = {}) {
   expect(answers.sendWaitingMessages, "messages that wait can be sent").toBeTypeOf("function");
-  return answers.sendWaitingMessages(request(threadId, (await lane(threadId)).version, ids, over));
+  const { version, newestAnswer } = await lane(threadId);
+  return answers.sendWaitingMessages(request(threadId, version, ids, { newestAnswer, ...over }));
 }
 
 const claim = (threadId: string, over: object = {}) =>
@@ -181,11 +182,17 @@ describe.skipIf(!RUN)("the statement that sends messages that waited", () => {
     const { version } = await lane(thread);
     expect(await waiting.changeWaitingMessage({ ...laneOf(thread), id: "m-1", page: "p", change: { kind: "edit" } })).toBe("done");
     expect(await answers.sendWaitingMessages(request(thread, version, ["m-1", "m-2"]))).toBeNull();
+    // An answer that came and ended since the look: a person can have stopped it.
+    const before = await lane(thread);
+    const short = await claim(thread);
+    if (short.kind !== "started") throw new Error("expected a new answer");
+    await answers.endAnswer({ runId: short.runId, reason: "stopped", content: null });
+    expect(await answers.sendWaitingMessages(request(thread, before.version, ["m-1", "m-2"]))).toBeNull();
     const asked = await claim(thread);
     expect(asked.kind).toBe("started");
     expect(await send(thread, ["m-1", "m-2"])).toBeNull();
     expect(await waits(thread)).toEqual(["m-1", "m-2"]);
-    expect(await rows(thread)).toHaveLength(1);
+    expect(await rows(thread)).toHaveLength(2);
 
     // An answer whose server is gone still has the place: its end must hold the messages first.
     await delay(LEASE_MS + 100);
@@ -290,11 +297,11 @@ describe.skipIf(!RUN)("the statement that sends messages that waited", () => {
     expect(await asked()).toEqual([`${thread}-3`]);
 
     await db.query(`UPDATE ${t("assistant_turns")} SET status = 'completed', stop_reason = NULL, stop_requested_at = NULL WHERE thread_id = $1`, [thread]);
+    const { version, newestAnswer } = await lane(thread);
     await db.query(`ALTER TABLE ${t("assistant_turns")} RENAME COLUMN stop_reason TO gone`);
     const said = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
-      const { rows: [{ version }] } = await db.query(`SELECT version::text FROM ${t("assistant_waiting_lanes")} WHERE thread_id = $1`, [thread]);
-      expect(await answers.sendWaitingMessages(request(thread, version, ["m-2"]))).not.toBeNull();
+      expect(await answers.sendWaitingMessages(request(thread, version, ["m-2"], { newestAnswer }))).not.toBeNull();
       expect(said).toHaveBeenCalledOnce();
     } finally {
       said.mockRestore();

@@ -131,6 +131,7 @@ async function send(lane: WaitingLane, state: Lane, messages: WaitingMessage[]):
     messageId: randomUUID(),
     slot: place,
     version: state.version,
+    newestAnswer: state.newestAnswer,
     messageIds: messages.map(({ id }) => id),
     after: lastQuestion(before, state.lastQuestion),
   });

@@ -85,7 +85,7 @@ type State = {
   version: string;
   messages: WaitingMessage[];
   hold: LaneHold | null;
-  /** The message of "Send now". It counts only while it waits and is not refused. */
+  /** The message of "Send now". It counts only while it waits. */
   sendNext: string | null;
   /** The message that a change is about was sent already. */
   sent: boolean;
@@ -133,7 +133,8 @@ export type Lane = Omit<State, "sent"> & {
   stopped: boolean;
   /** One of the answers that count and that kept their place ended with an error. */
   failed: boolean;
-  /** The question of the newest answer. */
+  /** The newest answer, whatever became of it, and the last question that has one. */
+  newestAnswer: string | null;
   lastQuestion: string | null;
 };
 
@@ -150,6 +151,8 @@ export async function readLane(lane: WaitingLane): Promise<Lane | null> {
                  WHERE a.thread_id = l.thread_id AND a.answer_slot = l.place AND a.status = 'running'), 'free') AS place,
       EXISTS (SELECT 1 FROM ${TURNS} a WHERE ${counts} AND a.stop_requested_at IS NOT NULL AND a.stop_reason IS NULL) AS stopped,
       EXISTS (SELECT 1 FROM ${TURNS} a WHERE ${counts} AND a.answer_slot = l.place AND a.status = 'error') AS failed,
+      (SELECT a.id FROM ${TURNS} a WHERE a.thread_id = l.thread_id AND a.run_id IS NOT NULL
+        ORDER BY a.created_at DESC, a.id DESC LIMIT 1) AS "newestAnswer",
       (SELECT a.prompt_message_id FROM ${TURNS} a
         WHERE a.thread_id = l.thread_id AND a.run_id IS NOT NULL AND a.prompt_message_id IS NOT NULL AND a.superseded_at IS NULL
         ORDER BY a.created_at DESC, a.id DESC LIMIT 1) AS "lastQuestion",`),
@@ -159,8 +162,8 @@ export async function readLane(lane: WaitingLane): Promise<Lane | null> {
 
 /** The head of every change: `lane` has a row only when the version is still $3. The
  *  parameters $1 to $3 are the lane's; the parts of a change begin with $4. */
-const changedLane = (set = "") => `WITH conversation AS (SELECT id FROM ${THREADS} WHERE id = $1 FOR KEY SHARE),
-  lane AS (UPDATE ${LANES} l SET version = version + 1${set && `, ${set}`} FROM conversation
+const changedLane = (set?: string) => `WITH conversation AS (SELECT id FROM ${THREADS} WHERE id = $1 FOR KEY SHARE),
+  lane AS (UPDATE ${LANES} l SET version = version + 1${set ? `, ${set}` : ""} FROM conversation
   WHERE l.thread_id = conversation.id AND l.place = $2 AND l.version = $3::bigint RETURNING l.thread_id, l.place)`;
 
 /** What a change does with the state that it finds: an answer without a write, or the
@@ -311,7 +314,7 @@ export async function changeWaitingMessage(
     if (!message) return { answer: sent ? "already-sent" : "not-waiting" };
     const mine = message.editingBy === input.page;
     if (message.beingEdited && (!mine || wanted.kind === "send-now")) return { answer: "being-edited" };
-    const next = sendNext === message.id && !message.refused;
+    const next = sendNext === message.id;
     if (next && (wanted.kind === "edit" || wanted.kind === "save")) return { answer: "already-sent" };
     const update = (set: string, ...values: unknown[]) => ({
       answer: "done" as const,
@@ -366,11 +369,11 @@ export async function holdLane(lane: WaitingLane, version: string, hold: LaneHol
 }
 
 /** These messages cannot be sent, because the person who wrote them has no right any more.
- *  The others go on. False: as in {@link holdLane}. */
+ *  The others go on. "Send now" of one of them is over. False: as in {@link holdLane}. */
 export async function refuseWaitingMessages(lane: WaitingLane, version: string, messageIds: readonly string[]): Promise<boolean> {
   const [refused] = await run([
     {
-      text: `${changedLane()},
+      text: `${changedLane("send_next = NULL")},
         refused AS (UPDATE ${MESSAGES} m SET refused_at = now() FROM lane
                      WHERE m.thread_id = lane.thread_id AND m.place = lane.place AND m.message_id = ANY($4::text[]))
         SELECT count(*)::int AS changed FROM lane`,

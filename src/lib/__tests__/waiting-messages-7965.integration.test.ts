@@ -493,8 +493,10 @@ describe.skipIf(!RUN)("the server and the messages that wait", () => {
       expect(of(thread)).toMatchObject([{ user: "u-2", role: "platform_admin" }]);
       await add(thread, "m-2", { user: "u-2" });
       await db.query(`UPDATE "user" SET role = 'user' WHERE id = 'u-2'`);
+      await change(thread, "m-2", { kind: "send-now" });
       await look(thread);
-      expect(await waits(thread)).toEqual(["m-2 refused"]);
+      // The order is over, so the message can be changed again.
+      expect(await lane(thread)).toMatchObject({ sendNext: null, messages: [{ id: "m-2", refused: true }] });
       expect(of(thread)).toHaveLength(1);
     });
 
