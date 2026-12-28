@@ -1216,6 +1216,11 @@ export const BACKGROUND_JOB_REGISTRY: Record<BackgroundJobName, JobHandler> = {
           const { processGraphitiProjectionCycle } = await import(
             "@cinatra-ai/objects/graphiti-rebuild"
           );
+          // The projector asks the type registry about each row: register the
+          // types first, so a process that served no request yet does not take
+          // every type for one that nobody registers.
+          const { registerAllObjectTypes } = await import("@/lib/register-all-object-types");
+          registerAllObjectTypes();
           const result = await processGraphitiProjectionCycle({ batchSize: 20, maxAttempts: 5 });
           // Counter reset happens ONLY on a completed cycle. Resetting before
           // the await would make a THROW from a backed-off cycle serve as its
@@ -1275,7 +1280,11 @@ export const BACKGROUND_JOB_REGISTRY: Record<BackgroundJobName, JobHandler> = {
     payloadSchema: z
       .object({
         type: z.enum(["account", "contact"]),
-        externalId: z.string(),
+        externalId: z.string().regex(/\S/),
+        // The CRM that accepted the record, kept from the first write: the choice
+        // may have changed since (cinatra#7129).
+        providerId: z.string().regex(/\S/),
+        workspaceId: z.string().regex(/\S/).nullable(),
         name: z.string(),
         orgId: z.string().nullable(),
         userId: z.string().nullable(),
@@ -1309,12 +1318,17 @@ export const BACKGROUND_JOB_REGISTRY: Record<BackgroundJobName, JobHandler> = {
       const payload = job.data as {
         type: "account" | "contact";
         externalId: string;
+        providerId: string;
+        workspaceId: string | null;
         name: string;
         orgId: string | null;
         userId: string | null;
       };
       await writer.writePointer(payload);
     },
+  },
+  get [BACKGROUND_JOB_NAMES.CRM_POINTER_REPAIR](): JobHandler {
+    return this[BACKGROUND_JOB_NAMES.TWENTY_POINTER_REPAIR];
   },
   [BACKGROUND_JOB_NAMES.REGISTRY_POLL]: {
     // CAS-updates the singleton `metadata` row's registries slot
@@ -2870,6 +2884,10 @@ export async function dispatchRegisteredJob(job: Job, jobId: string): Promise<vo
   }
   const parsed = handler.payloadSchema.safeParse(job.data ?? {});
   if (!parsed.success) {
+    const paths = parsed.error.issues.map((issue) => issue.path.join(".") || "<root>");
+    console.error(
+      `[background-jobs] refusing to dispatch "${job.name}" (id=${jobId}): invalid payload at ${paths.join(", ")}`,
+    );
     throw new Error(
       `Invalid payload for background job "${job.name}": ${parsed.error.message}`,
     );

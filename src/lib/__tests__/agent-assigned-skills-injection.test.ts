@@ -35,7 +35,7 @@ import {
   resolveAssignedSkillTierIds,
 } from "../agent-assigned-skills-injection";
 
-const AGENT_PKG = "@cinatra-ai/web-scrape-agent";
+const AGENT_PKG = "@example/page-scrape-agent";
 const OWNER_PKG = "@cinatra-ai/list-curation-skill";
 const SKILL_A = `${OWNER_PKG}:list-curation`;
 const OTHER_PKG = "@cinatra-ai/asset-blog";
@@ -44,9 +44,9 @@ const SKILL_B = `${OTHER_PKG}:generate-blog-ideas`;
 const POPULATION = [
   {
     packageId: AGENT_PKG,
-    id: "web-scrape-agent",
-    identifier: "web-scrape-agent",
-    packageSlug: "web-scrape-agent",
+    id: "page-scrape-agent",
+    identifier: "page-scrape-agent",
+    packageSlug: "page-scrape-agent",
   },
 ];
 
@@ -114,7 +114,7 @@ describe("stored order, dedup and the empty cases", () => {
       { packageName: OWNER_PKG, status: "active" },
       { packageName: OTHER_PKG, status: "active" },
     ];
-    const out = await resolveAssignedSkillTier("web-scrape-agent", POPULATION, {
+    const out = await resolveAssignedSkillTier("page-scrape-agent", POPULATION, {
       // B first (position 1), A second (position 2) — the reverse of id order.
       readAssignments: async () => [{ skillId: SKILL_B }, { skillId: SKILL_A }],
       resolveAssignability: realRevalidation,
@@ -172,7 +172,7 @@ describe("stored order, dedup and the empty cases", () => {
 describe("agent resolution consumes the SHARED S1 resolver", () => {
   it("resolves a raw bridge SLUG to the canonical package the store is keyed by", async () => {
     const keys: string[] = [];
-    await resolveAssignedSkillTier("web-scrape-agent", POPULATION, {
+    await resolveAssignedSkillTier("page-scrape-agent", POPULATION, {
       readAssignments: async (pkg) => {
         keys.push(pkg);
         return [];
@@ -218,7 +218,7 @@ describe("agent resolution consumes the SHARED S1 resolver", () => {
 
   it("an installed agent without assignments, an EMPTY reference and a call without a population are not logged as unresolved", async () => {
     const deps = { readAssignments: async () => [], resolveAssignability: realRevalidation };
-    await resolveAssignedSkillTier("web-scrape-agent", POPULATION, deps);
+    await resolveAssignedSkillTier("page-scrape-agent", POPULATION, deps);
     await resolveAssignedSkillTier("   ", POPULATION, deps);
     // The chat assistant asks without a population, on every turn.
     await resolveAssignedSkillTier("@example-org/made-up-assistant", null, {
@@ -238,9 +238,9 @@ describe("agent resolution consumes the SHARED S1 resolver", () => {
 
   it("with NO population it resolves through the I/O resolver (the degraded path)", async () => {
     const keys: string[] = [];
-    const out = await resolveAssignedSkillTier("web-scrape-agent", null, {
+    const out = await resolveAssignedSkillTier("page-scrape-agent", null, {
       resolveAgentPackage: async (raw) => {
-        expect(raw).toBe("web-scrape-agent");
+        expect(raw).toBe("page-scrape-agent");
         return { ok: true, packageName: AGENT_PKG, via: "exact" };
       },
       readAssignments: async (pkg) => {
@@ -259,7 +259,7 @@ describe("agent resolution consumes the SHARED S1 resolver", () => {
     // function. Guards the "never rejects" contract on the PURE arm too.
     const read = vi.fn(async () => [{ skillId: SKILL_A }]);
     const out = await resolveAssignedSkillTier(
-      "web-scrape-agent",
+      "page-scrape-agent",
       [null as unknown as (typeof POPULATION)[number]],
       { readAssignments: read, resolveAssignability: realRevalidation },
     );
@@ -268,7 +268,7 @@ describe("agent resolution consumes the SHARED S1 resolver", () => {
   });
 
   it("a THROWING I/O resolver fails closed instead of propagating", async () => {
-    const out = await resolveAssignedSkillTier("web-scrape-agent", null, {
+    const out = await resolveAssignedSkillTier("page-scrape-agent", null, {
       resolveAgentPackage: async () => {
         throw new Error("population read exploded");
       },

@@ -22,9 +22,8 @@ import {
  *
  * A3 (the SQL half) — the cube carries ONE new dimension read off the run's
  * immutable launch-scope anchor, so a portlet can narrow what it lists to the
- * runs started in one scope. The access predicate (`org_id IN (...) OR run_by =
- * user`) is untouched: the filter only narrows a read that is already
- * authorized, and it is bound, never spliced. No live Postgres: drizzle-cube's
+ * runs started in one scope. The bound filter narrows the readable runs.
+ * The test uses drizzle-cube's
  * `generateSQL` renders the statement without running it.
  */
 describe("agent_runs cube — the launch-scope listing filter (cinatra#3693)", () => {
@@ -72,7 +71,7 @@ describe("agent_runs cube — the launch-scope listing filter (cinatra#3693)", (
     return layer;
   }
 
-  const CTX = { organizationId: "org_acme", userId: "u1", accessibleOrgIds: ["org_acme", "org_b"] };
+  const CTX = { readableRunIds: ["r1"], organizationId: "org_acme", userId: "u1", accessibleOrgIds: ["org_acme", "org_b"] };
 
   it("describes the one new dimension, launch_scope", () => {
     expect(AGENT_RUNS_CUBE_DESCRIPTOR.dimensions.map((d) => d.id)).toContain("launch_scope");

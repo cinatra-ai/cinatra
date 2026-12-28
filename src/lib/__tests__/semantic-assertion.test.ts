@@ -9,7 +9,7 @@ import {
   sourceOutranks,
 } from "@/lib/artifacts/semantic-assertion-store";
 
-const ICP = "@cinatra-ai/marketing-icp-artifact";
+const ICP = "@example/buyer-profile-artifact";
 
 describe("initialEligibility — write policy", () => {
   it("matcher ⇒ draft; everyone else ⇒ eligible (never archived as an initial state)", () => {

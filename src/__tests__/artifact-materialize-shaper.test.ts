@@ -8,7 +8,7 @@ import { describe, expect, it } from "vitest";
 
 import { shapeArtifactMaterializeInput } from "../app/api/agents/passthrough/artifact-materialize-shaper";
 
-const EXT = "@cinatra-ai/blog-post-artifact";
+const EXT = "@example/field-note-artifact";
 
 function validRaw(overrides?: Record<string, unknown>): Record<string, unknown> {
   return {

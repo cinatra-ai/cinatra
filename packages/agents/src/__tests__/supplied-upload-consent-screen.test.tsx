@@ -1,3 +1,4 @@
+// red-first-expect: Element type is invalid
 // @vitest-environment jsdom
 /**
  * THE CONSENT QUESTION ON THE SCREEN, ON BOTH SUPPLIED ROADS
@@ -48,7 +49,7 @@ const toastState = vi.hoisted(() => ({ error: vi.fn(), success: vi.fn(), warning
 vi.mock("@/lib/cinatra-toast", () => ({ toast: toastState }));
 
 import { ImportAgentForm } from "../import-form";
-import { ImportPackageFromGitHubForm } from "../upload-repository-link-form";
+import { ImportPackageFromRepositoryForm } from "../upload-repository-link-form";
 
 const INSTALL_SCOPE = {
   installTargets: [
@@ -173,7 +174,7 @@ describe("the GitHub tab asks the same question the same way", () => {
     } as never);
 
     render(
-      <ImportPackageFromGitHubForm installScope={INSTALL_SCOPE} />,
+      <ImportPackageFromRepositoryForm installScope={INSTALL_SCOPE} />,
     );
     fireEvent.change(screen.getByLabelText(/repository url/i), {
       target: { value: "https://github.com/acme/thing" },

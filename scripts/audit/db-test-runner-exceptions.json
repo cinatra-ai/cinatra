@@ -2,7 +2,7 @@
   "$comment": [
     "These database test files run in no required CI job.",
     "Remove a file when a required job runs it. This list may only get shorter.",
-    "The next change for cinatra#7514 adds the check. It compares this list with the one on main, so the list must land first."
+    "Direction 6 of scripts/audit/ci-pinned-tests-exist.mjs checks these files and rejects additions against the base branch (cinatra#7514)."
   ],
   "exceptions": [
     {
