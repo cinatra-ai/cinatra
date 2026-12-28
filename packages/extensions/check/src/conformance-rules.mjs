@@ -317,6 +317,9 @@ export const RULE_DAYS = Object.freeze({
   "2026-12-27": [
     "manifest.sdk-copy-in-package",
   ],
+  "2026-12-28": [
+    "manifest.agent-llm-requirements-malformed",
+  ],
 });
 
 // ---------------------------------------------------------------------------
@@ -3413,6 +3416,7 @@ export function checkManifest(tree, pkg, rules, options = {}) {
     }
   } else if (isAgentManifest(pkg)) {
     appendAll(findings, checkAgentManifest(tree, pkg));
+    appendAll(findings, checkWrittenLlmRequirements(cinatra, rules));
   }
   // kind === "workflow" | "skill": metadata-only, no rule (#979 addendum).
 
@@ -4637,6 +4641,47 @@ function publishedFiles(tree, pkg) {
 
 const notPublishedHow = (viaDryRun, shippedBy) =>
   viaDryRun ? ` (per ${shippedBy})` : ' (per the "files" allowlist; `npm pack --dry-run` was unavailable)';
+
+// A written `cinatra.llmRequirements` (cinatra#7022) is judged by its form
+// alone, whether or not the package ships a flow. The provider has the one form
+// of a provider name, so an expression that a template engine fills in is none;
+// whether a provider of that name exists is not asked.
+function checkWrittenLlmRequirements(cinatra, rules) {
+  const written = cinatra.llmRequirements;
+  if (written === undefined) return [];
+  const problem = llmRequirementsProblem(written, rules);
+  if (problem === undefined) return [];
+  return [
+    {
+      rule: "manifest.agent-llm-requirements-malformed",
+      file: "package.json",
+      severity: "advisory",
+      detail:
+        `cinatra.llmRequirements ${problem}. Write a list with at least one item; each item holds preferredProvider ` +
+        `(a provider name in lowercase kebab case), capabilityRequired (${rules.llmCapabilities.join(", ")}) or both, and no other key.`,
+    },
+  ];
+}
+
+/** Why a written entry is badly formed, or `undefined` when it is well formed. */
+function llmRequirementsProblem(written, rules) {
+  if (!Array.isArray(written)) return "is not a list";
+  if (written.length === 0) return "is an empty list";
+  const holds = {
+    preferredProvider: (value) => typeof value === "string" && new RegExp(rules.llmProviderIdPattern).test(value),
+    capabilityRequired: (value) => rules.llmCapabilities.includes(value),
+  };
+  for (const [index, item] of written.entries()) {
+    if (!isPlainObject(item)) return `has an item ${index} that is not an object`;
+    const keys = Object.keys(item);
+    if (keys.length === 0) return `has an item ${index} without a key`;
+    for (const key of keys) {
+      if (!Object.hasOwn(holds, key)) return `has an item ${index} with the unknown key ${JSON.stringify(key)}`;
+      if (!holds[key](item[key])) return `has an item ${index} whose ${key} is none of the values it can have (got ${JSON.stringify(item[key])})`;
+    }
+  }
+  return undefined;
+}
 
 function checkAgentManifest(tree, pkg) {
   const published = publishedFiles(tree, pkg);

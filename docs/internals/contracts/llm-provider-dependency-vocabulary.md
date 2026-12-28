@@ -29,6 +29,17 @@ a capability need declares `capabilityRequired` (satisfied by any provider the
 capability matrix maps to). `media-transcript-agent` already declares this shape
 — no manifest change was required to satisfy the ratified vocabulary.
 
+### The form of a written `cinatra.llmRequirements`
+
+An agent package may state its need in `package.json` too, as
+`cinatra.llmRequirements`: a list with at least one item. An item holds
+`preferredProvider` (a provider name in lowercase kebab case),
+`capabilityRequired` (`media_input`, `function_tools` or `native_mcp`), or both,
+and no other key. The shared extension check gives an advisory finding when a
+written entry has another form, whether or not the package ships a flow. It does
+not ask for the entry, does not compare it with the flow and does not ask whether
+a provider of that name exists. The flow stays the source of truth.
+
 ### Rejected: a `kind: "connector"` dependency edge on the provider connector
 
 The epic offered an alternative — model the requirement as a canonical
