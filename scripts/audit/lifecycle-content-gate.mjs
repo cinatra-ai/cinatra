@@ -160,9 +160,25 @@ function listRows(doc) {
 
 /** The node kinds that run their flow once for each part of a list. */
 const MAP_KINDS = new Set(["MapNode", "ParallelMapNode"]);
-const listOf = (v) => (Array.isArray(v) ? v : []);
-/** The id an entry of `nodes` or an end of an edge names. */
-const idOf = (v) => v?.$component_ref ?? v?.id;
+/** The id a reference names, in either form the loader takes: `{ "$component_ref": id }` or the bare id. */
+const refOf = (v) => (typeof v === "string" ? v : v?.$component_ref);
+
+/**
+ * The components `value` holds, each `{ id, component }`, in every form the
+ * loader follows: a reference in either form, looked up in the nearest of
+ * `scopes` that has the name; an entry that is itself a reference; a component
+ * written in place; and lists of these at any depth. A name that no scope has
+ * gives none.
+ */
+function held(value, scopes, followed = []) {
+  if (Array.isArray(value)) return value.flatMap((v) => held(v, scopes, followed));
+  const ref = refOf(value);
+  if (ref === undefined) return isPlainObject(value) ? [{ id: value.id, component: value }] : [];
+  if (typeof ref !== "string" || followed.includes(ref)) return [];
+  const entry = scopes.find((s) => Object.hasOwn(s, ref))?.[ref];
+  if (!isPlainObject(entry)) return [];
+  return refOf(entry) === undefined ? [{ id: ref, component: entry }] : held(entry, scopes, [...followed, ref]);
+}
 
 /** True for a step that reviews an item, or that publishes. */
 function isReviewOrPublishStep(node) {
@@ -182,14 +198,11 @@ export function returnedSteps(doc) {
   const visit = (flow, outer, prefix, again, open) => {
     if (!isPlainObject(flow) || flow.component_type !== "Flow" || open.includes(flow)) return;
     const scopes = [flow.$referenced_components, ...outer].filter(isPlainObject);
-    const resolve = (v) => {
-      const ref = v?.$component_ref;
-      return typeof ref === "string" ? scopes.find((s) => Object.hasOwn(s, ref))?.[ref] : v;
-    };
+    const endOf = (v) => held(v, scopes)[0]?.id ?? refOf(v);
     const next = new Map();
-    for (const edge of listOf(flow.control_flow_connections).map(resolve)) {
-      const from = idOf(edge?.from_node);
-      next.set(from, [...(next.get(from) ?? []), idOf(edge?.to_node)]);
+    for (const { component: edge } of held(flow.control_flow_connections, scopes)) {
+      const from = endOf(edge.from_node);
+      next.set(from, [...(next.get(from) ?? []), endOf(edge.to_node)]);
     }
     const onLoop = (id) => {
       const seen = new Set();
@@ -203,14 +216,15 @@ export function returnedSteps(doc) {
       }
       return false;
     };
-    for (const listed of listOf(flow.nodes)) {
-      const node = resolve(listed);
-      if (!isPlainObject(node)) continue;
-      const repeated = again || onLoop(idOf(listed));
-      const path = `${prefix}${idOf(listed)}`;
+    for (const { id, component: node } of held(flow.nodes, scopes)) {
+      const repeated = again || onLoop(id);
+      const path = `${prefix}${id}`;
       if (repeated && isReviewOrPublishStep(node)) out.add(path);
-      const held = [["", node.subflow], ["", node.flow], ...listOf(node.subflows).map((f, n) => [`[${n}]`, f])];
-      for (const [part, f] of held) visit(resolve(f), scopes, `${path}${part}/`, repeated || MAP_KINDS.has(node.component_type), [...open, flow]);
+      const flows = [
+        ...[node.subflow, node.flow].flatMap((f) => held(f, scopes)).map((f) => ["", f.component]),
+        ...held(node.subflows, scopes).map((f, n) => [`[${n}]`, f.component]),
+      ];
+      for (const [part, f] of flows) visit(f, scopes, `${path}${part}/`, repeated || MAP_KINDS.has(node.component_type), [...open, flow]);
     }
   };
   visit(doc, [], "", false, []);

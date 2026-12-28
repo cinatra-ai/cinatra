@@ -2,6 +2,7 @@
 // of an item (cinatra#7909), one for each row of what it reads. The fixtures are
 // made-up files and made-up packs (`@example-org/...`); one test runs the check
 // over the real tree (the test of record: this file runs in the root suite).
+// red-first-expect: expected true to be false
 
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -57,13 +58,18 @@ function makeRoot({ files = {}, recorded = EMPTY, rows = [TEXT_ROW], doc = flow(
 
 const check = (opts) => runCheck({ repoRoot: makeRoot(opts), env: envWithoutBase() });
 const text = (r) => r.lines.join("\n");
+/** The text of a run that has to be a refusal. */
+const refused = (r) => {
+  expect(r.ok, text(r)).toBe(false);
+  return text(r);
+};
 
 describe("what the check refuses in lifecycle code", () => {
   for (const tag of ["Table", "PaginatedTable", "table", "pre"]) {
     it(`a <${tag}> element, also as a member`, () => {
       const r = check({ files: { [CARD]: `export const C = () => <><${tag}>x</${tag}><Ui.${tag} /></>;\n` } });
       expect(r.ok).toBe(false);
-      expect(text(r)).toContain(`+ ${CARD} :: <${tag}> (2 found, 0 listed)`);
+      expect(refused(r)).toContain(`+ ${CARD} :: <${tag}> (2 found, 0 listed)`);
     });
   }
 
@@ -99,8 +105,8 @@ describe("what the check refuses in lifecycle code", () => {
     }
     expect(placesIn('import D, { type X } from "@/lib/artifacts/artifact-pinned-text";\n', FILE)).toEqual(["import of an item content reader"]);
     const plain = check({ files: { [FILE]: 'import { PresentationHint } from "@/lib/artifacts/artifact-pinned-text";\n' } });
-    expect(text(plain)).toContain(`+ ${FILE} :: import of an item content reader (1 found, 0 listed)`);
-    expect(text(plain)).toContain("An import used only for types has to be written `import type`.");
+    expect(refused(plain)).toContain(`+ ${FILE} :: import of an item content reader (1 found, 0 listed)`);
+    expect(refused(plain)).toContain("An import used only for types has to be written `import type`.");
   });
 
   it("each place the check reads", () => {
@@ -117,14 +123,14 @@ describe("what the check refuses in lifecycle code", () => {
     const r = check({ files: Object.fromEntries(places.map((place) => [place, source])) });
     for (const place of places) {
       expect(isLifecycleFile(place), place).toBe(true);
-      expect(text(r), place).toContain(`+ ${place} :: import of an item content reader (1 found, 0 listed)`);
+      expect(refused(r), place).toContain(`+ ${place} :: import of an item content reader (1 found, 0 listed)`);
     }
   });
 
   it("an import of a run result drawing, except between the drawings of the agents package", () => {
     const file = "packages/agents/src/agentic-run-panel.tsx";
     const r = check({ files: { [file]: 'import { DispatchRenderer } from "./result-renderers";\n' } });
-    expect(text(r)).toContain(`+ ${file} :: import of a run result drawing (1 found, 0 listed)`);
+    expect(refused(r)).toContain(`+ ${file} :: import of a run result drawing (1 found, 0 listed)`);
     for (const source of ['export * from "./result-renderers";', 'export const d = () => import("./result-renderers");', 'const d = require("./result-renderers");']) {
       expect(placesIn(`${source}\n`, file), source).toEqual(["import of a run result drawing"]);
     }
@@ -135,13 +141,13 @@ describe("what the check refuses in lifecycle code", () => {
   it("a file at any depth under the result renderers", () => {
     const file = "packages/agents/src/result-renderers/cards/detail.tsx";
     const r = check({ files: { [file]: "export const C = () => <Ui.Table />;\n" } });
-    expect(text(r)).toContain(`+ ${file} :: <Table> (1 found, 0 listed)`);
+    expect(refused(r)).toContain(`+ ${file} :: <Table> (1 found, 0 listed)`);
   });
 
   it("a .js and a .jsx file of the chat package", () => {
     for (const file of ["packages/chat/src/message-preview.jsx", "packages/chat/src/message-preview.js"]) {
       const r = check({ files: { [file]: "export const C = () => <pre>x</pre>;\n" } });
-      expect(text(r), file).toContain(`+ ${file} :: <pre> (1 found, 0 listed)`);
+      expect(refused(r), file).toContain(`+ ${file} :: <pre> (1 found, 0 listed)`);
     }
   });
 
@@ -159,7 +165,7 @@ describe("what the check refuses in a flow file", () => {
   it("a row of kind list", () => {
     const r = check({ rows: [TEXT_ROW, LIST_ROW] });
     expect(r.ok).toBe(false);
-    expect(text(r)).toContain("+ @example-org/plain-agent :: cinatra/oas.json (1 found, 0 listed)");
+    expect(refused(r)).toContain("+ @example-org/plain-agent :: cinatra/oas.json (1 found, 0 listed)");
   });
 });
 
@@ -199,20 +205,91 @@ describe("a flow that comes back to a review or publish step", () => {
     "a loop inside the flow of a catch node": [graph({ guard: { component_type: "PluginCatchExceptionNode", flow: around(REVIEW) } }, []), "guard/step"],
   };
   it.each(Object.entries(REFUSED))("refuses %s", (_name, [doc, step]) => {
-    // red-first-expect: to contain '+ @example-org/plain-agent :: cinatra
     const r = check({ doc });
-    expect(text(r)).toContain(returned(step));
+    expect(refused(r)).toContain(returned(step));
     expect(r.ok).toBe(false);
   });
 
-  it("reads an edge and a flow named by reference, also from the flow around", () => {
-    // red-first-expect: to contain '+ @example-org/plain-agent :: cinatra
-    const doc = graph({ child: { component_type: "FlowNode", subflow: { $component_ref: "shared" } } }, []);
-    const shared = around(REVIEW);
-    shared.control_flow_connections.forEach((edge, n) => (doc.$referenced_components[`edge${n}`] = edge));
-    shared.control_flow_connections = shared.control_flow_connections.map((_, n) => ({ $component_ref: `edge${n}` }));
-    doc.$referenced_components.shared = shared;
-    expect(text(check({ doc }))).toContain(returned("child/step"));
+  // Every form in which the loader takes a held component (`_component_ref_or_id`,
+  // `_resolve_held` and `_subtree_of` in docker/wayflow/agent_loader.py), in every
+  // place the check reads one.
+  const FORMS = {
+    "a reference object": (id) => ({ $component_ref: id }),
+    "a bare id": (id) => id,
+    "the component in place": (id, refs) => refs[id],
+    "a reference to an entry that is a reference": (id, refs) => {
+      refs[`to-${id}`] = { $component_ref: id };
+      return { $component_ref: `to-${id}` };
+    },
+    "a bare id of an entry that is a reference": (id, refs) => {
+      refs[`to-${id}`] = { $component_ref: id };
+      return `to-${id}`;
+    },
+    "a list in a list": (id) => [[id]],
+  };
+  const inChild = (key, value, kind = "FlowNode") => {
+    const doc = graph({ child: { component_type: kind, [key]: value } }, []);
+    doc.$referenced_components.held = around(REVIEW);
+    return doc;
+  };
+  const PLACES = {
+    "an entry of nodes": [(write) => {
+      const doc = around(REVIEW);
+      doc.nodes = ["make", "step", "more", "end"].map((id) => write(id, doc.$referenced_components));
+      return doc;
+    }, "step"],
+    "an edge": [(write) => {
+      const doc = around(REVIEW);
+      doc.control_flow_connections = doc.control_flow_connections.map((edge, n) => {
+        doc.$referenced_components[`edge${n}`] = edge;
+        return write(`edge${n}`, doc.$referenced_components);
+      });
+      return doc;
+    }, "step"],
+    "an end of an edge": [(write) => {
+      const doc = around(REVIEW);
+      for (const edge of doc.control_flow_connections) {
+        for (const end of ["from_node", "to_node"]) edge[end] = write(edge[end].$component_ref, doc.$referenced_components);
+      }
+      return doc;
+    }, "step"],
+    "a subflow": [(write) => {
+      const doc = inChild("subflow");
+      doc.$referenced_components.child.subflow = write("held", doc.$referenced_components);
+      return doc;
+    }, "child/step"],
+    "an entry of subflows": [(write) => {
+      const doc = inChild("subflows", [], "ParallelFlowNode");
+      doc.$referenced_components.child.subflows = [write("held", doc.$referenced_components)];
+      return doc;
+    }, "child[0]/step"],
+    "the flow of a catch node": [(write) => {
+      const doc = inChild("flow", undefined, "PluginCatchExceptionNode");
+      doc.$referenced_components.child.flow = write("held", doc.$referenced_components);
+      return doc;
+    }, "child/step"],
+  };
+  const REFERENCES = Object.entries(PLACES).flatMap(([place, [build, step]]) => Object.entries(FORMS).map(([form, write]) => [place, form, build, write, step]));
+  it.each(REFERENCES)("reads %s written as %s", (_place, _form, build, write, step) => {
+    expect(refused(check({ doc: build(write) }))).toContain(returned(step));
+  });
+
+  it("reads a flow written as bare ids at every level, and a name from the flow around", () => {
+    const doc = graph({ child: { component_type: "FlowNode", subflow: "mid" }, review: REVIEW }, []);
+    doc.nodes = ["child"];
+    const mid = around({ component_type: "FlowNode", subflow: "inner" });
+    mid.nodes = ["make", "step", "more", "end"];
+    mid.$referenced_components.inner = { component_type: "Flow", id: "inner", nodes: ["review"] };
+    doc.$referenced_components.mid = mid;
+    expect(refused(check({ doc }))).toContain(returned("child/step/review"));
+  });
+
+  it("ends on entries that refer to each other, and reads no name that nothing holds", () => {
+    const doc = graph({ make: STEP }, []);
+    Object.assign(doc.$referenced_components, { a: { $component_ref: "b" }, b: { $component_ref: "a" } });
+    doc.nodes = ["a", "nowhere", { $component_ref: 1 }, "make"];
+    const r = check({ doc });
+    expect(r.ok, text(r)).toBe(true);
   });
 
   const ACCEPTED = {
@@ -233,24 +310,21 @@ describe("a flow that comes back to a review or publish step", () => {
   const listed = (e) => ({ ...EMPTY, returns: [e] });
 
   it("accepts a recorded step, and only that step", () => {
-    // red-first-expect: to contain '+ @example-org/plain-agent :: cinatra
     const r = check({ doc: around(REVIEW), recorded: listed(entry) });
     expect(r.ok, text(r)).toBe(true);
     const other = check({ doc: graph({ step: REVIEW, other: REVIEW }, [["step", "other"], ["other", "step"]]), recorded: listed(entry) });
-    expect(text(other)).toContain(returned("other"));
+    expect(refused(other)).toContain(returned("other"));
     expect(text(other)).not.toContain(returned("step"));
   });
 
   it("fails when a recorded step is gone", () => {
-    // red-first-expect: to contain '- @example-org/plain-agent :: cinatra
-    expect(text(check({ recorded: listed(entry) }))).toContain(`- ${FLOW_ITEM} :: step (0 found, 1 listed)`);
+    expect(refused(check({ recorded: listed(entry) }))).toContain(`- ${FLOW_ITEM} :: step (0 found, 1 listed)`);
   });
 
   it("wants a reason and an issue for each recorded step, and each step once", () => {
-    // red-first-expect: returns[0] needs a reason
-    expect(text(check({ doc: around(REVIEW), recorded: listed({ ...entry, reason: " " }) }))).toContain("returns[0] needs a reason");
-    expect(text(check({ doc: around(REVIEW), recorded: listed({ ...entry, issue: "" }) }))).toContain("returns[0] names no issue");
-    expect(text(check({ doc: around(REVIEW), recorded: { ...EMPTY, returns: [entry, entry] } }))).toContain("a second time");
+    expect(refused(check({ doc: around(REVIEW), recorded: listed({ ...entry, reason: " " }) }))).toContain("returns[0] needs a reason");
+    expect(refused(check({ doc: around(REVIEW), recorded: listed({ ...entry, issue: "" }) }))).toContain("returns[0] names no issue");
+    expect(refused(check({ doc: around(REVIEW), recorded: { ...EMPTY, returns: [entry, entry] } }))).toContain("a second time");
   });
 
   it("a new recorded step with its reason passes against the base", () => {
@@ -276,8 +350,8 @@ describe("the recorded list only shrinks", () => {
   it("fails when a listed place is gone", () => {
     const r = check({ recorded: { ...EMPTY, code: [entry], flows: [flowEntry] } });
     expect(r.ok).toBe(false);
-    expect(text(r)).toContain(`- ${CARD} :: <Table> (0 found, 1 listed)`);
-    expect(text(r)).toContain("- @example-org/plain-agent :: cinatra/oas.json (0 found, 1 listed)");
+    expect(refused(r)).toContain(`- ${CARD} :: <Table> (0 found, 1 listed)`);
+    expect(refused(r)).toContain("- @example-org/plain-agent :: cinatra/oas.json (0 found, 1 listed)");
   });
 
   it("fails when a listed place has fewer than listed", () => {
@@ -287,8 +361,8 @@ describe("the recorded list only shrinks", () => {
       recorded: { ...EMPTY, code: [{ ...entry, count: 2 }], flows: [{ ...flowEntry, count: 2 }] },
     });
     expect(r.ok).toBe(false);
-    expect(text(r)).toContain(`- ${CARD} :: <Table> (1 found, 2 listed)`);
-    expect(text(r)).toContain("- @example-org/plain-agent :: cinatra/oas.json (1 found, 2 listed)");
+    expect(refused(r)).toContain(`- ${CARD} :: <Table> (1 found, 2 listed)`);
+    expect(refused(r)).toContain("- @example-org/plain-agent :: cinatra/oas.json (1 found, 2 listed)");
   });
 
   it("counts a new entry or a higher count against the base as growth", () => {
@@ -308,7 +382,7 @@ describe("what fails the run beside the places", () => {
     writeFile(join(at, RECORDED_REL), { ...EMPTY, code: [{ file: CARD, what: "<Table>", count: 1, issue: "cinatra#1" }] });
     const r = runCheck({ repoRoot: at, env: { ...envWithoutBase(), LIFECYCLE_CONTENT_BASE: "HEAD" } });
     expect(r.ok).toBe(false);
-    expect(text(r)).toContain("0 on the base, 1 now");
+    expect(refused(r)).toContain("0 on the base, 1 now");
   });
 
   it("a pinned pack that is not checked out", () => {
@@ -321,7 +395,7 @@ describe("what fails the run beside the places", () => {
     });
     const r = runCheck({ repoRoot: at, env: envWithoutBase() });
     expect(r.ok, text(r)).toBe(false);
-    expect(text(r)).toContain(name);
+    expect(refused(r)).toContain(name);
   });
 });
 

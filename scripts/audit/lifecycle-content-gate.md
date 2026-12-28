@@ -46,9 +46,12 @@ that is not checked out fails the check.
 A review step is a node with a text in
 `metadata.cinatra.artifactReview.targetsInput`; a publish step is a node with
 `metadata.cinatra.publishes: true`. The nodes are the entries of a flow's `nodes`,
-inline or by `$component_ref`, in the root flow and in every flow a node holds
-(`subflow`, `subflows`, `flow`), at any depth. Such a step can be reached more than
-once when:
+in the root flow and in every flow a node holds (`subflow`, `subflows`, `flow`), at
+any depth. Nodes, edges, the ends of an edge and held flows are read in every form
+the loader follows: `{ "$component_ref": id }`, the bare id, an entry of
+`$referenced_components` that is itself a reference, the component written in place,
+and lists of these at any depth. A name is looked up in the nearest flow around that
+has it. Such a step can be reached more than once when:
 
 - it stands on a loop of the flow's `control_flow_connections`, or
 - a node whose flow holds it stands on such a loop, or
@@ -108,6 +111,8 @@ Not read, and so not caught:
   publish step is refused, also one with a new revision, until it is recorded;
 - one item split over separate steps, over two nodes that hold the same flow, or
   filed by an agent as several items;
+- two steps whose node ids are chosen so that their printed names are the same (an
+  id with `/` or `[0]` in it): they share one entry under `returns`;
 - a publish step that names no whole revision of an item (next stage).
 
 The views of an item (the artifact renderers and their fallback) are outside the
