@@ -43,7 +43,7 @@ vi.mock("../agent-template-identity", () => ({
   deriveAgentTemplateIdentityClaim: vi.fn(() => null),
 }));
 
-import { createLocalAgentTemplateVersion } from "../local-agent-template";
+import { createLocalAgentTemplateVersion } from "../import-export-actions";
 
 /** The serialized fan-out declaration a real blog-idea-generator compile produces. */
 const DECLARATION = JSON.stringify({

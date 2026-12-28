@@ -721,6 +721,11 @@
     },
     {
       "rule": "pack-short-name-set-in-core",
+      "key": "packages/agents/src/import-export-actions.ts::anthropic, gemini, openai (union type)",
+      "reason": "standing debt: a closed set of LLM providers; cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
       "key": "packages/agents/src/install-from-package.ts::anthropic, gemini, openai (union type)",
       "reason": "standing debt: a closed set of LLM providers; cinatra#5115 opens the provider list and removes it."
     },

@@ -4,7 +4,7 @@
  *
  *   - createLocalAgentTemplateVersion threads an explicit field list into
  *     createAgentTemplate; the seed's publishRows must reach the row input. Its
- *     module is "use server", so a client can call it: it accepts only the rows
+ *     function takes its rows from its caller: it accepts only the rows
  *     the compiler itself produced (the same object), and refuses any map a
  *     caller wrote, valid-looking or not, before anything is written.
  *   - serializeTemplate writes the map as JSON-as-text; deserializeTemplate
@@ -48,7 +48,7 @@ vi.mock("../publish-template", () => ({
   publishAgentTemplateAndBindVersion: vi.fn(async () => {}),
 }));
 
-import { createLocalAgentTemplateVersion } from "../local-agent-template";
+import { createLocalAgentTemplateVersion } from "../import-export-actions";
 import { collectPublishRows, type PublishRows } from "../oas-compiler";
 import { serializeTemplate, deserializeTemplate } from "../store-template-versions";
 import { _runAgentTemplateUpdate } from "../store";
@@ -377,8 +377,8 @@ const PACKAGE_SRC = fileURLToPath(new URL("../", import.meta.url));
 const WRITERS = [
   "build-agent-template-seed.ts",
   "import-agent-core.ts",
+  "import-export-actions.ts",
   "install-from-package.ts",
-  "local-agent-template.ts",
   "seed-bundled-agent-template.ts",
   "store-template-versions.ts",
 ];
@@ -392,10 +392,10 @@ function count(file: string, re: RegExp): number {
     }).length;
 }
 
-describe("cinatra#7661 — the function that writes a new agent", () => {
-  it("is not in the file whose exports a browser can call", async () => {
-    // red-first-expect: to deeply equal [ 'importAgentTemplate' ]
-    expect(Object.keys(await import("../import-export-actions"))).toEqual(["importAgentTemplate"]);
+describe("cinatra#7661 — the file with the function that writes a new agent", () => {
+  it("does not offer its exports to a browser", () => {
+    // red-first-expect: not to match
+    expect(readFileSync(join(PACKAGE_SRC, "import-export-actions.ts"), "utf8")).not.toMatch(/^\s*["']use server["']/m);
   });
 });
 

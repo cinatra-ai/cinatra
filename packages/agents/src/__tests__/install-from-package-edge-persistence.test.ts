@@ -115,7 +115,7 @@ const createLocal = vi.fn(async () => {
   order.push("write:createLocalTemplateVersion");
   return { templateId: "tpl-fresh", versionId: "ver-fresh" };
 });
-vi.mock("../local-agent-template", () => ({
+vi.mock("../import-export-actions", () => ({
   createLocalAgentTemplateVersion: (...a: unknown[]) => createLocal(...(a as [])),
 }));
 

@@ -131,7 +131,7 @@ vi.mock("../verdaccio/package-contract", () => ({
 vi.mock("../verdaccio/cli-flags", () => ({ buildRegistryAuthArgs: () => [] }));
 
 const createLocal = vi.fn(async (..._a: unknown[]) => ({ templateId: "tpl-fresh", versionId: "ver-fresh" }));
-vi.mock("../local-agent-template", () => ({
+vi.mock("../import-export-actions", () => ({
   createLocalAgentTemplateVersion: (...a: unknown[]) => createLocal(...(a as [])),
 }));
 

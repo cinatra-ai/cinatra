@@ -261,8 +261,11 @@ export { publishCallAllowed } from "./publish-decision-actions";
 // `@cinatra-ai/agents/artifact-review-gate-store` (the auditor-snapshot-store
 // precedent); its in-package callers (the reviewer execution) import it
 // relatively.
-export { importAgentTemplate } from "./import-export-actions";
-export { createLocalAgentTemplateVersion, type LocalAgentTemplateSeed } from "./local-agent-template";
+export {
+  importAgentTemplate,
+  createLocalAgentTemplateVersion,
+  type LocalAgentTemplateSeed,
+} from "./import-export-actions";
 export {
   installRegistryPackage,
   updateRegistryPackage,
