@@ -53,7 +53,8 @@ const table = (name: string) => `"${postgresSchema.replaceAll('"', '""')}"."${na
 const FORM = /\[(?:widget:([a-z0-9.-]+)|confirm-([a-z_-]+)):[a-f0-9-]{36}\]/gi;
 
 /** The names of the cards that were open before the answer in the message `behind` began.
- *  Null: of all that are open now. They are stored with the first message that waits. */
+ *  Null: of all that are open now. They are stored with the first message that waits.
+ *  @internal Only tests call it yet: its caller comes with a later pull request of cinatra#7965. */
 export async function cardsFromBefore(input: {
   threadId: string;
   messages: Message[];

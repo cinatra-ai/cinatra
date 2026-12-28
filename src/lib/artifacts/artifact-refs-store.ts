@@ -287,28 +287,6 @@ WHERE org_id = $1 AND referrer_kind = $2 AND referrer_id = $3`,
 }
 
 /**
- * Delete the pins of waiting messages whose conversation is gone (cinatra#7965): of
- * this conversation, or of all when `threadId` is null.
- *
- * It runs in the transaction that deletes the conversation, AFTER the row of the
- * conversation, because the messages go with that row. A message that is stored at the
- * same moment holds up their delete until it has its pins. So this one finds them.
- */
-export function buildLeftWaitingPinsDeleteQuery(
-  schemaName: string,
-  threadId: string | null,
-): { text: string; values: unknown[] } {
-  const schema = schemaName.replaceAll('"', '""');
-  return {
-    text: `DELETE FROM "${schema}"."artifact_refs" pin
-WHERE pin.referrer_kind = 'chat_waiting_message'
-  AND ($1::text IS NULL OR pin.metadata->>'threadId' = $1)
-  AND NOT EXISTS (SELECT 1 FROM "${schema}"."assistant_threads" t WHERE t.id = pin.metadata->>'threadId')`,
-    values: [threadId],
-  };
-}
-
-/**
  * Pure helper: extract well-shaped attachment refs from a chat-thread
  * payload's messages array, deduped by artifactId::representationRevisionId.
  * Moved verbatim from src/lib/database.ts (its only caller —
