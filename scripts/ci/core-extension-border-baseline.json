@@ -4405,22 +4405,22 @@
     },
     {
       "rule": "vendor-name-in-call-argument",
-      "key": "packages/sdk-ui/src/nango-managed-api-card.tsx::argument /api/nango/connect/session of fetch carries nango",
+      "key": "packages/sdk-ui/src/managed-api-card.tsx::argument /api/nango/connect/session of fetch carries nango",
       "reason": "A call that names the connection service. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
     },
     {
       "rule": "vendor-name-in-call-argument",
-      "key": "packages/sdk-ui/src/nango-managed-api-card.tsx::argument /api/nango/connections/save of fetch carries nango",
+      "key": "packages/sdk-ui/src/managed-api-card.tsx::argument /api/nango/connections/save of fetch carries nango",
       "reason": "A call that names the connection service. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
     },
     {
       "rule": "vendor-name-in-call-argument",
-      "key": "packages/sdk-ui/src/nango-user-connect-button.tsx::argument /api/nango/connect/session of fetch carries nango",
+      "key": "packages/sdk-ui/src/user-connect-button.tsx::argument /api/nango/connect/session of fetch carries nango",
       "reason": "A call that names the connection service. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
     },
     {
       "rule": "vendor-name-in-call-argument",
-      "key": "packages/sdk-ui/src/nango-user-connect-button.tsx::argument /api/nango/connections/save of fetch carries nango",
+      "key": "packages/sdk-ui/src/user-connect-button.tsx::argument /api/nango/connections/save of fetch carries nango",
       "reason": "A call that names the connection service. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
     },
     {
