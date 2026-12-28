@@ -175,11 +175,9 @@ function jsonbArrayOrEmpty(expr: string): string {
  * the answer. So such a row needs no evidence, and it is marked also while it still
  * runs and has no content yet: its end comes later and must not bring it back.
  *
- * It holds in every conversation, not only in one that the actor owns. The fence
- * below exists because evidence can name the turn of somebody else. An id cannot,
- * and whoever may save this conversation can already take any message out of it.
- * Without the mark a member of a team could not remove an answer at all: the next
- * read would put it back.
+ * The fence below holds for it too, so nobody can remove more than before. In a
+ * conversation of a team a plain answer stays away without the mark: the question
+ * that it answers is gone. A card comes back there, as before.
  *
  * A tombstone is the strictly more expensive way to be wrong here: a refused one
  * costs a turn that has to be removed again, an over-eager one costs a kept turn
@@ -251,13 +249,7 @@ UPDATE "${schema}"."assistant_turns" t
  WHERE t.thread_id = $1
    AND t.run_id IS NOT NULL
    AND t.superseded_at IS NULL
-   AND (
-   -- (0) AN ANSWER THAT NAMES ITS MESSAGE, by exactly that name.
-   (t.message_id IS NOT NULL
-     AND ($6::text || t.message_id) = ANY($3::text[])
-     AND NOT (($6::text || t.message_id) = ANY($2::text[])))
-   OR (
-   t.content->>'format' = 'assistant-turn-v1'
+   AND (t.content->>'format' = 'assistant-turn-v1' OR t.message_id IS NOT NULL)
    -- SELF-HARM ONLY: a personally-owned thread, owned by THIS actor. A team or
    -- unowned thread has other legitimate writers, so no writer's assertion is
    -- self-harm there and none of them may tombstone.
@@ -270,9 +262,11 @@ UPDATE "${schema}"."assistant_turns" t
         AND th.team_id IS NULL
    )
    AND (
+   -- (0) AN ANSWER THAT NAMES ITS MESSAGE, by exactly that name.
+   (($6::text || t.message_id) = ANY($3::text[]) AND NOT (($6::text || t.message_id) = ANY($2::text[])))
    -- (3) THE STREAMING HALF: a run this save ASSERTS it removed. The only key a
    --     turn with no mirror row has, and the row's own column.
-   t.run_id = ANY($5::text[])
+   OR t.run_id = ANY($5::text[])
    OR EXISTS (
      SELECT 1 FROM removed r
       WHERE EXISTS (
@@ -302,7 +296,7 @@ UPDATE "${schema}"."assistant_turns" t
                    SELECT rv.token FROM removed_view rv WHERE rv.removed_id = r.id
                  )
             )
-   ))))`,
+   ))`,
     values: [
       args.threadId, args.keptIds, args.removedIds, args.actorUserId, args.removedRunIds, args.threadMirrorPrefix,
     ],

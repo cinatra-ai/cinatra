@@ -165,9 +165,10 @@ describe.skipIf(!RUN)("a reload of the conversation", () => {
   });
 
   it.each([
-    ["a conversation of one person", {}],
-    ["a conversation of a team", { ownerUserId: null, teamId: "team-1" }],
-  ])("does not bring back an answer that a person removed: %s", async (_name, owner) => {
+    ["a conversation of one person", {}, true],
+    // There a save can come from several people, so none of them marks a row: as before.
+    ["a conversation of a team", { ownerUserId: null, teamId: "team-1" }, false],
+  ])("does not bring back an answer that a person removed: %s", async (_name, owner, marked) => {
     const threadId = `t-${randomUUID()}`;
     const kept = [question("q1"), said("a1", "one")];
     await save(threadId, [...kept, question("q2")], owner);
@@ -177,16 +178,31 @@ describe.skipIf(!RUN)("a reload of the conversation", () => {
     await save(threadId, [...kept, question("q2"), said("a2", "tw")], { ...owner, removedMessageIds: ["a2"] });
     expect(reload(threadId).at(-1)).toEqual(said("a2", "two"));
     // The edit of the second question.
-    await save(threadId, [...kept, question("q2-new")], { ...owner, removedMessageIds: ["q2", "a2"] }, "u-2");
+    await save(threadId, [...kept, question("q2-new")], { ...owner, removedMessageIds: ["q2", "a2"] });
     expect(reload(threadId)).toEqual([...kept, question("q2-new")]);
     const { rows } = await db.query(
       `SELECT message_id, superseded_at IS NOT NULL AS removed FROM ${TURNS} WHERE thread_id = $1 AND message_id IS NOT NULL ORDER BY message_id`,
       [threadId],
     );
-    expect(rows).toEqual([{ message_id: "a1", removed: false }, { message_id: "a2", removed: true }]);
-    // Also not when a page that is open since before the edit saves the old question again.
-    await save(threadId, [...kept, question("q2")], owner);
-    expect(reload(threadId)).toEqual([...kept, question("q2")]);
+    expect(rows).toEqual([{ message_id: "a1", removed: false }, { message_id: "a2", removed: marked }]);
+  });
+
+  it("does not bring back an answer that was removed while it still ran, and lets nobody else remove one", async () => {
+    const threadId = `t-${randomUUID()}`;
+    await save(threadId, [question("q1"), question("q2")]);
+    const marked = async () => (await db.query(
+      `SELECT message_id, superseded_at IS NOT NULL AS removed FROM ${TURNS} WHERE thread_id = $1 AND message_id IS NOT NULL ORDER BY message_id`,
+      [threadId],
+    )).rows.filter((row) => row.removed).map((row) => row.message_id);
+    await ask(threadId, "a1", "q1", async (send) => {
+      send("text", { content: "one" });
+      await save(threadId, [question("q1"), question("q2")], { removedMessageIds: ["a1"] }, "u-2");
+      expect(await marked()).toEqual([]);
+      await save(threadId, [question("q1"), question("q2")], { removedMessageIds: ["a1"] });
+      expect(await marked()).toEqual(["a1"]);
+      send("done", {});
+    });
+    expect(reload(threadId)).toEqual([question("q1"), question("q2")]);
   });
 
   describe("of a message that was asked again", () => {
