@@ -65,6 +65,7 @@
 // HOST PORTS AND SERVICES: unbounded-port-member checks the ports of register(ctx)
 // for a free name paired with an untyped value. unbounded-host-service-member
 // and unbounded-injected-service-member check SDK service declarations (cinatra#7329).
+// unbounded-host-service-object-member checks object parameters and returned services (cinatra#7627).
 //
 // SINGLE-FAMILY STEP KINDS (cinatra#5364, rule `single-family-step-kind-in-core`): a kind of a
 // step-screen kind table that carries no pack word but that only one extension family uses, read
@@ -4587,20 +4588,100 @@ export function unboundedHostServiceMemberFindings({ repoRoot }) {
   if (!existsSync(join(repoRoot, contract))) throw new Error(`Missing host service contract: ${contract}`);
   let selected = false;
   const out = new Map();
-  const unwrap = (type) => {
-    while (type && ts.isParenthesizedTypeNode(type)) type = type.type;
-    return type;
-  };
   const parts = (type) => {
-    const node = unwrap(type);
+    const node = unwrapType(type);
     return ts.isUnionTypeNode(node) ? node.types.flatMap(parts) : [node];
   };
   const injectedRule = "unbounded-injected-service-member";
+  const objectRule = "unbounded-host-service-object-member";
+  const realRoot = realpathSync(repoRoot);
+  const rel = (abs) => relative(realRoot, abs).split(sep).join("/");
+  const rootNames = walkProductFiles(join(realRoot, src), [], realRoot)
+    .filter((abs) => parseLiteralRuleFile(rel(abs), readFileSync(abs, "utf8")));
+  // The SDK's files with every declaration file of tsconfig.json's file list.
+  const { fileNames } = ts.getParsedCommandLineOfConfigFile(join(realRoot, "tsconfig.json"), {},
+    { ...ts.sys, onUnRecoverableConfigFileDiagnostic: () => { throw new Error("[core-extension-border] tsconfig.json cannot be read"); } });
+  const declarations = fileNames.filter((file) => /\.d\.[mc]?ts$/.test(file));
+  const program = ts.createProgram({ rootNames: [...new Set([...declarations, ...rootNames])], options: productCompilerOptions(realRoot) });
+  const checker = program.getTypeChecker();
+  const F = ts.TypeFlags;
+  const tokens = (node) => writtenTokens(node, node.getSourceFile()).replace(/ [;,]$/, "");
+  const local = (decl) => {
+    const sf = decl.getSourceFile();
+    const file = rel(sf.fileName);
+    return !program.isSourceFileDefaultLibrary(sf) && !file.startsWith("../") && !file.split("/").includes("node_modules");
+  };
+  const properties = (type) => checker.getPropertiesOfType(type).filter((p) => !p.declarations?.length || p.declarations.some(local));
 
-  for (const abs of walkProductFiles(join(repoRoot, src), [], repoRoot)) {
-    const file = relative(repoRoot, abs).split(sep).join("/");
-    const sf = parseLiteralRuleFile(file, readFileSync(abs, "utf8"));
-    if (!sf) continue;
+  function readObjects(detail, member, signature) {
+    const primary = checker.getSignatureFromDeclaration(signature);
+    function checked(type, symbol) {
+      if (type.flags & F.Any && (type.intrinsicName === "error" || type.intrinsicName === "unresolved")) {
+        const field = symbol ? ` (${symbol.name})` : "";
+        throw new Error(`[core-extension-border] could not resolve a type of ${detail}${field}`);
+      }
+      return type;
+    }
+    const typeOf = (symbol) => checked(checker.getTypeOfSymbol(symbol), symbol);
+    const alternatives = (t) => (checked(t).isUnion() ? t.types : [t]).filter((a) => !(a.flags & (F.Null | F.Undefined)));
+    function inspect(sig, returned) {
+      const own = new Set([...(primary.typeParameters ?? []), ...(sig.typeParameters ?? [])].filter((t) => !t.getConstraint()));
+      function pair(types) {
+        const single = types.map(alternatives).filter((values) => values.length === 1).flat();
+        return single.some((t) => t.flags & F.String) && single.some((t) => t.flags & (F.Any | F.Unknown) || own.has(t));
+      }
+      // The checker keeps the this parameter separate.
+      const params = sig.parameters.filter((p) => !p.valueDeclaration?.dotDotDotToken).map(typeOf);
+      let found = returned && pair(params);
+      for (const param of params.flatMap(alternatives)) {
+        const constraint = param.isTypeParameter() ? checker.getBaseConstraintOfType(param) : undefined;
+        for (const type of alternatives(constraint ?? param)) {
+          if (!(type.flags & (F.Object | F.Intersection)) || checker.isArrayType(type) || checker.isTupleType(type)) continue;
+          if (pair(properties(type).map(typeOf))) found = true;
+        }
+      }
+      if (!found) return;
+      const node = returned ?? member;
+      const sf = node.getSourceFile();
+      // A returned member is named by the declaration that stands in the returned type.
+      let owner = returned;
+      while (owner && !ts.isInterfaceDeclaration(owner) && !ts.isTypeAliasDeclaration(owner)) owner = owner.parent;
+      const f = finding(objectRule, rel(sf.fileName), sf.getLineAndCharacterOfPosition(node.getStart()).line + 1,
+        returned ? `${rel(member.getSourceFile().fileName)}::${detail} => ${owner?.name.text ?? "module"}: ${tokens(returned)}` : detail,
+        "a service member pairs a free name with an untyped value in an object parameter or returned service (cinatra#7627)");
+      // One key, one record: the same method in two alternatives of one returned union is one.
+      out.set(keyOf(f), f);
+    }
+    function calls(type, member) {
+      for (const sig of type.getCallSignatures()) {
+        const node = member ?? sig.getDeclaration();
+        if (node && local(node)) inspect(sig, node);
+      }
+    }
+    inspect(primary);
+    for (const result of alternatives(primary.getReturnType())) {
+      const promised = result.getSymbol()?.name === "Promise" ? checker.getTypeArguments(result)[0] : undefined;
+      // The parts of an intersection are read as types of their own.
+      for (const service of alternatives(promised ?? result).flatMap((t) => (t.isIntersection() ? t.types : [t]))) {
+        // A generic class arrives as a reference to it.
+        if ((service.target ?? service).isClass()) continue;
+        calls(service);
+        for (const prop of properties(service)) {
+          // A member is read only when one declaration makes it and the type checker gives the property
+          // that declaration's own symbol. It does not always: a generic type given type arguments gets
+          // a new symbol for each named member, and so can an interface that uses `this` or extends
+          // another type. Those members are not read.
+          const [declared, second] = prop.declarations ?? [];
+          if (!declared?.name || second || checker.getSymbolAtLocation(declared.name) !== prop) continue;
+          for (const type of alternatives(typeOf(prop))) calls(type, declared);
+        }
+      }
+    }
+  }
+
+  for (const abs of rootNames) {
+    const file = rel(abs);
+    const sf = program.getSourceFile(abs);
     const injected = new Set();
     for (const fn of sf.statements) {
       if (!ts.isFunctionDeclaration(fn) || !fn.name || !/^set[A-Z]/.test(fn.name.text)) continue;
@@ -4624,7 +4705,7 @@ export function unboundedHostServiceMemberFindings({ repoRoot }) {
         && decl.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)
         && !decl.modifiers.some((m) => m.kind === ts.SyntaxKind.DefaultKeyword);
       if (!host && !injected.has(name)) continue;
-      const body = ts.isInterfaceDeclaration(decl) ? decl : unwrap(decl.type);
+      const body = ts.isInterfaceDeclaration(decl) ? decl : unwrapType(decl.type);
       if (!ts.isInterfaceDeclaration(body) && !ts.isTypeLiteralNode(body) && !ts.isFunctionTypeNode(body)) continue;
       if (host && file === contract) selected = true;
       readMembers(name, body, host ? "unbounded-host-service-member" : injectedRule);
@@ -4636,7 +4717,7 @@ export function unboundedHostServiceMemberFindings({ repoRoot }) {
         if (ts.isMethodSignature(member) || ts.isPropertySignature(member)) {
           if (!ts.isIdentifier(member.name) && !ts.isStringLiteral(member.name)) continue;
           if (ts.isPropertySignature(member)) {
-            signature = unwrap(member.type);
+            signature = unwrapType(member.type);
             if (!signature) continue;
             if (!ts.isFunctionTypeNode(signature)) {
               if (nested) continue;
@@ -4650,11 +4731,13 @@ export function unboundedHostServiceMemberFindings({ repoRoot }) {
           }
         } else if (!ts.isCallSignatureDeclaration(member) && !ts.isFunctionTypeNode(member)) continue;
 
+        const detail = `${name}: ${tokens(member)}`;
+        readObjects(detail, member, signature);
         let free = false;
         let untyped = false;
         for (const param of signature.parameters) {
           if (!param.type || param.dotDotDotToken || param.name.text === "this") continue;
-          const type = unwrap(param.type);
+          const type = unwrapType(param.type);
           if (type.kind === ts.SyntaxKind.StringKeyword) free = true;
           else if (type.kind === ts.SyntaxKind.AnyKeyword || type.kind === ts.SyntaxKind.UnknownKeyword) untyped = true;
           else if (ts.isTypeReferenceNode(type) && ts.isIdentifier(type.typeName) && !type.typeArguments) {
@@ -4662,8 +4745,6 @@ export function unboundedHostServiceMemberFindings({ repoRoot }) {
           }
         }
         if (!free || !untyped) continue;
-        // The key holds the whole written member, so a recorded entry covers that text only.
-        const detail = `${name}: ${writtenTokens(member, sf).replace(/ [;,]$/, "")}`;
         const f = finding(
           rule, file, sf.getLineAndCharacterOfPosition(member.getStart(sf)).line + 1, detail,
           "a host service member takes a free name (a plain string) together with an untyped payload (any, unknown or an unconstrained type parameter): a generic tunnel to any core behaviour; declare the names as a literal union the manifest bounds (cinatra#7329)",
@@ -6618,6 +6699,7 @@ export const KNOWN_RULES = new Set([
   "unbounded-port-member",
   "unbounded-host-service-member",
   "unbounded-injected-service-member",
+  "unbounded-host-service-object-member",
   "port-shape",
   "pack-slug-in-core",
   "pack-slug-in-core-template-span",
