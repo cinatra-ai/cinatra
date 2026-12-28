@@ -86,6 +86,7 @@ import {
   ensureAssistantChatWireNegotiated,
 } from "./ag-ui-chat-client";
 import { useChatAttachments } from "./use-chat-attachments";
+import { useFocusOnOpen } from "./use-focus-on-open";
 import {
   fetchChatCaptureConfig,
   fetchMentionables,
@@ -1050,9 +1051,8 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
   // set (thread clicked) but messages haven't loaded from the API yet, fall through
   // to the thread view so users don't see a flash of the start screen during load.
   const startOpen = !hasMessages && !activeThreadId;
-  useEffect(() => {
-    if (startOpen) promptRef.current?.focus();
-  }, [startOpen]);
+  const composerLocked = !isSlackMode && (hasActiveStream || !!pendingExternalHandle);
+  useFocusOnOpen(promptRef, startOpen ? null : undefined, composerLocked);
 
   if (startOpen) {
     return (
@@ -1084,7 +1084,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
                   onSubmit={(value) => void sendMessage(value)}
                   onChange={(value) => setPromptValue(value)}
                   submitAriaLabel="Send message"
-                  pending={isSlackMode ? false : (hasActiveStream || !!pendingExternalHandle)}
+                  pending={composerLocked}
                   showStatusMessage={false}
                   mentionables={mentionables}
                   onAttachmentsSelected={handleAttachmentsSelected}

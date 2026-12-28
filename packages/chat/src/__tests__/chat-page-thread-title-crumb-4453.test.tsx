@@ -12,7 +12,7 @@
  */
 import React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, render, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 import {
   CHAT_THREAD_RENAMED_EVENT,
@@ -64,6 +64,13 @@ vi.mock("@/components/data-safety/undo-toast", () => ({
   undoDeepLink: (id: string) => `/objects?undo=${id}`,
 }));
 vi.mock("../inline-agent-run-card", () => ({ InlineAgentRunCard: () => null }));
+// An answer that never ends on its own; only the page can leave it.
+const driveTurn = vi.hoisted(() => vi.fn(() => new Promise<void>(() => {})));
+vi.mock("../ag-ui-chat-client", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../ag-ui-chat-client")>()),
+  ensureAssistantChatWireNegotiated: vi.fn(async () => true),
+  driveAssistantChatTurn: driveTurn,
+}));
 
 if (typeof window !== "undefined" && typeof window.localStorage?.getItem !== "function") {
   const store = new Map<string, string>();
@@ -240,6 +247,36 @@ describe("the chat page's thread name for the crumb (cinatra#4453)", () => {
     await mountPage({});
     expect(document.activeElement?.getAttribute("data-testid")).toBe("chat-prompt-input");
   });
+
+  it.each([
+    ["the start page", "cinatra:chat:new", undefined],
+    ["another chat", "cinatra:chat:select", { threadId: "thr-other" }],
+  ])("focuses the prompt of %s opened while an answer is running", async (_name, event, detail) => {
+    readAnswers["thr-other"] = "Other";
+    await mountPage({ initialThreadId: THREAD_ID, initialThreadName: NAMED });
+    await act(async () => releaseReads());
+    const editor = () => screen.getByTestId("chat-prompt-input");
+    editor().textContent = "a question";
+    fireEvent.input(editor());
+    driveTurn.mockClear();
+    fireEvent.keyDown(editor(), { key: "Enter" });
+    await waitFor(() => expect(driveTurn).toHaveBeenCalled(), { timeout: 15_000 });
+    await waitFor(() => expect(editor().getAttribute("contenteditable")).toBe("false"));
+    const link = document.body.appendChild(document.createElement("button"));
+    link.focus();
+    // A browser gives a locked box no focus; jsdom does, so it is taken back here.
+    const refuse = ({ target }: FocusEvent) => {
+      if (target instanceof HTMLElement && target.getAttribute("contenteditable") === "false") target.blur();
+    };
+    document.addEventListener("focusin", refuse);
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(event, { detail }));
+    });
+    await waitFor(() => expect(editor().getAttribute("contenteditable")).toBe("true"));
+    expect(document.activeElement).toBe(editor());
+    document.removeEventListener("focusin", refuse);
+    link.remove();
+  }, 30_000);
 
   it("publishes no name for a new chat", async () => {
     await mountPage({});

@@ -99,6 +99,7 @@ import {
 import { buildTruncationIntent, buildRemovedRunIntent } from "./truncation-intent";
 import { createTurnStreamRegistry } from "./turn-stream-registry";
 import { startScrollSettlePin, type ScrollSettlePass } from "./scroll-settle";
+import { useFocusOnOpen } from "./use-focus-on-open";
 import {
   COMPOSER_RESERVED_SPACE_FLOOR_PX,
   composerReservedSpacePx,
@@ -445,27 +446,8 @@ export function ConversationColumn({
     prevHasActiveStreamRef.current = hasActiveStream;
   }, [hasActiveStream]);
 
-  // The box takes the focus when a chat opens, and only then. A chat left while
-  // it still answers keeps the box locked for a moment after the next chat has
-  // opened: that chat then takes the focus once the box is free, unless the
-  // person has moved the focus since. An answer that ends in the open chat
-  // never moves the focus.
   const composerLocked = !isSlackMode && (hasActiveStream || !!pendingExternalHandle);
-  const lastOpenRef = useRef<{ threadId: string | null; locked: boolean } | null>(null);
-  const focusOwedFromRef = useRef<Element | null>(null);
-  useEffect(() => {
-    const last = lastOpenRef.current;
-    lastOpenRef.current = { threadId: activeThreadId, locked: composerLocked };
-    if (!last || last.threadId !== activeThreadId) {
-      focusOwedFromRef.current = composerLocked && last?.locked ? document.activeElement : null;
-      if (!composerLocked) promptRef.current?.focus();
-      return;
-    }
-    if (composerLocked || !focusOwedFromRef.current) return;
-    const focused = document.activeElement;
-    if (focused === focusOwedFromRef.current || focused === document.body) promptRef.current?.focus();
-    focusOwedFromRef.current = null;
-  }, [activeThreadId, composerLocked, promptRef]);
+  useFocusOnOpen(promptRef, activeThreadId, composerLocked);
 
   const column = (
     <div className="relative flex min-h-0 flex-1 flex-col">
