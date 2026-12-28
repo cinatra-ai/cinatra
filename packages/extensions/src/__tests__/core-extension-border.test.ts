@@ -6053,7 +6053,8 @@ describe("core/extension border — vendor-short-name-in-core-name", () => {
         expect(doc.rules).toContain(EXPORTS_RULE);
         const recorded = doc.entries.filter((x: { rule: string }) => x.rule === EXPORTS_RULE);
         expect(recorded.map((x: { key: string }) => x.key).sort()).toEqual(found);
-        expect(found).not.toEqual([]);
+        // The last page on this list now imports the neutral connect names (cinatra#7254).
+        expect(found).toEqual([]);
         expect(recorded.filter((x: { reason: string }) => !/cinatra#\d+ removes it\.$/.test(x.reason))).toEqual([]);
       }, 120_000);
     });
@@ -9040,7 +9041,7 @@ describe("core/extension border — core-app-file-imports-vendor-named-module", 
     const r = agate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
     const found = r.findings.filter((f) => f.rule === APP_RULE).map((f) => `${f.file}::${f.detail}`).sort();
     expect(found).toContain("src/app/setup/model/actions.ts::imports src/lib/nango-system.ts (file nango-system carries nango)");
-    expect(found).toContain("src/app/configuration/llm/apis-page.tsx::imports packages/sdk-ui/src/nango.ts (file nango carries nango)");
+    expect(found).toContain("src/app/configuration/llm/apis-page.tsx::imports src/lib/nango-system.ts (file nango-system carries nango)");
     const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
     expect(doc.rules).toContain(APP_RULE);
     const recorded = doc.entries.filter((x: { rule: string }) => x.rule === APP_RULE);

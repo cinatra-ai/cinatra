@@ -172,6 +172,13 @@ The ABI is semantic-versioned independently of the npm package version (see
   that matches `LLM_PROVIDER_ID_PATTERN`. On activation the host records a new
   provider's declaration and models. It does not yet offer or call that provider
   (cinatra#5115, cinatra#5116). Older hosts do not record it.
+- **`2.21.0`** — added optional `readStoredFile` on `ctx.mcp`: a connector's
+  tool that was called with a reference to a stored binary file gets the file's
+  bytes from the host, so the model never carries them. It works only during an
+  agent run. The host judges the read by that run and rejects with a readable
+  sentence and a stable `code` (`HostStoredFileRefusalCode`); the tool names the
+  exact media types and the size it takes, and the host hands over at most
+  25 MiB (cinatra#4893).
 - **`2.22.0`** — added the optional connector manifest field
   `cinatra.signInMethods`, a non-empty list of unique sign-in method ids for
   which the connector supplies the OAuth client. The host checks the ids at

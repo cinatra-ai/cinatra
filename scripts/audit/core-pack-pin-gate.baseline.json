@@ -524,9 +524,6 @@
     "packages/objects/src/__tests__/blog-image-artifact-manifest.test.ts": {
       "@cinatra-ai/blog-image-artifact": 2
     },
-    "packages/objects/src/__tests__/register-types-wordpress.test.ts": {
-      "@cinatra-ai/wordpress-mcp-connector": 1
-    },
     "packages/objects/src/__tests__/registry-package-provenance.test.ts": {
       "@cinatra-ai/email-artifacts": 2
     },

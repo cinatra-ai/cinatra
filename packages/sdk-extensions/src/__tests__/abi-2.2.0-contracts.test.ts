@@ -25,6 +25,9 @@ import type {
   HostServiceUsageEvent,
   CrmConnector,
   CrmPointerWritePayload,
+  HostMcpPort,
+  HostStoredFile,
+  HostStoredFileRequest,
 } from "../index";
 import { NANGO_ABI_2_2_ADDED_METHODS, AMBIENT_HOST_PORTS } from "../index";
 import { TEST_AMBIENT_PORTS } from "../test-host-context";
@@ -368,6 +371,35 @@ describe("SDK ABI 2.2.0 foundation", () => {
     const optional: Expect<Equals<CrmConnector["describeWorkspace"], (() => Promise<{ workspaceId: string }>) | undefined>> = true;
     const payload: Expect<Equals<Pick<CrmPointerWritePayload, "providerId" | "workspaceId">, { providerId: string; workspaceId: string | null }>> = true;
     expect(optional && payload).toBe(true);
+  });
+
+  it("declares readStoredFile as OPTIONAL on HostMcpPort (additive 2.21.0 minor)", async () => {
+    // cinatra#4893. A port written against an older minor still type-checks; a
+    // host that has it answers the bytes for a reference.
+    const legacyPort: HostMcpPort = {
+      registerTool: () => {},
+      callPrimitive: async <T>() => ({}) as T,
+      listExternalServers: async () => [],
+    };
+    expect(legacyPort.readStoredFile).toBeUndefined();
+    const port: HostMcpPort = {
+      ...legacyPort,
+      readStoredFile: async (request) => ({
+        artifactId: request.artifactId,
+        representationRevisionId: request.representationRevisionId ?? "latest",
+        mimeType: request.mimeTypes[0]!,
+        sizeBytes: 1,
+        bytes: new Uint8Array(1),
+      }),
+    };
+    const file = await port.readStoredFile?.({ artifactId: "a", mimeTypes: ["image/png"], maxBytes: 1 });
+    expect(file).toMatchObject({ artifactId: "a", mimeType: "image/png" });
+    const request: Expect<Equals<HostStoredFileRequest, {
+      readonly artifactId: string; readonly representationRevisionId?: string;
+      readonly mimeTypes: readonly string[]; readonly maxBytes: number;
+    }>> = true;
+    const bytes: Expect<Equals<HostStoredFile["bytes"], Uint8Array>> = true;
+    expect(request && bytes).toBe(true);
   });
 });
 

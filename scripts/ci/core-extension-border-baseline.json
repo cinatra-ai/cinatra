@@ -187,11 +187,6 @@
     },
     {
       "rule": "core-app-file-imports-vendor-named-module",
-      "key": "src/app/configuration/llm/apis-page.tsx::imports packages/sdk-ui/src/nango.ts (file nango carries nango)",
-      "reason": "A standing core file under src/app that is no route entry and imports a module core names after one vendor: the gateway of one vendor in core, through the SDK package export. cinatra#5067 removes it."
-    },
-    {
-      "rule": "core-app-file-imports-vendor-named-module",
       "key": "src/app/configuration/llm/apis-page.tsx::imports src/app/configuration/llm/anthropic-diagnostics-card.tsx (file anthropic-diagnostics-card carries anthropic)",
       "reason": "A standing core file under src/app that is no route entry and imports a module core names after one vendor: the diagnostics card of one vendor connector. cinatra#4519 removes it."
     },
@@ -279,11 +274,6 @@
       "rule": "core-page-imports-vendor-named-module",
       "key": "src/app/setup/model/page.tsx::imports src/app/setup/model/openai-provider-step.tsx (file openai-provider-step carries openai)",
       "reason": "A standing core page that imports a module core names after one vendor: a core component named after one vendor connector. cinatra#4519 removes it."
-    },
-    {
-      "rule": "core-page-imports-vendor-named-package-export",
-      "key": "src/app/configuration/skills/page.tsx::imports packages/sdk-ui/src/nango.ts (file nango carries nango)",
-      "reason": "A standing core page that imports, through a workspace package's exports map, a module core names after one vendor: the gateway of one vendor in core. cinatra#5067 removes it."
     },
     {
       "rule": "extension-picture-table-in-core",
@@ -1679,17 +1669,7 @@
     },
     {
       "rule": "pack-type-id-in-core",
-      "key": "packages/objects/src/integration/register-types.ts::@cinatra-ai/email:thread",
-      "reason": "standing debt: the host objects registry restates a type id the pack declares, so a pack that is not installed still has its representation known here. cinatra#4523 removes it."
-    },
-    {
-      "rule": "pack-type-id-in-core",
       "key": "packages/objects/src/integration/register-types.ts::@cinatra-ai/linkedin:post-draft",
-      "reason": "standing debt: the host objects registry restates a type id the pack declares, so a pack that is not installed still has its representation known here. cinatra#4523 removes it."
-    },
-    {
-      "rule": "pack-type-id-in-core",
-      "key": "packages/objects/src/integration/register-types.ts::@cinatra-ai/wordpress:post",
       "reason": "standing debt: the host objects registry restates a type id the pack declares, so a pack that is not installed still has its representation known here. cinatra#4523 removes it."
     },
     {
@@ -1886,11 +1866,6 @@
       "rule": "vendor-connection-key-name-in-core",
       "key": "packages/google-oauth-connection/src/index.ts::export saveGoogleOAuthSettings carries googleOAuth [vendor-short-name-in-core-export]",
       "reason": "The connection logic of the Google OAuth connector, held in a core package. It stood in core when this rule landed (cinatra#7325). cinatra#4526 removes it."
-    },
-    {
-      "rule": "vendor-connection-key-name-in-core",
-      "key": "packages/objects/src/integration/register-types.ts::export registerWordPressObjectTypes carries wordpress [vendor-short-name-in-core-export]",
-      "reason": "Core registers the object types that an artifact extension declares. It stood in core when this rule landed (cinatra#7325). cinatra#4523 removes it."
     },
     {
       "rule": "vendor-connection-key-name-in-core",
@@ -2794,11 +2769,6 @@
     },
     {
       "rule": "vendor-named-module-import",
-      "key": "src/app/configuration/llm/apis-page.tsx::imports packages/sdk-ui/src/nango.ts (file nango carries nango)",
-      "reason": "A standing import of a module named after an outside vendor. It stood in core when this rule landed (cinatra#7326). cinatra#5067 removes it."
-    },
-    {
-      "rule": "vendor-named-module-import",
       "key": "src/app/configuration/llm/apis-page.tsx::imports src/app/configuration/llm/anthropic-diagnostics-card.tsx (file anthropic-diagnostics-card carries anthropic)",
       "reason": "A standing import of a module named after an outside vendor. It stood in core when this rule landed (cinatra#7326). cinatra#4519 removes it."
     },
@@ -2826,11 +2796,6 @@
       "rule": "vendor-named-module-import",
       "key": "src/app/configuration/llm/diagnostics-actions.ts::imports src/lib/anthropic-skill-probe-service.ts (file anthropic-skill-probe-service carries anthropic)",
       "reason": "A standing import of a module named after an outside vendor. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
-    },
-    {
-      "rule": "vendor-named-module-import",
-      "key": "src/app/configuration/skills/page.tsx::imports packages/sdk-ui/src/nango.ts (file nango carries nango)",
-      "reason": "A standing import of a module named after an outside vendor. It stood in core when this rule landed (cinatra#7326). cinatra#5067 removes it."
     },
     {
       "rule": "vendor-named-module-import",
@@ -3171,21 +3136,6 @@
       "rule": "vendor-name-in-module-constant",
       "key": "packages/metric-cost-api/src/pricing/index.ts::constant APOLLO_PRICING carries apollo",
       "reason": "A constant with the prices of one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#5066 removes it."
-    },
-    {
-      "rule": "vendor-name-in-module-constant",
-      "key": "packages/objects/src/integration/register-types.ts::constant WORDPRESS_POST_TYPE_ID carries wordpress",
-      "reason": "A constant for an object type of one site system. It stood in core when this rule landed (cinatra#7326). cinatra#4523 removes it."
-    },
-    {
-      "rule": "vendor-name-in-module-constant",
-      "key": "packages/objects/src/integration/register-types.ts::constant wordpressPostSchema carries wordpress",
-      "reason": "The schema of an object type of one site system. It stood in core when this rule landed (cinatra#7326). cinatra#4523 removes it."
-    },
-    {
-      "rule": "vendor-name-in-module-constant",
-      "key": "packages/objects/src/integration/register-types.ts::value of constant WORDPRESS_POST_TYPE_ID carries wordpress",
-      "reason": "A constant for an object type of one site system. It stood in core when this rule landed (cinatra#7326). cinatra#4523 removes it."
     },
     {
       "rule": "vendor-name-in-module-constant",
@@ -3851,11 +3801,6 @@
       "rule": "vendor-name-in-local-function",
       "key": "packages/objects/src/integration/register-types.ts::function registerLinkedinObjectTypes carries linkedin",
       "reason": "It registers the object types of one social network. It stood in core when this rule landed (cinatra#7326). cinatra#4523 removes it."
-    },
-    {
-      "rule": "vendor-name-in-local-function",
-      "key": "packages/sdk-ui/src/nango-user-connect-button.tsx::function useNangoUserConnect carries nango",
-      "reason": "A function named after the connection service. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
     },
     {
       "rule": "vendor-name-in-local-function",
@@ -4530,11 +4475,6 @@
     {
       "rule": "vendor-name-in-sdk-member",
       "key": "packages/sdk-ui/src/nango-user-connect-button.tsx::member NangoUserConnectButtonProps.nangoFrontendConfig carries nango",
-      "reason": "A member of an SDK user interface type named after the connection service. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
-    },
-    {
-      "rule": "vendor-name-in-sdk-member",
-      "key": "packages/sdk-ui/src/nango-user-connect-button.tsx::member useNangoUserConnect.nangoFrontendConfig carries nango",
       "reason": "A member of an SDK user interface type named after the connection service. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
     },
     {
@@ -6773,11 +6713,6 @@
       "reason": "A core table keyed by connector id holds one connector's secret config fields under its short name. cinatra#5067 removes it."
     },
     {
-      "rule": "vendor-short-name-type-in-core",
-      "key": "packages/metric-contracts/src/events.ts::openai vs provider (identity type)",
-      "reason": "A core usage event type fixes the provider the knowledge graph service bills against to one LLM provider's short name. cinatra#5372 removes it."
-    },
-    {
       "rule": "vendor-name-in-type-union",
       "key": "packages/agents/src/resolve-agent-creation-dispatch.ts::type union member anthropic_empty_skill_ids carries anthropic",
       "reason": "An error code of the skill upload of one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
@@ -6841,11 +6776,6 @@
       "rule": "vendor-name-in-type-union",
       "key": "packages/sdk-extensions/src/llm-provider-adapter-contract.ts::type union member openai_shell carries openai",
       "reason": "A skill delivery mode named after one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5111 removes it."
-    },
-    {
-      "rule": "vendor-name-in-type-union",
-      "key": "packages/sdk-ui/src/nango-user-connect-button.tsx::type union member nangoFrontendConfig carries nango",
-      "reason": "A value named after the connection service. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
     },
     {
       "rule": "vendor-name-in-type-union",
