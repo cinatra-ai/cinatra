@@ -1585,8 +1585,8 @@ export async function runAssistantTurn(
   // which nothing on the provider side can observe.)
   //
   // On a trip it aborts through the EXISTING `signal` seam rather than a new
-  // adapter contract — `AbortSignal.any` already composes the caller's signal
-  // with the 120s ceiling, so the guard is a third source on that same wire.
+  // adapter contract — `AbortSignal.any` already composes the caller's signals,
+  // so the guard is one more source on that same wire.
   // Not every adapter passes it on while it streams, so a person's Stop is also
   // obeyed in the callbacks below (`stopSignal?.throwIfAborted()`).
   const turnCostGuard = createTurnCostGuard();
@@ -1760,13 +1760,12 @@ export async function runAssistantTurn(
         ? { capabilityRequired: selfMcpCapabilityRequired }
         : {}),
       maxSteps: runtimeConfig.maxToolRounds,
-      // Abort on the 120s ceiling OR the caller's signal OR a person's Stop
-      // (cinatra#7836) OR the no-progress guard (cinatra#2580) so a stopped or
-      // stalled turn stops LLM/MCP work promptly. The guard's controller never
-      // aborts on a progressing turn, so the composed signal behaves exactly as
-      // the previous two-source one on every path that used to complete.
-      // An answer with a row has no ceiling here: its limits hold for every adapter
-      // and come through `stopSignal` (`answer-limits.ts`, cinatra#7964).
+      // Abort on the caller's signal OR a person's Stop (cinatra#7836) OR the
+      // no-progress guard (cinatra#2580) so a stopped or stalled turn stops LLM/MCP
+      // work promptly. The guard's controller never aborts on a progressing turn.
+      // An answer with a row has its limits in time in `stopSignal`, where they hold
+      // for every adapter (`answer-limits.ts`, cinatra#7964). A turn without one, the
+      // window of a run, keeps a ceiling of its own here.
       signal: AbortSignal.any([
         ...(signal ? [signal] : []),
         ...(stopSignal ? [stopSignal] : []),
