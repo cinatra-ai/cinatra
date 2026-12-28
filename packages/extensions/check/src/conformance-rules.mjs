@@ -29,7 +29,7 @@
 // (exit 2), never a pass.
 
 import { createRequire } from "node:module";
-import { LOGO_FORM, sanitizeSvgToDataUri } from "./logo-content.mjs";
+import { LOGO_FORM, MAX_LOGO_BYTES, sanitizeSvgToDataUri } from "./logo-content.mjs";
 // The assistant validator the manifest rules read (a mirror of the product's
 // assistant schema).
 import {
@@ -3407,8 +3407,8 @@ export function checkManifest(tree, pkg, rules, options = {}) {
 // manifest.
 //
 // The CONTENT of the file is judged by `sanitizeSvgToDataUri` (./logo-content.mjs), the
-// function that makes the picture the host shows. So a logo that passes here is shown,
-// and one that is refused here would have fallen back to the generic kind emblem.
+// function that makes the picture the host shows. A logo that is refused here would have
+// fallen back to the generic kind emblem. Whether the document is complete is not read.
 //
 // The `files`-scope check has NO counterpart anywhere else, and it is the one
 // this gate uniquely can make (codex round-7). A package with
@@ -3493,7 +3493,8 @@ export function checkDeclaredLogo(tree, pkg, { unusedRules } = {}) {
     return findings;
   }
 
-  if (sanitizeSvgToDataUri(tree.readText(rel)) === null) {
+  // The size is asked first: a package is untrusted, so an oversize file is never read.
+  if (tree.size(rel) > MAX_LOGO_BYTES || sanitizeSvgToDataUri(tree.readText(rel)) === null) {
     findings.push({
       rule: "manifest.logo-content-refused",
       file: rel,

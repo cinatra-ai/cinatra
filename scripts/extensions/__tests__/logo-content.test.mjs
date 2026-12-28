@@ -1,13 +1,14 @@
-// The file of a declared logo is judged by the check of a package, on every road (cinatra#3828).
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+// The file of a declared logo is judged by the check of a package, on every road (cinatra#8023).
+import { mkdirSync, mkdtempSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
-import { checkExtensionFiles } from "../../../packages/extensions/check/src/index.mjs";
+import { builtInRules, checkExtensionFiles, checkManifest, packageTree } from "../../../packages/extensions/check/src/index.mjs";
 import { EXTENSION_KINDS } from "../../../packages/extensions/src/canonical-types";
 import { readKindRoleFindingsFromStore } from "../../../src/lib/extension-kind-role-install-gate";
 import { runConformanceGate } from "../conformance-gate.mjs";
+import { folderTree } from "../lib/conformance-rules.mjs";
 import { resolveDeclaredLogoInPackage } from "../lib/declared-logo.mjs";
 
 const RULE = "manifest.logo-content-refused";
@@ -27,10 +28,15 @@ const REFUSED = [
   ["holds an event handler", svg("", ' onload="made()"')],
   ["holds a link attribute", svg('<path href="#a"/>')],
   ["names an outside address", svg('<path fill="url(https://logo.example/a)"/>')],
+  ["names an outside address in quotes", svg("<path fill=\"url( 'https://logo.example/a')\"/>")],
+  ["names an outside address after an inner one", svg('<path fill="url(#g) url(other.svg#a)"/>')],
   ["holds a document type", `<!DOCTYPE svg>${svg()}`],
   ["holds a character reference", svg("<title>&#65;</title>")],
   ["holds a backslash", svg('<path fill="u\\72l(#g)"/>')],
 ];
+
+// References to a gradient of the logo itself, in each written form.
+const INNER = [`"url('#g')"`, `"url( #g )"`, `"url( '#g' )"`, `'url("#g")'`].map((value) => GOOD.replace('"url(#g)"', value));
 
 const temps = [];
 afterAll(() => {
@@ -88,6 +94,59 @@ describe("a declared logo", () => {
     }
   }, TIMEOUT);
 
-  // red-first-pin: that no manifest names is not read
-  it("that no manifest names is not read", () => expect(ofRule(listed(packageOf("PNG", { declared: null })))).toEqual([]));
+  // red-first-pin: with a quoted or spaced reference to an inner gradient is accepted by the check
+  it("with a quoted or spaced reference to an inner gradient is accepted by the check", () => {
+    for (const text of INNER) expect(ofRule(listed(packageOf(text))), text).toEqual([]);
+  });
+
+  it("with a quoted or spaced reference to an inner gradient is shown by the host", () => {
+    for (const text of INNER) expect(resolveDeclaredLogoInPackage(onDisk(packageOf(text)), "./assets/logo.svg").error, text).toBeNull();
+  });
+});
+
+/** The findings of the manifest rules over `tree`, and the files that were read for them. */
+function readBy(tree, files) {
+  const read = [];
+  const watched = { ...tree, readText: (rel) => (read.push(rel), tree.readText(rel)), readBytes: (rel) => (read.push(rel), tree.readBytes(rel)) };
+  return { found: ofRule(checkManifest(watched, JSON.parse(files["package.json"]), builtInRules())), read };
+}
+const TREES = [
+  ["a list of files", (files, read) => packageTree(Object.entries(files).map(([path, text]) => ({ path, size: text.length, get bytes() { read.push(path); return Buffer.from(text); } })))],
+  ["a folder", (files) => folderTree(onDisk(files))],
+];
+
+const runOver = (treeOf, files) => {
+  const bytes = [];
+  const { found, read } = readBy(treeOf(files, bytes), files);
+  return { found, read: [...read, ...bytes].includes("assets/logo.svg") };
+};
+
+describe.each(TREES)("over %s", (_, treeOf) => {
+  it("a declared logo is read", () => expect(runOver(treeOf, packageOf("PNG"))).toEqual({ found: ["assets/logo.svg"], read: true }), TIMEOUT);
+
+  it("a logo beyond the size is reported and never read", () => {
+    expect(runOver(treeOf, packageOf(svg(`<title>${"a".repeat(16 * 1024)}</title>`)))).toEqual({ found: ["assets/logo.svg"], read: false });
+  }, TIMEOUT);
+});
+
+// red-first-pin: a picture that no manifest names is never read
+it("a picture that no manifest names is never read", () => {
+  for (const [name, treeOf] of TREES) expect(runOver(treeOf, packageOf("PNG", { declared: null })), name).toEqual({ found: [], read: false });
+}, TIMEOUT);
+
+describe("the installation", () => {
+  // A file of three gigabytes without content: reading it whole is an error of the runtime.
+  const huge = (options) => {
+    const root = onDisk(packageOf("", options));
+    truncateSync(join(root, "assets/logo.svg"), 3 * 1024 ** 3);
+    return root;
+  };
+  it("refuses a logo beyond the size without reading it", async () => {
+    expect(ofRule(await readKindRoleFindingsFromStore(huge(), "artifact"))).toEqual(["assets/logo.svg"]);
+  }, TIMEOUT);
+
+  // red-first-pin: a huge picture that no manifest names is not read
+  it("a huge picture that no manifest names is not read", async () => {
+    expect(ofRule(await readKindRoleFindingsFromStore(huge({ declared: null }), "artifact"))).toEqual([]);
+  }, TIMEOUT);
 });

@@ -3,7 +3,8 @@
 // gives the picture to the host (scripts/extensions/lib/declared-logo.mjs) both call it.
 
 // PURE SVG sanitizer — given raw SVG text, return a bounded inline data URI
-// or null. Defends the host card surface from a hostile/marketplace logo asset.
+// or null. Defends the host card surface from a hostile/marketplace logo asset. It
+// reads names and values, not whether the document is complete.
 // A logo icon needs only a tiny shape/group/gradient vocabulary, so this FAILS
 // CLOSED via an ALLOWLIST of element + attribute names (rather than a fragile
 // denylist that namespace-prefixes / CSS-escapes can slip past): every tag and
@@ -62,12 +63,12 @@ export function sanitizeSvgToDataUri(svg) {
     if (name === "xmlns" || name.startsWith("xmlns:")) continue;
     const value = m[2] ?? m[3] ?? "";
     if (/:\/\//.test(value)) return null;
-    if (/url\(\s*['"]?\s*(?!#)/i.test(value)) return null;
+    if (/url\((?!\s*['"]?\s*#)/i.test(value)) return null;
     if (/(?:image-set|cross-fade|\bimage|\belement|\bpaint|\bsrc)\s*\(/i.test(value)) return null;
     if (/-webkit-/i.test(value)) return null;
   }
   // Belt-and-suspenders: no external url(...) anywhere (only internal url(#id)).
-  if (/url\(\s*['"]?\s*(?!#)/i.test(s)) return null;
+  if (/url\((?!\s*['"]?\s*#)/i.test(s)) return null;
   return `data:image/svg+xml;base64,${Buffer.from(s, "utf8").toString("base64")}`;
 }
 
