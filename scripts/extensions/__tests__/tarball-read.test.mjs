@@ -3,8 +3,8 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { gzipSync } from "node:zlib";
-import { Header, Pax } from "tar";
-import { describe, expect, it } from "vitest";
+import { Header, Parser, Pax } from "tar";
+import { describe, expect, it, vi } from "vitest";
 import { FILE_LIST_LIMITS as limits, PATH_PARTS_LIMIT } from "../../../packages/extensions/check/src/list-limits.mjs";
 import { readPackageTarball, TarballError } from "../../../packages/extensions/check/src/read-tarball.mjs";
 
@@ -206,10 +206,19 @@ describe("reading a package tarball", () => {
     // A record the library itself would apply: its length counts every byte.
     expect(Buffer.byteLength(record)).toBe(32);
     expect(Pax.parse(record).path).toBe("package/from-the-record");
-    const result = readPackageTarball(archive(good, metadata(record), short));
-    await expect(result).rejects.toMatchObject({ code: "extended-header" });
-    await expect(result).rejects.toThrow('an entry whose last path part starts with "made-up"');
-    await expect(result).rejects.not.toThrow("from-the-record");
+    // Every block the library is given, to show which ones it never gets.
+    const write = vi.spyOn(Parser.prototype, "write");
+    try {
+      const result = readPackageTarball(archive(good, metadata(record), short));
+      await expect(result).rejects.toMatchObject({ code: "extended-header" });
+      await expect(result).rejects.toThrow('an entry whose last path part starts with "made-up"');
+      await expect(result).rejects.not.toThrow("from-the-record");
+      // The file before the extended header alone: neither the header block of
+      // the extended header nor its record ever reaches the library.
+      expect(write.mock.calls.map(([block]) => Buffer.from(block))).toEqual([good]);
+    } finally {
+      write.mockRestore();
+    }
   });
 
   const nested = (parts) => `package/${"a/".repeat(parts - 1)}b`;
