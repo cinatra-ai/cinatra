@@ -1,17 +1,93 @@
 {
   "note": "Shrink-only list of findings in core tests and JSON fixtures: per file, the count of mentions of each pinned pack (cinatra#4853). Lower it with `node scripts/audit/core-pack-pin-gate.mjs --write-baseline`; never raise it.",
   "reasons": {
-    "It reads the pinned connector's real source.": [
-      "src/app/campaigns/__tests__/a2a-actions-extension-gate.test.ts",
-      "src/app/campaigns/__tests__/anthropic-actions-extension-gate.test.ts",
-      "src/app/campaigns/__tests__/apollo-actions-extension-gate.test.ts",
+    "It reads a file that is generated from the pinned packs, or the lists of packs.": [
+      "packages/agents/src/__tests__/drafts-review-gate-resolution.test.ts",
+      "packages/agents/src/__tests__/field-renderer-binding-parity.test.tsx",
+      "packages/agents/src/__tests__/field-renderer-bindings-server.test.ts",
+      "packages/agents/src/__tests__/orchestrator-stepper-isMidRunHitl.test.ts",
+      "packages/agents/src/__tests__/reserved-workspace-slugs.test.ts",
+      "packages/extensions/src/__tests__/required-in-prod.test.ts",
+      "packages/extensions/src/__tests__/system-extension-inventory.test.ts",
+      "packages/skills/src/graded-skill-packages-declare-their-vendor.test.ts",
+      "src/__tests__/llm-usage-ledger-chokepoint.test.ts",
+      "src/app/artifacts/[id]/__tests__/markdown-display-tabs-at-the-pin.test.tsx",
+      "src/app/lifecycle/review-island/__tests__/json-value-tree-scroll.test.tsx",
+      "src/lib/__tests__/connection-identity-seam.test.ts",
+      "src/lib/__tests__/connector-client-providers.test.ts",
+      "src/lib/__tests__/connector-dispatch-route.test.ts",
+      "src/lib/__tests__/extension-capability-surfaces-ops.test.ts",
+      "src/lib/__tests__/extension-host-context-reserved-system-capabilities.test.ts",
+      "src/lib/__tests__/extension-roles.test.ts",
+      "src/lib/__tests__/external-mcp-managed-endpoint-containment-2015.test.ts",
+      "src/lib/__tests__/installed-connectors.test.ts",
+      "src/lib/__tests__/marketplace-browse.test.ts",
+      "src/lib/__tests__/schema-config-generated-map-sync.test.ts",
+      "src/lib/__tests__/static-extension-manifest-required-closure.test.ts",
+      "src/lib/__tests__/widget-auth-provider.test.ts",
+      "src/lib/artifacts/__tests__/activated-artifact-renderer-binding.test.ts",
+      "src/lib/artifacts/__tests__/artifact-kind-label.test.ts",
+      "src/lib/artifacts/__tests__/artifact-review-preparation.test.ts",
+      "src/lib/artifacts/__tests__/text-display-claims-plain-text.test.ts",
+      "src/lib/assistant-runtime/__tests__/chat-mcp-capability-gating.test.ts"
+    ],
+    "It reads the files of the pinned pack.": [
+      "packages/agents/src/__tests__/context-restoration-oas.test.ts",
+      "packages/agents/src/__tests__/email-outreach-agent-followup-cleanup.test.ts",
+      "packages/agents/src/__tests__/email-recipient-selection-list-only.test.ts",
+      "packages/agents/src/__tests__/lifecycle-config-loader-path.integration.test.ts",
+      "packages/agents/src/__tests__/lifecycle-d-w6-fleet-declarations.test.ts",
+      "packages/agents/src/__tests__/lifecycle-repair-drupal-producer.integration.test.ts",
+      "packages/agents/src/__tests__/repair-findings-input-road-4424.test.ts",
+      "packages/extensions/src/__tests__/blog-agent-declarations.test.ts",
+      "packages/extensions/src/__tests__/blog-agent-produces-plumbing.test.ts",
+      "packages/extensions/src/__tests__/blog-text-parity.test.ts",
+      "packages/extensions/src/__tests__/email-outreach-agent-context-slot.test.ts",
+      "packages/extensions/src/__tests__/email-outreach-agent-explicit-context-selection-agent.test.ts",
+      "packages/extensions/src/__tests__/podcast-artifacts-episode-registration.test.ts",
+      "packages/extensions/src/__tests__/w3-media-display-registration.test.ts",
+      "packages/objects/src/__tests__/blog-image-artifact-manifest.test.ts",
+      "packages/objects/src/__tests__/seed-pack-content-manifest.test.ts",
+      "packages/objects/src/__tests__/seed-pack-email-legal-manifest.test.ts",
+      "packages/objects/src/__tests__/seed-pack-gtm-manifest.test.ts",
+      "packages/objects/src/__tests__/type-disposition-inventory-parity.test.ts",
+      "src/__tests__/mcp-server-tool-count.test.ts",
+      "src/__tests__/passthrough-wordpress-review-gate-gets-its-targets.test.ts",
+      "src/app/artifacts/[id]/__tests__/review-markdown-draft-recorded-as-rendered-2926.test.ts",
+      "src/app/artifacts/[id]/__tests__/w3-display-reachability.test.ts",
+      "src/app/artifacts/[id]/__tests__/w3-kind-typed-row-display.integration.test.ts",
+      "src/app/artifacts/[id]/__tests__/w4-dispatch-matrix.test.ts",
+      "src/app/artifacts/[id]/__tests__/w4-shared-display-revision-legs.test.ts",
       "src/app/campaigns/__tests__/github-actions-extension-gate.test.ts",
       "src/app/campaigns/__tests__/gmail-gcal-actions-extension-gate.test.ts",
-      "src/app/campaigns/__tests__/google-oauth-action-extension-gate.test.ts",
-      "src/app/campaigns/__tests__/linkedin-actions-extension-gate.test.ts",
-      "src/app/campaigns/__tests__/nango-actions-extension-gate.test.ts",
       "src/app/campaigns/__tests__/openai-skills-action-extension-gate.test.ts",
-      "src/app/campaigns/__tests__/wordpress-delete-action-extension-gate.test.ts"
+      "src/app/campaigns/__tests__/wordpress-delete-action-extension-gate.test.ts",
+      "src/lib/__tests__/agent-run-connector-instance-pin-4220.test.ts",
+      "src/lib/__tests__/dev-auto-setup-twenty-hook-owner-4112.test.ts",
+      "src/lib/__tests__/extension-install-first-party-e2e.test.ts",
+      "src/lib/__tests__/extension-tool-origin-blog-pipeline-development.test.ts",
+      "src/lib/__tests__/in-admin-cms-egress-guard.test.ts",
+      "src/lib/__tests__/integration/blog-pipeline-install-record-heal.integration.test.ts",
+      "src/lib/__tests__/register-blog-providers-capability-bridge.test.ts",
+      "src/lib/__tests__/saved-drafts-tool-resolves-3089.test.ts",
+      "src/lib/artifacts/__tests__/lifecycle-c-w8-image-tool.integration.test.ts",
+      "src/lib/artifacts/__tests__/lifecycle-d-w5-dataset-decision.test.ts",
+      "src/lib/artifacts/__tests__/markdown-base-resolution.test.ts",
+      "src/lib/artifacts/__tests__/matcher-candidate-source.integration.test.ts",
+      "src/lib/artifacts/__tests__/seed-pack-content-matcher.test.ts",
+      "src/lib/artifacts/__tests__/seed-pack-gtm-matcher.test.ts",
+      "src/lib/artifacts/__tests__/w3-byte-road-contract.test.ts",
+      "src/lib/assistant-runtime/__tests__/hosted-mcp-wire-gate.test.ts",
+      "src/lib/dev-instance-provisioning/__tests__/dev-instance-provisioning.integration.test.ts"
+    ],
+    "The name or the pin of the pack is what the test checks.": [
+      "packages/agents/src/__tests__/context-selector-renderer-id-resolution.test.tsx",
+      "packages/agents/src/__tests__/context-selector-renderer.test.tsx",
+      "packages/extensions/src/__tests__/connector-pins-3924.test.ts",
+      "packages/extensions/src/__tests__/connector-pins-4226.test.ts",
+      "packages/extensions/src/__tests__/connector-pins-4248.test.ts",
+      "packages/extensions/src/__tests__/dev-extensions-lock.test.ts",
+      "packages/extensions/src/__tests__/naming-conformance.test.ts"
     ]
   },
   "files": {
@@ -1092,15 +1168,6 @@
       "@cinatra-ai/markdown-artifact": 2,
       "@cinatra-ai/text-artifact": 1
     },
-    "src/app/campaigns/__tests__/a2a-actions-extension-gate.test.ts": {
-      "@cinatra-ai/a2a-server-connector": 2
-    },
-    "src/app/campaigns/__tests__/anthropic-actions-extension-gate.test.ts": {
-      "@cinatra-ai/anthropic-connector": 2
-    },
-    "src/app/campaigns/__tests__/apollo-actions-extension-gate.test.ts": {
-      "@cinatra-ai/apollo-connector": 2
-    },
     "src/app/campaigns/__tests__/github-actions-extension-gate.test.ts": {
       "@cinatra-ai/github-connector": 2
     },
@@ -1108,15 +1175,6 @@
       "@cinatra-ai/gmail-connector": 1,
       "@cinatra-ai/google-appointment-schedules-connector": 1,
       "@cinatra-ai/google-calendar-connector": 1
-    },
-    "src/app/campaigns/__tests__/google-oauth-action-extension-gate.test.ts": {
-      "@cinatra-ai/google-oauth-connector": 2
-    },
-    "src/app/campaigns/__tests__/linkedin-actions-extension-gate.test.ts": {
-      "@cinatra-ai/linkedin-oauth-connector": 1
-    },
-    "src/app/campaigns/__tests__/nango-actions-extension-gate.test.ts": {
-      "@cinatra-ai/nango-connector": 5
     },
     "src/app/campaigns/__tests__/openai-skills-action-extension-gate.test.ts": {
       "@cinatra-ai/openai-connector": 5

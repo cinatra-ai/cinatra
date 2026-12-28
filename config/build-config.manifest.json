@@ -395,12 +395,6 @@
     { "alias": "@cinatra-ai/registries/install", "target": "./packages/registries/src/install/install-with-deps.ts" }
   ],
   "nextServerExternalPackages": [
-    { "comment": "Crawlee packages use native binaries and must stay external." },
-    { "package": "@crawlee/cheerio" },
-    { "package": "@crawlee/http" },
-    { "package": "@crawlee/core" },
-    { "package": "@crawlee/utils" },
-    { "package": "@crawlee/basic" },
     { "comment": "@modelcontextprotocol/* packages ship chunked dist bundles with their own" },
     { "comment": "transitive deps (server@2.0.0 exact-pins @modelcontextprotocol/core). Keeping them" },
     { "comment": "external lets Node.js resolve them from node_modules at runtime instead of" },
@@ -433,7 +427,6 @@
     { "package": "tar" },
     { "comment": "Transitive deps of pacote that also pull in native binaries or Node.js internals." },
     { "package": "@npmcli/run-script" },
-    { "package": "@npmcli/config" },
     { "package": "@npmcli/package-json" },
     { "package": "nopt" },
     { "package": "minipass" },

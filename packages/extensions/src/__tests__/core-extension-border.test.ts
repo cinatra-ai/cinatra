@@ -48,6 +48,18 @@ const BASELINE_PATH = existsSync(NEW_BASELINE_PATH)
   ? NEW_BASELINE_PATH
   : path.join(REPO_ROOT, "config", "core-extension-border-baseline.json");
 
+/** Vendor-named places of the road that copies skills from and to a chosen repository. That road is
+ *  core's own function, so these places stay and their rows name no removing issue (cinatra#7326). */
+const SKILLS_ROAD_PLACES = new Set([
+  "packages/skills/src/github.ts::file github carries github",
+  "packages/skills/src/github.ts::export pushSkillStoreToGitHub carries github",
+  "src/app/configuration/skills/save-skills-github-pat-form.tsx::file save-skills-github-pat-form carries github",
+  "src/app/configuration/skills/save-skills-github-pat-form.tsx::export SaveSkillsGitHubPatForm carries github",
+  "src/app/configuration/skills/page.tsx::imports src/app/configuration/skills/save-skills-github-pat-form.tsx (file save-skills-github-pat-form carries github)",
+  "src/app/configuration/skills/actions.ts::export saveGitHubPersonalAccessTokenAction carries github",
+  "src/app/configuration/skills/actions.ts::export saveGitHubRepoFromSkillsAction carries github",
+]);
+
 type Finding = {
   rule: string;
   file: string;
@@ -4898,6 +4910,188 @@ describe("core/extension border — pack-flow-shape-in-core", () => {
       ].join("\n"))).toEqual(refused ? [`${submitFile}:3 ink`] : []);
     });
 
+    // One row per position a string is read in: refused, then accepted.
+    const strings = (refused: string, accepted: string) =>
+      read([
+        'interface Note { ink: number } type Part = "ink" | "lid"; type Kind = { part: "ink" } | { part: "lid" };',
+        "declare const x: any, raw: unknown, bag: Record<string, unknown>, note: Note, maybe: Note | null, either: Note | { lid: number }, name: string, part: Part | null, kind: Kind, flag: boolean;",
+        "declare function own(key: string): unknown; declare function pick(part: Part): unknown; declare function free<K extends string>(key: K): unknown; declare function keyed<K extends keyof Note>(key: K): unknown; declare function take<T, K extends keyof T>(value: T, key: K): unknown;",
+        refused,
+        accepted,
+      ].join("\n"));
+    it.each([
+      ["element access", 'bag["ink"];', 'note["ink"];'],
+      ["optional element access", 'x?.["ink"];', 'maybe?.["ink"];'],
+      ["compound assignment to an element", 'x["ink"] += 1;', 'note["ink"] += 1;'],
+      ["plain write to an element", "", 'bag["ink"] = 1;'],
+      ["delete of an element", "", 'delete bag["ink"];'],
+      ["inline type under an element access", '(x as { ink: number })["ink"];', '(x as Note)["ink"];'],
+      ["in", '"ink" in bag;', '"ink" in note;'],
+      ["in on a union", '"ink" in (x as { ink: number } | { lid: number });', '"ink" in either;'],
+      ["quoted key of a binding", '{ const { "ink": n } = x; }', '{ const { "ink": n } = note; }'],
+      ["call argument", 'own("ink");', 'pick("ink");'],
+      ["argument of a generic call", 'free("ink");', 'keyed("ink");'],
+      ["list element", '["ink", "lid"];', '["ink", "lid"] satisfies Part[];'],
+      ["list element of a set", 'new Set(["ink"]);', 'new Set<Part>(["ink"]);'],
+      ["list under a const assertion", '["ink"] as const;', '["ink"] as const satisfies readonly Part[];'],
+      ["initializer", '{ const field = "ink"; }', '{ const field: Part = "ink"; }'],
+      ["parameter default", 'function f(field = "ink") {}', 'function g(field: Part = "ink") {}'],
+      ["binding default", '{ const { field = "ink" } = x; }', '{ const { field = "ink" } = x as { field?: Part }; }'],
+      ["comparison", 'name === "ink";', 'part === "ink";'],
+      ["comparison with the string on the left", '"ink" !== name;', '"ink" !== part;'],
+      ["loose comparison", 'name == "ink";', 'part != "ink";'],
+      ["comparison with the tag of a union", 'x.part === "ink";', 'kind.part === "ink";'],
+      ["case", 'switch (name) { case "ink": }', 'switch (part) { case "ink": }'],
+      ["fallback", 'own(name || "ink");', 'pick(part ?? "ink");'],
+      ["logical and", 'own((flag && "ink") || name);', 'pick((flag && "ink") || "lid");'],
+      ["conditional", '{ const field = flag ? "ink" : name; }', '{ const field: Part = flag ? "ink" : "lid"; }'],
+      ["parentheses and a type wrapper", 'own(("ink" as string));', 'own(("ink" as Part));'],
+      ["template without a placeholder", "own(`ink`);", "pick(`ink`);"],
+      ["comparison with a value of the type any", 'x === "ink";', ""],
+      ["comparison with a value of the type unknown", 'raw === "ink";', ""],
+      ["in on a value of the type any", '"ink" in x;', ""],
+      ["key of a generic call, written as a key of its value", "", 'take(note, "ink");'],
+      ["in on a type parameter", "", 'function a<T extends Note | { lid: number }>(v: T) { return "ink" in v; }'],
+      ["in on a type parameter with another type", "", 'function b<T extends object>(v: T & { lid: number }) { return "ink" in v; }'],
+      ["element access on a type parameter", "", 'function c<T extends Record<string, unknown>>(v: T) { return v["ink"]; }'],
+      ["element access on an indexed type", "", 'function d<T extends Record<string, Record<string, unknown>>>(v: T[keyof T]) { return v["ink"]; }'],
+      ["quoted key of a binding of a type parameter", "", 'function e<T extends Record<string, unknown>>(v: T) { const { "ink": n } = v; return n; }'],
+      ["comparison with a type parameter", "", 'function h<K extends string>(key: K) { return key === "ink"; }'],
+      ["comparison with a key of a type parameter", "", 'function i<T extends Note>(v: T, key: keyof T) { return key === "ink"; }'],
+      ["argument typed by a type parameter in scope", "", 'function j<T extends Note>(v: T, get: (key: keyof T) => unknown) { return get("ink"); }'],
+      ["element access on a type parameter with a union as its constraint", 'function p<T extends Record<string, unknown> | undefined>(v: T) { return v?.["ink"]; }', ""],
+      ["quoted key of a binding of a type parameter with a union as its constraint", 'function q<T extends Record<string, unknown> | Record<string, number>>(v: T) { const { "ink": n } = v; return n; }', ""],
+      ["element access on an indexed type with a union as its constraint", 'function r<T extends Record<string, Record<string, unknown> | Record<string, number>>>(v: T[keyof T]) { return v["ink"]; }', ""],
+      ["in on a type parameter with a union of dictionaries as its constraint", "", 'function u<T extends Record<string, unknown> | Record<string, number>>(v: T) { return "ink" in v; }'],
+      ["quoted key of a parameter typed by a type parameter with a union as its constraint", "", 'function w<T extends Record<string, unknown> | Record<string, number>>({ "ink": n }: T) { return n; }'],
+      ["comparison with a type parameter with a union as its constraint", "", 'function y<K extends string | undefined>(v: K) { return v === "ink"; }'],
+      ["property value", "", '({ code: "ink" });'],
+      ["return value", "", 'function h() { return "ink"; }'],
+      ["constructor argument", "", 'new Error("ink");'],
+      ["assignment", "", 'x.name = "ink";'],
+      ["quoted key of an object", "", '({ "ink": 1 });'],
+      ["bracketed key of an object", "", '({ ["ink"]: 1 });'],
+      ["key of a type", "", 'type Drawn = { "ink": number };'],
+      ["part of a longer string", "", 'own("ink pot");'],
+      ["template with a placeholder", "", "own(`ink${name}`);"],
+    ])("a string in the position: %s", (_, refused, accepted) => {
+      expect(strings(refused, accepted)).toEqual(refused ? [`${submitFile}:4 ink`] : []);
+    });
+
+    // One row per form of type that core writes at these positions: the form, the type of `v`, and
+    // whether the string is refused. `T` and `K` are type parameters around the string.
+    const typed = (type: string, use: string) =>
+      read([
+        'interface Note { ink: number } interface Lid { lid: number } type Part = "ink" | "lid"; type Names = "ink"[]; interface Tool { get<Q>(value: Q): Q } interface Row<A> { value: A }',
+        "type Props<A> = { value: A }; type Chain = { next: Chain | null }; type Json = string | Json[] | { [key: string]: Json };",
+        `function around<T, K extends string>(first: T, kind: K) { interface Inner { value: T } type Local = { value: T }; type Plain = { lid: number }; class Held { value!: T }`,
+        `const use = (v: ${type}) => ${use}; return use; }`,
+      ].join("\n"));
+    it.each<[string, string, boolean]>([
+      ["any", "any", true],
+      ["object", "object", true],
+      ["a dictionary", "Record<string, unknown>", true],
+      ["a dictionary written as an index signature", "{ [key: string]: unknown }", true],
+      ["a dictionary of dictionaries", "Record<string, Record<string, unknown>>", true],
+      ["an interface that names it", "Note", false],
+      ["an interface that does not name it", "Lid", true],
+      ["an object type of its own", "{ lid: number }", true],
+      ["a union with one member that names it", "Note | Lid", false],
+      ["a union with a dictionary", "Lid | Record<string, unknown>", true],
+      ["an intersection that names it", "Lid & Note", false],
+      ["an intersection that does not name it", "Lid & Record<string, unknown>", true],
+      ["a mapped type over an interface that names it", "Partial<Note>", false],
+      ["a mapped type over an interface that does not name it", "Partial<Lid>", true],
+      ["a mapped type over names that hold it", "Record<Part, number>", true],
+      ["a mapped type over other names", 'Record<"lid", number>', true],
+      ["a list", "Lid[]", true],
+      ["a list with members by name", 'Lid[] & Record<"lid", unknown>', true],
+      ["a generic interface with a known type", "Row<any>", true],
+      ["an object with a generic method", "{ get<Q>(value: Q): Q }", true],
+      ["an interface with a generic method", "Tool", true],
+      ["a type that holds itself", "Chain", true],
+      ["a function", "(value: number) => void", true],
+      ["a type parameter in an intersection", "T & Lid", false],
+      ["a type parameter in a union", "(T & object) | Lid", false],
+      ["a dictionary of a type parameter", "Record<string, T>", false],
+      ["a dictionary by a type parameter", "Record<K, unknown>", false],
+      ["an index signature of a type parameter", "{ [key: string]: T }", false],
+      ["a mapped type over a type parameter", "{ [P in K]: 1 }", false],
+      ["a list of a type parameter", "T[]", false],
+      ["a tuple with a type parameter", "[T, number]", false],
+      ["a generic interface of a type parameter", "Row<T>", false],
+      ["a generic alias of a type parameter", "Props<T>", false],
+      ["a property typed by a type parameter", "{ lid: { value: T } }", false],
+      ["a function that takes a type parameter", "(value: T) => void", false],
+      ["a generic method that returns a type parameter from outside", "{ get<Q>(value: Q): T }", false],
+      ["an interface of a generic function", "Inner", false],
+      ["an alias of a generic function", "Local", false],
+      ["an alias of a generic function without its parameter", "Plain", true],
+      ["a class of a generic function", "Held", false],
+    ])("judges `in` on %s", (_, type, refused) => {
+      expect(typed(type, '"ink" in v')).toEqual(refused ? [`${submitFile}:4 ink`] : []);
+    });
+
+    it.each<[string, string, boolean]>([
+      ["a dictionary", "Record<string, unknown>", true],
+      ["a dictionary or nothing", "Record<string, unknown> | null | undefined", true],
+      ["an interface that names it", "Note", false],
+      ["a mapped type over names that hold it", "Record<Part, number>", true],
+      ["a dictionary of a type parameter", "Record<string, T>", false],
+      ["a dictionary of a type parameter or nothing", "Record<string, T> | undefined", false],
+      ["an indexed type over dictionaries", "Record<K, Record<string, unknown>>[K]", false],
+    ])("judges an element access and a quoted binding key on %s", (_, type, refused) => {
+      const found = refused ? [`${submitFile}:4 ink`] : [];
+      expect(typed(type, 'v?.["ink"]')).toEqual(found);
+      expect(typed(type, '{ const { "ink": n } = v!; return n; }')).toEqual(found);
+    });
+
+    it.each<[string, string, boolean]>([
+      ["any", "any", true],
+      ["unknown", "unknown", true],
+      ["string", "string", true],
+      ["string or nothing", "string | null | undefined", true],
+      ["string and other kinds of key", "string | number | symbol", true],
+      ["string and an object", "string | Lid", true],
+      ["string and a list", "string | string[] | undefined", true],
+      ["a type that holds itself", "Json", true],
+      ["an open list of names that holds it", '"ink" | (string & {})', false],
+      ["an open list of names that does not hold it", '"lid" | (string & {})', true],
+      ["names that hold it", "Part", false],
+      ["names that hold it, or nothing", "Part | null | undefined", false],
+      ["names that hold it, or a number", "Part | number", false],
+      ["names that hold it, or a function", "Part | ((before: Part) => Part)", false],
+      ["an element of a list of names", "Names[number]", false],
+      ["a template type", "`${string}k`", true],
+      ["a template type with a number", "`in${number}` | `${string}k`", true],
+      ["a template type beside names that do not hold it", '`${string}k` | "lid"', true],
+      ["a template type beside names that hold it", '`${string}_run` | "ink"', false],
+      ["a changed spelling of any string", "Lowercase<string>", true],
+      ["a type parameter", "K", false],
+      ["a type parameter or nothing", "K | null", false],
+      ["a key of a type parameter", "keyof T", false],
+      ["a template type with a type parameter", "`${K}k`", false],
+      ["a changed spelling of a type parameter", "Lowercase<K>", false],
+      ["a conditional type", 'T extends string ? "lid" : string', false],
+      ["a member by a type parameter", "Record<Part, string>[K & Part]", false],
+    ])("judges a comparison and an argument by %s", (_, type, refused) => {
+      const found = refused ? [`${submitFile}:4 ink`] : [];
+      expect(typed(type, 'v === "ink"')).toEqual(found);
+      expect(typed(`(key: ${type}) => void`, 'v("ink")')).toEqual(found);
+    });
+
+    it("does not judge a string by the type of `this`", () => {
+      expect(read('class Held { lid = 1; has() { return "ink" in this; } }')).toEqual([]);
+    });
+
+    it("accepts a string that no flow declares as a field", () => {
+      expect(strings('own("lid");', "")).toEqual([]);
+    });
+
+    it("counts a string and a property read of one name together", () => {
+      expect(strings('bag["ink"];', "bag.ink;")).toEqual([`${submitFile}:4 ink`, `${submitFile}:5 ink (occurrence 2)`]);
+    });
+
     it("accepts a quoted key in a named interface", () => {
       expect(read('interface Note { "ink": number } declare const note: Note; note.ink;')).toEqual([]);
     });
@@ -5494,7 +5688,7 @@ describe("core/extension border — vendor-short-name-in-core-name", () => {
       expect(doc.rules).toContain(RULE);
       const recorded = doc.entries.filter((x: { rule: string }) => x.rule === RULE);
       expect(recorded.map((x: { key: string }) => x.key).sort()).toEqual(found);
-      expect(recorded.filter((x: { reason: string }) => !/cinatra#\d+ removes it\.$/.test(x.reason))).toEqual([]);
+      expect(recorded.filter((x: { key: string; reason: string }) => !SKILLS_ROAD_PLACES.has(x.key) && !/cinatra#\d+ removes it\.$/.test(x.reason))).toEqual([]);
       expect(derive(REPO_ROOT, vgate.loadPackUniverse?.(REPO_ROOT).pinnedPacks ?? []).size).toBeGreaterThan(0);
     }, 120_000);
   });
@@ -5684,7 +5878,7 @@ describe("core/extension border — vendor-short-name-in-core-name", () => {
       expect(doc.rules).toContain(PAGE_RULE);
       const recorded = doc.entries.filter((x: { rule: string }) => x.rule === PAGE_RULE);
       expect(recorded.map((x: { key: string }) => x.key).sort()).toEqual(found);
-      expect(recorded.filter((x: { reason: string }) => !/cinatra#\d+ removes it\.$/.test(x.reason))).toEqual([]);
+      expect(recorded.filter((x: { key: string; reason: string }) => !SKILLS_ROAD_PLACES.has(x.key) && !/cinatra#\d+ removes it\.$/.test(x.reason))).toEqual([]);
     }, 120_000);
 
     // cinatra#5361, stage 2 (rule `core-page-imports-vendor-named-package-export`): a bare import of a
@@ -8522,6 +8716,7 @@ describe("core/extension border — vendor-short-name-in-core-table and vendor-s
       (root) => sgate.scanRepository({ repoRoot: root, baselinePath: path.join(root, "ledger.json") }).violations.map((f) => `${f.rule} ${f.file} ${f.detail}`).sort(),
     );
     expect(got).toEqual([
+      "vendor-name-in-call-argument src/lib/sync-store.ts argument zorblax_sync of pgTable carries zorblax",
       `${JOB_RULE} src/lib/background-jobs-names.ts job zorblax-sync carries zorblax`,
       `${TABLE_RULE} src/lib/sync-store.ts table zorblax_sync carries zorblax`,
     ]);
@@ -8615,7 +8810,7 @@ describe("core/extension border — vendor-short-name-in-core-table and vendor-s
     const found = r.findings.filter((f) => f.rule === EXPORT_RULE).map((f) => `${f.file}::${f.detail}`).sort();
     const recorded = doc.entries.filter((x: { rule: string }) => x.rule === EXPORT_RULE);
     expect(recorded.map((x: { key: string }) => x.key).sort()).toEqual(found);
-    expect(recorded.filter((x: { reason: string }) => !/cinatra#\d+ removes it\.$/.test(x.reason)).map((x: { key: string }) => x.key)).toEqual([]);
+    expect(recorded.filter((x: { key: string; reason: string }) => !SKILLS_ROAD_PLACES.has(x.key) && !/cinatra#\d+ removes it\.$/.test(x.reason)).map((x: { key: string }) => x.key)).toEqual([]);
   }, 120_000);
 
   // The list only shrinks: once the last vendor-named export is gone, the rule stands with no entry.
@@ -9294,8 +9489,10 @@ describe("core/extension border — more vendor name positions", () => {
   const FOLDER = "vendor-name-in-package-folder";
   const IMPORT = "vendor-named-module-import";
   const CONSTANT = "vendor-name-in-module-constant";
+  const FUNCTION = "vendor-name-in-local-function";
+  const VALUE = "vendor-name-in-permitted-value";
   const ARGUMENT = "vendor-name-in-call-argument";
-  const rules = [MEMBER, HOST, FOLDER, IMPORT, CONSTANT, ARGUMENT];
+  const rules = [MEMBER, HOST, FOLDER, IMPORT, CONSTANT, FUNCTION, VALUE, ARGUMENT];
   const inspect = inspectVendorPositions;
   const scan = (rule: string, files: Record<string, string>) =>
     inspect(files).violations.filter((f) => f.rule === rule).map((f) => `${f.file}::${f.detail}`).sort();
@@ -9720,6 +9917,179 @@ describe("core/extension border — more vendor name positions", () => {
     expect(inspect(files, [{ rule: CONSTANT, key }]).violations.filter((f) => f.rule === CONSTANT)).toEqual([]);
   });
 
+  const functions = (text: string, path = "src/lib/functions.tsx") =>
+    scan(FUNCTION, { [path]: text }).map((found) => found.slice(`${path}::function `.length));
+
+  // The faults cinatra#7326 was filed for, as core wrote them, with a made-up vendor.
+  it.each([
+    ["src/lib/indexing.ts", "readStoredQuillKey", 'function readStoredQuillKey(): string | null {\n  return readRow("provider")?.apiKey ?? null;\n}\nexport const readKey = () => readStoredQuillKey();'],
+    ["src/lib/setup.ts", "readQuillUploadOptIn", "async function readQuillUploadOptIn(): Promise<boolean> {\n  return (await readConsent()).granted;\n}"],
+    ["src/components/icons.tsx", "QuillIcon", 'function QuillIcon(props: { className?: string }) {\n  return <svg className={props.className} />;\n}'],
+    ["src/app/settings/form.tsx", "pickQuill", "export function Form({ url }: { url: string }) {\n  function pickQuill() {\n    setUrl(url);\n  }\n  return <button onClick={pickQuill} />;\n}"],
+    ["src/app/settings/panel.tsx", "connectQuill", "export function Panel() {\n  const connectQuill = useCallback(async () => {\n    await connect();\n  }, []);\n  return <button onClick={connectQuill} />;\n}"],
+    ["packages/sample/src/run.ts", "readQuill", "export function run(deps: Deps) {\n  const readQuill = deps.read ?? (() => null);\n  return readQuill();\n}"],
+  ])("refuses the function of %s: %s", (path, name, text) => {
+    expect(functions(text, path)).toEqual([`${name} carries quill`]);
+    expect(functions(text.replaceAll("Quill", "Local"), path)).toEqual([]);
+  });
+
+  // The table of the border document, row by row.
+  it.each<[string, boolean, string[]]>([
+    ["a declared function", true, [
+      "function quillRun() {}", "async function quillRun() {}", "function* quillRun() {}", "function run() { function quillRun() {} }",
+      "{ function quillRun() {} }", "function quillRun(a: string): void; function quillRun(a: unknown) {}",
+    ]],
+    ["a variable that holds a function", true, [
+      "const quillRun = () => 1", "const quillRun = async () => 1", "const quillRun = function () {}", "let quillRun = () => 1", "var quillRun = () => 1",
+      "function run() { const quillRun = () => 1 }", "const quillRun = ((() => 1) as Run)!", "const quillRun = (() => 1) satisfies Run",
+    ]],
+    ["a function inside useCallback", true, [
+      "function View() { const quillRun = useCallback(() => 1, []) }", "function View() { const quillRun = React.useCallback(async () => 1, []) }",
+      "function View() { const quillRun = useCallback<Run>(() => 1, []) }",
+    ]],
+    ["a function that stands in", true, [
+      "function run(d) { const quillRun = d.run ?? (() => 1) }", "function run(d) { const quillRun = d.run || (() => 1) }",
+      "function run(d) { const quillRun = d.on ? () => 1 : null }", "function run(d) { const quillRun = d.on ? d.run : () => 1 }",
+    ]],
+    ["a default export", true, ["export default function quillRun() {}"]],
+    ["a function exported under another name", true, [
+      "function quillRun() {} export { quillRun as run }", "function quillRun() {} export { quillRun as default }", "function quillRun() {} export default quillRun",
+      "export function run() { function quillRun() {} }",
+    ]],
+    ["a function exported under its own name", false, [
+      "export function quillRun() {}", "export const quillRun = () => 1", "function quillRun() {} export { quillRun }", "const quillRun = () => 1; export { quillRun }",
+    ]],
+    ["a variable that holds something else", false, [
+      "const quillRun = 1", "const quillRuns = runs.filter((run) => run.on)", "function View() { const quillRuns = useMemo(() => [], []) }",
+      "const quillRun = given && other", "const quillRun = run()", "let quillRun: Run",
+      "const quillRun = cache.useCallback(() => 1, [])", "const quillRun = other.React.useCallback(() => 1, [])",
+    ]],
+    ["a method or property", false, [
+      "const x = { quillRun() {} }", "const x = { quillRun: () => 1 }", "class C { quillRun() {} }", "class C { quillRun = () => 1 }",
+    ]],
+    ["a parameter or destructured default", false, ["function run(quillRun = () => 1) {}", "const { quillRun = () => 1 } = deps"]],
+    ["a later assignment", false, ["let quillRun; quillRun = () => 1"]],
+    ["a name that only starts with a vendor", false, ["function quillingRun() {}", "const tranquillRun = () => 1"]],
+  ])("reads %s: %s", (_form, read, texts) => {
+    for (const text of texts) {
+      expect(functions(text), text).toEqual(read ? ["quillRun carries quill"] : []);
+      expect(functions(text.replaceAll("quill", "local")), text).toEqual([]);
+    }
+  });
+
+  it("names each function of a file once and still reads an inner one that shares an exported name", () => {
+    expect(functions("function a() { const quillRun = () => 1 } function b() { const quillRun = () => 2 } function sableRun() {}"))
+      .toEqual(["quillRun carries quill", "sableRun carries sable"]);
+    expect(functions("export function quillRun() { const quillRun = () => 1 }")).toEqual(["quillRun carries quill"]);
+  });
+
+  it("leaves an exported function to the export rule", () => {
+    const found = inspect({ [file]: "export const quillRun = () => 1; function quillStop() {}" }).violations;
+    expect(found.filter((f) => f.rule === FUNCTION).map((f) => f.detail)).toEqual(["function quillStop carries quill"]);
+    expect(found.filter((f) => f.rule === "vendor-short-name-in-core-export").map((f) => f.detail)).toEqual(["export quillRun carries quill"]);
+  });
+
+  it.each([
+    ["src/lib/quill.ts", 1], ["src/app/run/page.tsx", 1], ["packages/sample/src/run.mjs", 1], ["src/lib/run.js", 1],
+    ["src/lib/run.test.ts", 0], ["src/lib/generated/run.ts", 0], ["src/lib/run.d.ts", 0], ["packages/sample/run.ts", 0],
+  ])("reads the functions of %s: %i", (path, count) => {
+    expect(functions("function quillRun() {}", path)).toEqual(count ? ["quillRun carries quill"] : []);
+  });
+
+  const values = (text: string, path = file) => scan(VALUE, { [path]: text }).map((found) => found.slice(`${path}::`.length));
+
+  // The faults cinatra#7326 was filed for, as core wrote them, with a made-up vendor.
+  it.each([
+    ["src/lib/contract.ts", "schema value quill", 'import { z } from "zod";\nexport const siteSchema = z.object({\n  client: z.literal("quill"),\n  sites: z.array(z.string()),\n}).strict();'],
+    ["packages/sample/src/objects.ts", "schema value quill", 'import { z } from "zod";\nregister({\n  schema: z.object({ provider: z.enum(["quill", "default"]).optional() }),\n});'],
+    ["packages/sample/src/policy.ts", "list PROVIDERS value quill", 'export const PROVIDERS = ["quill", "local"] as const;\nexport const policySchema = z.object({ provider: z.enum(PROVIDERS) });'],
+    ["src/lib/token.ts", "list KINDS value quill", 'const KINDS: ReadonlySet<string> = new Set<Kind>([\n  "quill",\n]);'],
+    ["src/lib/guard.ts", "list PUBLIC_PATHS value /api/quill/webhook", 'const PUBLIC_PATHS = [\n  "/api/health",\n  "/api/quill/webhook",\n];'],
+  ])("refuses the permitted value of %s: %s", (path, label, text) => {
+    expect(values(text, path)).toEqual([`${label} carries quill`]);
+    expect(values(text.replaceAll("quill", "neutral"), path)).toEqual([]);
+  });
+
+  // The table of the border document, row by row.
+  it.each<[string, string | null, string[]]>([
+    ["z.literal", "schema", [
+      'const s = z.literal("quill")', "const s = z.literal(`quill`)", 'const s = z.literal(["quill", "local"])', 'const s = z.literal("quill" as const)',
+      'function run() { return z.object({ kind: z.literal(("quill")!) }) }',
+    ]],
+    ["z.enum", "schema", [
+      'const s = z.enum(["quill"])', 'const s = z.enum(["local", "quill"] as const).optional()', 'const s = z.object({ kind: z.array(z.enum(["quill"])) })',
+      'const s = z.enum(["quill"] satisfies Kind[])',
+    ]],
+    ["a default of a schema", "schema", ['const s = z.string().default("quill")', 'const s = z.enum(KINDS).optional().default("quill")']],
+    ["enum beside a type", "schema", [
+      'const s = { type: "string", enum: ["quill"] }', 'run({ kind: { "type": kind, "enum": ["local", "quill"] as const } })',
+      'const s = { type: "object", properties: { default: { type: "string", enum: ["quill"] } } }',
+    ]],
+    ...["properties", "$defs"].map((key): [string, string, string[]] => [`enum directly under ${key}`, "schema", [
+      `const s = { ${key}: { kind: { enum: ["quill"] } } }`, `const s = { ${key}: { examples: ({ enum: ["quill"] } as const) } }`,
+    ]]),
+    ["enum directly under items", "schema", ['const s = { items: { enum: ["quill"] } }', 'const s = { items: [[{ enum: ["quill"] }]] }']],
+    ...["anyOf", "oneOf", "allOf"].map((key): [string, string, string[]] => [`enum directly under ${key}`, "schema", [
+      `const s = { ${key}: [{ enum: ["local"] }, { enum: ["quill"] }] }`,
+    ]]),
+    ...["examples", "default", "const", "enum"].map((key): [string, null, string[]] => [`enum in the data under ${key}`, null, [
+      `const s = { type: "object", ${key}: [{ enum: ["quill"] }] }`, `const s = { type: "object", ${key}: { type: "string", enum: ["quill"] } }`,
+      `const s = { type: "object", ${key}: [{ properties: { kind: { enum: ["quill"] } } }] }`,
+    ]]),
+    ["enum in another object", null, ['const s = [{ enum: ["quill"] }]', 'run({ kind: { enum: ["quill"] } })', 'const s = { properties: { kind: { options: { enum: ["quill"] } } } }']],
+    ["a schema in parentheses", null, ['const s = (z.string()).default("quill")']],
+    ["a constant list", "list KINDS", [
+      'const KINDS = ["quill"]', 'export const KINDS = ["local", "quill"] as const', 'const KINDS: Kind[] = ["quill"]', 'const KINDS = (["quill"] satisfies Kind[])!',
+    ]],
+    ["a constant list in a holder", "list KINDS", [
+      'const KINDS = new Set(["quill"])', 'const KINDS = new Set<string>(["quill"] as const)', 'const KINDS = Object.freeze(["quill"])', 'const KINDS = Object.freeze(new Set(["quill"]))',
+    ]],
+    ["a list elsewhere", null, ['function run() { const KINDS = ["quill"] }', 'const KINDS = pick(["quill"])', 'const KINDS = ["quill"].map(run)', 'const KINDS = new Map(["quill"])']],
+    ["another declaration", null, [
+      'let KINDS = ["quill"]', 'var KINDS = ["quill"]', 'declare const KINDS: ["quill"]',
+      'using KINDS = ["quill"]', 'await using KINDS = ["quill"]', 'const [KINDS] = ["quill"]',
+    ]],
+    ["an object or list inside a list", null, ['const KINDS = [{ id: "quill" }]', 'const KINDS = [["quill", 1]]']],
+    ["a string that is not written out", null, ["const KINDS = [`quill-${other}`]", 'const KINDS = ["qu" + "ill"]', "const s = z.literal(QUILL)", "const s = z.enum(quillKinds)"]],
+    ["a text or a web link", null, ['const KINDS = ["use quill"]', 'const KINDS = ["https://quill.example"]', 'const s = z.string().default("use quill")']],
+    ["another text of a schema", null, ['const s = z.string().describe("quill")', 'const s = z.string().startsWith("quill")', 'const s = other.literal("quill")', 'const s = { type: "quill" }']],
+    ["a value that only starts with a vendor", null, ['const KINDS = ["quilling", "tranquill"]', 'const s = z.literal("quilling")']],
+  ])("reads %s", (_form, place, texts) => {
+    for (const text of texts) {
+      expect(values(text), text).toEqual(place ? [`${place} value quill carries quill`] : []);
+      expect(values(text.replaceAll("quill", "neutral")), text).toEqual([]);
+    }
+  });
+
+  it("names each value once per list and once for all schemas of a file", () => {
+    expect(values('const A = ["quill", "quill", "sable"]; const B = ["quill"]; const s = z.union([z.literal("quill"), z.enum(["quill"])])')).toEqual([
+      "list A value quill carries quill", "list A value sable carries sable", "list B value quill carries quill", "schema value quill carries quill",
+    ]);
+  });
+
+  it.each([
+    ["src/lib/quill.ts", 1], ["src/app/run/page.tsx", 1], ["packages/sample/src/run.mjs", 1],
+    ["src/lib/run.test.ts", 0], ["src/lib/generated/run.ts", 0], ["src/lib/run.d.ts", 0], ["packages/sample/run.ts", 0],
+  ])("reads the permitted values of %s: %i", (path, count) => {
+    expect(values('const KINDS = ["quill"]', path)).toEqual(count ? ["list KINDS value quill carries quill"] : []);
+  });
+
+  it("finds a list that a schema of another file takes by name where the list stands", () => {
+    const files = (value: string) => ({
+      "src/lib/kinds.ts": `export const KINDS = ["${value}"];`,
+      "src/lib/schema.ts": 'import { KINDS } from "./kinds";\nexport const s = z.enum(KINDS);',
+    });
+    expect(scan(VALUE, files("quill"))).toEqual(["src/lib/kinds.ts::list KINDS value quill carries quill"]);
+    expect(scan(VALUE, files("neutral"))).toEqual([]);
+  });
+
+  it("reads a schema in a source file and not the same schema in a .json file", () => {
+    const schema = '{ "type": "string", "enum": ["quill"] }';
+    expect(values(`export default ${schema}`, "src/lib/schema.ts")).toEqual(["schema value quill carries quill"]);
+    expect(values(schema, "src/lib/schema.json")).toEqual([]);
+    expect(values(schema, "packages/sample/src/schema.json")).toEqual([]);
+  });
+
   const args = (text: string, path = file) => scan(ARGUMENT, { [path]: text }).map((found) => found.slice(`${path}::argument `.length));
 
   // The faults cinatra#7326 was filed for, as core wrote them, with a made-up vendor.
@@ -9782,11 +10152,23 @@ describe("core/extension border — more vendor name positions", () => {
     "packages/skills/src/repository-package-intake.ts::value of constant GITHUB_ROAD_HOST carries github",
     "src/lib/supplied-package-install.ts::value of constant ARCHIVE_HOST carries github",
   ].map((key) => `${CONSTANT}::${key}`);
-  // Core keeps skills in a chosen repository: the source of a skill, and the tool that installs one.
-  const permittedCalls = [
-    "packages/skills/src/skill-source.ts::argument github: of startsWith carries github",
-    "packages/skills/src/mcp/client/deterministic-client.ts::argument skills_packages_install_from_github of invoke carries github",
-  ].map((key) => `${ARGUMENT}::${key}`);
+  // The same host in a list, a type name of the published agent file format, and the source of a skill.
+  const permitted = [
+    ...archiveHosts,
+    `${VALUE}::packages/cli/src/extension-source-hosts.mjs::list DEFAULT_GIT_HOSTS value github.com carries github`,
+    `${VALUE}::packages/agents/src/oas-compiler.ts::schema value OpenAiConfig carries openai`,
+    // Core copies skills from and to a chosen repository.
+    `${ARGUMENT}::packages/skills/src/skill-source.ts::argument github: of startsWith carries github`,
+    `${ARGUMENT}::packages/skills/src/mcp/client/deterministic-client.ts::argument skills_packages_install_from_github of invoke carries github`,
+    ...["ARCHIVE_HOSTS", "OWNER_PATTERN", "REPO_PATTERN", "SYNC_MARKER"].map((name) => `${CONSTANT}::packages/skills/src/github.ts::constant GITHUB_${name} carries github`),
+    ...["cloneGitHubRepoToDirectory", "getGitHubSyncMarkerPath", "readGitHubSyncMarker", "writeGitHubSyncMarker"].map((name) => `${FUNCTION}::packages/skills/src/github.ts::function ${name} carries github`),
+    `${FUNCTION}::packages/skills/src/extension-handler.ts::function takesLegacyGitHubRoad carries github`,
+    ...["extension-handler", "index", "mcp/handlers", "skills-store", "storage/git-commit"].map((name) => `${IMPORT}::packages/skills/src/${name}.ts::imports packages/skills/src/github.ts (file github carries github)`),
+    `${IMPORT}::src/app/configuration/skills/page.tsx::imports src/app/configuration/skills/save-skills-github-pat-form.tsx (file save-skills-github-pat-form carries github)`,
+    ...["github.com", "www.github.com", "codeload.github.com"].map((host) => `${VALUE}::packages/skills/src/github.ts::list GITHUB_ARCHIVE_HOSTS value ${host} carries github`),
+    `${VALUE}::packages/skills/src/skill-source.ts::list SKILL_SOURCE_ORIGINS value github carries github`,
+    `${VALUE}::packages/skills/src/agent-skill-assignability.ts::list PACKAGE_ID_PREFIXES value github: carries github`,
+  ];
 
   it("matches all ledgers to one scan and records an issue for each row", () => {
     const { findings } = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
@@ -9798,7 +10180,7 @@ describe("core/extension border — more vendor name positions", () => {
       expect(entries.map((row) => row.key).sort(), rule).toEqual(keys);
       // A row without a removing issue is one of the permitted places. Fewer of them is fine.
       const stays = entries.filter((row) => !/cinatra#\d+ removes it\.$/.test(row.reason)).map((row) => `${row.rule}::${row.key}`);
-      expect(stays.filter((key) => !archiveHosts.includes(key) && !permittedCalls.includes(key))).toEqual([]);
+      expect(stays.filter((key) => !permitted.includes(key))).toEqual([]);
     }
   }, 120_000);
 
@@ -9831,6 +10213,22 @@ describe("client packages kept out of the app bundle", () => {
       ...files,
       "scripts/audit/core-outside-system-gate.allow.json": JSON.stringify({ dependencies: { plume: "library" } }),
       "scripts/audit/core-outside-system-gate.recorded.json": JSON.stringify({ dependencies: [{ name: "quill" }] }),
+      "pnpm-lock.yaml": files["pnpm-lock.yaml"] ?? JSON.stringify({
+        importers: {
+          ".": { dependencies: { rag: { version: "1.0.0" } }, devDependencies: { plume: { version: "2.0.0" } } },
+          "packages/made-up": { dependencies: { plume: { version: "1.0.0(rag@1.0.0)" } } },
+          "extensions/example-org/nib-connector": { dependencies: { plume: { version: "3.0.0" } } },
+        },
+        snapshots: {
+          "plume@1.0.0(rag@1.0.0)": { dependencies: { feather: "1.0.0", vane: "barb@4.0.0" } },
+          "plume@2.0.0": { dependencies: { mould: "1.0.0" } },
+          "plume@3.0.0": { dependencies: { shaft: "1.0.0" } },
+          "feather@1.0.0": { dependencies: { ink: "1.0.0" }, optionalDependencies: { down: "1.0.0" } },
+          "barb@4.0.0": { dependencies: { hook: "1.0.0" } },
+          "rag@1.0.0": { dependencies: { lint: "1.0.0" } },
+          ...Object.fromEntries(["down", "hook", "ink", "lint", "mould", "shaft"].map((name) => [`${name}@1.0.0`, {}])),
+        },
+      }),
       "extensions/example-org/nib-connector/package.json": JSON.stringify({
         cinatra: { kind: "connector" }, dependencies: { ink: "1", plume: "1" },
         devDependencies: { pen: "1" }, peerDependencies: { brush: "1" },
@@ -9842,17 +10240,56 @@ describe("client packages kept out of the app bundle", () => {
 
   it("reports connector clients, recorded SDKs and their scopes once per package", () => {
     const result = inspect({
-      [file]: manifest("ink", "plume", "pen", "brush", "paper", "blotter", "quill", "ink", "@quill/core", "@ink/core", "@quills/core"),
+      [file]: manifest("ink", "plume", "quill", "ink", "@quill/core"),
     });
-    expect(result.violations.filter((f) => f.rule === rule).map((f) => [f.detail, f.line])).toEqual([
-      ["external package ink", 1], ["external package quill", 1], ["external package @quill/core", 1],
+    const client = "core's hand-kept build list names the client package of an outside system. The connector that uses it declares it.";
+    expect(result.violations.filter((f) => f.rule === rule).map((f) => [f.detail, f.line, f.message])).toEqual([
+      ["external package ink", 1, client], ["external package quill", 1, client], ["external package @quill/core", 1, client],
     ]);
+  });
+
+  const reported = (...names: string[]) => inspect({ [file]: manifest(...names) }).violations
+    .filter((f) => f.rule === rule).map((f) => [f.detail, f.message]);
+
+  it.each([
+    ["that nothing installs", "blotter"],
+    ["of the scope of a connector's client", "@ink/core"],
+    ["whose scope only begins like a recorded name", "@quills/core"],
+    ["that a connector names for development", "pen"],
+    ["that a connector names as a peer", "brush"],
+    ["of an artifact", "paper"],
+    ["of core that is not on the allow list", "rag"],
+    ["brought by a dependency that is not on the allow list", "lint"],
+    ["brought by a development dependency", "mould"],
+    ["brought only in the version a connector installs", "shaft"],
+  ])("reports a package %s", (_, name) => {
+    expect(reported("plume", name)).toEqual([[`external package ${name}`, expect.stringContaining("not on the allow list")]]);
+  });
+
+  // red-first-pin: accepts a package on the allow list
+  it("accepts a package on the allow list", () => {
+    expect(reported("plume")).toEqual([]);
+  });
+
+  // red-first-pin: accepts a package that an allowed dependency of core brings, at any depth
+  it("accepts a package that an allowed dependency of core brings, at any depth", () => {
+    expect(reported("feather", "down", "vane", "hook")).toEqual([]);
+  });
+
+  const rootOnly = '{"importers":{".":{"dependencies":{"plume":{"version":"1.0.0"}}}}';
+  it.each([
+    "{}", '{"importers":{},"snapshots":{}}', `${rootOnly}}`, `${rootOnly},"snapshots":{}}`,
+    '{"importers":{"packages/made-up":{"dependencies":{"plume":{"version":"1.0.0"}}}},"snapshots":{"plume@1.0.0":{}}}',
+    '{"importers":{".":{"dependencies":{}}},"snapshots":{"plume@1.0.0":{}}}', "a: [", "",
+  ])("stops when the lockfile gives no packages (%s)", (lock) => {
+    expect(() => inspect({ [file]: manifest("blotter"), "pnpm-lock.yaml": lock })).toThrow();
+    expect(inspect({ [file]: manifest("plume"), "pnpm-lock.yaml": lock }).violations).toEqual([]);
   });
 
   it("checks only the package when entries have additional fields", () => {
     const result = inspect({ [file]: JSON.stringify({
       nextServerExternalPackages: [
-        { package: "example-lib", reason: "native binary" },
+        { package: "plume", reason: "native binary" },
         { package: "ink", reason: "native binary" },
       ],
     }) });
@@ -9868,7 +10305,7 @@ describe("client packages kept out of the app bundle", () => {
 
   it("ignores a client package listed only in next.config.ts", () => {
     expect(inspect({
-      [file]: manifest("blotter"),
+      [file]: manifest("plume"),
       "next.config.ts": 'export default { serverExternalPackages: ["ink"] };',
     }).violations).toEqual([]);
   });
