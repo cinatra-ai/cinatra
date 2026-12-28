@@ -297,11 +297,15 @@ function managedConnectorEndpointCanonicalUrls(): Set<string> {
   return out;
 }
 
+function isManagedConnectorEndpoint(serverUrl: string): boolean {
+  const canonical = canonicalizeMcpEndpointUrl(serverUrl);
+  if (canonical === null) return false; // URL validity is the callers' concern
+  return managedConnectorEndpointCanonicalUrls().has(canonical);
+}
+
 /** Refuse a BYO row targeting an endpoint a managed connector instance owns. */
 function assertNotManagedConnectorEndpoint(serverUrl: string): void {
-  const canonical = canonicalizeMcpEndpointUrl(serverUrl);
-  if (canonical === null) return; // URL validity is the callers' concern
-  if (managedConnectorEndpointCanonicalUrls().has(canonical)) {
+  if (isManagedConnectorEndpoint(serverUrl)) {
     throw new ExternalMcpServerManagedEndpointError(
       "This endpoint is already managed by a connected site's connector instance — " +
         "it cannot also be registered as an external MCP server. Manage it through the connector instead.",
@@ -418,9 +422,20 @@ function selectExternalMcpServerById() {
   return `SELECT id, label, server_url, nango_connection_id, scope, org_id, user_id, enabled, allowed_tools, allowed_catalog_tools, transport, created_at, updated_at FROM "${q(postgresSchema)}"."external_mcp_servers" WHERE id = $1 LIMIT 1`;
 }
 
+function registryPool() {
+  return getPooledDb({ name: "external-mcp-registry", connectionString: getPostgresConnectionString });
+}
+
+/** The ids to ask `decideExternalMcpServerUse` for, read without blocking the process and without the held list. */
+export async function listEnabledGlobalExternalMcpServerIds(): Promise<string[]> {
+  const { rows } = await registryPool().query<{ id: string }>(
+    `SELECT id FROM "${q(postgresSchema)}"."external_mcp_servers" WHERE enabled AND scope = 'global' ORDER BY created_at ASC`,
+  );
+  return rows.map(({ id }) => id);
+}
+
 async function readExternalMcpServerById(id: string): Promise<ExternalMcpServerRecord | null> {
-  const pool = getPooledDb({ name: "external-mcp-registry", connectionString: getPostgresConnectionString });
-  const { rows } = await pool.query<RawRow>(selectExternalMcpServerById(), [id]);
+  const { rows } = await registryPool().query<RawRow>(selectExternalMcpServerById(), [id]);
   return rows.length > 0 ? toRecord(rows[0]) : null;
 }
 
@@ -554,7 +569,10 @@ export async function resolveExternalMcpServerBearer(
   }
 }
 
-/** Decide on one database row and bind the deferred key read to it. */
+/**
+ * The one decision whether a registration may be used: registered, switched on, not the endpoint of a connected
+ * site, and open to the call. Decide on one database row and bind the deferred key read to it.
+ */
 export async function decideExternalMcpServerUse(
   serverId: string,
   call?: ConnectionCall,
@@ -564,18 +582,20 @@ export async function decideExternalMcpServerUse(
   const keyId = server?.nangoConnectionId;
   const connectionId = keyId ?? externalMcpKeylessConnectionId(registrationId);
   const source = "external-mcp-registry";
-  const { enforceConnectionUseForCall, refuseConnectionForCall, requireConnectionCall } =
+  const { enforceConnectionUseForCall, refuseConnectionForCall, resolveConnectionCall } =
     await import("@/lib/connection-use-gate");
 
   async function refuse(
     reason: Parameters<typeof refuseConnectionForCall>[0]["reason"],
     message: string,
   ): Promise<never> {
-    const asked = { connectorKey: "externalMcp", registrationId, connectionId, source };
     return refuseConnectionForCall({
-      ...asked,
+      connectorKey: "externalMcp",
+      registrationId,
+      connectionId,
+      source,
       reason,
-      call: call?.userId && call.organizationId ? call : await requireConnectionCall(asked),
+      call: call ?? (await resolveConnectionCall()),
       message,
     });
   }
@@ -584,6 +604,12 @@ export async function decideExternalMcpServerUse(
     return refuse(
       server ? "switched_off" : "not_registered",
       "This server is not registered or is switched off. An administrator can register it or switch it on.",
+    );
+  }
+  if (isManagedConnectorEndpoint(server.serverUrl)) {
+    return refuse(
+      "connected_site",
+      "This server's address belongs to a connected site. An administrator can manage it through the site's connector.",
     );
   }
   const { readNangoConnectionByNaturalKey, hasRetiredConnection } =

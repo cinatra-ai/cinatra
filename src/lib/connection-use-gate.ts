@@ -664,36 +664,6 @@ function connectionCallMissing(): ConnectionUseDeniedError {
   });
 }
 
-/** The current call, or the recorded refusal. For a caller that needs the call
- * before it has a connection's identity row. */
-export async function requireConnectionCall(asked: {
-  connectorKey: string;
-  registrationId?: string;
-  connectionId?: string;
-  source: string;
-  /** A run the caller states; recorded as that. */
-  statedRunId?: string;
-}): Promise<ConnectionCall> {
-  const call = await resolveConnectionCall();
-  if (call) return call;
-  const { connectorKey, registrationId, connectionId, source, statedRunId } = asked;
-  await logDeniedAuditEventStrictWithCooldown({
-    resourceType: "connection",
-    resourceId: `connector:${connectorKey}`,
-    operation: "use",
-    metadata: {
-      connectorKey,
-      registrationId,
-      connectionId,
-      source,
-      reason: "no_actor",
-      ...statedRun(statedRunId, undefined),
-    },
-    deniedCooldown: refusalCooldown(connectorKey, registrationId, connectionId, "no_actor"),
-  });
-  throw connectionCallMissing();
-}
-
 /**
  * Decide, audit and enforce the use of one saved connection for one call:
  *   - the person is a member of the call's organization (read live);
@@ -775,13 +745,14 @@ export async function enforceConnectionUseForCall(input: {
   });
 }
 
-/** Record why the registration cannot be used and refuse the call. */
+/** Record why the registration cannot be used and refuse the call. The reason is recorded also for a call that
+ * names no person or no organization; that call gets the answer every such call gets. */
 export async function refuseConnectionForCall(input: {
   connectorKey: string;
   registrationId: string;
   connectionId: string;
-  reason: "not_registered" | "switched_off" | "no_recorded_owner";
-  call: ConnectionCall;
+  reason: "not_registered" | "switched_off" | "connected_site" | "no_recorded_owner";
+  call: ConnectionCall | null;
   source: string;
   /** A run the caller states; recorded as that. */
   statedRunId?: string;
@@ -789,24 +760,25 @@ export async function refuseConnectionForCall(input: {
 }): Promise<never> {
   const { connectorKey, registrationId, connectionId, reason, call, source, message } = input;
   await logDeniedAuditEventStrictWithCooldown({
-    organizationId: call.organizationId,
-    actorPrincipalId: call.userId,
-    actorPrincipalType: "human",
-    authSource: call.authSource ?? "worker",
+    organizationId: call?.organizationId || undefined,
+    actorPrincipalId: call?.userId || undefined,
+    actorPrincipalType: call?.userId ? "human" : undefined,
+    authSource: call ? call.authSource ?? "worker" : undefined,
     resourceType: "connection",
     resourceId: `connector:${connectorKey}`,
     operation: "use",
-    runId: call.runId,
+    runId: call?.runId,
     metadata: {
       connectorKey,
       source,
       registrationId,
       connectionId,
       reason,
-      ...statedRun(input.statedRunId, call.runId),
+      ...statedRun(input.statedRunId, call?.runId),
     },
-    deniedCooldown: refusalCooldown(connectorKey, registrationId, connectionId, reason, call.organizationId),
+    deniedCooldown: refusalCooldown(connectorKey, registrationId, connectionId, reason, call?.organizationId),
   });
+  if (!call?.userId || !call.organizationId) throw connectionCallMissing();
   throw new ConnectionUseDeniedError({ statusCode: 403, reason: "forbidden", message });
 }
 

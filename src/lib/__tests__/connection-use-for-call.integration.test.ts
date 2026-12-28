@@ -580,11 +580,13 @@ describe.skipIf(!DB_URL)("who may use a saved connection", () => {
     const asked = {
       connectorKey: CONNECTOR, registrationId: randomUUID(), connectionId: "instance-1", statedRunId: STATED_RUN,
     };
-    await expect(gate.requireConnectionCall({ ...asked, source: noCall })).rejects.toMatchObject({
-      connectionUseDenied: true,
-    });
+    await expect(
+      gate.refuseConnectionForCall({
+        ...asked, call: null, source: noCall, reason: "switched_off", message: "Switched off.",
+      }),
+    ).rejects.toMatchObject({ connectionUseDenied: true, statusCode: 401, reason: "no_session" });
     await mcpRequestContextStorage.run({ userId: MEMBER, orgId: OWN, runId: lastRun } as never, async () => {
-      const call = await gate.requireConnectionCall({ ...asked, source: noRow });
+      const call = await gate.resolveConnectionCall();
       await expect(
         gate.refuseConnectionForCall({
           ...asked, call, source: noRow, reason: "no_recorded_owner", message: "Save it again.",
@@ -593,7 +595,7 @@ describe.skipIf(!DB_URL)("who may use a saved connection", () => {
     });
     const row = { resource_id: `connector:${CONNECTOR}`, decision: "denied" };
     expect(await records("metadata->>'source'", noCall)).toMatchObject([
-      { ...row, run_id: null, metadata: { ...asked, reason: "no_actor" } },
+      { ...row, run_id: null, metadata: { ...asked, reason: "switched_off" } },
     ]);
     expect(await records("metadata->>'source'", noRow)).toMatchObject([
       {

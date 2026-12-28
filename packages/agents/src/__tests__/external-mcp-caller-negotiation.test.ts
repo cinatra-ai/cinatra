@@ -39,9 +39,9 @@ let registrations: ReturnType<typeof listEnabledGlobalExternalMcpServers>;
 const readKey = vi.fn<() => Promise<string | null>>();
 
 vi.mock("@/lib/external-mcp-registry", () => ({
-  listEnabledGlobalExternalMcpServers: () => {
+  listEnabledGlobalExternalMcpServerIds: async () => {
     registrations = listEnabledGlobalExternalMcpServers();
-    return registrations.map(({ id }) => ({ id }));
+    return registrations.map(({ id }) => id);
   },
   decideExternalMcpServerUse: async (id: string) => ({
     server: registrations.find((item) => item.id === id),

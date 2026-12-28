@@ -21,30 +21,37 @@ const connectCalls: unknown[] = [];
 const listToolsCalls: unknown[] = [];
 let closeCount = 0;
 
+type Step = { tools?: Array<{ name: string }>; connectError?: Error; listError?: Error };
 /** Per-test script: what each constructed client does on connect / listTools. */
-let script: Array<{ tools?: Array<{ name: string }>; connectError?: Error; listError?: Error }> = [];
+let script: Step[] = [];
+/** What the peer at an address does, whichever client asks it. Wins over the script. */
+let peers: Record<string, Step> = {};
+const contacts: Array<{ url: string; headers: unknown }> = [];
 let clientIndex = 0;
 
 vi.mock("@modelcontextprotocol/client", () => {
   class StreamableHTTPClientTransport {
-    constructor(url: URL, options?: Record<string, unknown>) {
+    constructor(readonly url: URL, readonly options?: { requestInit?: RequestInit }) {
       transportCtorCalls.push([url, options]);
     }
   }
   class Client {
     private readonly _index: number;
+    private _url = "";
     constructor(info: { name: string; version: string }, options?: { versionNegotiation?: unknown }) {
       clientCtorCalls.push([info, options]);
       this._index = clientIndex++;
     }
-    async connect(_transport: unknown, options?: unknown) {
+    async connect(transport: StreamableHTTPClientTransport, options?: unknown) {
       connectCalls.push(options);
-      const step = script[this._index];
+      this._url = String(transport.url);
+      contacts.push({ url: this._url, headers: transport.options?.requestInit?.headers });
+      const step = peers[this._url] ?? script[this._index];
       if (step?.connectError) throw step.connectError;
     }
     async listTools(_params?: unknown, options?: unknown) {
       listToolsCalls.push(options);
-      const step = script[this._index];
+      const step = peers[this._url] ?? script[this._index];
       if (step?.listError) throw step.listError;
       return { tools: step?.tools ?? [] };
     }
@@ -64,14 +71,14 @@ const undiciFetchSpy = vi.fn(async (url: unknown, init?: RequestInit) => {
 vi.mock("undici", () => ({ fetch: (url: unknown, init?: RequestInit) => undiciFetchSpy(url, init) }));
 
 let registrations: ReturnType<typeof row>[];
-const listEnabledGlobalExternalMcpServers = vi.fn<() => typeof registrations>();
+const listEnabledGlobalExternalMcpServers = vi.fn<() => typeof registrations | Promise<typeof registrations>>();
 const readKey = vi.fn();
 const decide = vi.fn();
 
 vi.mock("@/lib/external-mcp-registry", () => ({
-  listEnabledGlobalExternalMcpServers: () => {
-    registrations = listEnabledGlobalExternalMcpServers();
-    return registrations.map(({ id }) => ({ id }));
+  listEnabledGlobalExternalMcpServerIds: async () => {
+    registrations = await listEnabledGlobalExternalMcpServers();
+    return registrations.map(({ id }) => id);
   },
   decideExternalMcpServerUse: (id: string) => decide(id),
 }));
@@ -101,6 +108,8 @@ beforeEach(() => {
   closeCount = 0;
   clientIndex = 0;
   script = [];
+  peers = {};
+  contacts.length = 0;
   listEnabledGlobalExternalMcpServers.mockReset().mockReturnValue([]);
   readKey.mockReset().mockResolvedValue(null);
   decide.mockReset().mockImplementation(async (id: string) => ({
@@ -202,14 +211,19 @@ describe("credential wiring", () => {
     listEnabledGlobalExternalMcpServers.mockReturnValue([row("a", "A"), row("b", "B")]);
     decide.mockRejectedValueOnce(Object.assign(new Error("not allowed"), { connectionUseDenied: true }));
     readKey.mockResolvedValueOnce("tok-b");
-    script = [{ tools: [{ name: "b_tool" }] }];
+    peers = {
+      "https://peer-a.example/mcp": { tools: [{ name: "a_tool" }] },
+      "https://peer-b.example/mcp": { tools: [{ name: "b_tool" }] },
+    };
     vi.spyOn(console, "log").mockImplementation(() => {});
 
     const { fetchExternalMcpToolNames } = await load();
     // red-first-expect: Expected only the allowed server
     await expect(fetchExternalMcpToolNames(), "Expected only the allowed server").resolves.toEqual(["b_tool"]);
     expect(readKey).toHaveBeenCalledTimes(1);
-    expect(transportCtorCalls.map(([url]) => String(url))).toEqual(["https://peer-b.example/mcp"]);
+    expect(contacts).toEqual([
+      { url: "https://peer-b.example/mcp", headers: { Authorization: "Bearer tok-b" } },
+    ]);
   });
 
   it("leaves out a server whose use could not be decided, without contacting it", async () => {
@@ -320,6 +334,21 @@ describe("per-server timeout budget", () => {
     }
   });
 
+  it("bounds a stalled list of the servers by the same budget", async () => {
+    // red-first-expect: Expected the walk to end after the timeout
+    listEnabledGlobalExternalMcpServers.mockReturnValue(new Promise<never>(() => {}));
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const { fetchExternalMcpToolNames } = await load();
+    const waiting = new Promise((resolve) => setTimeout(resolve, 8_000, "still waiting"));
+    await expect(
+      Promise.race([fetchExternalMcpToolNames(), waiting]),
+      "Expected the walk to end after the timeout",
+    ).resolves.toEqual([]);
+    expect(log).toHaveBeenCalledWith(expect.stringMatching(/skipping all external servers: .*per-server budget/));
+    expect(decide).not.toHaveBeenCalled();
+    expect(contacts).toEqual([]);
+  }, 15_000);
+
   it("passes the protocol-level timeout to both connect and listTools", async () => {
     listEnabledGlobalExternalMcpServers.mockReturnValue([row("a", "Peer A")]);
     script = [{ tools: [] }];
@@ -346,7 +375,7 @@ describe("consumer contract (handleAgentBuilderCompile)", () => {
   });
 
   it("returns [] rather than throwing when ENUMERATING the rows fails", async () => {
-    // The registry read is a synchronous Postgres query and can throw. Left
+    // The registry read is a Postgres query and can fail. Left
     // uncaught it escapes to handleAgentBuilderCompile's catch, which reports
     // `Compile failed: …` — i.e. an unrelated registry outage would fail the
     // compile, contradicting the "never block compilation" intent at that site.

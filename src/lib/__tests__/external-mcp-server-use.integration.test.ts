@@ -32,11 +32,16 @@ const h = vi.hoisted(() => ({
   vault: new Map<string, string>(),
   proxy: [] as Contact[],
   agents: [] as Contact[],
+  managed: [] as string[],
 }));
 
 vi.mock("@/lib/auth-session", async (original) => ({
   ...(await original<object>()),
   getActorContext: async () => h.session,
+}));
+vi.mock("@/lib/connector-client-providers", async (original) => ({
+  ...(await original<object>()),
+  listManagedExternalMcpEndpointUrls: () => h.managed,
 }));
 vi.mock("@/lib/nango-system", async (original) => ({
   ...(await original<object>()),
@@ -246,25 +251,29 @@ describe.skipIf(!DB_URL)("registered servers use the connection for the person a
       "Expected only readable registrations").rejects.toThrow("Registration unavailable");
   });
 
-  it("keeps the process responsive while a locked registration uses its five seconds", async () => {
+  it.each(["list", "decision"])("keeps the process responsive while a locked %s uses its five seconds", async (step) => {
     // red-first-expect: Expected the registration deadline
     const server = await newServer(randomUUID(), false, "unowned");
     const locker = new Client({ connectionString: DB_URL });
     await locker.connect();
     const registry = await import("@/lib/external-mcp-registry");
     const decisions = vi.spyOn(registry, "decideExternalMcpServerUse");
+    const lists = vi.spyOn(registry, "listEnabledGlobalExternalMcpServerIds");
     onTestFinished(async () => {
       try {
         await locker.query("ROLLBACK");
       } finally {
         await locker.end();
-        await Promise.allSettled(decisions.mock.results.map((result) => result.value));
+        await Promise.allSettled([...lists.mock.results, ...decisions.mock.results].map((result) => result.value));
+        lists.mockRestore();
         decisions.mockRestore();
         deleteExternalMcpServer(server.id);
       }
     });
     upsertExternalMcpServer({ ...server, scope: "global" });
-    expect(registry.listEnabledGlobalExternalMcpServers().map(({ id }) => id)).toEqual([server.id]);
+    // No process holds a list: the walk itself has to ask for the ids.
+    (globalThis as unknown as Record<string, unknown>).__cinatraExternalMcpServerCache = null;
+    if (step === "decision") lists.mockResolvedValueOnce([server.id]);
     await locker.query("BEGIN");
     await locker.query(`LOCK TABLE "${SCHEMA}".external_mcp_servers IN ACCESS EXCLUSIVE MODE`);
     h.agents.length = 0;
@@ -277,7 +286,7 @@ describe.skipIf(!DB_URL)("registered servers use the connection for the person a
       expect(elapsed, "Expected the registration deadline").toBeLessThan(12_000);
       expect(elapsed).toBeGreaterThanOrEqual(4_500);
       expect(ticks).toBeGreaterThan(20);
-      expect(decisions).toHaveBeenCalledWith(server.id);
+      expect(decisions.mock.calls).toEqual(step === "decision" ? [[server.id]] : []);
       const waiting = await db.query(
         `SELECT 1 FROM pg_locks WHERE relation = $1::regclass
            AND mode = 'AccessShareLock' AND NOT granted`,
@@ -341,8 +350,37 @@ describe.skipIf(!DB_URL)("registered servers use the connection for the person a
     expect(records).toHaveLength(before + 3);
   });
 
+  it("records the exact refusal of a registration for a call without a person", async () => {
+    // red-first-expect: Expected the refusal reason without a person
+    const unknown = randomUUID();
+    const off = await newServer(randomUUID(), true, "organization");
+    const site = await newServer(randomUUID(), true, "organization");
+    const unowned = await newServer(randomUUID(), true, "missing");
+    upsertExternalMcpServer({ ...off, enabled: false, scope: "global" });
+    for (const server of [site, unowned]) upsertExternalMcpServer({ ...server, scope: "global" });
+    h.managed = [site.serverUrl];
+    onTestFinished(() => {
+      h.managed = [];
+      for (const { id } of [off, site, unowned]) deleteExternalMcpServer(id);
+    });
+    const refused = [
+      [unknown, "not_registered"], [off.id, "switched_off"],
+      [site.id, "connected_site"], [unowned.id, "no_recorded_owner"],
+    ];
+    for (const [id, reason] of refused) {
+      await expect(decideExternalMcpServerUse(id)).rejects.toMatchObject({ statusCode: 401, reason: "no_session" });
+      const { rows } = await db.query(
+        `SELECT decision, actor_principal_id, organization_id, metadata->>'reason' AS reason
+         FROM "${SCHEMA}".audit_events WHERE metadata->>'registrationId' = $1`,
+        [id],
+      );
+      expect(rows, "Expected the refusal reason without a person")
+        .toEqual([{ decision: "denied", actor_principal_id: null, organization_id: null, reason }]);
+    }
+  });
+
   type Event = "none" | "deleted" | "registered again" | "private replacement"
-    | "switched off" | "address changed" | "retired" | "deleted and retired";
+    | "switched off" | "address changed" | "site connected" | "retired" | "deleted and retired";
   type Case = [name: string, keyed: boolean, sharing: Sharing, event: Event, allowed: boolean, principalId?: string];
   const cases: Case[] = [
     // red-first-pin: key and owner, none
@@ -352,11 +390,13 @@ describe.skipIf(!DB_URL)("registered servers use the connection for the person a
     ["key and owner, private replacement", true, "organization", "private replacement", false],
     ["key and owner, switched off", true, "organization", "switched off", false],
     ["key and owner, address changed", true, "organization", "address changed", true],
+    ["key and owner, site connected", true, "organization", "site connected", false],
     ["key and owner, retired", true, "organization", "retired", false],
     ["key without owner, none", true, "missing", "none", false],
     ["key without owner, deleted", true, "missing", "deleted", false],
     ["key without owner, registered again", true, "missing", "registered again", false],
     ["key without owner, switched off", true, "missing", "switched off", false],
+    ["key without owner, site connected", true, "missing", "site connected", false],
     ["key without owner, address changed", true, "missing", "address changed", false],
     // red-first-pin: no key with owner, none
     ["no key with owner, none", false, "organization", "none", true],
@@ -365,6 +405,7 @@ describe.skipIf(!DB_URL)("registered servers use the connection for the person a
     ["no key with owner, private replacement", false, "organization", "private replacement", false],
     ["no key with owner, switched off", false, "organization", "switched off", false],
     ["no key with owner, address changed", false, "organization", "address changed", true],
+    ["no key with owner, site connected", false, "organization", "site connected", false],
     ["no key with owner, retired", false, "organization", "retired", false],
     // red-first-pin: no key without owner, none
     ["no key without owner, none", false, "unowned", "none", true],
@@ -372,6 +413,7 @@ describe.skipIf(!DB_URL)("registered servers use the connection for the person a
     ["no key without owner, registered again", false, "unowned", "registered again", true],
     ["no key without owner, private replacement", false, "unowned", "private replacement", false],
     ["no key without owner, switched off", false, "unowned", "switched off", false],
+    ["no key without owner, site connected", false, "unowned", "site connected", false],
     ["no key without owner, address changed", false, "unowned", "address changed", true],
     ["another organization cannot use the key", true, "organization", "none", false, OUTSIDER],
     ["another organization cannot use a shared keyless server", false, "organization", "none", false, OUTSIDER],
@@ -440,6 +482,8 @@ describe.skipIf(!DB_URL)("registered servers use the connection for the person a
               current = { ...original, serverUrl: original.serverUrl + "/changed" };
             } else if (event === "switched off") {
               current = { ...original, enabled: false };
+            } else if (event === "site connected") {
+              h.managed = [original.serverUrl.replace("server.", "SERVER.") + "/"];
             }
             if (replace || event === "address changed" || event === "switched off") {
               upsertExternalMcpServer({ ...current, ...options });
@@ -488,9 +532,12 @@ describe.skipIf(!DB_URL)("registered servers use the connection for the person a
               expect(h.agents, message).toEqual(path === "compile" ? contacts : []);
               expect(reads.mock.calls, message).toEqual(allowed && keyed && !proxy ? [[current.nangoConnectionId]] : []);
             });
-            if (!allowed) expect(await registrationDenials(principalId), message).toHaveLength(before + 1);
+            // A compile asks for the ids of now: a server that is gone or off is not among them, so nothing is refused.
+            const asked = path !== "compile" || !["deleted", "deleted and retired", "switched off"].includes(event);
+            if (!allowed) expect(await registrationDenials(principalId), message).toHaveLength(before + (asked ? 1 : 0));
           }
         } finally {
+          h.managed = [];
           deleteExternalMcpServer(id);
         }
       }

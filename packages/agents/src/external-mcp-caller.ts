@@ -9,7 +9,7 @@ import type { FetchLike, VersionNegotiationOptions } from "@modelcontextprotocol
 import { fetch as undiciFetch } from "undici";
 
 import {
-  listEnabledGlobalExternalMcpServers,
+  listEnabledGlobalExternalMcpServerIds,
   decideExternalMcpServerUse,
   type ExternalMcpServerRecord,
 } from "@/lib/external-mcp-registry";
@@ -236,12 +236,17 @@ async function listToolNamesFromServer(
 // ---------------------------------------------------------------------------
 
 export async function fetchExternalMcpToolNames(): Promise<string[]> {
-  let servers: ExternalMcpServerRecord[];
+  let ids: string[];
   try {
-    servers = listEnabledGlobalExternalMcpServers();
+    // The list has a budget of its own, as long as the one of each server.
+    ids = await withinDeadline(
+      listEnabledGlobalExternalMcpServerIds(),
+      AbortSignal.timeout(EXTERNAL_MCP_TIMEOUT_MS),
+      "external MCP registration list",
+    );
   } catch (err) {
-    // Enumerating the rows is a synchronous Postgres read and CAN throw
-    // (unreachable database, missing schema). Before this guard the throw
+    // Enumerating the rows is a Postgres read and CAN fail or hang
+    // (unreachable database, missing schema, a lock). Before this guard the throw
     // escaped to `handleAgentBuilderCompile`, whose catch turns any throw into
     // `Compile failed: …` — so an unrelated registry outage failed the compile
     // outright, contradicting the "never block compilation" intent recorded at
@@ -254,7 +259,7 @@ export async function fetchExternalMcpToolNames(): Promise<string[]> {
 
   const allNames: string[] = [];
 
-  for (const { id } of servers) {
+  for (const id of ids) {
     let label = id;
     try {
       // One budget covers the registration, identity, key and MCP exchange.
