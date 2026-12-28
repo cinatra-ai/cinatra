@@ -2678,7 +2678,12 @@ function foldDurableLifecycleTurnsInto(
   folded = folded === messages ? [...messages] : folded;
   const stamps: Array<string | null> = spine.map((t) => t.createdAt || null);
   for (const winner of uncovered) {
-    const at = insertionIndexByServerTime(stamps, winner.turn.createdAt);
+    // An answer that names its question stands behind it (cinatra#7964): the page can
+    // have saved the question only after the answer had begun.
+    const question = answers.get(winner.turn.id)?.promptMessageId;
+    let at = question ? folded.findIndex((message) => message.id === question) + 1 : 0;
+    if (at === 0) at = insertionIndexByServerTime(stamps, winner.turn.createdAt);
+    else while (folded[at]?.role === "assistant") at += 1;
     folded.splice(at, 0, winner.projected as unknown as Record<string, unknown>);
     stamps.splice(at, 0, winner.turn.createdAt || null);
   }
