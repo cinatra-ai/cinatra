@@ -48,7 +48,6 @@ import { buildKnownWizardEligibleProviders } from "@cinatra-ai/sdk-extensions/ll
 import { requireAdminSession } from "@/lib/auth-session";
 import { getSetupWizardSteps, getFirstIncompleteStep } from "@/lib/setup-wizard";
 import {
-  getLlmProviderSurface,
   getLlmProviderSurfacePackageName,
 } from "@/lib/llm-provider-surfaces";
 import { readAnthropicMcpMode } from "@/lib/setup-readiness-saga";
@@ -109,8 +108,7 @@ const PROVIDER_COPY: Record<string, { label: string }> = {
  * package → manifest). Undefined when the connector is absent or is not in the
  * manifest.
  */
-function providerDeclaration(provider: string) {
-  const packageName = getLlmProviderSurfacePackageName(provider);
+function providerDeclaration(packageName: string | null) {
   if (!packageName) return undefined;
   return STATIC_EXTENSION_MANIFEST[packageName];
 }
@@ -257,13 +255,14 @@ export default async function SetupAiPage({ searchParams }: SetupAiPageProps) {
       <div className="grid gap-3 sm:grid-cols-2">
         {eligible.map((provider) => {
           const copy = PROVIDER_COPY[provider] ?? { label: provider };
-          const installed = getLlmProviderSurface(provider) !== null;
+          const packageName = getLlmProviderSurfacePackageName(provider);
+          const installed = packageName !== null;
           const isSelected = selected === provider;
           // S3 (cinatra#2388): a commitment LOCKS the choice — the other card
           // is de-emphasized and refuses selection; Administration is the
           // change path.
           const lockedOut = committedProvider !== null && provider !== committedProvider;
-          const declared = providerDeclaration(provider);
+          const declared = providerDeclaration(packageName);
           return (
             <form action={selectSetupProviderAction} key={provider}>
               <Input type="hidden" name="provider" value={provider} />

@@ -275,7 +275,7 @@ export async function readKindRoleFindingsFromStore(storeDir: string, expectedKi
   // cinatra#5421: the manifest rules of the conformance check, the same code
   // (`checkManifest`, `checkManifestShape`, `extensionKindFindings`), over the
   // store dir. An advisory finding of the check does not refuse.
-  const manifest = manifestFindings(storeDir, judged, files);
+  const manifest = manifestFindings(storeDir, judged, sized);
   // One fault, one finding: where the manifest rules already report a
   // definition that does not parse, the step rule does not report it again.
   const definitionReported = manifest.some((f) => f.rule === "manifest.agent-oas-invalid-json");
@@ -297,21 +297,22 @@ export async function readKindRoleFindingsFromStore(storeDir: string, expectedKi
 /**
  * The blocking findings of the conformance check's manifest rules for the
  * package at `storeDir`, read as the product treats it (`judged`). `files` are
- * its regular files (a symlink never reaches the store); as in CI, the shape
+ * its regular files with their sizes (a symlink never reaches the store); as in CI, the shape
  * rules leave out a `node_modules` folder.
  */
-function manifestFindings(storeDir: string, judged: Record<string, unknown>, files: string[]): KindRoleFinding[] {
+function manifestFindings(storeDir: string, judged: Record<string, unknown>, files: Array<{ path: string; size: number }>): KindRoleFinding[] {
   const rules = manifestRuleValues();
   // A file is read only when a rule reads it.
   const tree = packageTree(
-    files.map((rel) => ({
+    files.map(({ path: rel, size }) => ({
       path: rel,
+      size,
       get bytes() {
         return readFileSync(path.join(storeDir, rel));
       },
     })),
   );
-  const regular = files.filter((rel) => !rel.split("/").includes("node_modules") && !rel.split("/").includes(".git"));
+  const regular = files.map((file) => file.path).filter((rel) => !rel.split("/").includes("node_modules") && !rel.split("/").includes(".git"));
   const found: Array<KindRoleFinding & { severity?: string }> = [
     // The rules not judged at install are named, so a step that serves only
     // them does not run here (cinatra#6387).

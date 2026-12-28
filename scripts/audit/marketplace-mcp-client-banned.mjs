@@ -90,10 +90,6 @@ export const CURRENT_ALLOWLIST = Object.freeze([
   "packages/marketplace-mcp-client/package.json",
   "packages/marketplace-mcp-client/README.md",
   // Call sites that import from the vendored name (the actual swap-PR scope).
-  "packages/marketplace-sync/package.json",
-  "packages/marketplace-sync/src/package-mapper.ts",
-  "packages/marketplace-sync/src/sync-worker.ts",
-  "packages/marketplace-sync/tests/sync-worker.test.ts",
   "src/app/configuration/environment/marketplace-publish-actions.ts",
   // Additional marketplace-side call sites — same migration story; the
   // published contract package doesn't ship until Verdaccio is functional,
@@ -108,10 +104,6 @@ export const CURRENT_ALLOWLIST = Object.freeze([
   "src/app/configuration/marketplace/submissions/actions.ts",
   "src/app/configuration/marketplace/submissions/page.tsx",
   "src/app/configuration/marketplace/submissions/admin/page.tsx",
-  // Sync-worker production deps factory. Same swap-PR migration
-  // applies — the typed surface for the MCP client lives in the
-  // vendored package until the contract publishes.
-  "src/lib/marketplace-sync-deps.ts",
   // Workspace / build wire-up that declares the package by name.
   "next.config.ts",
   "tsconfig.json",

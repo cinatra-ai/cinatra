@@ -1,6 +1,6 @@
 // The optional fields a connector declares about its tools, its connection
-// (cinatra#5317), its category (cinatra#7137) and the outside system it
-// connects to, and the ONE rule that judges them:
+// (cinatra#5317), its category (cinatra#7137), the outside system it connects to
+// and who owns its settings (cinatra#7175), and the ONE rule that judges them:
 //
 //   cinatra.mcpPrimitivePrefixes        a list of non-empty strings: the starts of
 //                                       the names of the tools this connector owns.
@@ -27,6 +27,10 @@
 //                                       also an ordinary word (default false).
 //                                       The host checks and records it. No product
 //                                       code reads it. A later border check will.
+//   cinatra.settingsOwner               who owns the settings, keys and connections.
+//                                       Use person, organization or installation,
+//                                       or a list of at least two distinct owners
+//                                       when each stored row states its owner.
 //
 // Read by the manifest generator (a source checkout and the packages built into
 // the image), by the install road (src/lib/extension-kind-role-install-gate.ts)
