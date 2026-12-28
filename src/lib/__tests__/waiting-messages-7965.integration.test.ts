@@ -225,7 +225,7 @@ async function question(threadId: string, n: number) {
   let end: (how: "well" | "with an error") => void = () => {};
   const until = new Promise<string>((resolve) => { end = resolve; });
   const answer = await runs.startAnswer({
-    threadId, assistantUserId: null, messageId, promptMessageId: `q-${n}`, several: false,
+    threadId, assistantUserId: null, messageId, promptMessageId: `q-${n}`,
     produce: async (send, signal) => {
       send("text", { content: `answer ${messageId}` });
       const how = await Promise.race([until, new Promise<string>((resolve) => signal.addEventListener("abort", () => resolve("stopped"), { once: true }))]);
@@ -240,7 +240,7 @@ async function question(threadId: string, n: number) {
   }, { timeout: 10_000 });
   /** Its page goes away and cannot come back, so it gives up its place. */
   const leave = async () => {
-    runs.readAnswer(answer.runId)();
+    answer.leave();
     await vi.waitFor(async () =>
       expect((await db.query(`SELECT end_reason FROM ${TURNS} WHERE run_id = $1`, [answer.runId])).rows).toEqual([{ end_reason: "left" }]));
   };
@@ -807,15 +807,15 @@ describe.skipIf(!RUN)("the server and the messages that wait", () => {
       expect(await shown(thread)).toEqual(["text of m-1", "text of m-2", "[re text of m-2]"]);
     });
 
-    it("finds by its timer what a server from before leaves, and what a closed page leaves", async () => {
+    it("finds by its timer what a server leaves that does not listen yet, and what a closed page leaves", async () => {
       const said = vi.spyOn(console, "error").mockImplementation(() => {});
-      const [ofOldServer, ofClosedPage] = [await conversation(), await conversation()];
-      // A server from before knows the answer, and not the messages.
-      const old = await answers.claimAnswer({
-        threadId: ofOldServer, assistantUserId: null, messageId: "a-1", promptMessageId: "q-1", slot: answers.CONVERSATION_SLOT,
+      const [ofDeafServer, ofClosedPage] = [await conversation(), await conversation()];
+      // The answer ends on a server that has just started: nobody hears its end.
+      const one = await answers.claimAnswer({
+        threadId: ofDeafServer, assistantUserId: null, messageId: "a-1", promptMessageId: "q-1", slot: answers.CONVERSATION_SLOT,
       });
-      if (old.kind !== "started") throw new Error("expected a new answer");
-      await add(ofOldServer, "m-1", { behind: "a-1" });
+      if (one.kind !== "started") throw new Error("expected a new answer");
+      await add(ofDeafServer, "m-1", { behind: "a-1" });
       await add(ofClosedPage, "m-1");
       await change(ofClosedPage, "m-1", { kind: "edit" });
       const end = new AbortController();
@@ -826,15 +826,15 @@ describe.skipIf(!RUN)("the server and the messages that wait", () => {
       try {
         await vi.waitFor(() => expect(said).toHaveBeenCalled(), { timeout: 9_000 }).finally(() => db.query(`ALTER TABLE cinatra.gone RENAME TO assistant_waiting_lanes`));
         said.mockClear();
-        await answers.endAnswer({ runId: old.runId, reason: "done", content: { content: "old" } });
-        await vi.waitFor(() => expect(lastWords(ofOldServer)).toEqual(["text of m-1"]), { timeout: 9_000 });
+        await answers.endAnswer({ runId: one.runId, reason: "done", content: { content: "one" } });
+        await vi.waitFor(() => expect(lastWords(ofDeafServer)).toEqual(["text of m-1"]), { timeout: 9_000 });
         expect(of(ofClosedPage)).toEqual([]);
         await db.query(`UPDATE cinatra."assistant_waiting_messages" SET editing_until = now() WHERE thread_id = $1`, [ofClosedPage]);
         await vi.waitFor(() => expect(lastWords(ofClosedPage)).toEqual(["text of m-1"]), { timeout: 9_000 });
       } finally {
         end.abort();
       }
-      await settled(ofOldServer);
+      await settled(ofDeafServer);
       await settled(ofClosedPage);
       expect(said).not.toHaveBeenCalled();
     });

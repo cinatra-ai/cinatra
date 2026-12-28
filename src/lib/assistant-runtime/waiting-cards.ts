@@ -78,8 +78,9 @@ export async function cardWaitsFor(input: Person & {
 
 /**
  * The card that {@link cardWaitsFor} found still waits. A card can wait for days, so this is
- * one question that keeps no other request waiting. It holds only while nothing in the
- * conversation has changed, and the right to answer the card is looked at elsewhere.
+ * one question that keeps no other request waiting. It holds only while no message has come
+ * or gone in the conversation. The right to answer the card, and a change inside a message,
+ * are looked at elsewhere, every few minutes.
  */
 export async function stillWaits(card: string, person: Person): Promise<boolean> {
   const [kind, ...rest] = card.split(":");

@@ -1617,6 +1617,30 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
 
   {
     module: "src/lib/assistant-answer-store.ts",
+    exportName: "readAgain",
+    capability: "content.write",
+    orgIdExtractor:
+      "none at the store boundary (run-scoped UPDATE; the caller reads the answer of a thread that it was authorized for)",
+    storageReferences: ["assistant_turns"],
+    cascadeOwnership: "inert-history",
+    importBanned: true,
+    allowedImporters: ["src/lib/assistant-runtime/answer-run.ts"],
+  },
+
+  {
+    module: "src/lib/assistant-answer-store.ts",
+    exportName: "stopReading",
+    capability: "content.write",
+    orgIdExtractor:
+      "none at the store boundary (run-scoped UPDATE; the caller reads the answer of a thread that it was authorized for)",
+    storageReferences: ["assistant_turns"],
+    cascadeOwnership: "inert-history",
+    importBanned: true,
+    allowedImporters: ["src/lib/assistant-runtime/answer-run.ts"],
+  },
+
+  {
+    module: "src/lib/assistant-answer-store.ts",
     exportName: "requestAnswerStop",
     capability: "content.write",
     orgIdExtractor:

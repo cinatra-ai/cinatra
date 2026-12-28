@@ -271,7 +271,7 @@ export function verifyChatMcpActorToken(input: {
     if (typeof payload.sub !== "string" || payload.sub.length === 0) return null;
     if (!(typeof payload.org === "string" || payload.org === null)) return null;
     if (!isPlatformRole(payload.prole)) return null;
-    // A run that is there but names nothing is a defect, and no token from before.
+    // A run that is there but names nothing is a defect, and not the token of a box.
     if (payload.run !== undefined && (typeof payload.run !== "string" || !payload.run)) return null;
     // Exact aud + iss binding to THIS request's canonical
     // origin (passed by the MCP transport). Membership-in-trusted-set is

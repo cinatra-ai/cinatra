@@ -114,7 +114,8 @@ const after = (turn: string, other: string) => `(${turn}.created_at, ${turn}.id)
 const counts = (turn: string) => `${turn}.thread_id = l.thread_id AND ${turn}.run_id IS NOT NULL
   AND (${turn}.answer_slot = l.place OR ${turn}.end_reason = 'left')
   AND NOT EXISTS (SELECT 1 FROM ${TURNS} passed WHERE passed.id = l.passed_turn_id AND NOT ${after(turn, "passed")})`;
-/** A message that comes, or that an edit removes, is a row; what grows in one is no other card. */
+/** A message that comes, or that an edit removes, is a row. A change inside one does not
+ *  count: the next whole look sees it, after {@link CARD_KNOWN_MS} at the latest. */
 const rowsMark = (thread: string) =>
   `(SELECT md5(string_agg(a.id, ',' ORDER BY a.id)) FROM ${TURNS} a WHERE a.thread_id = ${thread} AND a.superseded_at IS NULL)`;
 const behindBegan = (message: string) =>
@@ -401,12 +402,13 @@ export async function changeWaitingMessage(
 /** Say why nothing is sent by itself, or that nothing holds the messages any more. An error
  *  also takes back "Send now": the person sees it and decides again. A card is looked at
  *  again, and as long as it holds them nothing changes for anybody, so the version stays.
- *  `found`: the card of a whole look, and the rows of the conversation before that look.
+ *  `found`: the card of a whole look, and the rows of the conversation before that look. It
+ *  is a new version, so that an older look cannot put its card there.
  *  False: somebody changed the lane since it was read. */
 export async function holdLane(
   lane: WaitingLane, version: string, hold: LaneHold | null, found?: { card: string; rows: string | null },
 ): Promise<boolean> {
-  const next = hold === "card" ? "version + (hold IS DISTINCT FROM $4)::int" : undefined;
+  const next = hold === "card" && !found ? "version + (hold IS DISTINCT FROM $4)::int" : "version + 1";
   const set = hold === "card"
     ? `hold = $4, ${found ? `held_by = jsonb_build_object('card', $5::text, 'rows', $6::text, 'version', (${next})::text,
          'until', clock_timestamp() + ${CARD_KNOWN_MS} * interval '1 millisecond'),` : ""}
