@@ -175,7 +175,6 @@ vi.mock("@cinatra-ai/llm", () => ({
 }));
 
 import { runAssistantTurn } from "../runtime";
-import { LENGTH_LIMIT_MS, SILENCE_LIMIT_MS } from "../answer-limits";
 import { buildCinatraAssistantRuntimeConfig } from "../cinatra-assistant-config";
 import {
   registerCapabilityProvider,
@@ -1357,12 +1356,11 @@ describe.each<Provider>(["openai", "anthropic"])("an answer that has to end, wit
     afterEach(() => void vi.useRealTimers());
 
     it("starts no tool and no further paid step after five minutes without a word", async () => {
-      const answer = await ask();
-      await vi.advanceTimersByTimeAsync(SILENCE_LIMIT_MS - 1_000);
+      await ask();
+      await vi.advanceTimersByTimeAsync(299_000);
       expect(answers.endAnswer).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(2_000);
-      await answer.ended;
-      endedAs("error", "Half");
+      await vi.waitFor(() => endedAs("error", "Half"));
       goOn.open();
       toolEnds.open();
       await turnOver;
@@ -1370,14 +1368,13 @@ describe.each<Provider>(["openai", "anthropic"])("an answer that has to end, wit
     });
 
     it("starts no further paid step after ten minutes, while a tool works", async () => {
-      const answer = await ask();
+      await ask();
       goOn.open();
       await toolStarts.opened;
-      await vi.advanceTimersByTimeAsync(LENGTH_LIMIT_MS - 1_000);
+      await vi.advanceTimersByTimeAsync(599_000);
       expect(answers.endAnswer).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(2_000);
-      await answer.ended;
-      endedAs("error", "Half");
+      await vi.waitFor(() => endedAs("error", "Half"));
       toolEnds.open();
       await turnOver;
       expect([lookUp.mock.calls.length, captured.length]).toEqual([1, 1]);
