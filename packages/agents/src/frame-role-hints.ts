@@ -180,7 +180,7 @@ type CallerRights = Pick<ActorRoleHints, "platformRole" | "teamIds" | "projectGr
 /**
  * THE CALLER'S OWN RIGHTS, OR NONE. The platform role as above, and the teams,
  * project grants and role names of the caller's own user id in the resolved
- * organization. These three are read only for a person's own call, and together:
+ * organization, never of another one the person belongs to. These three are read only for a person's own call, and together:
  * when one read fails, none of them is returned.
  */
 export async function resolveCallerRights(actor: OrganizationCaller): Promise<CallerRights> {
@@ -194,10 +194,10 @@ export async function resolveCallerRights(actor: OrganizationCaller): Promise<Ca
   if (!platformRole || !userId || !orgId || !isPersonalCall(actor)) return rights;
 
   try {
-    const { readTeamsForUser, readProjectGrantsForUser } = await import("@/lib/better-auth-db");
+    const { readTeamsForUser, readProjectGrantsForUserInOrg } = await import("@/lib/better-auth-db");
     const { resolveEffectiveRoleNamesForUser } = await import("@/lib/authz/role-grant-store");
     const teamIds = (await readTeamsForUser(userId, orgId)).map((team) => team.id);
-    const projectGrants = await readProjectGrantsForUser(userId, orgId, { teamIds });
+    const projectGrants = await readProjectGrantsForUserInOrg(userId, orgId, { teamIds });
     const roleNames = await resolveEffectiveRoleNamesForUser(userId, orgId);
     return { ...rights, teamIds, projectGrants, roleNames };
   } catch {

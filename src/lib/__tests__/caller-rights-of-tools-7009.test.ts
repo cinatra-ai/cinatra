@@ -13,7 +13,8 @@ const extensionTools = [
 const mocks = vi.hoisted(() => ({
   session: vi.fn(),
   teams: vi.fn(async (user: string, org: string) => [{ id: `${user}/${org}` }]),
-  extension: vi.fn(async () => ({ installed: true })),
+  install: vi.fn(async (_run: { actor: { userId?: string } }) => {}),
+  audit: vi.fn(async (_row: { actorId: string; operation: string }) => { throw new Error("stop after the record"); }),
   access: vi.fn(async (_resource: unknown, _actor: unknown) => {}),
 }));
 
@@ -25,7 +26,7 @@ vi.mock("@/lib/auth-session", () => ({
 vi.mock("@/lib/better-auth-db", () => ({
   lookupUserIsPlatformAdmin: async (id: string) => id === "ada",
   readTeamsForUser: mocks.teams,
-  readProjectGrantsForUser: async (user: string, org: string, { teamIds }: { teamIds: string[] }) =>
+  readProjectGrantsForUserInOrg: async (user: string, org: string, { teamIds }: { teamIds: string[] }) =>
     [{ projectId: `${user}/${org}/${teamIds[0]}`, effectiveRole: "read", accessSource: "team" }],
 }));
 vi.mock("@/lib/authz/role-grant-store", () => ({
@@ -40,8 +41,38 @@ vi.mock("@/lib/projects-store", () => ({
 vi.mock("@/lib/projects-store-dao", () => ({}));
 vi.mock("@/lib/project-co-owners-store", () => ({}));
 vi.mock("@/lib/project-writable", () => ({}));
-vi.mock("../../../packages/extensions/src/mcp/handlers", () => ({
-  createExtensionsPrimitiveHandlers: () => Object.fromEntries(extensionTools.map(name => [name, mocks.extension])),
+// The real handlers run. Stubbed are the installer, the package registry and the
+// store: the audit record is caught where it is written, and stops the call there.
+vi.mock("@/lib/extension-install-batch", () => ({ installExtensionWithDependencies: mocks.install }));
+vi.mock("@/lib/gatekept-install", async (original) => ({
+  ...(await original<typeof import("@/lib/gatekept-install")>()),
+  isGatekeptInstallEnabled: () => false,
+}));
+vi.mock("@/lib/database", async (original) => ({
+  ...(await original<typeof import("@/lib/database")>()),
+  insertExtensionLifecycleAudit: mocks.audit,
+}));
+vi.mock("@/lib/verdaccio-config", () => ({
+  loadVerdaccioConfigForServer: async () => ({ registryUrl: "https://registry.example" }),
+}));
+vi.mock("../../../packages/extensions/src/utils", async (original) => ({
+  ...(await original<typeof import("../../../packages/extensions/src/utils")>()),
+  resolveExtensionPackageForLifecycle: async () => ({ typeId: "sample", resolvedVersion: "1.0.0", origin: undefined }),
+}));
+vi.mock("../../../packages/extensions/src/package-visibility", () => ({ assertPackageVisible: async () => {} }));
+vi.mock("../../../packages/extensions/src/quarantine", () => ({
+  quarantineExtensionBeforePurge: async () => ({ missingTarballs: [], quarantineDir: "/quarantine" }),
+}));
+vi.mock("../../../packages/extensions/src/canonical-store", async (original) => ({
+  ...(await original<typeof import("../../../packages/extensions/src/canonical-store")>()),
+  readInstalledExtensionsByPackageName: async () => [],
+}));
+vi.mock("@cinatra-ai/agents", () => ({
+  readAgentTemplateByPackageName: async () => null,
+  readAgentTemplatesDependingOn: async () => [],
+  countRunsForTemplate: async () => 0,
+  removeReferencingRunRows: async () => ({ runIds: [] }),
+  withInstallLock: async (_name: string, run: () => Promise<unknown>) => run(),
 }));
 
 type Tool = (input: unknown) => Promise<{ structuredContent?: unknown; isError?: boolean }>;
@@ -81,18 +112,18 @@ it.each(extensionTools)("%s refuses a member with an administrator session", asy
   expect(reply, "Admin access required").toMatchObject({
     isError: true, content: [{ text: "Admin access required" }],
   });
-  expect(mocks.extension).not.toHaveBeenCalled();
+  for (const write of [mocks.install, mocks.audit]) expect(write).not.toHaveBeenCalled();
 });
 
 describe.each([
-  ["extensions_install", extensionInput, { installed: true }],
+  ["extensions_install", extensionInput, { success: true }],
   ["projects_create", workspace, { id: expect.any(String) }],
 ] satisfies [string, object, object][])("%s", (name, input, result) => {
   async function refused(frame: McpRequestContext) {
     const reply = call(name, frame, input);
     if (name === "extensions_install") {
       await expect(reply).resolves.toMatchObject({ isError: true, content: [{ text: "Admin access required" }] });
-      expect(mocks.extension).not.toHaveBeenCalled();
+      for (const write of [mocks.install, mocks.audit]) expect(write).not.toHaveBeenCalled();
     } else {
       await expect(reply).rejects.toMatchObject({ reason: "forbidden" });
       expect(mocks.access.mock.lastCall?.[1]).not.toHaveProperty("roles", expect.arrayContaining(["platform_admin"]));
@@ -117,10 +148,31 @@ describe.each([
     await expect(call(name, frame, input)).resolves.toMatchObject({ structuredContent: result });
     const actor = { userId: frame.userId, platformRole: "platform_admin" };
     if (name === "extensions_install") {
-      expect(mocks.extension).toHaveBeenCalledWith(input, expect.objectContaining(actor));
+      expect(mocks.install).toHaveBeenCalledWith(expect.objectContaining({ actor: expect.objectContaining(actor) }));
     } else {
       expect(mocks.access.mock.lastCall?.[1]).toMatchObject({ ...actor, roles: expect.arrayContaining(["platform_admin"]) });
     }
+  });
+});
+
+// red-first-expect: recorded person
+describe.each([
+  ["extensions_registry_unpublish", "registry_unpublish"],
+  ["extensions_registry_delete", "registry_delete"],
+  ["extensions_force_delete", "force_delete"],
+])("%s", (name, operation) => {
+  it.each([
+    ["stated", { userId: "cy", orgId: "office", platformRole: "platform_admin" as const }, "ada"],
+    ["stored", admin, "bea"],
+  ])("records the %s administrator, not the person signed in", async (_, frame, signedIn) => {
+    signIn(signedIn);
+    const { extensionRegistry } = await import("../../../packages/extensions/src");
+    extensionRegistry._resetForTesting();
+    extensionRegistry.register({ typeId: "sample" } as Parameters<typeof extensionRegistry.register>[0]);
+    const reply = await call(name, frame, extensionInput).catch((error: Error) => error);
+    expect(mocks.audit.mock.calls.map(([row]) => [row.operation, row.actorId]), "recorded person")
+      .toEqual([[operation, frame.userId]]);
+    expect(reply).toMatchObject({ message: "stop after the record" });
   });
 });
 
