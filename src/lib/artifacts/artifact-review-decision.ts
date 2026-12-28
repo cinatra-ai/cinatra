@@ -234,7 +234,8 @@ function normalizeIdList(raw: unknown, label: string): IdListResult {
 // The TICKED ROWS (cinatra#7947) — which rows of a reviewed list go on.
 // ---------------------------------------------------------------------------
 
-/** Hard bounds on SHAPE, so a forged body is refused before any store read. */
+/** Hard bounds on SHAPE, so a forged body is refused before any store read. The
+ *  rows are counted per VERSION, not over the whole decision. */
 export const MAX_TICKED_ROWS = 2_000;
 export const MAX_TICKED_ROW_KEY_CHARS = 200;
 export const MAX_TICKED_ROW_ITEMS = 50;
@@ -661,7 +662,7 @@ export async function submitReviewDecisionCore(
     // gate that never resolves.
     return invalid("Suggestion decisions require a terminal disposition (approve or reject).");
   }
-  if (tickedRows && !terminal) return invalid("Ticked rows are kept with Continue only.");
+  if (tickedRows && decision.disposition !== "approve") return invalid("Ticked rows are kept with Continue only.");
   const fingerprint = reviewDecisionFingerprint({
     runId: decision.runId,
     reviewTaskId: decision.reviewTaskId,

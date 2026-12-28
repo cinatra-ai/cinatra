@@ -7,7 +7,6 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   ARTIFACT_REVIEW_DECISION_API_VERSION,
-  reviewDecisionFingerprint,
   submitReviewDecisionCore,
   type ArtifactReviewDecision,
   type SubmitDecisionPorts,
@@ -103,10 +102,11 @@ describe("Continue keeps the ticked rows", () => {
   // red-first-pin: leaves a decision without ticks as it was: its identity, its audit entry, and no read of the item
   it("leaves a decision without ticks as it was: its identity, its audit entry, and no read of the item", async () => {
     const p = ports();
-    const plain = decision();
+    // Computed with the code before the change, so this change cannot move it.
+    const before = "c2edc26447fdcf937db6d28d72eeccb9b0e0552c6c8bdb0777907f4a11771c9d";
     for (const tickedRows of [undefined, null, []]) {
       const result = await submitReviewDecisionCore(decision({ tickedRows }), p.bound);
-      expect(result).toMatchObject({ ok: true, fingerprint: reviewDecisionFingerprint(plain) });
+      expect(result).toMatchObject({ ok: true, fingerprint: before });
     }
     expect(p.commit.mock.calls[0][0].auditRows.map((row) => Object.keys(row).sort())).toEqual([
       ["artifactId", "disposition", "rendererProvenance", "representationRevisionId"],
@@ -155,11 +155,13 @@ describe("ticks that do not fit the reviewed version are refused and nothing is 
     expect(error).toEqual({ kind: "commit-failed", message: "row 4 repeats a key" });
   });
 
-  it("no row at all, a version named twice, something that is no key, and ticks on a Comment", async () => {
+  it("no row at all, a version named twice, something that is no key, and ticks on a Comment or a Reject", async () => {
     // red-first-expect: to not be called at all
     expect((await refused({ tickedRows: ticks([]) })).error).toMatchObject({ kind: "invalid-decision" });
     expect((await refused({ tickedRows: [...ticks(["row-1"]), ...ticks(["row-2"])] })).error).toMatchObject({ kind: "invalid-decision" });
     expect((await refused({ tickedRows: ticks([1 as unknown as string]) })).error).toMatchObject({ kind: "invalid-decision" });
-    expect((await refused({ disposition: "comment", tickedRows: ticks(["row-1"]) })).error).toMatchObject({ kind: "invalid-decision" });
+    for (const disposition of ["comment", "reject"] as const) {
+      expect((await refused({ disposition, tickedRows: ticks(["row-1"]) })).error).toMatchObject({ kind: "invalid-decision" });
+    }
   });
 });

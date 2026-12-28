@@ -30,7 +30,7 @@ async function settle(): Promise<void> {
 }
 
 /** The server answers each ref with the version it holds, and refuses every decision. */
-async function mountCard(host: (typeof HOSTS)[number], versions: Record<string, string[]>) {
+async function mountCard(host: (typeof HOSTS)[number], versions: Record<string, string[]>, complete = true) {
   posted = [];
   globalThis.fetch = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
     const body = JSON.parse(String(init?.body ?? "{}")) as { ref: string };
@@ -44,7 +44,7 @@ async function mountCard(host: (typeof HOSTS)[number], versions: Record<string, 
         state: PENDING,
         body: null,
         targetHeaders: (versions[body.ref] ?? []).map(header),
-        targetHeadersComplete: true,
+        targetHeadersComplete: complete,
       }),
       { status: 200, headers: { "Content-Type": "application/json" } },
     );
@@ -135,6 +135,20 @@ it("a message from another frame, for another version or in another form changes
   await press("Continue");
   // red-first-expect: to deeply equal
   expect(posted[0].tickedRows).toEqual([{ representationRevisionId: "rev-1", rows: ["r1"] }]);
+});
+
+it("keeps the ticks of an item that has no header, when the headers do not name every item", async () => {
+  // A review can hold 50 items; an answer names at most twelve, and one frame draws them all.
+  const named = Array.from({ length: 12 }, (_, i) => `rev-${i + 1}`);
+  const { frames } = await mountCard("page_gate_region", { gate: named }, false);
+  expect(frames()).toHaveLength(1);
+  const source = frames()[0].contentWindow;
+  await post(ticked("rev-13", []), source);
+  // red-first-expect: expected false to be true
+  expect(button("Continue").disabled).toBe(true);
+  await post(ticked("rev-13", ["r2"]), source);
+  await press("Continue");
+  expect(posted[0].tickedRows).toEqual([{ representationRevisionId: "rev-13", rows: ["r2"] }]);
 });
 
 it("the review of a new version starts without the ticks of the earlier one", async () => {

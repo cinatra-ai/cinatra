@@ -1446,6 +1446,7 @@ export function ReviewGateCard({
         return { ...current, dismissed: next, cleared: false };
       }),
     suggestionDecisionsFor,
+    targetHeadersComplete,
     tickedRows: ticks.ref === view.ref ? ticks.ticked : [],
     focusBinding,
   });
@@ -1640,6 +1641,8 @@ function renderState(args: {
   marksCleared: boolean;
   onToggleMark: (id: string) => void;
   suggestionDecisionsFor: (action: ReviewFloorAction) => SuggestionDecisionPartition | null;
+  /** True when `targetHeaders` name every item of the gate (cinatra#7947). */
+  targetHeadersComplete: boolean;
   tickedRows: TickedRowsOfRevision[];
   focusBinding: ComposerFocusBinding;
 }): ReactElement | null {
@@ -1661,6 +1664,7 @@ function renderState(args: {
     marksCleared,
     onToggleMark,
     suggestionDecisionsFor,
+    targetHeadersComplete,
     tickedRows,
     focusBinding,
   } = args;
@@ -1734,6 +1738,7 @@ function renderState(args: {
               answer's own grant arrives (`awaiting`). */}
           <ReviewTargetFrame
             headers={targetHeaders}
+            headersComplete={targetHeadersComplete}
             islandSrc={islandSrc}
             islandCredentialed={islandCredentialed}
             refused={islandRefused}
@@ -1806,6 +1811,7 @@ function renderState(args: {
           {pairTargets ? null : (
             <ReviewTargetFrame
               headers={targetHeaders}
+              headersComplete={targetHeadersComplete}
               islandSrc={islandSrc}
               islandCredentialed={islandCredentialed}
               refused={islandRefused}
@@ -2390,9 +2396,12 @@ function ReviewTargetIsland({
   onSettledEmpty,
   onLoadState,
   headers,
+  headersComplete,
 }: {
   /** The headers over this island: whose record addresses it may open (cinatra#3092). */
   headers: readonly LifecycleTargetHeader[] | null;
+  /** True when `headers` name every item this frame draws (cinatra#7947). */
+  headersComplete: boolean;
   src: string;
   /** True when this `src` carries a server-minted, expiring credential. */
   credentialed: boolean;
@@ -2621,7 +2630,7 @@ function ReviewTargetIsland({
   // opens the address the server gave for it. The sandbox stays as it is.
   useIslandOpenRecordRoad(frameRef, headers);
   // The ticked rows of a list, kept by the review this island stands in (cinatra#7947).
-  useIslandTickedRowsRoad(frameRef, headers);
+  useIslandTickedRowsRoad(frameRef, headers, headersComplete);
 
   const state: IslandLoadState = refused
     ? "timed-out"
@@ -3119,6 +3128,7 @@ export function ReviewTargetHeaders({
  */
 export function ReviewTargetFrame({
   headers,
+  headersComplete = false,
   islandSrc,
   islandCredentialed,
   onRetryResolve,
@@ -3129,6 +3139,9 @@ export function ReviewTargetFrame({
   onLoadState,
 }: {
   headers: readonly LifecycleTargetHeader[] | null;
+  /** True when `headers` name every item the island draws: a gate can pin more
+   *  items than an answer has headers for (cinatra#7947). */
+  headersComplete?: boolean;
   islandSrc: string;
   islandCredentialed: boolean;
   onRetryResolve: () => void;
@@ -3177,6 +3190,7 @@ export function ReviewTargetFrame({
       )}
       <ReviewTargetIsland
         headers={headers}
+        headersComplete={headersComplete}
         src={islandSrc}
         credentialed={islandCredentialed}
         refused={refused}
@@ -3268,6 +3282,7 @@ export function PairedReviewTargets({
           <ReviewTargetFrame
             key={placement.keys[index]}
             headers={[header]}
+            headersComplete
             islandSrc={island?.src ?? ""}
             islandCredentialed={island?.credentialed ?? false}
             refused={island === null}

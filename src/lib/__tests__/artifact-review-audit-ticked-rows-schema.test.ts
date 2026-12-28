@@ -27,6 +27,7 @@ describe("artifact_review_audit.ticked_rows — DDL parity (core__0171)", () => 
     const adds = texts.flatMap((t, i) => (/"artifact_review_audit" ADD COLUMN IF NOT EXISTS ticked_rows/.test(t) ? [i] : []));
     // red-first-expect: to have a length of 1
     expect(adds).toHaveLength(1);
+    expect(table, "the bootstrap creates the table").toBeGreaterThanOrEqual(0);
     expect(adds[0]).toBeGreaterThan(table);
     expect(texts[adds[0]!]!.replace('"we""ird"."artifact_review_audit"', "artifact_review_audit")).toBe(
       (await load()).reviewAuditTickedRowsDdlSql,
