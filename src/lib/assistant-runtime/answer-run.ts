@@ -169,6 +169,11 @@ export function keepAnswer(
   };
 }
 
+/** How long a reader waits for the next event of a log. An answer can think or work for
+ *  minutes without one, so silence is not its end: `ended` and `readFromElsewhere` say when
+ *  the reading is over. As long as the log of an ended answer is kept. */
+export const READER_WAITS_MS = 3_600_000;
+
 /** What a reader gets when the log of an answer has no end, so that a part of an answer
  *  never looks like a whole one. It is not in the log: only this reader needs it. */
 export const missingEnd = (threadId: string, runId: string): AgUiEvent => ({
