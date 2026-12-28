@@ -97,15 +97,25 @@ This package lets a workspace store a short report and open it again later. Each
 - Save a report with a title and a summary for the team.
 - Open a saved report and review the changes since the last update.
 `;
-/** A connector in which no road finds anything, with `logo` as the file of its logo. */
+/** What a conforming package of each kind holds beside its README, its logo and the common fields. */
+const OF_KIND = {
+  agent: { files: { "cinatra/oas.json": '{ "component_type": "Flow" }' } },
+  connector: {
+    cinatra: { sdkAbiRange: "^2" },
+    files: { "cinatra/config.json": JSON.stringify({ formatVersion: 1, access: { scope: { default: "user" } } }), "src/index.ts": "export const made = 1;\n" },
+  },
+  artifact: { cinatra: { artifact: { accepts: { dashboard: true } } }, files: {} },
+  skill: { files: { "skills/made-up/SKILL.md": "---\nname: made-up\ndescription: Writes a short report about the latest changes.\n---\n\n# Made up\n\nWrite a short report.\n" } },
+  workflow: { files: {} },
+};
+/** A package of `kind` in which no road finds anything, with `logo` as the file of its logo. */
 const packageOf = (logo, { kind = "connector", declared = `./${FILE}` } = {}) => ({
   "README.md": README,
   "package.json": JSON.stringify({
-    name: `@example-org/made-up-${kind}`, version: "0.1.0", license: "MIT", files: ["src", "cinatra", "assets"],
-    cinatra: { apiVersion: "cinatra.ai/v1", kind, sdkAbiRange: "^2", ...(declared ? { logo: declared } : {}) },
+    name: `@example-org/made-up-${kind}`, version: "0.1.0", license: "MIT", files: ["src", "cinatra", "assets", "skills"],
+    cinatra: { apiVersion: "cinatra.ai/v1", kind, ...OF_KIND[kind].cinatra, ...(declared ? { logo: declared } : {}) },
   }),
-  "cinatra/config.json": JSON.stringify({ formatVersion: 1, access: { scope: { default: "user" } } }),
-  "src/index.ts": "export const made = 1;\n",
+  ...OF_KIND[kind].files,
   [FILE]: logo,
 });
 function onDisk(files) {
@@ -124,7 +134,7 @@ const HINTED = [[HINT, FILE, "advisory"]];
 
 const entry = (files) => checkExtensionFiles(Object.entries(files).map(([path, text]) => ({ path, bytes: new TextEncoder().encode(text) }))).findings;
 const repository = (root) => runConformanceGate({ packageDir: root, sdkRoot, baseline: {} });
-const installation = (root) => readKindRoleFindingsFromStore(root, "connector");
+const installation = (root, kind = "connector") => readKindRoleFindingsFromStore(root, kind);
 const host = (root) => resolveDeclaredLogoInPackage(root, `./${FILE}`);
 
 /** Each road reports exactly `expected` about the package: a refusal on all three, a hint on the two that give hints. */
@@ -135,7 +145,7 @@ async function expectReport(files, expected, name) {
   expect(brief(entry(files)), name).toEqual(expected);
   const { blocking, advisory } = repository(root);
   expect({ blocking: brief(blocking), advisory: brief(advisory) }, name).toEqual({ blocking: refusals, advisory: hints });
-  expect(brief(await installation(root)), name).toEqual(refusals);
+  expect(brief(await installation(root, JSON.parse(files["package.json"]).cinatra.kind)), name).toEqual(refusals);
 }
 /** Whether the host gives a picture of the logo: the file itself, as an SVG data address and without an error. */
 function isShown(files) {
@@ -163,16 +173,16 @@ describe("a logo that the host does not show", () => {
     await expectReport(files, HINTED);
   }, TIMEOUT);
 
-  it("gives the hint for a package of every kind, as the one difference to a shown logo", () => {
+  it("gives the hint, as the only finding, for a conforming package of every kind", async () => {
+    expect(Object.keys(OF_KIND).sort()).toEqual([...EXTENSION_KINDS].sort());
     for (const kind of EXTENSION_KINDS) {
-      const shown = brief(entry(packageOf(GOOD, { kind })));
-      const more = entry(packageOf("PNG", { kind })).filter((f) => !shown.some((other) => other.join() === brief([f])[0].join()));
-      expect(brief(entry(packageOf("PNG", { kind }))), kind).toHaveLength(shown.length + 1);
-      expect(brief(more), kind).toEqual(HINTED);
-      expect(more[0].detail).toContain("This is a hint and refuses nothing");
-      expect(more[0].detail).toContain("export it again as a plain SVG");
+      await expectReport(packageOf(GOOD, { kind }), [], kind);
+      await expectReport(packageOf("PNG", { kind }), HINTED, kind);
+      const [hint] = entry(packageOf("PNG", { kind }));
+      expect(hint.detail).toContain("This is a hint and refuses nothing");
+      expect(hint.detail).toContain("export it again as a plain SVG");
     }
-  });
+  }, TIMEOUT);
 });
 
 describe("a logo beyond the size", () => {
