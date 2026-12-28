@@ -88,15 +88,32 @@ test("findLeaks does NOT flag legitimate author value exports", () => {
 // The host-only entry exports exactly the fenced ids, each from the module that defines it.
 const INTERNAL = readFileSync(resolve(REPO_ROOT, "packages/sdk-extensions/src/internal.ts"), "utf8");
 const exportedIds = (text) => [...valueExports(text)].sort();
-const exportedModules = (text) =>
-  [...new Set([...stripComments(text).matchAll(/from\s*["']\.\/([^"']+)["']/g)].map((m) => m[1]))].sort();
+// A module counts when its statement brings one of the exported ids; a statement with types only does not.
+const exportedModules = (text) => {
+  const ids = valueExports(text);
+  const statements = stripComments(text).matchAll(
+    /(?:export|import)\s*(\{[^}]*\})\s*from\s*["']\.\/([^"']+?)(?:\.[mc]?[jt]sx?)?["']/g,
+  );
+  const giving = [...statements].filter((m) => [...valueExports(`export ${m[1]}`)].some((id) => ids.has(id)));
+  return [...new Set(giving.map((m) => m[2]))].sort();
+};
 
 test("the host-only entry gives the same ids and modules with comments and in several statements", () => {
   const plain = 'export { A_CAPABILITY, B_CAPABILITY } from "./ids";';
-  const written = '// from "./old"\nexport {\n  // the first id\n  A_CAPABILITY,\n} from "./ids";\nexport { B_CAPABILITY } from "./ids";';
+  const written = '// export { A_CAPABILITY } from "./old";\nexport {\n  // the first id\n  A_CAPABILITY,\n} from "./ids";\nexport { B_CAPABILITY } from "./ids";';
   assert.deepEqual(exportedIds(written), exportedIds(plain));
   assert.deepEqual(exportedIds(written), ["A_CAPABILITY", "B_CAPABILITY"]);
   assert.deepEqual(exportedModules(written), ["ids"]);
+  for (const added of [
+    'export type { T } from "./types";',
+    'export { type U } from "./more";',
+    'import type { V } from "./other";',
+    'export { B_CAPABILITY } from "./ids.ts";',
+  ]) {
+    assert.deepEqual(exportedIds(`${written}\n${added}`), exportedIds(plain), added);
+    assert.deepEqual(exportedModules(`${written}\n${added}`), ["ids"], added);
+  }
+  assert.deepEqual(exportedModules('import { A_CAPABILITY } from "./ids"; export { A_CAPABILITY };'), ["ids"]);
 });
 
 test("FENCED_CONSTANTS lists each id of the host-only entry once, by name", () => {
