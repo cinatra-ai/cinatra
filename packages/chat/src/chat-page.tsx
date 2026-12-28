@@ -57,7 +57,7 @@ import {
 import type { UiMessage as Message, UiThread as Thread, UiThreadSummary as ThreadSummary } from "./types";
 import type { ChatViewComponents } from "./chat-messages-view";
 import type { ChatPageProps } from "./chat-page-props";
-import { editAndResend as runEditAndResend } from "./message-edit-flow";
+import { editAndResend as runEditAndResend, isEditedAway } from "./message-edit-flow";
 import { createTurnStreamRegistry, type TurnStreamToken } from "./turn-stream-registry";
 import {
   saveChatThreadInOrder,
@@ -958,6 +958,10 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
         handleMap: Object.fromEntries(assistantHandleMap),
       },
     );
+    // The answer is for this message in this conversation only (cinatra#8188): the
+    // reader may have opened another one, or edited the message, meanwhile.
+    const isGone = () => activeThreadIdRef.current !== threadId || isEditedAway(userMessage.id);
+    if (isGone()) return;
     // Optimistically append newly-tagged assistantUserIds BEFORE saveChatThread —
     // triggers the Slack-mode transition the moment the user sends.
     const newlyTaggedIds = collectNewlyTaggedIds(routing.externalMentions);
@@ -992,7 +996,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
         // Cinatra takeover — launch the stream FIRST so beginStream() registers the
         // abort controller in the same render batch that clears pendingExternalHandle
         // (removes the visible gap before the cinatra thinking indicator).
-        void streamResponse(currentMessages, "cinatra", undefined, undefined, undefined, undefined, boundCardClaim ?? undefined).finally(settleTheClaimedCards);
+        if (!isGone()) void streamResponse(currentMessages, "cinatra", undefined, undefined, undefined, undefined, boundCardClaim ?? undefined).finally(settleTheClaimedCards);
         setPendingExternalHandle(null);
       }, EXTERNAL_TAKEOVER_MS);
       return;
