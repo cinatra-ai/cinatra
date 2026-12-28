@@ -1,0 +1,191 @@
+{
+  "note": "Places where core's product code writes its own package scope or an open name in it (cinatra#7871), each with the reason it stands. Take an entry out when its place is gone.",
+  "places": [
+    {
+      "file": "packages/agents/src/agent-source-dirs.ts",
+      "code": "\"cinatra-ai\"",
+      "count": 1,
+      "reason": "Two source folders can hold the same agent; the folder of core's own packages is the last one tried."
+    },
+    {
+      "file": "packages/agents/src/builtin-assistant-template.ts",
+      "code": "\"@cinatra-ai\"",
+      "count": 1,
+      "reason": "The origin record of the built-in assistant, which is a package of core."
+    },
+    {
+      "file": "packages/agents/src/ensure-agent-package.ts",
+      "code": "\"@cinatra-ai/\"",
+      "count": 1,
+      "reason": "The licence acknowledgement of core's own build counts only for a package that lies in core's own source folder."
+    },
+    {
+      "file": "packages/agents/src/import-agent-core.ts",
+      "code": "\"@cinatra-ai\"",
+      "count": 2,
+      "reason": "The scope in the origin record when the instance has no name of its own yet."
+    },
+    {
+      "file": "packages/agents/src/mcp/agent-source-paths.ts",
+      "code": "\"cinatra-ai\"",
+      "count": 1,
+      "reason": "The source folder when the instance has no name of its own yet."
+    },
+    {
+      "file": "packages/agents/src/oas-compiler.ts",
+      "code": "\"cinatra-ai\"",
+      "count": 3,
+      "reason": "The compiler looks in the instance's own source folder first and in core's folder last."
+    },
+    {
+      "file": "packages/agents/src/package-name-alias.ts",
+      "code": "\"cinatra-ai\"",
+      "count": 1,
+      "reason": "The scope that the instance's own scope is mapped to; a name in it needs no alias."
+    },
+    {
+      "file": "packages/agents/src/package-name-alias.ts",
+      "code": "`@cinatra-ai/${",
+      "count": 1,
+      "reason": "The scope that the instance's own scope is mapped to; a name in it needs no alias."
+    },
+    {
+      "file": "packages/agents/src/reserved-workspace-slugs.ts",
+      "code": "/^@cinatra-ai\\/([a-z0-9][a-z0-9-]*)$/",
+      "count": 1,
+      "reason": "Core's own packages/ folders are published in this scope, so only a name in it can collide with one."
+    },
+    {
+      "file": "packages/agents/src/skill-actions.ts",
+      "code": "`@cinatra-ai/${",
+      "count": 1,
+      "reason": "The scope of a step's package reference that was written without one."
+    },
+    {
+      "file": "packages/chat/src/chat-path-codec.ts",
+      "code": "\"cinatra-ai\"",
+      "count": 1,
+      "reason": "The address of the default chat, which belongs to the built-in assistant."
+    },
+    {
+      "file": "packages/connectors-catalog/src/descriptors.mjs",
+      "code": "\"@cinatra-ai\"",
+      "count": 1,
+      "reason": "The one constant for the scope of the packages in core's connector catalog."
+    },
+    {
+      "file": "packages/extensions/src/destination-resolver.ts",
+      "code": "\"@cinatra-ai\"",
+      "count": 2,
+      "reason": "The scope to publish in when the instance has no name of its own yet."
+    },
+    {
+      "file": "packages/extensions/src/mcp/handlers.ts",
+      "code": "\"@cinatra-ai\"",
+      "count": 1,
+      "reason": "The scope of a registry search when the instance has no name of its own yet."
+    },
+    {
+      "file": "packages/extensions/src/purge-deps.ts",
+      "code": "\"cinatra-ai\"",
+      "count": 1,
+      "reason": "The source folder that is searched for agents that use a package before it is removed."
+    },
+    {
+      "file": "packages/llm/src/scripted-test-provider.ts",
+      "code": "/(?<![\\w/.:@+%=])@cinatra-ai\\/([a-z0-9][a-z0-9-]*)(?![\\w/-])/i",
+      "count": 1,
+      "reason": "The scripted provider of the test runs reads the agent's name from the sentence and answers with it."
+    },
+    {
+      "file": "packages/llm/src/scripted-test-provider.ts",
+      "code": "`@cinatra-ai/${",
+      "count": 2,
+      "reason": "The scripted provider of the test runs reads the agent's name from the sentence and answers with it."
+    },
+    {
+      "file": "packages/registries/src/dep-resolver/errors.ts",
+      "code": "\"@cinatra-ai/\"",
+      "count": 1,
+      "reason": "The scope an error message names when the caller gives none."
+    },
+    {
+      "file": "packages/registries/src/scope.ts",
+      "code": "\"@cinatra-ai\"",
+      "count": 1,
+      "reason": "The one constant for core's own scope; packages of every vendor may depend on the packages in it."
+    },
+    {
+      "file": "packages/registries/src/verdaccio/config.ts",
+      "code": "\"@cinatra-ai\"",
+      "count": 1,
+      "reason": "The scope of the registry settings when none is set."
+    },
+    {
+      "file": "packages/sdk-extensions/src/registry-contract.ts",
+      "code": "\"cinatra-ai\"",
+      "count": 1,
+      "reason": "The reserved namespace of the host: no vendor can take it."
+    },
+    {
+      "file": "packages/skills/src/extension-skill-resolver.ts",
+      "code": "\"@cinatra-ai/\"",
+      "count": 1,
+      "reason": "Four named chat skill packages of core's own scope get the reserved chat namespace; no other package can take it."
+    },
+    {
+      "file": "packages/skills/src/local-skill-files.ts",
+      "code": "\"cinatra-ai\"",
+      "count": 2,
+      "reason": "The source folder of the skill files that core's own packages bring."
+    },
+    {
+      "file": "src/app/api/llm-bridge/route.ts",
+      "code": "\"cinatra-ai\"",
+      "count": 2,
+      "reason": "A skill file is looked up in core's own source folder first and in each other vendor's folder after it."
+    },
+    {
+      "file": "src/lib/agent-run-enqueue.ts",
+      "code": "\"cinatra-ai\"",
+      "count": 1,
+      "reason": "The vendor in the setup address of a connector whose id names none."
+    },
+    {
+      "file": "src/lib/agents-store.ts",
+      "code": "\"cinatra-ai\"",
+      "count": 1,
+      "reason": "The agent list looks in the instance's own source folder first and in core's folder last."
+    },
+    {
+      "file": "src/lib/artifacts/artifact-authoring.ts",
+      "code": "/^@cinatra-ai\\//",
+      "count": 1,
+      "reason": "The name of an artifact extension in the search and in its details; it goes with cinatra#7871."
+    },
+    {
+      "file": "src/lib/artifacts/artifact-template.ts",
+      "code": "\"@cinatra-ai/\"",
+      "count": 1,
+      "reason": "The default title of an artifact made from a template; it goes with cinatra#7871."
+    },
+    {
+      "file": "src/lib/artifacts/artifact-template.ts",
+      "code": "/^@cinatra-ai\\//",
+      "count": 1,
+      "reason": "The default title of an artifact made from a template; it goes with cinatra#7871."
+    },
+    {
+      "file": "src/lib/boot/phases/extension-activation.ts",
+      "code": "\"@cinatra-ai/\"",
+      "count": 6,
+      "reason": "Log lines of the start: the short name is written to the log and decides nothing."
+    },
+    {
+      "file": "src/lib/connect-provisioning.ts",
+      "code": "\"cinatra-ai\"",
+      "count": 2,
+      "reason": "The vendor part of the webhook address of one named connector each."
+    }
+  ]
+}

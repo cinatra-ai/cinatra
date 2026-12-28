@@ -1,6 +1,6 @@
 import path from "node:path";
 import { lstatSync, readdirSync, readFileSync, rmSync } from "node:fs";
-import { defaultRepoSyncDeps, normalizeGitHubRemote, syncOneRepo } from "./dev-repo-sync.mjs";
+import { defaultRepoSyncDeps, normalizeRepositoryRemote, syncOneRepo } from "./dev-repo-sync.mjs";
 
 // ---------------------------------------------------------------------------
 // `cinatra setup` dev-extension clone bootstrap.
@@ -298,7 +298,7 @@ export function loadDevExtensionPins(repoRoot, readFile = readFileSync) {
     }
     // Repo-slug cross-check against the COMMITTED config URL. Local remotes
     // (file:// / absolute path — test fixtures) normalize to null and skip it.
-    const want = normalizeGitHubRemote(configUrlOf(spec));
+    const want = normalizeRepositoryRemote(configUrlOf(spec));
     if (want !== null && pin.repo.toLowerCase() !== want) {
       throw new Error(
         `[cinatra dev-extensions] "${pkgName}": lock pins repo "${pin.repo}" but the committed config URL ` +

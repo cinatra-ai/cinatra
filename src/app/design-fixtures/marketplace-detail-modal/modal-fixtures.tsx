@@ -229,7 +229,7 @@ export function MarketplaceDetailModalFixtures() {
           <div
             key={f.testId}
             data-testid={f.testId}
-            className="flex items-center justify-between gap-4 rounded-card border border-line bg-surface-strong px-4 py-3"
+            data-corner="box" className="flex items-center justify-between gap-4 rounded-xl border border-line bg-surface-strong px-4 py-3"
           >
             <div className="min-w-0">
               <p className="text-sm font-semibold text-foreground">{f.detail.displayName}</p>

@@ -304,7 +304,7 @@ describe("the contrast floors", () => {
 // declares every key the file names. The readings agree to two decimals. The
 // default pack is the reference pack of the file and has no pair under a floor.
 describe("the retro pack against the floors", () => {
-  it("is under no error floor, and under a warning floor on five pairs in dark", () => {
+  it("is under no error floor, and under a warning floor on six pairs in dark", () => {
     const { measurements, refusals, warnings } = measureOperatorTheme(emptyOperatorTheme("retro"));
     expect(refusals).toEqual([]);
     expect(warnings).toEqual([]);
@@ -315,6 +315,7 @@ describe("the retro pack against the floors", () => {
       "dark muted-text --muted-foreground on --surface-strong 6.75",
       "dark status-text --destructive-text on --background 3.17",
       "dark status-text --destructive-text on --destructive-soft 2.30",
+      "dark status-text --success on --success-soft 4.90",
     ]);
     // The three dark status inks stay over 4.5:1 (cinatra#5190).
     for (const token of ["--success-foreground", "--warning-foreground", "--info-foreground"]) {
