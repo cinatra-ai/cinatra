@@ -1,7 +1,8 @@
 // Main gives these results as well:
 // red-first-pin: a declaration without a surface
 // red-first-pin: offers the provider of the one owner and hands the key to that package
-// red-first-pin: the key stays with the owner when another package takes its place meanwhile
+// red-first-pin: another package takes its place while the install is read
+// red-first-pin: another package takes its place while the access is checked
 // One package owns a provider in the setup step: the only one that registers the
 // provider's surface and the only active one that declares the provider. The card
 // and the hand-over of the key go by that package (cinatra#5115).
@@ -13,6 +14,7 @@ import {
   recordActivatedLlmProviderDeclaration,
 } from "@cinatra-ai/agents/llm-provider-policy";
 import { LLM_PROVIDER_SURFACE_CAPABILITY } from "@cinatra-ai/sdk-extensions/internal";
+import { __resetExtensionUiRegistry, registerExtensionUiAction } from "@/lib/extension-ui-registry";
 import { __resetCapabilityRegistry, invalidateProvidersForPackage, registerCapabilityProvider } from "@/lib/extension-capabilities-registry";
 import { getLlmProviderSurfacePackageName } from "@/lib/llm-provider-surfaces";
 import SetupAiPage from "../page";
@@ -52,21 +54,33 @@ vi.mock("@/lib/database", () => ({
 }));
 vi.mock("@/lib/extensions", () => ({}));
 vi.mock("@/lib/extension-host-actor", () => ({ resolveExtensionActorContext: async () => ({}) }));
-vi.mock("@cinatra-ai/extensions/enforce-extension-access", () => ({}));
 const whileTheInstallIsRead = vi.fn();
+const whileTheAccessIsChecked = vi.fn();
+vi.mock("@cinatra-ai/extensions/enforce-extension-access", () => ({
+  canExtensionAccess: async () => {
+    whileTheAccessIsChecked();
+    return { allowed: true };
+  },
+}));
 vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
   readInstalledExtensionsByPackageName: async (packageName: string) => {
     whileTheInstallIsRead();
     return [{ id: `the install of ${packageName}`, packageName, kind: "connector", status: "active", isDefault: true }];
   },
 }));
-const handOver = vi.fn(async (_input: unknown) => ({ status: 500, body: {} }));
-vi.mock("@/lib/extension-action-dispatch", () => ({
-  dispatchExtensionUiAction: (input: unknown) => handOver(input),
-}));
+const save = vi.fn();
 
 const A = "@example/first-model-connector";
 const B = "@example/second-model-connector";
+
+/** The connector's own save action: the writer reaches it through the real dispatch. */
+function savesKeys(packageName: string) {
+  registerExtensionUiAction({
+    packageName,
+    id: "saveConnection",
+    handler: async (input) => save(packageName, (input as { apiKey?: string }).apiKey),
+  });
+}
 
 function registers(packageName: string) {
   registerCapabilityProvider(LLM_PROVIDER_SURFACE_CAPABILITY, { packageName, impl: { providerId: "openai" } });
@@ -99,6 +113,8 @@ async function card(): Promise<"missing" | "disabled" | "enabled"> {
 beforeEach(() => {
   __resetCapabilityRegistry();
   for (const name of [A, B]) clearActivatedLlmProviderDeclarationForPackage(name);
+  __resetExtensionUiRegistry();
+  for (const name of [A, B]) savesKeys(name);
   vi.clearAllMocks();
 });
 
@@ -115,19 +131,9 @@ describe("without one owner nothing is offered and no key is handed over", () =>
     expect(getLlmProviderSurfacePackageName("openai")).toBeNull();
     expect(await card()).toBe("disabled");
     expect(await continueSetupModelStepAction(null, submission())).toMatchObject({ ok: false, code: "connector-unavailable" });
-    expect(handOver).not.toHaveBeenCalled();
+    expect(save).not.toHaveBeenCalled();
   });
 });
-
-function expectTheKeyWentOnlyTo(packageName: string) {
-  expect(handOver).toHaveBeenCalledExactlyOnceWith(
-    expect.objectContaining({
-      installId: `the install of ${packageName}`,
-      actionId: "saveConnection",
-      input: expect.objectContaining({ apiKey: "a made-up key" }),
-    }),
-  );
-}
 
 it("offers the provider of the one owner and hands the key to that package", async () => {
   registers(A);
@@ -135,18 +141,21 @@ it("offers the provider of the one owner and hands the key to that package", asy
   expect(getLlmProviderSurfacePackageName("openai")).toBe(A);
   expect(await card()).toBe("enabled");
   await continueSetupModelStepAction(null, submission());
-  expectTheKeyWentOnlyTo(A);
+  expect(save.mock.calls).toEqual([[A, "a made-up key"]]);
 });
 
-it("the key stays with the owner when another package takes its place meanwhile", async () => {
+it.each([
+  ["another package takes its place while the install is read", whileTheInstallIsRead],
+  ["another package takes its place while the access is checked", whileTheAccessIsChecked],
+])("the key stays with the owner: %s", async (_name, moment) => {
   registers(A);
   declares(A);
-  whileTheInstallIsRead.mockImplementationOnce(() => {
+  moment.mockImplementationOnce(() => {
     invalidateProvidersForPackage(A);
     registers(B);
     declares(B);
   });
   await continueSetupModelStepAction(null, submission());
   expect(getLlmProviderSurfacePackageName("openai")).toBe(B);
-  expectTheKeyWentOnlyTo(A);
+  expect(save.mock.calls).toEqual([[A, "a made-up key"]]);
 });
