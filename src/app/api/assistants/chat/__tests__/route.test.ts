@@ -549,8 +549,8 @@ describe("POST /api/assistants/chat: the answer belongs to the server (cinatra#7
     claimAnswer.mockReturnValue(new Promise((resolve) => { free = () => resolve({ kind: "started", runId: "run-1", turnId: "turn-1" }); }));
     let say = (): void => {};
     let told = false;
-    runChatTurn.mockImplementation(async (args: { send: (e: string, d: unknown) => void; signal?: AbortSignal }) => {
-      args.signal?.addEventListener("abort", () => { told = true; });
+    runChatTurn.mockImplementation(async (args: { send: (e: string, d: unknown) => void; stopSignal: AbortSignal }) => {
+      args.stopSignal.addEventListener("abort", () => { told = true; });
       args.send("text", { content: "The first " });
       await new Promise<void>((resolve) => { say = resolve; });
       args.send("text", { content: "and the second." });
