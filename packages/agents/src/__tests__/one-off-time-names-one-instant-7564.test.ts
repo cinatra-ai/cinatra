@@ -61,10 +61,12 @@ const berlin = "Europe/Berlin";
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
+  vi.stubEnv("BETTER_AUTH_SECRET", "test-secret-for-7564-proposals");
   memory.row = null;
   memory.enqueue.mockClear();
 });
 afterEach(() => {
+  vi.unstubAllEnvs();
   vi.useRealTimers();
 });
 
@@ -84,16 +86,32 @@ const invalid = { ok: false, error: "scheduledAt is not a valid ISO datetime" };
 
 describe("near a clock change", () => {
   // Each clock time stands once on that day. The next one is an hour away from the change.
-  it.each([
+  const CLOCKS = [
     [berlin, "2027-03-28T01:30", "2027-03-28T00:30:00.000Z"],
     [berlin, "2027-10-31T01:30", "2027-10-30T23:30:00.000Z"],
     ["America/New_York", "2027-03-14T03:30", "2027-03-14T07:30:00.000Z"],
     ["America/New_York", "2027-11-07T02:30", "2027-11-07T07:30:00.000Z"],
     ["Australia/Sydney", "2027-10-03T01:30", "2027-10-02T15:30:00.000Z"],
-  ])("%s %s is its own instant on every road -7564", async (timezone, clock, iso) => {
+  ];
+
+  it.each(CLOCKS)("%s %s is its own instant for the setter and the install -7564", async (timezone, clock, iso) => {
     expect(installIntentFor({ kind: "scheduled", runAt: clock, timezone })?.scheduledAt?.toISOString()).toBe(iso);
     expect(await schedule(clock, timezone)).toMatchObject({ ok: true });
     await expectScheduled(iso);
+  });
+
+  it.each(CLOCKS)("%s %s can be proposed until its own instant -7564", async (timezone, clock, iso) => {
+    const propose = () => proposeTriggerSchedule({
+      templateId: "template", orgId: "org", userId: actor.userId,
+      schedule: { kind: "scheduled", runAt: clock, timezone },
+    });
+    vi.setSystemTime(Date.parse(iso) - 60_000);
+    const before = await propose();
+    vi.setSystemTime(Date.parse(iso));
+    expect([before, await propose()]).toEqual([
+      { ok: true, token: expect.any(String), expiresAt: expect.any(Number) },
+      { ok: false, reason: "past_time" },
+    ]);
   });
 
   // red-first-pin: near a clock change a time that is left out or repeated is read as before -7564
