@@ -295,7 +295,7 @@ describe.skipIf(!RUN)("the messages that waited and were sent", () => {
       expect(rows).toEqual([{ copies: 1 }]);
       await answer(threadId, "a1", "q1");
       // As the statement that sends it does.
-      await db.query(`DELETE FROM cinatra."assistant_waiting_messages" WHERE thread_id = $1`, [threadId]);
+      await db.query(`DELETE FROM "${SCHEMA}"."assistant_waiting_messages" WHERE thread_id = $1`, [threadId]);
       await send(threadId, "q1", asked("s1"), asked("s2"));
       expect(order(threadId)).toBe("q1 a1 s1 s2");
     });
