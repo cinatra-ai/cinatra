@@ -42,7 +42,7 @@ describe("0.16 — the compiler flags a step that saves an undeclared type", () 
   it("flags a save to the dynamic namespace with the named reason", () => {
     const findings = scanOasForUndeclaredTypeSaves(
       oasSaving("@dynamic/types:blog-pipeline-selected-idea"),
-      { produces: ["@cinatra-ai/blog-post-artifact"] },
+      { produces: ["@example/field-note-artifact"] },
     );
     expect(findings).toHaveLength(1);
     expect(findings[0]!.code).toBe("OAS-RUNTIME-013");
@@ -53,7 +53,7 @@ describe("0.16 — the compiler flags a step that saves an undeclared type", () 
   it("flags a save to a type the agent neither declares nor depends on", () => {
     const findings = scanOasForUndeclaredTypeSaves(
       oasSaving("@cinatra-ai/linkedin-artifact:post"),
-      { produces: ["@cinatra-ai/blog-post-artifact"], dependsOn: [] },
+      { produces: ["@example/field-note-artifact"], dependsOn: [] },
     );
     expect(findings).toHaveLength(1);
     expect(findings[0]!.message).toContain("@cinatra-ai/linkedin-artifact");
@@ -61,8 +61,8 @@ describe("0.16 — the compiler flags a step that saves an undeclared type", () 
 
   it("passes a save to a type the agent declares it produces", () => {
     expect(
-      scanOasForUndeclaredTypeSaves(oasSaving("@cinatra-ai/blog-post-artifact:post"), {
-        produces: ["@cinatra-ai/blog-post-artifact"],
+      scanOasForUndeclaredTypeSaves(oasSaving("@example/field-note-artifact:post"), {
+        produces: ["@example/field-note-artifact"],
       }),
     ).toEqual([]);
   });

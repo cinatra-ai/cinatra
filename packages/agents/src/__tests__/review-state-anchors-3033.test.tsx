@@ -76,7 +76,7 @@ const POST: { header: LifecycleTargetHeader; display: string } = {
   header: {
     title: "Pick a stack you can upgrade",
     typeLabel: "Blog Post",
-    objectType: "@cinatra-ai/blog-post-artifact:post",
+    objectType: "@example/field-note-artifact:post",
     revisionId: "rev-post-3033",
     facts: ["organization", "text/markdown", "updated 2 min ago"],
   },
