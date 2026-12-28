@@ -1295,9 +1295,13 @@ describe.each<Provider>(["openai", "anthropic"])("an answer that has to end, wit
     answers.requestAnswerStop.mockResolvedValue({ runId: "r-1", running: true });
   });
 
+  /** A missing module is a failed test here, and not a file that does not load. */
+  const answerRun = () => import("../answer-run").catch(() => ({}) as typeof import("../answer-run"));
+
   /** The answer as the route starts it. Comes back when "Half" has arrived. */
   async function ask() {
-    const { startAnswer } = await import("../answer-run");
+    const { startAnswer } = await answerRun();
+    expect(startAnswer, "an answer runs on its own").toBeTypeOf("function");
     const spoke = door();
     const answer = await startAnswer({
       threadId: "t-1", assistantUserId: null, messageId: "m-2", promptMessageId: "m-1", several: false,
@@ -1312,7 +1316,7 @@ describe.each<Provider>(["openai", "anthropic"])("an answer that has to end, wit
     return answer;
   }
   const stop = async () => {
-    const { stopAnswer } = await import("../answer-run");
+    const { stopAnswer } = await answerRun();
     expect(stopAnswer, "a person can stop an answer").toBeTypeOf("function");
     await stopAnswer({ threadId: "t-1", answer: "r-1" });
   };
