@@ -216,6 +216,10 @@ describe("a host peer at run time", () => {
     expect(entry('export * from "./lib";\n', { "src/lib/index.ts": 'export * from "../deep";\n', ...deep })).toHaveLength(1);
     expect(details(RULE, { cinatra, pkg: { exports: { "./deep": "./src/deep.ts" } }, tree: { "src/register.ts": `export * from "${NAME}/deep";\n`, ...deep } })).toHaveLength(1);
     expect(entry('export type * from "./deep";\n', deep)).toEqual([]);
+    const index = { "src/index.ts": deep["src/deep.ts"] };
+    expect(entry('import ".";\n', index)).toEqual([expect.stringContaining("src/index.ts")]);
+    expect(entry('import "./lib/a";\n', { "src/lib/a.ts": 'import "..";\n', ...index })).toEqual([expect.stringContaining("src/index.ts")]);
+    expect(entry('import "../";\n', { "index.ts": deep["src/deep.ts"] })).toEqual([expect.stringMatching(/^index\.ts /)]);
   }, TIMEOUT);
 });
 

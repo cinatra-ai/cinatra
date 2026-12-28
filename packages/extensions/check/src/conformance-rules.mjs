@@ -1524,15 +1524,16 @@ const isConnectorWorkFile = (rel) => isUiImportFile(rel) && !/(?:^|\/)(?:__tests
 
 /**
  * The files of a connector's folder the two rules read (cinatra#7330):
- * everything under `src/`, everything published, and what those files load at
- * run time from elsewhere in the package (`filesLoadedFrom`), published or not:
+ * everything under `src/`, everything published, the declared server entry, and
+ * what those files load at run time from elsewhere in the package (`filesLoadedFrom`), published or not:
  * the build of the server entry takes such a file from the folder.
  */
 export function connectorWorkFiles(pkg, files, published, readText) {
   if (kindOf(pkg) !== CONNECTOR_KIND) return [];
   const packed = new Set(published);
   const code = files.filter(isConnectorWorkFile);
-  const start = code.filter((rel) => rel.startsWith("src/") || packed.has(rel));
+  const entry = declaredServerEntry(pkg)?.rel;
+  const start = code.filter((rel) => rel.startsWith("src/") || packed.has(rel) || rel === entry);
   const others = code.filter((rel) => !start.includes(rel) && spellsConnectorWork(readText(rel)));
   if (others.length === 0) return start;
   const loaded = filesLoadedFrom(pkg, files, start, readText);
@@ -2571,7 +2572,7 @@ const RUNTIME_EXTENSIONS = Object.freeze([".ts", ".tsx", ".mts", ".cts", ".mjs",
 /** The file of the package a specifier of `from` loads, or null: a relative path, or the package's own name through `exports`. */
 function packageFileOf(pkg, files, from, spec) {
   let path = null;
-  if (/^\.\.?\//.test(spec)) path = normalizePackagePath(`${from}/../${spec}`);
+  if (/^\.\.?(?:\/|$)/.test(spec)) path = normalizePackagePath(`${from}/../${spec}`);
   else if (nonEmptyStr(pkg.name) && (spec === pkg.name || spec.startsWith(`${pkg.name}/`)) && isPlainObject(pkg.exports)) {
     const target = loaderExportsTarget(pkg.exports, `.${spec.slice(pkg.name.length)}`);
     path = target === null ? null : normalizePackagePath(target);
@@ -2579,7 +2580,8 @@ function packageFileOf(pkg, files, from, spec) {
   if (path === null) return null;
   // A TypeScript source names the built file: `./x.js` is `./x.ts` or `./x.tsx` before the build.
   const sources = /\.[mc]?jsx?$/.test(path) ? [path.replace(/js(x?)$/, "ts$1"), path.replace(/js$/, "tsx")] : [];
-  return [path, ...sources, ...RUNTIME_EXTENSIONS.map((ext) => path + ext), ...RUNTIME_EXTENSIONS.map((ext) => `${path}/index${ext}`)].find((p) => files.has(p)) ?? null;
+  const index = path === "" ? "index" : `${path}/index`;
+  return [path, ...sources, ...RUNTIME_EXTENSIONS.map((ext) => path + ext), ...RUNTIME_EXTENSIONS.map((ext) => index + ext)].find((p) => files.has(p)) ?? null;
 }
 
 /** The code files `start` loads at run time, itself included, followed through the package's own files: each path with its specifiers. */

@@ -14,11 +14,11 @@ const dispatch = `const dispatch = "${id}";`;
 const request = 'fetch("/api/chat");';
 const connector = { name: "@example-org/report-connector", cinatra: { kind: "connector" } };
 
-function fixture(code) {
+function fixture(code, { exports, serverEntry } = {}) {
   return {
     "package.json": JSON.stringify({
-      ...connector, version: "0.1.0", license: "MIT", files: ["src/index.ts", "cinatra", "lib"],
-      cinatra: { ...connector.cinatra, apiVersion: "cinatra.ai/v1", sdkAbiRange: "^2" },
+      ...connector, version: "0.1.0", license: "MIT", files: ["src/index.ts", "cinatra", "lib"], exports,
+      cinatra: { ...connector.cinatra, serverEntry, apiVersion: "cinatra.ai/v1", sdkAbiRange: "^2" },
     }),
     "README.md": `# Report connector
 
@@ -76,8 +76,10 @@ it.each([
   ["a re-export", 'export * from "../shared/chat.ts";'],
   ["import()", 'const { ask } = await import("../shared/chat");'],
   ["require()", 'const { ask } = require("../shared/chat");'],
+  ["import = require()", 'import chat = require("../shared/chat");'],
+  ["the package's own name", 'import { ask } from "@example-org/report-connector/chat";'],
 ])("the gate reads an unpublished file the package loads by %s", (_, code) => {
-  const files = { ...fixture(code), "shared/chat.ts": `export const ask = () => ${request}` };
+  const files = { ...fixture(code, { exports: { "./chat": "./shared/chat.ts" } }), "shared/chat.ts": `export const ask = () => ${request}` };
   expect(gate(files)).toEqual([refusal(chat, "shared/chat.ts")]);
 });
 
@@ -85,6 +87,21 @@ it("the gate follows more than one step, from published code outside src too", (
   const files = { ...fixture("export {};"), "lib/run.js": 'import "../shared/index.js";', "shared/index.ts": 'import "./chat/ask";',
     "shared/chat/ask.ts": `import "../index"; ${dispatch}` };
   expect(gate(files)).toEqual([refusal(starts, "shared/chat/ask.ts")]);
+});
+
+it.each([
+  ["..", "shared/chat/ask.ts", "shared/index.ts"],
+  [".", "shared/ask.ts", "shared/index.ts"],
+  ["../", "shared/ask.ts", "index.ts"],
+])("the gate follows a folder written as %s", (spec, from, folderIndex) => {
+  const files = { ...fixture(`import "../${from}";`), [from]: `import "${spec}";`, [folderIndex]: request };
+  expect(gate(files)).toEqual([refusal(chat, folderIndex)]);
+});
+
+it("the gate reads a server entry outside src that is not published", () => {
+  const files = { ...fixture("export {};", { exports: { "./register": "./server/register.ts" }, serverEntry: "./register" }),
+    "server/register.ts": `export const register = () => ${request}` };
+  expect(gate(files)).toContainEqual(refusal(chat, "server/register.ts"));
 });
 
 it("the gate leaves out a file that only a type import, a test or repository tooling names", () => {
