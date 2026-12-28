@@ -29,8 +29,16 @@ import { afterEach, describe, expect, it } from "vitest";
 import { AlertDialog, AlertDialogContent, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
-import * as sdkAlertDialog from "../../../../packages/sdk-ui/src/ui/alert-dialog";
-import * as sdkDialog from "../../../../packages/sdk-ui/src/ui/dialog";
+import {
+  AlertDialog as SdkAlertDialog,
+  AlertDialogContent as SdkAlertDialogContent,
+  AlertDialogTitle as SdkAlertDialogTitle,
+} from "../../../../packages/sdk-ui/src/ui/alert-dialog";
+import {
+  Dialog as SdkDialog,
+  DialogContent as SdkDialogContent,
+  DialogTitle as SdkDialogTitle,
+} from "../../../../packages/sdk-ui/src/ui/dialog";
 
 afterEach(cleanup);
 
@@ -119,20 +127,19 @@ const MODALS = [
   },
   {
     name: "Dialog of the SDK",
-    open: h(sdkDialog.Dialog, { open: true }, h(sdkDialog.DialogContent, { "aria-describedby": undefined }, h(sdkDialog.DialogTitle, null, "Title"))),
+    open: h(SdkDialog, { open: true }, h(SdkDialogContent, { "aria-describedby": undefined }, h(SdkDialogTitle, null, "Title"))),
     overlay: "dialog-overlay",
     content: "dialog-content",
   },
   {
     name: "AlertDialog of the SDK",
-    open: h(sdkAlertDialog.AlertDialog, { open: true }, h(sdkAlertDialog.AlertDialogContent, { "aria-describedby": undefined }, h(sdkAlertDialog.AlertDialogTitle, null, "Title"))),
+    open: h(SdkAlertDialog, { open: true }, h(SdkAlertDialogContent, { "aria-describedby": undefined }, h(SdkAlertDialogTitle, null, "Title"))),
     overlay: "alert-dialog-overlay",
     content: "alert-dialog-content",
   },
 ] as const;
 
 describe("the sidebar's own stacking level is the number to beat", () => {
-  // red-first-pin: reads a real z-index off the fixed sidebar
   it("reads a real z-index off the fixed sidebar", () => {
     expect(SIDEBAR_Z).toBeGreaterThan(0);
   });
@@ -155,14 +162,12 @@ describe.each(MODALS)(
       expect(zIndexOf(classesOf(content), content)).toBeGreaterThan(SIDEBAR_Z);
     });
 
-    // red-first-pin: keeps its own content above its own scrim
     it("keeps its own content above its own scrim", () => {
       expect(zIndexOf(classesOf(content), content)).toBeGreaterThan(
         zIndexOf(classesOf(overlay), overlay),
       );
     });
 
-    // red-first-pin: stays BELOW the portalled popover band, so a select inside it still opens
     it("stays BELOW the portalled popover band, so a select inside it still opens", () => {
       // The band is bounded on BOTH sides: a scrim raised above the app chrome
       // could just as easily bury the popover / dropdown / select
