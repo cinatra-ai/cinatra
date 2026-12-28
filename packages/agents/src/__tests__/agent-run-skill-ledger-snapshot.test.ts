@@ -311,7 +311,6 @@ describe("agent-run skill-usage ledger snapshot (#848)", () => {
     ).toEqual([]);
   });
 
-  // red-first-pin: clears the record after a skip even when the assigned skills cannot be read
   it("clears the record after a skip even when the assigned skills cannot be read", async () => {
     skillLedgerMock.readRunSkillChoice.mockReturnValue({ kind: "none" });
     await startWithUnreadAssignments();
