@@ -53,7 +53,10 @@ function answerSelectedBy(
 // ---------------------------------------------------------------------------
 
 const RequestSchema = z.object({
-  parentRunId: z.string().min(1),
+  // A context step of an embedded agent that declares its slots may send "" with v3.
+  parentRunId: z.string(),
+  // The v3 attestation covers this encoded slot record.
+  contextRecord: z.string().optional(),
   parentPackageName: z.string().min(1),
   slotId: z.string().min(1),
   projectId: z.string().optional(),
@@ -96,10 +99,12 @@ export async function POST(req: Request): Promise<Response> {
   let ctx: DerivedContext | undefined;
   try {
     ctx = await deriveContextRouteContext(req, body, "finalize");
-    // Load the slot from the VERIFIED owner (the run package, or the composed
-    // child that the run package's own OAS binds to this slotId), never the body.
     // Actor + audit-store scoping below stays on the run package (trustedPackageName).
-    const slot = await loadTrustedSlot(ctx.trustedSlotPackageName, body.slotId);
+    const slot = await loadTrustedSlot(
+      ctx.trustedSlotPackageName,
+      body.slotId,
+      ctx.verifiedSlots,
+    );
 
     // Parse the selection envelope; reject a slotId / resolutionMode that
     // disagrees with the trusted slot.
@@ -149,6 +154,7 @@ export async function POST(req: Request): Promise<Response> {
           actor: ctx.actor,
           runId: ctx.run.id,
           trustedSlotPackageName: ctx.trustedSlotPackageName,
+          verifiedSlots: ctx.verifiedSlots,
           projectId: ctx.projectId,
           assignmentScope: {
             snapshot: ctx.run.assignmentScopeSnapshot,
