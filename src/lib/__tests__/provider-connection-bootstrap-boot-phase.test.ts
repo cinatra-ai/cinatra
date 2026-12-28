@@ -103,6 +103,7 @@ vi.mock("@/lib/database", () => ({
     return true;
   },
   readDefaultLlmProviderFromDatabase: () => defaultProvider.value,
+  // red-first-expect: No "writeDefaultLlmProviderToDatabase" export is defined on the "@/lib/database" mock
   writeDefaultLlmProviderWithRecordToDatabase: (
     provider: string,
     record: { key: string; expectedRaw: string | null; next: unknown },

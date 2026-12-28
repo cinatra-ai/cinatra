@@ -1,4 +1,4 @@
-// red-first-expect: buildPairedMetadataChangeQuery is not a function
+// red-first-expect: buildPairedMetadataChangeQuery) is not a function
 import { expect, it } from "vitest";
 import { buildPairedMetadataChangeQuery } from "../database-metadata";
 

@@ -39,6 +39,7 @@ function orgAdmin(): ActorContext {
   };
 }
 
+// red-first-expect: writeDefaultLlmProviderToDatabase) is not a function
 describe("updateDefaultLlmProvider", () => {
   beforeEach(() => {
     logAuditEventStrict.mockResolvedValue({ id: "audit-1" });
