@@ -270,7 +270,12 @@ describe("the same guard for a named person, without a session", () => {
   const ask = { path: PATH, threadId: "th-1", userId: "user-1", orgId: "org-1" };
   const allowed = { instances: ["site-1"], audience: true, admin: false, read: true };
   let state = { ...allowed };
-  const canReadAssistantThread = vi.fn(() => state.read);
+  const PERSON = { userId: "user-1", activeOrgId: "org-1", isPlatformAdmin: false };
+  const readAssistantThreadPayloadForActor = vi.fn(() => (state.read ? { id: "th-1", messages: [] } : null));
+  const readAssistantRegistryForActor = vi.fn(async (_person: unknown) =>
+    state.audience ? [CINATRA, WORDPRESS] : [],
+  );
+  const getOwnedUnboundAssistantThreadById = vi.fn((_id: string, _person: unknown) => ({ id: "th-1" }));
   const createInstanceListAuthority = vi.fn(
     (_kind: string, resolveActor: () => Promise<{ userId: string; orgId: string } | null>) =>
       async (rows: { id: string }[]) => {
@@ -282,18 +287,19 @@ describe("the same guard for a named person, without a session", () => {
   );
 
   beforeEach(() => {
+    vi.clearAllMocks();
     state = { ...allowed };
     vi.doMock("@/lib/better-auth-db", () => ({ readUserIsPlatformAdmin: async () => state.admin }));
     vi.doMock("@/lib/assistant-registry-reader", () => ({
       resolveAssistantAudienceContext: async (person: unknown) => person,
-      readAssistantRegistryForActor: async () => (state.audience ? [WORDPRESS] : []),
+      readAssistantRegistryForActor,
     }));
     vi.doMock("@/lib/connector-instance-write-authority", () => ({ createInstanceListAuthority }));
-    vi.doMock("@/lib/assistant-thread-read", () => ({ canReadAssistantThread }));
+    vi.doMock("@/lib/assistant-thread-read", () => ({ readAssistantThreadPayloadForActor }));
     vi.doMock("@/lib/assistant-thread-store", () => ({
       getAssistantThreadByIdInContainer: () => null,
       getAssistantThreadBySlug: () => ({ id: "th-1" }),
-      getOwnedUnboundAssistantThreadById: () => null,
+      getOwnedUnboundAssistantThreadById,
       getOwnedUnboundAssistantThreadBySlug: () => null,
     }));
   });
@@ -314,6 +320,7 @@ describe("the same guard for a named person, without a session", () => {
     const can = resolver.canPersonOpenChatThread;
 
     expect(await can(ask)).toBe(true);
+    expect(readAssistantRegistryForActor.mock.calls).toEqual([[PERSON]]);
     state.instances = [];
     expect(await can(ask)).toBe(false);
     state = { ...allowed, audience: false };
@@ -323,7 +330,8 @@ describe("the same guard for a named person, without a session", () => {
 
     state = { ...allowed, admin: true };
     expect(await can(ask)).toBe(true);
-    expect(canReadAssistantThread).toHaveBeenLastCalledWith({
+    expect(readAssistantRegistryForActor).toHaveBeenLastCalledWith({ ...PERSON, isPlatformAdmin: true });
+    expect(readAssistantThreadPayloadForActor).toHaveBeenLastCalledWith({
       threadId: "th-1",
       actorUserId: "user-1",
       isPlatformAdmin: true,
@@ -332,5 +340,13 @@ describe("the same guard for a named person, without a session", () => {
     expect(await can({ ...ask, threadId: "th-2" })).toBe(false);
     // Without an organization nobody may use an instance.
     expect(await can({ ...ask, orgId: null })).toBe(false);
+  });
+
+  it("looks for a thread without an assistant among that person's own", async () => {
+    expect(resolver).toHaveProperty("canPersonOpenChatThread");
+    const unbound = { ...ask, path: "/chat/cinatra-ai/cinatra-assistant/th-1" };
+
+    expect(await resolver.canPersonOpenChatThread(unbound)).toBe(true);
+    expect(getOwnedUnboundAssistantThreadById.mock.calls).toEqual([["th-1", { userId: "user-1", orgId: "org-1" }]]);
   });
 });

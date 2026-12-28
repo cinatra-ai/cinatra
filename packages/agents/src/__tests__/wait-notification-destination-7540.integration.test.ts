@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { Client } from "pg";
 
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
+import { isRunStartToolName } from "../../../chat/src/run-start-tool-names";
 import { ARTIFACT_REVIEW_REDIRECT_RENDERER_ID } from "../agent-builder-ids";
 import { dispatchAutoGateOpen, setRunWaitNotifier } from "../run-wait-notifier";
 
@@ -127,15 +128,27 @@ describe.skipIf(!HAS_DB)("cinatra#7540 — stored links for waiting runs", () =>
     setRunWaitNotifier(null);
   });
 
-  /** The runs whose cards the conversation draws, read as the chat reads it. */
+  /** The runs whose cards the conversation draws: the chat's own read, and its condition for a run card. */
   function shownRuns(threadId: string) {
     const messages = (reconstructThreadPayload(threadId)?.messages ?? []) as Array<{
-      parts?: Array<{ runId?: string }>;
+      parts?: Array<{ kind?: string; name?: string; runId?: string }>;
     }>;
-    return messages.flatMap((m) => m.parts ?? []).flatMap((p) => p.runId ?? []);
+    return messages
+      .flatMap((m) => m.parts ?? [])
+      .flatMap((p) => (p.kind === "tool_call" && isRunStartToolName(p.name) && p.runId ? [p.runId] : []));
   }
 
-  async function seedRun(owner: string | null = STARTER, setup = false) {
+  /** The person's message, as the client saves it. */
+  async function saveMessage(threadId: string) {
+    const ask = `legacy:${randomUUID()}`;
+    await c.query(
+      `INSERT INTO "${TEST_SCHEMA}"."assistant_turns" (id, thread_id, role, content, ordinal)
+       VALUES ($1, $2, 'user', $3, 0)`,
+      [ask, threadId, { id: ask, role: "user", content: "Write a draft" }],
+    );
+  }
+
+  async function seedRun(owner: string | null = STARTER, setup = false, saved = true) {
     const runId = randomUUID();
     const threadId = randomUUID();
     await c.query(
@@ -149,13 +162,8 @@ describe.skipIf(!HAS_DB)("cinatra#7540 — stored links for waiting runs", () =>
          VALUES ($1, $2, $3, $4)`,
         [threadId, ORG, owner, ASSISTANT],
       );
-      // The person's message, and the assistant's turn as the chat stores both.
-      const ask = `legacy:${randomUUID()}`;
-      await c.query(
-        `INSERT INTO "${TEST_SCHEMA}"."assistant_turns" (id, thread_id, role, content, ordinal)
-         VALUES ($1, $2, 'user', $3, 0)`,
-        [ask, threadId, { id: ask, role: "user", content: "Write a draft" }],
-      );
+      if (saved) await saveMessage(threadId);
+      // The assistant's turn, as the server stores it.
       await c.query(
         `INSERT INTO "${TEST_SCHEMA}"."assistant_turns" (id, thread_id, run_id, role, content, created_at)
          VALUES ($1, $2, $3, 'assistant', $4, now() + interval '1 second')`,
@@ -170,8 +178,8 @@ describe.skipIf(!HAS_DB)("cinatra#7540 — stored links for waiting runs", () =>
           },
         ],
       );
-      // The conversation really shows the run.
-      expect(shownRuns(threadId)).toEqual([runId]);
+      // The conversation shows the run once its first message is saved.
+      expect(shownRuns(threadId)).toEqual(saved ? [runId] : []);
     }
     return { runId, threadId, chat: `/chat/example/assistant/${threadId}`, page: `/agents/example/draft/${runId}` };
   }
@@ -298,6 +306,16 @@ describe.skipIf(!HAS_DB)("cinatra#7540 — stored links for waiting runs", () =>
     await offerAssistantTo(`${TAG}-another-org`);
     await pause(runId, REVIEW);
     expect((await notification(runId)).href).toBe(page);
+  });
+
+  it("opens the run page while the conversation has no saved message", async () => {
+    const { runId, threadId, page } = await seedRun(STARTER, false, false);
+    expect(reconstructThreadPayload(threadId)).toBeNull();
+    await pause(runId, { reviewTaskId: "wayflow-text", values: { stepNumber: 3 } });
+    expect((await notification(runId)).href).toBe(page);
+
+    await saveMessage(threadId);
+    expect(shownRuns(threadId)).toEqual([runId]);
   });
 
   it("opens the run page when the starter replaced the turn by an edit", async () => {

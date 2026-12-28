@@ -540,7 +540,9 @@ export function resolveChatRouteForCurrentActor(
  *
  * It asks what the /chat page asks: the same route guard, with the registry, the
  * instance authority and the own unbound threads of the named person, and then
- * the same thread access rule. The address has to lead to exactly this thread.
+ * the same thread read. The address has to lead to exactly this thread, and the
+ * read has to return it: in a new conversation the assistant's turn can be stored
+ * before the first message is, and until then there is nothing to show.
  *
  * `orgId` stands for the organization the person has open when they follow the
  * link. A failed read throws; the caller decides what it shows then.
@@ -586,6 +588,6 @@ export async function canPersonOpenChatThread(input: {
       store.getOwnedUnboundAssistantThreadBySlug(slug, { userId, orgId })?.id ?? null,
   });
   if (resolution.kind !== "resolved" || resolution.threadId !== threadId) return false;
-  const { canReadAssistantThread } = await import("@/lib/assistant-thread-read");
-  return canReadAssistantThread({ threadId, actorUserId: userId, isPlatformAdmin });
+  const { readAssistantThreadPayloadForActor } = await import("@/lib/assistant-thread-read");
+  return readAssistantThreadPayloadForActor({ threadId, actorUserId: userId, isPlatformAdmin }) !== null;
 }
