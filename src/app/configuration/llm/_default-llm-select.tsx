@@ -13,12 +13,12 @@ import { Separator } from "@/components/ui/separator";
 type DefaultProvidersCardProps = {
   defaultLlmProvider: string;
   /**
-   * S3 (cinatra#2388): the FULL default-capable provider set, serialized by
-   * the server page from the ABI v2 `defaultCapable` declarations. The LLM
-   * provider selector is ENABLED and offers exactly this set; the change posts
-   * to the EXPLICIT split action (`setDefaultLlmProviderAction`), which routes
-   * through the provider-commit machine's Administration transition. Optional
-   * + defaulted so existing callers keep the previous single-provider render.
+   * S3 (cinatra#2388): the providers whose active connector declares
+   * `defaultCapable`, serialized by the server page. The LLM provider selector
+   * is ENABLED and offers exactly this set, none when no such connector is
+   * active (cinatra#5115); the change posts to the EXPLICIT split action
+   * (`setDefaultLlmProviderAction`), which routes through the provider-commit
+   * machine's Administration transition.
    */
   defaultCapableProviders?: string[];
   defaultImageProvider: string;
@@ -55,7 +55,7 @@ type DefaultProvidersCardProps = {
 
 export function DefaultProvidersCard({
   defaultLlmProvider,
-  defaultCapableProviders = ["openai"],
+  defaultCapableProviders = [],
   defaultImageProvider,
   openaiConnected,
   anthropicConnected,
@@ -66,13 +66,11 @@ export function DefaultProvidersCard({
   agentCreationModel,
   agentCreationPinActive = false,
 }: DefaultProvidersCardProps) {
-  // S3 (cinatra#2388): the LLM provider selector is ENABLED with the full
-  // default-capable set. The provider change is an EXPLICIT split action —
+  // S3 (cinatra#2388): the LLM provider selector is ENABLED with the providers
+  // it is given. The provider change is an EXPLICIT split action —
   // its own "Change provider" submit posting `setDefaultLlmProviderAction`
   // (the transactional Administration transition) — and the combined
   // "Save defaults" below never submits the provider.
-  const llmOptions =
-    defaultCapableProviders.length > 0 ? defaultCapableProviders : ["openai"];
 
   // Image generation provider — Anthropic deactivated; to re-enable: add "anthropic" back to the filter array and SelectItem below
   const imageConnected = { openai: openaiConnected, anthropic: anthropicConnected, gemini: geminiConnected };
@@ -80,8 +78,10 @@ export function DefaultProvidersCard({
   const imageLocked = imageConnectedProviders.length <= 1;
   const imageLockedValue = imageConnectedProviders[0] ?? "openai";
 
+  // A stored default whose connector is not active is not in the list: nothing is
+  // selected then, so no other provider is shown as the committed one.
   const [llmValue, setLlmValue] = useState(
-    llmOptions.includes(defaultLlmProvider) ? defaultLlmProvider : llmOptions[0],
+    defaultCapableProviders.includes(defaultLlmProvider) ? defaultLlmProvider : "",
   );
   const [imageValue, setImageValue] = useState(imageLocked ? imageLockedValue : defaultImageProvider);
 
@@ -142,12 +142,12 @@ export function DefaultProvidersCard({
   };
   const IMAGE_PROVIDER_LABELS = PROVIDER_LABELS;
 
-  const providerDirty = llmValue !== defaultLlmProvider;
+  const providerDirty = llmValue !== "" && llmValue !== defaultLlmProvider;
 
   return (
     <>
-      {/* Row 1: Default LLM provider — ENABLED, full default-capable set,
-          explicit split action (S3 cinatra#2388). */}
+      {/* Row 1: Default LLM provider — ENABLED, the providers of the active
+          connectors, explicit split action (S3 cinatra#2388). */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <p className="text-sm font-medium text-foreground">Standard</p>
@@ -162,7 +162,7 @@ export function DefaultProvidersCard({
               <SelectValue />
             </SelectTrigger>
             <BoundedSelectContent>
-              {llmOptions.map((p) => (
+              {defaultCapableProviders.map((p) => (
                 <SelectItem key={p} value={p}>
                   {PROVIDER_LABELS[p] ?? p}
                 </SelectItem>
