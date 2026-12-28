@@ -205,14 +205,14 @@ export async function goBehindWaiting(input: Person & {
   threadId: string;
   messages: z.infer<typeof chatMessageSchema>[];
   assistant?: string;
-  answer?: { promptMessageId?: string | null; several?: boolean };
+  answer?: { promptMessageId?: string | null };
   boundCard: BoundCardClaim | null;
 }): Promise<Response | null> {
   const { threadId, userId, orgId, answer, boundCard } = input;
   const id = answer?.promptMessageId;
   const written = input.messages.at(-1);
   // A saved form asks for an answer without a new message.
-  if (!id || written?.role !== "user" || answer?.several || !orgId) return null;
+  if (!id || written?.role !== "user" || !orgId) return null;
   // The page did not hear the reply and sends it again. It has its answer, or gets it.
   const before = await waitedBefore(threadId, id);
   if (before) return accepted(before);

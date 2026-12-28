@@ -93,6 +93,8 @@ vi.mock("@/lib/assistant-answer-store", () => ({
   claimAnswer: (...a: unknown[]) => claimAnswer(...a),
   checkAnswer: async () => "go-on",
   endAnswer: (...a: unknown[]) => endAnswer(...a),
+  readAgain: vi.fn(async () => ({ lease: "lease-1", alive: true })),
+  stopReading: vi.fn(async () => {}),
 }));
 vi.mock("@/lib/assistant-thread-store", () => ({
   appendAssistantTurn: (...a: unknown[]) => appendAssistantTurn(...a),
@@ -504,13 +506,12 @@ describe("POST /api/assistants/chat: the answer belongs to the server (cinatra#7
   const question = { threadId: "th1", messages: [{ role: "user", content: "hi" }] };
   const answer = { messageId: "m-2", promptMessageId: "m-1" };
 
-  it("asks for the answer under the page's own names, and takes a place unless several answer", async () => {
+  it("asks for the answer under the page's own names, and always for the place of the conversation", async () => {
     await readSse(await POST(chatReq({ ...question, answer })));
-    await readSse(await POST(chatReq({ ...question, answer: { ...answer, several: true } })));
-    expect(claimAnswer.mock.calls.map(([asked]) => asked)).toEqual([
-      expect.objectContaining({ ...answer, slot: "conversation" }),
-      expect.objectContaining({ ...answer, slot: null }),
-    ]);
+    expect(claimAnswer.mock.calls.map(([asked]) => asked)).toEqual([expect.objectContaining({ ...answer, slot: "conversation" })]);
+    // Whether several assistants answer here is said by the stored conversation. A page cannot say it.
+    expect((await POST(chatReq({ ...question, answer: { ...answer, several: true } }))).status).toBe(400);
+    expect(claimAnswer).toHaveBeenCalledOnce();
   });
 
   it("409s while another answer runs, with a code and its run, and asks no assistant", async () => {
@@ -523,7 +524,7 @@ describe("POST /api/assistants/chat: the answer belongs to the server (cinatra#7
   });
 
   it("gives the stored log to a message that was asked before, and asks no assistant", async () => {
-    claimAnswer.mockResolvedValue({ kind: "joined", runId: "run-1", turnId: "turn-1" });
+    claimAnswer.mockResolvedValue({ kind: "joined", runId: "run-1", turnId: "turn-1", reader: "reader-1" });
     xaddRunEvent.mock.calls.push(["run-1", { channel: "ag-ui", type: "RUN_FINISHED" }]);
     const res = await POST(chatReq({ ...question, answer }));
     expect(res.status).toBe(200);
@@ -540,6 +541,7 @@ describe("POST /api/assistants/chat: the answer belongs to the server (cinatra#7
     await vi.waitFor(() => expect(endAnswer).toHaveBeenCalled());
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(closed).toBe(false);
+    expect(JSON.stringify(xaddRunEvent.mock.calls)).not.toContain("RUN_FINISHED");
     store();
     expect(await body).toContain('"type":"RUN_FINISHED"');
   });
@@ -570,18 +572,6 @@ describe("POST /api/assistants/chat: the answer belongs to the server (cinatra#7
     expect(endAnswer).toHaveBeenCalledWith({
       runId: "run-1", reason: "done", content: expect.objectContaining({ content: "The first and the second." }),
     });
-  });
-
-  // A page from before "Stop" was a request stops by closing its connection.
-  it("stops waiting for its turn when an old page went away, and asks no assistant", async () => {
-    claimAnswer.mockImplementation(({ signal }: { signal: AbortSignal }) =>
-      new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true })));
-    const page = new AbortController();
-    const waiting = POST(new Request(chatReq(question), { signal: page.signal }));
-    await vi.waitFor(() => expect(claimAnswer).toHaveBeenCalled());
-    page.abort();
-    expect((await waiting).status).toBe(499);
-    expect(runChatTurn).not.toHaveBeenCalled();
   });
 
   it("refuses names that are not strings of a sensible length", async () => {

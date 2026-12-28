@@ -101,6 +101,8 @@ let server: typeof import("@/lib/assistant-runtime/waiting-messages");
 let watch: typeof import("@/lib/assistant-runtime/watch-waiting-messages");
 
 let pool: Pool;
+let projects: Pool;
+let agents: Pool;
 /** How long the pool of the sessions waits for an answer. */
 const LIMIT_MS = 6_000;
 
@@ -223,7 +225,7 @@ async function question(threadId: string, n: number) {
   let end: (how: "well" | "with an error") => void = () => {};
   const until = new Promise<string>((resolve) => { end = resolve; });
   const answer = await runs.startAnswer({
-    threadId, assistantUserId: null, messageId, promptMessageId: `q-${n}`, several: false,
+    threadId, assistantUserId: null, messageId, promptMessageId: `q-${n}`,
     produce: async (send, signal) => {
       send("text", { content: `answer ${messageId}` });
       const how = await Promise.race([until, new Promise<string>((resolve) => signal.addEventListener("abort", () => resolve("stopped"), { once: true }))]);
@@ -238,7 +240,7 @@ async function question(threadId: string, n: number) {
   }, { timeout: 10_000 });
   /** Its page goes away and cannot come back, so it gives up its place. */
   const leave = async () => {
-    runs.readAnswer(answer.runId)();
+    answer.leave();
     await vi.waitFor(async () =>
       expect((await db.query(`SELECT end_reason FROM ${TURNS} WHERE run_id = $1`, [answer.runId])).rows).toEqual([{ end_reason: "left" }]));
   };
@@ -276,7 +278,13 @@ describe.skipIf(!RUN)("the server and the messages that wait", () => {
     vi.stubEnv("SUPABASE_DB_URL", postgres.address);
     vi.stubEnv("POSTGRES_ASYNC_TIMEOUT_MS", String(LIMIT_MS));
     pool = (await import("@/lib/better-auth-db")).betterAuthPool;
-    expect(pool.totalCount).toBe(0);
+    const { getPooledDb, poolTimeLimits } = await import("@/lib/db/pooled");
+    // The object itself: the export asks for the address of the database at each use.
+    projects = getPooledDb({ name: "projects-store", poolConfig: poolTimeLimits() });
+    expect((await import("@/lib/projects-store")).projectsDb.select).toBeTypeOf("function");
+    agents = (await import("@cinatra-ai/agents/db")).agentBuilderPool;
+    // Each is made at its first use.
+    expect([pool, projects, agents].map(({ totalCount }) => totalCount)).toEqual([0, 0, 0]);
     vi.stubEnv("SUPABASE_DB_URL", own.href);
     vi.stubEnv("POSTGRES_ASYNC_TIMEOUT_MS", undefined);
     vi.stubEnv("BULLMQ_QUEUE_NAME", NAME);
@@ -799,15 +807,15 @@ describe.skipIf(!RUN)("the server and the messages that wait", () => {
       expect(await shown(thread)).toEqual(["text of m-1", "text of m-2", "[re text of m-2]"]);
     });
 
-    it("finds by its timer what a server from before leaves, and what a closed page leaves", async () => {
+    it("finds by its timer what a server leaves that does not listen yet, and what a closed page leaves", async () => {
       const said = vi.spyOn(console, "error").mockImplementation(() => {});
-      const [ofOldServer, ofClosedPage] = [await conversation(), await conversation()];
-      // A server from before knows the answer, and not the messages.
-      const old = await answers.claimAnswer({
-        threadId: ofOldServer, assistantUserId: null, messageId: "a-1", promptMessageId: "q-1", slot: answers.CONVERSATION_SLOT,
+      const [ofDeafServer, ofClosedPage] = [await conversation(), await conversation()];
+      // The answer ends on a server that has just started: nobody hears its end.
+      const one = await answers.claimAnswer({
+        threadId: ofDeafServer, assistantUserId: null, messageId: "a-1", promptMessageId: "q-1", slot: answers.CONVERSATION_SLOT,
       });
-      if (old.kind !== "started") throw new Error("expected a new answer");
-      await add(ofOldServer, "m-1", { behind: "a-1" });
+      if (one.kind !== "started") throw new Error("expected a new answer");
+      await add(ofDeafServer, "m-1", { behind: "a-1" });
       await add(ofClosedPage, "m-1");
       await change(ofClosedPage, "m-1", { kind: "edit" });
       const end = new AbortController();
@@ -818,15 +826,15 @@ describe.skipIf(!RUN)("the server and the messages that wait", () => {
       try {
         await vi.waitFor(() => expect(said).toHaveBeenCalled(), { timeout: 9_000 }).finally(() => db.query(`ALTER TABLE cinatra.gone RENAME TO assistant_waiting_lanes`));
         said.mockClear();
-        await answers.endAnswer({ runId: old.runId, reason: "done", content: { content: "old" } });
-        await vi.waitFor(() => expect(lastWords(ofOldServer)).toEqual(["text of m-1"]), { timeout: 9_000 });
+        await answers.endAnswer({ runId: one.runId, reason: "done", content: { content: "one" } });
+        await vi.waitFor(() => expect(lastWords(ofDeafServer)).toEqual(["text of m-1"]), { timeout: 9_000 });
         expect(of(ofClosedPage)).toEqual([]);
         await db.query(`UPDATE cinatra."assistant_waiting_messages" SET editing_until = now() WHERE thread_id = $1`, [ofClosedPage]);
         await vi.waitFor(() => expect(lastWords(ofClosedPage)).toEqual(["text of m-1"]), { timeout: 9_000 });
       } finally {
         end.abort();
       }
-      await settled(ofOldServer);
+      await settled(ofDeafServer);
       await settled(ofClosedPage);
       expect(said).not.toHaveBeenCalled();
     });
@@ -868,14 +876,17 @@ describe.skipIf(!RUN)("the server and the messages that wait", () => {
       }
     });
 
-    it.each<[string, { silent: RegExp; cut?: RegExp; assistant?: string; lanes?: number; most: number }]>([
+    it.each<[string, { silent: RegExp; cut?: RegExp; assistant?: string; lanes?: number; most: number; of?: () => Pool }]>([
       ["the person", { silent: /from "member"/i, most: 2 }],
       ["the projects of the person, one of two broken", { silent: /from public\."teamMember" tm\s+where tm\."userId" = /i, cut: /from public\.member m\s+where m\."userId" = /i, most: 4 }],
       // It keeps one. The rights before it are read with two at a time.
       ["the chosen assistant", { silent: /select "handle".* from [^ ]*"assistant_handles"/i, assistant: "writer", most: 4 }],
       ["the assistants of the person, three at once", { silent: /from [^ ]*"assistant_(tag_alias|audience|pause)"/i, assistant: "writer", most: 6 }],
       ["these assistants for one message, one of three broken", { silent: /from [^ ]*"assistant_(tag_alias|audience)"/i, cut: /from [^ ]*"assistant_pause"/i, assistant: "writer", lanes: 1, most: 3 }],
-    ])("leaves connections to the pages when Postgres is silent at the read of %s, and sends all when it is well", async (_what, { silent, cut, assistant, lanes = 12, most }) => {
+      // These two have a pool of their own.
+      ["the rights in projects", { silent: /"project_access" pa/i, most: 2, of: () => projects }],
+      ["the settings of an assistant", { silent: /"assistant_config" from/i, assistant: "writer", most: 2, of: () => agents }],
+    ])("leaves connections to the pages when Postgres is silent at the read of %s, and sends all when it is well", async (_what, { silent, cut, assistant, lanes = 12, most, of: asks = () => pool }) => {
       vi.spyOn(console, "error").mockImplementation(() => {});
       const threads = await Promise.all(Array.from({ length: lanes }, () => conversation()));
       for (const thread of threads) await add(thread, "m-1", { assistant: assistant ?? null });
@@ -888,7 +899,7 @@ describe.skipIf(!RUN)("the server and the messages that wait", () => {
         for (const end = performance.now() + 2.5 * LIMIT_MS; performance.now() < end; await delay(500)) {
           for (const thread of threads) if (!open.has(thread)) open.set(thread, look(thread).finally(() => open.delete(thread)));
           await delay(100);
-          kept = Math.max(kept, pool.totalCount - pool.idleCount);
+          kept = Math.max(kept, asks().totalCount - asks().idleCount);
           // Somebody signs in.
           const page = pool.query("SELECT 1 AS here").then(({ rows }) => rows);
           expect(await Promise.race([page, delay(2_000, "no connection")])).toEqual([{ here: 1 }]);

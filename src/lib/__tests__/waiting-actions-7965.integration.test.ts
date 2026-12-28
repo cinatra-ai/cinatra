@@ -126,7 +126,7 @@ async function question(threadId: string, n = 1) {
   let end: (how: string) => void = () => {};
   const until = new Promise<string>((resolve) => { end = resolve; });
   const answer = await runs.startAnswer({
-    threadId, assistantUserId: null, messageId: `a-${n}`, promptMessageId: `q-${n}`, several: false,
+    threadId, assistantUserId: null, messageId: `a-${n}`, promptMessageId: `q-${n}`,
     produce: async (send, signal) => {
       send("text", { content: `answer ${n}` });
       const how = await Promise.race([until, new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }))]);
@@ -344,14 +344,15 @@ describe.skipIf(!RUN)("what a person does with the messages that wait", () => {
 
     it.each([
       ["a form was saved, and nothing was written", { role: "assistant" }],
-      ["several assistants answer", { answer: { several: true } }],
+      ["several assistants answer by now", {}],
       ["the page does not name it", { answer: { promptMessageId: null } }],
-    ])("takes nothing along when %s", async (_name, over) => {
+    ])("takes nothing along when %s", async (name, over) => {
       const thread = await conversation();
       const first = await question(thread);
       await add(thread, "m-1", "a-1");
       await first.end("error");
       await soon(thread, "error m-1");
+      if (name.startsWith("several")) await db.query(`UPDATE cinatra."assistant_threads" SET scalars = '{"slackMode": true}' WHERE id = $1`, [thread]);
       expect(await ask(thread, "m-2", over)).toBe("200 answered");
       await quiet(thread);
       expect(await waits(thread)).toBe("error m-1");

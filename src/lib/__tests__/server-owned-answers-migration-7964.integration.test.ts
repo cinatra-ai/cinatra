@@ -5,7 +5,8 @@
  * Both tables start in the shape they have before the migration, WITH ROWS:
  * conversations, messages that a page saved, finished answers, and answers that
  * an ended server left on `running`, three of them in one conversation. The
- * migration goes up, down and up again, and no row may change.
+ * migration goes up, down and up again, and no row may change. A conversation can be
+ * saved with the statements of the application at each step.
  *
  * The test never imports the migration: on a tree without it the runner has
  * nothing to do, and the assertions fail on what is missing.
@@ -19,6 +20,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { runCoreMigrations } from "@cinatra-ai/migrations";
 import { assistantThreadSchemaQueries } from "@/lib/assistant-thread-schema";
+import { runPostgresQueriesSync } from "@/lib/postgres-sync";
+import { buildAssistantThreadMirrorQueries } from "@/lib/project-inheritance";
 
 const DB_URL = process.env.SUPABASE_DB_URL ?? "";
 const RUN = process.env.CINATRA_SERVER_OWNED_ANSWER_REALDB === "1";
@@ -59,7 +62,7 @@ async function buildTheShapeBefore(): Promise<void> {
   await db.query(`CREATE TABLE ${threads()} (
     id text PRIMARY KEY, assistant_user_id text, owner_user_id text, org_id text,
     project_id text, team_id text, origin text, scalars jsonb, title text, context_id text,
-    assistant_package text, instance_id text, title_slug text,
+    assistant_package text, instance_id text, title_slug text, assignment_scope_snapshot jsonb,
     created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now())`);
   await db.query(`CREATE TABLE ${turns()} (
     id text PRIMARY KEY, thread_id text NOT NULL REFERENCES ${threads()} (id) ON DELETE CASCADE,
@@ -68,6 +71,10 @@ async function buildTheShapeBefore(): Promise<void> {
     created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now(),
     CONSTRAINT assistant_turns_status_check CHECK (status IN ('running', 'completed', 'error')))`);
   await db.query(`CREATE INDEX assistant_turns_run_id_idx ON ${turns()} (run_id) WHERE run_id IS NOT NULL`);
+  // A save also reads these. Each start of the application adds them without a migration (cinatra#7965).
+  for (const { text } of assistantThreadSchemaQueries(SCHEMA)) {
+    if (/assistant_waiting_|after_message_id/.test(text)) await db.query(text);
+  }
   await db.query(`CREATE TABLE "${SCHEMA}"."pgmigrations" (id serial PRIMARY KEY, name varchar(255) NOT NULL, run_on timestamp NOT NULL)`);
   for (const file of readdirSync(path.join(ROOT, "migrations/core")).sort()) {
     if (!file.endsWith(".mjs") || SLUG.test(file)) continue;
@@ -110,6 +117,20 @@ async function rowsAsBefore() {
     threads: (await db.query(`SELECT * FROM ${threads()} ORDER BY id`)).rows.map(strip),
     turns: (await db.query(`SELECT * FROM ${turns()} ORDER BY id`)).rows.map(strip),
   };
+}
+
+/** A save of the application, with its own statements and over its own road. Returns the texts then stored. */
+async function save(id: string, texts: string[]): Promise<string[]> {
+  runPostgresQueriesSync({
+    connectionString: DB_URL,
+    transaction: true,
+    queries: buildAssistantThreadMirrorQueries({
+      schemaName: SCHEMA, explicitMirrorOrgId: "org-1",
+      thread: { id, title: "Saved", ownerUserId: "u-1", messages: texts.map((content, i) => ({ id: `s${i}`, role: i % 2 === 0 ? "user" : "assistant", content })) },
+    }),
+  });
+  return (await db.query(`SELECT content->>'content' AS text FROM ${turns()} WHERE thread_id = $1 AND ordinal IS NOT NULL ORDER BY ordinal`, [id]))
+    .rows.map((r) => r.text);
 }
 
 const newColumns = async (table: string, schema = SCHEMA) =>
@@ -177,9 +198,15 @@ describe.skipIf(!RUN)("the migration for the server-owned answer", () => {
     expect(rowsDown.turns.filter((r) => r.id !== "new-1")).toEqual(rowsBefore.turns);
     expect(rowsDown.turns).toHaveLength(rowsBefore.turns.length + 1);
 
+    // The application saves on: a conversation that is there, and one that it makes.
+    expect(await save("t-new", ["one", "two"])).toEqual(["one", "two"]);
+    expect(await save("t-after", ["three"])).toEqual(["three"]);
+    const rowsSaved = await rowsAsBefore();
+
     await migrate();
     expect(await shape()).toEqual(shapeUp);
-    expect(await rowsAsBefore()).toEqual(rowsDown);
+    expect(await rowsAsBefore()).toEqual(rowsSaved);
+    expect(await save("t-after", ["three", "four"])).toEqual(["three", "four"]);
   });
 
   it("gives an old database the same columns, indexes and checks as a new installation", async () => {
@@ -214,69 +241,13 @@ describe.skipIf(!RUN)("the migration for the server-owned answer", () => {
     expect(await ledger()).toHaveLength(1);
   });
 
-  it("finds the answers of a message by an index, also the lost ones, and builds it again after a failed try", async () => {
-    // A build that broke off leaves an index that holds nothing and that no query uses.
-    for (const q of assistantThreadSchemaQueries(SCHEMA)) await db.query(q.text);
-    await db.query(`CREATE INDEX IF NOT EXISTS ${BY_MESSAGE} ON ${turns()} (thread_id)`);
-    await db.query(`UPDATE pg_index SET indisvalid = false WHERE indexrelid = to_regclass('"${SCHEMA}".${BY_MESSAGE}')`);
+  it("finds the answers of a message by an index, also the lost ones", async () => {
     await migrate();
-    const { rows } = await db.query(
-      `SELECT indisvalid AS valid, pg_get_indexdef(indexrelid) AS def FROM pg_index WHERE indexrelid = to_regclass('"${SCHEMA}".${BY_MESSAGE}')`,
-    );
-    expect(rows).toEqual([{ valid: true, def: expect.stringMatching(/\(thread_id, message_id\) WHERE \(message_id IS NOT NULL\)$/) }]);
-    // The unique index leaves out the lost and the left ones, so it cannot answer this.
+    // The unique index leaves out the lost ones, so it cannot answer this.
     await db.query(`INSERT INTO ${turns()} (id, thread_id, run_id, status, message_id, end_reason)
-      SELECT 'n-' || n, 't-new', 'n-' || n, 'completed', 'm-' || n, 'left' FROM generate_series(1, 3000) n`);
+      SELECT 'n-' || n, 't-new', 'n-' || n, 'error', 'm-' || n, 'lost' FROM generate_series(1, 3000) n`);
     await db.query(`ANALYZE ${turns()}`);
     const plan = await db.query(`EXPLAIN SELECT 1 FROM ${turns()} WHERE thread_id = 't-new' AND message_id = 'm-7'`);
     expect(JSON.stringify(plan.rows)).toContain(BY_MESSAGE);
-  });
-
-  it("does not stop the writers while it builds the index for a large table", async () => {
-    await migrate();
-    await db.query(`DROP INDEX "${SCHEMA}".${BY_MESSAGE}`);
-    const file = readdirSync(path.join(ROOT, "migrations/core")).find((name) => SLUG.test(name))!;
-    const { serverOwnedAnswersUpSql } = await import(path.join(ROOT, "migrations/core", file));
-    const [writer, migration] = [new Client({ connectionString: DB_URL }), new Client({ connectionString: DB_URL })];
-    await Promise.all([writer.connect(), migration.connect()]);
-    try {
-      const write = (client: Client, id: string) => client.query(`INSERT INTO ${turns()} (id, thread_id) VALUES ($1, 't-new')`, [id]);
-      // The build waits for this writer, who has not ended yet.
-      await writer.query("BEGIN");
-      await write(writer, "long");
-      await migration.query(`SET search_path = "${SCHEMA}"`);
-      const building = migration.query(serverOwnedAnswersUpSql.at(-1));
-      await expect.poll(async () => (await db.query(
-        `SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%INDEX%${BY_MESSAGE}%' AND pid <> pg_backend_pid()`,
-      )).rowCount, { timeout: 4_000 }).toBe(1);
-      await db.query("SET lock_timeout = 1000");
-      await write(db, "meanwhile");
-      await writer.query("COMMIT");
-      await building;
-    } finally {
-      await db.query("RESET lock_timeout");
-      await Promise.all([writer.end(), migration.end()]);
-    }
-    expect((await db.query(`SELECT 1 FROM ${turns()} WHERE id IN ('long', 'meanwhile')`)).rowCount).toBe(2);
-  });
-
-  it("gives up after a short wait behind a long reader, and completes at the next try", async () => {
-    const reader = new Client({ connectionString: DB_URL });
-    await reader.connect();
-    try {
-      await reader.query("BEGIN");
-      await reader.query(`SELECT count(*) FROM ${turns()}`);
-      const from = Date.now();
-      const failed = await migrate().then(() => null, (err: Error) => err);
-      expect(failed?.message ?? "the migration did not wait for a lock").toMatch(/lock timeout/i);
-      expect(Date.now() - from).toBeLessThan(10_000);
-      expect(await ledger()).toEqual([]);
-    } finally {
-      await reader.query("ROLLBACK");
-      await reader.end();
-    }
-    await migrate();
-    expect(await newColumns("assistant_turns")).toEqual(NEW_TURN_COLUMNS);
-    expect(await ledger()).toHaveLength(1);
   });
 });

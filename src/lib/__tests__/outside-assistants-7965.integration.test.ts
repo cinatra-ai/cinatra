@@ -15,11 +15,14 @@ import Module from "node:module";
 import { Client } from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-const cinatra = vi.hoisted(() => ({ asked: [] as string[][], unavailable: null as string | null }));
+const cinatra = vi.hoisted(() => ({
+  asked: [] as string[][], unavailable: null as string | null, meanwhile: async (): Promise<unknown> => undefined,
+}));
 vi.mock("@/app/api/chat/runner", () => ({
   describeLlmRuntimeUnavailability: async () => cinatra.unavailable,
   runChatTurn: async (turn: { messages: { content: string }[]; send: (event: string, data: unknown) => void }) => {
     cinatra.asked.push(turn.messages.map(({ content }) => content));
+    await cinatra.meanwhile();
     turn.send("text", { content: "Cinatra" });
     turn.send("done", {});
   },
@@ -147,7 +150,7 @@ describe.skipIf(!RUN)("messages that wait for an assistant from outside", () => 
     vi.unstubAllEnvs();
   });
   beforeEach(async () => {
-    [cinatra.asked, cinatra.unavailable] = [[], null];
+    [cinatra.asked, cinatra.unavailable, cinatra.meanwhile] = [[], null, async () => undefined];
     await db.query(HELPER);
   });
   afterEach(() => vi.restoreAllMocks());
@@ -194,6 +197,23 @@ describe.skipIf(!RUN)("messages that wait for an assistant from outside", () => 
     await later(thread, 2);
     expect(await after(thread)).toBe("free");
     expect(await finds(thread)).toEqual(["m-1", "m-2"]);
+  });
+
+  it("hides no answer of ours when it replies late to the message before, and the next question has both", async () => {
+    const thread = await conversation();
+    await add(thread, "m-1");
+    await add(thread, "m-2", null);
+    expect(await after(thread)).toBe("free m-2");
+    await later(thread, 26);
+    // The reply comes while Cinatra answers the next message, so it is written down first.
+    cinatra.meanwhile = () => replies(thread, "m-1");
+    expect(await after(thread)).toBe("free");
+    const both = ["Cinatra", "Helper on m-1", "text of m-1", "text of m-2"];
+    expect(shown(thread).toSorted()).toEqual(both);
+    cinatra.meanwhile = async () => undefined;
+    await add(thread, "m-3", null);
+    expect(await after(thread)).toBe("free");
+    expect(cinatra.asked.at(-1)?.toSorted()).toEqual([...both, "text of m-3"]);
   });
 
   it("waits in the same way for the reply to a message that a page sent", async () => {

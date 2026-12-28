@@ -154,7 +154,7 @@ describe.skipIf(!RUN)("a turn that the server builds from stored data", () => {
     writeConnectorConfigToDatabase(`ext:${CONNECTOR}:org-1:key`, "the key of org-1");
     await installConnector();
     vi.stubGlobal("fetch", async (url: unknown) => {
-      if (String(url).startsWith(PUBLIC)) return new Response(null, { status: 405 });
+      if (new URL(String(url)).origin === PUBLIC) return new Response(null, { status: 405 });
       throw new Error(`the test has no network: ${String(url)}`);
     });
     const db = new Client({ connectionString: own.href });

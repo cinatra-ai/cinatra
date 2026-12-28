@@ -197,18 +197,16 @@ describe.skipIf(!RUN)("a page that opens while an answer runs", () => {
     await expect.poll(() => running(threadId)).toEqual([]);
   });
 
-  it("finds only the newest answer to a message", async () => {
+  it("finds the one answer of a message that was asked again", async () => {
     const threadId = await asked();
-    // The first answer to this message was left on an older server, and still runs.
-    await db.query(
-      `INSERT INTO ${TURNS} (id, thread_id, run_id, status, end_reason, message_id, prompt_message_id, lease_expires_at, created_at)
-       VALUES ('older', $1, 'older', 'running', 'left', 'a1', 'q1', now() + interval '10 minutes', now() - interval '1 minute')`, [threadId]);
-    expect(await running(threadId)).toMatchObject([{ runId: "older" }]);
-    const newer = held("The newer answer", "");
-    await askAndLeave(threadId, newer.producer);
-    expect(await running(threadId)).toMatchObject([{ runId: await runOf(threadId), messageId: "a1" }]);
-    expect(await runOf(threadId)).not.toBe("older");
-    newer.release();
+    const answer = held("The one ", "answer");
+    await askAndLeave(threadId, answer.producer);
+    const runId = await runOf(threadId);
+    await askAndLeave(threadId, held("Another ", "answer").producer);
+    expect(await running(threadId)).toMatchObject([{ runId, messageId: "a1" }]);
+    const joined = await join(runId);
+    answer.release();
+    expect(text(await joined.text())).toBe("The one answer");
   });
 
   it("reads a long answer from its first event, and its log has an end time while it runs", async () => {
@@ -236,14 +234,13 @@ describe.skipIf(!RUN)("a page that opens while an answer runs", () => {
   it("finds an answer whose page went away for as long as its server lives", async () => {
     const threadId = await asked();
     const said = held("The first ", "and the second.");
-    // It gave up its place, as on a server from before.
-    const { readAnswer, startAnswer } = await import("@/lib/assistant-runtime/answer-run");
+    const { startAnswer } = await import("@/lib/assistant-runtime/answer-run");
     const answer = await startAnswer({
-      threadId, assistantUserId: null, messageId: "a1", promptMessageId: "q1", several: false, produce: said.producer,
+      threadId, assistantUserId: null, messageId: "a1", promptMessageId: "q1", produce: said.producer,
     });
     if (answer.kind !== "started") throw new Error(`expected a new answer, got ${answer.kind}`);
     const { runId } = answer;
-    readAnswer(runId)();
+    answer.leave();
     const state = async () => (await db.query(`SELECT end_reason, status FROM ${TURNS} WHERE run_id = $1`, [runId])).rows[0];
     await expect.poll(state).toEqual({ end_reason: "left", status: "running" });
     // Longer than the time between two renewals.

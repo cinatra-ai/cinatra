@@ -49,7 +49,6 @@ describe("the answers to join", () => {
     expect(joins().next(read, [asked("q1"), said("a1", "Half", "The connection was lost.")], never)?.answers).toHaveLength(1);
   });
 
-  // red-first-pin: take one that broke off here, also when the page has saved it so
   it("take one that broke off here, also when the page has saved it so", () => {
     const lost = [asked("q1"), said("a1", "Half", "The connection was lost.")];
     expect(joins().next(thread(lost, [running("a1", "q1")]), lost, never)?.answers).toHaveLength(1);
@@ -67,7 +66,6 @@ describe("a joined answer", () => {
     expect(join.placeJoinedAnswer([asked("q2")], bubble, "q1").map((m) => m.id)).toEqual(["q2", "a1"]);
   });
 
-  // red-first-pin: takes over as soon as it has come as far as the copy
   it("takes over as soon as it has come as far as the copy", () => {
     joins();
     for (const text of ["Hal.", "Half of it"]) {

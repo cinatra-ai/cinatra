@@ -173,15 +173,14 @@ const assistantChatBodySchema = z.object({
     })
     .strict()
     .optional(),
-  // OPTIONAL (cinatra#7964): the message that will show this answer, the message
-  // that it answers, and whether several assistants answer here at the same time.
+  // OPTIONAL (cinatra#7964): the message that will show this answer, and the message
+  // that it answers. Whether several assistants answer here says the conversation.
   // The same message asked again gets the same answer. These are names inside a
   // conversation the caller may already use, so they open nothing.
   answer: z
     .object({
       messageId: z.string().min(1).max(200),
       promptMessageId: z.string().min(1).max(200).nullish(),
-      several: z.boolean().optional(),
       // cinatra#7965: messages wait in this conversation. When a person has to say how it
       // goes on, this message does: it goes behind them, and all are sent. The server
       // decides whether that is so. A page says it only when messages wait, and only for a
