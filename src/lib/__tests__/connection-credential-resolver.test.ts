@@ -51,6 +51,7 @@ vi.mock("@/lib/authz/audit", () => ({
 }));
 
 import {
+  hasSavedConnection,
   resolveConnectionForUse,
   AmbiguousSharedConnectionError,
   NoUsableConnectionError,
@@ -216,3 +217,11 @@ describe("blob address + caching contract", () => {
   });
 });
 
+it("says whether any connection is saved under a key", () => {
+  listSavedNangoConnections.mockReturnValueOnce([]).mockReturnValueOnce([{ connectionId: "c-1" }]);
+  expect(hasSavedConnection("github")).toBe(false);
+  expect(hasSavedConnection("github")).toBe(true);
+  // A store that cannot be read is no answer.
+  listSavedNangoConnections.mockImplementationOnce(() => { throw new Error("not wired"); });
+  expect(() => hasSavedConnection("github")).toThrow();
+});

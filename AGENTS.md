@@ -192,7 +192,8 @@ and `make clean` (wipe Docker volumes).
 **Nothing to clean up after a dev session or a lane.** No provider credential is
 ever written to this checkout: the knowledge-graph indexer receives its key
 through the environment of the `docker compose` command that creates it
-(`npm run kg:up`, which `make dev` and `npm run services` end with), so
+(`npm run kg:refresh`, with the application running; every `make dev` and
+`npm run services` starts it without a key), so
 `docker/graphiti/.graphiti.env` is **never present** and no file under `docker/`
 may contain a key-shaped value. A leftover from the old road is deleted on every
 generator run and announced. See

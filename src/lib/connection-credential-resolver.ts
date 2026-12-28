@@ -78,6 +78,11 @@ function getSavedNangoConnectionRecord(
   );
 }
 
+/** Is any connection saved under this key? Says nothing about who may use it. */
+export function hasSavedConnection(connectorKey: string): boolean {
+  return listSavedNangoConnections(connectorKey as NangoConnectorKey).length > 0;
+}
+
 /** Resolve the blob address for an AUTHORIZED identity row. A live identity
  * row with no blob record HARD-FAILS (fail-closed) — never a silent skip. */
 function blobAddressFor(identity: NangoConnectionIdentity): {
