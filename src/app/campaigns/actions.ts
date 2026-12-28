@@ -22,7 +22,7 @@ import {
   requireLlmProviderSurface,
 } from "@/lib/llm-provider-surfaces";
 import { requireAuthSession, requireAdminSession, isPlatformAdmin, resolveOrgRoleForSession, getActorContext } from "@/lib/auth-session";
-import { updateDefaultLlmProvider } from "@/lib/admin/default-llm-provider-mutation";
+import { DefaultLlmProviderNotActiveError, updateDefaultLlmProvider } from "@/lib/admin/default-llm-provider-mutation";
 // S3 (cinatra#2388): every global default-provider writer routes through the
 // provider-commit machine's Administration transition.
 import {
@@ -247,6 +247,9 @@ export async function setDefaultLlmProviderAction(formData: FormData) {
       // CLASSIFIED conflict, surfaced as a flash code — never an unclassified
       // 500 error page.
       redirect("/configuration/llm?error=provider-change-conflict");
+    }
+    if (err instanceof DefaultLlmProviderNotActiveError) {
+      redirect("/configuration/llm?error=provider-not-active");
     }
     throw err;
   }

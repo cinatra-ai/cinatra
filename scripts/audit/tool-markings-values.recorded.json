@@ -9,6 +9,7 @@
     {"item":"@cinatra-ai/plane-connector: plane_work_item_comment_add","readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":true},
     {"item":"@cinatra-ai/plane-connector: plane_work_item_create","readOnlyHint":false,"destructiveHint":false,"idempotentHint":true,"openWorldHint":true},
     {"item":"@cinatra-ai/plane-connector: plane_work_item_update","readOnlyHint":false,"destructiveHint":true,"idempotentHint":true,"openWorldHint":true},
-    {"item":"@cinatra-ai/plane-connector: plane_work_items_list","readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":true}
+    {"item":"@cinatra-ai/plane-connector: plane_work_items_list","readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":true},
+    {"item":"@cinatra-ai/social-media-connector: social_media_publish","readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":true}
   ]
 }
