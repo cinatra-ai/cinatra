@@ -484,6 +484,18 @@ const ASSISTANT_DECLARATION = JSON.stringify({
   },
 });
 
+function connectorWithProvider(provider: string): string {
+  const llmProvider = {
+    abiVersion: 2,
+    provider,
+    capabilities: { function_tools: true, media_input: false, native_mcp: { status: "unsupported" } },
+    models: { default: "made-up-model", allowed: ["made-up-model"] },
+    defaultCapable: false,
+    wizardEligible: false,
+  };
+  return madeUpPackage(base(NAME, "connector", { llmProvider }));
+}
+
 // cinatra#5421: the manifest rules of the shared conformance check run at
 // install, by the check's own code. One made-up package of each kind breaks one
 // manifest rule: the install refuses it with the rule's id, the check reports
@@ -504,6 +516,14 @@ const MANIFEST_CASES: { kind: string; what: string; rule: string; file: string; 
     file: "cinatra/oas.json",
     faulty: () => withDefinitionFolder(),
     clean: () => withDefinitionFolder({ "cinatra/config.json": ASSISTANT_DECLARATION }),
+  },
+  {
+    kind: "connector",
+    what: "declares a malformed LLM provider id",
+    rule: "manifest.llm-provider-provider",
+    file: "package.json",
+    faulty: () => connectorWithProvider("made_up"),
+    clean: () => connectorWithProvider("made-up-provider"),
   },
   {
     kind: "connector",

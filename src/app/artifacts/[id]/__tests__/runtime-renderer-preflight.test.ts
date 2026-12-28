@@ -18,7 +18,7 @@ vi.mock("@/lib/artifacts/artifact-extension-access", () => ({
 import { runtimeAssetRegistry } from "@/lib/artifacts/runtime-renderer-registry";
 import { runRuntimeRendererFreshnessPreflight } from "../runtime-renderer-preflight";
 
-const PKG = "@cinatra-ai/json-artifact";
+const PKG = "@example/structured-note-artifact";
 const DIGEST = "a".repeat(128);
 
 function tuple(over: Partial<AdmittedClientBundleTuple> = {}): AdmittedClientBundleTuple {

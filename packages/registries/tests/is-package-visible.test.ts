@@ -54,6 +54,13 @@ describe("isPackageVisible", () => {
     expect(isPackageVisible(pkg, "@bravo")).toBe(true);
   });
 
+  // red-first-expect: expected true to be false
+  it("a private package that declares another vendor's scope is visible to neither vendor", () => {
+    const pkg = { ...summary({ visibility: "private", scope: "@bravo" }), packageName: "@acme/foo" };
+    expect(isPackageVisible(pkg, "@bravo")).toBe(false);
+    expect(isPackageVisible(pkg, "@acme")).toBe(false);
+  });
+
   it("private origin is visible only when viewerScope matches the package's scope", () => {
     const pkg = summary({ visibility: "private", scope: "@acme" });
     expect(isPackageVisible(pkg, "@acme")).toBe(true);
