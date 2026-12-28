@@ -197,13 +197,17 @@ describe("rewriteStep", () => {
     expect(checkRewriteSteps(doc)).toEqual({ ok: true });
     expect(checkRewriteSteps({ ...doc, data_flow_connections: [ref("gone")] })).toEqual(invalid("unresolved data edge node"));
   });
+  const model = node("m", "OpenAiConfig");
+  const byAgent = { ...node("draft", "AgentNode"), agent: ref("scribe") };
+  const scribe = (more: object) => ({ scribe: { ...node("scribe", "Agent"), ...more } });
   it.each([
-    ["a model that is defined", { scribe_model: node("scribe_model", "OpenAiConfig") }, { ok: true }],
-    ["a model that is defined nowhere", {}, invalid("unresolved agent model")],
-  ])("takes a writer whose agent names %s", (_label, models, expected) => {
-    const writer = { ...node("draft", "AgentNode"), agent: ref("scribe") };
-    const scribe = { ...node("scribe", "Agent"), llm_config: ref("scribe_model") };
-    expect(checkRewriteSteps(flow([writer, file]), { scribe, ...models })).toEqual(expected);
+    ["an agent's model defined beside the agent", byAgent, { ...scribe({ llm_config: ref("m") }), m: model }, true],
+    ["an agent's model defined in the agent itself", byAgent, scribe({ llm_config: ref("m"), $referenced_components: { m: model } }), true],
+    ["an agent's model defined nowhere", byAgent, scribe({ llm_config: ref("m") }), false],
+    ["an agent's model named by a bare id that is defined nowhere", byAgent, scribe({ llm_config: "m" }), false],
+    ["a model step's model defined nowhere", { ...draft, llm_config: ref("m") }, {}, false],
+  ])("takes a writer with %s", (_label, writer, registry, ok) => {
+    expect(checkRewriteSteps(flow([writer, file]), registry)).toEqual(ok ? { ok: true } : invalid("unresolved model"));
   });
   it("follows a publishing path through a later name of an expression", () => {
     const publish = node("send", "ApiNode", { publishes: true });

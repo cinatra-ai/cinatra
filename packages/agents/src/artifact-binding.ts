@@ -1148,8 +1148,14 @@ export function checkRewriteSteps(
       const flags = flagsOf(node);
       const agent = node.component_type === "AgentNode" ? resolveHeldComponent(node.agent, scopes) : null;
       if (node.component_type === "AgentNode" && node.agent != null && !agent) problem ??= "unresolved agent";
-      const model = agent?.llm_config;
-      if (isPlainObject(model) && "$component_ref" in model && !resolveHeldComponent(model, scopes)) problem ??= "unresolved agent model";
+      // The model a model step or a step's agent names, in either reference form, read with that component's own
+      // definitions first.
+      const thinker = node.component_type === "LlmNode" ? node : agent;
+      const model = thinker?.llm_config;
+      if (model !== undefined && model !== null) {
+        const held = thinker!.$referenced_components;
+        if (!resolveHeldComponent(model, isPlainObject(held) ? [held, ...scopes] : scopes)) problem ??= "unresolved model";
+      }
       // A step is named by its own id, as the runtime names it; edges name the reference.
       const id = typeof node.id === "string" ? node.id : key;
       const leaf = flagsOf(agent);
