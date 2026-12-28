@@ -62,6 +62,8 @@ describe("the pools on the way of a page and of a look", () => {
     ["the sessions", async () => (await import("@/lib/better-auth-db")).betterAuthPool.totalCount],
     ["the projects", async () => (await import("@/lib/projects-store")).projectsPool.totalCount],
     ["the shared runner", async () => (await import("@/lib/postgres-async")).getPostgresAsyncPool("postgres://nobody@127.0.0.1:1/none").totalCount],
+    ["the agents", async () => (await import("../../../../packages/agents/src/db")).agentBuilderPool.totalCount],
+    ["the extensions", async () => (await import("../../../../packages/extensions/src/canonical-store")).listInstalledExtensions({}).catch(() => 0)],
   ] as [string, () => Promise<unknown>][])("%s: a time for a connection and for an answer", async (_what, use) => {
     await use();
     expect(built).toHaveLength(1);

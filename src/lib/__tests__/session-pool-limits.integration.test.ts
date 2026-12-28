@@ -80,6 +80,7 @@ const roads: [string, () => Promise<unknown>][] = [
 
 const others: [string, () => Promise<Pool>][] = [
   ["the projects", async () => (await import("@/lib/projects-store")).projectsPool],
+  ["the agents", async () => (await import("../../../packages/agents/src/db")).agentBuilderPool],
 ];
 
 describe.skipIf(!RUN)("the pool of the sessions, when connections go silent", () => {
