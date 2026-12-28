@@ -33,10 +33,7 @@
 import "server-only";
 
 import type { SkillDeliveryMode } from "@cinatra-ai/llm";
-import {
-  normalizeDeliveryMode,
-  type TurnSkillDeliveryRow,
-} from "@/lib/assistant-runtime/skill-delivery-record";
+import type { TurnSkillDeliveryRow } from "@/lib/assistant-runtime/skill-delivery-record";
 import { runPostgresQueriesSync } from "@/lib/postgres-sync";
 import { getPooledDb } from "@/lib/db/pooled";
 import { getPostgresConnectionString, postgresSchema } from "@/lib/database";
@@ -94,7 +91,6 @@ export function incrementSkillInvocation(input: {
   /**
    * The mode the invocation was observed through. Attributable invocations come
    * only from the hosted shell path today, so this defaults to "hosted_shell".
-   * A legacy vendor-named mode is stored under its transport name.
    * Stamped on both the insert and the conflicting row so an invoked skill's
    * mode is always recorded.
    */
@@ -103,7 +99,7 @@ export function incrementSkillInvocation(input: {
   const connectionString = getPostgresConnectionString();
   const schema = postgresSchema;
   const table = `"${schema.replaceAll('"', '""')}"."agent_run_skills_used"`;
-  const deliveryMode = normalizeDeliveryMode(input.deliveryMode ?? "hosted_shell");
+  const deliveryMode = input.deliveryMode ?? "hosted_shell";
   runPostgresQueriesSync({
     connectionString,
     queries: [
@@ -155,9 +151,7 @@ export function recordSkillExposure(input: {
       input.runId,
       e.skillId,
       e.skillKind,
-      // An outside or older adapter may still report a legacy vendor-named
-      // mode: it is stored under its transport name (cinatra#5111).
-      normalizeDeliveryMode(e.deliveryMode),
+      e.deliveryMode,
       e.invocationAttributable,
     );
   }
@@ -253,9 +247,7 @@ export function recordSkillInjectionDrops(input: {
  *     modes can never be a candidate.
  *   - invocationCount: total invocations across all runs.
  *   - lastExposedAt: most recent exposure (first_invoked_at proxy).
- *   - deliveryModes: distinct non-null modes observed, ascending. A legacy
- *     vendor-named stored mode is read as its transport name, so one transport
- *     is listed once even when old and new rows name it differently.
+ *   - deliveryModes: distinct non-null modes observed, ascending.
  *
  * TWO SOURCES, ONE ROLLUP (cinatra#2240). The agent-run path writes
  * `agent_run_skills_used`; the CHAT path writes its per-turn delivery record to
@@ -350,11 +342,7 @@ export function readSkillExposureAggregates(): SkillExposureAggregate[] {
     invocationCount: Number(r.invocation_count ?? 0),
     lastExposedAt: r.last_exposed_at == null ? null : String(r.last_exposed_at),
     deliveryModes: Array.isArray(r.delivery_modes)
-      ? [
-          ...new Set(
-            (r.delivery_modes as unknown[]).map((m) => normalizeDeliveryMode(String(m))),
-          ),
-        ].sort()
+      ? (r.delivery_modes as unknown[]).map((m) => String(m))
       : [],
   }));
 }
@@ -384,7 +372,7 @@ export function listSkillsUsedForRun(input: { runId: string }): AgentRunSkillUse
     invocationCount: Number(r.invocation_count ?? 0),
     deliveryMode: r.delivery_mode == null
       ? null
-      : (normalizeDeliveryMode(String(r.delivery_mode)) as SkillDeliveryMode),
+      : (String(r.delivery_mode) as SkillDeliveryMode),
   }));
 }
 
@@ -579,8 +567,7 @@ function mapRow(r: Record<string, unknown>): PersistedTurnSkillDelivery {
     outcome: String(r.outcome) as TurnSkillDeliveryRow["outcome"],
     provider: String(r.provider) as TurnSkillDeliveryRow["provider"],
     vehicle: r.vehicle == null ? null : (String(r.vehicle) as TurnSkillDeliveryRow["vehicle"]),
-    deliveryMode:
-      r.delivery_mode == null ? null : normalizeDeliveryMode(String(r.delivery_mode)),
+    deliveryMode: r.delivery_mode == null ? null : String(r.delivery_mode),
     invocationAttributable:
       r.invocation_attributable == null ? null : Boolean(r.invocation_attributable),
     providerSkillId: r.provider_skill_id == null ? null : String(r.provider_skill_id),

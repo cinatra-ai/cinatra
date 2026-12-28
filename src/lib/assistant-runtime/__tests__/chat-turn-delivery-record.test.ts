@@ -319,7 +319,7 @@ describe("a chat turn writes EXACTLY ONE delivery record, keyed to the turn the 
       systemContext: "SKILLS_CUE",
       exposure: ids.map((skillId) => ({
         skillId,
-        deliveryMode: "anthropic_container",
+        deliveryMode: "provider_container",
         invocationAttributable: false,
       })),
       droppedSkillIds: undefined,
@@ -360,11 +360,9 @@ describe("a chat turn writes EXACTLY ONE delivery record, keyed to the turn the 
     const [dropped, ...inlined] = ids;
     state.inlineResult = {
       systemContext: "INLINE_BODIES",
-      // An older adapter may still report the legacy vendor-named mode: the
-      // record stores it under its transport name (cinatra#5111).
       exposure: inlined.map((skillId) => ({
         skillId,
-        deliveryMode: "gemini_inline",
+        deliveryMode: "system_prompt_inline",
         invocationAttributable: false,
       })),
       dropped: [{ skillId: dropped, reason: "inline_budget_exceeded" }],
@@ -401,7 +399,7 @@ describe("a RESOLVED member the native vehicle cannot carry is recorded, not los
     const ids = bundleSkillIds();
     state.deliveryResult.exposure = ids.map((skillId) => ({
       skillId,
-      deliveryMode: "openai_shell",
+      deliveryMode: "hosted_shell",
       invocationAttributable: true,
     }));
 
@@ -483,7 +481,7 @@ describe("the record never OVERCLAIMS", () => {
     state.streamFailsBeforeDispatch = true;
     state.deliveryResult.exposure = bundleSkillIds().map((skillId) => ({
       skillId,
-      deliveryMode: "openai_shell",
+      deliveryMode: "hosted_shell",
       invocationAttributable: true,
     }));
 
@@ -502,7 +500,7 @@ describe("the record never OVERCLAIMS", () => {
     state.streamFailsAfterStepStartBeforeEgress = true;
     state.deliveryResult.exposure = bundleSkillIds().map((skillId) => ({
       skillId,
-      deliveryMode: "openai_shell",
+      deliveryMode: "hosted_shell",
       invocationAttributable: true,
     }));
 
@@ -525,7 +523,7 @@ describe("the record never OVERCLAIMS", () => {
     state.streamReportsErrorThenResolves = true;
     state.deliveryResult.exposure = bundleSkillIds().map((skillId) => ({
       skillId,
-      deliveryMode: "openai_shell",
+      deliveryMode: "hosted_shell",
       invocationAttributable: true,
     }));
 
@@ -542,7 +540,7 @@ describe("the record never OVERCLAIMS", () => {
     state.streamFailsAfterProviderResponded = true;
     state.deliveryResult.exposure = bundleSkillIds().map((skillId) => ({
       skillId,
-      deliveryMode: "openai_shell",
+      deliveryMode: "hosted_shell",
       invocationAttributable: true,
     }));
 
@@ -562,7 +560,7 @@ describe("the record never OVERCLAIMS", () => {
     state.mcpReachable = false;
     state.deliveryResult.exposure = bundleSkillIds().map((skillId) => ({
       skillId,
-      deliveryMode: "openai_shell",
+      deliveryMode: "hosted_shell",
       invocationAttributable: true,
     }));
 
@@ -636,7 +634,7 @@ describe("NO DOUBLE WRITE on a retry within the same turn", () => {
   it("re-running the same turn identity inserts nothing the second time", async () => {
     state.deliveryResult.exposure = bundleSkillIds().map((skillId) => ({
       skillId,
-      deliveryMode: "openai_shell",
+      deliveryMode: "hosted_shell",
       invocationAttributable: true,
     }));
 
@@ -654,7 +652,7 @@ describe("NO DOUBLE WRITE on a retry within the same turn", () => {
   it("a FRESH turn identity is a fresh record (a user retry mints a new turn)", async () => {
     state.deliveryResult.exposure = bundleSkillIds().map((skillId) => ({
       skillId,
-      deliveryMode: "openai_shell",
+      deliveryMode: "hosted_shell",
       invocationAttributable: true,
     }));
 
@@ -676,7 +674,7 @@ describe("a delivery ledger failure never fails the user's turn", () => {
     );
     state.deliveryResult.exposure = bundleSkillIds().map((skillId) => ({
       skillId,
-      deliveryMode: "openai_shell",
+      deliveryMode: "hosted_shell",
       invocationAttributable: true,
     }));
 

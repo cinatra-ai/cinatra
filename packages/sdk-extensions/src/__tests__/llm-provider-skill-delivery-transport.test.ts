@@ -6,6 +6,8 @@
  * the host parse and by the publish check alike; and the retiring version-1
  * shape cannot carry it.
  */
+import { readFileSync } from "node:fs";
+import ts from "typescript";
 import { describe, it, expect } from "vitest";
 import {
   LLM_PROVIDER_ABI_VERSION,
@@ -43,6 +45,18 @@ describe("cinatra.llmProvider skillDeliveryTransport (cinatra#5112)", () => {
     for (const name of LLM_SKILL_DELIVERY_TRANSPORTS) {
       expect(LLM_PROVIDERS as readonly string[]).not.toContain(name);
     }
+  });
+
+  // red-first-expect: a delivery mode names its transport
+  it("holds only transport names in SkillDeliveryMode, and no name of a provider (cinatra#5111)", () => {
+    const file = new URL("../llm-provider-adapter-contract.ts", import.meta.url);
+    const source = ts.createSourceFile("contract.ts", readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true);
+    const members = source.statements.flatMap((s) =>
+      ts.isTypeAliasDeclaration(s) && s.name.text === "SkillDeliveryMode" && ts.isUnionTypeNode(s.type)
+        ? s.type.types.map((t) => t.getText(source))
+        : []);
+    expect(members, "a delivery mode names its transport").toEqual(
+      ["hosted_shell", "system_prompt_inline", "provider_container", "personal_inline"].map((m) => JSON.stringify(m)));
   });
 
   it("is exported on the public root", () => {

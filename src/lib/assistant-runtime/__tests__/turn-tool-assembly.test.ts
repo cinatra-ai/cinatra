@@ -358,7 +358,7 @@ describe("a tool-capable provider", () => {
   it("returns the delivery rows for the caller to commit", async () => {
     state.delivery.exposure = SKILLS.map((skillId) => ({
       skillId,
-      deliveryMode: "openai_shell",
+      deliveryMode: "hosted_shell",
       invocationAttributable: true,
     }));
     const out = assembled(await drive(input()));
