@@ -2082,16 +2082,24 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
     expect(more).toEqual([]);
     expect(last).toMatchObject({ prompt: data.user, maxSteps: 9 });
     expect(last!.system).toContain(data.system);
-    // A step can name its model by `model_id` alone, one of the route's own list; its provider is then the configured one.
+    // The other ways a step can name its model: by `model_id`, one of the route's own list, alone or beside a preferred
+    // provider or model, and for a provider that is not the configured one.
     const routeSource = await fsp.readFile(path.join(process.cwd(), "src/app/api/llm-bridge/route.ts"), "utf8");
     const listed = /MODEL_ID_ALLOWLIST = new Set<string>\(\[\s*"([^"]+)"/.exec(routeSource)?.[1];
     expect(listed).toBeTruthy();
-    const byModelId: StepData = { ...data, model_id: listed };
-    delete byModelId.cinatra_llm;
-    generateMock.mockClear();
-    const byId = await skillFindings(MADE_UP, flowOf([modelStep("write", undefined, byModelId)]), () => false);
-    expect(byId.findings).toEqual([]);
-    expect(generateMock.mock.calls.map(([input]) => input.model)).toEqual(WAYS.map((w) => (w.provider === "openai" ? listed : undefined)));
+    const [, configured, another] = WAYS.map((w) => w.provider);
+    for (const [named, provider, model] of [
+      [{ model_id: listed }, configured, listed],
+      [{ model_id: listed, cinatra_llm: { preferredProvider: configured } }, configured, listed],
+      [{ model_id: listed, cinatra_llm: { preferredProvider: configured, preferredModel: "made-up-model" } }, configured, "made-up-model"],
+      [{ cinatra_llm: { preferredProvider: another, preferredModel: "made-up-model" } }, another, "made-up-model"],
+    ] as const) {
+      const { cinatra_llm: _, ...plain } = data;
+      generateMock.mockClear();
+      const found = await skillFindings(MADE_UP, flowOf([modelStep("write", undefined, { ...plain, ...named })]), () => false);
+      expect(found.findings, JSON.stringify(named)).toEqual([]);
+      expect(generateMock.mock.calls.map(([input]) => input.model), JSON.stringify(named)).toEqual(WAYS.map((w) => (w.provider === provider ? model : undefined)));
+    }
   }, 60_000);
 
   // red-first-pin: (g) a step that sends a user envelope is judged by its skills alone
