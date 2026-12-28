@@ -2010,27 +2010,32 @@ describe("installExtensionWithDependencies — #1040 S3 side-by-side members", (
   });
 });
 
-it("sweepStaleInstallBatches leaves a batch alone that ended while the start waited for the lock", async () => {
+it.each([
+  { found: "ended", undone: 0 },
+  { found: "still open", undone: 1 },
+])("sweepStaleInstallBatches undoes $undone batches when the batch is $found once the start has the lock", async ({ undone }) => {
   const batch = {
-    batchId: "b-ended", rootPackage: ROOT, orgId: null, phase: "installing", createdAt: "now", updatedAt: "now",
+    batchId: "b-stale", rootPackage: ROOT, orgId: null, phase: "installing", createdAt: "now", updatedAt: "now",
     members: [{
       packageName: ROOT, version: "1.0.0", typeId: "connector", status: "installed", action: "install",
       preState: { present: false }, preRowIds: [], createdRowIds: ["iext_root"],
     }],
   } as InstallBatch;
   let open = [batch];
-  turn.onTaken = () => { open = []; };
+  turn.onTaken = () => { open = undone ? [batch] : []; };
   const heldAtRead: boolean[] = [];
   const listStale = async () => { heldAtRead.push(turn.held); return open; };
-  const uninstallMemberRowScoped = vi.fn(async () => {});
-  const setPhase = vi.fn(async () => batch);
+  const heldAtUndo: boolean[] = [];
+  const uninstallMemberRowScoped = vi.fn(async () => { heldAtUndo.push(turn.held); });
+  const setPhase = vi.fn(async () => { heldAtUndo.push(turn.held); return batch; });
   const { swept } = await sweepStaleInstallBatches(
     { olderThanMs: 0 },
     { listStale, setPhase, updateMember: async () => batch, uninstallMemberRowScoped },
   );
   turn.onTaken = () => {};
-  expect({ swept, removed: uninstallMemberRowScoped.mock.calls, phases: setPhase.mock.calls })
-    .toEqual({ swept: 0, removed: [], phases: [] });
+  expect({ swept, removed: uninstallMemberRowScoped.mock.calls.length }).toEqual({ swept: undone, removed: undone });
+  expect(setPhase.mock.calls).toEqual(undone ? [["b-stale", "compensated"]] : []);
+  expect(heldAtUndo).toEqual(undone ? [true, true] : []);
   expect(heldAtRead).toEqual([false, true]);
 });
 
