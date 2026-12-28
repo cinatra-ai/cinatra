@@ -168,6 +168,10 @@ The ABI is semantic-versioned independently of the npm package version (see
   mandatory fields, `providerId` and `workspaceId`. Anyone building the payload
   must send both, using `null` for `workspaceId` when the CRM names no workspace
   (cinatra#7129).
+- **`2.20.0`** — the `provider` field of `cinatra.llmProvider` accepts any id
+  that matches `LLM_PROVIDER_ID_PATTERN`. On activation the host records a new
+  provider's declaration and models. It does not yet offer or call that provider
+  (cinatra#5115, cinatra#5116). Older hosts do not record it.
 - **`2.21.0`** — a function tool can return an `LlmToolAnswer` with text,
   images and files. The optional `toolAnswerInput` on an LLM adapter states
   which media types each model accepts in tool answers or in a following

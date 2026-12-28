@@ -4,7 +4,7 @@
 //
 // This is the CANONICAL v1 LEAF schema for the versioned top-level
 // `cinatra.llmProvider` manifest field: the declaration surface by which each
-// LLM connector (openai / anthropic / gemini) ships its OWN capability matrix
+// LLM connector ships its own capability matrix
 // (function_tools / media_input / native_mcp) + model catalog, so core stops
 // hardcoding the matrix and keeps only the vocabulary, resolvers, and
 // enforcement.
@@ -34,7 +34,7 @@
 // `checkLlmProvider` branch) and any authoring/host reader import the ONE shared
 // source so no two of them drift. `cinatra.llmProvider` is a TOP-LEVEL manifest
 // field carried on `kind:"connector"` LLM connectors; the gate DERIVES
-// {@link LLM_PROVIDER_ABI_VERSION} and the enum vocabularies from THIS source
+// the ABI version, provider id pattern and enum vocabularies from this source
 // text (never a re-listed copy — the #979 conformance-rules addendum
 // principle), so the leaf stays the single authority. The gate hand-mirrors the
 // object grammar / cross-field rules as plain JS (it runs on bare `node`, no TS
@@ -91,11 +91,10 @@ export const LLM_PROVIDER_ABI_VERSION = 2 as const;
  */
 export const LLM_PROVIDER_ABI_VERSION_V1_LEGACY = 1 as const;
 
-/**
- * The closed provider vocabulary — the `provider` discriminator a connector's
- * `cinatra.llmProvider` block binds to. Byte-mirror of `LLM_PROVIDERS` in the
- * host policy leaf. Derived as a data array by the conformance gate.
- */
+// Declaration ids use strict lowercase kebab case, up to 64 characters, like other SDK ids.
+export const LLM_PROVIDER_ID_PATTERN = "^(?=.{1,64}$)[a-z0-9]+(?:-[a-z0-9]+)*$";
+
+// Core offers and routes calls to these providers.
 export const LLM_PROVIDERS = ["openai", "anthropic", "gemini"] as const;
 export type LlmProvider = (typeof LLM_PROVIDERS)[number];
 
@@ -267,10 +266,12 @@ export const LlmProviderModelsSchema = z
     path: ["default"],
   });
 
+const LlmProviderIdSchema = z.string().regex(new RegExp(LLM_PROVIDER_ID_PATTERN));
+
 export const LlmProviderDeclarationSchema = z
   .object({
     abiVersion: z.literal(LLM_PROVIDER_ABI_VERSION),
-    provider: z.enum(LLM_PROVIDERS),
+    provider: LlmProviderIdSchema,
     capabilities: LlmProviderCapabilitiesSchema,
     models: LlmProviderModelsSchema,
     // --- ABI v2 (cinatra#2093, epic #2086 S6) ------------------------------
@@ -302,7 +303,7 @@ export const LlmProviderDeclarationSchema = z
 export const LlmProviderDeclarationV1LegacySchema = z
   .object({
     abiVersion: z.literal(LLM_PROVIDER_ABI_VERSION_V1_LEGACY),
-    provider: z.enum(LLM_PROVIDERS),
+    provider: LlmProviderIdSchema,
     capabilities: LlmProviderCapabilitiesSchema,
     models: LlmProviderModelsSchema,
   })
@@ -381,11 +382,11 @@ export function parseLlmProvider(input: unknown): LlmProviderParseResult {
 function migrateAllowlistedV1Declaration(input: unknown): LlmProviderDeclaration | null {
   const legacy = LlmProviderDeclarationV1LegacySchema.safeParse(input);
   if (!legacy.success) return null;
-  const allowlisted = (LLM_PROVIDER_V1_RETIREMENT_ALLOWLIST as readonly string[]).includes(
-    legacy.data.provider,
+  const allowlisted = LLM_PROVIDER_V1_RETIREMENT_ALLOWLIST.find(
+    (provider) => provider === legacy.data.provider,
   );
   if (!allowlisted) return null;
-  const flags = BUILD_KNOWN_LLM_PROVIDER_FLAGS[legacy.data.provider];
+  const flags = BUILD_KNOWN_LLM_PROVIDER_FLAGS[allowlisted];
   // Defense-in-depth: an allowlist member with no flag entry is a ratchet
   // violation (the unit test pins it) — fail closed rather than guess.
   if (!flags) return null;

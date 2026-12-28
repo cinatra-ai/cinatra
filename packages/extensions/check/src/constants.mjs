@@ -17,6 +17,7 @@ const VALUES = {
   hostDashboardCompositionModule: "@cinatra-ai/sdk-dashboard/components",
   chatViewsAbiVersion: 1,
   llmProviderAbiVersion: 2,
+  llmProviderIdPattern: "^(?=.{1,64}$)[a-z0-9]+(?:-[a-z0-9]+)*$",
   llmCapabilities: ["media_input", "function_tools", "native_mcp"],
   nativeMcpStatuses: ["native", "unsupported", "dormant"],
   mcpApprovalModes: ["auto_execute", "approval_required", "unsupported"],
