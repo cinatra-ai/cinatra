@@ -148,7 +148,7 @@ function dispatchTurn(): UiMessage[] {
 
 const CANDIDATES = [
   {
-    skillId: "@cinatra-ai/blog-writing-skill:blog-writing",
+    skillId: "@example/article-writing-skill:blog-writing",
     skillRevisionId: "blog-writing@0.4.2",
     name: "Blog writing",
     vendorName: "Cinatra",
