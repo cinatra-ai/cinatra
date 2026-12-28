@@ -4658,7 +4658,7 @@ function checkWrittenLlmRequirements(cinatra, rules) {
       severity: "advisory",
       detail:
         `cinatra.llmRequirements ${problem}. Write a list with at least one item; each item holds preferredProvider ` +
-        `(a provider name in lowercase kebab case), capabilityRequired (${rules.llmCapabilities.join(", ")}) or both, and no other key.`,
+        `(a provider name of 1–64 characters in lowercase kebab case), capabilityRequired (${rules.llmCapabilities.join(", ")}) or both, and no other key.`,
     },
   ];
 }

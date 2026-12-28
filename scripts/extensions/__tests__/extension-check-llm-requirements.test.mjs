@@ -28,6 +28,7 @@ describe("the form of a written cinatra.llmRequirements (cinatra#7022)", () => {
     ["a provider", [{ preferredProvider: "example-provider" }]],
     ["a capability", [{ capabilityRequired: "media_input" }]],
     ["both", [{ preferredProvider: "example", capabilityRequired: "function_tools" }]],
+    ["a provider of 64 characters", [{ preferredProvider: "a".repeat(64) }]],
     ["two items", [{ capabilityRequired: "native_mcp" }, { preferredProvider: "example2" }]],
   ])("takes %s, and not the same entry with one more empty item", (_, entry) => {
     expect(written(entry)).toEqual([]);
@@ -46,6 +47,7 @@ describe("the form of a written cinatra.llmRequirements (cinatra#7022)", () => {
     ["a list of capabilities", [{ capabilityRequired: ["media_input"] }], "has an item 0 whose capabilityRequired"],
     ["a provider that is a number", [{ preferredProvider: 7 }], "has an item 0 whose preferredProvider"],
     ["an empty provider", [{ preferredProvider: "" }], "has an item 0 whose preferredProvider"],
+    ["a provider of 65 characters", [{ preferredProvider: "a".repeat(65) }], "has an item 0 whose preferredProvider"],
     ["a provider in capitals", [{ preferredProvider: "Example" }], "has an item 0 whose preferredProvider"],
     ["a template value", [{ preferredProvider: "{{ provider }}" }], "has an item 0 whose preferredProvider"],
     ["a template condition", [{ preferredProvider: "{% if a %}one{% else %}two{% endif %}" }], "has an item 0 whose preferredProvider"],
