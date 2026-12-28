@@ -14,6 +14,7 @@ export default defineConfig({
   resolve: {
     alias: {
       // Workspace package aliases for tests.
+      "@cinatra-ai/agents/frame-role-hints": path.join(root, "packages/agents/src/frame-role-hints.ts"),
       "@cinatra-ai/projects": path.join(__dirname, "src/index.ts"),
       // Authz sub-files used by the projects handlers — resolve to the
       // real sources so type/shape compatibility is preserved. The barrel
