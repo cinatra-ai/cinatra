@@ -191,31 +191,37 @@ export function legNumber(reviewTaskId: string): number {
   return base === reviewTaskId ? 1 : Number(reviewTaskId.slice(base.length + 1));
 }
 
-/** Keep the last step in gate order. A repair takes the original gate's place. */
+/**
+ * The items of the last step in gate order. A repair takes the original gate's place. `null` when they are not one
+ * readable set, or when a review of the last step was settled without a person's approval.
+ */
 export function reviewedPublishItems(rows: ReviewOfRun[], generation: number): ArtifactReviewTarget[] | null {
   const reviews = attemptReviews(rows, generation);
   if (!approvedSet(reviews)) return null;
   const byId = new Map(reviews.map((g) => [g.id, g]));
   const successors = new Set(reviews.filter((g) => g.disposition === "changes_requested").map((g) => g.successorGateId));
-  type Step = { time: string | null; items: Map<string, ArtifactReviewTarget> };
+  type Step = { time: string | null; approved: boolean; items: Map<string, ArtifactReviewTarget> };
   const steps = new Map<string, Step>();
 
   const roots = reviews.filter((gate) => !successors.has(gate.id));
   if (roots.some((gate) => typeof gate.reviewTaskId !== "string" || !gate.reviewTaskId)) return null;
   roots.sort((a, b) => legNumber(a.reviewTaskId) - legNumber(b.reviewTaskId));
   for (const gate of roots) {
-    const end = approvedSuccessor(gate, byId);
-    if (!end) continue;
-    const read = normalizeReviewTargets(end.targets);
-    if (!read.ok) return null;
     const base = baseReviewTaskId(gate.reviewTaskId);
     if (!base) return null;
     const time = timeKey(gate);
-    const step = steps.get(base) ?? { time, items: new Map<string, ArtifactReviewTarget>() };
+    const step = steps.get(base) ?? { time, approved: true, items: new Map<string, ArtifactReviewTarget>() };
+    steps.set(base, step);
     if (time === null || step.time === null) step.time = null;
     else if (time > step.time) step.time = time;
+    const end = approvedSuccessor(gate, byId);
+    if (!end) {
+      step.approved = false;
+      continue;
+    }
+    const read = normalizeReviewTargets(end.targets);
+    if (!read.ok) return null;
     for (const target of read.targets) step.items.set(reviewTargetKey(target), target);
-    steps.set(base, step);
   }
 
   let last: Step | undefined;
@@ -227,7 +233,7 @@ export function reviewedPublishItems(rows: ReviewOfRun[], generation: number): A
       tied = false;
     } else if (step.time === last.time) tied = true;
   }
-  if (!last || tied || last.items.size > MAX_REVIEW_TARGETS) return null;
+  if (!last || tied || !last.approved || last.items.size > MAX_REVIEW_TARGETS) return null;
   return [...last.items.values()];
 }
 

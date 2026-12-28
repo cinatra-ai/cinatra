@@ -645,6 +645,16 @@ describe("the approved items", () => {
     expect(artifacts.readArtifactForDetail).not.toHaveBeenCalled();
   });
 
+  it("keeps a box for each item after the answer", async () => {
+    const ids = ["r3", "r1"];
+    park(ids, { status: "expired" });
+    artifacts.readArtifactForSettledReview.mockImplementation(artifacts.readArtifactForDetail.getMockImplementation()!);
+    const card = await read();
+    expect(card, "one box per item of a settled card").toMatchObject({ state: "expired",
+      rows: ids.map((revisionId, i) => ({ headers: [{ revisionId, title: `Draft a${i}` }], target: revisionId })) });
+    expect(await parsed(card)).toEqual(card);
+  });
+
   async function expectAggregate(who: typeof WHO) {
     const card = await publishDecisionCardStateForRun(RUN as unknown as Run, who);
     expect(card).toMatchObject({ rows: [{ kind: "artifacts", label: null, ref: expect.any(String), headers: null, target: null, islandSrc: null }] });
@@ -653,16 +663,13 @@ describe("the approved items", () => {
 
   // The review card's own rule: the headers this reader may read, over one box for all items.
   it.each([
-    ["denied item", 2], ["shared revision", 3], ["13 items", 12], ["inexact revision", 3], ["one item", 1], ["decided", 3],
+    ["denied item", 2], ["shared revision", 3], ["13 items", 12], ["inexact revision", 3], ["one item", 1],
   ] as const)("draws one box under the readable headers for %s", async (reason, named) => {
     const ids = Array.from({ length: reason === "13 items" ? 13 : reason === "one item" ? 1 : 3 }, (_, i) => `r${i}`);
     if (reason === "shared revision") ids[1] = ids[0];
     if (reason === "inexact revision") ids[1] = ".";
     if (reason === "denied item") artifacts.readArtifactForDetail.mockReturnValueOnce({ kind: "denied" });
-    park(ids, reason === "decided" ? { status: "expired" } : {});
-    if (reason === "decided") {
-      artifacts.readArtifactForSettledReview.mockImplementation(artifacts.readArtifactForDetail.getMockImplementation()!);
-    }
+    park(ids);
     const card = await read();
     if (card.state === "none") throw new Error("expected a card");
     const [row, ...rest] = card.rows as { headers: { title: string }[] | null; target: string | null }[];

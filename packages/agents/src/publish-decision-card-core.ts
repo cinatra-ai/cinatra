@@ -92,8 +92,8 @@ export async function publishDecisionCardStateForWidgetRun(
 }
 
 /**
- * The rows of one input's items, drawn as the review card draws a gate's targets: a box for each item only while the
- * card is open, holds several items and every one has its header. Every other reading is one box for all of them,
+ * The rows of one input's items, drawn as the review card draws a gate's targets, before and after the answer: a box
+ * for each item when there are several and every one has its header. Every other reading is one box for all of them,
  * under the headers this reader may read. Every box of a declared row carries its label.
  */
 async function reviewedItemRows(
@@ -105,8 +105,8 @@ async function reviewedItemRows(
 ): Promise<PublishDecisionCardArtifactsRow[]> {
   const reading = row.ref === null ? null : await reviewedItemHeaders(input, runId, decisionId, who);
   if (!reading) return [row];
-  const { headers, complete, decided } = reading;
-  const pairs = decided ? null : reviewGateTargetPairKeys(headers, complete);
+  const { headers, complete } = reading;
+  const pairs = reviewGateTargetPairKeys(headers, complete);
   if (headers === null || pairs === null) return [{ ...row, headers }];
   return headers.map((header, i) => ({ ...row, headers: [header], target: pairs[i] }));
 }
@@ -122,7 +122,7 @@ async function reviewedItemHeaders(input: string, runId: string, decisionId: str
     if (!subject) return null;
     const { readPinnedTargetHeaders } = await import("@/lib/lifecycle/lifecycle-target-headers");
     const reading = await readPinnedTargetHeaders(subject.targets, actorCtx, subject.decided);
-    return { headers: reading.headers, complete: reading.complete, decided: subject.decided };
+    return { headers: reading.headers, complete: reading.complete };
   } catch {
     return null;
   }

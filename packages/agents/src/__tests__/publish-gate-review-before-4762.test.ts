@@ -371,7 +371,7 @@ describe("a publish card opens only after an approved review earlier in the same
 
   it("an optional review its expiry settled 'approve' is no person's approval: the run ends stopped", async () => {
     // The expiry resolves an optional review 'approve' with a synthetic fingerprint and no person.
-    const expired: Review = { ...approved(5), resolvedBy: null, fingerprint: "expiry:gate-optional" };
+    const expired: Review = { ...approved(5), reviewTaskId: "optional", resolvedBy: null, fingerprint: "expiry:gate-optional" };
     listReviews.mockResolvedValue([expired]);
     await reachPublishGate();
     expect(transitions().map((m) => m.to)).toEqual(["stopped"]);

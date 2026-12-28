@@ -267,12 +267,27 @@ describe("cinatra#5649 — the park and the call read the card", () => {
   });
 
   it("requires a unique latest step and readable times", () => {
+    // red-first-expect: reviewedPublishItems) is not a function
     const read = (middle: number) => reviewedPublishItems([
       gate("a", "first", [A1], 1), gate("b", "second", [A1], middle), gate("c", "last", [A2], 2),
     ], 0);
     expect(read(1), "earlier tie").toEqual([A2]);
     expect(read(2)).toBeNull();
     expect(read(NaN)).toBeNull();
+  });
+
+  it.each([
+    ["the last step", "second", 2], ["one item of the last step", "first#2", 1],
+  ])("records nothing when no person approved %s", (_, reviewTaskId, time) => {
+    // red-first-expect: reviewedPublishItems) is not a function
+    const byNobody = { ...gate("b", reviewTaskId, [A2], time), resolvedBy: null };
+    expect(reviewedPublishItems([gate("a", "first", [A1]), byNobody], 0)).toBeNull();
+  });
+
+  it("an earlier step that no person approved leaves the last step's items", () => {
+    // red-first-expect: reviewedPublishItems) is not a function
+    const byNobody = { ...gate("a", "first", [A1]), resolvedBy: null };
+    expect(reviewedPublishItems([byNobody, gate("b", "second", [A2], 2)], 0)).toEqual([A2]);
   });
 
   it("keeps the declared rows as they are and drops a supplied value under the reserved name", async () => {
