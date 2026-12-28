@@ -909,7 +909,8 @@ function bindsName(node, name) {
 /** The declaration an identifier refers to, by the lexical scopes of its file: `{ kind: "const", decl }`
  *  for a `const` with a plain identifier name; `{ kind: "import", spec, imported }` for a named import;
  *  `{ kind: "other", what }` for any other binding (a parameter, a `let` or `var`, a destructured
- *  name, a default or namespace import, a function or a class); null when the file declares none. */
+ *  name, a default or namespace import, a function or a class), with the module of a default import and
+ *  the declaration of a function, class or enum; null when the file declares none. */
 function declarationOf(id) {
   const name = id.text;
   let n = id.parent;
@@ -928,10 +929,10 @@ function declarationOf(id) {
           if (bindsName(d.name, name)) return { kind: "other", what: "a destructured name" };
         }
       } else if ((ts.isFunctionDeclaration(st) || ts.isClassDeclaration(st) || ts.isEnumDeclaration(st)) && st.name?.text === name) {
-        return { kind: "other", what: "a function, class or enum" };
+        return { kind: "other", what: "a function, class or enum", decl: st };
       } else if (ts.isImportDeclaration(st) && st.importClause && ts.isStringLiteral(st.moduleSpecifier)) {
         const c = st.importClause;
-        if (c.name?.text === name) return { kind: "other", what: "a default import" };
+        if (c.name?.text === name) return { kind: "other", what: "a default import", spec: st.moduleSpecifier.text, imported: "default" };
         const b = c.namedBindings;
         if (b && ts.isNamespaceImport(b) && b.name.text === name) return { kind: "other", what: "a namespace import" };
         if (b && ts.isNamedImports(b)) {
@@ -947,15 +948,16 @@ function declarationOf(id) {
 
 /** The repo-relative file a module specifier of `file` names, resolved by TypeScript's own module
  *  resolution (ts.resolveModuleName) with the compiler options of the product's tsconfig.json, read
- *  once per run (ctx.compilerOptions). Null when TypeScript resolves nothing, resolves a package
- *  (an external library) or a declaration file, or a file outside the repository. */
+ *  once per run (ctx.compilerOptions). A workspace package reached through its link in node_modules is a
+ *  file of the repository. Null when TypeScript resolves nothing, a package from outside (its real place
+ *  is in node_modules), a declaration file, or a file outside the repository. */
 function resolveToolTableModule(ctx, file, spec) {
   ctx.compilerOptions ??= productCompilerOptions(ctx.repoRoot);
   ctx.realRoot ??= realpathSync(ctx.repoRoot);
   const r = ts.resolveModuleName(spec, join(ctx.realRoot, file), ctx.compilerOptions, ts.sys).resolvedModule;
-  if (!r || r.isExternalLibraryImport || r.resolvedFileName.endsWith(".d.ts")) return null;
+  if (!r || r.resolvedFileName.endsWith(".d.ts")) return null;
   const rel = relative(ctx.realRoot, realpathSync(r.resolvedFileName)).split(sep).join("/");
-  if (rel.startsWith("../") || rel === ".." || posix.isAbsolute(rel)) return null;
+  if (rel.startsWith("../") || rel === ".." || posix.isAbsolute(rel) || rel.split("/").includes("node_modules")) return null;
   const text = ctx.readText(rel);
   return text === null || text === undefined ? null : { file: rel, text };
 }
@@ -4462,31 +4464,61 @@ export function extensionPictureNames(packs, manifests) {
 
 const IMAGE_ADDRESS_RE = /^data:image\/|\.(?:svg|png|jpe?g|webp|gif|avif|ico)(?:[?#].*)?$/i;
 
-/** The names a file imports from an image file. Each counts in the whole file: a function that uses the
- *  same name for something else is not told apart. */
-function importedImages(sf) {
-  const images = new Set();
-  for (const n of sf.statements) {
-    if (!ts.isImportDeclaration(n) || !n.importClause || !ts.isStringLiteral(n.moduleSpecifier) || !IMAGE_ADDRESS_RE.test(n.moduleSpecifier.text)) continue;
-    const { name, namedBindings } = n.importClause;
-    if (name) images.add(name.text);
-    if (namedBindings && ts.isNamedImports(namedBindings)) for (const e of namedBindings.elements) images.add(e.name.text);
-  }
-  return images;
+/** The packages core takes icons from. Every value they export counts as a picture. */
+const ICON_PACKAGE_RE = /^(?:lucide-react|react-icons|@icons-pack\/react-simple-icons)(?:\/|$)/;
+
+/** Whether what a name stands for is a picture. The name is followed to its declaration by the scopes of
+ *  its file (declarationOf): a `const` is read by its value, a function by what it returns, an import in
+ *  the module it comes from (isExportedPicture). Any other declaration (a parameter, a `let`, a class, a
+ *  destructured name, a namespace import) is not followed. */
+function isPictureName(id, read) {
+  const d = declarationOf(id);
+  if (d?.spec) return isExportedPicture(id.getSourceFile().fileName, d.spec, d.imported, read);
+  if (!d?.decl || read.seen.has(d.decl)) return false;
+  read.seen.add(d.decl);
+  return isPicture(ts.isVariableDeclaration(d.decl) ? d.decl.initializer : d.decl, read);
 }
 
-/** Whether a value written in a row holds a picture: JSX, an image address, a name from an
- *  image file (importedImages), a function written there that returns one, or an object, array or condition
- *  (`a ? b : c`, `a && b`, `a || b`, `a ?? b`) with one in it. Any other name is not followed. */
-function isPicture(node, pictures) {
+/** Whether the module `spec` of `file` exports a picture as `name`: an image file, an icon package, or a
+ *  file of the repository (resolveToolTableModule, TypeScript's own resolution) whose export of that name
+ *  is one, also when it passes the name on from another module. Any other package is not read. */
+function isExportedPicture(file, spec, name, read) {
+  if (IMAGE_ADDRESS_RE.test(spec) || ICON_PACKAGE_RE.test(spec)) return true;
+  const mod = read.modules && resolveToolTableModule(read.modules, file, spec);
+  if (!mod || read.seen.has(`${mod.file}::${name}`)) return false;
+  read.seen.add(`${mod.file}::${name}`);
+  return read.modules.parse(mod.file, mod.text).statements.some((st) => {
+    if (ts.isExportAssignment(st)) return name === "default" && isPicture(st.expression, read);
+    if (ts.isExportDeclaration(st)) {
+      const from = st.moduleSpecifier?.text;
+      // `export * from` names nothing, so an icon package behind it does not say that it holds this name.
+      if (!st.exportClause) return name !== "default" && !ICON_PACKAGE_RE.test(from) && isExportedPicture(mod.file, from, name, read);
+      const el = ts.isNamedExports(st.exportClause) && st.exportClause.elements.find((e) => e.name.text === name);
+      if (!el) return false;
+      const own = el.propertyName ?? el.name;
+      return from ? isExportedPicture(mod.file, from, own.text, read) : isPicture(own, read);
+    }
+    const flags = ts.canHaveModifiers(st) ? ts.getCombinedModifierFlags(st) : 0;
+    if (!(flags & ts.ModifierFlags.Export)) return false;
+    if (ts.isFunctionDeclaration(st)) return (flags & ts.ModifierFlags.Default ? "default" : st.name?.text) === name && isPicture(st, read);
+    if (!ts.isVariableStatement(st) || !(st.declarationList.flags & ts.NodeFlags.Const)) return false;
+    return st.declarationList.declarations.some((d) => ts.isIdentifier(d.name) && d.name.text === name && isPicture(d.initializer, read));
+  });
+}
+
+/** Whether a value written in a row holds a picture: JSX, an image address, a function
+ *  that returns one, an object, array or condition (`a ? b : c`, `a && b`, `a || b`, `a ?? b`) with one in
+ *  it, or a name that stands for one of these (isPictureName). `read.modules` reads other files (none
+ *  without it); `read.seen` holds the declarations read so far, so a circle ends. */
+function isPicture(node, read) {
   const n = node && unwrap(node);
   if (!n) return false;
-  const holds = (x) => isPicture(x, pictures);
+  const holds = (x) => isPicture(x, read);
   if (ts.isJsxElement(n) || ts.isJsxSelfClosingElement(n) || ts.isJsxFragment(n)) return true;
   const text = stringValue(n);
   if (text !== null) return IMAGE_ADDRESS_RE.test(text);
-  if (ts.isIdentifier(n)) return pictures.has(n.text);
-  if (ts.isArrowFunction(n) || ts.isFunctionExpression(n) || ts.isMethodDeclaration(n) || ts.isGetAccessorDeclaration(n)) {
+  if (ts.isIdentifier(n)) return isPictureName(n, read);
+  if (ts.isFunctionDeclaration(n) || ts.isArrowFunction(n) || ts.isFunctionExpression(n) || ts.isMethodDeclaration(n) || ts.isGetAccessorDeclaration(n)) {
     if (!n.body) return false;
     if (!ts.isBlock(n.body)) return holds(n.body);
     let found = false;
@@ -4516,11 +4548,11 @@ function memberValue(m) {
 /** The rows of core's tables that give an extension a picture (isPicture), in the files the leaf rule
  *  reads. A row names the extension by EXACTLY one of `names` in one of three places: as an object key
  *  (`{ linkedin: <Mark /> }`), as the first member of a pair (`["linkedin", <Mark />]`, the row of a
- *  `Map`), or as a property beside the picture (`{ name: "LinkedIn", logo: "/marks/x.svg" }`). */
-export function scanExtensionPictureTables({ file, text, names }) {
+ *  `Map`), or as a property beside the picture (`{ name: "LinkedIn", logo: "/marks/x.svg" }`). `modules`
+ *  is the reader of imported files (as resolveToolTableModule takes it). */
+export function scanExtensionPictureTables({ file, text, names, modules = null }) {
   const sf = parseLiteralRuleFile(file, text);
   if (!sf) return [];
-  const pictures = importedImages(sf);
   const out = [];
   const counts = new Map();
   const report = (node, name, position) =>
@@ -4533,17 +4565,18 @@ export function scanExtensionPictureTables({ file, text, names }) {
         `core holds a picture for the extension ${names.get(name).join(", ")}; core holds no extension's logo, the extension declares its own (\`cinatra.logo\`)`,
       ),
     );
+  const holdsPicture = (value) => isPicture(value, { modules, seen: new Set() });
   walk(sf, (n) => {
     if (ts.isArrayLiteralExpression(n) && n.elements.length > 1) {
       const name = stringValue(n.elements[0]);
-      if (name !== null && names.has(name) && n.elements.slice(1).some((e) => isPicture(e, pictures))) report(n, name, "pair");
+      if (name !== null && names.has(name) && n.elements.slice(1).some(holdsPicture)) report(n, name, "pair");
     }
     if (!ts.isObjectLiteralExpression(n)) return;
     for (const m of n.properties) {
       const key = memberKey(m);
-      if (key !== null && names.has(key) && isPicture(memberValue(m), pictures)) report(m, key, "object key");
+      if (key !== null && names.has(key) && holdsPicture(memberValue(m))) report(m, key, "object key");
       const value = ts.isPropertyAssignment(m) ? stringValue(m.initializer) : null;
-      if (value !== null && names.has(value) && n.properties.some((o) => o !== m && isPicture(memberValue(o), pictures))) report(m, value, "record");
+      if (value !== null && names.has(value) && n.properties.some((o) => o !== m && holdsPicture(memberValue(o)))) report(m, value, "record");
     }
   });
   return out;
@@ -6945,6 +6978,16 @@ export function scanRepository({
   const declaredNames = declaredTypeIds ? new Map() : loadManifestShortNames(repoRoot, pinnedPacks);
   // cinatra#7997: every name of a pinned extension that a table row in core may give a picture.
   const pictureNames = extensionPictureNames(pinnedPacks, declaredTypeIds ? new Map() : readPinnedManifests(repoRoot, pinnedPacks));
+  // The files such a row takes its pictures from, each parsed once.
+  const parsedModules = new Map();
+  const modules = {
+    repoRoot,
+    readText: (file) => readFileSync(join(repoRoot, file), "utf8"),
+    parse(file, text) {
+      if (!parsedModules.has(file)) parsedModules.set(file, ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, scriptKindOf(file)));
+      return parsedModules.get(file);
+    },
+  };
   // cinatra#5512: the capability skill names, by the same reader.
   const skillNames = declaredTypeIds ? new Map() : loadManifestSkillNames(repoRoot, pinnedPacks);
   // `singleFamilyKinds` likewise (cinatra#5364); the real run reads the manifests.
@@ -7053,7 +7096,7 @@ export function scanRepository({
       findings.push(...scanFlowShapeLiterals({ file, text, shapes }));
       findings.push(...scanHandCatalogReaders({ file, text, workspaceDirs, aliases }));
       findings.push(...scanBrandIconImports({ file, text }));
-      findings.push(...scanExtensionPictureTables({ file, text, names: pictureNames }));
+      findings.push(...scanExtensionPictureTables({ file, text, names: pictureNames, modules }));
       const kinds = scanStepScreenKindTables({ file, text, packs, singleFamilyKinds: families, declaredKinds });
       findings.push(...kinds.findings);
       kindTables += kinds.tables;

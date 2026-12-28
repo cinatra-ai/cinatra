@@ -4,7 +4,7 @@
 // case first asserts that the rule exists, so on a tree without it a case fails by assertion.
 
 import { beforeEach, describe, expect, it } from "vitest";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
@@ -76,6 +76,12 @@ describe("core/extension border — a table that gives an extension a picture", 
     ]);
   });
 
+  it("refuses a row that refers to its picture by name", () => {
+    expect(scan('function InkwellLogo() {\n  return <svg />;\n}\nconst MARKS = { "Inkwell Cloud": InkwellLogo };')).toEqual(["4 Inkwell Cloud (object key)"]);
+    expect(scan('import { Globe } from "lucide-react";\nconst TILES = [{ name: "QuillPress", icon: Globe }];')).toEqual(["2 QuillPress (record)"]);
+    expect(scan('const blueSquare = <svg />;\nconst MARKS = new Map([["quill-site", blueSquare]]);')).toEqual(["2 quill-site (pair)"]);
+  });
+
   // One row per form: what the file holds before the table, the value beside the name, and whether it is a picture.
   const FORMS: [string, string, string, boolean][] = [
     ["JSX", "", "<svg />", true],
@@ -93,15 +99,35 @@ describe("core/extension border — a table that gives an extension a picture", 
     ["a picture after ??", "", "custom ?? <svg />", true],
     ["an imported image file", 'import mark from "./quill.svg";', "mark", true],
     ["an imported image in a file where a function uses the name again", 'import mark from "./quill.svg";\nconst f = (mark: string) => mark;', "mark", true],
-    ["an imported component, which is not read", 'import { QuillLogo } from "./quill-logo";', "QuillLogo", false],
-    ["an imported schema", 'import { QuillPolicySchema } from "./policy";', "QuillPolicySchema", false],
-    ["a constant of the file, which is not followed", "const mark = <svg />;", "mark", false],
+    ["a component of the file", "function QuillLogo() { return <svg />; }", "QuillLogo", true],
+    ["a component of the file written as a constant", "const QuillLogo = () => <svg />;", "QuillLogo", true],
+    ["a constant of the file that holds JSX", "const mark = <svg />;", "mark", true],
+    ["a constant of the file that holds an image address", 'const mark = "/marks/quill.svg" as const;', "mark", true],
+    ["a constant of the file that holds a record with a picture", 'const QUILL = { label: "Site", logo: "/marks/quill.svg" };', "QUILL", true],
+    ["a constant that names a component", "const Logo = () => <svg />;\nconst Mark = Logo;", "Mark", true],
+    ["a name for a picture in a condition", "const mark = <svg />;", "dark ? mark : null", true],
+    ["an icon of an icon package", 'import { Globe } from "lucide-react";', "Globe", true],
+    ["an icon of an entry of an icon package", 'import { FaPen } from "react-icons/fa6";', "FaPen", true],
+    ["the default export of an icon's own module", 'import SiQuill from "@icons-pack/react-simple-icons/icons/SiQuill.mjs";', "SiQuill", true],
+    ["a value of any other package", 'import { QuillSchema } from "zod";', "QuillSchema", false],
+    ["a constant that holds text", 'const QuillLogo = "Quill";', "QuillLogo", false],
+    ["a function that returns text", 'function QuillLogo() { return "Quill"; }', "QuillLogo", false],
+    ["a name that nothing in the file declares", "", "QuillLogo", false],
+    ["two constants that name each other", "const a = b;\nconst b = a;", "a", false],
   ];
   it.each(FORMS)("reads %s", (_form, before, value, picture) => {
     const at = before.split("\n").length + 1;
     expect(scan(`${before}\nconst T = { quillpress: ${value} };`)).toEqual(picture ? [`${at} quillpress (object key)`] : []);
     expect(scan(`${before}\nconst T = [{ name: "quillpress", value: ${value} }];`)).toEqual(picture ? [`${at} quillpress (record)`] : []);
     expect(scan(`${before}\nconst T = [["quillpress", ${value}]];`)).toEqual(picture ? [`${at} quillpress (pair)`] : []);
+  });
+
+  it("follows a name by the scopes of its file", () => {
+    const mark = "const mark = <svg />;\n";
+    expect(scan(`${mark}const rows = (mark: string) => [{ name: "quillpress", value: mark }];`)).toEqual([]);
+    expect(scan(`${mark}function rows() {\n  const mark = "Quill";\n  return { quillpress: mark };\n}`)).toEqual([]);
+    expect(scan(`function rows() {\n  const mark = <svg />;\n  return { quillpress: mark };\n}`)).toEqual(["3 quillpress (object key)"]);
+    expect(scan(`${mark}const T = [{ name: "quillpress", mark }];`)).toEqual(["2 quillpress (record)"]);
   });
 
   it("passes a table that holds no picture, and a picture that no extension's name stands beside", () => {
@@ -144,7 +170,7 @@ describe("core/extension border — the recorded picture tables", () => {
   });
 
   /** The rows the whole check finds in a small tree of its own; `manifests` are the pinned packages, `old` one that only the list still names. */
-  const run = (manifests: Record<string, Record<string, unknown>>, table: string, options: Record<string, unknown>) => {
+  const run = (manifests: Record<string, Record<string, unknown>>, table: string, options: Record<string, unknown>, files: Record<string, string> = {}) => {
     const root = mkdtempSync(path.join(tmpdir(), "border-picture-tables-"));
     const put = (file: string, text: string) => {
       mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
@@ -158,6 +184,11 @@ describe("core/extension border — the recorded picture tables", () => {
       for (const [name, cinatra] of Object.entries(manifests)) put(`extensions/${name.slice(1)}/package.json`, JSON.stringify({ name, cinatra }));
       put("packages/agents/src/kinds.ts", 'const RENDERER_KIND_TABLE = {\n  "list-picker": { renderer: "x" },\n};\n');
       put("src/tile.tsx", table);
+      put("tsconfig.json", JSON.stringify({ compilerOptions: { module: "esnext", moduleResolution: "bundler", jsx: "preserve", allowJs: true, paths: { "@/*": ["./src/*"], "@example/ui": ["./packages/ui/src/index.ts"] } } }));
+      for (const [file, text] of Object.entries(files)) put(file, text);
+      // A workspace package stands in node_modules as a link, as pnpm places it.
+      mkdirSync(path.join(root, "node_modules/@example"), { recursive: true });
+      symlinkSync("../../packages/ui", path.join(root, "node_modules/@example/ui"));
       const old = { rule: "pack-slug-in-core", key: "src/old.ts::@cinatra-ai/gone-connector", reason: "a package that no lock pins" };
       put("ledger.json", JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [old] }));
       const input = { repoRoot: root, baselinePath: path.join(root, "ledger.json"), ports: false, coreToolRegistrations: [], singleFamilyKinds: new Map(), ...options };
@@ -179,6 +210,33 @@ describe("core/extension border — the recorded picture tables", () => {
     };
     const table = `const T = { "Quill Cloud": ${SVG} };\nconst M = new Map([["quill-site", ${SVG}], ["quillpress", ${SVG}]]);\n`;
     expect(run(manifests, table, {})).toEqual(["Quill Cloud (object key)", "quill-site (pair)", "quillpress (pair)"]);
+  });
+
+  // One row per road from a name in the table to its declaration in another file of the repository.
+  const IMPORTS: [string, string, Record<string, string>, boolean][] = [
+    ["a component", 'import { Mark } from "@/marks";', { "src/marks.tsx": "export function Mark() { return <svg />; }" }, true],
+    ["a component under another name", 'import { Quill as Mark } from "./marks";', { "src/marks.tsx": "const Quill = () => <svg />;\nexport { Quill };" }, true],
+    ["a constant", 'import { Mark } from "./marks";', { "src/marks.ts": 'export const Mark = "/marks/quill.svg";' }, true],
+    ["a default export", 'import Mark from "./marks";', { "src/marks.tsx": "export default function Quill() { return <svg />; }" }, true],
+    ["a default export by its name", 'import Mark from "./marks";', { "src/marks.tsx": "const Quill = () => <svg />;\nexport default Quill;" }, true],
+    ["a component of a workspace package, passed on twice", 'import { Mark } from "@example/ui";', { "packages/ui/src/index.ts": 'export * from "./marks";', "packages/ui/src/marks.ts": 'export { Quill as Mark } from "./quill";', "packages/ui/src/quill.tsx": "export const Quill = () => <svg />;" }, true],
+    ["an entry of a workspace package, through its link in node_modules", 'import { Mark } from "@example/ui/icons";', { "packages/ui/package.json": '{ "name": "@example/ui", "exports": { "./icons": "./src/icons.tsx" } }', "packages/ui/src/icons.tsx": "export function Mark() { return <svg />; }" }, true],
+    ["a component of a package from outside, which is not read", 'import { Mark } from "outside";', { "node_modules/outside/package.json": '{ "name": "outside", "exports": "./index.tsx" }', "node_modules/outside/index.tsx": "export function Mark() { return <svg />; }" }, false],
+    ["an icon that a module passes on", 'import { Mark } from "./marks";', { "src/marks.ts": 'export { Globe as Mark } from "lucide-react";' }, true],
+    ["a schema", 'import { Mark } from "./marks";', { "src/marks.ts": "export const Mark = { parse: (value: string) => value };" }, false],
+    ["a function that returns text", 'import { Mark } from "./marks";', { "src/marks.ts": 'export function Mark() { return "Quill"; }' }, false],
+    ["a name whose module holds a picture under another name", 'import { Mark } from "./marks";', { "src/marks.tsx": "export const Other = <svg />;\nexport const Mark = 1;" }, false],
+    ["a name that the module holds and does not export", 'import { Mark } from "./marks";', { "src/marks.tsx": "const Mark = <svg />;\nexport const Other = Mark;" }, false],
+    ["two modules that pass a name to each other", 'import { Mark } from "./marks";', { "src/marks.ts": 'export * from "./more";', "src/more.ts": 'export * from "./marks";' }, false],
+    ["a module that is not there", 'import { Mark } from "./gone";', {}, false],
+  ];
+  it.each(IMPORTS)("follows an import to its file: %s", (_road, before, files, picture) => {
+    const table = `${before}\nconst T = { quillpress: Mark };\nconst M = [["quillpress", Mark], { name: "quillpress", icon: Mark }];\n`;
+    const manifests = {
+      "@cinatra-ai/quillpress-connector": { kind: "connector" },
+      "@cinatra-ai/notes-artifact": { kind: "artifact", artifact: { objectTypes: [{ type: "@cinatra-ai/notes:note" }] } },
+    };
+    expect(run(manifests, table, {}, files)).toEqual(picture ? ["quillpress (object key)", "quillpress (pair)", "quillpress (record)"] : []);
   });
 
   it("compares the list with the base branch: it may shrink and never grow", () => {
