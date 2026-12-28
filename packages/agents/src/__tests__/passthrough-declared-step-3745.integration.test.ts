@@ -159,12 +159,12 @@ async function seedItem(runId: string, cinatraCall: object = { fields: FIELDS })
 }
 
 /** The card in front of a publishing step, answered by a person (or left open). */
-async function card(run: Run, nodeId: string, over: { to?: "released" | "declined" | null; rows?: unknown; surfaced?: Record<string, unknown> } = {}) {
+async function card(run: Run, nodeId: string, over: { to?: "released" | "declined" | null; rows?: unknown; surfaced?: Record<string, unknown>; by?: string } = {}) {
   const { decision } = await decisions.insertParkedDecision({ orgId: ORG, runId: run.id, nodeId, gateTaskId: `task-${randomUUID()}`,
     a2aContextId: run.ctx, declaredRows: (over.rows ?? ROWS) as never,
     surfacedValues: { site: "site-1", page: "7", fields: FIELDS, snapshot: over.surfaced?.snapshot ?? await seedItem(run.id), ...over.surfaced } });
   const to = over.to === undefined ? "released" : over.to;
-  if (to) await decisions.decide(decision.id, { from: "parked", to, actor: "person-1" } as never);
+  if (to) await decisions.decide(decision.id, { from: "parked", to, actor: over.by ?? "person-1" } as never);
   return decision.id;
 }
 
@@ -483,7 +483,7 @@ describe.skipIf(!HAS_DB)("a tool declared \"publishing\"", () => {
 });
 
 describe.skipIf(!HAS_DB)("an allowed publication after its person has left the organization (cinatra#8174)", () => {
-  const PERSON = "person-1", MEMBER = "member-8174-person-1", TOOL = "example_page_write";
+  const PERSON = `person-8174-${randomUUID()}`, MEMBER = `member-8174-${randomUUID()}`, TOOL = "example_page_write";
   type Seam = import("../artifact-review-gate-seam").ArtifactReviewGateSeam;
   const seam = () => (globalThis as { __cinatraArtifactReviewGateSeam?: Seam }).__cinatraArtifactReviewGateSeam!;
   let role: () => Promise<string | null | undefined>;
@@ -491,7 +491,7 @@ describe.skipIf(!HAS_DB)("an allowed publication after its person has left the o
   // Here the person's sign-in rows, the two reads of the membership and the reading right of the items are real.
   beforeAll(async () => {
     await admin.query(`INSERT INTO public."user" (id, name, email, "emailVerified", "createdAt", "updatedAt")
-      VALUES ($1, $1, $2, false, now(), now()) ON CONFLICT (id) DO NOTHING`, [PERSON, "person-1@example.test"]);
+      VALUES ($1, $1, $2, false, now(), now())`, [PERSON, `${PERSON}@example.test`]);
     const real = await vi.importActual<typeof import("@/lib/authz/build-actor-context-from-run")>("@/lib/authz/build-actor-context-from-run");
     const doubled = vi.mocked(await import("@/lib/authz/build-actor-context-from-run"));
     doubled.buildActorContextFromRun.mockImplementation(real.buildActorContextFromRun);
@@ -511,7 +511,7 @@ describe.skipIf(!HAS_DB)("an allowed publication after its person has left the o
     const snapshot = await seedItem(run.id);
     await admin.query(`UPDATE ${S}."objects" SET type = $3, owner_level = 'organization', owner_id = $1, visibility = 'organization' WHERE id = $2`,
       [ORG, snapshot[0]!.artifactId, SEMANTIC_ARTIFACT_OBJECT_TYPE]);
-    const decision = await card(run, "write_page", { surfaced: { snapshot } });
+    const decision = await card(run, "write_page", { surfaced: { snapshot }, by: PERSON });
     expect(await role()).toBe("member");
     await admin.query(`DELETE FROM public."member" WHERE id = $1`, [MEMBER]);
     expect(await role()).toBeUndefined();
