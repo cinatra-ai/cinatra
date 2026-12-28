@@ -635,6 +635,7 @@ import {
   verifyGateNodeClaim,
 } from "@/lib/agent-run-token";
 import { assertNoOpenPublishDecision, holdRunAtPublishGate } from "./publish-decision-actions";
+import { HELD_CALLS_GATE_NODE_PREFIX } from "./run-held-calls";
 // cinatra#2566 — the lifecycle card REF CODEC only (node:crypto + the app
 // secret). Deliberately NOT the refetch resolver: importing that here would pull
 // the review-gate + verification store graph into the run executor to mint one
@@ -831,7 +832,8 @@ type GateNodeHistoryMessage = HistoryMessage & { metadata?: unknown };
 /**
  * Read the pause claim from the LAST agent message of `history`. Answers
  * `{ node, attestation }` (both non-empty strings) or null for any other
- * shape, including a claim on an earlier message.
+ * shape, including a claim on an earlier message. Only a claim of the stop for
+ * held calls is answered without its signature, as `attestation: ""`.
  */
 export function extractCinatraGateNodeClaim(
   history: ReadonlyArray<GateNodeHistoryMessage> | undefined,
@@ -847,7 +849,10 @@ export function extractCinatraGateNodeClaim(
   if (!claim || typeof claim !== "object" || Array.isArray(claim)) return null;
   const { node, attestation } = claim as { node?: unknown; attestation?: unknown };
   if (typeof node !== "string" || node.length === 0) return null;
-  if (typeof attestation !== "string" || attestation.length === 0) return null;
+  if (typeof attestation !== "string" || attestation.length === 0) {
+    // cinatra#6469: kept with no signature, so that holdRunAtPublishGate refuses the stop instead of never seeing it.
+    return node.startsWith(HELD_CALLS_GATE_NODE_PREFIX) ? { node, attestation: "" } : null;
+  }
   return { node, attestation };
 }
 
@@ -2606,7 +2611,7 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
     const gateNodeClaim = extractCinatraGateNodeClaim(
       (task as { history?: ReadonlyArray<GateNodeHistoryMessage> }).history,
     );
-    if (gateNodeClaim) {
+    if (gateNodeClaim?.attestation) {
       try {
         await rememberWayflowGateNodeClaim(runId, task.id, gateNodeClaim);
       } catch (err) {

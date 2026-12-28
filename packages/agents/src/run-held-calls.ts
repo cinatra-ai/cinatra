@@ -4,7 +4,7 @@ import "server-only";
 // steps and the one reading both ends share: the answer to the question, and the calls the pause is about.
 import type { VerifiedExecutedRunSource } from "@cinatra-ai/sdk-extensions";
 import { listWaitingRunCallsOfStep } from "@/lib/connector-instance-pending-call-store";
-import { readCurrentRunStepToolPolicy } from "./agent-run-serde";
+import { readCurrentRunStepToolPolicy, RunStepToolPolicyRefusal } from "./agent-run-serde";
 
 /** The flow runtime names the two steps it places after the AI step `<step>` with these prefixes. */
 export const HELD_CALLS_CHECK_NODE_PREFIX = "cinatra_held_calls_check__";
@@ -34,7 +34,9 @@ export async function stepLeftWaitingCalls(input: { runId: string; orgId: string
   const stepId = proof.stepId.slice(HELD_CALLS_CHECK_NODE_PREFIX.length);
   try {
     await readCurrentRunStepToolPolicy(runId, orgId, { ...proof, stepId });
-  } catch {
+  } catch (err) {
+    // Only the reader's own refusal says that the run does not run under this proof; any other fault is not an answer.
+    if (!(err instanceof RunStepToolPolicyRefusal)) throw err;
     throw new HeldCallsRefusal("run_not_running");
   }
   return (await waitingCallsAfterStep(runId, orgId, stepId)).length > 0;

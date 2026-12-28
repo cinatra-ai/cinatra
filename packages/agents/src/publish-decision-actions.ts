@@ -22,6 +22,7 @@ import {
   lockDecisionArtifacts,
   publishDecisionItemsShown,
   readDecisionForRunNode,
+  readDecisionOfStop,
   readDispatchedPublishRows,
   readLatestDecisionForRun,
   readOpenDecisionForRun,
@@ -279,7 +280,7 @@ export async function reviewFenceBasis(input: {
  * False: not a publish gate, the caller goes on as before. True: handled, the caller returns.
  *   - a verified `cinatra_publish_gate__<node>` claim (the prefix wins over the template's
  *     list): the row is written FIRST (a failure ends the run failed), then the run moves to
- *     pending_approval; a lost move closes the row run_ended;
+ *     pending_approval; a lost move closes the row run_ended, unless the run already waits at this very stop;
  *   - before the park, the review fence must hold for the attempt that reached the gate (reviewFenceHolds: an approved
  *     review, and no output of the attempt still waiting for the review orchestration): else the run ends stopped with
  *     PUBLISH_REVIEW_MISSING_REASON, no row is written, and the stop closes run_ended any row of the attempt still
@@ -287,7 +288,9 @@ export async function reviewFenceBasis(input: {
  *   - every move of the run here carries the reset generation of the attempt that reached the gate (attemptGeneration):
  *     a callback of an attempt a retry's reset ended moves nothing on the next attempt's row (cinatra#4762);
  *   - a missing or unverified claim on a template that lists publishing steps, or an unverified publish-gate claim
- *     on a template that is not found or cannot be read: the run ends failed, publish_gate_unverified.
+ *     on a template that is not found or cannot be read: the run ends failed, publish_gate_unverified;
+ *   - an unverified claim of the stop for held calls does the same on every template, and closes the attempt's parked
+ *     decision (cinatra#6469). A pause that carries no claim at all names no stop and is read by its template alone.
  * No renderer, no generic review task and no lifecycle moment is offered for a publish gate.
  */
 export async function holdRunAtPublishGate(args: {
@@ -313,7 +316,8 @@ export async function holdRunAtPublishGate(args: {
   });
   if (verified === null) {
     // cinatra#6469: no template declares the stop for held calls, so its claim alone says what the pause is.
-    let publishes: boolean | null = typeof claim?.node === "string" && claim.node.startsWith(HELD_CALLS_GATE_NODE_PREFIX) ? true : null;
+    const heldCalls = typeof claim?.node === "string" && claim.node.startsWith(HELD_CALLS_GATE_NODE_PREFIX);
+    let publishes: boolean | null = heldCalls ? true : null;
     if (publishes === null) try {
       const template = await readAgentTemplateById(run.templateId);
       if (template) publishes = (template.publishingSteps?.length ?? 0) > 0;
@@ -321,7 +325,7 @@ export async function holdRunAtPublishGate(args: {
     // Not found or unreadable: only a pause that claims a publish gate fails; any other keeps today's road, as on main.
     publishes ??= typeof claim?.node === "string" && claim.node.startsWith(PUBLISH_GATE_NODE_PREFIX);
     if (!publishes) return false;
-    await moveRun(run.id, fromStatus, "failed", { error: `${PUBLISH_GATE_UNVERIFIED}: the pause carries no verified step claim`, completedAt: new Date(), ...attempt }, authority);
+    await moveRun(run.id, fromStatus, "failed", { error: `${PUBLISH_GATE_UNVERIFIED}: the pause carries no verified step claim`, completedAt: new Date(), ...attempt, ...(heldCalls ? { endParkedDecisions: true as const } : {}) }, authority);
     return true;
   }
   const parkAt = (nodeId: string, surfacedValues: Record<string, unknown>, declaredRows: InsertParkedDecisionInput["declaredRows"]) =>
@@ -332,15 +336,17 @@ export async function holdRunAtPublishGate(args: {
     // whole id: it is never read as the decision of a publishing step.
     let error = `${HELD_CALLS_MISSING}: the calls this step left for a person could not be found`;
     let heldCallIds: string[] = [];
+    let told = false;
     try {
       heldCallIds = await waitingCallsAfterStep(run.id, run.orgId, verified.slice(HELD_CALLS_GATE_NODE_PREFIX.length));
-      // The same stop told again after its answer: its calls no longer wait because they were answered.
-      if (heldCallIds.length === 0 && (await readLatestDecisionForRun(run.id))?.gateTaskId === task.id) return true;
+      // The same stop told again, maybe after its answer, when its calls wait no longer. Its own decision says so, never
+      // the run's newest one: that may be the decision of a later stop.
+      told = (await readDecisionOfStop(run.id, verified, task.id)) !== null;
     } catch (err) {
       console.warn(`[publish-decision] the held calls of a stop could not be read: ${nameOf(err)}`);
       error = PUBLISH_DECISION_UNRECORDED_TEXT;
     }
-    if (heldCallIds.length > 0) return parkAt(verified, { heldCallIds }, null);
+    if (heldCallIds.length > 0 || told) return parkAt(verified, { heldCallIds }, null);
     await moveRun(run.id, fromStatus, "failed", { error, completedAt: new Date(), ...attempt, endParkedDecisions: true }, authority);
     return true;
   }
@@ -408,8 +414,23 @@ export async function holdRunAtPublishGate(args: {
   return parkAt(nodeId, surfacedValues, declaredRows);
 }
 
-/** Records the decision a stop waits for, then moves the run to pending_approval; a lost move closes the record. Always
- *  true: the stop is handled. Shared by the publish gate and the stop for held calls (cinatra#6469). */
+/** Does the run wait, in this attempt, with this gate task on its row? A report can write its own task id there before its
+ *  move, but a later stop needs this one's answer first, so the open decision of the attempt is this stop's. Read after a lost move: another report of the same stop may have
+ *  made that move, and the decision is then the open one of the pause. A run that cannot be read counts as waiting: the
+ *  sweep closes the decision of a run that has ended. */
+async function runWaitsAtStop(runId: string, taskId: string, attemptGeneration: number): Promise<boolean> {
+  try {
+    const now = await readAgentRunById(runId);
+    return now?.status === "pending_approval" && now.a2aTaskId === taskId && (now.resetGeneration ?? 0) === attemptGeneration;
+  } catch (err) {
+    console.warn(`[publish-decision] the run of a lost move could not be read: ${nameOf(err)}`);
+    return true;
+  }
+}
+
+/** Records the decision a stop waits for, then moves the run to pending_approval; a lost move closes the record, unless
+ *  the run waits at this very stop (runWaitsAtStop). Always true: the stop is handled. Shared by the publish gate and the
+ *  stop for held calls (cinatra#6469). */
 async function parkAtDecision(input: {
   run: AgentRunRecord;
   fromStatus: AgentRunStatus;
@@ -451,6 +472,12 @@ async function parkAtDecision(input: {
     await moveRun(run.id, fromStatus, "failed", { error: PUBLISH_DECISION_UNRECORDED_TEXT, completedAt: new Date(), ...attempt }, authority);
     return true;
   }
+  if (park.decision.status === "run_ended") {
+    // An earlier report closed this decision because its move faulted or was lost. No person can answer it any more, so a
+    // run still held in this attempt ends here: it would never go on. The move is lost on a run that has ended.
+    await moveRun(run.id, fromStatus, "failed", { error: PUBLISH_DECISION_UNRECORDED_TEXT, completedAt: new Date(), ...attempt }, authority);
+    return true;
+  }
   // A stop this gate task already answered is closed; the newest-decision rule keeps it closed.
   if (park.decision.status !== "parked" || fromStatus === "pending_approval") return true;
   let moved: boolean;
@@ -462,10 +489,12 @@ async function parkAtDecision(input: {
     // The dispatch records this attempt failed. A row left parked would read as the open stop of the run's next attempt
     // (a retry), so it is closed run_ended here, as a lost move closes it. A fault on that close does not hide the move's
     // own fault; the retry's reset closes the row then, in the guarded transaction of its compare-and-set.
-    await decide(park.decision.id, { from: "parked", to: "run_ended", actor: null }).catch(() => undefined);
+    if (!(await runWaitsAtStop(run.id, taskId, attempt.attemptGeneration))) {
+      await decide(park.decision.id, { from: "parked", to: "run_ended", actor: null }).catch(() => undefined);
+    }
     throw err;
   }
-  if (!moved) await decide(park.decision.id, { from: "parked", to: "run_ended", actor: null });
+  if (!moved && !(await runWaitsAtStop(run.id, taskId, attempt.attemptGeneration))) await decide(park.decision.id, { from: "parked", to: "run_ended", actor: null });
   return true;
 }
 

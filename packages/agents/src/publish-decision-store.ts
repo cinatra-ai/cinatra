@@ -565,6 +565,22 @@ export async function readDecisionOfRun(runId: string, decisionId: string): Prom
   return row ? deserialize(row) : null;
 }
 
+/** The decision of exactly this stop (the key insertParkedDecision writes), whatever its status and its attempt. */
+export async function readDecisionOfStop(runId: string, nodeId: string, gateTaskId: string): Promise<PublishDecisionRow | null> {
+  const [row] = await db
+    .select()
+    .from(agentRunPublishDecisions)
+    .where(
+      and(
+        eq(agentRunPublishDecisions.runId, requireText(runId, "runId")),
+        eq(agentRunPublishDecisions.nodeId, requireText(nodeId, "nodeId")),
+        eq(agentRunPublishDecisions.gateTaskId, requireText(gateTaskId, "gateTaskId")),
+      ),
+    )
+    .limit(1);
+  return row ? deserialize(row) : null;
+}
+
 /** The newest decision of the run's current attempt still waiting for an answer. */
 export async function readOpenDecisionForRun(runId: string): Promise<PublishDecisionRow | null> {
   const [row] = await db
