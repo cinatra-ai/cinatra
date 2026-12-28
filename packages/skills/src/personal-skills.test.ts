@@ -303,7 +303,7 @@ describe("createOrUpdatePersonalSkillForAgent — based_on frontmatter injection
     ]);
     getAssignedSkillIdsForAgentMock.mockResolvedValue([
       "@cinatra-ai/asset-blog:generate-blog-ideas",
-      "@cinatra-ai/email-outreach-agent:campaign-email-outreach",
+      "@example/outreach-agent:campaign-email-outreach",
     ]);
     listInstalledSkillsMock.mockResolvedValue([
       {
@@ -318,7 +318,7 @@ describe("createOrUpdatePersonalSkillForAgent — based_on frontmatter injection
         usedBy: [],
       },
       {
-        id: "@cinatra-ai/email-outreach-agent:campaign-email-outreach",
+        id: "@example/outreach-agent:campaign-email-outreach",
         name: "Email Outreach",
         description: "y",
         content: "email content",
@@ -352,7 +352,7 @@ describe("createOrUpdatePersonalSkillForAgent — based_on frontmatter injection
 
     // based_on: block with second skill ID
     expect(upsertArgs.content).toMatch(
-      /based_on:\n[\s\S]+-\s+"@cinatra-ai\/email-outreach-agent:campaign-email-outreach"/,
+      /based_on:\n[\s\S]+-\s+"@example\/outreach-agent:campaign-email-outreach"/,
     );
   });
 });

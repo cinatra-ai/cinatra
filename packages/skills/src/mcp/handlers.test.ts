@@ -1,3 +1,4 @@
+// red-first-expect: No "installSkillPackageFromGitHub" export is defined on the "../github" mock
 /**
  * Regression coverage for agent-level skill listing.
  *
@@ -52,7 +53,7 @@ vi.mock("../skills-registry", () => ({
   parseFrontmatter: vi.fn(),
 }));
 vi.mock("../github", () => ({
-  installSkillPackageFromGitHub: vi.fn(),
+  installSkillPackageFromRepository: vi.fn(),
 }));
 vi.mock("@/lib/agents-store", () => ({
   getAssignedSkillIdsForAgent: vi.fn(),
@@ -479,12 +480,12 @@ describe("skill package lifecycle", () => {
       const locks = await import("@cinatra-ai/agents/materialize-agent-package");
       const catalog = await import("../skill-packages");
       const consent = await import("@/lib/anthropic-skill-config-service");
-      const { installSkillPackageFromGitHub } = await import("../github");
+      const { installSkillPackageFromRepository } = await import("../github");
       const { uninstallSkillPackage } = await import("../skills-store");
       const { requireAdminActor } = await import("./auth");
       const install = name === "skills_packages_install_from_github";
       const packageId = "github:fixture/one";
-      vi.mocked(installSkillPackageFromGitHub).mockResolvedValue({ packageId, skills: [] } as never);
+      vi.mocked(installSkillPackageFromRepository).mockResolvedValue({ packageId, skills: [] } as never);
       vi.mocked(uninstallSkillPackage).mockResolvedValue(true);
       const read = vi.spyOn(catalog, "readSkillsCatalogSnapshot").mockResolvedValue({ skills: [], skillPackages: [] });
       const rebuild = vi.spyOn(catalog, "rebuildSkillsCatalog").mockResolvedValue({} as never);
@@ -511,7 +512,7 @@ describe("skill package lifecycle", () => {
         expect(lock).toHaveBeenCalledOnce();
         expect(consent.snapshotSkillPackageIds).not.toHaveBeenCalled();
         expect(read).not.toHaveBeenCalled();
-        expect(installSkillPackageFromGitHub).not.toHaveBeenCalled();
+        expect(installSkillPackageFromRepository).not.toHaveBeenCalled();
         expect(uninstallSkillPackage).not.toHaveBeenCalled();
         release.resolve();
         await expect(pending).resolves.toMatchObject(install ? { packageId } : { ok: true });

@@ -38,9 +38,9 @@ describe("readMatchWhen - dual-read preference", () => {
       "name: x",
       "metadata:",
       "  match_when:",
-      '    - agent_id: "@cinatra-ai/email-outreach-agent"',
+      '    - agent_id: "@example/outreach-agent"',
     );
-    expect(readMatchWhen(content)).toEqual([{ agent_id: "@cinatra-ai/email-outreach-agent" }]);
+    expect(readMatchWhen(content)).toEqual([{ agent_id: "@example/outreach-agent" }]);
   });
 
   it("falls back to the legacy top-level match_when when no metadata block", () => {
@@ -55,9 +55,9 @@ describe("readMatchWhen - dual-read preference", () => {
       "  - always",
       "metadata:",
       '  match_when:',
-      '    - agent_id: "@cinatra-ai/email-outreach-agent"',
+      '    - agent_id: "@example/outreach-agent"',
     );
-    expect(readMatchWhen(content)).toEqual([{ agent_id: "@cinatra-ai/email-outreach-agent" }]);
+    expect(readMatchWhen(content)).toEqual([{ agent_id: "@example/outreach-agent" }]);
   });
 
   it("falls back to legacy top-level when metadata has no match_when child", () => {

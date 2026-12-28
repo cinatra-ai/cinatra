@@ -33,8 +33,8 @@ vi.mock("@cinatra-ai/llm", () => ({
   parseStructuredJson: vi.fn(),
 }));
 
-const AGENT_PKG = "@cinatra-ai/web-scrape-agent";
-const AGENT_SLUG = "web-scrape-agent";
+const AGENT_PKG = "@example/page-scrape-agent";
+const AGENT_SLUG = "page-scrape-agent";
 const OWNER_PKG = "@cinatra-ai/list-curation-skill";
 const ASSIGNED = `${OWNER_PKG}:list-curation`;
 const OTHER_PKG = "@cinatra-ai/asset-blog";
