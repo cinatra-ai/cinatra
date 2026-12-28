@@ -7,6 +7,7 @@ import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useConversationColumnTurns } from "../conversation-column";
+import { addLateAnswers } from "../join-running-answer";
 import type { UiMessage } from "../types";
 
 const asked: UiMessage = { id: "q2", role: "user", content: "and now?" };
@@ -27,7 +28,8 @@ async function open(initialMessages: UiMessage[], steps: number) {
 beforeEach(() => {
   vi.useFakeTimers();
   reads.mockReset();
-  vi.stubGlobal("fetch", vi.fn(async () => {
+  vi.stubGlobal("fetch", vi.fn(async (_url: string, init?: RequestInit) => {
+    if (init?.method === "POST") return new Promise<Response>(() => {}); // an answer that takes its time
     const read = reads();
     return read === undefined ? new Response("no", { status: 503 }) : Response.json(read);
   }));
@@ -81,9 +83,20 @@ describe("a window that opens while an answer runs", () => {
     expect(onAnswerStarted.mock.calls).toEqual([[[expect.objectContaining({ role: "user", content: "hi" })]]]);
   });
 
-  it("does not put an answer behind a question that was written anew", async () => {
+  it("does not put an answer behind a question that was written anew, or that has another one", async () => {
     reads.mockReturnValue({ messages: [...before.slice(0, 2), { ...asked, content: "something else" }, answer] });
     const window = await open(before, 3);
     expect(window.result.current.messages).toEqual(before);
+    const other = { ...answer, id: "a2-other" };
+    expect(addLateAnswers([...before, other], [...before, answer])).toEqual([...before, other]);
+  });
+
+  it("does not read while it gets an answer that it asked for", async () => {
+    reads.mockReturnValue({ messages: before, runningAnswers: [running] });
+    const window = await open(before, 1);
+    expect(reads).toHaveBeenCalledTimes(2);
+    act(() => { void window.result.current.onSubmit("one more"); });
+    await act(() => vi.advanceTimersByTimeAsync(15_000));
+    expect(reads).toHaveBeenCalledTimes(2);
   });
 });
