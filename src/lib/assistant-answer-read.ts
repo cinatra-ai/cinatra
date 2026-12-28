@@ -19,6 +19,9 @@ import "server-only";
  * THE NEWEST ANSWER OF A QUESTION COUNTS. The window on a public site keeps the id of
  * a question that is written anew, so an older answer can belong to the old text. Without
  * a copy of the page nothing of it is shown, also while the newer one still runs.
+ *
+ * A TOOL OF OUR OWN SERVER THAT RAN IS SHOWN, also when the answer never heard of it: the
+ * provider calls it by itself, and "Stop" or a lost connection can come before its report.
  */
 import { buildLegacyMirrorTurnId } from "@/lib/project-inheritance";
 
@@ -79,6 +82,30 @@ export const storedAnswerRowsSql = (turns: string): string => `(${namesItsMessag
        AND length(page.content->>'content') >= length("assistant_turns".content->>'content')
        AND (page.content->>'error' IS NULL OR "assistant_turns".status = 'error')))`;
 
+/** A tool of our own MCP server that ran for an answer (`noteRanTool`). */
+export type RanTool = { id: string; name: string; failed?: boolean };
+
+/** An ended answer for which tools ran. `message`: when it has no word, it is only them. */
+export type RanAnswer = { answer: StoredAnswer; message: Message; tools: RanTool[] };
+
+/** `$1` is the conversation, `$2` its {@link pageCopyPrefix}. */
+export const ranAnswersSql = (turns: string): string => `SELECT id, assistant_user_id, ran_tools,
+       message_id, prompt_message_id, stop_requested_at IS NOT NULL AS stopped
+  FROM ${turns}
+ WHERE thread_id = $1 AND ran_tools IS NOT NULL AND status <> 'running' AND superseded_at IS NULL
+   AND ${namesItsMessage(turns)} AND ${newestAnswerSql(turns)}
+ ORDER BY created_at, id`;
+
+export function ranAnswersOf(rows: ReadonlyArray<Record<string, unknown>>): RanAnswer[] {
+  const answers = storedAnswersOf(rows);
+  return rows.flatMap((row) => {
+    const answer = answers.get(String(row.id));
+    if (!answer) return [];
+    const author = typeof row.assistant_user_id === "string" ? { authorUserId: row.assistant_user_id } : {};
+    return [{ answer, message: { id: answer.messageId, role: "assistant", content: "", ...author }, tools: listOf(row.ran_tools) as RanTool[] }];
+  });
+}
+
 /** The answers that name their message, by the id of their turn. */
 export function storedAnswersOf(rows: ReadonlyArray<Record<string, unknown>>): Map<string, StoredAnswer> {
   return new Map(
@@ -132,6 +159,49 @@ export function showStoredAnswers(
     if (!answered) shown.splice(place, 0, message);
   }
   return shown;
+}
+
+const listOf = (value: unknown): Message[] => (Array.isArray(value) ? value : []);
+
+/** Show in each answer the tools that ran for it. */
+export function showRanTools(messages: Message[], ran: ReadonlyArray<RanAnswer>, several: boolean): Message[] {
+  const tools = new Map<unknown, RanTool[]>(ran.map((one) => [one.answer.messageId, one.tools]));
+  return messages.map((message) => withRanTools(message, tools.get(message.id) ?? [], several));
+}
+
+/**
+ * A call that the provider reported has an id of the provider, and the server never sees
+ * that id. So the calls are counted by name: only when a tool ran more often than the
+ * answer says is there one to add. No call is there twice.
+ */
+function withRanTools(message: Message, ran: RanTool[], several: boolean): Message {
+  const trace = listOf(message.parts);
+  const [group, ...groups] = listOf(message.thoughtGroups);
+  const traced = trace.filter((part) => part.kind === "tool_call");
+  const calls = traced.length > 0 ? traced : listOf(group?.toolCalls);
+  const shown = new Set(calls.map((call) => call.id));
+  const own = new Set<unknown>(ran.map((tool) => tool.id));
+  // An agent has its own way into the answer, and another server can have a tool of this name.
+  const reported = calls.filter((call) =>
+    !own.has(call.id) && !call.runId && (call.serverLabel === undefined || call.serverLabel === "cinatra"));
+  const ended = new Set<unknown>();
+  const added: Message[] = [];
+  for (const { id, name, failed } of ran) {
+    const at = reported.findIndex((call) => call.name === name);
+    const call = at < 0 ? undefined : reported.splice(at, 1)[0]!;
+    if (call && call.status !== "completed" && !failed) ended.add(call.id);
+    if (!call && !shown.has(id)) added.push({ id, name, status: failed ? "failed" : "completed" });
+  }
+  if (added.length === 0 && ended.size === 0) return message;
+  const end = (call: Message): Message => (ended.has(call.id) ? { ...call, status: "completed" } : call);
+  // A message without a trace is drawn from its text; with one, only from the trace.
+  const drawn = trace.length === 0 && message.content ? [{ kind: "text", content: message.content }] : trace.map(end);
+  return {
+    ...message,
+    // Where several assistants answer, a message has no trace.
+    ...(several ? {} : { parts: [...drawn, ...added.map((call) => ({ kind: "tool_call", ...call }))] }),
+    thoughtGroups: [{ id: "main", ...group, toolCalls: [...listOf(group?.toolCalls).map(end), ...added] }, ...groups],
+  };
 }
 
 /** What the page keeps about an answer that it did not read to the end. */

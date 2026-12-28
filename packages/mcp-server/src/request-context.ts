@@ -35,7 +35,7 @@ import type { DelegatedChatAdmissionSnapshot } from "./delegated-chat-admission"
 /**
  * The run of the chat answer that this call belongs to (cinatra#7964). It is A NAME
  * AND NO RIGHT: whether the call may proceed was decided before the frame was built.
- * It says only which answer has to show an agent that the call starts.
+ * It says only which answer has to show what the call did.
  */
 type AnswerRunId = string;
 

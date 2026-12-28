@@ -1,6 +1,7 @@
 import "server-only";
 /**
- * An agent that an answer started is shown with that answer (cinatra#7964).
+ * What our tool server did for an answer is shown with that answer (cinatra#7964):
+ * an agent that it started, and every other tool that ran.
  *
  * The provider calls most tools by itself and reports them only after its step. When
  * the answer ends in the meantime, for example by "Stop", it never hears that the
@@ -10,11 +11,16 @@ import "server-only";
  * Nothing waits for this: no reply, and no place in the conversation.
  *
  * LIMIT: when this server ends before the answer does, the agent is not added.
+ *
+ * Another tool is noted in the row at once, by its name and whether it failed. The
+ * reader of the conversation adds it when the answer does not name it (`showRanTools`).
  */
+import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 
-import { changeEndedAnswer } from "@/lib/assistant-answer-store";
+import { changeEndedAnswer, noteRanTool } from "@/lib/assistant-answer-store";
 import { extractAgentRunIdFromResult, isRunStartToolName } from "@/lib/assistant-runtime/ag-ui-sink-adapter";
+import { isHiddenTool } from "@/lib/assistant-runtime/runtime";
 
 type Content = Record<string, unknown>;
 
@@ -45,12 +51,32 @@ export function withStartedAgent(content: Content | null, tool: string, agentRun
   return added;
 }
 
-/** Call it with the result of each tool that an answer called. Never rejects. */
+const startedRunOf = (tool: string, result: unknown): string | null | undefined =>
+  isRunStartToolName(tool)
+    ? listOf((result as Content | null | undefined)?.content)
+        .map((part) => extractAgentRunIdFromResult(part.text))
+        .find((id) => id !== null)
+    : null;
+
+/**
+ * Call it at the end of each tool that an answer called, with its result.
+ * `declaredHidden`: what the registration says about a step in the chat.
+ */
+export async function keepWhatRan(
+  answerRunId: string,
+  tool: string,
+  result: unknown,
+  declaredHidden: boolean | null = null,
+): Promise<void> {
+  if (startedRunOf(tool, result)) return keepStartedAgent(answerRunId, tool, result);
+  if (isHiddenTool(tool, new Map([[tool, { label: null, hidden: declaredHidden }]]))) return;
+  const failed = (result as Content | null | undefined)?.isError === true;
+  await noteRanTool(answerRunId, { id: `ran-${randomUUID()}`, name: tool, ...(failed ? { failed } : {}) });
+}
+
+/** The agent that a tool started, if it did. Never rejects. */
 export async function keepStartedAgent(answerRunId: string, tool: string, result: unknown): Promise<void> {
-  if (!isRunStartToolName(tool)) return;
-  const agentRunId = listOf((result as Content | null | undefined)?.content)
-    .map((part) => extractAgentRunIdFromResult(part.text))
-    .find((id) => id !== null);
+  const agentRunId = startedRunOf(tool, result);
   if (!agentRunId) return;
   const until = Date.now() + LONGEST_ANSWER_MS;
   for (;;) {
