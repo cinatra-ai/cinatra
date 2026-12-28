@@ -15,7 +15,7 @@ The check runs in the root suite through `scripts/audit/__tests__/core-outward-w
 
 ## What it judges
 
-Files, by the module they import. It reads the tracked `.ts`, `.tsx` and `.d.ts` files under
+Files, by the module they import, and by two written-out ids. It reads the tracked `.ts`, `.tsx` and `.d.ts` files under
 `src/` and `packages/`, without tests, and without `packages/sdk-extensions`, which declares the
 contracts. TypeScript resolves each import with the paths of `tsconfig.json` and the installed
 workspace packages.
@@ -30,6 +30,9 @@ workspace packages.
   SDK's five contract files for them, the two capability ids, and the function that reads a task
   back. They count like contracts, but an entry can only stand under `recorded`, never `allowed`.
   The same holds for the whole file that declares one of them.
+- **Written-out ids** (`PROJECT_IDS`): a string that is exactly `pm-provider` or `pm-work-store`, the
+  capability ids of the project tools, wherever it stands in the code. A comment is not read. The list
+  holds the id in its quotes, and only under `recorded`.
 
 A file must be on the list when it takes one of them in one of these ways:
 
@@ -74,6 +77,7 @@ Each row is one test with the same number.
 | 9 | core puts an approved text into an outside system by itself: through a connector's client, a tool of the website, a publishing function core has already, the service core offers to connectors, the client of a repository, or a request to Google | fails |
 | 10 | a file imports a contract of a project tool or a project template / a type of core's own with the same name | fails / passes |
 | 11 | such an import, or the whole file that declares one, under `recorded` / under `allowed` | passes / fails |
+| 12 | the id of a project tool's capability written out in core; other ids and a comment / under `recorded`, under `allowed` | fails, passes / passes, fails |
 
 ## Next stage
 
@@ -88,7 +92,8 @@ Each row is one test with the same number.
 - A client or a module that a listed file hands to another file is not followed.
 - A job put on the queue directly, not through a function of `WRITERS`, is seen at the worker, not
   where it is queued.
-- A capability asked for by a written-out id (core has none today) is not read, and neither is a
+- Of the capabilities asked for by a written-out id, only the two of the project tools are read (core
+  has none today). Neither is a
   service of the host taken by an id of `HOST_CONNECTOR_SERVICE_CAPABILITIES` without its type.
 - `import("...").catch(...)`, `await Promise.all([import("...")] as const)` and an assignment
   `[{ a }] = await Promise.all([import("...")])` count as the whole module, also when a name is taken

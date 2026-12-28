@@ -10,6 +10,7 @@
  * a WRITER or a CONTRACT from a module by a named import, or takes the very file that declares one as a
  * whole. Both sets are fixed below; what counts is the declaration, never the name used in the file. A
  * WRITER counts by value only, a CONTRACT also as a type. The check does not read calls.
+ * The capability ids of the project tools (PROJECT_IDS) also count when they are written out as a string.
  * packages/sdk-extensions declares the contracts and is not read.
  *
  * THE LIST (core-outward-write-gate.recorded.json). `allowed`: files that may hold the import, each
@@ -101,6 +102,8 @@ export const PROJECT_NAMES = Object.freeze({
   PM_WORK_STORE_CAPABILITY: `${SDK}/host-connector-services-contract.ts`,
   readRunTriggerPmState: "src/lib/pm-integration-providers.ts",
 });
+/** The capability ids of the project tools. Written out in a file of core they count like a contract (cinatra#8001). */
+export const PROJECT_IDS = Object.freeze(["pm-provider", "pm-work-store"]);
 const NAMED = { ...CONTRACTS, ...PROJECT_NAMES, ...WRITERS };
 
 const walk = (node, visit) => { visit(node); ts.forEachChild(node, (c) => walk(c, visit)); };
@@ -235,6 +238,9 @@ export function scan(repoRoot = REPO_ROOT) {
         const names = namesTaken(n);
         if (names) for (const name of names) take(exported(moduleOf(n.arguments[0], rel), name), false);
         else takeWhole(n.arguments[0], false);
+      } else if (ts.isStringLiteralLike(n) && PROJECT_IDS.includes(n.text)) {
+        found.add(`"${n.text}"`);
+        project.add(`"${n.text}"`);
       }
     });
     imports.push(...[...found].sort().map((name) => `${rel} ${name}`));

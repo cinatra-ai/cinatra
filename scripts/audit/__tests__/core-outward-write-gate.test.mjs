@@ -421,3 +421,19 @@ it("11 a contract of a project tool can be recorded with its issue, and is never
     expect(text(allowed)).toContain("can only be recorded");
   }
 }, 120_000);
+
+it("12 the id of a project tool's capability, written out, counts like its constant", () => {
+  expect(found({
+    "src/lib/own/registry.ts": `export const resolveCapabilityProviders = (id: string) => [id];`,
+    "src/lib/a.ts": `import { resolveCapabilityProviders } from "./own/registry";\nexport const f = () => resolveCapabilityProviders("pm-work-store");`,
+    "src/lib/b.ts": "export const ID = `pm-provider`;",
+    // Other ids that only hold these words, and a comment.
+    "src/lib/c.ts": `// "pm-provider"\nexport const f = ["pm-schedule-reconcile", "pm-work-store-selection"];`,
+  })).toEqual([`src/lib/a.ts "pm-work-store"`, `src/lib/b.ts "pm-provider"`]);
+  const source = `export const ID = "pm-work-store";\n`;
+  const recorded = check({ [FILE]: source }, { recorded: [{ ...RECORDED, imports: ['"pm-work-store"'] }] });
+  expect(recorded.ok, text(recorded)).toBe(true);
+  const allowed = check({ [FILE]: source }, { allowed: [{ ...ALLOWED, imports: ['"pm-work-store"'] }] });
+  expect(allowed.ok).toBe(false);
+  expect(text(allowed)).toContain("can only be recorded");
+}, 120_000);
