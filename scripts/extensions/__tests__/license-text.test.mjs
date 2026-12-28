@@ -138,11 +138,11 @@ describe("more than one license file", () => {
   });
 
   it("the other text beside a file named like a license file gives the hint", () => {
-    for (const file of ["LICENSE-MIT", "LICENSE.mit", "LICENCE", "licence.txt", "COPYING.MIT"]) expect(brief("MIT", { LICENSE: APACHE, [file]: MIT }), file).toEqual(hinted());
+    for (const file of ["LICENSE-MIT", "LICENSE.mit", "LICENCE", "licence.txt", "COPYING.MIT", "MIT-LICENSE", "mit-license.txt"]) expect(brief("MIT", { LICENSE: APACHE, [file]: MIT }), file).toEqual(hinted());
   });
 
   it("the other text beside a file with another name or in a folder is refused", () => {
-    for (const file of ["MY-LICENSE", "src/LICENSE-MIT", "licenses/MIT.txt", "LICENSE-MIT/readme.txt"]) expect(brief("MIT", { LICENSE: APACHE, [file]: MIT }), file).toEqual(refused());
+    for (const file of ["MIT.txt", "src/LICENSE-MIT", "licenses/MIT.txt", "LICENSE-MIT/readme.txt"]) expect(brief("MIT", { LICENSE: APACHE, [file]: MIT }), file).toEqual(refused());
   });
 });
 

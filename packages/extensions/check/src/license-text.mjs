@@ -3,16 +3,16 @@
 // Read: `license` of package.json when it is exactly a name of STANDARD, and each file at the
 // top level named LICENSE, LICENSE.md, LICENSE.txt or COPYING, in any case. Every run of white
 // space counts as one space; nothing else is evened out. A file that is as a whole the text of
-// the other license is refused, unless a file with another name that begins like a license
-// file stands beside it: that one can hold the named license. A file that is no standard text
+// the other license is refused, unless another file at the top level has "license" or
+// "copying" in its name: that one is not read and can hold the named license. A file that is no standard text
 // gets one hint, and the check does not say why it differs. A package without a file that is
 // read gets no finding.
 
 import { APACHE_APPENDIX, APACHE_TERMS, MIT_TEXT } from "./license-standard-texts.mjs";
 
 const LICENSE_FILE = /^(?:license(?:\.md|\.txt)?|copying)$/i;
-// Such as LICENSE-MIT. These are not read.
-const LIKE_A_LICENSE_FILE = /^(?:licen[cs]e|copying)[^/]*$/i;
+// Such as LICENSE-MIT and MIT-LICENSE. These are not read.
+const LIKE_A_LICENSE_FILE = /^[^/]*(?:licen[cs]e|copying)[^/]*$/i;
 
 /** The text with every run of white space as one space. */
 const oneSpaced = (text) => text.split(/\s+/).filter(Boolean).join(" ");
