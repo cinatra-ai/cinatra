@@ -16,7 +16,8 @@
 // mount time and INJECTS the canonical context-resolution subflow for every
 // declared slot not already carried by an author-placed subflow — the slim
 // authoring format. The loader and this reader both refuse a declaration that is
-// wrong. The two must accept the same lists: the loader's
+// wrong. The two take the same entries and fields (a slot id used twice is refused
+// by the loader here, and by the readers that look a slot up): the loader's
 // _validate_declared_slots, and contextSlotsProblem in
 // ../check/src/context-slots.mjs, are tested on one table,
 // docker/wayflow/tests/fixtures/context_slot_entries.json.

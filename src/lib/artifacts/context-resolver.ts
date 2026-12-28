@@ -194,8 +194,10 @@ export function expandAcceptedViaSatisfies(
  *   extension  the package of the item's meaning
  *   form       the MIME type of its stored file, NULL for an item without one;
  *              such an item never fits an entry that names a file form
- *   sensitive  `sensitiveItemSql` below. A sensitive item is accepted only by an
- *              entry that names its package itself.
+ *   sensitive  the packages that mark the item as sensitive
+ *              (`sensitivePackagesSql` below). Such an item is accepted only by
+ *              an entry that names one of them itself, and only when the slot
+ *              names all of them. Another meaning of the item is not enough.
  */
 export function slotAcceptsItemSql(
   entries: ReadonlyArray<AgentContextSlotEntry>,
@@ -203,9 +205,14 @@ export function slotAcceptsItemSql(
   ph: (value: unknown) => string,
   item: { extension: string; form: string; sensitive: string },
 ): string {
+  const inSlot = entries.map((entry) => (typeof entry === "string" ? entry : entry.artifact)).filter((e) => e !== undefined);
+  const notSensitive = `cardinality(${item.sensitive}) = 0`;
   const ofPackage = (named: string[]) =>
     `(${item.extension} = ANY(${ph(expandAcceptedViaSatisfies(named, installed))}::text[])
-      AND (NOT ${item.sensitive} OR ${item.extension} = ANY(${ph(named)}::text[])))`;
+      AND (${notSensitive} OR (
+        ${item.extension} = ANY(${ph(named)}::text[]) AND ${item.extension} = ANY(${item.sensitive})
+        AND ${item.sensitive} <@ ${ph(inSlot)}::text[]
+      )))`;
   const form = `btrim(lower(split_part(${item.form}, ';', 1)))`;
   const alternatives: string[] = [];
   const packages = entries.filter((entry) => typeof entry === "string");
@@ -215,20 +222,21 @@ export function slotAcceptsItemSql(
     const ofForm = `(${form} = ANY(${ph(entry.mimeTypes)}::text[])
       OR split_part(${form}, '/', 1) || '/*' = ANY(${ph(entry.mimeTypes)}::text[]))`;
     alternatives.push(
-      `(${entry.artifact === undefined ? `NOT ${item.sensitive}` : ofPackage([entry.artifact])} AND ${ofForm})`,
+      `(${entry.artifact === undefined ? notSensitive : ofPackage([entry.artifact])} AND ${ofForm})`,
     );
   }
   return `(${alternatives.join(" OR ")})`;
 }
 
 /**
- * Whether an item is of a type its package marks `sensitivity: sensitive`, read
- * from the claims in force: the claim on the item's own type, or, for a meaning
- * that names a package only, any claim of that package.
+ * The packages that mark an item's type `sensitivity: sensitive`, as a text[];
+ * empty for an item that is not sensitive. Read from the claims in force: the
+ * claim on the item's own type, or, for a meaning that names a package only, any
+ * claim of that package.
  */
-export function sensitiveItemSql(schema: string, item: { orgId: string; id: string; type: string }): string {
-  return `EXISTS (
-      SELECT 1 FROM "${schema}"."artifact_type_claims" mark
+export function sensitivePackagesSql(schema: string, item: { orgId: string; id: string; type: string }): string {
+  return `ARRAY(
+      SELECT DISTINCT mark.extension_package::text FROM "${schema}"."artifact_type_claims" mark
       WHERE mark.status IN ('active', 'retiring')
         AND mark.scope IN ('platform', 'org:' || ${item.orgId})
         AND mark.dispositions->>'sensitivity' = 'sensitive'
@@ -333,7 +341,7 @@ export function resolveContextSlot(
     input.slot.acceptedArtifactExtensions,
     input.installedExtensions,
     ph,
-    { extension: "sa.extension", form: "r.file_form", sensitive: "o.is_sensitive" },
+    { extension: "sa.extension", form: "r.file_form", sensitive: "o.sensitive_packages" },
   );
   const orgIdPh = ph(input.actor.organizationId);
   // The generic semantic-artifact object type literal (the default-artifact
@@ -428,7 +436,7 @@ export function resolveContextSlot(
           WHERE b.org_id = o.org_id AND b.artifact_id = o.id
             AND b.assertion_basis = 'binding' AND b.eligibility = 'eligible'
         ) AS is_claimed,
-        ${sensitiveItemSql(schema, { orgId: "o.org_id", id: "o.id", type: "o.type" })} AS is_sensitive
+        ${sensitivePackagesSql(schema, { orgId: "o.org_id", id: "o.id", type: "o.type" })} AS sensitive_packages
       FROM "${schema}"."objects" o
       WHERE o.org_id = ${orgIdPh}
         AND (

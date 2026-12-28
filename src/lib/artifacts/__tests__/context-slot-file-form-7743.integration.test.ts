@@ -52,6 +52,7 @@ const VOICE = "@example/voice-artifact";
 const PDF = "@example/pdf-artifact";
 const IDEA = "@example/idea-artifact";
 const SECRET = "@example/secret-artifact";
+const PRIVATE = "@example/private-artifact";
 const anyPdf = { mimeTypes: ["application/pdf"] };
 
 type Slot = ReturnType<typeof readAgentContextSlotsFromOas>[number];
@@ -135,6 +136,7 @@ beforeAll(async () => {
   own(PDF, "document", {});
   own(IDEA, "idea", {});
   own(SECRET, "secret", { sensitivity: "sensitive" });
+  own(PRIVATE, "private", { sensitivity: "sensitive" });
   own("@example/loose-artifact", "loose", null);
   own("@example/row-artifact", "row", { snapshotPolicy: "content" }, false);
 
@@ -159,6 +161,7 @@ beforeAll(async () => {
   // Of a type no package claims, with meanings a person or an agent gave.
   await add("loose pdf with two meanings", "@example/loose-artifact:loose", "application/pdf", pdf(4), VOICE, IDEA);
   await add("loose pdf that is a secret", "@example/loose-artifact:loose", "application/pdf", pdf(5), VOICE, SECRET);
+  await add("loose pdf that is a secret and private", "@example/loose-artifact:loose", "application/pdf", pdf(6), SECRET, PRIVATE);
   // Data without a file: the search takes a snapshot of it, which is stored as JSON.
   items["row of data"] = "row-7743";
   sql(
@@ -183,7 +186,7 @@ afterAll(async () => {
 
 describe.skipIf(!HAS_REAL_DB)("what a context slot offers -7743", () => {
   it("a slot for a meaning offers every item with it, whatever its file form -7743", async () => {
-    const voices = ["loose pdf that is a secret", "loose pdf with two meanings", "voice as pdf", "voice as text"];
+    const voices = ["loose pdf with two meanings", "voice as pdf", "voice as text"];
     expect(await offers(VOICE)).toEqual(voices);
     expect(await offers({ artifact: VOICE })).toEqual(voices);
   });
@@ -209,8 +212,16 @@ describe.skipIf(!HAS_REAL_DB)("what a context slot offers -7743", () => {
     expect(await offers(SECRET)).toEqual(named);
     expect(await offers({ artifact: SECRET, ...anyPdf })).toEqual(named);
     expect(await offers({ artifact: SECRET, mimeTypes: ["text/*"] })).toEqual([]);
+    // Another meaning of the item does not open it, nor does an entry for its form.
+    expect(await offers(VOICE, { artifact: SECRET, mimeTypes: ["text/*"] }, anyPdf)).not.toContain("loose pdf that is a secret");
+    expect(await offers(VOICE, SECRET)).toContain("loose pdf that is a secret");
+    // Two packages mark this item: the slot names both, or the item is not offered.
+    const both = "loose pdf that is a secret and private";
+    expect(await offers(PRIVATE)).toEqual([]);
+    expect(await offers(SECRET, PRIVATE)).toContain(both);
     // SECRET says that it satisfies this package. The entry does not name SECRET itself.
     expect(await offers("@example/family-artifact")).toEqual([]);
+    expect(await offers("@example/family-artifact", { artifact: SECRET, mimeTypes: ["text/*"] })).toEqual([]);
   });
 
   it("an item without a file fits its package, never a file form -7743", async () => {

@@ -787,7 +787,7 @@ import type { ActorContext } from "@/lib/authz/actor-context";
 import type { AgentContextSlot } from "@cinatra-ai/extensions/agent-context-slots-reader";
 import {
   expandAcceptedViaSatisfies,
-  sensitiveItemSql,
+  sensitivePackagesSql,
   slotAcceptsItemSql,
   type InstalledExtensionDescriptor,
 } from "./context-resolver";
@@ -904,7 +904,7 @@ export async function captureSnapshotsForContextSlot(input: {
   const acceptsItem = slotAcceptsItemSql(entries, input.installedExtensions, ph, {
     extension: "k.extension",
     form: "d.file_form",
-    sensitive: "k.is_sensitive",
+    sensitive: "k.sensitive_packages",
   });
   const orgIdPh = ph(orgId);
   const projectNarrow =
@@ -977,7 +977,7 @@ export async function captureSnapshotsForContextSlot(input: {
 claimed AS (
   SELECT v.id, v.org_id, v.type, v.owner_level, v.project_id,
          b.id AS binding_id, b.extension,
-         ${sensitiveItemSql(schema, { orgId: "v.org_id", id: "v.id", type: "v.type" })} AS is_sensitive,
+         ${sensitivePackagesSql(schema, { orgId: "v.org_id", id: "v.id", type: "v.type" })} AS sensitive_packages,
          (v.type = ANY(${packTypesPh}::text[])) AS pack_typed,
          (c.dispositions->>'pinnable' = 'true') AS pinnable,
          (c.dispositions->>'snapshotPolicy' = 'content') AS content_policy,
