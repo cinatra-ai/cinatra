@@ -52,6 +52,10 @@ const SCHEMA = `"${postgresSchema.replaceAll('"', '""')}"`;
 const TURNS = `${SCHEMA}."assistant_turns"`;
 /** Later than now, by the milliseconds in the named parameter. */
 const inMs = (parameter: string) => `clock_timestamp() + ${parameter}::int * interval '1 millisecond'`;
+/** A living server renewed the lease a moment ago. An answer whose page went away has a
+ *  longer lease, but it is renewed as often as the others. */
+const RENEWED = `lease_expires_at >= clock_timestamp()
+  + CASE WHEN end_reason = 'left' THEN ${LEFT_LEASE_MS - ANSWER_LEASE_MS} ELSE 0 END * interval '1 millisecond'`;
 
 export type AnswerRequest = {
   threadId: string;
@@ -253,7 +257,7 @@ export async function answerRuns(runId: string): Promise<boolean> {
     queries: [
       {
         text: `SELECT 1 FROM ${TURNS} WHERE run_id = $1 AND status = 'running'
-                  AND COALESCE(lease_expires_at >= clock_timestamp(), true)`,
+                  AND COALESCE(${RENEWED}, true)`,
         values: [runId],
       },
     ],
@@ -280,7 +284,7 @@ export async function joinableAnswers(threadId: string): Promise<JoinableAnswer[
       {
         text: `SELECT run_id, message_id, prompt_message_id, assistant_user_id FROM ${TURNS} answer
                 WHERE thread_id = $1 AND status = 'running' AND run_id IS NOT NULL AND message_id IS NOT NULL
-                  AND lease_expires_at >= clock_timestamp()
+                  AND ${RENEWED}
                   AND stop_requested_at IS NULL AND superseded_at IS NULL
                   AND NOT EXISTS (
                     SELECT 1 FROM ${TURNS} newer
@@ -349,7 +353,7 @@ export async function changeEndedAnswer(
   const run = (text: string, values: unknown[]) =>
     runPostgresQueriesAsync({ connectionString: getPostgresConnectionString(), queries: [{ text, values }] });
   const [read] = await run(
-    `SELECT status = 'running' AND lease_expires_at >= clock_timestamp() AS runs, content, md5(content::text) AS mark
+    `SELECT status = 'running' AND ${RENEWED} AS runs, content, md5(content::text) AS mark
        FROM ${TURNS} WHERE run_id = $1`,
     [runId],
   );
