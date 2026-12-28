@@ -1314,7 +1314,8 @@ around the string, `Lid` is an interface without `ink`, and `v` has the type of 
 | `T & Lid`, `(T & object) \| Lid`, `T[keyof T]`, `this` | Accepted |
 | `Record<string, T>`, `Record<K, unknown>`, `{ [key: string]: T }`, `{ [P in K]: 1 }`, `T[]`, `[T, number]` | Accepted |
 | `Row<T>`, `Props<T>`, `{ lid: { value: T } }`, `(value: T) => void`, `{ get<Q>(value: Q): T }` | Accepted |
-| An interface, alias or class declared inside the generic function | Accepted |
+| An interface or class declared inside the generic function; an alias declared there that uses `T` or `K` | Accepted |
+| An alias declared inside the generic function that uses no type parameter, such as `type Local = { lid: number }` | Refused |
 
 | Type of the other side in `v === "ink"`, or of the parameter in `v("ink")` | Outcome |
 |---|---|
@@ -2180,7 +2181,7 @@ The name and the value each give at most one finding, with the whole word and le
 above. Both point to the name's line. This rule looks at no other rule: a place that another
 rule also records stands in both lists, and goes from both when it is removed.
 
-Later stages cover web links, migrations, call arguments and table names in raw SQL.
+Later stages cover web links, migrations and table names in raw SQL.
 
 ### `vendor-name-in-local-function`
 
@@ -2226,14 +2227,40 @@ list stands. A `const` counts as in the rule above.
 | A template with a substitution, or a name in place of the string | no |
 | A text with whitespace or a web link | no |
 | `.describe("…")` and other texts of a schema | no |
-| A schema in parentheses, as in `(z.string()).default("quill")` | no |
+| A schema in parentheses, as in `(z.string()).default("quill")` | yes |
 | A schema in a `.json` file | no |
 
-Parentheses, `as`, `satisfies` and `!` around a value change nothing. A value gives one place per
-list and file, and one per file for all its schemas, with the whole word and ledger rules above.
+Parentheses, `as`, `satisfies`, `<T>` and `!` around a value or any part of a schema that starts with
+`z.` change nothing. A value gives one place per list and file, and one per file for all its schemas,
+with the whole word and ledger rules above.
 Limit: lists between a keyword and its object do not count, so the object in
 `items: [[{ enum: ["quill"] }]]` is read as if it stood directly under `items`.
 
+
+### `vendor-name-in-call-argument`
+
+In the same product code roots, the gate reads the plain strings that core hands to a call.
+
+| Written form | Read |
+| --- | --- |
+| `getSurface("quill")`, at any depth of the file and in any position of the arguments | yes |
+| `port.read("quill")` and `port?.read?.("quill")` | yes |
+| `new QuotaError("quill")` | yes |
+| ``getSurface(`quill`)`` without a substitution | yes |
+| `text("quill_id")` and other names of tables, columns and indexes in the query builder | yes |
+| A string in a list or an object that is handed over | no |
+| A template with a substitution, a joined string, or a name in place of the string | no |
+| A text with whitespace or a web link | no |
+| The address, the first argument, of `import("…")`, `require("…")` and `require.resolve("…")`, also written `module.require` | no, that is an import |
+| A call behind a loaded module, such as `require("./parts").getSurface("quill")` | yes |
+| The first argument of `literal` and `default` on a schema that starts with `z.` | no, the permitted value rule reads it |
+| The first argument of `describe` on such a schema | no, that is a text |
+| Any other call on such a schema, such as `z.string().startsWith("quill")` | yes |
+| A tagged template and an attribute of a component | no |
+
+Parentheses, `as`, `satisfies`, `<T>` and `!` around a value or any part of the call change nothing.
+Each value gives one place per called name and file, with the whole word and ledger rules above.
+Control characters are left out of the recorded name.
 
 ### Vendor names in stack files (cinatra#7328, stages 1 and 3–5)
 

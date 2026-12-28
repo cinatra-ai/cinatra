@@ -254,7 +254,7 @@ const ROW = {
   packageVersion: "0.1.0", proposalSnapshot: SAMPLE_INPUT,
 };
 const LINT_BLOCKER = {
-  code: "OAS-LITERAL-SECRET", severity: "blocker", source: "agent-lint-policy",
+  code: "OAS-LITERAL-SECRET", severity: "blocker", source: "rule-check",
   message: "A literal credential is in the flow.",
 };
 
