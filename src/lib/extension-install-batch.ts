@@ -1356,11 +1356,15 @@ export async function installExtensionWithDependencies(
           : orgId;
 
     // Compensation cannot undo a change to an existing installation's status.
-    const assertUpdateTakesNothing = async (m: PlannedMember) => {
-      if (input.rootAction !== "update" || m.action !== "install") return;
+    const assertTakesNothing = async (m: PlannedMember) => {
+      const update = input.rootAction === "update";
+      if (m.action !== "install") return;
+      if (!update && !(m.overridesBundled && m.rowOwnership.ownerLevel === "workspace")) return;
+      const change = update ? "update" : "installation";
+      const retry = update ? "then update" : "then try again";
       if (await deps.reactivatesArchivedInstall?.(m.packageName, m.rowOwnership)) {
         throw Object.assign(new Error(
-          `The update needs ${m.packageName}, which is archived. Activate it first, then update.`,
+          `The ${change} needs ${m.packageName}, which is archived. Activate it first, ${retry}.`,
         ), { code: "UPDATE_NEEDS_ARCHIVED_INSTALL" });
       }
       if (
@@ -1368,8 +1372,8 @@ export async function installExtensionWithDependencies(
         (await deps.hasOrganizationInstall?.(m.packageName))
       ) {
         throw Object.assign(new Error(
-          `The update needs ${m.packageName} for the whole workspace, but single organizations have their own ` +
-            `installation of it. Install ${m.packageName} for the workspace first, then update.`,
+          `The ${change} needs ${m.packageName} for the whole workspace, but single organizations have their own ` +
+            `installation of it. Install ${m.packageName} for the workspace first, ${retry}.`,
         ), { code: "UPDATE_ARCHIVES_ORGANIZATION_INSTALL" });
       }
     };
@@ -1421,7 +1425,7 @@ export async function installExtensionWithDependencies(
       const updatePreStates = new Map<string, { present: boolean; version?: string }>();
       for (const member of toInstall) {
         const { packageName, version, action } = member;
-        await assertUpdateTakesNothing(member);
+        await assertTakesNothing(member);
         const target = await deps.preflightMember?.(
           { registryUrl: "", packageName, version },
           input.actor,
@@ -1722,7 +1726,7 @@ export async function installExtensionWithDependencies(
         // outside the lock would let an unrelated concurrent insert be
         // mis-attributed to this batch.
         await deps.withPackageInstallLock(member.packageName, async () => {
-          await assertUpdateTakesNothing(member);
+          await assertTakesNothing(member);
           const memberScope = memberScopeOf(member);
           const preRowIds = await deps.listScopedRowIds(member.packageName, memberScope);
           {

@@ -1515,7 +1515,39 @@ describeDb("an update stays on the installation it updates (cinatra#7108)", () =
         const [rootRow] = await rowsOf(root);
         expect(rootRow).toMatchObject({ status: "active", source: { version: "2.0.0" } });
         const [saved] = (await readInstalledExtensionById(rootRow!.id))!.dependencyEdges!;
+        // An extension of the workspace is never bound to an installation of one organization.
         if (rootRow!.organization_id === organizationId) expect(saved).toMatchObject({ resolvedInstallId: installed.id });
+      },
+    );
+
+    it.each(["skill", "connector", "artifact"] as const)(
+      "%s: an install for the workspace takes no organization's own installation of a bundled dependency", async (kind) => {
+        const { installExtensionWithDependencies } = await import("@/lib/extension-install-batch");
+        const root = nameOf(kind);
+        const dep = nameOf(kind);
+        await publish(kind, dep, "1.0.0");
+        await install(kind, dep, ORG_B);
+        await bundledRow(kind, dep, []);
+        await publish(kind, dep, "1.1.0");
+        await publish(kind, root, "1.0.0", { dependencies: [needs(dep, "required", "^1.1.0", kind)] });
+        await publish(kind, root, "1.0.1", { dependencies: [needs(dep, "required", "^1.0.0", kind)] });
+        if (kind === "connector") await approvePorts(root, null);
+        const run = (version: string) => installExtensionWithDependencies({
+          packageName: root, version, actor: orgAdminOf(ORG_A), rowOwnership: WORKSPACE,
+        });
+        const before = await everythingOf(dep);
+
+        const refused = await run("1.0.0").catch((error) => error.cause ?? error);
+        expect(refused).toMatchObject({
+          code: "UPDATE_ARCHIVES_ORGANIZATION_INSTALL",
+          message: expect.stringContaining(`The installation needs ${dep} for the whole workspace`),
+        });
+        expect(await rowsOf(root)).toEqual([]);
+
+        await run("1.0.1");
+        expect(await rowsOf(root)).toMatchObject([{ status: "active", organization_id: null }]);
+        // Installing any skill also completes the derived fields of the skill catalog.
+        expect(await everythingOf(dep)).toEqual({ ...before, skills: expect.any(Array) });
       },
     );
 

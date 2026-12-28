@@ -608,7 +608,8 @@ describe("planDependencyInstall — a dependency installed beside its bundled co
   const WORKSPACE = { ownerLevel: "workspace", ownerId: "__platform__", organizationId: null } as const;
   const ORGANIZATION = { ownerLevel: "organization", ownerId: "org-1", organizationId: "org-1" } as const;
   const PLATFORM = { ownerLevel: "platform", ownerId: null, organizationId: null } as const;
-  const plan = async (rows: InstalledExtension[], rowOwnership: RowOwnership = WORKSPACE, range = "^2.0.0") => {
+  const plan = async (rows: InstalledExtension[], rowOwnership: RowOwnership = WORKSPACE, range = "^2.0.0",
+    authorizeExistingRowMutation?: DependencyPlanDeps["authorizeExistingRowMutation"]) => {
     const manifests: Record<string, { version: string; dependencies: ExtensionDependency[] }> = {
       [ROOT]: {
         version: "1.0.0",
@@ -627,6 +628,7 @@ describe("planDependencyInstall — a dependency installed beside its bundled co
         parseEdges: (manifest, packageName) => parseManifestDependencyEdges(manifest, { packageName }).edges,
         isAutoInstallableEdge,
         readInstalledRows: async () => rows,
+        authorizeExistingRowMutation,
       },
     );
     return ordered.find((m) => m.packageName === D);
@@ -646,8 +648,15 @@ describe("planDependencyInstall — a dependency installed beside its bundled co
     expect(member).not.toHaveProperty("installedRowId");
   });
 
-  it.each(["1.0.0", "2.1.0"])("uses the bundled copy at %s for an extension of the platform that accepts it", async (version) => {
-    expect(await plan([bundled(version)], PLATFORM, ">=1.0.0")).toMatchObject({ version, alreadyInstalled: true, edges: [] });
+  it("asks for the permission to change the bundled copy before it plans one that overrides it", async () => {
+    const asked = vi.fn(async () => { throw new Error("platform-owned rows require platform admin"); });
+    await expect(plan([bundled("1.0.0")], ORGANIZATION, undefined, asked)).rejects.toMatchObject({ code: "INSTALLED_VERSION_CONFLICT" });
+    expect(asked).toHaveBeenCalledWith(expect.objectContaining({ id: "bundled" }));
+  });
+
+  it.each([PLATFORM, WORKSPACE].flatMap((owner) => ["1.0.0", "2.1.0"].map((version) => ({ owner, version }))))(
+    "uses the bundled copy at $version for an extension of the $owner.ownerLevel that accepts it", async ({ owner, version }) => {
+    expect(await plan([bundled(version)], owner, ">=1.0.0")).toMatchObject({ version, alreadyInstalled: true, edges: [] });
   });
 
   it("refuses an extension of the platform that does not accept the bundled copy", async () => {

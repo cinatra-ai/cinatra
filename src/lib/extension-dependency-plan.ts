@@ -150,6 +150,8 @@ export type PlannedMember = {
   alreadyInstalled: boolean;
   /** The installed row judged for an upgrade, checked again at dispatch. */
   installedRowId?: string;
+  /** Only the bundled copy is there, and this installation overrides it. */
+  overridesBundled?: true;
   /** Planned install anchor. Batch preflight replaces it with an existing row's anchor. */
   rowOwnership: RowOwnership;
   /**
@@ -919,6 +921,7 @@ export async function planDependencyInstall(
     //    durable update pipeline instead of a fresh install.
     let alreadyInstalled = false;
     let installedRowId: string | undefined;
+    let overridesBundled = false;
     let action: PlannedMember["action"] = "install";
     let sideBySideEvidence: PlannedMember["sideBySideEvidence"];
     let sideBySideScopeOrgId: string | null | undefined;
@@ -973,23 +976,25 @@ export async function planDependencyInstall(
       }
       const installedVersion = row ? currentVersionOfRow(row) : null;
       const bundledOnly = isStaticBundleAnchorSource(row?.source);
-      if (installedVersion && installedVersion !== pin && closure === null && bundledOnly && memberRowOwnership.ownerLevel === "platform") {
-        // An installation for the platform would take the place of the bundled copy itself.
-        // The copy is used as it is, or the plan is refused before anything changes.
+      if (installedVersion && installedVersion !== pin && closure === null && bundledOnly && memberRowOwnership.organizationId === null) {
+        // The workspace and the platform use the bundled copy when it is accepted. An
+        // installation for the platform would take the place of the copy itself, so there
+        // the plan is refused otherwise.
         const { from, edge } = requestedBy!;
         const wanted = edge.versionConstraint;
         const accepted =
           wanted.kind === "exact" ? wanted.version === installedVersion
           : wanted.kind === "semver-range" && (wanted.range === "*" || satisfiesVersionRange(installedVersion, wanted.range));
-        if (!accepted) {
+        if (accepted) {
+          pin = installedVersion;
+          edges = [];
+        } else if (memberRowOwnership.ownerLevel === "platform") {
           throw new DependencyPlanError(
             "INSTALLED_VERSION_CONFLICT",
             `${from} needs ${packageName} at ${wanted.kind === "semver-range" ? wanted.range : pin}, but ${packageName} ` +
               `comes with Cinatra at ${installedVersion} and is updated together with it.`,
           );
         }
-        pin = installedVersion;
-        edges = [];
       }
       if (row && installedVersion && installedVersion !== pin) {
         // DEDUPE-UPWARD (#1039, Option B): classify the conflict and CARRY the
@@ -1029,10 +1034,7 @@ export async function planDependencyInstall(
         // non-null only on the gatekept path — there the compatibility proof is
         // still a hard REFUSE-UP-FRONT gate (durable-restore is deferred), so the
         // switch below runs for every class as before.
-        if (conflict.kind === "upgradable-clean" && closure === null && bundledOnly) {
-          // The registry cannot update a bundled copy. The version is installed at the
-          // member's own scope, where it overrides the bundled one; `action` stays "install".
-        } else if (conflict.kind === "upgradable-clean" && closure === null) {
+        if (conflict.kind === "upgradable-clean" && closure === null) {
           // DECISION 3 (cinatra#1039): a dedupe-upward MUTATES the existing
           // shared row, so before emitting the committed `action:"update"` the
           // requesting principal must be INDEPENDENTLY authorized to mutate THAT
@@ -1055,7 +1057,11 @@ export async function planDependencyInstall(
               rowMutationAuthorized = false;
             }
           }
-          if (rowMutationAuthorized) {
+          if (rowMutationAuthorized && bundledOnly) {
+            // The registry cannot update a bundled copy. The version is installed at the
+            // member's own scope, where it overrides the copy; `action` stays "install".
+            overridesBundled = true;
+          } else if (rowMutationAuthorized) {
             action = "update";
             installedRowId = row.id;
           } else {
@@ -1151,6 +1157,7 @@ export async function planDependencyInstall(
       rowOwnership: memberRowOwnership,
       action,
       ...(installedRowId !== undefined ? { installedRowId } : {}),
+      ...(overridesBundled ? { overridesBundled } : {}),
       ...(sideBySideEvidence ? { sideBySideEvidence } : {}),
       ...(sideBySideScopeOrgId !== undefined ? { sideBySideScopeOrgId } : {}),
     };
