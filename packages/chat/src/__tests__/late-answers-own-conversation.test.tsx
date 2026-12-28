@@ -86,6 +86,8 @@ const held: Record<string, Promise<void> | undefined> = {};
 let create: () => Promise<unknown> = async () => new Response("{}");
 /** Reads of the first conversation that wait for their answer. */
 let waitingReads = 0;
+/** Answers that the first conversation's reads have got. */
+let ownReads = 0;
 /** Answers that the other conversation's reads have got. */
 let otherReads = 0;
 /** What the other conversation is stored with, beside its messages. */
@@ -101,6 +103,8 @@ const settingsOf = (id: string) => [...new Set(allSettings.filter((save) => save
 let saving: Promise<number> | undefined;
 /** Set: this says whether an answer can start. */
 let negotiated: Promise<boolean> | undefined;
+/** How often the page asked for the connection for answers. */
+let negotiations = 0;
 /** Set: an answer runs until this ends. */
 let answering: Promise<void> | undefined;
 /** The turns that Cinatra was asked to answer. */
@@ -110,7 +114,7 @@ let person = "";
 let tests = 0;
 vi.mock("../ag-ui-chat-client", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../ag-ui-chat-client")>()),
-  ensureAssistantChatWireNegotiated: vi.fn(async () => (await negotiated) ?? true),
+  ensureAssistantChatWireNegotiated: vi.fn(async () => { negotiations += 1; return (await negotiated) ?? true; }),
   driveAssistantChatTurn: vi.fn(async (turn: Turn) => {
     turns.push(turn);
     if (!answering) return;
@@ -162,7 +166,7 @@ async function mount(together = false, more: Record<string, unknown> = {}) {
       return new Response("{}", { status: (await saving) ?? 200 });
     }
     if (path === "/api/assistants/threads") return json([thread(THREAD, []), thread(OTHER, [])]);
-    if (path === `/api/assistants/threads/${THREAD}`) { const now = stored; if (held[THREAD]) waitingReads += 1; await held[THREAD]; return json({ ...thread(THREAD, now), slackMode: together, ...ownSettings }); }
+    if (path === `/api/assistants/threads/${THREAD}`) { const now = stored; if (held[THREAD]) waitingReads += 1; await held[THREAD]; ownReads += 1; return json({ ...thread(THREAD, now), slackMode: together, ...ownSettings }); }
     if (path.startsWith("/api/demo/")) return create();
     if (path === `/api/assistants/threads/${OTHER}`) { const now = otherStored; await held[OTHER]; otherReads += 1; return json({ ...thread(OTHER, now), ...settings }); }
     if (path.startsWith("/api/assistants/threads/")) { await held[path.split("/").at(-1)!]; return json(null); }
@@ -249,7 +253,7 @@ beforeEach(() => {
   person = `u-${(tests += 1)}`;
   window.localStorage.clear(); // a text that was not sent
   for (const id of Object.keys(savedSettings)) delete savedSettings[id];
-  for (const id of Object.keys(held)) delete held[id]; create = async () => new Response("{}"); waitingReads = 0; otherReads = 0; answering = undefined; saving = undefined; negotiated = undefined; settings = {}; ownSettings = {};
+  for (const id of Object.keys(held)) delete held[id]; create = async () => new Response("{}"); waitingReads = 0; ownReads = 0; otherReads = 0; answering = undefined; saving = undefined; negotiated = undefined; negotiations = 0; settings = {}; ownSettings = {};
   resolveMessageRouting.mockReset();
   resolveMessageRouting.mockResolvedValue(CINATRA);
 });
@@ -593,6 +597,7 @@ describe("an answer that arrives late belongs to the conversation it was asked f
     stored = FIRST;
     const view = await mount();
     await send(view, "one more");
+    expect(negotiations).toBe(1);
     return { view, end: () => resolve(false) };
   }
   async function whoAnswers() {
@@ -612,6 +617,16 @@ describe("an answer that arrives late belongs to the conversation it was asked f
     await editMessage(view, 0);
     expect(savesOf(THREAD)).toHaveLength(1);
     return { view, end: () => { saving = undefined; resolve(200); } };
+  }
+  /** The save of an edit is tried twice; both attempts fail. */
+  async function editThatCannotBeSaved() {
+    stored = FIRST;
+    const view = await mount();
+    const { promise, resolve } = Promise.withResolvers<number>();
+    saving = promise;
+    await editMessage(view, 0);
+    expect(savesOf(THREAD)).toHaveLength(1);
+    return { view, end: () => resolve(500), reached: () => expect(savesOf(THREAD)).toHaveLength(2) };
   }
   async function whoAnswersTheEdit() {
     stored = FIRST;
@@ -657,7 +672,9 @@ describe("an answer that arrives late belongs to the conversation it was asked f
     });
     await pass(1_000);
   };
-  const STEPS = [
+  /** `reached`: that the step came to the end its name says. */
+  type Started = { view: View; end: () => void; reached?: () => void };
+  const STEPS: ReadonlyArray<readonly [string, () => Promise<Started>]> = [
     ["the load", load],
     ["the regular read", regularRead],
     ["an answer that is written", answerThatIsWritten],
@@ -670,11 +687,12 @@ describe("an answer that arrives late belongs to the conversation it was asked f
     ["a creation that fails", () => creation(answers(() => new Response("{}", { status: 500 })))],
     ["an edit that is saved, one assistant", () => editThatIsSaved(false)],
     ["an edit that is saved, several assistants", () => editThatIsSaved(true)],
+    ["an edit that cannot be saved", editThatCannotBeSaved],
     ["who answers an edit", whoAnswersTheEdit],
-  ] as const;
+  ];
   const ORDERS = [["ends, then the other one is opened", false], ["ends after the other one was opened", true]] as const;
   const onlyTheOther = async (view: View) => {
-    const shown = { ...on(view), more: /first answer|one more|edited|from outside|late answer|Configuration saved|Created|Failed to create|unavailable/.test(view.container.textContent ?? "") };
+    const shown = { ...on(view), more: /first answer|one more|edited|from outside|late answer|Configuration saved|Created|Failed to create|unavailable|could not be saved/.test(view.container.textContent ?? "") };
     view.unmount();
     await pass(500);
     expect(savesOf(OTHER)).toEqual([]);
@@ -709,11 +727,14 @@ describe("an answer that arrives late belongs to the conversation it was asked f
       // red-first-pin: an edit that is saved, one assistant ends, then the other one is opened
       // red-first-pin: an edit that is saved, one assistant ends after the other one was opened
       // red-first-pin: an edit that is saved, several assistants ends, then the other one is opened
+      // red-first-pin: an edit that cannot be saved ends, then the other one is opened
       // red-first-pin: an edit that is saved, several assistants ends after the other one was opened
+      // red-first-pin: an edit that cannot be saved ends after the other one was opened
       // red-first-pin: who answers an edit ends, then the other one is opened
       // red-first-pin: who answers an edit ends after the other one was opened
-      const { view, end } = await start();
+      const { view, end, reached } = await start();
       await undrawn(...(switchFirst ? [select(OTHER), end] : [end, select(OTHER)]));
+      reached?.();
       await onlyTheOther(view);
     },
   );
@@ -733,19 +754,24 @@ describe("an answer that arrives late belongs to the conversation it was asked f
       // red-first-pin: a creation that fails ends, then the messages of the opened one arrive
       // red-first-pin: an edit that is saved, one assistant ends, then the messages of the opened one arrive
       // red-first-pin: an edit that is saved, several assistants ends, then the messages of the opened one arrive
+      // red-first-pin: an edit that cannot be saved ends, then the messages of the opened one arrive
       // red-first-pin: who answers an edit ends, then the messages of the opened one arrive
       // red-first-pin: an answer that is written ends after the messages of the opened one have arrived
       // red-first-pin: an answer that cannot start ends after the messages of the opened one have arrived
       // red-first-pin: who answers a message ends after the messages of the opened one have arrived
       // red-first-pin: an edit that is saved, one assistant ends after the messages of the opened one have arrived
       // red-first-pin: an edit that is saved, several assistants ends after the messages of the opened one have arrived
+      // red-first-pin: an edit that cannot be saved ends after the messages of the opened one have arrived
       // red-first-pin: who answers an edit ends after the messages of the opened one have arrived
-      const { view, end } = await start();
+      const { view, end, reached } = await start();
       const late = Promise.withResolvers<void>();
       held[OTHER] = late.promise;
       await openThread(OTHER);
       const arrives = () => late.resolve();
-      await undrawn(...(loadFirst ? [arrives, end] : [end, arrives]));
+      const before = otherReads;
+      const ends = () => { expect(otherReads - before).toBe(loadFirst ? 1 : 0); end(); };
+      await undrawn(...(loadFirst ? [arrives, ends] : [ends, arrives]));
+      reached?.();
       await onlyTheOther(view);
     },
   );
@@ -756,13 +782,15 @@ describe("an answer that arrives late belongs to the conversation it was asked f
     // red-first-pin: who answers a message ends while the opened conversation loads
     // red-first-pin: an edit that is saved, one assistant ends while the opened conversation loads
     // red-first-pin: an edit that is saved, several assistants ends while the opened conversation loads
+    // red-first-pin: an edit that cannot be saved ends while the opened conversation loads
     // red-first-pin: who answers an edit ends while the opened conversation loads
-    const { view, end } = await start();
+    const { view, end, reached } = await start();
     held[OTHER] = new Promise(() => {});
     await openThread(OTHER);
     const drawn = view.container.textContent;
     end();
     await pass(1_000);
+    reached?.();
     expect(view.container.textContent).toBe(drawn);
     view.unmount();
     await pass(500);
@@ -880,7 +908,9 @@ describe("an answer that arrives late belongs to the conversation it was asked f
     await pass(500);
     expect(view.queryByText("Configuration saved.")).not.toBeNull();
     delete held[THREAD];
+    const before = ownReads;
     await pass(3_100);
+    expect(ownReads).toBeGreaterThan(before); // it was read, and the read has answered
     expect(view.queryByText("Configuration saved.")).not.toBeNull();
     expect(on(view)).toEqual({ first: true, other: false });
   });
