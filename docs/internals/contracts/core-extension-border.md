@@ -650,7 +650,7 @@ and 6, and the declared identity property of cinatra#5481.
 Stage 8 (cinatra#5481, stage 6, rule `vendor-short-name-key-in-core`) reads a vendor short name (the
 same derived set) as a key of an object literal that is a lookup table, in a product file of any
 source kind. A key is a written key: a property, a shorthand, a method, a getter or a setter, named by
-an identifier, a string or a bracketed string. The object is a lookup table at one of two positions:
+an identifier, a string or a bracketed string. The object is a lookup table at one of three positions:
 
 - declared: a type declared on the object (`as T`, `satisfies T`, the angle-bracket cast, or the type
   of the `const` or class property it initializes, also through `Object.freeze(...)`) is a table type,
@@ -663,7 +663,13 @@ an identifier, a string or a bracketed string. The object is a lookup table at o
   (`NAME[id]`, for a class property `this.NAME[id]`, also `?.[`). The TypeScript checker resolves the
   receiver to its declaration within the file, so a parameter or local that shadows the name reads
   its own declaration, not the table. A key that is one of the host port names the SDK declares is not read here, because an
-  object of port builders is looked up by port name.
+  object of port builders is looked up by port name;
+- looked up one member deep (cinatra#7325): the same file reads `NAME.inner[id]` or `NAME["inner"][id]`
+  by a computed key. `NAME` is a variable without a declared type, and both its initializer and the
+  member `inner` are object literals as written. The member has a plain identifier, string or number
+  name. The table is called `NAME.inner` in the finding. Here one bare string or number literal is a
+  fixed key and every other key is computed, a tag operand too. A plain write and a delete are no
+  read. Host port names are not read here either.
 
 Not read: an object that `pack-short-name-set-in-core` reports as a closed set, which stays with that
 rule; an object whose declared key type is any other named type, which is core's own vocabulary (on
@@ -677,8 +683,10 @@ provider's output schema policy and its skill delivery mechanism, and one connec
 fields.
 
 Stated limits of stage 8: an object returned or passed in place under a function's declared return or
-parameter type, a table looked up in another file or through another name (an alias, another
-object's property), a key built at run time (`[QUILL]`, a template with a substitution) and names outside the
+parameter type, a table looked up in another file or through an alias, a table without a declared
+table type that is a member of another object in any form but the one above (another declared type or
+a wrapper on either object, a deeper level, a spread, an imported object, a computed member name, a computed destructuring, a value
+assigned after the declaration), a key built at run time (`[QUILL]`, a template with a substitution) and names outside the
 vendor set are not read. A table whose key type is named against its meaning takes a disguise.
 
 Next stage: the type position (`T["<name>"]`), and the declared identity property of cinatra#5481.
@@ -1819,8 +1827,20 @@ importing directly or through workspace package exports, and other product files
 importing either way. An existing host or provider finding for the same importing file and
 target module takes precedence, even when it names a different folder on the path.
 
+The SDK member, host service id, package folder, import, module constant, local function and stack
+file rules read these names too. A place they find stands under the id of that rule.
+
 The ledger stores the rule id separately. The key is `<path>::<detail> [<original reading>]`,
 including any occurrence number in the detail.
+
+Not read: whatever the reading in use does not read, as its stage above states. Among them are:
+
+- a name passed to a call other than `.includes`, `.has` and `.indexOf`, such as `.get`;
+- a name held in a named list or set that is asked with a variable (`NAMES.includes(id)`);
+- a literal key in the type arguments of a generic type other than `Pick`, `Omit`, `Extract` and
+  `Exclude`;
+- a longer key that carries a host or provider name, as an object key without quotes
+  (`{ quillLogin: 1 }`).
 
 The Twenty and Plane connectors declare no connection key. The word `plane` also refers to
 core's own execution plane. Both connectors need a manifest field naming the outside system
