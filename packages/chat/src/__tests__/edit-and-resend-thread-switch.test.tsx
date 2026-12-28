@@ -592,6 +592,24 @@ describe("an answer that still runs when the page opens (cinatra#7964)", () => {
     await waitFor(() => expect(stopButton(view)).not.toBeNull());
   });
 
+  it("keeps its message for itself: a new question gets another one", async () => {
+    BODIES[THREAD_A] = open;
+    whileDriving = untilAborted;
+    const net = chatNetwork();
+    const view = await mountOnOriginThread();
+    await waitFor(() => expect(joined).toHaveLength(1));
+    const asked: string[] = [];
+    whileDriving = async ({ assistantId }) => { asked.push(assistantId); };
+    fireEvent.click(await waitFor(() => { const found = stopButton(view); expect(found).not.toBeNull(); return found!; }));
+    await waitFor(() => expect(stopButton(view)).toBeNull());
+    await editFirstUserTurn(view, "alpha question, rephrased");
+    await waitFor(() => expect(net.saves.length).toBeGreaterThan(0));
+    net.settle(0);
+    await waitFor(() => expect(asked).toHaveLength(1));
+    // "Stop" names the message, so a second use of this one would stop the new answer too.
+    expect(asked).not.toContain("a-a2");
+  });
+
   it("is found by the regular read of a page that was open before, and joined once", async () => {
     chatNetwork();
     await mountOnOriginThread();

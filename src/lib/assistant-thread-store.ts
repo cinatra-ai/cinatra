@@ -2790,6 +2790,18 @@ function repairedSpineMessage(
     return next;
   });
 
+  // An agent that the answer started and that the reader's trace does not know at all:
+  // the answer was stopped before it heard that the agent runs (cinatra#7964).
+  const shownRuns = new Set(repairedParts.map((part) => (isRecord(part) ? part.runId : undefined)));
+  for (const part of projected.parts ?? []) {
+    if (part.kind !== "tool_call" || typeof part.runId !== "string" || part.runId.length === 0) continue;
+    if (shownRuns.has(part.runId) || spineCallIds.has(String(part.id))) continue;
+    // A message without a trace is drawn from its text; with one, only from the trace.
+    if (repairedParts.length === 0 && spine.content) repairedParts.push({ kind: "text", content: spine.content });
+    repairedParts.push(part);
+    owesRun = true;
+  }
+
   if (!owesViews && !owesRun && !owesSlottedView) return spine;
   return {
     ...spine,

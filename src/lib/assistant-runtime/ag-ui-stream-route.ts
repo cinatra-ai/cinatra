@@ -287,8 +287,9 @@ export async function streamAgUiChatTurn(params: {
   // that goes away changes nothing: the answer goes on, and the next page joins it.
   //
   // 2026-12-28, for one release: a page from before "Stop" was a request names no
-  // message. It stops by closing its connection, so its answer still hears of that.
-  const closingStops = !params.answer;
+  // message. It stops by closing its connection, so its answer then gives up its place
+  // and does not hold up the next question. It goes on as the others do.
+  const closingFreesPlace = !params.answer;
   let answer: Awaited<ReturnType<typeof startAnswer>>;
   try {
     answer = await startAnswer({
@@ -297,12 +298,12 @@ export async function streamAgUiChatTurn(params: {
       messageId: params.answer?.messageId ?? null,
       promptMessageId: params.answer?.promptMessageId ?? null,
       several: params.answer?.several === true,
-      ...(closingStops ? { signal: request.signal } : {}),
+      ...(closingFreesPlace ? { signal: request.signal } : {}),
       produce: runProducer,
     });
   } catch (err) {
     // The page went away while its question waited for the answer before it.
-    if (closingStops && request.signal.aborted) return new Response(null, { status: 499 });
+    if (closingFreesPlace && request.signal.aborted) return new Response(null, { status: 499 });
     throw err;
   }
   if (answer.kind === "gone") {
@@ -318,7 +319,7 @@ export async function streamAgUiChatTurn(params: {
   const { runId } = answer;
   const running = answer.kind === "started" ? answer : null;
   /** This page went away. The run hears it when no other page reads the answer. */
-  const leave = closingStops ? readAnswer(runId) : () => {};
+  const leave = closingFreesPlace ? readAnswer(runId) : () => {};
 
   // Mint the DISTINCT run-bound resume token NOW (the runId exists) so it rides
   // the turn response header for the cross-origin embed. Only the broker-auth
@@ -377,7 +378,7 @@ export async function streamAgUiChatTurn(params: {
       const onAbort = (): void => {
         // The request went away without the stream's cancel() firing — tell
         // the run too (never rely on cancel() alone; #503 parity).
-        leave(new Error("assistant chat request aborted"));
+        leave();
         finish();
       };
       if (request.signal.aborted) onAbort();
@@ -435,11 +436,9 @@ export async function streamAgUiChatTurn(params: {
         finish();
       }
     },
-    cancel(reason) {
-      // Client went away (refresh / navigation / stop). Tell the run, so that an
-      // assistant that listens stops promptly instead of burning metered work
-      // unheard (#503). Another one goes on, and its answer is stored.
-      leave(reason instanceof Error ? reason : new Error("assistant chat stream cancelled"));
+    cancel() {
+      // The page went away (refresh, navigation). Its answer goes on and is stored.
+      leave();
       tailAbort.abort();
     },
   });

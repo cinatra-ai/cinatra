@@ -52,6 +52,10 @@ const SCHEMA = `"${postgresSchema.replaceAll('"', '""')}"`;
 const TURNS = `${SCHEMA}."assistant_turns"`;
 /** Later than now, by the milliseconds in the named parameter. */
 const inMs = (parameter: string) => `clock_timestamp() + ${parameter}::int * interval '1 millisecond'`;
+/** A living server renewed the lease a moment ago. An answer whose page went away has a
+ *  longer lease, but it is renewed as often as the others. */
+const RENEWED = `lease_expires_at >= clock_timestamp()
+  + CASE WHEN end_reason = 'left' THEN ${LEFT_LEASE_MS - ANSWER_LEASE_MS} ELSE 0 END * interval '1 millisecond'`;
 
 export type AnswerRequest = {
   threadId: string;
@@ -253,7 +257,7 @@ export async function answerRuns(runId: string): Promise<boolean> {
     queries: [
       {
         text: `SELECT 1 FROM ${TURNS} WHERE run_id = $1 AND status = 'running'
-                  AND COALESCE(lease_expires_at >= clock_timestamp(), true)`,
+                  AND COALESCE(${RENEWED}, true)`,
         values: [runId],
       },
     ],
@@ -280,7 +284,7 @@ export async function joinableAnswers(threadId: string): Promise<JoinableAnswer[
       {
         text: `SELECT run_id, message_id, prompt_message_id, assistant_user_id FROM ${TURNS} answer
                 WHERE thread_id = $1 AND status = 'running' AND run_id IS NOT NULL AND message_id IS NOT NULL
-                  AND lease_expires_at >= clock_timestamp()
+                  AND ${RENEWED}
                   AND stop_requested_at IS NULL AND superseded_at IS NULL
                   AND NOT EXISTS (
                     SELECT 1 FROM ${TURNS} newer
@@ -338,6 +342,34 @@ export async function endAnswer(input: {
 }
 
 /**
+ * Change what is stored of an answer after its end. `change` gets the content and
+ * returns the new one, or null to leave it. False: the answer still runs, or another
+ * writer was faster, so ask again.
+ */
+export async function changeEndedAnswer(
+  runId: string,
+  change: (content: Record<string, unknown> | null) => Record<string, unknown> | null,
+): Promise<boolean> {
+  const run = (text: string, values: unknown[]) =>
+    runPostgresQueriesAsync({ connectionString: getPostgresConnectionString(), queries: [{ text, values }] });
+  const [read] = await run(
+    `SELECT status = 'running' AND ${RENEWED} AS runs, content, md5(content::text) AS mark
+       FROM ${TURNS} WHERE run_id = $1`,
+    [runId],
+  );
+  const row = read?.rows[0];
+  if (row?.runs === true) return false;
+  const changed = row ? change((row.content as Record<string, unknown> | null) ?? null) : null;
+  if (changed === null) return true;
+  const [written] = await run(
+    `UPDATE ${TURNS} SET content = $2::jsonb, updated_at = now()
+      WHERE run_id = $1 AND md5(content::text) IS NOT DISTINCT FROM $3`,
+    [runId, JSON.stringify(changed, storable), row!.mark ?? null],
+  );
+  return written?.rowCount === 1;
+}
+
+/**
  * Ask the run of an answer to stop; it reads this wherever it runs. `answer` is
  * the run, or the message that shows it: a page knows that one before the answer
  * has begun. Null: this conversation has no such answer, or not yet.
@@ -350,7 +382,9 @@ export async function requestAnswerStop(input: {
     connectionString: getPostgresConnectionString(),
     queries: [
       {
-        // The SELECT sees the rows as they were before the UPDATE.
+        // The second SELECT sees the rows as they were before the UPDATE. It also names
+        // a row that was still running then: when the UPDATE had to wait for it, and the
+        // answer ended in the meantime, this is the only place that knows it.
         text: `WITH asked AS (
                  UPDATE ${TURNS}
                     SET stop_requested_at = COALESCE(stop_requested_at, clock_timestamp())
@@ -359,7 +393,7 @@ export async function requestAnswerStop(input: {
                SELECT run_id, true AS running FROM asked
                UNION ALL
                SELECT run_id, false FROM ${TURNS}
-                WHERE thread_id = $1 AND (run_id = $2 OR message_id = $2) AND run_id IS NOT NULL AND status <> 'running'
+                WHERE thread_id = $1 AND (run_id = $2 OR message_id = $2) AND run_id IS NOT NULL
                ORDER BY running DESC LIMIT 1`,
         values: [input.threadId, input.answer],
       },

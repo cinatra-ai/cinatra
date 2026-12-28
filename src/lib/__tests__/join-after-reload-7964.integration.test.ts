@@ -8,6 +8,7 @@
  *   SUPABASE_DB_URL=<scratch DSN> REDIS_URL=<scratch Redis> pnpm test:server-owned-answer
  */
 import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import Redis from "ioredis";
 import { Client } from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -142,6 +143,8 @@ describe.skipIf(!RUN)("a page that opens while an answer runs", () => {
       "stop_requested_at = now()",
       "superseded_at = now()",
       "lease_expires_at = now() - interval '1 second'",
+      // Its page went away, and then its server ended half a minute ago.
+      "end_reason = 'left', answer_slot = NULL, lease_expires_at = now() + interval '9 minutes 30 seconds'",
       "status = 'completed', end_reason = 'done'",
     ]) {
       const threadId = await asked();
@@ -160,7 +163,7 @@ describe.skipIf(!RUN)("a page that opens while an answer runs", () => {
     // The first answer to this message was left on an older server, and still runs.
     await db.query(
       `INSERT INTO ${TURNS} (id, thread_id, run_id, status, end_reason, message_id, prompt_message_id, lease_expires_at, created_at)
-       VALUES ('older', $1, 'older', 'running', 'left', 'a1', 'q1', now() + interval '1 minute', now() - interval '1 minute')`, [threadId]);
+       VALUES ('older', $1, 'older', 'running', 'left', 'a1', 'q1', now() + interval '10 minutes', now() - interval '1 minute')`, [threadId]);
     expect(await running(threadId)).toMatchObject([{ runId: "older" }]);
     const newer = held("The newer answer", "");
     await askAndLeave(threadId, newer.producer);
@@ -191,13 +194,35 @@ describe.skipIf(!RUN)("a page that opens while an answer runs", () => {
     expect(text(await joined.text())).toBe(pieces.join(""));
   });
 
-  it("stops to wait for an answer whose server is gone", async () => {
+  it("finds an answer whose page went away for as long as its server lives", async () => {
+    const threadId = await asked();
+    const said = held("The first ", "and the second.");
+    // It gave up its place, as on a server from before.
+    const { readAnswer, startAnswer } = await import("@/lib/assistant-runtime/answer-run");
+    const answer = await startAnswer({
+      threadId, assistantUserId: null, messageId: "a1", promptMessageId: "q1", several: false, produce: said.producer,
+    });
+    if (answer.kind !== "started") throw new Error(`expected a new answer, got ${answer.kind}`);
+    const { runId } = answer;
+    readAnswer(runId)();
+    const state = async () => (await db.query(`SELECT end_reason, status FROM ${TURNS} WHERE run_id = $1`, [runId])).rows[0];
+    await expect.poll(state).toEqual({ end_reason: "left", status: "running" });
+    // Longer than the time between two renewals.
+    await delay(4_000);
+    expect(await running(threadId)).toMatchObject([{ runId }]);
+    said.release();
+  });
+
+  it.each([
+    ["with its page", "'conversation', now() + interval '1 second', NULL"],
+    ["without its page", "NULL, now() + interval '9 minutes 41 seconds', 'left'"],
+  ])("stops to wait for an answer whose server is gone, %s", async (_, state) => {
     const threadId = await asked();
     const runId = `r-${randomUUID()}`;
     const { xaddRunEvent } = await import("@cinatra-ai/a2a");
     await db.query(
-      `INSERT INTO ${TURNS} (id, thread_id, run_id, status, message_id, prompt_message_id, answer_slot, lease_expires_at)
-       VALUES ($1, $2, $1, 'running', 'a1', 'q1', 'conversation', now() + interval '1 second')`, [runId, threadId]);
+      `INSERT INTO ${TURNS} (id, thread_id, run_id, status, message_id, prompt_message_id, answer_slot, lease_expires_at, end_reason)
+       VALUES ($1, $2, $1, 'running', 'a1', 'q1', ${state})`, [runId, threadId]);
     await xaddRunEvent(runId, { channel: "ag-ui", type: "TEXT_MESSAGE_CONTENT", messageId: "m", delta: "Half an answer" });
     const from = Date.now();
     const seen = await (await join(runId)).text();

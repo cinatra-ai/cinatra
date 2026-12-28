@@ -309,7 +309,7 @@ describe("createTurnStreamRegistry", () => {
     streams.noteRunId(streams.begin("a3", a), "r-3");
     streams.begin("a4", controller());
     // What the page tells the server (cinatra#7964).
-    expect(streams.abortAll()).toEqual([{ messageId: "a3", runId: "r-3" }, { messageId: "a4", runId: null }]);
+    expect(streams.abortAll()).toEqual(["a3", "a4"]);
     expect(a.signal.aborted).toBe(true);
     // Still in flight as far as the registry is concerned: the Stop button does
     // not end a turn, the drive unwinding does.
