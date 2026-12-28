@@ -707,6 +707,7 @@ describe("agent creation: built in a private folder, published under `proposed`,
     expect((await newest!.newestVersions()).map((e) => [e.packageName, e.latestVersion])).toEqual([["@fixture-ns/lantern-notes-agent", "0.1.0"]]);
     // An install by name or by range.
     expect(await resolveMaxSatisfyingVersion({ packageName: "@fixture-ns/pending-notes-agent", range: "*" }, registryConfig())).toBeNull();
+    expect(await resolveMaxSatisfyingVersion({ packageName: "@fixture-ns/rejected-notes-agent", range: "*" }, registryConfig())).toBeNull();
     expect(await resolveMaxSatisfyingVersion({ packageName: "@fixture-ns/lantern-notes-agent", range: "*" }, registryConfig())).toBe("0.1.0");
   });
 
@@ -738,8 +739,7 @@ describe("agent creation: built in a private folder, published under `proposed`,
     await decide(rowOf(await propose(proposal("lantern-notes-agent", "0.1.0"), author)), "approve", admin);
     const approved = packument(own)!.versions["0.1.0"] as { cinatra?: Record<string, unknown> };
     approved.cinatra = { ...approved.cinatra, origin: { visibility: "private", scope: "@fixture-ns" } };
-    const seed = (slug: string, visibility: string, version = "1.4.0", scope = "@other-ns") => {
-      const name = `@other-ns/${slug}`;
+    const seed = (slug: string, visibility: string, version = "1.4.0", scope = "@other-ns", name = `@other-ns/${slug}`) => {
       registry.packages.set(name, {
         name,
         versions: { [version]: { name, version, cinatra: { kind: "agent", sdkAbiRange: "^2.4.0", origin: { visibility, scope } } } },
@@ -750,6 +750,8 @@ describe("agent creation: built in a private folder, published under `proposed`,
     const foreign = seed("foreign-private-agent", "private");
     // Another vendor's package that says it belongs to this one.
     const posing = seed("posing-private-agent", "private", "1.4.0", "@fixture-ns");
+    // A private package whose name shows no vendor, and that names none.
+    const unowned = seed("", "private", "1.4.0", "", "unowned-private-agent");
     const open = seed("public-agent", "public");
     const { buildMarketplaceSyncDeps } = await import("@/lib/marketplace-sync-deps");
     const { runMarketplaceSync } = await import("../../../marketplace-sync/src");
@@ -763,7 +765,7 @@ describe("agent creation: built in a private folder, published under `proposed`,
         return listed;
       };
       await runMarketplaceSync({ ...deps, newestVersions });
-      return Object.fromEntries([...(await store.read([own, foreign, posing, open])).values()].map((entry) => [entry.packageName, [entry.latestVersion, entry.latestSdkAbiRange]]));
+      return Object.fromEntries([...(await store.read([own, foreign, posing, unowned, open])).values()].map((entry) => [entry.packageName, [entry.latestVersion, entry.latestSdkAbiRange]]));
     };
     try {
       expect(await storedFor({ instanceNamespace: "fixture-ns", vendorState: "approved", vendorScope: "@fixture-ns" })).toEqual({ [own]: ["0.1.0", null], [open]: ["1.4.0", "^2.4.0"] });

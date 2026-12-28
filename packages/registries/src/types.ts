@@ -129,8 +129,8 @@ export type LockfileShape = {
 export type AgentPackageOrigin = {
   /** "public" → anyone can see + install. "locked_public" → same. "private" → same-scope only. */
   visibility: "public" | "locked_public" | "private";
-  /** The npm scope that published this package, e.g. "@acme". */
-  scope: string;
+  /** The npm scope that published this package, e.g. "@acme"; null when neither the block nor the package name shows one. */
+  scope: string | null;
 };
 
 export type AgentPackageSummary = {
