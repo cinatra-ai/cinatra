@@ -2067,11 +2067,22 @@ name is judged like the rest: `ROW_KIND_VALUES`, and a name that says what stand
 `For` or `Per` before it, such as `SystemByKind`, `system_by_kind` or `labelForKind(row.kind)`. So is a kind
 that is changed before the comparison, such as `(row.kind ?? "run") === "plane"`.
 
-In a declaration the name is not enough: the string has to be a value of the kind. Unions, arrays, `Set`,
-`Promise`, `Readonly`, `NonNullable`, `Extract`, `Exclude`, a returned value, a list in `Object.freeze` or
-`new Set`, and the schema calls `enum`, `literal`, `union`, `or`, `array`, `set`, `optional`, `nullable`,
-`nullish`, `default` and `catch` keep it one. Behind anything else, such as `Record`, `Map`, `z.record`, an
-index signature or a mapped type, a string is judged like any other.
+In a declaration the name is not enough: the string has to be a value of the kind. The rule goes from the
+string up to the nearest name:
+
+| Way to the name | Example | A value of the kind |
+| --- | --- | --- |
+| A union, an array, `Set`, `Promise`, `Readonly`, `NonNullable`, `Extract`, `Exclude` | `type RowKinds = ReadonlySet<"plane" \| "run">` | yes |
+| A list, also in `Object.freeze` or `new Set`, a cast, `??`, a choice with `?` | `ROW_KINDS = Object.freeze(["plane"])` | yes |
+| The schema calls `enum`, `literal`, `union`, `or`, `array`, `set`, `optional`, `nullable`, `nullish`, `default`, `catch` | `z.enum(["plane"]).optional()` | yes |
+| The return type or a returned value of a function, an arrow, a method or a getter, from any block in it | `function rowKindSchema() { return z.enum(["plane"]); }` | yes |
+| A type guard, `useState`, an assignment, a named tuple member, a component attribute | `isRowKind(a): a is "plane" \| "run"` | yes |
+| The values of a `Map`, `ReadonlyMap` or `Record` under a plural name | `memberKinds: Map<string, "plane" \| "run">` | yes |
+| The keys of such a map, or a map under any other name | `type RowKind = Record<OtherKind, "plane" \| "none">` | no |
+| A nested function under another name or without one, a variable or a statement inside the function that is not returned | `function rowKind() { open(z.enum(["plane"])); … }` | no |
+| Anything else: an argument of another call, `z.record`, `Pick`, `Omit`, an index signature, a mapped type, a tuple without names, a default export without a name | `export default z.enum(["plane"])` | no |
+
+Where the answer is no, a string is judged like any other.
 
 When several connectors declare one name, it is an ordinary word only if all of them say so.
 

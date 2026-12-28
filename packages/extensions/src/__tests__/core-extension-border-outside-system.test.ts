@@ -175,6 +175,40 @@ describe("the outside system a connector declares", () => {
     for (const [file, text] of compared(tag, "lane")) expect(found({ [file]: text }), file).toHaveLength(1);
   });
 
+  // Every place a value of a kind can come from. In each, the same text under another name, and a string
+  // that is no value of the kind, are refused.
+  it.each([
+    'function rowKindSchema() { return z.enum(["lane", "run"]); }', 'export default function rowKindSchema() { return z.enum(["lane", "run"]); }',
+    'const rowKindSchema = () => { return z.enum(["lane"]); };', 'const rowKindSchema = function () { return z.enum(["lane"]); };', 'const rowKindSchema = () => z.enum(["lane"]);',
+    'const rowKindSchema = (() => { return z.enum(["lane"]); })();', 'const row = { rowKindSchema: () => { return z.enum(["lane"]); } };', 'const row = { rowKindSchema() { return z.enum(["lane"]); } };',
+    'function rowKindSchema(a: boolean) { if (a) { return z.enum(["lane"]); } return z.enum(["run"]); }', 'function rowKindSchema(a: boolean) { return a ? z.enum(["lane"]) : z.enum(["run"]); }',
+    'function rowKindSchema(a: string) { switch (a) { case "x": { try { return z.enum(["lane"]); } finally { stop(); } } } }',
+    'function open() { function rowKindSchema() { return z.enum(["lane"]); } return rowKindSchema(); }', 'function rowKind() { return row.k as "lane" | "run"; }',
+    'class Row { get rowKind() { return this.k as "lane" | "run"; } }', 'class Row { rowKindSchema() { return z.enum(["lane"]); } }', 'class Row { static rowKindSchema = () => { return z.enum(["lane"]); }; }',
+    'function isRowKind(a: string): a is "lane" | "run" { return true; }', 'const [rowKind, setKind] = useState<"lane" | "run">("run");', 'const [rowKind] = React.useState<"lane" | "run">("run");',
+    'function open() { row.rowKind = row.k as "lane" | "run"; }', 'function open() { rowKind = row.k as "lane" | "run"; }', 'type Row = [rowKind: "lane" | "run", id: string];',
+    'const a = <Row rowKind={row.k as "lane" | "run"} />;', 'interface Row { rowKinds: Map<string, "lane" | "run"> }', 'const rowKinds = a ? a.b : new Map<string, "lane" | "run">();',
+    'type RowKinds = ReadonlyMap<string, "lane" | "run">;', 'type RowKinds = Readonly<Record<string, "lane" | "run">>;',
+  ])("accepts an ordinary word as a value of a kind in %s", (text) => {
+    const at = (body: string): Files => ({ "src/lib/mark.tsx": body });
+    expect(found(at(text))).toEqual([]);
+    expect(found(at(text.replaceAll('"lane"', '"quill"')))).toHaveLength(1);
+    for (const [kind, other] of [["rowKind", "rowSystem"], ["RowKind", "RowSystem"], ["rowKind", "connectorKind"], ["RowKind", "ConnectorKind"]] as const) {
+      if (text.includes(kind)) expect(found(at(text.replaceAll(kind, other))), `${kind} as ${other}`).toHaveLength(1);
+    }
+  });
+
+  it.each([
+    'function rowKind() { open(z.enum(["lane"])); return "run"; }', 'function rowKind() { const a = z.enum(["lane"]); return a; }', 'function rowKind() { return open(z.enum(["lane"])); }',
+    'function rowKind() { return rows.map((row) => { return row.k as "lane" | "run"; }); }', 'function rowKind() { return () => { system = row.k as "lane" | "run"; }; }',
+    'function rowKind() { return SYSTEMS[row.k as "lane" | "run"]; }', 'function rowKind() { return { system: z.enum(["lane"]) }; }', 'function rowKind() { return z.object({ system: z.enum(["lane"]) }); }',
+    'function rowKind() { return row.k === (a as "lane" | "run"); }', 'function rowKind() { if (row.k as "lane" | "run") return "run"; }', 'export default z.enum(["lane"]);',
+    'const [system, rowKind] = useState<"lane" | "run">("run");', 'const [rowKind] = open<"lane" | "run">();', 'type RowKind = ["lane" | "run", string];', 'connector.kind = row.k as "lane" | "run";',
+    'system = rowKind = row.k as "lane" | "run" as string; system = row.k as "lane" | "run";',
+  ])("refuses an ordinary word that is no value of the kind in %s", (text) => {
+    expect(found(code(text))).toHaveLength(1);
+  });
+
   it("accepts an ordinary word where core asks its own list of kinds", () => {
     for (const list of ["ROW_KINDS", "ROW_TYPES", "rowKinds", "ROW_KIND_LIST"]) {
       expect(found(code(`const a = ${list}.includes("lane");`)), list).toEqual([]);
@@ -210,7 +244,8 @@ describe("the outside system a connector declares", () => {
     'interface Row { system_by_kind: "lane" | "none" }',
     'type SystemByKind = Record<RowKind, "lane" | "none">;', 'type SystemByKind = "lane" | "none";', 'type RowKind = Record<OtherKind, "lane" | "none">;',
     'type RowKind = { [K in OtherKind]: "lane" | "none" };', 'type RowKind = Map<OtherKind, "lane" | "none">;', 'type RowKind<T extends "lane" | "none"> = T;',
-    'const rowKinds = new Map<string, "lane" | "none">();', 'function rowKind(): Record<string, "lane" | "none"> { return {}; }', 'const SYSTEM_BY_KIND = "lane";',
+    'const rowKind = new Map<string, "lane" | "none">();', 'const rowKinds = new Map<"lane" | "none", string>();', 'interface Row { rowKinds: Record<"lane" | "none", string> }',
+    'interface Row { systemByKinds: Map<string, "lane" | "none"> }', 'function rowKind(): Record<string, "lane" | "none"> { return {}; }', 'const SYSTEM_BY_KIND = "lane";',
     'const rowKindSchema = z.record(z.string(), z.enum(["lane"]));', 'const rowKindSchema = z.map(z.string(), z.literal("lane"));', 'const systemForType = z.enum(["lane"]);',
   ])("refuses an ordinary word in the declaration %s", (text) => {
     expect(found(code(text))).toHaveLength(1);

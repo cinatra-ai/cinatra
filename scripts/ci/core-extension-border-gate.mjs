@@ -2842,46 +2842,77 @@ function isTagType(type) {
 }
 
 const VALUE_TYPES = new Set(["Array", "ReadonlyArray", "Set", "ReadonlySet", "Promise", "Readonly", "NonNullable", "Extract", "Exclude"]);
-const VALUE_CALLS = new Set(["enum", "literal", "union", "or", "array", "set", "optional", "nullable", "nullish", "default", "catch", "freeze"]);
+const VALUE_CALLS = new Set(["enum", "literal", "union", "or", "array", "set", "optional", "nullable", "nullish", "default", "catch", "freeze", "useState"]);
 
 /** Is `child` a value of what `n` declares? A union, a list and a schema of values keep the values of
- *  their parts. Whatever is not listed here, such as `Record<RowKind, "…">`, `Map` or `z.record`, does not. */
+ *  their parts, and a function those it returns. Whatever is not listed here, such as `z.record`, does
+ *  not; for a map see holdsMapValues. */
 function keepsValues(n, child) {
   if (ts.isTypeReferenceNode(n)) return ts.isIdentifier(n.typeName) && VALUE_TYPES.has(n.typeName.text);
   if (ts.isNewExpression(n)) return ts.isIdentifier(n.expression) && n.expression.text === "Set";
-  if (ts.isCallExpression(n)) return n.expression === child || (ts.isPropertyAccessExpression(n.expression) && VALUE_CALLS.has(n.expression.name.text));
+  if (ts.isCallExpression(n)) {
+    const { expression: called } = n;
+    return called === child || (ts.isPropertyAccessExpression(called) ? VALUE_CALLS.has(called.name.text) : ts.isIdentifier(called) && called.text === "useState");
+  }
   if (ts.isConditionalTypeNode(n)) return child === n.trueType || child === n.falseType;
   if (ts.isConditionalExpression(n)) return child !== n.condition;
   if (ts.isBinaryExpression(n)) return [ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.BarBarToken].includes(n.operatorToken.kind);
   if (ts.isIndexSignatureDeclaration(n)) return false;
-  if (ts.isFunctionLike(n)) return child === n.type || child === n.body;
+  if (ts.isFunctionLike(n) || ts.isTypePredicateNode(n)) return child === n.type || child === n.body;
   return ts.isLiteralTypeNode(n) || ts.isUnionTypeNode(n) || ts.isIntersectionTypeNode(n) || ts.isParenthesizedTypeNode(n) || ts.isArrayTypeNode(n) ||
     ts.isTypeOperatorNode(n) || ts.isArrayLiteralExpression(n) || ts.isObjectLiteralExpression(n) || ts.isPropertyAccessExpression(n) ||
-    ts.isParenthesizedExpression(n) || ts.isAsExpression(n) || ts.isSatisfiesExpression(n) || ts.isTypeAssertionExpression(n) || ts.isNonNullExpression(n);
+    ts.isParenthesizedExpression(n) || ts.isAsExpression(n) || ts.isSatisfiesExpression(n) || ts.isTypeAssertionExpression(n) || ts.isNonNullExpression(n) || ts.isJsxExpression(n);
+}
+
+/** Is `child` the values of a map? They are kinds only under a name for many: `memberKinds: Map<string, …>`. */
+function holdsMapValues(n, child) {
+  const name = ts.isTypeReferenceNode(n) ? n.typeName : ts.isNewExpression(n) ? n.expression : null;
+  return name !== null && ts.isIdentifier(name) && ["Map", "ReadonlyMap", "Record"].includes(name.text) && n.typeArguments?.[1] === child;
+}
+
+/** The name `n` gives to its part `child`, or undefined. `[kind, setKind] = useState(…)` gives the first one. */
+function givenName(n, child) {
+  if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken && n.right === child) {
+    const left = unwrap(n.left);
+    return ts.isPropertyAccessExpression(left) ? left.name.text : left.text;
+  }
+  if (ts.isVariableDeclaration(n) && ts.isArrayBindingPattern(n.name)) return n.name.elements[0]?.name?.text;
+  const named = ts.isPropertySignature(n) || ts.isPropertyDeclaration(n) || ts.isPropertyAssignment(n) || ts.isParameter(n) ||
+    ts.isVariableDeclaration(n) || ts.isTypeAliasDeclaration(n) || ts.isInterfaceDeclaration(n) || ts.isClassDeclaration(n) ||
+    ts.isFunctionDeclaration(n) || ts.isMethodDeclaration(n) || ts.isMethodSignature(n) || ts.isGetAccessor(n) ||
+    ts.isNamedTupleMember(n) || ts.isJsxAttribute(n);
+  return named ? n.name?.text : undefined;
 }
 
 /** Is this string or type a value of a tag of core's own that is declared here? The nearest declared
- *  name is a tag (isOwnTagName; for a return type the function's name), the string is a value of it
+ *  name is a tag (isOwnTagName; for a return type and a returned value the function's name), the string is a value of it
  *  (keepsValues), and no name around it is one of a connector or a connection; or the string picks from
  *  a tag (`Extract<Row["kind"], "…">`). Nothing outside a function's body counts for a declaration in it. */
 function declaresOwnTag(node) {
   let tag = null;
+  let returned = false;
+  let inMap = false;
   for (let n = node.parent, child = node; n; child = n, n = n.parent) {
+    // A returned value goes to the function, past the statements around it.
+    if (tag === null && ts.isReturnStatement(n)) {
+      while (n.parent && !ts.isFunctionLike(n.parent)) n = n.parent;
+      returned = true;
+      continue;
+    }
     if (tag === null && ts.isTypeReferenceNode(n) && ts.isIdentifier(n.typeName) && PICKING_UTILITY_TYPES.has(n.typeName.text) &&
       n.typeArguments?.[1] === child && isTagType(n.typeArguments[0])) return true;
     if (tag === null && ts.isConditionalTypeNode(n) && n.extendsType === child && isTagType(n.checkType)) return true;
-    if (ts.isFunctionLike(n) && n.body === child && ts.isBlock(child)) return tag === true;
-    const named = ts.isPropertySignature(n) || ts.isPropertyDeclaration(n) || ts.isPropertyAssignment(n) || ts.isParameter(n) ||
-      ts.isVariableDeclaration(n) || ts.isTypeAliasDeclaration(n) || ts.isInterfaceDeclaration(n) || ts.isClassDeclaration(n) ||
-      ts.isFunctionDeclaration(n) || ts.isMethodDeclaration(n) || ts.isMethodSignature(n) || ts.isGetAccessor(n);
-    const name = named ? n.name?.text : undefined;
+    if (ts.isFunctionLike(n) && n.body === child && ts.isBlock(child) && !returned) return tag === true;
+    returned = false;
+    const name = givenName(n, child);
     // `enum` is the keyword of a JSON schema, no name.
     if (name === undefined || (ts.isPropertyAssignment(n) && name === "enum")) {
-      if (tag === null && name === undefined && !keepsValues(n, child)) return false;
+      if (tag === null && holdsMapValues(n, child)) inMap = true;
+      else if (tag === null && name === undefined && !keepsValues(n, child)) return false;
       continue;
     }
-    if (CONNECTION_NAME_RE.test(name)) return false;
-    tag ??= isOwnTagName(name);
+    if (CONNECTION_NAME_RE.test(name) || (ts.isBinaryExpression(n) && namesConnection(n.left))) return false;
+    tag ??= isOwnTagName(name) && (!inMap || /s$/i.test(name));
     if (!tag) return false;
   }
   return tag === true;
