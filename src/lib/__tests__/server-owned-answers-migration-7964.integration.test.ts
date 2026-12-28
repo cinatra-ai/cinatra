@@ -16,7 +16,7 @@
 import { readdirSync } from "node:fs";
 import path from "node:path";
 import { Client } from "pg";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { runCoreMigrations } from "@cinatra-ai/migrations";
 import { assistantThreadSchemaQueries } from "@/lib/assistant-thread-schema";
@@ -239,6 +239,29 @@ describe.skipIf(!RUN)("the migration for the server-owned answer", () => {
     // Also not made anew: that would take time on a large table for nothing.
     expect(await index()).toEqual(made);
     expect(await ledger()).toHaveLength(1);
+  });
+
+  it.each(["up", "down"] as const)("goes %s while a server saves, and neither of them fails", async (direction) => {
+    if (direction === "down") await migrate();
+    const saving = new Client({ connectionString: DB_URL });
+    await saving.connect();
+    try {
+      // A save writes the conversation first and then its messages, in one transaction.
+      await saving.query("BEGIN");
+      await saving.query(`UPDATE ${threads()} SET title = 'Saved' WHERE id = 't-old'`);
+      const migration = migrate(direction).then(() => "done", (error: Error) => error.message);
+      await vi.waitFor(async () => {
+        const waits = await db.query(`SELECT 1 FROM pg_locks WHERE NOT granted AND relation = to_regclass($1)`, [threads()]);
+        expect(waits.rows).toHaveLength(1);
+      }, { timeout: 10_000 });
+      await saving.query(`UPDATE ${turns()} SET updated_at = now() WHERE thread_id = 't-old'`);
+      await saving.query("COMMIT");
+      expect(await migration).toBe("done");
+    } finally {
+      await saving.end();
+    }
+    expect(await ledger()).toHaveLength(direction === "up" ? 1 : 0);
+    expect((await db.query(`SELECT title FROM ${threads()} WHERE id = 't-old'`)).rows).toEqual([{ title: "Saved" }]);
   });
 
   it("finds the answers of a message by an index, also the lost ones", async () => {
