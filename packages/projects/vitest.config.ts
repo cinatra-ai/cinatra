@@ -35,6 +35,9 @@ export default defineConfig({
       "@/lib/projects-store": path.join(__dirname, "src/__tests__/__stubs__/projects-store.ts"),
       "@/lib/projects-store-dao": path.join(__dirname, "src/__tests__/__stubs__/projects-store-dao.ts"),
       "@/lib/project-co-owners-store": path.join(__dirname, "src/__tests__/__stubs__/project-co-owners-store.ts"),
+      // Which co-ownership counts in a call: the real rule on the two stubbed reads.
+      "@/lib/project-co-ownership": path.join(root, "src/lib/project-co-ownership.ts"),
+      "@/lib/better-auth-db": path.join(__dirname, "src/__tests__/__stubs__/better-auth-db.ts"),
       // Write-block helper consumed by the bindings handlers. The real
       // module imports postgres-sync + database modules with pg.Pool init at
       // module-load; route it to a stub that resolves to a no-op. The binding
