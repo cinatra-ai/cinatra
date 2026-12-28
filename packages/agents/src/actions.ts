@@ -1,4 +1,5 @@
 import "server-only";
+import type { AgentStartPermit } from "./agent-start-access";
 import { createHash } from "node:crypto";
 import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
@@ -1468,6 +1469,8 @@ export async function createAgentRunForLaunchFrame(input: {
    * the frame's authority is taken from it.
    */
   waitsForItsTime?: boolean;
+  /** The answer this start already got (./agent-start-access): the launch does not ask again. */
+  startPermit?: AgentStartPermit;
 }): Promise<LaunchedRun> {
   const later = input.waitsForItsTime === true;
   const frame = (input.frame ?? {}) as RunCreationFrameHints;
@@ -1475,6 +1478,7 @@ export async function createAgentRunForLaunchFrame(input: {
     producer: "chat_or_widget_dispatch",
     frame: later ? null : input.frame,
     caller: input.frame,
+    startPermit: input.startPermit,
     ...(later
       ? {
           authority: await resolveRunCreationAuthority(input.create.orgId, {

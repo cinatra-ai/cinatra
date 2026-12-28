@@ -29,7 +29,7 @@ const PEOPLE: Record<string, Person> = {
 };
 
 type Row = Record<string, unknown>;
-const { tables, signedIn, jobs, events, finishes, sent, reach, meanwhile, account, organization } = vi.hoisted(() => {
+const { tables, signedIn, jobs, events, finishes, sent, reach, meanwhile, account, organization, down } = vi.hoisted(() => {
   // The canonical store opens its own connection; the driver under it is a double.
   process.env.SUPABASE_DB_URL = "postgres://made-up.invalid/none";
   process.env.BETTER_AUTH_SECRET = "a made-up secret of this test";
@@ -48,6 +48,8 @@ const { tables, signedIn, jobs, events, finishes, sent, reach, meanwhile, accoun
     // The state of the organization, and who is no longer in it.
     organization: { archivedAt: null as string | null, readable: true, left: "" },
     events: [] as { runId: string; event: Record<string, unknown> }[],
+    // The facts whose read fails now.
+    down: new Set<string>(),
   };
 });
 
@@ -86,7 +88,10 @@ vi.mock("@/lib/better-auth-db", async (importOriginal) => ({
   readTeamsForUser: async (id: string) => teamsOf(id),
   readProjectGrantsForUser: async (id: string) => projectsOf(id),
   readOrgsWithTeamsForUser: async (id: string) => [{ id: PEOPLE[id]!.org, teams: teamsOf(id) }],
-  readUserIsPlatformAdmin: async (id: string) => id === "platform administrator",
+  readUserIsPlatformAdmin: async (id: string, opts: { throwOnReadError?: boolean } = {}) => {
+    if (down.has("account") && opts.throwOnReadError) throw new Error("connection lost");
+    return !down.has("account") && id === "platform administrator";
+  },
 }));
 vi.mock("@/lib/auth-session", async (importOriginal) => {
   const session = async () => ({ user: { id: signedIn.id, role: "user" }, session: { activeOrganizationId: PEOPLE[signedIn.id]!.org } });
@@ -98,10 +103,12 @@ vi.mock("@/lib/auth-session", async (importOriginal) => {
     isPlatformAdmin: () => false,
     resolveOrgRoleForSession: async () => PEOPLE[signedIn.id]!.orgRole,
     resolveOrgRoleForUser: async (org: string, id: string) => roleIn(org, id),
-    resolveActorGrantsForUserInOrg: async (id: string, org: string) =>
-      roleIn(org, id)
+    resolveActorGrantsForUserInOrg: async (id: string, org: string, opts: { throwOnReadError?: boolean } = {}) => {
+      if (down.has("memberships") && opts.throwOnReadError) throw new Error("connection lost");
+      return roleIn(org, id) && !down.has("memberships")
         ? { orgRole: roleIn(org, id), teamIds: PEOPLE[id]!.teams, projectGrants: projectsOf(id) }
-        : { teamIds: [], projectGrants: [] },
+        : { teamIds: [], projectGrants: [] };
+    },
   };
 });
 vi.mock("@/lib/authz", async (importOriginal) => ({
@@ -153,7 +160,26 @@ vi.mock("../../../packages/agents/src/recommendation-hold", async (importOrigina
 // The double of the database reads a value as equal to a column: the list of the published agents asks for more than that.
 vi.mock("../../../packages/agents/src/store", async (importOriginal) => {
   const store = await importOriginal<typeof import("../../../packages/agents/src/store")>();
-  return { ...store, readPublishedAgentTemplates: async () => [await store.readAgentTemplateById(AGENT_ID)] };
+  const whenUp = <A extends unknown[], R>(read: (...asked: A) => Promise<R>) => async (...asked: A): Promise<R> => {
+    if (down.has("agent")) throw new Error("connection lost");
+    return read(...asked);
+  };
+  return {
+    ...store,
+    readAgentTemplateById: whenUp(store.readAgentTemplateById),
+    readAgentTemplateByPackageName: whenUp(store.readAgentTemplateByPackageName),
+    readPublishedAgentTemplates: async () => [await store.readAgentTemplateById(AGENT_ID)],
+  };
+});
+vi.mock("@cinatra-ai/extensions/permissions-store", async (importOriginal) => {
+  const records = await importOriginal<typeof import("@cinatra-ai/extensions/permissions-store")>();
+  return {
+    ...records,
+    readExtensionInstalledBy: async (...asked: Parameters<typeof records.readExtensionInstalledBy>) => {
+      if (down.has("installer")) throw new Error("connection lost");
+      return records.readExtensionInstalledBy(...asked);
+    },
+  };
 });
 // A service account of another system: its row, and a token whose signature is good. The verifier itself is real.
 vi.mock("@/lib/service-accounts", async (importOriginal) => ({
@@ -239,6 +265,7 @@ vi.mock("../../../packages/agents/src/db", async () => {
 });
 
 import { withActorContext } from "@cinatra-ai/llm/actor-context";
+import { logAuditEvent } from "@/lib/authz";
 import { resolveA2AActorContext } from "@/app/api/a2a/actor-context-resolver";
 import { verifyA2AAccessToken } from "@/lib/a2a-auth";
 import { resolveRunCreationAuthority } from "@/lib/org-write/run-creation-authority";
@@ -370,6 +397,8 @@ async function launch(producer: string, person: string | null, more: Record<stri
 beforeEach(() => {
   vi.spyOn(console, "error").mockImplementation(() => undefined);
   finishes.now = false;
+  down.clear();
+  vi.mocked(logAuditEvent).mockClear();
   meanwhile.run = () => undefined;
   Object.assign(reach, { projects: [], role: "write" });
   Object.assign(organization, { archivedAt: null, readable: true, left: "" });
@@ -419,6 +448,63 @@ describe("the access set on an agent decides who starts it (cinatra#7093)", () =
     // A run that another run started belongs to the start of that run.
     runs()[0]!.parentRunId = "run-parent";
     expect(await triggerAgentRun({ runId, templateSlug: AGENT_ID })).toMatchObject({ ok: true });
+  });
+});
+
+describe("a fact that cannot be read, on the ways that look before the launch", () => {
+  const UNREADABLE = "Who may start this agent could not be read. Nothing was started. Try again.";
+  const NAMES: Record<string, object> = { "by its id": { templateId: AGENT_ID }, "by its package name": { packageName: PACKAGE } };
+  /** The agent_run tool: what it answers, and how many runs are there after it. */
+  const tool = async (person: string, envelope: object = {}, named: object = { templateId: AGENT_ID }) => {
+    signedIn.id = person;
+    runs().length = 0;
+    const answer = await Promise.resolve(createAgentBuilderPrimitiveHandlers()["agent_run"]!({
+      input: { ...named, inputParams: "{}" }, mode: "agentic", actor: { ...human(person), ...envelope },
+    } as never)).then(sentence, (err) => String(err));
+    return { answer, runs: runs().length };
+  };
+  const denials = () => vi.mocked(logAuditEvent).mock.calls.filter(([event]) => event.decision === "denied").length;
+
+  it.each(Object.keys(NAMES))("the agent_run tool: the agent itself, named %s", async (name) => {
+    down.add("agent");
+    expect(await tool("teammate", {}, NAMES[name])).toEqual({ answer: UNREADABLE, runs: 0 });
+    down.clear();
+    expect(await tool("teammate", {}, NAMES[name])).toEqual({ answer: null, runs: 1 });
+  });
+
+  it("the Run button: the agent itself", async () => {
+    runs().length = jobs.length = 0;
+    runs().push({ id: "run-waiting", templateId: AGENT_ID, orgId: ORG, runBy: "teammate", status: "pending_input", inputParams: "{}", authPolicy: null, createdAt: new Date(0) });
+    signedIn.id = "teammate";
+    const press = () => triggerAgentRun({ runId: "run-waiting", templateSlug: AGENT_ID }).then((answer) => sentence(answer), (err) => String(err));
+    down.add("agent");
+    expect([await press(), runs()[0]!.status, jobs.length]).toEqual([UNREADABLE, "pending_input", 0]);
+    down.clear();
+    expect([await press(), runs()[0]!.status, jobs.length]).toEqual([null, "queued", 1]);
+  });
+
+  it("the agent_run tool: the account of an administrator who states no role", async () => {
+    agent().agentAuthPolicy = policy(["owner"]);
+    const noRole = { platformRole: undefined };
+    down.add("account");
+    expect(await tool("platform administrator", noRole)).toEqual({ answer: UNREADABLE, runs: 0 });
+    expect(denials()).toBe(0);
+    down.clear();
+    expect(await tool("platform administrator", noRole)).toEqual({ answer: null, runs: 1 });
+    expect(denials()).toBe(0);
+    // A call made on the administrator's behalf has only the role it states.
+    const onBehalf = { ...noRole, orgId: ORG, oboCeiling: [{ tier: "organization", id: ORG }] };
+    expect(await tool("platform administrator", onBehalf)).toEqual({ answer: "Run access denied.", runs: 0 });
+    expect(denials()).toBe(1);
+  });
+
+  // red-first-pin: the agent_run tool: an agent without a setting starts, whatever cannot be read about people
+  it("the agent_run tool: an agent without a setting starts, whatever cannot be read about people", async () => {
+    for (const fact of ["memberships", "installer", "account"]) down.add(fact);
+    expect(await tool("organization member")).toEqual({ answer: null, runs: 1 });
+    expect(await tool("organization member", { platformRole: undefined })).toEqual({ answer: null, runs: 1 });
+    // The limits of the credential still count.
+    expect(await tool("organization member", { tokenScopes: ["run.read"] })).toMatchObject({ runs: 0 });
   });
 });
 

@@ -154,6 +154,10 @@ describe("the schedule step asks the access set on the agent (cinatra#7093)", ()
       retryable: true,
     });
     nothingIsLeft();
+    // The same choice, once the memberships can be read again.
+    expect(await setRunTriggerForActor({ userId: "creator", source: "ui" }, KINDS[kind]!())).toMatchObject({ ok: true });
+    if (kind === "run now") expect(enqueue.enqueueAgentRun).toHaveBeenCalledTimes(1);
+    else expect(triggerStore.createOrUpdateRunTrigger).toHaveBeenCalled();
   });
 
   it("asks a tool call under the role of a member as a member", async () => {

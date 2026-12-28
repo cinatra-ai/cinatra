@@ -247,7 +247,7 @@ import { describeStartedRun, readRunUntilItMovedOn } from "../run-status";
 // Legacy session-based callers (UI server actions, route handlers) are gated
 // by resolveOrgIdFromSession and resolveIsPlatformAdminFromSession.
 import { AuthzError, can } from "@/lib/authz";
-import { decideAgentStart, readStartStanding } from "../agent-start-access";
+import { readAgentStart, readFact, type AgentStartRequest } from "../agent-start-access";
 import type { ResourceRef } from "@/lib/authz";
 // Sealed-room read filter gate. Imported from the dedicated sealed-room module,
 // not from any resolver module. 404-hides when
@@ -796,28 +796,28 @@ async function handleAgentBuilderRun(
   // scope split (publish-time rescope; DB still keys on the authored
   // `@cinatra-ai/` name for in-repo agents). Strict equality first;
   // arbitrary third-party scopes are NOT collapsed to `@cinatra-ai/`.
-  let template: AgentTemplateRecord | null = null;
-  let identifierForError = "";
-  if (hasTemplateId) {
-    identifierForError = templateId as string;
-    template = await readAgentTemplateById(templateId as string);
-  } else {
-    const requested = packageName as string;
-    identifierForError = requested;
-    template = await readAgentTemplateByPackageName(requested);
-    if (!template) {
-      const fallback = aliasPackageNameToCanonicalScope(requested);
-      if (fallback && fallback !== requested) {
-        const aliased = await readAgentTemplateByPackageName(fallback);
-        if (aliased) {
-          template = aliased;
-          // Diagnostic — chat assistant + operators can see which alias hit.
-          console.info(
-            `[agent_run] resolved packageName "${requested}" via alias "${fallback}" → template ${aliased.id}`,
-);
-        }
-      }
+  const identifierForError = (hasTemplateId ? templateId : packageName) as string;
+  const findAgent = async (): Promise<AgentTemplateRecord | null> => {
+    if (hasTemplateId) return readAgentTemplateById(identifierForError);
+    const named = await readAgentTemplateByPackageName(identifierForError);
+    if (named) return named;
+    const fallback = aliasPackageNameToCanonicalScope(identifierForError);
+    if (!fallback || fallback === identifierForError) return null;
+    const aliased = await readAgentTemplateByPackageName(fallback);
+    if (aliased) {
+      // Diagnostic — chat assistant + operators can see which alias hit.
+      console.info(
+        `[agent_run] resolved packageName "${identifierForError}" via alias "${fallback}" → template ${aliased.id}`,
+      );
     }
+    return aliased;
+  };
+  let template: AgentTemplateRecord | null;
+  try {
+    // A failed read is no "not found": the start may be tried again.
+    template = await readFact(findAgent);
+  } catch (err) {
+    return startFailureAnswer(err, identifierForError);
   }
   if (!template) return { error: `Template not found: ${identifierForError}` };
   // Resolved templateId is what every downstream code path expects.
@@ -836,20 +836,15 @@ async function handleAgentBuilderRun(
   })();
   // A start with a key holds a refusal of these gates until the key is looked up: a repeated start must still learn its first run.
   if (startRefusal && idempotencyKey === undefined) return startRefusal;
-  // The standing of the actor's OWN user, read from the store (never a cookie).
-  let roles: ActorRoleHints;
   // The one decision about who may start an agent (../agent-start-access): the
   // agent's trusted people, its own execute policy, or a write role in a project
-  // the agent is bound to. The launch below asks it again for a stored setting.
+  // the agent is bound to. It is read once: the launch below takes its permit.
   // As before, a project counts for this tool only when the call carries the grant.
-  const carried = (actor as { projectGrants?: Parameters<typeof decideAgentStart>[0]["carried"] }).projectGrants ?? [];
-  let start: Awaited<ReturnType<typeof decideAgentStart>>;
-  try {
-    roles = await readStartStanding(actor, organizationId);
-    start = await decideAgentStart({ template, actor, roles, orgId: organizationId, carried });
-  } catch (err) {
-    return startFailureAnswer(err, identifierForError);
-  }
+  const start = await readAgentStart({
+    templateId: resolvedTemplateId, template, orgId: organizationId, userId: actor.userId, caller: actor,
+    carried: (actor as { projectGrants?: AgentStartRequest["carried"] }).projectGrants ?? [],
+  });
+  if (start.outcome === "unreadable") return startFailureAnswer(start.error, identifierForError);
   const auditStart = (decision: "allowed" | "denied", metadata?: Record<string, unknown>) =>
     void logAuditEvent({
       actorPrincipalId: actor.userId,
@@ -862,7 +857,7 @@ async function handleAgentBuilderRun(
       policyVersion: POLICY_VERSION,
       ...(metadata ? { metadata } : {}),
     });
-  if (!start.allowed) {
+  if (start.outcome === "refused") {
     auditStart("denied");
     return authzErrorToResponse(start.refusal, `Template not found: ${identifierForError}`);
   }
@@ -933,7 +928,7 @@ async function handleAgentBuilderRun(
   const startFlow = startKeyFlow({
     orgId: organizationId, runId, templateId: resolvedTemplateId, packageName: template.packageName ?? identifierForError,
     findByKey: (key, org) => readAgentRunByIdempotencyKey(key, org),
-    readRun: (id) => readAgentRunById(id, { ...actor, oboCeiling: undefined }, roles),
+    readRun: async (id) => readAgentRunById(id, { ...actor, oboCeiling: undefined }, await resolveStartProbeRoleHints(actor, organizationId)),
     denial: (err, id) => (err instanceof AuthzError ? (emitReadDenialAudit(actor, id), authzErrorToResponse(err, "Run access denied.")) : null),
   });
   if (idempotencyKey !== undefined) {
@@ -1031,6 +1026,7 @@ async function handleAgentBuilderRun(
     const tooLate = startAtPastRefusal(startAt); if (tooLate) return settleLater(await startFlow.refuse(tooLate));
     const launched = await createAgentRunForLaunchFrame({
       frame: request.actor,
+      startPermit: start.permit,
       waitsForItsTime: laterStart !== null,
       create: {
         // A run started by another run is never wider than that run (see starterRunCeiling).

@@ -132,10 +132,6 @@ vi.mock("../../../packages/agents/src/runtime-install-gate", async (importOrigin
   assertAgentPackageRunnable: async () => null,
 }));
 vi.mock("../../../packages/agents/src/wayflow-preflight", () => ({ preflightWayflowAgent: async () => ({ code: "OK" }) }));
-vi.mock("../../../packages/agents/src/agent-start-access", async (importOriginal) => ({
-  ...(await importOriginal<object>()),
-  decideAgentStart: async () => ({ allowed: true, viaProject: null }),
-}));
 
 import { registerCapabilityProvider } from "@/lib/extension-capabilities-registry";
 import { registerConnectorReadinessProbe, resolveConnectorBadgeState } from "@/lib/connectors-registry.server";
