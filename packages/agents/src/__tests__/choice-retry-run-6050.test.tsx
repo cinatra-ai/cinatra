@@ -565,6 +565,13 @@ describe("cinatra#7457: reading an empty list again", () => {
     age();
     expect(await readListAgain(task)).toEqual({ ok: false });
     expect(world.sent).toEqual([]);
+    // No row was offered, so a pick sent past the screen is refused.
+    world.answer = () => ({ id: "done", contextId: CTX, status: { state: "completed" }, history: [] });
+    const selected = [{ id: "q-2", title: "Swan" }];
+    await expect(
+      approveReviewTask(task, { approved: true, selected, userResponse: JSON.stringify({ selected }) }),
+    ).rejects.toThrow(/not one of the step's rows/);
+    expect(world.sent).toEqual([]);
   });
 
   it("overwrites a true schema flag when the verified node has no message text", async () => {
@@ -589,22 +596,33 @@ describe("cinatra#7457: reading an empty list again", () => {
     expect(world.sent).toEqual([]);
   });
 
-  it("checks picks against stored candidates when the pause predates the signed choice marker", async () => {
-    const outside = { id: "unknown", title: "Swan" };
-    await pause([{ candidates: [outside] }]);
-    const gate = world.gates[task]!;
-    delete gate.inputSchema![GATE_HAS_SIGNED_CHOICE_MESSAGE];
-    gate.values = { ...gate.values, candidates: rows.candidates };
+  const approvePick = (selected: { id: string; title: string }[]) =>
+    approveReviewTask(task, { approved: true, selected, userResponse: JSON.stringify({ selected }) });
+  const answered = () => {
     world.answer = () => ({ id: "done", contextId: CTX, status: { state: "completed" }, history: [] });
+  };
 
-    const approve = (selected: { id: string; title: string }[]) =>
-      approveReviewTask(task, { approved: true, selected, userResponse: JSON.stringify({ selected }) });
-    await expect(approve([outside])).rejects.toThrow(/not one of the step's rows/);
+  it("reads no rows from a record without the signed choice marker", async () => {
+    await pause([{ candidates: rows.candidates }]);
+    delete world.gates[task]!.inputSchema![GATE_HAS_SIGNED_CHOICE_MESSAGE];
+    world.gates[task]!.values = { ...world.gates[task]!.values, candidates: rows.candidates };
+    answered();
+
+    await expect(approvePick([{ id: "q-2", title: "Swan" }])).rejects.toThrow(/not one of the step's rows/);
+    expect(world.sent).toEqual([]);
+  });
+
+  it("checks picks against the signed rows when the node's claim can no longer be read", async () => {
+    await pause([{ candidates: rows.candidates }]);
+    delete world.claims["task-1"];
+    answered();
+
+    await expect(approvePick([{ id: "unknown", title: "Swan" }])).rejects.toThrow(/not one of the step's rows/);
     expect(world.sent).toEqual([]);
 
     // The fake claim stays held until a status transition.
     world.claimed = false;
-    expect(await approve([{ id: "q-2", title: "Swan" }])).toEqual({ ok: true });
+    expect(await approvePick([{ id: "q-2", title: "Swan" }])).toEqual({ ok: true });
   });
 
   it.each(["unknown", "q-2"])("checks pick %s against the rows named output", async (id) => {
