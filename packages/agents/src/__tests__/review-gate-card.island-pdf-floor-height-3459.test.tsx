@@ -124,7 +124,18 @@ describe("the island frame in the pdf floor state", () => {
     expect(frame.style.height).toBe(`${FLOOR_REPORT}px`);
   });
 
-  it("keeps the floor height beneath a shorter report from any other document", async () => {
+  it("is as tall as a shorter report from a text", async () => {
+    mockResolve();
+    const { container } = mountCard();
+    await settle();
+    const frame = frameIn(container);
+    fireEvent.load(frame);
+    islandDraws(frame, "<div data-review-representation-slot><p>One line</p></div>");
+    await islandReports(frame, FLOOR_REPORT);
+    expect(frame.style.height).toBe(`${FLOOR_REPORT}px`);
+  });
+
+  it("keeps the minimum height beneath a shorter report from an embedded PDF", async () => {
     mockResolve();
     const { container } = mountCard();
     await settle();

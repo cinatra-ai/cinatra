@@ -2559,7 +2559,7 @@
   text-transform: uppercase;
   letter-spacing: var(--kicker-tracking);
 }
-:where([data-theme="retro"]) [data-slot="decision-note-label"] {
+:where([data-theme="retro"]) [data-conformance-id="review-decision-bar"] [data-slot="decision-note-label"] {
   letter-spacing: var(--tracking-widest, 0.1em);
 }
 :where([data-theme="retro"]) [data-slot="publish-question"] {

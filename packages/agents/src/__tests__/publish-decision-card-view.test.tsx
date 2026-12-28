@@ -136,8 +136,10 @@ ${note} {
   line-height: inherit;
   text-transform: uppercase;
   letter-spacing: var(--kicker-tracking);`);
-    expect(css).toContain(`${note} {
+    // Only the note of the review card has its own spacing; the note of the publish card keeps that of the rows.
+    expect(css).toContain(`:where([data-theme="retro"]) [data-conformance-id="review-decision-bar"] [data-slot="decision-note-label"] {
   letter-spacing: var(--tracking-widest, 0.1em);`);
+    expect(css.split(`${note} {`)).toHaveLength(2);
     expect(css).toContain(`${slot("publish-question")} {
   font-size: var(--text-row-title);
   line-height: inherit;

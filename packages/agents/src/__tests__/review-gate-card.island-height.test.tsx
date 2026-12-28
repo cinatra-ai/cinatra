@@ -45,6 +45,7 @@ vi.mock("next/navigation", () => ({
 
 import { LifecycleCardSurfaceProvider } from "../lifecycle-card-runtime";
 import { ReviewGateCard } from "../review-gate-card";
+import { IslandHeightReporter } from "../../../../src/app/lifecycle/review-island/island-height-reporter";
 
 const VIEW = { viewType: "artifact_review_gate" as const, schemaVersion: 1, ref: "ref-island-height" };
 const PENDING: LifecycleCardState = { state: "pending", canDecide: true, canComment: true };
@@ -200,18 +201,44 @@ describe("each frame's height is its own island document's reported height", () 
     for (const frame of frames) expect(frame.style.height).toBe(`${ISLAND_MIN_HEIGHT}px`);
   });
 
-  it("fits one line and then fifty paragraphs as the document grows", async () => {
+  it("fits one line, then fifty paragraphs, then one line again, as the real reporter measures them", async () => {
     paintHost("light");
     mockResolve(headers(1));
     const { container } = mountCard();
     await settle();
     const frame = frameIn(container);
     fireEvent.load(frame);
-    await islandReports(frame, 20);
+    const island = islandRootOf(frame).appendChild(frame.contentDocument!.createElement("div"));
+
+    // jsdom lays nothing out: a paragraph is 24px here, and the island's own box is never shorter than its frame,
+    // as `min-h-dvh` makes it. The reporter must answer the work and not that box.
+    vi.spyOn((frame.contentWindow as unknown as typeof globalThis).Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      const work = this.querySelectorAll("p").length * 24;
+      const height = this === island ? Math.max(work, frameHeightIn(frame)) : work;
+      return { top: 0, bottom: height, height, width: height === 0 ? 0 : 900, left: 0, right: 900, x: 0, y: 0, toJSON: () => ({}) };
+    });
+    // The browser names the sender of a message; jsdom does not.
+    vi.spyOn(frame.contentWindow!.parent, "postMessage").mockImplementation((data: unknown) => {
+      window.dispatchEvent(new MessageEvent("message", { data, origin: window.location.origin, source: frame.contentWindow }));
+    });
+    const work = (paragraphs: number) => (
+      <>
+        <div data-review-representation-slot="">
+          {Array.from({ length: paragraphs }, (_unused, i) => <p key={i}>Paragraph {i + 1}</p>)}
+        </div>
+        <IslandHeightReporter />
+      </>
+    );
+    const drawn = render(work(1), { container: island });
+    await settle();
     // red-first-expect: one line
-    expect(frame.style.height, "one line").toBe("20px");
-    await islandReports(frame, 50 * 24);
+    expect(frame.style.height, "one line").toBe("24px");
+    drawn.rerender(work(50));
+    await settle();
     expect(frame.style.height, "fifty paragraphs").toBe("1200px");
+    drawn.rerender(work(1));
+    await settle();
+    expect(frame.style.height, "one line again").toBe("24px");
   });
 
   it("keeps the minimum only while the view depends on the viewport", async () => {
