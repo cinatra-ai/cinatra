@@ -770,24 +770,6 @@ async function resolveImplicitActorContext(): Promise<ActorContext | undefined> 
   }
 }
 
-export async function isBackgroundJobActive(jobId: string): Promise<boolean> {
-  const normalizedJobId = jobId.trim();
-  if (!normalizedJobId) {
-    return false;
-  }
-  try {
-    const runtime = await ensureBackgroundJobRuntime();
-    const job = await runtime.queue.getJob(normalizedJobId);
-    if (!job) {
-      return false;
-    }
-    const state = await job.getState();
-    return state === "active" || state === "waiting" || state === "delayed" || state === "waiting-children";
-  } catch {
-    return false;
-  }
-}
-
 export async function cancelBackgroundJob(jobId: string) {
   const normalizedJobId = jobId.trim();
   if (!normalizedJobId) {

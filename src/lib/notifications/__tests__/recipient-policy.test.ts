@@ -115,13 +115,18 @@ describe("getRecipientForJob", () => {
       "blog-post-idea-generation",
       "blog-post-draft-generation",
       "blog-post-linkedin-draft-creation",
+      // The two jobs of the blog that nothing queued any more (cinatra#4866).
+      "blog-post-wordpress-draft-creation",
+      "blog-post-linkedin-draft-publish",
     ]) {
+      // red-first-expect: No notice for a retired job
       expect(
         getRecipientForJob({
           jobName,
           jobData: { initiatorUserId: "u-9" },
           status: "completed",
         }),
+        "No notice for a retired job",
       ).toBeNull();
     }
     warnSpy.mockRestore();
