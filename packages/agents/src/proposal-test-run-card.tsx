@@ -22,7 +22,7 @@ export type ProposalTestRunView =
   | { kind: "installed"; packageName: string; packageVersion: string; runHref: string }
   | { kind: "none" };
 
-/** The view of the test install of one request (pure: the record is read by the caller). */
+/** The view of the test install of one request (pure: the caller reads the record of an install in place). */
 export function proposalTestRunView(
   request: { id: string; orgId: string },
   record: { requestId: string; orgId: string; packageName: string; packageVersion: string } | null,
@@ -68,7 +68,7 @@ export function ProposalTestRunPanel({ view }: { view: ProposalTestRunView }) {
   );
 }
 
-/** The card of one pending request: reads the record of its test install. */
+/** The card of one pending request: reads its test install, and only one that is really in place counts. */
 export async function ProposalTestRunCard({
   request,
 }: {
@@ -78,8 +78,8 @@ export async function ProposalTestRunCard({
   let record: Parameters<typeof proposalTestRunView>[1] = null;
   if (typeof packageName === "string" && packageName.length > 0) {
     try {
-      const { readProposalTestInstall } = await import("@/lib/extension-trust-config");
-      record = await readProposalTestInstall(packageName);
+      const { readProposalTestInstallInPlace } = await import("@/lib/extension-install-batch");
+      record = await readProposalTestInstallInPlace(packageName);
     } catch {
       record = null;
     }

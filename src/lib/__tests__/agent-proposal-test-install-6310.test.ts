@@ -61,7 +61,9 @@ import {
   withProposalTestInstallTrust,
   withProposalTestInstallVersion,
 } from "@/lib/extension-trust-config";
-import { installProposalTestCopy, proposalTestCopyHoldsName, removeProposalTestCopy } from "@/lib/extension-install-batch";
+import {
+  installProposalTestCopy, proposalTestCopyHoldsName, readProposalTestInstallInPlace, removeProposalTestCopy,
+} from "@/lib/extension-install-batch";
 
 const PKG = "@fixture-ns/lantern-notes-agent";
 const SRI = "sha512-bGFudGVybi1ub3Rlcy0wLjEuMA==";
@@ -292,7 +294,9 @@ describe("the private test install (cinatra#6310)", () => {
     expect(await readProposalTestInstall(PKG)).toBeNull();
   });
 
-  it("removes nothing when the package is installed otherwise than as this test install, under the package lock, and says why", async () => {
+  // The record stays while the test install's agent stays: its runs keep their limits, and a later
+  // decision or edit still finds it. Clearing it would leave the agent installed without them.
+  it("removes nothing when the package is installed otherwise than as this test install, under the package lock, says why, and keeps the record", async () => {
     for (const other of [
       { status: "active", ownerLevel: "organization", ownerId: "org-lantern", organizationId: "org-lantern", version: "0.1.0" },
       { status: "active", ownerLevel: "user", ownerId: "user-quill", organizationId: "org-lantern", version: "0.9.0" },
@@ -311,15 +315,80 @@ describe("the private test install (cinatra#6310)", () => {
         { requestId: "req-1", packageName: PKG, orgId: "org-lantern", adminUserId: "user-admin" },
         road.deps,
       );
-      expect(result).toMatchObject({ ok: true, removed: false, reason: expect.stringMatching(/nothing was removed/) });
+      expect(result).toEqual({ ok: false, error: expect.stringMatching(/nothing was removed/) });
       expect(lockedDuringCheck).toBe(1);
       expect(road.deps.forceDelete).not.toHaveBeenCalled();
       expect(road.rows).toHaveLength(2);
+      expect(await readProposalTestInstall(PKG)).toMatchObject({ requestId: "req-1", templateId: "tmpl-test" });
+      runs.templates.set("tmpl-test", { id: "tmpl-test", packageName: PKG });
+      runs.templateOfRun.set("run-test", "tmpl-test");
+      expect(await runIsProposalTestInstall("run-test")).toBe(true);
+    }
+  });
+
+  it("keeps the record when the removal fails or leaves something in place, and removes it on the next try", async () => {
+    const input = { requestId: "req-1", packageName: PKG, orgId: "org-lantern", adminUserId: "user-admin" };
+    for (const removal of [
+      async () => { throw new Error("the removal stopped"); },
+      async () => undefined,
+    ]) {
+      metadata.clear();
+      const road = fakeRoad();
+      await installProposalTestCopy(INPUT, road.deps);
+      road.deps.forceDelete.mockImplementationOnce(removal);
+      expect(await removeProposalTestCopy(input, road.deps)).toEqual({ ok: false, error: expect.stringMatching(/could not be removed/) });
+      expect(await readProposalTestInstall(PKG)).toMatchObject({ requestId: "req-1", templateId: "tmpl-test" });
+      expect(await removeProposalTestCopy(input, road.deps)).toEqual({ ok: true, removed: true });
       expect(await readProposalTestInstall(PKG)).toBeNull();
     }
   });
 
-  it("removes nothing when another agent template holds the name", async () => {
+  it("removes an agent whose install row was never written, before it clears the record", async () => {
+    const road = fakeRoad();
+    await installProposalTestCopy(INPUT, road.deps);
+    road.rows.splice(0, road.rows.length);
+    expect(await removeProposalTestCopy({ requestId: "req-1", packageName: PKG, orgId: "org-lantern", adminUserId: "user-admin" }, road.deps))
+      .toEqual({ ok: true, removed: true });
+    expect(road.deps.forceDelete).toHaveBeenCalledTimes(1);
+    expect(road.templates.has(PKG)).toBe(false);
+  });
+
+  it("a late removal for a decided version leaves a newer version of the same request in place", async () => {
+    const decided = { packageVersion: "0.1.0", integrity: SRI };
+    const input = { requestId: "req-1", packageName: PKG, orgId: "org-lantern", adminUserId: "user-admin", decided };
+    const next = { ...INPUT, packageVersion: "0.2.0", integrity: OTHER_SRI };
+    // The new version is in place before the removal starts, or is installed while the removal waits for the lock.
+    for (const whileWaiting of [false, true]) {
+      metadata.clear();
+      const road = fakeRoad();
+      await installProposalTestCopy(INPUT, road.deps);
+      if (!whileWaiting) await installProposalTestCopy(next, road.deps);
+      const lock = road.deps.lock;
+      let waited = !whileWaiting;
+      const deps = {
+        ...road.deps,
+        lock: async <T,>(name: string, fn: () => Promise<T>): Promise<T> => {
+          if (!waited) {
+            waited = true;
+            await installProposalTestCopy(next, road.deps);
+          }
+          return lock(name, fn);
+        },
+      };
+      expect(await removeProposalTestCopy(input, deps)).toMatchObject({ ok: true, removed: false });
+      expect(road.deps.forceDelete).not.toHaveBeenCalled();
+      expect(road.rows).toHaveLength(1);
+      expect(await readProposalTestInstall(PKG)).toMatchObject({ packageVersion: "0.2.0", integrity: OTHER_SRI });
+    }
+    // The decided version itself is removed; the same version with other bytes is not.
+    metadata.clear();
+    const road = fakeRoad();
+    await installProposalTestCopy(INPUT, road.deps);
+    expect(await removeProposalTestCopy({ ...input, decided: { ...decided, integrity: OTHER_SRI } }, road.deps)).toMatchObject({ removed: false });
+    expect(await removeProposalTestCopy(input, road.deps)).toEqual({ ok: true, removed: true });
+  });
+
+  it("removes nothing when another agent template holds the name, and clears the record of the agent that is gone", async () => {
     const road = fakeRoad();
     await installProposalTestCopy(INPUT, road.deps);
     road.templates.set(PKG, { id: "tmpl-other", orgId: "org-lantern" });
@@ -329,6 +398,7 @@ describe("the private test install (cinatra#6310)", () => {
     );
     expect(result).toMatchObject({ ok: true, removed: false });
     expect(road.deps.forceDelete).not.toHaveBeenCalled();
+    expect(await readProposalTestInstall(PKG)).toBeNull();
   });
 
   it("an install whose agent cannot be read afterwards is removed again by its creator, and leaves no record", async () => {
@@ -413,6 +483,32 @@ describe("the approval and the name its test install holds (cinatra#6310)", () =
   });
 });
 
+describe("whether the test install is in place (cinatra#6310)", () => {
+  it("is in place after the install, not while it is only recorded, not at another version, and not without its row or its agent", async () => {
+    const road = fakeRoad();
+    expect(await readProposalTestInstallInPlace(PKG, road.deps)).toBeNull();
+    let duringInstall: unknown = "not read";
+    const install = road.deps.install.getMockImplementation()!;
+    road.deps.install.mockImplementationOnce(async (input: Record<string, unknown>) => {
+      expect(await readProposalTestInstall(PKG)).toMatchObject({ templateId: "" });
+      duringInstall = await readProposalTestInstallInPlace(PKG, road.deps);
+      await install(input);
+    });
+    await installProposalTestCopy(INPUT, road.deps);
+    expect(duringInstall).toBeNull();
+    expect(await readProposalTestInstallInPlace(PKG, road.deps)).toMatchObject({ requestId: "req-1", packageVersion: "0.1.0" });
+    // While an update runs, the record names the new version and the old one is still installed.
+    road.rows[0]!.version = "0.0.9";
+    expect(await readProposalTestInstallInPlace(PKG, road.deps)).toBeNull();
+    road.rows[0]!.version = "0.1.0";
+    road.templates.delete(PKG);
+    expect(await readProposalTestInstallInPlace(PKG, road.deps)).toBeNull();
+    road.templates.set(PKG, { id: "tmpl-test", orgId: "org-lantern" });
+    road.rows.splice(0, road.rows.length);
+    expect(await readProposalTestInstallInPlace(PKG, road.deps)).toBeNull();
+  });
+});
+
 describe("which run is a run of a test install (cinatra#6310)", () => {
   it("is a run whose template the record of a test install names, and no other", async () => {
     const road = fakeRoad();
@@ -423,7 +519,14 @@ describe("which run is a run of a test install (cinatra#6310)", () => {
     runs.templateOfRun.set("run-other", "tmpl-approved");
     expect(await runIsProposalTestInstall("run-test")).toBe(true);
     expect(await runIsProposalTestInstall("run-other")).toBe(false);
-    expect(await runIsProposalTestInstall("run-missing")).toBe(false);
+    // An unknown run, and a run whose agent is gone, may be one of a test install: no answer, and every caller refuses then.
+    runs.templateOfRun.set("run-without-agent", "tmpl-gone");
+    await expect(runIsProposalTestInstall("run-missing")).rejects.toThrow(/could not be read/);
+    await expect(runIsProposalTestInstall("run-without-agent")).rejects.toThrow(/could not be read/);
+    // An agent without a package is no test install.
+    runs.templates.set("tmpl-local", { id: "tmpl-local", packageName: null });
+    runs.templateOfRun.set("run-local", "tmpl-local");
+    expect(await runIsProposalTestInstall("run-local")).toBe(false);
     await removeProposalTestCopy({ requestId: "req-1", packageName: PKG, orgId: "org-lantern", adminUserId: "user-admin" }, road.deps);
     expect(await runIsProposalTestInstall("run-test")).toBe(false);
   });

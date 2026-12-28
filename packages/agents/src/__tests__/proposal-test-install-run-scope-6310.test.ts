@@ -96,6 +96,7 @@ async function recordTestInstall(overrides: Record<string, string> = {}) {
     creatorId: "user-quill",
     packageName: PKG,
     packageVersion: "0.1.0",
+    integrity: "sha512-bGFudGVybi1ub3Rlcy0wLjEuMA==",
     templateId: "tmpl-test",
     installedAt: "2026-12-22T00:00:00.000Z",
     ...overrides,

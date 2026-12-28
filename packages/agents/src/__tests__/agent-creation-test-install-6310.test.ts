@@ -242,6 +242,8 @@ const PUBLISHED_PACKAGE = {
   integrity: "sha512-Zml4dHVyZS1ieXRlcw==",
   origin: { destinationId: null, scope: "@instance-ns", registryUrl: "http://registry.fixture.test" },
 };
+// The version a rejection or an edit removes: exactly the decided one, never a newer one of the same request.
+const DECIDED = { packageVersion: "0.1.0", integrity: PUBLISHED_PACKAGE.integrity };
 // The row of a proposal whose test install is in place.
 const TESTED_PACKAGE = { ...PUBLISHED_PACKAGE, testInstall: { packageVersion: "0.1.0" } };
 
@@ -431,7 +433,7 @@ describe("agent proposals: the private test install (cinatra#6310)", () => {
     )) as { error?: string; code?: string };
     expect(out.error).toBeUndefined();
     expect(testInstallMock.removeProposalTestCopy).toHaveBeenCalledWith({
-      requestId: "req-1", packageName: "@instance-ns/test-agent", orgId: "org-1", adminUserId: "user-admin",
+      requestId: "req-1", packageName: "@instance-ns/test-agent", orgId: "org-1", adminUserId: "user-admin", decided: DECIDED,
     });
     expect(order).toEqual(["remove-old-test-install", "edit"]);
     expect((out as { structuredContent?: { buildError?: unknown } }).structuredContent?.buildError).toBeUndefined();
@@ -458,7 +460,7 @@ describe("agent proposals: the private test install (cinatra#6310)", () => {
     const out = (await reject()) as { error?: string };
     expect(out.error).toBeUndefined();
     expect(testInstallMock.removeProposalTestCopy).toHaveBeenCalledWith({
-      requestId: "req-1", packageName: "@instance-ns/test-agent", orgId: "org-1", adminUserId: "user-admin",
+      requestId: "req-1", packageName: "@instance-ns/test-agent", orgId: "org-1", adminUserId: "user-admin", decided: DECIDED,
     });
   });
 
@@ -467,7 +469,7 @@ describe("agent proposals: the private test install (cinatra#6310)", () => {
     storeMock.decideAgentCreationRequestCas.mockReturnValue({ ...PROPOSED_ROW, status: "rejected", publishResult: PUBLISHED_PACKAGE });
     expect(((await reject()) as { error?: string }).error).toBeUndefined();
     expect(testInstallMock.removeProposalTestCopy).toHaveBeenCalledWith({
-      requestId: "req-1", packageName: "@instance-ns/test-agent", orgId: "org-1", adminUserId: "user-admin",
+      requestId: "req-1", packageName: "@instance-ns/test-agent", orgId: "org-1", adminUserId: "user-admin", decided: DECIDED,
     });
   });
 

@@ -509,6 +509,8 @@ export type ProposalTestInstallRecord = {
   creatorId: string;
   packageName: string;
   packageVersion: string;
+  /** The digest of the installed version's bytes: with the version, it tells one test install of a request from the next. */
+  integrity: string;
   templateId: string;
   installedAt: string;
 };
@@ -522,7 +524,7 @@ function isRecord(value: unknown): value is ProposalTestInstallRecord {
   const v = value as Record<string, unknown>;
   // `templateId` is "" while the install runs (the record is written before it).
   return (
-    ["requestId", "orgId", "creatorId", "packageName", "packageVersion", "installedAt"].every(
+    ["requestId", "orgId", "creatorId", "packageName", "packageVersion", "integrity", "installedAt"].every(
       (k) => typeof v[k] === "string" && (v[k] as string).length > 0,
     ) && typeof v.templateId === "string"
   );
@@ -594,14 +596,17 @@ export const PROPOSAL_TEST_INSTALL_REFUSED_SENTENCE =
 /**
  * Whether the run runs the private test install of a proposal (its template is
  * the one the record of a test install names). Throws when the run or its
- * template cannot be read: the callers refuse then (fail-closed).
+ * template cannot be read or is not there: what the run runs is then unknown,
+ * and the callers refuse (fail-closed).
  */
 export async function runIsProposalTestInstall(runId: string): Promise<boolean> {
   const { readRunScopeRef, readAgentTemplateById } = await import("@cinatra-ai/agents/store");
   const ref = await readRunScopeRef(runId);
-  if (!ref) return false;
+  if (!ref) throw new Error(`the run '${runId}' could not be read`);
   const template = await readAgentTemplateById(ref.templateId);
-  if (!template?.packageName) return false;
+  if (!template) throw new Error(`the agent of the run '${runId}' could not be read`);
+  // An agent without a package was never installed, so it is no test install.
+  if (!template.packageName) return false;
   const record = await readProposalTestInstall(template.packageName);
   // A record still without its template (the install is in flight) counts too (fail-closed).
   return !!record && (record.templateId === template.id || record.templateId === "");

@@ -569,7 +569,7 @@ export async function handleAgentCreationRequestEdit(req: PrimitiveReq): Promise
   // the new version is not refused for its own old test install's name.
   // Found by its stored record; nothing is removed when there is none.
   if (testInstallNameOf(cur)) {
-    const removal = await removeTestCopyOf(cur, cur.decidedBy ?? cur.authorId);
+    const removal = await removeDecidedTestCopyOf(cur, cur.decidedBy ?? cur.authorId);
     if (removal.error) {
       return {
         error: `${removal.error} The proposal was not edited; try again, or ask an administrator.`,
@@ -1597,8 +1597,9 @@ export async function handleAgentCreationRequestDecide(req: PrimitiveReq): Promi
       },
     });
     await notifyAuthorOfDecision(after);
-    // cinatra#6310 — a rejected proposal's test install is removed.
-    const removal = await removeTestCopyOf(after, userId);
+    // cinatra#6310 — a rejected proposal's test install is removed: the rejected
+    // version only, since the author may have edited the proposal meanwhile.
+    const removal = await removeDecidedTestCopyOf(after, userId);
     return toEnvelope(after, removal.error ? { testInstallRemovalError: removal.error } : undefined);
   }
 
@@ -2216,16 +2217,27 @@ async function installTestCopyOf(row: AgentCreationRequestRow, pkg: ProposalPack
   return { installed: true, packageName: pkg.packageName, packageVersion: result.packageVersion };
 }
 
-/** Remove the row's test install, found by its stored record (a rejection, an edit, an approval). */
+/** Remove the test install of exactly the version the row was decided at (a
+ *  rejection, or the edit that completes one), never of a newer one. */
+async function removeDecidedTestCopyOf(row: AgentCreationRequestRow, adminUserId: string): Promise<{ error?: string }> {
+  const p = row.publishResult as { packageVersion?: unknown; integrity?: unknown } | null;
+  const packageName = testInstallNameOf(row);
+  if (!packageName || typeof p?.packageVersion !== "string" || typeof p.integrity !== "string") return {};
+  return removeTestCopyOf(row, adminUserId, packageName, { packageVersion: p.packageVersion, integrity: p.integrity });
+}
+
+/** Remove the request's test install, found by its stored record (an approval: whatever version is in place). */
 async function removeTestCopyOf(
   row: AgentCreationRequestRow,
   adminUserId: string,
-  packageName: string | null = testInstallNameOf(row),
+  packageName: string,
+  decided?: { packageVersion: string; integrity: string },
 ): Promise<{ error?: string }> {
-  if (!packageName) return {};
   try {
     const { removeProposalTestCopy } = await import("@/lib/extension-install-batch");
-    const result = await removeProposalTestCopy({ requestId: row.id, packageName, orgId: row.orgId, adminUserId });
+    const result = await removeProposalTestCopy({
+      requestId: row.id, packageName, orgId: row.orgId, adminUserId, ...(decided ? { decided } : {}),
+    });
     return result.ok ? {} : { error: result.error };
   } catch (err) {
     return { error: `The test install of ${packageName} could not be removed: ${err instanceof Error ? err.message : String(err)}` };

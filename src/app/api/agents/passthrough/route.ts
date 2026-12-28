@@ -452,13 +452,15 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
   // cinatra#6310: a run of the private test install of a proposal may only read,
   // on this road too: a call that is not released on the publish card is served
   // only for a tool marked read-only in the inventory, or one of the run's own
-  // writes (`allowedInTestInstallRun`).
+  // writes (`allowedInTestInstallRun`). A connector's tool that declares itself a
+  // read for a flow step goes on to the MCP boundary, which serves it only when
+  // its registration is marked read-only (cinatra#3745).
   // Fail-closed: an unreadable run refuses.
   if (!publishCallClaim) {
     const { lookupPrimitiveClassification } = await import("@/lib/authz/inventory-augment");
     const { allowedInTestInstallRun } = await import("@/lib/authz/mcp-boundary");
-    const classification = declaredStep === null ? lookupPrimitiveClassification(tool) : undefined;
-    if (declaredStep !== null || !allowedInTestInstallRun(tool, classification)) {
+    const classification = lookupPrimitiveClassification(tool);
+    if (declaredStep === "publishing" || (declaredStep === null && !allowedInTestInstallRun(tool, classification))) {
       const trust = await import("@/lib/extension-trust-config");
       const testRun = await trust.runIsProposalTestInstall(run.id).catch(() => true);
       if (testRun) {

@@ -6,12 +6,14 @@
  * its objects, materializing its artifacts); every other tool (a trigger, a send
  * plan, a write to another object) is refused with a plain sentence before it runs. The same
  * calls on any other run are served as before. A run that cannot be read
- * refuses.
+ * refuses. A tool a flow step may call by its own declaration is served when it
+ * declares a read, and refused when it declares a publishing step.
  *
  * Drives the real route and the real run binding; the run store, the handler
  * registry, the bridge-auth check, the actor builder and the run reading of the
  * test install are test doubles (the seams of campaign-test-send-plan-road-4150).
  */
+import { createHmac } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const h = vi.hoisted(() => ({
@@ -24,6 +26,7 @@ const h = vi.hoisted(() => ({
   artifactWrittenOnlyByRun: vi.fn(async (_input: { orgId: string; artifactId: string; runId: string }) => false),
   appendArtifactRevision: vi.fn(async () => ({ ok: true, artifactId: "art-own", representationRevisionId: "rep-2", revision: 2, deduped: false })),
   observed: [] as string[],
+  declared: new Map<string, "read" | "publishing">(),
 }));
 
 vi.mock("server-only", () => ({}));
@@ -32,6 +35,20 @@ vi.mock("@cinatra-ai/agents", () => ({
   readAgentRunById: h.readAgentRunById,
   readAgentRunByContextId: h.readAgentRunByContextId,
 }));
+vi.mock("@cinatra-ai/agents/store", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  verifyRunExecutedSource: async (_run: string, _org: string, proof: object) => proof,
+}));
+// The registry of declared tools and the declared call itself, whose own checks (the step, the arguments, the
+// boundary's read-only marking) have their own tests.
+vi.mock("@/lib/extension-self-mcp", () => ({
+  readDeclaredStepOf: async (tool: string) => h.declared.get(tool) ?? null,
+  callDeclaredStepPrimitive: async (tool: string) => {
+    h.observed.push(tool);
+    return { ok: true };
+  },
+}));
+vi.mock("@/lib/org-write/run-authority-mint", () => ({ mintRunWriteAuthorityForMcp: async () => ({ orgId: "org-1" }) }));
 vi.mock("@cinatra-ai/a2a", () => ({ resolveLatestWayflowGateTaskId: h.resolveLatestWayflowGateTaskId }));
 vi.mock("@cinatra-ai/mcp-server", async () => {
   const actual = await vi.importActual<typeof import("@cinatra-ai/mcp-server/request-context")>(
@@ -84,6 +101,7 @@ vi.mock("@/lib/extension-trust-config", () => ({
 
 import { POST } from "@/app/api/agents/passthrough/route";
 
+const KEY = "step-attest-key-under-test";
 const CTX = "ctx-run-1";
 const RUN = { id: "run-1", orgId: "org-1", runBy: "user-1", templateId: "tpl-1", packageVersion: null, oboCeiling: null };
 
@@ -95,6 +113,20 @@ function req(body: Record<string, unknown>): Request {
   });
 }
 
+/** The same call as a flow step whose step and flow are proven. */
+function stepReq(tool: string): Request {
+  const exp = Math.floor(Date.now() / 1000) + 300;
+  const hashes = ["a", "b", "c"].map((c) => c.repeat(64));
+  const proof = [CTX, "step-1", "attempt-1", ...hashes].join("\n");
+  const mac = createHmac("sha256", KEY).update(`s2\n${proof}\n${exp}`).digest("hex");
+  const out = req({ tool, input: { site: "site-1" } });
+  for (const [name, value] of Object.entries({
+    "x-cinatra-step-node": "step-1", "x-cinatra-step-attestation": `s2:${exp}:${mac}`, "x-cinatra-execution-attempt": "attempt-1",
+    "x-cinatra-raw-source": hashes[0]!, "x-cinatra-executed-source": hashes[1]!, "x-cinatra-declaration-source": hashes[2]!,
+  })) out.headers.set(name, value);
+  return out;
+}
+
 const CALLS: Array<[string, Record<string, unknown>]> = [
   ["trigger_config_set", { runId: "run-other", userResponse: JSON.stringify({ triggerType: "immediate", timezone: "UTC" }) }],
   ["objects_classify", { objectId: "obj-1" }],
@@ -103,6 +135,8 @@ const CALLS: Array<[string, Record<string, unknown>]> = [
 
 beforeEach(() => {
   h.observed.length = 0;
+  h.declared.clear();
+  vi.stubEnv("CINATRA_CONTEXT_ATTEST_KEY", KEY);
   h.readAgentRunById.mockReset().mockResolvedValue(RUN);
   h.readAgentRunByContextId.mockReset().mockImplementation(async (ctx: string) => (ctx === CTX ? RUN : null));
   h.resolveLatestWayflowGateTaskId.mockReset().mockResolvedValue("task-gate-1");
@@ -181,6 +215,20 @@ describe("the passthrough road of a run of a private test install (cinatra#6310)
     h.runIsProposalTestInstall.mockRejectedValue(new Error("database unavailable"));
     const res = await POST(req({ tool: "objects_classify", input: CALLS[1]![1] }));
     expect(res.status).toBe(403);
+    expect(h.observed).toEqual([]);
+  });
+
+  it("serves a connector's tool declared as a read to the step that calls it", async () => {
+    h.declared.set("example_read", "read");
+    const res = await POST(stepReq("example_read"));
+    expect(await res.json()).toEqual({ ok: true });
+    expect(res.status).toBe(200);
+    expect(h.observed).toEqual(["example_read"]);
+  });
+
+  it("refuses a connector's tool declared for a publishing step, which no person released", async () => {
+    h.declared.set("example_write", "publishing");
+    expect((await POST(stepReq("example_write"))).status).toBe(403);
     expect(h.observed).toEqual([]);
   });
 

@@ -52,6 +52,7 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import type { Actor } from "@cinatra-ai/extension-types";
 import type { ReloadResult } from "@cinatra-ai/agents";
+import type { ProposalTestInstallRecord } from "@/lib/extension-trust-config";
 import type {
   GatekeptInstallResolution,
   GatekeptGrantRefresh,
@@ -2565,6 +2566,7 @@ async function installProposalTestCopyLocked(
       creatorId,
       packageName,
       packageVersion,
+      integrity,
       templateId: ours && record ? record.templateId : "",
       installedAt: new Date().toISOString(),
     };
@@ -2626,6 +2628,41 @@ async function installProposalTestCopyLocked(
   }
 }
 
+/** Whether every live row of the package, and the agent under its name, are exactly the recorded test install. */
+function isExactlyTestInstall(
+  record: ProposalTestInstallRecord,
+  rows: Awaited<ReturnType<ProposalTestInstallDeps["liveRows"]>>,
+  template: { id: string } | null,
+): boolean {
+  return (
+    rows.every(
+      (r) =>
+        r.ownerLevel === "user" &&
+        r.ownerId === record.creatorId &&
+        r.organizationId === record.orgId &&
+        r.version === record.packageVersion,
+    ) && (!record.templateId || !template || template.id === record.templateId)
+  );
+}
+
+/**
+ * The recorded test install of this package when it is really in place: the
+ * install is finished (its record names its agent), it is live at the recorded
+ * version, and its agent is there. Null otherwise: the record is written before
+ * the install, so it alone says only that one was started.
+ */
+export async function readProposalTestInstallInPlace(
+  packageName: string,
+  deps: ProposalTestInstallDeps = defaultProposalTestInstallDeps,
+): Promise<ProposalTestInstallRecord | null> {
+  const { readProposalTestInstall } = await import("@/lib/extension-trust-config");
+  const record = await readProposalTestInstall(packageName);
+  if (!record?.templateId) return null;
+  const rows = (await deps.liveRows(packageName)).filter(liveTestInstallRow);
+  const template = await deps.readTemplate(packageName);
+  return rows.length > 0 && template && isExactlyTestInstall(record, rows, template) ? record : null;
+}
+
 /**
  * Remove the private test install of this request, if one is in place. The
  * remover is the administrator who decides (or, to compensate an install that
@@ -2633,38 +2670,55 @@ async function installProposalTestCopyLocked(
  * never open to anyone else), test runs included. The full removal is
  * package-wide, so under the package's install lock it first checks that every
  * live row is exactly this test install (personal to its creator in its
- * organization, at its version, its template): otherwise it removes nothing,
- * clears the record (it no longer describes what is installed) and says why.
+ * organization, at its version, its template): otherwise it removes nothing and
+ * says why.
+ *
+ * The record is what limits the runs of the test install, so it is cleared only
+ * once its agent is confirmed gone. A removal that fails, or that cannot be made,
+ * keeps it: the runs stay limited, and the next decision or edit tries again.
+ *
+ * `decided` names the version a rejection or an edit is about: a newer version
+ * installed meanwhile under the same request is left in place.
  */
 export async function removeProposalTestCopy(
-  input: { requestId: string; packageName: string; orgId: string; adminUserId: string; reason?: string },
+  input: {
+    requestId: string; packageName: string; orgId: string; adminUserId: string; reason?: string;
+    decided?: { packageVersion: string; integrity: string };
+  },
   deps: ProposalTestInstallDeps = defaultProposalTestInstallDeps,
 ): Promise<{ ok: true; removed: boolean; reason?: string } | { ok: false; error: string }> {
   const { readProposalTestInstall, clearProposalTestInstall } = await import("@/lib/extension-trust-config");
-  const record = await readProposalTestInstall(input.packageName);
-  if (!record || record.requestId !== input.requestId || record.orgId !== input.orgId) {
-    return { ok: true, removed: false };
-  }
+  const readOwnRecord = async () => {
+    const record = await readProposalTestInstall(input.packageName);
+    return record && record.requestId === input.requestId && record.orgId === input.orgId ? record : null;
+  };
+  if (!(await readOwnRecord())) return { ok: true, removed: false };
   try {
     return await deps.lock(input.packageName, async () => {
-      const rows = (await deps.liveRows(input.packageName)).filter(liveTestInstallRow);
-      if (rows.length > 0) {
-        const template = await deps.readTemplate(input.packageName);
-        const exactly =
-          rows.every(
-            (r) =>
-              r.ownerLevel === "user" &&
-              r.ownerId === record.creatorId &&
-              r.organizationId === record.orgId &&
-              r.version === record.packageVersion,
-          ) && (!record.templateId || !template || template.id === record.templateId);
-        if (!exactly) {
+      // Read again under the lock: an install or a removal may have run while this one waited for it.
+      const record = await readOwnRecord();
+      if (!record) return { ok: true as const, removed: false };
+      const { decided } = input;
+      if (decided && (record.packageVersion !== decided.packageVersion || record.integrity !== decided.integrity)) {
+        return { ok: true as const, removed: false, reason: `${input.packageName} is installed for a test at another version than the decided one.` };
+      }
+      const readInPlace = async () => ({
+        rows: (await deps.liveRows(input.packageName)).filter(liveTestInstallRow),
+        template: await deps.readTemplate(input.packageName),
+      });
+      const { rows, template } = await readInPlace();
+      if (rows.length > 0 || template) {
+        if (!isExactlyTestInstall(record, rows, template)) {
           const reason =
             `${input.packageName} is installed otherwise than as the test install of request '${input.requestId}' ` +
             "(another owner, version or agent), so nothing was removed.";
           console.warn(`[proposal-test-install] ${reason}`);
-          await clearProposalTestInstall(input.packageName);
-          return { ok: true as const, removed: false, reason };
+          // Another agent holds the name (it is unique), so the test install's own agent and its runs are gone.
+          if (record.templateId && template && template.id !== record.templateId) {
+            await clearProposalTestInstall(input.packageName);
+            return { ok: true as const, removed: false, reason };
+          }
+          return { ok: false as const, error: reason };
         }
         await deps.forceDelete(input.packageName, record.packageVersion, {
           actorType: "human",
@@ -2673,6 +2727,8 @@ export async function removeProposalTestCopy(
           orgId: input.orgId,
           platformRole: "platform_admin",
         }, input.reason);
+        const left = await readInPlace();
+        if (left.rows.length > 0 || left.template) throw new Error("it is still in place after the removal");
       }
       await clearProposalTestInstall(input.packageName);
       return { ok: true as const, removed: true };

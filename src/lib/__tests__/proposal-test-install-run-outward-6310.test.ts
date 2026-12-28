@@ -85,6 +85,14 @@ describe("the allow-list of a run of a private test install (cinatra#6310)", () 
     expect(testRun).not.toHaveBeenCalled();
   });
 
+  it("serves a flow step's call of a tool declared as a read only when its registration is marked read-only", async () => {
+    const step = { ctx: adminRunCtx(), delegatedRestricted: false, declaredPassthroughStep: true };
+    const read = await enforceMcpBoundary({ primitiveName: "crm_contact_search", ...step });
+    expect(read.allowed).toBe(true);
+    const unmarked = await enforceMcpBoundary({ primitiveName: "crm_contact_create", ...step });
+    expect(unmarked).toEqual({ allowed: false, reason: REFUSED, shouldBlock: true });
+  });
+
   it.each(["objects_save", "agent_run_hitl_prompts_exclude"])(
     "serves %s, one of the run's own writes, so the run's steps and result can be seen",
     async (tool) => {
