@@ -169,17 +169,23 @@ export function keepAnswer(
   };
 }
 
+/** What a reader gets when the log of an answer has no end, so that a part of an answer
+ *  never looks like a whole one. It is not in the log: only this reader needs it. */
+export const missingEnd = (threadId: string, runId: string): AgUiEvent => ({
+  type: "RUN_ERROR", threadId, runId, message: "The assistant stream failed. Please try again.", timestamp: Date.now(),
+});
+
 /**
  * Read an answer that another request started, here or on another server: it keeps its
  * place as long as this goes on. Settles after `signal`, or some seconds after the answer
  * is closed or its server is gone. A reader of its log that has no end by then waits for
- * one that will not come. A server that only stood still can renew, so it looks twice.
+ * one that will not come. A server that only stood still can renew, so it looks twice. The
+ * end of a closed answer can take as long to come as the log has for it.
  */
 export async function readFromElsewhere(runId: string, signal: AbortSignal, reader: string = randomUUID()): Promise<void> {
-  const wait = () => delay(ANSWER_RENEW_MS, undefined, { ref: false, signal }).catch(() => {});
   for (let silent = 0; silent < 2; ) {
     const found = await readAgain(runId, reader).catch(() => ({ alive: true })); // Not known.
-    await wait();
+    await delay(found === null ? LOG_MS : ANSWER_RENEW_MS, undefined, { ref: false, signal }).catch(() => {});
     if (found === null) return;
     if (signal.aborted) return stopReading(runId, reader).catch(() => {}); // Its last word counts a few seconds.
     silent = found.alive ? 0 : silent + 1;
