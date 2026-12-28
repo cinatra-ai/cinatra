@@ -53,7 +53,7 @@ import { randomUUID } from "node:crypto";
 import { saveEmailSystemDevelopmentSettings } from "@/lib/email-system";
 import { saveDevExtensionsSettings } from "@/lib/dev-extensions";
 import { clearAllProviderLogEntries } from "@/lib/logging";
-import { loggingFieldName } from "@/lib/development-logging-field";
+import { loggingFieldName, SHOWN_LOGS_FIELD } from "@/lib/development-logging-field";
 import { saveDevelopmentLogs } from "@/lib/development-logs";
 import { createNotification } from "@/lib/notifications";
 import {
@@ -670,7 +670,9 @@ export async function saveDevelopmentLoggingAction(formData: FormData) {
   // `/configuration` surface, and server actions never pass through the
   // segment layout — so the gate is stated here, before any effect.
   await requireAdminSession();
+  const shown = formData.getAll(SHOWN_LOGS_FIELD);
   await saveDevelopmentLogs((logId) => {
+    if (!shown.includes(logId)) return null;
     const posted = formData.get(loggingFieldName(logId));
     return posted === "on" || posted === "true";
   });

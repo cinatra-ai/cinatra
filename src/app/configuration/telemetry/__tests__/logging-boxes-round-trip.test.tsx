@@ -28,7 +28,9 @@ const reader = (id: string) => () => ({ enabled: h.stored[id] === true, director
 const writer = (id: string) => async (enabled: boolean) => {
   h.stored[id] = enabled;
 };
-const surface = (id: string) => (h.absent.has(id) ? null : { providerId: id, getLoggingSettings: reader(id), saveLoggingSettings: writer(id) });
+// Only the connectors that exist: a wrong id finds nothing, as in the product.
+const CONNECTORS = ["apollo", "gemini", "openai", "anthropic", "linkedin"];
+const surface = (id: string) => (h.absent.has(id) || !CONNECTORS.includes(id) ? null : { providerId: id, getLoggingSettings: reader(id), saveLoggingSettings: writer(id) });
 
 vi.mock("@/lib/llm-provider-surfaces", () => ({
   getLlmProviderSurface: (id: string) => surface(id),
@@ -57,9 +59,13 @@ vi.mock("@/lib/database", async (original) => ({
 import SettingsTelemetryPage from "@/app/configuration/telemetry/page";
 import { saveDevelopmentLoggingAction } from "@/app/campaigns/actions";
 
+/** The hidden fields of the page as it was drawn last: a browser sends them with every save. */
+let drawnHidden: [string, string][] = [];
+
 /** The boxes the page draws now: field name, and whether it is ticked. */
 async function boxes(): Promise<Map<string, boolean>> {
   const html = renderToStaticMarkup((await SettingsTelemetryPage({})) as React.ReactElement);
+  drawnHidden = [...html.matchAll(/<input[^>]*type="hidden"[^>]*>/g)].map(([tag]): [string, string] => [/name="([^"]+)"/.exec(tag)![1], /value="([^"]*)"/.exec(tag)![1]]);
   const inputs = html.match(/<input[^>]*type="checkbox"[^>]*>/g) ?? [];
   return new Map(inputs.map((tag): [string, boolean] => [/name="([^"]+)"/.exec(tag)![1], /\schecked=/.test(tag)]));
 }
@@ -67,6 +73,7 @@ async function boxes(): Promise<Map<string, boolean>> {
 /** Posts the form as a browser does: a ticked box sends its name with "on", an empty box sends nothing. */
 async function post(ticked: string[]) {
   const form = new FormData();
+  for (const [name, value] of drawnHidden) form.append(name, value);
   for (const name of ticked) form.set(name, "on");
   await saveDevelopmentLoggingAction(form);
 }
@@ -79,7 +86,10 @@ beforeEach(() => {
 
 describe("the logging boxes of Configuration > Telemetry", () => {
   it("draws a box for each of the eight logs", async () => {
-    expect((await boxes()).size).toBe(8);
+    expect([...(await boxes()).keys()]).toEqual([
+      ...["apolloLoggingEnabled", "geminiLoggingEnabled", "linkedinLoggingEnabled", "mcpServerLoggingEnabled"],
+      ...["mcpClientLoggingEnabled", "openaiLoggingEnabled", "anthropicLoggingEnabled", "wordpressLoggingEnabled"],
+    ]);
   });
 
   it("keeps every box ticked that was saved ticked", async () => {
@@ -94,6 +104,16 @@ describe("the logging boxes of Configuration > Telemetry", () => {
       await post([one]);
       expect(await boxes(), one).toEqual(new Map(names.map((name) => [name, name === one])));
     }
+  });
+
+  it("keeps the setting of a connector that became active after the page was drawn", async () => {
+    h.stored = { wordpress: true, openai: true };
+    h.absent.add("wordpress").add("openai");
+    const names = [...(await boxes()).keys()];
+    h.absent.clear();
+    await post(names);
+    expect(h.stored).toMatchObject({ wordpress: true, openai: true });
+    expect([...(await boxes()).values()]).toEqual(Array(8).fill(true));
   });
 
   it("saves the other boxes when a connector is absent", async () => {

@@ -1,7 +1,8 @@
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { loggingFieldName } from "@/lib/development-logging-field";
+import { loggingFieldName, SHOWN_LOGS_FIELD } from "@/lib/development-logging-field";
 
 type DevelopmentLoggingSettingsPanelProps = {
   providers: Array<{
@@ -34,6 +35,7 @@ export function DevelopmentLoggingSettingsPanel({
       <form action={action} className="mt-6 flex flex-col gap-4">
         {providers.map((provider) => (
           <Label key={provider.id} className="flex items-start gap-3 rounded-control border border-line bg-surface-strong px-4 py-4">
+            <Input type="hidden" name={SHOWN_LOGS_FIELD} value={provider.id} />
             <Checkbox
               name={loggingFieldName(provider.id)}
               defaultChecked={provider.enabled}

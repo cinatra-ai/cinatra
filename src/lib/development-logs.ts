@@ -82,9 +82,11 @@ export function readDevelopmentLogs() {
   });
 }
 
-/** Saves each log that has a box. One after the other: the two MCP logs share one stored value. */
-export async function saveDevelopmentLogs(isEnabled: (logId: string) => boolean): Promise<void> {
+/** Saves each log that the form showed; `isEnabled` answers null for one that it did not show, for example because its
+ *  connector became active after the page was drawn. One after the other: the two MCP logs share one stored value. */
+export async function saveDevelopmentLogs(isEnabled: (logId: string) => boolean | null): Promise<void> {
   for (const log of DEVELOPMENT_LOGS) {
-    if (log.read()) await log.save(isEnabled(log.id));
+    const enabled = isEnabled(log.id);
+    if (enabled !== null && log.read()) await log.save(enabled);
   }
 }
