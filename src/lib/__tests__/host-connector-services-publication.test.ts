@@ -11,8 +11,7 @@ import { POLICY_VERSION } from "@/lib/authz/actor-context";
 // Host per-concern service publication (register-host-connector-services):
 // pins (a) the `@cinatra-ai/host:connector-config` PHYSICAL `delete` member
 // (the nango legacy-key purge must remove the dead, untrusted row — never
-// blank it), (b) the BLOCKING `nango-connection-materializer` capability the
-// nango gateway's save path awaits (failures fold into the save result), and
+// blank it), (b) the absence of a host connection materializer, and
 // (c) the transport-DI inversion surface (cinatra#151 Stage 3): the
 // per-concern services the openai/anthropic/drupal-mcp/wordpress-mcp
 // serverEntry transports adapt into their own deps slots, the binder naming
@@ -146,7 +145,6 @@ vi.mock("@cinatra-ai/google-oauth-connection", () => ({
 // last nango-system edge with the compat shim, cinatra#151 Stage 7.)
 vi.mock("@/lib/host-content-editor-dispatch", () => ({ dispatchContentEditorViaA2A: async () => "" }));
 
-const wordpressMaterialized: unknown[] = [];
 const wordpressApiCalls: Record<string, unknown[][]> = {
   webhookList: [],
   webhookRegister: [],
@@ -207,9 +205,7 @@ const wordpressConnectorClient = {
     wordpressApiCalls.save.push(args);
     return { id: WP_ROW.id, connectionId: "nango-wp-1" };
   },
-  saveWordPressInstanceFromNangoConnection: async (input: unknown) => {
-    wordpressMaterialized.push(input);
-  },
+  saveWordPressInstanceFromNangoConnection: async () => {},
   persistLocalDevWordPressInstanceUnvalidated: async (...args: unknown[]) => {
     wordpressApiCalls.devPersist.push(args);
     return { id: WP_ROW.id, connectionId: "nango-wp-1" };
@@ -219,22 +215,6 @@ const wordpressConnectorClient = {
   getWordPressLoggingSettings: () => ({ enabled: true, directory: "/data/logs/x" }),
   listWordPressInstances: async () => [],
   readLatestPublishedWordPressPost: async () => null,
-};
-const linkedinMaterialized: unknown[] = [];
-// The relocated LinkedIn client the linkedin-connector registers under
-// `@cinatra-ai/host:linkedin-connection` (cinatra#975 Wave 3) — the host no
-// longer publishes the id; the nango materializer's linkedin branch resolves
-// THIS provider (owner-pinned, fail-loud).
-const linkedinConnectorClient = {
-  getStatus: async () => ({ status: "connected", detail: "1 LinkedIn account is connected." }),
-  getSettings: async () => ({ accounts: [] }),
-  listAccounts: async () => [],
-  listDestinations: async () => [],
-  publishPost: async () => ({ postUrn: "urn:li:share:1", postUrl: "https://l.example" }),
-  saveAccountFromNangoConnection: async (input: unknown) => {
-    linkedinMaterialized.push(input);
-  },
-  getLoggingSettings: () => ({ enabled: true, directory: "/data/logs/li" }),
 };
 const youtubeApiCalls: Record<string, number> = { getConfiguredAccessToken: 0 };
 // The relocated youtube client the youtube-connector registers under
@@ -347,7 +327,6 @@ vi.mock("@/lib/instance-connection-actor", async (importOriginal) => {
 });
 import {
   type HostConnectorConfigService,
-  type NangoConnectionMaterializer,
   type HostMcpPaginationService,
   type HostDrupalMcpService,
   type HostWordPressMcpService,
@@ -381,7 +360,6 @@ import {
 // (see @/lib/connector-client-providers).
 const WORDPRESS_CONNECTOR_PKG = "@cinatra-ai/wordpress-mcp-connector";
 const DRUPAL_CONNECTOR_PKG = "@cinatra-ai/drupal-mcp-connector";
-const LINKEDIN_CONNECTOR_PKG = "@cinatra-ai/linkedin-connector";
 const YOUTUBE_CONNECTOR_PKG = "@cinatra-ai/youtube-connector";
 
 /** Register the fake CONNECTOR-owned relocated clients the host publication
@@ -394,10 +372,6 @@ function registerConnectorClients() {
   registerCapabilityProvider("@cinatra-ai/host:drupal-mcp", {
     packageName: DRUPAL_CONNECTOR_PKG,
     impl: drupalConnectorClient,
-  });
-  registerCapabilityProvider("@cinatra-ai/host:linkedin-connection", {
-    packageName: LINKEDIN_CONNECTOR_PKG,
-    impl: linkedinConnectorClient,
   });
   registerCapabilityProvider("@cinatra-ai/host:youtube-connection", {
     packageName: YOUTUBE_CONNECTOR_PKG,
@@ -455,78 +429,9 @@ describe("anthropic-skill-config capability (cinatra#1104 — connector-owned Sk
   });
 });
 
-describe("nango-connection-materializer capability (blocking save-path hooks)", () => {
-  it("materializes a wordpress save (site URL required, fail-loud when missing)", async () => {
-    const m = resolveSingle<NangoConnectionMaterializer>(
-      NANGO_CONNECTION_MATERIALIZER_CAPABILITY,
-    );
-    await expect(
-      m.materialize({
-        connectorKey: "wordpress",
-        providerConfigKey: "cinatra-wordpress",
-        connectionId: "c-1",
-        siteUrl: "https://example.com",
-      }),
-    ).resolves.toEqual({ handled: true });
-    expect(wordpressMaterialized.at(-1)).toEqual({
-      siteUrl: "https://example.com",
-      providerConfigKey: "cinatra-wordpress",
-      connectionId: "c-1",
-    });
-
-    await expect(
-      m.materialize({
-        connectorKey: "wordpress",
-        providerConfigKey: "cinatra-wordpress",
-        connectionId: "c-2",
-      }),
-    ).rejects.toThrow(/WordPress site domain/);
-  });
-
-  it("materializes a linkedin save and reports handled", async () => {
-    const m = resolveSingle<NangoConnectionMaterializer>(
-      NANGO_CONNECTION_MATERIALIZER_CAPABILITY,
-    );
-    await expect(
-      m.materialize({
-        connectorKey: "linkedin",
-        providerConfigKey: "cinatra-linkedin",
-        connectionId: "c-3",
-      }),
-    ).resolves.toEqual({ handled: true });
-    expect(linkedinMaterialized.at(-1)).toEqual({
-      providerConfigKey: "cinatra-linkedin",
-      connectionId: "c-3",
-    });
-  });
-
-  it("FAILS LOUD when the owning connector is absent (never a silent half-saved connection)", async () => {
-    const m = resolveSingle<NangoConnectionMaterializer>(
-      NANGO_CONNECTION_MATERIALIZER_CAPABILITY,
-    );
-    invalidateProvidersForPackage(WORDPRESS_CONNECTOR_PKG);
-    try {
-      await expect(
-        m.materialize({
-          connectorKey: "wordpress",
-          providerConfigKey: "cinatra-wordpress",
-          connectionId: "c-9",
-          siteUrl: "https://example.com",
-        }),
-      ).rejects.toThrow(/wordpress-mcp" unavailable[\s\S]*wordpress-mcp-connector/);
-    } finally {
-      registerConnectorClients();
-    }
-  });
-
-  it("reports handled:false for keys with no host materializer (caller fails loud)", async () => {
-    const m = resolveSingle<NangoConnectionMaterializer>(
-      NANGO_CONNECTION_MATERIALIZER_CAPABILITY,
-    );
-    await expect(
-      m.materialize({ connectorKey: "github", providerConfigKey: "cinatra-github", connectionId: "c-4" }),
-    ).resolves.toEqual({ handled: false });
-  });
+it("publishes no host provider for nango-connection-materializer", () => {
+  const providers = resolveCapabilityProviders(NANGO_CONNECTION_MATERIALIZER_CAPABILITY);
+  expect(providers.filter((p) => p.packageName === "@cinatra-ai/host")).toEqual([]);
 });
 
 describe("transport-DI inversion services (cinatra#151 Stage 3)", () => {
@@ -1080,12 +985,6 @@ describe("transport-tail connection services (cinatra#172 Stage H4)", () => {
       );
       expect(hostProviders).toEqual([]);
     }
-    // The registered fake connector client is the sole linkedin provider —
-    // the nango materializer's linkedin branch (asserted above) resolved THIS.
-    const linkedinProviders = resolveCapabilityProviders(
-      HOST_CONNECTOR_SERVICE_CAPABILITIES.linkedinConnection,
-    );
-    expect(linkedinProviders.map((p) => p.packageName)).toEqual([LINKEDIN_CONNECTOR_PKG]);
   });
 
   it("youtube-connection KEEPS a host-published NULL-DEGRADING delegation (its consumer is another extension — codex Wave-3 round-1 finding 1)", async () => {
