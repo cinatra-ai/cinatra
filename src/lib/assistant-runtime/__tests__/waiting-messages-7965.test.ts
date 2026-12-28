@@ -237,6 +237,25 @@ describe("a look at the messages that wait", () => {
     expect(console.error).toHaveBeenCalledOnce();
   });
 
+  it.each([
+    ["the rights is made for two conversations at a time", rightsOfAsker, 2],
+    ["the cards is made for two conversations at a time", cardWaitsFor, 2],
+    ["the assistant is made for two conversations at a time", prepareChatTurn, 2],
+    // It holds no connection of the sessions, and a provider can be slow.
+    ["the provider is made for each conversation", describeLlmRuntimeUnavailability, 3],
+  ])("the read of %s", async (_what, read, most) => {
+    let reply = (): void => {};
+    const silent = new Promise<void>((resolve) => { reply = resolve; });
+    read.mockImplementation(() => silent.then(() => { throw new Error("the line broke"); }));
+    const looks = [1, 2, 3].map(() => look(lane()));
+    await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(most));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(read).toHaveBeenCalledTimes(most);
+    reply();
+    await Promise.all(looks);
+    expect(written()).toEqual([]);
+  });
+
   it("decides again when somebody changed the lane, and ends when that never stops", async () => {
     answers.sendWaitingMessages.mockResolvedValueOnce(null);
     await look(lane(), lane({ version: "8", hold: "stopped" }));
