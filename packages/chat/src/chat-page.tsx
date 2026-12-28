@@ -20,7 +20,8 @@
 // ONLY wire; a failed S1 handshake is a fail-closed turn error, never a
 // fallback.
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { authClient } from "@/lib/auth-client";
 import { useMode } from "@cinatra-ai/sdk-ui/use-mode";
 import type { ThemeName } from "./syntax-highlight";
@@ -220,6 +221,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
   // effect from saving stale messages to a new activeThreadId while the async
   // load is still in flight.
   const loadedThreadIdRef = useRef<string | null>(initialThreadId ?? null);
+  const arrivedRef = useRef<{ id: string; list: Message[] } | null>(null); // what the last load brought
   // Fingerprint of the message list as it was last LOADED for the active
   // thread. The persist effect compares the current fingerprint against this to
   // tell "messages changed because of real activity (user submit / LLM
@@ -375,6 +377,8 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
   }, [messages, streams]);
   // cinatra#3062: a fresh mount of this page draws the transcript the page it replaces still holds until its own load answers.
   const { shownMessages, releaseHeldTranscript } = useHeldChatTranscript(userId, activeThreadId, initialThreadId, messages, loadedThreadIdRef);
+  // Marks a thread as loaded (which unblocks the persist effect) in the commit that draws its messages, never before.
+  useLayoutEffect(() => { if (arrivedRef.current?.id === activeThreadId && arrivedRef.current.list === messages) loadedThreadIdRef.current = activeThreadId; }, [messages, activeThreadId]);
 
   // Keep activeThreadIdRef in sync so streamResponse can detect thread switches.
   // (The auto-scroll lock release that used to sit here moved into
@@ -418,8 +422,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
       prevIsSlackModeRef.current = false;
       return;
     }
-    // Until this conversation has loaded, the list on the page counts as nobody's: it is not saved.
-    if (loadedThreadIdRef.current !== activeThreadId) loadedThreadIdRef.current = null;
+    if (loadedThreadIdRef.current !== activeThreadId) loadedThreadIdRef.current = null; // until it has loaded, the list is nobody's
     let left = false; // the reader opened another conversation: this answer is not for the page any more
     const noteThreadName = startThreadNameRead(activeThreadId);
     void fetchThreadById(activeThreadId).then((thread) => {
@@ -433,7 +436,6 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
         // activity fingerprint: re-mapping a second time would mint different
         // backfilled ids and make a pure open look like real activity (#283).
         const loadedMessages = thread.messages.map((m) => ({ ...m, id: m.id || generateId() }));
-        setMessages(loadedMessages);
         adoptThreadBinding(thread); // keep New chat/URL in this container (#1878 W3)
         // Restore active assistant handle so subsequent messages route correctly.
         setActiveAssistantHandle(thread.activeAssistantHandle);
@@ -458,8 +460,8 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
         // rewrites it even if the threads-summary list has not loaded yet.
         loadedThreadCreatedAtRef.current =
           (thread as unknown as { createdAt?: string }).createdAt ?? null;
-        // Mark this thread's data as fully loaded — unblocks the persist effect.
-        loadedThreadIdRef.current = activeThreadId;
+        arrivedRef.current = { id: activeThreadId, list: loadedMessages };
+        flushSync(() => setMessages(loadedMessages)); // drawn now, and marked as loaded in the same commit
       }
     });
     return () => { left = true; };
@@ -707,11 +709,10 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
   }
 
   async function submitEmbed() {
-    const threadId = activeThreadIdRef.current;
-    if (loadedThreadIdRef.current !== threadId) return; // the page still shows the conversation before
+    // `messages` and `activeThreadId` are of one drawing. They belong together once that conversation has loaded.
+    if (loadedThreadIdRef.current !== activeThreadId) return;
     const ok = await widgetSubmitRef.current?.submit();
-    // What follows belongs to the conversation of the form, never to one opened meanwhile.
-    if (!ok || activeThreadIdRef.current !== threadId) return;
+    if (!ok || activeThreadIdRef.current !== activeThreadId) return; // another conversation was opened meanwhile
 
     // Determine which widget was just saved.
     const currentWidget = activeWidgets[0];
@@ -746,10 +747,9 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
     if (!manifest?.wizard) return;
 
     const endpoint = manifest.wizard.confirmation.activateEndpoint.replace("{resourceId}", resourceId);
-    const threadId = activeThreadIdRef.current;
-    if (loadedThreadIdRef.current !== threadId) return; // as in submitEmbed
+    if (loadedThreadIdRef.current !== activeThreadId) return; // as in submitEmbed
     const response = await fetch(endpoint, { method: "POST" });
-    if (activeThreadIdRef.current !== threadId) return; // as in submitEmbed
+    if (activeThreadIdRef.current !== activeThreadId) return; // as in submitEmbed
     if (!response.ok) {
       const errorMsg: Message = { id: generateId(), role: "assistant", content: "Failed to create. Please try again." };
       setMessages((prev) => [...prev, errorMsg]);
@@ -757,7 +757,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
     }
 
     const result = await response.json().catch(() => ({})) as { resourceId?: string };
-    if (activeThreadIdRef.current !== threadId) return;
+    if (activeThreadIdRef.current !== activeThreadId) return;
     const realId = result.resourceId ?? resourceId;
     const successMessage = `${manifest.wizard.confirmation.successMessage} The ${resourceType} ID is ${realId}. Continue with the next steps.`;
     const confirmMsg: Message = { id: generateId(), role: "assistant", content: successMessage };
@@ -770,7 +770,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
   // intent, the intent save it waits for, the origin-thread guards, the routed
   // regeneration); this binding is the page's half (./turn-stream-registry).
   async function editAndResend(messageId: string, newContent: string) {
-    if (loadedThreadIdRef.current !== activeThreadIdRef.current) return; // as in submitEmbed
+    if (loadedThreadIdRef.current !== activeThreadId) return; // as in submitEmbed
     await runEditAndResend(
       {
         messages,

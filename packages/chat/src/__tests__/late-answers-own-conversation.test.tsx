@@ -86,6 +86,8 @@ const held: Record<string, Promise<void> | undefined> = {};
 let create: () => Promise<unknown> = async () => new Response("{}");
 /** Reads of the first conversation that wait for their answer. */
 let waitingReads = 0;
+/** Answers that the other conversation's reads have got. */
+let otherReads = 0;
 /** Set: an answer runs until this ends. */
 let answering: Promise<void> | undefined;
 /** The turns that Cinatra was asked to answer. */
@@ -141,7 +143,7 @@ async function mount(together = false, more: Record<string, unknown> = {}) {
     if (path === "/api/assistants/threads") return json([thread(THREAD, []), thread(OTHER, [])]);
     if (path === `/api/assistants/threads/${THREAD}`) { const now = stored; if (held[THREAD]) waitingReads += 1; await held[THREAD]; return json({ ...thread(THREAD, now), slackMode: together }); }
     if (path.startsWith("/api/demo/")) return create();
-    if (path === `/api/assistants/threads/${OTHER}`) { const now = otherStored; await held[OTHER]; return json(thread(OTHER, now)); }
+    if (path === `/api/assistants/threads/${OTHER}`) { const now = otherStored; await held[OTHER]; otherReads += 1; return json(thread(OTHER, now)); }
     if (path.startsWith("/api/assistants/threads/")) return json(null);
     if (path === "/api/assistants/list") return json({ assistants: [] });
     return json({});
@@ -155,22 +157,51 @@ async function mount(together = false, more: Record<string, unknown> = {}) {
     await new Promise((done) => setTimeout(done, 50));
   });
   vi.useFakeTimers({ shouldAdvanceTime: true });
+  page = view;
   return view;
 }
-type View = Awaited<ReturnType<typeof mount>>;
+type View = ReturnType<typeof render>;
+/** The page that was mounted last. */
+let page: View | undefined;
 
 const pass = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
 
-async function send(view: View, text: string) {
+function press(view: View, text: string) {
   const editor = Array.from(view.container.querySelectorAll<HTMLElement>('[data-testid="chat-prompt-input"]')).at(-1)!;
   editor.textContent = text;
   fireEvent.input(editor);
   fireEvent.keyDown(editor, { key: "Enter" });
+}
+async function send(view: View, text: string) {
+  press(view, text);
   await pass(100);
 }
 
+/** How a step is taken: at once, or at a moment that the test chooses. */
+type Take = (step: () => void) => Promise<void>;
+const atOnce: Take = async (step) => {
+  step();
+  await pass(100);
+};
+
+/**
+ * The step is taken after the answer of the other conversation has reached the
+ * page, and before React draws anything by itself: both happen in one `act`.
+ */
+const whenItHasArrived = (view: () => View, answer: () => void, seen: string[]): Take => async (step) => {
+  await act(async () => {
+    answer();
+    await vi.waitFor(() => expect(otherReads).toBe(1));
+    for (let turn = 0; turn < 20; turn += 1) await Promise.resolve();
+    seen.push(view().queryByText(ANOTHER) === null ? "not drawn" : "drawn");
+    step();
+    await vi.advanceTimersByTimeAsync(50);
+  });
+  await pass(100);
+};
+
 /** Changes the text of the message of the person at this place to "edited". */
-async function editMessage(view: View, place: number, before?: () => Promise<void>) {
+async function editMessage(view: View, place: number, before?: () => Promise<void>, take: Take = atOnce) {
   fireEvent.click(view.container.querySelectorAll('[title="Edit message"]')[place]!);
   const draft = await waitFor(() => {
     const field = view.container.querySelector("textarea");
@@ -179,8 +210,8 @@ async function editMessage(view: View, place: number, before?: () => Promise<voi
   });
   fireEvent.change(draft, { target: { value: "edited" } });
   await before?.();
-  fireEvent.keyDown(draft, { key: "Enter" });
-  await pass(200);
+  await take(() => void fireEvent.keyDown(draft, { key: "Enter" }));
+  await pass(100);
 }
 
 async function openThread(threadId: string) {
@@ -193,7 +224,7 @@ beforeEach(() => {
   stored = [];
   otherStored = [{ id: "u9", role: "user", content: "another question" }];
   saves.length = 0;
-  delete held[THREAD]; delete held[OTHER]; create = async () => new Response("{}"); waitingReads = 0; answering = undefined;
+  delete held[THREAD]; delete held[OTHER]; create = async () => new Response("{}"); waitingReads = 0; otherReads = 0; answering = undefined;
   resolveMessageRouting.mockReset();
   resolveMessageRouting.mockResolvedValue(CINATRA);
 });
@@ -297,7 +328,7 @@ describe("an answer that arrives late belongs to the conversation it was asked f
 
   /** Two steps in the chat that end late: a form that is saved, and a thing that is created. */
   type Before = () => Promise<void>;
-  async function form(before?: Before) {
+  async function form(before?: Before, take: Take = atOnce) {
     const saved = Promise.withResolvers<boolean>();
     let pressed = 0;
     const Form = ({ submitRef }: { submitRef: { current: unknown } }) => {
@@ -309,10 +340,10 @@ describe("an answer that arrives late belongs to the conversation it was asked f
     stored = [...FIRST, { id: "a2", role: "assistant", content: `Please fill this in. [widget:demo.form:${ID}]` }];
     const view = await mount(false, { widgets: [{ id: "demo.form", label: "Demo", component: Form }] });
     await before?.();
-    await send(view, "");
+    await take(() => press(view, ""));
     return { view, started: () => pressed, end: () => saved.resolve(true) };
   }
-  async function creation(answer: () => { ends: Promise<unknown>; end: () => void }, before?: Before) {
+  async function creation(answer: () => { ends: Promise<unknown>; end: () => void }, before?: Before, take: Take = atOnce) {
     const { ends, end } = answer();
     let asked = 0;
     create = async () => { asked += 1; return ends; };
@@ -324,9 +355,15 @@ describe("an answer that arrives late belongs to the conversation it was asked f
     };
     const view = await mount(false, { widgetManifests: [{ id: "demo", description: "demo", wizard }] });
     await before?.();
-    fireEvent.click(view.getByText("Create demo"));
-    await pass(100);
+    const button = view.getByText("Create demo");
+    await take(() => void fireEvent.click(button));
     return { view, started: () => asked, end };
+  }
+  async function edit(together: boolean, before: Before, take: Take) {
+    stored = FIRST;
+    const view = await mount(together);
+    await editMessage(view, 0, before, take);
+    return { view, started: () => turns.length, end: () => {} };
   }
   const answers = (response: () => Response) => () => {
     const { promise, resolve } = Promise.withResolvers<unknown>();
@@ -398,6 +435,31 @@ describe("an answer that arrives late belongs to the conversation it was asked f
     expect(turns).toEqual([]);
     expect(shown).toEqual({ first: false, other: true, edited: false });
     expect(texts(stored)).toEqual(texts(FIRST));
+  });
+
+  it.each([
+    ["a form is sent", (before: Before, take: Take) => form(before, take)],
+    ["a creation is asked for", (before: Before, take: Take) => creation(answers(() => new Response("{}")), before, take)],
+    ["an edit is confirmed, one assistant", (before: Before, take: Take) => edit(false, before, take)],
+    ["an edit is confirmed, several assistants", (before: Before, take: Take) => edit(true, before, take)],
+  ])("%s when the messages of the opened conversation have arrived and are not drawn yet: nothing reaches it", async (_step, start) => {
+    // red-first-expect: to deeply equal [ 'another question' ]
+    const late = Promise.withResolvers<void>();
+    held[OTHER] = late.promise;
+    const seen: string[] = [];
+    const { view, started, end } = await start(() => openThread(OTHER), whenItHasArrived(() => page!, () => late.resolve(), seen));
+    end();
+    await pass(1_000);
+    const shown = { ...on(view), notice: NOTICE.test(view.container.textContent ?? ""), edited: view.queryByText("edited") !== null };
+    view.unmount();
+    await pass(500);
+    expect(texts(otherStored)).toEqual(["another question"]);
+    expect(turns).toEqual([]);
+    expect(savesOf(OTHER)).toEqual([]);
+    expect(shown).toEqual({ first: false, other: true, notice: false, edited: false });
+    expect(started()).toBe(0);
+    // The page draws them in the same step in which it takes them.
+    expect(seen).toEqual(["drawn"]);
   });
 
   it.each([
