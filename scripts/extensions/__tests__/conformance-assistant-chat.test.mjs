@@ -163,6 +163,9 @@ describe("the capability ids in the code", () => {
     `enum Ids { ${NAME} = "email-send" }\nuse(Ids.${NAME});`,
     `const OTHER = "email-send";\nexport { OTHER as ${NAME} };`,
     `const { other: ${NAME} } = ids;\nuse(${NAME});`,
+    `import { ${NAME} } from "./ids";\nuse(${NAME});`,
+    `import { ${NAME} as ID } from "../ids";\nuse(ID);`,
+    `export { ${NAME} } from "./ids";`,
     `const [${NAME}] = ids;\nuse(${NAME});`,
   ])("passes the SDK's constant where it is no value: %s", (text) => {
     expect(judge(MODEL, { "src/a.ts": text })).toEqual([]);
@@ -180,10 +183,20 @@ describe("the capability ids in the code", () => {
     `import(${SDK}).then(({ ${NAME} }) => use(${NAME}));`,
     `import * as sdk from ${SDK};\nexport const ids = { ${NAME}: sdk.${NAME} };`,
     `import { ${NAME} } from ${SDK};\nexport const kind = typeof use(${NAME});`,
+    `let id;\n({ ${NAME}: id } = await import(${SDK}));\nuse(id);`,
+    `let ${NAME};\n({ ${NAME} } = await import(${SDK}));\nuse(${NAME});`,
+    `let id;\nconst sdk = await import(${SDK});\nfor ({ ${NAME}: id } of rows) use(id, sdk);`,
     `import { ${NAME} } from ${SDK};\nconst ids = { a: ${NAME} };`,
     `const ${NAME} = "email-send";\nexport { ${NAME} as ID } from ${SDK};`,
   ])("reads the SDK's constant used as a value: %s", (text) => {
     expect(judge(MODEL, { "src/a.ts": text })).toEqual([[PROVIDER, "src/a.ts"]]);
+  });
+
+  it("reads the SDK's constant beside a name that is taken out by an assignment", () => {
+    const text = `import * as sdk from ${SDK};\nlet id;\n({ ${NAME}: id } = rows[0]);\nuse(sdk.${NAME});`;
+    const [f] = findings(MODEL, { "src/a.ts": text });
+    expect(f?.detail).toContain("chat-user-context (line 3)");
+    expect(judge(MODEL, { "src/ids.ts": `export { ${NAME} } from ${SDK};`, "src/a.ts": `import { ${NAME} } from "./ids";\nuse(${NAME});` })).toEqual([[PROVIDER, "src/ids.ts"]]);
   });
 
   it("names the first line", () => {
@@ -221,7 +234,7 @@ describe("the files", () => {
     expect(at(path, { files: ["src", entry] })).toHaveLength(count);
   });
   it("leaves out a declaration file, which holds no program", () => {
-    const text = 'export declare const ids: ["chat-user-context"];\nexport { CHAT_USER_CONTEXT_CAPABILITY_ID } from "./ids";';
+    const text = 'export declare const ids: ["chat-user-context"];\nexport { CHAT_USER_CONTEXT_CAPABILITY_ID } from "@cinatra-ai/sdk-extensions/internal";';
     expect(judge(MODEL, { "src/ids.d.ts": text })).toEqual([]);
     expect(judge(MODEL, { "src/ids.ts": text })).toEqual([[PROVIDER, "src/ids.ts"]]);
   });

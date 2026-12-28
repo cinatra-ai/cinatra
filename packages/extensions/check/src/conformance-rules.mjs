@@ -1296,6 +1296,22 @@ function localBindings(ts) {
   return { collect, lookup };
 }
 
+/** Whether an object literal is the target of a destructuring assignment. */
+function isAssignmentTarget(ts, literal) {
+  let node = literal;
+  for (;;) {
+    const p = node.parent;
+    if (ts.isBinaryExpression(p)) return p.operatorToken.kind === ts.SyntaxKind.EqualsToken && p.left === node;
+    if (ts.isForOfStatement(p) || ts.isForInStatement(p)) return p.initializer === node;
+    const passes =
+      ts.isParenthesizedExpression(p) || ts.isAsExpression(p) || ts.isSatisfiesExpression(p) || ts.isNonNullExpression(p) ||
+      ts.isArrayLiteralExpression(p) || ts.isSpreadElement(p) || ts.isSpreadAssignment(p) || ts.isObjectLiteralExpression(p) ||
+      (ts.isPropertyAssignment(p) && p.initializer === node);
+    if (!passes) return false;
+    node = p;
+  }
+}
+
 /**
  * The lines on which the code file `rel` takes `saveObject` off a value: a
  * member access (`provider.saveObject`, `provider?.saveObject`,
@@ -1337,21 +1353,6 @@ export function objectWriteLines(rel, text, label = rel) {
     }
     ts.forEachChild(node, collect);
   };
-  /** Whether an object literal is the target of a destructuring assignment. */
-  const isAssignmentTarget = (literal) => {
-    let node = literal;
-    for (;;) {
-      const p = node.parent;
-      if (ts.isBinaryExpression(p)) return p.operatorToken.kind === ts.SyntaxKind.EqualsToken && p.left === node;
-      if (ts.isForOfStatement(p) || ts.isForInStatement(p)) return p.initializer === node;
-      const passes =
-        ts.isParenthesizedExpression(p) || ts.isAsExpression(p) || ts.isSatisfiesExpression(p) || ts.isNonNullExpression(p) ||
-        ts.isArrayLiteralExpression(p) || ts.isSpreadElement(p) || ts.isSpreadAssignment(p) || ts.isObjectLiteralExpression(p) ||
-        (ts.isPropertyAssignment(p) && p.initializer === node);
-      if (!passes) return false;
-      node = p;
-    }
-  };
   collect(sf);
   const carriesNoTypeHint = (arg) => {
     let value = unwrap(arg);
@@ -1386,7 +1387,7 @@ export function objectWriteLines(rel, text, label = rel) {
     } else if (
       (ts.isShorthandPropertyAssignment(node) || ts.isPropertyAssignment(node)) &&
       nameOf(node.name) === OBJECTS_PROVIDER_WRITE_METHOD &&
-      isAssignmentTarget(node.parent)
+      isAssignmentTarget(ts, node.parent)
     ) {
       add(node);
     }
@@ -2163,7 +2164,8 @@ export function checkMoreRoleRules(pkg, files, readText, stepReading) {
 //     throws on a port that is not requested.
 //   - A capability id is found as a text of the code, whatever is done with it:
 //     in a call, a constant, a table, a sum of texts, or as the constant of the
-//     SDK that holds it, unless this file gives that name another meaning.
+//     SDK that holds it, unless this file gives that name another meaning or
+//     imports it from a file of the package, which is read itself.
 //     Reading it is refused too: only core's chat reads it.
 // WHICH FILES: every code file of the package, whoever loads it. Only a test the
 // package does not publish is left out: `*.test.*`, `*.spec.*` and what lies
@@ -2224,6 +2226,9 @@ function refusedProviderUses(rel, text) {
   const ts = loadTypeScriptParser();
   const sf = parseCodeFile(ts, rel, text, rel);
   const bindings = localBindings(ts);
+  const isOwnFile = (specifier) => specifier.text.startsWith(".");
+  /** Whether `node` is a property of a destructuring assignment, `({ name: here } = value)`, which takes the member out. */
+  const isAssignedOut = (node) => (ts.isPropertyAssignment(node) || ts.isShorthandPropertyAssignment(node)) && isAssignmentTarget(ts, node.parent);
   // What an import brings under each name: the id its SDK constant holds, or null.
   const imported = new Map();
   // The SDK's names that an object, a class or an enum of this file gives to a member of its own.
@@ -2231,11 +2236,11 @@ function refusedProviderUses(rel, text) {
   const collect = (node) => {
     bindings.collect(node);
     if ((ts.isImportSpecifier(node) || ts.isNamespaceImport(node) || ts.isImportClause(node)) && node.name) {
-      const isValue = ts.isImportSpecifier(node) && !node.isTypeOnly && !node.parent.parent.isTypeOnly;
+      const isValue = ts.isImportSpecifier(node) && !node.isTypeOnly && !node.parent.parent.isTypeOnly && !isOwnFile(node.parent.parent.parent.moduleSpecifier);
       const id = isValue ? SDK_ID_CONSTANTS.get((node.propertyName ?? node.name).text) : null;
       imported.set(node.name.text, id ?? null);
     }
-    const isMember = ts.isPropertyAssignment(node) || ts.isPropertyDeclaration(node) || ts.isEnumMember(node);
+    const isMember = (ts.isPropertyAssignment(node) && !isAssignedOut(node)) || ts.isPropertyDeclaration(node) || ts.isEnumMember(node);
     if (isMember && SDK_ID_CONSTANTS.has(node.name.text) && !node.initializer?.getText(sf).includes(node.name.text)) ownMembers.add(node.name.text);
     ts.forEachChild(node, collect);
   };
@@ -2245,9 +2250,9 @@ function refusedProviderUses(rel, text) {
     const { parent } = node;
     const ofSdk = SDK_ID_CONSTANTS.get(node.text) ?? null;
     if (ts.isExportSpecifier(parent) && (parent.propertyName ?? parent.name) !== node) return null;
-    if (ts.isExportSpecifier(parent) && parent.parent.parent.moduleSpecifier) return ofSdk;
+    if (ts.isExportSpecifier(parent) && parent.parent.parent.moduleSpecifier) return isOwnFile(parent.parent.parent.moduleSpecifier) ? null : ofSdk;
     const isTakenOut = ts.isBindingElement(parent) && ts.isObjectBindingPattern(parent.parent) && (parent.propertyName ?? parent.name) === node;
-    if (isTakenOut || (ts.isPropertyAccessExpression(parent) && parent.name === node)) return ownMembers.has(node.text) ? null : ofSdk;
+    if (isTakenOut || (parent.name === node && isAssignedOut(parent)) || (ts.isPropertyAccessExpression(parent) && parent.name === node)) return ownMembers.has(node.text) ? null : ofSdk;
     if (parent.name === node && !ts.isShorthandPropertyAssignment(parent) && !ts.isExportSpecifier(parent)) return null;
     if (bindings.lookup(node) !== undefined) return null;
     return imported.has(node.text) ? imported.get(node.text) : ofSdk;
