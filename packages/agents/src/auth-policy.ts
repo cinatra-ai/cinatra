@@ -506,6 +506,9 @@ function matchSkillAccessToken(
  *                              the label). projectId = the one the ceiling names,
  *                              else one the actor has a grant on, and orgId = the
  *                              actor's organization; without such a one no orgId.
+ *                              A policy that names projects and is labelled with a
+ *                              wider level has the same projectId and orgId when
+ *                              there is such a one, next to the owner of its label.
  *   - personal | agent | ⊥   → owner {user, ownerId} (personal clamps to user tier).
  *
  * For the grant-scoped levels whose ref does not carry an explicit org
@@ -523,34 +526,35 @@ function skillResourceToCeilingFacets(
   if (level === "system") {
     return { orgId: null, owner: null, projectId: null };
   }
+  const named = (resource.policy ?? [])
+    .filter((token) => token.startsWith("project:"))
+    .map((token) => token.slice("project:".length));
+  const projects = named.length > 0 || level !== "project" ? named : [resource.ownerId];
+  const projectId =
+    projects.find((id) => actor.oboCeiling?.some((limit) => limit.tier === "project" && limit.id === id)) ??
+    projects.find((id) => id && actor.projectIds?.includes(id)) ??
+    null;
   if (level === "project") {
-    const named = (resource.policy ?? [])
-      .filter((token) => token.startsWith("project:"))
-      .map((token) => token.slice("project:".length));
-    const projects = named.length > 0 ? named : [resource.ownerId];
-    const projectId =
-      projects.find((id) => actor.oboCeiling?.some((limit) => limit.tier === "project" && limit.id === id)) ??
-      projects.find((id) => id && actor.projectIds?.includes(id));
-    return { orgId: projectId ? actor.organizationId ?? null : null, owner: null, projectId: projectId ?? null };
+    return { orgId: projectId ? actor.organizationId ?? null : null, owner: null, projectId };
   }
-  const orgId = resource.organizationId ?? actor.organizationId ?? null;
+  const orgId = (projectId ? null : resource.organizationId) ?? actor.organizationId ?? null;
   if (level === "team" || level === "workspace") {
     return resource.ownerId
-      ? { orgId, owner: { tier: level, id: resource.ownerId }, projectId: null }
-      : { orgId, owner: null, projectId: null };
+      ? { orgId, owner: { tier: level, id: resource.ownerId }, projectId }
+      : { orgId, owner: null, projectId };
   }
   if (level === "organization") {
     return {
       orgId,
       owner: orgId ? { tier: "organization", id: orgId } : null,
-      projectId: null,
+      projectId,
     };
   }
   // personal | agent | undefined ⇒ user-tier owner (personal-skill tools clamp to
   // the invoking user's tier).
   return resource.ownerId
-    ? { orgId, owner: { tier: "user", id: resource.ownerId }, projectId: null }
-    : { orgId, owner: null, projectId: null };
+    ? { orgId, owner: { tier: "user", id: resource.ownerId }, projectId }
+    : { orgId, owner: null, projectId };
 }
 
 /**

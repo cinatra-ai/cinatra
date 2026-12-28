@@ -151,6 +151,28 @@ describe.skipIf(!enabled)("the project skills of a call", () => {
     expect(await skillsIn(run("ada", "studio", organization("studio")), shared)).toEqual(["a-of-cy"]);
   });
 
+  it("a skill shared with a project and more widely is worked with through the project too", async () => {
+    const shared = (level: string, scope: string, ...runListVisibility: string[]) => skill(`${level}-and-project`, {
+      level, scope, accessPolicy: { runListVisibility, runDataVisibility: ["owner"], runExecuteVisibility: ["owner"], allowRunSharing: false },
+    });
+    const limitedTo = (id: string): Ceiling => [...organization("studio"), { tier: "project", id }];
+    const withTeam = [shared("team", "studio-team", "team:studio-team", "project:studio-co-owned")];
+    // bea is in the team and in the project, cy only in the project.
+    expect(await skillsIn(run("bea", "studio", limitedTo("studio-co-owned")), withTeam)).toEqual(["team-and-project"]);
+    expect(await skillsIn(run("cy", "studio", limitedTo("studio-co-owned")), withTeam)).toEqual(["team-and-project"]);
+    expect(await skillsIn(run("bea", "studio", limitedTo("studio-own")), withTeam)).toEqual([]);
+    // cy is in neither.
+    const notOfCy = [shared("team", "studio-team", "team:studio-team", "project:studio-own")];
+    expect(await skillsIn(run("bea", "studio", limitedTo("studio-own")), notOfCy)).toEqual(["team-and-project"]);
+    expect(await skillsIn(run("cy", "studio", limitedTo("studio-own")), notOfCy)).toEqual([]);
+    expect(await skillsIn(run("cy", "studio", organization("studio")), notOfCy)).toEqual([]);
+    // Shared with another organization and with a project of this one.
+    const withOffice = [shared("organization", "org", "org:office", "project:studio-own")];
+    expect(await skillsIn(run("bea", "studio", organization("studio")), withOffice)).toEqual(["organization-and-project"]);
+    expect(await skillsIn(run("bea", "studio", limitedTo("studio-own")), withOffice)).toEqual(["organization-and-project"]);
+    expect(await skillsIn(run("cy", "studio", organization("studio")), withOffice)).toEqual([]);
+  });
+
   it("a run of a platform administrator keeps to the project skills of its organization", async () => {
     expect(await skillsIn(run("ada", "studio", organization("studio")))).toEqual(["studio-of-organization", "studio-of-team"]);
   });
