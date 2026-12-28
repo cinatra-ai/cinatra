@@ -1231,14 +1231,6 @@ describe("wrapExtensionToolResult", () => {
     });
   });
 
-  it("keeps an error with a readable text beside other content, and leaves out what is no content", () => {
-    const image = { type: "image", data: "AA==", mimeType: "image/png" };
-    const link = { type: "resource_link", uri: "file:///report", name: "report" };
-    expect(wrapExtensionToolResult({
-      isError: true, content: [image, ...content, link, null, { type: "image" }], structuredContent: [1],
-    })).toEqual({ isError: true, content: [image, ...content, link] });
-  });
-
   it("reads the readable texts of an answer, trimmed", () => {
     expect(readableTexts({ content: [
       { type: "text", text: " Delivery refused\n" }, { type: "text", text: "  " }, null,

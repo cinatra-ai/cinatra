@@ -101,6 +101,7 @@ import "server-only";
 // the listed types). See the "OBJECT-TYPE SERVE" section at the foot of this
 // file for the same fail-closed matrix applied to object types.
 
+import { isCallToolResult } from "@modelcontextprotocol/client";
 import { getActorContext } from "@cinatra-ai/llm/actor-context";
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
 import type {
@@ -628,25 +629,25 @@ export function readableTexts(answer: unknown): string[] {
     .filter((text) => text !== "");
 }
 
-/** A content block as the tool contract states it: a known kind with the fields that kind needs. */
-function isContentBlock(part: unknown): part is ExtensionMcpContentBlock {
-  if (!isRecord(part)) return false;
-  const words = (from: Record<string, unknown>, ...keys: string[]) => keys.every((key) => typeof from[key] === "string");
-  switch (part.type) {
-    case "text": return words(part, "text");
-    case "image":
-    case "audio": return words(part, "data", "mimeType");
-    case "resource_link": return words(part, "uri", "name");
-    case "resource": return isRecord(part.resource) && words(part.resource, "uri") &&
-      (words(part.resource, "text") || words(part.resource, "blob"));
-    default: return false;
+/** A tool's error as its caller receives it: serialized, then judged by the protocol's own schema, the one a client
+ * applies. The schema lets data be any value; the tool contract (`ExtensionMcpToolResult`) wants an object. Null for an
+ * answer that cannot be sent or that one of the two refuses. */
+function servedToolError(raw: Record<string, unknown>): ExtensionToolEnvelope | null {
+  try {
+    const { content, structuredContent } = JSON.parse(JSON.stringify(raw)) as Record<string, unknown>;
+    if (structuredContent !== undefined && !isRecord(structuredContent)) return null;
+    const served = { isError: true, content, ...(structuredContent === undefined ? {} : { structuredContent }) };
+    return isCallToolResult(served) ? (served as ExtensionToolEnvelope) : null;
+  } catch {
+    return null;
   }
 }
 
 /** The MCP result envelope for a plain extension-handler value (mirrors the
  * connector modules): arrays → { items }, objects → as-is, scalars/undefined →
  * { result }. A tool error (`isError: true` with at least one readable text) keeps
- * its mark and its content, so a refusal never reads as a success. Shared by the
+ * its mark, its content and its data, so a refusal never reads as a success; one
+ * of another form than a client accepts keeps its mark and its words. Shared by the
  * live-transport replay (`src/lib/mcp-server.ts`) and the pinned self-invoker dispatch (`extension-authorized-dispatch.ts`) so the
  * two surfaces stay byte-identical.
  *
@@ -656,12 +657,11 @@ function isContentBlock(part: unknown): part is ExtensionMcpContentBlock {
  * (`src/lib/mcp-server.ts` used to reach the pinned dispatcher statically
  * for this one pure function). */
 export function wrapExtensionToolResult(raw: unknown): ExtensionToolEnvelope {
-  if (isRecord(raw) && raw.isError === true && readableTexts(raw).length > 0) {
-    return {
-      isError: true,
-      content: (raw.content as unknown[]).filter(isContentBlock),
-      ...(isRecord(raw.structuredContent) ? { structuredContent: raw.structuredContent } : {}),
-    };
+  if (isRecord(raw) && raw.isError === true) {
+    const words = readableTexts(raw);
+    if (words.length > 0) {
+      return servedToolError(raw) ?? { isError: true, content: words.map((text) => ({ type: "text", text })) };
+    }
   }
   const resolved = raw === undefined ? null : raw;
   return {
