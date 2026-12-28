@@ -177,9 +177,9 @@ function jsonbArrayOrEmpty(expr: string): string {
  *
  * It holds in every conversation, not only in one that the actor owns. The fence
  * below exists because evidence can name the turn of somebody else. An id cannot,
- * and whoever may save this conversation has just removed the page's copy of that
- * very message. Without the mark a member of a team could not remove an answer at
- * all: the next read would put it back.
+ * and whoever may save this conversation can already take any message out of it.
+ * Without the mark a member of a team could not remove an answer at all: the next
+ * read would put it back.
  *
  * A tombstone is the strictly more expensive way to be wrong here: a refused one
  * costs a turn that has to be removed again, an over-eager one costs a kept turn
