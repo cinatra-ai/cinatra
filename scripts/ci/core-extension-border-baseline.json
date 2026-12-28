@@ -51,6 +51,7 @@
     "vendor-short-name-call-in-core",
     "vendor-short-name-key-in-core",
     "vendor-short-name-type-in-core",
+    "vendor-name-in-type-union",
     "brand-icon-import-in-core",
     "connector-short-name-in-core-address",
     "vendor-provider-name-in-core",
@@ -61,10 +62,12 @@
     "vendor-named-module-import",
     "vendor-name-in-module-constant",
     "vendor-name-in-local-function",
+    "vendor-name-in-permitted-value",
     "vendor-name-in-stack-file",
     "vendor-client-in-bundle-externals",
     "vendor-name-in-docker-and-config-file",
-    "vendor-name-in-docker-lock-file"
+    "vendor-name-in-docker-lock-file",
+    "extension-picture-table-in-core"
   ],
   "entries": [
     {
@@ -271,6 +274,96 @@
       "rule": "core-page-imports-vendor-named-module",
       "key": "src/app/setup/model/page.tsx::imports src/app/setup/model/openai-provider-step.tsx (file openai-provider-step carries openai)",
       "reason": "A standing core page that imports a module core names after one vendor: a core component named after one vendor connector. cinatra#4519 removes it."
+    },
+    {
+      "rule": "extension-picture-table-in-core",
+      "key": "src/components/connector-brand-icons.tsx::a2a-server-connector (pair)",
+      "reason": "The connector brand icon map gives this connector a mark. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
+      "rule": "extension-picture-table-in-core",
+      "key": "src/components/connector-brand-icons.tsx::apify-connector (pair)",
+      "reason": "The connector brand icon map gives this connector a mark. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
+      "rule": "extension-picture-table-in-core",
+      "key": "src/components/connector-brand-icons.tsx::apollo-connector (pair)",
+      "reason": "The connector brand icon map gives this connector a mark. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
+      "rule": "extension-picture-table-in-core",
+      "key": "src/components/connector-brand-icons.tsx::drupal-mcp-connector (pair)",
+      "reason": "The connector brand icon map gives this connector a mark. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
+      "rule": "extension-picture-table-in-core",
+      "key": "src/components/connector-brand-icons.tsx::gemini-connector (pair)",
+      "reason": "The connector brand icon map gives this connector a mark. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
+      "rule": "extension-picture-table-in-core",
+      "key": "src/components/connector-brand-icons.tsx::github-connector (pair)",
+      "reason": "The connector brand icon map gives this connector a mark. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
+      "rule": "extension-picture-table-in-core",
+      "key": "src/components/connector-brand-icons.tsx::gmail-connector (pair)",
+      "reason": "The connector brand icon map gives this connector a mark. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
+      "rule": "extension-picture-table-in-core",
+      "key": "src/components/connector-brand-icons.tsx::google-calendar-connector (pair)",
+      "reason": "The connector brand icon map gives this connector a mark. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
+      "rule": "extension-picture-table-in-core",
+      "key": "src/components/connector-brand-icons.tsx::google-oauth-connector (pair)",
+      "reason": "The connector brand icon map gives this connector a mark. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
+      "rule": "extension-picture-table-in-core",
+      "key": "src/components/connector-brand-icons.tsx::linkedin-connector (pair)",
+      "reason": "The connector brand icon map gives this connector a mark. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
+      "rule": "extension-picture-table-in-core",
+      "key": "src/components/connector-brand-icons.tsx::linkedin-oauth-connector (pair)",
+      "reason": "The connector brand icon map gives this connector a mark. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
+      "rule": "extension-picture-table-in-core",
+      "key": "src/components/connector-brand-icons.tsx::mcp-client-connector (pair)",
+      "reason": "The connector brand icon map gives this connector a mark. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
+      "rule": "extension-picture-table-in-core",
+      "key": "src/components/connector-brand-icons.tsx::mcp-server-connector (pair)",
+      "reason": "The connector brand icon map gives this connector a mark. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
+      "rule": "extension-picture-table-in-core",
+      "key": "src/components/connector-brand-icons.tsx::plane-connector (pair)",
+      "reason": "The connector brand icon map gives this connector a mark. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
+      "rule": "extension-picture-table-in-core",
+      "key": "src/components/connector-brand-icons.tsx::tailscale-connector (pair)",
+      "reason": "The connector brand icon map gives this connector a mark. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
+      "rule": "extension-picture-table-in-core",
+      "key": "src/components/connector-brand-icons.tsx::twenty-connector (pair)",
+      "reason": "The connector brand icon map gives this connector a mark. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
+      "rule": "extension-picture-table-in-core",
+      "key": "src/components/connector-brand-icons.tsx::wordpress-mcp-connector (pair)",
+      "reason": "The connector brand icon map gives this connector a mark. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
+      "rule": "extension-picture-table-in-core",
+      "key": "src/components/connector-brand-icons.tsx::youtube-connector (pair)",
+      "reason": "The connector brand icon map gives this connector a mark. It stood in core when this rule landed. cinatra#4517 removes it."
     },
     {
       "rule": "hand-catalog-reader-in-core",
@@ -1953,11 +2046,6 @@
       "rule": "vendor-connection-key-name-in-core",
       "key": "packages/google-oauth-connection/src/index.ts::export saveGoogleOAuthSettings carries googleOAuth [vendor-short-name-in-core-export]",
       "reason": "The connection logic of the Google OAuth connector, held in a core package. It stood in core when this rule landed (cinatra#7325). cinatra#4526 removes it."
-    },
-    {
-      "rule": "vendor-connection-key-name-in-core",
-      "key": "packages/llm/src/scripted-test-provider.ts::drupal vs input.assistantHandle.trim().toLowerCase() (comparison) [vendor-short-name-decision-in-core-code]",
-      "reason": "The scripted test provider branches on one site system. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
     },
     {
       "rule": "vendor-connection-key-name-in-core",
@@ -4083,6 +4171,306 @@
       "rule": "vendor-name-in-local-function",
       "key": "src/lib/wordpress-mcp-connection.ts::function probeWordPressMcpServer carries wordpress",
       "reason": "A function for the connector of one site system. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-name-in-permitted-value",
+      "key": "packages/agents/src/integration/register-object-types.ts::schema value anthropic carries anthropic",
+      "reason": "A value in a closed list of LLM providers. It stood in core when this rule landed (cinatra#7326). cinatra#5115 removes it."
+    },
+    {
+      "rule": "vendor-name-in-permitted-value",
+      "key": "packages/agents/src/integration/register-object-types.ts::schema value gemini carries gemini",
+      "reason": "A value in a closed list of LLM providers. It stood in core when this rule landed (cinatra#7326). cinatra#5115 removes it."
+    },
+    {
+      "rule": "vendor-name-in-permitted-value",
+      "key": "packages/agents/src/integration/register-object-types.ts::schema value openai carries openai",
+      "reason": "A value in a closed list of LLM providers. It stood in core when this rule landed (cinatra#7326). cinatra#5115 removes it."
+    },
+    {
+      "rule": "vendor-name-in-permitted-value",
+      "key": "packages/agents/src/llm-provider-policy.ts::list LLM_PROVIDERS value anthropic carries anthropic",
+      "reason": "A value in a closed list of LLM providers. It stood in core when this rule landed (cinatra#7326). cinatra#5115 removes it."
+    },
+    {
+      "rule": "vendor-name-in-permitted-value",
+      "key": "packages/agents/src/llm-provider-policy.ts::list LLM_PROVIDERS value gemini carries gemini",
+      "reason": "A value in a closed list of LLM providers. It stood in core when this rule landed (cinatra#7326). cinatra#5115 removes it."
+    },
+    {
+      "rule": "vendor-name-in-permitted-value",
+      "key": "packages/agents/src/llm-provider-policy.ts::list LLM_PROVIDERS value openai carries openai",
+      "reason": "A value in a closed list of LLM providers. It stood in core when this rule landed (cinatra#7326). cinatra#5115 removes it."
+    },
+    {
+      "rule": "vendor-name-in-permitted-value",
+      "key": "packages/agents/src/oas-compiler.ts::schema value OpenAiConfig carries openai",
+      "reason": "The name of a component type in the published agent file format, which every agent file writes. It stays in core: the reading of that format (cinatra#7326)."
+    },
+    {
+      "rule": "vendor-name-in-permitted-value",
+      "key": "packages/agents/src/reserved-workspace-slugs.ts::list RESERVED_WORKSPACE_PACKAGE_SLUGS value google-oauth-connection carries googleOAuth",
+      "reason": "A name in a hand list of reserved names. It stood in core when this rule landed (cinatra#7326). cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-name-in-permitted-value",
+      "key": "packages/agents/src/resolve-agent-creation-dispatch.ts::list VALID_PROVIDERS value anthropic carries anthropic",
+      "reason": "A value in a closed list of LLM providers. It stood in core when this rule landed (cinatra#7326). cinatra#5115 removes it."
+    },
+    {
+      "rule": "vendor-name-in-permitted-value",
+      "key": "packages/agents/src/resolve-agent-creation-dispatch.ts::list VALID_PROVIDERS value gemini carries gemini",
+      "reason": "A value in a closed list of LLM providers. It stood in core when this rule landed (cinatra#7326). cinatra#5115 removes it."
+    },
+    {
+      "rule": "vendor-name-in-permitted-value",
+      "key": "packages/agents/src/resolve-agent-creation-dispatch.ts::list VALID_PROVIDERS value openai carries openai",
+      "reason": "A value in a closed list of LLM providers. It stood in core when this rule landed (cinatra#7326). cinatra#5115 removes it."
+    },
+    {
+      "rule": "vendor-name-in-permitted-value",
+      "key": "packages/agents/src/verdaccio/package-contract.ts::schema value anthropic carries anthropic",
+      "reason": "A value in a closed list of LLM providers. It stood in core when this rule landed (cinatra#7326). cinatra#5115 removes it."
+    },
+    {
+      "rule": "vendor-name-in-permitted-value",
+      "key": "packages/agents/src/verdaccio/package-contract.ts::schema value gemini carries gemini",
+      "reason": "A value in a closed list of LLM providers. It stood in core when this rule landed (cinatra#7326). cinatra#5115 removes it."
+    },
+    {
+      "rule": "vendor-name-in-permitted-value",
+      "key": "packages/agents/src/verdaccio/package-contract.ts::schema value openai carries openai",
+      "reason": "A value in a closed list of LLM providers. It stood in core when this rule landed (cinatra#7326). cinatra#5115 removes it."
+    },
+    {
+      "rule": "vendor-name-in-permitted-value",
+      "key": "packages/cli/src/extension-source-hosts.mjs::list DEFAULT_GIT_HOSTS value github.com carries github",
+      "reason": "The host of the public archives core downloads packages from. It stays in core: the download of public archives (cinatra#5069)."
+    },
+    {
+      "rule": "vendor-name-in-permitted-value",
+      "key": "packages/llm/src/errors.ts::list ANTHROPIC_SKILL_DELIVERY_ERROR_CODES value anthropic_function_tool_skill_forbidden carries anthropic",
+      "reason": "A value of the skill sync of one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-name-in-permitted-value",
+      "key": "packages/llm/src/errors.ts::list ANTHROPIC_SKILL_DELIVERY_ERROR_CODES value anthropic_skill_cap_exceeded carries anthropic",
+      "reason": "A value of the skill sync of one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-name-in-permitted-value",
+      "key": "packages/llm/src/errors.ts::list ANTHROPIC_SKILL_DELIVERY_ERROR_CODES value anthropic_skill_not_synced carries anthropic",
+      "reason": "A value of the skill sync of one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-name-in-permitted-value",
+      "key": "packages/llm/src/errors.ts::list ANTHROPIC_SKILL_DELIVERY_ERROR_CODES value anthropic_skill_preflight_failed carries anthropic",
+      "reason": "A value of the skill sync of one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-name-in-permitted-value",
+      "key": "packages/notifications/src/recipient-policy.ts::list SYSTEM_JOBS value anthropic-skill-upload-reconcile carries anthropic",
+      "reason": "A value of the skill sync of one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-name-in-permitted-value",
+      "key": "packages/notifications/src/recipient-policy.ts::list SYSTEM_JOBS value anthropic-skill-upload-reconcile-sweep carries anthropic",
+      "reason": "A value of the skill sync of one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-name-in-permitted-value",
+      "key": "packages/notifications/src/recipient-policy.ts::list USER_INITIATED_JOBS value blog-post-linkedin-draft-publish carries linkedin",
+      "reason": "A job of core's blog domain for one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#4522 removes it."
+    },
+    {
+      "rule": "vendor-name-in-permitted-value",
+      "key": "packages/notifications/src/recipient-policy.ts::list USER_INITIATED_JOBS value blog-post-wordpress-draft-creation carries wordpress",
+      "reason": "A job of core's blog domain for one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#4863 removes it."
+    },
+    {
+      "rule": "vendor-name-in-permitted-value",
+      "key": "packages/sdk-extensions/src/host-context.ts::list HOST_PORT_NAMES value nango carries nango",
+      "reason": "The connection service port of the SDK, named after its vendor. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-name-in-permitted-value",
+      "key": "packages/sdk-extensions/src/llm-provider-contract.ts::list LLM_PROVIDERS value anthropic carries anthropic",
+      "reason": "A value in a closed list of LLM providers in an SDK contract. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-name-in-permitted-value",
+      "key": "packages/sdk-extensions/src/llm-provider-contract.ts::list LLM_PROVIDERS value gemini carries gemini",
+      "reason": "A value in a closed list of LLM providers in an SDK contract. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-name-in-permitted-value",
+      "key": "packages/sdk-extensions/src/llm-provider-contract.ts::list LLM_PROVIDERS value openai carries openai",
+      "reason": "A value in a closed list of LLM providers in an SDK contract. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-name-in-permitted-value",
+      "key": "packages/sdk-extensions/src/llm-provider-contract.ts::list LLM_PROVIDER_V1_RETIREMENT_ALLOWLIST value gemini carries gemini",
+      "reason": "A value in a closed list of LLM providers in an SDK contract. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-name-in-permitted-value",
+      "key": "packages/skills/src/agent-skill-assignability.ts::list PACKAGE_ID_PREFIXES value github: carries github",
+      "reason": "The name of the source a skill's text came from. It stays in core: keeping skills in a chosen repository is core's own function (cinatra#7326)."
+    },
+    {
+      "rule": "vendor-name-in-permitted-value",
+      "key": "packages/skills/src/github.ts::list GITHUB_ARCHIVE_HOSTS value codeload.github.com carries github",
+      "reason": "A host of the public archives core downloads packages from. It stays in core: the download of public archives (cinatra#7326)."
+    },
+    {
+      "rule": "vendor-name-in-permitted-value",
+      "key": "packages/skills/src/github.ts::list GITHUB_ARCHIVE_HOSTS value github.com carries github",
+      "reason": "A host of the public archives core downloads packages from. It stays in core: the download of public archives (cinatra#7326)."
+    },
+    {
+      "rule": "vendor-name-in-permitted-value",
+      "key": "packages/skills/src/github.ts::list GITHUB_ARCHIVE_HOSTS value www.github.com carries github",
+      "reason": "A host of the public archives core downloads packages from. It stays in core: the download of public archives (cinatra#7326)."
+    },
+    {
+      "rule": "vendor-name-in-permitted-value",
+      "key": "packages/skills/src/skill-source.ts::list SKILL_SOURCE_ORIGINS value github carries github",
+      "reason": "The name of the source a skill's text came from. It stays in core: keeping skills in a chosen repository is core's own function (cinatra#7326)."
+    },
+    {
+      "rule": "vendor-name-in-permitted-value",
+      "key": "src/app/configuration/mcp/llm-access/test/route.ts::list VALID_PROVIDERS value anthropic carries anthropic",
+      "reason": "A value in a closed list of LLM providers. It stood in core when this rule landed (cinatra#7326). cinatra#5115 removes it."
+    },
+    {
+      "rule": "vendor-name-in-permitted-value",
+      "key": "src/app/configuration/mcp/llm-access/test/route.ts::list VALID_PROVIDERS value gemini carries gemini",
+      "reason": "A value in a closed list of LLM providers. It stood in core when this rule landed (cinatra#7326). cinatra#5115 removes it."
+    },
+    {
+      "rule": "vendor-name-in-permitted-value",
+      "key": "src/app/configuration/mcp/llm-access/test/route.ts::list VALID_PROVIDERS value openai carries openai",
+      "reason": "A value in a closed list of LLM providers. It stood in core when this rule landed (cinatra#7326). cinatra#5115 removes it."
+    },
+    {
+      "rule": "vendor-name-in-permitted-value",
+      "key": "src/lib/assistant-runtime/cms-assistant-config.ts::list DRUPAL_ASSISTANT_SKILL_BUNDLE value drupal-authoring-core carries drupal",
+      "reason": "A skill in the bundle of one site assistant, held in core. It stood in core when this rule landed (cinatra#7326). cinatra#4524 removes it."
+    },
+    {
+      "rule": "vendor-name-in-permitted-value",
+      "key": "src/lib/assistant-runtime/cms-assistant-config.ts::list DRUPAL_ASSISTANT_SKILL_BUNDLE value drupal-node-authoring carries drupal",
+      "reason": "A skill in the bundle of one site assistant, held in core. It stood in core when this rule landed (cinatra#7326). cinatra#4524 removes it."
+    },
+    {
+      "rule": "vendor-name-in-permitted-value",
+      "key": "src/lib/assistant-runtime/cms-assistant-config.ts::list DRUPAL_ASSISTANT_SKILL_BUNDLE value drupal-taxonomy-and-media carries drupal",
+      "reason": "A skill in the bundle of one site assistant, held in core. It stood in core when this rule landed (cinatra#7326). cinatra#4524 removes it."
+    },
+    {
+      "rule": "vendor-name-in-permitted-value",
+      "key": "src/lib/assistant-runtime/cms-assistant-config.ts::list WORDPRESS_ASSISTANT_SKILL_BUNDLE value wordpress-authoring-core carries wordpress",
+      "reason": "A skill in the bundle of one site assistant, held in core. It stood in core when this rule landed (cinatra#7326). cinatra#4524 removes it."
+    },
+    {
+      "rule": "vendor-name-in-permitted-value",
+      "key": "src/lib/assistant-runtime/cms-assistant-config.ts::list WORDPRESS_ASSISTANT_SKILL_BUNDLE value wordpress-media-library carries wordpress",
+      "reason": "A skill in the bundle of one site assistant, held in core. It stood in core when this rule landed (cinatra#7326). cinatra#4524 removes it."
+    },
+    {
+      "rule": "vendor-name-in-permitted-value",
+      "key": "src/lib/assistant-runtime/cms-assistant-config.ts::list WORDPRESS_ASSISTANT_SKILL_BUNDLE value wordpress-post-authoring carries wordpress",
+      "reason": "A skill in the bundle of one site assistant, held in core. It stood in core when this rule landed (cinatra#7326). cinatra#4524 removes it."
+    },
+    {
+      "rule": "vendor-name-in-permitted-value",
+      "key": "src/lib/assistant-runtime/model-routing.ts::list PROVIDERS_WITHOUT_NATIVE_MCP value gemini carries gemini",
+      "reason": "A value in a closed list of LLM providers. It stood in core when this rule landed (cinatra#7326). cinatra#5115 removes it."
+    },
+    {
+      "rule": "vendor-name-in-permitted-value",
+      "key": "src/lib/auth-route-guard.ts::list PUBLIC_EXACT_PATHS value /api/openai/connection-status carries openai",
+      "reason": "The address of a status route for one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5114 removes it."
+    },
+    {
+      "rule": "vendor-name-in-permitted-value",
+      "key": "src/lib/auth-route-guard.ts::list PUBLIC_PATH_PREFIXES value /api/nango/webhook carries nango",
+      "reason": "A value named after the connection service. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
+    },
+    {
+      "rule": "vendor-name-in-permitted-value",
+      "key": "src/lib/auth-route-guard.ts::list SETUP_PATH_PREFIXES value /configuration/apps/openai carries openai",
+      "reason": "The address of a settings page for one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-name-in-permitted-value",
+      "key": "src/lib/auth-route-guard.ts::list SETUP_PATH_PREFIXES value /configuration/llm/openai carries openai",
+      "reason": "The address of a settings page for one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-name-in-permitted-value",
+      "key": "src/lib/connect-provisioning.ts::list CONNECT_CLIENTS value drupal carries drupal",
+      "reason": "A value in a closed list of the two site systems. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-name-in-permitted-value",
+      "key": "src/lib/connect-provisioning.ts::list CONNECT_CLIENTS value wordpress carries wordpress",
+      "reason": "A value in a closed list of the two site systems. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-name-in-permitted-value",
+      "key": "src/lib/connector-instance-site-inventory-contract.ts::schema value wordpress carries wordpress",
+      "reason": "A value in a closed list of the two site systems. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-name-in-permitted-value",
+      "key": "src/lib/embed/bridge-protocol.ts::list EMBED_ASSISTANTS value drupal carries drupal",
+      "reason": "A value in a closed list of the two site systems. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-name-in-permitted-value",
+      "key": "src/lib/embed/bridge-protocol.ts::list EMBED_ASSISTANTS value wordpress carries wordpress",
+      "reason": "A value in a closed list of the two site systems. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-name-in-permitted-value",
+      "key": "src/lib/extension-capability-ownership-grants.ts::list HOST_RESERVED_PACKAGES value @cinatra-ai/google-oauth-connection carries googleOAuth",
+      "reason": "The package of the connection logic of one connector. It stood in core when this rule landed (cinatra#7326). cinatra#4526 removes it."
+    },
+    {
+      "rule": "vendor-name-in-permitted-value",
+      "key": "src/lib/extension-schema-config.ts::list FIELD_KINDS value nango-connect carries nango",
+      "reason": "A value named after the connection service. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
+    },
+    {
+      "rule": "vendor-name-in-permitted-value",
+      "key": "src/lib/register-host-connector-services.ts::list CONNECTOR_INSTANCE_INVOKER_KINDS value drupal carries drupal",
+      "reason": "A value in a closed list of the two site systems. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-name-in-permitted-value",
+      "key": "src/lib/register-host-connector-services.ts::list CONNECTOR_INSTANCE_INVOKER_KINDS value wordpress carries wordpress",
+      "reason": "A value in a closed list of the two site systems. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-name-in-permitted-value",
+      "key": "src/lib/widget-chat-resume-token.ts::list CONNECTOR_KINDS value drupal carries drupal",
+      "reason": "A value in a closed list of the two site systems. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-name-in-permitted-value",
+      "key": "src/lib/widget-chat-resume-token.ts::list CONNECTOR_KINDS value wordpress carries wordpress",
+      "reason": "A value in a closed list of the two site systems. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-name-in-permitted-value",
+      "key": "src/lib/widget-mcp-actor-token.ts::list CONNECTOR_KINDS value drupal carries drupal",
+      "reason": "A value in a closed list of the two site systems. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-name-in-permitted-value",
+      "key": "src/lib/widget-mcp-actor-token.ts::list CONNECTOR_KINDS value wordpress carries wordpress",
+      "reason": "A value in a closed list of the two site systems. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
     },
     {
       "rule": "vendor-name-in-sdk-member",
@@ -6528,6 +6916,111 @@
       "rule": "vendor-short-name-type-in-core",
       "key": "packages/metric-contracts/src/events.ts::openai vs provider (identity type)",
       "reason": "A core usage event type fixes the provider the knowledge graph service bills against to one LLM provider's short name. cinatra#5372 removes it."
+    },
+    {
+      "rule": "vendor-name-in-type-union",
+      "key": "packages/agents/src/resolve-agent-creation-dispatch.ts::type union member anthropic_empty_skill_ids carries anthropic",
+      "reason": "An error code of the skill upload of one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-name-in-type-union",
+      "key": "packages/agents/src/schema.ts::type union member github carries github",
+      "reason": "The value names where an imported agent or skill package came from. It stays in core: core records the origin of what it imports (cinatra#7326)."
+    },
+    {
+      "rule": "vendor-name-in-type-union",
+      "key": "packages/chat/src/syntax-highlight.ts::type union member github-dark carries github",
+      "reason": "The name of a color theme of the highlighting library. It stays in core: the name the library gives its theme (cinatra#7326)."
+    },
+    {
+      "rule": "vendor-name-in-type-union",
+      "key": "packages/chat/src/syntax-highlight.ts::type union member github-light carries github",
+      "reason": "The name of a color theme of the highlighting library. It stays in core: the name the library gives its theme (cinatra#7326)."
+    },
+    {
+      "rule": "vendor-name-in-type-union",
+      "key": "packages/google-oauth-connection/src/index.ts::type union member googleCalendar carries googleCalendar",
+      "reason": "A service of the Google OAuth connector, in a core package. It stood in core when this rule landed (cinatra#7326). cinatra#4526 removes it."
+    },
+    {
+      "rule": "vendor-name-in-type-union",
+      "key": "packages/google-oauth-connection/src/index.ts::type union member googleOAuth carries googleOAuth",
+      "reason": "A service of the Google OAuth connector, in a core package. It stood in core when this rule landed (cinatra#7326). cinatra#4526 removes it."
+    },
+    {
+      "rule": "vendor-name-in-type-union",
+      "key": "packages/mcp-server/src/index.tsx::type union member tailscale-auto carries tailscale",
+      "reason": "A value for the tunnel of one connector. It stood in core when this rule landed (cinatra#7326). cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-name-in-type-union",
+      "key": "packages/mcp-server/src/index.tsx::type union member tailscale-funnel carries tailscale",
+      "reason": "A value for the tunnel of one connector. It stood in core when this rule landed (cinatra#7326). cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-name-in-type-union",
+      "key": "packages/mcp-server/src/llm-credentials.ts::type union member tailscale-auto carries tailscale",
+      "reason": "A value for the tunnel of one connector. It stood in core when this rule landed (cinatra#7326). cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-name-in-type-union",
+      "key": "packages/mcp-server/src/llm-credentials.ts::type union member tailscale-funnel carries tailscale",
+      "reason": "A value for the tunnel of one connector. It stood in core when this rule landed (cinatra#7326). cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-name-in-type-union",
+      "key": "packages/sdk-extensions/src/llm-provider-adapter-contract.ts::type union member anthropic_container carries anthropic",
+      "reason": "A skill delivery mode named after one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5111 removes it."
+    },
+    {
+      "rule": "vendor-name-in-type-union",
+      "key": "packages/sdk-extensions/src/llm-provider-adapter-contract.ts::type union member gemini_inline carries gemini",
+      "reason": "A skill delivery mode named after one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5111 removes it."
+    },
+    {
+      "rule": "vendor-name-in-type-union",
+      "key": "packages/sdk-extensions/src/llm-provider-adapter-contract.ts::type union member openai_shell carries openai",
+      "reason": "A skill delivery mode named after one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5111 removes it."
+    },
+    {
+      "rule": "vendor-name-in-type-union",
+      "key": "packages/skills/src/skill-package-source.ts::type union member github carries github",
+      "reason": "The value names where the text of a skill came from. It stays in core: keeping skills in a chosen repository is a function of core (cinatra#7326)."
+    },
+    {
+      "rule": "vendor-name-in-type-union",
+      "key": "packages/skills/src/skill-source.ts::type union member github carries github",
+      "reason": "The value names where the text of a skill came from. It stays in core: keeping skills in a chosen repository is a function of core (cinatra#7326)."
+    },
+    {
+      "rule": "vendor-name-in-type-union",
+      "key": "src/lib/extension-capabilities-registry.ts::type union member deleteNangoConnectionStrict carries nango",
+      "reason": "A name of the connection service's contract. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-name-in-type-union",
+      "key": "src/lib/extension-capabilities-registry.ts::type union member getNangoSettingsEnvManaged carries nango",
+      "reason": "A name of the connection service's contract. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-name-in-type-union",
+      "key": "src/lib/extension-schema-config.ts::type union member nango-connect carries nango",
+      "reason": "A value named after the connection service. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
+    },
+    {
+      "rule": "vendor-name-in-type-union",
+      "key": "src/lib/external-mcp-registry.ts::type union member nango-config carries nango",
+      "reason": "A value named after the connection service. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
+    },
+    {
+      "rule": "vendor-name-in-type-union",
+      "key": "src/lib/external-mcp-registry.ts::type union member nango-import carries nango",
+      "reason": "A value named after the connection service. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
+    },
+    {
+      "rule": "vendor-name-in-type-union",
+      "key": "src/lib/marketplace-detail-view.ts::type union member linkedin carries linkedin",
+      "reason": "A network in the choice of the share links on a detail page. It stays in core: the reader picks where to share (cinatra#7326)."
     },
     {
       "rule": "vendor-name-in-docker-and-config-file",
