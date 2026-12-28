@@ -23,6 +23,18 @@ vi.mock("@/app/api/chat/runner", () => ({
     turn.send("done", {});
   },
 }));
+/** How often the server stood still for the database. */
+const sync = vi.hoisted(() => ({ reads: 0 }));
+vi.mock("@/lib/postgres-sync", async (original) => {
+  const real = await original<typeof import("@/lib/postgres-sync")>();
+  return {
+    ...real,
+    runPostgresQueriesSync: (...asked: Parameters<typeof real.runPostgresQueriesSync>) => {
+      sync.reads += 1;
+      return real.runPostgresQueriesSync(...asked);
+    },
+  };
+});
 vi.mock("@/lib/wizard-manifest-registry", () => ({
   getAllManifests: async () => [{
     id: "offers",
@@ -103,6 +115,9 @@ async function agent(status: string, over: { parent?: string; ago?: number } = {
   );
   return id;
 }
+/** The run failed, and its person started it again (`resetAgentRun`). */
+const startsAgain = (runId: string, status: string) =>
+  db.query(`UPDATE cinatra."agent_runs" SET status = $2, reset_generation = reset_generation + 1 WHERE id = $1`, [runId, status]);
 const moves = (runId: string, status: string) =>
   db.query(`UPDATE cinatra."agent_runs" SET status = $2, pause_generation = pause_generation + ($2 = 'pending_approval')::int WHERE id = $1`, [runId, status]);
 
@@ -256,6 +271,10 @@ describe.skipIf(!RUN)("an open card and the messages that wait", () => {
       const { denied } = await parked();
       return { shown: { content: "Shall I delete it?" }, answered: denied };
     }],
+    ["the same tool, whose time runs out", async () => {
+      const { late } = await parked();
+      return { shown: { content: "Shall I delete it?" }, answered: late };
+    }],
     ["the schedule of an agent", async () => {
       const run = await agent("pending_trigger");
       const ref = refs.encodeScheduleRunRef({ runId: run })!;
@@ -293,7 +312,11 @@ describe.skipIf(!RUN)("an open card and the messages that wait", () => {
     await add(thread, "m-1", { behind: "a-1" });
     await add(thread, "m-2", { behind: "a-1" });
     expect(await after(thread)).toBe("card m-1 m-2");
+    // It can wait for days, so from here on nobody else waits for a look.
+    sync.reads = 0;
     expect(await after(thread)).toBe("card m-1 m-2");
+    expect(await after(thread)).toBe("card m-1 m-2");
+    expect(sync.reads).toBe(0);
     await answered();
     expect(await after(thread)).toBe("free");
     expect(asked.get(thread)).toEqual(["text of m-2"]);
@@ -312,6 +335,17 @@ describe.skipIf(!RUN)("an open card and the messages that wait", () => {
     await moves(run, "running");
     await moves(run, "pending_approval");
     expect(await after(thread)).toBe("card m-2");
+  });
+
+  it.each(["pending_input", "pending_trigger"])("holds for a card from before that comes again after a new start: %s", async (status) => {
+    const thread = await conversation();
+    const run = await agent(status, { ago: 300 });
+    await answer(thread, "a-1", { run }, 400);
+    await answer(thread, "a-2", { content: "Something else." }, 60);
+    await add(thread, "m-1", { behind: "a-2" });
+    await moves(run, "failed");
+    await startsAgain(run, status);
+    expect(await after(thread)).toBe("card m-1");
   });
 
   it("holds for a new question of an agent that began before the answer, and that has published before", async () => {
@@ -355,7 +389,7 @@ describe.skipIf(!RUN)("an open card and the messages that wait", () => {
   describe("a tool that waits for a yes", () => {
     /** Asked without the cards that the person knew: whether there is one at all. */
     const waits = (threadId: string) =>
-      cards.cardWaitsFor({ threadId, messages: (read(threadId)?.messages ?? []) as Record<string, unknown>[], known: [], userId: "u-1", orgId: "org-1" });
+      cards.cardWaitsFor({ threadId, messages: (read(threadId)?.messages ?? []) as Record<string, unknown>[], known: [], userId: "u-1", orgId: "org-1" }).then((card) => card !== null);
 
     it.each([
       ["of another person", () => parked({ user: "u-2" })],
@@ -454,6 +488,54 @@ describe.skipIf(!RUN)("an open card and the messages that wait", () => {
     expect(asked.get(thread)).toEqual(["text of m-1"]);
   });
 
+  describe("looks at everything again, and not only at the card that holds,", () => {
+    /** The card of A holds a message of A and then one of `user`. */
+    async function held(user = "u-1") {
+      const thread = await conversation();
+      const run = await agent("pending_approval");
+      await answer(thread, "a-1", { run });
+      await add(thread, "m-1", { behind: "a-1" });
+      await add(thread, "m-2", { behind: "a-1", user });
+      expect(await after(thread)).toBe("card m-1 m-2");
+      return { thread, run };
+    }
+
+    it("when the message of the person who may answer it is gone", async () => {
+      const { thread } = await held("u-2");
+      await store.changeWaitingMessage({ threadId: thread, place: PLACE, id: "m-1", page: "page-a", change: { kind: "delete" } });
+      expect(await after(thread)).toBe("free");
+      expect(asked.get(thread)).toEqual(["text of m-2"]);
+    });
+
+    it("when the question behind the card was asked again", async () => {
+      const { thread } = await held();
+      await db.query(`UPDATE cinatra."assistant_turns" SET superseded_at = now() WHERE thread_id = $1`, [thread]);
+      await answer(thread, "a-2", { content: "Something else." }, 5);
+      expect(await after(thread)).toBe("free");
+    });
+
+    it("when the answer with the card was taken out, and nothing came for it", async () => {
+      const { thread } = await held();
+      await answer(thread, "a-2", { content: "Something else." }, 5);
+      expect(await after(thread)).toBe("card m-1 m-2");
+      await db.query(`UPDATE cinatra."assistant_turns" SET superseded_at = now() WHERE thread_id = $1 AND message_id = 'a-1'`, [thread]);
+      expect(await after(thread)).toBe("free");
+    });
+
+    it("after five minutes, because the person can have lost the right to answer it", async () => {
+      const { thread, run } = await held();
+      await db.query(`UPDATE cinatra."agent_runs" SET run_by = 'u-2' WHERE id = $1`, [run]);
+      expect(await after(thread)).toBe("card m-1 m-2");
+      const later = (minutes: number) => db.query(
+        `UPDATE cinatra."assistant_waiting_lanes" SET held_by = jsonb_set(held_by, '{until}', to_jsonb((held_by->>'until')::timestamptz - $2 * interval '1 minute'))
+          WHERE thread_id = $1`, [thread, minutes]);
+      await later(4);
+      expect(await after(thread)).toBe("card m-1 m-2");
+      await later(1);
+      expect(await after(thread)).toBe("free");
+    });
+  });
+
   it("never answers a card with a message, whatever the message says", async () => {
     const thread = await conversation();
     const { ref, id } = await review(await agent("completed"));
@@ -490,6 +572,9 @@ describe.skipIf(!RUN)("an open card and the messages that wait", () => {
       await answer(thread, "a-1", { content }, 60);
       await add(thread, "m-1", { behind: "a-1" });
       expect(await after(thread)).toBe("card m-1");
+      sync.reads = 0;
+      expect(await after(thread)).toBe("card m-1");
+      expect(sync.reads).toBe(0);
       await answer(thread, "a-2", { content }, 0);
       expect(await after(thread)).toBe("card m-1");
       await answer(thread, "a-3", { content: "Thank you." }, -1);
@@ -522,7 +607,7 @@ describe.skipIf(!RUN)("an open card and the messages that wait", () => {
         { id: "q-2", role: "user", content: "Something else" },
       ];
       const waits = (shown: typeof messages) =>
-        cards.cardWaitsFor({ threadId: "t-form", messages: shown, known: [], userId: "u-1", orgId: "org-1" });
+        cards.cardWaitsFor({ threadId: "t-form", messages: shown, known: [], userId: "u-1", orgId: "org-1" }).then((card) => card !== null);
       expect(await waits(messages.slice(0, 1))).toBe(true);
       expect(await waits(messages)).toBe(false);
     });

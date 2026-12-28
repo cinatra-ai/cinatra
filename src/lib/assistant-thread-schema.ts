@@ -285,7 +285,8 @@ export function assistantThreadSchemaQueries(schemaName: string): { text: string
     //                   hold anything;
     //   known_cards     the cards that were open before the running answer began;
     //   look_after      when the server looks again;
-    //   held_at         since when a card holds them.
+    //   held_at         since when a card holds them;
+    //   held_by         that card, and the state in which it was found (`holdLane`).
     { text: `CREATE TABLE IF NOT EXISTS "${s}"."assistant_waiting_lanes" (
       thread_id text NOT NULL REFERENCES "${s}"."assistant_threads" (id) ON DELETE CASCADE,
       place text NOT NULL,
@@ -298,7 +299,7 @@ export function assistantThreadSchemaQueries(schemaName: string): { text: string
       look_after timestamptz,
       PRIMARY KEY (thread_id, place)
     )` },
-    { text: `ALTER TABLE "${s}"."assistant_waiting_lanes" ADD COLUMN IF NOT EXISTS held_at timestamptz` },
+    { text: `ALTER TABLE "${s}"."assistant_waiting_lanes" ADD COLUMN IF NOT EXISTS held_at timestamptz, ADD COLUMN IF NOT EXISTS held_by jsonb` },
     // `content` is the whole message with its files. `asked_by_user_id` and
     // `asked_in_org_id` say under whose rights it runs, `assistant` whom it asks (empty:
     // as a message that names nobody). A page that changes a message holds it until

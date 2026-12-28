@@ -18,7 +18,7 @@ vi.mock("@/lib/lifecycle/bound-turn-actor", () => ({ resolveBoundTurnActor }));
 vi.mock("@/lib/wizard-manifest-registry", () => ({ getAllManifests: async () => [] }));
 
 // Loaded here, so a missing module is a failed test and not a file that does not load.
-const { cardWaitsFor, cardsFromBefore } = (await import("@/lib/assistant-runtime/waiting-cards")
+const { cardWaitsFor, cardsFromBefore, stillWaits } = (await import("@/lib/assistant-runtime/waiting-cards")
   .catch(() => ({}))) as typeof import("@/lib/assistant-runtime/waiting-cards");
 
 const person = { userId: "u-1", orgId: "org-1" };
@@ -26,10 +26,11 @@ const messages = [{ id: "a-1", role: "assistant", parts: [{ kind: "tool_call", i
 const proposal = [{ id: "a-1", role: "assistant", dataParts: [{ viewType: "trigger_schedule_proposal", ref: "proposal.of-a-schedule" }] }];
 const rows = (...kinds: string[]) =>
   runPostgresQueriesAsync.mockResolvedValue([{ rows: kinds.map((kind) => ({ name: `${kind}:1`, of: `run-of-${kind}`, kind, before: false })) }]);
-const waits = (known: string[] = [], shown: Record<string, unknown>[] = messages) => {
+const card = (known: string[] = [], shown: Record<string, unknown>[] = messages) => {
   expect(cardWaitsFor, "the server knows the open cards").toBeTypeOf("function");
   return cardWaitsFor({ ...person, threadId: "t-1", messages: shown, known });
 };
+const waits = async (...of: Parameters<typeof card>) => (await card(...of)) !== null;
 /** Which right on which run was asked. */
 const asked = () => enforceReviewRunAccess.mock.calls.map(([runId, , right]) => `${right} ${runId}`);
 
@@ -112,6 +113,16 @@ describe("the person and an open card", () => {
     }
     resolveProposalForReader.mockRejectedValue(new Error("no reply"));
     await expect(waits([], proposal)).rejects.toThrow("no reply");
+  });
+
+  it("asks for the same proposal again, for this person", async () => {
+    resolveProposalForReader.mockResolvedValue({ phase: "proposal", canConfirm: true });
+    const found = await card([], proposal);
+    expect(stillWaits, "the server can ask for one card").toBeTypeOf("function");
+    expect(await stillWaits(found!, person)).toBe(true);
+    expect(resolveProposalForReader).toHaveBeenLastCalledWith("proposal.of-a-schedule", expect.objectContaining(person));
+    resolveProposalForReader.mockResolvedValue({ phase: "settled" });
+    expect(await stillWaits(found!, person)).toBe(false);
   });
 
   it("looks for the agents that an assistant shows, and not for those that a person names", async () => {
