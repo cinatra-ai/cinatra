@@ -597,7 +597,7 @@ export async function runWindowTurn(
         turnId: messageId,
         runId: `run-window:${input.runId}`,
       },
-      ...(stop ? { signal: stop.signal } : {}),
+      ...(stop ? { stopSignal: stop.signal } : {}),
       // W5a's claim, bounded and then passed through. The runtime re-resolves
       // it under this person's access and mints the single-use grant, or does
       // not; nothing here concludes anything from it.
