@@ -11,7 +11,7 @@ import "server-only";
 
 import { createHash, randomUUID } from "node:crypto";
 import { types } from "node:util";
-import { and, asc, desc, eq, getTableColumns, gt, inArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, getTableColumns, gt, inArray, isNotNull, or, sql } from "drizzle-orm";
 
 import { pgSchema, text } from "drizzle-orm/pg-core";
 
@@ -615,6 +615,19 @@ export async function readUnusedReleasedDecisionId(runId: string): Promise<strin
     .orderBy(desc(d.createdAt), desc(d.id))
     .limit(1);
   return row?.status === "released" && row.callsInFlight === null && row.firstCallAt === null ? row.id : null;
+}
+
+/** cinatra#7708 — was a publishing call ever started in this run, under any decision of any of its attempts? A run that
+ *  started none changed nothing outside Cinatra through its publishing steps. `calls_in_flight` is read too: a row
+ *  claimed before `first_call_at` existed has it. */
+export async function readRunStartedPublishCall(runId: string): Promise<boolean> {
+  const d = agentRunPublishDecisions;
+  const rows = await db
+    .select({ id: d.id })
+    .from(d)
+    .where(and(eq(d.runId, requireText(runId, "runId")), or(isNotNull(d.firstCallAt), isNotNull(d.callsInFlight))))
+    .limit(1);
+  return rows.length > 0;
 }
 
 /** Stops left unmade: the NEWEST decision of each run, when it is declined or expired, of the run's current attempt, and

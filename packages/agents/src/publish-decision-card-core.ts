@@ -44,7 +44,7 @@ import {
   type PublishApproveAnswer,
   type PublishDecisionAnswer,
 } from "./publish-decision-actions";
-import { readLatestDecisionForRun, readUnusedReleasedDecisionId } from "./publish-decision-store";
+import { readLatestDecisionForRun, readRunStartedPublishCall, readUnusedReleasedDecisionId } from "./publish-decision-store";
 import { readAgentRunById, readAgentTemplateById, type AgentRunRecord } from "./store";
 
 export { PUBLISH_DECISION_CARD_NONE, PUBLISH_DECISION_MAX_NOTE_LENGTH } from "./publish-decision-card";
@@ -155,7 +155,12 @@ async function cardStateForRun(
       if (run.status === "stopped" || run.status === "failed") {
         const unused = await readUnusedReleasedDecisionId(run.id).catch(() => undefined);
         if (unused === undefined) return PUBLISH_DECISION_CARD_NONE;
-        if (unused === decision.id) return settled((deciderName) => ({ state: "approved", ...common, deciderName, runEnded: true }));
+        if (unused === decision.id) {
+          // Another gate of the run may have published: the card says nothing changed only for a run that started no call.
+          const started = await readRunStartedPublishCall(run.id).catch(() => undefined);
+          if (started === undefined) return PUBLISH_DECISION_CARD_NONE;
+          if (!started) return settled((deciderName) => ({ state: "approved", ...common, deciderName, runEnded: true }));
+        }
       }
       return settled((deciderName) => ({ state: "approved", ...common, deciderName }));
     }

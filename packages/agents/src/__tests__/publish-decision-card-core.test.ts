@@ -20,7 +20,11 @@ const storeMock = vi.hoisted(() => ({
 }));
 vi.mock("../store", () => storeMock);
 
-const decisions = vi.hoisted(() => ({ readLatestDecisionForRun: vi.fn(), readUnusedReleasedDecisionId: vi.fn() }));
+const decisions = vi.hoisted(() => ({
+  readLatestDecisionForRun: vi.fn(),
+  readUnusedReleasedDecisionId: vi.fn(),
+  readRunStartedPublishCall: vi.fn(),
+}));
 vi.mock("../publish-decision-store", () => decisions);
 
 const access = vi.hoisted(() => ({
@@ -142,6 +146,7 @@ describe("which card a run shows", () => {
 
   it.each(["stopped", "failed"])("a %s run with an unused release marks the approved card runEnded", async (status) => {
     decisions.readUnusedReleasedDecisionId.mockResolvedValue("d1");
+    decisions.readRunStartedPublishCall.mockResolvedValue(false);
     expect(await readReleased(status)).toMatchObject({ state: "approved", runEnded: true });
     expect(decisions.readUnusedReleasedDecisionId).toHaveBeenCalledWith(RUN.id);
   });
@@ -167,6 +172,22 @@ describe("which card a run shows", () => {
     expect(card.state).toBe("approved");
     expect(card).not.toHaveProperty("runEnded");
     expect(decisions.readUnusedReleasedDecisionId).not.toHaveBeenCalled();
+  });
+
+  // Two gates: the first one published, the second was allowed and the run failed before its call.
+  it("a failed run that published under an earlier gate keeps the usual approved card", async () => {
+    decisions.readUnusedReleasedDecisionId.mockResolvedValue("d1");
+    decisions.readRunStartedPublishCall.mockResolvedValue(true);
+    const card = await readReleased("failed");
+    expect(card.state).toBe("approved");
+    expect(card).not.toHaveProperty("runEnded");
+    expect(decisions.readRunStartedPublishCall).toHaveBeenCalledWith(RUN.id);
+  });
+
+  it("a fault reading the run's publishing calls draws no card", async () => {
+    decisions.readUnusedReleasedDecisionId.mockResolvedValue("d1");
+    decisions.readRunStartedPublishCall.mockRejectedValue(new Error("read failed"));
+    expect(await readReleased("failed")).toBe(core.PUBLISH_DECISION_CARD_NONE);
   });
 
   it("a fault checking the unused release draws no card", async () => {

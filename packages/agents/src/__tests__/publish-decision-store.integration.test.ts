@@ -255,6 +255,23 @@ describe.skipIf(!HAS_DB)("publish-decision store on Postgres", () => {
     expect(rows[0].n).toBe(0);
   });
 
+  it("cinatra#7708: a call started under one gate counts for the whole run, also beside a later allowed gate with none", async () => {
+    const runId = await seedRun(`run-${randomUUID()}`, "running");
+    const first = (await store.insertParkedDecision(park({ runId, nodeId: "announce" }))).decision;
+    await store.decide(first.id, { from: "parked", to: "released", actor: "user-1" });
+    expect(await store.readRunStartedPublishCall(runId)).toBe(false);
+    expect(await store.claimPublishCall(first.id, dbMod.db)).toBe(true);
+    await store.endPublishCall(first.id);
+    const second = (await store.insertParkedDecision(park({ runId, nodeId: "post", gateTaskId: "task-2" }))).decision;
+    await store.decide(second.id, { from: "parked", to: "released", actor: "user-1" });
+    expect(await store.readUnusedReleasedDecisionId(runId)).toBe(second.id);
+    expect(await store.readRunStartedPublishCall(runId)).toBe(true);
+    // A retry's new attempt does not undo what the run already did outside.
+    await admin.query(`UPDATE ${RUNS_TABLE} SET reset_generation = reset_generation + 1 WHERE id = $1`, [runId]);
+    expect(await store.readRunStartedPublishCall(runId)).toBe(true);
+    expect(await store.readRunStartedPublishCall(`run-${randomUUID()}`)).toBe(false);
+  });
+
   it("both readers answer the newest row: by created_at, then by id on a tie", async () => {
     const input = park();
     await seedRun(input.runId);
