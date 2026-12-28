@@ -1338,7 +1338,7 @@ async function listExtensionPackagesWithin(
     if (budgetLeft !== null && budgetLeft <= 0) break;
     if (signal.aborted) break;
     // The ceiling is never below the caller's own demand: a deliberate
-    // full-sweep caller (marketplace-sync asks for 10_000) must not fall from
+    // full-sweep caller (the hourly run of the newest versions asks for all) must not fall from
     // one wide batch to a 128-at-a-time crawl after its first chunk.
     chunkSize = Math.min(chunkSize * 2, Math.max(CATALOG_HYDRATION_MAX_CHUNK, need));
   }

@@ -711,7 +711,8 @@ describe("agent creation: built in a private folder, published under `proposed`,
     expect(await resolveMaxSatisfyingVersion({ packageName: "@fixture-ns/lantern-notes-agent", range: "*" }, registryConfig())).toBe("0.1.0");
   });
 
-  it("a package with a newer proposed version lists and resolves its approved version only", async () => {
+  // red-first-expect: Cannot find package '@/lib/extension-newest-versions-deps'
+  it("a package with a newer proposed version lists, resolves and stores its approved version only", async () => {
     const first = await propose(proposal("lantern-notes-agent", "0.1.0"), author);
     await decide(rowOf(first), "approve", admin);
     await propose(proposal("lantern-notes-agent", "0.2.0"), { ...author, userId: "user-ember" });
@@ -722,6 +723,13 @@ describe("agent creation: built in a private folder, published under `proposed`,
     const agents = await listAgentPackages({ limit: 100, viewerScope: "@fixture-ns" }, registryConfig());
     expect(agents.map((a) => a.packageVersion)).toEqual(["0.1.0"]);
     expect(await resolveMaxSatisfyingVersion({ packageName: "@fixture-ns/lantern-notes-agent", range: "^0.1.0 || ^0.2.0" }, registryConfig())).toBe("0.1.0");
+    // The hourly run that stores the newest version of each package.
+    const { buildNewestVersionsDeps } = await import("@/lib/extension-newest-versions-deps");
+    const { refreshNewestVersions } = await import("../../../marketplace-sync/src");
+    const store = new InMemoryExtensionUpdateReadModelStore();
+    const run = await refreshNewestVersions((await buildNewestVersionsDeps({ updateReadModelStore: store }))!);
+    expect(run).toEqual({ total: 1, stored: 1, failures: [] });
+    expect((await store.read(["@fixture-ns/lantern-notes-agent"])).get("@fixture-ns/lantern-notes-agent")?.latestVersion).toBe("0.1.0");
   });
 
   it("a name check that cannot read gives the member a neutral refusal", async () => {

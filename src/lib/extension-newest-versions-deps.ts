@@ -27,8 +27,9 @@ export async function buildNewestVersionsDeps(
 
   return {
     packageNames: async () => {
-      // Every package the registry shows, of any vendor and kind.
-      const summaries = await listExtensionPackages({ limit: 10_000 }, registry);
+      // Every package the registry shows, of any vendor and kind, in one listing without an end: each
+      // page of the listing would read all packages before it again.
+      const summaries = await listExtensionPackages({ limit: Number.MAX_SAFE_INTEGER }, registry);
       return summaries.map((s) => s.packageName);
     },
     readNewestManifest: async (packageName) => {

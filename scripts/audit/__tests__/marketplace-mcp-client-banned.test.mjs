@@ -33,7 +33,9 @@ describe("CURRENT_ALLOWLIST", () => {
 
   // red-first-expect: to deeply equal []
   it("lists no file of the job that keeps the newest versions: it calls no function of the marketplace", () => {
-    expect(CURRENT_ALLOWLIST.filter((file) => file.startsWith("packages/marketplace-sync/"))).toEqual([]);
+    // The package of the job, and the file (with its test) that gives it this instance's registry and store.
+    const ofTheJob = (file) => file.startsWith("packages/marketplace-sync/") || file.includes("extension-newest-versions-deps");
+    expect(CURRENT_ALLOWLIST.filter(ofTheJob)).toEqual([]);
   });
 });
 
