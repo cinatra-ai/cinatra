@@ -185,7 +185,13 @@ const install = (over: Partial<Parameters<typeof installAgentFromPackage>[0]> = 
   installAgentFromPackage({ packageName: PKG, orgId: "org-1", ...over });
 
 const freshSeed = () => (createLocal.mock.calls[0]?.[0] as { seed: Record<string, unknown> }).seed;
-const upsertPatch = () => updateTemplate.mock.calls[0]?.[1] as Record<string, unknown>;
+/** What the first update writes. The store stub takes any name and id, so both are checked here: the row that was found. */
+const upsertPatch = () => {
+  expect(new Set(readTemplate.mock.calls.map((call: unknown[]) => call[0]))).toEqual(new Set([PKG]));
+  const found = readTemplate.mock.settledResults.map((read) => (read.type === "fulfilled" ? read.value?.id : undefined));
+  expect(updateTemplate.mock.calls[0]?.[0]).toBe(found.findLast(Boolean) ?? "no row was found");
+  return updateTemplate.mock.calls[0]?.[1] as Record<string, unknown>;
+};
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -239,9 +245,11 @@ describe("cinatra#2047 D-1 — installAgentFromPackage compiles cinatra.lifecycl
 
   it("RACE (23505 on the fresh INSERT): the upsert fallback writes the same value", async () => {
     LIFECYCLE = { repairCapable: true, requestedSkips: ["recommendation"] };
-    readTemplate.mockResolvedValueOnce(null).mockResolvedValue({ id: "tpl-raced", status: "active" });
+    // Both lookups before the INSERT find nothing: the identity check and the claim.
+    readTemplate.mockResolvedValueOnce(null).mockResolvedValueOnce(null).mockResolvedValue({ id: "tpl-raced", status: "active" });
     createLocal.mockRejectedValueOnce(Object.assign(new Error("dup"), { code: "23505" }));
     await install();
+    expect(createLocal).toHaveBeenCalledTimes(1);
     expect(upsertPatch().lifecycleConfig).toBe(
       JSON.stringify({ repairCapable: true, requestedSkips: ["recommendation"] }),
     );
@@ -355,6 +363,12 @@ describe("cinatra#2047 D-1 — installAgentFromPackage compiles cinatra.lifecycl
       readTemplate.mockResolvedValue({ id: "tpl-existing", ...BEFORE, ...over } as never);
       createVersion.mockRejectedValue(new Error("version insert failed"));
       await expect(install({ installedFor: TEAM, ownerLevel: "team", ownerId: TEAM.id, status: "draft" })).rejects.toThrow(/version insert failed/);
+      // Written, the version refused, put back: all three on the same template.
+      expect(updateTemplate.mock.calls.map((call) => call[0])).toEqual(["tpl-existing", "tpl-existing"]);
+      expect(createVersion.mock.calls.map((call) => (call[0] as { templateId: string }).templateId)).toEqual(["tpl-existing"]);
+      const [written, restored] = updateTemplate.mock.invocationCallOrder;
+      expect(createVersion.mock.invocationCallOrder[0]).toBeGreaterThan(written!);
+      expect(restored).toBeGreaterThan(createVersion.mock.invocationCallOrder[0]!);
       return { written: upsertPatch(), restored: updateTemplate.mock.calls[1]?.[1] as Record<string, unknown> };
     }
 
