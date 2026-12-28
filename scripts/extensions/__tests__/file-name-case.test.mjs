@@ -108,7 +108,9 @@ describe("a file whose path differs from an expected one only in capitals", () =
     ["the entry of a chat view", "connector", view("./src/view"), ["src/View.tsx"]],
     ["the capital of a letter outside A to Z", "skill", { logo: "./assets/\u00e9t\u00e9.svg" }, ["assets/\u00c9t\u00e9.svg"]],
     ["a logo that is no svg file", "skill", { logo: "./assets/logo.png" }, ["assets/Logo.png"]],
-    ["a folder below node_modules of an agent", "agent", {}, ["Cinatra/node_modules/helper/index.js"]],
+    ["a folder that has the node_modules of an agent", "agent", {}, ["Cinatra/node_modules/helper/index.js"]],
+    ["a folder below node_modules of an agent", "agent", {}, ["node_modules/helper/Cinatra/flow.json"]],
+    ["a file of another package below node_modules", "agent", {}, ["node_modules/helper/cinatra/OAS.json", "node_modules/helper/Package.json", "node_modules/helper/Readme.md"]],
     ["another name", "skill", { logo: "./assets/logo.svg" }, ["assets/Logo-dark.svg", "Logo.svg", "docs/README.MD", "License.md"]],
     ["a logo outside the package", "skill", { logo: "../assets/logo.svg" }, ["assets/Logo.svg"]],
   ])("passes %s", (_, kind, cinatra, paths) => {
