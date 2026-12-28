@@ -30,7 +30,7 @@ async function run(produce: Produce, several = false) {
   if (answer.kind !== "started") throw new Error(`expected a new answer, got ${answer.kind}`);
   // One page reads it, as on the road of the chat.
   const goes = readAnswer(answer.runId);
-  return { ...answer, pageGoes: () => goes(new Error("the page went away")) };
+  return { ...answer, pageGoes: goes };
 }
 
 /** An assistant that does not listen: it says more only when the test says so. */
@@ -125,12 +125,13 @@ describe("the run of an answer", () => {
     const assistant = deaf();
     const answer = await run(assistant.produce);
     answer.pageGoes();
-    expect(assistant.heard.signal?.aborted).toBe(true);
     expect(store.checkAnswer).toHaveBeenCalledExactlyOnceWith("r-1", { renew: true, left: true });
     await vi.advanceTimersByTimeAsync(60_000);
     expect(store.endAnswer).not.toHaveBeenCalled();
     assistant.more();
     await answer.ended;
+    // Nobody told the assistant: a page that is loaded again must not cut its answer.
+    expect(assistant.heard.signal?.aborted).toBe(false);
     expect(types().at(-1)).toBe("RUN_FINISHED");
     expect(store.endAnswer).toHaveBeenCalledExactlyOnceWith({
       runId: "r-1", reason: "done", left: true, content: expect.objectContaining({ content: "Half an answer, and the rest" }),
@@ -170,13 +171,13 @@ describe("the run of an answer", () => {
     const second = readAnswer("r-1");
     answer.pageGoes();
     answer.pageGoes();
-    expect(assistant.heard.signal?.aborted).toBe(false);
-    second(new Error("the second page went away"));
-    expect(assistant.heard.signal?.aborted).toBe(true);
+    expect(store.checkAnswer).not.toHaveBeenCalled();
+    second();
+    expect(store.checkAnswer).toHaveBeenCalledExactlyOnceWith("r-1", { renew: true, left: true });
     assistant.more();
     await answer.ended;
     // Nobody can leave an answer that has ended.
-    readAnswer("r-1")(new Error("too late"));
+    readAnswer("r-1")();
     expect(store.checkAnswer).toHaveBeenCalledTimes(1);
   });
 

@@ -223,8 +223,8 @@ export type RunChatTurnArgs = {
    * which is every chat turn.
    */
   runFrame?: string;
-  /** Aborted when the client disconnects (#503) so the run stops LLM/MCP work
-   *  promptly instead of running to completion with nobody listening. */
+  /** Aborted when this answer has to end (#503), so that the run stops LLM/MCP work
+   *  promptly. A page that goes away does not end it (cinatra#7964). */
   signal?: AbortSignal;
   /** Asked before each tool that core runs itself. It rejects when this answer has
    *  to end, and the tool does not start (cinatra#7964). Pass it exactly when
@@ -1751,8 +1751,8 @@ export async function runAssistantTurn(
         ? { capabilityRequired: selfMcpCapabilityRequired }
         : {}),
       maxSteps: runtimeConfig.maxToolRounds,
-      // Abort on the 120s ceiling OR the caller's signal (client disconnect,
-      // #503) OR the no-progress guard (cinatra#2580) so a torn-down or stalled
+      // Abort on the 120s ceiling OR the caller's signal (the answer has to
+      // end, #503) OR the no-progress guard (cinatra#2580) so a torn-down or stalled
       // stream stops LLM/MCP work promptly. The guard's controller never
       // aborts on a progressing turn, so the composed signal behaves exactly as
       // the previous two-source one on every path that used to complete.
