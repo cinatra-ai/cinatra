@@ -37,22 +37,30 @@ const LIST_ROW = { kind: "list", label: "Rows", input: "rows", columns: [{ label
 const EMPTY = { note: "fixture", code: [], flows: [], returns: [], pairs: [] };
 const CARD = "packages/agents/src/publish-decision-card-view.tsx";
 
-function makeRoot({ files = {}, recorded = EMPTY, rows = [TEXT_ROW], doc = flow(rows) } = {}) {
+/** A tree with one pinned pack and its flow `doc`; `otherFile` is a second flow file of it, `otherPack` the flow of a second pack. */
+function makeRoot({ files = {}, recorded = EMPTY, rows = [TEXT_ROW], doc = flow(rows), otherFile, otherPack } = {}) {
   const at = mkdtempSync(join(tmpdir(), "lifecycle-content-"));
   roots.push(at);
   for (const [rel, text] of Object.entries(files)) writeFile(join(at, rel), text);
   writeFile(join(at, RECORDED_REL), recorded);
-  const name = "@example-org/plain-agent";
-  const base = join(at, "extensions", "example-org", "plain-agent");
-  writeFile(join(base, "package.json"), { name, version: "1.0.0", cinatra: { kind: "agent" } });
-  writeFile(join(base, "cinatra", "oas.json"), doc);
-  git(base, "init", "-q");
-  git(base, "add", "-A");
-  git(base, "commit", "-qm", "pin");
-  const pins = [{ packageName: name, resolvedSha: git(base, "rev-parse", "HEAD") }];
+  const pins = [];
+  const devExtensions = {};
+  const pin = (slug, flows) => {
+    const name = `@example-org/${slug}`;
+    const base = join(at, "extensions", "example-org", slug);
+    writeFile(join(base, "package.json"), { name, version: "1.0.0", cinatra: { kind: "agent" } });
+    for (const [file, held] of Object.entries(flows)) writeFile(join(base, "cinatra", file), held);
+    git(base, "init", "-q");
+    git(base, "add", "-A");
+    git(base, "commit", "-qm", "pin");
+    pins.push({ packageName: name, resolvedSha: git(base, "rev-parse", "HEAD") });
+    devExtensions[name] = "https://example.invalid/x.git";
+  };
+  pin("plain-agent", { "oas.json": doc, ...(otherFile ? { "other.json": otherFile } : {}) });
+  if (otherPack) pin("other-agent", { "oas.json": otherPack });
   writeFile(join(at, "cinatra-required-extensions.lock.json"), { packages: pins });
   writeFile(join(at, "cinatra-dev-extensions.lock.json"), { packages: [] });
-  writeFile(join(at, "package.json"), { name: "fixture-root", cinatra: { devExtensions: { [name]: "https://example.invalid/x.git" } } });
+  writeFile(join(at, "package.json"), { name: "fixture-root", cinatra: { devExtensions } });
   return at;
 }
 
@@ -401,23 +409,50 @@ describe("two review steps, or two publish steps, in one run", () => {
   const entry = { pack: "@example-org/plain-agent", file: "cinatra/oas.json", first: "a", second: "b", issue: "cinatra#1", reason: "The first step reviews the post, the second the picture: two items." };
   const listed = (...pairs) => ({ ...EMPTY, pairs });
 
-  it.each([
-    ["pack", { ...entry, pack: "@example-org/other-agent" }],
-    ["file", { ...entry, file: "cinatra/other.json" }],
-    ["first step", { ...entry, first: "b" }],
-    ["second step", { ...entry, second: "a" }],
-  ])("does not take an entry with another %s for the pair", (_name, other) => {
-    expect(refused(check({ doc, recorded: listed(other) }))).toContain(both("a", "b"));
+  /** The refused lines of a run in which one of two real pairs is recorded. */
+  const leftBeside = (recordedPair, tree) => {
+    const r = check({ ...tree, recorded: listed(recordedPair) });
+    refused(r);
+    return refusals(r);
+  };
+
+  it("a recorded pair does not cover the same steps in another pack", () => {
+    expect(leftBeside({ ...entry, pack: "@example-org/other-agent" }, { doc, otherPack: doc })).toEqual([both("a", "b")]);
   });
 
-  it("a step that is recorded as coming back does not cover a pair", () => {
-    const step = { ...entry, step: "a", first: undefined, second: undefined };
-    expect(refused(check({ doc, recorded: { ...EMPTY, returns: [step] } }))).toContain(both("a", "b"));
+  it("a recorded pair does not cover the same steps in another file of the pack", () => {
+    expect(leftBeside({ ...entry, file: "cinatra/other.json" }, { doc, otherFile: doc })).toEqual([both("a", "b")]);
+  });
+
+  it("a recorded pair does not cover another first step before the same second one", () => {
+    const meet = graph({ pick: BRANCH, a: REVIEW, x: REVIEW, b: REVIEW }, [["pick", "a"], ["pick", "x"], ["a", "b"], ["x", "b"]]);
+    expect(leftBeside(entry, { doc: meet })).toEqual([both("x", "b")]);
+  });
+
+  it("a recorded pair does not cover another second step after the same first one", () => {
+    const part = graph({ a: REVIEW, pick: BRANCH, b: REVIEW, x: REVIEW }, [["a", "pick"], ["pick", "b"], ["pick", "x"]]);
+    expect(leftBeside(entry, { doc: part })).toEqual([both("a", "x")]);
+  });
+
+  it("two steps that are recorded as coming back do not cover their pair, and the pair does not cover them", () => {
+    // `a` and `b` each lead to themselves, and `a` leads to `b`: two steps that come back, and one pair.
+    const back = graph({ a: REVIEW, b: REVIEW }, [["a", "a"], ["b", "b"], ["a", "b"]]);
+    const a = { pack: entry.pack, file: entry.file, step: "a", issue: "cinatra#1", reason: "A refused item comes back as a new revision." };
+    const open = check({ doc: back });
+    refused(open);
+    expect(refusals(open)).toEqual([returned("a"), returned("b"), both("a", "b")]);
+    const steps = check({ doc: back, recorded: { ...EMPTY, returns: [a, { ...a, step: "b" }] } });
+    refused(steps);
+    expect(refusals(steps)).toEqual([both("a", "b")]);
+    const pair = check({ doc: back, recorded: listed(entry) });
+    refused(pair);
+    expect(refusals(pair)).toEqual([returned("a"), returned("b")]);
   });
 
   it("fails when a recorded pair is gone", () => {
     const r = check({ doc: row({ a: REVIEW, b: STEP }), recorded: listed(entry) });
-    expect(refused(r)).toContain(`- ${FLOW_ITEM} :: a, then b (0 found, 1 listed)`);
+    refused(r);
+    expect(refusals(r)).toEqual([`- ${FLOW_ITEM} :: a, then b (0 found, 1 listed)`]);
   });
 
   it("wants the pack, the file, both steps, a reason and an issue for each pair, and each pair once", () => {
@@ -432,8 +467,11 @@ describe("two review steps, or two publish steps, in one run", () => {
     expect(refused(check({ doc, recorded: { ...EMPTY, pairs: undefined } }))).toContain("pairs is not an array");
   });
 
-  it("a new recorded pair with its reason passes against a base that has no such part yet", () => {
-    const at = makeRoot({ doc, recorded: { ...EMPTY, pairs: undefined } });
+  it.each([
+    ["has no such part yet", { ...EMPTY, pairs: undefined }],
+    ["has the part, without this pair", EMPTY],
+  ])("a new recorded pair with its reason passes against a base that %s", (_name, base) => {
+    const at = makeRoot({ doc, recorded: base });
     git(at, "init", "-q");
     git(at, "add", "-A", "--", ".", ":!extensions");
     git(at, "commit", "-qm", "base");
