@@ -188,7 +188,7 @@ describe.skipIf(!RUN)("the migration for the server-owned answer", () => {
     await db.query(`CREATE SCHEMA "${FRESH}"`);
     for (const q of assistantThreadSchemaQueries(FRESH)) await db.query(q.text);
     const isNew = (line: string) =>
-      [...NEW_TURN_COLUMNS, ...NEW_THREAD_COLUMNS, ONE_RUNNING, ONE_PER_MESSAGE, BY_MESSAGE].some((name) => line.includes(name));
+      [...NEW_TURN_COLUMNS, ...NEW_THREAD_COLUMNS, ONE_RUNNING, ONE_PER_MESSAGE, BY_MESSAGE].some((name) => new RegExp(`\\b${name}\\b`).test(line));
     const only = (s: Awaited<ReturnType<typeof shape>>) => ({
       columns: s.columns.filter(isNew), indexes: s.indexes.filter(isNew), checks: s.checks.filter(isNew),
     });
