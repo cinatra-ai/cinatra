@@ -2015,6 +2015,52 @@ files the JSON rules above read (`src/`, `packages/`, the root's direct children
 depth, as `JSON.parse` gives them; a file that does not parse fails the check with its name. A
 string value in a JSON file is not read.
 
+### `connector.starts-agent` and `connector.calls-chat-route` (cinatra#7330, stage 1)
+
+A connector talks to an outside system. It starts no agent and calls no chat route. The two rules
+belong to the shared extension check (`packages/extensions/check`), not to the border gate, and
+judge packages of the kind connector only.
+
+- `connector.starts-agent` refuses the capability id `@cinatra-ai/host:content-editor-dispatch` as a
+  whole string. In a file with a static import of `@cinatra-ai/sdk-extensions` or a subpath of it
+  (`import … from`, `import "…"` or `import x = require("…")`, type imports included), it also refuses
+  `contentEditorDispatch` as a name or a whole string.
+- `connector.calls-chat-route` refuses `/api/chat` or `/api/assistants/chat` as the first argument of
+  `fetch`, `x.fetch` or `x["fetch"]`. Parentheses, `x as T`, `<T>x`, `x satisfies T` and `x!` around the
+  route, the called function or the key `"fetch"` change nothing.
+
+The check of a file list reads all code in the list. The check of a package folder reads all code under
+`src/`, all published code, the declared server entry, and each other file of the package that this
+code loads at run time, step by step. Both leave out tests, type declarations and `node_modules`.
+
+A file is loaded by `import`, `export … from`, `import x = require()`, `import()` or `require()` with one
+of these names, written as a plain string:
+
+- a relative path to a file, with or without its extension, or to a folder with an index file;
+- the package's own name with an exact key of an `exports` object, whose target is a `./` path or an
+  object with such a path directly under `import`, `default` or `require`. The first of these three that
+  is present is taken, for every way of loading.
+
+#### Limits
+
+These limits concern only a file outside `src/` that is neither published nor the server entry. The
+check of a package folder does not follow a load of such a file through:
+
+- an `exports` key with a pattern, such as `"./*"`, or `exports` without keys for paths;
+- other or nested conditions, such as `react-server`, and a separate target for `require()`;
+- a folder whose own `package.json` names its file;
+- an import alias (`imports` in `package.json`, or `paths` in a TypeScript configuration).
+
+No pinned connector has one of these forms for such a file. The rule `imports.host-peer-value-import` of
+the same check uses the same walk and has the same limits. In every file, a route or an id built from
+parts or taken from a constant, a longer route such as `/api/chat/undo-candidate`, an escaped spelling
+and a comment are not read, and neither is the SDK taken through `import()` or a `require()` call.
+
+#### Next stage
+
+Follow the first three forms the way the build of the server entry resolves them
+(`scripts/extensions/build-server-entry.mjs`).
+
 ## What the gate does not see
 
 A text scan reads what is written, so the border rules find a crossing through the

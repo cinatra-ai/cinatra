@@ -1461,8 +1461,8 @@ export function uiImportFindings(pkg, files, readText) {
  * A connector starts no agent and calls no chat route (cinatra#7330).
  *
  * Read "@cinatra-ai/host:content-editor-dispatch" anywhere as a whole string.
- * With a static import of @cinatra-ai/sdk-extensions or a subpath (including
- * type imports), also read contentEditorDispatch as any identifier or whole string.
+ * With a static import of @cinatra-ai/sdk-extensions or a subpath (also
+ * `import x = require()`, type imports included), also read contentEditorDispatch as any identifier or whole string.
  * Read /api/chat or /api/assistants/chat only as the first argument of
  * fetch, x.fetch or x["fetch"]. Strings include templates without substitutions.
  * Parentheses, type assertions, satisfies and ! around the route, the callee or
@@ -1486,8 +1486,10 @@ function connectorWorkInFile(rel, text) {
   const literal = (node) => ts.isStringLiteralLike(node) ? node.getText(sf).slice(1, -1) : undefined;
   const sdk = "@cinatra-ai/sdk-extensions";
   const importsSdk = sf.statements.some((statement) => {
-    if (!ts.isImportDeclaration(statement)) return false;
-    const source = literal(statement.moduleSpecifier);
+    const from = ts.isImportDeclaration(statement) ? statement.moduleSpecifier
+      : ts.isImportEqualsDeclaration(statement) && ts.isExternalModuleReference(statement.moduleReference) ? statement.moduleReference.expression
+      : undefined;
+    const source = from && literal(from);
     return source === sdk || source?.startsWith(sdk + "/");
   });
   const unwrap = (node) => {
@@ -2569,7 +2571,12 @@ export function runtimeModuleSpecifiers(rel, text) {
 
 const RUNTIME_EXTENSIONS = Object.freeze([".ts", ".tsx", ".mts", ".cts", ".mjs", ".cjs", ".js", ".jsx"]);
 
-/** The file of the package a specifier of `from` loads, or null: a relative path, or the package's own name through `exports`. */
+/**
+ * The file of the package a specifier of `from` loads, or null: a relative path to a file (with or without its
+ * extension) or to a folder's index file, or the package's own name through an exact key of `exports`.
+ * LIMITS, no finding: a key with a pattern (`"./*"`), a target under other or nested conditions (`import` is taken
+ * before `default` and `require`, for `require()` too), and a folder whose own package.json names its file.
+ */
 function packageFileOf(pkg, files, from, spec) {
   let path = null;
   if (/^\.\.?(?:\/|$)/.test(spec)) path = normalizePackagePath(`${from}/../${spec}`);
@@ -2580,8 +2587,11 @@ function packageFileOf(pkg, files, from, spec) {
   if (path === null) return null;
   // A TypeScript source names the built file: `./x.js` is `./x.ts` or `./x.tsx` before the build.
   const sources = /\.[mc]?jsx?$/.test(path) ? [path.replace(/js(x?)$/, "ts$1"), path.replace(/js$/, "tsx")] : [];
+  const asFile = [path, ...sources, ...RUNTIME_EXTENSIONS.map((ext) => path + ext)];
   const index = path === "" ? "index" : `${path}/index`;
-  return [path, ...sources, ...RUNTIME_EXTENSIONS.map((ext) => path + ext), ...RUNTIME_EXTENSIONS.map((ext) => index + ext)].find((p) => files.has(p)) ?? null;
+  const asFolder = RUNTIME_EXTENSIONS.map((ext) => index + ext);
+  // `..`, `.` and a "/" at the end name a folder only, never the file beside it.
+  return (/(?:^|\/)\.{0,2}$/.test(spec) ? asFolder : [...asFile, ...asFolder]).find((p) => files.has(p)) ?? null;
 }
 
 /** The code files `start` loads at run time, itself included, followed through the package's own files: each path with its specifiers. */

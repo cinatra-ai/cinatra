@@ -93,8 +93,9 @@ it.each([
   ["..", "shared/chat/ask.ts", "shared/index.ts"],
   [".", "shared/ask.ts", "shared/index.ts"],
   ["../", "shared/ask.ts", "index.ts"],
-])("the gate follows a folder written as %s", (spec, from, folderIndex) => {
-  const files = { ...fixture(`import "../${from}";`), [from]: `import "${spec}";`, [folderIndex]: request };
+  ["./chat/", "shared/ask.ts", "shared/chat/index.ts"],
+])("the gate follows a folder written as %s, not the file beside it", (spec, from, folderIndex) => {
+  const files = { ...fixture(`import "../${from}";`), [from]: `import "${spec}";`, [folderIndex]: request, "shared.ts": dispatch, "shared/chat.ts": dispatch };
   expect(gate(files)).toEqual([refusal(chat, folderIndex)]);
 });
 
@@ -117,6 +118,8 @@ async function scan(files, pkg = connector) {
 }
 
 const sdk = "@cinatra-ai/sdk-extensions";
+/** Every wrapper the chat rule looks through. */
+const WRAPPERS = [(x) => `(${x})`, (x) => `${x} as any`, (x) => `<any>${x}`, (x) => `${x} satisfies unknown`, (x) => `${x}!`];
 
 it.each([
   [`use("${id}");`, starts],
@@ -129,6 +132,8 @@ it.each([
   [`import caps from "${sdk}"; caps["contentEditorDispatch" as const];`, starts],
   [`import caps from "${sdk}"; function run({ services: { contentEditorDispatch } = caps }) {}`, starts],
   [`import { contentEditorDispatch } from "${sdk}";`, starts],
+  [`import SDK = require("${sdk}"); caps.contentEditorDispatch;`, starts],
+  [`import type SDK = require("${sdk}/internal"); caps.contentEditorDispatch;`, starts],
   [`import type { Caps } from "${sdk}/internal"; const obj = { contentEditorDispatch: true };`, starts],
   [`import "${sdk}"; const contentEditorDispatch = true;`, starts],
   [`import caps from "${sdk}"; caps["contentEditorDispatch"];`, starts],
@@ -144,17 +149,12 @@ it.each([
   ['fetch?.("/api/chat");', chat],
   ['ctx?.fetch("/api/chat");', chat],
   ['ctx?.["fetch"]("/api/chat");', chat],
-  ['fetch(("/api/chat"));', chat],
-  ['fetch("/api/chat" as const);', chat],
-  ['fetch("/api/assistants/chat" as string);', chat],
-  ['fetch(<string>"/api/chat");', chat],
-  ['fetch("/api/chat" satisfies string);', chat],
-  ['fetch("/api/chat"!);', chat],
   ['fetch((("/api/chat" as unknown) as string)!);', chat],
-  ['(fetch)("/api/chat");', chat],
-  ['(ctx.fetch as typeof fetch)("/api/chat");', chat],
-  ['ctx.fetch!("/api/chat");', chat],
-  ['ctx["fetch" as const]("/api/chat");', chat],
+  ...WRAPPERS.flatMap((wrap) => [
+    [`fetch(${wrap('"/api/chat"')});`, chat],
+    [`ctx[${wrap('"fetch"')}]("/api/chat");`, chat],
+    ...["fetch", "ctx.fetch", 'ctx["fetch"]'].map((callee) => [`(${wrap(callee)})("/api/chat");`, chat]),
+  ]),
 ])("reports %s", async (code, rule) => {
   expect(await scan({ "run.ts": code })).toEqual([refusal(rule, "run.ts")]);
 });
@@ -170,10 +170,13 @@ it.each([
   'type Route = "/api/assistants/chat";',
   'fetch(base + "/api/chat");',
   'const route = `/api/chat`; fetch(route);',
-  'fetch("/api/chat/undo-candidate" as const);',
+  ...WRAPPERS.flatMap((wrap) => [
+    `fetch(${wrap('"/api/chat/undo-candidate"')});`,
+    `ctx[${wrap('"prefetch"')}]("/api/chat");`,
+    `(${wrap("prefetch")})("/api/chat");`,
+  ]),
   'fetch((base + "/api/chat") as string);',
   'fetch(url as string, "/api/chat" as const);',
-  '(prefetch as typeof fetch)("/api/chat");',
   'fetch("/api/chat/undo-candidate");',
   'fetch("/api/chat?key=1");',
   'fetch("/api/assistants/chat#part");',
@@ -182,6 +185,8 @@ it.each([
   'fetch("/api/\\x63hat"); // /api/chat',
   `use("Missing ${id}");`,
   'import { contentEditorDispatch } from "@example-org/services";',
+  'import services = require("@example-org/services"); services.contentEditorDispatch;',
+  'import services = Example.services; services.contentEditorDispatch;',
   'const obj = { contentEditorDispatch: true };',
   'const contentEditorDispatch = true;',
   'caps["contentEditorDispatch"];',
