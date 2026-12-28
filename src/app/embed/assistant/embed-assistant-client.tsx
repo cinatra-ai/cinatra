@@ -1146,6 +1146,10 @@ function EmbedConversation({
     [onTurnStatusChange],
   );
 
+  // The conversation exists when its answer starts, and the answer goes on when this
+  // window closes (cinatra#7964). Without its question a reload could not show it.
+  const saveRef = useRef<(messages: UiMessage[]) => void>(() => {});
+  const storeQuestion = useCallback((history: UiMessage[]) => saveRef.current(history), []);
   const turns = useConversationColumnTurns({
     threadId: session.threadId,
     transport,
@@ -1153,8 +1157,10 @@ function EmbedConversation({
     ...(widgetManifests ? { widgetManifests } : {}),
     ...(seededMessages ? { initialMessages: seededMessages } : {}),
     onTurnStatusChange: reportTurnStatus,
+    onAnswerStarted: storeQuestion,
     takePendingAttachments,
   });
+  const { peekRemovedMessageIds, confirmRemovedMessageIds } = turns;
 
   // The thread's `createdAt` is decided ONCE per mount: a restored thread keeps
   // whatever it had by re-stating the moment this panel first opened on it, and
@@ -1163,19 +1169,7 @@ function EmbedConversation({
   const createdAtRef = useRef<string>("");
   if (!createdAtRef.current) createdAtRef.current = new Date().toISOString();
 
-  const wasRunningRef = useRef(false);
-  const messages = turns.messages;
-  useEffect(() => {
-    if (localTurnStatus === "running") {
-      wasRunningRef.current = true;
-      return;
-    }
-    // Only a turn that actually RAN produces a save. Without this the restored
-    // transcript would be re-posted at mount, stamping `updatedAt` for a
-    // conversation nobody added to.
-    if (!wasRunningRef.current) return;
-    wasRunningRef.current = false;
-    if (messages.length === 0) return;
+  const save = useCallback((messages: UiMessage[]) => {
     // THE COLUMN'S OUTSTANDING TRUNCATION INTENT (cinatra#2823 S9j). An edit in
     // this column truncated the transcript, and this is the save that records
     // it: without the assertion the server's reconcile DELETE drops the removed
@@ -1203,7 +1197,7 @@ function EmbedConversation({
       ids: removedMessageIds,
       runIds: removedRunIds,
       saveToken,
-    } = turns.peekRemovedMessageIds(messages);
+    } = peekRemovedMessageIds(messages);
     void saveThreadTranscript(
       buildThreadWrite({
         threadId: session.threadId,
@@ -1225,9 +1219,28 @@ function EmbedConversation({
       // run ledger for the transcript it wrote mirror rows for. Gating that on
       // there being an assertion would leave the ledger holding every turn this
       // panel ever streamed, since the ordinary save carries no assertion at all.
-      if (landed) turns.confirmRemovedMessageIds(saveToken);
+      if (landed) confirmRemovedMessageIds(saveToken);
     });
-  }, [localTurnStatus, messages, serviceTransport, session.threadId, session.assistant, turns]);
+  }, [confirmRemovedMessageIds, peekRemovedMessageIds, serviceTransport, session.assistant, session.threadId]);
+  useEffect(() => {
+    saveRef.current = save;
+  }, [save]);
+
+  const wasRunningRef = useRef(false);
+  const messages = turns.messages;
+  useEffect(() => {
+    if (localTurnStatus === "running") {
+      wasRunningRef.current = true;
+      return;
+    }
+    // Only a turn that actually RAN produces a save. Without this the restored
+    // transcript would be re-posted at mount, stamping `updatedAt` for a
+    // conversation nobody added to.
+    if (!wasRunningRef.current) return;
+    wasRunningRef.current = false;
+    if (messages.length === 0) return;
+    save(messages);
+  }, [localTurnStatus, messages, save]);
   const host = useMemo(
     () => ({ lifecycleSurface }),
     [lifecycleSurface],

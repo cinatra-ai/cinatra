@@ -14,6 +14,7 @@ const findAssistantTurnByRunId = vi.fn();
 const getAssistantThread = vi.fn();
 const loadChatThreadForActorAccess = vi.fn();
 const subscribeToAgUiEventsWithId = vi.fn();
+const readFromElsewhere = vi.fn();
 
 vi.mock("@/lib/auth-session", () => ({
   getAuthSession: () => getAuthSession(),
@@ -23,6 +24,10 @@ vi.mock("@/lib/assistant-thread-store", () => ({
   findAssistantTurnByRunId: (id: string) => findAssistantTurnByRunId(id),
   getAssistantThread: (id: string) => getAssistantThread(id),
 }));
+vi.mock("@/lib/assistant-runtime/answer-run", async (original) => ({
+  ...(await original<object>()),
+  readFromElsewhere: (runId: string, signal: AbortSignal) => readFromElsewhere(runId, signal),
+}));
 vi.mock("@/lib/chat-thread-store", () => ({
   loadChatThreadForActorAccess: (i: unknown) => loadChatThreadForActorAccess(i),
 }));
@@ -31,6 +36,7 @@ vi.mock("@cinatra-ai/agent-ui-protocol/server", () => ({
     subscribeToAgUiEventsWithId(runId, opts),
 }));
 
+import { projectConversationMessage, streamAssistantTurn } from "../../../../../../../../packages/chat/src/ag-ui-chat-client";
 import { GET } from "../route";
 
 function req(runId: string, lastEventId?: string): [Request, { params: Promise<{ runId: string }> }] {
@@ -62,6 +68,7 @@ beforeEach(() => {
   });
   getAssistantThread.mockReturnValue(null);
   subscribeToAgUiEventsWithId.mockImplementation(oneTerminalEvent);
+  readFromElsewhere.mockReturnValue(new Promise(() => {}));
 });
 
 describe("GET /api/assistants/runs/[runId]/stream", () => {
@@ -117,6 +124,89 @@ describe("GET /api/assistants/runs/[runId]/stream", () => {
     expect(res.status).toBe(404);
   });
 
+  it("counts as a reader of the answer for as long as it reads (cinatra#7964)", async () => {
+    await (await GET(...req("r1"))).text();
+    expect(readFromElsewhere, "the answer hears of its reader").toHaveBeenCalledOnce();
+    const [runId, signal] = readFromElsewhere.mock.calls[0] as [string, AbortSignal];
+    expect([runId, signal.aborted]).toEqual(["r1", true]);
+
+    // A reader that goes away in the middle.
+    subscribeToAgUiEventsWithId.mockImplementation(async function* () { await new Promise(() => {}); });
+    await (await GET(...req("r1"))).body!.cancel();
+    expect((readFromElsewhere.mock.calls[1] as [string, AbortSignal])[1].aborted).toBe(true);
+  });
+
+  describe("when the reading ends without the end of the answer (cinatra#7964)", () => {
+    const words = [
+      { type: "RUN_STARTED", threadId: "th1", runId: "r1" },
+      { type: "TEXT_MESSAGE_START", messageId: "m1", role: "assistant" },
+      { type: "TEXT_MESSAGE_CONTENT", messageId: "m1", delta: "Half" },
+    ];
+    /** The first words, and then the way in which the reading ends. */
+    const reading = (then: (signal: AbortSignal) => Promise<unknown>) =>
+      subscribeToAgUiEventsWithId.mockImplementation(async function* (_run: string, { signal }: { signal: AbortSignal }) {
+        for (const [at, event] of words.entries()) yield { id: `${at + 1}-0`, event };
+        await then(signal);
+      });
+    const closed = () => {
+      readFromElsewhere.mockResolvedValue(undefined);
+      reading(async (signal) => signal.aborted || new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true })));
+    };
+
+    it.each([
+      ["the answer was closed, or its server is gone", closed],
+      ["the answer lives, and its log says nothing any more", () => reading(async () => {})],
+      ["the log cannot be read", () => reading(() => Promise.reject(new Error("Redis is gone")))],
+    ])("ends with an error, and says it once: %s", async (_name, arrange) => {
+      arrange();
+      vi.spyOn(console, "error").mockImplementationOnce(() => {});
+      const read = (await GET(...req("r1"))).text();
+      const body = await Promise.race([read, new Promise<string>((resolve) => setTimeout(resolve, 1_000, "still open"))]);
+      const events = body.split("\n").filter((line) => line.startsWith("data: ")).map((line) => JSON.parse(line.slice(6)));
+      expect(events.slice(0, -1)).toEqual(words);
+      expect(events.at(-1)).toMatchObject({ type: "RUN_ERROR", threadId: "th1", runId: "r1" });
+    });
+
+    it("shows a page that lost its connection the first words with an error, and not as a whole answer", async () => {
+      closed();
+      // The page of the application, with this road in place of the network.
+      vi.stubGlobal("fetch", async (address: string, init?: RequestInit) => {
+        if (init?.method !== "POST") return GET(new Request(`https://app.test${address}`), { params: Promise.resolve({ runId: "r1" }) });
+        const frames = words.map((event) => `data: ${JSON.stringify(event)}\n\n`);
+        return new Response(new ReadableStream({
+          pull(controller) {
+            const next = frames.shift();
+            if (next) controller.enqueue(new TextEncoder().encode(next));
+            else controller.error(new TypeError("the server is gone"));
+          },
+        }));
+      });
+      try {
+        const state = await streamAssistantTurn({
+          threadId: "th1", messages: [{ role: "user", content: "Hi" }], signal: new AbortController().signal, onState: () => {},
+        });
+        expect(projectConversationMessage(state, { assistantId: "a1" })).toMatchObject({ content: "Half", error: expect.any(String) });
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+  });
+
+  it("says nothing about an end to a reader that went away (cinatra#7964)", async () => {
+    let settle = () => {};
+    readFromElsewhere.mockImplementation((_run: string, signal: AbortSignal) =>
+      new Promise<void>((resolve) => { settle = resolve; signal.addEventListener("abort", () => resolve(), { once: true }); }));
+    subscribeToAgUiEventsWithId.mockImplementation(async function* (_run: string, { signal }: { signal: AbortSignal }) {
+      await new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
+    });
+    const failed = vi.spyOn(console, "error").mockImplementation(() => {});
+    await (await GET(...req("r1"))).body!.cancel();
+    settle();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(failed).not.toHaveBeenCalled();
+    failed.mockRestore();
+  });
+
   it("passes a VALID Last-Event-ID through as the resume cursor and drops junk", async () => {
     await (await GET(...req("r1", "42-7"))).text();
     expect(subscribeToAgUiEventsWithId).toHaveBeenCalledWith(
@@ -138,5 +228,11 @@ describe("GET /api/assistants/runs/[runId]/stream", () => {
       "r1",
       expect.objectContaining({ fromId: undefined }),
     );
+  });
+
+  it("waits for a silent answer as long as an answer may take, not for the two minutes of every log", async () => {
+    await (await GET(...req("r1"))).text();
+    const { inactivityTimeoutMs } = subscribeToAgUiEventsWithId.mock.calls[0]![1] as { inactivityTimeoutMs?: number };
+    expect(inactivityTimeoutMs ?? 0).toBeGreaterThan(600_000);
   });
 });

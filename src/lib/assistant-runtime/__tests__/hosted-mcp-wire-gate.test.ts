@@ -61,6 +61,8 @@
 //      that projection COVERS THE DELEGATED BEARER (hashed, never printed) —
 //      minted by the real issuer at two instants 90 s apart. See its comment at
 //      the end of this file for what it does and does not claim.
+//   8. AN ANSWER THAT HAS TO END asks for no further paid step (cinatra#7964): the
+//      real adapters are here, and only the requests at the wire show the cost.
 
 import { createHash } from "node:crypto";
 
@@ -84,6 +86,13 @@ const state = vi.hoisted(() => ({
   streamImpl: null as ((input: Record<string, unknown>) => Promise<void>) | null,
 }));
 
+// Assertion 8: the answer of a conversation without its database and its log.
+const answers = vi.hoisted(() => ({
+  claimAnswer: vi.fn(), checkAnswer: vi.fn(), endAnswer: vi.fn(), requestAnswerStop: vi.fn(),
+  answerToolQuietMs: vi.fn(), changeEndedAnswer: vi.fn(), noteRanTool: vi.fn(),
+}));
+vi.mock("@/lib/assistant-answer-store", () => ({ ANSWER_RENEW_MS: 3_000, CONVERSATION_SLOT: "conversation", ...answers }));
+vi.mock("@cinatra-ai/a2a", () => ({ xaddRunEvent: vi.fn(async () => "1-0"), expireRunStream: vi.fn(async () => {}) }));
 vi.mock("@/lib/register-host-connector-services", () => ({}));
 vi.mock("@/app/api/chat/chat-user-context", () => ({
   buildChatUserContextSections: vi.fn(async () => []),
@@ -306,7 +315,7 @@ function turnArgs(send: (event: string, data: unknown) => void, surface: Surface
 // The fetch interceptor — the wire boundary.
 // ---------------------------------------------------------------------------
 
-type CapturedRequest = { url: string; body: Record<string, unknown> };
+type CapturedRequest = { url: string; body: Record<string, unknown>; signal?: AbortSignal | null };
 
 const captured: CapturedRequest[] = [];
 let responder: (req: CapturedRequest, callIndex: number) => Response = () => {
@@ -336,7 +345,7 @@ function installFetchInterceptor() {
         body = { __unparsed: rawBody };
       }
     }
-    const req: CapturedRequest = { url, body };
+    const req: CapturedRequest = { url, body, signal: init?.signal };
     const index = captured.length;
     captured.push(req);
     return responder(req, index);
@@ -1180,5 +1189,365 @@ describe("prefix stability (GATED — cinatra#2771 lever 2)", () => {
     const stripDigests = (projection: string) =>
       projection.replace(/sha256:[0-9a-f]{64}/g, "sha256:<digest>");
     expect(stripDigests(nextBucket)).toBe(stripDigests(endOfBucket));
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 8. An answer that has to end (cinatra#7964)
+// ---------------------------------------------------------------------------
+
+type Provider = "openai" | "anthropic";
+
+/** A step that says "Half", then wants the tool `look_up`: what comes before and after
+ *  the moment at which the test holds it. */
+const STEP: Record<Provider, { before: Array<Record<string, unknown>>; after: Array<Record<string, unknown>>; last: () => Response }> = {
+  openai: (() => {
+    const text = { id: "msg_1", type: "message", role: "assistant", phase: "final_answer" };
+    const call = { id: "fc_1", type: "function_call", call_id: "call_1", name: "look_up" };
+    const said = { type: "output_text", text: "Half", annotations: [] };
+    const called = { ...call, arguments: "{}", status: "completed" };
+    const response = { id: "resp_1", object: "response", model: "gpt-5.5" };
+    return {
+      before: [
+        { type: "response.created", response: { ...response, status: "in_progress", output: [] } },
+        { type: "response.output_item.added", output_index: 0, item: { ...text, content: [] } },
+        { type: "response.content_part.added", output_index: 0, content_index: 0, part: { ...said, text: "" } },
+        { type: "response.output_text.delta", output_index: 0, content_index: 0, delta: "Half" },
+      ],
+      after: [
+        { type: "response.output_item.done", output_index: 0, item: { ...text, content: [said] } },
+        { type: "response.output_item.added", output_index: 1, item: { ...call, arguments: "" } },
+        { type: "response.function_call_arguments.delta", output_index: 1, delta: "{}" },
+        { type: "response.output_item.done", output_index: 1, item: called },
+        { type: "response.completed", response: { ...response, status: "completed", output: [{ ...text, content: [said] }, called], usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } } },
+      ],
+      last: openAiSse,
+    };
+  })(),
+  anthropic: {
+    before: [
+      { type: "message_start", message: { id: "msg_1", type: "message", role: "assistant", model: "claude-sonnet-4-6", content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } } },
+      { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+      { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "Half" } },
+    ],
+    after: [
+      { type: "content_block_stop", index: 0 },
+      { type: "content_block_start", index: 1, content_block: { type: "tool_use", id: "toolu_1", name: "look_up", input: {} } },
+      { type: "content_block_delta", index: 1, delta: { type: "input_json_delta", partial_json: "{}" } },
+      { type: "content_block_stop", index: 1 },
+      { type: "message_delta", delta: { stop_reason: "tool_use", stop_sequence: null }, usage: { output_tokens: 1 } },
+      { type: "message_stop" },
+    ],
+    last: anthropicSse,
+  },
+};
+
+/** An open door: the test opens it, and the other side waits for that. */
+function door() {
+  let open = (): void => {};
+  const opened = new Promise<void>((resolve) => { open = resolve; });
+  return { open, opened };
+}
+
+describe.each<Provider>(["openai", "anthropic"])("an answer that has to end, with the real adapter of %s", (provider) => {
+  const wire = (event: Record<string, unknown>) => new TextEncoder().encode(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+  let goOn: ReturnType<typeof door>;
+  let toolStarts: ReturnType<typeof door>;
+  let toolEnds: ReturnType<typeof door>;
+  let turnOver: Promise<void>;
+  const lookUp = vi.fn();
+
+  beforeEach(() => {
+    [goOn, toolStarts, toolEnds] = [door(), door(), door()];
+    state.provider = provider;
+    state.defaultModel = provider === "openai" ? "gpt-5.5" : "claude-sonnet-4-6";
+    registerAdapterSurface(provider, async () =>
+      provider === "openai"
+        ? createOpenAIProviderAdapter({ apiKey: "sk-wire-gate-test" })
+        : createAnthropicProviderAdapter({ apiKey: "sk-ant-wire-gate", mcpMode: "native" } as never),
+    );
+    lookUp.mockImplementation(async () => {
+      toolStarts.open();
+      await toolEnds.opened;
+      return "found";
+    });
+    state.deliveredTools = [{
+      type: "function", name: "look_up", description: "Look something up",
+      parameters: { type: "object", properties: {} }, execute: lookUp,
+    }];
+    responder = (request, index) => index > 0 ? STEP[provider].last() : new Response(
+      new ReadableStream<Uint8Array>({
+        async start(controller) {
+          // As the network does it for an adapter that listens to a stop.
+          request.signal?.addEventListener("abort", () => controller.error(request.signal?.reason));
+          for (const event of STEP[provider].before) controller.enqueue(wire(event));
+          await goOn.opened;
+          try {
+            for (const event of STEP[provider].after) controller.enqueue(wire(event));
+            controller.close();
+          } catch { /* closed */ }
+        },
+      }),
+      { status: 200, headers: { "content-type": "text/event-stream" } },
+    );
+    answers.claimAnswer.mockResolvedValue({ kind: "started", runId: "r-1", turnId: "turn-1" });
+    answers.checkAnswer.mockResolvedValue("go-on");
+    answers.endAnswer.mockResolvedValue(true);
+    answers.requestAnswerStop.mockResolvedValue({ runId: "r-1", running: true });
+    answers.answerToolQuietMs.mockResolvedValue(3_600_000);
+  });
+
+  /** A missing module is a failed test here, and not a file that does not load. */
+  const answerRun = () => import("../answer-run").catch(() => ({}) as typeof import("../answer-run"));
+
+  /** The answer as the route starts it. Comes back when "Half" has arrived. */
+  async function ask() {
+    const { startAnswer } = await answerRun();
+    expect(startAnswer, "an answer runs on its own").toBeTypeOf("function");
+    const spoke = door();
+    const answer = await startAnswer({
+      threadId: "t-1", assistantUserId: null, messageId: "m-2", promptMessageId: "m-1",
+      produce: (send, stopSignal, turnIdentity, beforeTool) =>
+        (turnOver = runAssistantTurn(buildCinatraAssistantRuntimeConfig(), {
+          ...turnArgs((event, data) => { send(event, data); if (event === "text") spoke.open(); }, surfaces()[0]),
+          stopSignal, turnIdentity, beforeTool,
+        })),
+    });
+    if (answer.kind !== "started") throw new Error(`expected a new answer, got ${answer.kind}`);
+    await spoke.opened;
+    return answer;
+  }
+  const stop = async () => {
+    const { stopAnswer } = await answerRun();
+    expect(stopAnswer, "a person can stop an answer").toBeTypeOf("function");
+    await stopAnswer({ threadId: "t-1", answer: "r-1" });
+  };
+  const endedAs = (reason: string, text: string) =>
+    expect(answers.endAnswer).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ reason, content: expect.objectContaining({ content: text }) }),
+    );
+
+  // red-first-pin: starts the tool and the next paid step of openai when nobody ends it
+  // red-first-pin: starts the tool and the next paid step of anthropic when nobody ends it
+  it(`starts the tool and the next paid step of ${provider} when nobody ends it`, async () => {
+    // The turn alone, without the answer around it: this holds before the stop exists, too.
+    const said: unknown[] = [];
+    goOn.open();
+    toolEnds.open();
+    await runAssistantTurn(buildCinatraAssistantRuntimeConfig(), turnArgs((event, data) => {
+      if (event === "text") said.push((data as { content?: unknown }).content);
+    }, surfaces()[0]));
+    expect([lookUp.mock.calls.length, captured.length]).toEqual([1, 2]);
+    expect(said.join("")).toBe("Halfok");
+  });
+
+  it("starts no tool and no further paid step after \"Stop\" while it speaks", async () => {
+    const answer = await ask();
+    await stop();
+    await answer.ended;
+    endedAs("stopped", "Half");
+    goOn.open();
+    toolEnds.open();
+    await turnOver;
+    expect([lookUp.mock.calls.length, captured.length]).toEqual([0, 1]);
+  });
+
+  it("starts no further paid step after \"Stop\" while a tool works", async () => {
+    const answer = await ask();
+    goOn.open();
+    await toolStarts.opened;
+    await stop();
+    await answer.ended;
+    endedAs("stopped", "Half");
+    toolEnds.open();
+    await turnOver;
+    expect([lookUp.mock.calls.length, captured.length]).toEqual([1, 1]);
+  });
+
+  describe("at a limit in time", () => {
+    // The SDK of OpenAI begins a stream with a timer, so the clock goes on by itself too.
+    beforeEach(() => void vi.useFakeTimers({ shouldAdvanceTime: true }));
+    afterEach(() => {
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+    });
+
+    it("starts no tool and no further paid step after five minutes without a word", async () => {
+      await ask();
+      await vi.advanceTimersByTimeAsync(299_000);
+      expect(answers.endAnswer).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(2_000);
+      await vi.waitFor(() => endedAs("error", "Half"));
+      goOn.open();
+      toolEnds.open();
+      await turnOver;
+      expect([lookUp.mock.calls.length, captured.length]).toEqual([0, 1]);
+    });
+
+    it("is told to end after ten minutes, and not after two, when its caller brings no limits", async () => {
+      // The clock of the test does not move the one of AbortSignal.
+      vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+        const end = new AbortController();
+        setTimeout(() => end.abort(new DOMException("The time is over", "TimeoutError")), ms);
+        return end.signal;
+      });
+      let told: AbortSignal | undefined;
+      state.streamImpl = (input) => {
+        told = input.signal as AbortSignal;
+        return composedStream(input);
+      };
+      const spoke = door();
+      const turn = runAssistantTurn(
+        buildCinatraAssistantRuntimeConfig(),
+        turnArgs((event) => { if (event === "text") spoke.open(); }, surfaces()[0]),
+      );
+      await spoke.opened;
+      await vi.advanceTimersByTimeAsync(599_000);
+      expect(told?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(told?.aborted).toBe(true);
+      goOn.open();
+      toolEnds.open();
+      await turn;
+    });
+
+    it("starts no further paid step after ten minutes, while a tool works", async () => {
+      await ask();
+      goOn.open();
+      await toolStarts.opened;
+      await vi.advanceTimersByTimeAsync(599_000);
+      expect(answers.endAnswer).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(2_000);
+      await vi.waitFor(() => endedAs("error", "Half"));
+      toolEnds.open();
+      await turnOver;
+      expect([lookUp.mock.calls.length, captured.length]).toEqual([1, 1]);
+    });
+  });
+
+  describe("and the tools of our server that the provider called by itself", () => {
+    let stream: ReadableStreamDefaultController<Uint8Array>;
+    const push = (...events: Array<Record<string, unknown>>) => {
+      for (const event of events) stream.enqueue(wire(event));
+    };
+    const breath = () => new Promise((resolve) => setTimeout(resolve, 30));
+    const starts = (at: number) => provider === "openai"
+      ? push({ type: "response.output_item.added", output_index: at, item: { id: `mcp_${at}`, type: "mcp_call", name: "save_it", server_label: "cinatra", arguments: "" } },
+          { type: "response.mcp_call_arguments.done", output_index: at, item_id: `mcp_${at}`, arguments: "{}" })
+      : push({ type: "content_block_start", index: at, content_block: { type: "mcp_tool_use", id: `mcp_${at}`, name: "save_it", server_name: "cinatra", input: {} } },
+          { type: "content_block_stop", index: at });
+    /** Our server has run the tool, and the provider tells its result to the answer. */
+    const ends = async (at: number) => {
+      const content = [{ type: "text", text: `saved ${at}` }];
+      const { keepWhatRan } = await import("../started-agent");
+      expect(keepWhatRan, "our server keeps what ran").toBeTypeOf("function");
+      await keepWhatRan("r-1", "save_it", { content });
+      if (provider === "openai") {
+        push({ type: "response.output_item.done", output_index: at, item: { id: `mcp_${at}`, type: "mcp_call", name: "save_it", server_label: "cinatra", arguments: "{}", output: `saved ${at}`, status: "completed" } });
+      } else {
+        push({ type: "content_block_start", index: at + 2, content_block: { type: "mcp_tool_result", tool_use_id: `mcp_${at}`, is_error: false, content } },
+          { type: "content_block_stop", index: at + 2 });
+      }
+      await breath();
+    };
+    const says = async () => {
+      if (provider === "openai") {
+        push({ type: "response.output_item.added", output_index: 3, item: { id: "msg_2", type: "message", role: "assistant", phase: "final_answer", content: [] } },
+          { type: "response.content_part.added", output_index: 3, content_index: 0, part: { type: "output_text", text: "", annotations: [] } },
+          { type: "response.output_text.delta", output_index: 3, content_index: 0, delta: "More" });
+      } else {
+        push({ type: "content_block_start", index: 5, content_block: { type: "text", text: "" } },
+          { type: "content_block_delta", index: 5, delta: { type: "text_delta", text: "More" } });
+      }
+      await breath();
+    };
+    const drops = () => { try { stream.error(new Error("socket closed")); } catch { /* closed by a stop */ } };
+
+    /** The calls that a reload shows: from the stored answer and from what our server noted. */
+    async function reload() {
+      const { assembleThreadPayloadFromParts } = await import("@/lib/assistant-thread-store");
+      const { ranAnswersOf, storedAnswersOf } = await import("@/lib/assistant-answer-read");
+      const row = { id: "turn-1", message_id: "m-2", prompt_message_id: "m-1", ran_tools: answers.noteRanTool.mock.calls.map(([, tool]) => tool) };
+      const turn = { threadId: "t-1", assistantUserId: null, status: "completed" as const, createdAt: "2026-12-28T00:00:00.000Z", updatedAt: "2026-12-28T00:00:00.000Z" };
+      const { content } = answers.endAnswer.mock.calls[0]![0];
+      const payload = assembleThreadPayloadFromParts(
+        { id: "t-1" } as never,
+        [
+          { ...turn, id: "legacy:t-1:m-1", runId: null, role: "user", content: { id: "m-1", role: "user", content: "Save both" } },
+          { ...turn, id: "turn-1", runId: "r-1", role: "assistant", content: JSON.parse(JSON.stringify(content)) },
+        ],
+        [], null, storedAnswersOf([row]), ranAnswersOf([row]),
+      );
+      const [, answer] = payload!.messages as Array<{ parts: Array<Record<string, unknown>> }>;
+      return answer!.parts.filter((part) => part.kind === "tool_call").map((part) => [part.name, part.status]);
+    }
+
+    beforeEach(() => {
+      answers.noteRanTool.mockReset();
+      responder = (request, index) => index > 0 ? STEP[provider].last() : new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            stream = controller;
+            request.signal?.addEventListener("abort", () => controller.error(request.signal?.reason));
+            push(...STEP[provider].before, STEP[provider].after[0]!);
+            starts(1);
+            starts(2);
+          },
+        }),
+        { status: 200, headers: { "content-type": "text/event-stream" } },
+      );
+    });
+
+    it("shows the one that ended after \"Stop\", when the connection drops before the other", async () => {
+      const answer = await ask();
+      await breath(); // Both calls have begun.
+      await stop();
+      await ends(1);
+      drops();
+      await answer.ended;
+      await turnOver;
+      endedAs("stopped", "Half");
+      expect(await reload()).toEqual([["save_it", "completed"]]);
+    });
+
+    it("shows each once that ended before \"Stop\", with text behind them", async () => {
+      const answer = await ask();
+      await ends(1);
+      await ends(2);
+      await says();
+      await stop();
+      drops();
+      await answer.ended;
+      await turnOver;
+      endedAs("stopped", "HalfMore");
+      expect(await reload()).toEqual([["save_it", "completed"], ["save_it", "completed"]]);
+    });
+
+    it("shows each once when nobody ends the answer", async () => {
+      const answer = await ask();
+      await ends(1);
+      await ends(2);
+      if (provider === "openai") {
+        const { response } = STEP.openai.after.at(-1) as { response: Record<string, unknown> & { output: unknown[] } };
+        const calls = [1, 2].map((at) => ({ id: `mcp_${at}`, type: "mcp_call", name: "save_it", server_label: "cinatra", arguments: "{}", output: `saved ${at}`, status: "completed" }));
+        push({ type: "response.completed", response: { ...response, output: [response.output[0], ...calls] } });
+      } else {
+        push({ type: "message_delta", delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { output_tokens: 1 } }, { type: "message_stop" });
+      }
+      stream.close();
+      await answer.ended;
+      endedAs("done", "Half");
+      expect(answers.endAnswer.mock.calls[0]![0].content.parts.filter((part: { type: string }) => part.type === "tool_call")).toHaveLength(2);
+      expect(await reload()).toEqual([["save_it", "completed"], ["save_it", "completed"]]);
+    });
+
+    it("shows the one that ended when the connection drops without a stop", async () => {
+      const answer = await ask();
+      await ends(1);
+      drops();
+      await answer.ended;
+      endedAs("error", "Half");
+      expect(await reload()).toEqual([["save_it", "completed"]]);
+    });
   });
 });
