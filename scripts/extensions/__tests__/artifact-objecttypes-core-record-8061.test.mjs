@@ -22,14 +22,16 @@ describe("the core record declaration", () => {
 
   it("is admitted for a kind core has, on a type the package owns", () => {
     // red-first-expect: objectTypes entry has unknown key 'coreRecord'
-    expect(validateArtifactObjectTypeClaims(PACK, cin(claim("dashboard")))).toEqual([]);
+    const errors = validateArtifactObjectTypeClaims(PACK, cin(claim("dashboard")));
+    expect(errors, errors.join("\n")).toEqual([]);
     expect(canonical.parseArtifactObjectTypeClaims([claim("dashboard")])).toMatchObject({ ok: true, claims: [{ coreRecord: "dashboard" }] });
   });
 
   it.each(["ledger", "Dashboard", "", "constructor"])("refuses the unknown kind %j by name on both sides", (kind) => {
     // red-first-expect: Unrecognized key: "coreRecord"
+    const parsed = canonical.parseArtifactObjectTypeClaims([claim(kind)]);
+    expect(parsed, parsed.errors?.join("\n")).toEqual({ ok: false, errors: [`0.coreRecord: ${refusal(kind)}`] });
     expect(validateArtifactObjectTypeClaims(PACK, cin(claim(kind)))).toEqual([`${PACK}: objectTypes claim '${NOTICE}': ${refusal(kind)}`]);
-    expect(canonical.parseArtifactObjectTypeClaims([claim(kind)])).toEqual({ ok: false, errors: [`0.coreRecord: ${refusal(kind)}`] });
   });
 
   it.each([[["dashboard"]], [null], [1], [{ kind: "dashboard" }]])("refuses %j, which is no string, on both sides", (value) => {
