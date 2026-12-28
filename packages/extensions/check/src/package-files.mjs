@@ -45,9 +45,18 @@ export function packageTree(files) {
     },
     readText: (rel) => Buffer.from(readBytes(rel)).toString("utf8"),
     locate(raw) {
-      const at = posix.normalize(String(raw));
-      const inside = !posix.isAbsolute(at) && at !== ".." && !at.startsWith("../");
-      return { inside, rel: at === "." ? "" : at.replace(/\/$/, "") };
+      // One pass over the parts of the path. The answer is that of posix.normalize without
+      // a "/" at the end; the package folder itself is "".
+      const path = String(raw);
+      const parts = [];
+      let above = 0;
+      for (const part of path.split("/")) {
+        if (part === "" || part === ".") continue;
+        if (part !== "..") parts.push(part);
+        else if (parts.pop() === undefined) above += 1;
+      }
+      if (path.startsWith("/")) return { inside: false, rel: parts.map((part) => `/${part}`).join("") };
+      return { inside: above === 0, rel: [...Array(above).fill(".."), ...parts].join("/") };
     },
     leavesThroughLink: () => false,
     packedFiles: () => ({ files: paths }),
