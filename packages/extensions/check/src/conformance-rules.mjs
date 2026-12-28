@@ -28,7 +28,7 @@
 // package at a pinned version. A missing parser is an error of the check
 // (exit 2), never a pass.
 
-import { llmRequirementsFromFlow, llmRequirementsMatch, llmRequirementsProblem } from "./llm-requirements.mjs";
+import { UnreadableNeed, llmRequirementsFromFlow, llmRequirementsMatch, llmRequirementsProblem } from "./llm-requirements.mjs";
 import { createRequire } from "node:module";
 // The assistant validator the manifest rules read (a mirror of the product's
 // assistant schema).
@@ -322,6 +322,7 @@ export const RULE_DAYS = Object.freeze({
     "manifest.agent-llm-requirements-missing",
     "manifest.agent-llm-requirements-differs",
     "manifest.agent-llm-requirements-malformed",
+    "manifest.agent-llm-requirements-unreadable-flow",
   ],
 });
 
@@ -4652,6 +4653,9 @@ export function checkAgentLlmRequirements(tree, pkg) {
   try {
     expected = llmRequirementsFromFlow(JSON.parse(tree.readText(oasRel)));
   } catch (err) {
+    if (err instanceof UnreadableNeed) {
+      return [{ rule: "manifest.agent-llm-requirements-unreadable-flow", file: oasRel, severity: "advisory", detail: `${err.message}.` }];
+    }
     if (!isNoJson(err, tree, oasRel)) throw err;
     return [];
   }
@@ -4659,14 +4663,14 @@ export function checkAgentLlmRequirements(tree, pkg) {
   const write = expected.length
     ? `write "llmRequirements": ${JSON.stringify(expected)} in the "cinatra" block of package.json`
     : 'leave "llmRequirements" out of package.json, the flow declares no provider and no capability';
-  const found = (rule, why) => [{ rule, file: "package.json", severity: "advisory", detail: `${why}; ${write}.` }];
+  const advice = (why) => ({ file: "package.json", severity: "advisory", detail: `${why}; ${write}.` });
   if (written === undefined) {
-    return expected.length ? found("manifest.agent-llm-requirements-missing", "the flow declares a need that package.json does not state") : [];
+    return expected.length ? [{ rule: "manifest.agent-llm-requirements-missing", ...advice("the flow declares a need that package.json does not state") }] : [];
   }
   const problem = llmRequirementsProblem(written);
-  if (problem !== undefined) return found("manifest.agent-llm-requirements-malformed", `cinatra.llmRequirements: ${problem}`);
+  if (problem !== undefined) return [{ rule: "manifest.agent-llm-requirements-malformed", ...advice(`cinatra.llmRequirements: ${problem}`) }];
   if (llmRequirementsMatch(written, expected)) return [];
-  return found("manifest.agent-llm-requirements-differs", "cinatra.llmRequirements does not say what the flow declares");
+  return [{ rule: "manifest.agent-llm-requirements-differs", ...advice("cinatra.llmRequirements does not say what the flow declares") }];
 }
 
 function checkAgentManifest(tree, pkg) {

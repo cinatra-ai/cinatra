@@ -57,18 +57,18 @@ afterEach(async () => {
 
 const NEED = { preferredProvider: "gemini", capabilityRequired: "media_input" };
 
-async function writeAgentDir(cinatra: Record<string, unknown>, llm?: Record<string, unknown>) {
+async function writeAgentDir(cinatra: Record<string, unknown>, llm?: Record<string, unknown>, components?: Record<string, unknown>) {
   const agentDir = path.join(tmpRoot, "agent");
   const pkg = { name: PACKAGE_NAME, version: PACKAGE_VERSION, cinatra: { apiVersion: "cinatra.ai/v1", kind: "agent", ...cinatra } };
-  const flow = { component_type: "Flow", name: "Pdf agent", ...(llm ? { metadata: { cinatra: { llm } } } : {}) };
+  const flow = { component_type: "Flow", name: "Pdf agent", ...(llm ? { metadata: { cinatra: { llm } } } : {}), ...(components ? { $referenced_components: components } : {}) };
   await fs.mkdir(path.join(agentDir, "cinatra"), { recursive: true });
   await fs.writeFile(path.join(agentDir, "package.json"), JSON.stringify(pkg), "utf8");
   await fs.writeFile(path.join(agentDir, "cinatra", "oas.json"), JSON.stringify(flow), "utf8");
   return agentDir;
 }
 
-async function publish(cinatra: Record<string, unknown>, llm?: Record<string, unknown>) {
-  await publishAgentPackageFromGitDir({ agentDir: await writeAgentDir(cinatra, llm) }, CONFIG);
+async function publish(cinatra: Record<string, unknown>, llm?: Record<string, unknown>, components?: Record<string, unknown>) {
+  await publishAgentPackageFromGitDir({ agentDir: await writeAgentDir(cinatra, llm, components) }, CONFIG);
   const { packument, tarball } = await publishedManifests();
   return [packument, tarball].map((m) => (m.cinatra as Record<string, unknown>).llmRequirements);
 }
@@ -84,6 +84,27 @@ describe("publishAgentPackageFromGitDir writes cinatra.llmRequirements (cinatra#
 
   it("writes no entry for a flow without a need, also when the source holds one", async () => {
     expect(await publish({ llmRequirements: [NEED] })).toEqual([undefined, undefined]);
+  });
+
+  const step = (cinatra_llm: unknown) => ({ component_type: "ApiNode", id: "ask", url: "/api/llm-bridge?x=1", data: { cinatra_llm } });
+
+  it("writes the need of a model step in an inline subflow", async () => {
+    const sub = { component_type: "FlowNode", id: "sub", subflow: { component_type: "Flow", $referenced_components: { ask: step(NEED) } } };
+    expect(await publish({}, undefined, { sub })).toEqual([[NEED], [NEED]]);
+  });
+
+  it("publishes nothing when a need cannot be read, and names its place", async () => {
+    await expect(publish({}, undefined, { ask: step({ capabilityRequired: "other" }) })).rejects.toThrow(
+      "$.$referenced_components.ask.data.cinatra_llm.capabilityRequired",
+    );
+    expect(puts).toEqual([]);
+  });
+
+  it("finds the model steps with the run's own reading", async () => {
+    const runtime = await import("../validate-oas-runtime-invariants");
+    const shared = await import("../../../extensions/check/src/run-steps.mjs");
+    expect(runtime.forEachRunStep).toBe(shared.forEachRunStep);
+    expect(runtime.isModelBridgeApiNode).toBe(shared.isModelBridgeApiNode);
   });
 });
 
@@ -130,7 +151,4 @@ async function publishedManifests(): Promise<{
   return { packument, tarball };
 }
 
-function cinatraOf(manifest: Record<string, unknown>): Record<string, unknown> {
-  return manifest.cinatra as Record<string, unknown>;
-}
 

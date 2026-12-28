@@ -41,7 +41,12 @@ flow that declares neither has no entry.
 
 The two packaging steps of the product write the entry from the flow. The shared
 extension check warns when an agent package lacks it, holds another one or holds
-a badly formed one, and says what to write. The entry states a need only: no
+a badly formed one, and says what to write. Which steps a flow has and which of
+them call a model is one reading, `packages/extensions/check/src/run-steps.mjs`,
+which the run's own checks use too. A need that cannot be read (a value outside
+the ones above, a value that a template fills in, step data that is no JSON
+object) is never left out in silence: the packaging step stops and names the
+place, and the check warns. The entry states a need only: no
 model is picked from it, and it names no model and no effort. It is not
 `cinatra.llmProvider`, and it adds no connector dependency.
 

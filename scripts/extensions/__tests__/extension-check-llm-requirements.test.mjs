@@ -42,6 +42,41 @@ describe("cinatra.llmRequirements in the shared check (cinatra#7022)", () => {
     expect(rules(undefined, flow)).toEqual([]);
   });
 
+  const flowOf = (components) => ({ component_type: "Flow", $referenced_components: components });
+  const deep = (levels) => (levels === 0 ? flowOf({ ask: step(TOOLS) }) : flowOf({ sub: deep(levels - 1) }));
+
+  it.each([
+    ["a query", flowOf({ ask: step(TOOLS, "{{CINATRA_BASE_URL}}/api/llm-bridge?x=1") })],
+    ["a trailing slash", flowOf({ ask: step(TOOLS, "/api/llm-bridge/") })],
+    ["a fragment", flowOf({ ask: step(TOOLS, "/api/llm-bridge#a") })],
+    ["an inline subflow", flowOf({ sub: { component_type: "FlowNode", subflow: flowOf({ ask: step(TOOLS) }) } })],
+    ["an inline parallel subflow", flowOf({ fan: { component_type: "ParallelFlowNode", subflows: [flowOf({}), flowOf({ ask: step(TOOLS) })] } })],
+    ["the flow of a catch node", flowOf({ soft: { component_type: "PluginCatchExceptionNode", flow: flowOf({ ask: step(TOOLS) }) } })],
+    ["the 17th level", deep(17)],
+    ["the 60th level", deep(60)],
+    ["data written as a JSON text", flowOf({ ask: { ...step(TOOLS), data: JSON.stringify({ cinatra_llm: TOOLS }) } })],
+  ])("reads a model step with %s", (_, flow) => {
+    expect(rules([TOOLS], flow)).toEqual([]);
+    expect(rules(undefined, flow)).toEqual(["manifest.agent-llm-requirements-missing"]);
+  });
+
+  it("reads no step whose address only begins like the model bridge", () => {
+    expect(rules(undefined, flowOf({ ask: step(TOOLS, "/api/llm-bridge/status") }))).toEqual([]);
+  });
+
+  const AT = "$.$referenced_components.ask.data";
+  it.each([
+    ["an unknown capability", { ask: step({ capabilityRequired: "other" }) }, `${AT}.cinatra_llm.capabilityRequired`],
+    ["a provider that is no text", { ask: step({ preferredProvider: 7 }) }, `${AT}.cinatra_llm.preferredProvider`],
+    ["a provider that a template fills in", { ask: step({ preferredProvider: "{{ provider }}" }) }, `${AT}.cinatra_llm.preferredProvider`],
+    ["settings that are no object", { ask: step("function_tools") }, `${AT}.cinatra_llm`],
+    ["data that is no JSON", { ask: { ...step(TOOLS), data: '{ "cinatra_llm": {{ need }} }' } }, AT],
+  ])("says where a need cannot be read: %s", (_, components, place) => {
+    const found = findings(undefined, flowOf(components));
+    expect(found.map((f) => [f.rule, f.file, f.severity])).toEqual([["manifest.agent-llm-requirements-unreadable-flow", "cinatra/oas.json", "advisory"]]);
+    expect(found[0].detail).toContain(place);
+  });
+
   it("warns about a missing entry and says what to write", () => {
     const [finding] = findings(undefined);
     expect(finding.rule).toBe("manifest.agent-llm-requirements-missing");

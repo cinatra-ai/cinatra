@@ -132,7 +132,12 @@
 
 import { Validator } from "@cfworker/json-schema";
 
-import { isLlmBridgeUrl, type ReviewFinding } from "./validate-agent-json";
+import {
+  forEachRunStep,
+  isModelBridgeApiNode,
+  walkFlowComponents,
+} from "../../extensions/check/src/run-steps.mjs";
+import type { ReviewFinding } from "./validate-agent-json";
 import {
   collectArtifactBindingsFromOasDocument,
   collectArtifactImageNodesFromOasDocument,
@@ -504,72 +509,10 @@ function walkApiNodes(
   });
 }
 
-/** A component the run reads as a step: where it sits, its holder and its identity. */
-export type RunStep = {
-  node: Record<string, unknown>;
-  path: string;
-  /** The path of the holder the step sits in ($referenced_components, subflow, subflows), "$" for the root. */
-  holder: string;
-  /** The step's identity at run time: its `id`. Steps that share an id are one step to the run. */
-  id: string | null;
-};
-
-/**
- * cinatra#4897: the one traversal of the steps the run reads. The run decides
- * whether a step exists (hasApiNodeStep) and what tools it declares
- * (findStepToolDeclaration) over these components only, by their id; a model
- * step anywhere else is unknown to the run (step_tool_step_unknown).
- */
-export function forEachRunStep(document: unknown, visit: (step: RunStep) => void): void {
-  if (!isPlainObject(document)) return;
-  walkFlowComponents(document, (node, path, holder) =>
-    visit({ node, path, holder, id: typeof node.id === "string" && node.id !== "" ? node.id : null }),
-  );
-}
-
-/**
- * Every flow component of a flow document (an object with a string
- * `component_type`), nested subflows included. The walk follows only the
- * component links ($referenced_components, subflow, a ParallelFlowNode's
- * subflows), never a node's payload (data, metadata, inputs, outputs).
- */
-function walkFlowComponents(
-  parsed: Record<string, unknown>,
-  visit: (node: Record<string, unknown>, path: string, holder: string) => void,
-): void {
-  function go(node: unknown, path: string, holder: string): void {
-    if (!isPlainObject(node)) return;
-    const o = node as Record<string, unknown>;
-    if (typeof o.component_type === "string") {
-      visit(o, path, holder);
-    }
-    const refs = o.$referenced_components;
-    if (isPlainObject(refs)) {
-      for (const [k, v] of Object.entries(refs as Record<string, unknown>)) {
-        go(v, `${path}.$referenced_components.${k}`, `${path}.$referenced_components`);
-      }
-    }
-    // Subflow on a FlowNode
-    const subflow = o.subflow;
-    if (isPlainObject(subflow)) {
-      go(subflow, `${path}.subflow`, `${path}.subflow`);
-    }
-    // Supported parallel flows may inline Flow objects instead of referencing
-    // them from $referenced_components. Keep their indexed paths in findings.
-    if (o.component_type === "ParallelFlowNode" && Array.isArray(o.subflows)) {
-      o.subflows.forEach((inlineFlow, index) => {
-        go(inlineFlow, `${path}.subflows[${index}]`, `${path}.subflows`);
-      });
-    }
-    // cinatra#6415: the runtime library's catch node holds the step it wraps under
-    // `flow` (the loader's wrapping of an optional step); the loader's own key list
-    // (_NESTING_KEYS) and NESTING_KEYS include it.
-    if (o.component_type === "PluginCatchExceptionNode" && isPlainObject(o.flow)) {
-      go(o.flow, `${path}.flow`, `${path}.flow`);
-    }
-  }
-  go(parsed, "$", "$");
-}
+// The traversal of the steps the run reads and the test for a model step are one
+// reading with the shared extension check, which cannot import this file.
+export { forEachRunStep, isModelBridgeApiNode };
+export type { RunStep } from "../../extensions/check/src/run-steps.mjs";
 
 // ---------------------------------------------------------------------------
 // Invariant 16 — a model step in a holder the run does not read steps from
@@ -730,31 +673,6 @@ export type StepToolDeclaration =
   | { kind: "undeclared" }
   | { kind: "declared"; tools: string[] }
   | { kind: "invalid"; reason: string };
-
-// A model step is an ApiNode whose url PATH ends at the bridge route: the
-// predicate of the llm-bridge wiring scan in validate-agent-json, read on the url
-// without its query, fragment and trailing slash (WayFlow signs a step's call by
-// the url it requests, and the bridge answers it whatever follows the path).
-// `/api/llm-bridge?x=1`, `/api/llm-bridge#a` and `/api/llm-bridge/` are model
-// steps; an ordinary ApiNode such as `/api/llm-bridge/status` is not one.
-export function isModelBridgeApiNode(node: Record<string, unknown>): boolean {
-  return (
-    node.component_type === "ApiNode" &&
-    typeof node.url === "string" &&
-    isLlmBridgeUrl(urlPathOf(node.url))
-  );
-}
-
-/** The url up to its first `?` or `#`, without trailing slashes. Plain index work, no pattern. */
-function urlPathOf(url: string): string {
-  const query = url.indexOf("?");
-  const fragment = url.indexOf("#");
-  let end = url.length;
-  if (query !== -1) end = query;
-  if (fragment !== -1 && fragment < end) end = fragment;
-  while (end > 0 && url.charCodeAt(end - 1) === 47 /* "/" */) end -= 1;
-  return url.slice(0, end);
-}
 
 function carriesStepToolKey(node: Record<string, unknown>): boolean {
   const metadata = node.metadata;
