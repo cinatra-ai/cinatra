@@ -73,6 +73,8 @@ const row = vi.hoisted(() => ({
   >,
   producedReviewPark: null as string | null,
   templateSourceType: "external" as "external" | "internal",
+  /** Whether the agent declares work steps. Without them a working run's page has no list of steps. */
+  workSteps: true,
 }));
 
 /**
@@ -170,6 +172,7 @@ function makeTemplate() {
   return {
     ...TEMPLATE,
     sourceType: row.templateSourceType,
+    approvalPolicy: row.workSteps ? TEMPLATE.approvalPolicy : { steps: [] },
     inputSchema: {
       ...TEMPLATE.inputSchema,
       properties: row.properties,
@@ -396,6 +399,7 @@ beforeEach(() => {
   row.inputParams = {};
   row.producedReviewPark = null;
   row.templateSourceType = "external";
+  row.workSteps = true;
   recommendationPark.row = null;
   recommendationPark.holdState = { state: "none" };
   reviewSlot.awaiting = false;
@@ -619,8 +623,9 @@ it("gives the internal produced-review wait one strong frame before its ref exis
   expect(slot.querySelector('[data-conformance-id="review-gate-placeholder"]')).not.toBeNull();
 });
 
-// cinatra#7954: after "Allow" the run page shows how the run ended, with and without a step list, and not the review
-// that was decided before it. The server page is mounted as a reload mounts it.
+// cinatra#7954: after "Allow" the run page shows how the run ended and not the review that was decided before it. The
+// server page is mounted as a reload mounts it: it draws the list of steps for every ended run. A page without that
+// list is one opened while the run works; the case below ends the run in front of its reader.
 it.each(["external", "internal"] as const)("draws the end of an allowed run and not its review (%s template)", async (sourceType) => {
   row.templateSourceType = sourceType;
   row.status = "completed";
@@ -640,6 +645,32 @@ it.each(["external", "internal"] as const)("draws the end of an allowed run and 
     review: document.querySelectorAll("[data-run-review-slot]").length,
     end: document.querySelectorAll("[data-run-completion]").length,
   }, "The end of an allowed run is drawn in place of its review").toEqual({ review: 0, end: 1 });
+  expect(document.querySelector("[data-run-surface-rail-step]")).not.toBeNull();
   expect(document.querySelector("[data-run-completion]")!.textContent).toContain("Run complete");
   await waitFor(() => expect(document.querySelector('[data-run-output-link="artifact-1"]')?.getAttribute("href")).toBe("/artifacts/artifact-1"));
 });
+
+// The run's status route decides that the review is over, and its own test proves that (route.test.ts). This case proves
+// that a page without a list follows the answer.
+it("draws the end of an allowed run and not its review on a page opened without a list of steps", async () => {
+  row.templateSourceType = "external";
+  row.status = "running";
+  row.workSteps = false;
+  resolveReading.value = { kind: "artifact_review_gate", state: { state: "settled", outcome: "approved" }, body: null };
+  publishState.value = { state: "approved", runId: RUN_ID, agentName: "Blog Idea Generator", rows: [], deciderName: "Ana" };
+  vi.mocked(readRunOutputEvidence).mockResolvedValue({
+    ok: true, outputs: [{ id: "artifact-1", title: "Spring launch" }], hasTranscript: false, hasStepResults: true,
+    outputsUnavailable: false, unlinkableOutputs: 0,
+  } as never);
+  await runPage();
+  await waitFor(() => expect(document.querySelector('[data-conformance-id="publish-card-approved"]')).not.toBeNull());
+  expect(document.querySelector("[data-run-surface-rail-step]")).toBeNull();
+  row.status = "completed";
+  reviewSlot.endedAfterAllow = true;
+  await waitFor(() => expect({
+    review: document.querySelectorAll("[data-run-review-slot]").length,
+    end: document.querySelectorAll("[data-run-completion]").length,
+  }, "The end of an allowed run is drawn in place of its review").toEqual({ review: 0, end: 1 }), { timeout: 15_000 });
+  expect(document.querySelector("[data-run-surface-rail-step]")).toBeNull();
+  await waitFor(() => expect(document.querySelector('[data-run-output-link="artifact-1"]')?.getAttribute("href")).toBe("/artifacts/artifact-1"));
+}, 30_000);
