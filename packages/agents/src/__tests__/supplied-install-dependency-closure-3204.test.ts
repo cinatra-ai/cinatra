@@ -48,10 +48,10 @@ vi.mock("../install-target-authz", () => authz);
 // an existing public package of the organisation.
 const PACK = "@example/desk-research-agent";
 const PACK_VERSION = "1.2.0";
-const SKILL_DEP = "@cinatra-ai/web-research-skill";
-const ARTIFACT_DEP = "@cinatra-ai/markdown-artifact";
-const PEER_DEP = "@cinatra-ai/slide-deck-artifact";
-const AGENT_DEP = "@cinatra-ai/author-agent";
+const SKILL_DEP = "@example/desk-research-skill";
+const ARTIFACT_DEP = "@example/plain-note-artifact";
+const PEER_DEP = "@example/talk-slides-artifact";
+const AGENT_DEP = "@example/flow-author-agent";
 
 type DeclaredEdge = {
   packageName: string;
