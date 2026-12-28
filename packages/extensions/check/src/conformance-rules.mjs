@@ -1144,9 +1144,13 @@ export function isAgentPack(kind, entries) {
 export function isRolePack(kind, entries) {
   return ROLE_KINDS.includes(kind) || isAgentPack(kind, entries);
 }
-/** True when the BASE NAME of `rel` is `*.test.<ext>` or `*.spec.<ext>`; a folder never decides (a `test/` folder holds helpers and runtime code too). */
+/**
+ * Is `rel` a test file? Every rule that leaves test files out, or refuses them, asks here.
+ * True when its BASE NAME is `*.test.*` or `*.spec.*`, with any number of parts after it
+ * (`a.test.ts`, `a.test.browser.ts`); a folder never decides (a `test/` folder holds helpers and runtime code too).
+ */
 export function isTestFile(rel) {
-  return /\.(?:test|spec)\.[^./]+$/.test(rel.slice(rel.lastIndexOf("/") + 1));
+  return /\.(?:test|spec)\.[^/]*[^./]$/.test(rel.slice(rel.lastIndexOf("/") + 1));
 }
 
 /**
@@ -4874,7 +4878,7 @@ const FORBIDDEN_PACK_PATTERNS = [
   { re: /(^|\/)\.git(\/|$)/, label: "a .git path" },
   { re: /(^|\/)node_modules(\/|$)/, label: "a vendored node_modules path" },
   { re: /(^|\/)coverage(\/|$)/, label: "a coverage report" },
-  { re: /\.(test|spec)\.(ts|tsx|js|jsx|mjs|cjs)$/, label: "a test file" },
+  { re: { test: (path) => isTestFile(path) && /\.(?:ts|tsx|js|jsx|mjs|cjs)$/.test(path) }, label: "a test file" },
   { re: /(^|\/)__tests__(\/|$)/, label: "a __tests__ directory" },
   { re: /(^|\/)\.DS_Store$/, label: "a .DS_Store artifact" },
   { re: /\.log$/, label: "a log file" },

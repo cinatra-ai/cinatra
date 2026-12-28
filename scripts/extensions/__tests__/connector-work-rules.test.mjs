@@ -173,6 +173,19 @@ it("skips declarations, tests, dependencies and non-code files", async () => {
   expect(await scan(files)).toEqual([refusal(chat, "run.mts")]);
 });
 
+it.each([
+  ["src/report.test.ts", []],
+  ["src/report.test.browser.ts", []],
+  ["src/report.spec.node.mjs", []],
+  ["src/__tests__/helper.ts", []],
+  ["src/latest.browser.ts", [refusal(chat, "src/latest.browser.ts")]],
+  ["src/test/helper.ts", [refusal(chat, "src/test/helper.ts")]],
+])("both checks agree whether %s is a test file", (path, expected) => {
+  const files = { ...fixture("export {};"), [path]: request };
+  expect(gate(files)).toEqual(expected);
+  expect(listed(files)).toEqual(expected);
+});
+
 it("limits both refusals to connectors", async () => {
   const files = { "run.ts": dispatch + request };
   expect(await scan(files)).toHaveLength(2);
