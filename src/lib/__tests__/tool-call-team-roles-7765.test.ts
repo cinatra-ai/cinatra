@@ -236,7 +236,6 @@ describe("a call made for a person", () => {
     }],
     ["another agent", { frame: RAN, actor: { actorType: "a2a", source: "a2a" } }],
     ["a token with bounded scopes", { frame: RAN, actor: { tokenScopes: ["agent.read"] } }],
-    ["a borrowed user id", { frame: { ...RAN, userIsCaller: false } }],
   ])("%s keeps its limits", async (_label, call) => {
     expect(rightsOf(await throughTool("ada", call))).toEqual({
       organizationId: "studio",
@@ -244,6 +243,16 @@ describe("a call made for a person", () => {
       teamRoles: undefined,
       projectGrants: [grant("p-art", "read", "team"), grant("p-studio", "read", "organization")],
       projectIds: ["p-art", "p-studio"],
+    });
+  });
+
+  it("a user id that the caller only carries brings none of that person's teams and projects", async () => {
+    expect(rightsOf(await throughTool("ada", { frame: { ...RAN, userIsCaller: false } }))).toEqual({
+      organizationId: "studio",
+      teamIds: undefined,
+      teamRoles: undefined,
+      projectGrants: undefined,
+      projectIds: undefined,
     });
   });
 

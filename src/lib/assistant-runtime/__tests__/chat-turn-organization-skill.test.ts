@@ -23,7 +23,14 @@ vi.mock("@cinatra-ai/llm", async (importOriginal) => ({
 }));
 vi.mock("@cinatra-ai/mcp-server", () => import("@cinatra-ai/mcp-server/request-context"));
 vi.mock("@/lib/llm-provider-surfaces", () => ({ declaredSkillDeliveryTransport: () => ({ kind: "none" }) }));
-vi.mock("@/lib/auth-session", () => ({ getAuthSession: async () => state.session, isPlatformAdmin: () => false }));
+vi.mock("@/lib/auth-session", () => ({
+  getAuthSession: async () => state.session,
+  isPlatformAdmin: () => false,
+  resolveActorGrantsForUserInOrg: async (user: string, org: string) =>
+    user === "bea" && org === "studio"
+      ? { teamIds: ["art"], projectGrants: [{ projectId: "mural", effectiveRole: "read", accessSource: "user" }] }
+      : { teamIds: [], projectGrants: [] },
+}));
 vi.mock("@/lib/better-auth-db", () => ({
   betterAuthPool: {
     query: async (_sql: string, [org, user]: string[]) => ({

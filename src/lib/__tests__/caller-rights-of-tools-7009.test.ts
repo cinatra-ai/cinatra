@@ -24,6 +24,7 @@ vi.mock("@cinatra-ai/mcp-server", () => import("@cinatra-ai/mcp-server/request-c
 vi.mock("@/lib/auth-session", () => ({
   getAuthSession: mocks.session,
   isPlatformAdmin: (s: { user: { role: string } }) => s.user.role === "admin",
+  resolveActorGrantsForUserInOrg: async (user: string, org: string) => ({ teamIds: ((await mocks.teams(user, org)) ?? []).map((t: { id: string }) => t.id), projectGrants: [] }),
 }));
 vi.mock("@/lib/better-auth-db", () => ({
   betterAuthPool: { query: async () => ({ rows: [{ one: 1 }] }) },
