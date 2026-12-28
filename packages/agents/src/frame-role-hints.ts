@@ -93,8 +93,8 @@ function actsOnBehalf(actor: CallerEnvelope): boolean {
 
 /**
  * Whether the roles a person holds in `organizationId` count for this call: the
- * person calls for themselves, the request is their own, and in the chat only in
- * the organization the chat acts in.
+ * person calls for themselves, never when the request names another person, and in
+ * the chat only in the organization the chat acts in.
  */
 export function ownRolesCountIn(organizationId: string, actor: CallerEnvelope): boolean {
   const frame = mcpRequestContextStorage.getStore();
