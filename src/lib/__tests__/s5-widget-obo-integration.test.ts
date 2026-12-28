@@ -1,5 +1,5 @@
 /**
- * S5 (cinatra#1221) — WIDGET OBO END-TO-END INTEGRATION MATRIX (T1–T8).
+ * S5 (cinatra#1221) — WIDGET OBO END-TO-END INTEGRATION MATRIX (T1–T6, T8).
  *
  * The per-module unit suites (widget-mcp-actor-token, delegated-widget-tool-
  * policy, route.widget-broker) each prove
@@ -10,8 +10,6 @@
  *     → verifyWidgetMcpActorToken       (the MCP-boundary verifier, W1)
  *       → DelegatedMcpActor union        (packages/mcp-server request-context)
  *         → isDelegatedWidgetMcpToolAllowed  (the CLOSED policy, W2: DENIES)
- *
- * No content-edit dispatch stands behind the policy (cinatra#7789).
  *
  * The design's negative-test contract (S5-W1 §6.1) mapped to this file:
  *   T1 fail-closed token   — a malformed/expired/bad-HMAC widget token never
@@ -26,15 +24,10 @@
  *                            chain.
  *   T6 replay window       — a token past its 120 s TTL never resolves an actor;
  *                            the per-turn `jti` is surfaced for turn-binding.
- *   T7 no other road       — core has no content-edit dispatch a widget actor
- *                            could reach.
  *   T8 cross-type          — a chat / agent-run token never resolves under the
  *                            widget verifier (the cookie/chat path is proven
  *                            byte-identical in route.widget-broker T-cookie).
  */
-import { existsSync } from "node:fs";
-import { join } from "node:path";
-
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 // ---------------------------------------------------------------------------
@@ -284,15 +277,6 @@ describe("T6 — replay window (120 s TTL; seals surfaced)", () => {
     );
     expect(actor!.parentJti).toBe("cwu-row-9");
     expect(actor!.turnRunId).toBe("run-9");
-  });
-});
-
-// ===========================================================================
-// T7 — no other road: nothing behind the policy starts a content edit.
-// ===========================================================================
-describe("T7 — no other road (cinatra#7789)", () => {
-  it("core has no content-edit dispatch", () => {
-    expect(existsSync(join(__dirname, "../host-content-editor-dispatch.ts"))).toBe(false);
   });
 });
 

@@ -511,7 +511,7 @@
     },
     {
      "file": "src/lib/lifecycle/__tests__/lifecycle-surface-matrix-conformance.test.ts",
-     "testName": "core has no content-edit dispatch that creates a carrier run (cinatra#7789)"
+     "testName": "no launch in the product makes a carrier run (cinatra#7789)"
     },
     {
      "file": "src/lib/lifecycle/__tests__/lifecycle-surface-matrix-conformance.test.ts",

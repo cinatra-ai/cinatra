@@ -16,7 +16,7 @@
  * published-template reader may be treated as run authority.
  */
 import { describe, it, expect } from "vitest";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 const PKG = join(__dirname, "..");
@@ -567,10 +567,6 @@ describe("paths that carry an explicit actor thread it into the perimeter", () =
     const guard = read("packages/agents/src/agent-run-serde.ts");
     expect(guard).toContain("resolveOrgRoleForUser");
     expect(guard).toMatch(/principalType === "HumanUser"[\s\S]{0,120}pushHuman/);
-  });
-
-  it("no road creates a run for a content edit outside these paths (cinatra#7789)", () => {
-    expect(existsSync(join(__dirname, "../../../../src/lib/host-content-editor-dispatch.ts"))).toBe(false);
   });
 });
 

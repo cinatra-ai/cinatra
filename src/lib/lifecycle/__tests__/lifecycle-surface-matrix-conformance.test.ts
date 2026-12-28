@@ -34,14 +34,13 @@
  *
  *   1. THE RUN. `maybeHoldRunForRecommendation` refuses a run that is not
  *      `humanPresent === true` with `reason: "headless"`, BEFORE any candidate
- *      resolve or park write. Core has no content-edit dispatch that could
- *      create a carrier run (cinatra#7789), which is asserted HERE; the
- *      refusal's behaviour is MAPPED (it is owned by
+ *      resolve or park write. No launch in the product makes a carrier run
+ *      (cinatra#7789): every module that launches runs is read HERE for the
+ *      source type it states. The refusal's behaviour is MAPPED (it is owned by
  *      `recommendation-hold.test.ts`), and nothing that mints a park precedes it.
  *   2. THE TRIGGER. A carrier run has no scheduling path at all: the widget
- *      delegation's tool allowlist holds the CMS content-editor primitive plus
- *      the READ-ONLY lifecycle pulls, and every trigger MUTATION primitive is
- *      denied by name AND by the verb backstop. The schedule PROPOSAL primitive
+ *      delegation's tool allowlist holds no content-editor primitive, and
+ *      every trigger MUTATION primitive is denied by name AND by the verb backstop. The schedule PROPOSAL primitive
  *      is reachable (it creates nothing — parity with first-party chat), which
  *      is why leg 3 exists.
  *   3. THE POLICY, TOTALLY. The widget allowlist is asserted as an EXACT set,
@@ -49,14 +48,15 @@
  *      it carries no denied verb token and even if nobody thought to name it.
  *
  * NEGATIVE CONTROLS. Every exclusion below is paired with a case in which the
- * outcome INVERTS — each kind DOES reach its OWN content-editor primitive, the
- * four read-only pulls DO clear the verb backstop that denies every mutation,
- * and the `humanPresent` guard IS a live discriminator standing in front of the
+ * outcome INVERTS — the four read-only pulls DO clear the verb backstop that
+ * denies every mutation, and the `humanPresent` guard IS a live discriminator standing in front of the
  * park seam. Without those, a green refusal proves only that nothing tried.
  */
 import { describe, expect, it } from "vitest";
-import { existsSync, readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import path from "node:path";
+import ts from "typescript";
 
 import {
   LIFECYCLE_CARD_HOSTS,
@@ -160,8 +160,61 @@ describe("BROKER exclusion, leg 1: a carrier run emits no recommendation hold", 
   //     · "a null-presence run (pre-backfill / worker origin) never parks"
   //     · "a HEADLESS run never resolves candidates at all (S3 path byte-unchanged)"
 
-  it("core has no content-edit dispatch that creates a carrier run (cinatra#7789)", () => {
-    expect(existsSync(path.join(REPO_ROOT, "src/lib/host-content-editor-dispatch.ts"))).toBe(false);
+  // A carrier run is told from any other run by its source type alone. A launch
+  // that states none gets the column's default, `agent_builder`.
+  const LAUNCH_SOURCE_TYPES = ["agent_builder", "lifecycle_repair"];
+
+  // The launch itself, and the two functions that hand a caller's input on to it.
+  const LAUNCHES = ["launchAgentRun", "createAgentRunForLaunchFrame", "createRunWithAuthority"];
+
+  /** What a module that launches runs states as `sourceType` and is not one of those; null for a module that launches none. */
+  function otherSourceTypes(file: string, text: string): string[] | null {
+    if (!LAUNCHES.some((name) => text.includes(name))) return null;
+    const kind = file.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
+    const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, kind);
+    const found: string[] = [];
+    let launches = false;
+    const visit = (node: ts.Node): void => {
+      if (ts.isIdentifier(node) && LAUNCHES.includes(node.text)) launches = true;
+      if (ts.isObjectLiteralElementLike(node) && node.name && /^["']?sourceType["']?$/.test(node.name.getText())) {
+        const value = ts.isPropertyAssignment(node) ? node.initializer : node;
+        if (!ts.isStringLiteralLike(value) || !LAUNCH_SOURCE_TYPES.includes(value.text)) found.push(node.getText());
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(source);
+    return launches ? found : null;
+  }
+
+  it("no launch in the product makes a carrier run (cinatra#7789)", () => {
+    const files = execFileSync("git", ["ls-files", "src", "packages"], { cwd: REPO_ROOT, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 })
+      .split("\n")
+      .filter((file) => /\.[cm]?tsx?$/.test(file) && !file.includes("__tests__/") && !/\.test\.[cm]?tsx?$/.test(file));
+    const launching = files.flatMap((file) => {
+      const found = otherSourceTypes(file, read(file));
+      return found === null ? [] : [{ file, found }];
+    });
+    // The reading is live: it finds a direct launch, the chat's and an outside caller's.
+    expect(launching.map(({ file }) => file)).toEqual(
+      expect.arrayContaining([
+        "packages/agents/src/run-actions.ts",
+        "packages/agents/src/mcp/handlers.ts",
+        "packages/a2a/src/agent-executor.ts",
+      ]),
+    );
+    expect(launching.filter(({ found }) => found.length > 0)).toEqual([]);
+  });
+
+  it.each([
+    ["the site widget's", 'sourceType: "public_site_widget"'],
+    ["the removed content edit's", 'sourceType: "content_editor_dispatch"'],
+    ["one behind a name", "sourceType"],
+    ["one that is worked out", "sourceType: carrierType()"],
+  ])("NEGATIVE CONTROL: a launch with a person present is refused with %s source type", (_what, stated) => {
+    const launch = (input: string) =>
+      `await launchAgentRun({ producer: "run_page_pending", interactive: true, frame: { userId }, create: { kind: "full", input: { id, ${input} } } });`;
+    expect(otherSourceTypes("src/lib/made-up.ts", launch(stated))).toEqual([stated]);
+    expect(otherSourceTypes("src/lib/made-up.ts", launch('sourceType: "agent_builder"'))).toEqual([]);
   });
 
   it("the refusal is the FIRST run-shaped gate in the evaluator — nothing can precede it into a park", () => {
