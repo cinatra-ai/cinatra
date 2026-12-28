@@ -104,6 +104,7 @@ describe("the outside system a connector declares", () => {
     ["type", "vendor-short-name-type-in-core", (n) => code(`type A = Ctx["${n}"];`)],
     ["value of a constant", "vendor-name-in-module-constant", (n) => code(`const SYSTEM = "${n}";`)],
     ["value a schema permits", "vendor-name-in-permitted-value", (n) => code(`const A = z.enum(["${n}"]);`)],
+    ["member of a type union", "vendor-name-in-type-union", (n) => code(`type A = "${n}" | "none";`)],
     ["member of a constant list", "vendor-name-in-permitted-value", (n) => code(`const A = ["${n}"];`)],
   ];
   /** Where the name stands inside a name of core's: read only for a name that is no ordinary word. */

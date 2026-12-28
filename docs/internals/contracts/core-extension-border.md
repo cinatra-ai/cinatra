@@ -1948,8 +1948,8 @@ with the same comparison:
 - decisions, lookups, object keys, types and tags, by exact spelling
 - file, folder, route, table, job and export names, and the imports of modules so named
 - the positions of the next sections: SDK members, host service ids, package folders,
-  module imports, module constants, local functions, permitted values, stack files and core
-  addresses
+  module imports, module constants, local functions, permitted values, type unions, stack files and
+  core addresses
 
 A name with `ordinaryWord: true` is a word core uses itself, as in `execution plane`. The rule
 reads it only as a whole string literal:
@@ -1959,6 +1959,7 @@ reads it only as a whole string literal:
 | A decision, a lookup, a quoted object key, a type | `provider === "plane"` | finding |
 | The whole value of a module constant | `const SYSTEM = "plane"` | finding |
 | A value that a schema or a top-level constant list permits | `z.enum(["plane"])` | finding |
+| A member of a type union | `type System = "plane" \| "none"` | finding |
 | A type or kind that names a connector or a connection | `row.connectorKind === "plane"` | finding |
 | Any other type or kind | `row.kind === "plane"` | none |
 | An object key without quotes | `{ plane: 1 }` | none |
@@ -1975,6 +1976,41 @@ rule of its own; the key ends with the reading that found it, in brackets.
 
 Next stage (cinatra#7328): an ordinary word as the whole name of a service, a volume, a
 network or a profile in a stack file.
+
+### `vendor-name-in-type-union` (cinatra#7326)
+
+In the product code files under `src/` and `packages/<name>/src/`, the gate reads the string
+members of every type union. The vendor names are those of the section below, compared by whole
+word parts.
+
+| Written form | Read |
+| --- | --- |
+| `type Mode = "inline" \| "quill_shell"` | yes |
+| A union in any other place where a type stands: a member, a parameter, a type argument, a cast, a type inside a function | yes |
+| A template without a substitution as a member | yes |
+| A member in parentheses or in a nested union | yes |
+| The name as whole word parts, in any writing | yes |
+| A longer word that only holds the letters | no |
+| A member with whitespace or a web link | no |
+| A single string type outside a union | no |
+| A template with a substitution | no |
+| A member that is a name | no |
+| A member that is an intersection | no |
+| An enum member | no |
+| A value in code | no |
+| A comment, also a JSDoc type | no |
+
+A value counts once per file, at its first line. When `pack-short-name-set-in-core` reports the
+union as a closed set of extensions, the plain names of that set stay with that rule, and this rule
+reads the other members. Any other place that a second rule also records stands in both lists, and
+goes from both when it is removed.
+
+The rule cannot tell an outside system's name in a decision from the same word as an origin, a theme
+of a library or a share network. Six such places are recorded and stay in core. A new file uses the
+type that exists and does not write the union again; a new value of that kind in core is refused.
+
+Next stage: the rows with a string type outside a union, a template with a substitution, an
+intersection and an enum member.
 
 ### Three more positions of a vendor name (cinatra#7326, stage 1)
 

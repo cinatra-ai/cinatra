@@ -284,6 +284,8 @@
 // non-artifact package declares in `cinatra.outsideSystem`, wherever a connection key is read. A name
 // marked as an ordinary word is read as a whole string literal only.
 //
+// TYPE UNIONS (cinatra#7326): read the string members of every type union.
+//
 // THREE MORE POSITIONS (cinatra#7326, stage 1): SDK members, host service ids and package
 // folders each keep their own rule and one matching name. Each file records a member once
 // per owner and an id once.
@@ -6187,6 +6189,43 @@ function vendorCodePositions(file, text, combined, baselineKeys) {
   return out;
 }
 
+export const VENDOR_TYPE_UNION_RULE = "vendor-name-in-type-union";
+
+/** One finding per file for each string member of a type union that carries a vendor name. A member
+ *  that `pack-short-name-set-in-core` reports in the same union stays with that rule. */
+function typeUnionFindings(file, text, combined, shortNames, baselineKeys) {
+  const sf = parseLiteralRuleFile(file, text);
+  if (!sf) return [];
+  const out = [];
+  const seen = new Set();
+  const nested = new Set();
+  const members = (type) => {
+    const t = unwrapType(type);
+    if (!ts.isUnionTypeNode(t)) return [{ node: t, value: literalTypeValue(t) }];
+    nested.add(t);
+    return t.types.flatMap(members);
+  };
+  const visit = (n) => {
+    if (ts.isUnionTypeNode(n) && !nested.has(n)) {
+      const all = members(n);
+      const set = shortNameSetMembers(all.map((m) => m.value), shortNames)?.found ?? [];
+      for (const { node, value } of all) {
+        if (value === null || seen.has(value) || set.includes(value) || /\s/.test(value) || WEB_LINK_RE.test(value)) continue;
+        const names = positionMatches(value, combined, true);
+        if (!names.length) continue;
+        seen.add(value);
+        out.push(positionFinding({
+          rule: VENDOR_TYPE_UNION_RULE, file, line: sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1,
+          label: `type union member ${keyPart(value)}`, message: "core names a member of a type union after an outside vendor",
+        }, names, combined, baselineKeys));
+      }
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  return out;
+}
+
 /** One finding per folder directly under `packages/` whose name carries a vendor name. */
 function vendorPackageFolders(repoRoot, combined, baselineKeys) {
   const out = [];
@@ -6491,6 +6530,8 @@ export const KNOWN_RULES = new Set([
   "vendor-short-name-key-in-core",
   // cinatra#5481, stage 7: one vendor short name in a type position that picks one extension's entry.
   "vendor-short-name-type-in-core",
+  // cinatra#7326: a string member of a type union.
+  "vendor-name-in-type-union",
   // cinatra#4517: a vendor mark imported from a brand icon package.
   "brand-icon-import-in-core",
   // cinatra#7772: a connector short name in a core address.
@@ -6902,6 +6943,7 @@ export function scanRepository({
           findings.push(...scanAddressShortNames(parseSource(file, text), systemAddresses).map(asOutsideSystemFinding));
         }
         if (combined.size && (file.startsWith("src/") || /^packages\/[^/]+\/src\//.test(file))) {
+          positions.push(...typeUnionFindings(file, text, combined, shortNames, baseline.keys));
           if (!DECLARATION_FILE_RE.test(file)) importsByFile.set(file, vendorImportsOf(file, text, compilerOptions));
           positions.push(...vendorCodePositions(file, text, combined, baseline.keys));
         }
