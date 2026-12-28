@@ -64,8 +64,6 @@ const ORG_AXIS_TABLES = [
   "assistant_threads",
   "assistant_turns",
   "assistant_thread_pause_state",
-  "assistant_waiting_lanes",
-  "assistant_waiting_messages",
   "artifact_refs",
   "connect_authorization_codes",
   "connect_sites",
@@ -103,13 +101,7 @@ const COVERED_PREFIXES = [
   // and registers the way every store above does: a registry row + a writer-set
   // lockstep pin over its whole export surface.
   "src/lib/assistant-turn-supersede.ts",
-  // cinatra#7964: the running answer of a conversation, and the version that a
-  // save must know. Single-purpose modules, registered and pinned like the above.
-  "src/lib/assistant-answer-store.ts",
-  "src/lib/thread-write-version.ts",
-  // cinatra#7965: the messages that wait in a conversation, and those that were sent.
-  // As above.
-  "src/lib/assistant-waiting-store.ts",
+  // cinatra#7965: the messages that were sent. As above.
   "src/lib/assistant-sent-messages.ts",
   "src/lib/connect-sites-store.ts",
   "src/lib/widget-user-auth.ts",
