@@ -112,6 +112,22 @@ describe("readSkillExposureAggregates unions the chat delivery record", () => {
 });
 
 describe("the agent-run writers store transport-named modes (cinatra#5111)", () => {
+  // red-first-expect: a removed mode name is not translated
+  it("a removed mode name is stored and read as it was reported", () => {
+    runPostgresQueriesSync.mockClear();
+    recordSkillExposure({
+      runId: "run-1",
+      exposures: [
+        { skillId: "@cinatra-ai/a", skillKind: "installed", deliveryMode: "openai_shell" as never, invocationAttributable: true },
+      ],
+    });
+    expect(writtenValues(), "a removed mode name is not translated").toContain("openai_shell");
+    runPostgresQueriesSync.mockReturnValueOnce([
+      { rows: [{ skill_id: "@cinatra-ai/a", exposure_run_count: "1", attributable_exposure_run_count: "1", invocation_count: "0", last_exposed_at: "2026-07-30T10:00:00.000Z", delivery_modes: ["openai_shell"] }] },
+    ]);
+    expect(readSkillExposureAggregates()[0].deliveryModes).toEqual(["openai_shell"]);
+  });
+
   const writtenValues = (): unknown[] => runPostgresQueriesSync.mock.calls[0][0].queries[0].values ?? [];
 
   it("an invocation with no mode is stored as hosted_shell", () => {

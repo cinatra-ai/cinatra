@@ -93,12 +93,12 @@ import type { ExtensionHostContext } from "./host-context";
  *   matches `LLM_PROVIDER_ID_PATTERN`. On activation the host records a new
  *   provider's declaration and models. It does not yet offer or call that
  *   provider (cinatra#5115, cinatra#5116). Older hosts do not record it.
- * 2.28.0: removed the three `SkillDeliveryMode` members named after a
+ * 2.21.0: removed the three `SkillDeliveryMode` members named after a
  *   provider: `openai_shell`, `gemini_inline` and
  *   `anthropic_container`. Use the members that name the transport. 2.7.0
  *   planned this for the next MAJOR; it is a MINOR because no extension uses
  *   these members (cinatra#5111). */
-export const SDK_EXTENSIONS_ABI_VERSION = "2.28.0" as const;
+export const SDK_EXTENSIONS_ABI_VERSION = "2.21.0" as const;
 
 /**
  * The package `exports` subpaths every extension package must expose.

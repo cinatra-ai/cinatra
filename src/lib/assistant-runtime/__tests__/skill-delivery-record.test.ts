@@ -37,6 +37,19 @@ describe("vehicleForDeliveryMode", () => {
     expect(vehicleForDeliveryMode("personal_inline")).toBe("inline");
   });
 
+  // red-first-expect: a removed mode name is not translated
+  it("a removed mode name has no vehicle and is recorded as reported (cinatra#5111)", () => {
+    for (const mode of ["openai_shell", "gemini_inline", "anthropic_container"]) {
+      expect(vehicleForDeliveryMode(mode), "a removed mode name is not translated").toBeNull();
+      const rows = buildTurnSkillDeliveryRows({
+        provider: "openai",
+        requestedSkillIds: ["@cinatra-ai/a"],
+        exposure: [{ skillId: "@cinatra-ai/a", deliveryMode: mode as never, invocationAttributable: true }],
+      });
+      expect(rowFor(rows, "@cinatra-ai/a")).toMatchObject({ outcome: "delivered", vehicle: "unknown", deliveryMode: mode });
+    }
+  });
+
   it("refuses to name a vehicle for a mode this build does not know", () => {
     // Fabricating a transport for an unrecognised mode would put a false claim
     // in an audit record. Null forces the caller into the fail-honest branch.
