@@ -83,6 +83,12 @@ export type DispatchExtensionUiActionDeps = {
     actionId: string,
   ) => VersionedActionServeResult;
   /**
+   * Runs the handler of an authorized action with what the host does around it.
+   * It is part of the bounded run: a handler that settles after the bound has
+   * passed still gets the host's part.
+   */
+  around?: (packageName: string, run: () => unknown) => Promise<unknown>;
+  /**
    * How long to wait for the action handler before giving up on it and
    * answering the person. Defaults to
    * `DEFAULT_EXTENSION_UI_ACTION_TIMEOUT_MS`. Present so a caller (and a test)
@@ -224,7 +230,11 @@ export async function dispatchExtensionUiAction(
   // into a connector — a capability facade the tool dispatch and the
   // deterministic passthrough reach, which never enters a ui action — is
   // bounded by this same code instead of by a second spelling of it.
-  const outcome = await runBoundedInExtensionEgressScope(run, timeoutMs);
+  const { around } = deps;
+  const outcome = await runBoundedInExtensionEgressScope(
+    around ? () => around(install.packageName, run) : run,
+    timeoutMs,
+  );
   if (outcome.kind === "value") {
     return { status: 200, result: outcome.value };
   }

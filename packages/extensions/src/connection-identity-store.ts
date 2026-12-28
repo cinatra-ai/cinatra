@@ -201,12 +201,59 @@ export async function readNangoConnectionByNaturalKey(
   return row ? toIdentity(row) : null;
 }
 
+/** All live identity rows of one connector package, over every organization. */
+export async function listConnectionIdentitiesOfConnector(
+  connectorPackageId: string,
+): Promise<NangoConnectionIdentity[]> {
+  const pool = await getPool();
+  const result = await pool.query<RawRow>(
+    `SELECT ${COLUMNS} FROM ${TABLE} WHERE connector_package_id = $1 AND deleted_at IS NULL`,
+    [connectorPackageId],
+  );
+  return result.rows.map(toIdentity);
+}
+
+/**
+ * Make the last retired row of the same connection and the same owner live
+ * again. Null when there is none, or when a live row holds the connection.
+ */
+async function reviveFormerIdentity(
+  pool: import("pg").Pool,
+  input: Parameters<typeof insertNangoConnection>[0],
+): Promise<RawRow | null> {
+  try {
+    const result = await pool.query<RawRow>(
+      `UPDATE ${TABLE} SET deleted_at = NULL
+        WHERE deleted_at IS NOT NULL
+          AND id = (SELECT id FROM ${TABLE}
+                     WHERE organization_id IS NOT DISTINCT FROM $1 AND connector_package_id = $2
+                       AND connector_key = $3 AND connection_id = $4 AND owner_user_id = $5
+                       AND deleted_at IS NOT NULL
+                     ORDER BY deleted_at DESC LIMIT 1)
+          AND NOT EXISTS (SELECT 1 FROM ${TABLE}
+                           WHERE connector_key = $3 AND connection_id = $4 AND deleted_at IS NULL)
+        RETURNING ${COLUMNS}`,
+      [input.organizationId, input.connectorPackageId, input.connectorKey, input.connectionId, input.ownerUserId],
+    );
+    return result.rows[0] ?? null;
+  } catch (error) {
+    // Another request made a row live in between; the insert below returns that one.
+    if ((error as { code?: string }).code === "23505") return null;
+    throw error;
+  }
+}
+
 /**
  * Insert an identity row for a freshly-saved connection. Idempotent on the
  * live identity (connector_key, connection_id): a conflicting live row wins
  * (ON CONFLICT DO NOTHING against the partial-unique index) and the existing
  * row is returned, so a double-fired connect callback never duplicates
  * identity.
+ *
+ * When the same owner connects the same connection again after a disconnect,
+ * the former row comes back instead of a new one, and with it the sharing and
+ * the co-owners he had set on it. `created` is true then as well: this call put
+ * the live row there.
  */
 export async function insertNangoConnection(input: {
   organizationId: string | null;
@@ -216,6 +263,8 @@ export async function insertNangoConnection(input: {
   ownerUserId: string;
 }): Promise<NangoConnectionIdentity & { created: boolean }> {
   const pool = await getPool();
+  const revived = await reviveFormerIdentity(pool, input);
+  if (revived) return { ...toIdentity(revived), created: true };
   const inserted = await pool.query<RawRow>(
     `INSERT INTO ${TABLE}
        (organization_id, connector_package_id, connector_key, connection_id, owner_user_id)
