@@ -245,6 +245,19 @@ describe("resolveConfigurationNeedsForAgents — keyed map for the card grid", (
 // one pass must probe each distinct connector exactly once, concurrently.
 // ---------------------------------------------------------------------------
 describe("resolveConfigurationNeedsForAgents — bounded probe fan-out (cinatra#2539)", () => {
+  // red-first-expect: store is down
+  it("a rejected check leaves the other connection missing -6981", async () => {
+    resolveConnectorBadgeState
+      .mockRejectedValueOnce(new Error("store is down"))
+      .mockResolvedValueOnce({ connected: false });
+    const dependencies = ["apollo", "linkedin"].map((name) => dep({ packageName: `@cinatra-ai/${name}-connector` }));
+    const summary = await resolveAgentConfigurationNeeds(agent("@test/agent", dependencies), { userId: null });
+    expect(summary.needs.map(({ slug, unknown }) => [slug, unknown])).toEqual([
+      ["apollo-connector", true],
+      ["linkedin-connector", undefined],
+    ]);
+  });
+
   it("probes each distinct connector ONCE across all agents, not once per agent", async () => {
     connectedPackageIds.clear();
     resolveConnectorBadgeState.mockClear();

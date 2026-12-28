@@ -44,8 +44,8 @@ export const DRUPAL_ADMIN_PASS = process.env.UAT_DRUPAL_ADMIN_PASS ?? "cinatra";
 //
 // Post-#87 (design#87): the live diff card is RETIRED — the unified
 // /api/assistants/chat AG-UI stream carries no field-level `changes` payload, so
-// there is no `.cw-diff*` selector to assert. The content-edit signal is the
-// `*_content_editor_run` TOOL_CALL on the stream (see trackContentEditRun).
+// there is no `.cw-diff*` selector to assert. An edit request is answered in text
+// with no tool call on the stream (see trackTextOnlyEditRequest).
 export const SEL = {
   root: "#cinatra-root",
   circle: ".cw-circle",
@@ -122,13 +122,13 @@ function isChatTurnUrl(url: string): boolean {
 }
 
 /**
- * Scan an AG-UI SSE body for a TOOL_CALL_START whose toolCallName equals
- * `expectedTool`. Frames are `id: <redisId>\n data: <json>\n\n`; the event
- * `type` lives IN the JSON (not on an `event:` line), matching the shipped
- * widget's own parser. Tolerates multi-line `data:` and the one-space form.
+ * The event types of an AG-UI SSE body. Frames are
+ * `id: <redisId>\n data: <json>\n\n`; the event `type` lives IN the JSON (not on
+ * an `event:` line), matching the shipped widget's own parser. Tolerates
+ * multi-line `data:` and the one-space form.
  */
-function agUiStreamHasToolCall(body: string, expectedTool: string): boolean {
-  return body.split("\n\n").some((record) => {
+function agUiStreamEventTypes(body: string): string[] {
+  return body.split("\n\n").flatMap((record) => {
     const dataParts: string[] = [];
     for (const line of record.split("\n")) {
       if (line.indexOf("data:") === 0) {
@@ -137,19 +137,13 @@ function agUiStreamHasToolCall(body: string, expectedTool: string): boolean {
         dataParts.push(value);
       }
     }
-    if (dataParts.length === 0) return false;
-    let ev: unknown;
+    if (dataParts.length === 0) return [];
     try {
-      ev = JSON.parse(dataParts.join("\n"));
+      const type = (JSON.parse(dataParts.join("\n")) as { type?: unknown } | null)?.type;
+      return typeof type === "string" ? [type] : [];
     } catch {
-      return false;
+      return [];
     }
-    return (
-      typeof ev === "object" &&
-      ev !== null &&
-      (ev as { type?: unknown }).type === "TOOL_CALL_START" &&
-      (ev as { toolCallName?: unknown }).toolCallName === expectedTool
-    );
   });
 }
 
@@ -606,14 +600,9 @@ export async function sendPrompt(page: Page, text: string): Promise<void> {
  * chip.
  *
  * WHY `RUN_FINISHED` IS THE COMPLETE TERMINAL (no post-fence egress race): the
- * parent bridge's `apply_intent` handler — the only client path that touches the
- * CMS after the turn (an in-place `wp.data` invalidateResolution; never a direct
- * write, never `window.location.reload()`) — runs ONLY on the renderer's EXPLICIT
- * apply gesture. The renderer NEVER auto-emits `apply_intent` on `RUN_FINISHED`,
- * and the edit scenarios deliberately do NOT click the apply affordance (scope
- * held from #1924: they assert the `*_content_editor_run` round-trip streamed +
- * no direct egress, not the parent draft refresh). So no async parent handler
- * runs after this fence — `RUN_FINISHED` is the full terminal of the edit
+ * frame sends the parent no apply signal at all (the apply uplink is removed,
+ * cinatra#4847), so no async parent handler touches the CMS after the turn and
+ * none runs after this fence — `RUN_FINISHED` is the full terminal of the edit
  * round-trip's client processing, and the only CMS-adjacent call in the entire
  * flow is the same-origin `/api/assistants/chat` POST (never a `/wp/v2` or
  * `/jsonapi` write). Await this BEFORE the egress `verify()` so the whole client
@@ -633,11 +622,10 @@ export async function waitForEditTurnFinished(frame: FrameLocator): Promise<void
  * server-side static one (src/lib/__tests__/in-admin-cms-egress-guard.test.ts) —
  * the banned egress is server→CMS (cinatra backend → CMS content REST), which a
  * browser cannot observe. This live watcher proves the CLIENT half the embedded
- * surface CAN observe and that the static guard cannot: during the agent EDIT
- * round-trip the widget/iframe client itself issues ZERO direct CMS
- * content-MUTATION calls — the edit is applied server-side over the sanctioned
- * MCP path, so no `POST/PUT/PATCH/DELETE` to `/wp/v2/*` (WordPress) or
- * `/jsonapi/*` (Drupal) may leave the browser on the agent timeline — WHILE the
+ * surface CAN observe and that the static guard cannot: during the turn of an
+ * edit request the widget/iframe client itself issues ZERO direct CMS
+ * content-MUTATION calls — an edit belongs to the server side, so no
+ * `POST/PUT/PATCH/DELETE` to `/wp/v2/*` (WordPress) or `/jsonapi/*` (Drupal) may leave the browser on the agent timeline — WHILE the
  * sanctioned cinatra assistant chat POST (`/api/assistants/chat`, the unified
  * post-#87 stream endpoint) must fire (positive control, so the assertion cannot
  * pass by the round-trip simply not happening).
@@ -645,7 +633,7 @@ export async function waitForEditTurnFinished(frame: FrameLocator): Promise<void
  * Scope discipline (no false RED): only WRITE methods are counted, and the
  * watcher is installed immediately BEFORE the prompt is sent — the CMS editor's
  * own page-load `GET /wp/v2/*` reads happen earlier and are never in the window;
- * the widget edit round-trip never types into the native editor, so no autosave
+ * the widget turn never types into the native editor, so no autosave
  * write fires. `verify()` is ASYNC: it first awaits the sanctioned chat
  * response body to FULLY DRAIN, so a direct write issued LATE in the round-trip
  * (mid- or post-stream, after the first terminal UI frame renders) is still
@@ -672,7 +660,7 @@ export function trackNoDirectCmsEgress(
   //
   // NOTE on the CONSUMPTION FENCE: `.finished()` proves the response was
   // DELIVERED, not that the embed iframe fully consumed it — and when the turn is
-  // captured through trackContentEditRun's route TEE the delivered body is
+  // captured through trackTextOnlyEditRequest's route TEE the delivered body is
   // buffered, so `.finished()` resolves near-instantly. So an edit-turn caller
   // (test 5) MUST fence this verify() on the iframe's own client-consumption
   // signal — the RUN_FINISHED terminal (`waitForEditTurnFinished`) — BEFORE
@@ -819,27 +807,13 @@ export function trackFrameAuthPath(page: Page): { verify: () => void } {
 }
 
 /**
- * Post-#87 content-edit signal (wordpress-plugin / drupal-module #87 — the
- * OWNER-APPROVED design#87 endpoint move + diff-card retirement).
- *
- * The migration cut the widget to the unified `/api/assistants/chat` AG-UI
- * stream, which deliberately carries NO field-level `changes` diff payload — so
- * the live diff card (`.cw-diff*`) is GONE and can no longer be asserted. After
- * the S5 iframe cutover the embed page (`/embed/assistant`) renders the turn and
- * the `*_content_editor_run` `TOOL_CALL_START` frame is the content-edit signal
- * (the parent shell keys its in-place apply refresh on the frame's apply_intent
- * uplink). This tracker asserts the SAME signal at the wire — the faithful
- * post-#87 replacement for the retired diff-card round-trip assertion:
+ * What an edit request gets on the wire today. The widget is offered no tool that
+ * edits a page, so the turn is a text reply and nothing else:
  *   - the sanctioned chat TURN POST fired (`/api/assistants/chat` exactly), AND
- *   - its AG-UI stream carried a `TOOL_CALL_START` whose `toolCallName` is the
- *     bound kind's `*_content_editor_run` (wordpress_/drupal_).
- *
- * Positive control is intrinsic: an absent/empty stream, or a turn that streams
- * no content-editor tool call, FAILS — the assertion cannot pass merely because
- * the round-trip did not happen. It observes the SAME server-verified widget
- * OBO edit round-trip the #1214 no-direct-egress guard polices; the two are
- * asserted together in test 5 (this = the edit HAPPENED; egress = it took the
- * sanctioned MCP path, never a direct browser CMS write).
+ *   - its AG-UI stream ran to `RUN_FINISHED`, AND
+ *   - it carried NO `TOOL_CALL_*` event, so a made-up call or result fails here.
+ * A missing or cut stream fails too, so the absence of a call cannot pass because
+ * the turn did not happen.
  *
  * DETERMINISTIC CAPTURE (why a route TEE, not a `page.on('response')` body read):
  * the embed iframe consumes the SSE through its OWN stream reader, and the server
@@ -848,20 +822,17 @@ export function trackFrameAuthPath(page: Page): { verify: () => void } {
  * consumption and is not guaranteed to resolve before the turn's client lifecycle
  * moves on (a false-RED). We instead intercept the turn and fetch it through
  * Playwright's API context (`route.fetch`), which is INDEPENDENT of the iframe's
- * own consumption: we read the full body, scan for the tool call, THEN fulfill
+ * own consumption: we read the full body, take its event types, THEN fulfill
  * the iframe with the very same upstream response. The iframe's own request is
  * intercepted BEFORE it reaches the server, so the `cit_`/`cwu_` tokens are
  * consumed exactly once; the upstream headers are forwarded verbatim so the
  * iframe can still read the turn. `await install()` before sendPrompt so the
  * route is active; `await verify()` after the round-trip.
  */
-export async function trackContentEditRun(
+export async function trackTextOnlyEditRequest(
   page: Page,
-  cms: "wordpress" | "drupal",
 ): Promise<{ verify: () => Promise<void> }> {
-  const expectedTool =
-    cms === "wordpress" ? "wordpress_content_editor_run" : "drupal_content_editor_run";
-  let sawEditToolCall = false;
+  let eventTypes: string[] = [];
   let turnIntercepted = false;
   let routeError: string | null = null;
 
@@ -882,7 +853,7 @@ export async function trackContentEditRun(
         // sub-second, so this bound is only a backstop.
         const upstream = await route.fetch({ timeout: 60_000 });
         const body = await upstream.text();
-        sawEditToolCall = agUiStreamHasToolCall(body, expectedTool);
+        eventTypes = agUiStreamEventTypes(body);
         turnIntercepted = true;
         await route.fulfill({ response: upstream });
       } catch (err) {
@@ -901,14 +872,13 @@ export async function trackContentEditRun(
       expect(routeError, `intercepting the /api/assistants/chat turn failed: ${routeError}`).toBeNull();
       expect(
         turnIntercepted,
-        "the sanctioned /api/assistants/chat POST must have fired (content-edit turn positive control)",
+        "the sanctioned /api/assistants/chat POST must have fired (edit request positive control)",
       ).toBe(true);
+      expect(eventTypes, "the edit request's turn must run to its end").toContain("RUN_FINISHED");
       expect(
-        sawEditToolCall,
-        `the ${cms} edit round-trip must stream a ${expectedTool} TOOL_CALL_START — the post-#87 ` +
-          `content-edit signal (wordpress-plugin/drupal-module #87 retired the field-level diff ` +
-          `card; the embed renders it and the parent shell keys its in-place apply refresh on it).`,
-      ).toBe(true);
+        eventTypes,
+        "the widget is offered no tool that edits a page, so the turn must call none",
+      ).not.toContainEqual(expect.stringMatching(/^TOOL_CALL_/));
     },
   };
 }

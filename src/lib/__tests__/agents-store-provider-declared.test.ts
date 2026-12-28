@@ -439,7 +439,7 @@ describe("readProviderDeclaredAgents + readAgentsForSkillMatching union", () => 
         id: "tpl-installed",
         name: "Installed Web Scrape",
         description: "From agent_templates",
-        packageName: "@cinatra-ai/web-scrape-agent",
+        packageName: "@example/page-scrape-agent",
         status: "active",
       },
     ]);
@@ -454,7 +454,7 @@ describe("readProviderDeclaredAgents + readAgentsForSkillMatching union", () => 
     const ids = result.map((r) => r.packageId).sort();
     expect(ids).toEqual([
       "@cinatra-ai/email-drafting-agent",
-      "@cinatra-ai/web-scrape-agent",
+      "@example/page-scrape-agent",
     ]);
   });
 
@@ -465,13 +465,13 @@ describe("readProviderDeclaredAgents + readAgentsForSkillMatching union", () => 
         id: "tpl-shared",
         name: "DB-rich Web Scrape",
         description: "DB description should win",
-        packageName: "@cinatra-ai/web-scrape-agent",
+        packageName: "@example/page-scrape-agent",
         status: "active",
       },
     ]);
-    makeProviderAgentDir(tmpRoot, "web-scrape-agent", {
+    makeProviderAgentDir(tmpRoot, "page-scrape-agent", {
       layout: "new-oas",
-      metadataPackageName: "@cinatra-ai/web-scrape-agent",
+      metadataPackageName: "@example/page-scrape-agent",
       name: "Filesystem Web Scrape",
       description: "Filesystem description should LOSE",
     });

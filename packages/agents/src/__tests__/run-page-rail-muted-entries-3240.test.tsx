@@ -62,7 +62,7 @@ vi.mock("@/lib/generated/extensions.server", () => ({
 }));
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn(), replace: vi.fn(), refresh: vi.fn() }),
-  usePathname: () => "/agents/cinatra-ai/email-outreach-agent/run-3240",
+  usePathname: () => "/agents/example/outreach-agent/run-3240",
 }));
 vi.mock("@cinatra-ai/sdk-ui", () => ({
   LoadingSpinner: () => null,
@@ -489,7 +489,7 @@ function readsTheSplitOnTheSharedRow(palette: Palette) {
 type PanelProps = import("../orchestrator-stepper-panel").OrchestratorStepperPanelProps;
 
 /** The renderer id of the spine step the run is parked on below. */
-const PARKED_RENDERER = "@cinatra-ai/email-recipient-selection-agent:output";
+const PARKED_RENDERER = "@example/guest-selection-agent:output";
 
 /** Three spine steps, so the live rail carries a passed row, the parked row and
  *  a row still to come -- the same three the page rail is read on above. */
@@ -515,15 +515,15 @@ async function liveRailRows(): Promise<Map<string, RailRow>> {
       initialStatus="pending_approval"
       initialError={null}
       agUiEnabled
-      agentPackageName="@cinatra-ai/email-outreach-agent"
+      agentPackageName="@example/outreach-agent"
       inputParams={{}}
       stepperSteps={SPINE}
-      agentId="cinatra-ai/email-outreach-agent"
+      agentId="example/outreach-agent"
       lgThreadId={null}
       templateId="tmpl-3240"
       templateName="Email Outreach Agent"
       railExtras={[]}
-      reviewHrefBase="/agents/cinatra-ai%2Femail-outreach-agent/run-3240/review"
+      reviewHrefBase="/agents/example%2Foutreach-agent/run-3240/review"
     />,
   );
   await waitFor(() => expect(railRowsIn(document).size).toBe(3));

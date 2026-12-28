@@ -119,7 +119,7 @@ describe("selectHitlRunVisibleTemplates", () => {
   it("keeps templates with their own HITL signal", () => {
     const hitl = template({
       id: "hitl",
-      packageName: "@cinatra-ai/list-curator-agent",
+      packageName: "@example/list-keeper-agent",
       hitlScreens: ["@cinatra/list-curator-renderer"],
     });
     const result = selectHitlRunVisibleTemplates([hitl]);
@@ -129,7 +129,7 @@ describe("selectHitlRunVisibleTemplates", () => {
   it("drops internal templates with no HITL and no HITL-parent", () => {
     const leaf = template({
       id: "leaf",
-      packageName: "@cinatra-ai/web-scrape-agent",
+      packageName: "@example/page-scrape-agent",
     });
     expect(selectHitlRunVisibleTemplates([leaf])).toEqual([]);
   });
@@ -137,19 +137,19 @@ describe("selectHitlRunVisibleTemplates", () => {
   it("keeps direct sub-agents of a HITL parent (via agentDependencies)", () => {
     const parent = template({
       id: "parent",
-      packageName: "@cinatra-ai/list-curator-agent",
+      packageName: "@example/list-keeper-agent",
       hitlRequired: true,
       agentDependencies: {
-        "@cinatra-ai/email-test-delivery-agent": "^0.1.0",
+        "@example/test-mail-agent": "^0.1.0",
       },
     });
     const child = template({
       id: "child",
-      packageName: "@cinatra-ai/email-test-delivery-agent",
+      packageName: "@example/test-mail-agent",
     });
     const unrelated = template({
       id: "unrelated",
-      packageName: "@cinatra-ai/web-scrape-agent",
+      packageName: "@example/page-scrape-agent",
     });
     const ids = selectHitlRunVisibleTemplates([parent, child, unrelated])
       .map((t) => t.id)
@@ -160,18 +160,18 @@ describe("selectHitlRunVisibleTemplates", () => {
   it("keeps transitive (grandchild) sub-agents of a HITL parent", () => {
     const grandparent = template({
       id: "gp",
-      packageName: "@cinatra-ai/email-outreach-agent",
+      packageName: "@example/outreach-agent",
       gatedSteps: [{ stepName: "final" } as never],
-      agentDependencies: { "@cinatra-ai/web-research-agent": "^0.1.0" },
+      agentDependencies: { "@example/desk-research-agent": "^0.1.0" },
     });
     const child = template({
       id: "child",
-      packageName: "@cinatra-ai/web-research-agent",
-      agentDependencies: { "@cinatra-ai/email-test-delivery-agent": "^0.1.0" },
+      packageName: "@example/desk-research-agent",
+      agentDependencies: { "@example/test-mail-agent": "^0.1.0" },
     });
     const grandchild = template({
       id: "gc",
-      packageName: "@cinatra-ai/email-test-delivery-agent",
+      packageName: "@example/test-mail-agent",
     });
     const ids = selectHitlRunVisibleTemplates([grandparent, child, grandchild])
       .map((t) => t.id)
@@ -188,11 +188,11 @@ describe("selectHitlRunVisibleTemplates", () => {
     const orchestrator = template({
       id: "orch",
       packageName: "@cinatra/wrapper-agent",
-      agentDependencies: { "@cinatra-ai/list-curator-agent": "^0.1.0" },
+      agentDependencies: { "@example/list-keeper-agent": "^0.1.0" },
     });
     const leaf = template({
       id: "leaf",
-      packageName: "@cinatra-ai/list-curator-agent",
+      packageName: "@example/list-keeper-agent",
       hitlRequired: true,
     });
     const ids = selectHitlRunVisibleTemplates([orchestrator, leaf])

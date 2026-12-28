@@ -65,6 +65,7 @@ import { execFileSync } from "node:child_process";
 import { join, dirname, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { assertExtensionsPresent } from "./lib/assert-extensions-cloned.mjs";
+import { isNotOnBase, readFileAtBase } from "./lib/floor-base-guard.mjs";
 import { stripComments } from "./lib/strip-comments.mjs";
 import { appDirWalk, appEntryReading } from "./lib/app-entry-file.mjs";
 import {
@@ -496,18 +497,14 @@ function main() {
       );
       process.exit(1);
     }
-    let baseText = null;
-    try {
-      baseText = execFileSync("git", ["show", `${baseRef}:scripts/audit/core-extension-instance-coupling-ban.baseline.json`], {
-        cwd: REPO_ROOT,
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "ignore"],
-      });
-    } catch {
-      baseText = null; // ref resolves but file absent → introducing PR, no constraint
+    const read = readFileAtBase(REPO_ROOT, baseRef, "scripts/audit/core-extension-instance-coupling-ban.baseline.json");
+    // Not on the base: the introducing change, nothing to compare.
+    if (!read.ok && !isNotOnBase(read)) {
+      console.error(`[core-extension-instance-coupling-ban] FAIL — ${read.reason}.`);
+      process.exit(1);
     }
-    if (baseText) {
-      const baseDoc = JSON.parse(baseText);
+    if (read.ok) {
+      const baseDoc = JSON.parse(read.text);
       const baseEpoch = baseDoc.scannerEpoch ?? 1;
       // the zero-tolerance flip (#36): growthAllowance NEVER allows growth — it is purely the epoch
       // tamper check now (any epoch mismatch is a hard failure).
