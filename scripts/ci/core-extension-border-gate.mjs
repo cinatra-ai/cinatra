@@ -1127,7 +1127,7 @@ function packNamedValueReader(packs) {
   const read = packNameTokens(names.filter((name) => !name.endsWith("-connector")));
   const runs = [...packNameTokens(names)].sort((a, b) => b.length - a.length || a.localeCompare(b));
   if (read.size === 0) return Object.assign(() => null, { mayHold: () => false });
-  const run = `(${runs.map((t) => t.split("_").map((w) => w.replace(/\./g, "\\.")).join("[_-]")).join("|")})`;
+  const run = `(${runs.map((t) => t.split("_").map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("[_-]")).join("|")})`;
   const start = new RegExp(`^${run}(?![A-Za-z0-9])`);
   const anywhere = new RegExp(`${run}[_-]`);
   const reader = (value) => {

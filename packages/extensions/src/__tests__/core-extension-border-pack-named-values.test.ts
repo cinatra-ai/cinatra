@@ -136,8 +136,8 @@ describe("core/extension border: names written after a pack", () => {
     const doc = JSON.parse(readFileSync(LEDGER, "utf8")) as { rules: string[]; entries: { rule: string; key: string; reason: string }[] };
     const entries = doc.entries.filter((entry) => entry.rule === RULE);
     const found = gate.scanRepository().findings.filter((f) => f.rule === RULE);
-    // red-first-expect: to include 'pack-named-value-in-core'
-    expect(doc.rules).toContain(RULE);
+    // red-first-expect: The recorded list names the rule
+    expect(doc.rules, "The recorded list names the rule").toContain(RULE);
     expect(found.map((f) => `${f.file}::${f.detail}`).sort()).toEqual(entries.map((entry) => entry.key).sort());
     expect(entries.filter((entry) => !/\bcinatra#\d+ removes it\.$|^It stays: /.test(entry.reason))).toEqual([]);
   });
