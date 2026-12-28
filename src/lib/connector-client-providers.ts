@@ -51,7 +51,7 @@ import type {
   HostWordPressMcpService,
   HostYouTubeConnectionService,
 } from "@cinatra-ai/sdk-extensions";
-import type { GitHubTreeClient } from "@cinatra-ai/skills/repository-package-intake";
+import type { RepositoryTreeClient } from "@cinatra-ai/skills/repository-package-intake";
 import { getConnectorDescriptorBySlug } from "@cinatra-ai/connectors-catalog/descriptors.mjs";
 import { resolveCapabilityProviders } from "@/lib/extension-capabilities-registry";
 
@@ -247,7 +247,7 @@ export type GitHubConnectionClient = HostGitHubConnectionService & {
    * An empty `connectionId` is refused: leave it out instead. `repository` is
    * the stored repository selection, or null. Not part of the structural
    * guard: a connector without it keeps every other GitHub surface, and only
-   * the skill store and the repository install refuse (`getGitHubOctokit`). */
+   * the skill store and the repository install refuse (`getRepositoryClient`). */
   openRepositoryClient(input?: {
     connectionId?: string;
   }): Promise<{
@@ -258,10 +258,10 @@ export type GitHubConnectionClient = HostGitHubConnectionService & {
 };
 
 /** The repository client `openRepositoryClient` returns: the reads the
- * repository intake types structurally (`GitHubTreeClient`) plus the skill
+ * repository intake types structurally (`RepositoryTreeClient`) plus the skill
  * store's push. Each call answers `{ status, data }`; a failed request rejects
  * with an error whose `status` is the HTTP status as a number. */
-type RepositoryClient = GitHubTreeClient & {
+type RepositoryClient = RepositoryTreeClient & {
   rest: {
     git: {
       createBlob: (input: { owner: string; repo: string; content: string; encoding?: "base64" | "utf-8" }) => Promise<{

@@ -119,7 +119,7 @@ beforeEach(() => {
   });
   storeMock.readAgentTemplateById.mockResolvedValue({
     id: "tmpl-1",
-    packageName: "@cinatra-ai/web-research-agent",
+    packageName: "@example/desk-research-agent",
     sourceType: "internal",
   });
   gateStoreMock.markResumeIntentDelivered.mockResolvedValue(true);

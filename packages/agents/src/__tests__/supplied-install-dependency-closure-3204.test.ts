@@ -46,7 +46,7 @@ vi.mock("../install-target-authz", () => authz);
 
 // THE FIXTURE: an agent pack that declares its pack dependencies. Every name is
 // an existing public package of the organisation.
-const PACK = "@cinatra-ai/web-research-agent";
+const PACK = "@example/desk-research-agent";
 const PACK_VERSION = "1.2.0";
 const SKILL_DEP = "@cinatra-ai/web-research-skill";
 const ARTIFACT_DEP = "@cinatra-ai/markdown-artifact";
@@ -209,7 +209,7 @@ import {
 
 const ZIP = Buffer.from("zip").toString("base64");
 const TARGET = { level: "workspace", id: "org-1" } as const;
-const REPO_URL = "https://github.com/cinatra-ai/web-research-agent";
+const REPO_URL = "https://github.com/example/desk-research-agent";
 const PIN = { resolvedSha: "e".repeat(40), contentDigest: "a".repeat(64) };
 
 const ROADS = [

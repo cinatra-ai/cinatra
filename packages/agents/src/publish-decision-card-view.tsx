@@ -353,7 +353,7 @@ function listRowValue(row: PublishDecisionCardListRow): ReactElement {
   const more = row.total - row.items.length;
   return (
     <dd className="min-w-0" data-publish-row-kind="list">
-      <div className="mt-1 min-w-0 max-w-full overflow-x-auto rounded-card border border-line">
+      <div data-corner="box" className="mt-1 min-w-0 max-w-full overflow-x-auto rounded-xl border border-line">
         <Table className="text-xs">
           <TableHeader>
             <TableRow>
@@ -567,7 +567,7 @@ function settledMarker(state: PublishDecisionCardState): ReactElement | null {
         ? `${by("Declined", state.deciderName)} ${ended}${state.reason ? ` Reason: \u201c${state.reason}\u201d` : ""}`
         : `No one decided before this request expired. ${ended}`;
   return (
-    <div data-conformance-id={id} className="flex flex-wrap items-center gap-2 rounded-card border border-line bg-surface px-3 py-2">
+    <div data-conformance-id={id} className="flex flex-wrap items-center gap-2 rounded-2xl border border-line bg-surface px-3 py-2">
       <StatusPill status={pill} glyph="dot">{label}</StatusPill>
       <span className="text-xs text-muted-foreground">{line}</span>
     </div>
