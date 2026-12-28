@@ -23,7 +23,9 @@ for no type.
 1. The names of the members in the body of `interface MarketplaceMcpClient` in
    `src/client.ts`.
 2. The first argument of every call `callMarketplaceTool(…)` in
-   `src/http-client.ts`: the name of the service on the marketplace.
+   `src/http-client.ts`: the name of the service on the marketplace. The call
+   is read with `!`, brackets, `as` or `satisfies` around the function too, and
+   as an optional call.
 
 Both are compared by name with the record. `stays` holds what core needs, each
 entry with a reason. `leaving` holds what belongs on the marketplace, each entry
@@ -33,9 +35,12 @@ and no name moves from it to `stays`.
 
 ## What it refuses
 
-Four forms it cannot read by name:
+Five forms it cannot read by name:
 
 - a service that is not written out as plain text in the call,
+- any other use of `callMarketplaceTool` in that file, for example under another
+  name, handed to a function or through `.call` (its declaration, an import under its
+  own name and a type of it are fine),
 - a member without a written name (a computed name, an index signature),
 - an interface that extends another type,
 - an interface that is not there.
@@ -55,7 +60,7 @@ Four forms it cannot read by name:
 - Which files and pages of core use a function.
 - What the package exports, its other files, and requests that do not go through
   `callMarketplaceTool`: the public catalog, or a direct `callTool`.
-- `callMarketplaceTool` under another name.
+- An interface of the client that is declared inside a module augmentation.
 - The type under which a client is passed on.
 - Whether a function calls the service that stands beside it in the record.
 - A name that left `leaving` in an earlier change and comes back under `stays`:

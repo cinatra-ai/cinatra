@@ -28,6 +28,9 @@ const WHAT_TO_DO =
   "Prices, products and the approval of an extension belong on the marketplace; core submits an extension and shows the state, the date and a link. " +
   "See scripts/audit/marketplace-service-names-gate.md";
 
+/** What can stand around the function in a call: `f!(…)`, `(f)(…)`, `(f as T)(…)`, `(f satisfies T)(…)`. */
+const isWrap = (n) => ts.isNonNullExpression(n) || ts.isParenthesizedExpression(n) || ts.isAsExpression(n) || ts.isSatisfiesExpression(n);
+
 /** The names written in the two places, and what cannot be read as a name. */
 function readNames(repoRoot) {
   const members = new Set();
@@ -49,13 +52,26 @@ function readNames(repoRoot) {
     }
   }
 
+  // Every use of the sender is its declaration, an import under its own name, a type, or a call that names its service.
   const visit = (node) => {
-    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === SENDER) {
-      const [service] = node.arguments;
-      if (service && ts.isStringLiteralLike(service)) services.add(service.text);
-      else refuse(node, `a call of ${SENDER} does not name its service (write the name out as its first argument)`);
-    }
+    if (ts.isIdentifier(node) && node.text === SENDER) readUse(node);
     ts.forEachChild(node, visit);
+  };
+  const readUse = (node) => {
+    const { parent } = node;
+    if (ts.isTypeQueryNode(parent)) return;
+    if (ts.isImportSpecifier(parent) && parent.name === node) return;
+    if ((ts.isFunctionDeclaration(parent) || ts.isVariableDeclaration(parent)) && parent.name === node) return;
+    let callee = node;
+    while (isWrap(callee.parent)) callee = callee.parent;
+    const call = callee.parent;
+    if (!ts.isCallExpression(call) || call.expression !== callee) {
+      refuse(node, `${SENDER} is used in another way than by calling it (call it where the service is named)`);
+      return;
+    }
+    const [service] = call.arguments;
+    if (service && ts.isStringLiteralLike(service)) services.add(service.text);
+    else refuse(node, `a call of ${SENDER} does not name its service (write the name out as its first argument)`);
   };
   visit(parse(CALLS_REL));
   return { members, services, refused };

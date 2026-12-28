@@ -98,6 +98,11 @@ describe("the names written in the two places", () => {
     ["in a function of the client", '  other: (input) => callMarketplaceTool("price_set", input),'],
     ["over several lines", '  other: (input) =>\n    callMarketplaceTool<\n      void\n    >(\n      "price_set",\n      input,\n    ),'],
     ["beside the call of a recorded function", '  also: async (input) => { await callMarketplaceTool("submit_for_review", input); await callMarketplaceTool(`price_set`, input); },'],
+    ["with a non-null assertion", '  other: (input) => callMarketplaceTool!("price_set", input),'],
+    ["with a cast", '  other: (input) => (callMarketplaceTool as Send)<void>("price_set", input),'],
+    ["with an optional call", '  other: (input) => callMarketplaceTool?.("price_set", input),'],
+    ["in brackets", '  other: (input) => (callMarketplaceTool)("price_set", input),'],
+    ["with a checked type", '  other: (input) => (callMarketplaceTool satisfies Send)("price_set", input),'],
     ["inside another call", '  other: (inputs) => Promise.all(inputs.map((input) => callMarketplaceTool("price_set", input))),'],
   ])("a service that is not recorded fails when it is called %s", async (_, more) => {
     expect(await run({ files: { [HTTP]: http(more) } })).toMatchObject({ ok: false, findings: ["+ service price_set"] });
@@ -120,6 +125,12 @@ describe("what cannot be read as a name is refused", () => {
     ["a service named by a constant", { [HTTP]: http("  other: (input) => callMarketplaceTool(PRICE, input),") }, "does not name its service"],
     ["a service put together", { [HTTP]: http("  other: (input) => callMarketplaceTool(`price_${input.kind}`, input),") }, "does not name its service"],
     ["a call without a service", { [HTTP]: http("  other: () => callMarketplaceTool(),") }, "does not name its service"],
+    ["a call without a service and with an assertion", { [HTTP]: http("  other: () => callMarketplaceTool!(),") }, "does not name its service"],
+    ["the sender under another name", { [HTTP]: `${http()}const send2 = callMarketplaceTool;\n` }, "in another way than by calling it"],
+    ["the sender handed to a function", { [HTTP]: http('  other: (input) => retry(callMarketplaceTool, "price_set", input),') }, "in another way than by calling it"],
+    ["the sender called through call", { [HTTP]: http('  other: (input) => callMarketplaceTool.call(null, "price_set", input),') }, "in another way than by calling it"],
+    ["the sender imported under another name", { [HTTP]: `import { callMarketplaceTool as send2 } from "./send";\n${http()}` }, "in another way than by calling it"],
+    ["the sender exported in a list", { [HTTP]: `${http()}export { callMarketplaceTool };\n` }, "in another way than by calling it"],
     ["a computed member name", { [CLIENT]: client("  [PRICE](amount: number): Promise<void>;") }, "has no written name"],
     ["an index signature", { [CLIENT]: client("  [name: string]: unknown;") }, "has no written name"],
     ["an interface that extends another type", { [CLIENT]: client("", " extends Other") }, "extends another type"],
@@ -129,6 +140,19 @@ describe("what cannot be read as a name is refused", () => {
     expect(r.ok).toBe(false);
     expect(r.text).toContain("a name cannot be read");
     expect(r.text).toContain(why);
+  });
+
+  it("a type of the sender, or its declaration as a constant, is no use of it", async () => {
+    const text = http().replace("async function callMarketplaceTool<T>(key: string, args: unknown): Promise<T> { return send(key, args); }",
+      "const callMarketplaceTool = async <T,>(key: string, args: unknown): Promise<T> => send(key, args);");
+    expect(text).toContain("const callMarketplaceTool");
+    expect(await run({ files: { [HTTP]: `${text}type Answer = ReturnType<typeof callMarketplaceTool>;\n` } })).toMatchObject({ ok: true, findings: [] });
+  });
+
+  it("the sender may stand in a file of its own; its calls are read where they are", async () => {
+    const text = `import { callMarketplaceTool } from "./send";\n${http('  other: (input) => callMarketplaceTool("price_set", input),').replace(/^async function .*$/m, "")}`;
+    expect(text).not.toContain("function callMarketplaceTool");
+    expect(await run({ files: { [HTTP]: text } })).toMatchObject({ ok: false, findings: ["+ service price_set"] });
   });
 
   it("the finding names the file and the line", async () => {
