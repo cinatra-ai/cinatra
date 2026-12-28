@@ -6555,11 +6555,6 @@
       "reason": "A core table keyed by connector id holds one connector's secret config fields under its short name. cinatra#5067 removes it."
     },
     {
-      "rule": "vendor-short-name-type-in-core",
-      "key": "packages/metric-contracts/src/events.ts::openai vs provider (identity type)",
-      "reason": "A core usage event type fixes the provider the knowledge graph service bills against to one LLM provider's short name. cinatra#5372 removes it."
-    },
-    {
       "rule": "vendor-name-in-docker-and-config-file",
       "key": "config/build-config.manifest.json::entry nextTranspilePackages[\"@cinatra-ai/google-oauth-connection\"] carries googleOAuth",
       "reason": "The build list names the core package that holds the connection logic of one connector. It stood in core when this stage landed (cinatra#7328). cinatra#4526 removes it."
