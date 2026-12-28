@@ -40,6 +40,7 @@ import { buildCreateStoreSchemaQueries } from "@/lib/drizzle-store";
 import {
   findAssistantTurnForAgentRun,
   findChatConversationPathForAgentRun,
+  reconstructThreadPayload,
 } from "@/lib/assistant-thread-store";
 import { mintTriggerScheduleProposalToken } from "@/lib/trigger-schedule-proposal-token";
 import { db } from "@cinatra-ai/agents/db";
@@ -353,17 +354,28 @@ describeDb("a run confirmed on a schedule card returns to its conversation", () 
     }, { nonce, nowSeconds: opts.expired ? 1 : undefined })!;
   }
 
+  /** Whether the chat, rebuilt from the store, still holds this card. */
+  function shows(threadId: string, ref: string): boolean {
+    return JSON.stringify(reconstructThreadPayload(threadId)).includes(ref);
+  }
+
   async function confirm(runId: string, confirmed: ReturnType<typeof mint>, ...refs: string[]) {
     const threadId = `chat-${runId}`;
     await admin.query(
       `INSERT INTO ${THREADS} (id, org_id, owner_user_id) VALUES ($1, $2, $3)`,
       [threadId, ORG_ID, userId],
     );
+    // What the person wrote, as the client saves it; a chat without it is not shown.
+    await admin.query(
+      `INSERT INTO ${TURNS} (id, thread_id, role, status, content, ordinal)
+       VALUES ('legacy:' || $1, $1, 'user', 'completed', '{"id":"asked","role":"user","content":"Plan it."}'::jsonb, 0)`,
+      [threadId],
+    );
     for (const [index, ref] of refs.entries()) {
       const call = `proposal-${runId}-${index}`;
       await admin.query(
-        `INSERT INTO ${TURNS} (id, thread_id, role, status, content)
-         VALUES ($1, $2, 'assistant', 'completed', $3::jsonb)`,
+        `INSERT INTO ${TURNS} (id, thread_id, run_id, role, status, content)
+         VALUES ($1, $2, 'stream-' || $1, 'assistant', 'completed', $3::jsonb)`,
         [`turn-${call}`, threadId, JSON.stringify({
           format: "assistant-turn-v1",
           role: "assistant",
@@ -374,6 +386,7 @@ describeDb("a run confirmed on a schedule card returns to its conversation", () 
         })],
       );
     }
+    for (const ref of refs) expect(shows(threadId, ref)).toBe(true);
     await seedWaitingRun(runId);
     await db.transaction((tx) => spendProposalWithinTx(tx, {
       consumeKey: confirmed.consumeKey,
@@ -411,6 +424,25 @@ describeDb("a run confirmed on a schedule card returns to its conversation", () 
     expect(findChatConversationPathForAgentRun("run-expired")).toBe(path);
   });
 
+  it("finds a card that only the client's save holds", async () => {
+    const card = mint("saved");
+    const path = await confirm("run-saved", card, card.token);
+    await admin.query(
+      `UPDATE ${TURNS} SET id = 'legacy:' || id, run_id = NULL, ordinal = 1
+       WHERE thread_id = 'chat-run-saved' AND role = 'assistant'`,
+    );
+    expect(shows("chat-run-saved", card.token)).toBe(true);
+    expect(findChatConversationPathForAgentRun("run-saved")).toBe(path);
+  });
+
+  it("does not name a chat whose card was replaced by an edit or a new answer", async () => {
+    const card = mint("replaced");
+    await confirm("run-replaced", card, card.token);
+    await admin.query(`UPDATE ${TURNS} SET superseded_at = now() WHERE thread_id = 'chat-run-replaced' AND role = 'assistant'`);
+    expect(shows("chat-run-replaced", card.token)).toBe(false);
+    expect(findChatConversationPathForAgentRun("run-replaced")).toBeNull();
+  });
+
   // The chat keeps its first organization; the card belongs to the active one.
   it("finds a chat that was started in another organization", async () => {
     const card = mint("switched");
@@ -420,18 +452,18 @@ describeDb("a run confirmed on a schedule card returns to its conversation", () 
   });
 
   describe("the search stops at 200 cards, and as many newer cards of others are there", () => {
-    /** 200 cards in a chat of another person. */
-    async function crowd(threadId: string, organizationId: string | null) {
+    /** Cards in one chat, by default 200 in a chat of another person. */
+    async function crowd(threadId: string, organizationId: string | null, { owner = "busy-reader", cards = 200 } = {}) {
       await admin.query(
-        `INSERT INTO ${THREADS} (id, org_id, owner_user_id) VALUES ($1, $2, 'busy-reader')`,
-        [threadId, organizationId],
+        `INSERT INTO ${THREADS} (id, org_id, owner_user_id) VALUES ($1, $2, $3)`,
+        [threadId, organizationId, owner],
       );
       await admin.query(
-        `INSERT INTO ${TURNS} (id, thread_id, role, status, content)
-         SELECT $1 || '-' || n, $1, 'assistant', 'completed',
-                '{"dataParts":[{"viewType":"trigger_schedule_proposal","schemaVersion":1,"ref":"other"}]}'::jsonb
-         FROM generate_series(1, 200) n`,
-        [threadId],
+        `INSERT INTO ${TURNS} (id, thread_id, run_id, role, status, content)
+         SELECT $1 || '-' || n, $1, 'stream-' || $1 || '-' || n, 'assistant', 'completed',
+                '{"format":"assistant-turn-v1","dataParts":[{"viewType":"trigger_schedule_proposal","schemaVersion":1,"ref":"other"}]}'::jsonb
+         FROM generate_series(1, $2::int) n`,
+        [threadId, cards],
       );
     }
 
@@ -452,6 +484,26 @@ describeDb("a run confirmed on a schedule card returns to its conversation", () 
     afterEach(async () => {
       await admin.query(`DELETE FROM ${TURNS} WHERE thread_id LIKE 'busy-%'`);
       await admin.query(`DELETE FROM ${THREADS} WHERE id LIKE 'busy-%'`);
+    });
+
+    it("reads the 200th card and not the 201st", async () => {
+      // The person's cards of the cases above are newer and would take places.
+      await admin.query(`DELETE FROM ${TURNS}`);
+      const own = { org_id: ORG_ID, owner_user_id: userId };
+      await crowd("busy-own", ORG_ID, { owner: userId, cards: 199 });
+      const path = await confirmOlder("run-limit", own);
+      expect(findChatConversationPathForAgentRun("run-limit")).toBe(path);
+      await crowd("busy-own-one-more", ORG_ID, { owner: userId, cards: 1 });
+      // Newer than the confirmed card and older than its confirmation, as the 199 are.
+      await admin.query(`UPDATE ${TURNS} SET created_at = now() - interval '1 minute' WHERE thread_id = 'busy-own-one-more'`);
+      expect(findChatConversationPathForAgentRun("run-limit")).toBeNull();
+    });
+
+    it("does not count replaced cards", async () => {
+      await crowd("busy-replaced", ORG_ID, { owner: userId });
+      await admin.query(`UPDATE ${TURNS} SET superseded_at = now() WHERE thread_id = 'busy-replaced'`);
+      const path = await confirmOlder("run-after-replaced", { org_id: ORG_ID, owner_user_id: userId });
+      expect(findChatConversationPathForAgentRun("run-after-replaced")).toBe(path);
     });
 
     it("looks in the person's own chats before the organization's", async () => {

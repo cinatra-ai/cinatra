@@ -1543,7 +1543,8 @@ export function findAssistantTurnForAgentRun(
 // and expiry ends the right to confirm while preserving the card's origin.
 // A chat keeps the organization it was started in, while a card belongs to the
 // one that was active then. So the chat's organization only ranks the search;
-// each card is checked for its person, organization and proposal below.
+// each card is checked for its person, organization and proposal below. Only
+// turns the chat still shows are read, so a replaced card takes no place either.
 function readConfirmedProposalThread(runId: string): Record<string, unknown> | null {
   try {
     const schema = schemaIdent();
@@ -1557,6 +1558,7 @@ function readConfirmedProposalThread(runId: string): Record<string, unknown> | n
                JOIN "${schema}"."assistant_threads" th ON th.id = tt.thread_id
                WHERE c.run_id = $1
                  AND tt.content @> '{"dataParts":[{"viewType":"trigger_schedule_proposal"}]}'::jsonb
+                 AND ${chatTurnSql("tt.")}
                ORDER BY (th.owner_user_id IS NOT DISTINCT FROM c.consumed_by) DESC,
                         (th.org_id IS NOT DISTINCT FROM c.org_id) DESC,
                         (tt.created_at <= c.consumed_at) DESC, tt.created_at DESC, tt.id
@@ -1934,6 +1936,25 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function stringOrNull(value: unknown): string | null {
   return typeof value === "string" ? value : null;
 }
+
+/**
+ * The SQL condition for a turn that a chat is rebuilt from: a mirror row of the
+ * client's save, or a run-bound row with lifecycle render state that no edit or
+ * regeneration has replaced (`superseded_at`). `reconstructThreadPayload` states
+ * the reasons; the search for the chat of a confirmed card asks the same, so it
+ * never names a chat that no longer shows the card. `t` names the table in a join.
+ */
+const chatTurnSql = (t = "") => `${t}content IS NOT NULL
+                 AND (
+                   (${t}run_id IS NULL AND ${t}id LIKE '${RESERVED_LEGACY_MIRROR_TURN_ID_PREFIX}%')
+                   OR (
+                     ${t}run_id IS NOT NULL
+                     AND ${t}superseded_at IS NULL
+                     AND ${t}content->>'format' = '${DURABLE_ASSISTANT_TURN_FORMAT}'
+                     AND jsonb_typeof(${t}content->'dataParts') = 'array'
+                     AND jsonb_array_length(${t}content->'dataParts') > 0
+                   )
+                 )`;
 
 /** Is this turn content the sink's durable `assistant-turn-v1` object? */
 export function isDurableAssistantTurnContent(content: unknown): boolean {
@@ -2941,7 +2962,6 @@ export function assembleThreadPayloadFromParts(
 export function reconstructThreadPayload(threadId: string): Record<string, unknown> | null {
   ensurePostgresSchema();
   const schema = schemaIdent();
-  const prefix = RESERVED_LEGACY_MIRROR_TURN_ID_PREFIX;
   const [, threadRes, turnsRes, pauseRes] = runPostgresQueriesSync({
     connectionString: getPostgresConnectionString(),
     transaction: true,
@@ -2972,8 +2992,8 @@ export function reconstructThreadPayload(threadId: string): Record<string, unkno
         // regenerating — is tombstoned by the truncating save itself, in that
         // save's own transaction (`buildSupersedeRunBoundTurnsQuery`). The row
         // stays, because it is also the resume/authorization anchor; it simply
-        // stops being a turn the transcript folds back in. THIS is the only
-        // reader that filters on it.
+        // stops being a turn the transcript folds back in. The search for the
+        // chat of a confirmed card shares this condition (`chatTurnSql`).
         // BOUNDED IN SQL, both ways (cinatra#2823). Widening
         // the read to the run-bound rows meant every thread read shipped every
         // historical raw tool RESULT the sink ever captured — the durable
@@ -3010,17 +3030,7 @@ export function reconstructThreadPayload(threadId: string): Record<string, unkno
                       created_at, updated_at
                FROM "${schema}"."assistant_turns"
                WHERE thread_id = $1
-                 AND content IS NOT NULL
-                 AND (
-                   (run_id IS NULL AND id LIKE '${prefix}%')
-                   OR (
-                     run_id IS NOT NULL
-                     AND superseded_at IS NULL
-                     AND content->>'format' = '${DURABLE_ASSISTANT_TURN_FORMAT}'
-                     AND jsonb_typeof(content->'dataParts') = 'array'
-                     AND jsonb_array_length(content->'dataParts') > 0
-                   )
-                 )
+                 AND ${chatTurnSql()}
                ORDER BY ordinal NULLS LAST, created_at, id`,
         values: [threadId],
       },
