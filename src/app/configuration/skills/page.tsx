@@ -23,6 +23,7 @@ import { readSkillsStorageConfig } from "@cinatra-ai/skills/store";
 // /not-authorized before read-side data is fetched.
 import { requireAdminSession } from "@/lib/auth-session";
 import { ChangeRepoButton } from "./change-repo-modal";
+import { setupHrefForConnection } from "./setup-href-for-connection";
 import { AddMatchSkillSelector, RemoveMatchForm } from "./matches-client";
 import { MatchesStatusPanel } from "./_matches-status-panel";
 import { MatchesCronPicker } from "./_matches-cron-picker";
@@ -278,7 +279,8 @@ async function LibraryTabContent() {
   // (codex Wave-3 eviction round-1 finding 2): a saved Nango connection with
   // the github connector absent must degrade to the not-connected state — the
   // connector-backed repo picker/status/writers cannot serve it.
-  const savedConnection = githubClient ? getPrimarySavedNangoConnection("github") : null;
+  const connectionKey = "github";
+  const savedConnection = githubClient ? getPrimarySavedNangoConnection(connectionKey) : null;
   const repositories =
     savedConnection && githubClient ? await githubClient.listRepositories().catch(() => []) : [];
 
@@ -336,7 +338,7 @@ async function LibraryTabContent() {
               {!settings.clientId && connectionServiceReady && (
                 <p className="text-sm text-muted-foreground">
                   Configure GitHub OAuth credentials in{" "}
-                  <Link href="/configuration/llm/github" className="underline underline-offset-4">
+                  <Link href={await setupHrefForConnection(connectionKey)} className="underline underline-offset-4">
                     LLM / GitHub
                   </Link>{" "}
                   first.

@@ -56,12 +56,17 @@ Core's own tools declare them in the second argument of `registerTool`; core's
 registries type them as `McpToolMarkings` (`@cinatra-ai/mcp-server`), which
 requires all five. They are set by what the handler does (cinatra#6471):
 
-- `readOnlyHint: true` only when the handler and what it calls store nothing;
+- `readOnlyHint: true` only when the handler and what it calls store nothing.
+  Records that Cinatra keeps about the call itself (usage, audit entry) are not a
+  write of the tool; a tool that otherwise changes nothing states
+  `readOnlyHint: true`;
 - `destructiveHint: true` when a call can overwrite or delete something stored;
   `false` for a write that only adds;
 - `idempotentHint: true` when a repeat with the same input leaves nothing more
-  behind: a write that raises a version, adds an audit row or adds a revision
-  each time declares `false`;
+  behind. A repeat that adds a timestamp, increments a counter, uses quota,
+  raises a version or adds a revision or another stored row declares `false`,
+  even on refusal or failure. Usage and audit records about the call itself
+  do not count.
 - `openWorldHint: true` when the tool itself reaches a system outside Cinatra: a
   connector, a remote server, a registry or a URL. The configured language model
   is not such a system: a tool whose only outside call goes to that model (to
@@ -96,9 +101,18 @@ boots it:
   `CONDITIONS`): no actor, a signed-in user without an organisation, a signed-in
   user in an organisation. The registrations of all conditions are joined.
 - **Core's tools.** The host's MCP registration pass `registerAllCapabilities`
-  (`src/lib/mcp-server.ts`) against a recording server. A registration whose
-  name no extension road registered is core's, owned by the root package
-  (`cinatra`). Read position: the second argument's `annotations`.
+  (`src/lib/mcp-server.ts`) against a recording server, with no connector MCP
+  module and no extension registration. So every registration of this pass is
+  core's, owned by the root package (`cinatra`), whatever its name. Read
+  position: the second argument's `annotations`.
+- **Published agents' tools.** Core registers one tool for each published agent
+  (`registerPublishedAgentTools`). The instance's published agents live in its
+  database, so the reading takes three made-up published agents in their place;
+  the registration is the same for each agent. Read position: the second
+  argument's `annotations`.
+- **The runtime server's built-ins.** The tools the runtime server registers
+  itself, after the pass (`createMcpRuntimeServer`, built without any
+  registration). Read position: the server's own registration.
 
 The recorder takes each registration's markings as they stand when it is made.
 
@@ -111,7 +125,8 @@ markings. No word list, no per-extension data in core.
 
 `unmarked`: one entry `{ item, issue }` per tool that does not declare all five
 markings, sorted by item; item `<package>: <tool>`. The issue that removes an
-entry: cinatra#6471 for core's own tools, cinatra#6435 for the connectors'.
+entry: cinatra#6435 for the connectors'. It holds no tool of core: every tool
+core registers declares the five markings.
 
 - A tool that misses a marking and is not listed fails: a NEW tool without the
   markings fails at once.
@@ -135,11 +150,11 @@ connectors.
   a deliberate false declaration; the review of the connector covers it.
 - **Not read:** the tools of an extension version other than the pinned one; the
   tools of external MCP toolboxes and the tools an outside MCP server relays
-  through a connector (cinatra#6435 passes those markings through); the tools of
-  published agents; the reserved built-ins the runtime server registers after
-  the pass; the primitive handler maps (`GENERATED_CONNECTOR_PRIMITIVE_HANDLERS`),
-  which carry no registration.
-- A name that core and an extension both register is judged as the extension's.
+  through a connector (cinatra#6435 passes those markings through); the primitive
+  handler maps (`GENERATED_CONNECTOR_PRIMITIVE_HANDLERS`), which carry no
+  registration.
+- A name that core and an extension both register is two items, and each is
+  judged on its own.
 - A registration made only under a condition the reading does not carry (a
   platform administrator, a feature flag or an environment variable read at
   registration time, a condition an extension's own `register(ctx)` reads once
