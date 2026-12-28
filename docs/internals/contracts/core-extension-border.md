@@ -2037,8 +2037,7 @@ The name and the value each give at most one finding, with the whole word and le
 above. Both point to the name's line. This rule looks at no other rule: a place that another
 rule also records stands in both lists, and goes from both when it is removed.
 
-Later stages cover web links, migrations, call arguments, table names in raw SQL
-and schema values.
+Later stages cover web links, migrations, call arguments and table names in raw SQL.
 
 ### `vendor-name-in-local-function`
 
@@ -2062,6 +2061,36 @@ Whole word parts count, and a name gives one place per file, with the ledger rul
 
 Parentheses, `as`, `satisfies` and `!` around a value change nothing. The next stage covers methods
 and properties that hold a function.
+
+### `vendor-name-in-permitted-value`
+
+In the same product code roots, the gate reads the strings that a schema or a top-level constant
+list permits. A schema that takes its list by name, also from another file, is covered where the
+list stands. A `const` counts as in the rule above.
+
+| Written form | Read |
+| --- | --- |
+| `z.literal("quill")` and `z.literal(["quill"])` | yes |
+| `z.enum(["quill"])` | yes |
+| `.default("quill")` on a schema that starts with `z.` | yes |
+| `enum: ["quill"]` in a JSON schema: an object with a `type`, or one directly under `properties`, `$defs`, `items`, `anyOf`, `oneOf` or `allOf` | yes |
+| `enum` in the data under `examples`, `default`, `const` or `enum`, or in another object | no |
+| `const KINDS = ["quill"]` at the top level | yes |
+| `const KINDS = new Set(["quill"])` or `Object.freeze(["quill"])` at the top level | yes |
+| A list in a function or behind another call | no |
+| `let`, `var` and `declare const` | no |
+| An object or a list inside a list | no |
+| A template with a substitution, or a name in place of the string | no |
+| A text with whitespace or a web link | no |
+| `.describe("…")` and other texts of a schema | no |
+| A schema in parentheses, as in `(z.string()).default("quill")` | no |
+| A schema in a `.json` file | no |
+
+Parentheses, `as`, `satisfies` and `!` around a value change nothing. A value gives one place per
+list and file, and one per file for all its schemas, with the whole word and ledger rules above.
+Limit: lists between a keyword and its object do not count, so the object in
+`items: [[{ enum: ["quill"] }]]` is read as if it stood directly under `items`.
+
 
 ### Vendor names in stack files (cinatra#7328, stages 1 and 3–5)
 
