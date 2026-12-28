@@ -153,7 +153,10 @@ function namesTaken(call) {
 /** Core as TypeScript reads it: each import leads to the file it means, by the paths of tsconfig.json and the installed workspace packages. Only core's own files are followed. */
 function readCore(repoRoot) {
   const out = execFileSync("git", ["ls-files", "-z", "--", "src", "packages"], { cwd: repoRoot, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
-  const files = out.split("\0").filter((f) => f && isCoreFile(f) && existsSync(join(repoRoot, f))).sort();
+  const files = out.split("\0").filter((f) => f && isCoreFile(f)).sort();
+  // A file that git tracks and the checkout does not hold cannot be judged: a partial checkout must not pass.
+  const missing = files.filter((f) => !existsSync(join(repoRoot, f)));
+  if (missing.length) throw new Error(`tracked source files are missing from the working tree: ${missing.join(", ")}`);
   const config = ts.readConfigFile(join(repoRoot, "tsconfig.json"), ts.sys.readFile);
   if (config.error) throw new Error(ts.flattenDiagnosticMessageText(config.error.messageText, " "));
   const aliases = config.config.compilerOptions?.paths ?? {};

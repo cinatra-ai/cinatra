@@ -313,6 +313,14 @@ it("8 the check passes over core (the test of record)", () => {
   expect(Number(/files read (\d+)/.exec(text(r))[1])).toBeGreaterThan(1000);
 }, 300_000);
 
+it("7 a tracked source file that is missing from the working tree fails by name", () => {
+  const at = tree({ [FILE]: HELPER });
+  rmSync(join(at, FILE));
+  const r = gate.runCheck({ repoRoot: at, env: envWithoutBase() });
+  expect(r.ok, text(r)).toBe(false);
+  expect(text(r)).toContain(`missing from the working tree: ${FILE}`);
+}, 120_000);
+
 // What the check was built for, written out: a person approves a text, and core
 // puts it into an outside system by itself. An agent's step has to do that.
 const PUBLISHES_ITSELF = {
@@ -331,11 +339,11 @@ export async function publishApprovedText(approved: { site: WordPressInstanceRow
   ],
   "a tool of the website": [
     "invokeConnectorInstanceTool",
-    `import { invokeConnectorInstanceTool, type ConnectorInstanceInvokerDeps } from "@/lib/connector-instance-invoker";
+    `import { invokeConnectorInstanceTool, type ConnectorInstanceInvokerDeps, type InvokerTrustedActor } from "@/lib/connector-instance-invoker";
 
-export async function publishApprovedText(approved: { instanceId: string; postId: number; html: string }, deps: ConnectorInstanceInvokerDeps) {
+export async function publishApprovedText(approved: { connectorKey: string; instanceId: string; postId: number; html: string }, actor: InvokerTrustedActor, deps: ConnectorInstanceInvokerDeps) {
   await invokeConnectorInstanceTool(
-    { instanceId: approved.instanceId, toolName: "update-post", args: { id: approved.postId, content: approved.html, status: "publish" } },
+    { connectorKey: approved.connectorKey, instanceId: approved.instanceId, toolName: "update-post", args: { id: approved.postId, content: approved.html, status: "publish" }, actor },
     deps,
   );
 }

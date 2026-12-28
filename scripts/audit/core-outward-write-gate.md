@@ -47,7 +47,8 @@ A file must be on the list when it takes one of them in one of these ways:
   a file that needs a harmless function takes it by name. The list says `* from <file>`.
 - **`export * from`** the file that declares it: each writer and contract of that file counts.
 
-A watched name that its file no longer declares, or a contract file that is gone, fails the check.
+A watched name that its file no longer declares, or a contract file that is gone, fails the check. So
+does a source file that git tracks and the working tree does not hold: the failure names it.
 
 ## The list
 
@@ -72,7 +73,7 @@ Each row is one test with the same number.
 | 4 | a type-only use of a writer, in each form and also over a file in between; another function of the same name, the file's own or imported; a test | passes |
 | 5 | a listed import / one that is gone, or an entry without its issue or reason | passes / fails |
 | 6 | against the base branch: a new recorded import / a removed one | fails / passes |
-| 7 | a watched name is no longer in its file | fails |
+| 7 | a watched name is no longer in its file; a tracked source file is missing from the working tree | fails |
 | 8 | the real tree | passes |
 | 9 | core puts an approved text into an outside system by itself: through a connector's client, a tool of the website, a publishing function core has already, the service core offers to connectors, the client of a repository, or a request to Google | fails |
 | 10 | a file imports a contract of a project tool or a project template / a type of core's own with the same name | fails / passes |
@@ -81,6 +82,8 @@ Each row is one test with the same number.
 
 ## Next stage
 
+- A name taken beside a rest element from a file in between (`const { a, ...rest } = await import("...")`,
+  also with `require`) is not seen.
 - A table or a type of core's own for the tasks of a project is not seen when it uses no contract of
   the SDK.
 - A file that only passes a writer or a contract on is not followed when it is taken as a whole
