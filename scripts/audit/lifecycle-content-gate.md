@@ -1,11 +1,13 @@
 # The lifecycle never draws or cuts the content of an item
 
-Check: `scripts/audit/lifecycle-content-gate.mjs` (cinatra#7909, first stage).
+Check: `scripts/audit/lifecycle-content-gate.mjs` (cinatra#7909).
 
 An item handles its content. Its own view draws it, in pages when it is long,
 and that view is the same in the review, on the publish card and on the item's
 page. The lifecycle carries the item and its revision and asks the view to draw
-it. An agent files an item and passes that item on.
+it. An agent files an item and passes that item on. One item gets one review and
+one publish card, in one whole revision; a flow does not come back to such a
+step with the next part of it.
 
 ## What it reads
 
@@ -39,6 +41,38 @@ that is not checked out fails the check.
 | an import of `artifact-representation-text`, `artifact-pinned-text`, `artifact-content-channel` or `artifact-content-substance-reader`, by the last part of the path, except a module of `packages/sdk-extensions` (static, with or without a file ending, dynamic `import()`, `require()`, `import x = require()` or re-export; an import written as type-only is not one, see below) | lifecycle code |
 | an import of a module whose path goes through `result-renderers`, by a file outside `packages/agents/src/result-renderers/` (same forms) | lifecycle code |
 | a `metadata.cinatra.publishRows` row of kind `list` | flow files |
+| a review or publish step that one run can reach more than once | flow files |
+| a node, an edge, an end of an edge or a held flow written in a form the check does not follow (see below; never recorded) | flow files |
+
+A review step is a node with a text in
+`metadata.cinatra.artifactReview.targetsInput`; a publish step is a node with
+`metadata.cinatra.publishes: true`. The nodes are the entries of a flow's `nodes`,
+in the root flow and in every flow a node holds (`subflow`, `subflows`, `flow`), at
+any depth. Such a step can be reached more than once when:
+
+- it stands on a loop of the flow's `control_flow_connections`, or
+- a node whose flow holds it stands on such a loop, or
+- a `MapNode` or `ParallelMapNode` runs the flow that holds it.
+
+A loop that does not pass through the step, two ways that meet at it, and a loop
+through an input step that reviews no item are fine.
+
+The check follows one way of writing a flow, the one every pinned flow uses:
+
+- `nodes`, `control_flow_connections` and `subflows` are lists;
+- an edge stands in place in its list;
+- an entry of `nodes`, each end of an edge, and each flow a node holds is
+  `{ "$component_ref": "<id>" }` and nothing else;
+- the component it names stands under that id, with the same `id`, in the
+  `$referenced_components` of the same flow; a held one is of the type `Flow`;
+- a node or an edge brings no `$referenced_components` of its own.
+
+The loader also takes other forms: a bare id, a component in place of its reference,
+a list where one is expected, an entry that is itself a reference, a component
+without an `id`, a name from a flow around. The check refuses each of them in these
+places, with the file, the place and the form to write, because a way back through it
+could go unseen. This cannot be recorded; write the flow in the form above.
+A component that nothing uses is not judged.
 
 Which module an import means is found first: a relative path from the file that
 imports, `@/` as `src/`, the SDK's package name as `packages/sdk-extensions/src`,
@@ -54,8 +88,8 @@ name is taken or what the element shows.
 
 ## The recorded list
 
-`scripts/audit/lifecycle-content-gate.recorded.json` holds today's places, each
-with a count. It only shrinks: a new place or a higher count fails, a place that
+`scripts/audit/lifecycle-content-gate.recorded.json` holds today's places. Those
+under `code` and `flows` have a count, and they only shrink: a new place or a higher count fails, a place that
 is gone fails until its entry is lowered or removed, and against the base branch
 (`LIFECYCLE_CONTENT_BASE`, else the merge group's base commit or the pull
 request's base) growth fails. A run with
@@ -64,7 +98,15 @@ The change that introduces the check is not compared, because its base holds
 neither the check nor the list. A listed file that is renamed counts as a new place.
 `--census` prints what the check finds.
 
-## Limits of this stage
+Under `returns` stands a step that a flow really has to come back to, for example
+because a refused item is made again as a new revision. An entry names the `pack`,
+the `file`, the `step` as the check prints it (the node ids that lead to it), an
+`issue` and a `reason`; without a reason the check fails. A new entry may be added
+in a pull request, where the reviewer sees the reason, so this part is not compared
+with the base branch. An entry whose step no longer comes back fails until it is
+removed. The part is empty today.
+
+## Limits
 
 Not read, and so not caught:
 
@@ -78,8 +120,17 @@ Not read, and so not caught:
   path, or a string in parentheses);
 - content read through another module than the four named, or through a
   re-export elsewhere, and a run result drawing handed on by another module;
-- a new list row in an agent's repository until core pins that commit;
-- a flow that reviews or publishes one item in several parts (second stage).
+- a new list row or a new way back in an agent's repository until core pins that commit;
+- which part of an item a flow hands to a step: every way back to a review or
+  publish step is refused, also one with a new revision, until it is recorded;
+- one item split over separate steps, over two places that hold the same flow, or
+  filed by an agent as several items;
+- a flow that a tool holds: the tool of an agent or of a `ToolNode`; or that stands in
+  a node under another key than `subflow`, `subflows` and `flow`;
+- a step that no `nodes` list names;
+- two steps whose node ids are chosen so that their printed names are the same (an
+  id with `/` or `[0]` in it): they share one entry under `returns`;
+- a publish step that names no whole revision of an item (next stage).
 
 The views of an item (the artifact renderers and their fallback) are outside the
 rule: drawing content is their task.
