@@ -34,7 +34,7 @@ const flow = (publishRows = []) => ({
 });
 const TEXT_ROW = { label: "Title", input: "title" };
 const LIST_ROW = { kind: "list", label: "Rows", input: "rows", columns: [{ label: "Name", field: "name" }] };
-const EMPTY = { note: "fixture", code: [], flows: [], returns: [] };
+const EMPTY = { note: "fixture", code: [], flows: [], returns: [], pairs: [] };
 const CARD = "packages/agents/src/publish-decision-card-view.tsx";
 
 function makeRoot({ files = {}, recorded = EMPTY, rows = [TEXT_ROW], doc = flow(rows) } = {}) {
@@ -210,6 +210,7 @@ const refusals = (r) => r.lines.filter((l) => l.startsWith("  ")).map((l) => l.t
 
 describe("a flow that comes back to a review or publish step", () => {
   const inner = graph({ review: REVIEW }, []);
+  const plain = graph({ make: STEP }, []);
   const holds = (component_type, key, held) => graph({ child: { component_type, [key]: held } }, []);
   // The refused flow; the same flow without its way back, which is fine; the step.
   const REFUSED = {
@@ -235,13 +236,13 @@ describe("a flow that comes back to a review or publish step", () => {
       "child/step",
     ],
     "a loop inside the first of several parallel flows": [
-      holds("ParallelFlowNode", "subflows", [around(REVIEW), inner, inner]),
-      holds("ParallelFlowNode", "subflows", [around(REVIEW, WAY), inner, inner]),
+      holds("ParallelFlowNode", "subflows", [around(REVIEW), plain, plain]),
+      holds("ParallelFlowNode", "subflows", [around(REVIEW, WAY), plain, plain]),
       "child[0]/step",
     ],
     "a loop inside the last of several parallel flows": [
-      holds("ParallelFlowNode", "subflows", [inner, inner, around(REVIEW)]),
-      holds("ParallelFlowNode", "subflows", [inner, inner, around(REVIEW, WAY)]),
+      holds("ParallelFlowNode", "subflows", [plain, plain, around(REVIEW)]),
+      holds("ParallelFlowNode", "subflows", [plain, plain, around(REVIEW, WAY)]),
       "child[2]/step",
     ],
   };
@@ -279,7 +280,6 @@ describe("a flow that comes back to a review or publish step", () => {
 
   const ACCEPTED = {
     "one review and one publish step in a row": graph({ make: STEP, review: REVIEW, publish: PUBLISH }, [["make", "review"], ["review", "publish"]]),
-    "two reviews, one after the other": graph({ first: REVIEW, second: REVIEW }, [["first", "second"]]),
     "two ways that meet at one review": graph({ pick: BRANCH, a: STEP, b: STEP, review: REVIEW }, [["pick", "a"], ["pick", "b"], ["a", "review"], ["b", "review"]]),
     "a loop before the review": graph({ make: STEP, more: BRANCH, review: REVIEW }, [["make", "more"], ["more", "make"], ["more", "review"]]),
     "a loop after the review": graph({ review: REVIEW, make: STEP, more: BRANCH }, [["review", "make"], ["make", "more"], ["more", "make"]]),
@@ -324,6 +324,94 @@ describe("a flow that comes back to a review or publish step", () => {
 
   it("a new recorded step with its reason passes against the base", () => {
     const at = makeRoot({ doc: around(REVIEW) });
+    git(at, "init", "-q");
+    git(at, "add", "-A", "--", ".", ":!extensions");
+    git(at, "commit", "-qm", "base");
+    writeFile(join(at, RECORDED_REL), listed(entry));
+    const r = runCheck({ repoRoot: at, env: { ...envWithoutBase(), LIFECYCLE_CONTENT_BASE: "HEAD" } });
+    expect(r.ok, text(r)).toBe(true);
+  });
+});
+
+describe("two review steps, or two publish steps, in one run", () => {
+  const both = (first, second) => `+ ${FLOW_ITEM} :: ${first}, then ${second} (one run can pass both)`;
+  const one = graph({ step: REVIEW }, []);
+  const child = (held, key = "subflow", component_type = "FlowNode") => ({ component_type, [key]: held });
+  const row = (nodes) => graph(nodes, Object.keys(nodes).slice(1).map((to, i) => [Object.keys(nodes)[i], to]));
+  const split = (a, b, more = []) => graph({ pick: BRANCH, a, b, end: STEP }, [["pick", "a"], ["pick", "b"], ["a", "end"], ["b", "end"], ...more]);
+  // The refused flow; a flow like it that is fine; the pairs.
+  const REFUSED = {
+    "two reviews, one after the other": [row({ a: REVIEW, b: REVIEW }), row({ a: REVIEW, b: STEP }), [["a", "b"]]],
+    "two publish steps, one after the other": [row({ a: PUBLISH, b: PUBLISH }), row({ a: REVIEW, b: PUBLISH }), [["a", "b"]]],
+    "two reviews with other steps between": [row({ a: REVIEW, x: STEP, y: BRANCH, b: REVIEW }), row({ a: REVIEW, x: STEP, y: BRANCH, b: ASK }), [["a", "b"]]],
+    "a review and a publish step, two times": [row({ a: REVIEW, b: PUBLISH, c: REVIEW, d: PUBLISH }), row({ a: REVIEW, b: PUBLISH, c: STEP, d: STEP }), [["a", "c"], ["b", "d"]]],
+    "three reviews in a row": [row({ a: REVIEW, b: REVIEW, c: REVIEW }), row({ a: STEP, b: REVIEW, c: STEP }), [["a", "b"], ["a", "c"], ["b", "c"]]],
+    "the second listed before the first": [graph({ b: REVIEW, a: REVIEW }, [["a", "b"]]), graph({ b: REVIEW, a: REVIEW }, []), [["a", "b"]]],
+    "a branch that leads into the other": [split(REVIEW, REVIEW, [["a", "b"]]), split(REVIEW, REVIEW), [["a", "b"]]],
+    "a review after a flow that holds one": [row({ a: child(one), b: REVIEW }), row({ a: child(one), b: STEP }), [["a/step", "b"]]],
+    "a flow that holds a review, after a review": [row({ a: REVIEW, b: child(child(one).subflow) }), row({ a: PUBLISH, b: child(one) }), [["a", "b/step"]]],
+    "two flows in a row that hold one each": [row({ a: child(one), b: child(one, "flow", "PluginCatchExceptionNode") }), split(child(one), child(one, "flow", "PluginCatchExceptionNode")), [["a/step", "b/step"]]],
+    "two flows down on one side": [row({ a: child(row({ c: child(one) })), b: REVIEW }), row({ a: child(row({ c: child(one) })), b: PUBLISH }), [["a/c/step", "b"]]],
+    "both inside one held flow": [row({ a: child(row({ c: REVIEW, d: REVIEW })) }), row({ a: child(split(REVIEW, REVIEW)) }), [["a/c", "a/d"]]],
+    "two flows held side by side": [
+      row({ a: child([one, one], "subflows", "ParallelFlowNode") }),
+      row({ a: child([one, graph({ step: PUBLISH }, [])], "subflows", "ParallelFlowNode") }),
+      [["a[0]/step", "a[1]/step"]],
+    ],
+    "a step that holds a flow with another one": [row({ a: { ...REVIEW, subflow: one } }), row({ a: { ...PUBLISH, subflow: one } }), [["a", "a/step"]]],
+  };
+  it.each(Object.entries(REFUSED))("refuses %s", (_name, [doc, twin, pairs]) => {
+    const r = check({ doc });
+    refused(r);
+    expect(refusals(r)).toEqual(pairs.map(([a, b]) => both(a, b)));
+    const fine = check({ doc: twin });
+    expect(fine.ok, text(fine)).toBe(true);
+  });
+
+  it("names a pair on a loop once, whatever the order of the nodes, beside the two steps that come back", () => {
+    for (const nodes of [{ a: REVIEW, b: REVIEW }, { b: REVIEW, a: REVIEW }]) {
+      const r = check({ doc: graph(nodes, [["a", "b"], ["b", "a"]]) });
+      refused(r);
+      expect(refusals(r)).toEqual([returned("a"), returned("b"), both("a", "b")]);
+    }
+  });
+
+  const doc = row({ a: REVIEW, b: REVIEW });
+  const entry = { pack: "@example-org/plain-agent", file: "cinatra/oas.json", first: "a", second: "b", issue: "cinatra#1", reason: "The first step reviews the post, the second the picture: two items." };
+  const listed = (...pairs) => ({ ...EMPTY, pairs });
+
+  it("accepts a recorded pair, and only that pair", () => {
+    const r = check({ doc, recorded: listed(entry) });
+    expect(r.ok, text(r)).toBe(true);
+    const three = check({ doc: row({ a: REVIEW, b: REVIEW, c: REVIEW }), recorded: listed(entry) });
+    refused(three);
+    expect(refusals(three)).toEqual([both("a", "c"), both("b", "c")]);
+  });
+
+  it.each([["pack", "@example-org/other-agent"], ["file", "cinatra/other.json"], ["first", "b"], ["second", "a"]])("does not take an entry with another %s for the pair", (key, value) => {
+    expect(refused(check({ doc, recorded: listed({ ...entry, [key]: value }) }))).toContain(both("a", "b"));
+  });
+
+  it("a step that is recorded as coming back does not cover a pair", () => {
+    const step = { ...entry, step: "a", first: undefined, second: undefined };
+    expect(refused(check({ doc, recorded: { ...EMPTY, returns: [step] } }))).toContain(both("a", "b"));
+  });
+
+  it("fails when a recorded pair is gone", () => {
+    const r = check({ doc: row({ a: REVIEW, b: STEP }), recorded: listed(entry) });
+    expect(refused(r)).toContain(`- ${FLOW_ITEM} :: a, then b (0 found, 1 listed)`);
+  });
+
+  it("wants both steps, a reason and an issue for each pair, and each pair once", () => {
+    expect(refused(check({ doc, recorded: listed({ ...entry, second: undefined }) }))).toContain("pairs[0] needs pack and file and first and second (strings)");
+    expect(refused(check({ doc, recorded: listed({ ...entry, reason: " " }) }))).toContain("pairs[0] needs a reason");
+    expect(refused(check({ doc, recorded: listed({ ...entry, issue: "" }) }))).toContain("pairs[0] names no issue");
+    expect(refused(check({ doc, recorded: listed(entry, entry) }))).toContain("a second time");
+    expect(refused(check({ doc, recorded: { ...EMPTY, pairs: undefined } }))).toContain("pairs is not an array");
+  });
+
+  it("a new recorded pair with its reason passes against a base that has no such part yet", () => {
+    const at = makeRoot({ doc, recorded: { ...EMPTY, pairs: undefined } });
     git(at, "init", "-q");
     git(at, "add", "-A", "--", ".", ":!extensions");
     git(at, "commit", "-qm", "base");
