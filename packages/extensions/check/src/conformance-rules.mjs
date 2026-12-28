@@ -37,6 +37,7 @@ import {
   hasConnectorExecutorBlock,
   validateAssistantConfig,
 } from "./assistant-declaration.mjs";
+import { contextSlotProblemsInFlow } from "./context-slots.mjs";
 
 /**
  * Does the declared SDK ABI range ADMIT the host ABI? (cinatra#5131)
@@ -318,6 +319,7 @@ export const RULE_DAYS = Object.freeze({
     "manifest.sdk-copy-in-package",
   ],
   "2026-12-28": [
+    "manifest.agent-context-slots-invalid",
     "manifest.agent-llm-requirements-malformed",
   ],
 });
@@ -4701,8 +4703,15 @@ function checkAgentManifest(tree, pkg) {
   const oasRel = "cinatra/oas.json";
   if (published.isPublished(oasRel)) {
     try {
-      JSON.parse(tree.readText(oasRel));
-      return config.findings;
+      const oas = JSON.parse(tree.readText(oasRel));
+      return [
+        ...contextSlotProblemsInFlow(oas).map((detail) => ({
+          rule: "manifest.agent-context-slots-invalid",
+          file: oasRel,
+          detail,
+        })),
+        ...config.findings,
+      ];
     } catch (err) {
       if (!isNoJson(err, tree, oasRel)) throw err;
       return [

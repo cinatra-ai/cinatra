@@ -15,11 +15,11 @@
 // (docker/wayflow/context_subflow_injection.py) reads this declaration at
 // mount time and INJECTS the canonical context-resolution subflow for every
 // declared slot not already carried by an author-placed subflow — the slim
-// authoring format. The loader validates the declaration STRICTLY (a
-// present-but-malformed declaration fails the agent's mount, because there
-// it is executable input); this reader keeps its fail-quiet [] posture for
-// read-only discovery. The two schemas must stay field-mirrored — see the
-// loader's _validate_declared_slots and the byte-mirror note on __test below.
+// authoring format. The loader and this reader both refuse a declaration that is
+// wrong. The two must accept the same lists: the loader's
+// _validate_declared_slots, and contextSlotsProblem in
+// ../check/src/context-slots.mjs, are tested on one table,
+// docker/wayflow/tests/fixtures/context_slot_entries.json.
 // See https://docs.cinatra.ai/guides/developer/context-slots/.
 //
 // Why is this in `packages/extensions/` (not `packages/agents/`)? Same reason
@@ -28,6 +28,8 @@
 // ---------------------------------------------------------------------------
 
 import { z } from "zod";
+
+import { contextSlotsProblem } from "../check/src/context-slots.mjs";
 
 /** The selection-time UX channel: "interactive" surfaces a HITL picker;
  *  "autonomous" lets the context-agent pick without a gate. */
@@ -46,10 +48,15 @@ export type AgentContextSlotSelectionMode = "interactive" | "autonomous";
  *      context layers under narrower refinement. */
 export type AgentContextSlotResolutionMode = "override" | "accumulate";
 
+/** One alternative of what a slot accepts: every item of a package, or items
+ *  whose stored file has one of these forms, of one package or of any. A form
+ *  is `application/pdf`, or a family such as `image/*`. */
+export type AgentContextSlotEntry = string | { artifact?: string; mimeTypes: string[] };
+
 /** A single context-slot declaration on an agent OAS. */
 export type AgentContextSlot = {
   slotId: string;
-  acceptedArtifactExtensions: string[];
+  acceptedArtifactExtensions: AgentContextSlotEntry[];
   selectionMode: AgentContextSlotSelectionMode;
   resolutionMode: AgentContextSlotResolutionMode;
   minItems?: number;
@@ -57,77 +64,44 @@ export type AgentContextSlot = {
   readableOnly?: boolean;
 };
 
-// Strict zod schema — `strict()` rejects unknown keys so a typo (e.g.
-// `selecMode` instead of `selectionMode`) doesn't silently parse to an
-// empty/default value. The reader at the bottom DOES NOT throw on a
-// hostile/malformed OAS — it returns `[]` (the same fail-quiet stance as
-// the produces reader). Strict at the schema layer is for inputs that
-// REACH the schema, not for the outer fail-quiet.
-const contextSlotSchema: z.ZodType<AgentContextSlot> = z
-  .object({
-    slotId: z.string().min(1),
-    acceptedArtifactExtensions: z.array(z.string().min(1)).min(1),
-    selectionMode: z.enum(["interactive", "autonomous"]),
-    resolutionMode: z.enum(["override", "accumulate"]),
-    minItems: z.number().int().nonnegative().optional(),
-    maxItems: z.number().int().positive().optional(),
-    readableOnly: z.boolean().optional(),
-  })
-  .strict()
-  // Post-shape cross-field guard: `minItems` cannot exceed `maxItems`.
-  // The resolver assumes this invariant; reject malformed declarations at
-  // parse-time so downstream code can trust the shape.
-  .refine(
-    (s) =>
-      typeof s.minItems !== "number" ||
-      typeof s.maxItems !== "number" ||
-      s.minItems <= s.maxItems,
-    { message: "minItems must be ≤ maxItems" },
-  ) as z.ZodType<AgentContextSlot>;
-
-const contextSlotsArraySchema = z.array(contextSlotSchema);
-
 /**
- * Parse an agent OAS and return its declared `contextSlots` array.
- * Returns `[]` for legacy / absent / malformed declarations — quietly
- * empty, never throws. The fail-quiet posture mirrors the produces
- * reader: hostile manifests can carry throwing getters / Proxies; the
- * reader must NEVER crash its caller.
+ * The `contextSlots` an agent's flow declares; `[]` when it declares none.
  *
- * Slot-ID uniqueness: the schema does NOT enforce slot-ID uniqueness
- * because that's an OAS-level concern (the same agent shouldn't declare
- * two slots with the same id). The resolver MUST detect + reject duplicate
- * slot IDs at registration time.
+ * A list that is wrong is refused: this throws, and the message names the slot.
+ * An agent whose context slots cannot be read must never look like an agent
+ * without context slots.
+ *
+ * Two slots with one id are not refused here: the readers that look a slot up
+ * by its id refuse them.
  */
-export function readAgentContextSlotsFromOas(
-  oas: unknown,
-): AgentContextSlot[] {
-  try {
-    if (!oas || typeof oas !== "object") return [];
-    const metadata = (oas as { metadata?: unknown }).metadata;
-    if (!metadata || typeof metadata !== "object") return [];
-    const cinatra = (metadata as { cinatra?: unknown }).cinatra;
-    if (!cinatra || typeof cinatra !== "object") return [];
-    const slots = (cinatra as { contextSlots?: unknown }).contextSlots;
-    if (slots === undefined || slots === null) return [];
-    const parsed = contextSlotsArraySchema.safeParse(slots);
-    if (!parsed.success) return [];
-    // Defensive: return new slot objects (no caller-supplied reference
-    // pass-through — same smuggle-guard pattern as the produces reader).
-    return parsed.data.map((s) => ({
-      slotId: s.slotId,
-      acceptedArtifactExtensions: [...s.acceptedArtifactExtensions],
-      selectionMode: s.selectionMode,
-      resolutionMode: s.resolutionMode,
-      ...(typeof s.minItems === "number" ? { minItems: s.minItems } : {}),
-      ...(typeof s.maxItems === "number" ? { maxItems: s.maxItems } : {}),
-      ...(typeof s.readableOnly === "boolean"
-        ? { readableOnly: s.readableOnly }
-        : {}),
-    }));
-  } catch {
-    return [];
-  }
+export function readAgentContextSlotsFromOas(oas: unknown): AgentContextSlot[] {
+  const slots = (oas as { metadata?: { cinatra?: { contextSlots?: unknown } | null } | null } | null | undefined)
+    ?.metadata?.cinatra?.contextSlots;
+  if (slots === undefined || slots === null) return [];
+  const problem = contextSlotsProblem(slots);
+  if (problem) throw new Error(problem);
+  return (slots as DeclaredSlot[]).map((s) => ({
+    slotId: s.slotId,
+    acceptedArtifactExtensions: s.acceptedArtifactExtensions.map(readEntry),
+    selectionMode: s.selectionMode,
+    resolutionMode: s.resolutionMode,
+    ...(typeof s.minItems === "number" ? { minItems: s.minItems } : {}),
+    ...(typeof s.maxItems === "number" ? { maxItems: s.maxItems } : {}),
+    ...(typeof s.readableOnly === "boolean" ? { readableOnly: s.readableOnly } : {}),
+  }));
+}
+
+type DeclaredEntry = string | { artifact?: string; mimeTypes?: string[] };
+type DeclaredSlot = Omit<AgentContextSlot, "acceptedArtifactExtensions"> & {
+  acceptedArtifactExtensions: DeclaredEntry[];
+};
+
+/** An object that names only a package is that package's name. */
+function readEntry(entry: DeclaredEntry): AgentContextSlotEntry {
+  if (typeof entry === "string") return entry;
+  const { artifact, mimeTypes } = entry;
+  if (!mimeTypes) return artifact as string;
+  return { ...(artifact === undefined ? {} : { artifact }), mimeTypes: [...mimeTypes] };
 }
 
 // ---------------------------------------------------------------------------
@@ -268,8 +242,6 @@ export function readParentSatisfiedContextSlotsStrictFromOas(
  * the same fixtures and assert identical parse outcomes.
  */
 export const __test = {
-  contextSlotSchema,
-  contextSlotsArraySchema,
   parentSatisfiedSlotSchema,
   parentSatisfiedSlotsArraySchema,
 };

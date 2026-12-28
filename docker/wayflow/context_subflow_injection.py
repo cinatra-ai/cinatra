@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -58,6 +59,9 @@ LOADER_INJECTED_PURPOSE_PREFIX = "loader-injected-context-resolution-for-"
 
 _SLOT_TOKEN = "__SLOT__"
 _TEMPLATE_PATH = Path(__file__).resolve().parent / "context_subflow_template.json"
+
+#: ``application/pdf``, or a whole family: ``image/*``. Lower case, no parameters.
+_FILE_FORM = re.compile(r"[a-z0-9][a-z0-9!#$&^_.+-]*/(?:\*|[a-z0-9][a-z0-9!#$&^_.+-]*)")
 
 _SELECTION_MODES = {"interactive", "autonomous"}
 _RESOLUTION_MODES = {"override", "accumulate"}
@@ -237,6 +241,24 @@ def _is_integral_number(value: Any) -> bool:
     return isinstance(value, float) and value.is_integer()
 
 
+def _is_slot_entry(entry: Any) -> bool:
+    """One entry of acceptedArtifactExtensions, as contextSlotsProblem in
+    packages/extensions/check/src/context-slots.mjs takes it. Both are tested on
+    tests/fixtures/context_slot_entries.json."""
+    if isinstance(entry, str):
+        return bool(entry)
+    if not isinstance(entry, dict) or not entry or set(entry) - {"artifact", "mimeTypes"}:
+        return False
+    if "artifact" in entry and not (isinstance(entry["artifact"], str) and entry["artifact"]):
+        return False
+    forms = entry.get("mimeTypes")
+    return "mimeTypes" not in entry or (
+        isinstance(forms, list)
+        and bool(forms)
+        and all(isinstance(form, str) and _FILE_FORM.fullmatch(form) for form in forms)
+    )
+
+
 def _validate_declared_slots(raw: Any, where: str) -> List[Dict[str, Any]]:
     """Strictly validate a PRESENT contextSlots value.
 
@@ -265,14 +287,12 @@ def _validate_declared_slots(raw: Any, where: str) -> List[Dict[str, Any]]:
             raise ContextInjectionError(f"{loc}: duplicate slotId {slot_id!r}")
         seen.add(slot_id)
         exts = entry.get("acceptedArtifactExtensions")
-        if (
-            not isinstance(exts, list)
-            or not exts
-            or not all(isinstance(e, str) and e for e in exts)
-        ):
+        if not isinstance(exts, list) or not exts or not all(map(_is_slot_entry, exts)):
             raise ContextInjectionError(
-                f"{loc}: acceptedArtifactExtensions must be a non-empty "
-                "array of non-empty strings"
+                f"{loc} ({slot_id!r}): acceptedArtifactExtensions must be a non-empty "
+                "array; each entry is a package name, or an object with artifact "
+                "(a package name), mimeTypes (forms like application/pdf or image/*), "
+                "or both"
             )
         if entry.get("selectionMode") not in _SELECTION_MODES:
             raise ContextInjectionError(f"{loc}: invalid selectionMode")

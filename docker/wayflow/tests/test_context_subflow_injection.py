@@ -445,6 +445,25 @@ def test_malformed_declaration_fails_the_mount(mutate) -> None:
         inject_context_subflows(doc, "t")
 
 
+_ENTRIES = json.loads(
+    (Path(__file__).resolve().parent / "fixtures" / "context_slot_entries.json").read_text()
+)
+
+
+@pytest.mark.parametrize("entries", _ENTRIES["accepted"], ids=json.dumps)
+def test_slot_entries_the_loader_accepts_7743(entries) -> None:
+    doc = _slim_spec([_slot(acceptedArtifactExtensions=entries)])
+    _, report = inject_context_subflows(doc, "t")
+    assert [r["slot"] for r in report] == ["ideaContext"]
+
+
+@pytest.mark.parametrize("entries", _ENTRIES["refused"], ids=json.dumps)
+def test_slot_entries_the_loader_refuses_7743(entries) -> None:
+    doc = _slim_spec([_slot(acceptedArtifactExtensions=entries)])
+    with pytest.raises(ContextInjectionError, match="'ideaContext'.*acceptedArtifactExtensions"):
+        inject_context_subflows(doc, "t")
+
+
 def test_integral_float_bounds_are_accepted_like_the_zod_schema() -> None:
     """JSON numeric-literal parity (Codex round-1): the canonical zod schema
     accepts `1.0` / `1e0` (Number.isInteger is true); json.loads surfaces

@@ -1,0 +1,37 @@
+{
+  "accepted": [
+    ["@example/voice-artifact"],
+    [{"artifact": "@example/voice-artifact"}],
+    [{"mimeTypes": ["application/pdf"]}],
+    [{"mimeTypes": ["image/*", "application/vnd.oasis.opendocument.text"]}],
+    [{"artifact": "@example/voice-artifact", "mimeTypes": ["text/markdown", "text/plain"]}],
+    ["@example/voice-artifact", {"mimeTypes": ["application/pdf"]}]
+  ],
+  "refused": [
+    [],
+    [""],
+    [null],
+    [7],
+    [["@example/voice-artifact"]],
+    [{}],
+    ["@example/voice-artifact", {}],
+    [{"artifact": ""}],
+    [{"artifact": 7}],
+    [{"artifact": null, "mimeTypes": ["application/pdf"]}],
+    [{"mimeTypes": []}],
+    [{"artifact": "@example/voice-artifact", "mimeTypes": []}],
+    [{"artifact": "@example/voice-artifact", "mimeTypes": null}],
+    [{"mimeTypes": "application/pdf"}],
+    [{"mimeTypes": [7]}],
+    [{"mimeTypes": ["application/pdf", ""]}],
+    [{"mimeTypes": ["*/*"]}],
+    [{"mimeTypes": ["*"]}],
+    [{"mimeTypes": ["pdf"]}],
+    [{"mimeTypes": ["image/"]}],
+    [{"mimeTypes": ["image/p*"]}],
+    [{"mimeTypes": ["Application/PDF"]}],
+    [{"mimeTypes": ["text/plain; charset=utf-8"]}],
+    [{"mimeTypes": ["application/pdf\n"]}],
+    [{"mimeTypes": ["application/pdf"], "kind": "file"}]
+  ]
+}

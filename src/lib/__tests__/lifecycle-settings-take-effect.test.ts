@@ -214,6 +214,7 @@
  * Run `node scripts/ci/sync-dev-extensions.mjs --pinned` before this suite or
  * its fleet cases fail by design.
  */
+import type { AgentContextSlot } from "@cinatra-ai/extensions/agent-context-slots-reader";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, promises as fsp } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
@@ -760,11 +761,16 @@ const scopeProject = (scope: Scope) => (scope === "project" ? PROJECT : null);
 /** The production resolver's tier (deriveSourceScope, src/lib/artifacts/context-resolver.ts): a
  *  project-bound artifact is a project artifact; an unbound one is its owner's, here the workspace's. */
 const sourceScopeOf = (projectId: string | null): Scope => (projectId ? "project" : "workspace");
+/** The types a slot accepts. This test makes its artifacts by type only: an entry with a file form needs a case of its own. */
+const typesOf = (slot: Pick<AgentContextSlot, "slotId" | "acceptedArtifactExtensions">) =>
+  slot.acceptedArtifactExtensions.map((entry) => {
+    if (typeof entry !== "string") throw new Error(`slot ${slot.slotId}: this test has no artifact for ${JSON.stringify(entry)}`);
+    return entry;
+  });
 /** The type a slot is read with in run `t` (a slot with fewer types repeats its types, its findings are read once). */
-const typeOfRun = (slot: { acceptedArtifactExtensions: string[] }, t: number) =>
-  slot.acceptedArtifactExtensions[t % slot.acceptedArtifactExtensions.length]!;
+const typeOfRun = (slot: AgentContextSlot, t: number) => typesOf(slot)[t % typesOf(slot).length]!;
 /** How many runs cover every type of every slot: the most types any one slot accepts. */
-const typeRunsOf = (slots: Array<{ acceptedArtifactExtensions: string[] }>) =>
+const typeRunsOf = (slots: AgentContextSlot[]) =>
   Math.max(1, ...slots.map((s) => s.acceptedArtifactExtensions.length));
 /** Findings of (b) for one agent: each offered slot, accepted type and scope whose run allocation lacks the assigned artifact. */
 async function contextFindings(name: string, flow: unknown): Promise<{ findings: string[]; slots: number; cases: number }> {
@@ -859,7 +865,7 @@ async function selectionFindings(
   const runs = typeRuns + (typeRuns > 1 ? 1 : 0);
   for (let t = 0; t < runs; t++) {
     const all = t === typeRuns;
-    const inReach = (slot: { acceptedArtifactExtensions: string[] }) => (all ? slot.acceptedArtifactExtensions : [typeOfRun(slot, t)]);
+    const inReach = (slot: AgentContextSlot) => (all ? typesOf(slot) : [typeOfRun(slot, t)]);
     // Nothing assigned; in the run's project, for each slot, artifacts of the types in play for the person to choose from.
     contextState.stored = [];
     const reach = Math.max(1, ...offered.slots.map(reachFor));

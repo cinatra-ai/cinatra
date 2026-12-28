@@ -16,6 +16,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { ActorContext } from "@/lib/authz/actor-context";
 import { buildWorkspaceVantage } from "@/lib/scope-surface-vantage";
 import type { AgentContextSlot } from "@cinatra-ai/extensions/agent-context-slots-reader";
+import { searchScopeArtifactCandidates } from "@/lib/scope-assignment/scope-assignment-reads.server";
 import type { SkillAssignability } from "@cinatra-ai/skills/agent-skill-assignability";
 import type { ScopeAssignmentArtifactAccess } from "@/lib/scope-assignment/scope-assignment-reads.server";
 import {
@@ -190,6 +191,36 @@ describe("loadScopeAssignmentPage", () => {
         ],
       },
     ]);
+  });
+
+  it("lists the items of an entry's package, and nothing yet for an entry with a file form (cinatra#7743)", async () => {
+    const form = { mimeTypes: ["application/pdf"] };
+    const d = deps();
+    d.reads.readAssignedContext = async () => [];
+    const listed = vi.fn(async ({ extensionPackageName }: { extensionPackageName: string }) => [
+      { artifactId: `of-${extensionPackageName}`, title: "Kit", eligibleExtensions: [extensionPackageName], primaryExtension: null, projectId: null },
+    ]);
+    d.reads.listArtifacts = listed as never;
+    const offers = async (...acceptedArtifactExtensions: AgentContextSlot["acceptedArtifactExtensions"]) =>
+      (await searchScopeArtifactCandidates(
+        PKG, { ...BRAND, acceptedArtifactExtensions }, { scopeKind: "team", scopeId: TEAM },
+        { orgId: ORG, actor: null, projectId: null } as never, "", { offset: 0, limit: 10 }, d.reads,
+      )).results.map((row) => row.artifactId);
+    expect(await offers("@example/a-artifact", form, { artifact: "@example/b-artifact", ...form })).toEqual(["of-@example/a-artifact"]);
+    listed.mockClear();
+    expect(await offers(form)).toEqual([]);
+    expect(listed).not.toHaveBeenCalled();
+  });
+
+  it("names a slot for a file form of any package by what it takes: an artifact (cinatra#7743)", async () => {
+    const page = await loadScopeAssignmentPage(
+      { surface: "agent", scope: { kind: "team", id: TEAM }, vendor: "cinatra-ai", name: "scope-fixture-agent", tab: "artifacts" },
+      deps({ slots: [{ ...BRAND, acceptedArtifactExtensions: [{ mimeTypes: ["application/pdf"] }] }] }),
+    );
+    expect(page!.sections[0]!.slots![0]).toMatchObject({
+      takesText: "Takes an artifact · 1 required, at most 2",
+      placeholder: "Search artifacts…",
+    });
   });
 
   it("reads a slot-less manifest as the honest empty state, and an unreadable one as unreadable", async () => {

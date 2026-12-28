@@ -123,7 +123,9 @@ export function computeContextManifestDigest(
       s.slotId,
       s.resolutionMode,
       s.selectionMode,
-      [...s.acceptedArtifactExtensions].sort(),
+      s.acceptedArtifactExtensions
+        .map((e) => (typeof e === "string" ? e : JSON.stringify([e.artifact ?? null, [...e.mimeTypes].sort()])))
+        .sort(),
       typeof s.minItems === "number" ? s.minItems : null,
       typeof s.maxItems === "number" ? s.maxItems : null,
       s.readableOnly === true,

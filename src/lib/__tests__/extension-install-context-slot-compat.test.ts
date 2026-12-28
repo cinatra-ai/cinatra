@@ -198,6 +198,31 @@ describe("the install gate reads every carrier, and reads a present declaration 
     expect(bad.compatible === false && bad.conflicts.join(" ")).toContain("malformed");
   });
 
+  it("a wrong slot list is a refusal that names the agent and the slot (cinatra#7743)", () => {
+    const wrong = { acceptedArtifactExtensions: [{}] };
+    const says = "acceptedArtifactExtensions[0] names neither a package (artifact) nor a file form (mimeTypes)";
+    expect(verdict({ lines: [], parentSlot: wrong })).toEqual({
+      compatible: false,
+      conflicts: [`${PARENT}: context slot "brandVoice": ${says}`],
+    });
+    expect(verdict({ lines: [], childSlot: wrong })).toEqual({
+      compatible: false,
+      conflicts: [`${CHILD}: context slot "ideaContext": ${says}`],
+    });
+  });
+
+  it("compares the file forms of the two slots (cinatra#7743)", () => {
+    const asks = (...mimeTypes: string[]) => ({ acceptedArtifactExtensions: [{ mimeTypes }] });
+    expect(verdict({ parentSlot: asks("image/*"), childSlot: asks("image/png") })).toEqual({ compatible: true });
+    const v = verdict({ parentSlot: asks("application/pdf"), childSlot: asks("application/pdf", "image/png") });
+    expect(v.compatible ? [] : v.conflicts).toEqual([
+      expect.stringContaining(
+        'the child accepts [{"mimeTypes":["application/pdf","image/png"]}], which this agent\'s slot does not ' +
+          '(it accepts [{"mimeTypes":["application/pdf"]}])',
+      ),
+    ]);
+  });
+
   it("an ABSENT declaration is still compatible", () => {
     const c = readContextSlotComposition(composed({ lines: [] }));
     expect(checkParentSatisfiedContextSlots(c)).toEqual({ compatible: true });

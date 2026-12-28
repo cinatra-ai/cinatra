@@ -86,7 +86,7 @@ export type ContextSelectorValue = {
     minItems?: number;
     maxItems?: number;
     readableOnly?: boolean;
-    acceptedArtifactExtensions: string[];
+    acceptedArtifactExtensions: Array<string | { artifact?: string; mimeTypes: string[] }>;
   };
 };
 
