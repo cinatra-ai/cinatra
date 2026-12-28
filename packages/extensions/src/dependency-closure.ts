@@ -493,6 +493,35 @@ export class ClosureCheckUnavailableError extends Error {
 }
 
 /**
+ * A version installed beside the default one has its own row, so the default row
+ * of the same owner cannot take that version too (cinatra#7308). `written` names
+ * the owner and scope of the row an update rewrites, which is not always the
+ * caller's own. PURE over the snapshot: wire it BEFORE any durable mutation.
+ */
+export function assertNoVersionInstalledBeside(
+  packageName: string,
+  newVersion: string,
+  allRows: InstalledExtension[],
+  written: { organizationId: string | null; ownerLevel: string; ownerId: string | null },
+): void {
+  const ofOwner = allRows.filter(
+    (r) =>
+      r.packageName === packageName &&
+      (r.organizationId ?? null) === (written.organizationId ?? null) &&
+      r.ownerLevel === written.ownerLevel &&
+      r.ownerId === written.ownerId,
+  );
+  if (!ofOwner.some((r) => r.isDefault !== false)) return;
+  if (!ofOwner.some((r) => r.isDefault === false && r.version === newVersion)) return;
+  throw new DependencyClosureError(
+    "VERSION_INSTALLED_BESIDE",
+    `Cannot update ${packageName} to ${newVersion} — ${newVersion} is already installed beside it. ` +
+      `Remove that version first, then update.`,
+    [],
+  );
+}
+
+/**
  * UPDATE GATE (#180 item 6): refuse updating `packageName` to `newVersion`
  * when any LIVE dependent's install-blocking edge on it would be violated —
  * NAMING the dependents and their constraints. Scope-aware: a dependent's
@@ -522,26 +551,6 @@ export function assertUpdateDoesNotBreakDependents(
       .map((r) => r.id),
   );
   if (targetIds.size === 0) return; // nothing live is being updated → nothing can break
-
-  // A version installed beside the default one has its own row, so the default
-  // row of the same owner cannot take that version too (cinatra#7308).
-  const beside = allRows.find(
-    (r) =>
-      r.packageName === packageName &&
-      r.isDefault === false &&
-      r.version === newVersion &&
-      allRows.some(
-        (t) => targetIds.has(t.id) && t.isDefault !== false && t.ownerLevel === r.ownerLevel && t.ownerId === r.ownerId,
-      ),
-  );
-  if (beside) {
-    throw new DependencyClosureError(
-      "VERSION_INSTALLED_BESIDE",
-      `Cannot update ${packageName} to ${newVersion} — ${newVersion} is already installed beside it. ` +
-        `Remove that version first, then update.`,
-      [],
-    );
-  }
 
   const violations: { dependent: string; constraint: string }[] = [];
   for (const row of allRows) {

@@ -1,7 +1,13 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
 import { randomUUID } from "node:crypto";
 import { Client } from "pg";
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
+
+// The per-package install lock is not under test, and its module needs the
+// app's sign-in settings.
+vi.mock("@cinatra-ai/agents", () => ({
+  withInstallLock: async (_name: string, fn: () => Promise<unknown>) => fn(),
+}));
 
 const TEST_SCHEMA = "cinatra_test_version_field_7308";
 const DB_URL = process.env.SUPABASE_DB_URL ?? "";
@@ -155,6 +161,46 @@ async function planDependency(pin: string, kind: "agent" | "skill" | "connector"
   } as never);
 }
 
+const ORG_ADMIN = { actorType: "system", userId: "u-7308", source: "worker", orgId: ORG, orgRole: "org_admin" } as const;
+const PLATFORM_ADMIN = { ...ORG_ADMIN, platformRole: "platform_admin" } as const;
+
+const refTo = (version: string) => ({ registryUrl: "http://localhost:4873", packageName: PKG, version });
+
+/** A second version of the same installation that is not the default one. */
+async function installBeside(id: string, version: string): Promise<void> {
+  const table = `"${q(TEST_SCHEMA)}"."installed_extension"`;
+  await client.query(
+    `INSERT INTO ${table} (id, package_name, owner_level, owner_id, organization_id, kind, status, source, version, is_default, required_in_prod, manifest_hash)
+     SELECT $2, package_name, owner_level, owner_id, organization_id, kind, status, jsonb_set(source::jsonb, '{version}', to_jsonb($3::text)), $3, false, required_in_prod, manifest_hash
+     FROM ${table} WHERE id = $1`,
+    [id, `${id}-beside`, version],
+  );
+}
+
+/**
+ * The real dispatcher over the real store. The activate hook stands for the
+ * install pipeline: it records the provenance of the version it is asked for on
+ * the row of the scope it is given, the way the pipeline does.
+ */
+async function wireDispatcher(kind: string, stored: string[], onUpdate: () => Promise<void>) {
+  const { extensionRegistry, setExtensionActivateHook } = await import("@cinatra-ai/extensions");
+  extensionRegistry.register({
+    typeId: kind,
+    install: async () => {},
+    update: onUpdate,
+    uninstall: async () => {},
+    archive: async () => {},
+    restore: async () => {},
+  } as never);
+  setExtensionActivateHook((async (_name: string, orgId: string | null, version: string) => {
+    const row = (await rowsOf()).find((r) => (r.organizationId ?? null) === orgId && r.isDefault !== false)!;
+    await update(row.id, version);
+    stored.push(version);
+    return { finalized: true, activated: false };
+  }) as never);
+  return { extensionRegistry };
+}
+
 describe.skipIf(!HAS_DB)("cinatra#7308 — the source and the version field name the same version", () => {
   it.each(KINDS)("two updates in a row: the second one finds the version the first one left (%s)", async (kind) => {
     const { resolveLiveInstalledVersionForCas } = await import("@cinatra-ai/extensions");
@@ -174,29 +220,64 @@ describe.skipIf(!HAS_DB)("cinatra#7308 — the source and the version field name
     await expect(planDependency("2.1.0", "connector")).rejects.toThrow(/NEWER than 2\.1\.0 — refusing to downgrade/);
   });
 
-  it("the way back after a failed update names the earlier version in both places", async () => {
-    const id = await installAt("1.0.0", "agent");
-    await update(id, "2.0.0");
-    await update(id, "1.0.0");
+  it.each(["agent", "skill"])(
+    "an update that fails after the new version is stored is undone in both places (%s)",
+    async (kind) => {
+      const id = await installAt("1.0.0", kind);
+      const during: unknown[] = [];
+      const stored: string[] = [];
+      const { extensionRegistry } = await wireDispatcher(kind, stored, async () => {
+        during.push(await versionsOf(id));
+        throw new Error("the handler of the new version fails");
+      });
+      await expect(
+        extensionRegistry.update(kind, refTo("2.0.0"), ORG_ADMIN),
+      ).rejects.toThrow(/the handler of the new version fails/);
+      expect(during).toEqual([{ field: "2.0.0", source: "2.0.0" }]);
+      expect(stored).toEqual(["2.0.0", "1.0.0"]);
+      expect(await versionsOf(id)).toEqual({ field: "1.0.0", source: "1.0.0" });
+    },
+  );
+
+  it.each(KINDS)("an update to a version installed beside it is refused before anything is written (%s)", async (kind) => {
+    const id = await installAt("1.0.0", kind);
+    await installBeside(id, "3.0.0");
+    const stored: string[] = [];
+    const handled = vi.fn(async () => {});
+    const { extensionRegistry } = await wireDispatcher(kind, stored, handled);
+    await expect(
+      extensionRegistry.update(kind, refTo("3.0.0"), ORG_ADMIN),
+    ).rejects.toThrow(/3\.0\.0 is already installed beside it/);
+    expect(stored).toEqual([]);
+    expect(handled).not.toHaveBeenCalled();
     expect(await versionsOf(id)).toEqual({ field: "1.0.0", source: "1.0.0" });
   });
 
-  it.each(KINDS)("an update to a version installed beside it is refused before anything is written (%s)", async (kind) => {
-    const { assertUpdateDoesNotBreakDependents } = await import("@cinatra-ai/extensions/dependency-closure");
-    const id = await installAt("1.0.0", kind);
-    // A second version of the same installation that is not the default one.
-    const table = `"${q(TEST_SCHEMA)}"."installed_extension"`;
-    await client.query(
-      `INSERT INTO ${table} (id, package_name, owner_level, owner_id, organization_id, kind, status, source, version, is_default, required_in_prod, manifest_hash)
-       SELECT $2, package_name, owner_level, owner_id, organization_id, kind, status, jsonb_set(source::jsonb, '{version}', '"3.0.0"'), '3.0.0', false, required_in_prod, manifest_hash
-       FROM ${table} WHERE id = $1`,
-      [id, `${id}-beside`],
-    );
-    const rows = await canonicalStore.listInstalledExtensions({});
-    expect(() => assertUpdateDoesNotBreakDependents(PKG, "3.0.0", rows, { organizationId: ORG })).toThrow(
-      /3\.0\.0 is already installed beside it/,
-    );
-    expect(() => assertUpdateDoesNotBreakDependents(PKG, "2.0.0", rows, { organizationId: ORG })).not.toThrow();
-    expect(await versionsOf(id)).toEqual({ field: "1.0.0", source: "1.0.0" });
+  it.each(KINDS)(
+    "the check reads the row that is updated, not the organization of the person who updates (%s)",
+    async (kind) => {
+      const id = await installAtAnchor(contract.WORKSPACE_ANCHOR_ROW_OWNERSHIP, { version: "1.0.0", kind });
+      await installBeside(id, "3.0.0");
+      const stored: string[] = [];
+      const handled = vi.fn(async () => {});
+      const { extensionRegistry } = await wireDispatcher(kind, stored, handled);
+      await expect(
+        extensionRegistry.update(kind, refTo("3.0.0"), PLATFORM_ADMIN),
+      ).rejects.toThrow(/3\.0\.0 is already installed beside it/);
+      expect(stored).toEqual([]);
+      expect(handled).not.toHaveBeenCalled();
+      expect(await versionsOf(id)).toEqual({ field: "1.0.0", source: "1.0.0" });
+    },
+  );
+
+  it("a version installed beside another organization's row does not stop this one's update", async () => {
+    const own = await installAt("1.0.0", "agent");
+    const other = await installAtAnchor(anchors.actorDerivedRowAnchor(OTHER_ORG), { version: "1.0.0", kind: "agent" });
+    await installBeside(other, "3.0.0");
+    const stored: string[] = [];
+    const { extensionRegistry } = await wireDispatcher("agent", stored, async () => {});
+    await extensionRegistry.update("agent", refTo("3.0.0"), ORG_ADMIN);
+    expect(stored).toEqual(["3.0.0"]);
+    expect(await versionsOf(own)).toEqual({ field: "3.0.0", source: "3.0.0" });
   });
 });

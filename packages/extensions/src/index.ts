@@ -1836,6 +1836,21 @@ class ExtensionRegistryImpl {
       }
     }
 
+    // 0.8 A VERSION INSTALLED BESIDE (cinatra#7308). The row this update
+    //    rewrites is the anchor's, not always the actor's own, so the check
+    //    runs here, after the anchor and before the first mutation.
+    if ((op === "update" || options?.replaceInstalledRowId) && ref.version) {
+      const rows = updateTarget
+        ? updateTarget.rows
+        : await (await import("./canonical-store")).readInstalledExtensionsByPackageName(ref.packageName);
+      // A failed read is left to the ensure step below, which decides per kind.
+      if (rows) {
+        const { assertNoVersionInstalledBeside } = await import("./dependency-closure");
+        const replaced = rows.find((r) => r.id === options?.replaceInstalledRowId);
+        assertNoVersionInstalledBeside(ref.packageName, ref.version, rows, replaced ?? rowAnchor);
+      }
+    }
+
     // 1. Ensure exactly one canonical row BEFORE the native handler (so the
     //    workflow saga's recordProvenance + the pipeline both resolve it — the
     //    Finding-4 ordering fix). Scoped to the install's RESOLVED ROW ANCHOR so
