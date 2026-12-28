@@ -29,7 +29,7 @@ const minutes = (ms: number) => `${ms / 60_000} minutes`;
 
 /** An answer reached a limit. The person reads the text. */
 export class AnswerLimitError extends Error {
-  /** `unseen`: its page went away, and somebody asked it to stop. */
+  /** `unseen`: its page went away, and newer questions came. */
   constructor(limit: "silence" | "length" | "unseen") {
     super(
       {

@@ -119,7 +119,12 @@ export function readAnswer(runId: string): () => void {
 }
 
 /** Why a run has to end. */
-export type AnswerEnd = Exclude<AnswerOrder, "go-on"> | AnswerLimitError;
+export type AnswerEnd = Exclude<AnswerOrder, "go-on" | "unseen"> | AnswerLimitError;
+
+/** Who comes back to an answer that ended because nobody saw it must not take it for
+ *  complete. The stop of a person is no error, also when the page had gone before. */
+const endOf = (order: Exclude<AnswerOrder, "go-on">): AnswerEnd =>
+  order === "unseen" ? new AnswerLimitError("unseen") : order;
 
 /**
  * Renew the answer of a run, and say once when the run has to end: somebody asked
@@ -155,7 +160,7 @@ export function keepAnswer(
   const look = async (renew: boolean): Promise<void> => {
     try {
       const order = await checkAnswer(runId, { renew, left });
-      if (order !== "go-on") end(order);
+      if (order !== "go-on") end(endOf(order));
     } catch (err) {
       // The answer goes on: the lease outlives several of these.
       failed(err);
@@ -182,7 +187,7 @@ export function keepAnswer(
       });
       // An answer that reached its limit has ended here before its row says so.
       if (order === "go-on" && on) return limits.tool();
-      if (order !== "go-on") end(order);
+      if (order !== "go-on") end(endOf(order));
       throw new Error(`assistant answer ${order === "go-on" ? "ended" : order}`);
     },
   };
@@ -278,15 +283,12 @@ export async function startAnswer(
   });
 
   const keeping = keepAnswer(runId, (order) => {
-    // Nobody saw an answer whose page went away, and mostly it is a later question that
-    // stops it (`MAX_UNSEEN_ANSWERS`). Who comes back must not take it for complete.
-    const limit = order === "stop" && left ? new AnswerLimitError("unseen") : order;
-    if (limit === "stop" && !adapter.terminal) {
+    if (order === "stop" && !adapter.terminal) {
       stopped = true;
       adapter.ensureTerminal(); // The text so far is the answer, and no error.
     }
-    limited = limit instanceof AnswerLimitError;
-    end(limit instanceof AnswerLimitError ? limit : new Error(`assistant answer ${limit}`));
+    limited = order instanceof AnswerLimitError;
+    end(order instanceof AnswerLimitError ? order : new Error(`assistant answer ${order}`));
   });
   const send: typeof adapter.send = (event, data) => {
     keeping.heard();
