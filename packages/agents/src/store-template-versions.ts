@@ -14,7 +14,7 @@
 // imports are the already-reachable ./db, ./schema, ./template-snapshot and
 // type-only ./store types.
 
-import { eq, and, desc, lt } from "drizzle-orm";
+import { eq, and, desc, lt, inArray, sql } from "drizzle-orm";
 import { EXECUTION_ENVIRONMENT_INVALID_DECLARATION_KEY } from "@cinatra-ai/sdk-extensions";
 import type { AgentIOSpec } from "@cinatra-ai/objects";
 import type { ExtensionOrigin, ConnectorDependencyMap, AgentDependencyMap } from "./schema";
@@ -50,7 +50,7 @@ function serializeVersionSnapshot(snapshot: AgentTemplateVersionSnapshot): strin
   return JSON.stringify(snapshot);
 }
 
-function deserializeVersionRow(row: typeof agentTemplateVersions.$inferSelect): AgentTemplateVersionRecord {
+export function deserializeVersionRow(row: typeof agentTemplateVersions.$inferSelect): AgentTemplateVersionRecord {
   return {
     id: row.id,
     templateId: row.templateId,
@@ -169,10 +169,17 @@ export async function readAgentTemplateVersions(
   templateId: string,
   opts: ReadAgentTemplateVersionsOptions = {},
 ): Promise<AgentTemplateVersionListPage> {
+  const page = await rawVersionPage(db, templateId, opts);
+  return { ...page, items: page.items.map(deserializeVersionRow) };
+}
+
+async function rawVersionPage(
+  exec: AgentTemplateWriteExecutor, templateId: string, opts: ReadAgentTemplateVersionsOptions,
+) {
   const limit = Math.min(Math.max(opts.limit ?? 20, 1), 100);
 
   // Total count
-  const countRows = await db
+  const countRows = await exec
     .select({ n: agentTemplateVersions.id })
     .from(agentTemplateVersions)
     .where(eq(agentTemplateVersions.templateId, templateId));
@@ -190,7 +197,7 @@ export async function readAgentTemplateVersions(
       )
     : eq(agentTemplateVersions.templateId, templateId);
 
-  const rows = await db
+  const rows = await exec
     .select()
     .from(agentTemplateVersions)
     .where(whereClauses)
@@ -198,13 +205,53 @@ export async function readAgentTemplateVersions(
     .limit(limit + 1);
 
   const hasMore = rows.length > limit;
-  const pageRows = hasMore ? rows.slice(0, limit) : rows;
-  const items = pageRows.map(deserializeVersionRow);
+  const items = hasMore ? rows.slice(0, limit) : rows;
   const nextCursor = hasMore && items.length > 0
     ? String(items[items.length - 1].versionNumber)
     : null;
 
   return { items, total, hasMore, nextCursor };
+}
+
+export type VersionQuery =
+  | ({ kind: "list"; templateId: string } & ReadAgentTemplateVersionsOptions)
+  | { kind: "get"; versionId: string }
+  | { kind: "diff"; templateId: string; fromVersionId: string; toVersionId: string };
+
+/** The transaction of {@link readVersionsInOneState}. */
+export type VersionReadTx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+/** Runs `read` in one read-only transaction: all of its reads show the same state of the database. */
+export function readVersionsInOneState<T>(read: (tx: VersionReadTx) => Promise<T>): Promise<T> {
+  return db.transaction(read, { isolationLevel: "repeatable read", accessMode: "read only" });
+}
+
+export async function readVersionSnapshot(tx: VersionReadTx, query: VersionQuery) {
+  const namespace = sql.identifier(process.env.SUPABASE_SCHEMA?.trim() ?? "cinatra");
+  const versions = agentTemplateVersions;
+  const items = query.kind === "list" ? [] : await tx.select().from(versions).where(
+    query.kind === "get" ? eq(versions.id, query.versionId) : and(
+      eq(versions.templateId, query.templateId),
+      inArray(versions.id, [query.fromVersionId, query.toVersionId]),
+    ),
+  );
+  const id = query.kind === "get" ? items[0]?.templateId : query.templateId;
+  if (!id) return null;
+  const t = agentTemplates;
+  const [agent] = await tx.select({
+    id: t.id, orgId: t.orgId, creatorId: t.creatorId, ownerLevel: t.ownerLevel,
+    ownerId: t.ownerId, agentAuthPolicy: t.agentAuthPolicy,
+  }).from(t).where(eq(t.id, id));
+  if (!agent) return null;
+  const setting = await tx.execute<{ policy: unknown; installed_by_user_id: string | null }>(sql`
+    SELECT policy, installed_by_user_id FROM ${namespace}.extension_access_policy
+    WHERE resource_kind = 'agent_template' AND resource_id = ${id}`);
+  const owners = await tx.execute<{ user_id: string }>(sql`
+    SELECT user_id FROM ${namespace}.extension_co_owners
+    WHERE resource_kind = 'agent_template' AND resource_id = ${id}`);
+  const page = query.kind === "list" ? await rawVersionPage(tx, id, query)
+    : { items, total: items.length, hasMore: false, nextCursor: null };
+  return { agent, extension: setting.rows[0], coOwners: owners.rows.map(row => row.user_id), page };
 }
 
 // ---------------------------------------------------------------------------

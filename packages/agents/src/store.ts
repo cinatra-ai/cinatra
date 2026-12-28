@@ -3068,13 +3068,17 @@ export async function readAgentRunMessages(
  */
 export async function resolveDefaultOrgId(): Promise<string | null> {
   try {
-    const result = await agentBuilderPool.query<{ id: string }>(
-      `SELECT id FROM "public"."organization" ORDER BY "createdAt" ASC LIMIT 1`,
-    );
-    return result.rows[0]?.id ?? null;
+    return await resolveDefaultOrgIdStrict();
   } catch {
     return null;
   }
+}
+
+export async function resolveDefaultOrgIdStrict(): Promise<string | null> {
+  const result = await agentBuilderPool.query<{ id: string }>(
+    `SELECT id FROM "public"."organization" ORDER BY "createdAt" ASC LIMIT 1`,
+  );
+  return result.rows[0]?.id ?? null;
 }
 
 // ---------------------------------------------------------------------------

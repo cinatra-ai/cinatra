@@ -125,6 +125,22 @@ export async function resolveCallerPlatformRole(
 }
 
 /**
+ * Is the caller a platform administrator on its own user record, read on `tx`?
+ * A stated role can only take the right away: an administrator that the record
+ * does not confirm is none, and neither is a caller without a user id or one
+ * that acts on a person's behalf without stating the role. A failed read throws.
+ */
+export async function isRecordedPlatformAdmin(
+  actor: CallerEnvelope | null | undefined,
+  tx: import("@/lib/better-auth-db").AuthReadExecutor,
+): Promise<boolean> {
+  if (!actor?.userId) return false;
+  if (actor.platformRole ? actor.platformRole !== "platform_admin" : actsOnBehalf(actor)) return false;
+  const { readUserIsPlatformAdminStrict } = await import("@/lib/better-auth-db");
+  return readUserIsPlatformAdminStrict(actor.userId, tx);
+}
+
+/**
  * The caller's standing for the start check, read from the store for the
  * ACTOR'S OWN user id in the run's organization. Never the cookie session: on a
  * same-origin frame that may belong to another signed-in person, and a model
