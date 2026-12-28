@@ -101,8 +101,6 @@ const COVERED_PREFIXES = [
   // and registers the way every store above does: a registry row + a writer-set
   // lockstep pin over its whole export surface.
   "src/lib/assistant-turn-supersede.ts",
-  // cinatra#7965: the messages that were sent. As above.
-  "src/lib/assistant-sent-messages.ts",
   "src/lib/connect-sites-store.ts",
   "src/lib/widget-user-auth.ts",
   "src/lib/drizzle-store.ts", // DDL owner
