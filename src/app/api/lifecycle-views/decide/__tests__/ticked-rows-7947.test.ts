@@ -152,6 +152,13 @@ describe("the ticked rows of a Continue", () => {
     // red-first-expect: to match
     expect(await markOf()).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(await markOf({ userId: "" })).toBe("no mark");
+    // Only the server can make it: another secret gives another mark.
+    const mark = await markOf();
+    vi.stubEnv("BETTER_AUTH_SECRET", "another-secret");
+    const withAnotherSecret = await markOf();
+    vi.unstubAllEnvs();
+    expect(withAnotherSecret).not.toBe(mark);
+    expect(await markOf()).toBe(mark);
   });
 
   it("are refused on a Comment and a Regenerate", async () => {
@@ -175,9 +182,9 @@ describe("the ticked rows of a Continue", () => {
   });
 
   // True before the change too: before it the field was unknown to the validator.
-  // red-first-pin: carry keys only: a value beside them, an empty choice and an over-long key are a 400
-  it("carry keys only: a value beside them, an empty choice and an over-long key are a 400", async () => {
-    for (const body of [ticks([{ key: "a", name: "x" }]), ticks([]), ticks(["a".repeat(201)]), { tickedRows: { rows: ["a"], reader } }, { tickedRows: { representationRevisionId: "rev-2", rows: ["a"] } }]) {
+  // red-first-pin: carry keys only: a value beside them, an empty choice, an over-long key and too many keys are a 400
+  it("carry keys only: a value beside them, an empty choice, an over-long key and too many keys are a 400", async () => {
+    for (const body of [ticks([{ key: "a", name: "x" }]), ticks([]), ticks(["a".repeat(201)]), ticks(Array.from({ length: 2_001 }, (_, i) => `r${i}`)), { tickedRows: { rows: ["a"], reader } }, { tickedRows: { representationRevisionId: "rev-2", rows: ["a"] } }]) {
       expect(await decide({ disposition: "continue", ...body })).toBe(400);
     }
   });

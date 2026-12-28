@@ -1,4 +1,4 @@
-// core__0171 — the rows a person left ticked in the review of a list, on the audit
+// core__0154 — the rows a person left ticked in the review of a list, on the audit
 // entry of the decision (cinatra#7947). Operator-upgrade twin of the fresh-install
 // bootstrap DDL (the gate-store extension lines in
 // src/lib/artifacts/artifact-review-gate-schema.ts), shipped in the SAME change
@@ -21,10 +21,8 @@
 //
 // DOWN drops the column and the ticks it holds. The other audit columns stay.
 //
-// SEQ 0171: 0151 is the highest sequence on main (2026-12-27) and the numbers up
-// to 0170 are taken by open changes. One of them, 0168 (cinatra#7513), adds another
-// column to this table; the two do not depend on each other. Unqualified names ride
-// the runner's search_path (the app schema).
+// SEQ 0154: 0151 is the highest sequence on main (2026-12-28), and 0152 and 0153 are
+// held by reviewed open changes.
 
 /** Idempotent DDL mirroring the bootstrap leaf — safe to run after it. */
 export const reviewAuditTickedRowsDdlSql = `ALTER TABLE artifact_review_audit ADD COLUMN IF NOT EXISTS ticked_rows jsonb`;
