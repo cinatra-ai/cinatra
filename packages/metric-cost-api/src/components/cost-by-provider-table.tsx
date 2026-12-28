@@ -254,7 +254,7 @@ export function CostByProviderTable({ data, legacyCosts }: CostByProviderTablePr
           {legacyRows.map((row, i) => (
             <TableRow key={`legacy-${i}`} className="border-b border-line/50 text-foreground">
               <TableCell className="py-2 pr-4">{row.provider}</TableCell>
-              <TableCell className="py-2 pr-4 italic text-muted-foreground">{row.label}</TableCell>
+              <TableCell data-hint="" className="py-2 pr-4 text-muted-foreground">{row.label}</TableCell>
               <TableCell className="py-2 pr-4 text-right">${row.cost.toFixed(2)}{frequencySuffix(row.frequency)}</TableCell>
               <TableCell className="py-2 pr-4 text-right text-muted-foreground">-</TableCell>
               <TableCell className="py-2 pr-4 text-right text-muted-foreground">-</TableCell>

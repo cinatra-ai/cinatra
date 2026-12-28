@@ -2568,6 +2568,11 @@
   font-weight: 600;
 }
 
+/* A hint in a list ("No results", "Loading") is italic in the retro theme. */
+[data-theme="retro"] [data-hint] {
+  font-style: italic;
+}
+
 /* The sizes of the retro drawing, where the default theme has another size. */
 [data-theme="retro"] :is(
   [data-slot="extension-settings-name"],

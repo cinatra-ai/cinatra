@@ -34,14 +34,6 @@ const ALLOWED: Record<string, { finds: Record<string, number>; why: string }> = 
     finds: { "font-display": 1 },
     why: "the price of a card: upright, no title",
   },
-  // Hints in a list ("No results", "Loading"): no titles.
-  "packages/metric-cost-api/src/components/cost-by-provider-table.tsx": { finds: { italic: 1 }, why: "a hint in a table" },
-  "packages/metric-cost-api/src/components/legacy-cost-list.tsx": { finds: { italic: 1 }, why: "a hint in a list" },
-  "packages/sdk-ui/src/access-combobox.tsx": { finds: { italic: 1 }, why: "a hint in a list" },
-  "packages/sdk-ui/src/permissions-panel.tsx": { finds: { italic: 2 }, why: "a hint in a list" },
-  "src/components/entity-search-combobox.tsx": { finds: { italic: 2 }, why: "a hint in a list" },
-  "src/components/permissions-form-draft.tsx": { finds: { italic: 2 }, why: "a hint in a list" },
-  "src/components/resource-ownership-panel.tsx": { finds: { italic: 1 }, why: "a hint in a list" },
 };
 
 /** The class without its variants (`md:`, `[&_h1]:`) and without `!`. */
@@ -165,6 +157,17 @@ const TITLES: Array<[mark: string, files: string[]]> = [
   ['data-title="connector-confirm"', ["src/components/extensions/schema-config-connector-form.tsx"]],
 ];
 
+/** The files that draw a hint in a list ("No results", "Loading"), and how many. */
+const HINTS: Array<[path: string, hints: number]> = [
+  ["packages/metric-cost-api/src/components/cost-by-provider-table.tsx", 1],
+  ["packages/metric-cost-api/src/components/legacy-cost-list.tsx", 1],
+  ["packages/sdk-ui/src/access-combobox.tsx", 1],
+  ["packages/sdk-ui/src/permissions-panel.tsx", 2],
+  ["src/components/entity-search-combobox.tsx", 2],
+  ["src/components/permissions-form-draft.tsx", 2],
+  ["src/components/resource-ownership-panel.tsx", 1],
+];
+
 describe("retro.css", () => {
   const css = withoutComments(read("packages/design/src/retro.css"));
   const [, selectors, body] = css.match(/\[data-theme="retro"\] :is\(([^()]*data-slot="chat-greeting"[^()]*)\)\s*\{([^}]*)\}/) ?? ["", "", ""];
@@ -176,6 +179,11 @@ describe("retro.css", () => {
       "font-style: italic",
       "font-weight: 800",
     ]);
+  });
+
+  it("draws the hints of the lists in italic type; they hold the mark data-hint", () => {
+    expect(css).toMatch(/\[data-theme="retro"\] \[data-hint\] \{\s*font-style: italic;\s*\}/);
+    for (const [path, hints] of HINTS) expect(read(path).split('data-hint=""').length - 1, path).toBe(hints);
   });
 
   it.each(TITLES)("%s stands in each file that draws the title", (mark, files) => {

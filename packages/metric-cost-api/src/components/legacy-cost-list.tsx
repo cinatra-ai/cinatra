@@ -192,7 +192,7 @@ export function LegacyCostList({ legacyCosts, connectedProviders }: LegacyCostLi
                         <span className="text-xs text-muted-foreground">{entry.startDate} to {entry.endDate}</span>
                       )}
                       {!entry.startDate && !entry.endDate && (
-                        <span className="text-xs text-muted-foreground italic">No dates (all-time only)</span>
+                        <span data-hint="" className="text-xs text-muted-foreground">No dates (all-time only)</span>
                       )}
                     </div>
                     <div className="flex items-center gap-2">

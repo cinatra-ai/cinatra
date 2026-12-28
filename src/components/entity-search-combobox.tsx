@@ -461,7 +461,7 @@ export function EntitySearchCombobox<T extends EntitySearchItem>({
               <CommandEmpty>{emptyText}</CommandEmpty>
             )}
             {searching && (
-              <CommandItem disabled className="italic text-muted-foreground">
+              <CommandItem disabled data-hint="" className="text-muted-foreground">
                 <Loader2 className="size-4 animate-spin mr-2" /> Searching…
               </CommandItem>
             )}
@@ -497,7 +497,7 @@ export function EntitySearchCombobox<T extends EntitySearchItem>({
               </div>
             )}
             {loadingMore && (
-              <div className="flex items-center justify-center gap-2 px-3 py-2 text-xs italic text-muted-foreground">
+              <div data-hint="" className="flex items-center justify-center gap-2 px-3 py-2 text-xs text-muted-foreground">
                 <Loader2 className="size-3 animate-spin" /> Loading more…
               </div>
             )}
