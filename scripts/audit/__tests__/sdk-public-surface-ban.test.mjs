@@ -1,8 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync, execSync } from "node:child_process";
-import { resolve } from "node:path";
-import { readFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { tmpdir } from "node:os";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 
 import {
   valueExports,
@@ -83,8 +84,21 @@ test("findLeaks does NOT flag legitimate author value exports", () => {
   assert.deepEqual(leaks, []);
 });
 
-test("FENCED_CONSTANTS lists exactly 23 known host capability ids", () => {
-  assert.equal(FENCED_CONSTANTS.length, 23);
+// The host-only entry exports exactly the fenced ids, each from the module that defines it.
+const INTERNAL = readFileSync(resolve(REPO_ROOT, "packages/sdk-extensions/src/internal.ts"), "utf8");
+
+test("FENCED_CONSTANTS lists each id of the host-only entry once, by name", () => {
+  assert.deepEqual([...FENCED_CONSTANTS].sort(), [...valueExports(INTERNAL)].sort());
+});
+
+test("findLeaks reads an export behind a comment", () => {
+  const leaks = findLeaks("export {\n  // the mail id\n  EMAIL_SEND_CAPABILITY,\n} from './x';");
+  assert.deepEqual(leaks, ["EMAIL_SEND_CAPABILITY"]);
+});
+
+test("findLeaks reads no export inside a comment", () => {
+  assert.deepEqual(findLeaks("// Do not export { EMAIL_SEND_CAPABILITY }\nexport const url = 'https://a.example';"), []);
+  assert.deepEqual(findLeaks("/** export const x = EMAIL_SEND_CAPABILITY; export * from './nango-system-contract'; */"), []);
 });
 
 // ---------------------------------------------------------------------------
@@ -123,8 +137,9 @@ test("findLeaks does NOT flag a `export *` from a NON host-bus module", () => {
   assert.deepEqual(leaks, []);
 });
 
-test("HOST_BUS_CONTRACT_MODULES enumerates the 6 modules that define fenced constants", () => {
-  assert.equal(HOST_BUS_CONTRACT_MODULES.length, 6);
+test("HOST_BUS_CONTRACT_MODULES lists each module of the host-only entry once, by name", () => {
+  const modules = [...INTERNAL.matchAll(/from "\.\/([^"]+)"/g)].map((m) => m[1]);
+  assert.deepEqual([...HOST_BUS_CONTRACT_MODULES].sort(), modules.sort());
 });
 
 // ---------------------------------------------------------------------------
@@ -146,6 +161,34 @@ test("findLeaks flags a wrapper alias re-publishing a fenced constant value unde
   );
   assert.equal(leaks.length, 1);
   assert.match(leaks[0], /wrapper\/launder/);
+});
+
+for (const type of ["string", "Record<string, string>", "() => string", "{ id: string; n: number }", "typeof ids[number]"]) {
+  test(`wrapperAliasLeaks reads the value behind the type ${type}`, () => {
+    assert.equal(wrapperAliasLeaks(`export const mailId: ${type} = EMAIL_SEND_CAPABILITY;`).length, 1);
+    assert.deepEqual(wrapperAliasLeaks(`export const mailId: ${type} = other;`), []);
+  });
+}
+
+test("wrapperAliasLeaks does NOT flag a constant that only the type names", () => {
+  assert.deepEqual(wrapperAliasLeaks("export const mailId: typeof EMAIL_SEND_CAPABILITY = pick();"), []);
+  assert.deepEqual(wrapperAliasLeaks("export const mailId: () => typeof EMAIL_SEND_CAPABILITY = pick;"), []);
+});
+
+test("the forms that the header calls not read give no leak", () => {
+  for (const source of [
+    "export const mailId = () => { const a = 1; return EMAIL_SEND_CAPABILITY; };",
+    "export function mailId() { return EMAIL_SEND_CAPABILITY; }",
+    "export class Mail { id = EMAIL_SEND_CAPABILITY; }",
+    "export const x: { a: { b: string } } = EMAIL_SEND_CAPABILITY;",
+    "const x = EMAIL_SEND_CAPABILITY; export { x };",
+    "export default EMAIL_SEND_CAPABILITY;",
+    "export async function EMAIL_SEND_CAPABILITY() {}",
+    "export abstract class EMAIL_SEND_CAPABILITY {}",
+    "export enum EMAIL_SEND_CAPABILITY {}",
+    "export const { x } = { x: EMAIL_SEND_CAPABILITY };",
+    "export * from './other';",
+  ]) assert.deepEqual(findLeaks(source), [], source);
 });
 
 test("wrapperAliasLeaks flags an object-literal that embeds a fenced constant", () => {
@@ -185,12 +228,17 @@ test("CLI exits 0 on the clean tree", () => {
   assert.match(res.stdout, /PASS/);
 });
 
-test("CLI exits 1 when a leak is injected (synthetic index)", () => {
-  // Prove the tripwire fires: feed findLeaks a leaking source directly (the CLI
-  // reads the committed file, so we assert the pure verdict for the inject case).
-  const leaks = findLeaks(
-    'export type { Foo } from "./x";\n' +
-      'export { LLM_TOOLBOX_CAPABILITY } from "./host-connector-services-contract";',
-  );
-  assert.deepEqual(leaks, ["LLM_TOOLBOX_CAPABILITY"]);
+test("CLI exits 1 and names the id when the public entry leaks one", () => {
+  // The script reads the entry of the repository it runs in.
+  const root = mkdtempSync(join(tmpdir(), "sdk-public-surface-"));
+  try {
+    execSync("git init -q", { cwd: root });
+    mkdirSync(dirname(join(root, INDEX_REL)), { recursive: true });
+    writeFileSync(join(root, INDEX_REL), 'export { LLM_TOOLBOX_CAPABILITY } from "./host-connector-services-contract";\n');
+    const res = spawnSync("node", [GATE], { cwd: root, encoding: "utf8" });
+    assert.equal(res.status, 1, res.stderr || res.stdout);
+    assert.match(res.stderr, /- LLM_TOOLBOX_CAPABILITY$/m);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
