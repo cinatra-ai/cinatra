@@ -13,7 +13,9 @@ import { answerToolQuietMs, noteAnswerTool } from "@/lib/assistant-answer-store"
  *  this is longer than such a step normally takes. A tool of a foreign MCP server does
  *  not say that it works: one that takes longer than this ends the answer. */
 export const SILENCE_LIMIT_MS = 300_000;
-/** The longest time of an answer, whatever happens in it. */
+/** The longest time of an answer, whatever happens in it. Keep it also with an adapter that
+ *  listens to a signal: after a stop, such an adapter can make one more request for the result
+ *  of an open tool, and that one has no limit in time. No answer may wait for it. */
 export const LENGTH_LIMIT_MS = 600_000;
 
 /** A reader of the log waits longer than any answer takes. The end of the answer ends
