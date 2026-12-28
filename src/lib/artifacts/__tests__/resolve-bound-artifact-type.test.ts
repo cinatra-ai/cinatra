@@ -1,5 +1,5 @@
 /**
- * Bound-artifact-type resolution seam (cinatra#1454) — the email-artifacts →
+ * Bound-artifact-type resolution seam (cinatra#1454) — the letter-artifacts →
  * email:body proof + the org-chain winner-arbitration eligibility source.
  *
  *   npx vitest run src/lib/artifacts/__tests__/resolve-bound-artifact-type.test.ts
@@ -28,9 +28,9 @@ import {
   resolveBoundArtifactTarget,
 } from "../resolve-bound-artifact-type";
 
-const EMAIL_EXT = "@cinatra-ai/email-artifacts";
+const EMAIL_EXT = "@example/letter-artifacts";
 
-// The email-artifacts pack's real claim shape: three artifact-safe types + one
+// The letter-artifacts pack's claim shape: three artifact-safe types + one
 // projection:none (recipient). All host-registered under `@cinatra-ai/email:*`.
 function emailClaims() {
   const base = {
@@ -83,7 +83,7 @@ describe("readEffectiveArtifactSafeTypeIdsForExtension (org-chain winner ∩ reg
   });
 });
 
-describe("resolveBoundArtifactTarget — @cinatra-ai/email-artifacts → email:body", () => {
+describe("resolveBoundArtifactTarget — @example/letter-artifacts → email:body", () => {
   const injected = {
     readEffectiveArtifactSafeTypeIds: () => [
       "@cinatra-ai/email:body",
