@@ -2024,8 +2024,8 @@ test("stripComments respects escapes, mixed quotes and block comments", () => {
 });
 
 test("findLocalDdlHelpers scopes the LOCAL helpers the DDL region spreads in", () => {
-  // Made-up text in the form of the schema file. The real file may have a local
-  // helper or none, so nothing is asked of it here.
+  // Made-up text in the form of the schema file, with one local and one imported
+  // function. The real file may have a local helper or none.
   const content = [
     'import { leafQueries } from "@/lib/leaf-schema";',
     "export function buildEmailCorrelationIndexQueries(schemaName: string) {",
@@ -2041,6 +2041,10 @@ test("findLocalDdlHelpers scopes the LOCAL helpers the DDL region spreads in", (
   const helpers = findLocalDdlHelpers(content);
   assert.deepEqual(helpers.map((h) => h.name), ["buildEmailCorrelationIndexQueries"]);
   for (const h of helpers) assert.ok(h.end > h.start, `${h.name}: region must span lines`);
+
+  // The real file is read too: the helper this name comes from has left it.
+  const real = findLocalDdlHelpers(readFileSync(join(REPO_ROOT, IN_SCOPE_FILE), "utf8"));
+  assert.ok(!real.some((h) => h.name === "buildEmailCorrelationIndexQueries"), "the retired helper is back in the real schema file");
 });
 
 test("leaf: a destructive edit inside a LOCAL spread-in helper reds (its body is outside both named regions)", () => {
