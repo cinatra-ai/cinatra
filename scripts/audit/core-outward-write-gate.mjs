@@ -112,7 +112,13 @@ export const isCoreFile = (rel) =>
 
 /** The outermost of `await x`, `(x)` and `x as T` around an expression. */
 const around = (n) => (ts.isAwaitExpression(n.parent) || ts.isParenthesizedExpression(n.parent) || ts.isAsExpression(n.parent) ? around(n.parent) : n);
-const bound = (n) => (ts.isVariableDeclaration(n.parent) && n.parent.initializer === n ? n.parent.name : null);
+
+/** What a value is put into: `const <here> = value`, or `<here> = value`. */
+const bound = (value) => {
+  const to = value.parent;
+  if (ts.isVariableDeclaration(to) && to.initializer === value) return to.name;
+  return ts.isBinaryExpression(to) && to.operatorToken.kind === ts.SyntaxKind.EqualsToken && to.right === value ? to.left : null;
+};
 
 /** What a module loaded by `import("m")` or `require("m")` is bound to: `const <here> = await import("m")`, `import("m").then((<here>) => ...)`, or its place in `const [<here>] = await Promise.all([import("m")])`. */
 function boundTo(call) {
@@ -136,8 +142,8 @@ function namesTaken(call) {
   for (let n = call; n !== at; n = n.parent) loaded ||= ts.isAwaitExpression(n.parent);
   if (loaded && ts.isPropertyAccessExpression(at.parent)) return [at.parent.name.text];
   const to = boundTo(call);
-  if (!to || !ts.isObjectBindingPattern(to)) return null;
-  const names = to.elements.map((e) => (e.dotDotDotToken ? null : (e.propertyName ?? e.name).text));
+  if (!to || !(ts.isObjectBindingPattern(to) || ts.isObjectLiteralExpression(to))) return null;
+  const names = (to.elements ?? to.properties).map((e) => (e.dotDotDotToken || ts.isSpreadAssignment(e) ? null : (e.propertyName ?? e.name).text));
   return names.every((n) => typeof n === "string") ? names : null;
 }
 

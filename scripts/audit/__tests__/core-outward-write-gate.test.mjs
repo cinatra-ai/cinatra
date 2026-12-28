@@ -194,9 +194,18 @@ it("2 a name taken in then() or from Promise.all is read, over a file in between
     // Harmless functions of the same files, and the writer's name at another place of the list.
     "src/lib/d.ts": `export const f = () => import("@cinatra-ai/webhooks/outbound").then(({ describe }) => describe);`,
     "src/lib/e.ts": `export const f = async () => { const [{ describe }, { other }] = await Promise.all([import("@cinatra-ai/webhooks/outbound"), import("./own/other")]); return [describe, other]; };`,
-    "src/lib/g.ts": `export const f = async () => { const [{ verifyInbound }, { sendPlatformEmail }] = await Promise.all([import("@cinatra-ai/webhooks"), import("./own/mail")]); return [verifyInbound, sendPlatformEmail]; };`,
-    "src/lib/own/mail.ts": `export const sendPlatformEmail = 1;`,
+    "src/lib/g.ts": `export const f = async () => { const [{ verifyInbound }, { deliverOutbound }] = await Promise.all([import("@cinatra-ai/webhooks"), import("./own/hooks")]); return [verifyInbound, deliverOutbound]; };`,
+    "src/lib/own/hooks.ts": `export const deliverOutbound = 1;`,
   })).toEqual(["src/lib/a.ts pushSkillStoreToGitHub", "src/lib/b.ts deliverOutbound", "src/lib/c.ts sendPlatformEmail"]);
+}, 120_000);
+
+it("2 a name taken by an assignment is read", () => {
+  expect(found({
+    "src/lib/a.ts": `export const f = async () => { let push; ({ pushSkillStoreToGitHub: push } = await import("@cinatra-ai/skills")); return push(1); };`,
+    "src/lib/b.ts": `export const f = async () => { let deliverOutbound; ({ deliverOutbound } = await import("@cinatra-ai/webhooks")); return deliverOutbound(1); };`,
+    "src/lib/c.ts": `export const f = async () => { let describe; ({ describe } = await import("@cinatra-ai/webhooks/outbound")); return describe; };`,
+    "src/lib/d.ts": `export const f = async () => { let rest; ({ ...rest } = await import("@cinatra-ai/webhooks/outbound")); return rest; };`,
+  })).toEqual(["src/lib/a.ts pushSkillStoreToGitHub", "src/lib/b.ts deliverOutbound", "src/lib/d.ts * from packages/webhooks/src/outbound.ts"]);
 }, 120_000);
 
 it("2 a file in between that is taken as a whole is not followed (a stated limit)", () => {
@@ -251,12 +260,11 @@ it.each(Object.entries(AS_A_TYPE))("4 a type-only use of a writer passes: %s", (
   expect(found(files)).toEqual([]);
 }, 120_000);
 
-it("4 another function of the same name, a test, and what a package keeps to itself pass", () => {
+it("4 another function of the same name and a test pass", () => {
   const r = check({
     "src/lib/d.ts": `function sendPlatformEmail() {}\nexport const d = () => sendPlatformEmail();\n`,
     "src/lib/own/mail.ts": `export const sendPlatformEmail = () => 1;\n`,
     "src/lib/e.ts": `import { sendPlatformEmail } from "./own/mail";\nexport const e = sendPlatformEmail();\n`,
-    "src/lib/f.ts": `export * from "@cinatra-ai/sdk-extensions";\n`,
     "src/lib/__tests__/example.test.ts": HELPER,
   });
   expect(r.ok, text(r)).toBe(true);

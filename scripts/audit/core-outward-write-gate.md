@@ -34,9 +34,9 @@ workspace packages.
 A file must be on the list when it takes one of them in one of these ways:
 
 - **By name** from any module: `import { a }`, `export { a } from`, `import("...").A` as a type,
-  `const { a } = await import("...")`, `(await import("...")).a`, the same with `require`,
-  `import("...").then(({ a }) => ...)` and `const [{ a }] = await Promise.all([import("...")])`. What
-  counts is the declaration behind the name. Another name, a subpath or a file in between changes
+  `const { a } = await import("...")`, `({ a } = await import("..."))`, `(await import("...")).a`, the
+  same with `require`, `import("...").then(({ a }) => ...)` and
+  `const [{ a }] = await Promise.all([import("...")])`. What counts is the declaration behind the name. Another name, a subpath or a file in between changes
   nothing. A harmless function of the same module does not count, and neither does a function of the
   same name declared elsewhere.
 - **The file that declares it, as a whole**: `import * as m`, `import("...")`, `require("...")`,
@@ -66,7 +66,7 @@ Each row is one test with the same number.
 | 1 | a file imports a writer by value, also under another name or over another file, or passes it on | fails |
 | 2 | a file takes the file of a writer or a contract as a whole / names a harmless function of it, or takes a file in between as a whole | fails / passes |
 | 3 | a file imports a contract, as a type or a value, also in a declaration file | fails |
-| 4 | a type-only use of a writer, in each form and also over a file in between; another function of the same name, the file's own or imported; a test; what a package keeps to itself | passes |
+| 4 | a type-only use of a writer, in each form and also over a file in between; another function of the same name, the file's own or imported; a test | passes |
 | 5 | a listed import / one that is gone, or an entry without its issue or reason | passes / fails |
 | 6 | against the base branch: a new recorded import / a removed one | fails / passes |
 | 7 | a watched name is no longer in its file | fails |
@@ -90,7 +90,9 @@ Each row is one test with the same number.
   where it is queued.
 - A capability asked for by a written-out id (core has none today) is not read, and neither is a
   service of the host taken by an id of `HOST_CONNECTOR_SERVICE_CAPABILITIES` without its type.
-- `await Promise.all([import("...")] as const)` counts as the whole module.
+- `import("...").catch(...)`, `await Promise.all([import("...")] as const)` and an assignment
+  `[{ a }] = await Promise.all([import("...")])` count as the whole module, also when a name is taken
+  from the result.
 - A module path that is put together at run time is not read, and neither is a `require` under
   another name, made with `createRequire`.
 - The admin client of a connected WordPress or Drupal site is not in the sets. It manages the
