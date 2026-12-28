@@ -1150,7 +1150,9 @@ export function isRolePack(kind, entries) {
  * (`a.test.ts`, `a.test.browser.ts`); a folder never decides (a `test/` folder holds helpers and runtime code too).
  */
 export function isTestFile(rel) {
-  return /\.(?:test|spec)\.[^/]*[^./]$/.test(rel.slice(rel.lastIndexOf("/") + 1));
+  // Two plain questions, so the time stays linear in the length of the name.
+  const name = rel.slice(rel.lastIndexOf("/") + 1);
+  return !name.endsWith(".") && /\.(?:test|spec)\.[^]/.test(name);
 }
 
 /**
