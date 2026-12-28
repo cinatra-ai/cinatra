@@ -341,6 +341,33 @@ test("knip itself tells apart what only tests use, with the patterns of knip.jso
   }
 }, 60_000);
 
+test("a package's src/index is an entry only when its package.json names it", () => {
+  const root = fileURLToPath(new URL("../../../", import.meta.url));
+  const config = JSON.parse(readFileSync(join(root, "knip.json"), "utf8"));
+  const dir = mkdtempSync(join(tmpdir(), "unused-code-ratchet-"));
+  const files = {
+    "package.json": '{"name":"example","type":"module","workspaces":["packages/*"]}',
+    "knip.json": JSON.stringify({ workspaces: { "packages/*": config.workspaces["packages/*"] } }),
+    "packages/named/package.json": '{"name":"@example-org/named","type":"module","exports":{".":"./src/index.ts"}}',
+    "packages/named/src/index.ts": "export function lamp() {}\n",
+    "packages/unnamed/package.json": '{"name":"@example-org/unnamed","type":"module"}',
+    "packages/unnamed/src/index.ts": "export function horn() {}\n",
+  };
+  try {
+    for (const [name, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(dir, name)), { recursive: true });
+      writeFileSync(join(dir, name), text);
+    }
+    const found = [...scan(() => spawnSync(
+      join(root, "node_modules/.bin/knip"), ["--production", "--no-exit-code", "--reporter", "json"], { cwd: dir, encoding: "utf8" },
+    ))];
+    expect(found.filter((key) => key.includes("/named/"))).toEqual([]);
+    expect(found.filter((key) => key.includes("/unnamed/"))).not.toEqual([]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 60_000);
+
 // A file that only tests use as a whole, and `main` itself run on a made-up project.
 const lib = "export function first() {}\nexport function second() {}\nexport type Shape = string;\n";
 const exported = (name) => ["exports", "src/lib.ts", name];

@@ -723,11 +723,6 @@
     ],
     [
       "exports",
-      "packages/extensions/check/src/index.mjs",
-      "checkExtensionFiles"
-    ],
-    [
-      "exports",
       "packages/extensions/src/dependency-declaration-validator.ts",
       "ConsumedPrimitiveInput"
     ],
