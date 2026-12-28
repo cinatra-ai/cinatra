@@ -7,11 +7,13 @@ import { z } from "zod";
 // accepts is exactly a ref the resolver could have produced.
 import { LIFECYCLE_VIEW_REF_MAX_LENGTH } from "@cinatra-ai/agent-ui-protocol/renderable-views";
 import { getAuthSession, requireActorContext, isPlatformAdmin, resolveOrgRoleForUser } from "@/lib/auth-session";
-import { describeLlmRuntimeUnavailability, runChatTurn, type ChatRequestMessage } from "@/app/api/chat/runner";
+import { describeLlmRuntimeUnavailability, type ChatRequestMessage } from "@/app/api/chat/runner";
+import { chatMessageSchema } from "@/lib/assistant-chat-message-schema";
 import {
   authorizeThreadForTurn,
   streamAgUiChatTurn,
 } from "@/lib/assistant-runtime/ag-ui-stream-route";
+import { prepareChatTurn } from "@/lib/assistant-runtime/chat-turn";
 import { runAssistantTurn } from "@/lib/assistant-runtime/runtime";
 import { resolveAssistantRuntimeConfigByPrincipal } from "@/lib/assistant-runtime/resolve-runtime-config";
 import { resolveChatContainerForCurrentActor } from "@/lib/chat-route-resolver";
@@ -24,7 +26,6 @@ import { WIDGET_LIFECYCLE_READ_SCOPE } from "@/lib/widget-lifecycle-scope";
 import { resolveAssistantWidgetBinding, listAssistantWidgetBindings } from "@/lib/assistant-widget-handles";
 import {
   isSelectedAssistantVisible,
-  sessionSelectorCaller,
   widgetSelectorCaller,
 } from "@/lib/assistant-selector-audience";
 import {
@@ -112,33 +113,6 @@ const SHORT_LIVED_TOKEN_PREFIX = "cit_";
  */
 const LLM_PROVIDER_UNAVAILABLE_CODE = "llm-provider-unavailable";
 
-const attachmentRefSchema = z
-  .object({
-    artifactId: z.string().min(1),
-    representationRevisionId: z.string().min(1),
-    digest: z.string().min(1),
-    mime: z.string().min(1),
-    originKind: z.enum([
-      "upload",
-      "email_attachment",
-      "agent_generated",
-      "external_link",
-      "live_generator",
-    ]),
-    title: z.string().optional(),
-    filename: z.string().optional(),
-    size: z.number().int().nonnegative().optional(),
-  })
-  .strict();
-
-const chatMessageSchema = z
-  .object({
-    role: z.enum(["user", "assistant"]),
-    content: z.string(),
-    attachments: z.array(attachmentRefSchema).max(20).optional(),
-  })
-  .strict();
-
 const assistantChatBodySchema = z.object({
   threadId: z.string().min(1).max(200),
   messages: z.array(chatMessageSchema),
@@ -196,6 +170,22 @@ const assistantChatBodySchema = z.object({
       // access. Bounded here for the same reason `refs` is: an unbounded list
       // would be the client choosing how much resolve work the server does.
       screenRunIds: z.array(z.string().min(1).max(200)).max(4).optional(),
+    })
+    .strict()
+    .optional(),
+  // OPTIONAL (cinatra#7964): the message that will show this answer, and the message
+  // that it answers. Whether several assistants answer here says the conversation.
+  // The same message asked again gets the same answer. These are names inside a
+  // conversation the caller may already use, so they open nothing.
+  answer: z
+    .object({
+      messageId: z.string().min(1).max(200),
+      promptMessageId: z.string().min(1).max(200).nullish(),
+      // cinatra#7965: messages wait in this conversation. When a person has to say how it
+      // goes on, this message does: it goes behind them, and all are sent. The server
+      // decides whether that is so. A page says it only when messages wait, and only for a
+      // NEW message: a question that is asked again has its place before them.
+      takeWaiting: z.boolean().optional(),
     })
     .strict()
     .optional(),
@@ -610,8 +600,9 @@ async function handleWidgetBrokerTurn(request: Request, citToken: string): Promi
     : null;
   const runProducer: Parameters<typeof streamAgUiChatTurn>[0]["runProducer"] = (
     send,
-    signal,
+    stopSignal,
     turnIdentity,
+    beforeTool,
   ) =>
     runAssistantTurn(runtimeConfig, {
       messages,
@@ -624,7 +615,8 @@ async function handleWidgetBrokerTurn(request: Request, citToken: string): Promi
       platformRole: widgetPrincipal.platformRole,
       sessionOrgId: widgetPrincipal.orgId,
       send,
-      signal,
+      stopSignal,
+      beforeTool,
       // cinatra#2240 — the harness-bound turn/run identity keys this turn's
       // durable skill-delivery record.
       turnIdentity,
@@ -666,6 +658,8 @@ async function handleWidgetBrokerTurn(request: Request, citToken: string): Promi
     // resolved (cinatra#2823 round 3), recorded on the turn row so a recovered
     // turn keeps its attribution.
     producerAssistantUserId: assistantUserId,
+    answer: parsed.data.answer,
+    cannotJoin: true,
     // cinatra#2650 — the widget's container comes from the SERVER-VERIFIED
     // principal this branch already built (the CLOSED widget binding's reserved
     // built-in package + the canonical instance the dual-token sequence pinned).
@@ -824,85 +818,24 @@ async function handleCookieSessionTurn(request: Request): Promise<Response> {
     );
   }
 
-  // Producer selection (cinatra#1823, epic #1037 P4.1). ABSENT `assistant` keeps
-  // the historical @cinatra binding (`runChatTurn`, byte-identical). A selector
-  // resolves the target assistant's OWN runtime config from its PERSISTED sidecar
-  // via the `assistant_user_id` link (the generalized resolution ladder) and
-  // drives the SAME extracted runtime — so WordPress/Drupal (or any registered
-  // assistant) are reachable here under the SAME authorization policy as @cinatra
-  // (the thread-binding authz above is unchanged). An unknown handle or an
-  // unresolvable/corrupt config fails CLOSED (404) — never a Cinatra fallback for
-  // a non-built-in principal.
-  let runProducer: Parameters<typeof streamAgUiChatTurn>[0]["runProducer"];
-  // The turn's PRODUCER, when the selector named one — recorded on the turn row
-  // so a recovered turn keeps its attribution (cinatra#2823 round 3). Stays null
-  // on the historical @cinatra binding, which names no assistant principal.
-  let producerAssistantUserId: string | null = null;
-  if (parsed.data.assistant === undefined) {
-    runProducer = (send, signal, turnIdentity) =>
-      runChatTurn({
-        messages,
-        actorContext,
-        userId,
-        platformRole,
-        sessionOrgId,
-        send,
-        signal,
-        // cinatra#2240 — keys this turn's durable skill-delivery record.
-        turnIdentity,
-        // cinatra#2815 S3: the DURABLE thread identifier, so assigned-skill
-        // delivery resolves this conversation's frozen assignment scopes. Without
-        // it the runtime mints a per-turn binding, delivery finds no thread behind
-        // that id, and every turn of every thread falls back to the narrowest
-        // answer, losing the layers somebody granted the conversation.
-        sessionId: threadId,
-        // cinatra#2932 — the bound-card claim; re-checked inside the runtime.
-        ...(boundCardClaim ? { boundCard: boundCardClaim } : {}),
-      });
-  } else {
-    const handle = parsed.data.assistant.trim().toLowerCase();
-    const resolvedHandles = await resolveAssistantHandles([handle]);
-    const assistantUserId = resolvedHandles.get(handle);
-    if (!assistantUserId) {
-      return Response.json({ error: "Assistant not found" }, { status: 404 });
-    }
-    // AC#3 audience closure (cinatra#1875 W2). The picker surfaces the caller's
-    // audience-visible set (the W1 reader); the chosen handle is re-resolved
-    // actor+audience-scoped HERE so a forged out-of-audience selection 404-hides
-    // instead of dispatching. The built-in @cinatra is always visible (the reader
-    // unions it); an installed assistant is gated by its audience grants.
-    if (
-      !(await isSelectedAssistantVisible(
-        assistantUserId,
-        sessionSelectorCaller(userId, sessionOrgId, platformRole),
-      ))
-    ) {
-      return Response.json({ error: "Assistant not found" }, { status: 404 });
-    }
-    const resolved = await resolveAssistantRuntimeConfigByPrincipal({ assistantUserId, handle });
-    if (!resolved.ok) {
-      return Response.json({ error: "Assistant not found" }, { status: 404 });
-    }
-    producerAssistantUserId = assistantUserId;
-    const runtimeConfig = resolved.runtimeConfig;
-    runProducer = (send, signal, turnIdentity) =>
-      runAssistantTurn(runtimeConfig, {
-        messages,
-        actorContext,
-        userId,
-        platformRole,
-        sessionOrgId,
-        send,
-        signal,
-        // cinatra#2240 — keys this turn's durable skill-delivery record.
-        turnIdentity,
-        // cinatra#2815 S3: the DURABLE thread identifier, so assigned-skill
-        // delivery resolves this conversation's frozen assignment scopes. Without
-        // it the runtime mints a per-turn binding, delivery finds no thread behind
-        // that id, and every turn of every thread falls back to the narrowest
-        // answer, losing the layers somebody granted the conversation.
-        sessionId: threadId,
-      });
+  // Which assistant answers, and under whose rights. An assistant that this person
+  // may not use looks like one that does not exist.
+  const turn = await prepareChatTurn({
+    person: { actorContext, userId, platformRole, sessionOrgId },
+    threadId,
+    messages,
+    assistant: parsed.data.assistant,
+    boundCard: boundCardClaim,
+  });
+  if (!turn.ok) {
+    return Response.json({ error: "Assistant not found" }, { status: 404 });
+  }
+
+  // cinatra#7965. Loaded only for a page that says that messages wait.
+  if (parsed.data.answer?.takeWaiting) {
+    const { goBehindWaiting } = await import("@/lib/assistant-waiting-http");
+    const stored = await goBehindWaiting({ ...parsed.data, userId, orgId: sessionOrgId, boundCard: boundCardClaim });
+    if (stored) return stored;
   }
 
   return streamAgUiChatTurn({
@@ -915,8 +848,9 @@ async function handleCookieSessionTurn(request: Request): Promise<Response> {
     needsStructuredRow: authz.needsStructuredRow,
     userId,
     isAdmin,
-    runProducer,
-    producerAssistantUserId,
+    runProducer: turn.runProducer,
+    producerAssistantUserId: turn.producerAssistantUserId,
+    answer: parsed.data.answer,
     // The thread's HOME (cinatra#2650) — server-resolved above, never the
     // producer selected just below it.
     container,

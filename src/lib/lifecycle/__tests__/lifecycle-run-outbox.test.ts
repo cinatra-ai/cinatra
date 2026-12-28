@@ -291,6 +291,15 @@ describe("alignment with what is already in the turn", () => {
     ).toBeNull();
   });
 
+  it("REFUSES a message that waited and was sent (cinatra#7965)", () => {
+    expect(
+      injectionForTurn(
+        { runId: RUN_ID, cardKind: "trigger_schedule_proposal", cardRef: "g" },
+        { id: "sent:3:t-1:m-1", content: runTurn() },
+      ),
+    ).toBeNull();
+  });
+
   it("writes nothing into a turn whose content is not the durable object", () => {
     expect(injectionForTurn({ runId: RUN_ID, cardKind: "artifact_review_gate", cardRef: "g" }, {
       id: "turn-1",

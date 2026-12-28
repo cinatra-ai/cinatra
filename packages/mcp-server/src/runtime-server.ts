@@ -458,7 +458,26 @@ export async function createMcpRuntimeServer(input: {
         policyMode === "delegated-chat" && ctx
           ? { ...ctx, delegatedChatAdmissionSnapshot: admissionSnapshot }
           : ctx;
-      return frame ? mcpRequestContextStorage.run(frame, () => cb(...cbArgs)) : cb(...cbArgs);
+      const actor = ctx?.delegatedActor;
+      const answerRunId = actor && "answerRunId" in actor ? actor.answerRunId : undefined;
+      // The answer that made this call waits for it, and must not count as silent.
+      const toolEnds = answerRunId
+        ? (await import("@/lib/assistant-runtime/answer-limits")).toolWorks(answerRunId)
+        : undefined;
+      let result: unknown = { isError: true };
+      try {
+        result = await (frame ? mcpRequestContextStorage.run(frame, () => cb(...cbArgs)) : cb(...cbArgs));
+        return result;
+      } finally {
+        toolEnds?.();
+        // The answer that made this call can be stopped before it hears the result, so
+        // the server keeps what ran, and the agent that it started (cinatra#7964). Not awaited.
+        if (answerRunId) {
+          void import("@/lib/assistant-runtime/started-agent")
+            .then(({ keepWhatRan }) => keepWhatRan(answerRunId, planned.registeredName, result, planned.declaredChatStep?.hidden))
+            .catch((err) => console.error(`[mcp] what ${name} did is not kept with its answer:`, err));
+        }
+      }
       });
     } catch (error) {
       // The SDK refused it (a duplicate name, an unusable schema). The entry is

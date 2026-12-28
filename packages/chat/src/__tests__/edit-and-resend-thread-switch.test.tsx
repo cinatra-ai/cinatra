@@ -29,7 +29,7 @@
  */
 
 import React from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 
 // --- the modules the mounted page reaches that belong to the SERVER ----------
@@ -120,13 +120,25 @@ vi.mock("../inline-agent-run-card", () => ({
 // guard sits on top of is the round-5 chain, and a stubbed chain would not have
 // the suspension point this suite exists for.
 const driveCalls: Array<{ threadId: string; messages: Array<{ role: string; content: string }> }> = [];
+/** The dispatches that only read an answer which already runs (cinatra#7964). */
+const joined: Array<Record<string, unknown>> = [];
+/** What the assistant does with a dispatch. It returns at once unless an arm says otherwise. */
+let whileDriving: (request: { assistantId: string; signal: AbortSignal }) => Promise<void> = async () => {};
 vi.mock("../ag-ui-chat-client", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../ag-ui-chat-client")>();
   return {
     ...actual,
     ensureAssistantChatWireNegotiated: vi.fn(async () => true),
-    driveAssistantChatTurn: vi.fn(async (req: { threadId: string; messages: Array<{ role: string; content: string }> }) => {
+    driveAssistantChatTurn: vi.fn(async (req: {
+      threadId: string; messages: Array<{ role: string; content: string }>; assistantId: string; signal: AbortSignal;
+      joinRunId?: string; promptMessageId?: string | null; slack: boolean;
+    }) => {
+      if (req.joinRunId) {
+        const { threadId, assistantId, joinRunId, promptMessageId, slack } = req;
+        joined.push({ threadId, assistantId, joinRunId, promptMessageId, slack });
+      }
       driveCalls.push({ threadId: req.threadId, messages: req.messages });
+      await whileDriving(req);
     }),
   };
 });
@@ -288,8 +300,16 @@ function selectThread(threadId: string) {
   );
 }
 
+// The page loads its list on demand. The first load compiles it, and that can take longer
+// than a wait of the first arm. So it is loaded before.
+beforeAll(async () => {
+  await import("../chat-messages-view");
+  await import("../chat-page");
+});
+
 beforeEach(() => {
   driveCalls.length = 0;
+  joined.length = 0;
   routing.hold = false;
   routing.gate = null;
 });
@@ -525,5 +545,132 @@ describe("the ended-uncommitted ledger does not cross a thread switch", () => {
       intentB?.removedMessageIds,
       "the edit on the switched-to thread asserted a turn that streamed in the thread the user left",
     ).toEqual(["b-u1", "b-a1"]);
+  });
+});
+
+describe("Stop on the page (cinatra#7964)", () => {
+  it("ends the reading, and tells the server which answer to stop", async () => {
+    const net = chatNetwork();
+    const view = await mountOnOriginThread();
+    let answering = "";
+    whileDriving = ({ assistantId, signal }) => {
+      answering = assistantId;
+      return new Promise((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
+    };
+    await editFirstUserTurn(view, "alpha question, rephrased");
+    await waitFor(() => expect(net.saves.length).toBeGreaterThan(0));
+    net.settle(0);
+    const button = await waitFor(() => {
+      const found = view.container.querySelector('button[aria-label="Stop generating"]');
+      expect(found).not.toBeNull();
+      return found!;
+    });
+    fireEvent.click(button);
+    whileDriving = async () => {};
+    const stops = vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith("/stop"));
+    expect(stops.map(([url, init]) => [url, init?.method, init?.body])).toEqual([
+      [`/api/assistants/threads/${THREAD_A}/stop`, "POST", JSON.stringify({ answer: answering })],
+    ]);
+    await waitFor(() => expect(view.container.querySelector('button[aria-label="Stop generating"]')).toBeNull());
+  });
+});
+
+describe("an answer that still runs when the page opens (cinatra#7964)", () => {
+  const A = BODIES[THREAD_A] as { messages: unknown[] };
+  const answer = { runId: "r-2", messageId: "a-a2", promptMessageId: "a-u2", authorUserId: null };
+  const open = { ...A, messages: [...A.messages, { id: "a-u2", role: "user", content: "second question" }], runningAnswers: [answer] };
+  const stopButton = (view: ReturnType<typeof render>) => view.container.querySelector('button[aria-label="Stop generating"]');
+  const untilAborted = ({ signal }: { signal: AbortSignal }) =>
+    new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
+
+  afterEach(() => {
+    BODIES[THREAD_A] = A;
+    whileDriving = async () => {};
+  });
+
+  it("is read from its first word, and counts as running", async () => {
+    BODIES[THREAD_A] = open;
+    whileDriving = untilAborted;
+    chatNetwork();
+    const view = await mountOnOriginThread();
+    await waitFor(() => expect(joined).toEqual([
+      { threadId: THREAD_A, assistantId: "a-a2", joinRunId: "r-2", promptMessageId: "a-u2", slack: false },
+    ]));
+    await waitFor(() => expect(stopButton(view)).not.toBeNull());
+  });
+
+  it("keeps its message for itself: a new question gets another one", async () => {
+    BODIES[THREAD_A] = open;
+    whileDriving = untilAborted;
+    const net = chatNetwork();
+    const view = await mountOnOriginThread();
+    await waitFor(() => expect(joined).toHaveLength(1));
+    const asked: string[] = [];
+    whileDriving = async ({ assistantId }) => { asked.push(assistantId); };
+    fireEvent.click(await waitFor(() => { const found = stopButton(view); expect(found).not.toBeNull(); return found!; }));
+    await waitFor(() => expect(stopButton(view)).toBeNull());
+    await editFirstUserTurn(view, "alpha question, rephrased");
+    await waitFor(() => expect(net.saves.length).toBeGreaterThan(0));
+    net.settle(0);
+    await waitFor(() => expect(asked).toHaveLength(1));
+    // "Stop" names the message, so a second use of this one would stop the new answer too.
+    expect(asked).not.toContain("a-a2");
+  });
+
+  it("is found by the regular read of a page that was open before, and joined once", async () => {
+    chatNetwork();
+    await mountOnOriginThread();
+    expect(joined).toEqual([]);
+    // Another window asked. This page cannot read the answer, and does not try again.
+    BODIES[THREAD_A] = open;
+    await waitFor(() => expect(joined).toHaveLength(1), { timeout: 5_000 });
+    const reads = () => vi.mocked(fetch).mock.calls.filter(([url]) => url === `/api/assistants/threads/${THREAD_A}`).length;
+    const before = reads();
+    await waitFor(() => expect(reads()).toBeGreaterThan(before), { timeout: 5_000 });
+    expect(joined).toHaveLength(1);
+  }, 15_000);
+
+  it("is completed by the regular read when this page lost its connection", async () => {
+    const question = { id: "a-u2", role: "user", content: "second question" };
+    const having = (answer: Record<string, unknown>) => ({ ...A, messages: [...A.messages, question, { id: "a-a2", role: "assistant", ...answer }] });
+    BODIES[THREAD_A] = having({ content: "Half", error: "The connection was lost." });
+    chatNetwork();
+    const view = await mountOnOriginThread();
+    await waitFor(() => expect(view.getByText(/The connection was lost/)).toBeTruthy());
+    // The conversation has the same number of messages, and only one of them is longer.
+    BODIES[THREAD_A] = having({ content: "Half and the rest" });
+    await waitFor(() => expect(view.getByText("Half and the rest")).toBeTruthy(), { timeout: 5_000 });
+    expect(view.queryByText(/The connection was lost/)).toBeNull();
+  }, 10_000);
+
+  it("is not joined when the person has left the conversation by then", async () => {
+    BODIES[THREAD_A] = open;
+    let ready = (): void => {};
+    const { ensureAssistantChatWireNegotiated } = await import("../ag-ui-chat-client");
+    vi.mocked(ensureAssistantChatWireNegotiated).mockImplementationOnce(
+      () => new Promise((resolve) => { ready = () => resolve(true); }));
+    chatNetwork();
+    const view = await mountOnOriginThread();
+    selectThread(THREAD_B);
+    await waitFor(() => expect(view.getByText("bravo question")).toBeTruthy());
+    ready();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(joined).toEqual([]);
+  });
+
+  it("leaves the page alone after a switch to another conversation", async () => {
+    BODIES[THREAD_A] = open;
+    let reading: AbortSignal | undefined;
+    whileDriving = (request) => { reading = request.signal; return untilAborted(request); };
+    chatNetwork();
+    const view = await mountOnOriginThread();
+    await waitFor(() => expect(joined).toHaveLength(1));
+    selectThread(THREAD_B);
+    await waitFor(() => expect(view.getByText("bravo question")).toBeTruthy());
+    expect(reading?.aborted).toBe(true);
+    expect(stopButton(view)).toBeNull();
+    // Back again: the same answer is joined again.
+    selectThread(THREAD_A);
+    await waitFor(() => expect(joined).toHaveLength(2));
   });
 });

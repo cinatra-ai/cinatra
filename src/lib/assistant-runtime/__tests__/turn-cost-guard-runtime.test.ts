@@ -23,10 +23,10 @@
 //
 // The `stream` mock is a faithful stand-in for the shipped adapters' step
 // loop: it runs up to `maxSteps` rounds, fires the same callbacks in the same
-// order, and — like every shipped adapter — stops when its `signal` aborts.
-// Both shipped abort behaviors are exercised: reporting through `onError` and
-// then RESOLVING (what the OpenAI adapter does), and breaking the loop
-// silently.
+// order and stops when its `signal` aborts. Both abort behaviors are exercised:
+// reporting through `onError` and then RESOLVING, and breaking the loop
+// silently. A third mode ignores the signal, as an adapter does that does not
+// pass it on while it streams (cinatra#7836).
 
 import { describe, expect, it, vi, beforeEach } from "vitest";
 
@@ -85,19 +85,50 @@ vi.mock("@cinatra-ai/agents/run-window-conversation-store", () => ({
   readRunWindowMessages: async () => [...windowRows],
 }));
 
+// The chat's stream is real; its stores are stated here. The log is read until the page goes away.
+const endAnswer = vi.fn();
+vi.mock("@/lib/assistant-thread-store", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/assistant-thread-store")>()),
+  bindThreadContainerIfUnbound: () => undefined,
+  freezeAssistantThreadAssignmentScopeIfAbsent: () => undefined,
+  touchAssistantThread: () => undefined,
+}));
+// The answer is a row of its own (cinatra#7964): it is claimed, kept and ended there.
+vi.mock("@/lib/assistant-answer-store", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/assistant-answer-store")>()),
+  claimAnswer: async () => ({ kind: "started", runId: "run-1", turnId: "turn-1" }),
+  checkAnswer: async () => "go-on",
+  endAnswer: async (...end: unknown[]) => { endAnswer(...end); return true; },
+}));
+vi.mock("@cinatra-ai/a2a", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@cinatra-ai/a2a")>()),
+  xaddRunEvent: async () => "1-0",
+  expireRunStream: async () => undefined,
+}));
+vi.mock("@cinatra-ai/agent-ui-protocol/server", () => ({
+  subscribeToAgUiEventsWithId: async function* (_runId: string, { signal }: { signal: AbortSignal }) {
+    if (!signal.aborted) await new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
+    yield* [];
+  },
+}));
+
 let capturedStreamInput: Record<string, unknown> | null = null;
 /** What the mocked adapter should do on each step of the next turn. */
 let stepScript: (step: number) => {
   toolCall?: { id?: string; name: string; arguments: unknown };
   toolResult?: { id?: string; name: string; result: string };
   text?: string;
+  /** Called when the adapter reads on after this step's text. */
+  readOn?: () => void;
   /** Report this through `onError`, then stop the loop (adapters resolve). */
   error?: unknown;
   /** THROW this out of `stream()` right after this step's `onStepEnd`. */
   throwAfterStepEnd?: unknown;
+  /** Tools core runs after the step, one after another (cinatra#7836). */
+  coreTools?: Array<{ name: string; run: () => Promise<string> }>;
 } = () => ({});
 /** How the mocked adapter reacts once its signal aborts. */
-let onAbort: "report-then-resolve" | "break-silently" = "report-then-resolve";
+let onAbort: "report-then-resolve" | "break-silently" | "ignore" = "report-then-resolve";
 /** Provider steps the mocked adapter actually ran for the last turn. */
 let stepsRun = 0;
 
@@ -167,14 +198,16 @@ vi.mock("@cinatra-ai/llm", () => ({
       }
     };
     for (let step = 0; step < maxSteps; step++) {
-      if (signal?.aborted) {
+      if (signal?.aborted && onAbort !== "ignore") {
         reportAbort();
         return;
       }
-      stepsRun += 1;
       (input.onStepStart as (s: number) => void)(step + 1);
+      // An adapter sends its request after this callback.
+      stepsRun += 1;
       const scripted = stepScript(step);
       if (scripted.text) (input.onTextDelta as (d: string) => void)(scripted.text);
+      scripted.readOn?.();
       if (scripted.error !== undefined) {
         (input.onError as (e: unknown) => void)(scripted.error);
         return;
@@ -186,8 +219,13 @@ vi.mock("@cinatra-ai/llm", () => ({
       // taken its verdict. Models adapter teardown blowing up in the same
       // window as the abort.
       if (scripted.throwAfterStepEnd !== undefined) throw scripted.throwAfterStepEnd;
+      for (const tool of scripted.coreTools ?? []) {
+        (input.onToolCall as (c: unknown) => void)({ id: tool.name, name: tool.name, arguments: {} });
+        const result = await tool.run();
+        (input.onToolResult as (r: unknown) => void)({ id: tool.name, name: tool.name, result });
+      }
       // No tool call this step ⇒ the turn is finished, exactly as adapters do.
-      if (!scripted.toolCall) break;
+      if (!scripted.toolCall && !scripted.coreTools) break;
     }
   }),
 }));
@@ -531,5 +569,134 @@ describe("cinatra#3728 — model words cannot declare platform tool loss", () =>
     ]);
     expect(windowRows.at(-1)?.text).toBe(answer);
     expect(out.entries.at(-1)?.text).not.toContain(RUN_WINDOW_TOOL_LESS_NOTICE);
+  });
+});
+
+describe("cinatra#7836 — a stop ends the answer with every provider", () => {
+  const TURN_KEY = "message-key-1";
+  const say = async (turnKey = TURN_KEY, prompt = "Change the schedule") => {
+    const { runWindowTurn } = await import("@/lib/lifecycle/run-window-turn");
+    return runWindowTurn({ runId: "run-claim", surface: "run-page", prompt, turnKey });
+  };
+  const pressStop = async () => {
+    const { stopRunWindowTurn } = await import("@/lib/lifecycle/run-window-turn");
+    expect(await stopRunWindowTurn({ runId: "run-claim", turnKey: TURN_KEY })).toBe(true);
+  };
+  const exchange = () => windowRows.map((row) => [row.role, row.text]);
+
+  beforeEach(() => {
+    // The adapter never looks at the signal. The runtime has to end the turn.
+    onAbort = "ignore";
+  });
+
+  it("a stop while a tool runs lets that tool finish, and no further tool and no further step start", async () => {
+    const ran: string[] = [];
+    stepScript = () => ({
+      coreTools: [
+        { name: "change_schedule", run: async () => { await pressStop(); ran.push("first tool finished"); return "ok"; } },
+        { name: "send_mail", run: async () => { ran.push("second tool started"); return "ok"; } },
+      ],
+    });
+    const out = await say();
+    expect(ran).toEqual(["first tool finished"]);
+    expect(stepsRun).toBe(1);
+    // The screen is told to read its state again.
+    expect(out.stopped).toBe(true);
+    expect(exchange()).toEqual([["user", "Change the schedule"], ["assistant", "The answer was stopped."]]);
+  });
+
+  it("the text written before the stop stays, and nothing is added after it", async () => {
+    stepScript = (step) => step === 0
+      ? { text: "I am looking.", coreTools: [{ name: "read", run: async () => { await pressStop(); return "ok"; } }] }
+      : { text: " Here is more." };
+    await say();
+    expect(exchange()).toEqual([["user", "Change the schedule"], ["assistant", "I am looking."]]);
+  });
+
+  it("text that arrives after a stop ends the read of the stream", async () => {
+    const caller = new AbortController();
+    const sent: unknown[] = [];
+    // Leaving the callback is what ends the read; dropping the text would read on.
+    const readOn = vi.fn();
+    stepScript = () => {
+      caller.abort(new Error("stopped"));
+      return { text: "too late", readOn };
+    };
+    await runAssistantTurn(buildCinatraAssistantRuntimeConfig(), makeArgs(
+      (event, data) => void (event === "text" && sent.push(data)), { stopSignal: caller.signal },
+    ));
+    expect(sent).toEqual([]);
+    expect(stepsRun).toBe(1);
+    expect(readOn).not.toHaveBeenCalled();
+  });
+
+  it("a tool the provider already ran is still reported after a stop", async () => {
+    const caller = new AbortController();
+    const send = vi.fn();
+    stepScript = () => {
+      caller.abort(new Error("stopped"));
+      const call = { id: "1", name: "agent_run_start", serverLabel: "cinatra" };
+      return { toolCall: { ...call, arguments: {} }, toolResult: { ...call, result: "started" } };
+    };
+    await runAssistantTurn(buildCinatraAssistantRuntimeConfig(), makeArgs(send, { stopSignal: caller.signal }));
+    expect(send.mock.calls.filter(([event]) => event === "tool_result")).toHaveLength(1);
+    expect(stepsRun).toBe(1);
+  });
+
+  it("a stop that comes before the answer has begun holds for it", async () => {
+    await pressStop();
+    stepScript = () => ({ text: "Hello" });
+    expect((await say()).stopped).toBe(true);
+    expect(exchange().at(-1)).toEqual(["assistant", "The answer was stopped."]);
+  });
+
+  it("only the named answer is stopped, and the next message gets its answer", async () => {
+    stepScript = () => ({ coreTools: [{ name: "read", run: async () => { await pressStop(); return "ok"; } }] });
+    await say();
+    stepScript = () => ({ text: "Here I am." });
+    const next = await say("message-key-2", "Are you there?");
+    expect(next.stopped).toBe(false);
+    expect(exchange().slice(2)).toEqual([["user", "Are you there?"], ["assistant", "Here I am."]]);
+    // The same name again is a new answer too: an ended turn leaves no stop behind.
+    expect((await say()).stopped).toBe(false);
+  });
+});
+
+describe("cinatra#7836 — a page that goes away does not end the answer", () => {
+  const page = { request: new AbortController(), response: null as Response | null };
+
+  // The adapter obeys its signal here, so a signal that fires would end the answer.
+  it.each<[string, () => void]>([
+    ["the request ends", () => page.request.abort()],
+    ["the reading of the response is cancelled", () => void page.response!.body!.cancel()],
+  ])("in the middle of an answer that starts an agent (%s): the whole answer and the card are stored", async (_name, goAway) => {
+    page.request = new AbortController();
+    endAnswer.mockClear();
+    stepScript = (step) => step === 0
+      ? { text: "I start it.", coreTools: [{ name: "agent_run", run: async () => {
+          await vi.waitFor(() => expect(page.response).not.toBeNull());
+          goAway();
+          return JSON.stringify({ runId: "started-run" });
+        } }] }
+      : { text: " It has started." };
+    page.response = null;
+    const { streamAgUiChatTurn } = await import("../ag-ui-stream-route");
+    page.response = await streamAgUiChatTurn({
+      request: new Request("http://localhost/chat", { signal: page.request.signal }),
+      threadId: "thread-1", mirrorOrgId: null, needsStructuredRow: false, userId: "u1", isAdmin: false,
+      container: { assistantPackage: "@example/assistant", instanceId: null },
+      runProducer: (send, stopSignal, turnIdentity) =>
+        runAssistantTurn(buildCinatraAssistantRuntimeConfig(), makeArgs(send, { stopSignal, turnIdentity })),
+    });
+    await vi.waitFor(() => expect(endAnswer).toHaveBeenCalled());
+    expect(endAnswer).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      runId: "run-1",
+      reason: "done",
+      content: expect.objectContaining({
+        content: "I start it. It has started.",
+        dataParts: [expect.objectContaining({ kind: "agent_run", runId: "started-run" })],
+      }),
+    }));
+    expect(stepsRun).toBe(2);
   });
 });
