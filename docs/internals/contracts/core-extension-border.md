@@ -1279,15 +1279,50 @@ Stated limits.
 - A tool registered through a helper call (a function that takes the name and calls
   `server.registerTool` itself, outside a loop or function that looks the name up) is not read.
 - A pack-named core tool name that core writes outside a registration (in a comparison, a lookup or
-  an argument) is not read by this rule, nor by the tool-name test, which reads only the names the
-  extensions register. One stands on main: the legacy alias `"blog_post_update"` in
-  `src/lib/dashboards/ref-swap-primitives.ts` (cinatra#5577), kept for stored edit tiles that name
-  it; it is shrink-only and leaves with cinatra#4522.
+  an argument) is not read by this rule. `pack-named-value-in-core` (below) reads it.
 - The limits of `pack-named-core-tool` on the name rule hold here too.
 
 Next stage.
 
 - The `register_ctx` registrations, and table-backed registrations outside the roads named above.
+
+### `pack-named-value-in-core` (cinatra#4866)
+
+Core writes no name after an installed agent, artifact or skill: no job, tool, alias, purpose or
+settings key that starts with the name of its package. `"blog-post-wordpress-draft-creation"` in
+core is a name of the blog family; the family declares it, and core reads the declaration.
+
+The words come from the two extension locks, as for `pack-named-core-tool`: two or more leading
+words of a package name (`blog-post-artifact` gives `blog post` and `blog post artifact`). One word
+alone (`blog`) is never enough.
+
+What the check reads. The files of the leaf rule (`scanPackLeafLiterals`). A name counts when it
+starts with those words, joined by `_` or `-`, and goes on with another `_` or `-`. One finding per
+name and file.
+
+| Written form, for a package `maple-notes-agent` | Read |
+| --- | --- |
+| `"maple_notes_sync"`, `'maple-notes-sync'` or the same between backticks, at any place | yes |
+| `{ maple_notes_sync: 1 }` and `{ "maple-notes-sync": 1 }` | yes |
+| `` `maple-notes-sync-${id}` `` and `` `maple-notes-${id}` ``, by the piece before the first `${` | yes |
+| `"maple-notes"`, exactly the words | no; exact skill names are cinatra#7327 |
+| `"maple-notes-agent"`, the whole package name | no; `pack-slug-in-core` reads it |
+| `"run_maple_notes_sync"`, the words later in the name | no |
+| `"maplenotes_sync"`, `"maple_notesbook"`, `"mapleNotesSync"` | no |
+| A text with a space, for example a message or a statement in SQL | no |
+| Text between JSX tags, a comment, an identifier, a member of a type | no |
+| A name of a connector package, for example `quill-mail-connector` | no |
+
+Connectors are left out because they are named after an outside system, which the vendor rules read,
+or with ordinary words such as `mcp-server`. A name that an older pack rule reports in the same file
+(a tool name of `pack-named-core-tool-table`, a step kind of `pack-step-kind-in-core`) stays with
+that rule. A quoted member of a type union is a string literal and is read.
+
+Next stage.
+
+- A name after a connector package whose words are no ordinary words.
+- The words later in a name.
+- A registered background job that nothing queues.
 
 ### `vendor-short-name-in-core-name` (cinatra#5357, stage 1)
 
