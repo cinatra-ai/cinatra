@@ -447,7 +447,12 @@ describe("POST /api/assistants/chat — the SSE turn lifecycle", () => {
     const body = await readSse(res);
     expect(body).toContain('"type":"RUN_ERROR"');
     expect(body).toContain("runtime exploded");
-    expect(endAnswer).toHaveBeenCalledWith({ runId: "run-1", reason: "error", content: null });
+    // The stored answer says why, in the same words (cinatra#7964).
+    expect(endAnswer).toHaveBeenCalledWith({
+      runId: "run-1",
+      reason: "error",
+      content: expect.objectContaining({ content: "", error: expect.objectContaining({ message: expect.stringContaining("runtime exploded") }) }),
+    });
   });
 
   it("a durable publish failure aborts the run, delivers a synthetic RUN_ERROR, and errors the turn", async () => {
