@@ -74,7 +74,8 @@ export type RunningAnswer = {
  * them. `leave` gives up the place now, and the renewals go on. `beforeTool` renews at once,
  * and rejects when the run has to end or when it cannot know. A process that stood still
  * needs this: it can wake up in front of a tool, and another answer can have the place. If
- * none has it, none gets it while the tool starts. The provider reads why a tool did not start, so that text says nothing about the database.
+ * none has it, none gets it while the tool starts. The provider reads why a tool did not
+ * start, so that text says nothing about the database.
  * `assistant_send` asks in the same way before its assistant starts.
  */
 export function keepAnswer(
