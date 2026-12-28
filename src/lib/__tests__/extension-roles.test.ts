@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, it, expect } from "vitest";
 import { resolveExtensionRole, requireExtensionRole } from "@/lib/extension-roles";
 
@@ -8,6 +9,14 @@ import { resolveExtensionRole, requireExtensionRole } from "@/lib/extension-role
 describe("extension-roles — optional-surface role resolution", () => {
   it("resolves each Stage-6 role to its single manifest claimant (committed full-universe bindings)", () => {
     expect(resolveExtensionRole("artifact-blog-post-body")).toBe("@cinatra-ai/blog-post-artifact");
+  });
+
+  // Extensions still claim both roles, so the generated bindings hold them. No code in core asks
+  // for them, so core does not name them (cinatra#8164).
+  it.each(["artifact-blog-idea-summary", "artifact-blog-image"])("core does not name the role %s, which it never asks for", (role) => {
+    const source = readFileSync(new URL("../extension-roles.ts", import.meta.url), "utf8");
+    expect(source).toContain('"artifact-blog-post-body"');
+    expect(source).not.toContain(role);
   });
 
   it("returns undefined for an unclaimed role (the NORMAL reduced-universe state)", () => {
