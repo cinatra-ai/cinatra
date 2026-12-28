@@ -3124,11 +3124,13 @@ function declaredTypeNames(sf) {
 }
 
 /** A program over one file alone, with the TypeScript checker (cinatra#5481, stage 6): no library, no
- *  module resolution, so an imported name resolves to its import and nothing outside the file is read. */
-function singleFileChecker(file, text) {
+ *  module resolution, so an imported name resolves to its import and nothing outside the file is read.
+ *  A caller that holds the parsed file passes it as `parsed`, so the checker answers for its nodes. */
+function singleFileChecker(file, text, parsed = null) {
   const kind = scriptKindOf(file);
-  const name = `/core-border-lookup/file${kind === ts.ScriptKind.TSX ? ".tsx" : kind === ts.ScriptKind.JSX ? ".jsx" : ".ts"}`;
-  const sf = ts.createSourceFile(name, text, ts.ScriptTarget.Latest, /*setParentNodes*/ true, kind);
+  // The program gives the file the name it asked for, so a parsed file keeps its own.
+  const name = parsed?.fileName ?? `/core-border-lookup/file${kind === ts.ScriptKind.TSX ? ".tsx" : kind === ts.ScriptKind.JSX ? ".jsx" : ".ts"}`;
+  const sf = parsed ?? ts.createSourceFile(name, text, ts.ScriptTarget.Latest, /*setParentNodes*/ true, kind);
   const host = {
     getSourceFile: (f) => (f === name ? sf : undefined),
     getDefaultLibFileName: () => "/core-border-lookup/lib.d.ts",
@@ -4464,31 +4466,48 @@ export function extensionPictureNames(packs, manifests) {
 
 const IMAGE_ADDRESS_RE = /^data:image\/|\.(?:svg|png|jpe?g|webp|gif|avif|ico)(?:[?#].*)?$/i;
 
-/** The names a file imports from an image file. Each counts in the whole file: a function that uses the
- *  same name for something else is not told apart. */
-function importedImages(sf) {
-  const images = new Set();
-  for (const n of sf.statements) {
-    if (!ts.isImportDeclaration(n) || !n.importClause || !ts.isStringLiteral(n.moduleSpecifier) || !IMAGE_ADDRESS_RE.test(n.moduleSpecifier.text)) continue;
-    const { name, namedBindings } = n.importClause;
-    if (name) images.add(name.text);
-    if (namedBindings && ts.isNamedImports(namedBindings)) for (const e of namedBindings.elements) images.add(e.name.text);
-  }
-  return images;
+/** The packages core takes icons from. Every value they export counts as a picture. */
+const ICON_PACKAGE_RE = /^(?:lucide-react|react-icons|@icons-pack\/react-simple-icons)(?:\/|$)/;
+
+/** The checker of each file whose names were followed (singleFileChecker). */
+const nameCheckers = new WeakMap();
+
+/** Whether what a name stands for is a picture. TypeScript's own checker gives the declarations of the
+ *  name in its scope: a `const` is read by its value, a function declaration by what it returns, and a
+ *  named or default import is a picture when it comes from an image file or an icon package. Any other
+ *  declaration (a parameter, a `let`, a caught error, a class, a destructured name, a namespace import)
+ *  and an import from any other module is not followed. */
+function isPictureName(id, seen) {
+  const sf = id.getSourceFile();
+  if (!nameCheckers.has(sf)) nameCheckers.set(sf, singleFileChecker(sf.fileName, sf.text, sf).checker);
+  const checker = nameCheckers.get(sf);
+  const symbol = ts.isShorthandPropertyAssignment(id.parent)
+    ? checker.getShorthandAssignmentValueSymbol(id.parent)
+    : checker.getSymbolAtLocation(id);
+  return (symbol?.declarations ?? []).some((d) => {
+    if (seen.has(d)) return false;
+    seen.add(d);
+    const from = ts.isImportSpecifier(d) ? d.parent.parent.parent : ts.isImportClause(d) ? d.parent : null;
+    if (from) return IMAGE_ADDRESS_RE.test(from.moduleSpecifier.text) || ICON_PACKAGE_RE.test(from.moduleSpecifier.text);
+    if (ts.isVariableDeclaration(d)) return Boolean(ts.getCombinedNodeFlags(d) & ts.NodeFlags.Const) && isPicture(d.initializer, seen);
+    return ts.isFunctionDeclaration(d) && isPicture(d, seen);
+  });
 }
 
-/** Whether a value written in a row holds a picture: JSX, an image address, a name from an
- *  image file (importedImages), a function written there that returns one, or an object, array or condition
- *  (`a ? b : c`, `a && b`, `a || b`, `a ?? b`) with one in it. Any other name is not followed. */
-function isPicture(node, pictures) {
+/** Whether a value written in a row holds a picture: JSX, an image address, a function
+ *  that returns one, an object, array or condition with one in it, or a name that stands for one of these
+ *  (isPictureName). Of `a ? b : c` the branches are read, of `a || b` and `a ?? b` both sides, and of
+ *  `a && b` the right one: a picture on the left is only the condition. `seen` holds the declarations read
+ *  so far, so a circle ends. */
+function isPicture(node, seen) {
   const n = node && unwrap(node);
   if (!n) return false;
-  const holds = (x) => isPicture(x, pictures);
+  const holds = (x) => isPicture(x, seen);
   if (ts.isJsxElement(n) || ts.isJsxSelfClosingElement(n) || ts.isJsxFragment(n)) return true;
   const text = stringValue(n);
   if (text !== null) return IMAGE_ADDRESS_RE.test(text);
-  if (ts.isIdentifier(n)) return pictures.has(n.text);
-  if (ts.isArrowFunction(n) || ts.isFunctionExpression(n) || ts.isMethodDeclaration(n) || ts.isGetAccessorDeclaration(n)) {
+  if (ts.isIdentifier(n)) return isPictureName(n, seen);
+  if (ts.isFunctionDeclaration(n) || ts.isArrowFunction(n) || ts.isFunctionExpression(n) || ts.isMethodDeclaration(n) || ts.isGetAccessorDeclaration(n)) {
     if (!n.body) return false;
     if (!ts.isBlock(n.body)) return holds(n.body);
     let found = false;
@@ -4501,6 +4520,7 @@ function isPicture(node, pictures) {
     return found;
   }
   if (ts.isConditionalExpression(n)) return holds(n.whenTrue) || holds(n.whenFalse);
+  if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) return holds(n.right);
   if (ts.isBinaryExpression(n) && (isLogical(n) || n.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken)) return holds(n.left) || holds(n.right);
   if (ts.isArrayLiteralExpression(n)) return n.elements.some(holds);
   if (ts.isObjectLiteralExpression(n)) return n.properties.some((m) => holds(memberValue(m)));
@@ -4522,7 +4542,7 @@ function memberValue(m) {
 export function scanExtensionPictureTables({ file, text, names }) {
   const sf = parseLiteralRuleFile(file, text);
   if (!sf) return [];
-  const pictures = importedImages(sf);
+  const holdsPicture = (value) => isPicture(value, new Set());
   const out = [];
   const counts = new Map();
   const report = (node, name, position) =>
@@ -4538,14 +4558,14 @@ export function scanExtensionPictureTables({ file, text, names }) {
   walk(sf, (n) => {
     if (ts.isArrayLiteralExpression(n) && n.elements.length > 1) {
       const name = stringValue(n.elements[0]);
-      if (name !== null && names.has(name) && n.elements.slice(1).some((e) => isPicture(e, pictures))) report(n, name, "pair");
+      if (name !== null && names.has(name) && n.elements.slice(1).some(holdsPicture)) report(n, name, "pair");
     }
     if (!ts.isObjectLiteralExpression(n)) return;
     for (const m of n.properties) {
       const key = memberKey(m);
-      if (key !== null && names.has(key) && isPicture(memberValue(m), pictures)) report(m, key, "object key");
+      if (key !== null && names.has(key) && holdsPicture(memberValue(m))) report(m, key, "object key");
       const value = ts.isPropertyAssignment(m) ? stringValue(m.initializer) : null;
-      if (value !== null && names.has(value) && n.properties.some((o) => o !== m && isPicture(memberValue(o), pictures))) report(m, value, "record");
+      if (value !== null && names.has(value) && n.properties.some((o) => o !== m && holdsPicture(memberValue(o)))) report(m, value, "record");
     }
   });
   return out;

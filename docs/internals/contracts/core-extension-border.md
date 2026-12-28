@@ -1887,15 +1887,24 @@ declares (`MANIFEST_NAME_FIELDS`), the display name and the paired brand (`cinat
 written and in lower case). Any other package is read without its scope only when its name ends in a kind
 (`planner-agent`).
 
-Only what is written in the row itself is read. A picture is one of these:
+A picture is one of these, written in the row or behind a name in it:
 
 - JSX, an inline `<svg>` included, and a text or a link too: the check cannot see what JSX draws
 - an image address: `data:image/…`, or a text that ends in an image file extension
 - a name imported from an image file (`import mark from "./quill.svg"`)
+- a name imported from an icon package: `lucide-react`, `react-icons`, `@icons-pack/react-simple-icons`
 
 It is also read inside a nested object, an array, a condition (`a ? b : c`, `a && b`, `a || b`,
-`a ?? b`), and a function, method or getter that is written in the row and returns it. An imported image counts in the whole
-file, also where a function uses the same name for something else.
+`a ?? b`), and a function, method or getter that returns it. Of `a && b` only `b` is read, because a
+picture on the left is only the condition there.
+
+A name is followed to its declaration in the same file (stage 2), so `{ twenty: TwentyLogo }` is a finding
+when `TwentyLogo` is a picture. How the name is spelled decides nothing. TypeScript's own checker finds the
+declaration in the scopes of the file. Two kinds are followed: a `const`, whose value is read, and a function
+declaration, of which it is read what it returns.
+
+Not followed: a parameter, a `let` or `var`, a caught error, a destructured name, a class, a namespace
+import (`import * as`), and an import from any other module.
 
 What passes on purpose:
 
@@ -1916,17 +1925,17 @@ the name of an outside system that no pinned connector declares as one of the na
 
 Stated costs: the icon of a share network written as JSX beside `linkedin` is refused as well, because the
 check cannot tell the network from the connector. So is an icon beside `Google` on a button to sign in:
-that is the display name of a pinned connector.
+that is the display name of a pinned connector. A component or a function of the file that returns JSX is
+refused beside a name whatever it draws, a whole page too, and so is a constant that holds a picture
+somewhere inside.
 
 Not read (next stage):
 
-- A component imported from any module (`{ linkedin: LinkedInLogo }`). A mark from a brand icon package is
-  refused by `brand-icon-import-in-core`.
-- A constant or a component of the same file by its name (`{ linkedin: LinkedInMark }` with
-  `function LinkedInMark()` below).
+- A picture or a component imported from another file of the repository or from any other package
+  (`{ linkedin: LinkedInLogo }`). A mark from a brand icon package is refused by `brand-icon-import-in-core`.
 - A mark held as text: path data (`"M4.98 3.5…"`, as core holds its share networks) or the source of an
   SVG (`"<svg …>"`).
-- A picture that a call returns (`memo(…)`, `createElement(…)`) or that is reached through a property
+- A picture that a call returns (`memo(…)`, `createElement(…)`, `createLucideIcon(…)`) or that is reached through a property
   (`marks.linkedin`).
 - A display name compared in a condition or a `switch` that returns a picture (the short names there are
   read by the vendor short-name rules).
