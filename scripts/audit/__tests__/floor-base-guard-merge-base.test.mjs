@@ -285,6 +285,7 @@ describe("the border gates with their own base comparison, on a base that moved"
       expect(gate.problem(root, "origin/main", gate.floor(1))).toContain(`${gate.path} cannot be read on the base "origin/main"`);
       const without = repo({ ...gate, path: "elsewhere.json" }, { point: 1 });
       expect(gate.problem(without, "origin/main", gate.floor(1))).toBeUndefined();
+      expect(gate.grown(without, "origin/main", gate.floor(1))).toEqual([]);
     });
 
     it("no merge base with the base: the strict comparison stands and FAILS", () => {

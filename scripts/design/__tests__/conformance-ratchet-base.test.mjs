@@ -241,15 +241,15 @@ describe("conformance coverage ratchet — base resolution on a re-run (cinatra#
 describe("conformance coverage ratchet — fail-closed (cinatra#2430)", () => {
   it("a base allowlist that is there and cannot be read is no first introduction", () => {
     const f = makeFloorRepo({
-      base: { [RATCHET_REL]: readFileSync(path.join(REPO_ROOT, RATCHET_REL), "utf8"), [ALLOWLIST_REL]: allowlistJson(["surface-a"]) },
-      head: { [ALLOWLIST_REL]: allowlistJson(["surface-a", "surface-b"]) },
+      base: { [RATCHET_REL]: readFileSync(path.join(REPO_ROOT, RATCHET_REL), "utf8"), [ALLOWLIST_REL]: allowlistJson(["surface-a", "surface-b"]) },
+      head: { [ALLOWLIST_REL]: allowlistJson(["surface-a"]) },
     });
     try {
       dropContentAtBase(f.root, ALLOWLIST_REL);
       const res = runShell(`node ${RATCHET_REL} origin/main`, { cwd: f.root });
       expect(res.stdout).not.toMatch(/first introduction/);
       expect(res.code).toBe(1);
-      expect(res.stderr).toMatch(/conformance ratchet FAILED/);
+      expect(res.stderr).toContain(`origin/main:${ALLOWLIST_REL}`);
     } finally {
       f.cleanup();
     }
