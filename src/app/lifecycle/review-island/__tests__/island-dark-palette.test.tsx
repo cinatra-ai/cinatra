@@ -134,9 +134,18 @@ function paletteBlock(selector: string): Decls {
   return out;
 }
 
+/** The two packs the root layout names on the document (`data-theme`). The
+ *  island is a page of the app, so its document carries the same pack. */
+const PACKS = ["neutral", "retro"] as const;
+type Pack = (typeof PACKS)[number];
+
+/** The block each pack paints a dark frame with. */
+const DARK_FRAME: Record<Pack, string> = {
+  neutral: ':root:not([data-theme="retro"]) [data-mode="dark"]',
+  retro: '[data-theme="retro"] [data-mode="dark"]',
+};
+
 const ROOT_TOKENS = paletteBlock(":root");
-const LIGHT_TOKENS = paletteBlock('[data-theme="retro"] [data-mode="light"]');
-const DARK_TOKENS = paletteBlock('[data-theme="retro"] [data-mode="dark"]');
 const THEME_COLORS = paletteBlock("@theme inline");
 
 /** The declaration that colours every border in the app — read out of the base
@@ -155,39 +164,49 @@ const BASE_BORDER_COLOR = (() => {
 // The cascade, resolved against a real element chain.
 // ---------------------------------------------------------------------------
 
-type Themed = {
-  readonly mode: string | null;
-  readonly isRoot: boolean;
-  readonly parent: Themed | null;
-};
+type PaletteRule = { readonly decls: Decls; readonly selectors: readonly string[] };
 
-/** The palette blocks that match one element, in stylesheet order. */
-function blocksFor(el: Themed): Decls[] {
-  const blocks: Decls[] = [];
-  if (el.isRoot) blocks.push(ROOT_TOKENS);
-  if (el.mode === "light") blocks.push(LIGHT_TOKENS);
-  if (el.mode === "dark") blocks.push(DARK_TOKENS);
-  return blocks;
+/** Every top-level rule that declares a token, in stylesheet order. */
+const PALETTE_RULES: readonly PaletteRule[] = RULES.filter((rule) => !rule.selector.startsWith("@"))
+  .map((rule) => ({
+    decls: declarationsIn(rule.body),
+    selectors: rule.selector.split(",").map((part) => part.trim()),
+  }))
+  .filter((rule) => rule.decls.size > 0);
+
+/** The weight of a palette selector. They are written in `:root`, attributes,
+ *  classes and `:not()` of one of those, and each of these counts one. */
+function weightOf(selector: string): number {
+  return (selector.match(/:root|\[[^\]]*\]|\.[\w-]+/g) ?? []).length;
 }
 
-function declaredOn(el: Themed, name: string): string | undefined {
-  const blocks = blocksFor(el);
-  for (let i = blocks.length - 1; i >= 0; i -= 1) {
-    const value = blocks[i]!.get(name);
-    if (value !== undefined) return value;
+/** What the stylesheet declares for one token ON one element: the heaviest
+ *  rule that matches it, the later one of two equals. The document's own
+ *  `data-theme` and `data-mode` choose the palette, as they do in a browser. */
+function declaredOn(el: Element, name: string): string | undefined {
+  let value: string | undefined;
+  let weight = -1;
+  for (const rule of PALETTE_RULES) {
+    const declared = rule.decls.get(name);
+    if (declared === undefined) continue;
+    const matching = rule.selectors.filter((selector) => el.matches(selector)).map(weightOf);
+    if (matching.length > 0 && Math.max(...matching) >= weight) {
+      weight = Math.max(...matching);
+      value = declared;
+    }
   }
-  return undefined;
+  return value;
 }
 
 /** A custom property's COMPUTED value at one element: substituted where it is
  *  declared, inherited from the parent where it is not. */
-function tokenAt(el: Themed, name: string): string | undefined {
+function tokenAt(el: Element, name: string): string | undefined {
   const raw = declaredOn(el, name);
-  if (raw === undefined) return el.parent ? tokenAt(el.parent, name) : undefined;
+  if (raw === undefined) return el.parentElement ? tokenAt(el.parentElement, name) : undefined;
   return substituteAt(el, raw);
 }
 
-function substituteAt(el: Themed, value: string): string {
+function substituteAt(el: Element, value: string): string {
   let out = "";
   let i = 0;
   for (;;) {
@@ -232,22 +251,6 @@ function splitTopLevel(text: string): string[] {
   }
   parts.push(current);
   return parts;
-}
-
-/** The theme chain above one rendered element. */
-function chainOf(element: Element): Themed {
-  const ancestry: Element[] = [];
-  for (let e: Element | null = element; e; e = e.parentElement) ancestry.push(e);
-  let node: Themed | null = null;
-  for (let i = ancestry.length - 1; i >= 0; i -= 1) {
-    const e = ancestry[i]!;
-    node = {
-      mode: e.getAttribute("data-mode"),
-      isRoot: e === document.documentElement,
-      parent: node,
-    };
-  }
-  return node!;
 }
 
 // ---------------------------------------------------------------------------
@@ -374,8 +377,8 @@ const PANEL_MARKUP = renderToStaticMarkup(
  * whatever is read off the panel has to be read while that panel is the one
  * mounted.
  */
-function onRunPage<T>(read: (at: Element) => T): T {
-  return mounted("dark", (host) => {
+function onRunPage<T>(pack: Pack, read: (at: Element) => T): T {
+  return mounted(pack, "dark", (host) => {
     host.innerHTML = PANEL_MARKUP;
   }, read);
 }
@@ -386,8 +389,8 @@ function onRunPage<T>(read: (at: Element) => T): T {
  * DEFAULT palette; the host's palette arrives on the wrapper the island draws
  * the ladder in.
  */
-function inIsland<T>(read: (at: Element) => T): T {
-  return mounted("light", (host) => {
+function inIsland<T>(pack: Pack, read: (at: Element) => T): T {
+  return mounted(pack, "light", (host) => {
     const wrapper = document.createElement("div");
     wrapper.className = islandBodyClassName("dark");
     wrapper.setAttribute("data-mode", "dark");
@@ -397,10 +400,12 @@ function inIsland<T>(read: (at: Element) => T): T {
 }
 
 function mounted<T>(
+  pack: Pack,
   rootMode: string,
   fill: (host: HTMLElement) => void,
   read: (at: Element) => T,
 ): T {
+  document.documentElement.setAttribute("data-theme", pack);
   document.documentElement.setAttribute("data-mode", rootMode);
   document.body.className = "";
   document.body.innerHTML = "";
@@ -418,185 +423,222 @@ function mounted<T>(
  *  Not a claim about what this element paints — a reading of the alias the
  *  island's palette wrapper used to leave unfinished. */
 function baseBorderAt(at: Element): string {
-  return substituteAt(chainOf(at), BASE_BORDER_COLOR);
+  return substituteAt(at, BASE_BORDER_COLOR);
 }
 
 /** The token the frame's own `border-line` utility paints its border with. */
 function declaredBorderAt(at: Element): string {
-  const line = tokenAt(chainOf(at), "--line");
+  const line = tokenAt(at, "--line");
   expect(line, "the frame's own border token resolves").toBeTruthy();
   return line!;
 }
 
 /** The ground it is painted on — the panel's own `bg-surface-strong`. */
 function groundAt(at: Element): string {
-  const ground = tokenAt(chainOf(at), "--surface-strong");
+  const ground = tokenAt(at, "--surface-strong");
   expect(ground, "the panel's ground resolves").toBeTruthy();
   return ground!;
 }
 
 describe("the panel keeps its hairline inside the island's dark document", () => {
   it("draws the outline the run page draws, not the ground it sits on", () => {
-    const run = onRunPage((at) => ({
-      outline: baseBorderAt(at),
-      ground: groundAt(at),
-    }));
-    const island = inIsland((at) => ({
-      outline: baseBorderAt(at),
-      ground: groundAt(at),
-    }));
+    for (const pack of PACKS) {
+      const run = onRunPage(pack, (at) => ({
+        outline: baseBorderAt(at),
+        ground: groundAt(at),
+      }));
+      const island = inIsland(pack, (at) => ({
+        outline: baseBorderAt(at),
+        ground: groundAt(at),
+      }));
 
-    // The same hairline token, so the same pixels.
-    expect(island.outline).toBe(run.outline);
-    expect(paintedOn(island.outline, island.ground)).toEqual(
-      paintedOn(run.outline, run.ground),
-    );
+      // The same hairline token, so the same pixels.
+      expect(island.outline).toBe(run.outline);
+      expect(paintedOn(island.outline, island.ground)).toEqual(
+        paintedOn(run.outline, run.ground),
+      );
 
-    // And an outline that is visible AS an outline: a hairline the panel's own
-    // ground swallows is not one.
-    expect(
-      channelDistance(
-        paintedOn(island.outline, island.ground),
-        parseColor(island.ground).rgb,
-      ),
-    ).toBeGreaterThan(8);
+      // And an outline that is visible AS an outline: a hairline the panel's own
+      // ground swallows is not one.
+      expect(
+        channelDistance(
+          paintedOn(island.outline, island.ground),
+          parseColor(island.ground).rgb,
+        ),
+      ).toBeGreaterThan(8);
+    }
   });
 
   // The alias above is the bug class. This is the element's OWN paint: the
   // frame declares `border-line`, and that token has to land identically in
   // both documents too, or the frame diverges even while the alias agrees.
   it("draws the hairline it actually declares the same in both documents", () => {
-    const run = onRunPage(declaredBorderAt);
-    const island = inIsland(declaredBorderAt);
-    expect(island).toBe(run);
-    expect(
-      channelDistance(
-        paintedOn(island, inIsland(groundAt)),
-        parseColor(inIsland(groundAt)).rgb,
-      ),
-    ).toBeGreaterThan(8);
+    for (const pack of PACKS) {
+      const run = onRunPage(pack, declaredBorderAt);
+      const island = inIsland(pack, declaredBorderAt);
+      expect(island).toBe(run);
+      expect(
+        channelDistance(
+          paintedOn(island, inIsland(pack, groundAt)),
+          parseColor(inIsland(pack, groundAt)).rgb,
+        ),
+      ).toBeGreaterThan(8);
+    }
   });
 
   it("keeps the run page exactly where it was — the dark hairline over the panel", () => {
-    const run = onRunPage((at) => ({
-      outline: baseBorderAt(at),
-      ground: groundAt(at),
-    }));
-    expect(run.outline).toBe("oklch(1 0 0 / 10%)");
-    expect(paintedOn(run.outline, run.ground)).toEqual([37, 47, 63]);
+    for (const pack of PACKS) {
+      const run = onRunPage(pack, (at) => ({
+        outline: baseBorderAt(at),
+        ground: groundAt(at),
+      }));
+      expect(run.outline).toBe("oklch(1 0 0 / 10%)");
+      expect(paintedOn(run.outline, run.ground)).toEqual(
+        { neutral: [46, 46, 46], retro: [37, 47, 63] }[pack],
+      );
+    }
   });
 });
 
 describe("every token the panel paints with reads the same on both hosts", () => {
   it("resolves identically in the island's dark document and on the run page", () => {
-    const PREFIXES = [
-      "bg",
-      "text",
-      "border",
-      "ring",
-      "outline",
-      "divide",
-      "fill",
-      "stroke",
-      "from",
-      "via",
-      "to",
-      "shadow",
-      "decoration",
-      "accent",
-      "caret",
-    ];
+    for (const pack of PACKS) {
+      const PREFIXES = [
+        "bg",
+        "text",
+        "border",
+        "ring",
+        "outline",
+        "divide",
+        "fill",
+        "stroke",
+        "from",
+        "via",
+        "to",
+        "shadow",
+        "decoration",
+        "accent",
+        "caret",
+      ];
 
-    /** The token the base layer colours every unclaimed border with. */
-    const baseBorderMatch = /var\(\s*(--[A-Za-z0-9-]+)\s*\)/.exec(BASE_BORDER_COLOR);
-    if (!baseBorderMatch) throw new Error("the border colour is not a token");
-    const baseBorderToken = baseBorderMatch[1]!;
+      /** The token the base layer colours every unclaimed border with. */
+      const baseBorderMatch = /var\(\s*(--[A-Za-z0-9-]+)\s*\)/.exec(BASE_BORDER_COLOR);
+      if (!baseBorderMatch) throw new Error("the border colour is not a token");
+      const baseBorderToken = baseBorderMatch[1]!;
 
-    /** Every token the rendered panel asks for, resolved WHERE it asks for it —
-     *  walking the markup's own class lists through the theme's colour
-     *  bindings, so the enumeration is the panel's and not a copy of it. */
-    function tokensUnder(at: Element): Map<string, string | undefined> {
-      const panel = at.closest("[data-conformance-id='review-target']");
-      if (!panel) throw new Error("the anchor is not inside a target panel");
-      const resolved = new Map<string, string | undefined>();
-      const note = (token: string, at: Element) => {
-        if (!resolved.has(token)) resolved.set(token, tokenAt(chainOf(at), token));
-      };
-      for (const el of [panel, ...Array.from(panel.querySelectorAll("*"))]) {
-        for (const cls of Array.from(el.classList)) {
-          const utility = cls.split("/")[0]!;
-          for (const prefix of PREFIXES) {
-            if (!utility.startsWith(`${prefix}-`)) continue;
-            const binding = THEME_COLORS.get(
-              `--color-${utility.slice(prefix.length + 1)}`,
-            );
-            if (!binding) continue;
-            const referenced = /^var\(\s*(--[A-Za-z0-9-]+)\s*\)$/.exec(binding);
-            if (referenced) note(referenced[1]!, el);
+      /** Every token the rendered panel asks for, resolved WHERE it asks for it —
+       *  walking the markup's own class lists through the theme's colour
+       *  bindings, so the enumeration is the panel's and not a copy of it. */
+      function tokensUnder(at: Element): Map<string, string | undefined> {
+        const panel = at.closest("[data-conformance-id='review-target']");
+        if (!panel) throw new Error("the anchor is not inside a target panel");
+        const resolved = new Map<string, string | undefined>();
+        const note = (token: string, at: Element) => {
+          if (!resolved.has(token)) resolved.set(token, tokenAt(at, token));
+        };
+        for (const el of [panel, ...Array.from(panel.querySelectorAll("*"))]) {
+          for (const cls of Array.from(el.classList)) {
+            const utility = cls.split("/")[0]!;
+            for (const prefix of PREFIXES) {
+              if (!utility.startsWith(`${prefix}-`)) continue;
+              const binding = THEME_COLORS.get(
+                `--color-${utility.slice(prefix.length + 1)}`,
+              );
+              if (!binding) continue;
+              const referenced = /^var\(\s*(--[A-Za-z0-9-]+)\s*\)$/.exec(binding);
+              if (referenced) note(referenced[1]!, el);
+            }
           }
         }
+        note(baseBorderToken, at);
+        return resolved;
       }
-      note(baseBorderToken, at);
-      return resolved;
-    }
 
-    const run = onRunPage(tokensUnder);
-    const island = inIsland(tokensUnder);
+      const run = onRunPage(pack, tokensUnder);
+      const island = inIsland(pack, tokensUnder);
 
-    // The enumeration is the panel's own, so it must not quietly become empty.
-    expect(Array.from(island.keys()).sort()).toEqual(Array.from(run.keys()).sort());
-    // `--foreground` is NOT on this list any more (cinatra#3141 item 7): the
-    // target's own header — its title, its type chip and its pinned revision —
-    // is drawn by the CARD now, not inside this document, because the header
-    // has to survive the states in which this document has not painted at all.
-    // What the island still paints is the provenance reading and the
-    // representation, and those are the tokens enumerated here.
-    for (const name of [
-      "--surface-strong",
-      "--line",
-      "--muted-foreground",
-      "--border",
-    ]) {
-      expect(Array.from(run.keys())).toContain(name);
-    }
-
-    const divergent: Array<{ token: string; runPage?: string; island?: string }> = [];
-    for (const [name, onRunPageValue] of run) {
-      const inIslandValue = island.get(name);
-      if (onRunPageValue !== inIslandValue) {
-        divergent.push({ token: name, runPage: onRunPageValue, island: inIslandValue });
+      // The enumeration is the panel's own, so it must not quietly become empty.
+      expect(Array.from(island.keys()).sort()).toEqual(Array.from(run.keys()).sort());
+      // `--foreground` is NOT on this list any more (cinatra#3141 item 7): the
+      // target's own header — its title, its type chip and its pinned revision —
+      // is drawn by the CARD now, not inside this document, because the header
+      // has to survive the states in which this document has not painted at all.
+      // What the island still paints is the provenance reading and the
+      // representation, and those are the tokens enumerated here.
+      for (const name of [
+        "--surface-strong",
+        "--line",
+        "--muted-foreground",
+        "--border",
+      ]) {
+        expect(Array.from(run.keys())).toContain(name);
       }
+
+      const divergent: Array<{ token: string; runPage?: string; island?: string }> = [];
+      for (const [name, onRunPageValue] of run) {
+        const inIslandValue = island.get(name);
+        if (onRunPageValue !== inIslandValue) {
+          divergent.push({ token: name, runPage: onRunPageValue, island: inIslandValue });
+        }
+      }
+      expect(divergent, pack).toEqual([]);
     }
-    expect(divergent).toEqual([]);
   });
 });
 
+/** The alias layer of each pack on a dark document root. */
+const DARK_ROOT: Record<Pack, Record<string, string>> = {
+  neutral: {
+    "--border": "oklch(1 0 0 / 10%)",
+    "--card": "oklch(0.205 0 0)",
+    "--card-foreground": "oklch(0.985 0 0)",
+    "--popover": "oklch(0.205 0 0)",
+    "--popover-foreground": "oklch(0.985 0 0)",
+    "--primary": "#8fb0cc",
+    "--secondary": "oklch(0.269 0 0)",
+    "--muted-foreground": "oklch(0.708 0 0)",
+    "--ring": "#8fb0cc",
+  },
+  retro: {
+    "--border": "oklch(1 0 0 / 10%)",
+    "--card": "oklch(0.165 0.04 259)",
+    "--card-foreground": "oklch(0.984 0.003 247.858)",
+    "--popover": "oklch(0.21 0.04 259)",
+    "--popover-foreground": "oklch(0.984 0.003 247.858)",
+    "--primary": "oklch(0.929 0.013 255.508)",
+    "--secondary": "oklch(0.279 0.041 260.031)",
+    "--muted-foreground": "oklch(0.704 0.04 256.788)",
+    "--ring": "oklch(0.929 0.013 255.508)",
+  },
+};
+
 describe("the dark palette is closed, so it cannot reopen one alias at a time", () => {
   it("re-declares every alias whose token it overrides", () => {
-    const unclosed: string[] = [];
-    for (const [name, value] of ROOT_TOKENS) {
-      if (DARK_TOKENS.has(name)) continue;
-      const referenced = Array.from(value.matchAll(/var\(\s*(--[A-Za-z0-9-]+)/g)).map(
-        (m) => m[1]!,
-      );
-      if (referenced.some((token) => DARK_TOKENS.has(token))) unclosed.push(name);
+    for (const pack of PACKS) {
+      const darkTokens = paletteBlock(DARK_FRAME[pack]);
+      const unclosed: string[] = [];
+      for (const [name, value] of ROOT_TOKENS) {
+        if (darkTokens.has(name)) continue;
+        const referenced = Array.from(value.matchAll(/var\(\s*(--[A-Za-z0-9-]+)/g)).map(
+          (m) => m[1]!,
+        );
+        if (referenced.some((token) => darkTokens.has(token))) unclosed.push(name);
+      }
+      expect(unclosed, pack).toEqual([]);
     }
-    expect(unclosed).toEqual([]);
   });
 
   it("changes nothing on the document root — each alias is the one it completes", () => {
-    // The palette on the document root, resolved: the values the app has always
-    // computed there, alias layer completed or not.
-    const root: Themed = { mode: "dark", isRoot: true, parent: null };
-    expect(tokenAt(root, "--border")).toBe("oklch(1 0 0 / 10%)");
-    expect(tokenAt(root, "--card")).toBe("oklch(0.165 0.04 259)");
-    expect(tokenAt(root, "--card-foreground")).toBe("oklch(0.984 0.003 247.858)");
-    expect(tokenAt(root, "--popover")).toBe("oklch(0.21 0.04 259)");
-    expect(tokenAt(root, "--popover-foreground")).toBe("oklch(0.984 0.003 247.858)");
-    expect(tokenAt(root, "--primary")).toBe("oklch(0.929 0.013 255.508)");
-    expect(tokenAt(root, "--secondary")).toBe("oklch(0.279 0.041 260.031)");
-    expect(tokenAt(root, "--muted-foreground")).toBe("oklch(0.704 0.04 256.788)");
-    expect(tokenAt(root, "--ring")).toBe("oklch(0.929 0.013 255.508)");
+    for (const pack of PACKS) {
+      // The palette on the document root, resolved: the values the app has always
+      // computed there, alias layer completed or not.
+      const root = document.documentElement;
+      root.setAttribute("data-theme", pack);
+      root.setAttribute("data-mode", "dark");
+      for (const [name, value] of Object.entries(DARK_ROOT[pack])) {
+        expect(tokenAt(root, name), `${pack} ${name}`).toBe(value);
+      }
+    }
   });
 });
 

@@ -82,42 +82,57 @@ function topLevelRules(css: string): Array<{ selector: string; body: string }> {
 
 const RULES = topLevelRules(GLOBALS_CSS);
 
-function paletteBlock(selector: string): Decls {
+function declarationsIn(body: string): Decls {
   const out: Decls = new Map();
-  for (const rule of RULES) {
-    // A pack block lists its selectors (cinatra#4728): the form of a frame
-    // that carries its own `data-mode` is one part of the list.
-    if (!rule.selector.split(",").map((part) => part.trim()).includes(selector)) continue;
-    for (const part of rule.body.split(";")) {
-      const m = /^\s*(--[A-Za-z0-9-]+)\s*:\s*([\s\S]+)$/.exec(part);
-      if (m) out.set(m[1]!, m[2]!.replace(/\s+/g, " ").trim());
-    }
+  for (const part of body.split(";")) {
+    const m = /^\s*(--[A-Za-z0-9-]+)\s*:\s*([\s\S]+)$/.exec(part);
+    if (m) out.set(m[1]!, m[2]!.replace(/\s+/g, " ").trim());
   }
-  if (out.size === 0) throw new Error(`no \`${selector}\` block in globals.css`);
   return out;
 }
 
-const ROOT_TOKENS = paletteBlock(":root");
-const LIGHT_TOKENS = paletteBlock('[data-theme="retro"] [data-mode="light"]');
-const DARK_TOKENS = paletteBlock('[data-theme="retro"] [data-mode="dark"]');
+/** The two packs the root layout names on the document (`data-theme`). The
+ *  island is a page of the app, so its document carries the same pack. */
+const PACKS = ["neutral", "retro"] as const;
+type Pack = (typeof PACKS)[number];
 
-type Themed = { mode: string | null; isRoot: boolean; parent: Themed | null };
+type PaletteRule = { readonly decls: Decls; readonly selectors: readonly string[] };
 
-function declaredOn(el: Themed, name: string): string | undefined {
-  const blocks: Decls[] = [];
-  if (el.isRoot) blocks.push(ROOT_TOKENS);
-  if (el.mode === "light") blocks.push(LIGHT_TOKENS);
-  if (el.mode === "dark") blocks.push(DARK_TOKENS);
-  for (let i = blocks.length - 1; i >= 0; i -= 1) {
-    const v = blocks[i]!.get(name);
-    if (v !== undefined) return v;
-  }
-  return undefined;
+/** Every top-level rule that declares a token, in stylesheet order. */
+const PALETTE_RULES: readonly PaletteRule[] = RULES.filter((rule) => !rule.selector.startsWith("@"))
+  .map((rule) => ({
+    decls: declarationsIn(rule.body),
+    selectors: rule.selector.split(",").map((part) => part.trim()),
+  }))
+  .filter((rule) => rule.decls.size > 0);
+
+/** The weight of a palette selector. They are written in `:root`, attributes,
+ *  classes and `:not()` of one of those, and each of these counts one. */
+function weightOf(selector: string): number {
+  return (selector.match(/:root|\[[^\]]*\]|\.[\w-]+/g) ?? []).length;
 }
 
-function tokenAt(el: Themed, name: string): string | undefined {
+/** What the stylesheet declares for one token ON one element: the heaviest
+ *  rule that matches it, the later one of two equals. The document's own
+ *  `data-theme` and `data-mode` choose the palette, as they do in a browser. */
+function declaredOn(el: Element, name: string): string | undefined {
+  let value: string | undefined;
+  let weight = -1;
+  for (const rule of PALETTE_RULES) {
+    const declared = rule.decls.get(name);
+    if (declared === undefined) continue;
+    const matching = rule.selectors.filter((selector) => el.matches(selector)).map(weightOf);
+    if (matching.length > 0 && Math.max(...matching) >= weight) {
+      weight = Math.max(...matching);
+      value = declared;
+    }
+  }
+  return value;
+}
+
+function tokenAt(el: Element, name: string): string | undefined {
   const raw = declaredOn(el, name);
-  if (raw === undefined) return el.parent ? tokenAt(el.parent, name) : undefined;
+  if (raw === undefined) return el.parentElement ? tokenAt(el.parentElement, name) : undefined;
   return substituteAt(el, raw);
 }
 
@@ -137,7 +152,7 @@ function splitTopLevel(text: string): string[] {
   return parts;
 }
 
-function substituteAt(el: Themed, value: string): string {
+function substituteAt(el: Element, value: string): string {
   let out = "";
   let i = 0;
   for (;;) {
@@ -157,17 +172,6 @@ function substituteAt(el: Themed, value: string): string {
     out += referenced !== undefined ? referenced : fallback ? substituteAt(el, fallback) : "inherit";
     i = j;
   }
-}
-
-function chainOf(element: Element): Themed {
-  const ancestry: Element[] = [];
-  for (let e: Element | null = element; e; e = e.parentElement) ancestry.push(e);
-  let node: Themed | null = null;
-  for (let i = ancestry.length - 1; i >= 0; i -= 1) {
-    const e = ancestry[i]!;
-    node = { mode: e.getAttribute("data-mode"), isRoot: e === document.documentElement, parent: node };
-  }
-  return node!;
 }
 
 type Rgb = readonly [number, number, number];
@@ -257,9 +261,10 @@ const TEXT_CONTENT = {
 };
 const ABSENT_CONTENT = { kind: "none", channelVersion: 1, representationRevisionId: REVISION, reason: "absent" };
 
-function mountInIsland(scheme: IslandColorScheme, content: unknown): HTMLElement {
+function mountInIsland(pack: Pack, scheme: IslandColorScheme, content: unknown): HTMLElement {
   // The frame's own document root keeps the app's DEFAULT palette; the host's
   // palette arrives on the island body, as `page.tsx` draws it.
+  document.documentElement.setAttribute("data-theme", pack);
   document.documentElement.setAttribute("data-mode", "light");
   document.body.className = "";
   document.body.innerHTML = "";
@@ -278,7 +283,7 @@ function mountInIsland(scheme: IslandColorScheme, content: unknown): HTMLElement
 
 /** The ink every drawn run of text resolves to, on the panel's own ground. */
 function inkReadings(slot: HTMLElement): Array<{ text: string; ink: string; ground: string; ratio: number }> {
-  const ground = tokenAt(chainOf(slot), "--surface-strong");
+  const ground = tokenAt(slot, "--surface-strong");
   expect(ground, "the panel's ground resolves").toBeTruthy();
   const out: Array<{ text: string; ink: string; ground: string; ratio: number }> = [];
   for (const el of Array.from(slot.querySelectorAll<HTMLElement>("*"))) {
@@ -293,13 +298,14 @@ function inkReadings(slot: HTMLElement): Array<{ text: string; ink: string; grou
       else if (at.classList.contains("text-foreground")) colour = "var(--foreground)";
       at = at.parentElement;
     }
-    const ink = substituteAt(chainOf(el), colour ?? "var(--foreground)");
+    const ink = substituteAt(el, colour ?? "var(--foreground)");
     out.push({ text: (el.textContent ?? "").trim(), ink, ground: ground!, ratio: contrast(parseColor(ink), parseColor(ground!)) });
   }
   return out;
 }
 
 afterEach(() => {
+  document.documentElement.removeAttribute("data-theme");
   document.documentElement.removeAttribute("data-mode");
   document.body.className = "";
   document.body.innerHTML = "";
@@ -314,22 +320,26 @@ describe.each<[string, IslandColorScheme]>([
   ["R1L — the light palette", "light"],
 ])("cinatra#3150 %s: a JSON-typed pinned target draws its document or a named floor, never a blank", (_label, scheme) => {
   it("draws the collapsible JSON tree for a pinned revision that holds a document, in ink the panel's ground does not swallow", () => {
-    const slot = mountInIsland(scheme, TEXT_CONTENT);
-    const drawn = slot.querySelector("[data-json-tree]") ?? slot.querySelector("[data-json-detail-floor]");
-    expect(drawn, "the JSON tree or a named floor element is present").not.toBeNull();
-    const readings = inkReadings(slot);
-    console.info(`[3150 ${scheme}] ink readings`, JSON.stringify(readings.map((r) => [r.text.slice(0, 24), r.ink, r.ratio.toFixed(2)])));
-    expect(readings.length, "the panel draws text").toBeGreaterThan(0);
-    const blank = readings.filter((r) => r.ratio < MIN_READABLE_RATIO);
-    expect(blank).toEqual([]);
+    for (const pack of PACKS) {
+      const slot = mountInIsland(pack, scheme, TEXT_CONTENT);
+      const drawn = slot.querySelector("[data-json-tree]") ?? slot.querySelector("[data-json-detail-floor]");
+      expect(drawn, "the JSON tree or a named floor element is present").not.toBeNull();
+      const readings = inkReadings(slot);
+      console.info(`[3150 ${pack} ${scheme}] ink readings`, JSON.stringify(readings.map((r) => [r.text.slice(0, 24), r.ink, r.ratio.toFixed(2)])));
+      expect(readings.length, "the panel draws text").toBeGreaterThan(0);
+      const blank = readings.filter((r) => r.ratio < MIN_READABLE_RATIO);
+      expect(blank).toEqual([]);
+    }
   });
 
   it("draws the renderer's own named floor sentence when the revision carries no content, in readable ink", () => {
-    const slot = mountInIsland(scheme, ABSENT_CONTENT);
-    const drawn = slot.querySelector("[data-json-tree]") ?? slot.querySelector("[data-json-detail-floor]");
-    expect(drawn, "the JSON tree or a named floor element is present").not.toBeNull();
-    const readings = inkReadings(slot);
-    expect(readings.length).toBeGreaterThan(0);
-    expect(readings.filter((r) => r.ratio < MIN_READABLE_RATIO)).toEqual([]);
+    for (const pack of PACKS) {
+      const slot = mountInIsland(pack, scheme, ABSENT_CONTENT);
+      const drawn = slot.querySelector("[data-json-tree]") ?? slot.querySelector("[data-json-detail-floor]");
+      expect(drawn, "the JSON tree or a named floor element is present").not.toBeNull();
+      const readings = inkReadings(slot);
+      expect(readings.length).toBeGreaterThan(0);
+      expect(readings.filter((r) => r.ratio < MIN_READABLE_RATIO)).toEqual([]);
+    }
   });
 });
