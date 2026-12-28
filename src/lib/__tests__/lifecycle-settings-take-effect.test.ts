@@ -590,6 +590,8 @@ vi.mock("@/lib/agent-assigned-context-store", () => ({
 }));
 
 import { BUILTIN_TOOL_MODEL_FACING_NAMES, runSkillAwareDeterministicLlmTask } from "../../../packages/llm/src/index";
+/** Core's own step between the route and the call above; the double of the route's call stands in its place there. */
+const { runResolvedSkillAwareDeterministicLlmTask: forwardAsPicked } = await vi.importActual<typeof import("../../../packages/llm/src/index")>("../../../packages/llm/src/index");
 import { resetAnthropicSkillSyncMap, setAnthropicSkillSyncMap } from "../../../packages/llm/src/tools/anthropic-skill-sync-map";
 import { withActorContext } from "../../../packages/llm/src/actor-context";
 import type { GenerateInput, LlmResponse, LlmTool } from "../../../packages/llm/src/types";
@@ -914,9 +916,10 @@ type Handed = {
   injectedSkills: Awaited<ReturnType<typeof resolveInjectedSkillSet>>;
   tools: LlmTool[];
   call: Record<string, unknown>;
-  /** The provider and the model the route picked for the step. */
+  /** The provider the route picked for the step. */
   provider: unknown;
-  model: unknown;
+  /** How the route names the provider and the model, as it handed them. */
+  picked: Record<string, unknown>;
 };
 /** The provider and the model a step names itself. */
 function namedBy(data: StepData) {
@@ -973,7 +976,7 @@ async function throughRoute(
   const cwd = vi.spyOn(process, "cwd").mockReturnValue(tree.root);
   const quiet = vi.spyOn(console, "info").mockImplementation(() => undefined);
   try {
-    const model = (data.cinatra_llm as { preferredModel?: string } | undefined)?.preferredModel;
+    const { model } = namedBy(data);
     bridge.models = model === undefined ? [] : [model];
     const res = await modelBridgePost(
       new Request("http://localhost:3000/api/llm-bridge", {
@@ -990,17 +993,17 @@ async function throughRoute(
   }
   const [first] = handedCalls();
   if (!first || bridge.calls.length !== 1) return null;
-  // The provider and the model stand apart: each delivery way is tried, and the model goes on the call of its own
-  // provider. Left out: the run's MCP server (a double of the check's own), and the attachments with their reads.
+  // The provider and the model stand apart: each delivery way is tried, and core's own forwarding takes them on the
+  // way of the provider the route picked. Left out: the run's MCP server (a double of the check's own), and the attachments with their reads.
   const { injectedSkills, extraTools, runtime, preferredProvider, preferredModel, model, runModel, cinatraMcpToolOverride, attachments, attachmentResolverPorts, ...call } =
     first;
-  void [runModel, cinatraMcpToolOverride, attachments, attachmentResolverPorts];
+  void [cinatraMcpToolOverride, attachments, attachmentResolverPorts];
   return {
     injectedSkills: injectedSkills as Handed["injectedSkills"],
     tools: (extraTools ?? []) as LlmTool[],
     call,
     provider: preferredProvider ?? (runtime as { provider?: string } | undefined)?.provider,
-    model: preferredModel ?? model,
+    picked: { runtime, preferredProvider, preferredModel, model, runModel },
   };
 }
 
@@ -1272,20 +1275,23 @@ async function skillFindings(
         findings.push(`${name}: ${FLOW_REL} ${stepId}: the route hands the model call ${JSON.stringify(handedCall.stepToolPolicy)} as the step's tool list; the flow gives it ${JSON.stringify(policy)}`);
         continue;
       }
+      if (named.model !== undefined && handed.picked.runModel !== undefined) {
+        findings.push(`${name}: ${FLOW_REL} ${stepId}: the route hands on the model of the run too, which takes the place of the model the step names`);
+        continue;
+      }
       for (const { provider, way, transport } of WAYS) {
         // A kept list can exclude the container or give a reader name to an action.
         const inline = (transport === "provider_container" && policy.kind === "declared" && !policy.tools.includes("container_skills")) ||
           (transport === "hosted_shell" && listed.some((name) => BUILTIN_TOOL_MODEL_FACING_NAMES.shell.includes(name)));
         const expected = inline ? "system_prompt_inline" : transport;
         bridge.calls.length = 0;
+        const input = { ...handedCall, injectedSkills, extraTools: [...tools, mcpServer([...listed, UNLISTED_ACTION])] };
+        // The picked provider's call goes through core's own forwarding of the provider and the model. The model a run
+        // keeps is left out: it is read from the database, and it is there only for a step that names none.
         await withActorContext(actor, () =>
-          runSkillAwareDeterministicLlmTask({
-            ...handedCall,
-            provider,
-            ...(provider === handed.provider && handed.model !== undefined ? { model: handed.model } : {}),
-            injectedSkills,
-            extraTools: [...tools, mcpServer([...listed, UNLISTED_ACTION])],
-          } as never),
+          provider === handed.provider
+            ? forwardAsPicked({ ...input, ...handed.picked, runModel: undefined } as never)
+            : runSkillAwareDeterministicLlmTask({ ...input, provider } as never),
         );
         const where = `${name}: ${FLOW_REL} ${stepId}: on the ${way} way${inline ? " (instruction text)" : ""}`;
         const calls = adapterCalls();
@@ -1890,8 +1896,8 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
     ]);
   });
 
-  // red-first-pin: a skill that only the sandbox holds is a finding when it must stay out
-  it("a skill that only the sandbox holds is a finding when it must stay out", async () => {
+  // red-first-pin: a skill that only the sandbox has is a finding when it must stay out
+  it("a skill that only the sandbox has is a finding when it must stay out", async () => {
     const id = CHOSEN[0]!;
     const upload = { type: "container_skills", skills: [{ skillId: uploadIdOf(id), version: uploadOf(pinnedRevOf(id)) }] };
     const staging = (skillId: string, content: string): RecordedCall => ({
@@ -2069,12 +2075,23 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
     generateMock.mockClear();
     const r = await skillFindings(MADE_UP, flowOf([modelStep("write", undefined, data)]), () => false);
     expect(r.findings).toEqual([]);
-    // One call for each way; the model the step names goes to its own provider and to no other.
+    // One call for each way; the call of the provider the step names has the model it names. The other two ways are
+    // tried without a model.
     expect(generateMock.mock.calls.map(([input]) => input.model)).toEqual(WAYS.map((w) => (w.provider === "openai" ? "made-up-model" : undefined)));
     const [last, ...more] = adapterCalls();
     expect(more).toEqual([]);
     expect(last).toMatchObject({ prompt: data.user, maxSteps: 9 });
     expect(last!.system).toContain(data.system);
+    // A step can name its model by `model_id` alone, one of the route's own list; its provider is then the configured one.
+    const routeSource = await fsp.readFile(path.join(process.cwd(), "src/app/api/llm-bridge/route.ts"), "utf8");
+    const listed = /MODEL_ID_ALLOWLIST = new Set<string>\(\[\s*"([^"]+)"/.exec(routeSource)?.[1];
+    expect(listed).toBeTruthy();
+    const byModelId: StepData = { ...data, model_id: listed };
+    delete byModelId.cinatra_llm;
+    generateMock.mockClear();
+    const byId = await skillFindings(MADE_UP, flowOf([modelStep("write", undefined, byModelId)]), () => false);
+    expect(byId.findings).toEqual([]);
+    expect(generateMock.mock.calls.map(([input]) => input.model)).toEqual(WAYS.map((w) => (w.provider === "openai" ? listed : undefined)));
   }, 60_000);
 
   // red-first-pin: (g) a step that sends a user envelope is judged by its skills alone
