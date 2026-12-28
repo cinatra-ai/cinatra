@@ -23,7 +23,7 @@ import {
   readPageCaptureFactsForRevision,
 } from "@/lib/artifacts/page-capture-facts-record";
 
-const TYPE = "@cinatra-ai/screenshot-artifact:screenshot";
+const TYPE = "@example/page-capture-artifact:screenshot";
 const FACTS = {
   capturedUrl: "https://shop.example/checkout?step=2",
   viewport: { width: 1440, height: 900 },
@@ -309,7 +309,7 @@ describe("readPageCaptureFactsForRevision (cinatra#4223)", () => {
     expect(readPageCaptureFactsForRevision(input, { runQuery: () => [] })).toEqual({ status: "absent" });
     expect(
       readPageCaptureFactsForRevision(input, {
-        runQuery: () => [record({ ...good, objectType: "@cinatra-ai/chart-artifact:chart" })],
+        runQuery: () => [record({ ...good, objectType: "@example/drawn-chart-artifact:chart" })],
       }),
     ).toEqual({ status: "absent" });
   });
@@ -335,8 +335,8 @@ describe("readPageCaptureFactsForRevision (cinatra#4223)", () => {
 
   it("answers unreadable, not absent, for two records of one revision whose types differ", () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
-    const other = record({ ...good, objectType: "@cinatra-ai/chart-artifact:chart" });
-    for (const type of [TYPE, "@cinatra-ai/chart-artifact:chart", "@cinatra-ai/other-artifact:other"]) {
+    const other = record({ ...good, objectType: "@example/drawn-chart-artifact:chart" });
+    for (const type of [TYPE, "@example/drawn-chart-artifact:chart", "@cinatra-ai/other-artifact:other"]) {
       expect(
         readPageCaptureFactsForRevision({ ...input, objectType: type }, { runQuery: () => [record(good), other] }),
       ).toEqual({ status: "unreadable" });
@@ -353,7 +353,7 @@ describe("readPageCaptureFactsForRevision (cinatra#4223)", () => {
     }
     expect(
       readPageCaptureFactsForRevision(input, {
-        runQuery: () => [record({ ...good, objectType: "@cinatra-ai/chart-artifact:chart" })],
+        runQuery: () => [record({ ...good, objectType: "@example/drawn-chart-artifact:chart" })],
       }),
     ).toEqual({ status: "absent" });
   });

@@ -1470,7 +1470,7 @@ describe("conformance-gate — cinatra.llmProvider derivation + leaf parity (cin
   it("derives the llmProvider ABI version + vocabularies from live leaf source", () => {
     expect(UI_RULES.ok).toBe(true);
     expect(UI_RULES.llmProviderAbiVersion).toBe(2);
-    expect([...UI_RULES.llmProviders].sort()).toEqual(["anthropic", "gemini", "openai"]);
+    expect(UI_RULES.llmProviderIdPattern).toBe("^(?=.{1,64}$)[a-z0-9]+(?:-[a-z0-9]+)*$");
     expect(UI_RULES.llmCapabilities).toEqual(["media_input", "function_tools", "native_mcp"]);
     expect([...UI_RULES.nativeMcpStatuses].sort()).toEqual(["dormant", "native", "unsupported"]);
     expect([...UI_RULES.mcpApprovalModes].sort()).toEqual(["approval_required", "auto_execute", "unsupported"]);
@@ -1653,8 +1653,22 @@ describe("conformance-gate — cinatra.llmProvider (optional; fail-closed at pub
     rmSync(pkgDir, { recursive: true, force: true });
   });
 
-  it("flags an unknown provider (derived vocabulary)", () => {
-    const pkgDir = writeFixture(connectorWithLlmProvider({ ...validLlmProvider, provider: "mistral" }));
+  const madeUpProvider = {
+    ...validLlmProvider,
+    provider: "made-up-provider",
+    models: { default: "made-up-model", allowed: ["made-up-model"] },
+  };
+
+  it("accepts a made-up provider", () => {
+    const pkgDir = writeFixture(connectorWithLlmProvider(madeUpProvider));
+    const result = runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT });
+    expect(result.conform).toBe(true);
+    rmSync(pkgDir, { recursive: true, force: true });
+  });
+
+  // red-first-pin: flags a malformed provider id
+  it("flags a malformed provider id", () => {
+    const pkgDir = writeFixture(connectorWithLlmProvider({ ...madeUpProvider, provider: "made_up" }));
     const result = runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT });
     expect(result.conform).toBe(false);
     expect(llmProviderBlockingRules(result)).toContain("manifest.llm-provider-provider");

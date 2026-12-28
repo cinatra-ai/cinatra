@@ -29,6 +29,19 @@ a capability need declares `capabilityRequired` (satisfied by any provider the
 capability matrix maps to). `media-transcript-agent` already declares this shape
 — no manifest change was required to satisfy the ratified vocabulary.
 
+### The form of a written `cinatra.llmRequirements`
+
+An agent package may state its need in `package.json` too, as
+`cinatra.llmRequirements`: a list with at least one item. An item holds
+`preferredProvider` (a provider name of 1–64 characters in lowercase kebab case),
+`capabilityRequired` (`media_input`, `function_tools` or `native_mcp`), or both,
+and no other key. The shared extension check gives an advisory finding when a
+written entry has another form, whether or not the package ships a flow. It does
+not ask for the entry, does not compare it with the flow and does not ask whether
+a provider of that name exists. The flow stays the source of truth: nothing in
+the product reads the entry yet, and packaging does not carry it into the
+published package.
+
 ### Rejected: a `kind: "connector"` dependency edge on the provider connector
 
 The epic offered an alternative — model the requirement as a canonical
@@ -173,6 +186,9 @@ model check (OAS-LLM-002) for such a provider. The model:
   `packages/sdk-extensions/src/llm-provider-contract.ts`. Host-side byte-mirror
   (schema + activated-declaration store + resolvers + enforcement):
   `packages/agents/src/llm-provider-policy.ts`.
+- `provider` accepts any id matching `LLM_PROVIDER_ID_PATTERN` (strict lowercase
+  kebab case, up to 64 characters). Core still offers and calls only providers
+  in `LLM_PROVIDERS`.
 - `capabilities.native_mcp.status` ∈ `"native" | "unsupported" | "dormant"`.
   Only `"native"` satisfies `native_mcp`; `"dormant"` means the translator code
   ships ahead of the declaration flip (the dormant-Gemini ordering) and is

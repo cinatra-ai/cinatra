@@ -6053,7 +6053,8 @@ describe("core/extension border — vendor-short-name-in-core-name", () => {
         expect(doc.rules).toContain(EXPORTS_RULE);
         const recorded = doc.entries.filter((x: { rule: string }) => x.rule === EXPORTS_RULE);
         expect(recorded.map((x: { key: string }) => x.key).sort()).toEqual(found);
-        expect(found).not.toEqual([]);
+        // The last page on this list now imports the neutral connect names (cinatra#7254).
+        expect(found).toEqual([]);
         expect(recorded.filter((x: { reason: string }) => !/cinatra#\d+ removes it\.$/.test(x.reason))).toEqual([]);
       }, 120_000);
     });
@@ -9040,7 +9041,7 @@ describe("core/extension border — core-app-file-imports-vendor-named-module", 
     const r = agate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
     const found = r.findings.filter((f) => f.rule === APP_RULE).map((f) => `${f.file}::${f.detail}`).sort();
     expect(found).toContain("src/app/setup/model/actions.ts::imports src/lib/nango-system.ts (file nango-system carries nango)");
-    expect(found).toContain("src/app/configuration/llm/apis-page.tsx::imports packages/sdk-ui/src/nango.ts (file nango carries nango)");
+    expect(found).toContain("src/app/configuration/llm/apis-page.tsx::imports src/lib/nango-system.ts (file nango-system carries nango)");
     const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
     expect(doc.rules).toContain(APP_RULE);
     const recorded = doc.entries.filter((x: { rule: string }) => x.rule === APP_RULE);
@@ -9476,7 +9477,8 @@ describe("core/extension border — more vendor name positions", () => {
   const IMPORT = "vendor-named-module-import";
   const CONSTANT = "vendor-name-in-module-constant";
   const FUNCTION = "vendor-name-in-local-function";
-  const rules = [MEMBER, HOST, FOLDER, IMPORT, CONSTANT, FUNCTION];
+  const VALUE = "vendor-name-in-permitted-value";
+  const rules = [MEMBER, HOST, FOLDER, IMPORT, CONSTANT, FUNCTION, VALUE];
   const inspect = inspectVendorPositions;
   const scan = (rule: string, files: Record<string, string>) =>
     inspect(files).violations.filter((f) => f.rule === rule).map((f) => `${f.file}::${f.detail}`).sort();
@@ -9979,6 +9981,100 @@ describe("core/extension border — more vendor name positions", () => {
     expect(functions("function quillRun() {}", path)).toEqual(count ? ["quillRun carries quill"] : []);
   });
 
+  const values = (text: string, path = file) => scan(VALUE, { [path]: text }).map((found) => found.slice(`${path}::`.length));
+
+  // The faults cinatra#7326 was filed for, as core wrote them, with a made-up vendor.
+  it.each([
+    ["src/lib/contract.ts", "schema value quill", 'import { z } from "zod";\nexport const siteSchema = z.object({\n  client: z.literal("quill"),\n  sites: z.array(z.string()),\n}).strict();'],
+    ["packages/sample/src/objects.ts", "schema value quill", 'import { z } from "zod";\nregister({\n  schema: z.object({ provider: z.enum(["quill", "default"]).optional() }),\n});'],
+    ["packages/sample/src/policy.ts", "list PROVIDERS value quill", 'export const PROVIDERS = ["quill", "local"] as const;\nexport const policySchema = z.object({ provider: z.enum(PROVIDERS) });'],
+    ["src/lib/token.ts", "list KINDS value quill", 'const KINDS: ReadonlySet<string> = new Set<Kind>([\n  "quill",\n]);'],
+    ["src/lib/guard.ts", "list PUBLIC_PATHS value /api/quill/webhook", 'const PUBLIC_PATHS = [\n  "/api/health",\n  "/api/quill/webhook",\n];'],
+  ])("refuses the permitted value of %s: %s", (path, label, text) => {
+    expect(values(text, path)).toEqual([`${label} carries quill`]);
+    expect(values(text.replaceAll("quill", "neutral"), path)).toEqual([]);
+  });
+
+  // The table of the border document, row by row.
+  it.each<[string, string | null, string[]]>([
+    ["z.literal", "schema", [
+      'const s = z.literal("quill")', "const s = z.literal(`quill`)", 'const s = z.literal(["quill", "local"])', 'const s = z.literal("quill" as const)',
+      'function run() { return z.object({ kind: z.literal(("quill")!) }) }',
+    ]],
+    ["z.enum", "schema", [
+      'const s = z.enum(["quill"])', 'const s = z.enum(["local", "quill"] as const).optional()', 'const s = z.object({ kind: z.array(z.enum(["quill"])) })',
+      'const s = z.enum(["quill"] satisfies Kind[])',
+    ]],
+    ["a default of a schema", "schema", ['const s = z.string().default("quill")', 'const s = z.enum(KINDS).optional().default("quill")']],
+    ["enum beside a type", "schema", [
+      'const s = { type: "string", enum: ["quill"] }', 'run({ kind: { "type": kind, "enum": ["local", "quill"] as const } })',
+      'const s = { type: "object", properties: { default: { type: "string", enum: ["quill"] } } }',
+    ]],
+    ...["properties", "$defs"].map((key): [string, string, string[]] => [`enum directly under ${key}`, "schema", [
+      `const s = { ${key}: { kind: { enum: ["quill"] } } }`, `const s = { ${key}: { examples: ({ enum: ["quill"] } as const) } }`,
+    ]]),
+    ["enum directly under items", "schema", ['const s = { items: { enum: ["quill"] } }', 'const s = { items: [[{ enum: ["quill"] }]] }']],
+    ...["anyOf", "oneOf", "allOf"].map((key): [string, string, string[]] => [`enum directly under ${key}`, "schema", [
+      `const s = { ${key}: [{ enum: ["local"] }, { enum: ["quill"] }] }`,
+    ]]),
+    ...["examples", "default", "const", "enum"].map((key): [string, null, string[]] => [`enum in the data under ${key}`, null, [
+      `const s = { type: "object", ${key}: [{ enum: ["quill"] }] }`, `const s = { type: "object", ${key}: { type: "string", enum: ["quill"] } }`,
+      `const s = { type: "object", ${key}: [{ properties: { kind: { enum: ["quill"] } } }] }`,
+    ]]),
+    ["enum in another object", null, ['const s = [{ enum: ["quill"] }]', 'run({ kind: { enum: ["quill"] } })', 'const s = { properties: { kind: { options: { enum: ["quill"] } } } }']],
+    ["a schema in parentheses", null, ['const s = (z.string()).default("quill")']],
+    ["a constant list", "list KINDS", [
+      'const KINDS = ["quill"]', 'export const KINDS = ["local", "quill"] as const', 'const KINDS: Kind[] = ["quill"]', 'const KINDS = (["quill"] satisfies Kind[])!',
+    ]],
+    ["a constant list in a holder", "list KINDS", [
+      'const KINDS = new Set(["quill"])', 'const KINDS = new Set<string>(["quill"] as const)', 'const KINDS = Object.freeze(["quill"])', 'const KINDS = Object.freeze(new Set(["quill"]))',
+    ]],
+    ["a list elsewhere", null, ['function run() { const KINDS = ["quill"] }', 'const KINDS = pick(["quill"])', 'const KINDS = ["quill"].map(run)', 'const KINDS = new Map(["quill"])']],
+    ["another declaration", null, [
+      'let KINDS = ["quill"]', 'var KINDS = ["quill"]', 'declare const KINDS: ["quill"]',
+      'using KINDS = ["quill"]', 'await using KINDS = ["quill"]', 'const [KINDS] = ["quill"]',
+    ]],
+    ["an object or list inside a list", null, ['const KINDS = [{ id: "quill" }]', 'const KINDS = [["quill", 1]]']],
+    ["a string that is not written out", null, ["const KINDS = [`quill-${other}`]", 'const KINDS = ["qu" + "ill"]', "const s = z.literal(QUILL)", "const s = z.enum(quillKinds)"]],
+    ["a text or a web link", null, ['const KINDS = ["use quill"]', 'const KINDS = ["https://quill.example"]', 'const s = z.string().default("use quill")']],
+    ["another text of a schema", null, ['const s = z.string().describe("quill")', 'const s = z.string().startsWith("quill")', 'const s = other.literal("quill")', 'const s = { type: "quill" }']],
+    ["a value that only starts with a vendor", null, ['const KINDS = ["quilling", "tranquill"]', 'const s = z.literal("quilling")']],
+  ])("reads %s", (_form, place, texts) => {
+    for (const text of texts) {
+      expect(values(text), text).toEqual(place ? [`${place} value quill carries quill`] : []);
+      expect(values(text.replaceAll("quill", "neutral")), text).toEqual([]);
+    }
+  });
+
+  it("names each value once per list and once for all schemas of a file", () => {
+    expect(values('const A = ["quill", "quill", "sable"]; const B = ["quill"]; const s = z.union([z.literal("quill"), z.enum(["quill"])])')).toEqual([
+      "list A value quill carries quill", "list A value sable carries sable", "list B value quill carries quill", "schema value quill carries quill",
+    ]);
+  });
+
+  it.each([
+    ["src/lib/quill.ts", 1], ["src/app/run/page.tsx", 1], ["packages/sample/src/run.mjs", 1],
+    ["src/lib/run.test.ts", 0], ["src/lib/generated/run.ts", 0], ["src/lib/run.d.ts", 0], ["packages/sample/run.ts", 0],
+  ])("reads the permitted values of %s: %i", (path, count) => {
+    expect(values('const KINDS = ["quill"]', path)).toEqual(count ? ["list KINDS value quill carries quill"] : []);
+  });
+
+  it("finds a list that a schema of another file takes by name where the list stands", () => {
+    const files = (value: string) => ({
+      "src/lib/kinds.ts": `export const KINDS = ["${value}"];`,
+      "src/lib/schema.ts": 'import { KINDS } from "./kinds";\nexport const s = z.enum(KINDS);',
+    });
+    expect(scan(VALUE, files("quill"))).toEqual(["src/lib/kinds.ts::list KINDS value quill carries quill"]);
+    expect(scan(VALUE, files("neutral"))).toEqual([]);
+  });
+
+  it("reads a schema in a source file and not the same schema in a .json file", () => {
+    const schema = '{ "type": "string", "enum": ["quill"] }';
+    expect(values(`export default ${schema}`, "src/lib/schema.ts")).toEqual(["schema value quill carries quill"]);
+    expect(values(schema, "src/lib/schema.json")).toEqual([]);
+    expect(values(schema, "packages/sample/src/schema.json")).toEqual([]);
+  });
+
   // The host of public package archives, whose download stays in core.
   const archiveHosts = [
     "packages/cli/src/extension-source-hosts.mjs::value of constant DEFAULT_ARCHIVE_HOST carries github",
@@ -9986,6 +10082,15 @@ describe("core/extension border — more vendor name positions", () => {
     "packages/skills/src/repository-package-intake.ts::value of constant GITHUB_ROAD_HOST carries github",
     "src/lib/supplied-package-install.ts::value of constant ARCHIVE_HOST carries github",
   ].map((key) => `${CONSTANT}::${key}`);
+  // The same host in a list, a type name of the published agent file format, and the source of a skill.
+  const permitted = [
+    ...archiveHosts,
+    `${VALUE}::packages/cli/src/extension-source-hosts.mjs::list DEFAULT_GIT_HOSTS value github.com carries github`,
+    `${VALUE}::packages/agents/src/oas-compiler.ts::schema value OpenAiConfig carries openai`,
+    ...["github.com", "www.github.com", "codeload.github.com"].map((host) => `${VALUE}::packages/skills/src/github.ts::list GITHUB_ARCHIVE_HOSTS value ${host} carries github`),
+    `${VALUE}::packages/skills/src/skill-source.ts::list SKILL_SOURCE_ORIGINS value github carries github`,
+    `${VALUE}::packages/skills/src/agent-skill-assignability.ts::list PACKAGE_ID_PREFIXES value github: carries github`,
+  ];
 
   it("matches all ledgers to one scan and records an issue for each row", () => {
     const { findings } = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
@@ -9997,7 +10102,7 @@ describe("core/extension border — more vendor name positions", () => {
       expect(entries.map((row) => row.key).sort(), rule).toEqual(keys);
       // A row without a removing issue is one of the permitted places. Fewer of them is fine.
       const stays = entries.filter((row) => !/cinatra#\d+ removes it\.$/.test(row.reason)).map((row) => `${row.rule}::${row.key}`);
-      expect(stays.filter((key) => !archiveHosts.includes(key))).toEqual([]);
+      expect(stays.filter((key) => !permitted.includes(key))).toEqual([]);
     }
   }, 120_000);
 

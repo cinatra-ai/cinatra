@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import { Suspense, type ComponentType } from "react";
-import { NangoManagedApiCard } from "@cinatra-ai/sdk-ui/nango";
+import { ManagedApiCard } from "@cinatra-ai/sdk-ui/connect";
 import Link from "next/link";
 
 import { maskApiKey } from "./mask-api-key";
@@ -149,7 +149,7 @@ async function OpenAIModalContent() {
 
   return (
     <ConnectorSettingsDialog closeHref="/configuration/llm">
-      <NangoManagedApiCard
+      <ManagedApiCard
         connectorKey="openai"
         title="OpenAI API"
         description="Connect your OpenAI account to power Cinatra's AI features."
@@ -159,7 +159,7 @@ async function OpenAIModalContent() {
         connectLabel="Add API key"
         reconnectLabel="Update API key"
         reconnectConnectionId={getPrimarySavedNangoConnection("openai")?.connectionId}
-        nangoFrontendConfig={nangoFrontendConfig}
+        connectSettings={nangoFrontendConfig}
         connectionServiceReady={connectionServiceReady}
         naked
       >
@@ -267,7 +267,7 @@ async function OpenAIModalContent() {
             <Button type="submit">Save</Button>
           </div>
         </form>
-      </NangoManagedApiCard>
+      </ManagedApiCard>
     </ConnectorSettingsDialog>
   );
 }
