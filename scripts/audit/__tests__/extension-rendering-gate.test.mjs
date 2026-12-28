@@ -33,6 +33,7 @@ import {
   NO_PULL_REQUEST_RUN,
   PULL_REQUEST_RUN,
   UNREADABLE_BASE_RUN,
+  dropContentAtBase,
   envWithoutBase,
   makeFloorRepo,
 } from "./floor-base-fixture.mjs";
@@ -336,6 +337,14 @@ describe("extension-rendering-gate — floor compared with the base", () => {
     const r = checkFloorAgainstBase({ repoRoot: root, env: PULL_REQUEST_RUN });
     expect(r).toMatchObject({ ok: true, status: "introducing" });
     expect(r.lines).toHaveLength(1);
+  });
+
+  it("a base that holds the floor and the gate script but cannot read them FAILS closed", () => {
+    const root = repo({ [GATE_FILE]: "// fixture gate\n", [FLOOR_FILE]: floorOf(ALPHA) }, { [FLOOR_FILE]: floorOf(ALPHA, BETA) });
+    for (const path of [GATE_FILE, FLOOR_FILE]) dropContentAtBase(root, path);
+    const r = checkFloorAgainstBase({ repoRoot: root, env: PULL_REQUEST_RUN });
+    expect(r.ok).toBe(false);
+    expect(r.lines[0]).toContain(`${FLOOR_FILE} cannot be read on the base "origin/main"`);
   });
 
   it("a base that holds the gate script but not the floor FAILS closed", () => {

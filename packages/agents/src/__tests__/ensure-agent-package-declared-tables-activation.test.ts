@@ -24,10 +24,10 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
-const OAS_PATH = "/extensions/cinatra-ai/blog-pipeline-agent/cinatra/oas.json";
+const OAS_PATH = "/extensions/example/story-pipeline-agent/cinatra/oas.json";
 /** The dir the activation must be handed — the agent's own manifest dir. */
-const PACKAGE_DIR = "/extensions/cinatra-ai/blog-pipeline-agent";
-const PACKAGE = "@cinatra-ai/blog-pipeline-agent";
+const PACKAGE_DIR = "/extensions/example/story-pipeline-agent";
+const PACKAGE = "@example/story-pipeline-agent";
 
 const OAS_CONTENT = JSON.stringify({
   agentspec_version: "26.1.0",
