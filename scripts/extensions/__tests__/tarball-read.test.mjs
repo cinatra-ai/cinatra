@@ -208,7 +208,7 @@ describe("reading a package tarball", () => {
     expect(Pax.parse(record).path).toBe("package/from-the-record");
     const result = readPackageTarball(archive(good, metadata(record), short));
     await expect(result).rejects.toMatchObject({ code: "extended-header" });
-    await expect(result).rejects.toThrow('an entry whose name starts with "made-up"');
+    await expect(result).rejects.toThrow('an entry whose last path part starts with "made-up"');
     await expect(result).rejects.not.toThrow("from-the-record");
   });
 
@@ -302,14 +302,17 @@ describe("reading a package tarball", () => {
   it.each([
     ["too long for the header", "f".repeat(101)],
     ["not in ASCII", "\u00e9"],
-  ])("refuses what npm pack writes for a name %s, with the start of that name and what to do", async (_, name) => {
+    ["not in ASCII, in a folder", "src/\u00e9.js"],
+    ["too long by its folders", `${"d".repeat(120)}/${"e".repeat(120)}/index.js`],
+  ])("refuses what npm pack writes for a name %s, with the start of its last part and what to do", async (_, name) => {
     const input = await packed([name, "package.json"]);
     await refuses(input, "extended-header");
     const message = await readPackageTarball(input).then(() => "", (error) => error.message);
-    const start = JSON.parse(/an entry whose name starts with (".*")\./.exec(message)[1]);
-    expect(name.startsWith(start)).toBe(true);
-    expect(start.length).toBeGreaterThanOrEqual(Math.min(name.length, 80));
-    expect(message).toContain("shorter name in ASCII");
+    const start = JSON.parse(/an entry whose last path part starts with (".*")\./.exec(message)[1]);
+    const last = name.split("/").at(-1);
+    expect(last.startsWith(start)).toBe(true);
+    expect(start.length).toBeGreaterThanOrEqual(Math.min(last.length, 80));
+    expect(message).toContain("the file and its folders shorter names in ASCII");
   }, 60_000);
 
   it("refuses parser warnings", async () => {

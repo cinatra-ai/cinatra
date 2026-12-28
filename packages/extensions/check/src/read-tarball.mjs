@@ -30,11 +30,11 @@ function broken(path) {
 }
 
 // What such a header stands for is not read. Its own name field can carry the
-// start of the entry's file name, shortened where that is long, and no more is
-// said of it.
+// start of the last part of the entry's path, without the folders and shortened
+// where that part is long, and no more is said of it.
 function extendedHeader(start) {
-  const which = start ? ` It was written for an entry whose name starts with ${JSON.stringify(start)}.` : "";
-  return new TarballError("extended-header", `The archive holds an extended header or a long name block, which is not read. A packer writes one for a file name that is too long or not in ASCII: give the file a shorter name in ASCII and pack again.${which}`);
+  const which = start ? ` It was written for an entry whose last path part starts with ${JSON.stringify(start)}.` : "";
+  return new TarballError("extended-header", `The archive holds an extended header or a long name block, which is not read. A packer writes one for a file name that is too long or not in ASCII: give the file and its folders shorter names in ASCII and pack again.${which}`);
 }
 
 function noFiles() {
