@@ -2,7 +2,7 @@
 //
 // Read: `license` of package.json when it is exactly a name of STANDARD, and each file at the
 // top level named LICENSE, LICENSE.md, LICENSE.txt or COPYING, in any case. Every run of white
-// space counts as one space; nothing else is evened out. A file that is as a whole the text of
+// space counts as one space, and a copyright line ends where its line ends; nothing else is evened out. A file that is as a whole the text of
 // the other license is refused, unless another file at the top level has "license" or
 // "copying" in its name: that one is not read and can hold the named license. A file that is no standard text
 // gets one hint, and the check does not say why it differs. A package without a file that is
@@ -17,39 +17,35 @@ const LIKE_A_LICENSE_FILE = /^[^/]*(?:licen[cs]e|copying)[^/]*$/i;
 /** The text with every run of white space as one space. */
 const oneSpaced = (text) => text.split(/\s+/).filter(Boolean).join(" ");
 
-/** The same, with the line breaks kept: the free lines end at theirs. No line is empty. */
-const inLines = (text) => text.split(/\r\n|\r|\n/).map(oneSpaced).filter(Boolean).join("\n");
+// Every character that ends a line, those that editors seldom show included.
+const LINE_END = /[\n\v\f\r\x1c-\x1e\x85\u2028\u2029]/;
+/** The same, with the line breaks kept: a free copyright line ends at its own. No line is empty. */
+const inLines = (text) => text.split(LINE_END).map(oneSpaced).filter(Boolean).join("\n");
 
 /** A pattern of the words of a standard text. Each space of it can be a line break in the file. */
 const words = (text) => oneSpaced(text).replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replaceAll(" ", "[ \\n]");
 
-const APACHE_COPYRIGHT = "Copyright [yyyy] [name of copyright owner]";
-const [ABOVE_COPYRIGHT, BELOW_COPYRIGHT] = APACHE_APPENDIX.split(APACHE_COPYRIGHT);
-/** The appendix can be left out. Its copyright line is free, at its place and nowhere else. */
+/** A free line: the word "Copyright" and what follows in the same line, up to its end. */
+const COPYRIGHT_LINE = "Copyright .*\\n";
+
+const OPEN_COPYRIGHT = "Copyright [yyyy] [name of copyright owner]";
+const [ABOVE_COPYRIGHT, BELOW_COPYRIGHT] = APACHE_APPENDIX.split(OPEN_COPYRIGHT);
+/** The appendix can be left out. Its one copyright line is free, at its place and nowhere else. */
 const APACHE = new RegExp(
-  `^${words(APACHE_TERMS)}(?:[ \\n]${words(ABOVE_COPYRIGHT)}[ \\n](?:${words(APACHE_COPYRIGHT)}|Copyright[ \\n].*)[ \\n]${words(BELOW_COPYRIGHT)})?$`,
+  `^${words(APACHE_TERMS)}(?:[ \\n]${words(ABOVE_COPYRIGHT)}[ \\n](?:${words(OPEN_COPYRIGHT)}[ \\n]|${COPYRIGHT_LINE})${words(BELOW_COPYRIGHT)})?$`,
 );
 
-const MIT = new RegExp(`(?:^|[ \\n])${words(MIT_TEXT)}$`);
 const MIT_TITLES = ["The MIT License (MIT)", "The MIT License", "(The MIT License)", "MIT License (MIT)", "MIT License", "MIT"];
-/** What can stand above the text of MIT: a title, or the word "Copyright" and the rest of its line. */
-const ABOVE_MIT = new RegExp(`^(?:${MIT_TITLES.map(words).join("|")}|Copyright[ \\n].*)(?:[ \\n]|$)`);
+/** Above the text of MIT can stand one title, and below it any number of copyright lines. */
+const MIT = new RegExp(`^(?:(?:${MIT_TITLES.map(words).join("|")})[ \\n])?(?:${COPYRIGHT_LINE})*${words(MIT_TEXT)}$`);
 
-function isMit(text) {
-  const found = MIT.exec(text);
-  if (found === null) return false;
-  let above = text.slice(0, found.index);
-  while (ABOVE_MIT.test(above)) above = above.replace(ABOVE_MIT, "");
-  return above === "";
-}
-
-/** For each license, whether the whole text (`inLines`) is its standard text. */
-const STANDARD = { "Apache-2.0": (text) => APACHE.test(text), MIT: isMit };
+/** For each license, the pattern of its standard text as a whole file (`inLines`). */
+const STANDARD = { "Apache-2.0": APACHE, MIT };
 
 /** The name of the license whose standard text the file is as a whole, or undefined. */
 function standardName(file) {
   const text = inLines(file);
-  return Object.keys(STANDARD).find((name) => STANDARD[name](text));
+  return Object.keys(STANDARD).find((name) => STANDARD[name].test(text));
 }
 
 export function licenseTextFindings(pkg, paths, readText) {
