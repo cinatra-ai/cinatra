@@ -37,7 +37,7 @@ import { createRedactingPacote, ensureConfig, registryScopedAuthOptions } from "
  */
 const pacote = createRedactingPacote(pacoteImpl);
 import { buildRegistryAuthArgs } from "./cli-flags";
-import { buildAgentPackageFiles, type BuildAgentPackageInput } from "./package-files";
+import { buildAgentPackageFiles, publishedSdkAbiRange, type BuildAgentPackageInput } from "./package-files";
 import { compileOasAgentJson } from "../oas-compiler";
 import {
   ARTIFACT_PRODUCES_ENFORCEMENT,
@@ -827,6 +827,7 @@ export async function publishAgentPackageFromGitDir(
       // survive the rebuild — same class of fix, same rebuild site as logo.
       ...(displayName !== undefined ? { displayName } : {}),
       ...(vendor !== undefined ? { vendor } : {}),
+      sdkAbiRange: publishedSdkAbiRange((gitPkgJson.cinatra as Record<string, unknown> | undefined)?.sdkAbiRange),
       // The release note the publisher supplied. It no longer lives in a root
       // agent.json; the registry read (`toSummary`) takes it from this block.
       ...(changelog !== undefined ? { changelog } : {}),
@@ -1152,6 +1153,8 @@ export async function publishExtensionPackageFromDir(
     publishConfig: { registry: resolvedConfig.registryUrl },
     cinatra: {
       ...incomingCinatra,
+      // An artifact package carries no such statement (its own rule).
+      ...(input.kind === "skill" ? { sdkAbiRange: publishedSdkAbiRange(incomingCinatra.sdkAbiRange) } : {}),
       kind: input.kind,
       apiVersion: "cinatra.ai/v1",
     },
