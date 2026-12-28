@@ -520,7 +520,7 @@ export async function resolveExternalMcpServerBearer(
   // "externalMcp") but NO blob pointer record — they are connection-ADDRESSED
   // (use-gate only; no candidate selection; no blob lookup). The mint is
   // audited as an InternalWorker BOUND to the identity row's organization. A
-  // missing identity row (pre-seed deployments run core__0015) or a deny
+  // missing identity row or a deny
   // fails CLOSED into the callers' `null = no auth header` contract — no
   // credential is ever fetched past a deny.
   const gated = await gateExternalMcpConnectionUse(row);
@@ -1325,12 +1325,6 @@ export class TwentyConnectionError extends Error {
   }
 }
 
-/** Current Twenty connection state for the setup page (never returns the key). */
-export type TwentyConnectionState = {
-  connected: boolean;
-  instanceUrl: string | null;
-};
-
 /**
  * True for a hostname that is loopback, RFC-1918 private, or link-local (incl.
  * the 169.254.169.254 cloud-metadata address). The probe + the LLM-facing proxy
@@ -1428,14 +1422,6 @@ async function probeTwentyKey(
   } finally {
     clearTimeout(timer);
   }
-}
-
-/** Read the current Twenty connection state from the singleton row. */
-export function getTwentyConnectionState(): TwentyConnectionState {
-  const row = getExternalMcpServerById(TWENTY_WORKSPACE_ROW_ID);
-  if (!row) return { connected: false, instanceUrl: null };
-  const instanceUrl = row.serverUrl.replace(/\/mcp$/i, "");
-  return { connected: row.enabled && Boolean(row.nangoConnectionId), instanceUrl };
 }
 
 /**
@@ -1594,7 +1580,7 @@ export async function saveTwentyConnection(
   // (5) Identity-seam insert (cinatra#952 W2): the external-MCP connection
   // gets its identity row (connector_key "externalMcp", owner = the
   // connecting admin) + the owner-scoped grant seed. Without an owner
-  // (legacy programmatic path) the row is left for the core__0015 seed.
+  // (legacy programmatic path) the row gets none.
   at("identity");
   if (input.owner) {
     const { registerSavedConnectionIdentity } = await import(

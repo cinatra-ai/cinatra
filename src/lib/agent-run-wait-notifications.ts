@@ -59,7 +59,6 @@ import type {
 // unit-testable and pulls no agents service graph onto a cold import.
 import {
   classifyRunWaitInterrupt,
-  waitNotificationLandsInConversation,
   type RunWaitInterruptDescriptor,
   type RunWaitInterruptKind,
 } from "@cinatra-ai/agents/run-surface-status";
@@ -452,35 +451,20 @@ export const runWaitNotifier: RunWaitNotifier = {
       // Canonical run deep-link (templateId → packageName). Undefined for an
       // unresolvable run → a still-durable but link-less notification.
       const runHref = await resolveAgentRunHref({ runId });
-      // WHERE THIS NOTIFICATION LANDS (cinatra#2729).
+      // WHERE THIS NOTIFICATION LANDS (cinatra#2729, cinatra#7540).
       //
-      // A run started in a conversation plays its whole lifecycle there, so
-      // "needs your input" has to return the reader to that conversation and
-      // its live card; the run page is a second copy of the same gate. ONLY the
-      // input wait lands there — an approval gate is a review, and the run page
-      // is where a review is taken.
+      // A run started in a conversation plays its whole lifecycle there: its run
+      // card shows every step that stops the run for the starter's answer. So
+      // the status alone decides, not the kind of the step, which is recorded
+      // only after this notification went out. The kind decides the wording. A
+      // `pending_input` wait is resumed on the run page and keeps that link.
       //
       // Best-effort, like every other refinement on this path: no resolvable
       // conversation (a run started outside chat, a turn not yet persisted, a
-      // store that cannot answer) keeps the run page, the pre-existing
-      // destination.
-      //
-      // The classification is DERIVED here and never stated by the caller: every
-      // caller of this seam is `transitionRunStatus`, which knows only that a
-      // status changed. The one wait that states its own flavour — the
-      // recommendation hold, which carries no interrupt to derive from — enters
-      // through `onEnterRecommendationHold` below instead (cinatra#2838 dropped the
-      // unused caller-supplied field from this seam).
-      //
-      // AND THE REVIEW LANDS THERE TOO (cinatra#2930, epic #2926 W3). The plan
-      // states the destination for both in one sentence — "the notification
-      // links to the conversation the run was started from — for the review as
-      // for a question — and to the run page otherwise" — so the predicate is
-      // `waitNotificationLandsInConversation`, which asks WHERE, while
-      // `classifyRunWaitInterrupt` goes on answering WHAT THE COPY IS. A review
-      // is still an approval in every word the reader sees; only the link moves.
+      // store that cannot answer) keeps the run page. Whether the conversation
+      // can still be opened is not asked here, for no kind of step.
       let href = runHref;
-      if (waitNotificationLandsInConversation(interrupt)) {
+      if (reason === "pending_approval") {
         const { findChatConversationPathForAgentRun } = await import(
           "@/lib/assistant-thread-store"
         );

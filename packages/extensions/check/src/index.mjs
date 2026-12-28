@@ -2,6 +2,7 @@
 
 import { builtInRules } from "./constants.mjs";
 import { licenseDeclarationFindings } from "./license-declaration.mjs";
+import { licenseTextFindings } from "./license-text.mjs";
 import { fileListFindings } from "./list-limits.mjs";
 import { packageTree } from "./package-files.mjs";
 import {
@@ -80,6 +81,7 @@ export function checkExtensionFiles(files, { expectedKind, rules = builtInRules(
       ...checkKindRoles(pkg, [...tree.paths, ...setupFolders].sort()),
       ...checkManifest(tree, hasManifest ? pkg : written, rules),
       ...licenseDeclarationFindings(pkg, tree.paths, readText),
+      ...licenseTextFindings(pkg, tree.paths, readText),
       ...checkAgentKindRoles(pkg),
       ...(pkg.cinatra && typeof pkg.cinatra === "object" ? extensionKindFindings(pkg) : []),
       ...readmeFindings(pkg, readText),
