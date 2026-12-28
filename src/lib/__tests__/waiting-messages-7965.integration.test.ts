@@ -389,6 +389,17 @@ describe.skipIf(!RUN)("the server and the messages that wait", () => {
       expect(lastWords(thread)).toEqual(["text of m-1"]);
     });
 
+    it("does not wait longer for an answer when one more message comes", async () => {
+      const thread = await conversation();
+      const until = async () => (await db.query(`SELECT look_after::text AS until FROM ${LANES} WHERE thread_id = $1`, [thread])).rows[0].until;
+      await add(thread, "m-1", { behind: "a-1" });
+      const first = await until();
+      await add(thread, "m-2", { behind: "a-1" });
+      expect(await until()).toBe(first);
+      await add(thread, "m-3", { behind: "a-2" });
+      expect(await until()).not.toBe(first);
+    });
+
     it("remembers nothing in a lane that was empty", async () => {
       const thread = await conversation();
       const first = await question(thread, 1);

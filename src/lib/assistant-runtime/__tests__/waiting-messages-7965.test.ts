@@ -157,6 +157,17 @@ describe("a look at the messages that wait", () => {
     expect(answers.sendWaitingMessages).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ after }));
   });
 
+  it("asks for the provider in the frame of the person", async () => {
+    const { getActorContext } = await import("@cinatra-ai/llm/actor-context");
+    const frames: unknown[] = [];
+    describeLlmRuntimeUnavailability.mockImplementation(async () => {
+      frames.push(getActorContext());
+      return null;
+    });
+    await look(lane());
+    expect(frames).toEqual([person.actorContext]);
+  });
+
   it("refuses all messages of a person without the right, and looks again for the others", async () => {
     rightsOfAsker.mockResolvedValueOnce(null);
     const of = (id: string, askedByUserId: string) => message(id, { askedByUserId });
