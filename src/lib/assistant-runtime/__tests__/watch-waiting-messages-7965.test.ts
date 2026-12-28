@@ -65,11 +65,16 @@ it("goes on with the other conversations when looks never come back, and says wh
 });
 
 it("looks again at a conversation after a minute, and not before", async () => {
-  lookAtWaiting.mockImplementation(never);
+  const back: (() => void)[] = [];
+  lookAtWaiting.mockImplementation(() => new Promise<void>((resolve) => void back.push(resolve)));
   store.lanesToLookAt.mockResolvedValue(lanes("minute"));
   start();
   await seconds(60);
   expect(looksAt("minute")).toBe(1);
+  await seconds(15);
+  expect(looksAt("minute")).toBe(2);
+  // The lost one comes back. The new one has not.
+  back[0]?.();
   await seconds(15);
   expect(looksAt("minute")).toBe(2);
 });

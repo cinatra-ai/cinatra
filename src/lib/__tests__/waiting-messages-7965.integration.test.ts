@@ -386,13 +386,14 @@ describe.skipIf(!RUN)("the server and the messages that wait", () => {
 
     it("counts no answer again that the person had passed, when a message comes late", async () => {
       const thread = await conversation();
-      const first = await question(thread, 1);
-      await stop(thread, "a-1");
-      await first.end();
+      await (await question(thread, 1)).end();
+      const second = await question(thread, 2);
+      await stop(thread, "a-2");
+      await second.end();
       // The person goes on after it, and changes this one meanwhile.
       await add(thread, "m-1");
       await change(thread, "m-1", { kind: "edit" });
-      await add(thread, "m-2", { behind: "a-1" });
+      await add(thread, "m-2", { behind: "a-2" });
       expect(await lane(thread)).toMatchObject({ stopped: false });
       await change(thread, "m-1", { kind: "leave" });
       await look(thread);
@@ -612,6 +613,16 @@ describe.skipIf(!RUN)("the server and the messages that wait", () => {
         `SELECT asked_by_user_id FROM ${TURNS} WHERE thread_id = $1 AND role = 'assistant' AND message_id <> 'a-1' ORDER BY created_at`, [thread],
       );
       expect(rows.map((row) => row.asked_by_user_id)).toEqual(["u-1", "u-2", "u-1"]);
+    });
+
+    it("runs in the organization in which the person wrote it, not in another one of the same person", async () => {
+      const thread = await conversation({ ownerUserId: "u-2" });
+      for (const org of ["org-2", "org-1"]) {
+        await add(thread, `in ${org}`, { user: "u-2", org });
+        await look(thread);
+        await settled(thread);
+      }
+      expect(of(thread).map(({ user, org }) => [user, org])).toEqual([["u-2", "org-2"], ["u-2", "org-1"]]);
     });
 
     it("lets A send the message of B now, as B", async () => {

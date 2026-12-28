@@ -94,12 +94,11 @@ type State = {
 const run = (queries: { text: string; values: unknown[] }[]) =>
   runPostgresQueriesAsync({ connectionString: getPostgresConnectionString(), queries });
 
-/** The answers that count for a place: `turn` had it, or gave it up when its page went away. */
-const ofPlace = (turn: string) =>
-  `${turn}.thread_id = l.thread_id AND ${turn}.run_id IS NOT NULL AND (${turn}.answer_slot = l.place OR ${turn}.end_reason = 'left')`;
 const after = (turn: string, other: string) => `(${turn}.created_at, ${turn}.id) > (${other}.created_at, ${other}.id)`;
-/** Those of them that nobody has passed yet. */
-const counts = (turn: string) => `${ofPlace(turn)}
+/** The answers that count for a place: `turn` had it, or gave it up when its page went away,
+ *  and nobody has passed it yet. */
+const counts = (turn: string) => `${turn}.thread_id = l.thread_id AND ${turn}.run_id IS NOT NULL
+  AND (${turn}.answer_slot = l.place OR ${turn}.end_reason = 'left')
   AND NOT EXISTS (SELECT 1 FROM ${TURNS} passed WHERE passed.id = l.passed_turn_id AND NOT ${after(turn, "passed")})`;
 const behindBegan = (message: string) =>
   `EXISTS (SELECT 1 FROM ${TURNS} seen WHERE seen.thread_id = l.thread_id AND seen.message_id = ${message} AND seen.run_id IS NOT NULL)`;
@@ -213,16 +212,16 @@ export type AddedMessage =
 /** What a new message changes in its lane; $12 is `behind`. Who writes one goes on, so no
  *  answer from before `behind` holds anything any more; without `behind` none that has ended,
  *  or that a person has stopped. An answer that still counts holds them again at the next
- *  look. The first message in an empty lane starts everything again. */
+ *  look. An answer that was passed once never holds anything again. */
 const laneOf = (first: boolean): string => `
   behind = $12::text, look_after = CASE WHEN $12::text IS NULL OR ${behindBegan("$12::text")} THEN NULL
     ${first ? "" : "WHEN l.behind = $12::text THEN l.look_after"} ELSE clock_timestamp() + ${BEHIND_MS} * interval '1 millisecond' END,
   ${first ? "hold = NULL, send_next = NULL, known_cards = NULL" : "hold = NULLIF(NULLIF(NULLIF(hold, 'stopped'), 'error'), 'unanswered')"},
   passed_turn_id = COALESCE((SELECT a.id FROM ${TURNS} a
-    WHERE ${first ? ofPlace("a") : counts("a")} AND (a.status <> 'running' OR a.stop_requested_at IS NOT NULL OR $12::text IS NOT NULL)
+    WHERE ${counts("a")} AND (a.status <> 'running' OR a.stop_requested_at IS NOT NULL OR $12::text IS NOT NULL)
       AND NOT EXISTS (SELECT 1 FROM ${TURNS} seen WHERE seen.thread_id = l.thread_id AND seen.message_id = $12::text
                          AND seen.run_id IS NOT NULL AND NOT ${after("seen", "a")})
-    ORDER BY a.created_at DESC, a.id DESC LIMIT 1), ${first ? "NULL" : "l.passed_turn_id"})`;
+    ORDER BY a.created_at DESC, a.id DESC LIMIT 1), l.passed_turn_id)`;
 
 /** Store a message as the last one that waits, and pin its files. It is always the
  *  message of a person, whatever its content says. */
