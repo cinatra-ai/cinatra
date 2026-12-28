@@ -85,7 +85,7 @@ function partsOf(html: string): Part[] | null {
     if (tag === "ol" && attributes.start === "1") delete attributes.start;
     parts.push({ open: tag, attributes: Object.fromEntries(Object.entries(attributes).sort(([a], [b]) => a < b ? -1 : 1)) });
   }
-  return withoutOwnAddressLinks(parts);
+  return withoutLayout(parts);
 }
 
 /** The address that a page makes a link of when the words stand alone: a web or mail address written as such. */
@@ -95,23 +95,25 @@ function ownAddress(words: string): string | null {
   return /^[\w.+-]+@[\w-]+(?:\.[\w-]+)+$/.test(words) ? `mailto:${words}` : null;
 }
 
-/** A link whose words are its own address says no more than the words: both sides may write it as plain text. */
-function withoutOwnAddressLinks(parts: Part[]): Part[] {
+/**
+ * A link whose words are its own address says no more than the words. So the value may have plain text where the approved
+ * Markdown has such a link: there it is read as text. A link of the value itself always counts.
+ */
+function readAsText(approved: Part[], value: Part[]): Part[] {
   const out: Part[] = [];
-  let inLink = false;
-  for (let i = 0; i < parts.length; i += 1) {
-    let part = parts[i]!;
-    const words = parts[i + 1];
-    if ("open" in part && part.open === "a" && !inLink && isText(words) && tagOf(parts[i + 2]) === "a" && "close" in parts[i + 2]! &&
+  for (let i = 0; i < approved.length; i += 1) {
+    let part = approved[i]!;
+    const words = approved[i + 1];
+    if ("open" in part && part.open === "a" && isText(words) && tagOf(approved[i + 2]) === "a" && tagOf(value[out.length]) !== "a" &&
       Object.keys(part.attributes).join() === "href" && part.attributes.href === ownAddress(words.text)) {
-      part = { text: words.text };
+      part = words;
       i += 2;
-    } else if (tagOf(part) === "a") inLink = "open" in part;
+    }
     const last = out.at(-1);
     if (isText(part) && isText(last)) last.text += part.text;
     else out.push(isText(part) ? { ...part } : part);
   }
-  return withoutLayout(out);
+  return out;
 }
 
 /** Drops what a page does not show: white space beside a block, and the paragraph that opens a list item. */
@@ -201,5 +203,5 @@ export function isHtmlOfMarkdown(markdown: string, html: string): boolean {
   if (!value?.length) return false;
   const expected = plainHtml(markdown);
   const approved = expected === null ? null : partsOf(expected);
-  return approved !== null && JSON.stringify(approved) === JSON.stringify(value);
+  return approved !== null && JSON.stringify(readAsText(approved, value)) === JSON.stringify(value);
 }

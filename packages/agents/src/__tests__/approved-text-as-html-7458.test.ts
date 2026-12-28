@@ -103,6 +103,8 @@ describe("the HTML of the approved text", () => {
     ["a picture text with emphasis, code and a reference", "![a *b **c*** `d` &copy;](/a.png)", '<p><img src="/a.png" alt="a b c d &copy;"></p>'],
     ["an address without its scheme as a link", "www.example.com", '<p><a href="http://www.example.com">www.example.com</a></p>'],
     ["a mail address in the text as a link", "write to a@example.com", '<p>write to <a href="mailto:a@example.com">a@example.com</a></p>'],
+    ["several addresses, each as a link or as text", "https://example.com/a and https://example.com/b, a@example.com", '<p>https://example.com/a and <a href="https://example.com/b">https://example.com/b</a>, a@example.com</p>'],
+    ["an address alone in a list and in strong words", "- https://example.com/a\n- **https://example.com/b**", '<ul><li>https://example.com/a</li><li><strong><a href="https://example.com/b">https://example.com/b</a></strong></li></ul>'],
   ])("is served for %s", (_name, text, html) => {
     expect(serve(text, html)).toBe(html);
   });
@@ -206,6 +208,11 @@ describe("the HTML of the approved text", () => {
     ["a relative address as its own link", "/plan", "<p>/plan</p>", '<p><a href="/plan">/plan</a></p>'],
     ["a link inside a link", "[https://example.com/a](/b)", '<p><a href="/b">https://example.com/a</a></p>', '<p><a href="/b"><a href="https://example.com/a">https://example.com/a</a></a></p>'],
     ["a picture with a script address", "![a](javascript:b)", "<p>a</p>", '<p><img src="javascript:b" alt="a"></p>'],
+    ["the first part of an address", "https://example.com/a", '<p><a href="https://example.com/a">https://example.com/a</a></p>', '<p><a href="https://example.co">https://example.co</a>m/a</p>'],
+    ["the last part of an address", "https://example.com/?a=https://example.org", "<p>https://example.com/?a=https://example.org</p>", '<p>https://example.com/?a=<a href="https://example.org">https://example.org</a></p>'],
+    ["the first part of a mail address", "a@example.com", '<p><a href="mailto:a@example.com">a@example.com</a></p>', '<p><a href="mailto:a@example.co">a@example.co</a>m</p>'],
+    ["an address that is a part of a later one", "https://example.co https://example.com", '<p><a href="https://example.co">https://example.co</a> https://example.com</p>', '<p>https://example.co <a href="https://example.co">https://example.co</a>m</p>'],
+    ["an address in code", "`https://example.com`", "<p><code>https://example.com</code></p>", '<p><code><a href="https://example.com">https://example.com</a></code></p>'],
   ])("is refused with %s made real", (_name, text, right, wrong) => {
     expect(serve(text, right)).toBe(right);
     expect(serve(text, wrong)).toBe(NOT_SHOWN);
