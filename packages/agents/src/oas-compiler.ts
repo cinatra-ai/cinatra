@@ -72,6 +72,9 @@ import {
   readContextMarker,
   readFlowControlTopology,
   resolveHeldComponent,
+  checkRewriteSteps,
+  targetsLlmBridge,
+  walkComponents,
 } from "./artifact-binding";
 import type { PersistedArtifactBindingDeclaration } from "./artifact-binding";
 import { readKeyList } from "./gate-keys-not-from-run-inputs";
@@ -1164,27 +1167,7 @@ export function compareAgentProducesMirror(
 // strips the OAS's LLM preference for any branch routed through a subflow.
 // ---------------------------------------------------------------------------
 
-const LLM_BRIDGE_PATH = "/api/llm-bridge";
 const INJECT_MAX_DEPTH = 16;
-
-/**
- * Accepts:
- *   - "/api/llm-bridge"                       (exact relative form)
- *   - "{{CINATRA_BASE_URL}}/api/llm-bridge"   (template literal — current
- *                                              authored shape across all OAS
- *                                              files; verified against
- *                                              extensions/cinatra-ai/email-drafting-
- *                                              agent and email-outreach-agent)
- *   - any absolute URL ending in "/api/llm-bridge"
- *
- * The `-stream` variant is not supported because that route does not exist.
- */
-function targetsLlmBridge(url: unknown): boolean {
-  if (typeof url !== "string") return false;
-  if (url === LLM_BRIDGE_PATH) return true;
-  if (url.endsWith(`{{CINATRA_BASE_URL}}${LLM_BRIDGE_PATH}`)) return true;
-  return url.endsWith(LLM_BRIDGE_PATH);
-}
 
 /**
  * Recursively walk an OAS Flow document and inject `cinatra_llm` into every
@@ -2034,21 +2017,7 @@ export function checkPublishingCallRoutes(
   type Scope = Record<string, unknown>;
   const rootRefs = (parsed.$referenced_components as Scope | undefined) ?? {};
   for (const step of publishingSteps) {
-    const seen = new Set<object>();
-    // Each entry: the value, its reference scopes (nearest first, the global registry last), the nearest component id.
-    const stack: Array<[unknown, Scope[], string]> = [[rootRefs[step], [rootRefs, globalRegistry], step]];
-    while (stack.length > 0) {
-      const [value, outer, owner] = stack.pop()!;
-      if (!value || typeof value !== "object" || seen.has(value)) continue;
-      seen.add(value);
-      if (Array.isArray(value)) {
-        for (const item of value) stack.push([item, outer, owner]);
-        continue;
-      }
-      const comp = value as Record<string, unknown>;
-      const own = comp.$referenced_components;
-      const scopes = own && typeof own === "object" && !Array.isArray(own) ? [own as Scope, ...outer] : outer;
-      const who = typeof comp.component_type === "string" && typeof comp.id === "string" ? comp.id : owner;
+    for (const { component: comp, owner: who, unresolved } of walkComponents(rootRefs[step], [rootRefs, globalRegistry], step)) {
       const fail = (what: string) => ({ ok: false as const, error: `PUBLISH_CALL_UNCHECKED: node ${quoteNodeId(who)} of publishing step ${quoteNodeId(step)} ${what}, so its call would skip the publish check` });
       if (typeof comp.component_type === "string") {
         if (hasOwn(comp, "url") && comp.url !== PUBLISH_LLM_BRIDGE_ROUTE && !isHostPassthroughUrl(comp.url)) {
@@ -2061,14 +2030,7 @@ export function checkPublishingCallRoutes(
           return fail("calls a remote agent or address that is not the host's model bridge or passthrough");
         }
       }
-      if (hasOwn(comp, "$component_ref")) {
-        const ref = comp.$component_ref;
-        const scope = typeof ref === "string" ? scopes.find((s) => hasOwn(s, ref)) : undefined;
-        const target = scope ? scope[ref as string] : undefined;
-        if (!target || typeof target !== "object") return fail("references a component that resolves nowhere");
-        stack.push([target, scopes, who]);
-      }
-      for (const child of Object.values(comp)) stack.push([child, scopes, who]);
+      if (unresolved) return fail("references a component that resolves nowhere");
     }
   }
   return { ok: true };
@@ -2240,6 +2202,8 @@ export async function compileOasAgentJson(opts: {
   }
   // The route check resolves references against the same global registry the compile reads below.
   const globalRegistry = await loadGlobalRegistry(opts.registryPath);
+  const rewrite = checkRewriteSteps(parsed, globalRegistry);
+  if (!rewrite.ok) return rewrite;
   const publishRoutes = checkPublishingCallRoutes(parsed, publishing.steps, globalRegistry);
   if (!publishRoutes.ok) {
     return { ok: false, error: publishRoutes.error };
