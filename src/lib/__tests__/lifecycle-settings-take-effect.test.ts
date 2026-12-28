@@ -48,9 +48,9 @@
  *
  * | call | way | assigned skill | skill chosen at run start |
  * | --- | --- | --- | --- |
- * | model orchestration, gemini | instruction text | installed body in `system` | body of the chosen revision in `system` |
- * | model orchestration, openai | hosted skill reader | reading its SKILL.md through the shell tool returns the installed body | the same read returns the body of the chosen revision |
- * | model orchestration, anthropic | provider container | the skill's upload | the upload made from the chosen revision |
+ * | model orchestration | instruction text | installed body in `system` | body of the chosen revision in `system` |
+ * | model orchestration | hosted skill reader | reading its SKILL.md through the shell tool returns the installed body | the same read returns the body of the chosen revision |
+ * | model orchestration | provider container | the skill's upload | the upload made from the chosen revision |
  * | media, address the provider reads (`adapter.generate`) | instruction text | installed body in `system` | body of the chosen revision in `system` |
  * | media, uploaded file (`adapter.generateFromMediaFile`) | instruction text | installed body in `system` | body of the chosen revision in `system` |
  *
@@ -437,15 +437,15 @@ vi.mock("@cinatra-ai/agents/store", async () => ({
 }));
 // No provider connector is active here, so what each provider can do is stated: gemini alone takes media, and
 // each lists the model the step prefers.
-vi.mock("@cinatra-ai/agents/llm-provider-policy", async (importOriginal) => ({
-  ...(await importOriginal<Record<string, unknown>>()),
-  canProviderSatisfyCapability: (provider: string, capability: string) => capability !== "media_input" || provider === "gemini",
-  ALLOWED_MODEL_IDS: {
-    get openai() { return bridge.models; },
-    get anthropic() { return bridge.models; },
-    get gemini() { return bridge.models; },
-  },
-}));
+vi.mock("@cinatra-ai/agents/llm-provider-policy", async (importOriginal) => {
+  const policy = await importOriginal<typeof import("@cinatra-ai/agents/llm-provider-policy")>();
+  return {
+    ...policy,
+    canProviderSatisfyCapability: (provider: string, capability: string) => capability !== "media_input" || provider === "gemini",
+    ALLOWED_MODEL_IDS: Object.fromEntries(Object.keys(policy.ALLOWED_MODEL_IDS).map((provider) => [provider, bridge.models])),
+  };
+});
+
 vi.mock("@cinatra-ai/agents", async () => {
   const run = () => ({
     id: "run-1",
@@ -977,7 +977,7 @@ async function throughRoute(
   const quiet = vi.spyOn(console, "info").mockImplementation(() => undefined);
   try {
     const { model } = namedBy(data);
-    bridge.models = model === undefined ? [] : [model];
+    bridge.models.splice(0, Infinity, ...(model === undefined ? [] : [model]));
     const res = await modelBridgePost(
       new Request("http://localhost:3000/api/llm-bridge", {
         method: "POST",
@@ -1826,9 +1826,13 @@ const sharedIdCollision = () =>
 describe("made-up agents: a declaration that keeps the setting passes, one that cancels it fails", () => {
   for (const setting of [ASSIGNED_SETTING, CHOSEN_SETTING]) {
     for (const { provider, transport, way } of WAYS) {
-      // red-first-pin: anthropic delivers skills (assigned) through provider container
-      // red-first-pin: anthropic delivers skills (chosen at run start) through provider container
-      it(`${provider} delivers skills (${setting.label}) through ${way}`, async () => {
+      // red-first-pin: delivers skills (assigned) through instruction text
+      // red-first-pin: delivers skills (chosen at run start) through instruction text
+      // red-first-pin: delivers skills (assigned) through hosted skill reader
+      // red-first-pin: delivers skills (chosen at run start) through hosted skill reader
+      // red-first-pin: delivers skills (assigned) through provider container
+      // red-first-pin: delivers skills (chosen at run start) through provider container
+      it(`delivers skills (${setting.label}) through ${way}`, async () => {
         const handed = await throughRoute(MADE_UP_STEP, madeUpTree, setting.selected());
         expect(assignmentFinding(MADE_UP_STEP, setting)).toBeUndefined();
         const call = await runChosen(provider, async () => handed!.injectedSkills);
@@ -2094,7 +2098,8 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
       [{ model_id: listed, cinatra_llm: { preferredProvider: configured, preferredModel: "made-up-model" } }, configured, "made-up-model"],
       [{ cinatra_llm: { preferredProvider: another, preferredModel: "made-up-model" } }, another, "made-up-model"],
     ] as const) {
-      const { cinatra_llm: _, ...plain } = data;
+      const plain: StepData = { ...data };
+      delete plain.cinatra_llm;
       generateMock.mockClear();
       const found = await skillFindings(MADE_UP, flowOf([modelStep("write", undefined, { ...plain, ...named })]), () => false);
       expect(found.findings, JSON.stringify(named)).toEqual([]);
