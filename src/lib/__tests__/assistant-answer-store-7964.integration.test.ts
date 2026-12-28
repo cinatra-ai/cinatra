@@ -53,7 +53,7 @@ async function start(threadId: string, over: Partial<Parameters<Store["claimAnsw
   return got;
 }
 
-const stop = (threadId: string, runId: string) => store.requestAnswerStop({ threadId, runId });
+const stop = (threadId: string, answer: string) => store.requestAnswerStop({ threadId, answer });
 
 /** What a living run does all the time. Ends with the test. */
 function keepAlive(runId: string): () => void {
@@ -162,7 +162,7 @@ describe.skipIf(!RUN)("the running answer of a conversation", () => {
     const threadId = await conversation();
     const first = await start(threadId);
     const quiet = keepAlive(first.runId);
-    expect(await stop(threadId, first.runId)).toBe(true);
+    expect(await stop(threadId, first.runId)).toEqual({ runId: first.runId, running: true });
     const next = claim(threadId);
     expect(await store.checkAnswer(first.runId, { renew: false })).toBe("stop");
     // The new message arrives while the old answer still holds the place.
@@ -191,7 +191,39 @@ describe.skipIf(!RUN)("the running answer of a conversation", () => {
   it("asks only a run of this conversation to stop", async () => {
     const [mine, other] = [await conversation(), await conversation()];
     const { runId } = await start(other);
-    expect(await stop(mine, runId)).toBe(false);
+    expect(await stop(mine, runId)).toBeNull();
+    expect(await store.checkAnswer(runId, { renew: false })).toBe("go-on");
+  });
+
+  it("finds the answer to stop by the message that shows it, in its own conversation only", async () => {
+    const [mine, other] = [await conversation(), await conversation()];
+    const { runId } = await start(mine, { messageId: "m-shown" });
+    expect(await stop(other, "m-shown")).toBeNull();
+    expect(await store.checkAnswer(runId, { renew: false })).toBe("go-on");
+    expect(await stop(mine, "m-shown")).toEqual({ runId, running: true });
+    expect(await store.checkAnswer(runId, { renew: false })).toBe("stop");
+    await store.endAnswer({ runId, reason: "stopped", content: null });
+    expect(await stop(mine, "m-shown")).toEqual({ runId, running: false });
+  });
+
+  it("knows an answer that ends while the request to stop waits for its row", async () => {
+    const threadId = await conversation();
+    const { runId } = await start(threadId, { messageId: "m-ending" });
+    const ending = new Client({ connectionString: DB_URL });
+    await ending.connect();
+    await ending.query("BEGIN");
+    await ending.query(`UPDATE ${TURNS} SET status = 'completed', end_reason = 'done' WHERE run_id = $1`, [runId]);
+    const asked = stop(threadId, "m-ending");
+    await delay(200);
+    await ending.query("COMMIT");
+    await ending.end();
+    expect(await asked).toEqual({ runId, running: false });
+  });
+
+  it("keeps nothing of a stop that comes before the answer", async () => {
+    const threadId = await conversation();
+    expect(await stop(threadId, "m-early")).toBeNull();
+    const { runId } = await start(threadId, { messageId: "m-early" });
     expect(await store.checkAnswer(runId, { renew: false })).toBe("go-on");
   });
 
@@ -211,7 +243,7 @@ describe.skipIf(!RUN)("the running answer of a conversation", () => {
     // A late writer of the dead answer changes nothing, not even with a text.
     expect(await store.checkAnswer(runId, { renew: true })).toBe("ended");
     expect(await store.endAnswer({ runId, reason: "done", content: { content: "Too late" } })).toBe(false);
-    expect(await stop(threadId, runId)).toBe(false);
+    expect(await stop(threadId, runId)).toEqual({ runId, running: false });
     expect(await row(runId)).toMatchObject({ status: "error", end_reason: "lost", content: null });
     expect(await store.checkAnswer(next.runId, { renew: false })).toBe("go-on");
   });
@@ -315,10 +347,45 @@ describe.skipIf(!RUN)("the running answer of a conversation", () => {
     expect(await row(first.runId)).toMatchObject({ end_reason: "lost", message_id: "m-1" });
     expect(await row(second.runId)).toMatchObject({ status: "running", message_id: "m-1" });
     // Its run ended because the page that waited for it had gone.
-    await store.endAnswer({ runId: second.runId, reason: "left", content: { content: "Fo" } });
+    await store.endAnswer({ runId: second.runId, reason: "error", left: true, content: { content: "Fo" } });
     const third = await start(threadId, { messageId: "m-1" });
     expect(await row(second.runId)).toMatchObject({ status: "error", end_reason: "left", content: { content: "Fo" }, message_id: "m-1" });
     expect(await row(third.runId)).toMatchObject({ status: "running", message_id: "m-1" });
+  });
+
+  it("lets an answer whose page went away go on without its place, and end beside the next ones", async () => {
+    const threadId = await conversation();
+    const first = await start(threadId, { messageId: "m-1", leaseMs: 60_000 });
+    expect(await store.checkAnswer(first.runId, { renew: true, left: true })).toBe("go-on");
+    // The next question, and the same message once more, start without a wait.
+    const from = Date.now();
+    const next = await start(threadId, { messageId: "m-2", leaseMs: 60_000 });
+    expect(Date.now() - from).toBeLessThan(200);
+    await store.endAnswer({ runId: next.runId, reason: "done", content: { content: "Five" } });
+    const again = await start(threadId, { messageId: "m-1", leaseMs: 60_000 });
+
+    expect(await store.checkAnswer(first.runId, { renew: true, left: true })).toBe("go-on");
+    expect(await store.endAnswer({ runId: first.runId, reason: "done", left: true, content: { content: "Four" } })).toBe(true);
+    expect(await row(first.runId)).toMatchObject({ status: "completed", end_reason: "left", content: { content: "Four" } });
+    expect(await row(next.runId)).toMatchObject({ status: "completed", end_reason: "done", content: { content: "Five" } });
+    expect(await row(again.runId)).toMatchObject({ status: "running", end_reason: null, content: null });
+    // The place still belongs to the last one.
+    keepAlive(again.runId);
+    expect(await claim(threadId, { messageId: "m-3" })).toEqual({ kind: "taken", runId: again.runId });
+  });
+
+  it("closes an answer whose page went away when its server is gone, and not before", async () => {
+    const threadId = await conversation();
+    const { runId } = await start(threadId, { messageId: "m-1" });
+    await store.checkAnswer(runId, { renew: true, left: true });
+    await delay(LEASE_MS + 200);
+    const next = await start(threadId, { messageId: "m-2" });
+    expect(await row(runId)).toMatchObject({ status: "running" });
+    await store.endAnswer({ runId: next.runId, reason: "done", content: null });
+    await db.query(`UPDATE ${TURNS} SET lease_expires_at = lease_expires_at - $2::int * interval '1 millisecond' WHERE run_id = $1`,
+      [runId, store.LEFT_LEASE_MS]);
+    await start(threadId, { messageId: "m-3" });
+    expect(await row(runId)).toMatchObject({ status: "error", end_reason: "lost" });
   });
 
   it("lets several assistants answer at the same time", async () => {
@@ -326,6 +393,26 @@ describe.skipIf(!RUN)("the running answer of a conversation", () => {
     const got = await Promise.all(
       ["a", "b", "c"].map((assistantUserId) => claim(threadId, { assistantUserId, slot: null })));
     expect(got.map((g) => g.kind)).toEqual(["started", "started", "started"]);
+  });
+
+  it("writes the turn of the person before the answer, and nothing for a refused claim", async () => {
+    const threadId = await conversation();
+    const { runId } = await start(threadId, { withQuestion: true });
+    keepAlive(runId);
+    expect((await claim(threadId, { withQuestion: true })).kind).toBe("taken");
+    const { rows } = await db.query(`SELECT role, status FROM ${TURNS} WHERE thread_id = $1 ORDER BY created_at, id`, [threadId]);
+    expect(rows).toEqual([{ role: "user", status: "completed" }, { role: "assistant", status: "running" }]);
+  });
+
+  it("leaves no running answer behind when the turn of the person cannot be written", async () => {
+    const threadId = await conversation();
+    await db.query(`ALTER TABLE ${TURNS} ADD CONSTRAINT no_question CHECK (thread_id <> '${threadId}' OR role <> 'user')`);
+    try {
+      await expect(claim(threadId, { withQuestion: true })).rejects.toThrow(/no_question/);
+    } finally {
+      await db.query(`ALTER TABLE ${TURNS} DROP CONSTRAINT no_question`);
+    }
+    expect((await db.query(`SELECT 1 FROM ${TURNS} WHERE thread_id = $1`, [threadId])).rowCount).toBe(0);
   });
 
   it("is not blocked by old running rows, and does not touch them", async () => {

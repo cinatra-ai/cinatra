@@ -24,6 +24,15 @@ import { randomUUID } from "node:crypto";
 import { runPostgresQueriesSync } from "@/lib/postgres-sync";
 import { getPostgresConnectionString, postgresSchema } from "@/lib/postgres-config";
 import { ensurePostgresSchema } from "@/lib/postgres-schema-init";
+import {
+  newestAnswerSql,
+  pageCopyPrefix,
+  showStoredAnswers,
+  type StoredAnswer,
+  storedAnswerColumns,
+  storedAnswerRowsSql,
+  storedAnswersOf,
+} from "@/lib/assistant-answer-read";
 // The PURE title-slug allocator core (cinatra#1878 W3, AC#2). Zero-dep leaf —
 // keeps this sync store sync (reaches no async-root import); the container-scoped
 // atomic mint below drives it against the `assistant_threads_container_slug_uniq`
@@ -1565,8 +1574,8 @@ export function findChatConversationPathForAgentRun(
  * IS THIS TURN STILL RUNNING — and if not, is that a fact or an outage?
  *
  *   active   — the row is there and its status is still `running`;
- *   ended    — no run id was named, no row carries it, or the turn reached
- *              `completed`/`error`;
+ *   ended    — no run id was named, no row carries it, the turn reached
+ *              `completed`/`error`, or somebody asked it to stop (cinatra#7964);
  *   unknown  — the store could not answer at all.
  *
  * THREE answers, not two, and for the same reason the widget session predicate
@@ -1582,7 +1591,8 @@ export function findChatConversationPathForAgentRun(
  * ITS CALLER (cinatra#2687) is the widget OBO token's authorization layer: the
  * token seals the run id of the turn that minted it, and a turn that has reached
  * a terminal status can no longer authorize a CMS write — even inside the
- * token's own 120 seconds.
+ * token's own 120 seconds. The token of the signed-in chat has the same rule since
+ * cinatra#7964, and asks on the asynchronous road (`chat-mcp-actor-authorization.ts`).
  *
  * WHAT "ENDED" IS PRECISELY (codex round 0, MEDIUM 1). The revocation instant is
  * the terminal STATUS COMMIT, which `streamAgUiChatTurn` performs AFTER the
@@ -1608,7 +1618,7 @@ export function readAssistantTurnActivityByRunId(runId: unknown): AssistantTurnA
       connectionString: getPostgresConnectionString(),
       queries: [
         {
-          text: `SELECT status
+          text: `SELECT status, stop_requested_at
                  FROM "${schemaIdent()}"."assistant_turns"
                  WHERE run_id = $1
                  ORDER BY created_at DESC, id
@@ -1622,7 +1632,7 @@ export function readAssistantTurnActivityByRunId(runId: unknown): AssistantTurnA
     return "unknown";
   }
   if (!row) return "ended";
-  return row.status === "running" ? "active" : "ended";
+  return row.status === "running" && !row.stop_requested_at ? "active" : "ended";
 }
 
 /** List a thread's turns in creation order (uses the per-thread index). */
@@ -1888,6 +1898,8 @@ export type ProjectedAssistantTurn = {
   thoughtGroups?: Array<Record<string, unknown>>;
   citations?: Array<Record<string, unknown>>;
   dataParts?: Array<Record<string, unknown>>;
+  /** Why the answer broke off, in the words that the page got (cinatra#7964). */
+  error?: string;
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -2073,7 +2085,8 @@ export function projectDurableAssistantTurn(
     : typeof durable.content === "string"
       ? durable.content
       : "";
-  if (parts.length === 0 && views.length === 0 && text.length === 0) return null;
+  const error = isRecord(durable.error) ? stringOrNull(durable.error.message) : null;
+  if (parts.length === 0 && views.length === 0 && text.length === 0 && !error) return null;
 
   // THE FLAT TOOL-ROUND SUMMARY (cinatra#2823). The renderer prefers `parts`
   // when present and falls back to `thoughtGroups` for a message
@@ -2107,6 +2120,7 @@ export function projectDurableAssistantTurn(
     ...(toolCalls.length > 0 ? { thoughtGroups: [{ id: "main", toolCalls }] } : {}),
     ...(citations.length > 0 ? { citations } : {}),
     ...(views.length > 0 ? { dataParts: views } : {}),
+    ...(error ? { error } : {}),
   };
 }
 
@@ -2623,6 +2637,7 @@ function insertionIndexByServerTime(stamps: Array<string | null>, createdAt: str
 function foldDurableLifecycleTurnsInto(
   spine: AssistantTurn[],
   turns: AssistantTurn[],
+  answers: ReadonlyMap<string, StoredAnswer>,
 ): Array<Record<string, unknown>> {
   const messages = spine.map((t) => t.content as Record<string, unknown>);
   const durableTurns = turns
@@ -2633,10 +2648,14 @@ function foldDurableLifecycleTurnsInto(
   // 1. MATCH — against the original spine, before anything is folded in.
   const candidates: DurableFoldCandidate[] = [];
   for (const turn of durableTurns) {
-    const projected = projectDurableAssistantTurn(turn.id, turn.content, turn.assistantUserId);
+    // An answer that names its message (cinatra#7964) needs no evidence: it has the
+    // id of that message, and it is the turn of the copy with this id.
+    const messageId = answers.get(turn.id)?.messageId;
+    const projected = projectDurableAssistantTurn(messageId ?? turn.id, turn.content, turn.assistantUserId);
     if (projected === null) continue;
     if (!carriesLifecycleRenderState(projected)) continue;
-    candidates.push({ turn, projected, covering: findCoveringSpineIndex(messages, projected) });
+    const named = messageId === undefined ? -1 : messages.findIndex((message) => message.id === messageId);
+    candidates.push({ turn, projected, covering: named >= 0 ? named : findCoveringSpineIndex(messages, projected) });
   }
   if (candidates.length === 0) return messages;
 
@@ -2660,7 +2679,12 @@ function foldDurableLifecycleTurnsInto(
   folded = folded === messages ? [...messages] : folded;
   const stamps: Array<string | null> = spine.map((t) => t.createdAt || null);
   for (const winner of uncovered) {
-    const at = insertionIndexByServerTime(stamps, winner.turn.createdAt);
+    // An answer that names its question stands behind it (cinatra#7964): the page can
+    // have saved the question only after the answer had begun.
+    const question = answers.get(winner.turn.id)?.promptMessageId;
+    let at = question ? folded.findIndex((message) => message.id === question) + 1 : 0;
+    if (at === 0) at = insertionIndexByServerTime(stamps, winner.turn.createdAt);
+    else while (folded[at]?.role === "assistant") at += 1;
     folded.splice(at, 0, winner.projected as unknown as Record<string, unknown>);
     stamps.splice(at, 0, winner.turn.createdAt || null);
   }
@@ -2772,6 +2796,18 @@ function repairedSpineMessage(
     return next;
   });
 
+  // An agent that the answer started and that the reader's trace does not know at all:
+  // the answer was stopped before it heard that the agent runs (cinatra#7964).
+  const shownRuns = new Set(repairedParts.map((part) => (isRecord(part) ? part.runId : undefined)));
+  for (const part of projected.parts ?? []) {
+    if (part.kind !== "tool_call" || typeof part.runId !== "string" || part.runId.length === 0) continue;
+    if (shownRuns.has(part.runId) || spineCallIds.has(String(part.id))) continue;
+    // A message without a trace is drawn from its text; with one, only from the trace.
+    if (repairedParts.length === 0 && spine.content) repairedParts.push({ kind: "text", content: spine.content });
+    repairedParts.push(part);
+    owesRun = true;
+  }
+
   if (!owesViews && !owesRun && !owesSlottedView) return spine;
   return {
     ...spine,
@@ -2852,6 +2888,8 @@ export function assembleThreadPayloadFromParts(
   turns: AssistantTurn[],
   pausedParticipants: string[],
   scalars: Record<string, unknown> | null,
+  /** The ended answers that name their message (`storedAnswersOf`). */
+  answers: ReadonlyMap<string, StoredAnswer> = new Map(),
 ): Record<string, unknown> | null {
   const contentTurns = turns.filter(
     (t) =>
@@ -2864,7 +2902,17 @@ export function assembleThreadPayloadFromParts(
   // The spine ROWS, not just their content: the fold-in places a turn the spine
   // does not carry against the spine's own `created_at` stamps, which live on
   // the rows (`UiMessage` carries no timestamp of its own).
-  const messages = foldDurableLifecycleTurnsInto(contentTurns, turns);
+  const folded = foldDurableLifecycleTurnsInto(contentTurns, turns, answers);
+  // An answer that ended while no page was open stands only in its own row
+  // (cinatra#7964, `assistant-answer-read.ts`).
+  const stored = turns.flatMap((turn) => {
+    const answer = answers.get(turn.id);
+    const message = answer && projectDurableAssistantTurn(answer.messageId, turn.content, turn.assistantUserId);
+    return message ? [{ answer, message }] : [];
+  });
+  const messages = showStoredAnswers(
+    folded, stored, scalars?.slackMode === true, new Set(contentTurns.map((turn) => turn.content?.id)),
+  );
 
   const payload: Record<string, unknown> = {
     // Durable render-state scalars, reconstructed directly; modeled fields below
@@ -2951,6 +2999,9 @@ export function reconstructThreadPayload(threadId: string): Record<string, unkno
         //     source of a renderable view or a pinned run is a non-empty
         //     `dataParts` (a run pin is an `agent_run` DATA_PART), so a row
         //     without one could never have participated in the fold-in.
+        //     Since cinatra#7964 also an ended answer that names its message,
+        //     when the page's copy does not have all of its text. An older answer to
+        //     a question that was asked again is left out with its cards.
         //   * COLUMNS. The raw `result` is stripped from the run-bound rows that
         //     DO come back. `projectDurableAssistantTurn` reads a tool_result's
         //     `id`/`resultLabel`/`serverLabel` and never its `result`, and these
@@ -2970,7 +3021,7 @@ export function reconstructThreadPayload(threadId: string): Record<string, unkno
                             FROM jsonb_array_elements(content->'parts') WITH ORDINALITY AS e(part, ord)
                         ))
                       END AS content,
-                      created_at, updated_at
+                      created_at, updated_at, ${storedAnswerColumns(`"${schema}"."assistant_turns"`)}
                FROM "${schema}"."assistant_turns"
                WHERE thread_id = $1
                  AND content IS NOT NULL
@@ -2980,12 +3031,16 @@ export function reconstructThreadPayload(threadId: string): Record<string, unkno
                      run_id IS NOT NULL
                      AND superseded_at IS NULL
                      AND content->>'format' = '${DURABLE_ASSISTANT_TURN_FORMAT}'
-                     AND jsonb_typeof(content->'dataParts') = 'array'
-                     AND jsonb_array_length(content->'dataParts') > 0
+                     AND ${newestAnswerSql(`"${schema}"."assistant_turns"`)}
+                     AND (
+                       (jsonb_typeof(content->'dataParts') = 'array'
+                         AND jsonb_array_length(content->'dataParts') > 0)
+                       OR ${storedAnswerRowsSql(`"${schema}"."assistant_turns"`)}
+                     )
                    )
                  )
                ORDER BY ordinal NULLS LAST, created_at, id`,
-        values: [threadId],
+        values: [threadId, pageCopyPrefix(threadId)],
       },
       {
         text: `SELECT participant_id FROM "${schema}"."assistant_thread_pause_state"
@@ -3003,7 +3058,7 @@ export function reconstructThreadPayload(threadId: string): Record<string, unkno
   const pausedParticipants = (pauseRes?.rows ?? []).map(
     (r) => String((r as Record<string, unknown>).participant_id),
   );
-  return assembleThreadPayloadFromParts(thread, turns, pausedParticipants, scalars);
+  return assembleThreadPayloadFromParts(thread, turns, pausedParticipants, scalars, storedAnswersOf(turnsRes?.rows ?? []));
 }
 
 /** One pending @mention of an assistant on a user message (cinatra#1037 P5.6 PR2

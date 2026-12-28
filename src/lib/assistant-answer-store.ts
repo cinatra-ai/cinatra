@@ -18,6 +18,10 @@ import "server-only";
  * assistants, each gives its own at the same time. Rows from before these
  * columns have no slot and no lease, so they block nothing and nobody closes them.
  *
+ * AN ANSWER WHOSE PAGE WENT AWAY gives up its place and goes on to its end. Its row
+ * says `left` from then on, also after its end. So the next question starts at
+ * once, and the same message asked again gets a new answer.
+ *
  * WHO MAY DO IT is the question of the caller: nothing here checks a person.
  * Asynchronous throughout: a run renews its row while it also streams its text.
  */
@@ -35,12 +39,17 @@ import { ensurePostgresSchema } from "@/lib/postgres-schema-init";
 export const ANSWER_LEASE_MS = 20_000;
 /** How often a run renews. */
 export const ANSWER_RENEW_MS = 3_000;
+/** The same for an answer without a place. It holds up nobody, so this is long: no
+ *  living server stands still for that time. When its server is gone, a claim after
+ *  that time closes it. */
+export const LEFT_LEASE_MS = 600_000;
 /** The slot of a conversation with one assistant. */
 export const CONVERSATION_SLOT = "conversation";
 
 const RETRY_MS = 250;
 const FOREIGN_KEY_VIOLATION = "23503";
-const TURNS = `"${postgresSchema.replaceAll('"', '""')}"."assistant_turns"`;
+const SCHEMA = `"${postgresSchema.replaceAll('"', '""')}"`;
+const TURNS = `${SCHEMA}."assistant_turns"`;
 /** Later than now, by the milliseconds in the named parameter. */
 const inMs = (parameter: string) => `clock_timestamp() + ${parameter}::int * interval '1 millisecond'`;
 
@@ -52,8 +61,13 @@ export type AnswerRequest = {
   messageId: string | null;
   /** The message that is answered. */
   promptMessageId: string | null;
-  /** {@link CONVERSATION_SLOT}, or null when several assistants answer. */
+  /** {@link CONVERSATION_SLOT}, or null when several assistants answer. A
+   *  conversation that is stored as one with several takes no slot either: a page
+   *  from before cinatra#7964 does not say it. */
   slot: string | null;
+  /** Also write the turn of the person, for a caller that keeps no transcript. A
+   *  claim that does not start writes none. */
+  withQuestion?: boolean;
   leaseMs?: number;
 };
 
@@ -98,6 +112,14 @@ export function buildAnswerClaim(request: AnswerRequest): {
 } {
   const turnId = randomUUID();
   const runId = randomUUID();
+  const claim = `INSERT INTO ${TURNS}
+                   (id, thread_id, run_id, assistant_user_id, role, status,
+                    message_id, prompt_message_id, answer_slot, lease_expires_at)
+                 VALUES ($1, $2, $3, $4, 'assistant', 'running', $5, $6,
+                   CASE WHEN (SELECT scalars->>'slackMode' FROM ${SCHEMA}."assistant_threads" WHERE id = $2) = 'true'
+                     THEN NULL ELSE $7 END,
+                   ${inMs("$8")})
+                 ON CONFLICT DO NOTHING RETURNING id, thread_id, created_at`;
   return {
     runId,
     turnId,
@@ -109,14 +131,17 @@ export function buildAnswerClaim(request: AnswerRequest): {
         values: [request.threadId],
       },
       {
-        text: `INSERT INTO ${TURNS}
-                 (id, thread_id, run_id, assistant_user_id, role, status,
-                  message_id, prompt_message_id, answer_slot, lease_expires_at)
-               VALUES ($1, $2, $3, $4, 'assistant', 'running', $5, $6, $7, ${inMs("$8")})
-               ON CONFLICT DO NOTHING RETURNING id`,
+        // With the question it is one statement: a claim whose question cannot be
+        // written must not leave a running answer behind.
+        text: request.withQuestion
+          ? `WITH claimed AS (${claim})
+             INSERT INTO ${TURNS} (id, thread_id, role, status, created_at)
+             SELECT $9, thread_id, 'user', 'completed', created_at - interval '1 millisecond' FROM claimed`
+          : claim,
         values: [
           turnId, request.threadId, runId, request.assistantUserId,
           request.messageId, request.promptMessageId, request.slot, request.leaseMs ?? ANSWER_LEASE_MS,
+          ...(request.withQuestion ? [randomUUID()] : []),
         ],
       },
       {
@@ -194,19 +219,22 @@ export type AnswerOrder =
  * Read what the run has to do, and renew the lease when `renew` is set. An answer
  * that was told to stop is not renewed: whatever happens to its run, its
  * conversation is free again when the lease is over.
+ *
+ * With `left`, the renewal also gives up the place (see above). Every renewal of
+ * such an answer says it, so it is no loss when one of them fails.
  */
 export async function checkAnswer(
   runId: string,
-  options: { renew: boolean; leaseMs?: number },
+  options: { renew: boolean; left?: boolean; leaseMs?: number },
 ): Promise<AnswerOrder> {
   const read = {
     text: `SELECT status, stop_requested_at IS NOT NULL AS stopping FROM ${TURNS} WHERE run_id = $1`,
     values: [runId] as unknown[],
   };
   const renew = {
-    text: `UPDATE ${TURNS} SET lease_expires_at = ${inMs("$2")}
+    text: `UPDATE ${TURNS} SET lease_expires_at = ${inMs("$2")}${options.left ? ", answer_slot = NULL, end_reason = 'left'" : ""}
             WHERE run_id = $1 AND status = 'running' AND stop_requested_at IS NULL`,
-    values: [runId, options.leaseMs ?? ANSWER_LEASE_MS],
+    values: [runId, options.leaseMs ?? (options.left ? LEFT_LEASE_MS : ANSWER_LEASE_MS)],
   };
   const results = await runPostgresQueriesAsync({
     connectionString: getPostgresConnectionString(),
@@ -227,10 +255,12 @@ export const storable = (_key: string, value: unknown) =>
  */
 export async function endAnswer(input: {
   runId: string;
-  /** `left`: the page that waited for it went away. The same message asked again
-   *  gets a new answer. It is written only until an answer goes on without its page
-   *  (a later step of cinatra#7964). `lost` is not here: a claim writes it. */
-  reason: "done" | "stopped" | "error" | "left";
+  /** `lost` is not here: a claim writes it. */
+  reason: "done" | "stopped" | "error";
+  /** Its page went away before the end. The state still says how it ended, but the
+   *  row keeps `left`: the text can be cut, and the same message can have another
+   *  answer by now. */
+  left?: boolean;
   content: Record<string, unknown> | null;
 }): Promise<boolean> {
   const [closed] = await runPostgresQueriesAsync({
@@ -243,8 +273,8 @@ export async function endAnswer(input: {
                 WHERE run_id = $1 AND status = 'running'`,
         values: [
           input.runId,
-          input.reason === "done" || input.reason === "stopped" ? "completed" : "error",
-          input.reason,
+          input.reason === "error" ? "error" : "completed",
+          input.left ? "left" : input.reason,
           input.content === null ? null : JSON.stringify(input.content, storable),
         ],
       },
@@ -254,23 +284,65 @@ export async function endAnswer(input: {
 }
 
 /**
- * Ask the run of an answer to stop; it reads this wherever it runs. False: no
- * such answer runs in this conversation.
+ * Change what is stored of an answer after its end. `change` gets the content and
+ * returns the new one, or null to leave it. False: ask again. The answer still runs, or
+ * another writer was faster, or its server does not renew it: that row is changed, but
+ * a server that only stood still can write its own end over it.
+ */
+export async function changeEndedAnswer(
+  runId: string,
+  change: (content: Record<string, unknown> | null) => Record<string, unknown> | null,
+): Promise<boolean> {
+  const run = (text: string, values: unknown[]) =>
+    runPostgresQueriesAsync({ connectionString: getPostgresConnectionString(), queries: [{ text, values }] });
+  const [read] = await run(
+    `SELECT status = 'running' AS open, lease_expires_at >= clock_timestamp() AS lives, content, md5(content::text) AS mark
+       FROM ${TURNS} WHERE run_id = $1`,
+    [runId],
+  );
+  const row = read?.rows[0];
+  if (!row) return true; // The conversation was deleted.
+  if (row.open === true && row.lives === true) return false;
+  const changed = change((row.content as Record<string, unknown> | null) ?? null);
+  if (changed === null) return row.open !== true;
+  const [written] = await run(
+    `UPDATE ${TURNS} SET content = $2::jsonb, updated_at = now()
+      WHERE run_id = $1 AND md5(content::text) IS NOT DISTINCT FROM $3`,
+    [runId, JSON.stringify(changed, storable), row.mark ?? null],
+  );
+  return written?.rowCount === 1 && row.open !== true;
+}
+
+/**
+ * Ask the run of an answer to stop; it reads this wherever it runs. `answer` is
+ * the run, or the message that shows it: a page knows that one before the answer
+ * has begun. Null: this conversation has no such answer, or not yet.
  */
 export async function requestAnswerStop(input: {
   threadId: string;
-  runId: string;
-}): Promise<boolean> {
-  const [asked] = await runPostgresQueriesAsync({
+  answer: string;
+}): Promise<{ runId: string; running: boolean } | null> {
+  const [found] = await runPostgresQueriesAsync({
     connectionString: getPostgresConnectionString(),
     queries: [
       {
-        text: `UPDATE ${TURNS}
-                  SET stop_requested_at = COALESCE(stop_requested_at, clock_timestamp())
-                WHERE thread_id = $1 AND run_id = $2 AND status = 'running'`,
-        values: [input.threadId, input.runId],
+        // The second SELECT sees the rows as they were before the UPDATE. It also names
+        // a row that was still running then: when the UPDATE had to wait for it, and the
+        // answer ended in the meantime, this is the only place that knows it.
+        text: `WITH asked AS (
+                 UPDATE ${TURNS}
+                    SET stop_requested_at = COALESCE(stop_requested_at, clock_timestamp())
+                  WHERE thread_id = $1 AND (run_id = $2 OR message_id = $2) AND status = 'running'
+                 RETURNING run_id)
+               SELECT run_id, true AS running FROM asked
+               UNION ALL
+               SELECT run_id, false FROM ${TURNS}
+                WHERE thread_id = $1 AND (run_id = $2 OR message_id = $2) AND run_id IS NOT NULL
+               ORDER BY running DESC LIMIT 1`,
+        values: [input.threadId, input.answer],
       },
     ],
   });
-  return asked?.rowCount === 1;
+  const row = found?.rows[0];
+  return row ? { runId: String(row.run_id), running: row.running === true } : null;
 }

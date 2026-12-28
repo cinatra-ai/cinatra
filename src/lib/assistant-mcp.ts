@@ -1,6 +1,5 @@
 import "server-only";
 
-import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { McpRuntimeToolServer, McpToolMarkings } from "@cinatra-ai/mcp-server";
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
@@ -11,13 +10,14 @@ import {
   getAssistantThread,
   listAssistantThreadsForOrg,
   listAssistantThreadsForOrgVisibleTo,
-  appendAssistantTurn,
   updateAssistantTurn,
   listAssistantTurns,
   touchAssistantThread,
   type AssistantThread,
   type AssistantTurn,
 } from "@/lib/assistant-thread-store";
+import { claimAnswer, CONVERSATION_SLOT } from "@/lib/assistant-answer-store";
+import { closeAnswer, keepAnswer } from "@/lib/assistant-runtime/answer-run";
 import { evaluateAssistantThreadAccess } from "@/lib/assistant-thread-access";
 import {
   resolveAssistantMcpPolicy,
@@ -166,7 +166,7 @@ const getSchema = z
 const TOOL_META = {
   assistant_send: {
     description:
-      "Send a message to a platform assistant by its registry handle and wait (bounded) for the reply. You supply { handle, threadId?, message, waitMs? }; the host derives your identity and organization from the authenticated request — never pass a user/org/client identity. Omit threadId to start a new thread. Returns { status: 'completed', runId, threadId, finalMessage, streamRef } when the turn finishes within the wait window, or { status: 'running', runId, threadId, streamRef } on timeout — the turn keeps running; poll assistant_thread_get until the turn's status is 'completed' and read its text. An unknown handle or an inaccessible thread returns NOT_FOUND.",
+      "Send a message to a platform assistant by its registry handle and wait (bounded) for the reply. You supply { handle, threadId?, message, waitMs? }; the host derives your identity and organization from the authenticated request — never pass a user/org/client identity. Omit threadId to start a new thread. Returns { status: 'completed', runId, threadId, finalMessage, streamRef } when the turn finishes within the wait window, or { status: 'running', runId, threadId, streamRef } on timeout — the turn keeps running; poll assistant_thread_get until the turn's status is 'completed' and read its text. A thread gives one answer at a time: while another one runs, the message is not sent and the result is ANSWER_RUNNING. When somebody stops the answer, finalMessage holds the text so far and stopped is true; without any text the result is ANSWER_STOPPED. An unknown handle or an inaccessible thread returns NOT_FOUND.",
     inputSchema: sendSchema,
     annotations: { title: "Send a message to an assistant", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true } satisfies McpToolMarkings,
   },
@@ -574,29 +574,34 @@ async function handleSend(input: unknown) {
   }
 
   // Resolve or create the structured thread (owner = the verified caller).
-  let thread = auth.thread;
-  let priorTurns: AssistantTurn[] = [];
-  if (thread) {
-    priorTurns = listAssistantTurns(thread.id);
-  } else {
-    thread = createAssistantThread({
+  const continued = auth.thread !== null;
+  const thread =
+    auth.thread ??
+    createAssistantThread({
       assistantUserId: target.assistantUserId,
       ownerUserId: caller.userId,
       orgId: caller.orgId,
       title: message.slice(0, 60),
     });
-  }
 
-  // Persist the user turn + the running assistant turn (one AG-UI run).
-  const runId = randomUUID();
-  appendAssistantTurn({ threadId: thread.id, role: "user", status: "completed" });
-  const assistantTurn = appendAssistantTurn({
+  // cinatra#7964: one answer at a time, whoever asks. The claim writes the user turn
+  // and the running assistant turn (one AG-UI run); a refused message writes nothing.
+  const claim = await claimAnswer({
     threadId: thread.id,
-    runId,
     assistantUserId: target.assistantUserId,
-    role: "assistant",
-    status: "running",
+    messageId: null,
+    promptMessageId: null,
+    slot: CONVERSATION_SLOT,
+    withQuestion: true,
   });
+  if (claim.kind === "gone") return notFound();
+  if (claim.kind !== "started") {
+    return rejected(
+      "ANSWER_RUNNING",
+      `another answer is still running in this conversation (run ${claim.runId}). Your message was not sent. Poll assistant_thread_get for threadId "${thread.id}" until that turn has ended, then send it again`,
+    );
+  }
+  const { runId, turnId } = claim;
 
   // From here the turn row exists at status 'running' — NOTHING between here
   // and driveTurn (whose own error handling terminalizes) may strand it. Any
@@ -614,20 +619,23 @@ async function handleSend(input: unknown) {
     }
 
     // Best-effort history for a continuation (see reconstructThreadMessages doc).
-    const history = priorTurns.length > 0 ? await reconstructThreadMessages(priorTurns) : [];
+    // Read after the claim: it can have waited for the answer before this one.
+    const history = continued
+      ? await reconstructThreadMessages(listAssistantTurns(thread.id).filter((turn) => turn.id !== turnId))
+      : [];
 
     // Drive the turn. driveTurn OWNS all terminal persistence (turn row + event
     // log) so the bounded-wait race below can time out without dropping it.
     turnPromise = driveTurn({
       runId,
-      turnId: assistantTurn.id,
+      turnId,
       runtimeConfig: configRes.runtimeConfig,
       caller,
       messages: [...history, { role: "user", content: message }],
     });
   } catch (err) {
     const generic = sanitize(`pre-drive(${runId})`, err, "the assistant turn failed unexpectedly");
-    await finalizeTurn(runId, assistantTurn.id, { error: generic });
+    await finalizeTurn(runId, { error: generic });
     return failed("TURN_FAILED", generic, {
       runId,
       threadId: thread.id,
@@ -670,12 +678,13 @@ async function handleSend(input: unknown) {
     runId,
     threadId: thread.id,
     finalMessage: outcome.text,
+    ...(outcome.stopped ? { stopped: true } : {}),
     streamRef: streamRefFor(runId),
   });
 }
 
 type TurnOutcome =
-  | { ok: true; text: string }
+  | { ok: true; text: string; /** Somebody stopped it: the text is cut. */ stopped: boolean }
   | { ok: false; code: string; message: string };
 
 /** Run one assistant turn to terminal state and persist EVERYTHING (turn-row
@@ -692,6 +701,17 @@ async function driveTurn(args: {
   let text = "";
   let runtimeError: string | null = null;
   const toolResults: Array<{ name: string; resultLabel: string }> = [];
+  const abort = new AbortController();
+  // An order does not wait for the assistant (cinatra#7964). After "Stop" the text so
+  // far counts. An answer that somebody closed ends as a failure.
+  let order: "stop" | "ended" | null = null;
+  let obey = (): void => {};
+  const ordered = new Promise<void>((resolve) => { obey = resolve; });
+  const keeping = keepAnswer(runId, (given) => {
+    order = given;
+    obey();
+    abort.abort(new Error(`assistant answer ${given}`));
+  });
   try {
     // The caller's FULL actor context (teams, project grants) — resolved
     // server-side from the verified identity, exactly like the legacy MCP
@@ -700,7 +720,7 @@ async function driveTurn(args: {
       activeOrganizationId: caller.orgId,
       platformRole: caller.platformRole,
     });
-    await runAssistantTurn(runtimeConfig, {
+    const answering = runAssistantTurn(runtimeConfig, {
       messages,
       actorContext: userCtx.actorContext,
       userId: caller.userId,
@@ -711,7 +731,10 @@ async function driveTurn(args: {
       // skill-delivery record so an MCP-driven chat turn is as auditable as a
       // browser one.
       turnIdentity: { turnId, runId },
+      signal: abort.signal,
+      beforeTool: keeping.beforeTool,
       send: (event, data) => {
+        if (order) return;
         const d = (data ?? {}) as Record<string, unknown>;
         if (event === "text") {
           if (typeof d.content === "string" && d.content) text += d.content;
@@ -725,6 +748,7 @@ async function driveTurn(args: {
         }
       },
     });
+    await Promise.race([answering, ordered]);
     if (!text && toolResults.length > 0) {
       text =
         "The assistant completed the following actions:\n" +
@@ -732,10 +756,25 @@ async function driveTurn(args: {
     }
   } catch (err) {
     const generic = sanitize(`driveTurn(${runId})`, err, "the assistant turn failed unexpectedly");
-    await finalizeTurn(runId, turnId, { error: generic });
+    await finalizeTurn(runId, { error: generic });
     return { ok: false, code: "TURN_FAILED", message: generic };
+  } finally {
+    keeping.stop();
   }
 
+  // Read again: an order can come at any moment, which the compiler cannot see.
+  const given = order as "stop" | "ended" | null;
+  if (given === "ended") {
+    const message = "the answer was closed before its end";
+    await finalizeTurn(runId, { error: message });
+    return { ok: false, code: "TURN_FAILED", message };
+  }
+  const stopped = given === "stop";
+  if (stopped && !text) {
+    const message = "the answer was stopped before it had any text";
+    await finalizeTurn(runId, { error: message }, "stopped");
+    return { ok: false, code: "ANSWER_STOPPED", message };
+  }
   if (runtimeError) {
     if (!text) {
       // Runtime 'error' events can carry upstream provider/SDK text (the LLM
@@ -744,7 +783,7 @@ async function driveTurn(args: {
       // the generic message (codex round-0 #3). The structured code is the
       // caller's actionable signal.
       const generic = sanitize(`runtime error(${runId})`, runtimeError, "the assistant turn failed");
-      await finalizeTurn(runId, turnId, { error: generic });
+      await finalizeTurn(runId, { error: generic });
       return { ok: false, code: "TURN_FAILED", message: generic };
     }
     // Partial text followed by a runtime error: the turn completes with the
@@ -754,35 +793,20 @@ async function driveTurn(args: {
     sanitize(`runtime error(${runId}) after partial text`, runtimeError, "");
   }
 
-  await finalizeTurn(runId, turnId, { text });
-  return { ok: true, text };
+  await finalizeTurn(runId, { text }, stopped ? "stopped" : "done");
+  return { ok: true, text, stopped };
 }
 
-/** Terminal persistence for one turn: the turn row's status, the terminal
- *  event frame, and the stream TTL. Best-effort on the stream side; the row
- *  update gets ONE retry (a transiently-failed update would otherwise leave a
- *  timed-out caller polling `running` forever — codex round-0 #2b; a doubly
- *  failed update is logged loudly as the residual gap). */
+/** Terminal persistence for one turn: the end of its answer (`closeAnswer` tries
+ *  twice; assistant_thread_get repairs what it could not write from the frame),
+ *  the terminal event frame, and the stream TTL. */
 async function finalizeTurn(
   runId: string,
-  turnId: string,
   terminal: { text: string } | { error: string },
+  reason: "done" | "stopped" | "error" = "error",
 ): Promise<void> {
   const isError = "error" in terminal;
-  const status = isError ? ("error" as const) : ("completed" as const);
-  try {
-    updateAssistantTurn(turnId, { status });
-  } catch (err) {
-    sanitize(`finalizeTurn(${turnId}) status`, err, "");
-    try {
-      updateAssistantTurn(turnId, { status });
-    } catch (retryErr) {
-      console.error(
-        `[assistant-mcp] finalizeTurn(${turnId}): turn row could not be terminalized (status=${status}) — a poller may see 'running' until manual reconciliation:`,
-        retryErr instanceof Error ? retryErr.message : retryErr,
-      );
-    }
-  }
+  await closeAnswer({ runId, reason, content: null });
   try {
     await xaddRunEvent(
       runId,
@@ -791,14 +815,14 @@ async function finalizeTurn(
         : { channel: EVENT_CHANNEL, type: "final_message", content: terminal.text },
     );
   } catch (err) {
-    sanitize(`finalizeTurn(${turnId}) stream`, err, "");
+    sanitize(`finalizeTurn(${runId}) stream`, err, "");
   }
   // Independent of the terminal XADD: a failed frame write must not leave the
   // stream (which carries the user prompt) unexpired (codex round-0 #4).
   try {
     await expireRunStream(runId);
   } catch (err) {
-    sanitize(`finalizeTurn(${turnId}) expire`, err, "");
+    sanitize(`finalizeTurn(${runId}) expire`, err, "");
   }
 }
 

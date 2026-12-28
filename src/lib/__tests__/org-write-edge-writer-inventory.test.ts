@@ -229,9 +229,9 @@ describe("newly registered stores — writer-set lockstep", () => {
       // reason this module exists. A second org-axis statement here is a
       // deliberate re-pin, not a silent addition.
       "src/lib/assistant-turn-supersede.ts": 1,
-      // cinatra#7964: close a lost answer, insert the new one, renew, end, ask to
-      // stop.
-      "src/lib/assistant-answer-store.ts": 5,
+      // cinatra#7964: close a lost answer, insert the new one and its question,
+      // renew, end, ask to stop.
+      "src/lib/assistant-answer-store.ts": 6,
       "src/lib/thread-write-version.ts": 1,
       // cinatra#7965: raise the version of a lane; make the lane, add a message and
       // its pins; change a message, delete it and its pins.

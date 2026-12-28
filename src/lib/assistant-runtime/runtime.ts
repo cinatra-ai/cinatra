@@ -60,6 +60,7 @@ import {
   issueTurnLentActionGrant,
   type TurnBoundCard,
 } from "@/lib/lifecycle/bound-card-binding";
+import { askBeforeTools } from "./ask-before-tools";
 import type { TurnSkillDeliveryRow } from "./skill-delivery-record";
 // CONTRACT.md section 5.2 ("One source"): the turn's tool assembly, the one
 // function this turn calls and the later tool-manifest report is to call.
@@ -222,9 +223,16 @@ export type RunChatTurnArgs = {
    * which is every chat turn.
    */
   runFrame?: string;
-  /** Aborted when the client disconnects (#503) so the run stops LLM/MCP work
-   *  promptly instead of running to completion with nobody listening. */
+  /** Aborted when the answer is stopped or the client disconnects (#503). The
+   *  runtime then ends the turn itself, with every provider: no further model
+   *  step and no further tool that core runs. A tool that already runs is
+   *  finished first. */
   signal?: AbortSignal;
+  /** Asked before each tool that core runs itself. It rejects when this answer has
+   *  to end, and the tool does not start (cinatra#7964). Pass it exactly when
+   *  `turnIdentity.runId` is the run of an answer row: the token for the tools that
+   *  the provider calls then names that run. */
+  beforeTool?: () => Promise<void>;
   /**
    * The assistant PRINCIPAL identity this turn runs as (cinatra#2091 S4) — the
    * `assistant` injection intent's subject. Absent ⇒ the runtime uses the
@@ -876,6 +884,7 @@ export async function runAssistantTurn(
   // USER against the pinned instance, floored to `member`. `null` = the
   // cookie-session `@cinatra` chat path, byte-identical to before.
   const widgetPrincipal = args.widgetPrincipal ?? null;
+  const answerRunId = args.beforeTool ? args.turnIdentity.runId : undefined;
 
   // Scripted-test-provider short-circuit for the public-site widget path
   // (cinatra#1919 AC3). The deterministic WP/Drupal Playwright UAT app carries
@@ -1020,6 +1029,7 @@ export async function runAssistantTurn(
       userId,
       orgId: sessionOrgId,
       platformRole,
+      turnRunId: answerRunId,
       onDispatched: (resultText) => dispatchedResults.add(resultText),
     });
     await runScriptedChatAssistantTurn({
@@ -1336,7 +1346,7 @@ export async function runAssistantTurn(
           actor: chatActor,
           catalogState,
           lentActionGrant: turnBoundCard.grant,
-          actorToken: mintTurnActorToken(() => issueChatMcpActorToken(chatActor)),
+          actorToken: mintTurnActorToken(() => issueChatMcpActorToken(chatActor, { turnRunId: answerRunId })),
         };
       }
       resume = { kind: "self_mcp_admitted", admission };
@@ -1570,8 +1580,9 @@ export async function runAssistantTurn(
   //
   // On a trip it aborts through the EXISTING `signal` seam rather than a new
   // adapter contract — `AbortSignal.any` already composes the caller's signal
-  // with the 120s ceiling, so the guard is a third source on that same wire and
-  // every shipped adapter already honours it.
+  // with the 120s ceiling, so the guard is a third source on that same wire.
+  // Not every adapter passes it on while it streams, so the caller's signal is
+  // also obeyed in the callbacks below (`signal?.throwIfAborted()`).
   const turnCostGuard = createTurnCostGuard();
   const noProgressAbort = new AbortController();
   // A private sentinel carried as the abort REASON, so this runtime's own
@@ -1696,11 +1707,14 @@ export async function runAssistantTurn(
     conversationOnlyNotice,
   };
 
+  const offered = { tools, binding: chatExecutionObserver.binding };
+  const asking = args.beforeTool ? askBeforeTools(args.beforeTool, offered) : offered;
+
   try {
     await stream({
       provider: adapter.provider,
       actorContext,
-      ...chatExecutionObserver.binding,
+      ...asking.binding,
       // An explicit `model` pref overrides the connection default; absent, the
       // field is omitted so the call is byte-identical to the legacy chat.
       ...(modelPrefs.model ? { model: modelPrefs.model } : {}),
@@ -1719,7 +1733,7 @@ export async function runAssistantTurn(
           ? { attachments: m.attachments }
           : {}),
       })),
-      tools,
+      tools: asking.tools,
       // Per-message attachments flow through `messages[].attachments`;
       // stream resolves each user turn independently. Only the
       // resolver ports cross here.
@@ -1761,6 +1775,8 @@ export async function runAssistantTurn(
         },
       } : {}),
       onTextDelta: (delta) => {
+        // Leaving the adapter's read of the stream closes the request too.
+        signal?.throwIfAborted();
         // cinatra#2240 — provider engagement: this can only fire once the
         // request carrying these skills actually reached the provider.
         providerResponded = true;
@@ -1774,6 +1790,9 @@ export async function runAssistantTurn(
         send("text", { content: delta });
       },
       onToolCall: (call) => {
+        // A call with a server label already ran at the provider and is only
+        // reported here. Any other starts after this callback.
+        if (!call.serverLabel) signal?.throwIfAborted();
         // cinatra#2240 — provider engagement: this can only fire once the
         // request carrying these skills actually reached the provider.
         providerResponded = true;
@@ -1810,6 +1829,7 @@ export async function runAssistantTurn(
         });
       },
       onStepStart: (step) => {
+        signal?.throwIfAborted();
         // cinatra#2240 — a provider step is BEGINNING. Necessary but NOT
         // sufficient on its own; see the dispatch-boundary note above the try.
         providerStepStarted = true;

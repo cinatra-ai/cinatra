@@ -943,6 +943,20 @@ describe("auth-route-guard - the cookieless /api/lifecycle-views widget exemptio
     }
   });
 
+  it("cinatra#7964: the window stops its answer without a cookie, and nothing else under a conversation opens", async () => {
+    const stop = await guardAppRoute(fakeRequest("/api/assistants/threads/wp-thread-42/stop"));
+    expect(stop.status).not.toBe(307);
+    for (const p of [
+      "/api/assistants/threads/stop/",
+      "/api/assistants/threads//stop",
+      "/api/assistants/threads/abc/stop/",
+      "/api/assistants/threads/abc/stop/now",
+      "/api/assistants/threads/abc/stopped",
+    ]) {
+      expect((await guardAppRoute(fakeRequest(p))).status, `${p} must stay guarded`).toBe(307);
+    }
+  });
+
   it("NEGATIVE CONTROL: any path DEEPER than one segment still 307s — one segment, no more", async () => {
     // The one-segment matcher must not become a subtree. `/threads` itself is
     // admitted by its OWN exact entry (the write half, cinatra#2683 item 1) and

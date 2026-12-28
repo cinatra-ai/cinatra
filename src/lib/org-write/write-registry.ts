@@ -1526,7 +1526,7 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
   {
     // cinatra#7964. The running answer of a conversation: its claim, its lease,
     // its end and the request to stop it.
-    // Nothing calls these yet, so nobody may: each caller is named when it comes.
+    // Each caller is named here when it comes.
     // The claim is a STATEMENT BUILDER, for a caller with more to write at once,
     // and the road that waits for its turn.
     module: "src/lib/assistant-answer-store.ts",
@@ -1549,7 +1549,7 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
     storageReferences: ["assistant_turns"],
     cascadeOwnership: "inert-history",
     importBanned: true,
-    allowedImporters: [],
+    allowedImporters: ["src/lib/assistant-runtime/answer-run.ts", "src/lib/assistant-mcp.ts"],
   },
 
   {
@@ -1557,11 +1557,11 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
     exportName: "checkAnswer",
     capability: "content.write",
     orgIdExtractor:
-      "none at the store boundary (run-scoped renewal of the lease; the caller is the run itself)",
+      "none at the store boundary (run-scoped renewal of the lease by the run itself; the token check of a tool call only reads, with renew: false)",
     storageReferences: ["assistant_turns"],
     cascadeOwnership: "inert-history",
     importBanned: true,
-    allowedImporters: [],
+    allowedImporters: ["src/lib/assistant-runtime/answer-run.ts", "src/lib/chat-mcp-actor-authorization.ts"],
   },
 
   {
@@ -1573,7 +1573,7 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
     storageReferences: ["assistant_turns"],
     cascadeOwnership: "inert-history",
     importBanned: true,
-    allowedImporters: [],
+    allowedImporters: ["src/lib/assistant-runtime/answer-run.ts"],
   },
 
   {
@@ -1581,11 +1581,11 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
     exportName: "requestAnswerStop",
     capability: "content.write",
     orgIdExtractor:
-      "none at the store boundary (thread- and run-scoped UPDATE; the caller authorizes the thread)",
+      "none at the store boundary (thread-scoped UPDATE of one answer; the stop route authorizes the thread)",
     storageReferences: ["assistant_turns"],
     cascadeOwnership: "inert-history",
     importBanned: true,
-    allowedImporters: [],
+    allowedImporters: ["src/lib/assistant-runtime/answer-run.ts"],
   },
 
   {
