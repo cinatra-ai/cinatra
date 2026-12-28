@@ -465,7 +465,7 @@ describe.skipIf(!RUN)("the chat endpoint, with an answer that the server owns", 
     const read = await Promise.all(["m-1", "m-2"].map((messageId) => ask(threadId, held(`Half of ${messageId}`).producer, messageId, undefined, true)));
     for (const messageId of ["m-3", "m-4", "m-5", "m-6"]) await leftAnswer(threadId, messageId, held(`Half of ${messageId}`).producer);
     const running = async () => (await db.query(
-      `SELECT message_id FROM ${TURNS} WHERE thread_id = $1 AND status = 'running' ORDER BY created_at`, [threadId],
+      `SELECT message_id FROM ${TURNS} WHERE thread_id = $1 AND status = 'running' ORDER BY message_id`, [threadId],
     )).rows.map((row) => row.message_id);
     await expect.poll(running, { timeout: 5_000 }).toEqual(["m-1", "m-2", "m-4", "m-5", "m-6"]);
     await delay(1_500);
