@@ -49,6 +49,7 @@ import {
   TwentyConnectionError,
   TWENTY_WORKSPACE_ROW_ID,
 } from "@/lib/external-mcp-registry";
+import * as externalMcpRegistry from "@/lib/external-mcp-registry";
 
 const SECRET = "sk-twenty-super-secret-key";
 
@@ -227,5 +228,12 @@ describe("disconnectTwentyConnection", () => {
     selectRows = [];
     await disconnectTwentyConnection();
     expect(deleteNangoConnection).not.toHaveBeenCalled();
+  });
+});
+
+describe("the exports of the registry", () => {
+  it("hold no reader of the connection state", () => {
+    expect(Object.keys(externalMcpRegistry)).toContain("saveTwentyConnection");
+    expect(Object.keys(externalMcpRegistry)).not.toContain("getTwentyConnectionState");
   });
 });

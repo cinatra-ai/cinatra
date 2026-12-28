@@ -872,6 +872,13 @@ describe("transport-tail connection services (cinatra#172 Stage H4)", () => {
     await registry.disconnectTwentyConnectionAction(disconnectFd);
     expect(twentyActionCalls.disconnect.at(-1)).toBe(disconnectFd);
 
+    // The setup page prepares none of these actions for a form: it does not
+    // import the bridge that did.
+    const setupPageSource = fs.readFileSync(
+      path.resolve(__dirname, "../../app/connectors/[vendor]/[slug]/[subroute]/page.tsx"),
+      "utf-8",
+    );
+    expect(setupPageSource).not.toContain("connector-setup-action-references");
   });
 
   it("the github/linkedin connection ids are NO LONGER host-published — each owning connector registers its relocated client (cinatra#975 Wave 3)", () => {
