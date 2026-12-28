@@ -109,7 +109,7 @@ describe.skipIf(!RUN)("the version of a conversation", () => {
     const first = save(id, ["one"], from(0, "tab-a", 1));
     const second = save(id, ["one", "two"], from(first, "tab-b", 1));
     expect(refused(id, ["one", "other"], from(0, "tab-a", 2))).toBe(true);
-    // Also when that page is from before this rule and names nothing.
+    // Also when that page names no version.
     const third = save(id, ["one", "two", "three"], from(second, "tab-a", 3));
     save(id, ["one", "two", "three", "four"], from(null));
     expect(refused(id, ["one"], from(third, "tab-a", 4))).toBe(true);
