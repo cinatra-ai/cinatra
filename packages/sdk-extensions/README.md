@@ -25,7 +25,7 @@ privileged host capability through the injected `ctx` ports — never via a
 
 ## ABI version
 
-The SDK ABI is **`2.21.0`** (`SDK_EXTENSIONS_ABI_VERSION` in
+The SDK ABI is **`2.22.0`** (`SDK_EXTENSIONS_ABI_VERSION` in
 [`src/register.ts`](src/register.ts) — the authoritative source of truth, also
 mirrored as `cinatra.sdkAbiVersion` in this package's `package.json`). A CI gate
 asserts this README, the `register.ts` constant, and the `package.json` field
@@ -179,6 +179,11 @@ The ABI is semantic-versioned independently of the npm package version (see
   sentence and a stable `code` (`HostStoredFileRefusalCode`); the tool names the
   exact media types and the size it takes, and the host hands over at most
   25 MiB (cinatra#4893).
+- **`2.22.0`** — added the optional `coreRecord` on an `objectTypes` claim of an
+  artifact manifest: the kind of core record the rows of the type stand for
+  (`dashboard` is the only kind today). Only the package that owns the type may
+  declare it. A kind the host does not know is refused at install, and older
+  hosts refuse the field (cinatra#8061).
 
 ### ABI-evolution policy
 

@@ -95,8 +95,11 @@ import type { ExtensionHostContext } from "./host-context";
  *   provider (cinatra#5115, cinatra#5116). Older hosts do not record it.
  * 2.21.0: added optional `mcp.readStoredFile` — the bytes of a stored binary
  *   file, given to a connector's tool by reference during an agent run
- *   (cinatra#4893). */
-export const SDK_EXTENSIONS_ABI_VERSION = "2.21.0" as const;
+ *   (cinatra#4893).
+ * 2.22.0: added the optional `coreRecord` on an `objectTypes` claim of an
+ *   artifact manifest: the kind of core record the rows of the type stand for
+ *   (cinatra#8061). Older hosts refuse the field. */
+export const SDK_EXTENSIONS_ABI_VERSION = "2.22.0" as const;
 
 /**
  * The package `exports` subpaths every extension package must expose.

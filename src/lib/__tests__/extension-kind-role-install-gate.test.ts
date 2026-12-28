@@ -408,6 +408,19 @@ describe("install road × the sharing panels rule and the other role rules (cina
     });
   }
 
+  it("refuses an artifact whose type names a core record kind core does not have (cinatra#8061)", async () => {
+    const probe = (coreRecord: string) =>
+      madeUpPackage(base(NAME, "artifact", { artifact: { accepts: { dashboard: true }, objectTypes: [{ type: `${NAME}:entry`, claim: "dedicated", coreRecord, schema: { type: "object" } }] } }));
+    const refused = await install(probe("ledger"), NAME);
+    expect(String((refused.error as Error).message)).toContain(
+      `objectTypes claim '${NAME}:entry': coreRecord names "ledger", which is no record kind of this Cinatra version (known: dashboard)`,
+    );
+    expect(refused.begun).toBe(0);
+    const known = await install(probe("dashboard"), NAME);
+    expect(known.error).toBeNull();
+    expect(known.begun).toBe(1);
+  });
+
   it("a connector and an artifact keep their own code: src/components/ui and a UI dependency install", async () => {
     for (const kind of ["connector", "artifact"]) {
       const dir = madeUpPackage({ ...base(NAME, kind), peerDependencies: { react: "*" } }, { "src/components/ui/button.tsx": 'import React from "react";\nexport const B = () => <b />;\n' });
