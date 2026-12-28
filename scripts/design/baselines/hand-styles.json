@@ -1,0 +1,507 @@
+{
+  "_doc": "The hand-style inventory (cinatra#6724): for each .tsx file the places where a component writes a type size, capitals or letter spacing, a corner, a shadow or a whole card frame itself. Shrink-only: `node scripts/design/scan-hand-styles.mjs --check` fails when a count grows and when this file is stale; `--write` refreshes it after a cleanup. The counting method is in the script header.",
+  "totals": {
+    "size": 17,
+    "letters": 78,
+    "corner": 44,
+    "shadow": 10,
+    "frame": 232
+  },
+  "files": {
+    "packages/agents/src/agent-hitl-screen-card.tsx": {
+      "frame": 2
+    },
+    "packages/agents/src/agentic-run-panel.tsx": {
+      "corner": 1,
+      "frame": 5
+    },
+    "packages/agents/src/context-selector-renderer.tsx": {
+      "frame": 1
+    },
+    "packages/agents/src/hitl-conversation-panel.tsx": {
+      "frame": 1
+    },
+    "packages/agents/src/hitl-skill-chips.tsx": {
+      "frame": 1
+    },
+    "packages/agents/src/instance-screens.tsx": {
+      "corner": 1,
+      "frame": 2
+    },
+    "packages/agents/src/integration/renderers.tsx": {
+      "letters": 1
+    },
+    "packages/agents/src/orchestrator-stepper-panel.tsx": {
+      "corner": 4,
+      "frame": 4
+    },
+    "packages/agents/src/publish-decision-card-view.tsx": {
+      "letters": 1,
+      "frame": 2
+    },
+    "packages/agents/src/registry-version-history-list.tsx": {
+      "frame": 2
+    },
+    "packages/agents/src/review-decision-bar.tsx": {
+      "letters": 1,
+      "corner": 1,
+      "frame": 2
+    },
+    "packages/agents/src/review-gate-card.tsx": {
+      "letters": 4,
+      "frame": 8
+    },
+    "packages/agents/src/review-gate-states.tsx": {
+      "corner": 1,
+      "frame": 4
+    },
+    "packages/agents/src/run-made-step-surface.tsx": {
+      "corner": 2,
+      "frame": 2
+    },
+    "packages/agents/src/run-not-authorized-panel.tsx": {
+      "frame": 1
+    },
+    "packages/agents/src/run-page-chrome.tsx": {
+      "frame": 1
+    },
+    "packages/agents/src/run-recommendation-chip-row.tsx": {
+      "letters": 1
+    },
+    "packages/agents/src/run-step-rail-extra-entry.tsx": {
+      "letters": 2,
+      "corner": 2,
+      "frame": 1
+    },
+    "packages/agents/src/run-surface-rail.tsx": {
+      "frame": 1
+    },
+    "packages/agents/src/schedule-proposal-card.tsx": {
+      "frame": 4
+    },
+    "packages/agents/src/screens.tsx": {
+      "letters": 5
+    },
+    "packages/agents/src/trigger-screen-client.tsx": {
+      "frame": 1
+    },
+    "packages/agents/src/verification-summary-card.tsx": {
+      "letters": 3,
+      "frame": 3
+    },
+    "packages/agents/src/version-diff-view.tsx": {
+      "frame": 1
+    },
+    "packages/agents/src/version-history-list.tsx": {
+      "frame": 2
+    },
+    "packages/agents/src/version-history-panel.tsx": {
+      "frame": 1
+    },
+    "packages/chat/src/chat-messages-view.tsx": {
+      "frame": 1
+    },
+    "packages/chat/src/chat-panel.tsx": {
+      "letters": 1
+    },
+    "packages/chat/src/chat-thread-panel.tsx": {
+      "frame": 2
+    },
+    "packages/chat/src/chat-view-panel.tsx": {
+      "letters": 1
+    },
+    "packages/chat/src/mermaid-block.tsx": {
+      "frame": 3
+    },
+    "packages/chat/src/renderable-views/artifact-preview-card.tsx": {
+      "frame": 1
+    },
+    "packages/chat/src/renderable-views/change-history-card.tsx": {
+      "letters": 2,
+      "frame": 1
+    },
+    "packages/chat/src/renderable-views/citation-group-card.tsx": {
+      "letters": 1,
+      "frame": 1
+    },
+    "packages/chat/src/renderable-views/lifecycle-card.tsx": {
+      "frame": 1
+    },
+    "packages/chat/src/renderable-views/registry.tsx": {
+      "frame": 1
+    },
+    "packages/chat/src/renderer/ag-ui-interactive.tsx": {
+      "frame": 1
+    },
+    "packages/connectors/src/connectors-client.tsx": {
+      "corner": 1,
+      "frame": 1
+    },
+    "packages/dashboards/src/components/dashboard-empty-state.tsx": {
+      "frame": 1
+    },
+    "packages/extensions/src/screens/extension-install-scope-panel.tsx": {
+      "letters": 1
+    },
+    "packages/extensions/src/screens/extension-resolution-panel.tsx": {
+      "letters": 1
+    },
+    "packages/extensions/src/screens/extension-settings-view.tsx": {
+      "corner": 2,
+      "frame": 2
+    },
+    "packages/extensions/src/screens/marketplace-detail-modal.tsx": {
+      "letters": 2,
+      "corner": 6,
+      "frame": 2
+    },
+    "packages/extensions/src/screens/marketplace-listing-card.tsx": {
+      "frame": 2
+    },
+    "packages/extensions/src/screens/update-plan-flow.tsx": {
+      "letters": 5,
+      "corner": 3,
+      "frame": 2
+    },
+    "packages/mcp-server/src/components/mcp-auth-flow-bridge.tsx": {
+      "frame": 1
+    },
+    "packages/mcp-server/src/components/mcp-check-result-modal.tsx": {
+      "letters": 2,
+      "frame": 2
+    },
+    "packages/mcp-server/src/components/mcp-client-manager.tsx": {
+      "letters": 2,
+      "shadow": 1,
+      "frame": 14
+    },
+    "packages/mcp-server/src/components/mcp-consent-screen.tsx": {
+      "letters": 2,
+      "shadow": 1,
+      "frame": 3
+    },
+    "packages/mcp-server/src/index.tsx": {
+      "letters": 1,
+      "shadow": 2,
+      "frame": 11
+    },
+    "packages/metric-cost-api/src/components/cost-time-series-chart.tsx": {
+      "frame": 1
+    },
+    "packages/metric-cost-api/src/components/legacy-cost-list.tsx": {
+      "letters": 1,
+      "frame": 8
+    },
+    "packages/metric-cost-api/src/components/model-pricing-table.tsx": {
+      "frame": 3
+    },
+    "packages/metric-cost-api/src/components/recent-events-log.tsx": {
+      "frame": 1
+    },
+    "packages/metric-cost-api/src/screens.tsx": {
+      "frame": 1
+    },
+    "packages/notifications/src/configuration-needs-row.tsx": {
+      "letters": 1
+    },
+    "packages/permissions/src/pages.tsx": {
+      "letters": 2
+    },
+    "packages/permissions/src/user-impersonation-panel.tsx": {
+      "letters": 1,
+      "frame": 1
+    },
+    "packages/sdk-ui/src/access-combobox.tsx": {
+      "letters": 1
+    },
+    "packages/sdk-ui/src/background-process-modal.tsx": {
+      "size": 1
+    },
+    "packages/sdk-ui/src/connection-status-badge.tsx": {
+      "size": 1
+    },
+    "packages/sdk-ui/src/connection-status-card.tsx": {
+      "size": 1,
+      "frame": 1
+    },
+    "packages/sdk-ui/src/connections-list.tsx": {
+      "size": 1,
+      "corner": 1,
+      "frame": 1
+    },
+    "packages/sdk-ui/src/extension-card.tsx": {
+      "size": 1,
+      "letters": 1,
+      "corner": 1,
+      "frame": 2
+    },
+    "packages/sdk-ui/src/extension-name-letter.tsx": {
+      "size": 1
+    },
+    "packages/sdk-ui/src/inline-page-title.tsx": {
+      "size": 4,
+      "letters": 3,
+      "frame": 1
+    },
+    "packages/sdk-ui/src/managed-api-card.tsx": {
+      "letters": 2,
+      "frame": 2
+    },
+    "packages/sdk-ui/src/page-header.tsx": {
+      "letters": 1
+    },
+    "packages/sdk-ui/src/permissions-panel.tsx": {
+      "frame": 1
+    },
+    "packages/sdk-ui/src/process-progress.tsx": {
+      "size": 1,
+      "frame": 1
+    },
+    "packages/sdk-ui/src/prompt-field.tsx": {
+      "size": 1,
+      "frame": 1
+    },
+    "packages/sdk-ui/src/section-header.tsx": {
+      "letters": 1
+    },
+    "packages/sdk-ui/src/user-connect-button.tsx": {
+      "frame": 2
+    },
+    "packages/skills/src/plugin-pages.tsx": {
+      "frame": 5
+    },
+    "packages/skills/src/skill-markdown-editor.tsx": {
+      "shadow": 1,
+      "frame": 1
+    },
+    "src/app/agents/[vendor]/[packageName]/[instanceId]/review/[reviewTaskId]/review-target-panel.tsx": {
+      "frame": 1
+    },
+    "src/app/artifacts/[id]/read-denied-panel.tsx": {
+      "frame": 1
+    },
+    "src/app/configuration/a2a/create-form.tsx": {
+      "frame": 1
+    },
+    "src/app/configuration/appearance/brand-builder.tsx": {
+      "frame": 3
+    },
+    "src/app/configuration/appearance/preview-frame.tsx": {
+      "frame": 1
+    },
+    "src/app/configuration/artifacts/restore/[changeSetId]/page.tsx": {
+      "frame": 1
+    },
+    "src/app/configuration/assistants/assistants-table.tsx": {
+      "frame": 1
+    },
+    "src/app/configuration/development/extensions-tab.tsx": {
+      "frame": 3
+    },
+    "src/app/configuration/development/page.tsx": {
+      "frame": 1
+    },
+    "src/app/configuration/development/tunnel-tab.tsx": {
+      "frame": 1
+    },
+    "src/app/configuration/environment/marketplace-publish-card.tsx": {
+      "frame": 2
+    },
+    "src/app/configuration/environment/page.tsx": {
+      "frame": 1
+    },
+    "src/app/configuration/execution/page.tsx": {
+      "frame": 1
+    },
+    "src/app/configuration/instance/rename-confirmation.tsx": {
+      "frame": 1
+    },
+    "src/app/configuration/llm/apis-page.tsx": {
+      "frame": 3
+    },
+    "src/app/configuration/marketplace/submissions/admin/admin-action-buttons.tsx": {
+      "frame": 1
+    },
+    "src/app/configuration/page.tsx": {
+      "frame": 1
+    },
+    "src/app/configuration/permissions/page.tsx": {
+      "letters": 1,
+      "frame": 1
+    },
+    "src/app/configuration/skills/_matches-cron-picker.tsx": {
+      "frame": 1
+    },
+    "src/app/configuration/skills/change-repo-modal.tsx": {
+      "frame": 1
+    },
+    "src/app/configuration/skills/page.tsx": {
+      "letters": 1,
+      "frame": 2
+    },
+    "src/app/configuration/webhooks/_components/webhooks-table.tsx": {
+      "frame": 2
+    },
+    "src/app/configuration/workspace/members/page.tsx": {
+      "shadow": 1,
+      "frame": 3
+    },
+    "src/app/configuration/workspace/page.tsx": {
+      "shadow": 1,
+      "frame": 3
+    },
+    "src/app/connectors/email/provider-select.tsx": {
+      "frame": 1
+    },
+    "src/app/global-error.tsx": {
+      "size": 4,
+      "corner": 2
+    },
+    "src/app/lifecycle/review-island/page.tsx": {
+      "letters": 1
+    },
+    "src/app/not-authorized/page.tsx": {
+      "frame": 1
+    },
+    "src/app/not-found.tsx": {
+      "frame": 1
+    },
+    "src/app/notifications/notifications-feed.tsx": {
+      "corner": 4,
+      "shadow": 1,
+      "frame": 3
+    },
+    "src/app/notifications/notifications-skeletons.tsx": {
+      "corner": 3,
+      "frame": 1
+    },
+    "src/app/projects/[projectId]/permissions/permissions-tab-client.tsx": {
+      "corner": 1,
+      "frame": 2
+    },
+    "src/app/setup/key/page.tsx": {
+      "frame": 3
+    },
+    "src/app/setup/setup-step-nav.tsx": {
+      "letters": 1
+    },
+    "src/app/teams/[teamId]/settings/team-members-section.tsx": {
+      "corner": 1,
+      "frame": 1
+    },
+    "src/app/users/[userId]/page.tsx": {
+      "letters": 1
+    },
+    "src/components/account-view-client.tsx": {
+      "frame": 1
+    },
+    "src/components/app-shell.tsx": {
+      "size": 1,
+      "shadow": 1
+    },
+    "src/components/artifacts/artifact-inline-preview.tsx": {
+      "frame": 1
+    },
+    "src/components/artifacts/artifact-structured-data-view.tsx": {
+      "frame": 1
+    },
+    "src/components/artifacts/console/gate-volume-panel.tsx": {
+      "letters": 2,
+      "frame": 3
+    },
+    "src/components/artifacts/console/restore-objects-tab.tsx": {
+      "frame": 2
+    },
+    "src/components/artifacts/console/review-policy-editor.tsx": {
+      "frame": 2
+    },
+    "src/components/artifacts/console/review-policy-tab.tsx": {
+      "frame": 1
+    },
+    "src/components/artifacts/console/stored-objects-tab.tsx": {
+      "frame": 2
+    },
+    "src/components/artifacts/console/type-definitions-tab.tsx": {
+      "frame": 2
+    },
+    "src/components/artifacts/library-mode.tsx": {
+      "frame": 2
+    },
+    "src/components/artifacts/library-upload.tsx": {
+      "letters": 3,
+      "corner": 2,
+      "frame": 3
+    },
+    "src/components/artifacts/merge-proposals-mode.tsx": {
+      "frame": 1
+    },
+    "src/components/artifacts/raw-objects-mode.tsx": {
+      "frame": 2
+    },
+    "src/components/artifacts/targeted-restore-mode.tsx": {
+      "frame": 1
+    },
+    "src/components/artifacts/undo-mode.tsx": {
+      "frame": 2
+    },
+    "src/components/assistants/assistants-directory-client.tsx": {
+      "corner": 1,
+      "frame": 2
+    },
+    "src/components/dashboards/scope-dashboards-tab.tsx": {
+      "frame": 1
+    },
+    "src/components/development-logging-settings-panel.tsx": {
+      "frame": 2
+    },
+    "src/components/extension-card.tsx": {
+      "letters": 1,
+      "corner": 1,
+      "frame": 2
+    },
+    "src/components/extensions/install-batch-panel.tsx": {
+      "letters": 1
+    },
+    "src/components/extensions/installed-extension-card.tsx": {
+      "letters": 1,
+      "frame": 2
+    },
+    "src/components/extensions/installed-status-indicator.tsx": {
+      "letters": 1
+    },
+    "src/components/extensions/schema-config-connector-form.tsx": {
+      "corner": 1,
+      "shadow": 1
+    },
+    "src/components/list-controls.tsx": {
+      "letters": 4,
+      "frame": 5
+    },
+    "src/components/list-item-actions.tsx": {
+      "frame": 2
+    },
+    "src/components/marketplace-detail-header.tsx": {
+      "letters": 2
+    },
+    "src/components/marketplace-readme-section.tsx": {
+      "corner": 1
+    },
+    "src/components/page-header.tsx": {
+      "letters": 1
+    },
+    "src/components/permissions-form-draft.tsx": {
+      "frame": 1
+    },
+    "src/components/scope-assignment/scope-assignment-page.tsx": {
+      "letters": 2,
+      "corner": 1,
+      "frame": 1
+    },
+    "src/components/scope-badge.tsx": {
+      "letters": 1
+    },
+    "src/components/visibility-badge.tsx": {
+      "letters": 1
+    }
+  }
+}
