@@ -197,7 +197,8 @@ function followWaiting(threadId: string) {
 const nobody = () => () => {};
 const nothing = () => NOTHING;
 
-/** `actions` is null without a conversation. */
+/** `actions` is null without a conversation.
+ *  @internal Only tests use it yet: the page comes with the next pull request of cinatra#7966. */
 export function useWaitingMessages(page: Page): Waiting & { actions: WaitingActions | null } {
   const { threadId } = page;
   const conversation = useMemo(() => (threadId === null ? null : followWaiting(threadId)), [threadId]);
