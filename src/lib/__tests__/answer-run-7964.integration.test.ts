@@ -44,6 +44,17 @@ function ask(threadId: string, runProducer: Producer, messageId?: string, signal
   } as Parameters<Route["streamAgUiChatTurn"]>[0]);
 }
 
+/** An answer whose page has closed, from a server on which that still ended the answer. */
+async function leftAnswer(threadId: string, messageId: string, produce: Producer): Promise<string> {
+  const { readAnswer, startAnswer } = await import("@/lib/assistant-runtime/answer-run");
+  const answer = await startAnswer({ threadId, assistantUserId: null, messageId, promptMessageId: "p-1", several: false, produce });
+  if (answer.kind !== "started") throw new Error(`expected a new answer, got ${answer.kind}`);
+  await delay(50);
+  readAnswer(answer.runId)(new Error("the page went away"));
+  await expect.poll(async () => (await turns(threadId)).find((turn) => turn.run_id === answer.runId)?.end_reason).toBe("left");
+  return answer.runId;
+}
+
 /**
  * Stop this whole process with a signal, for longer than the lease of its answer.
  * Meanwhile another process does what the claim of another server does.
@@ -157,7 +168,7 @@ describe.skipIf(!RUN)("the chat endpoint, with an answer that the server owns", 
     expect(await turns(threadId)).toHaveLength(1);
   });
 
-  it("lets an answer go on after its page went away, keeps its card, and answers the next question at once", async () => {
+  it("lets an answer go on after its page went away, and keeps its place, its text and its card", async () => {
     const threadId = await conversation();
     // The page stored its question, as it does before it asks.
     await db.query(
@@ -166,8 +177,9 @@ describe.skipIf(!RUN)("the chat endpoint, with an answer that the server owns", 
     );
     let agentStarts = (): void => {};
     const until = new Promise<void>((resolve) => { agentStarts = resolve; });
-    // Like most assistants, it does not listen to the signal.
-    const response = await ask(threadId, async (send) => {
+    let told = false;
+    const response = await ask(threadId, async (send, signal) => {
+      signal.addEventListener("abort", () => { told = true; });
       send("text", { content: "I start the agent." });
       await until;
       send("tool_call", { id: "c-1", name: "agent_run", args: {} });
@@ -180,24 +192,53 @@ describe.skipIf(!RUN)("the chat endpoint, with an answer that the server owns", 
     // The page goes away without the request being aborted.
     await reader.cancel();
 
-    const from = Date.now();
+    // Still one answer at a time, and still one answer to this message.
     const next = held("The next answer");
     next.release();
-    expect(await (await ask(threadId, next.producer, "m-2")).text()).toContain("The next answer");
-    // The same message, asked again, gets an answer of its own.
+    expect((await ask(threadId, next.producer, "m-2")).status).toBe(409);
     const again = held("Once more");
-    again.release();
-    expect(await (await ask(threadId, again.producer, "m-1")).text()).toContain("Once more");
-    expect(Date.now() - from).toBeLessThan(2_000);
-
+    const joined = await ask(threadId, again.producer, "m-1");
     agentStarts();
-    await expect.poll(async () => (await turns(threadId)).filter((turn) => turn.run_id !== null)).toMatchObject([
-      { status: "completed", end_reason: "left", text: "I start the agent. It runs." },
+    expect(await joined.text()).toContain(" It runs.");
+    expect([told, again.asked()]).toEqual([false, 0]);
+    expect(await (await ask(threadId, next.producer, "m-2")).text()).toContain("The next answer");
+    expect((await turns(threadId)).filter((turn) => turn.run_id !== null)).toMatchObject([
+      { status: "completed", end_reason: "done", text: "I start the agent. It runs." },
       { status: "completed", end_reason: "done", text: "The next answer" },
-      { status: "completed", end_reason: "done", text: "Once more" },
     ]);
     const { reconstructThreadPayload } = await import("@/lib/assistant-thread-store");
     expect(JSON.stringify(reconstructThreadPayload(threadId))).toContain("agent-run-1");
+  });
+
+  it("gives up the place of an answer whose page is from before the change, and lets it go on", async () => {
+    const threadId = await conversation();
+    const page = new AbortController();
+    const first = held("The first answer");
+    await (await ask(threadId, first.producer, undefined, page.signal)).body!.getReader().read();
+    page.abort();
+    await expect.poll(async () => (await turns(threadId))[0].end_reason).toBe("left");
+    const from = Date.now();
+    const next = held("The next answer");
+    next.release();
+    expect(await (await ask(threadId, next.producer)).text()).toContain("The next answer");
+    expect(Date.now() - from).toBeLessThan(2_000);
+    first.release();
+    await expect.poll(async () => turns(threadId)).toMatchObject([
+      { status: "completed", end_reason: "left", text: "The first answer" },
+      { status: "completed", end_reason: "done", text: "The next answer" },
+    ]);
+  });
+
+  it("gives a new answer to the message of an answer that was left", async () => {
+    const threadId = await conversation();
+    const first = held("The first answer");
+    await leftAnswer(threadId, "m-1", first.producer);
+    const again = held("Once more");
+    again.release();
+    expect(await (await ask(threadId, again.producer, "m-1")).text()).toContain("Once more");
+    first.release();
+    await expect.poll(async () => (await turns(threadId)).map((turn) => [turn.status, turn.end_reason, turn.text]))
+      .toEqual([["completed", "left", "The first answer"], ["completed", "done", "Once more"]]);
   });
 
   it("keeps the answer for the second request when the first one of the same message breaks", async () => {
@@ -270,35 +311,33 @@ describe.skipIf(!RUN)("the chat endpoint, with an answer that the server owns", 
     ]);
   });
 
-  it("stops an answer whose page has closed its connection first, also when the message was asked again", async () => {
+  it("stops an answer whose page has closed its connection first", async () => {
     const { stopAnswer } = await import("@/lib/assistant-runtime/answer-run");
     const threadId = await conversation();
     const page = new AbortController();
-    const goesOn: Producer = async (send) => {
-      send("text", { content: "Half an answer" });
-      await new Promise(() => {});
-    };
-    await (await ask(threadId, goesOn, "m-1", page.signal)).body!.getReader().read();
+    await (await ask(threadId, held("Half an answer").producer, "m-1", page.signal)).body!.getReader().read();
     page.abort();
-    // The answer has given up its place, and still knows its message.
-    await expect.poll(async () => (await turns(threadId))[0].end_reason).toBe("left");
-    await ask(threadId, goesOn, "m-1");
+    await delay(50);
+    expect(await stopAnswer({ threadId, answer: "m-1" })).toBe(true);
+    await expect.poll(async () => turns(threadId)).toMatchObject([{ status: "completed", end_reason: "stopped", text: "Half an answer" }]);
+  });
+
+  it("stops both answers of a message when one of them was left", async () => {
+    const { stopAnswer } = await import("@/lib/assistant-runtime/answer-run");
+    const threadId = await conversation();
+    await leftAnswer(threadId, "m-1", held("Half an answer").producer);
+    await ask(threadId, held("Half an answer").producer, "m-1");
     expect(await stopAnswer({ threadId, answer: "m-1" })).toBe(true);
     await expect.poll(async () => (await turns(threadId)).map((turn) => [turn.status, turn.end_reason, turn.text]), { timeout: 4_000 })
       .toEqual([["completed", "left", "Half an answer"], ["completed", "stopped", "Half an answer"]]);
   });
 
-  it("stops only the answer whose page has gone when the request names its run, not the newer one to the same message", async () => {
+  it("stops only the answer that was left when the request names its run, not the newer one to the same message", async () => {
     const { stopAnswer } = await import("@/lib/assistant-runtime/answer-run");
     const threadId = await conversation();
-    const page = new AbortController();
-    const first = held("The first answer");
-    await (await ask(threadId, first.producer, "m-1", page.signal)).body!.getReader().read();
-    page.abort();
-    await expect.poll(async () => (await turns(threadId))[0].end_reason).toBe("left");
+    const gone = await leftAnswer(threadId, "m-1", held("The first answer").producer);
     const newer = held("The newer answer");
     const reading = await ask(threadId, newer.producer, "m-1");
-    const gone = (await turns(threadId))[0].run_id;
     expect(await stopAnswer({ threadId, answer: gone })).toBe(true);
     await expect.poll(async () => (await turns(threadId)).map((turn) => turn.status), { timeout: 4_000 }).toEqual(["completed", "running"]);
     // A second request for it, now that it has ended, does not reach the newer one either.

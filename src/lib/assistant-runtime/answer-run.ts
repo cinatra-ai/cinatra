@@ -7,9 +7,9 @@ import "server-only";
  * writes the end: text, state and reason. Whoever wants to read reads the log.
  * The response to the page is one such reader, and nothing here depends on it.
  *
- * A PAGE THAT GOES AWAY (`readAnswer`): its assistant is told, as before. Most do
- * not listen and go on, so the answer gives up its place and goes on without it. Its
- * text and its cards are stored at its end, and it holds up nobody.
+ * A PAGE THAT GOES AWAY changes nothing. Only one from before "Stop" was a request
+ * still ends its answer that way (`readAnswer`): its assistant is told. Most do not
+ * listen and go on, so the answer gives up its place and goes on without it.
  *
  * AN ANSWER THAT WAS CLOSED, OR WHOSE LOG BROKE, ends at once. Nobody waits for its
  * assistant, and what that still says is ignored.

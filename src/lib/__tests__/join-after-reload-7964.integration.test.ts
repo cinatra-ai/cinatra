@@ -157,16 +157,15 @@ describe.skipIf(!RUN)("a page that opens while an answer runs", () => {
 
   it("finds only the newest answer to a message", async () => {
     const threadId = await asked();
-    const older = held("The older answer", "");
+    // The first answer to this message was left on an older server, and still runs.
+    await db.query(
+      `INSERT INTO ${TURNS} (id, thread_id, run_id, status, end_reason, message_id, prompt_message_id, lease_expires_at, created_at)
+       VALUES ('older', $1, 'older', 'running', 'left', 'a1', 'q1', now() + interval '1 minute', now() - interval '1 minute')`, [threadId]);
+    expect(await running(threadId)).toMatchObject([{ runId: "older" }]);
     const newer = held("The newer answer", "");
-    await askAndLeave(threadId, older.producer);
-    const first = await runOf(threadId);
-    await expect.poll(async () => (await db.query(`SELECT end_reason FROM ${TURNS} WHERE run_id = $1`, [first])).rows[0].end_reason).toBe("left");
     await askAndLeave(threadId, newer.producer);
-    const second = await runOf(threadId);
-    expect(second).not.toBe(first);
-    expect(await running(threadId)).toMatchObject([{ runId: second, messageId: "a1" }]);
-    older.release();
+    expect(await running(threadId)).toMatchObject([{ runId: await runOf(threadId), messageId: "a1" }]);
+    expect(await runOf(threadId)).not.toBe("older");
     newer.release();
   });
 

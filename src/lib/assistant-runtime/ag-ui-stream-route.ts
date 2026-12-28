@@ -283,7 +283,12 @@ export async function streamAgUiChatTurn(params: {
     freezeAssistantThreadAssignmentScopeIfAbsent(threadId);
   }
   touchAssistantThread(threadId);
-  // cinatra#7964: the run owns its answer, and this response only reads its log.
+  // cinatra#7964: the run owns its answer, and this response only reads its log. A page
+  // that goes away changes nothing: the answer goes on, and the next page joins it.
+  //
+  // 2026-12-28, for one release: a page from before "Stop" was a request names no
+  // message. It stops by closing its connection, so its answer still hears of that.
+  const closingStops = !params.answer;
   let answer: Awaited<ReturnType<typeof startAnswer>>;
   try {
     answer = await startAnswer({
@@ -292,12 +297,12 @@ export async function streamAgUiChatTurn(params: {
       messageId: params.answer?.messageId ?? null,
       promptMessageId: params.answer?.promptMessageId ?? null,
       several: params.answer?.several === true,
-      signal: request.signal,
+      ...(closingStops ? { signal: request.signal } : {}),
       produce: runProducer,
     });
   } catch (err) {
     // The page went away while its question waited for the answer before it.
-    if (request.signal.aborted) return new Response(null, { status: 499 });
+    if (closingStops && request.signal.aborted) return new Response(null, { status: 499 });
     throw err;
   }
   if (answer.kind === "gone") {
@@ -313,7 +318,7 @@ export async function streamAgUiChatTurn(params: {
   const { runId } = answer;
   const running = answer.kind === "started" ? answer : null;
   /** This page went away. The run hears it when no other page reads the answer. */
-  const leave = readAnswer(runId);
+  const leave = closingStops ? readAnswer(runId) : () => {};
 
   // Mint the DISTINCT run-bound resume token NOW (the runId exists) so it rides
   // the turn response header for the cross-origin embed. Only the broker-auth
