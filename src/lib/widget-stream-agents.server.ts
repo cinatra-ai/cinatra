@@ -782,11 +782,14 @@ export async function inAdminCmsContentEditorDeclaredTools(
  * cinatra#8217). It is settled once and the run keeps it.
  *
  * An in-admin CMS content editor is the relay agent of a content-editor widget:
- * a build-time one, or one that a recorded entry names. Its offer is the declared tools. For any other agent `tools` is
- * null: the offer is not limited. Returns null when there is no answer.
+ * a build-time one, or one that a recorded entry names, whatever its status: a
+ * global entry in every organization, any other only in its own. Its offer is the
+ * declared tools. For any other agent `tools` is null: the offer is not limited.
+ * Returns null when there is no answer.
  */
 export async function resolveRunToolOffer(
   packageName: string | null | undefined,
+  orgId: string | null,
   deps?: WidgetStreamRuntimeResolveDeps,
 ): Promise<{ tools: string[] | null } | null> {
   if (!packageName) return { tools: null };
@@ -795,7 +798,7 @@ export async function resolveRunToolOffer(
   );
   if (buildTime) return { tools: await inAdminCmsContentEditorDeclaredTools(deps) };
   try {
-    const recorded = await listRecordedRelayAgentPackages(deps?.metadataGrantDeps);
+    const recorded = await listRecordedRelayAgentPackages(orgId, deps?.metadataGrantDeps);
     if (!recorded.has(packageName)) return { tools: null };
   } catch (err) {
     console.error(

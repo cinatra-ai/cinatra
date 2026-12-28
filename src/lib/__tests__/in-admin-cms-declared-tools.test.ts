@@ -292,7 +292,7 @@ describe("the pin reads the active content-editor agents' declarations (made-up 
       },
     });
     const tools = await widgetStream.inAdminCmsContentEditorDeclaredTools(deps);
-    expect(await widgetStream.resolveRunToolOffer(RUNTIME_RELAY, deps)).toEqual({ tools });
+    expect(await widgetStream.resolveRunToolOffer(RUNTIME_RELAY, null, deps)).toEqual({ tools });
     expect(sorted(tools)).toEqual(["runtime_read", "runtime_write"]);
     // The list applies only to the runs the selection pins; any other run stays unrestricted.
     expect(sorted(resolveAgentRunCinatraMcpAllowedTools(true, null, tools)!)).toEqual(["runtime_read", "runtime_write"]);

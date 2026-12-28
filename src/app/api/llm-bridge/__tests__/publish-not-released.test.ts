@@ -192,6 +192,7 @@ vi.mock("../../../../../packages/agents/src/store", () => ({
   readAgentRunById: async () => null,
   readRunCoOwners: async () => [],
   transitionRunStatus: async () => undefined,
+  setAgentRunToolOffer: async (_run: string, offer: unknown) => offer,
   // The executing source is the run's own, and its step declares no tool list (cinatra#6042 cases below).
   filedAnswerOutputs: () => [],
   verifyRunExecutedSource: async (_runId: string, _orgId: string, proof: unknown) => proof,

@@ -92,6 +92,7 @@ vi.mock("@cinatra-ai/agents", async () => {
     readAgentRunByContextId: readAgentRunByContextIdMock,
     readAgentRunByTokenHash: readAgentRunByTokenHashMock,
     readAgentRunById: readAgentRunByIdMock,
+    readAgentTemplateById: async () => null,
     // Capability-matrix helpers consumed by _llm-dispatch.ts (engineering#417).
     // Pure mirrors of llm-provider-policy.ts so the dispatch capability gate +
     // actionable 503 message resolve without the heavy real barrel.

@@ -2380,6 +2380,29 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
         dispatch.kind === "dispatch"
           ? dispatch.effectiveProvider
           : resolvedRuntimeProvider;
+      // #1214, cinatra#4530, cinatra#8217 — the offer of Cinatra tools for this
+      // run, settled once, before the road of the tool is chosen. `null` is an
+      // offer that is not limited (also: no run). A content editor's agent is
+      // offered the declared `consumes` of the active content-editor agents, the
+      // build-time ones and the ones installed and approved at run time (an agent
+      // whose declaration cannot be read adds no tool). A run is offered what it
+      // keeps; one that keeps nothing yet settles it here and is offered what is
+      // then kept. No answer is no tool.
+      let offeredTools: string[] | null = null;
+      if (
+        // A run of the site widget or of the content-edit dispatch IS a
+        // content editor's by its source.
+        runForPorts?.sourceType === "public_site_widget" ||
+        runForPorts?.sourceType === "content_editor_dispatch"
+      ) {
+        offeredTools = await inAdminCmsContentEditorDeclaredTools();
+      } else if (runForPorts?.toolOffer) {
+        offeredTools = runForPorts.toolOffer.tools;
+      } else if (runForPorts) {
+        const runTemplate = await readAgentTemplateById(runForPorts.templateId);
+        const offer = runTemplate ? await resolveRunToolOffer(runTemplate.packageName, runForPorts.orgId) : null;
+        offeredTools = offer ? (await setAgentRunToolOffer(runForPorts.id, offer)).tools : [];
+      }
       const cinatraMcpToolOverride =
         runForPorts?.orgId &&
         (runForPorts?.runBy || verifiedExecutedSource) &&
@@ -2420,8 +2443,10 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
               // on-behalf-of token, which carries the proof itself; when that
               // road is unavailable the tool is withheld (null is authoritative:
               // nothing falls back underneath).
+              //
+              // cinatra#8217: a limited offer goes only on the on-behalf-of token.
               const buildMachineToolWithDurableBinding = async () => {
-                if (verifiedExecutedSource) return null;
+                if (verifiedExecutedSource || offeredTools !== null) return null;
                 // Byte-equivalence with the orchestration fallback this
                 // replaces requires the EFFECTIVE provider (the gate above
                 // already keys on it): registry.ts would have minted the
@@ -2503,33 +2528,6 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
               ) {
                 return buildMachineToolWithDurableBinding();
               }
-              // #1214 — pin the cinatra self-MCP tool allowlist for in-admin
-              // CMS content-editor agent runs (wordpress-agent / drupal-agent)
-              // to the MCP-backed CMS primitives, so a dispatched content
-              // editor cannot reach the neighbouring WordPress primitives that
-              // remain direct-REST-backed (status/list/delete/media/draft/meta).
-              // Any other agent run resolves to `null` (unrestricted, unchanged).
-              // cinatra#4530: the pinned list is the declared `consumes` of the active content-editor agents, the
-              // build-time ones and the ones installed and approved at run
-              // time (an agent whose declaration cannot be read adds no tool;
-              // none readable gives no tool, never all tools).
-              // cinatra#8217: a run is offered what it keeps; one that keeps
-              // nothing yet settles it here and is offered what is then kept.
-              // No answer is no tool.
-              let offeredTools: string[] | null;
-              if (
-                // A run of the site widget or of the content-edit dispatch IS a
-                // content editor's by its source.
-                runForPorts.sourceType === "public_site_widget" ||
-                runForPorts.sourceType === "content_editor_dispatch"
-              ) {
-                offeredTools = await inAdminCmsContentEditorDeclaredTools();
-              } else if (runForPorts.toolOffer) {
-                offeredTools = runForPorts.toolOffer.tools;
-              } else {
-                const offer = template ? await resolveRunToolOffer(template.packageName) : null;
-                offeredTools = offer ? (await setAgentRunToolOffer(runForPorts.id, offer)).tools : [];
-              }
               const cinatraMcpAllowedTools =
                 resolveAgentRunCinatraMcpAllowedTools(
                   offeredTools !== null,
@@ -2545,6 +2543,8 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
                     : null,
                   offeredTools ?? [],
                 );
+              // An empty list is no tool: the server is not named at all.
+              if (cinatraMcpAllowedTools?.length === 0) return null;
               const oboTool = await buildLlmMcpServerToolForAgentRun(
                 mcpEffectiveProvider as "openai" | "anthropic",
                 {
@@ -2582,8 +2582,9 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
             }
           : // cinatra#3745: a source-bound step on a provider without the
             // on-behalf-of road still gets an authoritative override, so the
-            // orchestration never mints its own machine bearer for it.
-            verifiedExecutedSource
+            // orchestration never mints its own machine bearer for it. The same
+            // for a run with a limited offer (cinatra#8217).
+            verifiedExecutedSource || offeredTools !== null
             ? async () => null
             : undefined;
 

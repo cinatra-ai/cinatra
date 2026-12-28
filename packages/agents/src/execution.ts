@@ -5640,7 +5640,7 @@ async function runAgentBuilderExecutionJobInner(
       // cinatra#8217 — the offer of tools for this run, settled here once. No
       // answer stores nothing.
       const { resolveRunToolOffer } = await import("@/lib/widget-stream-agents.server");
-      const toolOffer = await resolveRunToolOffer(template.packageName);
+      const toolOffer = await resolveRunToolOffer(template.packageName, run.orgId);
       if (toolOffer) {
         const { setAgentRunToolOffer } = await import("./run-token-store");
         await setAgentRunToolOffer(runId, toolOffer);

@@ -286,7 +286,7 @@ describe("cinatra#8217 — dispatch settles the run's offer of tools", () => {
   it.each([[["a_read"]], [null]])("keeps the offer of the run's agent before the runtime is contacted: %j", async (tools) => {
     resolveOfferSpy.mockResolvedValueOnce({ tools });
     await runAgentBuilderExecutionJob({ runId: RUN_ID }, "job-offer");
-    expect(resolveOfferSpy).toHaveBeenCalledExactlyOnceWith("@cinatra/test-agent");
+    expect(resolveOfferSpy).toHaveBeenCalledExactlyOnceWith("@cinatra/test-agent", "org-1");
     expect(setOfferSpy).toHaveBeenCalledExactlyOnceWith(RUN_ID, { tools });
     expect(setOfferSpy.mock.invocationCallOrder[0]).toBeLessThan(fetchSpy.mock.invocationCallOrder[0]!);
   });

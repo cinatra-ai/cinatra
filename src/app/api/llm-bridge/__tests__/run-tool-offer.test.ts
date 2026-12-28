@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { recordGeneratedLlmProviderDeclarations } from "../../../../../packages/agents/src/__tests__/helpers/activated-llm-provider-declarations";
 
 type LlmProviderId = "openai" | "anthropic" | "gemini";
+type OfferedTool = { type: string; headers: { Authorization: string }; allowedTools: string[] | null };
 
 const {
   runResolvedSkillAwareDeterministicLlmTaskMock,
@@ -46,15 +47,23 @@ const {
   getLlmMcpCredentialsMock: vi.fn(
     (): { clientId: string; clientSecret: string } | null => null,
   ),
-  buildLlmMcpServerToolForAgentRunMock: vi.fn(() => ({ type: "mcp-tool" })),
+  // Like the real one: the fourth argument is the list on the tool.
+  buildLlmMcpServerToolForAgentRunMock: vi.fn(
+    async (_provider: unknown, _actor: unknown, _issue: unknown, allowedTools: string[] | null): Promise<OfferedTool | null> => ({
+      type: "mcp",
+      headers: { Authorization: "Bearer obo-token" },
+      allowedTools,
+    }),
+  ),
   // #1195 — the bridge now mints the machine fallback tool ITSELF (inside the
   // override) so it can key the durable run-context binding to the exact
   // per-mint access token. MACHINE_TOOL mirrors buildCinatraMcpServerTool's
   // shape (headers.Authorization carries the bearer the bridge reads back).
   buildLlmMcpServerToolMock: vi.fn(
-    async (): Promise<{ type: string; headers: { Authorization: string } } | null> => ({
+    async (): Promise<OfferedTool | null> => ({
       type: "mcp",
       headers: { Authorization: "Bearer machine-token-abc" },
+      allowedTools: null,
     }),
   ),
   readAgentRunTokenHashByIdMock: vi.fn(async (): Promise<string | null> => null),
@@ -66,7 +75,7 @@ const {
   readAgentRunByTokenHashMock: vi.fn(
     async (): Promise<{
       id: string;
-      orgId: string;
+      orgId: string | null;
       runBy: string | null;
     } | null> => null,
   ),
@@ -294,6 +303,7 @@ beforeEach(async () => {
   buildLlmMcpServerToolMock.mockResolvedValue({
     type: "mcp",
     headers: { Authorization: "Bearer machine-token-abc" },
+    allowedTools: null,
   });
   readAgentRunTokenHashByIdMock.mockResolvedValue(null);
   writeDurableRunContextBindingMock.mockResolvedValue(
@@ -303,23 +313,17 @@ beforeEach(async () => {
   POST = mod.POST;
 });
 
-// Force the cinatraMcpToolOverride factory to actually execute (it is lazy:
-// the route returns it as a thunk to the orchestration layer). Invoking it
-// is what calls resolveAgentRunMcpActor.
-async function invokeOverride(): Promise<unknown> {
+// The Cinatra tool that the model call gets, as `resolveCinatraMcpTool` in
+// packages/llm/src/registry.ts takes it: the route's override decides alone when
+// there is one, else the provider's general tool is built.
+async function toolOfTheCall(): Promise<OfferedTool | null> {
   const call = runResolvedSkillAwareDeterministicLlmTaskMock.mock.calls[0];
   if (!call) throw new Error("expected dispatch to have been called");
-  const arg = call[0] as { cinatraMcpToolOverride?: () => Promise<unknown> };
-  if (!arg.cinatraMcpToolOverride) return undefined;
-  return arg.cinatraMcpToolOverride();
+  const { cinatraMcpToolOverride } = call[0] as { cinatraMcpToolOverride?: () => Promise<OfferedTool | null> };
+  return cinatraMcpToolOverride ? cinatraMcpToolOverride() : buildLlmMcpServerToolMock();
 }
 
 const RUN_TOKEN = "raw-run-token-xyz";
-const PROBE = {
-  id: RUN.id,
-  orgId: RUN.orgId,
-  runBy: RUN.runBy,
-};
 
 import {
   canonicalJsonStringify,
@@ -378,12 +382,12 @@ type GrantRow = {
   row_version: number;
 };
 
-function grantRow(status: "approved" | "pending" | "revoked"): GrantRow {
+function grantRow(status: "approved" | "pending" | "revoked", orgId: string | null): GrantRow {
   const claim = runtimeClaim();
   return {
     id: "g-1",
     package_name: claim.packageName,
-    org_id: null,
+    org_id: orgId,
     agent_slug: claim.agentSlug,
     binding_hash_v2: claim.bindingHashV2,
     canon_json: claim.canonJson,
@@ -408,7 +412,9 @@ function runtimeDeps(input: {
   const deps: WidgetStreamRuntimeResolveDeps = {
     metadataGrantDeps: {
       query: async <T>(text: string, values?: readonly unknown[]): Promise<T[]> => {
-        if (text.includes("SELECT canon_json")) return input.rows as T[];
+        if (text.includes("org_id IS NULL OR org_id = $1")) {
+          return input.rows.filter((r) => r.org_id === null || r.org_id === values?.[0]) as T[];
+        }
         if (text.includes("ORDER BY agent_slug")) {
           return input.rows.filter((r) => r.org_id === null && r.status === "approved") as T[];
         }
@@ -467,45 +473,51 @@ vi.mock("@/lib/widget-stream-agents.server", async (importOriginal) => {
   const deps = () => approvals.deps as WidgetStreamRuntimeResolveDeps;
   return {
     ...actual,
-    resolveRunToolOffer: (name: string | null | undefined) => actual.resolveRunToolOffer(name, deps()),
+    resolveRunToolOffer: (name: string | null | undefined, orgId: string | null) =>
+      actual.resolveRunToolOffer(name, orgId, deps()),
     inAdminCmsContentEditorDeclaredTools: () => actual.inAdminCmsContentEditorDeclaredTools(deps()),
   };
 });
 
 const DECLARED = { [RUNTIME_RELAY]: { consumes: [{ primitive: "runtime_read", requirement: "required" as const }] } };
-const recorded = (status: "approved" | "pending" | "revoked") =>
-  runtimeDeps({ rows: [grantRow(status)], storeDeclarations: DECLARED });
+const recorded = (status: "approved" | "pending" | "revoked", orgId: string | null = null) =>
+  runtimeDeps({ rows: [grantRow(status, orgId)], storeDeclarations: DECLARED });
 const unreadable = () => ({
   ...recorded("approved"),
   metadataGrantDeps: { query: async () => { throw new Error("connection reset"); } },
 });
 const ORDINARY = "@example/ordinary-agent";
 
-/** One model call of a run: the tools it is offered; null is every tool the run may use. */
-async function offered(run: { sourceType?: string; packageName?: string; toolOffer?: unknown; template?: null } = {}): Promise<string[] | null> {
-  readAgentRunByTokenHashMock.mockResolvedValue(PROBE);
-  readAgentRunByIdMock.mockResolvedValue({ ...RUN, sourceType: run.sourceType ?? "agent_builder", toolOffer: run.toolOffer });
+type RunShape = { sourceType?: string; packageName?: string; toolOffer?: unknown; template?: null; row?: Partial<Omit<typeof RUN, "runBy" | "orgId">> & { runBy?: null; orgId?: null } };
+
+/** One model call of a run: the Cinatra tool it is offered, or null for none. */
+async function offeredTool(run: RunShape = {}): Promise<OfferedTool | null> {
+  const row = { ...RUN, ...run.row };
+  readAgentRunByTokenHashMock.mockResolvedValue({ id: row.id, orgId: row.orgId, runBy: row.runBy });
+  readAgentRunByIdMock.mockResolvedValue({ ...row, sourceType: run.sourceType ?? "agent_builder", toolOffer: run.toolOffer });
   readAgentTemplateByIdMock.mockResolvedValue(
     run.template === null
       ? null
       : { ownerLevel: "organization", ownerId: "org-1", packageName: run.packageName ?? RUNTIME_RELAY },
   );
   runResolvedSkillAwareDeterministicLlmTaskMock.mockClear();
-  buildLlmMcpServerToolForAgentRunMock.mockClear();
   const res = await POST(makeReq({ user: "hi" }, { "x-cinatra-run-token": RUN_TOKEN }));
   expect(res.status, await res.clone().text()).toBe(200);
-  await invokeOverride();
-  const calls = buildLlmMcpServerToolForAgentRunMock.mock.calls as unknown as unknown[][];
-  expect(calls).toHaveLength(1);
-  expect(calls[0]).toHaveLength(4);
-  return calls[0]![3] as string[] | null;
+  return toolOfTheCall();
+}
+
+/** The names on the tool that the call is offered; null is every tool the run may use. */
+async function offered(run: RunShape = {}): Promise<string[] | null> {
+  const tool = await offeredTool(run);
+  expect(tool?.headers.Authorization).toBe("Bearer obo-token");
+  return tool!.allowedTools;
 }
 
 describe("the tools offered to a run of an agent with recorded declared tools", () => {
   beforeEach(() => void vi.spyOn(console, "error").mockImplementation(() => {}));
 
   it("offers a run the same declared tools at each call", async () => {
-    const reads = (["approved", "pending", "revoked"] as const).map(recorded);
+    const reads = (["approved", "pending", "revoked"] as const).map((status) => recorded(status));
     for (const first of reads) {
       for (const next of [...reads, unreadable()]) {
         setAgentRunToolOfferMock.mockClear();
@@ -520,6 +532,20 @@ describe("the tools offered to a run of an agent with recorded declared tools", 
     }
   });
 
+  it("offers them for an entry of the run's own organization, whatever its status", async () => {
+    for (const status of ["approved", "pending", "revoked"] as const) {
+      approvals.deps = recorded(status, "org-1");
+      expect(await offered()).not.toBeNull();
+    }
+  });
+
+  it("does not limit the offer for an entry of another organization", async () => {
+    for (const status of ["approved", "pending", "revoked"] as const) {
+      approvals.deps = recorded(status, "org-2");
+      expect(await offered()).toBeNull();
+    }
+  });
+
   it("offers what the run keeps when another call settled it first", async () => {
     approvals.deps = recorded("approved");
     setAgentRunToolOfferMock.mockResolvedValueOnce({ tools: ["kept_read"] });
@@ -528,10 +554,15 @@ describe("the tools offered to a run of an agent with recorded declared tools", 
 
   it("offers no tool when there is no answer", async () => {
     approvals.deps = unreadable();
-    expect(await offered()).toEqual([]);
+    expect(await offeredTool()).toBeNull();
     approvals.deps = recorded("approved");
-    expect(await offered({ template: null })).toEqual([]);
+    expect(await offeredTool({ template: null })).toBeNull();
     expect(setAgentRunToolOfferMock).not.toHaveBeenCalled();
+  });
+
+  it("offers no tool for an empty list", async () => {
+    approvals.deps = recorded("approved");
+    expect(await offeredTool({ toolOffer: { tools: [] } })).toBeNull();
   });
 
   it("a run of the site widget is offered the declared tools whichever agent it has", async () => {
@@ -547,5 +578,33 @@ describe("the tools offered to a run of an agent without such a record", () => {
     expect(setAgentRunToolOfferMock).toHaveBeenCalledExactlyOnceWith(RUN.id, { tools: null });
     approvals.deps = unreadable();
     expect(await offered({ packageName: ORDINARY, toolOffer: { tools: null } })).toBeNull();
+  });
+});
+
+describe("the tool offered to a run that gets no token of its own", () => {
+  const ways: [string, () => RunShape][] = [
+    ["the run has no person", () => ({ row: { runBy: null } })],
+    ["the run has no organization", () => ({ row: { orgId: null } })],
+    ["the person is not resolved", () => (resolveAgentRunMcpActorMock.mockResolvedValue(null), {})],
+    ["the scope of the run does not match", () => ({ row: { oboCeiling: [{ tier: "organization", id: "org-2" }] } })],
+    ["the token is not made", () => (buildLlmMcpServerToolForAgentRunMock.mockResolvedValueOnce(null), {})],
+    [
+      "the provider takes no such token",
+      () => (resolveConfiguredLlmRuntimeMock.mockResolvedValueOnce({ provider: "gemini" }), {}),
+    ],
+  ];
+
+  it.each(ways)("%s: none for an agent with declared tools", async (_way, prepare) => {
+    approvals.deps = recorded("approved");
+    expect(await offeredTool(prepare())).toBeNull();
+    expect(await offeredTool({ ...prepare(), toolOffer: { tools: ["kept_read"] } })).toBeNull();
+  });
+
+  it.each(ways)("%s: the general one for any other agent", async (_way, prepare) => {
+    approvals.deps = recorded("approved");
+    for (const toolOffer of [undefined, { tools: null }]) {
+      const tool = await offeredTool({ ...prepare(), packageName: ORDINARY, toolOffer });
+      expect(tool).toEqual({ type: "mcp", headers: { Authorization: "Bearer machine-token-abc" }, allowedTools: null });
+    }
   });
 });

@@ -140,7 +140,9 @@ function depsFor(input: {
   return {
     metadataGrantDeps: {
       query: async <T>(text: string, values?: readonly unknown[]): Promise<T[]> => {
-        if (text.includes("SELECT canon_json")) return input.rows as T[];
+        if (text.includes("org_id IS NULL OR org_id = $1")) {
+          return input.rows.filter((r) => r.org_id === null || r.org_id === values?.[0]) as T[];
+        }
         if (text.includes("ORDER BY agent_slug")) {
           return input.rows.filter((r) => r.org_id === null && r.status === "approved") as T[];
         }
@@ -190,8 +192,8 @@ function depsFor(input: {
 }
 
 describe("the offer of tools for a run (#1214, cinatra#8217)", () => {
-  const toolsOf = async (pkg: string, deps: WidgetStreamRuntimeResolveDeps) =>
-    [...((await resolveRunToolOffer(pkg, deps))?.tools ?? ["not limited"])].sort();
+  const toolsOf = async (pkg: string, deps: WidgetStreamRuntimeResolveDeps, orgId: string | null = "org-1") =>
+    [...((await resolveRunToolOffer(pkg, orgId, deps))?.tools ?? ["not limited"])].sort();
 
   it("a build-time relay agent gets the declared tools", async () => {
     const unreadable = depsFor({ rows: [] });
@@ -216,12 +218,19 @@ describe("the offer of tools for a run (#1214, cinatra#8217)", () => {
     for (const deps of recorded) expect(await toolsOf(RUNTIME_RELAY, deps)).toEqual(["drupal_read", "newcms_read", "wp_read"]);
   });
 
+  it("an entry of another organization does not limit the offer", async () => {
+    for (const status of ["approved", "pending", "revoked"]) {
+      const deps = depsFor({ rows: [approvedRow(runtimeClaim(), { status, org_id: "org-1" })] });
+      for (const orgId of ["org-2", null]) expect(await toolsOf(RUNTIME_RELAY, deps, orgId)).toEqual(["not limited"]);
+    }
+  });
+
   it("gives no answer when the entries give none", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const deps = depsFor({ rows: [] });
     deps.metadataGrantDeps = { query: async () => { throw new Error("db down"); } };
-    expect(await resolveRunToolOffer(RUNTIME_RELAY, deps)).toBeNull();
-    expect(await resolveRunToolOffer(RUNTIME_RELAY, depsFor({ rows: [approvedRow(runtimeClaim(), { canon_json: "{" })] }))).toBeNull();
+    expect(await resolveRunToolOffer(RUNTIME_RELAY, "org-1", deps)).toBeNull();
+    expect(await resolveRunToolOffer(RUNTIME_RELAY, "org-1", depsFor({ rows: [approvedRow(runtimeClaim(), { canon_json: "{" })] }))).toBeNull();
   });
 
   it("does not limit the offer for any other / absent package", async () => {
@@ -235,7 +244,7 @@ describe("the offer of tools for a run (#1214, cinatra#8217)", () => {
       null,
       undefined,
     ]) {
-      expect(await resolveRunToolOffer(pkg, deps)).toEqual({ tools: null });
+      expect(await resolveRunToolOffer(pkg, "org-1", deps)).toEqual({ tools: null });
     }
   });
 });
