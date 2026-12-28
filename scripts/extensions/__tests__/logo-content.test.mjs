@@ -53,6 +53,7 @@ const INSTALLED = [
   ["a comment before the document", `<!-- made up -->\n${GOOD}`],
   ["an XML line with a version", `<?xml version="1.0"?>\n${GOOD}`],
   ["spaces around the equals signs", GOOD.replace('viewBox="0 0 8 8"', 'viewBox = "0 0 8 8"').replace('id="g"', 'id =\n"g"')],
+  ["a second namespace declaration", svg('<path d="M0 0h8v8z"/>', ' xmlns:made="http://made.example/up" xml:space="preserve"')],
   ["names outside ASCII", svg('<g id="étoile"><étoile étiquette="x"/></g>')],
 ];
 
@@ -151,7 +152,7 @@ describe("no logo is refused for its content", () => {
       expect(brief(entry(files)), name).toEqual(isShown ? [] : HINTED);
       return isShown;
     });
-    expect(shown).toEqual([false, false, true, true, true]);
+    expect(shown).toEqual([false, false, true, true, true, true]);
   });
 
   // red-first-pin: shapes and an inner gradient give no finding
