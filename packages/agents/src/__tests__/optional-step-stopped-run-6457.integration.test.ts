@@ -58,8 +58,12 @@ async function startRun(): Promise<Run> {
   return run;
 }
 
+type FailureKind = "could_not_run" | "reported_failure";
+const CODE = "http_503";
+const SENTENCE = "The step could not run.";
+
 /** What the runtime sends when a call inside an optional step could not run: may the run go on? */
-async function stepFails(run: Run, node: string): Promise<{ status: number; error: string | null }> {
+async function stepFails(run: Run, node: string, kind: FailureKind = "could_not_run"): Promise<{ status: number; error: string | null }> {
   const policy = policyOf(run);
   const expiry = Math.floor(Date.now() / 1000) + 300;
   const signed = createHmac("sha256", KEY).update(`s2\n${run.ctx}\n${node}\n${run.attempt}\n${policy.sourceSha256}\n` +
@@ -72,7 +76,7 @@ async function stepFails(run: Run, node: string): Promise<{ status: number; erro
       "x-cinatra-raw-source": policy.sourceSha256, "x-cinatra-executed-source": policy.executedSourceSha256,
       "x-cinatra-declaration-source": policy.declarationSourceSha256,
     },
-    body: JSON.stringify({ kind: "could_not_run", code: "http_503", sentence: "The step could not run." }),
+    body: JSON.stringify({ kind, code: CODE, sentence: SENTENCE }),
   }));
   return { status: res.status, error: res.status === 204 ? null : ((await res.json()) as { error: string }).error };
 }
@@ -88,10 +92,13 @@ const personStops = (run: Run) => stop({ runId: run.id, fromStatus: "running", a
   readRun: () => store.readAgentRunById(run.id) });
 const statusOf = async (run: Run) =>
   (await admin.query(`SELECT status FROM ${S}."agent_runs" WHERE id = $1`, [run.id])).rows[0]?.status as string;
-/** The failures the run keeps: which step, and in which attempt. */
+/** The failures the run keeps, with every value the store writes but the row's own id and time. */
 const recordedOf = async (run: Run) =>
-  (await admin.query(`SELECT node_id, execution_attempt_id FROM ${S}."agent_run_optional_step_failures" WHERE run_id = $1 ORDER BY node_id`, [run.id]))
-    .rows.map((row: { node_id: string; execution_attempt_id: string }) => ({ node: row.node_id, attempt: row.execution_attempt_id }));
+  (await admin.query(`SELECT node_id, step_id, execution_attempt_id, org_id, kind, error_code, sentence
+    FROM ${S}."agent_run_optional_step_failures" WHERE run_id = $1 ORDER BY node_id`, [run.id])).rows;
+/** The row of one failure: the call that failed, and the optional step it belongs to. */
+const failureOf = (run: Run, node: string, step = node, kind: FailureKind = "could_not_run") =>
+  ({ node_id: node, step_id: step, execution_attempt_id: run.attempt, org_id: ORG, kind, error_code: CODE, sentence: SENTENCE });
 
 beforeAll(async () => {
   if (!HAS_DB) return;
@@ -119,15 +126,22 @@ afterAll(async () => {
   if (!HAS_DB) return;
   if (PRIOR_KEY === undefined) delete process.env.CINATRA_CONTEXT_ATTEST_KEY;
   else process.env.CINATRA_CONTEXT_ATTEST_KEY = PRIOR_KEY;
-  await endPublishDecisionSuite({ pool: dbMod?.agentBuilderPool, admin, dropSchemaSql: `DROP SCHEMA IF EXISTS ${S} CASCADE`, priorSchema: PRIOR_SCHEMA });
+  try {
+    await admin?.query(`DELETE FROM public."organization" WHERE id = $1`, [ORG]);
+  } finally {
+    await endPublishDecisionSuite({ pool: dbMod?.agentBuilderPool, admin, dropSchemaSql: `DROP SCHEMA IF EXISTS ${S} CASCADE`, priorSchema: PRIOR_SCHEMA });
+  }
 });
 
 describe.skipIf(!HAS_DB)("a person's Stop while an optional step runs", () => {
   it("nobody stops the run: the failed optional step is recorded and the next step may call", async () => {
     const run = await startRun();
     expect(await stepFails(run, "read_site")).toEqual(RECORDED);
-    expect(await recordedOf(run)).toEqual([{ node: "read_site", attempt: run.attempt }]);
+    expect(await recordedOf(run)).toEqual([failureOf(run, "read_site")]);
     expect(await nextCallAllowed(run, "child_read")).toBe(true);
+    // Only the step around the child tolerates a reported failure, so the failure belongs to that step.
+    expect(await stepFails(run, "child_read", "reported_failure")).toEqual(RECORDED);
+    expect(await recordedOf(run)).toEqual([failureOf(run, "child_read", "use_child", "reported_failure"), failureOf(run, "read_site")]);
     expect(await statusOf(run)).toBe("running");
   });
 
@@ -172,7 +186,7 @@ describe.skipIf(!HAS_DB)("a person's Stop while an optional step runs", () => {
     expect(await personStops(run)).toBeNull();
     expect(await nextCallAllowed(run, "child_read")).toBe(false);
     expect(await stepFails(run, "child_read")).toEqual(NOT_RUNNING);
-    expect(await recordedOf(run)).toEqual([{ node: "read_site", attempt: run.attempt }]);
+    expect(await recordedOf(run)).toEqual([failureOf(run, "read_site")]);
     expect(await statusOf(run)).toBe("stopped");
   });
 
@@ -186,6 +200,6 @@ describe.skipIf(!HAS_DB)("a person's Stop while an optional step runs", () => {
     expect(await nextCallAllowed(run, "child_read")).toBe(false);
     expect(await recordedOf(run)).toEqual([]);
     expect(await stepFails(again, "read_site")).toEqual(RECORDED);
-    expect(await recordedOf(run)).toEqual([{ node: "read_site", attempt: again.attempt }]);
+    expect(await recordedOf(run)).toEqual([failureOf(again, "read_site")]);
   });
 });
