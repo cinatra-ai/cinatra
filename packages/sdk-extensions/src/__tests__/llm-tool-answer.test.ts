@@ -1,3 +1,4 @@
+import { runInNewContext } from "node:vm";
 import { describe, expect, it, vi } from "vitest";
 import {
   LLM_TOOL_ANSWER_TEXT_LIMIT,
@@ -40,6 +41,8 @@ describe("tool answers", () => {
   const cycle: Record<string, unknown> = { a: 1 };
   cycle.self = [cycle];
   const hidden = Object.defineProperty({ a: 1 }, "b", { value: 2, enumerable: false });
+  let deep: unknown = 1;
+  for (let level = 0; level < 100_000; level++) deep = [deep];
   it.each<[string, unknown, string | null]>([
     ["nothing", undefined, null],
     ["NaN", NaN, null],
@@ -66,12 +69,16 @@ describe("tool answers", () => {
     ["a boxed number", Object(1), null],
     ["bytes outside a file part", { a: new Uint8Array([1]) }, null],
     ["a cycle", cycle, null],
+    ["a very deep answer", deep, null],
     ["a getter that throws", { get a() { throw new Error("a"); } }, null],
     ["-0", { a: -0 }, '{"a":0}'],
     ["an undefined field", { a: 1, b: undefined }, '{"a":1}'],
     ["a getter", { get a() { return 1; } }, '{"a":1}'],
     ["the same object twice", [twice, { b: twice }], '[{"a":1},{"b":{"a":1}}]'],
     ["an object without a prototype", Object.assign(Object.create(null), { a: 1 }), '{"a":1}'],
+    ["a plain object of another realm", runInNewContext("({ a: { b: 1 } })"), '{"a":{"b":1}}'],
+    ["a class object of another realm", runInNewContext("new (class Row { a = 1; })()"), null],
+    ["a subclass of Array, as the list it is", (class Rows extends Array<number> {}).of(1, 2), "[1,2]"],
     ["a field named __proto__", JSON.parse('{"__proto__":{"a":1}}'), '{"__proto__":{"a":1}}'],
     ["parsed JSON", JSON.parse('{"a":[null,true,1.5,"b",{}]}'), '{"a":[null,true,1.5,"b",{}]}'],
   ])("reads a plain answer: %s", (_name, value, json) => {
@@ -103,13 +110,16 @@ describe("tool answers", () => {
   });
 
   it("gives the bytes memory of their own, so the tool cannot change them later", () => {
-    for (const memory of [new ArrayBuffer(1), new SharedArrayBuffer(1)]) {
-      const bytes = new Uint8Array(memory);
+    // A Buffer shares its memory with a slice of it, so a slice is no copy.
+    for (const bytes of [new Uint8Array(1), new Uint8Array(new SharedArrayBuffer(1)), Buffer.from([0])]) {
       bytes[0] = 7;
       const { answer } = prepareLlmToolAnswer(marked({ ...file, bytes }), input, "test");
       bytes[0] = 8;
       expect(answer).toEqual([{ ...file, bytes: new Uint8Array([7]) }]);
-      expect(answer[0]!.type === "file" && answer[0]!.bytes.buffer).toBeInstanceOf(ArrayBuffer);
+      const copy = (answer[0] as typeof file).bytes;
+      expect(Object.getPrototypeOf(copy)).toBe(Uint8Array.prototype);
+      expect(copy.buffer).toBeInstanceOf(ArrayBuffer);
+      expect(copy.buffer.byteLength).toBe(1);
     }
   });
 
@@ -179,6 +189,15 @@ describe("tool answers", () => {
       .toEqual([text(`This model cannot open ${"n".repeat(199)}… (application/pdf).`)]);
   });
 
+  it("shows a name and a media type of exactly 200 characters whole, and cuts one more", () => {
+    const note = (name: string, mimeType: string) =>
+      prepareLlmToolAnswer(marked({ ...file, name, mimeType }), undefined, "test").answer;
+    const name = "n".repeat(200);
+    const mime = `application/${"x".repeat(188)}`;
+    expect(note(name, mime)).toEqual([text(`This model cannot open ${name} (${mime}).`)]);
+    expect(note(`${name}n`, `${mime}x`)).toEqual([text(`This model cannot open ${name}… (${mime}…).`)]);
+  });
+
   it("lists at most 100 notes, says how many are left out and still passes on every file", () => {
     const files = Array.from({ length: 103 }, () => file);
     const later = { ...rule, answerMimeTypes: [], messageMimeTypes: ["application/"] };
@@ -189,6 +208,15 @@ describe("tool answers", () => {
     const listed = prepareLlmToolAnswer(marked(...files.slice(3)), undefined, "test").answer;
     expect(listed).toHaveLength(100);
     expect(listed[99]).toEqual(text("This model cannot open book.pdf (application/pdf)."));
+  });
+
+  it("keeps text parts of exactly 60,000 characters in total whole, and cuts one more", () => {
+    const first = text("a".repeat(30_000));
+    const fits = marked(first, text("b".repeat(30_000)));
+    expect(prepareLlmToolAnswer(fits, undefined, "test").answer).toEqual(fits.parts);
+    expect(prepareLlmToolAnswer(marked(first, text("b".repeat(30_001))), undefined, "test").answer).toEqual([
+      first, text(`${"b".repeat(30_000)}\nThe tool answer was cut. Showing 60000 of 60001 characters.`),
+    ]);
   });
 
   it("shares one limit across text parts and keeps later file notes", () => {
@@ -213,6 +241,9 @@ describe("tool answers", () => {
         { cinatraToolAnswer: 1, parts: [file, { ...text("a"), text: 1 }] },
         { cinatraToolAnswer: 1, parts: [file, { ...image, get name() { throw new Error("a"); } }] },
         { cinatraToolAnswer: 1, parts: [file, { ...image, mimeType: "image/" }] },
+        { cinatraToolAnswer: 1, parts: [file, { ...image, mimeType: "png" }] },
+        { cinatraToolAnswer: 1, parts: [file, { ...image, name: 1 }] },
+        { cinatraToolAnswer: 1, parts: [file, { ...image, type: "audio" }] },
         { cinatraToolAnswer: 1, parts: [file, null] },
         { cinatraToolAnswer: 1, parts: new Array(1) },
         { cinatraToolAnswer: 1, parts: [] },

@@ -695,7 +695,8 @@ function asciiLower(value: string): string {
  * The entries of a list or a plain object of the tool, each read once, in a new
  * list or object. It throws for every other object (a Date, a Map, a class
  * instance) and for what JSON would leave out without a word: a field with a
- * symbol as its key, a hidden field, a field written on a list.
+ * symbol as its key, a hidden field, a field written on a list. A subclass of
+ * Array counts as the list that JSON writes for it.
  */
 function ownFields(value: object): unknown[] | Record<string, unknown> {
   const own = Reflect.ownKeys(value).length;
