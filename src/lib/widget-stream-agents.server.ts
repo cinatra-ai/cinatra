@@ -786,21 +786,21 @@ export async function inAdminCmsContentEditorDeclaredTools(
  * run of a content editor's agent: the relay agent of a content-editor widget of
  * this build, or one that a recorded entry names, whatever its status: a global
  * entry in every organization, any other only in its own. While the entries
- * cannot be read, the offer is limited for every agent.
+ * cannot be read, the offer is limited for every agent, also for one without a
+ * package.
  */
 export async function contentEditorToolOffer(
   run: { packageName: string | null | undefined; orgId: string | null; editorSource: boolean },
   deps?: WidgetStreamRuntimeResolveDeps,
 ): Promise<string[] | null> {
   const { packageName } = run;
-  if (run.editorSource) return inAdminCmsContentEditorDeclaredTools(deps);
-  if (!packageName) return null;
-  if (Object.values(GENERATED_WIDGET_STREAM_AGENTS).some((entry) => entry.relayAgentPackage === packageName)) {
-    return inAdminCmsContentEditorDeclaredTools(deps);
-  }
+  const buildEditor =
+    !!packageName &&
+    Object.values(GENERATED_WIDGET_STREAM_AGENTS).some((entry) => entry.relayAgentPackage === packageName);
+  if (run.editorSource || buildEditor) return inAdminCmsContentEditorDeclaredTools(deps);
+  let recorded: ReadonlySet<string>;
   try {
-    const recorded = await listRecordedRelayAgentPackages(run.orgId, deps?.metadataGrantDeps);
-    if (!recorded.has(packageName)) return null;
+    recorded = await listRecordedRelayAgentPackages(run.orgId, deps?.metadataGrantDeps);
   } catch (err) {
     console.error(
       "[widget-stream] the recorded entries could not be read (the offer is limited):",
@@ -808,5 +808,7 @@ export async function contentEditorToolOffer(
     );
     return inAdminCmsContentEditorDeclaredTools(deps);
   }
+  // The one answer without a limit, given only after the entries were read.
+  if (!packageName || !recorded.has(packageName)) return null;
   return inAdminCmsContentEditorDeclaredTools(deps, packageName);
 }

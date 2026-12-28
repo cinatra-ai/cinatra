@@ -2041,8 +2041,8 @@ export async function listApprovedWidgetStreamMetadataGrants(
 /**
  * The relay agent packages that the metadata grants of one organization and the
  * global ones name, whatever their status (cinatra#8217). It says which agents
- * have a recorded entry and grants nothing. A failed read or an unreadable row
- * throws.
+ * have a recorded entry and grants nothing. A failed read throws, and so does a
+ * row whose canon does not pass the check that every recorded canon passed.
  */
 export async function listRecordedRelayAgentPackages(
   orgId: string | null,
@@ -2056,8 +2056,10 @@ export async function listRecordedRelayAgentPackages(
   );
   const packages = new Set<string>();
   for (const row of rows) {
-    const { relayAgentPackage } = JSON.parse(row.canon_json) as WidgetStreamMetadataCanonV2;
-    if (relayAgentPackage) packages.add(relayAgentPackage);
+    const canon = parseJsonRejectingDuplicateKeys(row.canon_json) as WidgetStreamMetadataCanonV2;
+    const errors = validateWidgetStreamMetadataCanon(canon);
+    if (errors.length > 0) throw new Error(`a recorded entry is not valid: ${errors.join("; ")}`);
+    if (canon.relayAgentPackage !== null) packages.add(canon.relayAgentPackage);
   }
   return packages;
 }

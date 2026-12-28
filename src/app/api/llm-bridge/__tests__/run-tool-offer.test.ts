@@ -6,9 +6,16 @@
  */
 import { createHmac } from "node:crypto";
 import { describe, it, expect, vi, beforeEach, beforeAll, afterAll } from "vitest";
-import { recordGeneratedLlmProviderDeclarations } from "../../../../../packages/agents/src/__tests__/helpers/activated-llm-provider-declarations";
+import {
+  madeUpLlmProviderCatalog,
+  recordLlmProviderDeclarations,
+} from "../../../../../packages/agents/src/__tests__/helpers/activated-llm-provider-declarations";
 
-type LlmProviderId = "openai" | "anthropic" | "gemini";
+// The providers that take the Cinatra tool themselves.
+const PROVIDERS = madeUpLlmProviderCatalog()
+  .map(({ declaration }) => declaration)
+  .filter(({ capabilities }) => capabilities.native_mcp.status === "native")
+  .map(({ provider }) => provider);
 type ModelTool = { type: string; headers?: { Authorization?: string }; allowedTools?: string[] | null };
 
 const {
@@ -27,12 +34,7 @@ const {
   issueAgentRunMcpActorTokenMock,
 } = vi.hoisted(() => ({
   generateMock: vi.fn(async (_: { tools?: ModelTool[] }) => ({ text: "ok", artifacts: [] })),
-  // resolveConfiguredLlmRuntime returns the runtime object directly; the
-  // route reads `resolvedRuntime.provider`. The openai provider gates the
-  // cinatraMcpToolOverride factory creation.
-  resolveConfiguredLlmRuntimeMock: vi.fn(async () => ({
-    provider: "openai" as LlmProviderId,
-  })),
+  resolveConfiguredLlmRuntimeMock: vi.fn(async () => ({ provider: "" })),
   TOKEN_ENDPOINT: "http://localhost:3000/api/auth/oauth2/token",
   getLlmMcpCredentialsMock: vi.fn(() => ({ clientId: "c", clientSecret: "s", scope: "mcp:connect" })),
   readAgentRunTokenHashByIdMock: vi.fn(async (): Promise<string | null> => null),
@@ -60,12 +62,13 @@ const MADE_UP_EDITOR_PACKAGE = "@example/made-up-content-editor-agent";
 const MADE_UP_EDITOR_TOOL = "made_up_content_editor_tool";
 // A package of the build that is no relay agent of a widget there.
 const BUILD_AGENT = "@example/build-agent";
+const BUILD_AGENT_TOOL = "build_agent_tool";
+const declarations = vi.hoisted(() => ({}) as Record<string, { consumes: unknown }>);
 vi.mock("@/lib/generated/extensions.server", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/generated/extensions.server")>();
   return {
     ...actual,
     GENERATED_WIDGET_STREAM_AGENTS: {
-      ...actual.GENERATED_WIDGET_STREAM_AGENTS,
       "made-up-content-editor": {
         load: async () => ({}),
         packageName: "@example/made-up-cms-connector",
@@ -78,13 +81,7 @@ vi.mock("@/lib/generated/extensions.server", async (importOriginal) => {
         auth: {},
       },
     },
-    GENERATED_EXTENSION_CONSUMES_DECLARATIONS: {
-      ...actual.GENERATED_EXTENSION_CONSUMES_DECLARATIONS,
-      [MADE_UP_EDITOR_PACKAGE]: {
-        consumes: [{ primitive: MADE_UP_EDITOR_TOOL, requirement: "required" }],
-      },
-      [BUILD_AGENT]: { consumes: [{ primitive: "build_agent_tool", requirement: "required" }] },
-    },
+    GENERATED_EXTENSION_CONSUMES_DECLARATIONS: declarations,
   };
 });
 // The unit config stands a stub in for the package, so the real one is read by its path.
@@ -94,7 +91,7 @@ vi.mock("@cinatra-ai/llm", async () => ({
 }));
 vi.mock("../../../../../packages/llm/src/registry", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../../../packages/llm/src/registry")>()),
-  resolveProviderAdapter: async (provider: LlmProviderId) => ({ provider, defaultModel: "a-model", generate: generateMock }),
+  resolveProviderAdapter: async (provider: string) => ({ provider, defaultModel: "a-model", generate: generateMock }),
 }));
 vi.mock("@cinatra-ai/mcp-server/credentials", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@cinatra-ai/mcp-server/credentials")>()),
@@ -130,7 +127,6 @@ vi.mock("@/lib/agent-run-actor-resolve", () => ({
   resolveAgentRunMcpActor: resolveAgentRunMcpActorMock,
 }));
 vi.mock("@cinatra-ai/agents", async () => {
-  const { z } = await import("zod");
   return {
     publishCallAllowed: async () => true, // cinatra#4150: no publish decision holds this run
     readAgentRunByContextId: readAgentRunByContextIdMock,
@@ -150,73 +146,14 @@ vi.mock("@cinatra-ai/agents", async () => {
     readAgentTemplateVersionById: async () => null,
     readAgentTemplateVersionBySemver: async () => null,
     PinnedRunSnapshotUnreachableError: class extends Error {},
-    // Capability-matrix helpers consumed by _llm-dispatch.ts (engineering#417).
-    // Pure mirrors of llm-provider-policy.ts so the dispatch capability gate +
-    // actionable 503 message resolve without the heavy real barrel.
-    canProviderSatisfyCapability: (provider: string, capability: string): boolean => {
-      switch (capability) {
-        case "media_input":
-          return provider === "gemini";
-        case "function_tools":
-          return provider === "openai" || provider === "anthropic" || provider === "gemini";
-        case "native_mcp":
-          return provider === "openai" || provider === "anthropic";
-        default:
-          return false;
-      }
-    },
-    describeCapabilityRequirement: (
-      capability: string,
-      opts?: { incompatibleProvider?: string },
-    ): string => {
-      const providers = (["openai", "anthropic", "gemini"] as const).filter((p) => {
-        switch (capability) {
-          case "media_input":
-            return p === "gemini";
-          case "function_tools":
-            return true;
-          case "native_mcp":
-            return p === "openai" || p === "anthropic";
-          default:
-            return false;
-        }
-      });
-      const options = providers.join(", ");
-      if (opts?.incompatibleProvider) {
-        return (
-          `This agent requires the "${capability}" LLM capability, but the active ` +
-          `provider "${opts.incompatibleProvider}" cannot satisfy it. Install and ` +
-          `configure an LLM connector for one of these providers instead: ${options}.`
-        );
-      }
-      return (
-        `This agent requires the "${capability}" LLM capability, but no installed ` +
-        `and configured LLM provider supports it. Install and configure an LLM ` +
-        `connector for one of these providers: ${options}.`
-      );
-    },
-    OasCinatraLlmSchema: z
-      .object({
-        preferredProvider: z.enum(["openai", "anthropic", "gemini"]).optional(),
-        preferredModel: z.string().min(1).optional(),
-        capabilityRequired: z
-          .enum(["media_input", "function_tools", "native_mcp"])
-          .optional(),
-      })
-      .strict()
-      .optional(),
-    LLM_PROVIDERS: ["openai", "anthropic", "gemini"] as const,
-    LLM_CAPABILITIES: ["media_input", "function_tools", "native_mcp"] as const,
+    // The checks of what a provider can do, from their own module.
+    ...(await vi.importActual<object>("../../../../../packages/agents/src/llm-provider-policy")),
   };
 });
 
-// cinatra#5115: the native-MCP gate reads the ACTIVATED provider declarations
-// (the host records them when a provider connector registers its adapter).
-// Record the generated map's declarations, as for an installation where every
-// provider connector is active.
 let clearLlmProviderDeclarations: () => void = () => {};
-beforeAll(async () => {
-  clearLlmProviderDeclarations = await recordGeneratedLlmProviderDeclarations();
+beforeAll(() => {
+  clearLlmProviderDeclarations = recordLlmProviderDeclarations(madeUpLlmProviderCatalog());
 });
 afterAll(() => clearLlmProviderDeclarations());
 
@@ -266,7 +203,6 @@ beforeEach(async () => {
     runId: RUN.id,
     platformRole: "member",
   });
-  resolveConfiguredLlmRuntimeMock.mockResolvedValue({ provider: "openai" });
   issueAgentRunMcpActorTokenMock.mockReturnValue("obo-token");
   vi.stubGlobal("fetch", async (url: unknown) => {
     if (String(url) !== TOKEN_ENDPOINT) throw new Error(`unexpected request: ${String(url)}`);
@@ -290,8 +226,26 @@ const FLOW = JSON.stringify({
   $referenced_components: { [STEP]: { component_type: "ApiNode", id: STEP, metadata: { cinatra: {} } } },
 });
 
+const CANON = {
+  v: 2,
+  agentSlug: "recorded-content-editor",
+  packageName: "@example/recorded-connector",
+  moduleExportKey: "./widget-chat-tool",
+  factory: "createWidgetChatTool",
+  skillCapability: "widget-chat.recorded-content-editor",
+  contextFields: [{ key: "postId", maxLength: 32 }],
+  label: "CMS",
+  subjectNoun: "page",
+  auth: {
+    tokenConfigKey: "recorded_widget_auth",
+    instancesConfigKey: "recorded",
+    requiredInstanceFields: ["id"],
+    requireUserToken: true,
+  },
+};
+
 type Entry = { agent: string; org: string | null; status: string };
-const store = vi.hoisted(() => ({ entries: [] as Entry[], readable: true, noneDeclared: false }));
+const store = vi.hoisted(() => ({ entries: [] as Entry[], readable: true }));
 
 vi.mock("@/lib/widget-stream-agents.server", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/widget-stream-agents.server")>();
@@ -301,7 +255,7 @@ vi.mock("@/lib/widget-stream-agents.server", async (importOriginal) => {
     expect(text).toContain("org_id IS NULL OR org_id = $1");
     return store.entries
       .filter((entry) => entry.org === null || entry.org === values?.[0])
-      .map((entry) => ({ canon_json: JSON.stringify({ relayAgentPackage: entry.agent }), status: entry.status }));
+      .map((entry) => ({ canon_json: JSON.stringify({ ...CANON, relayAgentPackage: entry.agent }), status: entry.status }));
   };
   const deps = {
     metadataGrantDeps: { query },
@@ -314,10 +268,7 @@ vi.mock("@/lib/widget-stream-agents.server", async (importOriginal) => {
   } as unknown as Parameters<typeof actual.contentEditorToolOffer>[1];
   return {
     ...actual,
-    contentEditorToolOffer: async (run: Parameters<typeof actual.contentEditorToolOffer>[0]) => {
-      const offer = await actual.contentEditorToolOffer(run, deps);
-      return offer && store.noneDeclared ? [] : offer;
-    },
+    contentEditorToolOffer: (run: Parameters<typeof actual.contentEditorToolOffer>[0]) => actual.contentEditorToolOffer(run, deps),
   };
 });
 vi.mock("@cinatra-ai/agents/store", async (importOriginal) => ({
@@ -331,7 +282,7 @@ vi.mock("@/lib/execution/resolve-run-environment-sources", () => ({
 }));
 
 /** One call of a verified step of a run: the Cinatra tools that the provider's adapter gets. */
-async function offeredTools(packageName: string, sourceType = "agent_builder") {
+async function offeredTools(packageName: string | null, sourceType = "agent_builder") {
   const row = { ...RUN, sourceType, a2aContextId: "ctx-1", executionAttemptId: "attempt-1" };
   readAgentRunByTokenHashMock.mockResolvedValue(row);
   readAgentRunByIdMock.mockResolvedValue(row);
@@ -364,67 +315,66 @@ async function offeredTools(packageName: string, sourceType = "agent_builder") {
   );
 }
 
-const NOT_LIMITED = [{ authorization: "Bearer obo-token", allowedTools: null }];
+/** Exactly one server with exactly these tools; null is an offer that is not limited. */
+const only = (...tools: (string | null)[]) => [
+  { authorization: "Bearer obo-token", allowedTools: tools[0] === null ? null : tools },
+];
 
 beforeEach(() => {
   vi.stubEnv("CINATRA_CONTEXT_ATTEST_KEY", ATTEST_KEY);
-  Object.assign(store, { entries: [], readable: true, noneDeclared: false });
+  Object.assign(store, { entries: [], readable: true });
+  declarations[MADE_UP_EDITOR_PACKAGE] = { consumes: [{ primitive: MADE_UP_EDITOR_TOOL, requirement: "required" }] };
+  declarations[BUILD_AGENT] = { consumes: [{ primitive: BUILD_AGENT_TOOL, requirement: "required" }] };
 });
 afterAll(() => vi.unstubAllEnvs());
 
-describe.each(["openai", "anthropic"] as const)("the Cinatra tools of a call of a run (%s)", (provider) => {
+describe.each(PROVIDERS)("the Cinatra tools of a call of a run (%s)", (provider) => {
   beforeEach(() => {
     resolveConfiguredLlmRuntimeMock.mockResolvedValue({ provider });
   });
 
   it("are the declared ones for a content editor's agent of the build", async () => {
-    const [tool, ...rest] = await offeredTools(MADE_UP_EDITOR_PACKAGE);
-    expect(rest).toEqual([]);
-    expect(tool!.authorization).toBe("Bearer obo-token");
-    expect(tool!.allowedTools).toContain(MADE_UP_EDITOR_TOOL);
-    expect(tool!.allowedTools).not.toContain("recorded_agent_tool");
+    expect(await offeredTools(MADE_UP_EDITOR_PACKAGE)).toEqual(only(MADE_UP_EDITOR_TOOL));
   });
 
   it("are the declared ones for an agent that a recorded entry names", async () => {
     for (const status of ["approved", "pending", "revoked"]) {
       for (const org of [null, "org-1"]) {
         store.entries = [{ agent: RECORDED, org, status }];
-        const [tool] = await offeredTools(RECORDED);
-        expect(tool!.allowedTools).toEqual(expect.arrayContaining(["recorded_agent_tool", MADE_UP_EDITOR_TOOL]));
+        expect(await offeredTools(RECORDED)).toEqual(only(MADE_UP_EDITOR_TOOL, "recorded_agent_tool"));
       }
     }
   });
 
   it("are the declared ones for an agent of the build that a recorded entry names", async () => {
     store.entries = [{ agent: BUILD_AGENT, org: null, status: "approved" }];
-    const [tool] = await offeredTools(BUILD_AGENT);
-    expect(tool!.allowedTools).toContain("build_agent_tool");
+    expect(await offeredTools(BUILD_AGENT)).toEqual(only(BUILD_AGENT_TOOL, MADE_UP_EDITOR_TOOL));
   });
 
   it("are not limited for an agent that only an entry of another organization names", async () => {
     store.entries = [{ agent: RECORDED, org: "org-2", status: "approved" }];
-    expect(await offeredTools(RECORDED)).toEqual(NOT_LIMITED);
+    expect(await offeredTools(RECORDED)).toEqual(only(null));
   });
 
-  it("are not limited for any other agent", async () => {
+  it.each([ORDINARY, null])("are not limited for any other agent (package %s)", async (packageName) => {
     store.entries = [{ agent: RECORDED, org: "org-1", status: "approved" }];
-    expect(await offeredTools(ORDINARY)).toEqual(NOT_LIMITED);
+    expect(await offeredTools(packageName)).toEqual(only(null));
   });
 
   it("are the content editors' declared ones for every agent while the entries cannot be read", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     store.readable = false;
-    const [tool] = await offeredTools(ORDINARY);
-    expect(tool!.allowedTools).toContain(MADE_UP_EDITOR_TOOL);
+    for (const packageName of [ORDINARY, RECORDED, null]) {
+      expect(await offeredTools(packageName)).toEqual(only(MADE_UP_EDITOR_TOOL));
+    }
   });
 
   it.each(["public_site_widget", "content_editor_dispatch"])("are the declared ones for a run of the source %s", async (sourceType) => {
-    const [tool] = await offeredTools(ORDINARY, sourceType);
-    expect(tool!.allowedTools).toContain(MADE_UP_EDITOR_TOOL);
+    expect(await offeredTools(ORDINARY, sourceType)).toEqual(only(MADE_UP_EDITOR_TOOL));
   });
 
-  it("are none when the list is empty", async () => {
-    store.noneDeclared = true;
+  it("are none when none is declared", async () => {
+    delete declarations[MADE_UP_EDITOR_PACKAGE];
     expect(await offeredTools(MADE_UP_EDITOR_PACKAGE)).toEqual([]);
   });
 });

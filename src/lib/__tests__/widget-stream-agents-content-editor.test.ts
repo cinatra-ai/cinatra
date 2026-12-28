@@ -186,7 +186,7 @@ function depsFor(input: {
 }
 
 describe("the offer of tools for a run (#1214, cinatra#8217)", () => {
-  const toolsOf = async (pkg: string, deps: WidgetStreamRuntimeResolveDeps, orgId: string | null = "org-1") =>
+  const toolsOf = async (pkg: string | null | undefined, deps: WidgetStreamRuntimeResolveDeps, orgId: string | null = "org-1") =>
     [...((await contentEditorToolOffer({ packageName: pkg, orgId, editorSource: false }, deps)) ?? ["not limited"])].sort();
 
   it("a build-time relay agent gets the declared tools", async () => {
@@ -223,11 +223,21 @@ describe("the offer of tools for a run (#1214, cinatra#8217)", () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const deps = depsFor({ rows: [] });
     deps.metadataGrantDeps = { query: async () => { throw new Error("db down"); } };
-    for (const pkg of [RUNTIME_RELAY, "@example/ordinary-agent"]) {
-      expect(await toolsOf(pkg, deps)).toEqual(["drupal_read", "wp_read"]);
+    const canon = runtimeCanon();
+    const { relayAgentPackage: _, ...withoutRelay } = canon;
+    const unreadable = [
+      "{",
+      "null",
+      "{}",
+      JSON.stringify(withoutRelay),
+      ...[7, "", {}, "not a package"].map((relayAgentPackage) => JSON.stringify({ ...canon, relayAgentPackage })),
+      JSON.stringify(canon).replace(/}$/, ',"relayAgentPackage":null}'),
+    ].map((canon_json) => depsFor({ rows: [approvedRow(runtimeClaim(), { status: "pending", canon_json })] }));
+    for (const each of [deps, ...unreadable]) {
+      for (const pkg of [RUNTIME_RELAY, "@example/ordinary-agent", "", null, undefined]) {
+        expect(await toolsOf(pkg, each)).toEqual(["drupal_read", "wp_read"]);
+      }
     }
-    const malformed = depsFor({ rows: [approvedRow(runtimeClaim(), { status: "pending", canon_json: "{" })] });
-    expect(await toolsOf(RUNTIME_RELAY, malformed)).toEqual(["drupal_read", "wp_read"]);
   });
 
   it("a recorded entry on a widget of the build adds nothing to the list", async () => {
@@ -238,6 +248,11 @@ describe("the offer of tools for a run (#1214, cinatra#8217)", () => {
     const deps = depsFor({ rows: [approvedRow(claim)], claims: [claim] });
     const offer = await contentEditorToolOffer({ packageName: null, orgId: "org-1", editorSource: true }, deps);
     expect(offer?.sort()).toEqual(["drupal_read", "wp_read"]);
+  });
+
+  it("an entry that names no agent does not limit the offer", async () => {
+    const claim = runtimeClaim({ ...runtimeCanon(), relayAgentPackage: null });
+    expect(await toolsOf(RUNTIME_RELAY, depsFor({ rows: [approvedRow(claim)], claims: [claim] }))).toEqual(["not limited"]);
   });
 
   it("does not limit the offer for any other / absent package", async () => {
