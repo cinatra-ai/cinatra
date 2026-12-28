@@ -57,7 +57,7 @@ function page(scope: ScopeSurfaceRef): ScopeAssignmentPageModel {
     displayName: "Author Agent",
     scopeLabel: "Scope",
     crossScope: scope.kind === "workspace",
-    target: { surface: "agent", scope, vendor: "cinatra-ai", name: "flow-author-agent" },
+    target: { surface: "agent", scope, vendor: "example", name: "flow-author-agent" },
     admission: { ok: true },
     manifest: null,
     sections: [],

@@ -84,7 +84,7 @@ describe("§VIII — the dashboard-artifact object type", () => {
 
   it("isDashboardArtifactType is exact (no partial / null match)", () => {
     expect(isDashboardArtifactType(DASHBOARD_ARTIFACT_OBJECT_TYPE)).toBe(true);
-    expect(isDashboardArtifactType("@example/paged-file-artifact:pdf")).toBe(false);
+    expect(isDashboardArtifactType("@cinatra-ai/paged-file-artifact:pdf")).toBe(false);
     expect(isDashboardArtifactType("dashboard")).toBe(false);
     expect(isDashboardArtifactType(null)).toBe(false);
     expect(isDashboardArtifactType(undefined)).toBe(false);

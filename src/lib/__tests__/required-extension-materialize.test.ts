@@ -284,7 +284,7 @@ describe("materializeRequiredExtensions", () => {
     ).toThrow(/invalid slug entry/);
   });
 
-  it("leaves the required slug present across a refresh (atomic swap; never absent)", () => {
+  it("has the required slug before and after a refresh, and leaves nothing else behind", () => {
     writeSeedSlug("example", "flow-planner-agent", { openapi: "3.1.0", info: { v: 1 } });
     writeManifest([{ vendor: "example", slug: "flow-planner-agent" }]);
     materializeRequiredExtensions({ installDir, seedDir, failClosed: true });
@@ -295,11 +295,7 @@ describe("materializeRequiredExtensions", () => {
     materializeRequiredExtensions({ installDir, seedDir, failClosed: true });
     expect(existsSync(live)).toBe(true);
     expect(JSON.parse(readFileSync(live, "utf8")).info.v).toBe(2);
-    // No leftover temp/backup siblings.
-    const vendorDir = path.join(installDir, "example");
-    const leftovers = readdirSync(vendorDir).filter(
-      (n) => n.includes(".tmp-") || n.includes(".bak-"),
-    );
-    expect(leftovers).toEqual([]);
+    // No staging or backup folder is left.
+    expect(readdirSync(path.join(installDir, "example"))).toEqual(["flow-planner-agent"]);
   });
 });
