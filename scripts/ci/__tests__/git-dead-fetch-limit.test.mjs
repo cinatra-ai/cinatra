@@ -67,3 +67,113 @@ describe("a dead git fetch ends before its job does", () => {
     }
   });
 });
+
+// The low-speed limit ends only a transfer that goes below it, and a queue job
+// stood silent in its checkout for 45 minutes with the values set. So every
+// checkout of a job the queue runs also has a limit of its own on the step, and
+// one repeat:
+//
+//   - id: checkout
+//     uses: actions/checkout@...
+//     timeout-minutes: 2
+//     continue-on-error: true
+//   - if: steps.checkout.outcome != 'success'
+//     uses: actions/checkout@...   # the same action and the same `with:`
+//     timeout-minutes: 4
+//
+// A job that is split off from another one must not lose the pair. The workflows
+// read are those with a `merge_group` trigger and the local workflows they call.
+//
+// Jobs of these workflows that the queue never runs, each with its reason. Their
+// `if:` must still hold the condition named here.
+const PUSH = "github.event_name == 'push'";
+const MANUAL = "github.event_name == 'workflow_dispatch'";
+const NOT_IN_THE_QUEUE = {
+  // runs on a push that is not a release tag and on a manual run
+  "build-image.yml:publish-nonrelease-image": PUSH,
+  // run on a release tag push
+  "build-image.yml:upgrade-proof": PUSH,
+  "build-image.yml:publish-release-image": PUSH,
+  // runs on a manual run only
+  "e2e-app-suites.yml:render-smoke-e2e": `\${{ ${MANUAL} }}`,
+};
+
+const LOCAL = "./.github/workflows/";
+
+/** The merge_group workflows and, however deep, the local workflows they call. */
+const queueFiles = (() => {
+  const found = new Set(
+    [...workflows].filter(([, workflow]) => triggers(workflow).includes("merge_group")).map(([file]) => file),
+  );
+  for (const file of found) {
+    for (const job of jobsOf(workflows.get(file))) {
+      if (job.uses?.startsWith(LOCAL)) found.add(job.uses.slice(LOCAL.length));
+    }
+  }
+  return [...found].sort();
+})();
+
+const isCheckout = (step) => String(step?.uses ?? "").startsWith("actions/checkout@");
+
+/** The `if:` of the repeat: the first try's own condition, and that try not successful. */
+function repeatIf(first) {
+  const failed = `steps.${first.id}.outcome != 'success'`;
+  if (first.if === undefined) return failed;
+  const own = String(first.if).replace(/^\$\{\{ (.*) \}\}$/, "$1");
+  return `\${{ (${own}) && ${failed} }}`;
+}
+
+/** The positions (from 1) of the checkout steps that are not one half of a full pair. */
+function unguardedCheckouts(steps) {
+  const guarded = new Set();
+  steps.forEach((first, at) => {
+    const again = steps[at + 1];
+    if (
+      isCheckout(first) &&
+      first.id &&
+      first["timeout-minutes"] > 0 &&
+      first["continue-on-error"] === true &&
+      isCheckout(again) &&
+      again.if === repeatIf(first) &&
+      again.uses === first.uses &&
+      JSON.stringify(again.with) === JSON.stringify(first.with) &&
+      again["timeout-minutes"] > 0 &&
+      again["continue-on-error"] === undefined
+    ) {
+      guarded.add(at).add(at + 1);
+    }
+  });
+  return steps.flatMap((step, at) => (isCheckout(step) && !guarded.has(at) ? [at + 1] : []));
+}
+
+describe("a checkout that goes silent ends long before its job does", () => {
+  it.each(queueFiles)("%s gives every checkout a step limit and one repeat", (file) => {
+    const unguarded = Object.entries(workflows.get(file).jobs ?? {})
+      .filter(([job]) => !(`${file}:${job}` in NOT_IN_THE_QUEUE))
+      .flatMap(([job, body]) => unguardedCheckouts(body.steps ?? []).map((at) => `${job}, step ${at}`));
+    expect(unguarded).toEqual([]);
+  });
+
+  it.each(Object.entries(NOT_IN_THE_QUEUE))("%s is still a job the queue never runs", (name, condition) => {
+    const [file, job] = name.split(":");
+    expect(queueFiles).toContain(file);
+    expect(workflows.get(file).jobs[job]?.if).toContain(condition);
+  });
+});
+
+// A test run that goes silent is ended by the limit of its own step, well before
+// the 45 minutes of the job. The numbers come from the measured passing runs.
+describe("a silent test run of a presence-degraded shard ends before its job does", () => {
+  it.each([
+    ["presence-degraded-root-suite-1", "Root unit suite, shard 1 of 2", 25],
+    ["presence-degraded-root-suite-2", "Root unit suite, shard 2 of 2", 25],
+    ["presence-degraded-agents-suite-1", "Agents unit suite", 20],
+    ["presence-degraded-agents-suite-2", "Agents unit suite", 20],
+  ])("%s limits its test step", (job, step, minutes) => {
+    const body = workflows.get("build-image.yml").jobs[job];
+    const tests = body.steps.filter((s) => s.name?.startsWith(step));
+    expect(tests).toHaveLength(1);
+    expect(tests[0]["timeout-minutes"]).toBe(minutes);
+    expect(minutes).toBeLessThan(body["timeout-minutes"]);
+  });
+});

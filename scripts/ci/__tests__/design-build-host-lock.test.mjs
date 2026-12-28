@@ -681,7 +681,7 @@ function buildStep(file) {
   while (end < lines.length && !lines[end].startsWith(`${indent}- `) && (lines[end] === "" || lines[end].startsWith(`${indent} `))) {
     end += 1;
   }
-  const timeouts = lines.slice(0, at).filter((l) => /^\s+timeout-minutes: \d+$/.test(l));
+  const timeouts = lines.slice(0, at).filter((l) => /^ {4}timeout-minutes: \d+$/.test(l));
   return {
     text: lines.slice(at, end).join("\n"),
     jobTimeoutMinutes: Number(timeouts.at(-1)?.match(/(\d+)$/)[1]),
