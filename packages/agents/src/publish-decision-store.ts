@@ -961,6 +961,14 @@ export async function readPublishItemVersions(
         moved[row.pinnedId] = row.newestId;
       }
     }
+    // Two recorded revisions never end on one revision: the frame draws it once, while the run could send it once for
+    // each record. Such a card moves nothing.
+    const recordedAs = new Map<string, string>();
+    for (const [i, standing] of publishTargetsAt(targets, moved).entries()) {
+      const recorded = targets[i]!.representationRevisionId;
+      if ((recordedAs.get(standing.representationRevisionId) ?? recorded) !== recorded) return {};
+      recordedAs.set(standing.representationRevisionId, recorded);
+    }
     return moved;
   } catch {
     return {};

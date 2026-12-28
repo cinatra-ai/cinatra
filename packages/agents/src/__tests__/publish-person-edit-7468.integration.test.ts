@@ -242,6 +242,30 @@ describe.skipIf(!HAS_DB)("an edit made before the answer", () => {
     expect(await sends(run)).toBe(1);
   }, 30_000);
 
+  it("does not let two recorded revisions of one item end on one revision", async () => {
+    const run = await seedRun();
+    const second = await personSaves(run);
+    // The card records both revisions of the item, each approved in an earlier run; the attempt raised no review.
+    await admin.query(`UPDATE ${S}."agent_run_publish_decisions" SET surfaced_values = $2 WHERE id = $1`, [run.decision,
+      JSON.stringify({ title: "A title", emailBodies: [run.item.revisionId, second].map(
+        (representationRevisionId) => ({ artifactId: run.item.itemId, representationRevisionId })) })]);
+    const slot = globalThis as { __cinatraArtifactReviewGateSeam?: Record<string, unknown> };
+    const bound = slot.__cinatraArtifactReviewGateSeam!;
+    slot.__cinatraArtifactReviewGateSeam = { ...bound,
+      listReviews: async () => [],
+      listReviewsOfRevisions: async ({ targets }: { targets: object[] }) => targets.map((target) => ({ ...target,
+        reviews: [{ runId: "an-earlier-run", status: "resolved", disposition: "approve", fingerprint: "e".repeat(64), resolvedBy: "reviewer" }] })),
+      releaserMayReadArtifacts: async () => true,
+    };
+    try {
+      expect(await allow(run, (await card(run)).ref)).toBe("reread");
+      expect(await statusOf(run)).toBe("parked");
+      expect(await sends(run)).toBe(0);
+    } finally {
+      slot.__cinatraArtifactReviewGateSeam = bound;
+    }
+  }, 30_000);
+
   it("does not release the correction of an item the person answering may not read", async () => {
     const run = await seedRun();
     await personSaves(run);
