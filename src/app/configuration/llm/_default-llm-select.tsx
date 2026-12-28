@@ -54,18 +54,17 @@ type DefaultProvidersCardProps = {
 };
 
 /**
- * The value a select shows: the person's choice, else the stored value, and ""
- * when that is not offered. The page can refresh with other props while the card
- * stays mounted: a choice is dropped for good when it is no longer offered or
- * when the stored value it was made against changes.
+ * The value a select has: the person's choice, else the stored value, also when
+ * that is not offered. The page can refresh with other props while the card stays
+ * mounted: a choice is dropped for good when it is no longer offered or when the
+ * stored value it was made against changes.
  */
 function useOfferedValue(stored: string, offered: readonly string[]) {
   const [choice, setChoice] = useState({ value: stored, stored });
   const ended =
     choice.stored !== stored || (choice.value !== stored && !offered.includes(choice.value));
   if (ended) setChoice({ value: stored, stored });
-  const value = ended ? stored : choice.value;
-  return [offered.includes(value) ? value : "", (next: string) => setChoice({ value: next, stored })] as const;
+  return [ended ? stored : choice.value, (next: string) => setChoice({ value: next, stored })] as const;
 }
 
 export function DefaultProvidersCard({
@@ -93,8 +92,8 @@ export function DefaultProvidersCard({
   const imageLocked = imageConnectedProviders.length <= 1;
   const imageLockedValue = imageConnectedProviders[0] ?? "openai";
 
-  // A stored default whose connector is not active is not in the list: nothing is
-  // selected then, so no other provider is shown as the committed one.
+  // A stored default whose connector is not active is not in the list. The field
+  // still names it, so its text is given below and not taken from a list entry.
   const [llmValue, setLlmValue] = useOfferedValue(defaultLlmProvider, defaultCapableProviders);
   const [imageValue, setImageValue] = useOfferedValue(defaultImageProvider, imageConnectedProviders);
 
@@ -155,7 +154,7 @@ export function DefaultProvidersCard({
   };
   const IMAGE_PROVIDER_LABELS = PROVIDER_LABELS;
 
-  const providerDirty = llmValue !== "" && llmValue !== defaultLlmProvider;
+  const providerDirty = llmValue !== defaultLlmProvider;
 
   return (
     <>
@@ -172,7 +171,7 @@ export function DefaultProvidersCard({
         <div className="flex items-center gap-2">
           <Select value={llmValue} onValueChange={setLlmValue}>
             <SelectTrigger className="w-48" data-testid="default-llm-provider-select">
-              <SelectValue />
+              <SelectValue>{PROVIDER_LABELS[llmValue] ?? llmValue}</SelectValue>
             </SelectTrigger>
             <BoundedSelectContent>
               {defaultCapableProviders.map((p) => (
