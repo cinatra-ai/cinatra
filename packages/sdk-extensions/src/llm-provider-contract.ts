@@ -668,6 +668,11 @@ export function validateLlmToolAnswerInput(value: unknown): LlmToolAnswerInputVa
   }
 }
 
+/**
+ * In characters of the text as it is sent, for a plain answer its JSON. 40,000
+ * characters of content fit when the fields around them and their escaping add
+ * at most 20,000; content of mostly quotation marks or line ends is cut earlier.
+ */
 export const LLM_TOOL_ANSWER_TEXT_LIMIT = 60_000;
 
 function cutTextPart(text: string, total: number, shown: number): string {
@@ -685,20 +690,24 @@ function asciiLower(value: string): string {
   return value.replace(/[A-Z]/g, (c) => c.toLowerCase());
 }
 
-function readPart(value: unknown): LlmToolAnswerPart {
+/** The size by the byte array itself: it throws for a value that is none (a Proxy too) and reads no property the tool set. */
+const readByteLength = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype), "byteLength")!.get!;
+
+/** Every read of a part of the tool is here, inside the caller's try: a later step uses only the copy and `size`. */
+function readPart(value: unknown): { part: LlmToolAnswerPart; size: number } {
   if (typeof value === "object" && value !== null && !Array.isArray(value)) {
     const part = value as Record<string, unknown>;
     const type = part.type;
     if (type === "text") {
       const text = part.text;
-      if (typeof text === "string") return { type, text };
+      if (typeof text === "string") return { part: { type, text }, size: 0 };
     } else if (type === "image" || type === "file") {
       const { mimeType, name, bytes } = part;
       if (
         typeof mimeType === "string" && ATTACHMENT_MIME_ENTRY.test(asciiLower(mimeType)) &&
         !mimeType.endsWith("/") && typeof name === "string" && bytes instanceof Uint8Array
       ) {
-        return { type, mimeType, name, bytes };
+        return { part: { type, mimeType, name, bytes }, size: readByteLength.call(bytes) as number };
       }
     }
   }
@@ -719,7 +728,7 @@ function noteLabel(text: string): string {
 export function prepareLlmToolAnswer(value: unknown, input: unknown, modelId: string): PreparedLlmToolAnswer {
   const textOnly = (text: string): PreparedLlmToolAnswer => ({ answer: [{ type: "text", text }], message: [] });
   const unreadable = () => textOnly("The tool's answer could not be read.");
-  let parts: LlmToolAnswerPart[];
+  let parts: ReturnType<typeof readPart>[];
   try {
     // Only the exact mark opts in; any other value of the field is the tool's own data.
     const marked = value as { cinatraToolAnswer?: unknown; parts?: unknown } | null | undefined;
@@ -738,7 +747,7 @@ export function prepareLlmToolAnswer(value: unknown, input: unknown, modelId: st
   const rule = checked.ok
     ? checked.value.rules.find((r) => r.modelPrefixes.some((p) => model.startsWith(p)))
     : undefined;
-  const total = parts.reduce((n, part) => n + (part.type === "text" ? part.text.length : 0), 0);
+  const total = parts.reduce((n, { part }) => n + (part.type === "text" ? part.text.length : 0), 0);
   const answer: LlmToolAnswerPart[] = [];
   const message: LlmToolAnswerPart[] = [];
   let shown = 0;
@@ -747,7 +756,7 @@ export function prepareLlmToolAnswer(value: unknown, input: unknown, modelId: st
   const note = (text: string) => {
     if (++notes <= NOTE_LIMIT) answer.push({ type: "text", text });
   };
-  for (const part of parts) {
+  for (const { part, size } of parts) {
     if (part.type === "text") {
       if (cut) continue;
       const remaining = LLM_TOOL_ANSWER_TEXT_LIMIT - shown;
@@ -766,8 +775,8 @@ export function prepareLlmToolAnswer(value: unknown, input: unknown, modelId: st
     const inAnswer = rule?.answerMimeTypes.some(accepts) ?? false;
     if (!rule || (!inAnswer && !rule.messageMimeTypes?.some(accepts))) {
       note(`This model cannot open ${name} (${noteLabel(part.mimeType)}).`);
-    } else if (part.bytes.byteLength > rule.maxBytes) {
-      const sizes = `${part.bytes.byteLength} bytes; at most ${rule.maxBytes}`;
+    } else if (size > rule.maxBytes) {
+      const sizes = `${size} bytes; at most ${rule.maxBytes}`;
       note(`${name} is too large for this model (${sizes}).`);
     } else if (inAnswer) {
       answer.push(part);

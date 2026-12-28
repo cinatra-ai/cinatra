@@ -42,9 +42,13 @@ describe("tool answers", () => {
     }
   });
 
-  it("fits 40,000 characters with JSON fields and escaping and reports longer cuts", () => {
+  it("fits 40,000 characters when fields and escaping add at most 20,000, and reports longer cuts", () => {
     const value = { name: "notes", body: 'abc"'.repeat(10_000) };
     expect(prepareLlmToolAnswer(value, input, "test").answer).toEqual([text(JSON.stringify(value))]);
+    const quotes = { body: '"'.repeat(40_000) };
+    expect(prepareLlmToolAnswer(quotes, input, "test").answer).toEqual([
+      text(`${JSON.stringify(quotes).slice(0, 60_000)}\nThe tool answer was cut. Showing 60000 of 80011 characters.`),
+    ]);
     const longer = { body: "x".repeat(65_000) };
     expect(prepareLlmToolAnswer(longer, input, "test").answer).toEqual([
       text(cutLlmToolAnswerText(JSON.stringify(longer))),
@@ -128,6 +132,32 @@ describe("tool answers", () => {
         answer: [text("The tool's answer could not be read.")], message: [],
       });
     }
+  });
+
+  it("calls an answer unreadable when a part cannot be read, whatever the model takes", () => {
+    const unreadable = { get() { throw new Error("unreadable"); } };
+    const parts: unknown[] = [
+      { ...file, bytes: new Proxy(new Uint8Array([1]), {}) },
+      { ...file, bytes: Object.create(Uint8Array.prototype) },
+      ...["type", "mimeType", "name", "bytes"].map((key) => Object.defineProperty({ ...file }, key, unreadable)),
+      Object.defineProperty({ ...text("a") }, "text", unreadable),
+    ];
+    for (const part of parts) {
+      for (const statement of [input, undefined]) {
+        expect(prepareLlmToolAnswer({ cinatraToolAnswer: 1, parts: [part] }, statement, "test")).toEqual({
+          answer: [text("The tool's answer could not be read.")], message: [],
+        });
+      }
+    }
+  });
+
+  it("measures the bytes, not a size the tool wrote on them", () => {
+    const sized = (length: number, size: PropertyDescriptor) =>
+      ({ ...file, bytes: Object.defineProperty(new Uint8Array(length), "byteLength", size) });
+    expect(prepareLlmToolAnswer(marked(sized(2, { value: 0 })), input, "test").answer)
+      .toEqual([text("book.pdf is too large for this model (2 bytes; at most 1).")]);
+    const small = sized(1, { get() { throw new Error("unreadable"); } });
+    expect(prepareLlmToolAnswer(marked(small), input, "test").answer[0]).toMatchObject({ type: "file", name: "book.pdf" });
   });
 
   it("rejects a bad statement as a whole even when reading it throws", () => {
