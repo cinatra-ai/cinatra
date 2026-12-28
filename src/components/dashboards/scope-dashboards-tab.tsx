@@ -52,11 +52,12 @@ import {
 } from "./scope-dashboards-contract";
 
 /**
- * The tab body's own lede, exactly as the ratified drawing draws it: a MUTED
- * 13px line, never a bold heading, naming the ENTITY the tab belongs to.
+ * The tab body's own lede, as the approved drawing of the default theme draws
+ * it: a 14px line in the text colour, never a bold heading, naming the ENTITY
+ * the tab belongs to. (The retro theme keeps its muted 13px line, retro.css.)
  *
  *   - the three shared scopes draw "The dashboards in <b>Team: Growth</b>.",
- *     the entity named in ink inside a muted line;
+ *     the entity named at weight 500;
  *   - the personal scope draws "The dashboards you own." — the acting user's
  *     own dashboards, so there is no entity to name;
  *   - the WORKSPACE draws its own sentence (cinatra#2811 fix leg 4, the amended
@@ -93,7 +94,7 @@ export function ScopeDashboardsTab({
    *  to a platform administrator. Absent everywhere else, where a granted
    *  reference still shows its mark with the control muted and disabled. */
   everyoneGrant?: WorkspaceEveryoneGrantSource;
-  /** The drawn muted lede — the hosting page owns the entity's name. */
+  /** The drawn lede — the hosting page owns the entity's name. */
   caption: ScopeDashboardsCaption;
   /** The drawn Add affordance, in the caption row where the drawing puts it.
    *  The hosting page passes it ONLY where the scope is an add-to-scope target
@@ -111,19 +112,20 @@ export function ScopeDashboardsTab({
       className="flex flex-col gap-3"
     >
       {/* The tab body's lede + the drawn Add affordance, one row, exactly as
-          the drawing draws it: a muted 13px line naming the entity, with
+          the drawing draws it: one line naming the entity, with
           "Add dashboard" at its right where the scope is an add-to-scope target
           and the viewer manages it. §IX.2 is suppression, not disabling — where
           the affordance does not apply, `add` is simply absent. */}
       <div className="flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-center">
         <p
+          data-slot="scope-caption"
           data-testid="scope-dashboards-caption"
-          className="m-0 min-w-0 flex-1 text-scope-caption text-muted-foreground"
+          className="m-0 min-w-0 flex-1 text-scope-caption text-foreground"
         >
           {caption.kind === "entity" ? (
             <>
               The dashboards in{" "}
-              <b className="font-semibold text-foreground">
+              <b className="font-medium text-foreground">
                 {caption.entityLabel}
               </b>
               .
@@ -131,7 +133,7 @@ export function ScopeDashboardsTab({
           ) : caption.kind === "workspace" ? (
             <>
               Your dashboards in the{" "}
-              <b className="font-semibold text-foreground">whole workspace</b> —
+              <b className="font-medium text-foreground">whole workspace</b> —
               and the ones referenced up from the scopes below.
             </>
           ) : (
@@ -144,7 +146,10 @@ export function ScopeDashboardsTab({
       {/* The row list. Empty vs populated is the SSR state; loading / error
           surface on a client refresh (below). */}
       {hasRows ? (
-        <ul className="divide-y divide-line overflow-hidden rounded-lg border border-line bg-card">
+        <ul
+          data-slot="scope-list"
+          className="divide-y divide-border overflow-hidden rounded-2xl border border-border bg-surface-strong"
+        >
           {data.rows.map((row) => (
             <ScopeRow
               key={`${row.relation}:${row.dashboardId}`}
@@ -179,15 +184,18 @@ function ScopeRow({
     <li className="flex flex-wrap items-center gap-3 px-3.5 py-3">
       <span
         aria-hidden
-        className="grid size-[34px] flex-none place-items-center rounded-lg bg-primary/10 text-primary"
+        data-slot="scope-icon"
+        className="grid size-[34px] flex-none place-items-center rounded-lg bg-surface-muted text-muted-foreground"
       >
         <LayoutDashboard className="size-[17px]" />
       </span>
       <div className="min-w-0 flex-1">
-        <span className="text-sm font-semibold text-foreground">
+        <span data-slot="scope-name" className="text-sm font-medium text-foreground">
           {row.name}
         </span>
-        <p className="mt-0.5 text-xs text-muted-foreground">{row.metaLine}</p>
+        <p data-slot="scope-meta" className="mt-0.75 text-xs text-muted-foreground">
+          {row.metaLine}
+        </p>
       </div>
       {/* The §IX.4 everyone mark, on a workspace reference only (cinatra#2811):
           an access mark on the link, never a relation badge. */}
@@ -370,18 +378,19 @@ export function ScopeDashboardsTabLoading() {
 export function ScopeDashboardsTabError({ onRetry }: { onRetry?: () => void }) {
   return (
     <div
+      data-slot="scope-error"
       data-state="error"
-      className="rounded-lg border border-destructive/40 bg-destructive/5 px-3 py-3.5 text-center"
+      className="rounded-2xl border border-destructive/34 bg-destructive/6 px-3 py-3.5 text-center"
     >
-      <p className="text-xs font-semibold text-foreground">
+      <p className="text-sm font-medium text-foreground">
         Couldn’t load this scope’s dashboards
       </p>
       {onRetry ? (
         <Button
           type="button"
           variant="outline"
-          size="sm"
-          className="mt-2"
+          size="xs"
+          className="mt-2.25"
           onClick={onRetry}
         >
           Retry
