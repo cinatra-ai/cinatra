@@ -73,12 +73,13 @@
 // (`git diff -M`, its default similarity of 50%; a new file that git does not
 // track yet is not seen), and everything the list says about the old name stands
 // unchanged, at the same place, under the new one. A dropped entry, a new file,
-// and a new file that is not like the old one are judged as before. Limits,
-// stated: a rename that also cuts cases passes while git still pairs the files
-// (the list does not judge cases cut without a rename either); a rename that
-// also takes one of the file's recorded tests off the list fails, so that goes
-// in a change of its own. Not followed (next stage, cinatra#8221): a renamed
-// package folder or script.
+// and a new file that is not like the old one are judged as before, with one
+// addition: a file of `returnsEarlyHere` that is renamed keeps all its recorded
+// tests. A rename that also takes some or all of them off the list fails; they
+// leave the list in a change of their own. Limit, stated: only the list is
+// compared, not the cases inside the file, so a rename that cuts cases passes
+// here while git still pairs the files, as cutting them without a rename does.
+// Not followed (next stage, cinatra#8221): a renamed package folder or script.
 //
 // A FULLY SKIPPED FILE DID NOT PASS (FULLY_SKIPPED_DID_NOT_PASS). The runner
 // reads vitest's JSON report per file: `testResults[].status` ("passed" or
@@ -848,10 +849,10 @@ function saidAbout(doc, name) {
   return out.sort();
 }
 
-/** The renames git reads from `ref` to the checkout, as `[old, new]`; none when git cannot tell (the stricter reading). */
+/** The renames git reads from `ref` to the checkout, as `[old, new]`; throws when git cannot tell, so the comparison fails. */
 function gitRenames(root, ref) {
   const r = spawnSync("git", ["diff", "--no-ext-diff", "--name-status", "-z", "-M", "--diff-filter=R", ref, "--"], { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
-  if (r.status !== 0) return [];
+  if (r.status !== 0) throw new Error(`git cannot read the renames against ${ref}: ${(r.stderr || r.error?.message || "").trim()}`);
   const parts = r.stdout.split("\0");
   const out = [];
   for (let i = 0; i + 2 < parts.length; i += 3) out.push([parts[i + 1], parts[i + 2]]);
@@ -949,21 +950,29 @@ export function checkBase({ root, env, files, suite = suiteOf(), proven = new Se
 
 /**
  * The base guard of `returnsEarlyHere` (see A TEST THAT ASSERTS NOTHING HERE):
- * a test added against the base, by file and name, fails (a renamed file keeps
- * its tests, see A RENAMED FILE), except against a
+ * a test added against the base, by file and name, fails, and so does the
+ * rename of a file whose tests leave the list with it (a renamed file keeps its
+ * tests, see A RENAMED FILE), except against a
  * base whose copy of this script does not hold TEST_RECORD_RULE (the
  * introducing change). Nothing to compare when the list's own guard found no
  * list on the base to compare with (`guard.introducing`, or no base named).
  */
 export function checkTestRecordsBase({ root, env, suite, tests, guard }) {
-  const head = testsOf(tests.returnsEarlyHere).map(testKey);
-  if (!head.length || guard.introducing || guard.status === "no-base") return { ok: true, lines: [] };
+  const rows = tests.returnsEarlyHere;
+  const head = testsOf(rows).map(testKey);
+  if (guard.introducing || guard.status === "no-base") return { ok: true, lines: [] };
   const recorded = (text) => parseTestRecords(text, { suiteName: suite.name }).returnsEarlyHere;
   let renamed = [];
+  let left = [];
   /** The tests the base records, those of a file that this change renames under its new name. */
   const parseBase = (text, { ref }) => {
-    const carried = withRenames(text, { root, ref, list: suite.list, entries: Object.keys(recorded(text)) });
+    const entries = Object.keys(recorded(text));
+    const carried = withRenames(text, { root, ref, list: suite.list, entries });
     renamed = carried.renamed;
+    // A renamed file with no test left under either name: nothing is new, so the growth does not show it.
+    left = gitRenames(root, ref)
+      .filter(([from, to]) => entries.includes(from) && !Object.hasOwn(rows, from) && !Object.hasOwn(rows, to))
+      .map(([from, to]) => `${from} (its tests left the list with its rename to ${to}; take them off in a change of their own)`);
     return testsOf(recorded(carried.text)).map(testKey);
   };
   const result = compareFloorWithBase({
@@ -972,7 +981,7 @@ export function checkTestRecordsBase({ root, env, suite, tests, guard }) {
     floorPath: suite.list,
     headFloor: head,
     parse: parseBase,
-    grown: (base, now) => newKeys(base, now),
+    grown: (base, now) => [...newKeys(base, now), ...left],
     repoRoot: root,
     env,
   });

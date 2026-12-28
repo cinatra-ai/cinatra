@@ -1924,6 +1924,62 @@ describe("a listed test file that is renamed (cinatra#8167)", () => {
       expect(lost.grown).toEqual(grownBy(to, "early", "late"));
     });
 
+    it("fails a rename that takes all of the file's tests off the list, and passes when they leave without one", async () => {
+      await load();
+      const left = `${one} (its tests left the list with its rename to ${to}; take them off in a change of their own)`;
+      // As the only file of the list, beside another one, and with the file's other record kept.
+      for (const [base, head] of [
+        [records({ [one]: EARLY }), records({})],
+        [records({ [one]: EARLY }), records(undefined)],
+        [records({ [one]: EARLY, ...other }), records(other)],
+        [records({ [one]: EARLY, ...other }, { [one]: { none: NONE } }), records(other, { [to]: { none: NONE } })],
+      ]) {
+        const r = after(suite, recordRepo(base), move(one, to, cases("first")), head);
+        expect(r.ok, r.text).toBe(false);
+        expect(r.grown).toEqual([left]);
+        expect(r.text).not.toContain(RENAMED);
+        // The same list without the rename only got shorter.
+        const kept = after(suite, recordRepo(base), () => {}, JSON.parse(JSON.stringify(head).replaceAll(to, one)));
+        expect(kept.ok, kept.text).toBe(true);
+        // So it did when the file is gone and git pairs it with no other.
+        if (head.countsNothingAnywhere[to]) continue;
+        const gone = after(suite, recordRepo(base), move(one, to, cases("other")), head);
+        expect(gone.ok, gone.text).toBe(true);
+      }
+      // A file that has no entry is renamed freely, also beside a list that gets shorter.
+      const from = `${to.replace(/[^/]*$/, "")}unlisted.test.ts`;
+      const free = after(suite, recordRepo(undefined, { [from]: cases("third") }), move(from, to, cases("third")), records(other));
+      expect(free.ok, free.text).toBe(true);
+    });
+
+    it("fails only the rename that takes its tests off the list, beside one that carries them", async () => {
+      await load();
+      const moved = two.replace("two.", "moved.");
+      const r = after(suite, recordRepo(), (root) => {
+        move(one, to, cases("first"))(root);
+        move(two, moved, cases("second"))(root);
+      }, records({ [moved]: { other: ISSUE } }));
+      expect(r.ok, r.text).toBe(false);
+      expect(r.grown).toEqual([`${one} (its tests left the list with its rename to ${to}; take them off in a change of their own)`]);
+      expect(r.text).toContain(`renamed with its entry: ${two} -> ${moved}`);
+    });
+
+    it("leaves a file that stands only in `countsNothingAnywhere` free to be renamed", async () => {
+      await load();
+      const r = after(suite, recordRepo(records(other, { [one]: { none: NONE } })), move(one, to, cases("first")), records(other, { [to]: { none: NONE } }));
+      expect(r.ok, r.text).toBe(true);
+    });
+
+    it("fails when git cannot read the renames", async () => {
+      await load();
+      const r = after(suite, recordRepo(), (root) => {
+        move(one, to, cases("first").replace("first 3", "first three"))(root);
+        dropContentAtBase(root, one, "HEAD");
+      }, records(other));
+      expect(r.ok, r.text).toBe(false);
+      expect(r.text).toContain("git cannot read the renames");
+    });
+
     it("fails a new test beside a true rename, and names only that test", async () => {
       await load();
       const r = after(suite, recordRepo(), move(one, to, cases("first")), records({ [to]: EARLY, [two]: { other: ISSUE, added: ISSUE } }));
