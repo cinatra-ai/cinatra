@@ -9,6 +9,8 @@
 import React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import { toast } from "@/lib/cinatra-toast";
+import { cancelOrchestratorAction, resumeStoppedOrchestratorAction } from "../orchestrator-actions";
 
 vi.mock("lucide-react", async () => {
   const actual = await vi.importActual<typeof import("lucide-react")>("lucide-react");
@@ -390,6 +392,236 @@ describe("OrchestratorStepperPanel at a publish gate (cinatra#4150)", () => {
     expect(container.querySelectorAll(CARD)).toHaveLength(1);
     // The settled record stands ABOVE the working surface, never in its place.
     expect(container.textContent).toContain(WORKING);
+  });
+
+  // cinatra#7954: the box under the closed card names a listed step, and never shows a number. A run works on the listed
+  // step after the last one it reached (step 0 here).
+  const SETUP = { index: 1, stepNumber: 0, label: "Setup" };
+  const DRAFT = { index: 2, stepNumber: 1, label: "Draft" };
+  const titleOf = (container: HTMLElement) => container.querySelector('[data-slot="card-title"]')?.textContent;
+  const runs = (status: string) => {
+    row.status = status;
+    streamState.status = status;
+  };
+  it.each([
+    ["after Allow, past the last listed step", [SETUP], "approved", "Running"],
+    ["after Allow, with a listed step still to come", [SETUP, DRAFT], "approved", "Running"],
+    ["after Allow, without listed steps", [], "approved", "Running"],
+    ["at a listed step", [SETUP, DRAFT], "none", "Draft"],
+    ["at a listed step without a name", [SETUP, { ...DRAFT, label: "" }], "none", "Running"],
+    ["past the last listed step", [SETUP], "none", "Running"],
+    ["without listed steps", [], "none", "Running"],
+  ])("the title of the box of a run %s", async (_case, stepperSteps, state, title) => {
+    runs("running");
+    publishStateMock.mockImplementation(async () => (state === "none" ? { state } : { ...PENDING, state, deciderName: "Ana" }));
+    const { container } = await mountPanel({ initialStatus: "running", stepperSteps });
+    if (state === "approved") {
+      await waitFor(() => expect(container.querySelector('[data-conformance-id="publish-card-approved"]')).not.toBeNull());
+    }
+    expect(publishStateMock, "The decision was read").toHaveBeenCalled();
+    // red-first-expect: The box names the running step
+    expect(titleOf(container), "The box names the running step").toBe(title);
+  });
+
+  it.each([["after Allow", "approved", "Paused"], ["at a listed step", "none", "Draft"]])("the title of the box of a run paused %s", async (_case, state, title) => {
+    runs("running");
+    publishStateMock.mockImplementation(async () => (state === "none" ? { state } : { ...PENDING, state, deciderName: "Ana" }));
+    const { container, rerenderPanel } = await mountPanel({ initialStatus: "running", stepperSteps: [SETUP, DRAFT] });
+    expect(publishStateMock, "The decision was read").toHaveBeenCalled();
+    await act(async () => {
+      fireEvent.click([...container.querySelectorAll("button")].find((b) => b.textContent === "Pause")!);
+    });
+    runs("stopped");
+    await rerenderPanel();
+    await waitFor(() => expect(container.textContent).toContain("Agent paused at current step."));
+    // red-first-expect: The box of a paused run
+    await waitFor(() => expect(titleOf(container), "The box of a paused run").toBe(title));
+  });
+
+  // The message below the title names the sub-agent of a listed step only while that step is the one that runs. Only the
+  // panel's one-second clock is faked, so each step of the loop is one second of the run.
+  const SLOW = "This is taking a while — still running…";
+  it.each([
+    ["after Allow", "approved", [[0, "Starting agent…"], [5, "Agent is running…"], [20, "Still running…"], [60, SLOW]]],
+    ["at a listed step", "none", [[0, "Spawning draft writer…"], [5, "draft writer is running…"], [20, "draft writer still running…"], [60, SLOW]]],
+  ])("the message of a run %s, read at each second from 0 to 60", async (_case, state, changes) => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      runs("running");
+      publishStateMock.mockImplementation(async () => (state === "none" ? { state } : { ...PENDING, state, deciderName: "Ana" }));
+      const { container } = await mountPanel({
+        initialStatus: "running",
+        stepperSteps: [SETUP, { ...DRAFT, childAgentPackageName: "@example-vendor/draft-writer-agent" }],
+      });
+      expect(publishStateMock, "The decision was read").toHaveBeenCalled();
+      // The second at which each message begins, and the message.
+      const shown: [number, string | null | undefined][] = [];
+      for (let second = 0; second <= 60; second += 1) {
+        const message = container.querySelector('[data-slot="card-title"]')?.closest('[data-slot="card"]')?.querySelector("p")?.textContent;
+        if (shown.at(-1)?.[1] !== message) shown.push([second, message]);
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(1_000);
+        });
+      }
+      // red-first-expect: The message below the title
+      expect(shown, "The message below the title").toEqual(changes);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // BETWEEN A CLICK AND THE STREAM'S ANSWER the title, the message and the button of the box say the same. Each case
+  // reads the box before the stream moves.
+  const box = (container: HTMLElement) => {
+    const card = [...container.querySelectorAll('[data-slot="card"]')].find((c) => c.querySelector('[data-slot="card-title"]'));
+    return [titleOf(container), card?.querySelector("p")?.textContent, card?.querySelector("button")?.textContent];
+  };
+  const press = (container: HTMLElement, label: string) =>
+    act(async () => {
+      fireEvent.click([...container.querySelectorAll("button")].find((b) => b.textContent === label)!);
+    });
+  const PAUSED = ["Paused", "Agent paused at current step.", "Resume"];
+  const WORKS = ["Running", WORKING, "Pause"];
+  type Answer = { ok: true } | { ok: false; error: string };
+  /** The next Pause or Resume waits for its answer until the returned function gives it. */
+  const holdAnswer = (action: typeof cancelOrchestratorAction | typeof resumeStoppedOrchestratorAction) => {
+    let give!: (answer: Answer) => void;
+    vi.mocked(action).mockImplementationOnce(
+      (() => new Promise<Answer>((done) => { give = done; })) as never,
+    );
+    return (answer: Answer) => act(async () => give(answer));
+  };
+  const mountAllowed = async (status = "running") => {
+    runs(status);
+    publishStateMock.mockImplementation(async () => ({ ...PENDING, state: "approved", deciderName: "Ana" }));
+    const mounted = await mountPanel({ initialStatus: status, stepperSteps: [SETUP, DRAFT] });
+    await waitFor(() => expect(mounted.container.querySelector('[data-conformance-id="publish-card-approved"]')).not.toBeNull());
+    return mounted;
+  };
+  const mountPaused = async () => {
+    const mounted = await mountAllowed();
+    await press(mounted.container, "Pause");
+    runs("stopped");
+    await mounted.rerenderPanel();
+    expect(box(mounted.container)).toEqual(PAUSED);
+    return mounted;
+  };
+
+  it("Pause clicked, not answered yet: the box still runs", async () => {
+    const { container } = await mountAllowed();
+    const answer = holdAnswer(cancelOrchestratorAction);
+    await press(container, "Pause");
+    const between = box(container);
+    await answer({ ok: true });
+    expect(between).toEqual(["Running", "Stopping the agent…", "Pausing…"]);
+  });
+
+  it.each(["running", "queued", "pending_approval"])("Pause accepted, the stream still says %s: the box is paused", async (status) => {
+    const { container } = await mountAllowed(status);
+    await press(container, "Pause");
+    expect(cancelOrchestratorAction).toHaveBeenCalledWith(RUN_ID);
+    expect(streamState.status).toBe(status);
+    expect(box(container)).toEqual(PAUSED);
+  });
+
+  it("Pause refused: the box runs on", async () => {
+    const { container } = await mountAllowed();
+    const answer = holdAnswer(cancelOrchestratorAction);
+    await press(container, "Pause");
+    await answer({ ok: false, error: "Forbidden" });
+    expect(toast.error, "The refusal is told").toHaveBeenCalledTimes(1);
+    expect(box(container)).toEqual(WORKS);
+  });
+
+  it("Resume clicked, not answered yet: the box runs again", async () => {
+    const { container } = await mountPaused();
+    const answer = holdAnswer(resumeStoppedOrchestratorAction);
+    await press(container, "Resume");
+    expect(streamState.status).toBe("stopped");
+    const between = box(container);
+    await answer({ ok: true });
+    expect(between).toEqual(["Running", "Resuming the agent…", "Pause"]);
+  });
+
+  it("Resume refused: the box stays paused", async () => {
+    const { container } = await mountPaused();
+    const answer = holdAnswer(resumeStoppedOrchestratorAction);
+    await press(container, "Resume");
+    await answer({ ok: false, error: "no-context" });
+    expect(toast.error, "The refusal is told").toHaveBeenCalledTimes(1);
+    expect(box(container)).toEqual(PAUSED);
+  });
+
+  it("Resume accepted before the stream reported the pause: the box runs", async () => {
+    const { container } = await mountAllowed();
+    await press(container, "Pause");
+    expect(box(container)).toEqual(PAUSED);
+    await press(container, "Resume");
+    expect(resumeStoppedOrchestratorAction).toHaveBeenCalledWith(RUN_ID);
+    expect(streamState.status).toBe("running");
+    expect(box(container)).toEqual(WORKS);
+  });
+
+  it.each([
+    ["Allow", "approved", "approve"],
+    ["Do not allow", "declined", "decline"],
+  ])("%s clicked: the open card and no box until the answer, then the closed card and a box that agrees with itself", async (label, state, answer) => {
+    publishStateMock.mockImplementation(async () => PENDING);
+    const { container } = await mountPanel();
+    await waitFor(() => expect(container.querySelectorAll(CARD)).toHaveLength(1));
+    let give!: (outcome: string) => void;
+    publishDecideMock.mockImplementationOnce(() => new Promise((done) => { give = done; }));
+    await press(container, label);
+    expect(publishDecideMock).toHaveBeenCalledWith({ runId: RUN_ID, decisionId: "d1", answer, note: "" });
+    const open = [...container.querySelectorAll(CARD)].map((card) => card.getAttribute("data-lifecycle-card-state"));
+    expect(open, "The open card stays").toEqual(["pending"]);
+    expect(container.textContent).toContain("Allow this change outside Cinatra?");
+    expect(titleOf(container), "No box beside the open card").toBeUndefined();
+    publishStateMock.mockImplementation(async () => ({ ...PENDING, state, deciderName: "Ana", reason: null }));
+    await act(async () => give("decided"));
+    await waitFor(() => expect(container.querySelector(`[data-conformance-id="publish-card-${state}"]`)).not.toBeNull());
+    expect(streamState.status).toBe("pending_approval");
+    expect(box(container)).toEqual(["Running", PROCESSING, "Pause"]);
+  });
+
+  it("a stop from elsewhere: the box runs until the stream says stopped, then the card 'Run stopped' takes its place", async () => {
+    const { container, rerenderPanel } = await mountAllowed();
+    expect(box(container)).toEqual(WORKS);
+    runs("stopped");
+    await rerenderPanel();
+    const titles = [...container.querySelectorAll('[data-slot="card-title"]')].map((title) => title.textContent);
+    expect(titles).toEqual(["Run stopped"]);
+  });
+
+  it("a read begun before a further question, whose answer lands after the run went on, brings no listed name back into the title", async () => {
+    runs("running");
+    publishStateMock.mockImplementation(async () => ({ ...PENDING, state: "approved", deciderName: "Ana" }));
+    const { container, rerenderPanel } = await mountPanel({ initialStatus: "running", stepperSteps: [SETUP, DRAFT] });
+    const card = () => container.querySelector('[data-conformance-id="publish-card-approved"]')?.textContent ?? "";
+    await waitFor(() => expect(card()).toContain("Ana"));
+    // The read begins while the run still works; the reads after it fail.
+    let land: (() => void) | undefined;
+    publishStateMock.mockImplementation(async () => {
+      throw new Error("the card could not be read");
+    });
+    publishStateMock.mockImplementationOnce(() => new Promise((done) => {
+      land = () => done({ ...PENDING, state: "approved", deciderName: "Ben" });
+    }));
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    expect(land, "The read has begun").toBeDefined();
+    runs("pending_approval");
+    await rerenderPanel();
+    runs("running");
+    await rerenderPanel();
+    // red-first-expect: The box after a further question
+    expect(titleOf(container), "The box after a further question").toBe("Running");
+    expect(card()).toContain("Ana");
+    await act(async () => land!());
+    // The late answer is taken: the card shows it, and the box still names no listed step.
+    await waitFor(() => expect(card(), "The late answer").toContain("Ben"));
+    expect(titleOf(container), "The box after the late answer").toBe("Running");
   });
 });
 

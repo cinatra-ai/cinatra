@@ -82,9 +82,9 @@ describe("the publish card's mounts (cinatra#4150)", () => {
     );
     // A `pending` read is never classed as settled beside the working surface.
     expect(source).not.toMatch(/publishRead\.state\.state !== "none"/);
-    // The plate draws the same element, and it is the panel's only other use of it.
-    expect(source.match(/\{publishCard\}/g)).toHaveLength(1);
-    expect(source.indexOf("{publishCard}")).toBeGreaterThan(box);
+    // The plate draws the same element while it is open; closed, it stands directly above the plate (cinatra#7954).
+    expect(source.match(/\{publishCardIsClosed \? null : publishCard\}/g)).toHaveLength(1);
+    expect(source.slice(box)).toMatch(/\{publishCardIsClosed \? publishCard : null\}\s*<section/);
   });
 
   it("the column mounts the card beside the hitl screen in every placement, with its decide door", () => {
