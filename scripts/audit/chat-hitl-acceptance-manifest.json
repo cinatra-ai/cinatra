@@ -510,8 +510,8 @@
      "testName": "THE CONFORMANCE CLAUSE: no lifecycle interaction kind appears on a broker surface"
     },
     {
-     "file": "src/lib/lifecycle/__tests__/lifecycle-surface-matrix-conformance.test.ts",
-     "testName": "the refusal is the FIRST run-shaped gate in the evaluator — nothing can precede it into a park"
+     "file": "packages/agents/src/__tests__/recommendation-hold.test.ts",
+     "testName": "a run without a person is refused before anything that leads to a hold (source %s, humanPresent %s)"
     },
     {
      "file": "src/lib/lifecycle/__tests__/lifecycle-surface-matrix-conformance.test.ts",

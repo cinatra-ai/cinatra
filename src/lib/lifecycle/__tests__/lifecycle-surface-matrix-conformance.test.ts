@@ -26,17 +26,16 @@
  * rule — it is a place for a future reduction to hide, which is why the removed
  * table was deleted rather than re-valued. What replaces it is this file: the
  * HUMAN row is pinned as a TOTAL equality (a kind quietly withheld from one host
- * fails here), and the BROKER row is pinned at the two independent places a
- * carrier run could grow a card — the run's own `humanPresent` lattice and the
- * widget delegation's MCP allowlist.
+ * fails here), and the BROKER row is pinned at the widget delegation's MCP
+ * allowlist. The other place a carrier run could grow a card, the run's own
+ * `humanPresent` lattice, is pinned by the behaviour test named in leg 1.
  *
  * THE THREE LEGS OF THE BROKER EXCLUSION, and why each is needed on its own:
  *
  *   1. THE RUN. `maybeHoldRunForRecommendation` refuses a run that is not
  *      `humanPresent === true` with `reason: "headless"`, BEFORE any candidate
- *      resolve or park write. The refusal's behaviour is MAPPED (it is owned by
- *      `recommendation-hold.test.ts`); what is asserted HERE is that nothing
- *      that mints a park precedes it.
+ *      resolve or park write. That leg is proven by behaviour, in
+ *      `packages/agents/src/__tests__/recommendation-hold.test.ts`, not here.
  *   2. THE TRIGGER. A carrier run has no scheduling path at all: the widget
  *      delegation's tool allowlist holds no content-editor primitive, and
  *      every trigger MUTATION primitive is denied by name AND by the verb backstop. The schedule PROPOSAL primitive
@@ -48,13 +47,10 @@
  *
  * NEGATIVE CONTROLS. Every exclusion below is paired with a case in which the
  * outcome INVERTS — the four read-only pulls DO clear the verb backstop that
- * denies every mutation, and the `humanPresent` guard IS a live discriminator standing in front of the
- * park seam. Without those, a green refusal proves only that nothing tried.
+ * denies every mutation. Without that, a green refusal proves only that nothing
+ * tried.
  */
 import { describe, expect, it } from "vitest";
-import { readFileSync } from "node:fs";
-import path from "node:path";
-import ts from "typescript";
 
 import {
   LIFECYCLE_CARD_HOSTS,
@@ -74,9 +70,6 @@ import {
   delegatedWidgetAllowedToolNames,
   isDelegatedWidgetMcpToolAllowed,
 } from "@cinatra-ai/mcp-server/delegated-widget-tool-policy";
-
-const REPO_ROOT = path.resolve(__dirname, "..", "..", "..", "..");
-const read = (rel: string) => readFileSync(path.join(REPO_ROOT, rel), "utf8");
 
 /**
  * The BROKER surfaces this matrix knows about — the surfaces on which a
@@ -143,109 +136,6 @@ describe("the surface matrix — HUMAN surfaces carry every interaction kind", (
     expect((LIFECYCLE_CARD_HOSTS as readonly string[]).includes(undeclared as string)).toBe(
       false,
     );
-  });
-});
-
-// ---------------------------------------------------------------------------
-// The BROKER row, leg 1 — the carrier RUN is headless by construction
-// ---------------------------------------------------------------------------
-
-describe("BROKER exclusion, leg 1: a carrier run emits no recommendation hold", () => {
-  // The BEHAVIOURAL half of this leg is already proven, and is MAPPED rather
-  // than re-derived (S7 never duplicates a proof a slice already owns):
-  //   packages/agents/src/__tests__/recommendation-hold.test.ts
-  //     · "a HEADLESS run never parks (never evaluates)"
-  //     · "a null-presence run (pre-backfill / worker origin) never parks"
-  //     · "a HEADLESS run never resolves candidates at all (S3 path byte-unchanged)"
-
-  // What can MINT a park. Both are imported or declared in the evaluator's module.
-  const PARK_SEAMS = ["maybeParkCheckpoint", "resolveRecommendationCandidateSkillIds"];
-
-  /** The park seams that `maybeHoldRunForRecommendation` reaches before and after its headless refusal,
-   *  read from the parsed code (a comment is no reference); null when the evaluator has no refusal of EVERY
-   *  run without a person. A function or constant of the module that reaches a seam counts as that seam. */
-  function seamsAroundTheRefusal(text: string): { before: string[]; after: string[] } | null {
-    const source = ts.createSourceFile("recommendation-hold.ts", text, ts.ScriptTarget.Latest, true);
-    // Each name of the module that stands for seams, and which.
-    const seamsOf = new Map(PARK_SEAMS.map((seam) => [seam, new Set([seam])]));
-    const reached = (node: ts.Node, found = new Set<string>()): Set<string> => {
-      if (ts.isIdentifier(node)) for (const seam of seamsOf.get(node.text) ?? []) found.add(seam);
-      ts.forEachChild(node, (child) => void reached(child, found));
-      return found;
-    };
-    let body: ts.Block | undefined;
-    const own: { name: string; node: ts.Node }[] = [];
-    for (const statement of source.statements) {
-      if (ts.isImportDeclaration(statement)) {
-        const named = statement.importClause?.namedBindings;
-        for (const { name, propertyName } of named && ts.isNamedImports(named) ? named.elements : []) {
-          const seams = propertyName && seamsOf.get(propertyName.text);
-          if (seams) seamsOf.set(name.text, seams);
-        }
-      } else if (ts.isFunctionDeclaration(statement) && statement.name && statement.body) {
-        if (statement.name.text === "maybeHoldRunForRecommendation") body = statement.body;
-        else own.push({ name: statement.name.text, node: statement.body });
-      } else if (ts.isVariableStatement(statement)) {
-        for (const { name, initializer } of statement.declarationList.declarations) {
-          if (ts.isIdentifier(name) && initializer) own.push({ name: name.text, node: initializer });
-        }
-      }
-    }
-    for (let known = -1, now = 0; known !== now; ) {
-      known = now;
-      for (const { name, node } of own) seamsOf.set(name, new Set([...(seamsOf.get(name) ?? []), ...reached(node)]));
-      now = [...seamsOf.values()].reduce((sum, seams) => sum + seams.size, 0);
-    }
-    const refusal = body?.statements.findIndex((statement) => {
-      if (!ts.isIfStatement(statement) || !/^(\w+\.)?humanPresent !== true$/.test(statement.expression.getText())) return false;
-      const then = statement.thenStatement;
-      const last = ts.isBlock(then) ? then.statements.at(-1) : then;
-      return Boolean(last && ts.isReturnStatement(last) && /reason: "headless"/.test(last.getText()));
-    });
-    if (!body || refusal === undefined || refusal < 0) return null;
-    const seams = (statements: readonly ts.Statement[]) => [...new Set(statements.flatMap((statement) => [...reached(statement)]))].sort();
-    return { before: seams(body.statements.slice(0, refusal + 1)), after: seams(body.statements.slice(refusal + 1)) };
-  }
-
-  it("the refusal is the FIRST run-shaped gate in the evaluator — nothing can precede it into a park", () => {
-    const seams = seamsAroundTheRefusal(read("packages/agents/src/recommendation-hold.ts"));
-    expect(seams?.before).toEqual([]);
-    // The reading is live: the human-present branch is the one that reaches the seams.
-    expect(seams?.after).toEqual([...PARK_SEAMS].sort());
-  });
-
-  const REFUSAL = 'if (run.humanPresent !== true) return { held: false, reason: "headless" };';
-  const evaluator = (statements: string, imported = "maybeParkCheckpoint") =>
-    `import { ${imported} } from "./park";\nexport async function maybeHoldRunForRecommendation({ run }) {\n${statements}\n}`;
-
-  it.each([
-    ["a park before the refusal", evaluator(`await maybeParkCheckpoint(a);\n${REFUSAL}\nawait maybeParkCheckpoint(b);`)],
-    ["a park in a branch before it", evaluator(`if (x) { return maybeParkCheckpoint(a); }\n${REFUSAL}`)],
-    ["a park imported under another name", evaluator(`await park(a);\n${REFUSAL}`, "maybeParkCheckpoint as park")],
-    ["a park given another name before it", evaluator(`const park = maybeParkCheckpoint;\n${REFUSAL}\nawait park(a);`)],
-    ["a park in the refusal's own branch", evaluator(`if (run.humanPresent !== true) {\n  await maybeParkCheckpoint(a);\n  return { held: false, reason: "headless" };\n}`)],
-    ["a park behind a helper of the module", `${evaluator(`await early(a);\n${REFUSAL}`)}\nasync function early(a) { return inner(a); }\nconst inner = (a) => maybeParkCheckpoint(a);`],
-  ])("NEGATIVE CONTROL: %s is seen", (_what, text) => {
-    expect(seamsAroundTheRefusal(text)?.before).toEqual(["maybeParkCheckpoint"]);
-  });
-
-  it.each([
-    ["that is gone", ""],
-    ["that is only a comment", `// ${REFUSAL}`],
-    ["with an exception in its condition", REFUSAL.replace("!== true", '!== true && run.sourceType !== "public_site_widget"')],
-    ["with an exception in its branch", 'if (run.humanPresent !== true) { if (!config) return { held: false, reason: "headless" }; }'],
-  ])("NEGATIVE CONTROL: a refusal %s is no refusal", (_what, refusal) => {
-    expect(seamsAroundTheRefusal(evaluator(`${refusal}\nawait maybeParkCheckpoint(a);`))).toBeNull();
-  });
-
-  it("parking through a helper after the refusal passes", () => {
-    const text = `${evaluator(`${REFUSAL}\nreturn park(a);`)}\nasync function park(a) { return maybeParkCheckpoint(a); }`;
-    expect(seamsAroundTheRefusal(text)).toEqual({ before: [], after: ["maybeParkCheckpoint"] });
-  });
-
-  it("other work before the refusal passes, a comment that names a seam too", () => {
-    const text = evaluator(`// maybeParkCheckpoint comes later\nif (!isActive()) return none;\nlog("start");\n${REFUSAL}\nawait maybeParkCheckpoint(a);`);
-    expect(seamsAroundTheRefusal(text)).toEqual({ before: [], after: ["maybeParkCheckpoint"] });
   });
 });
 
