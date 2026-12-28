@@ -3377,16 +3377,11 @@ describe("whole-stack entry points — the guard the Makefile and package.json a
     expect(PKG.scripts["kg:up"]).toContain("up -d graphiti");
   });
 
-  // …and the whole-stack `up` that runs BEFORE the key is handed over must not
-  // be able to pick a provider key up from the shell. Every provider variable
-  // the graphiti service declares is value-less — "take it from the environment
-  // of the compose process" — and `npm run services` does
-  // `set -a && source .env.local` first, so a stray `OPENAI_API_KEY` there would
-  // otherwise start the indexer on a key the app's resolver never approved (the
-  // wrong vendor on an Anthropic install, or one the operator disconnected).
-  // The shared step strips them, so every caller of the guarded chain is
-  // covered at once; the list is read from the generator so a variable added
-  // there cannot escape the strip (cinatra#2582).
+  // …and no other shell setting stands in for the key: the resolver behind `kg:up`
+  // has a documented `OPENAI_API_KEY` fallback, which it reads from this checkout's
+  // `.env.local`. The shared step strips the provider variables, so every caller of
+  // the guarded chain is covered at once; the list is read from the generator so a
+  // variable added there cannot escape the strip (cinatra#2582).
   it("strips every provider variable in the step the whole-stack bring-ups eval", () => {
     const emitted = spawnSync("node", [SHARED_STEP], { encoding: "utf8" });
     expect(emitted.status).toBe(0);
@@ -3405,13 +3400,12 @@ describe("whole-stack entry points — the guard the Makefile and package.json a
     expect(result.stdout).not.toContain(AMBIENT);
   });
 
-  // setup.sh brings the stack up without the shared step, so it does the strip
-  // itself, with the same list.
-  it("strips them in the setup script's whole-stack up as well", () => {
+  // That the whole-stack `up` starts the indexer keyless is the compose file's
+  // doing alone: it reads no provider's usual name. The setup script needs no list
+  // of its own for that.
+  it("keeps no second list of the provider variables in the setup script", () => {
     const setup = readFileSync(path.join(REPO_ROOT, "scripts", "setup.sh"), "utf8");
-    const line = setup.split("\n").find((l) => l.startsWith("env -u ") && l.includes("docker compose"));
-    expect(line, "setup.sh should strip the provider variables before its up").toBeDefined();
-    for (const name of GRAPHITI_GENERATED_NAMES) expect(line).toContain(`-u ${name}`);
+    for (const name of GRAPHITI_GENERATED_NAMES) expect(setup).not.toContain(`-u ${name}`);
   });
 
   // The shape that swallowed the exit status must not come back anywhere.

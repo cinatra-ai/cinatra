@@ -47,12 +47,11 @@ npm run kg:refresh   # the same, with this checkout's compose scoping resolved f
 npm run services     # brings the whole stack up, then ends with `kg:up`
 ```
 
-`docker-compose.yml` declares each provider variable **value-less** under the
-graphiti service's `environment:` — `NAME:` with nothing after it. Compose omits
-such a variable from the container when it is unset rather than setting it to
-the empty string, so `docker/graphiti/config.yaml`'s keyless-safe defaults still
-apply to a bare `docker compose up`. Writing `${NAME:-}` instead would set the
-empty string and override those defaults.
+`docker-compose.yml` reads each provider setting of the graphiti service from a
+name of our own, `CINATRA_KG_<NAME>`, with the keyless value as its default:
+`OPENAI_API_KEY: ${CINATRA_KG_OPENAI_API_KEY:-…}`. Only the generator sets those
+names. Compose fills `${…}` from the invoking shell and from the project's `.env`
+file, so an `OPENAI_API_KEY` in either of them does not reach the container.
 
 Consequences worth knowing before you are surprised by them:
 
@@ -73,15 +72,10 @@ Consequences worth knowing before you are surprised by them:
   an install that was already running on a stored key has just been moved onto
   the environment one, and it stays there until the next successful run — so
   re-run `npm run kg:refresh` once the database is up.
-- **A whole-stack `up` starts the indexer keyless on purpose.** A value-less
-  variable is taken from the environment of the compose process, so every
-  provider name is stripped before that `up` and handed over afterwards by
-  `kg:up`: `scripts/dev-compose-env.mjs` emits an `unset` line into the payload
-  `make dev` and `npm run services` already eval, and `scripts/setup.sh`, which
-  does not use that step, strips them itself with `env -u`. Without it a stray
-  `OPENAI_API_KEY` in `.env.local` would reach the container without ever
-  passing the app's resolver — the wrong vendor on an Anthropic install, or a
-  key the operator disconnected in the app. The window this leaves is worth
+- **A whole-stack `up` starts the indexer keyless on purpose**, whatever the
+  shell or a `.env` file holds, and `kg:up` hands the key over afterwards. A key
+  that did not pass the app's resolver could be one of a provider that is not
+  selected, or one the operator disconnected. The window this leaves is worth
   knowing: the whole-stack `up` recreates the indexer keyless, and if the
   `kg:up` that follows cannot read the stored configuration (a database that did
   not come up), it holds back and the indexer stays keyless until the next
@@ -100,7 +94,7 @@ Consequences worth knowing before you are surprised by them:
 - **The key is never handed to a child that would print it.** `docker compose
   config` renders every resolved value to stdout, so the generator refuses that
   subcommand through its `-- <command>` seam. Inspect the rendered configuration
-  by running compose directly, where these variables are value-less.
+  by running compose directly, where these variables hold the keyless defaults.
 
 ## Dev boot and lane cleanup
 

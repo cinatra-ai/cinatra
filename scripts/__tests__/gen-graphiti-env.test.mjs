@@ -66,6 +66,7 @@ import {
   buildGraphitiEnv,
   carriesMaterializedKey,
   composeChildEnv,
+  composeVariableName,
   parseArgs,
   parseDotenv,
   serializeDotenv,
@@ -108,8 +109,18 @@ const sink = {
 const generate = (options) =>
   generateGraphitiEnv({ sweepDir, run: recordRun, baseEnv: {}, ...sink, ...options });
 
-/** Every value the last recorded exec put in the child environment. */
-const lastEnv = () => runs.at(-1)?.env ?? {};
+/** The provider settings a child environment holds for the container, by the
+ *  container's own names: what stands under the names `docker-compose.yml` reads. */
+const settingsIn = (childEnv) =>
+  Object.fromEntries(
+    GRAPHITI_GENERATED_NAMES.filter((name) => composeVariableName(name) in childEnv).map((name) => [
+      name,
+      childEnv[composeVariableName(name)],
+    ]),
+  );
+
+/** The settings the last recorded exec handed to compose. */
+const lastEnv = () => settingsIn(runs.at(-1)?.env ?? {});
 
 /** Every file under the temp tree, as `path -> contents`. The "no file carries
  *  the key" assertion is over the WHOLE tree, not a path we remembered to look
@@ -355,35 +366,21 @@ describe("the child environment handed to compose", () => {
   it("carries the resolved key under all three names the image reads", () => {
     const { env } = buildGraphitiEnv(FAKE_KEY);
     const child = composeChildEnv(env, { PATH: "/usr/bin" });
-    for (const name of GRAPHITI_KEY_NAMES) expect(child[name]).toBe(FAKE_KEY);
+    for (const name of GRAPHITI_KEY_NAMES) expect(settingsIn(child)[name]).toBe(FAKE_KEY);
     // The rest of the invoking environment travels through untouched: this is
     // the environment `docker compose` itself runs in, and it needs PATH,
     // COMPOSE_PROJECT_NAME and the port plan the shared scoping step exported.
     expect(child.PATH).toBe("/usr/bin");
   });
 
-  it("SCRUBS an inherited value the arm does not set", () => {
-    // `npm run services` does `set -a && source .env.local`, so a stray
-    // OPENAI_API_KEY in that file is in this process's environment. The keyless
-    // arm emits none — and must not let the inherited one through, because the
-    // app's own resolver already declined to use it (a binding to another
-    // vendor, an unreadable key). Merging would hand the container a credential
-    // no one chose.
-    const { env } = buildGraphitiEnv(null);
-    expect(env.OPENAI_API_KEY).toBeUndefined();
-    const child = composeChildEnv(env, { OPENAI_API_KEY: "sk-fake-inherited-2582", PATH: "/x" });
-    expect(child.OPENAI_API_KEY).toBeUndefined();
-    expect(child.PATH).toBe("/x");
-  });
-
   it("SCRUBS an inherited value on every generated name", () => {
     const inherited = Object.fromEntries(
-      GRAPHITI_GENERATED_NAMES.map((name) => [name, `inherited-${name}`]),
+      GRAPHITI_GENERATED_NAMES.map((name) => [composeVariableName(name), `inherited-${name}`]),
     );
-    const child = composeChildEnv(buildGraphitiEnv(null).env, inherited);
-    for (const name of GRAPHITI_GENERATED_NAMES) {
-      expect(String(child[name] ?? ""), name).not.toContain("inherited-");
-    }
+    const { env } = buildGraphitiEnv(null);
+    const child = composeChildEnv(env, { ...inherited, PATH: "/x" });
+    expect(settingsIn(child)).toEqual(env);
+    expect(child.PATH).toBe("/x");
   });
 });
 
@@ -825,41 +822,57 @@ describe("docker-compose.yml declares exactly what the generator hands over", ()
   // THE TWO HALVES MUST AGREE, and nothing else makes them. A variable the
   // generator sets but the service does not declare is silently dropped by
   // compose and the container never sees it; a variable the service declares
-  // but the generator never sets is a name that would quietly take whatever the
-  // invoking shell exported. Both failures are invisible at run time — the
+  // but the generator never sets would stay on its default for good. Both
+  // failures are invisible at run time — the
   // indexer just behaves as if it were configured differently — so the
   // agreement is asserted here instead of being trusted.
   const REPO_ROOT = path.resolve(fileURLToPath(import.meta.url), "..", "..", "..");
 
-  /** The VALUE-LESS entries of the graphiti service's `environment:` block —
-   *  `NAME:` with nothing after it, which is how compose is told to take the
-   *  value from its own environment. Read by line rather than with a YAML
+  /** The graphiti service's provider settings as compose fills them from a set of
+   *  variables: `NAME: ${VARIABLE:-default}`. Read by line rather than with a YAML
    *  parser so this suite stays free of a dependency the gate half cannot use. */
-  function declaredPassThroughNames() {
-    const text = readFileSync(path.join(REPO_ROOT, "docker-compose.yml"), "utf8");
-    const lines = text.split("\n");
-    const start = lines.findIndex((line) => line === "  graphiti:");
-    expect(start, "the graphiti service").toBeGreaterThan(-1);
-    const names = [];
-    let inEnvironment = false;
-    for (const line of lines.slice(start + 1)) {
-      // A new top-level service ends the block.
-      if (/^ {2}\S/.test(line)) break;
-      if (/^ {4}environment:\s*$/.test(line)) {
-        inEnvironment = true;
-        continue;
-      }
-      // A new service-level key ends the environment block.
-      if (inEnvironment && /^ {4}\S/.test(line)) break;
-      if (!inEnvironment) continue;
-      const match = line.match(/^ {6}([A-Z0-9_]+):\s*$/);
-      if (match) names.push(match[1]);
-    }
-    return names;
+  function containerSettings(variables = {}) {
+    const entries = graphitiServiceBlock().matchAll(/^ {6}(?!DATABASE__)([A-Z0-9_]+): \$\{([A-Z0-9_]+):-([^}]+)\}$/gm);
+    return Object.fromEntries(
+      [...entries].map(([, name, variable, byDefault]) => [name, variables[variable] || byDefault]),
+    );
   }
 
-  it("declares every generated name, value-less, and no others", () => {
-    expect(declaredPassThroughNames().sort()).toEqual([...GRAPHITI_GENERATED_NAMES].sort());
+  /** What every start but the generator's gives the container: the keyless arm,
+   *  and the sentinel in the two key settings that arm does not emit. */
+  const KEYLESS = {
+    OPENAI_API_KEY: GRAPHITI_NO_LLM_SENTINEL,
+    [GRAPHITI_ANTHROPIC_KEY_NAME]: GRAPHITI_NO_LLM_SENTINEL,
+    ...buildGraphitiEnv(null).env,
+  };
+
+  it("declares every generated name with its keyless value, and no others", () => {
+    expect(Object.keys(KEYLESS).sort()).toEqual([...GRAPHITI_GENERATED_NAMES].sort());
+    expect(containerSettings()).toEqual(KEYLESS);
+  });
+
+  it("takes no provider setting from the providers' usual names", () => {
+    // Compose fills the file from the invoking shell and from the project's
+    // `.env` file. Neither gives the indexer a key the app did not resolve.
+    const stray = Object.fromEntries(GRAPHITI_GENERATED_NAMES.map((name) => [name, "stray"]));
+    expect(containerSettings(stray)).toEqual(KEYLESS);
+    expect(containerSettings(composeChildEnv(buildGraphitiEnv(null).env, stray))).toEqual(KEYLESS);
+  });
+
+  it.each([
+    ["openai", FAKE_KEY],
+    ["anthropic", FAKE_ANTHROPIC_KEY],
+  ])("gives the container what the generator set for %s", (provider, key) => {
+    const { env } = buildGraphitiEnv(key, provider);
+    expect(containerSettings(composeChildEnv(env, {}))).toEqual({ ...KEYLESS, ...env });
+  });
+
+  it("names the mounted configuration with the argument the server reads", () => {
+    const block = graphitiServiceBlock();
+    expect(block).not.toMatch(/^\s+CONFIG_PATH:/m);
+    const mounted = block.match(/docker\/graphiti\/config\.yaml:([^:\s]+):ro/)[1];
+    const command = JSON.parse(block.match(/^ {4}command: (\[.*\])$/m)[1]);
+    expect(command.slice(-2)).toEqual(["--config", mounted]);
   });
 
   /** The graphiti service block, from its own key to the next service's. */
@@ -883,15 +896,5 @@ describe("docker-compose.yml declares exactly what the generator hands over", ()
       .join("\n");
     expect(directives).not.toContain("env_file");
     expect(directives).not.toContain(".graphiti.env");
-  });
-
-  it("interpolates none of them with an empty default", () => {
-    // `${NAME:-}` would set the empty string, which OVERRIDES config.yaml's
-    // keyless-safe defaults and crash-loops the server — the same override trap
-    // the nango and wayflow services document.
-    const text = readFileSync(path.join(REPO_ROOT, "docker-compose.yml"), "utf8");
-    for (const name of GRAPHITI_GENERATED_NAMES) {
-      expect(text, name).not.toContain(`${name}: \${${name}:-}`);
-    }
   });
 });

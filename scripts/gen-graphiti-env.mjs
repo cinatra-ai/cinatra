@@ -32,14 +32,11 @@
 //
 //     node scripts/gen-graphiti-env.mjs -- docker compose … up -d graphiti
 //
-// Compose passes a variable to a container when the service declares it, so
-// `docker-compose.yml` lists the provider variables under `environment:` with
-// NO value ("take it from my environment"). A value-less entry is omitted from
-// the container when the variable is unset — it is NOT set to the empty string
-// — so `docker/graphiti/config.yaml`'s keyless-safe defaults still apply to a
-// bare `docker compose up` that never ran this script. (Measured, not assumed:
-// `docker compose config` renders such an entry as `null` when unset, as the
-// value when set, and as `""` only when it is set-but-empty.)
+// `docker-compose.yml` reads each provider setting from a name of our own,
+// `CINATRA_KG_<NAME>` (`composeVariableName`), and names the keyless value as its
+// default. Only this script sets those names. So an `OPENAI_API_KEY` in the
+// invoking shell or in the project's `.env` file, which compose reads as well,
+// does not reach the container, and a bare `docker compose up` is keyless.
 //
 // The `secrets:` road was considered and not taken: compose secrets are
 // delivered as FILES under /run/secrets, and this image reads its configuration
@@ -134,7 +131,7 @@
 // child that would PRINT it: `docker compose config` renders every resolved
 // value to stdout, so that subcommand is refused through this seam
 // (`assertRunnableCommand`) — inspect the rendered configuration by running
-// compose directly, where these variables are value-less.
+// compose directly, where these variables hold the keyless defaults.
 //
 // USAGE
 //   node scripts/gen-graphiti-env.mjs
@@ -173,7 +170,7 @@ const repoRoot = path.resolve(__dirname, "..");
 // The keys that carry the resolved provider KEY. It uses pydantic-settings
 // (`__` nested delimiter) for its own config AND graphiti_core reads the bare
 // OPENAI_API_KEY during internal initialization, so all three carry the same
-// value. Every other setting (database wiring, SEMAPHORE_LIMIT, CONFIG_PATH) is
+// value. Every other setting (database wiring, SEMAPHORE_LIMIT) is
 // static and stays in the compose `environment:` block: those are not
 // interpolated, share no key with this file, and so never hit the
 // empty-override trap.
@@ -382,16 +379,11 @@ export function buildGraphitiEnv(apiKey, provider = "openai") {
 
 /** Every variable name ANY arm can emit — the union across keyless, keyed-OpenAI
  *  and keyed-Anthropic. It is the set `docker-compose.yml` declares under the
- *  graphiti service's `environment:`, and the set this script SCRUBS from the
- *  child environment before setting its own.
+ *  graphiti service's `environment:`, and the set this script SCRUBS (under the
+ *  names compose reads them from) before setting its own.
  *
- *  The scrub is the point. `npm run services` does `set -a && source .env.local`
- *  before it reaches compose, so a stray `OPENAI_API_KEY` in that file is in the
- *  environment this script inherits. Merging on top of it would leave any name
- *  THIS arm does not emit — the keyless arm emits no `OPENAI_API_KEY` at all —
- *  holding an inherited value the app's own resolver already refused. So the
- *  child environment is built by DELETING every name below and then setting
- *  exactly what the arm produced: what the container gets is the resolver's
+ *  The scrub is the point: merging would leave any setting THIS arm does not
+ *  emit holding an inherited value. What the container gets is the resolver's
  *  answer, whole, and nothing else.
  *
  *  A suite asserts this list is exactly the union of the three arms, so a new
@@ -408,6 +400,10 @@ export const GRAPHITI_GENERATED_NAMES = [
   "LLM__PROVIDERS__OPENAI__API_URL",
   "OPENAI_API_KEY",
 ];
+
+/** The variable `docker-compose.yml` reads a container setting from. A name of
+ *  our own, so that no shell and no `.env` file supplies it by accident. */
+export const composeVariableName = (name) => `CINATRA_KG_${name}`;
 
 /** The subtree no generated file may ever land in. */
 export const FORBIDDEN_WRITE_DIR = path.join(repoRoot, "docker");
@@ -642,7 +638,9 @@ export function sweepLegacyEnvFiles({
 
 /**
  * The environment the compose child runs with: this process's environment, with
- * every generated name REMOVED, then exactly what this arm produced set on top.
+ * every generated setting REMOVED, then exactly what this arm produced set on
+ * top, under the names compose reads. A setting the arm does not emit falls to
+ * the keyless default in `docker-compose.yml`.
  * Pure, and injectable, so a test can assert the whole shape without spawning.
  *
  * @param {Record<string, string>} env  what `buildGraphitiEnv` produced
@@ -651,8 +649,8 @@ export function sweepLegacyEnvFiles({
  */
 export function composeChildEnv(env, baseEnv = process.env) {
   const child = { ...baseEnv };
-  for (const name of GRAPHITI_GENERATED_NAMES) delete child[name];
-  for (const [name, value] of Object.entries(env)) child[name] = value;
+  for (const name of GRAPHITI_GENERATED_NAMES) delete child[composeVariableName(name)];
+  for (const [name, value] of Object.entries(env)) child[composeVariableName(name)] = value;
   return child;
 }
 
@@ -752,8 +750,8 @@ export function assertRunnableCommand(command) {
     `[gen-graphiti-env] REFUSED to run \`docker compose ${subcommand}\` with the provider ` +
       "key in its environment: that subcommand PRINTS the resolved environment, credential " +
       "included, to stdout — a terminal, a CI log, a captured diagnostic. Run it without " +
-      "this script to inspect the rendered configuration (the provider variables are " +
-      "value-less there, which is the point), and use this script only for a command that " +
+      "this script to inspect the rendered configuration (the provider variables hold " +
+      "their keyless defaults there), and use this script only for a command that " +
       "USES the key, such as `docker compose up -d graphiti`.",
   );
 }
