@@ -205,6 +205,12 @@ describe("accessibility", () => {
 
 // The corner and the ground belong to the alert itself; a page may place an
 // alert (margin, width) but not redraw it.
+it("draws the red border that a page asks for at 30% in retro", () => {
+  expect(retroRemapOn('[data-slot="alert"]:is(.text-destructive.border-destructive)', "border")).toBe(
+    "border-color: color-mix(in oklab, var(--destructive) 30%, transparent);",
+  );
+});
+
 it("no place gives an alert a corner or a ground of its own", () => {
   const files = execFileSync("git", ["grep", "-lE", "<(Status)?Alert( |$|>)", "--", "src/**/*.tsx", "packages/**/*.tsx"], {
     encoding: "utf8",
