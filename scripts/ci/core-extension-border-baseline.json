@@ -344,6 +344,176 @@
     },
     {
       "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-package-name-branch: @cinatra-ai/a2a-server-connector",
+      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-package-name-branch: @cinatra-ai/apify-connector",
+      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-package-name-branch: @cinatra-ai/apollo-connector",
+      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-package-name-branch: @cinatra-ai/blog-connector",
+      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-package-name-branch: @cinatra-ai/drupal-assistant-connector",
+      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-package-name-branch: @cinatra-ai/email-connector",
+      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-package-name-branch: @cinatra-ai/github-connector",
+      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-package-name-branch: @cinatra-ai/google-oauth-connector",
+      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-package-name-branch: @cinatra-ai/linkedin-connector",
+      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-package-name-branch: @cinatra-ai/mcp-client-connector",
+      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-package-name-branch: @cinatra-ai/media-feeds-connector",
+      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-package-name-branch: @cinatra-ai/resend-connector",
+      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-package-name-branch: @cinatra-ai/social-media-connector",
+      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-package-name-branch: @cinatra-ai/tailscale-connector",
+      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-package-name-branch: @cinatra-ai/twenty-connector",
+      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-package-name-branch: @cinatra-ai/wordpress-assistant-connector",
+      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-package-name-branch: @cinatra-ai/youtube-connector",
+      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-slug-in-core: a2a-server-connector (@cinatra-ai/a2a-server-connector)",
+      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-slug-in-core: apify-connector (@cinatra-ai/apify-connector)",
+      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-slug-in-core: apollo-connector (@cinatra-ai/apollo-connector)",
+      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-slug-in-core: blog-connector (@cinatra-ai/blog-connector)",
+      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-slug-in-core: drupal-assistant-connector (@cinatra-ai/drupal-assistant-connector)",
+      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-slug-in-core: email-connector (@cinatra-ai/email-connector)",
+      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-slug-in-core: github-connector (@cinatra-ai/github-connector)",
+      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-slug-in-core: google-oauth-connector (@cinatra-ai/google-oauth-connector)",
+      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-slug-in-core: linkedin-connector (@cinatra-ai/linkedin-connector)",
+      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-slug-in-core: mcp-client-connector (@cinatra-ai/mcp-client-connector)",
+      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-slug-in-core: media-feeds-connector (@cinatra-ai/media-feeds-connector)",
+      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-slug-in-core: resend-connector (@cinatra-ai/resend-connector)",
+      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-slug-in-core: social-media-connector (@cinatra-ai/social-media-connector)",
+      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-slug-in-core: tailscale-connector (@cinatra-ai/tailscale-connector)",
+      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-slug-in-core: twenty-connector (@cinatra-ai/twenty-connector)",
+      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-slug-in-core: wordpress-assistant-connector (@cinatra-ai/wordpress-assistant-connector)",
+      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-slug-in-core: youtube-connector (@cinatra-ai/youtube-connector)",
+      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
       "key": "migrations/core/core__0062_email-correlation-data-indexes.mjs::pack-type-id-in-core: @cinatra-ai/email:sent-email",
       "reason": "The backfill of this migration selects the email pack's sent-mail rows by their type id. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#4523 removes it, as for the same type id in src/lib/email-correlation-queries.ts."
     },

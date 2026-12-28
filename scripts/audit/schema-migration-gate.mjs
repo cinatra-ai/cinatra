@@ -208,8 +208,8 @@ export const MIGRATION_MODULE_RE = /^migrations\/core\/core__(\d{4})_([a-z0-9][a
  * IN-PLACE correction is the only possible fix, and rewrites no deployed
  * history.
  *
- * Besides the poison-pill case, maintainers approved emptying only 0004,
- * 0014, 0015, 0017 and 0082 before the first release. None ran on an
+ * Besides the poison-pill case, maintainers approved emptying only 0014,
+ * 0015, 0017 and 0082 before the first release. None ran on an
  * installation with data. Each transition is pinned individually.
  *
  * Each entry is ONE-SHOT (codex convergence blocker on the correction PR):
@@ -225,15 +225,6 @@ export const MIGRATION_MODULE_RE = /^migrations\/core\/core__(\d{4})_([a-z0-9][a
  * Key: module basename.
  */
 export const SHIPPED_MODULE_CORRECTION_EXEMPTIONS = new Map([
-  [
-    "core__0004_demote-optional-extension-anchors.mjs",
-    {
-      baseSha256: "af60f8fed2b5bf746d9b85cdcefa0d1a147722653f4bfd1e8d83208bb745cc54",
-      correctedSha256: "3492e4850a48e1f93b0478a9a9c19519adc617d51c26bcda9da29277cda81937",
-      justification:
-        "Emptied by maintainer decision because this module never ran on an installation with data; there is none before the first release.",
-    },
-  ],
   [
     "core__0014_nango-connection-identity-backfill.mjs",
     {
