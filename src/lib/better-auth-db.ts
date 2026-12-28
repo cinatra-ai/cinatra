@@ -817,6 +817,14 @@ export const betterAuthTeamMembers = pgTable("teamMember", {
  */
 let teamMemberRoleColumnPresent: Promise<boolean> | null = null;
 
+/**
+ * Where a membership reader reads: this module's own connections, or the
+ * caller's open transaction, so that several reads show one state of the
+ * database. On a transaction the reads run one after the other, and a failed
+ * read is an error of the caller.
+ */
+export type AuthReadExecutor = Pick<typeof betterAuthDb, "select" | "execute">;
+
 const TEAM_MEMBER_ROLE_COLUMN_PROBE = `SELECT EXISTS (
          SELECT 1 FROM information_schema.columns
          WHERE table_schema = 'public'
@@ -895,13 +903,17 @@ export type TeamMembershipRow = {
 export async function readTeamsForUser(
   userId: string,
   orgId: string,
+  exec: AuthReadExecutor = betterAuthDb,
 ): Promise<TeamMembershipRow[]> {
   const membershipFilter = and(
     eq(betterAuthTeamMembers.userId, userId),
     eq(betterAuthTeams.organizationId, orgId),
   );
-  if (!(await teamMemberRoleColumnExists())) {
-    return betterAuthDb
+  const hasRole = exec === betterAuthDb
+    ? await teamMemberRoleColumnExists()
+    : Boolean((await exec.execute<{ exists: boolean }>(sql.raw(TEAM_MEMBER_ROLE_COLUMN_PROBE))).rows[0]?.exists);
+  if (!hasRole) {
+    return exec
       .select({ id: betterAuthTeams.id, name: betterAuthTeams.name })
       .from(betterAuthTeamMembers)
       .innerJoin(
@@ -910,7 +922,7 @@ export async function readTeamsForUser(
       )
       .where(membershipFilter);
   }
-  const rows = await betterAuthDb
+  const rows = await exec
     .select({
       id: betterAuthTeams.id,
       name: betterAuthTeams.name,
@@ -961,8 +973,11 @@ export async function listTeamsForOrg(
  * Returns an empty array if the user has no memberships (defensive — the
  * caller fails closed to active-org-only in that case).
  */
-export async function listAccessibleOrgIdsForUser(userId: string): Promise<string[]> {
-  const rows = await betterAuthDb
+export async function listAccessibleOrgIdsForUser(
+  userId: string,
+  exec: AuthReadExecutor = betterAuthDb,
+): Promise<string[]> {
+  const rows = await exec
     .select({ orgId: betterAuthMembers.organizationId })
     .from(betterAuthMembers)
     .where(eq(betterAuthMembers.userId, userId));
@@ -1317,10 +1332,26 @@ export async function readUsersByIds(
  * `user.role` column directly. Better Auth's admin plugin stores roles as a
  * comma-separated string ("user,admin"), so we apply the same comma-split
  * test used by `src/lib/auth-session.ts:isPlatformAdmin`.
- * Returns `false` for a missing row and propagates read errors.
+ *
+ * Used by the MCP cube-tools transport: the MCP identity chain carries only
+ * `{userId, organizationId}` (no role), so the `llm_usage` cube's
+ * platform-admin visibility gate needs this explicit by-userId lookup.
+ * Returns `false` on any error or missing row (fail-closed).
  */
-export async function lookupUserIsPlatformAdmin(userId: string): Promise<boolean> {
-  const rows = await betterAuthDb
+export async function readUserIsPlatformAdmin(userId: string): Promise<boolean> {
+  try {
+    return await readUserIsPlatformAdminStrict(userId);
+  } catch {
+    return false;
+  }
+}
+
+/** The same answer for a caller that must tell "no" from a failed read, which throws here. */
+export async function readUserIsPlatformAdminStrict(
+  userId: string,
+  exec: AuthReadExecutor = betterAuthDb,
+): Promise<boolean> {
+  const rows = await exec
     .select({ role: betterAuthUsers.role })
     .from(betterAuthUsers)
     .where(eq(betterAuthUsers.id, userId))
@@ -1330,20 +1361,6 @@ export async function lookupUserIsPlatformAdmin(userId: string): Promise<boolean
     .map((value) => value.trim())
     .filter(Boolean)
     .includes("admin");
-}
-
-/**
- * Used by the MCP cube-tools transport: the MCP identity chain carries only
- * `{userId, organizationId}` (no role), so the `llm_usage` cube's
- * platform-admin visibility gate needs this explicit by-userId lookup.
- * Returns `false` on any error or missing row (fail-closed).
- */
-export async function readUserIsPlatformAdmin(userId: string): Promise<boolean> {
-  try {
-    return await lookupUserIsPlatformAdmin(userId);
-  } catch {
-    return false;
-  }
 }
 
 /**
@@ -1589,19 +1606,22 @@ export function mergeProjectGrants(grants: ProjectGrant[]): ProjectGrant[] {
  */
 async function readImplicitOwnedProjectRowsSql(
   userId: string,
+  tx?: AuthReadExecutor,
 ): Promise<ImplicitOwnedProjectRow[]> {
-  const [teamRows, orgRows] = await Promise.all([
-    betterAuthDb.execute<{ teamId: string }>(sql`
+  const readTeamIds = () => (tx ?? betterAuthDb).execute<{ teamId: string }>(sql`
       SELECT tm."teamId" AS "teamId"
       FROM public."teamMember" tm
       WHERE tm."userId" = ${userId}
-    `),
-    betterAuthDb.execute<{ organizationId: string }>(sql`
+    `);
+  const readOrgIds = () => (tx ?? betterAuthDb).execute<{ organizationId: string }>(sql`
       SELECT m."organizationId" AS "organizationId"
       FROM public.member m
       WHERE m."userId" = ${userId}
-    `),
-  ]);
+    `);
+  // One connection answers one query at a time.
+  const [teamRows, orgRows] = tx
+    ? [await readTeamIds(), await readOrgIds()]
+    : await Promise.all([readTeamIds(), readOrgIds()]);
   const teamIds = teamRows.rows.map((r) => r.teamId);
   const orgIds = orgRows.rows.map((r) => r.organizationId);
 
@@ -1621,7 +1641,7 @@ async function readImplicitOwnedProjectRowsSql(
         )
       : undefined;
 
-  const rows = await projectsDb
+  const rows = await (tx ?? projectsDb)
     .select({
       projectId: projects.id,
       ownerLevel: projects.ownerLevel,
@@ -1653,6 +1673,7 @@ async function readProjectAccessRowsSql(
   userId: string,
   actorOrgId: string,
   teamIds: string[],
+  exec: AuthReadExecutor = projectsDb,
 ): Promise<ProjectAccessRow[]> {
   const schema = (process.env.SUPABASE_SCHEMA?.trim() ?? "cinatra").replaceAll(
     '"',
@@ -1673,7 +1694,7 @@ async function readProjectAccessRowsSql(
      WHERE pa.principal_team_id = ANY(${toPgTextArrayLiteral(teamIds)}::text[])
        AND p.organization_id = ${actorOrgId}`
     : sql``;
-  const result = await projectsDb.execute<{
+  const result = await exec.execute<{
     project_id: string;
     role: "read" | "write" | "admin";
     principal_level: "user" | "team" | "organization" | "workspace";
@@ -1712,12 +1733,13 @@ async function readProjectAccessRowsSql(
 async function readProjectCoOwnerRowsSql(
   userId: string,
   actorOrgId: string,
+  exec: AuthReadExecutor = projectsDb,
 ): Promise<ProjectCoOwnerRow[]> {
   const schema = (process.env.SUPABASE_SCHEMA?.trim() ?? "cinatra").replaceAll(
     '"',
     '""',
   );
-  const result = await projectsDb.execute<{ project_id: string }>(sql`
+  const result = await exec.execute<{ project_id: string }>(sql`
     SELECT co.project_id
       FROM "${sql.raw(schema)}"."project_co_owners" co
       JOIN "${sql.raw(schema)}"."projects" p ON p.id = co.project_id
@@ -1733,6 +1755,16 @@ const DEFAULT_PROJECT_GRANT_DEPS: ProjectGrantResolverDeps = {
   readProjectCoOwnerRows: readProjectCoOwnerRowsSql,
   listAccessibleOrgIdsForUser,
 };
+
+/** The same readers on the caller's transaction, for {@link readProjectGrantsForUser}. */
+export function projectGrantReadersOn(tx: AuthReadExecutor): ProjectGrantResolverDeps {
+  return {
+    readImplicitOwnedProjectRows: (userId) => readImplicitOwnedProjectRowsSql(userId, tx),
+    readProjectAccessRows: (userId, orgId, teamIds) => readProjectAccessRowsSql(userId, orgId, teamIds, tx),
+    readProjectCoOwnerRows: (userId, orgId) => readProjectCoOwnerRowsSql(userId, orgId, tx),
+    listAccessibleOrgIdsForUser: (userId) => listAccessibleOrgIdsForUser(userId, tx),
+  };
+}
 
 /**
  * THE canonical project-grant resolver. Every `projectIds` producer routes

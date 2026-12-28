@@ -40,7 +40,7 @@ import { Client } from "pg";
 import { buildCreateStoreSchemaQueries } from "@/lib/drizzle-store";
 import { findChatConversationPathForAgentRun } from "@/lib/agent-run-conversation-path";
 import { reconstructThreadPayload } from "@/lib/assistant-thread-store";
-import { lookupUserIsPlatformAdmin } from "@/lib/better-auth-db";
+import { readUserIsPlatformAdminStrict } from "@/lib/better-auth-db";
 import {
   DEFAULT_CHAT_ROUTE_RESOLVER_DEPS,
   resolveChatRoute,
@@ -65,7 +65,7 @@ vi.mock("@/lib/auth-session", async (importOriginal) => ({
 // The real reader; one case lets it fail.
 vi.mock("@/lib/better-auth-db", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/lib/better-auth-db")>();
-  return { ...real, lookupUserIsPlatformAdmin: vi.fn(real.lookupUserIsPlatformAdmin) };
+  return { ...real, readUserIsPlatformAdminStrict: vi.fn(real.readUserIsPlatformAdminStrict) };
 });
 
 // The real registry; one case adds an installed assistant that serves websites.
@@ -667,7 +667,7 @@ describeDb("a run confirmed on a schedule card returns to the chat that shows th
     await savedCard(id("chat-check-fails"), card.token);
     await confirm(card);
     vi.mocked(runPostgresQueriesSync).mockClear();
-    vi.mocked(lookupUserIsPlatformAdmin).mockRejectedValueOnce(new Error("check fails"));
+    vi.mocked(readUserIsPlatformAdminStrict).mockRejectedValueOnce(new Error("check fails"));
     await expect(findChatConversationPathForAgentRun(RUN)).rejects.toThrow("check fails");
     expect(rebuilt()).toEqual([id("chat-check-fails")]);
     expect(await openedChat()).toBe(id("chat-check-fails"));

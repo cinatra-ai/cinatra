@@ -546,7 +546,7 @@ export async function chatThreadOpenedFor(
   path: string,
   actor: { userId: string; orgId: string },
 ): Promise<string | null> {
-  const { lookupUserIsPlatformAdmin } = await import("@/lib/better-auth-db");
+  const { readUserIsPlatformAdminStrict } = await import("@/lib/better-auth-db");
   const { getOwnedUnboundAssistantThreadById, getOwnedUnboundAssistantThreadBySlug } = await import(
     "@/lib/assistant-thread-store"
   );
@@ -555,7 +555,7 @@ export async function chatThreadOpenedFor(
       readVisibleRegistryFor({
         userId: actor.userId,
         activeOrgId: actor.orgId,
-        isPlatformAdmin: await lookupUserIsPlatformAdmin(actor.userId),
+        isPlatformAdmin: await readUserIsPlatformAdminStrict(actor.userId),
       }),
     authorizeInstance: async () => false,
     resolveThreadIdBySlug: resolveThreadIdBySlugForContainer,

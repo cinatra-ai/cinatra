@@ -810,15 +810,52 @@ plain name without type arguments. The name must refer to a top-level interface,
 object type literal or function type declared in the same file, even a private one.
 A type parameter of the function itself selects nothing.
 
+#### `unbounded-host-service-object-member` (cinatra#7627)
+
+For the host and wired signatures selected above, this rule asks the TypeScript
+checker for the direct properties of each ordinary parameter. One union
+alternative must contain both a plain `string` and an untyped value (`any`,
+`unknown`, or an unconstrained type parameter declared by the signature).
+The checker's program holds the SDK's source files, every declaration file (`.d.ts`,
+`.d.mts`, `.d.cts`) that `tsconfig.json` lists, and what these files import. A member or a
+type that a file outside this program adds with `declare module` or `declare global` is not
+seen.
+The checker follows constraints for object parameters, ignores `null` and
+`undefined`, and compares type parameters by identity. A type that the rule reads and
+the checker cannot resolve fails the check.
+
+| Scope | Read | Not read |
+|---|---|---|
+| Object parameter | Literal, interface or alias of the same or another SDK file, optional union with `null`, intersection, the method's own type parameter passed as a type argument, wired service parameter | Nested properties, a pair split across union alternatives or between two parameters of a declared member, properties that a TypeScript library or an external package declares, arrays and tuples |
+| Returned service | Literal, imported interface, one layer of `Promise`, function type, member with an object parameter | A class; a service returned by a returned member; a member that a mapped type computes; a member with more than one declaration; a member for which the checker does not keep the declaration's own symbol |
+
+For each returned alternative, and each part of a returned intersection on its
+own, the rule checks every call signature of the value and its direct
+repository properties. A property is read only when one declaration makes it and the
+property is that declaration's own symbol. The checker does not always keep that symbol: a
+generic type given type arguments gets a new one for each named member, and so can an
+interface that uses `this` or extends another type. Those members are not read. The pair can also
+occupy two different ordinary parameters of a returned member. The returning signature's own unconstrained type parameters count here
+too. Two places with the same key, such as the same method in two alternatives of one
+returned union, are one record: a second one beside a recorded one passes.
+
+The primary key uses the written member as above. A returned key uses
+`<file of the returning member>::<name>: <returning member> => <declaring type>: <returned declaration>`
+with both members written token by token. The returned declaration is the one
+that stands in the returned type: a member that borrows its type, such as
+`write: Ops["run"]`, is recorded under its own name. Each returning overload,
+declaring type and file has its own key. The finding's file and line point to
+the returned property, method or bare call signature.
+
 #### Limits
 
 Every other form passes without a word.
 
 - A setter written as an arrow or a function expression, named in an export list,
   exported under another name or exported from another file.
-- A parameter type that is imported, has type arguments, names a class, or is
+- A setter parameter type that is imported, has type arguments, names a class, or is
   an alias of another name, a union or an intersection.
-- An inline object type, an array or another composed parameter type.
+- An inline object type, an array or another composed setter parameter type.
 - A free name and an untyped value in the parameters of an exported SDK function
   itself, such as `setExtensionConnectorConfig`. The rule reads service types,
   not the functions that wire them.
@@ -830,23 +867,36 @@ A service with the same shape written in any of these forms passes today.
 - A declaration in a `.d.ts` file.
 - A private type, export list such as `export { X }`, or `export default interface`
   that no `set…` function takes.
-- A re-export, a class, a type inside a namespace, or an ambient module.
+- A service selected only by a re-export, a class, a type inside a namespace, or an ambient module.
 - A contract an extension binds for itself, such as its own configuration store.
 - An object member two levels down or typed by a name.
-- An inherited member or a service returned by a method.
+- A returned member that a mapped type or a generic type argument computes, such
+  as a member of a `Record`, and a returned member with more than one
+  declaration, such as an overloaded method.
+- A returned member for which the type checker does not keep its declaration's own symbol, such
+  as a named member of a generic type given type arguments, or some members of an interface that
+  uses `this` or extends another type.
+- An inherited member of a host or wired service.
+- A library property that a mapped type makes without its declaration is not traced to its
+  origin: it counts as the repository's own.
+- A returned class, a second level of returned services, nested properties,
+  members from external packages, or array and tuple element types.
 - A member with a computed name, such as `["run"]`, or a numeric name.
 - An index signature, a construct signature or an accessor.
-- A rest parameter, a `this` parameter, or one object parameter holding both values.
+- A rest parameter or a `this` parameter.
 - A function property written as a union
   with `undefined` or `null`, a generic service whose default type argument is a function
   type, a value typed by the service's own type parameter, or a property typed by
   a named function type.
-- A name or value whose type is written in another way, such as `string | undefined`, an alias,
-  a bounded type parameter, `object` or a parameter without a type.
+- For the two syntax rules, a name or value written as an alias, a union
+  with `undefined`, a bounded type parameter, `object` or an omitted type.
 
-A stage that uses the type checker must apply a default type argument holding
-such a function when the caller omits the argument. No test file or test declaration
-may reach the program that judges product code.
+A record covers the written signature. Changes inside a named type alone
+leave that signature's key unchanged.
+
+A later stage that moves the two syntax rules to the type checker must apply a
+default type argument holding such a function when the caller omits it. No test
+file or test declaration may reach the program that judges product code.
 
 ### `port-shape` (cinatra#4932, stage 1)
 
@@ -1379,15 +1429,72 @@ Stated limits.
 - A tool registered through a helper call (a function that takes the name and calls
   `server.registerTool` itself, outside a loop or function that looks the name up) is not read.
 - A pack-named core tool name that core writes outside a registration (in a comparison, a lookup or
-  an argument) is not read by this rule, nor by the tool-name test, which reads only the names the
-  extensions register. One stands on main: the legacy alias `"blog_post_update"` in
-  `src/lib/dashboards/ref-swap-primitives.ts` (cinatra#5577), kept for stored edit tiles that name
-  it; it is shrink-only and leaves with cinatra#4522.
+  an argument) is not read by this rule. `pack-named-value-in-core` (below) reads it.
 - The limits of `pack-named-core-tool` on the name rule hold here too.
 
 Next stage.
 
 - The `register_ctx` registrations, and table-backed registrations outside the roads named above.
+
+### `pack-named-value-in-core` (cinatra#4866)
+
+Core writes no name after an installed agent, artifact or skill: no job, tool, alias, purpose or
+settings key that starts with the complete short name of its package. `"blog-post-wordpress-draft-creation"` in
+core is a name of the blog family; the family declares it, and core reads the declaration.
+
+The rule covers the pinned packages whose manifest declares the kind `agent`, `artifact` or `skill`, and no
+other. A connector, a workflow, a package that declares no kind and a kind that is added later are not
+covered.
+
+The words come from the two extension locks: the complete short name of a package, with or without
+its kind, when that name has two or more words (`blog-post-artifact` gives `blog post` and
+`blog post artifact`). The kind is the one the package's manifest declares (`cinatra.kind`), never one
+read from the package's name; a locked package without a readable manifest stops the check. Two readings of `pack-named-core-tool` are left out here, because core uses
+such words for things of its own: the first words of a longer name (`email body` of
+`email-body-matcher-skill`), and a name of one word with its kind (`image artifact`).
+
+The complete short name counts also when its words are ordinary: `"web-research-status"` in core
+reads as a name of the web research agent. Core has no such text when this rule lands.
+
+What the check reads. The files of the leaf rule (`scanPackLeafLiterals`). A name counts when it
+starts with those words, joined by `_` or `-`, and goes on with another `_` or `-`. One finding per
+name and file.
+
+| Written form, for a package `maple-notes-agent` | Read |
+| --- | --- |
+| `"maple_notes_sync"`, `'maple-notes-sync'` or the same between backticks, at any place | yes |
+| `{ maple_notes_sync: 1 }` and `{ "maple-notes-sync": 1 }` | yes |
+| `` `maple-notes-sync-${id}` `` and `` `maple-notes-${id}` ``, by the piece before the first `${` | yes |
+| `"maple-draft-count"` for a package `maple-draft-matcher-skill`, its first words only | no |
+| `"maple-artifact-preview"` for a package `maple-artifact`, one word and the kind | no |
+| `"maple-notes"`, exactly the words | no; exact skill names are cinatra#7327 |
+| `"maple-notes-agent"`, the whole package name | no; `pack-slug-in-core` reads it |
+| `"run_maple_notes_sync"`, the words later in the name | no |
+| `"maplenotes_sync"`, `"maple_notesbook"`, `"mapleNotesSync"`, `"MAPLE_NOTES_SYNC"` | no |
+| `"maple-notes:sync"`, another sign after the words | no |
+| A text with a space, for example a message or a statement in SQL | no |
+| Text between JSX tags, a comment, an identifier, an unquoted member of a type | no |
+| A name of a package of any other kind, for example `quill-mail-connector` or `willow-task-workflow`, however the package is named | no |
+| A longer short name of such a package over the agent's: `"maple_notes_hub_sync"` for `maple-notes-hub-connector` | no |
+
+Connectors are named after an outside system, which the vendor rules read, or with ordinary words such as
+`mcp-server`. This rule adds no check of the recorded reasons; the general check of the list asks for a text
+of at least 20 characters. A name that an older pack rule reports in the same file
+(a tool name of `pack-named-core-tool-table`, a step kind of `pack-step-kind-in-core`) stays with
+that rule. A quoted member of a type or of a type union is a string literal and is read.
+
+Next stage.
+
+- The first words of a longer package name, and a name of one word with its kind. Five places on main
+  have such a name: `media_feed_podcast_list` and `media_feed_youtube_list` in core's access table,
+  the boot phases `dashboard-artifact-twin-backfill` and `dashboard-artifact-twin-writer-wiring`, and
+  the settings key `wordpress_widget_auth`. This needs a way to tell them from ordinary words.
+- A name after a connector or a workflow package whose words are no ordinary words.
+- A check for the whole recorded list: each entry names the issue that removes it, or says why it stays.
+- The words later in a name, names in upper case, and another sign after the words.
+- The keys and values of core's own JSON files.
+- A name written with an escape for one of its letters or signs.
+- A registered background job that nothing queues.
 
 ### `vendor-short-name-in-core-name` (cinatra#5357, stage 1)
 

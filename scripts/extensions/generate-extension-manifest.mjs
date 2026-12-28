@@ -344,7 +344,7 @@ export function validateAgentAssistantDeclaration(dir, packageName) {
   );
 }
 
-export { MAX_LOGO_BYTES, sanitizeSvgToDataUri } from "./lib/declared-logo.mjs";
+export { MAX_LOGO_BYTES, sanitizeSvgToDataUri } from "../../packages/extensions/check/src/logo-content.mjs";
 
 /**
  * Resolve a DECLARED `cinatra.logo` of a repo-relative source dir to

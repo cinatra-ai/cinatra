@@ -30,11 +30,13 @@
     "unused-step-kind",
     "unbounded-host-service-member",
     "unbounded-injected-service-member",
+    "unbounded-host-service-object-member",
     "vendor-short-name-in-core-job",
     "vendor-short-name-in-core-name",
     "vendor-short-name-decision-in-core",
     "pack-flow-shape-in-core",
     "pack-named-core-tool-table",
+    "pack-named-value-in-core",
     "pack-identity-outside-product-roots",
     "pack-named-tool-name-set",
     "pack-slug-reversed-in-core",
@@ -595,6 +597,66 @@
       "rule": "pack-named-core-tool-table",
       "key": "src/lib/blog/mcp/registry.ts::blog_post_update",
       "reason": "Core registers this blog tool as a key of the host-side blog domain tool table under a pack-shaped name. cinatra#4522 removes it with the rest of src/lib/blog. It stood in the table when this rule landed (cinatra#5354)."
+    },
+    {
+      "rule": "pack-named-value-in-core",
+      "key": "packages/mcp-server/src/capability-plan.ts::email_outreach_campaign_get",
+      "reason": "A row for one tool in core's plan of what the assistant is offered. It stood in core when this rule landed (cinatra#4866). cinatra#5365 removes it."
+    },
+    {
+      "rule": "pack-named-value-in-core",
+      "key": "packages/mcp-server/src/capability-plan.ts::email_outreach_campaign_list",
+      "reason": "A row for one tool in core's plan of what the assistant is offered. It stood in core when this rule landed (cinatra#4866). cinatra#5365 removes it."
+    },
+    {
+      "rule": "pack-named-value-in-core",
+      "key": "packages/notifications/src/recipient-policy.ts::blog-post-linkedin-draft-publish",
+      "reason": "The name of a blog job that nothing queues any more. It stood in core when this rule landed (cinatra#4866). cinatra#4866 removes it."
+    },
+    {
+      "rule": "pack-named-value-in-core",
+      "key": "packages/notifications/src/recipient-policy.ts::blog-post-wordpress-draft-creation",
+      "reason": "The name of a blog job that nothing queues any more. It stood in core when this rule landed (cinatra#4866). cinatra#4866 removes it."
+    },
+    {
+      "rule": "pack-named-value-in-core",
+      "key": "packages/skills/src/skills-store.ts::skill-prefill-generation-${}",
+      "reason": "It stays: the job is core's own, core queues and runs it, and no extension brings it. It stood in core when this rule landed (cinatra#4866)."
+    },
+    {
+      "rule": "pack-named-value-in-core",
+      "key": "src/lib/authz/inventory-augment.ts::blog_post_update",
+      "reason": "A row for one tool in core's access table. It stood in core when this rule landed (cinatra#4866). cinatra#5365 removes it."
+    },
+    {
+      "rule": "pack-named-value-in-core",
+      "key": "src/lib/background-jobs-names.ts::blog-post-linkedin-draft-publish",
+      "reason": "The name of a blog job that nothing queues any more. It stood in core when this rule landed (cinatra#4866). cinatra#4866 removes it."
+    },
+    {
+      "rule": "pack-named-value-in-core",
+      "key": "src/lib/background-jobs-names.ts::blog-post-wordpress-draft-creation",
+      "reason": "The name of a blog job that nothing queues any more. It stood in core when this rule landed (cinatra#4866). cinatra#4866 removes it."
+    },
+    {
+      "rule": "pack-named-value-in-core",
+      "key": "src/lib/blog/mcp/client/deterministic-client.ts::blog_post_update",
+      "reason": "Core's own blog tool, called by its client in core. It stood in core when this rule landed (cinatra#4866). cinatra#4522 removes it."
+    },
+    {
+      "rule": "pack-named-value-in-core",
+      "key": "src/lib/blog/mcp/handlers.ts::blog_post_update",
+      "reason": "Core's own blog tool, a key of its handler map. It stood in core when this rule landed (cinatra#4866). cinatra#4522 removes it."
+    },
+    {
+      "rule": "pack-named-value-in-core",
+      "key": "src/lib/blog/mcp/handlers.ts::blog_post_update_mixed_input",
+      "reason": "An error code of core's own blog tool. It stood in core when this rule landed (cinatra#4866). cinatra#4522 removes it."
+    },
+    {
+      "rule": "pack-named-value-in-core",
+      "key": "src/lib/dashboards/ref-swap-primitives.ts::blog_post_update",
+      "reason": "The alias under which a stored dashboard tile saves a blog post. It stood in core when this rule landed (cinatra#4866). cinatra#4866 removes it."
     },
     {
       "rule": "pack-shaped-core-domain",
@@ -1687,6 +1749,41 @@
       "rule": "unbounded-host-service-member",
       "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::HostConnectorConfigService: write ( connectorId : string , value : unknown ) : void",
       "reason": "The connector configuration service writes an untyped value under a free connector ID string. It stood in the SDK when this rule landed (cinatra#7329). cinatra#5346 removes it."
+    },
+    {
+      "rule": "unbounded-host-service-object-member",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::BlogSystemProvider: buildDraftPayload ( input : BlogDraftBuildInput , opts ? : { connectorId ? : string ; instanceBlogConnectorId ? : string } , ) : Promise < BlogDraftPayload >",
+      "reason": "The blog system provider builds a draft from one input object that holds a free post title and an untyped latest post. It stood in the SDK when cinatra#7627 started to read object parameters."
+    },
+    {
+      "rule": "unbounded-host-service-object-member",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::HostContentEditorDispatchService: dispatch ( input : { agentUrl : string ; payload : unknown ; timeoutMs : number ; packageName ? : string ; actorOverride ? : WidgetActorOverride ; preCreateAuthorize ? : ( ) => Promise < boolean > ; } ) : Promise < string >",
+      "reason": "The content editor dispatch takes one input object that holds a free agent address and an untyped payload. It stood in the SDK when cinatra#7627 started to read object parameters."
+    },
+    {
+      "rule": "unbounded-host-service-object-member",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::HostGoogleOAuthService: apiFetch < T = unknown > ( input : { url : string ; method ? : string ; body ? : unknown } , options ? : Record < string , unknown > & { signal ? : AbortSignal } , ) : Promise < T >",
+      "reason": "The Google sign-in service takes one request object that holds a free address and an untyped body. It stood in the SDK when cinatra#7627 started to read object parameters."
+    },
+    {
+      "rule": "unbounded-host-service-object-member",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::LlmProviderSurface: writeLogFile ? ( input : { label : string ; kind : \"request\" | \"response\" ; body : unknown } ) : Promise < void >",
+      "reason": "The model provider surface writes a log file from one object that holds a free label and an untyped body. It stood in the SDK when cinatra#7627 started to read object parameters."
+    },
+    {
+      "rule": "unbounded-host-service-object-member",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::packages/sdk-extensions/src/host-connector-services-contract.ts::HostInstanceWriteAuthorityService: selectForConnector ( kind : InstanceWriteConnectorKind ) : { requireWrite ( input : { instanceId : string ; primitiveName : string ; sourceType ? : string ; } ) : Promise < void > ; requireUse ( resolved : { actor : unknown ; userId : string ; orgId : string } , input : { instanceId : string ; primitiveName : string ; sourceType ? : string ; causation ? : string } , ) : Promise < void > ; } => HostInstanceWriteAuthorityService: requireUse ( resolved : { actor : unknown ; userId : string ; orgId : string } , input : { instanceId : string ; primitiveName : string ; sourceType ? : string ; causation ? : string } , ) : Promise < void >",
+      "reason": "The write authority returns a use check whose first object holds free IDs and an untyped actor. It stood in the SDK when cinatra#7627 started to read returned services."
+    },
+    {
+      "rule": "unbounded-host-service-object-member",
+      "key": "packages/sdk-extensions/src/objects-provider-contract.ts::ObjectsProvider: saveObject ( request : { typeHint : string ; rawData : Record < string , unknown > ; actor : unknown ; mode : \"agentic\" ; } ) : Promise < ObjectsSaveResult >",
+      "reason": "The objects provider saves from one object that holds a free type hint and an untyped actor. It stood in the SDK when cinatra#7627 started to read object parameters."
+    },
+    {
+      "rule": "unbounded-host-service-object-member",
+      "key": "packages/sdk-extensions/src/objects-provider-contract.ts::packages/sdk-extensions/src/host-connector-services-contract.ts::HostObjectsIntegrationService: getObjectsProvider ( ) : ObjectsProvider | null => ObjectsProvider: saveObject ( request : { typeHint : string ; rawData : Record < string , unknown > ; actor : unknown ; mode : \"agentic\" ; } ) : Promise < ObjectsSaveResult >",
+      "reason": "The objects integration service returns the objects provider, whose save takes one object with a free type hint and an untyped actor. It stood in the SDK when cinatra#7627 started to read returned services."
     },
     {
       "rule": "unbounded-injected-service-member",
