@@ -119,8 +119,30 @@ describe.skipIf(!RUN)("a reload of the conversation", () => {
     const threadId = `t-${randomUUID()}`;
     await save(threadId, [question("q1")]);
     await ask(threadId, "a1", "q1", says("The first ", "and the second."));
-    await save(threadId, [question("q1"), said("a1", "The first ", { error: "The connection was lost." })]);
-    expect(reload(threadId)).toEqual([question("q1"), said("a1", "The first and the second.")]);
+    for (const seen of ["The first ", "The first and the second."]) {
+      await save(threadId, [question("q1"), said("a1", seen, { error: "The connection was lost." })]);
+      expect(reload(threadId)).toEqual([question("q1"), said("a1", "The first and the second.")]);
+    }
+  });
+
+  it("puts a card that the page did not get into the same answer", async () => {
+    const threadId = `t-${randomUUID()}`;
+    await save(threadId, [question("q1")]);
+    await ask(threadId, "a1", "q1", async (send) => {
+      send("text", { content: "Here is the review." });
+      send("tool_call", { id: "call-1", name: "artifact_review_gate_render", serverLabel: "cinatra" });
+      send("tool_result", {
+        id: "call-1", name: "artifact_review_gate_render", serverLabel: "cinatra",
+        result: JSON.stringify({ $cinatraLifecycleView: 1, viewType: "artifact_review_gate", ref: "gate-1" }),
+      });
+      send("done", {});
+    });
+    expect(load(threadId).map((message) => message.id)).toEqual(["q1", "a1"]);
+    for (const seen of ["Here is", "Here is the review.", "Other words"]) {
+      await save(threadId, [question("q1"), said("a1", seen)]);
+      expect(load(threadId).map((message) => message.id)).toEqual(["q1", "a1"]);
+      expect(JSON.stringify(load(threadId)[1])).toContain("gate-1");
+    }
   });
 
   it("shows why an answer broke off", async () => {
@@ -151,7 +173,10 @@ describe.skipIf(!RUN)("a reload of the conversation", () => {
     await save(threadId, [...kept, question("q2")], owner);
     await ask(threadId, "a1", "q1", says("one"));
     await ask(threadId, "a2", "q2", says("two"));
-    // An edit of the second question, once after a save of its answer and once without.
+    // A save that still has the answer cannot remove it.
+    await save(threadId, [...kept, question("q2"), said("a2", "tw")], { ...owner, removedMessageIds: ["a2"] });
+    expect(reload(threadId).at(-1)).toEqual(said("a2", "two"));
+    // The edit of the second question.
     await save(threadId, [...kept, question("q2-new")], { ...owner, removedMessageIds: ["q2", "a2"] }, "u-2");
     expect(reload(threadId)).toEqual([...kept, question("q2-new")]);
     const { rows } = await db.query(
@@ -164,27 +189,38 @@ describe.skipIf(!RUN)("a reload of the conversation", () => {
     expect(reload(threadId)).toEqual([...kept, question("q2")]);
   });
 
-  it("shows a message that was asked again once, and keeps the card of the first answer", async () => {
-    const threadId = `t-${randomUUID()}`;
-    await save(threadId, [question("q1")]);
+  describe("of a message that was asked again", () => {
     const card = { viewType: "artifact_review_gate", schemaVersion: 1, ref: "gate-1" };
-    const insert = (id: string, second: number, status: string, endReason: string, content: Message | null) => db.query(
+    let second = 0;
+    const insert = (threadId: string, id: string, status: string, endReason: string, content: Message | null) => db.query(
       `INSERT INTO ${TURNS} (id, thread_id, run_id, role, status, end_reason, content, message_id, prompt_message_id, created_at)
        VALUES ($1, $2, $1, 'assistant', $3, $4, $5, 'a1', 'q1', now() + $6 * interval '1 second')`,
       [
         `${threadId}-${id}`, threadId, status, endReason,
-        content && JSON.stringify({ format: "assistant-turn-v1", role: "assistant", parts: [], ...content }), second,
+        content && JSON.stringify({ format: "assistant-turn-v1", role: "assistant", parts: [], ...content }), (second += 1),
       ],
     );
-    // The pages of two answers went away, and the server of one died.
-    await insert("first", 1, "completed", "left", { content: "one", parts: [{ type: "tool_call", id: "call-1", name: "show" }], dataParts: [card] });
-    await insert("second", 2, "completed", "done", { content: "two" });
-    await insert("broken", 3, "error", "left", { content: "thr", error: { message: "It broke." } });
-    await insert("lost", 4, "error", "lost", null);
-    const shown = [question("q1"), said(`${threadId}-first`, "one", { dataParts: [card] }), said("a1", "two")];
-    expect(reload(threadId)).toEqual(shown);
-    await save(threadId, load(threadId));
-    expect(reload(threadId)).toEqual(shown);
+
+    it("shows the complete answer once, and keeps the card of the other one", async () => {
+      const threadId = `t-${randomUUID()}`;
+      await save(threadId, [question("q1")]);
+      // The pages of two answers went away.
+      await insert(threadId, "first", "completed", "left", { content: "one", parts: [{ type: "tool_call", id: "call-1", name: "show" }], dataParts: [card] });
+      await insert(threadId, "second", "completed", "done", { content: "two" });
+      await insert(threadId, "broken", "error", "left", { content: "thr", error: { message: "It broke." } });
+      const shown = [question("q1"), said(`${threadId}-first`, "one", { dataParts: [card] }), said("a1", "two")];
+      expect(reload(threadId)).toEqual(shown);
+      await save(threadId, load(threadId));
+      expect(reload(threadId)).toEqual(shown);
+    });
+
+    it("shows the broken answer when the only other one was lost with its server", async () => {
+      const threadId = `t-${randomUUID()}`;
+      await save(threadId, [question("q1")]);
+      await insert(threadId, "broken", "error", "left", { content: "Half", error: { message: "It broke." } });
+      await insert(threadId, "lost", "error", "lost", null);
+      expect(reload(threadId)).toEqual([question("q1"), said("a1", "Half", { error: "It broke." })]);
+    });
   });
 
   it("reads from the database only the answers that the page does not have", async () => {

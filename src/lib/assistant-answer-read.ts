@@ -35,13 +35,14 @@ export const pageCopyPrefix = (threadId: string): string => buildLegacyMirrorTur
 /**
  * One message can have several answers: its page went away, and the message was asked
  * again. A complete one counts before a broken one, and then the latest. The others
- * have no name for the reader; a card in one of them is still shown, as before.
+ * have no name for the reader; a card in one of them is still shown, as before. A row
+ * has content from the end of its answer on, so a running one does not count.
  */
-const namesItsMessage = (turns: string): string => `(message_id IS NOT NULL AND status <> 'running'
+const namesItsMessage = (turns: string): string => `(message_id IS NOT NULL
   AND NOT EXISTS (
     SELECT 1 FROM ${turns} other
      WHERE other.thread_id = $1 AND other.message_id = "assistant_turns".message_id
-       AND other.status <> 'running' AND other.superseded_at IS NULL AND other.content IS NOT NULL
+       AND other.content IS NOT NULL
        AND (other.status = 'completed', other.created_at, other.id)
          > ("assistant_turns".status = 'completed', "assistant_turns".created_at, "assistant_turns".id)))`;
 
