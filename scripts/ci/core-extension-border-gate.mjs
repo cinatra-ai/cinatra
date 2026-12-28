@@ -576,7 +576,7 @@ export function lockTypeIdNamespace(value, namespaces, workspacePackages) {
 /** A repeated crossing is a SEPARATE crossing. The second and later occurrence
  *  of the same rule and detail carries its ordinal into the detail, so it gets
  *  its own key and cannot ride the entry that covers the first. */
-function occurrenceDetail(counts, rule, detail) {
+export function occurrenceDetail(counts, rule, detail) {
   const k = `${rule}::${detail}`;
   const n = (counts.get(k) ?? 0) + 1;
   counts.set(k, n);

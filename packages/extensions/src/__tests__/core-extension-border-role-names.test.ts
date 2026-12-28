@@ -13,6 +13,7 @@ type Gate = {
   KNOWN_RULES: Set<string>;
   PRODUCT_ROOTS: string[];
   keyOf: (f: Finding) => string;
+  occurrenceDetail: (counts: Map<string, number>, rule: string, detail: string) => string;
   walkProductFiles: (dir: string, acc: string[], repoRoot: string) => string[];
   loadPackUniverse: (repoRoot: string) => { pinnedPacks: Set<string> };
   scanRepository: (input: Record<string, unknown>) => { findings: Finding[]; violations: Finding[]; stale: string[] };
@@ -25,7 +26,7 @@ const load = (...parts: string[]) => import(/* @vite-ignore */ pathToFileURL(pat
 const gate = (await load("core-extension-border-gate.mjs")) as Gate;
 const RULE = "role-named-after-pack";
 const FILE = "src/lib/roles.ts";
-const PACKS = ["maple-notes-agent", "reed-agent", "harbor-chart-artifact", "quill-mail-connector", "form-birch-agent", "birch-form-agent"];
+const PACKS = ["maple-notes-agent", "reed-agent", "harbor-chart-artifact", "quill-mail-connector", "form-birch-agent", "birch-form-agent", "skill-fern-draft-skill"];
 const NOTES = "agent-maple-notes (@example-org/maple-notes-agent)";
 
 beforeEach(() => {
@@ -124,6 +125,7 @@ describe("which name is reported", () => {
     ["artifact-harbor-chart", "harbor-chart-artifact"],
     ["connector-mail-quill", "quill-mail-connector"],
     ["agent-reed", "reed-agent"],
+    ["skill-fern-draft", "skill-fern-draft-skill"],
   ])("%s is made of the words of %s", (role, owner) => expect(owners(role)).toEqual([owner]));
 
   it("a name made of the words of two packages names both, in one order", () => {
@@ -154,7 +156,7 @@ describe("the recorded places", () => {
     const places = gate.PRODUCT_ROOTS.flatMap((root) => gate.walkProductFiles(path.join(ROOT, root), [], ROOT)).flatMap((abs) => {
       const file = path.relative(ROOT, abs).split(path.sep).join("/");
       const source = ts.createSourceFile(file, readFileSync(abs, "utf8"), ts.ScriptTarget.Latest, true);
-      return scanRoleNames(source, { packs: pinnedPacks, occurrenceDetail: (_: unknown, __: string, detail: string) => detail });
+      return scanRoleNames(source, { packs: pinnedPacks, occurrenceDetail: gate.occurrenceDetail });
     });
     const ledger = JSON.parse(readFileSync(path.join(ROOT, "scripts", "ci", "core-extension-border-baseline.json"), "utf8")) as { entries: Entry[] };
     const entries = ledger.entries.filter((e) => e.rule === RULE);

@@ -749,6 +749,7 @@ files. The packages are those the two extension locks pin.
 | --- | --- |
 | A string member of a type with the name `KnownAgentRole`, `OptionalExtensionRole`, `ReviewFindingSource` or `ReviewLaneSource` | yes |
 | The plain string handed over first to `requireAgentRole`, `findAgentRole`, `agentRoleDirSlug`, `requireExtensionRole`, `resolveExtensionRole` or `resolveExtensionRoleArtifactType`, also as a method | yes |
+| The same functions as a method in brackets, `roles["findAgentRole"](…)` | no |
 | A template type such as `` `agent-${string}` `` in one of these types | no |
 | The same functions with a name, a joined string or a template with a substitution | no |
 | The generated role list `src/lib/generated/agent-bindings.ts` | no, it is written from the packages' own claims |
@@ -763,11 +764,13 @@ Parentheses, `as`, `satisfies`, `<T>` and `!` around the string or the function 
 | `agent-maple`, a short name of two words and no other word | `maple-agent` | yes |
 | `agent-maple-summary`, a short name of two words and a further word | `maple-agent` | no, one ordinary word says too little |
 | `maple-notes`, without the kind | `maple-notes-agent` | no |
+| `skill-maple-draft`: a word that the short name holds twice has to stand once | `skill-maple-draft-skill` | yes |
 
 Nine places stood on main when the rule landed. Each is recorded with the issue that removes it.
 
 Next stage: `CORE_REPAIRABLE_PRODUCED_ROLES`, a list of values and no type; a finding source written as
-a value, such as `source: "…"`; a role without the kind; one of the functions under another name.
+a value, such as `source: "…"`; a role without the kind; one of the functions under another name
+or as a method in brackets.
 
 ### `unbounded-port-member` (cinatra#4872)
 

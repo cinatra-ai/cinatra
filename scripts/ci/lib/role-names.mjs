@@ -21,6 +21,8 @@ const CALLS = new Set([
 const wordsOf = (name) => name.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
 
 /** The packages whose name `name` is made of: every word of the short name stands in it, in any order.
+ *  A word that the short name holds twice has to stand once: `skill-maple-draft` is made of the words
+ *  of `skill-maple-draft-skill`.
  *  A short name of two words, such as `maple-agent`, is one ordinary word and a kind, so there
  *  `name` must have no other word. */
 export function packagesOfRoleName(name, packs) {
