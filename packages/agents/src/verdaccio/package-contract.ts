@@ -425,8 +425,10 @@ export const cinatraAgentPackageMetadataSchema = z.object({
           preferredProvider: z.string().min(1).optional(),
           capabilityRequired: z.enum(["media_input", "function_tools", "native_mcp"]).optional(),
         })
-        .strict(),
+        .strict()
+        .refine((item) => Object.keys(item).length > 0),
     )
+    .min(1)
     .optional()
     .catch(undefined),
   // Optional marketplace kind and API-version tags allow existing published

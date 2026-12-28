@@ -102,6 +102,8 @@ describe("the manifest schema and cinatra.llmRequirements (cinatra#7022)", () =>
   it("keeps a well formed entry and reads a badly formed one as absent", () => {
     expect(parse([NEED])).toEqual([NEED]);
     expect(parse([{ capabilityRequired: "other" }])).toBeUndefined();
+    expect(parse([])).toBeUndefined();
+    expect(parse([{}])).toBeUndefined();
   });
 });
 /** The one registry write: the packument version manifest and the tarball's own package.json. */

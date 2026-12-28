@@ -10,6 +10,10 @@ const CAPABILITIES = Object.freeze(["media_input", "function_tools", "native_mcp
 
 const KEYS = Object.freeze(["preferredProvider", "capabilityRequired"]);
 
+// The address of a model step and the depth of subflows, as the flow compiler has them.
+const MODEL_BRIDGE = "/api/llm-bridge";
+const MAX_DEPTH = 16;
+
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 
 function holds(key, value) {
@@ -32,21 +36,32 @@ function item(block) {
  * subflows included, sorted and without duplicates. An empty list means the flow
  * declares none, and then the package holds no entry.
  *
+ * Read are the places the flow compiler reads: the root block, and the data of
+ * each step that calls the model bridge among the referenced components of the
+ * root and of a subflow. A property, a default or an example is no step.
+ *
  * @param {unknown} flow
  * @returns {Array<{ preferredProvider?: string, capabilityRequired?: "media_input" | "function_tools" | "native_mcp" }>}
  */
 export function llmRequirementsFromFlow(flow) {
   const found = new Map();
-  const open = [flow];
-  while (open.length > 0) {
-    const node = open.pop();
-    if (node === null || typeof node !== "object") continue;
-    for (const block of [node.metadata?.cinatra?.llm, node.data?.cinatra_llm]) {
-      const need = item(block);
-      if (Object.keys(need).length > 0) found.set(JSON.stringify(need), need);
+  const add = (block) => {
+    const need = item(block);
+    if (Object.keys(need).length > 0) found.set(JSON.stringify(need), need);
+  };
+  const visit = (components, depth) => {
+    if (!isObject(components) || depth > MAX_DEPTH) return;
+    for (const node of Object.values(components)) {
+      if (!isObject(node)) continue;
+      if (node.component_type === "ApiNode" && typeof node.url === "string" && node.url.endsWith(MODEL_BRIDGE)) {
+        add(node.data?.cinatra_llm);
+      } else if (node.component_type === "Flow") {
+        visit(node.$referenced_components, depth + 1);
+      }
     }
-    for (const child of Object.values(node)) open.push(child);
-  }
+  };
+  add(flow?.metadata?.cinatra?.llm);
+  visit(flow?.$referenced_components, 0);
   return [...found.keys()].sort().map((key) => found.get(key));
 }
 
