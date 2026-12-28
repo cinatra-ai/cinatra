@@ -225,7 +225,7 @@ export type ConversationColumnProps = {
    */
   streamingCount: number;
   isStreaming: (messageId: string) => boolean;
-  onEditAndResend: (messageId: string, newContent: string) => void;
+  onEditAndResend: (messageId: string, newContent: string) => void | false;
   onActivateResource: (resourceType: string, resourceId: string) => void;
   widgetRuntime: ChatWidgetRuntime;
   widgetSubmitRef: RefObject<WidgetSubmitHandle | null>;

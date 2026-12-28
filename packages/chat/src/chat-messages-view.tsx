@@ -1899,7 +1899,8 @@ function UserMessageBubble({
   mentionables = [],
 }: {
   message: UiMessage;
-  onEdit: (messageId: string, newContent: string) => void;
+  /** `false`: the edit was not taken, so the field stays open with its text. */
+  onEdit: (messageId: string, newContent: string) => void | false;
   disabled?: boolean;
   isSlackMode?: boolean;
   editRequested?: boolean;
@@ -1955,8 +1956,7 @@ function UserMessageBubble({
             if (e.key === "Enter" && !e.shiftKey) {
               e.preventDefault();
               if (draft.trim()) {
-                setEditing(false);
-                onEdit(message.id, draft);
+                if (onEdit(message.id, draft) !== false) setEditing(false);
               }
             }
             if (e.key === "Escape") {
@@ -1981,8 +1981,7 @@ function UserMessageBubble({
             type="button"
             onClick={() => {
               if (draft.trim()) {
-                setEditing(false);
-                onEdit(message.id, draft);
+                if (onEdit(message.id, draft) !== false) setEditing(false);
               }
             }}
             className="h-auto rounded-lg bg-primary px-[0.75rem] py-1.5 text-xs font-medium text-primary-foreground transition hover:bg-primary/[0.8]"
@@ -2671,7 +2670,7 @@ export type ChatMessagesViewProps = {
   hasActiveStream: boolean;
   /** True while `messageId` has an in-flight stream (abort-controller registry). */
   isStreaming: (messageId: string) => boolean;
-  onEditAndResend: (messageId: string, newContent: string) => void;
+  onEditAndResend: (messageId: string, newContent: string) => void | false;
   onActivateResource: (resourceType: string, resourceId: string) => void;
   widgetRuntime: ChatWidgetRuntime;
   widgetSubmitRef: React.RefObject<WidgetSubmitHandle | null>;
