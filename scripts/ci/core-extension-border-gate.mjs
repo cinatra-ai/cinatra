@@ -7132,7 +7132,8 @@ export function scanRepository({
   const hostSystems = new Map([...spelled].filter(([name]) => vendors?.has(name) && !declaredProviders.has(name) && !declaredKeys.has(name)));
   const systems = new Map([...spelled].filter(([name]) => !namesBefore.has(name)));
   const ordinaryWords = new Map([...systems].filter(([, system]) => system.ordinaryWord));
-  const positionSystems = new Map([...declaredSystems].filter(([name]) => !namesBefore.has(name)));
+  // A connection key that is read as a whole string only reads no position, so the system keeps them.
+  const positionSystems = new Map([...declaredSystems].filter(([name]) => !knownNames.has(name) && !keys.has(name)));
   const systemNames = new Map([...positionSystems].filter(([, system]) => !system.literalOnly));
   const literals = new Map([...knownNames, ...literalKeys, ...systems]);
   const combined = new Map([...knownNames, ...keys, ...positionSystems]);

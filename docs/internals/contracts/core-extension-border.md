@@ -2055,10 +2055,11 @@ plural or with `Schema`, `Enum`, `Set`, `List` or `Order` after it; a list with 
 as `ROW_KIND_VALUES`, is a finding. So is a kind that is changed before the comparison, such as
 `(row.kind ?? "run") === "plane"`.
 
-In code and in JSON files, a text with spaces is a finding only when it is the declared name as a
-whole: `"North Star"`, not `"North Star is up"`. YAML texts and the lines of build files are read
-word by word, as for connection keys: `label: "quill is up"` is a finding for a declared `quill`.
-There a name of several words counts as one word (`north-star`), and in YAML also as a whole text.
+A string value with spaces, in code or in a JSON file, is a finding only when it is the declared name
+as a whole: `"North Star"`, not `"North Star is up"`. Read word by word, as for connection keys, are
+YAML texts, the lines of build files, JSON keys and the names of tables, jobs and SDK members:
+`label: "quill is up"` is a finding for a declared `quill`. In stack files a name of several words
+counts there as one word (`north-star`), and in YAML and JSON also as a whole text.
 
 When several connectors declare one name, it is an ordinary word only if all of them say so.
 

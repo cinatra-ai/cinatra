@@ -273,22 +273,28 @@ describe("the outside system a connector declares", () => {
     for (const files of [...literalPlaces(JSON.stringify(name)).map(code), ...stackValues(name)]) expect(found(files, declaring(name)), JSON.stringify(files)).toEqual([]);
   });
 
-  const KNOWN: [kind: string, options: Options][] = [
-    ["host", { vendors: ["quill"] }], ["provider", { providers: ["quill"] }],
-    ["connection key", { manifests: { "key-connector": { kind: "connector", connectionKeys: ["quill"] } } }],
+  const PLAIN = { "plain-connector": { kind: "connector" } };
+  const keyed = (key: string) => ({ "key-connector": { kind: "connector", connectionKeys: [key] } });
+  const KNOWN: [kind: string, options: Options, declared: string][] = [
+    ["host", { vendors: ["quill"], manifests: PLAIN }, "Quill Box"], ["provider", { providers: ["quill"], manifests: PLAIN }, "Quill Box"],
+    ["connection key", { manifests: keyed("quill") }, "Quill Box"],
+    // The key is read as a whole string only, so no other reading of the name stays with it.
+    ["host, with a connection key of the same name,", { vendors: ["quill"], manifests: keyed("quill-box") }, "quill-box"],
+    ["provider, with a connection key of the same name,", { providers: ["quill"], manifests: keyed("quillBox") }, "quillBox"],
   ];
-  const besideKnown = (options: Options) => ({ ...options, manifests: { ...options.manifests, ...declaring("Quill Box").manifests } });
 
-  it.each(KNOWN)("reads a declared name beside a shorter known name of a %s", (_kind, options) => {
-    for (const [place, , files] of [...LITERALS, ...NAMES]) {
-      // The known name does not match in one word: the declared name is found.
-      expect(found(files("quillbox"), besideKnown(options)).filter((f) => f.startsWith(`${RULE}: `)), place).not.toEqual([]);
-      // Where the known name matches, its own rule reports the place, and only that one.
-      const rules = found(files("quill_box"), besideKnown(options)).map((f) => f.startsWith(`${RULE}: `));
-      expect(new Set(rules).size, place).toBe(1);
+  it.each(KNOWN)("reads a declared name beside a shorter known name of a %s", (_kind, known, declared) => {
+    const both = { ...known, manifests: { ...known.manifests, ...declaring(declared).manifests } };
+    const ofRule = (files: Files) => found(files, both).filter((f) => f.startsWith(`${RULE}: `));
+    // The known name does not match in one word: the declared name is found.
+    for (const [place, , files] of [...LITERALS, ...NAMES]) expect(ofRule(files("quillbox")), place).not.toEqual([]);
+    // Where the known name matches, its own rule reports the place, and nothing is added.
+    const places = [...LITERALS, ...NAMES].map(([, , files]) => files("quill_box"));
+    for (const files of [...places, ...literalPlaces(JSON.stringify(declared)).map(code), ...stackValues(declared)]) {
+      const before = found(files, known);
+      if (before.length) expect(found(files, both), JSON.stringify(files)).toEqual(before);
+      else expect(ofRule(files), JSON.stringify(files)).not.toEqual([]);
     }
-    for (const place of literalPlaces('"Quill Box"')) expect(found(code(place), besideKnown(options)), place).toHaveLength(1);
-    for (const files of stackValues("Quill Box")) expect(found(files, besideKnown(options)), JSON.stringify(files)).toHaveLength(1);
   });
 
   it("reads a name of several words in a stack file as one word or as a whole text", () => {
@@ -307,6 +313,13 @@ describe("the outside system a connector declares", () => {
     expect(found(yaml!)).toHaveLength(1);
     expect(found(yaml!, KNOWN[2]![1])).toHaveLength(1);
     expect(found(json!)).toEqual([]);
+    // A JSON key, a table, a job and an SDK member are names: read word by word, as for a connection key.
+    for (const files of [
+      { "config/up.json": JSON.stringify({ services: { "quill is up": 1 } }) },
+      code('import { pgTable } from "drizzle-orm/pg-core"; export const t = pgTable("quill is up", {});'),
+      { "src/lib/background-jobs-names.ts": 'export const BACKGROUND_JOB_NAMES = { RUN: "quill is up" } as const;' },
+      { "packages/sdk-x/src/types.ts": 'interface Port { "quill is up": string }' },
+    ] as Files[]) for (const options of [{}, KNOWN[2]![1]]) expect(found(files, options), JSON.stringify(files)).toHaveLength(1);
   });
 
   it("accepts a text that only holds the words of a name", () => {
