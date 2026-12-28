@@ -4,10 +4,12 @@ import { act, cleanup, renderHook } from "@testing-library/react";
 import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import type { useWaitingMessages as Hook } from "../use-waiting-messages";
+
 // Loaded here and by a name, so a missing module is a failed test and not a file that does
 // not load.
 const HOOK = "../use-waiting-messages";
-const { useWaitingMessages } = (await import(/* @vite-ignore */ HOOK).catch(() => ({}))) as typeof import("../use-waiting-messages");
+const { useWaitingMessages } = (await import(/* @vite-ignore */ HOOK).catch(() => ({}))) as { useWaitingMessages: typeof Hook };
 
 type Stored = { id: string; content: string; page?: string; refused?: boolean };
 /** A small server with the rules of the real one, as far as a page can see them. */
