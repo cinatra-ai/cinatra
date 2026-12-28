@@ -330,7 +330,11 @@ export async function resumeStoppedOrchestratorAction(
     choiceRefusal = paused ? await checks.choiceAnswerRefusalForPause(paused) : null;
     if (choiceRefusal === null && paused) {
       const decisionRefused = await checks.decisionAnswerRefusalForPause(paused);
-      if (decisionRefused !== null) choiceRefusal = checks.decisionRefusalMessage(decisionRefused);
+      if (decisionRefused !== null) {
+        choiceRefusal = decisionRefused === checks.DECISION_STOP_RESUME_REFUSAL
+          ? decisionRefused
+          : checks.decisionRefusalMessage(decisionRefused);
+      }
     }
   } catch (err) {
     console.error("[resumeStoppedOrchestratorAction] the paused step's choice could not be checked for run", runId, err);

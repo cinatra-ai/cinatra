@@ -1,0 +1,40 @@
+{
+  "stage": 1,
+  "wrappers": [
+    {"name": "hostService", "argument": 2, "reason": "Most connectors have a function of this name that hands its second argument to the port's lookup."}
+  ],
+  "testOnly": [
+    {"file": "packages/llm/src/adapters/test-server-only-hook.mjs", "reason": "A module hook that a unit test run loads."},
+    {"file": "packages/llm/src/adapters/server-only-stub.mjs", "reason": "The empty module that this hook answers with."},
+    {"file": "packages/agent-ui-protocol/src/conformance-entry.ts", "reason": "The entry that the render conformance tests import."},
+    {"file": "packages/mcp-server/src/core-delegated-chat-surface.ts", "reason": "A projection for gates and their tests. No request reads it."},
+    {"file": "packages/objects/src/artifact-ui-cutover-matrix.ts", "reason": "The cases that the cutover tests run."},
+    {"file": "src/app/artifacts/[id]/boundary/artifact-detail-cutover-probe.ts", "reason": "It runs those cases against the detail page, for a test."},
+    {"file": "packages/skills/src/llm-matching/eval-calibration.ts", "reason": "It scores the answers of the live evaluation test."},
+    {"file": "src/app/api/agents/passthrough/shaper-type-declarations.ts", "reason": "Declarations that a test audits."},
+    {"file": "src/lib/drizzle-store-member-dedup.ts", "reason": "A copy of an SQL ranking that a unit test runs."},
+    {"file": "src/lib/lifecycle/lifecycle-host-parity-ratchet.ts", "reason": "The rules of a rendering test."},
+    {"file": "src/lib/lifecycle/held-turn-card-contract.ts", "reason": "The rules of the tests for a held chat turn."},
+    {"file": "src/lib/llm-purpose-policy.ts", "reason": "An inventory that a test compares with the source."},
+    {"file": "src/lib/objects/surface-inventory.ts", "reason": "An inventory that a test compares with the source."},
+    {"file": "src/lib/postgres-sync-inventory.ts", "reason": "An inventory that a test compares with the source."},
+    {"file": "src/app/api/development/lifecycle-seed/route.ts", "reason": "The route that seeds the browser tests. It answers in such a run only."},
+    {"file": "packages/llm/src/scripted-test-provider.ts", "importedBy": ["packages/llm/src/index.ts", "packages/llm/src/registry.ts", "src/lib/assistant-runtime/runtime.ts"], "reason": "The scripted model of the browser tests. It answers in such a run only."},
+    {"file": "src/lib/assistant-runtime/scripted-self-mcp-dispatch.ts", "importedBy": ["src/lib/assistant-runtime/runtime.ts"], "reason": "The tool calls of that scripted model."},
+    {"file": "packages/extensions/src/screens/marketplace-grid-columns.ts", "reason": "The numbers that tests compare with the drawn grid."},
+    {"file": "src/app/notifications/e2e-degrade.ts", "importedBy": ["src/app/notifications/page.tsx"], "reason": "A failure that a browser test switches on."},
+    {"file": "src/lib/boot/phases/boot-degrade-probe.ts", "importedBy": ["src/lib/boot/boot-orchestrator.ts"], "reason": "A failure that the boot test switches on."}
+  ],
+  "entries": [
+    {"id": "@cinatra-ai/host:mcp-self-client", "issue": "cinatra#7826", "reason": "Nothing looks it up."},
+    {"id": "@cinatra-ai/host:skills-catalog", "issue": "cinatra#7826", "reason": "Nothing looks it up."},
+    {"id": "@cinatra-ai/host:anthropic-connection", "issue": "cinatra#7826", "reason": "Nothing looks it up."},
+    {"id": "email-system", "issue": "cinatra#7826", "reason": "Nothing looks it up."},
+    {"id": "@cinatra-ai/host:linkedin-connection", "issue": "cinatra#7808", "reason": "Core looks it up under a copy of its own, through two functions (src/lib/connector-client-providers.ts)."},
+    {"id": "nango-connection-materializer", "issue": "cinatra#7808", "reason": "nango-connector looks it up under a constant of its own."},
+    {"id": "blog-provider", "issue": "cinatra#7808", "reason": "blog-connector looks it up over a list of keys, under a constant of its own."},
+    {"id": "crm-pointer-writer", "issue": "cinatra#7808", "reason": "The imported constant is handed to chooseCapabilityProvider of another file (src/lib/crm-integration-providers.ts)."},
+    {"id": "blog-system", "issue": "cinatra#7808", "reason": "The imported constant is handed to chooseCapabilityProvider of another file (src/lib/blog-system-provider.ts)."},
+    {"id": "social-media-system", "issue": "cinatra#7808", "reason": "The imported constant is handed to chooseCapabilityProvider of another file (src/lib/social-media-system-provider.ts)."}
+  ]
+}

@@ -19,6 +19,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const h = vi.hoisted(() => ({
   isBridge: false,
   llmCalls: [] as Array<Record<string, unknown>>,
+  storedFiles: () => null,
 }));
 
 vi.mock("server-only", () => ({}));
@@ -57,6 +58,7 @@ vi.mock("@cinatra-ai/skills/injection", () => ({
 vi.mock("@/lib/run-selected-skill-revisions", () => ({
   readRunSelectedSkillRevisions: vi.fn(() => []),
 }));
+vi.mock("@/lib/skill-bundle-store", () => ({ readRevisionBundleFromDatabase: h.storedFiles }));
 vi.mock("@/lib/agent-run-skills-used", () => ({
   listSkillsUsedForRun: vi.fn(() => []),
 }));
@@ -118,4 +120,12 @@ describe("the auditor's run-bound model call gets a fixed skill-only tool ceilin
       expect(h.llmCalls[0].declaredToolboxIds).toEqual([]);
     });
   }
+});
+
+describe("the audited run's chosen skills come with their revision's files (cinatra#6966)", () => {
+  it("the model call gets core's read of a revision's stored files", async () => {
+    const res = await POST(runPhaseRequest());
+    expect(res.status).toBe(200);
+    expect(h.llmCalls[0].readSkillRevisionFiles).toBe(h.storedFiles);
+  });
 });

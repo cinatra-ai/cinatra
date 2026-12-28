@@ -30,8 +30,9 @@ import {
   readProjectGrantsForUser,
   type ProjectGrant,
 } from "@/lib/better-auth-db";
-import { getAuthSession, isPlatformAdmin, resolveOrgRoleForUser } from "@/lib/auth-session";
+import { isPlatformAdmin, resolveActorGrantsForUserInOrg, resolveOrgRoleForUser } from "@/lib/auth-session";
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
+import { ownRolesCountIn, resolveCallerPlatformRole } from "./frame-role-hints";
 // OBO scope-ceiling helpers (pure zero-dep subpath — never the heavy facade).
 //  - `resourceWithinCeiling` + `CeilingResource`: facet form used by the skills
 //    gate (`requireResourceAccess`, #1052) AND the agent-template rows
@@ -542,8 +543,13 @@ function skillResourceToCeilingFacets(
 }
 
 /**
- * Async adapter: resolves teamIds and projectIds from the DB, then delegates
- * to buildActorContextFromPrimitive.
+ * Async adapter: resolves the caller's teams, team roles and project grants from
+ * the DB, then delegates to buildActorContextFromPrimitive.
+ *
+ * A person's own call takes them from the one place the pages use
+ * (`resolveActorGrantsForUserInOrg`). A call from a run, from another agent or
+ * with a bounded token gets the memberships without team roles. A failed read of
+ * the memberships is never read as "none": it stops the call.
  *
  * PRECONDITION: actor.userId and orgId must both be non-null for DB queries
  * to run. If either is falsy, teamIds/projectIds remain undefined and any
@@ -557,38 +563,21 @@ export async function actorContextFromMcpRequest(
   orgId?: string | null,
 ): Promise<ActorContext> {
   let teamIds: string[] | undefined;
+  let teamRoles: ActorContext["teamRoles"];
   let projectGrants: ProjectGrant[] | undefined;
 
   if (actor.userId && orgId) {
-    const teams = await readTeamsForUser(actor.userId, orgId);
-    teamIds = teams.map((t) => t.id);
-    // Route through the canonical resolver
-    // (owned ∪ accessed, role-by-authority, active-org-anchored). teamRoles
-    // is unavailable from public."teamMember" (no role column; verified
-    // better-auth-db.ts:93) — missing teamRoles degrades a team-owned
-    // implicit grant to {read, team} which is safe (never over-grants) and
-    // preserves the binary projectIds back-compat.
-    projectGrants = await readProjectGrantsForUser(actor.userId, orgId, {
-      teamIds,
-    });
+    if (ownRolesCountIn(orgId, actor)) {
+      ({ teamIds, teamRoles, projectGrants } = await resolveActorGrantsForUserInOrg(actor.userId, orgId));
+    } else {
+      teamIds = (await readTeamsForUser(actor.userId, orgId)).map((team) => team.id);
+      projectGrants = await readProjectGrantsForUser(actor.userId, orgId, { teamIds });
+    }
   }
 
-  // Populate platformRole from the Better Auth session so admin users are
-  // not silently denied on the MCP path. Without this, the kernel's
-  // `platform_admin` check inside requireResourceAccess always evaluates
-  // false because actor.platformRole was never set.
-  // Use the same comma-split pattern as resolveIsPlatformAdminFromSession()
-  // in packages/agent-builder/src/mcp/handlers.ts.
-  let platformRole: "platform_admin" | "member" | undefined;
-  try {
-    const session = await getAuthSession();
-    if (session) {
-      platformRole = isPlatformAdmin(session) ? "platform_admin" : "member";
-    }
-  } catch {
-    // Session lookup failure: leave platformRole undefined.
-    // The kernel will still deny system-level resources without admin role.
-  }
+  // The caller's own platform role: without it the kernel's `platform_admin`
+  // check inside requireResourceAccess never passes for an administrator.
+  const platformRole = await resolveCallerPlatformRole(actor);
 
   // Use the orgRole carried natively on the MCP request context (resolved
   // once at transport context-build time) instead of re-resolving the
@@ -618,6 +607,7 @@ export async function actorContextFromMcpRequest(
   // buildActorContextFromPrimitive (single derivation).
   const built = buildActorContextFromPrimitive(actor, orgId, {
     teamIds,
+    ...(teamRoles ? { teamRoles } : {}),
     projectGrants,
     platformRole,
     orgRole,
@@ -1574,7 +1564,9 @@ export type AgentTemplateScopeDenyReason =
   /** project scope, actor holds no grant on the owning project. */
   | "not_project_member"
   /** organization scope, actor is not a member of the owning org. */
-  | "not_org_member";
+  | "not_org_member"
+  /** The access a person set on the agent does not name the actor (./agent-start-access). */
+  | "not_in_access_setting";
 
 /** How an allowed decision was reached (audit/diagnostic detail). */
 export type AgentTemplateScopeGrant =
@@ -1624,6 +1616,9 @@ export type AgentTemplateScopeDecision =
 export const AGENT_TEMPLATE_SCOPE_START_REFUSAL =
   "You can't start this agent. Nothing was started.";
 
+/** What a person without a membership in the organization reads when a start is refused. */
+export const AGENT_START_NO_AUTHORITY = "no run-creation authority for this organization";
+
 /**
  * The person-facing sentence for a thrown start refusal, or null when the
  * failure is not one.
@@ -1635,9 +1630,13 @@ export const AGENT_TEMPLATE_SCOPE_START_REFUSAL =
  *
  * Anything that is NOT a scope denial answers null: a transport or store fault
  * is not a decision, and this function may not invent a reason for one.
+ *
+ * A person who is not a member of the organization has no authority to create a
+ * run there (`verifySessionAuthority`): that is a decision too, known by its name.
  */
 export function agentStartRefusalSentence(err: unknown): string | null {
-  const code = (err as { code?: unknown } | null | undefined)?.code;
+  const { code, name } = (err as { code?: unknown; name?: unknown } | null | undefined) ?? {};
+  if (name === "OrgWriteAuthorityError") return AGENT_START_NO_AUTHORITY;
   return code === "AGENT_TEMPLATE_SCOPE_DENIED" ? AGENT_TEMPLATE_SCOPE_START_REFUSAL : null;
 }
 

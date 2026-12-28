@@ -31,6 +31,7 @@ vi.mock("../../../../../../packages/agents/src/store", () => ({
   readAgentRunById: async () => h.run,
   readRunCoOwners: async () => [],
   transitionRunStatus: async () => undefined,
+  filedAnswerOutputs: () => [],
   verifyRunExecutedSource: async (_runId: string, _orgId: string, proof: unknown) => proof,
   readCurrentRunStepToolPolicy: async () => ({ source: "bound-source-under-test" }),
   readTrustedStepToolDeclaration: () => ({ kind: "undeclared" }),
@@ -88,7 +89,7 @@ vi.mock("@/lib/agent-run-context-durable", () => ({
 }));
 vi.mock("@/lib/agent-run-mcp-actor-token", () => ({ issueAgentRunMcpActorToken: () => "obo-token" }));
 vi.mock("@/lib/agent-run-actor-resolve", () => ({ resolveAgentRunMcpActor: async () => null }));
-vi.mock("@cinatra-ai/a2a", () => ({ resolveLatestWayflowGateTaskId: async () => null }));
+vi.mock("@cinatra-ai/a2a", () => ({ openModelStepAnswer: async () => "invocation", resolveLatestWayflowGateTaskId: async () => null }));
 vi.mock("@cinatra-ai/mcp-server", async () => {
   const actual = await vi.importActual<typeof import("@cinatra-ai/mcp-server/request-context")>("@cinatra-ai/mcp-server/request-context");
   return { mcpRequestContextStorage: actual.mcpRequestContextStorage };
@@ -140,7 +141,7 @@ const ROADS: Array<[string, () => Promise<Response>]> = [
     method: "POST", headers: signedHeaders(), body: JSON.stringify({ user: "hi" }),
   }))],
 ];
-const decided = (status: string) => ({ id: DECISION, orgId: "org-1", runId: "run-1", nodeId: NODE, status, runGeneration: 0 });
+const decided = (status: string) => ({ id: DECISION, orgId: "org-1", runId: "run-1", nodeId: NODE, status, declaredRows: [], runGeneration: 0 });
 
 const seamSlot = globalThis as { __cinatraArtifactReviewGateSeam?: unknown };
 const before = { seam: seamSlot.__cinatraArtifactReviewGateSeam, key: process.env.CINATRA_CONTEXT_ATTEST_KEY, token: process.env.CINATRA_BRIDGE_TOKEN };

@@ -34,7 +34,7 @@ function makeTemplate(
     executionMode: "agentic",
     type: "leaf",
     taskSpec: null,
-    packageName: "@cinatra-ai/email-outreach-agent",
+    packageName: "@example/outreach-agent",
     packageVersion: "1.2.0",
     currentVersionId: null,
     hitlScreens: null,

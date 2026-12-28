@@ -192,7 +192,7 @@ export const MIGRATION_SQL_RE = /^migrations\/(\d{4})_([a-z0-9][a-z0-9-]*)\.sql$
 export const MIGRATION_MODULE_RE = /^migrations\/core\/core__(\d{4})_([a-z0-9][a-z0-9-]*)\.mjs$/;
 
 /**
- * POISON-PILL CORRECTIONS — the single, narrow, maintainer-reviewed exemption
+ * SHIPPED MODULE CORRECTIONS — the narrow, maintainer-reviewed exemption
  * to the append-only rule for shipped runner modules (see migrations/README.md
  * "Correcting a poison-pill migration").
  *
@@ -207,9 +207,13 @@ export const MIGRATION_MODULE_RE = /^migrations\/core\/core__(\d{4})_([a-z0-9][a
  * IN-PLACE correction is the only possible fix, and rewrites no deployed
  * history.
  *
+ * Besides the poison-pill case, maintainers approved emptying only 0014,
+ * 0015, 0017 and 0082 before the first release. None ran on an
+ * installation with data. Each transition is pinned individually.
+ *
  * Each entry is ONE-SHOT (codex convergence blocker on the correction PR):
  * it authorizes exactly the recorded content transition, pinned by sha256 of
- * the full BASE (broken) module content and of the CORRECTED result. Any
+ * the full BASE module content and of the CORRECTED result. Any
  * other edit — a different base (e.g. a later edit once the correction has
  * shipped, when the merge-base carries the corrected content) or a different
  * result — still fails append-only, as do deletion and rename.
@@ -221,6 +225,33 @@ export const MIGRATION_MODULE_RE = /^migrations\/core\/core__(\d{4})_([a-z0-9][a
  */
 export const SHIPPED_MODULE_CORRECTION_EXEMPTIONS = new Map([
   [
+    "core__0014_nango-connection-identity-backfill.mjs",
+    {
+      baseSha256: "bcee3584fedc009a193ef52391dbc739aabd701a29417e700cbecba381637657",
+      correctedSha256: "f8359cf974aa87469c0248157c024015a9e38b88f165e180bdfecf65eaf54291",
+      justification:
+        "Emptied by maintainer decision because this module never ran on an installation with data; there is none before the first release.",
+    },
+  ],
+  [
+    "core__0015_connection-grant-seed.mjs",
+    {
+      baseSha256: "76789098cc42f99801e7d17c5017115d32675f62a4d50bf9369331e34b4eaf4c",
+      correctedSha256: "9aea93fadae4e79e5de75ee1663dc32a33ddebe1a758ade5ad77ec82984f82ff",
+      justification:
+        "Emptied by maintainer decision because this module never ran on an installation with data; there is none before the first release.",
+    },
+  ],
+  [
+    "core__0017_org-anchor-backfill.mjs",
+    {
+      baseSha256: "5481ae95380acd490e25171f3d455d6a9171e1162bcd6de04db818017590a9b9",
+      correctedSha256: "cb7f6894312316096787fceccf45b6815c5133bab310999aded17be2b012e014",
+      justification:
+        "Emptied by maintainer decision because this module never ran on an installation with data; there is none before the first release.",
+    },
+  ],
+  [
     "core__0053_organization-name-not-null.mjs",
     {
       baseSha256: "e61899a98df8e673b2c40d6566559bf4a3553ceaef13c4c3e5f51bba8f28529c",
@@ -231,6 +262,15 @@ export const SHIPPED_MODULE_CORRECTION_EXEMPTIONS = new Map([
         "statement (standalone-boot crash on every design-fixtures CI run; would crash-loop a prod deploy). " +
         "The body can never have completed anywhere, and a superseding seq can never run because the broken " +
         "0053 aborts the chain first. Corrected in place to the owned-transaction model (core__0006/0014/0015).",
+    },
+  ],
+  [
+    "core__0082_dashboard-twin-scope-tuple-backfill.mjs",
+    {
+      baseSha256: "4d2afd00bbd4126099f459ab58e846237ca2993d8a8fc72aaf7c60d4f7fa07e5",
+      correctedSha256: "10b614adc33f7f2a335dca5fdef7c830db36adfa80406e60dd02db45314f0a16",
+      justification:
+        "Emptied by maintainer decision because this module never ran on an installation with data; there is none before the first release.",
     },
   ],
 ]);
@@ -2333,8 +2373,7 @@ export function detectMigrationArtifact(
         // A shipped module is immutable history backing ledger rows on every
         // deployed database: deletion AND edits are tampering (renames were
         // handled above). ONE exception: the exact ONE-SHOT content transition
-        // of a listed poison-pill correction (a body that can never have
-        // completed anywhere and cannot be superseded) — verified against the
+        // of a listed correction — verified against the
         // recorded base AND corrected sha256 pins, fail-closed on any
         // reconstruction failure. See SHIPPED_MODULE_CORRECTION_EXEMPTIONS.
         if (isModule) {
@@ -2348,7 +2387,7 @@ export function detectMigrationArtifact(
               resultContent !== null && contentDigest(resultContent) === exemption.correctedSha256;
             if (baseOk && resultOk) {
               corrections.push(
-                `${p}: in-place correction of a shipped poison-pill module (maintainer-reviewed one-shot exemption, base ${exemption.baseSha256.slice(0, 12)} -> corrected ${exemption.correctedSha256.slice(0, 12)}): ${exemption.justification}`,
+                `${p}: in-place correction of a shipped module on the poison-pill exemption list (maintainer-reviewed one-shot exemption, base ${exemption.baseSha256.slice(0, 12)} -> corrected ${exemption.correctedSha256.slice(0, 12)}): ${exemption.justification}`,
               );
             } else {
               integrity.push(

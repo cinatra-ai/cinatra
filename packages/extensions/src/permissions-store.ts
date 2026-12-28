@@ -7,10 +7,8 @@ import "server-only";
 //   - cinatra.extension_co_owners
 //   - cinatra.extension_access_policy
 //
-// All call sites pass (resource_kind, resource_id) — there are no per-kind
-// SQL helpers here. Per-kind concerns (cross-resource auth, compat
-// projections, resource-existence checks) live in
-// `./permissions-kind-hooks.ts` so the storage layer stays thin.
+// Agent template saves and installs delegate to the agent store so the
+// template column and the permissions row share a transaction.
 // ---------------------------------------------------------------------------
 
 import { runPostgresQueriesSync } from "@/lib/postgres-sync";
@@ -192,6 +190,10 @@ export async function writeExtensionAccessPolicy(
   policy: AgentAuthPolicy,
   installedByUserId?: string | null,
 ): Promise<void> {
+  if (resourceKind === "agent_template") {
+    const { writeAgentTemplateAccessPolicy } = await import("@cinatra-ai/agents/store");
+    return writeAgentTemplateAccessPolicy(resourceId, policy, postgresSchema, installedByUserId);
+  }
   const connectionString = getPostgresConnectionString();
   const schema = postgresSchema;
   // ON CONFLICT DO UPDATE so save-flow is upsert. installed_by_user_id is
@@ -255,7 +257,7 @@ export async function seedExtensionAccessPolicyIfAbsent(
 /**
  * Atomically write the canonical install-time access for a resource: the
  * access policy (+ installer pointer) and any seed co-owners in ONE
- * transaction (BEGIN/COMMIT/ROLLBACK via runPostgresQueriesSync). Either every
+ * transaction, including the template column for agents. Either every
  * canonical row lands or none do — no partially-configured access after a
  * mid-write failure. Legacy projection hooks (best-effort) run separately by
  * the caller; they are not part of this atomic unit.
@@ -268,6 +270,10 @@ export async function writeExtensionInstallAccessAtomic(args: {
   coOwners: Array<{ userId: string; grantedBy: string }>;
 }): Promise<void> {
   const { resourceKind, resourceId, policy, installedByUserId, coOwners } = args;
+  if (resourceKind === "agent_template") {
+    const { writeAgentTemplateAccessPolicy } = await import("@cinatra-ai/agents/store");
+    return writeAgentTemplateAccessPolicy(resourceId, policy, postgresSchema, installedByUserId, coOwners);
+  }
   const connectionString = getPostgresConnectionString();
   const schema = postgresSchema;
   const schemaQ = schema.replaceAll('"', '""');
@@ -300,34 +306,32 @@ export async function setExtensionInstalledBy(
   resourceKind: ExtensionKind,
   resourceId: string,
   installedByUserId: string | null,
-): Promise<void> {
+): Promise<boolean> {
   const connectionString = getPostgresConnectionString();
-  const schema = postgresSchema;
-  // If no policy row exists yet, seed one with a permissive default so the
-  // install_by pointer has somewhere to land. The default is "owner"
-  // visibility + sharing enabled — same defaults the loader applies for
-  // resources without a stored policy.
-  // Multi-scope W1: seed the default in array form (all writes are arrays).
-  const defaultPolicy = JSON.stringify({
-    runListVisibility: ["owner"],
-    runDataVisibility: ["owner"],
-    runExecuteVisibility: ["owner"],
-    allowRunSharing: true,
-  });
-  runPostgresQueriesSync({
-    connectionString,
-    queries: [
-      {
-        text: `INSERT INTO "${schema.replaceAll('"', '""')}"."extension_access_policy"
+  const table = `"${postgresSchema.replaceAll('"', '""')}"."extension_access_policy"`;
+  // Only a policy save or install can create both agent policy records together.
+  const query = resourceKind === "agent_template"
+    ? {
+        text: `UPDATE ${table} SET installed_by_user_id = $3
+               WHERE resource_kind = $1 AND resource_id = $2`,
+        values: [resourceKind, resourceId, installedByUserId],
+      }
+    : {
+        text: `INSERT INTO ${table}
                  (resource_kind, resource_id, policy, installed_by_user_id, updated_at)
                VALUES ($1, $2, $3::jsonb, $4, now())
                ON CONFLICT (resource_kind, resource_id) DO UPDATE
                  SET installed_by_user_id = EXCLUDED.installed_by_user_id,
                      updated_at = now()`,
-        values: [resourceKind, resourceId, defaultPolicy, installedByUserId],
-      },
-    ],
-  });
+        values: [resourceKind, resourceId, JSON.stringify({
+          runListVisibility: ["owner"],
+          runDataVisibility: ["owner"],
+          runExecuteVisibility: ["owner"],
+          allowRunSharing: true,
+        }), installedByUserId],
+      };
+  const [result] = runPostgresQueriesSync({ connectionString, queries: [query] });
+  return result.rowCount > 0;
 }
 
 export async function addExtensionCoOwner(

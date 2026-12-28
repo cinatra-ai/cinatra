@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
-import { makeFloorRepo } from "../../audit/__tests__/floor-base-fixture.mjs";
+import { dropContentAtBase, makeFloorRepo } from "../../audit/__tests__/floor-base-fixture.mjs";
 
 // A README that meets the README contract (rule readme.section-contract, cinatra#3828).
 const FIXTURE_README =
@@ -369,12 +369,16 @@ describe("core's run enforces", () => {
     expect(text).not.toContain('CONFORMANCE_ENFORCE: "0"');
   });
 
+  it("records no finding: the list curator agent, the last package it recorded, has none left", async () => {
+    const m = await gate();
+    expect(m.parseBaseline(readFileSync(LIST, "utf8"))).toEqual({});
+  });
+
   it("every entry of the list names the issue that removes it, and an entry that names none is refused", async () => {
     const m = await gate();
     expect(m.parseBaseline, "the check exports parseBaseline").toBeTypeOf("function");
     expect(m.BASELINE_REL).toBe(LIST_REL);
     const list = m.parseBaseline(readFileSync(LIST, "utf8"));
-    expect(Object.keys(list).length).toBeGreaterThan(0);
     for (const [pkg, entries] of Object.entries(list)) {
       for (const [key, issue] of Object.entries(entries)) {
         expect(issue, `${pkg}: ${key}`).toMatch(/^[a-z0-9][a-z0-9-]*#[1-9][0-9]*$/);
@@ -421,7 +425,6 @@ describe("the list in the run", () => {
 
   // A run reads only its own package's entries. The pinned packages, both locks
   // read by `pinnedPacks`, are the packages a list entry may name.
-  // red-first-expect: pinnedPacks is not a function
   it("every package the list records is a pinned package; a made-up package that is not pinned fails", async () => {
     const m = await gate();
     const { pinnedPacks } = await import("../../audit/lib/assert-extensions-cloned.mjs");
@@ -458,11 +461,12 @@ describe("the list against the base", () => {
   const NAMES_LIST = `const LIST = "${LIST_REL}";\n`;
 
   /** A fixture repository: `base` files at origin/main, the head list on top; compared with the base named by the check's own variable. */
-  async function compare({ base, headList, ref = "origin/main" }) {
+  async function compare({ base, headList, ref = "origin/main", unreadable = [] }) {
     const m = await gate();
     expect(m.checkBaselineAgainstBase, "the check exports checkBaselineAgainstBase").toBeTypeOf("function");
     const repo = makeFloorRepo({ base, head: { [LIST_REL]: headList } });
     temps.push(repo.root);
+    for (const path of unreadable) dropContentAtBase(repo.root, path);
     const env = { GITHUB_EVENT_NAME: "", GITHUB_BASE_REF: "", [m.BASELINE_BASE_VAR]: ref };
     return m.checkBaselineAgainstBase({ repoRoot: repo.root, env, headList: m.parseBaseline(JSON.stringify(headList)) });
   }
@@ -520,6 +524,15 @@ describe("the list against the base", () => {
       const prefixKey = "roles.ui-import-in-agent::src/a.ts";
       expect(m.newRuleKeys({ base: ONE, head: { [AGENT]: { [prefixKey]: "example#3" } }, locksEqual: true, baseRulesText: 'export const R = "roles.ui-import-in-agent-skill-or-workflow";\n' })).toEqual([{ pkg: AGENT, key: prefixKey }]);
       expect(m.newRuleKeys({ base: ONE, head: headList, locksEqual: true, baseRulesText: null })).toEqual([]);
+      // Quoted names count even in comments and in files the base rules import.
+      for (const baseRulesText of ['// "roles.made-up-new-rule"\n', "export const R = 'roles.made-up-new-rule';\n", ["export {};\n", "export const R = 'roles.made-up-new-rule';\n"]]) {
+        expect(m.newRuleKeys({ base: ONE, head: headList, locksEqual: true, baseRulesText })).toEqual([]);
+      }
+      const split = { ...base, [RULES_REL]: 'export * from "./more-rules.mjs";\n' };
+      const imported = await compare({ base: { ...split, "scripts/extensions/lib/more-rules.mjs": "export const R = 'roles.made-up-new-rule';\n" }, headList });
+      expect(imported.growth).toEqual([`${AGENT}: ${NEW_KEY} (the base does not hold it)`]);
+      const unread = await compare({ base: split, headList });
+      expect(unread.ok).toBe(false);
     },
     TIMEOUT,
   );
@@ -542,6 +555,15 @@ describe("the list against the base", () => {
     TIMEOUT,
   );
 
+  it.each([
+    ["without a script", {}],
+    ["with a script that does not name it", { [SCRIPT_REL]: "// the check, naming no list\n" }],
+  ])("a list that cannot be read on the base fails closed: %s", async (_label, script) => {
+    const r = await compare({ base: { [LIST_REL]: ONE, ...script }, headList: TWO, unreadable: [LIST_REL] });
+    expect(r.ok, r.lines.join("\n")).toBe(false);
+    expect(r.lines.join("\n")).toContain(`${LIST_REL} cannot be read on the base`);
+  });
+
   it("CI runs the comparison in the Border floors step of gates.yml with that step's base", () => {
     const text = readFileSync(GATES, "utf8");
     const at = text.indexOf("- name: Border floors — base guard");
@@ -550,4 +572,61 @@ describe("the list against the base", () => {
     expect(step).toContain('export CONFORMANCE_BASELINE_BASE="$base"');
     expect(step).toContain("node scripts/extensions/conformance-gate.mjs --list-against-base || status=1");
   });
+});
+
+// The rules of the base are copied out of the base and run, so they must come with the files they import.
+describe("a split is proven with the rules of the base and the files they import", () => {
+  const PINNED = JSON.stringify({ name: AGENT, cinatra: { kind: "agent", apiVersion: "cinatra.ai/v1", dependencies: [], tools: [{ name: "alpha", module: "./cinatra/tools/alpha.json" }] } });
+  const headList = JSON.stringify({ [AGENT]: { [toolKey("alpha")]: "example#1" } });
+  // A made-up base reader of the form before one key per crossing (its finding names no item), with a value in a second file.
+  const reader = (from) =>
+    `import { FILE } from "${from}";\nexport const checkAgentKindRoles = (pkg) => pkg.cinatra.tools.map((t) => ({ rule: "roles.host-run-code-declared-in-agent", file: FILE, detail: \`a package of kind "agent" declares the tool \${JSON.stringify(t.name)}: made-up wording\` }));\n`;
+  const NAMES = 'export const FILE = "package.json";\n';
+  const at = {
+    "in the package folder": ["packages/extensions/check/src/conformance-rules.mjs", "./names.mjs", "packages/extensions/check/src/names.mjs"],
+    "at the old path": ["scripts/extensions/lib/conformance-rules.mjs", "../../audit/names.mjs", "scripts/audit/names.mjs"],
+  };
+  const baseOf = ([rules, from, names]) => ({
+    [rules]: reader(from),
+    [names]: NAMES,
+    "cinatra-required-extensions.lock.json": "{}",
+    "cinatra-dev-extensions.lock.json": "{}",
+    [LIST_REL]: JSON.stringify({ [AGENT]: { [HOST_RUN_KEY]: "example#1" } }),
+    "extensions/example-org/sample-agent/package.json": PINNED,
+  });
+
+  async function compare(files) {
+    const m = await gate();
+    const repo = makeFloorRepo({ base: files, head: { [LIST_REL]: headList } });
+    temps.push(repo.root);
+    const env = { GITHUB_EVENT_NAME: "", GITHUB_BASE_REF: "", [m.BASELINE_BASE_VAR]: "origin/main" };
+    return m.checkBaselineAgainstBase({ repoRoot: repo.root, env, headList: m.parseBaseline(headList) });
+  }
+
+  it.each(Object.keys(at))("admits the split that the base's rules %s prove", async (where) => {
+    const result = await compare(baseOf(at[where]));
+    expect(result.lines.join("\n")).toContain("splits the base entry");
+    expect(result).toMatchObject({ ok: true, status: "held" });
+  }, TIMEOUT);
+
+  it.each(Object.keys(at))("admits nothing when the base lacks a file that its rules %s import", async (where) => {
+    const without = baseOf(at[where]);
+    const names = at[where][2];
+    delete without[names];
+    const result = await compare(without);
+    expect(result.lines).toContain(`[extension-conformance-gate] NOTICE — the split proof could not load the base rules, so no split is admitted: ${names} is not on the base "origin/main"`);
+    expect(result.lines.join("\n")).not.toContain("splits the base entry");
+    expect(result.ok).toBe(false);
+  }, TIMEOUT);
+
+  it("admits nothing when all the base files are present but the import fails", async () => {
+    const layout = at["in the package folder"];
+    const files = baseOf(layout);
+    const names = layout[2];
+    files[names] += 'throw new Error("invalid names in " + import.meta.url);\n';
+    const result = await compare(files);
+    expect(result.lines).toContain(`[extension-conformance-gate] NOTICE — the split proof could not load the base rules, so no split is admitted: invalid names in ${names}`);
+    expect(result.lines.join("\n")).not.toContain("splits the base entry");
+    expect(result.ok).toBe(false);
+  }, TIMEOUT);
 });
