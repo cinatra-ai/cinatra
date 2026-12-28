@@ -3,7 +3,7 @@
  * is asked there too, and a refused choice leaves nothing behind.
  *
  * Real: the schedule setter and the access decision. Doubles: the stores, the queue, the
- * memberships and the session authority. All people are made up.
+ * memberships, the session authority and the readiness check. All people are made up.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { triggerConfigSetSchema } from "../../../trigger/src/mcp/schemas";
@@ -70,6 +70,7 @@ vi.mock("@/lib/pm-integration-providers", () => ({
   deleteRunTriggerPmTask: vi.fn(async () => undefined),
 }));
 vi.mock("@/lib/agent-run-enqueue", () => enqueue);
+vi.mock("@/lib/agent-run-readiness", () => ({ assertAgentRunReadyByPackage: async () => null }));
 vi.mock("@/lib/auth-session", () => ({
   resolveActorGrantsForUserInOrg: vi.fn(async () => ({ orgRole: "member", teamIds: [], projectGrants: [] })),
 }));
