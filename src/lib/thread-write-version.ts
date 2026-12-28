@@ -15,13 +15,15 @@ import "server-only";
  * of the save, after the row went in. It fails when the save is out of date, and
  * the transaction takes everything back.
  *
- * VERSION 0 IS A CONVERSATION THAT THE PAGE HAS JUST MADE UP. A row starts at 1.
- * A save from 0 goes in once, into a row that no save has written: the question of
- * a new conversation can arrive before its first save and make the row.
+ * VERSION 0 IS A CONVERSATION THAT THE PAGE HAS JUST MADE UP, and in the database a row
+ * that no save has written. A row says 0 only when the statement that made it says so.
+ * Every other row starts at 1, also one from before this rule: nobody knows whether a
+ * save wrote it, so a save from 0 must not replace what is there.
  *
- * STILL TO COME, with the first caller: the INSERT of a save must write version 0.
- * Then a conversation that was deleted meanwhile does not come back: the late save
- * makes the row again with 0, and fails here, because it started from 1 or later.
+ * STILL TO COME, with the first caller: the INSERT of a save must write version 0, and
+ * so must the question of a new conversation, which can arrive before its first save and
+ * make the row. A conversation that was deleted meanwhile then does not come back: the
+ * late save makes the row again with 0, and fails here, because it started from 1 or later.
  */
 
 /** What a save says about itself. */
@@ -29,9 +31,8 @@ export type ThreadSaveBase = {
   /**
    * The version that the save started from; 0 for a new conversation.
    *
-   * TRANSITION (2026-12-27): null, a page from before this rule, still goes in.
-   * Such a page can be open while the server is updated. Refuse it one release
-   * after the page names its version.
+   * TRANSITION (2026-12-27): null, no version named, still goes in, because the
+   * page does not name one yet. The change in which it does refuses null.
    */
   readonly version: number | null;
   /** The page that saves, and the number of its save. */
@@ -53,17 +54,15 @@ export function buildThreadWriteVersionQuery(input: {
   const threads = `"${input.schemaName.replaceAll('"', '""')}"."assistant_threads"`;
   // A refused save changes no row. The ELSE is then text that is no number, so the
   // statement fails with that text in its message. The synchronous database road
-  // hands on nothing but the message. A save without a writer leaves the empty
-  // text, so that no later save from 0 takes the row for one that nobody wrote.
+  // hands on nothing but the message.
   return {
     text: `WITH saved AS (
              UPDATE ${threads}
-                SET write_version = write_version + 1, last_writer_id = COALESCE($3::text, ''), last_writer_seq = $4::bigint
+                SET write_version = write_version + 1, last_writer_id = $3::text, last_writer_seq = $4::bigint
               WHERE id = $1
                 AND ($2::bigint IS NULL
                   OR write_version = $2::bigint
-                  OR (last_writer_id = $3::text AND last_writer_seq <= $4::bigint)
-                  OR ($2::bigint = 0 AND write_version = 1 AND last_writer_id IS NULL))
+                  OR (last_writer_id = $3::text AND last_writer_seq <= $4::bigint))
           RETURNING write_version)
            SELECT CASE WHEN count(*) = 1 THEN max(write_version)
                        ELSE ('${OUT_OF_DATE}: ' || count(*))::bigint END AS write_version
