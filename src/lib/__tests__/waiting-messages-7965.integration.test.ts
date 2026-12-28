@@ -139,6 +139,7 @@ async function wire(address: string) {
   });
   await new Promise<void>((resolve) => listener.listen(0, "127.0.0.1", resolve));
   const here = new URL(address);
+  here.hostname = "127.0.0.1";
   here.port = String((listener.address() as AddressInfo).port);
   return {
     address: here.href,
