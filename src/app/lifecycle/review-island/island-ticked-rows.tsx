@@ -39,12 +39,15 @@ function tickedRowsOf(element: Element): string[] {
   }
 }
 
-/** Reports while the island document is mounted. Draws nothing. */
-export function IslandTickedRowsReporter(): null {
+/** Reports while the island document is mounted. Draws nothing. `reader` is the mark of
+ *  the person the server drew this document for. */
+export function IslandTickedRowsReporter({ reader }: { reader: string }): null {
   useEffect(() => {
     // Not framed: there is no card to tell.
     if (window.parent === window) return;
     const told = new Map<string, string>();
+    const tell = (item: string, rows: string[]) =>
+      window.parent.postMessage({ type: ISLAND_TICKED_ROWS_MESSAGE_TYPE, item, rows, reader }, window.location.origin);
     const report = () => {
       const ticked = new Map<string, string[]>();
       for (const element of document.querySelectorAll(`[${TICKED_ROWS_ATTRIBUTE}]`)) {
@@ -55,7 +58,7 @@ export function IslandTickedRowsReporter(): null {
         const state = JSON.stringify(rows);
         if (told.get(item) === state) continue;
         told.set(item, state);
-        window.parent.postMessage({ type: ISLAND_TICKED_ROWS_MESSAGE_TYPE, item, rows }, window.location.origin);
+        tell(item, rows);
       }
     };
     const observer = new MutationObserver(report);
@@ -65,8 +68,20 @@ export function IslandTickedRowsReporter(): null {
       attributes: true,
       attributeFilter: [TICKED_ROWS_ATTRIBUTE],
     });
+    // A document that reloads itself takes its ticks with it: until the next one
+    // reports, no row is ticked. Then it says its ticks again if it comes back.
+    const leave = () => {
+      for (const item of told.keys()) tell(item, []);
+      told.clear();
+    };
+    window.addEventListener("pagehide", leave);
+    window.addEventListener("pageshow", report);
     report();
-    return () => observer.disconnect();
-  }, []);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("pagehide", leave);
+      window.removeEventListener("pageshow", report);
+    };
+  }, [reader]);
   return null;
 }

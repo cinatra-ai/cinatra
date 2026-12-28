@@ -5,13 +5,18 @@
 //
 // The island's host code (`src/app/lifecycle/review-island/island-ticked-rows.tsx`)
 // posts which rows of the reviewed item are ticked. The card acts only on a message
-// from its OWN frame's window, at this document's own origin, with exactly the three
+// from its OWN frame's window, at this document's own origin, with exactly the four
 // fields below. It keeps the keys until "Continue" and decides nothing by them: the
-// server refuses another version than the reviewed one and a key that is no row of it.
+// server refuses another version than the reviewed one, a key that is no row of it, and
+// ticks of a frame that was drawn for another person.
+//
+// THE TICKS BELONG TO THE DOCUMENT ON SCREEN. When the frame is replaced or removed, no
+// row counts as ticked until the frame that stands then reports: the ticks of a document
+// that is gone are never sent, and dropping them would let every row go on.
 // ---------------------------------------------------------------------------
 
-import { createContext, useContext, useEffect, type RefObject } from "react";
-import type { TickedRowsOfRevision } from "@/lib/artifacts/artifact-review-decision";
+import { createContext, useContext, useEffect, useLayoutEffect, type RefObject } from "react";
+import type { ReportedTickedRows } from "@/lib/artifacts/artifact-review-decision";
 
 /** The island half of this literal lives in the island's `island-ticked-rows.tsx`. */
 export const REVIEW_ISLAND_TICKED_ROWS_MESSAGE_TYPE = "cinatra.review-island.ticked-rows";
@@ -21,23 +26,27 @@ export function readIslandTickedRows(
   event: Pick<MessageEvent, "data" | "origin" | "source">,
   frame: HTMLIFrameElement | null,
   ownOrigin: string,
-): TickedRowsOfRevision | null {
+): ReportedTickedRows | null {
   if (event.origin !== ownOrigin) return null;
   if (!frame?.contentWindow || event.source !== frame.contentWindow) return null;
   const data: unknown = event.data;
-  if (typeof data !== "object" || data === null || Object.keys(data).length !== 3) return null;
-  const { type, item, rows } = data as { type?: unknown; item?: unknown; rows?: unknown };
-  if (type !== REVIEW_ISLAND_TICKED_ROWS_MESSAGE_TYPE || typeof item !== "string") return null;
+  if (typeof data !== "object" || data === null || Object.keys(data).length !== 4) return null;
+  const { type, item, rows, reader } = data as Record<string, unknown>;
+  if (type !== REVIEW_ISLAND_TICKED_ROWS_MESSAGE_TYPE || typeof item !== "string" || typeof reader !== "string") return null;
   if (!Array.isArray(rows) || !rows.every((row) => typeof row === "string")) return null;
-  return { representationRevisionId: item, rows };
+  return { representationRevisionId: item, rows, reader };
 }
 
-/** Where the island of a review hands its ticks; null outside a review. */
-export const ReviewTickedRowsContext = createContext<((ticked: TickedRowsOfRevision) => void) | null>(null);
+/** Where the island of a review hands its ticks, and null when its document is gone;
+ *  no value outside a review. */
+export const ReviewTickedRowsContext = createContext<((ticked: ReportedTickedRows | null) => void) | null>(null);
 
-/** The card's listener for one frame. */
-export function useIslandTickedRowsRoad(frameRef: RefObject<HTMLIFrameElement | null>): void {
+/** The card's listener for one frame. `document` is another value for each document the
+ *  card puts into the frame. */
+export function useIslandTickedRowsRoad(frameRef: RefObject<HTMLIFrameElement | null>, document: string | null): void {
   const onTicked = useContext(ReviewTickedRowsContext);
+  // In the same commit that replaces the frame, before anything can be pressed.
+  useLayoutEffect(() => () => onTicked?.(null), [document, onTicked]);
   useEffect(() => {
     if (!onTicked) return;
     const onMessage = (event: MessageEvent) => {

@@ -245,6 +245,12 @@ export interface TickedRowsOfRevision {
   rows: string[];
 }
 
+/** What the frame of a review reports: the ticks, with the mark of the person it was
+ *  drawn for (`review-reader-mark.ts`). The core never sees the mark. */
+export interface ReportedTickedRows extends TickedRowsOfRevision {
+  reader: string;
+}
+
 /** Deduped and sorted, so the same choice is always the same decision. Null is
  *  "no ticks"; a choice without a row is refused. */
 function normalizeTickedRows(

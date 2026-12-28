@@ -63,6 +63,8 @@ export const REVIEW_FLOOR_SUBMISSION_FIELDS = {
     .object({
       representationRevisionId: z.string().min(1).max(200),
       rows: z.array(z.string().min(1).max(MAX_TICKED_ROW_KEY_CHARS)).min(1).max(MAX_TICKED_ROWS),
+      // The mark of the person the frame was drawn for; compared by the decision helper.
+      reader: z.string().min(1).max(100),
     })
     .strict()
     .nullable()

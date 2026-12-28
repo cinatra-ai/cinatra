@@ -7,7 +7,7 @@ import { ArrowRight, CheckCheck, RotateCcw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { FieldError } from "@/components/ui/field";
 import { Textarea } from "@/components/ui/textarea";
-import type { SuggestionDecisionPartition, TickedRowsOfRevision } from "@/lib/artifacts/artifact-review-decision";
+import type { SuggestionDecisionPartition, ReportedTickedRows } from "@/lib/artifacts/artifact-review-decision";
 import {
   REVIEW_FLOOR_LABELS,
   reviewDecideDisabledReason,
@@ -50,7 +50,7 @@ export type SubmitReviewDecisionAction = (input: {
    */
   suggestionDecisions?: SuggestionDecisionPartition | null;
   /** The rows left ticked in the review of a list (cinatra#7947), on Continue only. */
-  tickedRows?: TickedRowsOfRevision | null;
+  tickedRows?: ReportedTickedRows | null;
 }) => Promise<ReviewSubmitOutcome>;
 
 /**
@@ -119,7 +119,7 @@ export function ReviewDecisionBar({
   suggestionSummary?: { accepted: number; total: number };
   /** The rows ticked in the reviewed list, as its view last sent them (cinatra#7947).
    *  Null for an item whose view sends no ticks. */
-  tickedRows?: TickedRowsOfRevision | null;
+  tickedRows?: ReportedTickedRows | null;
   /**
    * WHY REGENERATE CANNOT BE PRESSED ON THIS GATE, when it cannot (cinatra#3080
    * item 4) — the surface model's own sentence, carried verbatim. When set,

@@ -184,7 +184,7 @@ import {
   type ReviewTargetKey,
 } from "@cinatra-ai/agent-ui-protocol/renderable-views";
 import { Button } from "@/components/ui/button";
-import type { SuggestionDecisionPartition, TickedRowsOfRevision } from "@/lib/artifacts/artifact-review-decision";
+import type { SuggestionDecisionPartition, ReportedTickedRows } from "@/lib/artifacts/artifact-review-decision";
 import {
   REGENERATE_MULTI_TARGET_REASON,
   reviewGateHeaderTitle,
@@ -818,7 +818,7 @@ export function ReviewGateCard({
   // under the SAME binding as the decision. When the person changes, the earlier frame
   // can still stand for a moment: no row counts as ticked, so Continue waits until the
   // frame reports again. Dropping the ticks there would let every row go on.
-  const [heldTicks, setTicks] = useState({ binding, ticked: null as TickedRowsOfRevision | null });
+  const [heldTicks, setTicks] = useState({ binding, ticked: null as ReportedTickedRows | null });
   let ticks = heldTicks;
   if (ticks.binding !== binding) {
     ticks = {
@@ -827,7 +827,14 @@ export function ReviewGateCard({
     };
     setTicks(ticks);
   }
-  const onTickedRows = useCallback((ticked: TickedRowsOfRevision) => setTicks({ binding, ticked }), [binding]);
+  // Null: the frame's document is gone, and with it what it had reported.
+  const onTickedRows = useCallback(
+    (ticked: ReportedTickedRows | null) =>
+      setTicks((held) =>
+        ticked ? { binding, ticked } : held.ticked ? { ...held, ticked: { ...held.ticked, rows: [] } } : held,
+      ),
+    [binding],
+  );
   const [decisionReading, setDecisionReading] = useState({
     binding, resolved, generation: 0, inFlight: false, outcome: null as ReviewSettledOutcome | null,
   });
@@ -1086,7 +1093,7 @@ export function ReviewGateCard({
       comment: string | null;
       regeneratePrompt?: string | null;
       suggestionDecisions?: SuggestionDecisionPartition | null;
-      tickedRows?: TickedRowsOfRevision | null;
+      tickedRows?: ReportedTickedRows | null;
     }): Promise<ReviewSubmitOutcome> => {
       try {
         // A broker declaration with no widget user token now sends nothing,
@@ -1640,7 +1647,7 @@ function renderState(args: {
   marksCleared: boolean;
   onToggleMark: (id: string) => void;
   suggestionDecisionsFor: (action: ReviewFloorAction) => SuggestionDecisionPartition | null;
-  tickedRows: TickedRowsOfRevision | null;
+  tickedRows: ReportedTickedRows | null;
   focusBinding: ComposerFocusBinding;
 }): ReactElement | null {
   const {
@@ -2621,7 +2628,7 @@ function ReviewTargetIsland({
   // opens the address the server gave for it. The sandbox stays as it is.
   useIslandOpenRecordRoad(frameRef, headers);
   // The ticked rows of a list, kept by the review this island stands in (cinatra#7947).
-  useIslandTickedRowsRoad(frameRef);
+  useIslandTickedRowsRoad(frameRef, !refused && !waits ? `${load.attempt} ${src}` : null);
 
   const state: IslandLoadState = refused
     ? "timed-out"

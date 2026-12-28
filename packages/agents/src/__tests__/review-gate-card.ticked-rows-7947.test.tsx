@@ -13,7 +13,7 @@ vi.mock("next/navigation", () => ({
 }));
 
 import { LifecycleCardSurfaceProvider, type LifecycleCardAuth } from "../lifecycle-card-runtime";
-import { REVIEW_TARGET_ISLAND_PATH, ReviewGateCard } from "../review-gate-card";
+import { REVIEW_ISLAND_EMPTY_MARKER, REVIEW_TARGET_ISLAND_PATH, ReviewGateCard } from "../review-gate-card";
 
 /** The island half of this literal is `src/app/lifecycle/review-island/island-ticked-rows.tsx`. */
 const MESSAGE_TYPE = "cinatra.review-island.ticked-rows";
@@ -74,7 +74,7 @@ async function post(data: unknown, source: MessageEventSource | null, origin = w
     await Promise.resolve();
   });
 }
-const ticked = (item: string, rows: unknown) => ({ type: MESSAGE_TYPE, item, rows });
+const ticked = (item: string, rows: unknown) => ({ type: MESSAGE_TYPE, item, rows, reader: "mark-1" });
 const button = (name: string) => screen.getByRole("button", { name }) as HTMLButtonElement;
 async function press(name: string): Promise<void> {
   fireEvent.click(button(name));
@@ -98,7 +98,7 @@ describe.each(HOSTS)("on %s", (host) => {
     // red-first-expect: to match object
     expect(posted[1]).toMatchObject({
       disposition: "continue",
-      tickedRows: { representationRevisionId: "rev-1", rows: ["r1", "r3"] },
+      tickedRows: { representationRevisionId: "rev-1", rows: ["r1", "r3"], reader: "mark-1" },
     });
   });
 
@@ -136,9 +136,10 @@ it("a message from another frame or in another form changes nothing", async () =
   await post(ticked("rev-1", ["r9"]), first, "https://evil.example");
   await post(ticked("rev-1", [{ key: "r9" }]), first);
   await post({ ...ticked("rev-1", ["r9"]), values: ["a value"] }, first);
+  await post({ type: MESSAGE_TYPE, item: "rev-1", rows: ["r9"] }, first);
   await press("Continue");
   // red-first-expect: to deeply equal
-  expect(posted[0].tickedRows).toEqual({ representationRevisionId: "rev-1", rows: ["r1"] });
+  expect(posted[0].tickedRows).toEqual({ representationRevisionId: "rev-1", rows: ["r1"], reader: "mark-1" });
 });
 
 it("the review of a new version starts without the ticks of the earlier one", async () => {
@@ -150,7 +151,7 @@ it("the review of a new version starts without the ticks of the earlier one", as
   expect(button("Continue").disabled).toBe(false);
   await post(ticked("rev-2", ["r1", "r2"]), frames()[0].contentWindow);
   await press("Continue");
-  expect(posted[0].tickedRows).toEqual({ representationRevisionId: "rev-2", rows: ["r1", "r2"] });
+  expect(posted[0].tickedRows).toEqual({ representationRevisionId: "rev-2", rows: ["r1", "r2"], reader: "mark-1" });
 });
 
 it("another person on the same open review does not send the ticks of the one before", async () => {
@@ -166,5 +167,56 @@ it("another person on the same open review does not send the ticks of the one be
   await post(ticked("rev-1", ["r1", "r2"]), frames()[0].contentWindow);
   await press("Continue");
   expect(posted).toHaveLength(1);
-  expect(posted[0].tickedRows).toEqual({ representationRevisionId: "rev-1", rows: ["r1", "r2"] });
+  expect(posted[0].tickedRows).toEqual({ representationRevisionId: "rev-1", rows: ["r1", "r2"], reader: "mark-1" });
+});
+
+describe.each(HOSTS)("the ticks go with the document that reported them, on %s", (host) => {
+  // Continue waits for the document on screen; the other two carry no ticks and stay.
+  async function waitsForAReport(frames: () => HTMLIFrameElement[]): Promise<void> {
+    expect(button("Comment").disabled).toBe(false);
+    expect(button("Regenerate").disabled).toBe(false);
+    await post(ticked("rev-1", ["r1", "r2"]), frames()[0].contentWindow);
+    await press("Continue");
+    expect(posted.map((body) => body.tickedRows)).toEqual([
+      { representationRevisionId: "rev-1", rows: ["r1", "r2"], reader: "mark-1" },
+    ]);
+  }
+
+  it("a new address in the same frame", async () => {
+    const { frames } = await mountCard(host, { gate: ["rev-1"] });
+    const before = frames()[0];
+    const address = before.src;
+    await post(ticked("rev-1", ["r1"]), before.contentWindow);
+    try {
+      document.documentElement.classList.add("dark");
+      await settle();
+      expect(frames()[0]).toBe(before);
+      expect(before.src).not.toBe(address);
+      // red-first-expect: expected false to be true
+      expect(button("Continue").disabled).toBe(true);
+      await waitsForAReport(frames);
+    } finally {
+      document.documentElement.classList.remove("dark");
+    }
+  });
+
+  it("a new frame at the same address", async () => {
+    const { frames } = await mountCard(host, { gate: ["rev-1"] });
+    const before = frames()[0];
+    const old = before.contentWindow;
+    await post(ticked("rev-1", ["r1"]), old);
+    // The frame loads the document that says the item cannot be shown; the card then offers a retry.
+    const denial = document.implementation.createHTMLDocument();
+    denial.body.setAttribute("data-conformance-id", REVIEW_ISLAND_EMPTY_MARKER);
+    Object.defineProperty(before, "contentDocument", { configurable: true, value: denial });
+    await act(async () => void before.dispatchEvent(new Event("load")));
+    fireEvent.click(document.querySelector('[data-action="retry-review-target-island -> reload"]')!);
+    await settle();
+    expect(frames()[0]).not.toBe(before);
+    expect(frames()[0].src).toBe(before.src);
+    await post(ticked("rev-1", ["r1"]), old);
+    // red-first-expect: expected false to be true
+    expect(button("Continue").disabled).toBe(true);
+    await waitsForAReport(frames);
+  });
 });

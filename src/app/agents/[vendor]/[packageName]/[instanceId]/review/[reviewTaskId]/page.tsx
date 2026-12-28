@@ -50,7 +50,7 @@ import {
 
 import { loadReviewGateSurface } from "@/app/artifacts/[id]/review-gate-ports";
 import { firstPartyReviewSurfaceRoads } from "@/app/artifacts/[id]/review-surface-roads";
-import type { SuggestionDecisionPartition, TickedRowsOfRevision } from "@/lib/artifacts/artifact-review-decision";
+import type { SuggestionDecisionPartition, ReportedTickedRows } from "@/lib/artifacts/artifact-review-decision";
 import type { ReviewFloorSubmission, ReviewSubmitOutcome } from "@/lib/artifacts/review-surface-model";
 
 import { LIFECYCLE_VIEW_SCHEMA_VERSION } from "@cinatra-ai/agent-ui-protocol/renderable-views";
@@ -355,7 +355,7 @@ export default async function AgentRunReviewPage({
     disposition: ReviewFloorSubmission;
     comment: string | null;
     suggestionDecisions?: SuggestionDecisionPartition | null;
-    tickedRows?: TickedRowsOfRevision | null;
+    tickedRows?: ReportedTickedRows | null;
     regeneratePrompt?: string | null;
   }): Promise<ReviewSubmitOutcome> {
     "use server";

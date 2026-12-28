@@ -158,6 +158,7 @@ import { PdfShellFrameProvider } from "@cinatra-ai/sdk-ui/artifacts/pdf-detail-s
 import { IslandHeightReporter } from "./island-height-reporter";
 import { IslandOpenInCmsListener } from "./island-open-link";
 import { IslandTickedRowsReporter } from "./island-ticked-rows";
+import { reviewReaderMark } from "@/lib/lifecycle/review-reader-mark";
 
 /** Never cached, never statically rendered — the reader is resolved per request. */
 export const dynamic = "force-dynamic";
@@ -528,7 +529,9 @@ export default async function ReviewTargetIslandPage({ searchParams }: PageProps
       <IslandOpenInCmsListener />
 
       {/* cinatra#7947 — tells the card which rows of a list are ticked. Draws nothing. */}
-      <IslandTickedRowsReporter />
+      <IslandTickedRowsReporter
+        reader={reviewReaderMark({ runId, reviewTaskId, orgId: actorCtx.orgId, userId: actorCtx.actor.userId }) ?? ""}
+      />
 
       {/* THE HEIGHT THIS DOCUMENT ACTUALLY DREW, named to the frame that holds
           it. Last, and drawing nothing: `hidden` keeps it out of the flex flow,

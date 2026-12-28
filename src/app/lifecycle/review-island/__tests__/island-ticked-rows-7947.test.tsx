@@ -42,14 +42,14 @@ function add(parent: Element, attrs: Record<string, string>): HTMLElement {
 }
 const item = (key: string, parent: Element = document.body) => add(parent, { "data-island-target-key": key });
 const view = (parent: Element, rows: string) => add(parent, { "data-ticked-rows": rows });
-const told = (key: string, rows: string[]) => [{ type: MESSAGE_TYPE, item: key, rows }, window.location.origin];
+const told = (key: string, rows: string[]) => [{ type: MESSAGE_TYPE, item: key, rows, reader: "mark" }, window.location.origin];
 const settle = () => act(async () => void (await Promise.resolve()));
 
 it("tells the ticks of a view that is on screen before the reporter, and of one that comes later", async () => {
   view(item("rev-a"), '["r1","r2"]');
   // red-first-expect: Cannot find module
   const { IslandTickedRowsReporter } = await loadRoad();
-  render(<IslandTickedRowsReporter />);
+  render(<IslandTickedRowsReporter reader="mark" />);
   expect(posted).toEqual([told("rev-a", ["r1", "r2"])]);
   view(item("rev-b"), '["x"]');
   await settle();
@@ -60,7 +60,7 @@ it("tells each change once, and nothing when only the drawing changes", async ()
   const list = view(item("rev-a"), '["r1","r2"]');
   // red-first-expect: Cannot find module
   const { IslandTickedRowsReporter } = await loadRoad();
-  render(<IslandTickedRowsReporter />);
+  render(<IslandTickedRowsReporter reader="mark" />);
   list.setAttribute("data-ticked-rows", '["r2"]');
   await settle();
   add(list, { class: "page-2" });
@@ -79,26 +79,37 @@ it("names the host's item, not one the view draws, and counts what it cannot rea
   view(twice, '["r2"]');
   // red-first-expect: Cannot find module
   const { IslandTickedRowsReporter } = await loadRoad();
-  render(<IslandTickedRowsReporter />);
+  render(<IslandTickedRowsReporter reader="mark" />);
   expect(posted).toEqual([told("rev-a", ["r1"]), told("rev-c", []), told("rev-d", []), told("rev-e", [])]);
 });
 
 it("tells nothing for an item without ticks, for ticks outside every item, and when nobody frames it", async () => {
   // red-first-expect: Cannot find module
   const { IslandTickedRowsReporter } = await loadRoad();
-  const { unmount } = render(<IslandTickedRowsReporter />);
+  const { unmount } = render(<IslandTickedRowsReporter reader="mark" />);
   item("rev-a");
   view(document.body, '["r1"]');
   await settle();
   unmount();
   Object.defineProperty(window, "parent", originalParent);
   view(item("rev-b"), '["r1"]');
-  render(<IslandTickedRowsReporter />);
+  render(<IslandTickedRowsReporter reader="mark" />);
   expect(posted).toEqual([]);
+});
+
+it("says that no row is ticked when the document leaves, and its ticks again when it comes back", async () => {
+  view(item("rev-a"), '["r1","r2"]');
+  // red-first-expect: Cannot find module
+  const { IslandTickedRowsReporter } = await loadRoad();
+  render(<IslandTickedRowsReporter reader="mark" />);
+  window.dispatchEvent(new Event("pagehide"));
+  expect(posted.slice(1)).toEqual([told("rev-a", [])]);
+  window.dispatchEvent(new Event("pageshow"));
+  expect(posted.slice(2)).toEqual([told("rev-a", ["r1", "r2"])]);
 });
 
 it("the island document mounts the reporter", () => {
   const page = readFileSync(path.join(process.cwd(), "src/app/lifecycle/review-island/page.tsx"), "utf8");
   // red-first-expect: to match
-  expect(page).toMatch(/<IslandTickedRowsReporter \/>/);
+  expect(page).toMatch(/<IslandTickedRowsReporter\s+reader=\{reviewReaderMark\(\{ runId, reviewTaskId, orgId: actorCtx\.orgId, userId: actorCtx\.actor\.userId \}\)/);
 });

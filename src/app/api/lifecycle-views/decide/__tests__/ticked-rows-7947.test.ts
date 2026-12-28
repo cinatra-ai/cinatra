@@ -52,10 +52,19 @@ async function decide(body: Record<string, unknown>) {
   const { status, outcome } = await answerTo(body);
   return status === 200 ? outcome?.kind : status;
 }
-const ticks = (rows: unknown, representationRevisionId = "rev-2") => ({ tickedRows: { representationRevisionId, rows } });
+// New with cinatra#7947, so loaded here: before the change each case fails for its own reason.
+const MARK = "@/lib/lifecycle/review-reader-mark";
+const markOf = async (over: Partial<Record<"runId" | "reviewTaskId" | "orgId" | "userId", string>> = {}) => {
+  const mod = await import(/* @vite-ignore */ MARK).catch(() => null);
+  const mark = mod?.reviewReaderMark({ runId: "run-1", reviewTaskId: "task-1", orgId: "org-1", userId: "u1", ...over });
+  return (mark ?? "no mark") as string;
+};
+let reader = "";
+const ticks = (rows: unknown, representationRevisionId = "rev-2") => ({ tickedRows: { representationRevisionId, rows, reader } });
 
-beforeEach(() => {
+beforeEach(async () => {
   vi.clearAllMocks();
+  reader = await markOf();
   p.commit.mockResolvedValue({ status: "committed" });
   p.text.mockResolvedValue({ text: LIST, truncated: false });
 });
@@ -81,6 +90,24 @@ describe("the ticked rows of a Continue", () => {
     expect(p.commit).not.toHaveBeenCalled();
   });
 
+  it("are refused, and nothing is stored, from a frame drawn for another person, organization or review", async () => {
+    for (const over of [{ userId: "u2" }, { orgId: "org-2" }, { reviewTaskId: "task-2" }, { runId: "run-2" }]) {
+      reader = await markOf(over);
+      // red-first-expect: to deeply equal
+      expect(await answerTo({ disposition: "continue", ...ticks(["a"]) })).toEqual({
+        status: 200,
+        outcome: { kind: "blocked", reason: "targets-mismatch" },
+      });
+    }
+    expect(p.commit).not.toHaveBeenCalled();
+  });
+
+  it("name the person of the frame by a mark that says nobody's name", async () => {
+    // red-first-expect: to match
+    expect(await markOf()).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(await markOf({ userId: "" })).toBe("no mark");
+  });
+
   it("are refused on a Comment and a Regenerate", async () => {
     for (const disposition of ["comment", "regenerate"]) {
       // red-first-expect: to deeply equal
@@ -104,7 +131,7 @@ describe("the ticked rows of a Continue", () => {
   // True before the change too: before it the field was unknown to the validator.
   // red-first-pin: carry keys only: a value beside them, an empty choice and an over-long key are a 400
   it("carry keys only: a value beside them, an empty choice and an over-long key are a 400", async () => {
-    for (const body of [ticks([{ key: "a", name: "x" }]), ticks([]), ticks(["a".repeat(201)]), { tickedRows: { rows: ["a"] } }]) {
+    for (const body of [ticks([{ key: "a", name: "x" }]), ticks([]), ticks(["a".repeat(201)]), { tickedRows: { rows: ["a"], reader } }, { tickedRows: { representationRevisionId: "rev-2", rows: ["a"] } }]) {
       expect(await decide({ disposition: "continue", ...body })).toBe(400);
     }
   });
