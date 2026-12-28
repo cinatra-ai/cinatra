@@ -6,8 +6,8 @@
  * agent that somebody had taken away.
  *
  * REAL CODE: the save of a schedule, its registration in the queue, the release
- * job and the install gate. DOUBLES: the stores, the install records, the queue
- * and the trigger claim, in memory.
+ * job, the install gate and the audit function. DOUBLES: the stores, the install
+ * records, the queue, the trigger claim and the audit's database pool, in memory.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -25,6 +25,7 @@ const state = vi.hoisted(() => ({
   installed: new Map<string, "active" | "archived">(),
   statusFails: false,
   audits: [] as Array<Record<string, unknown>>,
+  auditRows: 0,
 }));
 
 vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
@@ -99,10 +100,16 @@ vi.mock("@/lib/pm-integration-providers", () => ({
   deleteRunTriggerPmTask: async () => undefined,
 }));
 vi.mock("@/lib/agent-run-readiness", () => ({ assertAgentRunReadyByPackage: async () => null }));
-vi.mock("@/lib/authz", async (orig) => ({
-  ...(await orig<typeof import("@/lib/authz")>()),
-  logAuditEvent: async (event: Record<string, unknown>) => void state.audits.push(event),
-}));
+vi.mock("@/lib/authz", async (orig) => {
+  const real = await orig<typeof import("@/lib/authz")>();
+  return {
+    ...real,
+    logAuditEvent: async (event: Parameters<typeof real.logAuditEvent>[0]) => {
+      state.audits.push(event);
+      await real.logAuditEvent(event);
+    },
+  };
+});
 vi.mock("@/lib/org-write/authority", async (orig) => ({
   ...(await orig<typeof import("@/lib/org-write/authority")>()),
   verifySessionAuthority: async () => ({}),
@@ -134,16 +141,26 @@ async function theSetTimeComes(): Promise<void> {
   await runAgentRunTriggerReleaseJob({ runId: RUN }, job.id);
 }
 
+/** The pool the real audit function writes to. */
+const auditPool = {
+  query: async (query: { text: string }) => {
+    if (/insert into .*audit_events/.test(query.text)) state.auditRows += 1;
+    return { rows: [], rowCount: 0 };
+  },
+};
+
 beforeEach(() => {
+  (globalThis as { __cinatraAuditPool?: unknown }).__cinatraAuditPool = auditPool;
   vi.useFakeTimers({ toFake: ["Date"], now: new Date("2027-01-12T08:00:00.000Z") });
   for (const level of ["log", "info", "warn", "error"] as const) vi.spyOn(console, level).mockImplementation(() => undefined);
   Object.assign(state, {
     run: { id: RUN, templateId: "template-1", status: "pending_trigger", lifecycleMoment: "schedule", startedAt: null, runBy: "user-1", orgId: "org-1", inputParams: {} },
-    trigger: null, jobs: [], schedulers: new Set(), starts: [], copies: 0, statusFails: false, audits: [],
+    trigger: null, jobs: [], schedulers: new Set(), starts: [], copies: 0, statusFails: false, audits: [], auditRows: 0,
     installed: new Map([[AGENT, "active"], [NEEDED, "active"]]),
   });
 });
 afterEach(() => {
+  delete (globalThis as { __cinatraAuditPool?: unknown }).__cinatraAuditPool;
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
@@ -180,6 +197,17 @@ describe.each(TAKEN_AWAY)("the agent is %s when the time comes", (_what, takeAwa
     await theSetTimeComes();
     expect([state.starts, state.run.status]).toEqual([["the run"], "queued"]);
   });
+});
+
+it("each of two refused starts of one owner within a minute is written to the audit log -7648", async () => {
+  expect(await save(daily)).toMatchObject({ ok: true });
+  state.installed.set(AGENT, "archived");
+  await theDailyTimeComes("2027-01-12");
+  const again = Date.now() + 30_000;
+  vi.setSystemTime(again);
+  await runAgentRunTriggerReleaseJob({ runId: RUN }, `repeat:${[...state.schedulers][0]}:${again}`);
+  await new Promise((done) => setTimeout(done, 20));
+  expect([state.audits.length, state.auditRows]).toEqual([2, 2]);
 });
 
 /** Both kinds of schedule start. */

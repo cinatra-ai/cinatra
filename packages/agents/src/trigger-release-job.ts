@@ -741,6 +741,8 @@ async function auditRefusedFire(run: RefusedRun, why: Record<string, unknown>): 
       resourceId: run.id,
       operation: "create",
       decision: "denied",
+      // Two refused starts of one owner within a minute are two records.
+      deniedCooldown: "record_every",
       policyVersion: POLICY_VERSION,
       runId: run.id,
       organizationId: run.orgId ?? undefined,
