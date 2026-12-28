@@ -295,7 +295,7 @@ describe("materializeRunArtifacts — fan-out over plain-text members", () => {
 // fixture: one JSON object per episode, each filed unchanged.
 // ---------------------------------------------------------------------------
 
-const PODCAST_EXT = "@cinatra-ai/podcast-artifacts";
+const PODCAST_EXT = "@example/radio-show-artifacts";
 
 const EPISODES_BINDING = {
   extension: PODCAST_EXT,
@@ -358,7 +358,7 @@ describe("materializeRunArtifacts — member-field fan-out over object members",
     resolveBoundArtifactTargetMock.mockResolvedValue({
       ok: true,
       target: {
-        objectTypeId: "@cinatra-ai/podcast-artifacts:artifact",
+        objectTypeId: "@example/radio-show-artifacts:artifact",
         acceptedFileMimeTypes: ["application/json"],
       },
     });
@@ -374,12 +374,12 @@ describe("materializeRunArtifacts — member-field fan-out over object members",
     expect(outcomes.map((o) => o.outputId)).toEqual(["episodes[0]", "episodes[1]"]);
     expect(createSemanticArtifactMock).toHaveBeenCalledTimes(2);
     expect(createSemanticArtifactMock.mock.calls[0][0]).toMatchObject({
-      objectType: "@cinatra-ai/podcast-artifacts:artifact",
+      objectType: "@example/radio-show-artifacts:artifact",
       title: "Episode 12: Shipping on a Friday",
       declaredMime: "application/json",
     });
     expect(createSemanticArtifactMock.mock.calls[1][0]).toMatchObject({
-      objectType: "@cinatra-ai/podcast-artifacts:artifact",
+      objectType: "@example/radio-show-artifacts:artifact",
       title: "Episode 13: The quiet release",
       declaredMime: "application/json",
     });
