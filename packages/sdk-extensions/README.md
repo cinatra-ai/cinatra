@@ -25,7 +25,7 @@ privileged host capability through the injected `ctx` ports — never via a
 
 ## ABI version
 
-The SDK ABI is **`2.24.0`** (`SDK_EXTENSIONS_ABI_VERSION` in
+The SDK ABI is **`2.21.0`** (`SDK_EXTENSIONS_ABI_VERSION` in
 [`src/register.ts`](src/register.ts) — the authoritative source of truth, also
 mirrored as `cinatra.sdkAbiVersion` in this package's `package.json`). A CI gate
 asserts this README, the `register.ts` constant, and the `package.json` field
@@ -168,7 +168,11 @@ The ABI is semantic-versioned independently of the npm package version (see
   mandatory fields, `providerId` and `workspaceId`. Anyone building the payload
   must send both, using `null` for `workspaceId` when the CRM names no workspace
   (cinatra#7129).
-- **`2.24.0`** — added optional `readStoredFile` on `ctx.mcp`: a connector's
+- **`2.20.0`** — the `provider` field of `cinatra.llmProvider` accepts any id
+  that matches `LLM_PROVIDER_ID_PATTERN`. On activation the host records a new
+  provider's declaration and models. It does not yet offer or call that provider
+  (cinatra#5115, cinatra#5116). Older hosts do not record it.
+- **`2.21.0`** — added optional `readStoredFile` on `ctx.mcp`: a connector's
   tool that was called with a reference to a stored binary file gets the file's
   bytes from the host, so the model never carries them. It works only during an
   agent run. The host judges the read by that run and rejects with a readable
