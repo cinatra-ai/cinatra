@@ -5,6 +5,8 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { x as extractTar } from "tar";
+import { execFileSync } from "node:child_process";
+import { closeSync, constants, openSync } from "node:fs";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const state = vi.hoisted(() => ({ sourceRoot: "", root: vi.fn() }));
@@ -244,7 +246,7 @@ describe("cinatra#6986: the license of a package built from a stored template", 
   it("checks the oversized second file before reading either license file", async () => {
     const dir = await writeSource({ license: "SEE LICENSE IN TERMS.txt" }, { LICENSE: "Small", "TERMS.txt": "x".repeat(1_048_577) });
     const reads = vi.spyOn(fs, "readFile");
-    await refused(/TERMS\.txt.*too large/);
+    await refused(/license file named in package\.json is too large/);
     expect(reads.mock.calls.map(([file]) => file).filter((file) => String(file).startsWith(dir))).toEqual([path.join(dir, "package.json")]);
   });
 
@@ -272,7 +274,7 @@ describe("cinatra#6986: the license of a package built from a stored template", 
 
   it("refuses a binary extension even on plain text", async () => {
     await writeSource({ license: "SEE LICENSE IN TERMS.PDF" }, { "TERMS.PDF": "Terms" });
-    await refused(/TERMS\.PDF.*not a text file/);
+    await refused(/license file named in package\.json is not a text file/);
   });
 
   const key = "AKIA" + "QZ7LANTERN2COURI";
@@ -306,5 +308,41 @@ describe("cinatra#6986: the license of a package built from a stored template", 
   it("refuses malformed source JSON without exposing its contents", async () => {
     await writeSource({}, { "package.json": "{private-marker" });
     expect(await refused(/package\.json.*cannot be read/)).not.toContain("private-marker");
+  });
+
+  it("refuses when a staged file cannot be read for the scan", async () => {
+    await writeSource({ license: "MIT" }, { LICENSE: "Terms" });
+    const read = fs.readFile.bind(fs);
+    let failed = false;
+    vi.spyOn(fs, "readFile").mockImplementation(((file: string, options?: never) => {
+      if (!failed && String(file).includes("cinatra-agent-publish-") && String(file).endsWith("LICENSE")) {
+        failed = true;
+        return Promise.reject(new Error("EIO"));
+      }
+      return read(file, options);
+    }) as never);
+    await refused(/LICENSE could not be scanned/);
+  });
+
+  it("refuses a pipe as package.json at once", async () => {
+    const file = path.join(await writeSource({}), "package.json");
+    await fs.unlink(file);
+    execFileSync("mkfifo", [file]);
+    let timer: NodeJS.Timeout | undefined;
+    const late = new Promise<string>((resolve) => { timer = setTimeout(() => resolve("still waiting"), 4000); });
+    const answer = await Promise.race([publish().then(() => "published", (error: Error) => error.message), late]);
+    clearTimeout(timer);
+    try {
+      // Releases a reader that waits on the pipe; with no reader the open fails.
+      closeSync(openSync(file, constants.O_WRONLY | constants.O_NONBLOCK));
+    } catch {}
+    expect(answer).toBe("package.json is not a regular file.");
+    expect(sent).toEqual([]);
+  }, 15_000);
+
+  it("does not name an oversized license file with a credential-like name", async () => {
+    const name = key + ".txt";
+    await writeSource({ license: `SEE LICENSE IN ${name}` }, { [name]: "x".repeat(1_048_577) });
+    expect(await refused(/license file named in package\.json is too large/)).not.toContain(key);
   });
 });

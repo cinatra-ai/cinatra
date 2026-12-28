@@ -185,7 +185,10 @@ export interface PackageFileEntry {
  * whether to scan / publish them). Returns in deterministic alphabetical
  * order for reproducible test output.
  */
-export async function walkPackageFiles(rootAbs: string): Promise<PackageFileEntry[]> {
+export async function walkPackageFiles(
+  rootAbs: string,
+  onUnreadable?: (relPath: string) => void,
+): Promise<PackageFileEntry[]> {
   const out: PackageFileEntry[] = [];
 
   async function walk(dirAbs: string, relDir: string): Promise<void> {
@@ -193,6 +196,7 @@ export async function walkPackageFiles(rootAbs: string): Promise<PackageFileEntr
     try {
       entries = (await fs.readdir(dirAbs, { withFileTypes: true })) as unknown as typeof entries;
     } catch {
+      onUnreadable?.(relDir || ".");
       return;
     }
     entries.sort((a, b) => a.name.localeCompare(b.name));
@@ -211,6 +215,7 @@ export async function walkPackageFiles(rootAbs: string): Promise<PackageFileEntr
         const stat = await fs.stat(childAbs);
         size = stat.size;
       } catch {
+        onUnreadable?.(childRel);
         continue;
       }
       const ext = path.extname(entry.name).toLowerCase();
@@ -255,6 +260,8 @@ const LOCKFILE_NOISE_LINE_PATTERNS: RegExp[] = [
  *   non-example `.env*` file (regardless of content).
  * - `code: "package_file_too_large_to_scan"`, severity `"warning"` for files
  *   above the 1 MB scan cap.
+ * - `code: "package_file_unreadable"`, severity `"warning"` for a file or
+ *   folder that cannot be read.
  *
  * Findings NEVER echo the matched secret string — only the pattern label
  * and `<relPath>:<lineNum>` location.
@@ -263,7 +270,16 @@ export async function scanPackageSiblingFilesForLiteralSecrets(
   packageRootAbs: string,
 ): Promise<ReviewFinding[]> {
   const findings: ReviewFinding[] = [];
-  const files = await walkPackageFiles(packageRootAbs);
+  const unreadable = (relPath: string) => {
+    findings.push({
+      code: "package_file_unreadable",
+      severity: "warning",
+      message: `${relPath} cannot be read, so it was not scanned.`,
+      location: relPath,
+      source: "deterministic",
+    });
+  };
+  const files = await walkPackageFiles(packageRootAbs, unreadable);
 
   for (const file of files) {
     if (file.isEnvBlocked) {
@@ -293,6 +309,7 @@ export async function scanPackageSiblingFilesForLiteralSecrets(
     try {
       content = await fs.readFile(file.absPath, "utf8");
     } catch {
+      unreadable(file.relPath);
       continue;
     }
 

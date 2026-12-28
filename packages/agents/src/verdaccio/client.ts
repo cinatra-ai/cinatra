@@ -451,15 +451,24 @@ async function stageTemplateLicense(input: PublishAgentPackageInput, config: Ver
   if (!dir) return;
 
   const { BINARY_EXTS, MAX_SCAN_BYTES, scanPackageSiblingFilesForLiteralSecrets } = await import("../scan-package-siblings");
+  // A file name from package.json can itself hold a credential, so only fixed names are told.
+  const label = (file: string) =>
+    /^(package\.json|\.spdx|license(\.md|\.txt)?|copying)$/i.test(file) ? file : "The license file named in package.json";
+  const unreadable =
+    "The license file named in package.json cannot be read, so its license is not known. Correct the file or its permissions, then try again.";
+  const hidden = <T>(read: Promise<T>) => read.catch(() => { throw new Error(unreadable); });
   function checkSize(file: string, size: number) {
-    if (size > MAX_SCAN_BYTES) throw new Error(`${file} is too large to scan for credentials.`);
+    if (size > MAX_SCAN_BYTES) throw new Error(`${label(file)} is too large to scan for credentials.`);
   }
   const checkSourceSize = async (file: string) => {
     const info = await stat(path.join(dir, file)).catch((error: NodeJS.ErrnoException) => {
       if (file === "package.json" && (error.code === "ENOENT" || error.code === "ENOTDIR")) return null;
-      throw new LicenseFileUnreadableError(file);
+      if (file === "package.json") throw new LicenseFileUnreadableError(file);
+      throw new Error(unreadable);
     });
     if (!info) return false;
+    // A pipe would block the read.
+    if (!info.isFile()) throw new Error(`${label(file)} is not a regular file.`);
     checkSize(file, info.size);
     return true;
   };
@@ -470,31 +479,41 @@ async function stageTemplateLicense(input: PublishAgentPackageInput, config: Ver
   const entry = source.license;
   if (entry === undefined || entry === null || entry === "") return;
 
-  const files = await listLicenseFiles(dir, entry);
+  const files = await hidden(listLicenseFiles(dir, entry));
   for (const file of files) await checkSourceSize(file);
   const built = buildAgentPackageFiles({ ...input, license: entry }, config);
   const manifest = built.files["package.json"];
   checkSize("package.json", Buffer.byteLength(manifest));
   await writeFile(path.join(tempDir, "package.json"), manifest);
   for (const file of files) {
-    const bytes = await readLicenseFile(dir, file);
+    const bytes = await hidden(readLicenseFile(dir, file));
     checkSize(file, bytes.length);
     if (
       BINARY_EXTS.has(path.extname(file).toLowerCase()) ||
       bytes.some((byte) => byte < 9 || (byte > 13 && byte < 32) || byte === 127)
     ) {
-      throw new Error(`${file} is not a text file.`);
+      throw new Error(`${label(file)} is not a text file.`);
     }
-    await writeFile(path.join(tempDir, file), bytes);
+    await hidden(writeFile(path.join(tempDir, file), bytes));
   }
 
   // Only the manifest and source license files count here, before we write the generated README.
-  const blocker = (await scanPackageSiblingFilesForLiteralSecrets(tempDir)).find((f) => f.severity === "blocker");
-  if (blocker) throw new Error(`${blocker.location} contains a possible credential.`);
+  // Any finding refuses: a file that the scan skipped was not checked.
+  const findings = await scanPackageSiblingFilesForLiteralSecrets(tempDir);
+  const finding = findings.find((f) => f.severity === "blocker") ?? findings[0];
+  if (finding) {
+    const location = finding.location ?? "package.json";
+    const file = location.replace(/:\d+$/, "");
+    const where = label(file) === file ? location : label(file);
+    throw new Error(
+      finding.severity === "blocker" ? `${where} contains a possible credential.` : `${where} could not be scanned for credentials.`,
+    );
+  }
   // The folder has an entry, so no header is read. A missing text is told in own words: the detection names the file of the entry.
   const verdict = await detectSpdxLicense(tempDir);
   if (verdict.tier === "reject") {
-    throw new Error(verdict.reason === "no-text" ? "The license text required by package.json is missing or empty." : verdict.message);
+    throw new Error(verdict.reason === "no-text" ? "The license text required by package.json is missing or empty."
+      : verdict.reason === "unreadable" ? unreadable : verdict.message);
   }
   if (verdict.tier === "copyleft") throw new Error("The copyleft license in package.json requires acknowledgement, which template publishing cannot accept.");
   return built;
