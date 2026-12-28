@@ -230,6 +230,7 @@ Stage 5 also reads comparisons with a fixed path.
 | Position | What the rule reads | Refused | Accepted |
 |---|---|---|---|
 | E | `===`, `!==`, `==` or `!=` between a text and an address, or between a text and the `pathname` of any URL. | `url.pathname === "/kites/view"` | `url.pathname === "/api/a2a"`, `path === "/kites/view"` |
+| E, slash at the end | The same `pathname` after `replace(/\/$/, "")` or `replace(/\/+$/, "")`. | `url.pathname.replace(/\/+$/, "") === "/kites/view"` | `url.pathname.slice(4) === "/kites/view"`, if `url` is no address |
 | E, beginning | `startsWith` with a text, on the same values. The beginning of a route passes. | `url.pathname.startsWith("/kites/")` | `url.pathname.startsWith("/api/")` |
 | E, end | `endsWith` with a text, on an address only. | `siteUrl.endsWith("/kites/view")` | `url.pathname.endsWith("/kites/view")`, if `url` is no address |
 | E, request to core | The `pathname` of `nextUrl` belongs to a request that core receives. | | `request.nextUrl.pathname === "/kites/view"` |
@@ -273,8 +274,11 @@ A file that needs such a table goes on the list `first-party-endpoint-files` wit
 its reason. No file on main needs this.
 
 E does not know a file that core serves from its `public` folder. A comparison of
-the path name of a parsed URL with such a file is refused. With `nextUrl` it passes.
-No file on main needs this.
+the path name of a parsed URL with such a file is refused. The same holds for a path
+that core answers without a page or route file, and for a path name that is no web
+path, such as the name of a database in `new URL(databaseUrl).pathname`. With
+`nextUrl` it passes, but not when `nextUrl` or its `clone()` is held under another
+name. No file on main needs this.
 
 `startsWith` in E compares whole path segments. A text that ends inside a segment of
 a route, such as `/api/a2` for `/api/a2a`, is refused. No file on main has this form.
@@ -290,11 +294,12 @@ that core does not serve.
 
 - `new URL(address, base)` with a second argument as an address.
 - `includes` and `indexOf` with a path, a comparison with a path held in a name or
-  a table, a `case` of a `switch`, and a path in a regular expression. Two regular
-  expressions on main cut `/mcp` from the end of an address
+  a table, a `case` of a `switch`, and a path in a regular expression. One regular
+  expression on main cuts `/mcp` from the end of a path name
   (`src/lib/external-mcp-registry.ts`).
 - The path name of an unknown URL that is held in a name first
-  (`const path = url.pathname; path === "/kites/view"`).
+  (`const path = url.pathname; path === "/kites/view"`), and one that is changed in
+  the comparison by more than its end slash, such as with `toLowerCase()` or `|| "/"`.
 - A path in a plain constant that no address is near. Three such constants on main hold
   the path of the WordPress adapter's server, `/mcp/mcp-adapter-default-server`:
   `DEFAULT_SERVER_REST_PATH` (`src/lib/connector-instance-server-store.ts`),

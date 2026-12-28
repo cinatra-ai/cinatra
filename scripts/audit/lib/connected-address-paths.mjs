@@ -310,8 +310,17 @@ function tablePaths(n, unwrap) {
   return found;
 }
 
+// `/\/$/` and `/\/+$/`: the slashes at the end of a text.
+const endSlash = /^\/\\\/[+*]?\$\/g?$/;
+
 /** `x.pathname`, except of `nextUrl`: that is the address of a request to core. */
-function foreignPathname(e, unwrap) {
+function foreignPathname(value, unwrap) {
+  let e = value;
+  // url.pathname.replace(/\/+$/, "") is still the whole path name.
+  if (ts.isCallExpression(e) && nameOf(unwrap(e.expression), unwrap) === "replace" &&
+      e.arguments[0] && endSlash.test(e.arguments[0].getText()) && literal(unwrap(e.arguments[1])) === "") {
+    e = unwrap(unwrap(e.expression).expression);
+  }
   if (nameOf(e, unwrap) !== "pathname") return false;
   const url = unwrap(e.expression);
   return (ts.isIdentifier(url) ? url.text : nameOf(url, unwrap)) !== "nextUrl";
