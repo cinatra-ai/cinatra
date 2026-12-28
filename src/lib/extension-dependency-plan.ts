@@ -152,6 +152,8 @@ export type PlannedMember = {
   installedRowId?: string;
   /** Only the bundled copy is there, and this installation overrides it. */
   overridesBundled?: true;
+  /** The bundled copy itself serves this member. */
+  usesBundled?: true;
   /** Planned install anchor. Batch preflight replaces it with an existing row's anchor. */
   rowOwnership: RowOwnership;
   /**
@@ -922,6 +924,7 @@ export async function planDependencyInstall(
     let alreadyInstalled = false;
     let installedRowId: string | undefined;
     let overridesBundled = false;
+    let usesBundled = false;
     let action: PlannedMember["action"] = "install";
     let sideBySideEvidence: PlannedMember["sideBySideEvidence"];
     let sideBySideScopeOrgId: string | null | undefined;
@@ -1137,6 +1140,7 @@ export async function planDependencyInstall(
         // A live row with no verdaccio version (dev/local source) counts as
         // present — never auto-reinstall over a dev-managed install.
         alreadyInstalled = true;
+        usesBundled = bundledOnly;
       }
     }
     const member: PlannedMember = {
@@ -1158,6 +1162,7 @@ export async function planDependencyInstall(
       action,
       ...(installedRowId !== undefined ? { installedRowId } : {}),
       ...(overridesBundled ? { overridesBundled } : {}),
+      ...(usesBundled ? { usesBundled } : {}),
       ...(sideBySideEvidence ? { sideBySideEvidence } : {}),
       ...(sideBySideScopeOrgId !== undefined ? { sideBySideScopeOrgId } : {}),
     };

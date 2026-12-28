@@ -61,6 +61,7 @@ type PlanMember = {
   typeId: string;
   edges: unknown[];
   alreadyInstalled: boolean;
+  usesBundled?: true;
   rowOwnership: { ownerLevel: string; ownerId: string | null; organizationId: string | null };
   action: "install" | "update" | "install-side-by-side";
   sideBySideEvidence?: { dependents: string[]; detail: string };
@@ -199,6 +200,15 @@ describe("installAgentPackageWithDependencies — unified-planner routing", () =
       DEP,
       ROOT,
     ]);
+  });
+
+  it("leaves the shared template of a bundled agent at the version an organization installed", async () => {
+    const ROOT = "@cinatra-ai/root-agent";
+    const DEP = "@cinatra-ai/dep-agent";
+    mockPlan(ROOT, [member(DEP, { alreadyInstalled: true, usesBundled: true }), member(ROOT)]);
+    readAgentTemplateByPackageNameMock.mockResolvedValue({ id: "tpl-existing", packageVersion: "2.0.0" });
+    await installAgentPackageWithDependencies({ packageName: ROOT }, INSTANCE_SCOPED_CONFIG);
+    expect(installAgentFromPackageMock.mock.calls.map((c) => c[0].packageName)).toEqual([ROOT]);
   });
 
   it("plans the extension-handler shape at the ANCHOR org scope while leaving template stamping org-less", async () => {

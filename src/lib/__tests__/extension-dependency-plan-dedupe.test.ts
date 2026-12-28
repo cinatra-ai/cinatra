@@ -656,7 +656,7 @@ describe("planDependencyInstall — a dependency installed beside its bundled co
 
   it.each([PLATFORM, WORKSPACE].flatMap((owner) => ["1.0.0", "2.1.0"].map((version) => ({ owner, version }))))(
     "uses the bundled copy at $version for an extension of the $owner.ownerLevel that accepts it", async ({ owner, version }) => {
-    expect(await plan([bundled(version)], owner, ">=1.0.0")).toMatchObject({ version, alreadyInstalled: true, edges: [] });
+    expect(await plan([bundled(version)], owner, ">=1.0.0")).toMatchObject({ version, alreadyInstalled: true, usesBundled: true, edges: [] });
   });
 
   it("refuses an extension of the platform that does not accept the bundled copy", async () => {

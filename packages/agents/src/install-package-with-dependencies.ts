@@ -640,7 +640,7 @@ async function _installAgentPackageWithDependenciesImpl(
       if (isRootNode && input.requireStorePayloadForRoot) continue;
       if (member.alreadyInstalled && !isRootNode) {
         const template = await readAgentTemplateByPackageName(member.packageName);
-        if (template && template.packageVersion === member.version) continue;
+        if (template && (member.usesBundled || template.packageVersion === member.version)) continue;
       }
       const admission = await admitLocalRegistryPackage({
         registryUrl: resolvedConfig.registryUrl,
@@ -671,8 +671,9 @@ async function _installAgentPackageWithDependenciesImpl(
       // Skip only when the template row exists AT THE PLANNED PIN — a
       // version-drifted template (e.g. updated through this direct path while
       // the canonical row stayed behind) reinstalls, exactly as the old blind
-      // path would have.
-      if (template && template.packageVersion === member.version) continue;
+      // path would have. The template of a bundled agent stays as it is: an
+      // organization may have installed another version, and all share the template.
+      if (template && (member.usesBundled || template.packageVersion === member.version)) continue;
     }
     const res = await installAgentFromPackage(
       {
