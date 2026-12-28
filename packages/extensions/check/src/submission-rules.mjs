@@ -127,7 +127,14 @@ export async function checkSubmissionFiles(files) {
       if (name === "package.json") lifecycle(file, content, findings);
       if (content !== null) await secrets(file, content, findings);
     } catch (error) {
-      throw new ScannerError(`${file} (${errorNames.has(error?.name) ? error.name : "Error"})`);
+      // Read once: the name is checked and used from the same reading, and a
+      // name that cannot be read is no name.
+      let kind = "Error";
+      try {
+        const thrown = error?.name;
+        if (errorNames.has(thrown)) kind = thrown;
+      } catch {}
+      throw new ScannerError(`${file} (${kind})`);
     }
   }
   findings.sort((a, b) => compare(a.file, b.file) || (a.line ?? 0) - (b.line ?? 0) || compare(a.rule, b.rule));

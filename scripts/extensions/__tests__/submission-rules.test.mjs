@@ -41,10 +41,23 @@ it("leaves an unstructured long string alone", async () => {
   expect(await scan("data", "u8nK5pXz9rBv7Lw3".repeat(20))).toEqual([]);
 });
 
-// Private keys are read in a later change; until then nothing is said of one.
-it.each(["data", "account.json"])("reads no private key yet, in %s", async (path) => {
+// The npm form of these two files is a token in an address of a package.
+it.each(["package.json", "package-lock.json"])("reads the npm address form in %s and not in another file", async (path) => {
+  const address = (userinfo) => JSON.stringify({ dependencies: { "made-up": `https://${userinfo}github.com/vendorless/made-up.git` } });
+  const data = address(`${"1b2c3d4e5f60".repeat(3)}:x-oauth-basic@`);
+  // The password in the address is reported in any file; the npm form only here.
+  const reported = async (at) => (await scan(at, data)).map(({ detail }) => /\((\w+)\)/.exec(detail)[1]).sort();
+  expect(await reported(path)).toEqual(["basicauth", "npm"]);
+  expect(await reported("src/a.txt")).toEqual(["basicauth"]);
+  expect(await scan(path, address(""))).toEqual([]);
+});
+
+// Private keys are read in a later change; until then nothing is said of one,
+// neither of a block on its own lines nor of one inside a document.
+it.each(["data", "account.json", "key.pem"])("reads no private key yet, in %s", async (path) => {
   const line = (word) => `${"-".repeat(5)}${word} ${["PRIVATE", "KEY"].join(" ")}${"-".repeat(5)}`;
   const block = [line("BEGIN"), Buffer.from("made-up bytes of no key, long enough to look like one").toString("base64"), line("END")].join("\n");
+  expect(await scan(path, block)).toEqual([]);
   expect(await scan(path, JSON.stringify({ private_key_id: "made-up", private_key: block }))).toEqual([]);
 });
 
@@ -186,6 +199,22 @@ it("fails closed when the detector fails, without quoting it", async () => {
     vi.doUnmock("@secretlint/core");
     vi.resetModules();
   }
+});
+
+it("reads the name of an error once", async () => {
+  let reads = 0;
+  const thrown = { get name() { return ++reads === 1 ? "TypeError" : "made-up second text"; } };
+  const entry = { path: "data", get bytes() { throw thrown; } };
+  const error = await checkSubmissionFiles([entry]).then(() => null, (reason) => reason);
+  expect(error?.message).toBe("data (TypeError)");
+  expect(reads).toBe(1);
+});
+
+it("says Error for a name that cannot be read", async () => {
+  const thrown = { get name() { throw new Error("made-up text of the getter"); } };
+  const entry = { path: "data", get bytes() { throw thrown; } };
+  const error = await checkSubmissionFiles([entry]).then(() => null, (reason) => reason);
+  expect(error?.message).toBe("data (Error)");
 });
 
 it("names no error by a name the detector made up", async () => {
