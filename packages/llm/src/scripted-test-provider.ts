@@ -55,13 +55,20 @@ export function assertScriptedProviderNotProduction(env: EnvLike = process.env):
   }
 }
 
-const EDIT_INTENT =
-  /\b(edit|change|rewrite|update|revise|tighten|shorten|summar|title|headline|add|append|fix)\b/i;
+/**
+ * The edit requests the CMS browser tests send. Only these, whole and word for
+ * word, start the site's page-editing agent. A start is a real run under the
+ * person's permissions, so no word search guesses what a person asked.
+ */
+const SITE_EDIT_PROMPTS: ReadonlySet<string> = new Set([
+  "Please rewrite the title to be punchier.",
+  "Please add a short summary.",
+]);
 
 /**
  * The LIFECYCLE-PULL intent (cinatra#2683, epic #2564 S8f proof).
  *
- * Matched against the USER'S INSTRUCTIONS ONLY, exactly like `EDIT_INTENT`.
+ * Matched against the USER'S INSTRUCTIONS ONLY, exactly like `SITE_EDIT_PROMPTS`.
  * When it fires AND the runtime supplied a real self-MCP dispatcher, this
  * provider CALLS the read-only lifecycle pull primitives instead of answering
  * with prose — the deterministic stand-in for the ONE decision a real model
@@ -810,7 +817,7 @@ export async function runScriptedWidgetAssistantTurn(input: {
     const namedPackage = scriptedTurnStartsAgent(input.instructions);
     const startPackage =
       namedPackage ??
-      (EDIT_INTENT.test(input.instructions) ? input.siteAgentPackage?.trim() : null);
+      (SITE_EDIT_PROMPTS.has(input.instructions) ? input.siteAgentPackage?.trim() : null);
     if (startPackage) {
       try {
         await runScriptedAgentStart({

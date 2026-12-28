@@ -130,8 +130,32 @@ describe("runScriptedWidgetAssistantTurn (unified /api/assistants/chat widget se
     expect(captured.toolResults).toHaveLength(0);
   });
 
+  // The site's agent starts only on the two edit requests the browser tests send.
   it.each([
-    ["Please rewrite the title.", "@cinatra-ai/site-agent"],
+    { prompt: "Please rewrite the title to be punchier.", starts: true },
+    { prompt: "Please add a short summary.", starts: true },
+    { prompt: "What is the current title?", starts: false },
+    { prompt: "What is the headline?", starts: false },
+    { prompt: "Please do not add a short summary.", starts: false },
+    { prompt: "Please add a short summary. What would it say?", starts: false },
+    { prompt: "", starts: false },
+  ])("starts the site's agent for $prompt: $starts", async ({ prompt, starts }) => {
+    const { sink, captured } = makeSink();
+    const callSelfMcpTool = vi.fn(async (_call: { name: string }) => JSON.stringify({ runId: "test-run" }));
+    await runScriptedWidgetAssistantTurn({
+      ...sink,
+      instructions: prompt,
+      siteAgentPackage: "@cinatra-ai/site-agent",
+      callSelfMcpTool,
+    });
+    expect(captured.text).toContain(UAT_SENTINEL);
+    expect(callSelfMcpTool).toHaveBeenCalledTimes(starts ? 1 : 0);
+    expect(captured.toolCalls).toHaveLength(starts ? 1 : 0);
+    expect(captured.text.includes("Requested agent")).toBe(starts);
+  });
+
+  it.each([
+    ["Please rewrite the title to be punchier.", "@cinatra-ai/site-agent"],
     ["Use @cinatra-ai/other-agent to rewrite the title.", "@cinatra-ai/other-agent"],
   ])("only emits the dispatched start and its answer for %s", async (instructions, packageName) => {
     const { sink, captured } = makeSink();
@@ -164,7 +188,7 @@ describe("runScriptedWidgetAssistantTurn (unified /api/assistants/chat widget se
     const { sink, captured } = makeSink();
     await runScriptedWidgetAssistantTurn({
       ...sink,
-      instructions: "Please rewrite the title.",
+      instructions: "Please rewrite the title to be punchier.",
       siteAgentPackage: "@cinatra-ai/site-agent",
       callSelfMcpTool: vi.fn(async () => {
         throw new Error("no transport");

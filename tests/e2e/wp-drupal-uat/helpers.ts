@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 
 import { expect, type FrameLocator, type Page } from "@playwright/test";
@@ -175,7 +175,8 @@ function agUiStreamText(body: string): string {
  */
 function declaredSiteAgent(cms: "wordpress" | "drupal"): string {
   const root = path.resolve(__dirname, "../../../extensions");
-  for (const scope of readdirSync(root)) {
+  const scopes = readdirSync(root).filter((entry) => statSync(path.join(root, entry)).isDirectory());
+  for (const scope of scopes) {
     for (const name of readdirSync(path.join(root, scope))) {
       const file = path.join(root, scope, name, "package.json");
       if (!existsSync(file)) continue;
