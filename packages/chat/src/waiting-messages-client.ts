@@ -35,6 +35,8 @@ export type WaitingReply = "done" | "gone" | "failed" | (typeof REFUSALS)[number
 /** Each request may come twice: the server does it once. So a lost reply costs nothing. */
 const TRIES = 3;
 const BETWEEN_TRIES_MS = 1_000;
+/** A request without a reply must not hold up those after it for ever. */
+const LIMIT_MS = 15_000;
 
 const addressOf = (threadId: string, messageId?: string) =>
   `/api/assistants/threads/${encodeURIComponent(threadId)}/waiting${messageId === undefined ? "" : `/${encodeURIComponent(messageId)}`}`;
@@ -44,6 +46,7 @@ const signed = (transport: ConversationServiceTransport | undefined, init: Reque
   ...init,
   headers: { ...(init.body ? { "Content-Type": "application/json" } : {}), ...transport?.authHeaders() },
   credentials: transport?.credentialsMode ?? "include",
+  signal: AbortSignal.timeout(LIMIT_MS),
 });
 
 async function ask(address: string, transport: ConversationServiceTransport | undefined, init: RequestInit): Promise<WaitingReply> {
@@ -61,10 +64,12 @@ async function ask(address: string, transport: ConversationServiceTransport | un
   return "failed";
 }
 
-/** Null: it could not be read. */
+/** Null: it could not be read. In a conversation that is not there, or in which the person
+ *  cannot write, nothing waits. */
 export async function readWaitingMessages(threadId: string, transport?: ConversationServiceTransport): Promise<Waiting | null> {
   try {
     const response = await fetch(addressOf(threadId), signed(transport, { cache: "no-store" }));
+    if (response.status === 404) return { hold: null, messages: [] };
     if (response.status !== 200) return null;
     const { hold, messages } = (await response.json()) as Waiting;
     // What was refused waits for its person, and for no card.

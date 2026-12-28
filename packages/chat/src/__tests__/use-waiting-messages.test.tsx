@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /** cinatra#7966: what waits in a conversation, on one page, on two, and with a bad line. */
-import { act, renderHook } from "@testing-library/react";
+import { act, cleanup, renderHook } from "@testing-library/react";
 import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -17,6 +17,8 @@ const server = {
   /** What happens to the next requests: `lost`: done, but the reply does not come. */
   line: [] as ("lost" | "down")[],
   slow: null as Promise<void> | null,
+  /** It cannot be reached at all. */
+  down: false,
 };
 const json = (status: number, body: unknown) => Response.json(body, { status });
 const refuse = (code: string) => json(409, { code });
@@ -64,6 +66,7 @@ const fetchStub = vi.fn(async (address: string, init: RequestInit = {}) => {
   const body = init.body ? JSON.parse(String(init.body)) : {};
   const what = init.method ? `${init.method} ${body.editing ?? body.text ?? body.message?.id ?? ""}`.trim() : "read";
   server.seen.push(what);
+  if (server.down) throw new TypeError("Failed to fetch");
   const luck = what === "read" ? undefined : server.line.shift();
   if (luck === "down") throw new TypeError("Failed to fetch");
   const reply = handle(init.method ?? "GET", address, body);
@@ -97,10 +100,11 @@ describe("what waits in a conversation", () => {
   beforeEach(() => {
     vi.useFakeTimers();
     vi.stubGlobal("fetch", fetchStub);
-    Object.assign(server, { messages: [], hold: null, sent: [], seen: [], line: [], slow: null });
+    Object.assign(server, { messages: [], hold: null, sent: [], seen: [], line: [], slow: null, down: false });
     onSent.mockReset();
   });
   afterEach(() => {
+    cleanup();
     vi.unstubAllGlobals();
     vi.useRealTimers();
   });
@@ -174,6 +178,68 @@ describe("what waits in a conversation", () => {
     expect(onSent).toHaveBeenCalledOnce();
   });
 
+  it("keeps it also when the page needs longer than the time between two looks, and tells the page of the next one", async () => {
+    server.messages = ["one", "two", "three"].map((id) => ({ id, content: id }));
+    const page = await open();
+    const read: (() => void)[] = [];
+    onSent.mockImplementation(() => new Promise<void>((resolve) => { read.push(resolve); }));
+    leave("one");
+    await pass(9_000);
+    expect(onSent).toHaveBeenCalledOnce();
+    expect(page.shows()).toEqual(["one", "two", "three"]);
+    // The page may have read the conversation before this one was sent.
+    leave("two");
+    await pass(3_000);
+    expect(onSent, "one read after the other").toHaveBeenCalledOnce();
+    read[0]();
+    await pass(0);
+    expect(page.shows()).toEqual(["one", "two", "three"]);
+    read[1]();
+    await pass(0);
+    expect(page.shows()).toEqual(["three"]);
+    expect(onSent).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps it when the page could not read the conversation, and says so again", async () => {
+    server.messages = [{ id: "one", content: "one" }];
+    const page = await open();
+    onSent.mockRejectedValueOnce(new Error("no connection"));
+    leave("one");
+    await pass(3_000);
+    expect(page.shows()).toEqual(["one"]);
+    await pass(3_000);
+    expect(page.shows()).toEqual([]);
+    expect(onSent).toHaveBeenCalledTimes(2);
+  });
+
+  it("is asked for until the first reply comes, also when nothing runs", async () => {
+    server.messages = [{ id: "one", content: "one" }];
+    server.down = true;
+    const page = await open();
+    await pass(30_000);
+    expect(page.shows()).toEqual([]);
+    server.down = false;
+    await pass(3_000);
+    expect(page.shows()).toEqual(["one"]);
+  });
+
+  it.each([[window, "focus"], [document, "visibilitychange"]] as const)("is asked for when the person comes back to a page on which nothing happened", async (where, event) => {
+    const page = await open();
+    await pass(9_000);
+    server.messages = [{ id: "one", content: "one" }];
+    await pass(9_000);
+    expect(page.shows()).toEqual([]);
+    const seen = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    where.dispatchEvent(new Event(event));
+    await pass(0);
+    expect(page.shows()).toEqual([]);
+    seen.mockReturnValue("visible");
+    where.dispatchEvent(new Event(event));
+    await pass(0);
+    expect(page.shows()).toEqual(["one"]);
+    seen.mockRestore();
+  });
+
   it("says so also for a message that was sent before the page ever saw it wait", async () => {
     const page = await open();
     server.sent = ["one"];
@@ -232,18 +298,23 @@ describe("what waits in a conversation", () => {
     expect(onSent, "nobody sent it").not.toHaveBeenCalled();
   });
 
-  it("does not show an old list again when the page needed long to read the conversation", async () => {
+  it("shows the newest list when the page has read the conversation, and stores the next message meanwhile", async () => {
     server.messages = [{ id: "one", content: "one" }, { id: "two", content: "two" }];
     const page = await open();
     let read = () => {};
     onSent.mockReturnValueOnce(new Promise<void>((resolve) => { read = resolve; }));
     leave("one");
     await pass(3_000);
-    await page.does((actions) => actions.remove("two"));
-    expect(page.shows()).toEqual([]);
+    const { actions } = page.result.current;
+    const said = Promise.all([actions!.remove("two"), actions!.add(add("three")), actions!.add(add("four"))]);
+    await pass(0);
+    expect(server.messages.map(({ id }) => id)).toEqual(["three", "four"]);
+    expect(page.shows()).toEqual(["one", "two"]);
     read();
     await pass(0);
-    expect(page.shows()).toEqual([]);
+    expect(await said).toEqual(["done", "done", "done"]);
+    expect(page.shows()).toEqual(["three", "four"]);
+    expect(onSent).toHaveBeenCalledOnce();
   });
 
   it("is deleted also by the page that changes it, and is not held any more", async () => {
@@ -307,6 +378,19 @@ describe("what waits in a conversation", () => {
     expect(server.seen.filter((what) => what === "PATCH renew").length).toBeLessThanOrEqual(1);
   });
 
+  it("is not held by a page that went away before it heard that it may change it", async () => {
+    server.messages = [{ id: "one", content: "one" }];
+    const page = await open();
+    server.line = ["down"]; // the second try gets through, a second later
+    const begun = page.result.current.actions!.beginEdit("one");
+    page.unmount();
+    await pass(2_000);
+    expect(await begun).toBe("done");
+    expect(server.messages[0].page).toBeUndefined();
+    await pass(60_000);
+    expect(server.seen).not.toContain("PATCH renew");
+  });
+
   it("goes on holding a change when a renewal gets no reply", async () => {
     server.messages = [{ id: "one", content: "one" }];
     const page = await open();
@@ -347,6 +431,8 @@ describe("what waits in a conversation", () => {
     const page = await open({ answering: true });
     page.unmount();
     const closed = looks();
+    window.dispatchEvent(new Event("focus"));
+    document.dispatchEvent(new Event("visibilitychange"));
     await pass(30_000);
     expect(looks()).toBe(closed);
   });

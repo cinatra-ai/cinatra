@@ -46,7 +46,8 @@ type Page = {
   /** An answer runs, or the page waits for one from outside. */
   answering: boolean;
   /** A message does not wait any more, and not because this page deleted it. The page reads
-   *  the conversation. Until that is done the message stays where it is. */
+   *  the conversation. Until that is done the message stays where it is, and when it fails
+   *  the page is told again. It must come to an end: the list waits for it. */
   onSent: () => Promise<void> | void;
 };
 
@@ -59,6 +60,12 @@ function followWaiting(threadId: string) {
   let listener: (() => void) | null = null;
   /** The messages that wait as far as this page knows, also one that it has just added. */
   let known = new Set<string>();
+  /** The messages that do not wait any more, and of which the page was told. */
+  const told = new Set<string>();
+  /** The page reads the conversation, once after the other. */
+  let reading: Promise<unknown> = Promise.resolve();
+  /** Nobody knows yet what waits here. */
+  let unread = true;
   let begun = 0;
   /** A look that began before this one says nothing new. */
   let newest = 0;
@@ -69,10 +76,18 @@ function followWaiting(threadId: string) {
     const waiting = await readWaitingMessages(threadId, page.transport);
     if (!listener || !waiting || mine <= newest) return;
     newest = mine;
-    const before = known;
-    known = new Set(waiting.messages.map(({ message }) => message.id));
-    if ([...before].some((id) => !known.has(id))) await page.onSent();
-    if (mine !== newest) return;
+    unread = false;
+    const now = new Set(waiting.messages.map(({ message }) => message.id));
+    const untold = () => [...known].filter((id) => !now.has(id) && !told.has(id));
+    const gone = untold();
+    if (gone.length > 0) {
+      for (const id of gone) told.add(id);
+      reading = reading.then(() => page.onSent()).catch(() => gone.forEach((id) => told.delete(id)));
+    }
+    // Also a later look waits for the page, or the message would be nowhere for a moment.
+    await reading;
+    if (mine !== newest || untold().length > 0) return;
+    known = now;
     shown = waiting;
     listener?.();
   }
@@ -96,18 +111,19 @@ function followWaiting(threadId: string) {
   const actions: WaitingActions = {
     add(added) {
       const { id } = added.message;
-      const reply = adding.then(async () => {
-        const said = await addWaitingMessage(threadId, added, page.transport);
+      const asked = adding.then(() => addWaitingMessage(threadId, added, page.transport));
+      adding = asked;
+      return asked.then(async (said) => {
         if (said === "done") known.add(id);
         await lookAgain();
         return said === "failed" && stored(id) ? "done" : said;
       });
-      adding = reply;
-      return reply;
     },
     async beginEdit(messageId) {
       const said = await change(messageId, { editing: "begin" });
-      if (said === "done") {
+      // The page went away meanwhile. Nobody changes the message now.
+      if (said === "done" && !listener) void change(messageId, { editing: "leave" });
+      else if (said === "done") {
         endEdit(messageId);
         edits.set(messageId, setInterval(async () => {
           const renewed = await change(messageId, { editing: "renew" });
@@ -154,13 +170,19 @@ function followWaiting(threadId: string) {
     let looked = true;
     void look();
     const timer = setInterval(() => {
-      const needed = page.answering || known.size > 0;
+      const needed = page.answering || known.size > 0 || unread;
       // Once more after the end: another page can have added one in the last moment.
       if (needed || looked) void look();
       looked = needed;
     }, BETWEEN_LOOKS_MS);
+    // Another page can have added one while nothing happened here.
+    const back = () => { if (document.visibilityState === "visible") void look(); };
+    window.addEventListener("focus", back);
+    document.addEventListener("visibilitychange", back);
     return () => {
       listener = null;
+      window.removeEventListener("focus", back);
+      document.removeEventListener("visibilitychange", back);
       clearInterval(timer);
       for (const messageId of edits.keys()) {
         endEdit(messageId);

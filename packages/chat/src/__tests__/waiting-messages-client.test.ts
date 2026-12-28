@@ -7,17 +7,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // Loaded here, so a missing module is a failed test and not a file that does not load.
 const client = (await import("../waiting-messages-client").catch(() => ({}))) as typeof import("../waiting-messages-client");
 
-type Reply = [status: number, body?: unknown] | "no connection";
+type Reply = [status: number, body?: unknown] | "no connection" | "no reply";
 const replies: Reply[] = [];
-const fetchStub = vi.fn<(url: string, init: RequestInit) => Promise<Response>>(async () => {
+const fetchStub = vi.fn<(url: string, init: RequestInit) => Promise<Response>>(async (_url, { signal }) => {
   const reply = replies.shift() ?? [204];
-  if (reply === "no connection") throw new TypeError("Failed to fetch");
+  if (reply === "no reply") await new Promise((_, reject) => signal?.addEventListener("abort", () => reject(signal.reason)));
+  if (typeof reply === "string") throw new TypeError("Failed to fetch");
   return new Response(reply[1] === undefined ? null : JSON.stringify(reply[1]), { status: reply[0] });
 });
 const calls = () => fetchStub.mock.calls.map(([url, init]) => ({ url, ...init, body: init.body && JSON.parse(String(init.body)) }));
 
 async function ends<T>(work: Promise<T>): Promise<T> {
-  await vi.advanceTimersByTimeAsync(10_000);
+  await vi.advanceTimersByTimeAsync(50_000);
   return work;
 }
 const waiting = (id: string, over = {}) => ({
@@ -29,12 +30,19 @@ describe("the requests for the messages that wait", () => {
     expect(client.readWaitingMessages, "the requests exist").toBeTypeOf("function");
     vi.useFakeTimers();
     vi.stubGlobal("fetch", fetchStub);
+    // The real one does not follow the clock of the test.
+    vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+      const limit = new AbortController();
+      setTimeout(() => limit.abort(new DOMException("too late", "TimeoutError")), ms);
+      return limit.signal;
+    });
     fetchStub.mockClear();
     replies.length = 0;
   });
   afterEach(() => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
+    vi.restoreAllMocks();
   });
 
   it("send only what the server knows of a message", async () => {
@@ -70,7 +78,7 @@ describe("the requests for the messages that wait", () => {
   it("are sent three times when nobody replies, and once after a clear reply", async () => {
     const remove = () => ends(client.changeWaitingMessage("t-1", "m-1", "p", "delete"));
     for (const [first, said, times] of [
-      ["no connection", "done", 2], [[503], "done", 2], [[401], "done", 2], [[200], "done", 2],
+      ["no connection", "done", 2], ["no reply", "done", 2], [[503], "done", 2], [[401], "done", 2], [[200], "done", 2],
       [[404], "gone", 1], [[400], "failed", 1], [[409, { code: "already-sent" }], "already-sent", 1],
       [[409, { code: "a-new-one" }], "failed", 1], [[409], "failed", 1],
     ] as [Reply, string, number][]) {
@@ -79,17 +87,24 @@ describe("the requests for the messages that wait", () => {
       expect([await remove(), fetchStub.mock.calls.length], JSON.stringify(first)).toEqual([said, times]);
       replies.length = 0;
     }
-    replies.push([503], [503], [503]);
-    expect(await remove()).toBe("failed");
+    for (const reply of [[503], "no reply"] as Reply[]) {
+      replies.push(reply, reply, reply);
+      expect(await remove()).toBe("failed");
+    }
   });
 
   it("read what waits, and say when they could not", async () => {
     const all = { hold: "card", messages: [waiting("m-1"), waiting("m-2", { refused: true })] };
-    replies.push([200, all], [200, { hold: null }], [500, { hold: null, messages: [] }], [404], "no connection");
+    replies.push([200, all], [200, { hold: null }], [500, { hold: null, messages: [] }], [401], "no connection", "no reply");
     expect(await client.readWaitingMessages("t-1")).toEqual(all);
-    for (let left = 4; left > 0; left -= 1) expect(await client.readWaitingMessages("t-1")).toBeNull();
+    for (let left = 5; left > 0; left -= 1) expect(await ends(client.readWaitingMessages("t-1"))).toBeNull();
     expect(replies).toEqual([]);
     expect(new Set(calls().map(({ cache }) => cache))).toEqual(new Set(["no-store"]));
+  });
+
+  it("find nothing in a conversation that is not there, or in which the person cannot write", async () => {
+    replies.push([404, { error: "Not found" }]);
+    expect(await client.readWaitingMessages("t-1")).toEqual({ hold: null, messages: [] });
   });
 
   it("do not say that refused messages wait for a card", async () => {
