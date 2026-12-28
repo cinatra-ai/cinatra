@@ -1301,25 +1301,11 @@
       "@cinatra-ai/screenshot-artifact": 2,
       "@cinatra-ai/slide-deck-artifact": 2
     },
-    "src/lib/artifacts/__tests__/context-attestation-1151-stale-install.test.ts": {
-      "@cinatra-ai/blog-draft-writer-agent": 1,
-      "@cinatra-ai/blog-idea-artifact": 1,
-      "@cinatra-ai/blog-idea-generator-agent": 1,
-      "@cinatra-ai/blog-pipeline-agent": 2,
-      "@cinatra-ai/blog-post-artifact": 1,
-      "@cinatra-ai/brand-voice-artifact": 3
-    },
-    "src/lib/artifacts/__tests__/context-attestation-declaration.test.ts": {
-      "@cinatra-ai/brand-voice-artifact": 1
-    },
     "src/lib/artifacts/__tests__/context-attestation.test.ts": {
       "@cinatra-ai/blog-pipeline-agent": 1
     },
     "src/lib/artifacts/__tests__/context-resolver-dashboard-exclusion.integration.test.ts": {
       "@cinatra-ai/dashboard-artifact": 2
-    },
-    "src/lib/artifacts/__tests__/context-route-declaration-gate.test.ts": {
-      "@cinatra-ai/brand-voice-artifact": 1
     },
     "src/lib/artifacts/__tests__/context-route-multivendor-oas.test.ts": {
       "@cinatra-ai/brand-voice-artifact": 1
