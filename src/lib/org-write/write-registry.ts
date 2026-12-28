@@ -1577,6 +1577,19 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
   },
 
   {
+    // The late sign of an agent that the answer started, after the answer ended.
+    module: "src/lib/assistant-answer-store.ts",
+    exportName: "changeEndedAnswer",
+    capability: "content.write",
+    orgIdExtractor:
+      "none at the store boundary (run-scoped UPDATE of an ended answer; the caller is the tool call of that run)",
+    storageReferences: ["assistant_turns"],
+    cascadeOwnership: "inert-history",
+    importBanned: true,
+    allowedImporters: ["src/lib/assistant-runtime/started-agent.ts"],
+  },
+
+  {
     module: "src/lib/assistant-answer-store.ts",
     exportName: "requestAnswerStop",
     capability: "content.write",
