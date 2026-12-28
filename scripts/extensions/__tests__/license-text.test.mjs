@@ -33,6 +33,53 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `;
 const MIT = `MIT License\n\nCopyright (c) 2026 Example Org\n\n${MIT_BODY}`;
+const ISC_BODY = `Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR
+IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+`;
+const THIRD_CONDITION = `3. Neither the name of the copyright holder nor the names of its contributors
+may be used to endorse or promote products derived from this software without
+specific prior written permission.
+
+`;
+const BSD_3_BODY = `Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice,
+this list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+this list of conditions and the following disclaimer in the documentation
+and/or other materials provided with the distribution.
+
+${THIRD_CONDITION}THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
+LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+POSSIBILITY OF SUCH DAMAGE.
+`;
+const BSD_2_BODY = BSD_3_BODY.replace(THIRD_CONDITION, "");
+const COPYRIGHT = "Copyright (c) 2026 Example Org";
+/** For each license that can stand below a title, its titles and its text. The first title is used in the rows below. */
+const TITLED = {
+  ISC: [["ISC License", "The ISC License", "ISC License (ISC)"], ISC_BODY],
+  "BSD-2-Clause": [["BSD 2-Clause License", "The 2-Clause BSD License", 'BSD 2-Clause "Simplified" License'], BSD_2_BODY],
+  "BSD-3-Clause": [["BSD 3-Clause License", "The 3-Clause BSD License", 'BSD 3-Clause "New" or "Revised" License'], BSD_3_BODY],
+};
 
 /** `text` with `from` replaced; the test fails when `from` is not there exactly once. */
 function changed(text, from, to) {
@@ -112,13 +159,29 @@ const STANDARD = {
     ["with each character that ends a line", ...withEnds(APACHE)],
     ["with a line that begins with the word Copyright in its terms", ...brokenBefore(ONE_LINE(OPEN), "Copyright "), ...brokenBefore(ONE_LINE(TERMS), "Copyright ")],
   ],
+  ...Object.fromEntries(Object.entries(TITLED).map(([name, [titles, body]]) => {
+    const whole = `${titles[0]}\n\n${COPYRIGHT}\n\n${body}`;
+    return [name, [
+      ["as a title, a copyright line and the text", whole],
+      ["without a title", `${COPYRIGHT}\n\n${body}`],
+      ["without a title and a copyright line", body],
+      ["with two copyright lines", `${titles[0]}\n\nCopyright (c) 2025 AT&T\n${COPYRIGHT}\n\n${body}`],
+      ["with an old copyright line", `Copyright (c) 2026, Example Org. All rights reserved.\n\n${body}`],
+      ["with each title", ...titles.map((title) => `${title}\n${body}`)],
+      ["with other spaces, in its title and its copyright line too", ...spaced(whole)],
+      ["in lines of any width", ...folded(`${titles[0]} ${body}`), ...folded(body).map((lines) => `${titles[0]}\n${COPYRIGHT}\n${lines}`)],
+      ["with each character that ends a line", ...withEnds(whole)],
+    ]];
+  })),
 };
+const NAMES = Object.keys(STANDARD);
 const ROWS = Object.entries(STANDARD).flatMap(([name, rows]) => rows.map(([how, ...texts]) => [name, how, texts]));
-const OTHER = { MIT: "Apache-2.0", "Apache-2.0": "MIT" };
 
 describe("a file that is as a whole a standard text", () => {
   it.each(ROWS)("%s %s is refused under the other name", (name, _, texts) => {
-    for (const text of texts) expect(brief(OTHER[name], { LICENSE: text }), text.slice(0, 80)).toEqual(refused());
+    for (const other of NAMES.filter((one) => one !== name)) {
+      for (const text of texts) expect(brief(other, { LICENSE: text }), `${other}: ${text.slice(0, 80)}`).toEqual(refused());
+    }
   });
 
   // red-first-pin: is accepted under its own name
@@ -130,9 +193,19 @@ describe("a file that is as a whole a standard text", () => {
     for (const file of ["LICENSE", "LICENSE.md", "license.txt", "COPYING"]) expect(brief("Apache-2.0", { [file]: MIT }), file).toEqual(refused(file));
     expect(found({ license: "Apache-2.0" }, { LICENSE: MIT })[0].detail).toContain("Put the text of Apache-2.0 in the file, or name MIT in package.json");
   });
+
+  it("is refused with the names of both licenses", () => {
+    for (const name of NAMES) {
+      for (const other of NAMES.filter((one) => one !== name)) {
+        expect(found({ license: name }, { LICENSE: STANDARD[other][0][1] })[0].detail).toBe(
+          `package.json names the license ${name}, but this file is the text of ${other}. Put the text of ${name} in the file, or name ${other} in package.json.`,
+        );
+      }
+    }
+  });
 });
 
-// Texts that are no standard text as a whole. Each gets the same hint, under both names.
+// Texts that are no standard text as a whole. Each gets the same hint, under each name.
 const NOT_STANDARD = [
   ["a blank file", " \n"],
   ["a title and a copyright line without a text", "MIT License\n\nCopyright (c) 2026 Example Org\n"],
@@ -177,13 +250,40 @@ const NOT_STANDARD = [
   ["MIT with its text twice", `${MIT}\n${MIT_BODY}`, `${MIT}\n${MIT}`],
   ["Apache-2.0 with a part twice", `${APACHE}\n${APACHE}`, `${TERMS}\n${APACHE}`, `${APACHE}\n${APACHE.slice(TERMS.length)}`, APACHE.replace(/^ *Copyright \d.*$/m, "$&\n$&"), changed(APACHE, END, `${END}\n${END}`)],
   ["Apache-2.0 below a title of MIT", `MIT License\n${APACHE}`],
+  ["ISC with one other word", changed(ISC_BODY, "and/or", "and"), changed(ISC_BODY, "with or without fee", "without fee")],
+  ["ISC with the name of its owner in place of the author", ISC_BODY.replaceAll("THE AUTHOR", "ISC")],
+  ["BSD-3-Clause without its third condition below its own title", `BSD 3-Clause License\n\n${COPYRIGHT}\n\n${BSD_2_BODY}`],
+  ["BSD-3-Clause with the name of the holder in its third condition", changed(BSD_3_BODY, "the name of the copyright holder", "the name of Example Org")],
+  ["BSD-3-Clause with bullets", BSD_3_BODY.replace(/^\d\. /gm, "* ")],
+  ["BSD-2-Clause with one other word", changed(BSD_2_BODY, "are permitted", "are not permitted")],
+  ["BSD-3-Clause with another third condition", changed(BSD_3_BODY, "specific prior written permission", "permission"), changed(BSD_3_BODY, "3. Neither", "4. Neither"), changed(BSD_3_BODY, "Neither the name", "The name")],
+  ["BSD-3-Clause with its third condition twice", changed(BSD_3_BODY, THIRD_CONDITION, THIRD_CONDITION + THIRD_CONDITION)],
+  ["BSD-3-Clause with a fourth condition", changed(BSD_3_BODY, THIRD_CONDITION, `${THIRD_CONDITION}4. ${SENTENCE}\n\n`)],
+  ...Object.entries(TITLED).flatMap(([name, [titles, body]]) => {
+    const whole = `${titles[0]}\n\n${COPYRIGHT}\n\n${body}`;
+    return [
+      [`${name} without one of its words`, ...body.trim().split(/\s+/).map((_, i, all) => all.toSpliced(i, 1).join(" "))],
+      [`${name} with a sentence below it`, `${whole}\n${SENTENCE}\n`],
+      [`${name} with a sentence above it`, `${SENTENCE}\n${whole}`, `${SENTENCE}\n${body}`],
+      [`${name} with a sentence below its copyright line, for each character that ends a line`, ...LINE_ENDS.map((end) => changed(whole, `${COPYRIGHT}\n`, `${COPYRIGHT}${end}${SENTENCE}\n`))],
+      [`${name} with the line "All rights reserved." below its copyright line`, `${COPYRIGHT}\nAll rights reserved.\n\n${body}`],
+      [`${name} below a line that does not begin with the word Copyright`, `(c) 2026 Example Org\n\n${body}`, `\u00a9 2026 Example Org\n\n${body}`],
+      [`${name} below a title that is not known`, ...["BSD License", "New BSD License", "ISC", "ISC LICENSE", `# ${titles[0]}`].map((title) => `${title}\n\n${body}`)],
+      [`${name} with its copyright line and its text in one line`, ONE_LINE(whole)],
+      [`${name} with two titles`, `${titles[0]}\n${whole}`, `${titles[1]}\n${titles[0]}\n${body}`],
+      [`${name} with a title below its copyright line`, `${COPYRIGHT}\n${titles[0]}\n${body}`],
+      [`${name} below the title of another license`, ...["MIT License", ...Object.values(TITLED).flatMap(([others]) => others).filter((title) => !titles.includes(title))].map((title) => `${title}\n${body}`)],
+      [`${name} with its text twice`, `${whole}\n${body}`, `${whole}\n${whole}`],
+      [`${name} and the text of another license in one file`, ...[MIT_BODY, ISC_BODY, BSD_2_BODY, BSD_3_BODY].map((other) => `${whole}\n${other}`)],
+    ];
+  }),
 ];
 
 describe("a file that is no standard text", () => {
   it.each(NOT_STANDARD.map(([what, ...texts]) => [what, texts]))("%s gets the one hint and is not refused", (_, texts) => {
     for (const text of texts) {
-      expect([MIT, APACHE]).not.toContain(text);
-      for (const name of ["MIT", "Apache-2.0"]) expect(brief(name, { LICENSE: text }), `${name}: ${JSON.stringify(text.slice(0, 80))}`).toEqual(hinted());
+      expect([MIT, APACHE, ISC_BODY, BSD_2_BODY, BSD_3_BODY]).not.toContain(text);
+      for (const name of NAMES) expect(brief(name, { LICENSE: text }), `${name}: ${JSON.stringify(text.slice(0, 80))}`).toEqual(hinted());
     }
   });
 
@@ -208,6 +308,13 @@ describe("more than one license file", () => {
     expect(brief("MIT", { COPYING: APACHE, "LICENSE.md": "made up" })).toEqual(hinted("LICENSE.md"));
   });
 
+  it("one file with the named text beside two other texts is enough, and without it the first is refused", () => {
+    expect(brief("BSD-3-Clause", { COPYING: ISC_BODY, LICENSE: BSD_2_BODY, "LICENSE.md": BSD_3_BODY })).toEqual([]);
+    expect(brief("BSD-3-Clause", { COPYING: ISC_BODY, LICENSE: BSD_2_BODY })).toEqual(refused("COPYING"));
+    // The sentence names the text of the file that the finding names.
+    expect(found({ license: "BSD-3-Clause" }, { COPYING: ISC_BODY, LICENSE: BSD_2_BODY })[0].detail).toContain("this file is the text of ISC.");
+  });
+
   it("the other text in each file is refused once", () => {
     expect(brief("MIT", { COPYING: APACHE, "LICENSE.md": TERMS })).toEqual(refused("COPYING"));
   });
@@ -229,7 +336,7 @@ describe("not read", () => {
 
   // red-first-pin: another name, an expression and the old field get no finding
   it("another name, an expression and the old field get no finding", () => {
-    for (const license of ["ISC", " MIT ", "mit", "MIT OR Apache-2.0", "SEE LICENSE IN LICENSE", "toString", { type: "MIT" }]) {
+    for (const license of ["Unlicense", "0BSD", "BSD", "BSD-3-Clause-Clear", "BSD-4-Clause", "isc", "MIT OR ISC", " MIT ", "mit", "MIT OR Apache-2.0", "SEE LICENSE IN LICENSE", "toString", { type: "MIT" }]) {
       expect(brief(license, { LICENSE: APACHE }), JSON.stringify(license)).toEqual([]);
     }
     expect(found({ licenses: "MIT" }, { LICENSE: APACHE })).toEqual([]);
@@ -240,7 +347,7 @@ describe("not read", () => {
 it("the installation and the check of a repository do not run this rule", async () => {
   const root = mkdtempSync(join(tmpdir(), "license-text-"));
   try {
-    for (const [rel, text] of Object.entries(packageOf({ license: "MIT" }, { LICENSE: APACHE }))) {
+    for (const [rel, text] of Object.entries(packageOf({ license: "MIT" }, { LICENSE: BSD_3_BODY }))) {
       mkdirSync(dirname(join(root, rel)), { recursive: true });
       writeFileSync(join(root, rel), text);
     }
