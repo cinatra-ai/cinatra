@@ -3048,10 +3048,10 @@ const POINTS: Record<string, () => Promise<void>> = {
         await mkdir(path.dirname(path.join(storeDir, f.name)), { recursive: true });
         await writeFile(path.join(storeDir, f.name), f.content);
       }
-      await enforceKindRoleRulesInertly({}, { storeDir, packageName: CONNECTOR, isLiveDigest: () => false, expectedKind: "connector" });
+      return enforceKindRoleRulesInertly({}, { storeDir, packageName: CONNECTOR, isLiveDigest: () => false, expectedKind: "connector" }).then(() => "not refused", (err: Error) => err.message);
     };
-    await expect(enforced([...CONNECTOR_PORTS, "jobs"])).rejects.toThrow(/refusing to install [^]*\[assistant\.chat-port\] package\.json/);
-    await enforced(CONNECTOR_PORTS);
+    expect(await enforced([...CONNECTOR_PORTS, "jobs"])).toMatch(/refusing to install [^]*\[assistant\.chat-port\] package\.json/);
+    expect(await enforced(CONNECTOR_PORTS)).toBe("not refused");
 
     // Read here, not at the top, so this file still loads on a tree without
     // the two boot modules (the red-first gate runs it there).

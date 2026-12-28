@@ -158,6 +158,8 @@ describe("the capability ids in the code", () => {
     `import { ${NAME} as ID } from ${SDK};\nuse({ ID });`,
     `import * as sdk from ${SDK};\nuse(sdk.${NAME});`,
     `export { ${NAME} } from ${SDK};`,
+    `import { ${NAME} as ID } from ${SDK};\nexport { ID };`,
+    `import { ${NAME} as ID } from ${SDK};\nexport { ID as Other };`,
   ])("reads the SDK's constant used as a value: %s", (text) => {
     expect(judge(MODEL, { "src/a.ts": text })).toEqual([[PROVIDER, "src/a.ts"]]);
   });
@@ -177,8 +179,10 @@ describe("the files", () => {
   const TESTS = ["src/__tests__/text.ts", "src/text.test.ts", "src/tests/text.ts", "src/test/text.ts", "src/text.spec.mjs"];
   it.each(TESTS)("reads the published test %s, and leaves it out when the package does not publish it", (path) => {
     const fold = path.slice(0, path.lastIndexOf("/"));
-    for (const files of [undefined, ["src"], ["./src/"], ["src/**"], ["src", "!src/other"], ["src", "!**/*.map"], ["src", "!"]]) expect(at(path, { files }), JSON.stringify(files)).toEqual([[PROVIDER, path]]);
-    for (const files of [["lib"], ["src", `!${path}`], ...(fold === "src" ? [] : [["src", `!${fold}`], ["src", `!${fold}/`], ["src", `!${fold}/**`]])]) expect(at(path, { files }), JSON.stringify(files)).toEqual([]);
+    const listed = [undefined, [], ["src"], ["./SRC/"], ["src/**"], ["src/*"], ["s?c"], ["**/*.ts", "**/*.mjs"], ["*.md", "src"], ["src", "!src/other"], ["src", "!**/*.map"], ["src", "!"], ["!src", "src"], ["{src,lib}"], ["src", "!{src,lib}"], [`${path}`], ["."]];
+    for (const files of listed) expect(at(path, { files }), JSON.stringify(files)).toEqual([[PROVIDER, path]]);
+    const left = [["lib"], ["lib", "*.md", "LICENSE*", "dist/**/*.js"], ["*.ts", "*.mjs"], ["src/*.js"], ["sr"], ["src", `!${path}`], ["src", "!src/**"], ["src", "!**/*text.*"], ...(fold === "src" ? [] : [["src", `!${fold}`], ["src", `!${fold}/`], ["src", `!${fold}/**`], ["src", `!**/${fold.slice(4)}`], ["src", "!src/*t*s*"]])];
+    for (const files of left) expect(at(path, { files }), JSON.stringify(files)).toEqual([]);
   });
   it("leaves out a declaration file, which holds no program", () => {
     const text = 'export declare const ids: ["chat-user-context"];\nexport { CHAT_USER_CONTEXT_CAPABILITY_ID } from "./ids";';
@@ -188,6 +192,13 @@ describe("the files", () => {
   it("reads a published helper that the server entry loads through a variable", () => {
     const files = { "src/register.mjs": 'const helper = "./tests/x.mjs";\nexport const register = async (ctx) => (await import(helper)).default(ctx);', "src/tests/x.mjs": OWN_TEXT };
     expect(findings({ ...MODEL, serverEntry: "./src/register.mjs" }, files, ACCESS, { files: ["src"] }).map((f) => [f.rule, f.file])).toEqual([[PROVIDER, "src/tests/x.mjs"]]);
+  });
+  it.each([["tests/*ab.ts", 1], ["tests/aab.ts*", 1], ["tests/a*b.t?", 1], ["tests/*b", 0], ["tests/a?.ts", 0]])("the entry %s lists tests/aab.ts: %i", (entry, count) => {
+    expect(at("tests/aab.ts", { files: [entry] })).toHaveLength(count);
+  });
+  it("ends on a long entry of many stars", () => {
+    const files = [`${"*a".repeat(2000)}`, `!${"**/".repeat(2000)}x`, "src"];
+    expect(at(`src/${"a".repeat(200)}/${"b/".repeat(50)}tests/x.ts`, { files })).toHaveLength(1);
   });
   it("a code file that does not parse is an error, never a pass", () => {
     expect(() => findings(MODEL, { "src/broken.ts": "const = ;" })).toThrow(rules.ScannerError);

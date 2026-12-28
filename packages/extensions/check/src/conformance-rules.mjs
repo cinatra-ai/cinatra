@@ -2148,8 +2148,8 @@ export function checkMoreRoleRules(pkg, files, readText) {
 // WHICH FILES: every code file of the package, whoever loads it. Only a test the
 // package does not publish is left out: `*.test.*`, `*.spec.*` and what lies
 // under `__tests__/`, `tests/` or `test/`, when `files` does not list it or
-// takes it out by a plain `!` entry. A `!` entry with a pattern takes nothing
-// out. `node_modules` is left out.
+// takes it out (`publishedReader`). `node_modules` is left out. A code file that
+// does not parse is an error.
 // Limits: a role that needs the jobs or objects port (a CRM, say) is refused
 // too, because no manifest field names such a role yet; another capability id
 // passes, whatever its provider does; the id of a `registerAction` is not
@@ -2218,7 +2218,7 @@ function refusedProviderUses(rel, text) {
   const idOfName = (node) => {
     if (ts.isTypeOfExpression(node.parent)) return null;
     if (SDK_ID_CONSTANTS.has(node.text)) return SDK_ID_CONSTANTS.get(node.text);
-    const isUse = node.parent.name !== node || ts.isShorthandPropertyAssignment(node.parent);
+    const isUse = node.parent.name !== node || ts.isShorthandPropertyAssignment(node.parent) || ts.isExportSpecifier(node.parent);
     return isUse && bindings.lookup(node) === undefined ? imported.get(node.text) ?? null : null;
   };
   // Each node is read once, so constants that double each other end; a constant
@@ -2262,15 +2262,53 @@ function refusedProviderUses(rel, text) {
   return found;
 }
 
-/** Does the package publish `rel`? As `filesFieldReader`; a `!` entry without a pattern takes out its file or folder. */
+/** Does `name` match `glob`, one part of a path with `*` and `?`? */
+function partMatches(glob, name) {
+  let [g, n, star, from] = [0, 0, -1, 0];
+  while (n < name.length) {
+    if (glob[g] === "*") [star, from] = [g++, n];
+    else if (g < glob.length && (glob[g] === "?" || glob[g] === name[n])) [g, n] = [g + 1, n + 1];
+    else if (star >= 0) [g, n] = [star + 1, ++from];
+    else return false;
+  }
+  while (glob[g] === "*") g += 1;
+  return g === glob.length;
+}
+
+/** Does the entry `parts` name the file `path`, or a folder above it? Both are lists of path parts; `**` stands for any number. */
+function entryNames(parts, path) {
+  // The numbers of entry parts that the path read so far can have used.
+  const used = (numbers) => {
+    const out = new Set(numbers);
+    for (const p of out) if (parts[p] === "**") out.add(p + 1);
+    return out;
+  };
+  let at = used([0]);
+  for (const name of path) {
+    if (at.has(parts.length)) return true;
+    at = used([...at].flatMap((p) => (parts[p] === "**" ? [p] : partMatches(parts[p], name) ? [p + 1] : [])));
+  }
+  return at.has(parts.length);
+}
+
+/**
+ * Does the package publish `rel`? The entries of `files` are read in their
+ * order, without case, as npm reads them; an entry with `!` takes out. An entry
+ * with a pattern other than `*`, `**` and `?` lists every file and takes out
+ * none, and a package without a list publishes every file.
+ */
 function publishedReader(pkg) {
-  const taken = (Array.isArray(pkg.files) ? pkg.files : [])
-    .filter((e) => typeof e === "string" && e.startsWith("!"))
-    .map((e) => e.slice(1).replace(/\/\*{1,2}$/, ""))
-    .filter((e) => /[^./]/.test(e) && !/\.\.|[*?[\]{}()|\\]/.test(e));
-  const listed = filesFieldReader(pkg);
-  const takenOut = taken.length ? filesFieldReader({ files: taken }) : () => false;
-  return (rel) => listed(rel) && !takenOut(rel);
+  const field = pkg.files;
+  if (!Array.isArray(field) || field.length === 0 || field.some((e) => typeof e !== "string")) return () => true;
+  const entries = field.map((e) => {
+    const out = e.startsWith("!");
+    const parts = (out ? e.slice(1) : e).toLowerCase().split("/").filter((part) => part !== "" && part !== ".");
+    return { out, parts, unread: (out && parts.length === 0) || parts.some((part) => part === ".." || /[[\]{}()|\\]/.test(part)) };
+  });
+  return (rel) => {
+    const path = rel.toLowerCase().split("/");
+    return entries.reduce((listed, { out, parts, unread }) => ((unread ? !out : entryNames(parts, path)) ? !out : listed), false);
+  };
 }
 
 /** RULE: an assistant declares, requests and registers nothing that can carry a chat function. */
