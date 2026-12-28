@@ -58,4 +58,12 @@ describe("a change of the waiting messages", () => {
       expect(runPostgresQueriesAsync).toHaveBeenCalledTimes(1);
     }
   });
+
+  it("writes nothing for a message that was sent already", async () => {
+    const sent = [{ rows: [{ version: "7", messages: [], sent: true }], rowCount: 1 }];
+    runPostgresQueriesAsync.mockResolvedValue(sent);
+    expect(await add()).toBe("sent-already");
+    expect(await changeWaitingMessage({ ...lane, id: "m-1", page: "page-a", change: { kind: "send-now" } })).toBe("already-sent");
+    expect(versions()).toEqual([]);
+  });
 });
