@@ -94,6 +94,9 @@ let settings: Record<string, unknown> = {};
 let ownSettings: Record<string, unknown> = {};
 /** What the last save of each conversation says beside its messages. */
 const savedSettings: Record<string, unknown> = {};
+/** The same for every save, each different one once. */
+const allSettings: Array<{ id: string; beside: unknown }> = [];
+const settingsOf = (id: string) => [...new Set(allSettings.filter((save) => save.id === id).map((save) => JSON.stringify(save.beside)))].map((beside) => JSON.parse(beside) as unknown);
 /** Set: a save is answered with this status, when it ends. */
 let saving: Promise<number> | undefined;
 /** Set: this says whether an answer can start. */
@@ -153,6 +156,7 @@ async function mount(together = false, more: Record<string, unknown> = {}) {
       const sent = JSON.parse(String(init.body)) as { id: string; messages: unknown[]; taggedAssistantUserIds: unknown; slackMode: unknown; activeAssistantHandle?: unknown };
       if (sent.id === THREAD) stored = sent.messages;
       savedSettings[sent.id] = { assistants: sent.taggedAssistantUserIds, several: sent.slackMode, active: sent.activeAssistantHandle ?? null };
+      allSettings.push({ id: sent.id, beside: savedSettings[sent.id] });
       if (sent.id === OTHER) otherStored = sent.messages;
       saves.push({ id: sent.id, said: texts(sent.messages) });
       return new Response("{}", { status: (await saving) ?? 200 });
@@ -241,6 +245,7 @@ beforeEach(() => {
   stored = [];
   otherStored = [{ id: "u9", role: "user", content: "another question" }];
   saves.length = 0;
+  allSettings.length = 0;
   person = `u-${(tests += 1)}`;
   window.localStorage.clear(); // a text that was not sent
   for (const id of Object.keys(savedSettings)) delete savedSettings[id];
@@ -297,6 +302,7 @@ describe("an answer that arrives late belongs to the conversation it was asked f
     await pass(500);
     expect(texts(stored)).toEqual([...texts(FIRST), "one more"]);
     expect(texts(otherStored)).toEqual(["another question"]);
+    expect(settingsOf(THREAD)).toEqual([{ assistants: [], several: together, active: null }]);
   });
 
   it.each(LAYOUTS)("the regular read of the conversation just left changes nothing (%s)", async (_layout, together) => {
@@ -318,6 +324,7 @@ describe("an answer that arrives late belongs to the conversation it was asked f
     await pass(500);
     expect(savesOf(OTHER)).toEqual([]);
     expect(texts(otherStored)).toEqual(["another question"]);
+    expect(texts(stored)).toEqual(texts(FIRST));
   });
 
   it.each(LAYOUTS)("what is shown before a conversation has loaded is never stored in the one before (%s)", async (_layout, together) => {
@@ -333,8 +340,11 @@ describe("an answer that arrives late belongs to the conversation it was asked f
     expect(on(view)).toEqual({ first: true, other: false });
     await openThread(OTHER);
     await pass(500);
-    expect(savesOf(OTHER)).toEqual([]);
     expect(on(view)).toEqual({ first: false, other: true });
+    view.unmount();
+    await pass(500);
+    expect(savesOf(OTHER)).toEqual([]);
+    expect(savesOf(THREAD)).toEqual([]);
     expect(texts(stored)).toEqual(texts(FIRST));
   });
 
@@ -418,6 +428,7 @@ describe("an answer that arrives late belongs to the conversation it was asked f
     view.unmount();
     await pass(500);
     expect(texts(otherStored)).toEqual(["another question"]);
+    expect(savesOf(OTHER)).toEqual([]);
     expect(turns).toEqual([]);
     expect(texts(stored)).toEqual(before);
     expect(shown).toEqual({ first: false, other: true, notice: false });
@@ -440,6 +451,7 @@ describe("an answer that arrives late belongs to the conversation it was asked f
     view.unmount();
     await pass(500);
     expect(texts(otherStored)).toEqual(["another question"]);
+    expect(savesOf(OTHER)).toEqual([]);
     expect(turns).toEqual([]);
     expect(shown).toEqual({ first: false, other: true, notice: false });
     expect(started()).toBe(0);
@@ -465,6 +477,7 @@ describe("an answer that arrives late belongs to the conversation it was asked f
     view.unmount();
     await pass(500);
     expect(texts(otherStored)).toEqual(["another question"]);
+    expect(savesOf(OTHER)).toEqual([]);
     expect(turns).toEqual([]);
     expect(shown).toEqual({ first: false, other: true, edited: false });
     expect(texts(stored)).toEqual(texts(FIRST));
@@ -507,8 +520,10 @@ describe("an answer that arrives late belongs to the conversation it was asked f
     await pass(500);
     await openThread(OTHER);
     await pass(500);
-    expect(savesOf(OTHER)).toEqual([]);
     expect(on(view)).toEqual({ first: false, other: true });
+    view.unmount();
+    await pass(500);
+    expect(savesOf(OTHER)).toEqual([]);
     expect(texts(otherStored)).toEqual(["another question"]);
     // It goes on in its own conversation, which was open again by then.
     expect(turns.map((turn) => turn.threadId)).toEqual([THREAD]);
@@ -542,7 +557,8 @@ describe("an answer that arrives late belongs to the conversation it was asked f
     const { end } = await form();
     end();
     await pass(1_000);
-    expect(texts(stored).at(-1)).toBe("Configuration saved.");
+    expect(texts(stored)).toEqual([...texts(FIRST), expect.stringContaining("Please fill this in."), "Configuration saved."]);
+    expect(texts(turns[0]!.messages)).toEqual(texts(stored));
     expect(turns.map((turn) => turn.threadId)).toEqual([THREAD]);
   });
 
@@ -551,7 +567,8 @@ describe("an answer that arrives late belongs to the conversation it was asked f
     const { end } = await creation(answers(() => new Response("{}")));
     end();
     await pass(1_000);
-    expect(texts(stored).at(-1)).toContain("Created.");
+    expect(texts(stored)).toEqual([...texts(FIRST), expect.stringContaining("Ready to create."), expect.stringContaining("Created.")]);
+    expect(texts(turns[0]!.messages)).toEqual(texts(stored));
     expect(turns.map((turn) => turn.threadId)).toEqual([THREAD]);
   });
 
@@ -747,6 +764,8 @@ describe("an answer that arrives late belongs to the conversation it was asked f
     end();
     await pass(1_000);
     expect(view.container.textContent).toBe(drawn);
+    view.unmount();
+    await pass(500);
     expect(savesOf(OTHER)).toEqual([]);
     expect(turns.filter((turn) => turn.threadId === OTHER)).toEqual([]);
   });
@@ -811,6 +830,7 @@ describe("an answer that arrives late belongs to the conversation it was asked f
     await pass(500);
     expect(texts(otherStored)).toEqual([ANOTHER, ANOTHER]);
     expect(field).toBeNull();
+    expect(savesOf(OTHER)).toEqual([]);
     expect(turns).toEqual([]);
     expect(texts(stored)).toEqual(texts(FIRST));
   });
@@ -829,6 +849,9 @@ describe("an answer that arrives late belongs to the conversation it was asked f
     await send(view, "one more");
     expect(texts(stored)).toEqual([...texts(FIRST), "one more"]);
     expect(savedSettings[THREAD]).toEqual({ assistants: ["as-9"], several: together, active: null });
+    view.unmount();
+    await pass(500);
+    expect(settingsOf(THREAD)).toEqual([{ assistants: ["as-9"], several: together, active: null }]);
   });
 
   it("an edit that waits while its conversation is left for a new chat and opened again keeps the earlier messages", async () => {
@@ -890,6 +913,10 @@ describe("an answer that arrives late belongs to the conversation it was asked f
       await undrawn(select(THREAD), () => late.resolve());
       await send(view, "one more");
       expect(savedSettings[THREAD]).toEqual({ assistants: [], several: false, active: null });
+      await pass(500);
+      view.unmount();
+      await pass(500);
+      expect(settingsOf(THREAD)).toEqual([{ assistants: [], several: false, active: null }]);
     },
   );
 
@@ -914,6 +941,9 @@ describe("an answer that arrives late belongs to the conversation it was asked f
       done.resolve();
       await pass(500);
       expect(savesOf(OTHER).at(-1)).toEqual([ANOTHER, FOR_THE_OTHER, "late answer"]);
+      // The save that brings the answer too, and every one in between.
+      expect(savedSettings[OTHER]).toEqual({ assistants: [], several: false, active: null });
+      expect(settingsOf(OTHER)).toEqual([{ assistants: [], several: false, active: null }]);
       expect(turns.map((turn) => turn.threadId)).toEqual([OTHER]);
     },
   );
