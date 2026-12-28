@@ -66,17 +66,19 @@
 //     file that passes there must leave the list.
 //
 // A RENAMED FILE (cinatra#8167). An entry of `files`, a file listed under a
-// member of a group list, and a member of the root integration files list are
-// each one test file. Such a file may be renamed or moved together with its
-// entry: the old and the new name count as one entry when git pairs the two
-// files as a rename between the base and the checkout (`git diff -M`, its
-// default similarity of 50%; a new file that git does not track yet is not
-// seen), and everything the list says about the old name stands unchanged, at
-// the same place, under the new one. A dropped entry, a new file, and a new
-// file that is not like the old one are judged as before. Limit, stated: a
-// rename that also cuts cases passes while git still pairs the files; the list
-// does not judge cases cut without a rename either. Not followed (next stages):
-// a renamed file in `returnsEarlyHere`, a renamed package folder or script.
+// member of a group list, a member of the root integration files list, and a
+// file of `returnsEarlyHere` are each one test file. Such a file may be renamed
+// or moved together with its entry: the old and the new name count as one entry
+// when git pairs the two files as a rename between the base and the checkout
+// (`git diff -M`, its default similarity of 50%; a new file that git does not
+// track yet is not seen), and everything the list says about the old name stands
+// unchanged, at the same place, under the new one. A dropped entry, a new file,
+// and a new file that is not like the old one are judged as before. Limits,
+// stated: a rename that also cuts cases passes while git still pairs the files
+// (the list does not judge cases cut without a rename either); a rename that
+// also takes one of the file's recorded tests off the list fails, so that goes
+// in a change of its own. Not followed (next stage, cinatra#8221): a renamed
+// package folder or script.
 //
 // A FULLY SKIPPED FILE DID NOT PASS (FULLY_SKIPPED_DID_NOT_PASS). The runner
 // reads vitest's JSON report per file: `testResults[].status` ("passed" or
@@ -862,6 +864,19 @@ function renamedEntries({ root, ref, entries, base, head }) {
   return gitRenames(root, ref).filter(([from, to]) => entries.includes(from) && same(from, to));
 }
 
+/** The text of the base's list with each of `entries` that this change renames under its new name, and those renames. */
+function withRenames(text, { root, ref, list, entries }) {
+  const base = JSON.parse(text);
+  const renamed = renamedEntries({ root, ref, entries, base, head: JSON.parse(readFileSync(join(root, list), "utf8")) });
+  return { renamed, text: JSON.stringify(renamed.reduce((doc, [from, to]) => withName(doc, from, to), base)) };
+}
+
+/** The lines on renames below a comparison: each one that passed, and the rule when the list grew. */
+const renameLines = (suite, renamed, grew) => [
+  ...renamed.map(([from, to]) => `${suite.tag} renamed with its entry: ${from} -> ${to}`),
+  ...(grew ? [`${suite.tag} a renamed test file passes only when git pairs the old and the new file as a rename and its entry stands unchanged under the new name.`] : []),
+];
+
 /** Growth of the packages list. */
 export const packagesGrowth = (base, head) => groupGrowth(base, head, "package");
 
@@ -879,9 +894,9 @@ export function checkBase({ root, env, files, suite = suiteOf(), proven = new Se
   const parseBase = (text, { ref }) => {
     const floor = parse(text); // a base that is no list fails here
     const entries = suite.group ? Object.entries(floor).flatMap(([member, rows]) => [member, ...Object.keys(rows)]) : Object.keys(floor);
-    const base = JSON.parse(text);
-    renamed = renamedEntries({ root, ref, entries, base, head: JSON.parse(readFileSync(join(root, suite.list), "utf8")) });
-    return parse(JSON.stringify(renamed.reduce((doc, [from, to]) => withName(doc, from, to), base)));
+    const carried = withRenames(text, { root, ref, list: suite.list, entries });
+    renamed = carried.renamed;
+    return parse(carried.text);
   };
   const compared = compareFloorWithBase({
     gate: `required-only-${suite.name}-suite`,
@@ -895,11 +910,7 @@ export function checkBase({ root, env, files, suite = suiteOf(), proven = new Se
   });
   const result = {
     ...compared,
-    lines: [
-      ...compared.lines,
-      ...renamed.map(([from, to]) => `${suite.tag} renamed with its entry: ${from} -> ${to}`),
-      ...(compared.status === "grew" ? [`${suite.tag} a renamed test file passes only when git pairs the old and the new file as a rename and its entry stands unchanged under the new name.`] : []),
-    ],
+    lines: [...compared.lines, ...renameLines(suite, renamed, compared.status === "grew")],
   };
   if (result.status === "unreadable" && result.ref && introducesList(root, result.ref, { list: suite.list, script: SCRIPT_REL, unnamed: true })) {
     return { ok: true, introducing: true, lines: [`${suite.tag} the base "${result.ref}" holds neither the list ${suite.list} nor a script that names it: the introducing change; nothing to compare.`] };
@@ -938,7 +949,8 @@ export function checkBase({ root, env, files, suite = suiteOf(), proven = new Se
 
 /**
  * The base guard of `returnsEarlyHere` (see A TEST THAT ASSERTS NOTHING HERE):
- * a test added against the base, by file and name, fails, except against a
+ * a test added against the base, by file and name, fails (a renamed file keeps
+ * its tests, see A RENAMED FILE), except against a
  * base whose copy of this script does not hold TEST_RECORD_RULE (the
  * introducing change). Nothing to compare when the list's own guard found no
  * list on the base to compare with (`guard.introducing`, or no base named).
@@ -946,21 +958,29 @@ export function checkBase({ root, env, files, suite = suiteOf(), proven = new Se
 export function checkTestRecordsBase({ root, env, suite, tests, guard }) {
   const head = testsOf(tests.returnsEarlyHere).map(testKey);
   if (!head.length || guard.introducing || guard.status === "no-base") return { ok: true, lines: [] };
+  const recorded = (text) => parseTestRecords(text, { suiteName: suite.name }).returnsEarlyHere;
+  let renamed = [];
+  /** The tests the base records, those of a file that this change renames under its new name. */
+  const parseBase = (text, { ref }) => {
+    const carried = withRenames(text, { root, ref, list: suite.list, entries: Object.keys(recorded(text)) });
+    renamed = carried.renamed;
+    return testsOf(recorded(carried.text)).map(testKey);
+  };
   const result = compareFloorWithBase({
     gate: `required-only-${suite.name}-suite returnsEarlyHere`,
     envVar: BASE_VAR,
     floorPath: suite.list,
     headFloor: head,
-    parse: (text) => testsOf(parseTestRecords(text, { suiteName: suite.name }).returnsEarlyHere).map(testKey),
+    parse: parseBase,
     grown: (base, now) => newKeys(base, now),
     repoRoot: root,
     env,
   });
-  if (result.status !== "grew") return { ok: result.ok, lines: result.ok ? [] : result.lines };
+  if (result.status !== "grew") return { ok: result.ok, lines: [...(result.ok ? [] : result.lines), ...renameLines(suite, renamed, false)] };
   const scriptAtBase = readFileAtBase(root, result.ref, SCRIPT_REL);
   if (!scriptAtBase.ok && !isNotOnBase(scriptAtBase)) return { ok: false, lines: [...result.lines, `${suite.tag} FAIL — ${scriptAtBase.reason}.`] };
   if (scriptAtBase.ok && scriptAtBase.text.includes(TEST_RECORD_RULE)) {
-    return { ok: false, lines: [...result.lines, `${suite.tag} \`returnsEarlyHere\` only shrinks: a test that returns early because an optional extension is absent is not added; move its proof into the extension, or fix the test.`] };
+    return { ok: false, lines: [...result.lines, ...renameLines(suite, renamed, true), `${suite.tag} \`returnsEarlyHere\` only shrinks: a test that returns early because an optional extension is absent is not added; move its proof into the extension, or fix the test.`] };
   }
   return { ok: true, lines: [`${suite.tag} the base "${result.ref}" does not record tests by name: this change brings in \`returnsEarlyHere\`, and the test proof proves each row:`, ...result.growth.map((g) => `  + ${g}`)] };
 }
