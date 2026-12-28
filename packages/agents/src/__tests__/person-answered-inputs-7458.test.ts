@@ -49,7 +49,8 @@ describe("the record of a person's setup answers", () => {
     expect(places(naming(/personAnsweredInputs|person_answered_inputs/), gives("personAnsweredInputs", "person_answered_inputs")),
       "every place that gives the record a value").toEqual([
       HELPER,
-      "packages/agents/src/schema.ts ",
+      // The column's declaration: its member and its name in SQL.
+      "packages/agents/src/schema.ts ", "packages/agents/src/schema.ts ",
       "src/lib/agent-run-created-at-schema.ts agentRunPersonAnsweredInputsSchemaQueries",
     ]);
     expect(places(naming(/runInputsWrite/), (node) => ts.isIdentifier(node) && node.text === "runInputsWrite" &&
