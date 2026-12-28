@@ -87,7 +87,9 @@ describe("core/extension border — a table that gives an extension a picture", 
     ["a getter that returns JSX", "", "{ get icon() { return <svg />; } }", true],
     ["an image address in a nested object", "", "{ label: 'Site', logo: 'data:image/svg+xml;base64,AA==' }", true],
     ["an address of a page in a nested object", "", "{ label: 'Site', href: '/connectors/svg' }", false],
+    ["a picture in an array", "", "[<svg />]", true],
     ["a condition", "", "dark ? <svg /> : null", true],
+    ["the other branch of a condition", "", "dark ? null : <svg />", true],
     ["a picture after &&", "", "enabled && <svg />", true],
     ["a picture after ||", "", "custom || <svg />", true],
     ["a picture after ??", "", "custom ?? <svg />", true],
@@ -124,6 +126,12 @@ describe("core/extension border — a table that gives an extension a picture", 
     expect(scan(`const T = { error: ${SVG}, "quillpress-other": ${SVG}, Quillpresses: ${SVG} };`)).toEqual([]);
     expect(scan(`const T = [{ label: "The QuillPress site", icon: ${SVG} }];`)).toEqual([]);
     expect(scan("const T = connectors.map((c) => ({ name: c.name, logo: c.logo }));")).toEqual([]);
+  });
+
+  it("passes a button for the action that a connector shares its name with, not its package name", () => {
+    const names = gate.extensionPictureNames(["@example-org/resend-connector"], new Map([["@example-org/resend-connector", { cinatra: { kind: "connector", displayName: "Resend" } }]]));
+    const buttons = 'import { RotateCw } from "lucide-react";\nconst T = [{ id: "resend", label: "Resend", icon: RotateCw }, { id: "resend-connector", icon: RotateCw }];';
+    expect(gate.scanExtensionPictureTables({ file: "src/components/tile.tsx", text: buttons, names }).map((f) => f.detail)).toEqual(["resend-connector (record)"]);
   });
 
   it("passes a generic icon for a common word and for an agent's short name, not for their package names", () => {

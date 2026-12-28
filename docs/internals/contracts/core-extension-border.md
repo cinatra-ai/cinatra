@@ -1781,15 +1781,15 @@ three places, with a picture in the same row:
 - a property beside the picture: `{ name: "LinkedIn", logo: "/marks/x.svg" }`
 
 The names come from the packages the two locks pin and are compared exactly, never by a part of a word.
-For every extension that is its package name, with and without the scope (without it only when the name
-ends in the kind, `planner-agent`). For a connector it is also the short name, the names the manifest
+For every extension that is its package name, with and without the scope (without it for every connector,
+and for any other kind only when the name ends in the kind, `planner-agent`). For a connector it is also the short name, the names the manifest
 declares (`MANIFEST_NAME_FIELDS`), the display name and the paired brand (`cinatra.pairedBrand`, as
 written and in lower case). A connector is a package whose manifest says `kind: "connector"`, with any
 package name.
 
 Only what is written in the row itself is read. A picture is one of these:
 
-- JSX, an inline `<svg>` included
+- JSX, an inline `<svg>` included, and a text or a link too: the check cannot see what JSX draws
 - an image address: `data:image/…`, or a text that ends in an image file extension
 - a name imported from an image file (`import mark from "./quill.svg"`)
 - a component imported from a module of icons: `lucide-react`, or a path with a folder, file or package
@@ -1798,14 +1798,16 @@ Only what is written in the row itself is read. A picture is one of these:
 
 It is also read inside a nested object, an array, a condition (`a ? b : c`, `a && b`, `a || b`,
 `a ?? b`), and a function, method or getter that is written in the row and returns it. A type import is
-no picture, and neither is an imported name that the file declares once more.
+no picture, and neither is an imported name that the file declares once more, or a name in capitals only
+from a module of icons (`ICON_SIZE`).
 
 What passes on purpose:
 
 - Common words. Some connectors are named after a thing and not after a vendor, and core may draw a
   generic icon for that thing: `email`, `crm`, `blog`, `social-media`, `media-feeds`, `mcp-client`,
-  `mcp-server`, `a2a-server` and their display names (`GENERIC_CONNECTOR_NAMES`). Their package names are
-  read like all others.
+  `mcp-server`, `a2a-server` and their display names (`GENERIC_CONNECTOR_NAMES`). `resend` and `Resend`
+  are on the list too, because core has a button to send something again. The package names of all these
+  connectors are read like all others.
 - The short and display names of agents, skills and artifacts, which are common words too (`planner`).
 - A logo read from a record at run time (`logo: connector.logo`): it holds no name.
 
@@ -1816,11 +1818,16 @@ list only shrinks.
 Stated limits: a name or an image address put together at run time, an extension that no lock pins, and
 the name of an outside system that no pinned connector declares as one of the names above.
 
+Stated cost: the icon of a share network written as JSX beside `linkedin` is refused as well, because the
+check cannot tell the network from the connector.
+
 Not read (next stage):
 
 - Any other name in a row, because the file is not searched for what it stands for: a constant or a
   component of the same file (`{ linkedin: LinkedInMark }` with `function LinkedInMark()` below), and a
   component imported from a module that is not named after icons.
+- A mark held as text: path data (`"M4.98 3.5…"`, as core holds its share networks) or the source of an
+  SVG (`"<svg …>"`).
 - A picture that a call returns (`memo(…)`, `createElement(…)`) or that is reached through a property
   (`marks.linkedin`).
 - A display name compared in a condition or a `switch` that returns a picture (the short names there are

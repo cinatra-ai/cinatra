@@ -4295,11 +4295,11 @@ export function scanBrandIconImports({ file, text }) {
  *  pinned extension a picture. */
 export const EXTENSION_PICTURE_TABLE_RULE = "extension-picture-table-in-core";
 
-/** The connector names that are common words of the product, not the name of a vendor: core may draw a
- *  generic icon for e-mail or a blog. The connectors' package names are still read. */
+/** The connector names that are common words of the product: core may draw a generic icon for e-mail or a
+ *  blog, or for the action to send something again. The connectors' package names are still read. */
 export const GENERIC_CONNECTOR_NAMES = new Set([
   ...["email", "Email", "crm", "CRM", "blog", "Blog", "social-media", "Social Media", "media-feeds", "Media Feeds"],
-  ...["mcp-client", "MCP Clients", "mcp-server", "MCP Servers", "a2a-server", "A2A Servers"],
+  ...["mcp-client", "MCP Clients", "mcp-server", "MCP Servers", "a2a-server", "A2A Servers", "resend", "Resend"],
 ]);
 
 /** The names a picture row is read for, as Map<name, packages (sorted)>: the package name with and
