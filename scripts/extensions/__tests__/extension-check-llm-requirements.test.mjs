@@ -71,6 +71,45 @@ describe("the form of a written cinatra.llmRequirements (cinatra#7022)", () => {
     expect(written([{ preferredProvider: "example" }], tree)).toEqual([]);
   });
 
+  it.each([
+    ["null", null, "(got null)"],
+    ["a list", ["x"], "(got a list)"],
+    ["an object", { a: 1 }, "(got an object)"],
+    ["a number", 7, "(got a number)"],
+    ["a boolean", true, "(got a boolean)"],
+    ["a text of 40 characters", "X".repeat(40), `(got "${"X".repeat(40)}")`],
+    ["a longer text", "X".repeat(41), `(got "${"X".repeat(40)}" and 1 more characters)`],
+  ])("shows of %s its type, or the start of the text, for both keys", (_, value, shown) => {
+    for (const key of ["preferredProvider", "capabilityRequired"]) expect(written([{ [key]: value }])[0].detail).toContain(shown);
+  });
+
+  const DEEP = `${"[".repeat(20_000)}${"]".repeat(20_000)}`;
+  const DEEP_OBJECT = `${'{"a":'.repeat(20_000)}1${"}".repeat(20_000)}`;
+  const LONG = JSON.stringify("X".repeat(1_000_000));
+  it.each([
+    ["a deeply nested list as the entry", DEEP, "an item 0 that is not an object"],
+    ["a deeply nested object as the entry", DEEP_OBJECT, "is not a list"],
+    ["a deeply nested list as an item", `[${DEEP}]`, "an item 0 that is not an object"],
+    ["a deeply nested object as an item", `[${DEEP_OBJECT}]`, 'the unknown key "a"'],
+    ["a deeply nested list as the provider", `[{"preferredProvider":${DEEP}}]`, "(got a list)"],
+    ["a deeply nested object as the provider", `[{"preferredProvider":${DEEP_OBJECT}}]`, "(got an object)"],
+    ["a deeply nested list as the capability", `[{"capabilityRequired":${DEEP}}]`, "(got a list)"],
+    ["a deeply nested list under an unknown key", `[{"other":${DEEP}}]`, 'the unknown key "other"'],
+    ["a huge text as the entry", LONG, "is not a list"],
+    ["a huge text as an item", `[${LONG}]`, "an item 0 that is not an object"],
+    ["a huge text as the provider", `[{"preferredProvider":${LONG}}]`, "and 999960 more characters"],
+    ["a huge text as the capability", `[{"capabilityRequired":${LONG}}]`, "and 999960 more characters"],
+    ["a huge text as a key", `[{${LONG}:1}]`, "and 999960 more characters"],
+    ["a bad item after 100000 good ones", `[${'{"preferredProvider":"example"},'.repeat(100_000)}{}]`, "an item 100000 without a key"],
+  ])("gives one short advice on %s", (_, json, why) => {
+    const texts = textsOf({ llmRequirements: "ENTRY" }, ASSISTANT);
+    const files = Object.entries(texts).map(([path, text]) => ({ path, bytes: Buffer.from(text.replace('"ENTRY"', () => json)) }));
+    const found = checkExtensionFiles(files).findings.filter((f) => f.rule === RULE);
+    expect(found.map((f) => f.severity)).toEqual(["advisory"]);
+    expect(found[0].detail).toContain(why);
+    expect(found[0].detail.length).toBeLessThan(500);
+  });
+
   it("does not ask for the entry, and does not compare it with the flow", () => {
     const flow = { "cinatra/oas.json": JSON.stringify({ component_type: "Flow", metadata: { cinatra: { llm: { preferredProvider: "openai" } } } }) };
     expect(findings({}, flow)).toEqual([]);

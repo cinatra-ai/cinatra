@@ -4663,6 +4663,18 @@ function checkWrittenLlmRequirements(cinatra, rules) {
   ];
 }
 
+// What the advice shows of a value it did not expect: at most the first 40
+// characters of a text, and only the type of anything else. A manifest can hold
+// a text of any length and lists nested deeper than a serializer can follow.
+const shownText = (text) => (text.length > 40 ? `${JSON.stringify(text.slice(0, 40))} and ${text.length - 40} more characters` : JSON.stringify(text));
+
+function shownValue(value) {
+  if (typeof value === "string") return shownText(value);
+  if (value === null) return "null";
+  if (Array.isArray(value)) return "a list";
+  return typeof value === "object" ? "an object" : `a ${typeof value}`;
+}
+
 /** Why a written entry is badly formed, or `undefined` when it is well formed. */
 function llmRequirementsProblem(written, rules) {
   if (!Array.isArray(written)) return "is not a list";
@@ -4676,8 +4688,8 @@ function llmRequirementsProblem(written, rules) {
     const keys = Object.keys(item);
     if (keys.length === 0) return `has an item ${index} without a key`;
     for (const key of keys) {
-      if (!Object.hasOwn(holds, key)) return `has an item ${index} with the unknown key ${JSON.stringify(key)}`;
-      if (!holds[key](item[key])) return `has an item ${index} whose ${key} is none of the values it can have (got ${JSON.stringify(item[key])})`;
+      if (!Object.hasOwn(holds, key)) return `has an item ${index} with the unknown key ${shownText(key)}`;
+      if (!holds[key](item[key])) return `has an item ${index} whose ${key} is none of the values it can have (got ${shownValue(item[key])})`;
     }
   }
   return undefined;
