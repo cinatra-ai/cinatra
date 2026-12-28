@@ -1,0 +1,202 @@
+/**
+ * cinatra#7964: what a page shows after a reload, on a real Postgres and a real Redis.
+ *
+ * The answers go the road of the chat endpoint, the saves are the statements that a
+ * save of the page runs, and the read is the one behind the page. Only the assistant
+ * is a stand-in.
+ *
+ *   SUPABASE_DB_URL=<scratch DSN> REDIS_URL=<scratch Redis> pnpm test:server-owned-answer
+ */
+import { randomUUID } from "node:crypto";
+import { Client } from "pg";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+
+import { assistantThreadSchemaQueries } from "@/lib/assistant-thread-schema";
+import { buildAssistantThreadMirrorQueries } from "@/lib/project-inheritance";
+
+type Route = typeof import("@/lib/assistant-runtime/ag-ui-stream-route");
+type Producer = Parameters<Route["streamAgUiChatTurn"]>[0]["runProducer"];
+type Message = Record<string, unknown>;
+
+const DB_URL = process.env.SUPABASE_DB_URL ?? "";
+const RUN = process.env.CINATRA_SERVER_OWNED_ANSWER_REALDB === "1";
+const SCHEMA = `t7964r_${process.pid}_${Math.random().toString(36).slice(2, 8)}`;
+const TURNS = `"${SCHEMA}"."assistant_turns"`;
+
+let db: Client;
+let route: Route;
+let store: typeof import("@/lib/assistant-thread-store");
+let answers: typeof import("@/lib/assistant-answer-store");
+
+const question = (id: string): Message => ({ id, role: "user", content: `question ${id}` });
+const said = (id: string, content: string, more: Message = {}): Message => ({ id, role: "assistant", content, ...more });
+
+/** A save of the page: all messages that it has, and the ids that the person removed. */
+async function save(threadId: string, messages: Message[], more: Message = {}, actorUserId = "u-1"): Promise<void> {
+  const thread = { id: threadId, title: "t", createdAt: "2026-12-28T00:00:00.000Z", ownerUserId: "u-1", ...more, messages };
+  await db.query("BEGIN");
+  for (const q of buildAssistantThreadMirrorQueries({ schemaName: SCHEMA, thread, explicitMirrorOrgId: null, actorUserId })) {
+    await db.query(q.text, q.values);
+  }
+  await db.query("COMMIT");
+}
+
+const load = (threadId: string) => (store.reconstructThreadPayload(threadId)?.messages ?? []) as Message[];
+
+/** The messages after a reload, without the steps. */
+const reload = (threadId: string): Message[] =>
+  load(threadId).map((message) => Object.fromEntries(Object.entries(message).filter(([key]) => key !== "parts" && key !== "thoughtGroups")));
+
+/** One question of the page, up to the end of its answer. */
+async function ask(threadId: string, messageId: string, promptMessageId: string, runProducer: Producer): Promise<void> {
+  const response = await route.streamAgUiChatTurn({
+    request: new Request("https://app.test/api/assistants/chat", { method: "POST" }),
+    threadId, mirrorOrgId: null, needsStructuredRow: false, userId: "u-1", isAdmin: false,
+    container: { assistantPackage: "@cinatra-ai/cinatra-assistant", instanceId: null },
+    runProducer, answer: { messageId, promptMessageId },
+  } as Parameters<Route["streamAgUiChatTurn"]>[0]);
+  await response.text();
+}
+const says = (...texts: string[]): Producer => async (send) => {
+  for (const content of texts) send("text", { content });
+  send("done", {});
+};
+
+describe.skipIf(!RUN)("a reload of the conversation", () => {
+  beforeAll(async () => {
+    process.env.SUPABASE_SCHEMA = SCHEMA;
+    db = new Client({ connectionString: DB_URL });
+    await db.connect();
+    await db.query(`CREATE SCHEMA "${SCHEMA}"`);
+    for (const q of assistantThreadSchemaQueries(SCHEMA)) await db.query(q.text);
+    await db.query(`CREATE TABLE "${SCHEMA}"."metadata" (key text PRIMARY KEY, value text NOT NULL)`);
+    (globalThis as { __cinatraPostgresSchemaInitialized?: boolean }).__cinatraPostgresSchemaInitialized = true;
+    route = await import("@/lib/assistant-runtime/ag-ui-stream-route");
+    store = await import("@/lib/assistant-thread-store");
+    answers = await import("@/lib/assistant-answer-store");
+  });
+  afterAll(async () => {
+    const { getPostgresAsyncPool } = await import("@/lib/postgres-async");
+    await getPostgresAsyncPool(DB_URL).end();
+    await db.query(`DROP SCHEMA "${SCHEMA}" CASCADE`);
+    await db.end();
+  });
+
+  it("shows an answer in plain text that ended while no page was open", async () => {
+    const threadId = `t-${randomUUID()}`;
+    await save(threadId, [question("q1"), said("a1", "one"), question("q2")]);
+    // The page closed: nobody reads the answer to its end, and nobody saves it.
+    const left = new AbortController();
+    let goOn = (): void => {};
+    const closed = new Promise<void>((resolve) => { goOn = resolve; });
+    const response = await route.streamAgUiChatTurn({
+      request: new Request("https://app.test/api/assistants/chat", { method: "POST", signal: left.signal }),
+      threadId, mirrorOrgId: null, needsStructuredRow: false, userId: "u-1", isAdmin: false,
+      container: { assistantPackage: "@cinatra-ai/cinatra-assistant", instanceId: null },
+      runProducer: async (send) => {
+        send("text", { content: "The first " });
+        await closed;
+        send("text", { content: "and the second." });
+        send("done", {});
+      },
+      answer: { messageId: "a2", promptMessageId: "q2" },
+    } as Parameters<Route["streamAgUiChatTurn"]>[0]);
+    const reader = response.body!.getReader();
+    await reader.read();
+    left.abort();
+    await reader.cancel().catch(() => {});
+    expect(reload(threadId)).toEqual([question("q1"), said("a1", "one"), question("q2")]);
+    goOn();
+    await vi.waitFor(() => expect(reload(threadId)).toHaveLength(4), 5_000);
+    expect(reload(threadId)).toEqual([question("q1"), said("a1", "one"), question("q2"), said("a2", "The first and the second.")]);
+
+    // The next page that saves writes it down with the others: it is there once.
+    await save(threadId, load(threadId));
+    expect(reload(threadId).map((message) => message.id)).toEqual(["q1", "a1", "q2", "a2"]);
+  });
+
+  it("gives a page that lost its connection the rest of the answer", async () => {
+    const threadId = `t-${randomUUID()}`;
+    await save(threadId, [question("q1")]);
+    await ask(threadId, "a1", "q1", says("The first ", "and the second."));
+    await save(threadId, [question("q1"), said("a1", "The first ", { error: "The connection was lost." })]);
+    expect(reload(threadId)).toEqual([question("q1"), said("a1", "The first and the second.")]);
+  });
+
+  it("shows why an answer broke off", async () => {
+    const threadId = `t-${randomUUID()}`;
+    await save(threadId, [question("q1")]);
+    await ask(threadId, "a1", "q1", async (send) => { send("error", { message: "The provider refused." }); });
+    expect(reload(threadId)).toEqual([question("q1"), said("a1", "", { error: "The provider refused." })]);
+  });
+
+  it("keeps what the person saw after Stop", async () => {
+    const threadId = `t-${randomUUID()}`;
+    await save(threadId, [question("q1")]);
+    await ask(threadId, "a1", "q1", async (send) => {
+      send("text", { content: "The first and the second." });
+      await answers.requestAnswerStop({ threadId, answer: "a1" });
+      send("done", {});
+    });
+    await save(threadId, [question("q1"), said("a1", "The first")]);
+    expect(reload(threadId)).toEqual([question("q1"), said("a1", "The first")]);
+  });
+
+  it.each([
+    ["a conversation of one person", {}],
+    ["a conversation of a team", { ownerUserId: null, teamId: "team-1" }],
+  ])("does not bring back an answer that a person removed: %s", async (_name, owner) => {
+    const threadId = `t-${randomUUID()}`;
+    const kept = [question("q1"), said("a1", "one")];
+    await save(threadId, [...kept, question("q2")], owner);
+    await ask(threadId, "a1", "q1", says("one"));
+    await ask(threadId, "a2", "q2", says("two"));
+    // An edit of the second question, once after a save of its answer and once without.
+    await save(threadId, [...kept, question("q2-new")], { ...owner, removedMessageIds: ["q2", "a2"] }, "u-2");
+    expect(reload(threadId)).toEqual([...kept, question("q2-new")]);
+    const { rows } = await db.query(
+      `SELECT message_id, superseded_at IS NOT NULL AS removed FROM ${TURNS} WHERE thread_id = $1 AND message_id IS NOT NULL ORDER BY message_id`,
+      [threadId],
+    );
+    expect(rows).toEqual([{ message_id: "a1", removed: false }, { message_id: "a2", removed: true }]);
+    // Also not when a page that is open since before the edit saves the old question again.
+    await save(threadId, [...kept, question("q2")], owner);
+    expect(reload(threadId)).toEqual([...kept, question("q2")]);
+  });
+
+  it("shows a message that was asked again once, and keeps the card of the first answer", async () => {
+    const threadId = `t-${randomUUID()}`;
+    await save(threadId, [question("q1")]);
+    const card = { viewType: "artifact_review_gate", schemaVersion: 1, ref: "gate-1" };
+    const insert = (id: string, second: number, status: string, endReason: string, content: Message | null) => db.query(
+      `INSERT INTO ${TURNS} (id, thread_id, run_id, role, status, end_reason, content, message_id, prompt_message_id, created_at)
+       VALUES ($1, $2, $1, 'assistant', $3, $4, $5, 'a1', 'q1', now() + $6 * interval '1 second')`,
+      [
+        `${threadId}-${id}`, threadId, status, endReason,
+        content && JSON.stringify({ format: "assistant-turn-v1", role: "assistant", parts: [], ...content }), second,
+      ],
+    );
+    // The pages of two answers went away, and the server of one died.
+    await insert("first", 1, "completed", "left", { content: "one", parts: [{ type: "tool_call", id: "call-1", name: "show" }], dataParts: [card] });
+    await insert("second", 2, "completed", "done", { content: "two" });
+    await insert("broken", 3, "error", "left", { content: "thr", error: { message: "It broke." } });
+    await insert("lost", 4, "error", "lost", null);
+    const shown = [question("q1"), said(`${threadId}-first`, "one", { dataParts: [card] }), said("a1", "two")];
+    expect(reload(threadId)).toEqual(shown);
+    await save(threadId, load(threadId));
+    expect(reload(threadId)).toEqual(shown);
+  });
+
+  it("reads from the database only the answers that the page does not have", async () => {
+    const threadId = `t-${randomUUID()}`;
+    await save(threadId, [question("q1")]);
+    await ask(threadId, "a1", "q1", says("one"));
+    const { storedAnswerRowsSql, pageCopyPrefix } = await import("@/lib/assistant-answer-read");
+    const read = async () => (await db.query(
+      `SELECT message_id FROM ${TURNS} WHERE thread_id = $1 AND ${storedAnswerRowsSql(TURNS)}`, [threadId, pageCopyPrefix(threadId)],
+    )).rows.map((row) => row.message_id);
+    expect(await read()).toEqual(["a1"]);
+    await save(threadId, [question("q1"), said("a1", "one")]);
+    expect(await read()).toEqual([]);
+  });
+});
