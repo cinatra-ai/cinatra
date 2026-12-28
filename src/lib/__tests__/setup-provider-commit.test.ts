@@ -29,11 +29,6 @@ const store = new Map<string, string>();
 const readRawOverrides: Array<string | null> = [];
 const defaultProvider = { value: "openai" };
 
-// The lock needs a database.
-vi.mock("@/lib/default-provider-change-lock", () => ({
-  DefaultProviderChangeRunningError: class extends Error {},
-  withDefaultProviderChangeLock: (change: () => Promise<unknown>) => change(),
-}));
 vi.mock("@/lib/database", () => ({
   readRawMetadataStringFromDatabase: (key: string) => {
     if (readRawOverrides.length > 0) return readRawOverrides.shift() ?? null;
@@ -52,10 +47,24 @@ vi.mock("@/lib/database", () => ({
     return true;
   },
   readDefaultLlmProviderFromDatabase: () => defaultProvider.value,
-  // Only putting an earlier default back writes without the audited mutation.
+  writeDefaultLlmProviderWithRecordToDatabase: (
+    provider: string,
+    record: { key: string; expectedRaw: string | null; next: unknown },
+  ) => {
+    if ((store.get(record.key) ?? null) !== record.expectedRaw) return false;
+    store.set(record.key, JSON.stringify(record.next));
+    defaultProvider.value = provider;
+    return true;
+  },
   // red-first-expect: No "writeDefaultLlmProviderToDatabase" export is defined on the "@/lib/database" mock
-  restoreDefaultLlmProviderToDatabase: (p: string) => {
-    defaultProvider.value = p;
+  restoreDefaultLlmProviderWithRecordToDatabase: (
+    { prior, written }: { prior: string; written: string },
+    record: { key: string; expectedRaw: string | null; next: unknown },
+  ) => {
+    if ((store.get(record.key) ?? null) !== record.expectedRaw) return false;
+    store.set(record.key, JSON.stringify(record.next));
+    if (defaultProvider.value === written) defaultProvider.value = prior;
+    return true;
   },
 }));
 
@@ -116,9 +125,9 @@ function storedRecord(): Record<string, unknown> | null {
 }
 
 const auditedWrites: string[] = [];
-async function auditedWrite(provider: string): Promise<void> {
+async function auditedWrite(provider: string, write: () => void): Promise<void> {
   auditedWrites.push(provider);
-  defaultProvider.value = provider;
+  write();
 }
 
 beforeEach(() => {
@@ -313,7 +322,7 @@ describe("commitSetupProviderClaim — the fenced setup sink", () => {
     expect(auditedWrites).toEqual(["anthropic"]);
   });
 
-  it("a FAILED audited write tombstones the commitment under proven ownership and leaves the prior default", async () => {
+  it("a FAILED audit writes neither the commitment nor the default, and gives the claim back", async () => {
     const begun = beginSetupProviderClaim({
       provider: "anthropic",
       actorId: "a",
@@ -333,22 +342,24 @@ describe("commitSetupProviderClaim — the fenced setup sink", () => {
     expect(defaultProvider.value).toBe("openai");
   });
 
-  it("a write that silently did NOT land (ineligible provider preserved the prior value) is compensated too", async () => {
+  it("a claim that another run took over during the audit is not committed, and the default stays", async () => {
     const begun = beginSetupProviderClaim({
       provider: "anthropic",
       actorId: "a",
       startingCredentialFingerprint: null,
     });
     if (!begun.ok) throw new Error("claim failed");
+    const other = JSON.stringify({ ...begun.claim, nonce: "another run" });
     const result = await commitSetupProviderClaim({
       nonce: begun.claim.nonce,
       credentialFingerprint: null,
-      writeAuditedDefault: async () => {
-        /* the sink's refusal path: preserves the prior value, no throw */
+      writeAuditedDefault: async (_provider, write) => {
+        store.set(KEY, other);
+        write();
       },
     });
-    expect(result).toMatchObject({ ok: false, refusal: "default-write-failed" });
-    expect(readSetupProviderCommitState().kind).toBe("absent");
+    expect(result).toMatchObject({ ok: false, refusal: "fence-lost" });
+    expect(store.get(KEY)).toBe(other);
     expect(defaultProvider.value).toBe("openai");
   });
 });
@@ -584,7 +595,7 @@ describe("transitionDefaultProviderViaAdministration — the four-state matrix",
     expect(auditedWrites).toEqual(["anthropic", "gemini"]);
   });
 
-  it("a FAILED audited write on a move restores the exact prior record bytes and rethrows", async () => {
+  it("a FAILED audit on a move leaves the exact prior record bytes and rethrows", async () => {
     await transitionDefaultProviderViaAdministration({
       provider: "anthropic",
       actorId: "a",

@@ -48,6 +48,7 @@ import {
   resolveOpenAIBodyLoggingDefault,
 } from "@/lib/connector-config-secret-fields";
 import {
+  changeMetadataPairInternal,
   buildBumpSkillCatalogGenerationQuery,
   buildCatalogWriteLeaseGuardQuery,
   compareAndSwapMetadataValueInternal,
@@ -947,6 +948,52 @@ export function writeDefaultLlmProviderToDatabase(provider: string): void {
 /** Only to put back a value read earlier in the same change: its connector may be inactive by now. */
 export function restoreDefaultLlmProviderToDatabase(provider: string): void {
   writeConnectorConfigToDatabase("llm_default_provider", provider);
+}
+
+/** The record of the choice, which changes together with the stored default. */
+type DefaultLlmProviderRecordChange = { key: string; expectedRaw: string | null; next: unknown };
+
+function changeDefaultLlmProviderWithRecord(
+  provider: string,
+  { key, expectedRaw, next }: DefaultLlmProviderRecordChange,
+  onlyIf?: string,
+): boolean {
+  const cacheKey = "connector_config:llm_default_provider";
+  try {
+    return changeMetadataPairInternal({
+      record: { key, expectedRaw, raw: JSON.stringify(next) },
+      value: {
+        key: cacheKey,
+        raw: JSON.stringify(provider),
+        ...(onlyIf === undefined ? {} : { onlyIfRaw: JSON.stringify(onlyIf) }),
+      },
+    });
+  } finally {
+    // Whatever landed, this change or another one: read it anew.
+    getConnectorConfigCache().delete(cacheKey);
+  }
+}
+
+/**
+ * Writes a chosen default together with the record of the choice: both or
+ * neither. Returns false, with nothing written, when the record no longer holds
+ * `expectedRaw`. Throws like the write above when no active connector declares
+ * the provider.
+ */
+export function writeDefaultLlmProviderWithRecordToDatabase(
+  provider: string,
+  record: DefaultLlmProviderRecordChange,
+): boolean {
+  assertDefaultLlmProviderActive(provider);
+  return changeDefaultLlmProviderWithRecord(provider, record);
+}
+
+/** Takes such a write back: the record as given, and `prior` where `written` is still stored. */
+export function restoreDefaultLlmProviderWithRecordToDatabase(
+  { prior, written }: { prior: string; written: string },
+  record: DefaultLlmProviderRecordChange,
+): boolean {
+  return changeDefaultLlmProviderWithRecord(prior, record, written);
 }
 
 // Provider FAILOVER POLICY (cinatra#2093, S6). Pre-S6 the implicit-global

@@ -2,12 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ActorContext } from "@/lib/authz/actor-context";
 
-const writeDefaultLlmProviderToDatabase = vi.fn();
+const write = vi.fn();
 const logAuditEventStrict = vi.fn();
 
-vi.mock("@/lib/database", () => ({
-  writeDefaultLlmProviderToDatabase: (p: unknown) => writeDefaultLlmProviderToDatabase(p),
-}));
 vi.mock("@/lib/authz/audit", async () => {
   const actual = await vi.importActual<typeof import("@/lib/authz/audit")>("@/lib/authz/audit");
   return { ...actual, logAuditEventStrict: (i: unknown) => logAuditEventStrict(i) };
@@ -52,16 +49,16 @@ describe("updateDefaultLlmProvider", () => {
 
   it("rejects an undefined actor (fail-closed) and does not write", async () => {
     await expect(
-      updateDefaultLlmProvider({ actor: undefined, provider: "openai" }),
+      updateDefaultLlmProvider({ actor: undefined, provider: "openai", write }),
     ).rejects.toBeInstanceOf(DefaultLlmProviderAuthzError);
-    expect(writeDefaultLlmProviderToDatabase).not.toHaveBeenCalled();
+    expect(write).not.toHaveBeenCalled();
   });
 
   it("rejects org_admin (settings.update is not enough) and does not write", async () => {
     await expect(
-      updateDefaultLlmProvider({ actor: orgAdmin(), provider: "openai" }),
+      updateDefaultLlmProvider({ actor: orgAdmin(), provider: "openai", write }),
     ).rejects.toBeInstanceOf(DefaultLlmProviderAuthzError);
-    expect(writeDefaultLlmProviderToDatabase).not.toHaveBeenCalled();
+    expect(write).not.toHaveBeenCalled();
     expect(logAuditEventStrict).not.toHaveBeenCalled();
   });
 
@@ -71,8 +68,8 @@ describe("updateDefaultLlmProvider", () => {
       order.push("audit");
       return { id: "a" };
     });
-    writeDefaultLlmProviderToDatabase.mockImplementation(() => order.push("write"));
-    await updateDefaultLlmProvider({ actor: platformAdmin(), provider: "gemini" });
+    write.mockImplementation(() => order.push("write"));
+    await updateDefaultLlmProvider({ actor: platformAdmin(), provider: "gemini", write });
     expect(order).toEqual(["audit", "write"]);
     expect(logAuditEventStrict).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -88,8 +85,8 @@ describe("updateDefaultLlmProvider", () => {
   it("does NOT write if the audit insert throws", async () => {
     logAuditEventStrict.mockRejectedValueOnce(new Error("db down"));
     await expect(
-      updateDefaultLlmProvider({ actor: platformAdmin(), provider: "openai" }),
+      updateDefaultLlmProvider({ actor: platformAdmin(), provider: "openai", write }),
     ).rejects.toBeInstanceOf(DefaultLlmProviderAuditError);
-    expect(writeDefaultLlmProviderToDatabase).not.toHaveBeenCalled();
+    expect(write).not.toHaveBeenCalled();
   });
 });

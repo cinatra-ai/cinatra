@@ -116,6 +116,48 @@ export function compareAndSwapMetadataValueInternal(
   return (result?.rows?.length ?? 0) > 0;
 }
 
+/**
+ * One change of two metadata rows. `record` moves from the bytes it must hold
+ * now (`null`: it must not exist) to its next bytes. `value` is written only
+ * when that landed and, with `onlyIfRaw`, only over these bytes.
+ */
+export type PairedMetadataChange = {
+  record: { key: string; expectedRaw: string | null; raw: string };
+  value: { key: string; raw: string; onlyIfRaw?: string };
+};
+
+export function buildPairedMetadataChangeQuery(
+  schema: string,
+  { record, value }: PairedMetadataChange,
+) {
+  const table = `"${schema.replaceAll('"', '""')}"."metadata"`;
+  const values: string[] = [];
+  const param = (text: string) => `$${values.push(text)}`;
+  const moved =
+    record.expectedRaw === null
+      ? `INSERT INTO ${table} (key, value) VALUES (${param(record.key)}, ${param(record.raw)}) ON CONFLICT (key) DO NOTHING RETURNING key`
+      : `UPDATE ${table} SET value = ${param(record.raw)} WHERE key = ${param(record.key)} AND value = ${param(record.expectedRaw)} RETURNING key`;
+  const written =
+    value.onlyIfRaw === undefined
+      ? `INSERT INTO ${table} (key, value) SELECT ${param(value.key)}, ${param(value.raw)} FROM moved ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`
+      : `UPDATE ${table} SET value = ${param(value.raw)} WHERE key = ${param(value.key)} AND value = ${param(value.onlyIfRaw)} AND EXISTS (SELECT 1 FROM moved)`;
+  return { text: `WITH moved AS (${moved}), written AS (${written}) SELECT key FROM moved`, values };
+}
+
+/**
+ * Makes the change in ONE statement, so both rows change or neither does, also
+ * when the process or the connection ends. A second change of the same record
+ * waits for the row and then finds other bytes. Returns true when it landed.
+ */
+export function changeMetadataPairInternal(change: PairedMetadataChange): boolean {
+  ensurePostgresSchema();
+  const [result] = runPostgresQueriesSync({
+    connectionString: getPostgresConnectionString(),
+    queries: [buildPairedMetadataChangeQuery(postgresSchema, change)],
+  });
+  return (result?.rows?.length ?? 0) > 0;
+}
+
 // ---------------------------------------------------------------------------
 // Skills-catalog generation token (cinatra#1364, lifecycle A4).
 //

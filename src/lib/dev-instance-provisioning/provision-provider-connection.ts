@@ -274,7 +274,7 @@ async function provisionAnthropicConnection(
           credentialFingerprint,
           // Honest in the record: no operator worked the wizard.
           provenance: "environment-bootstrap",
-          writeAuditedDefault: (p) => updateDefaultLlmProviderAtBoot({ provider: p }),
+          writeAuditedDefault: (p, write) => updateDefaultLlmProviderAtBoot({ provider: p, write }),
         });
         if (!committedResult.ok) throw new Error(committedResult.message);
         committed = { raw: committedResult.raw, provider };

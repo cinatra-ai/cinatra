@@ -241,7 +241,7 @@ export async function setDefaultLlmProviderAction(formData: FormData) {
     await transitionDefaultProviderViaAdministration({
       provider,
       actorId: actor?.principalId ?? null,
-      writeAuditedDefault: (p) => updateDefaultLlmProvider({ actor, provider: p }),
+      writeAuditedDefault: (p, write) => updateDefaultLlmProvider({ actor, provider: p, write }),
     });
   } catch (err) {
     if (err instanceof SetupProviderCommitConflictError) {

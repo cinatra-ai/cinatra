@@ -203,7 +203,7 @@ async function completeModelSetupStep(options: {
     // Honest in the record: this commitment was earned by a boot-time bootstrap,
     // not by an operator working through the wizard.
     provenance: "environment-bootstrap",
-    writeAuditedDefault: (provider) => updateDefaultLlmProviderAtBoot({ provider }),
+    writeAuditedDefault: (provider, write) => updateDefaultLlmProviderAtBoot({ provider, write }),
   });
   if (!committed.ok) {
     // Give the fence back on every refusal that could still be holding it; the

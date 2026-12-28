@@ -11,7 +11,7 @@ const storedDefault = { value: "openai" };
 // The spy is observation-only; the STATE update lives in the factory wrapper
 // below so a per-test `mockImplementation` (e.g. the audit/write ordering
 // probe) can never break the read-your-write behavior the transition verifies.
-const writeDefaultLlmProviderToDatabase = vi.fn();
+const writeDefault = vi.fn();
 const readDefaultLlmProviderFromDatabase = vi.fn(() => storedDefault.value);
 const logAuditEventStrict = vi.fn();
 
@@ -22,15 +22,16 @@ const metadataStore = new Map<string, string>();
 vi.mock("@/lib/auth-session", () => ({
   getActorContext: () => getActorContext(),
 }));
-// The lock needs a database.
-vi.mock("@/lib/default-provider-change-lock", () => ({
-  DefaultProviderChangeRunningError: class extends Error {},
-  withDefaultProviderChangeLock: (change: () => Promise<unknown>) => change(),
-}));
 vi.mock("@/lib/database", () => ({
-  writeDefaultLlmProviderToDatabase: (p: unknown) => {
-    storedDefault.value = String(p);
-    writeDefaultLlmProviderToDatabase(p);
+  writeDefaultLlmProviderWithRecordToDatabase: (
+    provider: string,
+    record: { key: string; expectedRaw: string | null; next: unknown },
+  ) => {
+    if ((metadataStore.get(record.key) ?? null) !== record.expectedRaw) return false;
+    metadataStore.set(record.key, JSON.stringify(record.next));
+    storedDefault.value = provider;
+    writeDefault(provider);
+    return true;
   },
   readDefaultLlmProviderFromDatabase: () => readDefaultLlmProviderFromDatabase(),
   readRawMetadataStringFromDatabase: (key: string) => metadataStore.get(key) ?? null,
@@ -119,7 +120,7 @@ describe("default-llm-provider PUT", () => {
     const { PUT } = await import("../route");
     const res = await PUT(putReq({ provider: "openai" }));
     expect(res.status).toBe(401);
-    expect(writeDefaultLlmProviderToDatabase).not.toHaveBeenCalled();
+    expect(writeDefault).not.toHaveBeenCalled();
   });
 
   it("403 for org_admin (settings.update is NOT enough — must be platform admin)", async () => {
@@ -127,7 +128,7 @@ describe("default-llm-provider PUT", () => {
     const { PUT } = await import("../route");
     const res = await PUT(putReq({ provider: "openai" }));
     expect(res.status).toBe(403);
-    expect(writeDefaultLlmProviderToDatabase).not.toHaveBeenCalled();
+    expect(writeDefault).not.toHaveBeenCalled();
     expect(logAuditEventStrict).not.toHaveBeenCalled();
   });
 
@@ -138,7 +139,7 @@ describe("default-llm-provider PUT", () => {
       order.push("audit");
       return { id: "a" };
     });
-    writeDefaultLlmProviderToDatabase.mockImplementation(() => {
+    writeDefault.mockImplementation(() => {
       order.push("write");
     });
     const { PUT } = await import("../route");
@@ -162,7 +163,7 @@ describe("default-llm-provider PUT", () => {
     const { PUT } = await import("../route");
     const res = await PUT(putReq({ provider: "openai" }));
     expect(res.status).toBe(503);
-    expect(writeDefaultLlmProviderToDatabase).not.toHaveBeenCalled();
+    expect(writeDefault).not.toHaveBeenCalled();
   });
 
   // S6 UN-FENCING (cinatra#2093, epic #2086): Anthropic is `defaultCapable` and
@@ -183,7 +184,7 @@ describe("default-llm-provider PUT", () => {
     // Still fail-closed on anything with no `defaultCapable` declaration.
     const res = await PUT(putReq({ provider: "mistral" }));
     expect(res.status).toBe(400);
-    expect(writeDefaultLlmProviderToDatabase).not.toHaveBeenCalled();
+    expect(writeDefault).not.toHaveBeenCalled();
   });
 
   // S3 (cinatra#2388): a provider change during a PENDING setup claim is a
@@ -208,7 +209,7 @@ describe("default-llm-provider PUT", () => {
     const res = await PUT(putReq({ provider: "anthropic" }));
     expect(res.status).toBe(409);
     expect(await res.json()).toMatchObject({ conflict: "claim-pending" });
-    expect(writeDefaultLlmProviderToDatabase).not.toHaveBeenCalled();
+    expect(writeDefault).not.toHaveBeenCalled();
     expect(logAuditEventStrict).not.toHaveBeenCalled();
   });
 
@@ -233,6 +234,6 @@ describe("default-llm-provider PUT", () => {
     const res = await PUT(putReq({ provider: "openai" }, { origin: "https://evil.test" }));
     expect(res.status).toBe(403);
     expect(getActorContext).not.toHaveBeenCalled();
-    expect(writeDefaultLlmProviderToDatabase).not.toHaveBeenCalled();
+    expect(writeDefault).not.toHaveBeenCalled();
   });
 });

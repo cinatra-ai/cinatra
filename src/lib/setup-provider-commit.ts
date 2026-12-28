@@ -39,34 +39,25 @@ import "server-only";
  * mismatch reopens the committed provider's key + Continue flow while the
  * CHOICE stays locked.
  *
- * TRANSIENT-STATE HONESTY (ordering of the setup sink). The metadata store has
- * no multi-key transaction, so "nonce guard + audited default write +
- * claim→committed CAS" cannot be literally one statement. The sink orders them
- *   guard → CAS(claim→committed) → audited write → verify
- * because that is the ordering whose FAILURE states are all recoverable under
- * proven ownership: if the audited write fails, the just-written commitment is
- * CAS-tombstoned (byte-equal ⇒ ours) and the machine converges to
- * {no commitment, prior default}. The reverse ordering (write first) has an
- * unrecoverable failure state — default written, commitment lost to a
- * concurrent reclaim — in which compensation could no longer prove ownership.
- * The window in which a commitment exists before its default write is a few
- * milliseconds inside one action and converges in both directions.
+ * THE RECORD AND THE DEFAULT CHANGE TOGETHER (cinatra#5115). The commitment and
+ * the stored default are two rows. Every change writes both in one statement,
+ * compared against the exact record it was derived from, and so does the
+ * compensation. So no reader sees one without the other, a change that fails
+ * leaves nothing to undo, and a change that overlaps another one is refused.
+ * The audit row is written before; a refused change can leave one behind.
  */
 
 import { randomUUID } from "node:crypto";
 
 import type { LlmProvider } from "@cinatra-ai/agents/llm-provider-policy";
 import { assertDefaultLlmProviderActive } from "@/lib/admin/default-llm-provider-not-active";
-import {
-  DefaultProviderChangeRunningError,
-  withDefaultProviderChangeLock,
-} from "@/lib/default-provider-change-lock";
 
 import {
   compareAndSwapMetadataValueFromDatabase,
   readDefaultLlmProviderFromDatabase,
   readRawMetadataStringFromDatabase,
-  restoreDefaultLlmProviderToDatabase,
+  restoreDefaultLlmProviderWithRecordToDatabase,
+  writeDefaultLlmProviderWithRecordToDatabase,
   writeMetadataValueIfAbsentToDatabase,
 } from "@/lib/database";
 import {
@@ -380,7 +371,6 @@ export type CommitSetupProviderClaimResult =
         | "nonce-mismatch"
         | "claim-expired"
         | "fence-lost"
-        | "change-running"
         | "default-write-failed";
       message: string;
     };
@@ -391,23 +381,12 @@ export type CommitSetupProviderClaimResult =
  * single fenced step — the audited mutation is never invoked unfenced from
  * setup. See the module header for the ordering rationale.
  */
-export async function commitSetupProviderClaim(
-  input: SetupProviderClaimCommitInput,
-): Promise<CommitSetupProviderClaimResult> {
-  try {
-    return await withDefaultProviderChangeLock(() => commitClaimUnderLock(input));
-  } catch (err) {
-    if (!(err instanceof DefaultProviderChangeRunningError)) throw err;
-    return { ok: false, refusal: "change-running", message: err.message };
-  }
-}
-
-type SetupProviderClaimCommitInput = {
+export async function commitSetupProviderClaim(input: {
   nonce: string;
   /** Keyed digest of the credential the readiness run just verified. */
   credentialFingerprint: string | null;
-  /** The AUDITED platform-admin mutation (injected by the server action). */
-  writeAuditedDefault: (provider: LlmProvider) => Promise<void>;
+  /** The AUDITED mutation (injected by the caller). It runs `write` after the audit row. */
+  writeAuditedDefault: (provider: LlmProvider, write: () => void) => Promise<void>;
   /**
    * WHO earned this commitment. Defaults to `"setup"` — the wizard's Continue,
    * which is every pre-existing caller — so a boot-time environment bootstrap
@@ -415,16 +394,8 @@ type SetupProviderClaimCommitInput = {
    */
   provenance?: SetupProviderCommitProvenance;
   now?: Date;
-  readStoredDefault?: () => string;
-  restoreDefault?: (provider: string) => void;
-};
-
-async function commitClaimUnderLock(
-  input: SetupProviderClaimCommitInput,
-): Promise<CommitSetupProviderClaimResult> {
+}): Promise<CommitSetupProviderClaimResult> {
   const now = input.now ?? new Date();
-  const readStoredDefault =
-    input.readStoredDefault ?? readDefaultLlmProviderFromDatabase;
 
   // --- Nonce guard -----------------------------------------------------
   const raw = readRawMetadataStringFromDatabase(SETUP_PROVIDER_COMMIT_METADATA_KEY);
@@ -453,7 +424,6 @@ async function commitClaimUnderLock(
     };
   }
 
-  // --- claim→committed CAS (the fence) ---------------------------------
   const commitment: SetupProviderCommitmentRecord = {
     recordVersion: 1,
     state: "committed",
@@ -464,100 +434,54 @@ async function commitClaimUnderLock(
     provenance: input.provenance ?? "setup",
     actorId: record.actorId,
   };
-  const swapped = compareAndSwapMetadataValueFromDatabase(
-    SETUP_PROVIDER_COMMIT_METADATA_KEY,
-    commitment,
-    raw as string,
-  );
-  if (!swapped) {
-    return {
-      ok: false,
-      refusal: "fence-lost",
-      message: "The setup claim changed underneath this run — nothing was committed.",
-    };
-  }
-  const committedRaw = rawOf(commitment);
-
-  // --- Audited default write, compensated under proven ownership --------
-  const compensate = () => {
-    const tombstoned = compareAndSwapMetadataValueFromDatabase(
-      SETUP_PROVIDER_COMMIT_METADATA_KEY,
-      null,
-      committedRaw,
-    );
-    if (!tombstoned) {
-      // Someone moved the record after our commit — it is no longer ours to
-      // repair; restoring anything now WOULD clobber another execution.
-      console.error(
-        "[setup-provider-commit] could not compensate a failed commit: the record is no longer this run's (leaving state to its current owner).",
-      );
-      return;
-    }
-    // Ownership proven by the landed tombstone swap: restore the prior default
-    // only if the failed write actually moved it.
-    try {
-      if (readStoredDefault() === record.provider && record.priorDefault !== record.provider) {
-        (input.restoreDefault ?? restoreDefaultLlmProviderToDatabase)(record.priorDefault);
-      }
-    } catch (err) {
-      console.error(
-        "[setup-provider-commit] could not restore the prior default provider after a failed commit:",
-        err instanceof Error ? err.name : typeof err,
-      );
-    }
-  };
-
+  // --- Audit row, then the commitment and the default in one write ------
+  let landed = false;
   try {
-    await input.writeAuditedDefault(record.provider as LlmProvider);
+    await input.writeAuditedDefault(record.provider as LlmProvider, () => {
+      landed = writeDefaultLlmProviderWithRecordToDatabase(record.provider, {
+        key: SETUP_PROVIDER_COMMIT_METADATA_KEY,
+        expectedRaw: raw,
+        next: commitment,
+      });
+    });
   } catch (err) {
-    compensate();
+    releaseSetupProviderClaim({ nonce: input.nonce });
     return {
       ok: false,
       refusal: "default-write-failed",
       message: err instanceof Error ? err.message : String(err),
     };
   }
-
-  // Verify that the write actually landed.
-  if (readStoredDefault() !== record.provider) {
-    compensate();
+  if (!landed) {
     return {
       ok: false,
-      refusal: "default-write-failed",
-      message: `The default LLM provider was not saved as "${record.provider}".`,
+      refusal: "fence-lost",
+      message: "The setup claim changed underneath this run — nothing was committed.",
     };
   }
 
-  return { ok: true, commitment, raw: committedRaw };
+  return { ok: true, commitment, raw: rawOf(commitment) };
 }
 
 /**
  * Compensate a commitment THIS execution created (e.g. the receipt write after
- * a successful commit failed): CAS-tombstone the exact committed bytes, and —
- * only when that ownership proof lands — restore the prior default.
+ * a successful commit failed): tombstone the exact committed bytes and restore
+ * the prior default, in one write. When the record is another one by now,
+ * nothing changes.
  */
 export function compensateOwnedSetupCommitment(input: {
   committedRaw: string;
   committedProvider: string;
   priorDefault: string;
-  readStoredDefault?: () => string;
-  restoreDefault?: (provider: string) => void;
 }): boolean {
-  const readStoredDefault =
-    input.readStoredDefault ?? readDefaultLlmProviderFromDatabase;
-  const tombstoned = compareAndSwapMetadataValueFromDatabase(
-    SETUP_PROVIDER_COMMIT_METADATA_KEY,
-    null,
-    input.committedRaw,
+  return restoreDefaultLlmProviderWithRecordToDatabase(
+    { prior: input.priorDefault, written: input.committedProvider },
+    {
+      key: SETUP_PROVIDER_COMMIT_METADATA_KEY,
+      expectedRaw: input.committedRaw,
+      next: null,
+    },
   );
-  if (!tombstoned) return false;
-  if (
-    readStoredDefault() === input.committedProvider &&
-    input.priorDefault !== input.committedProvider
-  ) {
-    (input.restoreDefault ?? restoreDefaultLlmProviderToDatabase)(input.priorDefault);
-  }
-  return true;
 }
 
 /**
@@ -613,46 +537,25 @@ export type AdministrationProviderTransitionResult =
  *   committed, same      → idempotent no-op (no audit, no writes) when the
  *                          stored default is this provider too and its
  *                          connector is active
- *   committed, different → fence (CAS move) + audited default write, with
- *                          byte-equal-restore compensation on failure
+ *   committed, different → audit, then the record and the default in one write
  *
  * Readiness is deliberately INDEPENDENT: the new provider's key flow may
  * reopen after the move; the commitment (the lock) transfers regardless.
  *
  * AUTHZ lives in the injected audited mutation (which is authz + strict audit
  * + write); callers gate with their own admin session first, exactly like
- * every existing writer. A failure inside the mutation is compensated by
- * restoring the exact prior bytes, so an unauthorized caller cannot move the
- * record durably.
+ * every existing writer. Nothing is written before that mutation has passed, so
+ * an unauthorized caller moves nothing.
  */
-export async function transitionDefaultProviderViaAdministration(
-  input: AdministrationProviderTransitionInput,
-): Promise<AdministrationProviderTransitionResult> {
-  try {
-    // The whole change, with its undo: an unfinished change looks like a
-    // commitment and a stored default that differ, which this repairs.
-    return await withDefaultProviderChangeLock(() => transitionUnderLock(input));
-  } catch (err) {
-    if (err instanceof DefaultProviderChangeRunningError) {
-      throw new SetupProviderCommitConflictError("concurrent-transition");
-    }
-    throw err;
-  }
-}
-
-type AdministrationProviderTransitionInput = {
+export async function transitionDefaultProviderViaAdministration(input: {
   provider: LlmProvider;
   actorId: string | null;
-  /** The AUDITED platform-admin mutation (authz + strict audit + write). */
-  writeAuditedDefault: (provider: LlmProvider) => Promise<void>;
+  /** The AUDITED platform-admin mutation (authz + strict audit, then `write`). */
+  writeAuditedDefault: (provider: LlmProvider, write: () => void) => Promise<void>;
   now?: Date;
   readStoredDefault?: () => string;
   readCredentialFingerprint?: (provider: string) => Promise<LiveCredentialFingerprint>;
-};
-
-async function transitionUnderLock(
-  input: AdministrationProviderTransitionInput,
-): Promise<AdministrationProviderTransitionResult> {
+}): Promise<AdministrationProviderTransitionResult> {
   const now = input.now ?? new Date();
   const readStoredDefault =
     input.readStoredDefault ?? readDefaultLlmProviderFromDatabase;
@@ -722,41 +625,16 @@ async function transitionUnderLock(
     actorId: input.actorId,
   };
 
-  // --- Fence: land the moved/created record ------------------------------
-  const landed = landRecordOverAbsent(commitment, snapshot.raw, {
-    field: "commitId",
-    value: commitment.commitId,
+  let landed = false;
+  await input.writeAuditedDefault(input.provider, () => {
+    landed = writeDefaultLlmProviderWithRecordToDatabase(input.provider, {
+      key: SETUP_PROVIDER_COMMIT_METADATA_KEY,
+      expectedRaw: snapshot.raw,
+      next: commitment,
+    });
   });
   if (!landed) {
     throw new SetupProviderCommitConflictError("concurrent-transition");
-  }
-  const newRaw = rawOf(commitment);
-
-  // --- Audited write, compensated by byte-equal restore ------------------
-  const compensate = () => {
-    const restored = compareAndSwapMetadataValueFromDatabase(
-      SETUP_PROVIDER_COMMIT_METADATA_KEY,
-      snapshot.raw === null ? null : (JSON.parse(snapshot.raw) as unknown),
-      newRaw,
-    );
-    if (!restored) {
-      console.error(
-        "[setup-provider-commit] could not restore the prior SETUP-COMMIT record after a failed Administration transition (a concurrent transition owns it now).",
-      );
-    }
-  };
-
-  try {
-    await input.writeAuditedDefault(input.provider);
-  } catch (err) {
-    compensate();
-    throw err;
-  }
-  if (readStoredDefault() !== input.provider) {
-    compensate();
-    throw new Error(
-      `The default LLM provider was not saved as "${input.provider}" — the transition was rolled back.`,
-    );
   }
 
   return {

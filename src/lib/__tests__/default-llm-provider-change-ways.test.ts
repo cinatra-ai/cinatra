@@ -13,6 +13,7 @@
 // red-first-pin: commitment other, stored default same, connector active, through the route
 // red-first-pin: commitment other, stored default other, connector active, through the route
 // red-first-pin: puts the earlier default back although its connector is not active
+// red-first-pin: puts nothing back when another change came after it
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { activateDefaults } from "../../../packages/agents/src/__tests__/helpers/active-llm-defaults";
 import {
@@ -28,6 +29,7 @@ import {
   compensateOwnedSetupCommitment,
   readSetupProviderCommitState,
 } from "../setup-provider-commit";
+import type { PairedMetadataChange } from "../database-metadata";
 import { updateDefaultLlmProviderAtBoot } from "../admin/default-llm-provider-mutation";
 import { setDefaultLlmProviderAction } from "@/app/campaigns/actions";
 import { PUT } from "@/app/api/admin/default-llm-provider/route";
@@ -52,6 +54,13 @@ vi.mock("@/lib/database-metadata", async (importOriginal) => ({
     rows.set(key, next);
     return true;
   },
+  // One statement in the database: both rows or neither.
+  changeMetadataPairInternal: ({ record, value }: PairedMetadataChange) => {
+    if ((rows.get(record.key) ?? null) !== record.expectedRaw) return false;
+    rows.set(record.key, record.raw);
+    if (value.onlyIfRaw === undefined || rows.get(value.key) === value.onlyIfRaw) rows.set(value.key, value.raw);
+    return true;
+  },
 }));
 vi.mock("@/lib/database", () => import("../database"));
 vi.mock("@/lib/llm-credential-fingerprint", () => ({
@@ -60,27 +69,6 @@ vi.mock("@/lib/llm-credential-fingerprint", () => ({
     return { status: "readable", fingerprint: "looked up" };
   },
 }));
-// The lock of the database: one transaction holds it, the next one waits.
-vi.mock("@/lib/db/pooled", () => {
-  let last = Promise.resolve();
-  return {
-    getPooledDb: () => ({
-      connect: async () => {
-        let free = () => {};
-        return {
-          query: async (text: string) => {
-            if (text === "ROLLBACK") free();
-            if (!text.includes("pg_advisory_xact_lock")) return;
-            const before = last;
-            last = new Promise((resolve) => (free = resolve));
-            await before;
-          },
-          release: () => {},
-        };
-      },
-    }),
-  };
-});
 vi.mock("@/lib/authz/audit", () => ({ logAuditEventStrict: during.audit }));
 vi.mock("@/lib/auth-session", () => ({
   requireAdminSession: vi.fn(),
@@ -207,35 +195,44 @@ describe("the change of the default provider", () => {
   });
 });
 
-// The second one must not take the unfinished first one for an old difference.
+// Two administrators choose the same provider at the same time, and the audits
+// of both are open. No state is between two changes, so each ends as if alone,
+// except that the second one that gets through is told of the first.
 it.each([
-  ["both fail", false],
-  ["the second succeeds", true],
-])("two changes to the same provider at a time, %s", async (_, secondWorks) => {
+  ["both fail", false, false],
+  ["the first succeeds", true, false],
+  ["the second succeeds", false, true],
+  ["both get through", true, true],
+])("two changes to the same provider at a time, %s", async (_, firstWorks, secondWorks) => {
   prepare("other", "other", "active");
-  const before = { commitment: readSetupProviderCommitState(), stored: readDefaultLlmProviderFromDatabase() };
+  const state = () => ({ commitment: readSetupProviderCommitState(), stored: readDefaultLlmProviderFromDatabase() });
+  const before = state();
   const audits: { fail: (error: Error) => void; pass: () => void }[] = [];
   during.audit.mockImplementation(() => new Promise<void>((pass, fail) => audits.push({ pass, fail })));
+  const end = (index: number, works: boolean) =>
+    works ? audits[index].pass() : audits[index].fail(new Error("no audit"));
 
   const first = callers.route();
   await vi.waitFor(() => expect(audits).toHaveLength(1));
   const second = callers.form();
-  // Time for the second one to come as far as it can.
-  await new Promise((resolve) => setTimeout(resolve, 50));
-  audits[0].fail(new Error("no audit"));
-  expect(await first).toMatch(/^503 /);
   await vi.waitFor(() => expect(audits).toHaveLength(2));
-  if (secondWorks) audits[1].pass();
-  else audits[1].fail(new Error("no audit"));
-  const end = await second;
+  expect(state()).toEqual(before);
 
-  const after = { commitment: readSetupProviderCommitState(), stored: readDefaultLlmProviderFromDatabase() };
-  if (secondWorks) {
-    expect(end).toBe("changed");
-    expect(after).toMatchObject({ stored: chosen, commitment: { commitment: { provider: chosen } } });
-  } else {
-    expect(end).toMatch(/^Audit write failed/);
-    expect(after).toEqual(before);
+  end(0, firstWorks);
+  if (firstWorks) expect(await first).toBe("changed");
+  else expect(await first).toMatch(/^503 /);
+  const between = state();
+  if (!firstWorks) expect(between).toEqual(before);
+
+  end(1, secondWorks);
+  if (firstWorks && secondWorks) {
+    expect(await second).toBe("redirect /configuration/llm?error=provider-change-conflict");
+  } else if (secondWorks) expect(await second).toBe("changed");
+  else expect(await second).toMatch(/^Audit write failed/);
+
+  if (firstWorks || !secondWorks) expect(state()).toEqual(between);
+  if (firstWorks || secondWorks) {
+    expect(state()).toMatchObject({ stored: chosen, commitment: { commitment: { provider: chosen } } });
   }
 });
 
@@ -246,7 +243,7 @@ describe("the setup at boot", () => {
     return commitSetupProviderClaim({
       nonce: begun.claim.nonce,
       credentialFingerprint: null,
-      writeAuditedDefault: (p) => updateDefaultLlmProviderAtBoot({ provider: p }),
+      writeAuditedDefault: (p, write) => updateDefaultLlmProviderAtBoot({ provider: p, write }),
     });
   };
 
@@ -264,6 +261,18 @@ describe("the setup at boot", () => {
     expect(readDefaultLlmProviderFromDatabase()).toBe("gemini");
     compensateOwnedSetupCommitment({ committedRaw: result.raw, committedProvider: "gemini", priorDefault: "anthropic" });
     expect(readDefaultLlmProviderFromDatabase()).toBe("anthropic");
+  });
+
+  it("puts nothing back when another change came after it", async () => {
+    deactivate = activateDefaults(["openai", chosen]);
+    const result = await commitAtBoot("openai");
+    if (!result.ok) throw new Error(result.message);
+    expect(await callers.route()).toBe("changed");
+    expect(
+      compensateOwnedSetupCommitment({ committedRaw: result.raw, committedProvider: "openai", priorDefault: "anthropic" }),
+    ).toBe(false);
+    expect(readDefaultLlmProviderFromDatabase()).toBe(chosen);
+    expect(readSetupProviderCommitState()).toMatchObject({ kind: "committed", commitment: { provider: chosen } });
   });
 });
 

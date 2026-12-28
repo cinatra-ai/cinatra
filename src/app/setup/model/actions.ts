@@ -759,7 +759,7 @@ async function commitProviderThroughSaga(
       const committedResult = await commitSetupProviderClaim({
         nonce: claimNonce,
         credentialFingerprint,
-        writeAuditedDefault: (pp) => updateDefaultLlmProvider({ actor, provider: pp }),
+        writeAuditedDefault: (pp, write) => updateDefaultLlmProvider({ actor, provider: pp, write }),
       });
       if (!committedResult.ok) {
         throw new Error(committedResult.message);

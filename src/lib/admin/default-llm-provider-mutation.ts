@@ -1,7 +1,6 @@
 import "server-only";
 
 import { randomUUID } from "node:crypto";
-import { writeDefaultLlmProviderToDatabase } from "@/lib/database";
 import { logAuditEventStrict } from "@/lib/authz/audit";
 import { POLICY_VERSION, type ActorContext } from "@/lib/authz/actor-context";
 import type { LlmProvider } from "@cinatra-ai/agents/llm-provider-policy";
@@ -21,9 +20,10 @@ import type { LlmProvider } from "@cinatra-ai/agents/llm-provider-policy";
 //      and DO NOT write — no unaudited privileged mutation.
 //
 // The provider value itself is still validated by the caller and re-validated
-// by `writeDefaultLlmProviderToDatabase` — the authoritative fail-closed sink,
-// which takes only a provider that an ACTIVE connector declares `defaultCapable`
-// (cinatra#5115).
+// by the write itself, which takes only a provider that an ACTIVE connector
+// declares `defaultCapable` (cinatra#5115). The caller passes that write in,
+// because it stores the record of the choice in the same statement
+// (`@/lib/setup-provider-commit`); it runs here, after the audit row.
 // This helper does not relax that; it is WIDENED accordingly (the `provider`
 // parameter is now the open `LlmProvider` union, so Anthropic — un-fenced by
 // S6 — flows through the SAME audited mutation as every other provider rather
@@ -54,9 +54,10 @@ export class DefaultLlmProviderAuditError extends Error {
 export async function updateDefaultLlmProvider(args: {
   actor: ActorContext | undefined;
   provider: LlmProvider;
+  write: () => void;
   requestId?: string;
 }): Promise<void> {
-  const { actor, provider, requestId } = args;
+  const { actor, provider, write, requestId } = args;
 
   if (!actor || actor.platformRole !== "platform_admin") {
     throw new DefaultLlmProviderAuthzError();
@@ -80,7 +81,7 @@ export async function updateDefaultLlmProvider(args: {
     throw new DefaultLlmProviderAuditError();
   }
 
-  writeDefaultLlmProviderToDatabase(provider);
+  write();
 }
 
 /**
@@ -109,9 +110,10 @@ export const PROVIDER_BOOTSTRAP_ACTOR_ID = "system:provider-connection-bootstrap
  */
 export async function updateDefaultLlmProviderAtBoot(args: {
   provider: LlmProvider;
+  write: () => void;
   requestId?: string;
 }): Promise<void> {
-  const { provider, requestId } = args;
+  const { provider, write, requestId } = args;
 
   try {
     await logAuditEventStrict({
@@ -130,5 +132,5 @@ export async function updateDefaultLlmProviderAtBoot(args: {
     throw new DefaultLlmProviderAuditError();
   }
 
-  writeDefaultLlmProviderToDatabase(provider);
+  write();
 }

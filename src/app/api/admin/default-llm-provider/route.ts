@@ -74,10 +74,11 @@ export async function PUT(request: Request) {
     await transitionDefaultProviderViaAdministration({
       provider: parsed.data.provider as LlmProvider,
       actorId: actor.principalId ?? null,
-      writeAuditedDefault: (provider) =>
+      writeAuditedDefault: (provider, write) =>
         updateDefaultLlmProvider({
           actor,
           provider,
+          write,
           requestId: request.headers.get("x-request-id") ?? undefined,
         }),
     });
