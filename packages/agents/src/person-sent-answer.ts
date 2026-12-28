@@ -11,9 +11,10 @@ import "server-only";
 //   - THE PERSON SENT IT: the pause the run last waited at, in this attempt, was the flow's step for that decision, and
 //     every answer recorded for the pause is `send`.
 //   - THEY WERE ASKED ABOUT THIS ANSWER: the question shows texts of that recorded answer and nothing else, by the bound
-//     flow's own data edges, and the decision is the one field the person fills in (`readQuestionAboutAnswer`).
+//     flow's own data edges, as read-only facts core draws, and the decision is the one field the person fills in
+//     (`readQuestionAboutAnswer`). The steps that make the texts run before the question on every way.
 //   - THE FLOW ASKS FIRST: without that step no way through the flow leads from its start, or from the model step, to the
-//     filing step. So the send is younger than the answer.
+//     filing step. So the send is younger than the answer. A flow that holds another flow is not read.
 //   - ONCE: a send is used up by one filing, in the statement that saves the proposal (`usedSendSql`). A new attempt asks
 //     the person again and gets its own.
 // What cannot be read is refused. A refusal before the proposal is saved, this one or a later one, uses nothing up.
@@ -26,6 +27,8 @@ import { verifyGateNodeClaim } from "@/lib/agent-run-token";
 
 import { RunStepToolPolicyRefusal, readCurrentRunStepToolPolicy, withRunActionPolicyTransaction } from "./agent-run-serde";
 import { db } from "./db";
+import { readSchemaFieldGateForm } from "./hitl-gate-submit";
+import { HOST_TRANSPORT_KEYS } from "./orchestrator-gate-predicate";
 import { answerDigest, assertPassthroughStepTool, lockCurrentRunSource, usedSendSql } from "./run-action-decision-consumption";
 import { agentRunHitlPrompts, agentRuns, artifactReviewActionConsumptions } from "./schema";
 import { forEachRunStep, readStepDataEdges } from "./validate-oas-runtime-invariants";
@@ -65,59 +68,120 @@ async function readAnsweringSteps(input: { source: string; proof: VerifiedExecut
   return steps;
 }
 
-/** True when the paused step `gate` stands in front of the filing step on every way through the flow from its start and
- * from each answering step. All of them are steps of the flow itself, and each id names one step; any other shape,
- * and an edge that cannot be read, is false. */
-export function flowAsksBeforeFiling(source: string, gate: string, answering: ReadonlySet<string>, filing: string): boolean {
-  let flow: unknown;
-  try { flow = JSON.parse(source); } catch { return false; }
-  if (!isRecord(flow) || !isRecord(flow.$referenced_components) || !Array.isArray(flow.control_flow_connections)) return false;
+/** The ways of a flow that holds no other flow: its start, and the steps that follow each of its own steps. */
+type Ways = { start: string; next: Map<string, string[]> };
+
+/** The ways between the steps of the flow itself, by the ids of the steps its own `nodes` list names. Null for a flow
+ * that holds another flow anywhere, for an id that two components have, and for a list or an edge that cannot be read. */
+function readWays(flow: Json): Ways | null {
   const refs = flow.$referenced_components;
+  if (!isRecord(refs) || !Array.isArray(flow.nodes) || !Array.isArray(flow.control_flow_connections)) return null;
   const stepOf = (ref: unknown): string | null => {
     const key = isRecord(ref) ? ref.$component_ref : undefined;
     const node = typeof key === "string" && Object.prototype.hasOwnProperty.call(refs, key) ? refs[key] : undefined;
     return isRecord(node) && typeof node.id === "string" && node.id !== "" ? node.id : null;
   };
-  const own = new Set(Object.keys(refs).map((key) => stepOf({ $component_ref: key })));
-  const kinds = new Map<string, unknown[]>();
-  forEachRunStep(flow, ({ node, id }) => { if (id !== null) kinds.set(id, [...(kinds.get(id) ?? []), node.component_type]); });
-  if ([gate, filing, ...answering].some((id) => !own.has(id) || kinds.get(id)?.length !== 1)) return false;
-  if (kinds.get(gate)![0] !== "InputMessageNode") return false;
-
+  let flows = 0;
+  const seen = new Map<string, number>();
+  forEachRunStep(flow, ({ node, id }) => {
+    if (node.component_type === "Flow") flows += 1;
+    else if (id !== null) seen.set(id, (seen.get(id) ?? 0) + 1);
+  });
   const next = new Map<string, string[]>();
+  for (const ref of flow.nodes) {
+    const id = stepOf(ref);
+    if (id === null || next.has(id) || seen.get(id) !== 1) return null;
+    next.set(id, []);
+  }
   for (const edge of flow.control_flow_connections) {
-    const from = isRecord(edge) ? stepOf(edge.from_node) : null;
-    const to = isRecord(edge) ? stepOf(edge.to_node) : null;
-    if (from === null || to === null) return false;
-    next.set(from, [...(next.get(from) ?? []), to]);
+    const [from, to] = isRecord(edge) ? [stepOf(edge.from_node), stepOf(edge.to_node)] : [null, null];
+    if (from === null || to === null || !next.has(from) || !next.has(to)) return null;
+    next.get(from)!.push(to);
   }
   const start = stepOf(flow.start_node);
-  if (start === null) return false;
-  const reached = new Set<string>([gate]);
+  return flows === 1 && start !== null && next.has(start) ? { start, next } : null;
+}
+
+/** True when every way to the step `to`, from the start of the flow and from each answering step, leads through `via`. */
+function everyWayLeadsThrough({ start, next }: Ways, via: string, to: string, answering: ReadonlySet<string>): boolean {
+  if (![via, to, ...answering].every((id) => next.has(id))) return false;
+  const passed = new Set<string>([via]);
   const open = [start, ...answering];
   while (open.length > 0) {
     const step = open.pop()!;
-    if (step === filing) return false;
-    if (reached.has(step)) continue;
-    reached.add(step);
-    open.push(...(next.get(step) ?? []));
+    if (passed.has(step)) continue;
+    if (step === to) return false;
+    passed.add(step);
+    open.push(...next.get(step)!);
   }
   return true;
 }
 
-/** The steps that only rewrite the text they are given: a text that went through them is still the answer's. */
+/** True when the paused step `gate` stands in front of the filing step on every way through the flow from its start and
+ * from each answering step. All of them are steps of the flow itself, which holds no other flow; any other shape, and an
+ * edge that cannot be read, is false. */
+export function flowAsksBeforeFiling(source: string, gate: string, answering: ReadonlySet<string>, filing: string): boolean {
+  let flow: unknown;
+  try { flow = JSON.parse(source); } catch { return false; }
+  const ways = isRecord(flow) ? readWays(flow) : null;
+  if (ways === null || !everyWayLeadsThrough(ways, gate, filing, answering)) return false;
+  let asks = false;
+  forEachRunStep(flow, ({ node, id }) => { if (id === gate) asks = node.component_type === "InputMessageNode"; });
+  return asks;
+}
+
+/** What the paused step and its form may say. Every other key can draw the step on another screen or answer it in
+ * advance, so a step that uses one is not read. The fields of the form are core's own reader's to judge. */
+const STEP_KEYS: ReadonlySet<string> = new Set(["component_type", "id", "name", "description", "metadata", "inputs", "outputs"]);
+const STEP_DECLARATION_KEYS: ReadonlySet<string> = new Set(["description", "riskClass", "requiresApproval", "a2uiSurfaceId",
+  "autoSkipWhenInputsPresent", "surfaceGateInputs", "inputMessageSchema"]);
+const FORM_KEYS: ReadonlySet<string> = new Set(["type", "title", "description", "properties", "required"]);
+const hasOnly = (value: Json, keys: ReadonlySet<string>): boolean => Object.keys(value).every((key) => keys.has(key));
+
+/** True when core draws this form as the texts `shown`, each a read-only fact, and one decision that has the answer `send`:
+ * the reader is the one the screens use. A name the host sets itself would show the person the host's own value. */
+function drawsTheQuestion(schema: Json, shown: readonly string[]): boolean {
+  const fields = readSchemaFieldGateForm({ schema, values: {}, reviewTaskId: "question" })?.fields;
+  if (fields === undefined || fields.length !== new Set(shown).size + 1 || shown.some((name) => HOST_TRANSPORT_KEYS.includes(name))) return false;
+  return fields.every((field) => field.name === DECISION_FIELD
+    ? field.kind === "decision" && field.options.some(({ value }) => value === SEND)
+    : field.kind === "fact" && shown.includes(field.name));
+}
+
+/** True when the document names the step `gate` in its own place only: it is listed under its id, that id is the value of
+ * one `id` key, and only the flow's list and ways refer to it. The compiler signs a pause with the step under this same
+ * rule; without it the host places the pause by position, where another step's form can be drawn. */
+function isNamedOnce(flow: Json, gate: string): boolean {
+  const count = (key: string): number => {
+    let found = 0;
+    JSON.stringify(flow, (at, value: unknown) => { if (at === key && value === gate) found += 1; return value; });
+    return found;
+  };
+  const list = (key: string, ...ends: string[]) => (Array.isArray(flow[key]) ? (flow[key] as unknown[]) : [])
+    .flatMap((entry) => (ends.length === 0 ? [entry] : ends.map((end) => (isRecord(entry) ? entry[end] : undefined))));
+  const places = [...list("nodes"), ...list("control_flow_connections", "from_node", "to_node"),
+    ...list("data_flow_connections", "source_node", "destination_node")];
+  const refs = flow.$referenced_components;
+  const listed = isRecord(refs) && Object.prototype.hasOwnProperty.call(refs, gate) ? refs[gate] : undefined;
+  return isRecord(listed) && listed.id === gate && count("id") === 1 &&
+    count("$component_ref") === places.filter((ref) => isRecord(ref) && ref.$component_ref === gate).length;
+}
+
+/** The steps that only make text from the text they are given. The host does not compare their words with the answer. */
 const TEXT_STEPS: ReadonlySet<unknown> = new Set(["PluginTemplateNode", "PluginExtractNode"]);
 
 /** The texts the paused step `gate` shows the person, when it asks about the answer of `answering` and about nothing
  * else; null otherwise. The step shows its inputs. Every input comes, directly or through steps that only rewrite text,
- * from an answering step, and every answering step is shown. The form shows each of them read-only, and the decision is
- * its one other field. An edge that cannot be read gives null. */
+ * from an answering step, and every answering step is shown. Each step on the way of a text stands on every way to the step
+ * that reads it, so the text shown is made from the newest answer. Core draws each text as a read-only fact, and the
+ * decision is the one other field (`drawsTheQuestion`). An edge that cannot be read gives null. */
 export function readQuestionAboutAnswer(source: string, gate: string, answering: ReadonlySet<string>): string[] | null {
   let flow: unknown;
   try { flow = JSON.parse(source); } catch { return null; }
   if (!isRecord(flow) || !Array.isArray(flow.data_flow_connections)) return null;
   const edges = readStepDataEdges(flow);
-  if (edges.length < flow.data_flow_connections.length) return null;
+  const ways = readWays(flow);
+  if (ways === null || edges.length < flow.data_flow_connections.length) return null;
   const steps = new Map<string, Json[]>();
   forEachRunStep(flow, ({ node, id }) => { if (id !== null) steps.set(id, [...(steps.get(id) ?? []), node as Json]); });
   const inputsOf = (id: string): string[] | null => {
@@ -129,14 +193,13 @@ export function readQuestionAboutAnswer(source: string, gate: string, answering:
   };
 
   const shown = inputsOf(gate);
-  const metadata = steps.get(gate)?.[0]?.metadata;
-  const declared = isRecord(metadata) && isRecord(metadata.cinatra) ? metadata.cinatra : null;
-  const form = isRecord(declared?.inputMessageSchema) ? declared.inputMessageSchema.properties : undefined;
-  if (shown === null || declared?.surfaceGateInputs !== true || !isRecord(form) || shown.includes(DECISION_FIELD)) return null;
-  if (!isDeepStrictEqual(Object.keys(form).sort(), [...new Set(shown), DECISION_FIELD].sort())) return null;
-  for (const [name, field] of Object.entries(form)) {
-    if (!isRecord(field) || (field.readOnly === true) !== (name !== DECISION_FIELD)) return null;
-  }
+  const node = steps.get(gate)?.[0];
+  const metadata = node && hasOnly(node, STEP_KEYS) ? node.metadata : undefined;
+  const declared = isRecord(metadata) && isRecord(metadata.cinatra) && hasOnly(metadata.cinatra, STEP_DECLARATION_KEYS) ? metadata.cinatra : null;
+  const schema = isRecord(declared?.inputMessageSchema) && hasOnly(declared.inputMessageSchema, FORM_KEYS) ? declared.inputMessageSchema : null;
+  if (shown === null || declared?.surfaceGateInputs !== true || schema === null || shown.includes(DECISION_FIELD)) return null;
+  if (!(node!.inputs as Json[]).every(({ type }) => type === "string")) return null;
+  if (!drawsTheQuestion(schema, shown) || !isNamedOnce(flow, gate)) return null;
 
   const origins = new Set<string>();
   const onWay = new Set<string>();
@@ -144,7 +207,7 @@ export function readQuestionAboutAnswer(source: string, gate: string, answering:
     const into = edges.filter((e) => e.destination.id === step && e.input === input);
     return into.length > 0 && into.every(({ source: from }) => {
       const id = from.id;
-      if (typeof id !== "string") return false;
+      if (typeof id !== "string" || !everyWayLeadsThrough(ways, id, step, answering)) return false;
       if (answering.has(id)) { origins.add(id); return true; }
       const inputs = TEXT_STEPS.has(from.component_type) && !onWay.has(id) ? inputsOf(id) : null;
       if (inputs === null) return false;

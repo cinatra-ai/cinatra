@@ -15,6 +15,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { createHmac, randomUUID } from "node:crypto";
 import { Client } from "pg";
 
+import { requireAgentRole } from "../agent-roles";
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
 import { endPublishDecisionSuite } from "./__fixtures__/publish-decision-suite-teardown";
 
@@ -27,6 +28,7 @@ const ORG = "org-6472-send";
 const USER = "user-6472-send";
 const KEY = "step-attest-key-under-test";
 const TOOL = "agent_creation_request_propose";
+const AUTHOR_AGENT = requireAgentRole("agent-author");
 const AUTHORITY = { orgId: ORG, can: () => true } as never;
 const mac = (text: string) => createHmac("sha256", KEY).update(text).digest("hex");
 
@@ -90,7 +92,9 @@ const inputs = (...titles: string[]) => titles.map((title) => ({ title, type: "s
 /** A paused step that shows these texts read-only and asks for the decision, as the author agent's own. */
 const question = (id: string, ...shown: string[]) => ({ component_type: "InputMessageNode", id, name: id, inputs: inputs(...shown),
   metadata: { cinatra: { surfaceGateInputs: true, inputMessageSchema: { type: "object", required: ["decision"], properties: {
-    ...Object.fromEntries(shown.map((title) => [title, { type: "string", readOnly: true }])), decision: { type: "string" } } } } } });
+    ...Object.fromEntries(shown.map((title) => [title, { type: "string", readOnly: true }])),
+    decision: { type: "string", title: "Decision", "x-required": true,
+      oneOf: [{ const: "send", title: "Send to the administrator" }, { const: "do_not_send", title: "Do not send" }] } } } } } });
 const NODES = {
   start: { component_type: "StartNode", id: "start", name: "start" },
   author: { component_type: "ApiNode", id: "author", name: "author", url: "{{CINATRA_BASE_URL}}/api/llm-bridge", data: {} },
@@ -112,9 +116,12 @@ const flowOf = (ways: Array<[string, string]>) => JSON.stringify({ component_typ
   control_flow_connections: ways.map(([from, to]) => ({ component_type: "ControlFlowEdge", name: `${from}-${to}`, from_node: ref(from), to_node: ref(to) })),
   data_flow_connections: WIRES.map(([from, output, to, input]) => ({ component_type: "DataFlowEdge", name: `${from}-${to}-${input}`,
     source_node: ref(from), source_output: output, destination_node: ref(to), destination_input: input })) });
-const WAYS: Array<[string, string]> = [["start", "author"], ["author", "draft_gate"], ["draft_gate", "draft_branch"],
+const WAYS: Array<[string, string]> = [["start", "author"], ["author", "draft_texts_wrap"], ["draft_texts_wrap", "draft_texts"],
+  ["draft_texts", "draft_gate"], ["draft_gate", "draft_branch"],
   ["draft_branch", "propose"], ["draft_branch", "end"], ["propose", "end"]];
 const FLOW = flowOf(WAYS);
+/** The texts of the question are wired, but the steps that make them never run before it. */
+const TEXTS_NOT_MADE = flowOf([["start", "author"], ["author", "draft_gate"], ...WAYS.slice(4)]);
 /** The same road, but the question in front of the filing is about another step's answer. */
 const OTHER_QUESTION = flowOf([["start", "author"], ["author", "lookup"], ["lookup", "other_gate"], ["other_gate", "draft_branch"],
   ["draft_branch", "propose"], ["draft_branch", "end"], ["propose", "end"]]);
@@ -131,7 +138,6 @@ let serde: typeof import("../agent-run-serde");
 let consumption: typeof import("../run-action-decision-consumption");
 let prompts: typeof import("../agent-run-hitl-prompts");
 let dbMod: typeof import("../db");
-let requests: typeof import("@/lib/agent-creation-requests-store");
 let handlers: typeof import("../mcp/agent-creation-request-handlers");
 let POST: (req: Request) => Promise<Response>;
 
@@ -148,7 +154,7 @@ async function seedRun(story: Story = {}): Promise<Run> {
   await serde.bindRunStepToolPolicy({ orgId: ORG, runId: run.id, executionAttemptId: run.attempt, authority: AUTHORITY,
     policy: serde.createRunStepToolPolicy({ contextId: run.ctx, rawSource: run.flow }) });
   await consumption.rememberFiledAnswer({ source: run.flow, contextId: run.ctx, executionAttemptId: story.answeredIn ?? run.attempt,
-    stepId: "author", invocation: "1", answer: { draft: story.draft ?? DRAFT } });
+    stepId: "author", invocation: "1", answer: { draft: story.draft ?? DRAFT, agentName: "Summary", whatItDoes: "Summarises a page." } });
   if (story.pause !== "unknown") {
     const node = story.pausedAt ?? "draft_gate";
     h.pauses.set(`${run.id}/${run.task}`, { node, attestation: `g1:${story.signature ?? mac(`g1\n${run.ctx}\n${run.task}\n${node}`)}` });
@@ -157,7 +163,7 @@ async function seedRun(story: Story = {}): Promise<Run> {
   return run;
 }
 const answer = (run: Run, submittedValues: Record<string, unknown> | null) =>
-  prompts.writeHitlPrompt({ runId: run.id, agentId: "@cinatra-ai/author-agent", stepKey: run.task, message: "", submittedValues, excluded: true });
+  prompts.writeHitlPrompt({ runId: run.id, agentId: AUTHOR_AGENT, stepKey: run.task, message: "", submittedValues, excluded: true });
 
 async function file(run: Run, input: Record<string, unknown> = { draft: rendered(DRAFT) }): Promise<{ status: number; body: Record<string, unknown> }> {
   const expiry = Math.floor(Date.now() / 1000) + 300;
@@ -175,8 +181,11 @@ const uses = async (run: Run) =>
   (await admin.query(`SELECT gate_id, step_id, tool_identity FROM ${S}."artifact_review_action_consumptions" WHERE run_id = $1`, [run.id])).rows;
 
 const proposals = async () => (await admin.query(`SELECT * FROM ${S}."agent_creation_request" ORDER BY created_at`)).rows;
-const openProposal = (n: number) => requests.createAgentCreationRequest({ orgId: ORG, authorId: USER, packageSlug: `earlier-${n}`,
+const openProposal = async (n: number) => {
+  const { createAgentCreationRequest } = await import("@/lib/agent-creation-requests-store");
+  return createAgentCreationRequest({ orgId: ORG, authorId: USER, packageSlug: `earlier-${n}`,
   packageName: `@example-org/earlier-${n}`, packageVersion: "0.1.0", proposalSnapshot: { oas: {}, packageJson: {} } });
+};
 
 beforeAll(async () => {
   if (!HAS_DB) return;
@@ -191,7 +200,7 @@ beforeAll(async () => {
   await replayStoreSchema(admin, buildCreateStoreSchemaQueries(TEST_SCHEMA), { additionalHeads: ["DO $$ "] });
   (globalThis as { __cinatraPostgresSchemaInitialized?: boolean }).__cinatraPostgresSchemaInitialized = true;
   await admin.query(`INSERT INTO public."organization" (id, name, slug, "createdAt") VALUES ($1, $1, $1, now()) ON CONFLICT (id) DO NOTHING`, [ORG]);
-  for (const [id, name] of [["tpl-author", "@cinatra-ai/author-agent"], ["tpl-other", "@example-org/other-agent"]]) {
+  for (const [id, name] of [["tpl-author", AUTHOR_AGENT], ["tpl-other", "@example-org/other-agent"]]) {
     await admin.query(`INSERT INTO ${S}."agent_templates" (id, name, package_name, source_nl, compiled_plan, input_schema, output_schema, approval_policy, org_id)
       VALUES ($1, $2, $2, '', '[]', '{}', '{}', '{}', $3)`, [id, name, ORG]);
   }
@@ -199,7 +208,6 @@ beforeAll(async () => {
   consumption = await import("../run-action-decision-consumption");
   prompts = await import("../agent-run-hitl-prompts");
   dbMod = await import("../db");
-  requests = await import("@/lib/agent-creation-requests-store");
   handlers = await import("../mcp/agent-creation-request-handlers");
   ({ POST } = await import("@/app/api/agents/passthrough/route"));
 }, 120_000);
@@ -240,7 +248,7 @@ describe.skipIf(!HAS_DB)("the author agent's draft (cinatra#6472)", () => {
   });
 
   it("is filed on a later try when the first one was refused before anything was saved", async () => {
-    for (let n = 0; n < 5; n += 1) openProposal(n);
+    for (let n = 0; n < 5; n += 1) await openProposal(n);
     const run = await seedRun();
     expect(await file(run)).toMatchObject({ status: 422, body: { error: expect.stringContaining("waiting for a decision") } });
     expect(await proposals()).toHaveLength(5);
@@ -263,10 +271,11 @@ describe.skipIf(!HAS_DB)("the author agent's draft (cinatra#6472)", () => {
 
   it("the save writes the proposal and the use of the send together, or neither", async () => {
     const { usedSendSql } = consumption;
+    const { createAgentCreationRequest } = await import("@/lib/agent-creation-requests-store");
     const run = await seedRun();
     const use = { gateId: `person_send:${run.id}/${run.task}`, runId: run.id, orgId: ORG, taskId: run.task, stepId: "propose",
       executionAttemptId: run.attempt, toolIdentity: { toolName: TOOL }, executedSourceSha256: "a".repeat(64) };
-    const save = (change: Partial<typeof use> = {}) => requests.createAgentCreationRequest({ orgId: ORG, authorId: USER, packageSlug: "x",
+    const save = (change: Partial<typeof use> = {}) => createAgentCreationRequest({ orgId: ORG, authorId: USER, packageSlug: "x",
       packageName: "@example-org/x", packageVersion: "0.1.0", proposalSnapshot: { oas: {}, packageJson: {} }, onlyWith: usedSendSql({ ...use, ...change }) });
     for (const change of [{ taskId: "another-pause" }, { executionAttemptId: "an-earlier-attempt" }, { orgId: "another-org" }]) {
       expect(save(change)).toBeNull();
@@ -297,6 +306,7 @@ describe.skipIf(!HAS_DB)("the author agent's draft (cinatra#6472)", () => {
     ["the run never waited for a person", { waited: null }, NOT_SENT],
     ["the person was asked on another step", { pausedAt: "other_gate" }, NOT_SENT],
     ["the question was about something else", { flow: OTHER_QUESTION, pausedAt: "other_gate" }, NOT_SENT],
+    ["the steps that make the shown texts did not run", { flow: TEXTS_NOT_MADE }, NOT_SENT],
     ["the answer holds a field the question does not have", { answers: [{ decision: "send", place: "Berlin" }] }, NOT_SENT],
     ["the step that asked is not known", { pause: "unknown" }, NOT_SENT],
     ["the step that asked is not signed", { signature: "0".repeat(64) }, NOT_SENT],
