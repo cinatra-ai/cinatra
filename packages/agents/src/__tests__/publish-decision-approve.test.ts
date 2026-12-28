@@ -1106,7 +1106,6 @@ describe("who may decide a publish (A11)", () => {
 });
 
 describe("cinatra#6074 - the Allow hands on the leg its fence started", () => {
-  // red-first-expect: expected undefined to deeply equal
   it.each([true, false])("with what its claim read of the leg before it (ended: %s)", async (previousLegEnded) => {
     claims.claimPause.mockResolvedValue({ ...CLAIMED, previousLegEnded });
     storeMock.transitionRunStatus.mockImplementation(async (...args: unknown[]) => {
