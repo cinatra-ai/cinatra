@@ -629,6 +629,36 @@ describe("assistant_send", () => {
     ]);
   });
 
+  it("reads the history after its claim, which can have waited for the answer before it (cinatra#7964)", async () => {
+    mocks.getAssistantThread.mockReturnValue(thread());
+    const turn = (id: string, runId: string | null, role: string) =>
+      ({ id, threadId: "thread-1", runId, assistantUserId: null, role, status: "completed", createdAt: "", updatedAt: "" });
+    mocks.claimAnswer.mockImplementation(async () => {
+      mocks.listAssistantTurns.mockReturnValue([
+        turn("t1", null, "user"), turn("t2", "run-old", "assistant"), turn("t3", null, "user"), turn("turn-2", "run-1", "assistant"),
+      ]);
+      return { kind: "started", runId: "run-1", turnId: "turn-2" };
+    });
+    // The log of its own run already opens with the message that it sends.
+    mocks.readRecentRunEventsReverse.mockImplementation(async (runId: string) => runId === "run-1"
+      ? [{ id: "3-1", event: { channel: "assistant-mcp", type: "user_message", content: "follow-up" } }]
+      : [
+        { id: "2-1", event: { channel: "assistant-mcp", type: "final_message", content: "old answer" } },
+        { id: "1-1", event: { channel: "assistant-mcp", type: "user_message", content: "old question" } },
+      ]);
+    await call("assistant_send", { handle: "cinatra", threadId: "thread-1", message: "follow-up" }, memberFrame);
+    const args = mocks.runAssistantTurn.mock.calls[0][1] as { messages: Array<{ content: string }> };
+    expect(args.messages.map((message) => message.content)).toEqual(["old question", "old answer", "follow-up"]);
+  });
+
+  it("closes its answer before it says the end, and renews nothing after it (cinatra#7964)", async () => {
+    await call("assistant_send", { handle: "cinatra", message: "hi" }, memberFrame);
+    const end = mocks.xaddRunEvent.mock.calls.findIndex(([, event]) => event.type === "final_message");
+    expect(mocks.endAnswer.mock.invocationCallOrder[0]!).toBeLessThan(mocks.xaddRunEvent.mock.invocationCallOrder[end]!);
+    await new Promise((resolve) => setTimeout(resolve, 1_200));
+    expect(mocks.checkAnswer).not.toHaveBeenCalled();
+  });
+
   it("surfaces a runtime failure as a structured code with NO raw exception text", async () => {
     mocks.runAssistantTurn.mockRejectedValue(new Error("SECRET_INTERNAL_DETAIL"));
     const out = await call("assistant_send", { handle: "cinatra", message: "hi" }, memberFrame);

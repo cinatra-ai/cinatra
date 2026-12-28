@@ -574,18 +574,15 @@ async function handleSend(input: unknown) {
   }
 
   // Resolve or create the structured thread (owner = the verified caller).
-  let thread = auth.thread;
-  let priorTurns: AssistantTurn[] = [];
-  if (thread) {
-    priorTurns = listAssistantTurns(thread.id);
-  } else {
-    thread = createAssistantThread({
+  const continued = auth.thread !== null;
+  const thread =
+    auth.thread ??
+    createAssistantThread({
       assistantUserId: target.assistantUserId,
       ownerUserId: caller.userId,
       orgId: caller.orgId,
       title: message.slice(0, 60),
     });
-  }
 
   // cinatra#7964: one answer at a time, whoever asks. The claim writes the user turn
   // and the running assistant turn (one AG-UI run); a refused message writes nothing.
@@ -622,7 +619,10 @@ async function handleSend(input: unknown) {
     }
 
     // Best-effort history for a continuation (see reconstructThreadMessages doc).
-    const history = priorTurns.length > 0 ? await reconstructThreadMessages(priorTurns) : [];
+    // Read after the claim: it can have waited for the answer before this one.
+    const history = continued
+      ? await reconstructThreadMessages(listAssistantTurns(thread.id).filter((turn) => turn.id !== turnId))
+      : [];
 
     // Drive the turn. driveTurn OWNS all terminal persistence (turn row + event
     // log) so the bounded-wait race below can time out without dropping it.

@@ -341,6 +341,7 @@ describe("the scripted self-MCP dispatch with a stored MCP public base URL", () 
         userId: "u-chat",
         orgId: "org-chat",
         platformRole: "member",
+        turnRunId: undefined,
       });
       await expect(
         dispatch({ name: "agent_run", args: { agent: "@cinatra-ai/blog-pipeline-agent" } }),

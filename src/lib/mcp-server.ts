@@ -767,7 +767,7 @@ export const mcpServerMount = createMcpServerMount({
   // about which path is more common — a non-matching type can never be
   // mis-resolved by the wrong verifier.
   verifyDelegatedActorToken: async (input) => {
-    const chatActor = resolveChatDelegatedActorForTransport(input);
+    const chatActor = await resolveChatDelegatedActorForTransport(input);
     if (chatActor) return chatActor;
     // The agent-run verifier already surfaces the NORMALIZED
     // `connectorInstancePin` from its signed `pin:{ck,iid}` claim (cinatra#2017

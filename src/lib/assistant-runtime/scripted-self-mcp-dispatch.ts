@@ -405,7 +405,7 @@ export function createScriptedChatSelfMcpDispatch(params: {
   /** The session's platform role, unfloored and uninvented. */
   platformRole: "platform_admin" | "member";
   /** The run of this answer, which the real token names too (cinatra#7964). */
-  turnRunId?: string;
+  turnRunId: string | undefined;
   onDispatched?: OnDispatched;
 }): ScriptedSelfMcpDispatch {
   const { userId, orgId, platformRole, turnRunId, onDispatched } = params;

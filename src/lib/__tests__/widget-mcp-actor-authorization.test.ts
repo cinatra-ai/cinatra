@@ -343,7 +343,7 @@ describe("the MCP transport resolves widget actors through THIS layer", () => {
     // other verifier call fails here.
     expect(body).toBe(
       [
-        "const chatActor = resolveChatDelegatedActorForTransport(input);",
+        "const chatActor = await resolveChatDelegatedActorForTransport(input);",
         "if (chatActor) return chatActor;",
         "const agentRunActor = await verifyAgentRunMcpActorToken(input);",
         "if (agentRunActor) return agentRunActor;",

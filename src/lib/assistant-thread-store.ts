@@ -1582,8 +1582,8 @@ export function findChatConversationPathForAgentRun(
  * ITS CALLER (cinatra#2687) is the widget OBO token's authorization layer: the
  * token seals the run id of the turn that minted it, and a turn that has reached
  * a terminal status can no longer authorize a CMS write — even inside the
- * token's own 120 seconds. Since cinatra#7964 the token of the signed-in chat asks
- * the same question (`chat-mcp-actor-authorization.ts`).
+ * token's own 120 seconds. The token of the signed-in chat has the same rule since
+ * cinatra#7964, and asks on the asynchronous road (`chat-mcp-actor-authorization.ts`).
  *
  * WHAT "ENDED" IS PRECISELY (codex round 0, MEDIUM 1). The revocation instant is
  * the terminal STATUS COMMIT, which `streamAgUiChatTurn` performs AFTER the

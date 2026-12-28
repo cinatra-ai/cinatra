@@ -157,26 +157,90 @@ describe.skipIf(!RUN)("the chat endpoint, with an answer that the server owns", 
     expect(await turns(threadId)).toHaveLength(1);
   });
 
-  it("closes the answer of a page that went away, although its assistant does not obey", async () => {
+  it("lets an answer go on after its page went away, keeps its card, and answers the next question at once", async () => {
     const threadId = await conversation();
-    const page = new AbortController();
+    // The page stored its question, as it does before it asks.
+    await db.query(
+      `INSERT INTO ${TURNS} (id, thread_id, role, status, content, ordinal) VALUES ($1, $2, 'user', 'completed', $3, 0)`,
+      [`legacy:${threadId}:p-1`, threadId, JSON.stringify({ id: "p-1", role: "user", content: "Start the agent" })],
+    );
+    let agentStarts = (): void => {};
+    const until = new Promise<void>((resolve) => { agentStarts = resolve; });
+    // Like most assistants, it does not listen to the signal.
     const response = await ask(threadId, async (send) => {
-      send("text", { content: "Half an answer" });
-      await new Promise(() => {});
-    }, "m-1", page.signal);
+      send("text", { content: "I start the agent." });
+      await until;
+      send("tool_call", { id: "c-1", name: "agent_run", args: {} });
+      send("tool_result", { id: "c-1", name: "agent_run", result: JSON.stringify({ runId: "agent-run-1" }) });
+      send("text", { content: " It runs." });
+      send("done", {});
+    }, "m-1");
     const reader = response.body!.getReader();
     await reader.read();
-    page.abort();
+    // The page goes away without the request being aborted.
+    await reader.cancel();
 
-    // The same message, asked again by the page that came back, waits and is answered.
-    const back = held("The whole answer");
-    back.release();
-    const answer = await ask(threadId, back.producer, "m-1");
-    expect(await answer.text()).toContain("The whole answer");
-    expect(await turns(threadId)).toMatchObject([
-      { status: "error", end_reason: "left", text: "Half an answer" },
-      { status: "completed", end_reason: "done", text: "The whole answer" },
+    const from = Date.now();
+    const next = held("The next answer");
+    next.release();
+    expect(await (await ask(threadId, next.producer, "m-2")).text()).toContain("The next answer");
+    // The same message, asked again, gets an answer of its own.
+    const again = held("Once more");
+    again.release();
+    expect(await (await ask(threadId, again.producer, "m-1")).text()).toContain("Once more");
+    expect(Date.now() - from).toBeLessThan(2_000);
+
+    agentStarts();
+    await expect.poll(async () => (await turns(threadId)).filter((turn) => turn.run_id !== null)).toMatchObject([
+      { status: "completed", end_reason: "left", text: "I start the agent. It runs." },
+      { status: "completed", end_reason: "done", text: "The next answer" },
+      { status: "completed", end_reason: "done", text: "Once more" },
     ]);
+    const { reconstructThreadPayload } = await import("@/lib/assistant-thread-store");
+    expect(JSON.stringify(reconstructThreadPayload(threadId))).toContain("agent-run-1");
+  });
+
+  it("keeps the answer for the second request when the first one of the same message breaks", async () => {
+    const threadId = await conversation();
+    const page = new AbortController();
+    let release = (): void => {};
+    let heard = 0;
+    // This assistant listens: with the signal it would end here.
+    const obeys: Producer = async (send, signal) => {
+      send("text", { content: "One answer" });
+      await new Promise<void>((resolve, reject) => {
+        release = resolve;
+        signal.addEventListener("abort", () => { heard += 1; reject(signal.reason); }, { once: true });
+      });
+      send("done", {});
+    };
+    const one = await ask(threadId, obeys, "m-1", page.signal);
+    const again = held("A second answer");
+    const two = await ask(threadId, again.producer, "m-1");
+    page.abort();
+    await one.text().catch(() => {});
+    await delay(100);
+    expect(heard).toBe(0);
+    release();
+    expect(await two.text()).toContain("RUN_FINISHED");
+    expect(again.asked()).toBe(0);
+    expect(await turns(threadId)).toMatchObject([{ status: "completed", end_reason: "done", text: "One answer" }]);
+  });
+
+  it("tells a second reader that the answer was closed when its log has no end", async () => {
+    const threadId = await conversation();
+    // Another server gives this answer, and then it is gone.
+    const runId = `other-${randomUUID()}`;
+    await db.query(
+      `INSERT INTO ${TURNS} (id, thread_id, run_id, status, message_id, answer_slot, lease_expires_at)
+       VALUES ($1, $2, $1, 'running', 'm-1', 'conversation', now() + interval '1 minute')`, [runId, threadId]);
+    const waiting = ask(threadId, held("no").producer, "m-1");
+    await delay(100);
+    await db.query(`UPDATE ${TURNS} SET lease_expires_at = now() + interval '2 minutes' WHERE run_id = $1`, [runId]);
+    const response = await waiting;
+    expect(response.status).toBe(200);
+    await db.query(`UPDATE ${TURNS} SET status = 'error', end_reason = 'lost' WHERE run_id = $1`, [runId]);
+    expect(await response.text()).toContain("RUN_ERROR");
   });
 
   it("stops at once, keeps the text so far, and takes the next question, although its assistant does not obey", async () => {
@@ -204,6 +268,24 @@ describe.skipIf(!RUN)("the chat endpoint, with an answer that the server owns", 
       { status: "completed", end_reason: "stopped", text: "Half an answer" },
       { status: "completed", end_reason: "done", text: "The second answer" },
     ]);
+  });
+
+  it("stops an answer whose page has closed its connection first, also when the message was asked again", async () => {
+    const { stopAnswer } = await import("@/lib/assistant-runtime/answer-run");
+    const threadId = await conversation();
+    const page = new AbortController();
+    const goesOn: Producer = async (send) => {
+      send("text", { content: "Half an answer" });
+      await new Promise(() => {});
+    };
+    await (await ask(threadId, goesOn, "m-1", page.signal)).body!.getReader().read();
+    page.abort();
+    // The answer has given up its place, and still knows its message.
+    await expect.poll(async () => (await turns(threadId))[0].end_reason).toBe("left");
+    await ask(threadId, goesOn, "m-1");
+    expect(await stopAnswer({ threadId, answer: "m-1" })).toBe(true);
+    await expect.poll(async () => (await turns(threadId)).map((turn) => [turn.status, turn.end_reason, turn.text]), { timeout: 4_000 })
+      .toEqual([["completed", "left", "Half an answer"], ["completed", "stopped", "Half an answer"]]);
   });
 
   it("stops an answer that runs on another server than the request", async () => {
