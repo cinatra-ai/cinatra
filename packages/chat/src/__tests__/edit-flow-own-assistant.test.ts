@@ -32,6 +32,7 @@ async function edit(text: string, over: Partial<EditAndResendDeps> = {}) {
   ] as Message[];
   const streamResponse = vi.fn(async () => {});
   const waitForExternalReply = vi.fn();
+  const endExternalWait = vi.fn();
   const tagAssistants = vi.fn();
   await editAndResend(
     {
@@ -58,12 +59,13 @@ async function edit(text: string, over: Partial<EditAndResendDeps> = {}) {
       chatTurnContainer: () => CONTAINER,
       tagAssistants,
       waitForExternalReply,
+      endExternalWait,
       ...over,
     } as EditAndResendDeps,
     "u1",
     text,
   );
-  return { streamResponse, waitForExternalReply, tagAssistants, transcript };
+  return { streamResponse, waitForExternalReply, endExternalWait, tagAssistants, transcript };
 }
 
 beforeEach(() => {
@@ -117,6 +119,22 @@ describe.each([false, true])("an edited message (Slack layout: %s)", (isSlackMod
     const { streamResponse, waitForExternalReply } = await edit("again", { isSlackMode });
     expect(streamResponse).not.toHaveBeenCalled();
     expect(waitForExternalReply).not.toHaveBeenCalled();
+  });
+
+  it("ends the wait that belongs to a message it takes back", async () => {
+    // red-first-expect: to be called 1 times
+    resolveMessageRouting.mockResolvedValue({ shouldCallLlm: false, isBroadcast: true });
+    const { endExternalWait } = await edit("again", { isSlackMode });
+    expect(endExternalWait).toHaveBeenCalledTimes(1);
+    expect([...endExternalWait.mock.calls[0]![0]]).toEqual(["u1", "a1"]);
+  });
+
+  it("gets no answer and says so when the question fails while somebody is paused", async () => {
+    // red-first-expect: expected "vi.fn()" to not be called at all
+    resolveMessageRouting.mockRejectedValue(new Error("offline"));
+    const { streamResponse, transcript } = await edit("again", { isSlackMode, pausedParticipants: ["id-acme"] });
+    expect(streamResponse).not.toHaveBeenCalled();
+    expect(transcript.at(-1)?.error).toBe("Nobody answered, because it could not be checked who answers. Try again.");
   });
 
   it("leaves the choice to the server when the question who answers fails", async () => {

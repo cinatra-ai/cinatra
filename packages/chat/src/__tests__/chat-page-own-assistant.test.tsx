@@ -122,6 +122,9 @@ const FORM = {
 
 const saves: Array<Record<string, unknown>> = [];
 
+let paused: string[] = [];
+let activation: Promise<Response> | null = null;
+
 async function mount(threadId?: string, messages: unknown[] = []) {
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
     const u = String(url);
@@ -129,8 +132,9 @@ async function mount(threadId?: string, messages: unknown[] = []) {
       saves.push(JSON.parse(String(init.body)));
       return new Response("{}");
     }
+    if (u.endsWith("/activate") && activation) return activation;
     if (u === "/api/assistants/threads") return new Response(JSON.stringify([SUMMARY]));
-    if (u === `/api/assistants/threads/${THREAD}`) return new Response(JSON.stringify({ ...SUMMARY, messages }));
+    if (u === `/api/assistants/threads/${THREAD}`) return new Response(JSON.stringify({ ...SUMMARY, messages, pausedParticipants: paused }));
     if (u === `/api/assistants/threads/${OTHER}`) {
       return new Response(JSON.stringify({ ...SUMMARY, id: OTHER, messages: [{ id: "u9", role: "user", content: "another question" }] }));
     }
@@ -167,9 +171,28 @@ async function send(view: ReturnType<typeof render>, text: string) {
   });
 }
 
+async function openTheOther(view: ReturnType<typeof render>) {
+  await act(async () => {
+    window.dispatchEvent(new CustomEvent("cinatra:chat:select", { detail: { threadId: OTHER } }));
+    await new Promise((done) => setTimeout(done, 200));
+  });
+  expect(view.getByText("another question")).toBeTruthy();
+}
+
+/** An answer that comes only when the test says so. */
+function held<T>() {
+  let settle!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    settle = done;
+  });
+  return { promise, settle };
+}
+
 beforeEach(() => {
   drives.length = 0;
   saves.length = 0;
+  paused = [];
+  activation = null;
   resolveMessageRouting.mockReset();
   resolveMessageRouting.mockResolvedValue(OWN);
 });
@@ -231,6 +254,56 @@ describe("the page in the chat of another assistant", () => {
       await vi.advanceTimersByTimeAsync(200);
     });
     expect(view.getByText("another question")).toBeTruthy();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(EXTERNAL_TAKEOVER_MS + 100);
+    });
+    expect(drives).toHaveLength(0);
+  });
+
+  it.each([
+    ["an assistant that answers itself", OWN],
+    ["an assistant that answers through an outside service", {
+      shouldCallLlm: false, activeHandle: "acme", externalMentions: [mention("acme")],
+    }],
+  ])("sends nothing into another conversation that was opened while it asked: %s", async (_name, answer) => {
+    // red-first-expect: to have a length of +0 but got 1
+    const asked = held<unknown>();
+    resolveMessageRouting.mockReturnValue(asked.promise);
+    const view = await mount(THREAD);
+    await send(view, "what is new?");
+    expect(resolveMessageRouting).toHaveBeenCalledTimes(1);
+    await openTheOther(view);
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    await act(async () => {
+      asked.settle(answer);
+      await vi.advanceTimersByTimeAsync(EXTERNAL_TAKEOVER_MS + 100);
+    });
+    expect(drives).toHaveLength(0);
+  });
+
+  it("does not take over for a message that was edited while it waited", async () => {
+    // red-first-expect: to have a length of +0 but got 1
+    resolveMessageRouting.mockResolvedValue({
+      shouldCallLlm: false, activeHandle: "acme", externalMentions: [mention("acme")],
+    });
+    const view = await mount(THREAD);
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    await send(view, "what is new?");
+    // The assistant is paused by the time the message is edited.
+    resolveMessageRouting.mockResolvedValue({ shouldCallLlm: false, isBroadcast: true });
+    fireEvent.click(view.container.querySelectorAll('[title="Edit message"]')[0]!);
+    const draft = await waitFor(() => {
+      const field = view.container.querySelector("textarea");
+      expect(field).not.toBeNull();
+      return field as HTMLTextAreaElement;
+    });
+    fireEvent.change(draft, { target: { value: "never mind" } });
+    fireEvent.keyDown(draft, { key: "Enter" });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(200);
+    });
+    expect(view.getByText("never mind")).toBeTruthy();
+    expect(resolveMessageRouting).toHaveBeenCalledTimes(2);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(EXTERNAL_TAKEOVER_MS + 100);
     });
@@ -302,5 +375,35 @@ describe("the page goes on by itself after a form was saved", () => {
     await saveForm();
     await afterTheWait();
     expect(drives).toHaveLength(0);
+  });
+
+  it("sends nothing and says so when it cannot ask while somebody is paused", async () => {
+    // red-first-expect: to have a length of +0 but got 1
+    paused = ["id-acme"];
+    resolveMessageRouting.mockRejectedValue(new Error("offline"));
+    const view = await saveForm();
+    await afterTheWait();
+    expect(drives).toHaveLength(0);
+    expect(view.getByText(/could not be checked who answers/)).toBeTruthy();
+  });
+
+  it("writes nothing into another conversation that was opened meanwhile", async () => {
+    // red-first-expect: to be null
+    const created = held<Response>();
+    activation = created.promise;
+    const view = await mount(THREAD, [
+      { id: "u1", role: "user", content: "make a thing" },
+      { id: "a1", role: "assistant", content: "Ready. [confirm-thing:0f0f4a25-6a0d-4c60-9d3a-2f1a1b1c9d20]", authorUserId: "id-acme" },
+    ]);
+    fireEvent.click(await waitFor(() => view.getByRole("button", { name: "Create thing" })));
+    await openTheOther(view);
+    await act(async () => {
+      created.settle(new Response("{}"));
+      await new Promise((done) => setTimeout(done, 100));
+    });
+    expect(view.queryByText(/Thing created\./)).toBeNull();
+    expect(view.getByText("another question")).toBeTruthy();
+    expect(drives).toHaveLength(0);
+    expect(saves.filter((s) => s.id === OTHER)).toEqual([]);
   });
 });

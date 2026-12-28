@@ -36,6 +36,7 @@ vi.mock("../actions", () => ({
 }));
 
 import { resolveMessageRouting } from "../actions";
+import { saveChatThreadInOrder } from "../ag-ui-chat-client";
 import { editAndResend, type EditAndResendDeps } from "../message-edit-flow";
 import { createTurnStreamRegistry } from "../turn-stream-registry";
 import type { UiMessage as Message } from "../types";
@@ -78,6 +79,7 @@ function deps(over: Partial<EditAndResendDeps> = {}): EditAndResendDeps {
     chatTurnContainer: () => ({ assistantPackage: "@cinatra-ai/cinatra-assistant", instanceId: null }),
     tagAssistants: () => {},
     waitForExternalReply: () => {},
+    endExternalWait: () => {},
     streamResponse: async () => {},
     ...over,
   };
@@ -319,15 +321,20 @@ describe("editAndResend carries the SERVER's name for a turn with no mirror row"
 describe("editAndResend asks who answers in the default layout too", () => {
   it("asks once, after the truncation intent has landed", async () => {
     vi.mocked(resolveMessageRouting).mockClear();
-    let savedWhenAsked = -1;
-    vi.mocked(resolveMessageRouting).mockImplementationOnce(async () => {
-      savedWhenAsked = saved.length;
-      return { shouldCallLlm: true };
-    });
-    await editAndResend(deps({ isSlackMode: false }), "u2", "edited");
+    let land!: () => void;
+    vi.mocked(saveChatThreadInOrder).mockImplementationOnce(
+      () => new Promise<void>((done) => {
+        land = done;
+      }),
+    );
+    const editing = editAndResend(deps({ isSlackMode: false }), "u2", "edited");
+    await new Promise((done) => setTimeout(done, 20));
+    expect(saveChatThreadInOrder).toHaveBeenCalled();
+    expect(resolveMessageRouting).not.toHaveBeenCalled();
+    land();
+    await editing;
     // red-first-expect: to be called 1 times
     expect(resolveMessageRouting).toHaveBeenCalledTimes(1);
-    expect(savedWhenAsked).toBe(1);
   });
 
   async function editWhileRoutingFails(content: string) {

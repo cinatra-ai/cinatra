@@ -29,6 +29,16 @@ import { buildTruncationIntent, buildRemovedRunIntent } from "./truncation-inten
 import type { ChatTurnContainer } from "./chat-client-url";
 import type { UiMessage as Message, UiThreadSummary as ThreadSummary } from "./types";
 
+/** The line in the answer's place when it could not be found out who answers. */
+export function nobodyAnswered(): Message {
+  return {
+    id: generateId(),
+    role: "assistant",
+    content: "",
+    error: "Nobody answered, because it could not be checked who answers. Try again.",
+  };
+}
+
 /** Everything the flow reads from the page, handed in explicitly so the slice
  *  stays testable without mounting the page. */
 export type EditAndResendDeps = {
@@ -83,6 +93,8 @@ export type EditAndResendDeps = {
   /** Wait for an assistant that answers through an outside service, with the
    *  same takeover as after a sent message. */
   waitForExternalReply: (handle: string, contextMessages: Message[], anchorMessageId: string) => void;
+  /** End that wait when it belongs to one of the removed messages. */
+  endExternalWait: (removedMessageIds: ReadonlySet<string>) => void;
   userId?: string;
   /** `contextMessages` is what the MODEL is asked to answer, which for this
    *  flow is NOT the transcript it persists: the payload carries what arrived
@@ -148,6 +160,9 @@ export async function editAndResend(
   // (`buildTruncationIntent`, `./turn-stream-registry`).
   const removedMessageIds = buildTruncationIntent(messages, idx, deps.removableTurnIds());
   const removedIdSet = new Set(removedMessageIds);
+  // Nobody may still answer a message this edit takes back. Before the awaits
+  // below, so that the takeover cannot start while one of them is open.
+  deps.endExternalWait(removedIdSet);
   // THE PRE-`RUN_STARTED` HOLD. The page registers a turn BEFORE it dispatches
   // and learns the server's name for it only at `RUN_STARTED`, and Slack mode is
   // exactly the mode that lets a reader edit while a turn streams. An edit
@@ -346,16 +361,11 @@ export async function editAndResend(
       deps.chatTurnContainer(threadId),
     );
   } catch {
-    // Routing failed. Without a name the turn goes to the assistant of the chat,
-    // which is right only for a message that names nobody.
-    if (countMentions(editedMessage.content) > 0) {
+    // Routing failed. The turn then goes to the assistant of the chat, which is
+    // right only for a message that names nobody, and only while nobody is paused.
+    if (countMentions(editedMessage.content) > 0 || pausedParticipants.length > 0) {
       if (!stillOnOriginThread()) return;
-      setMessages((prev) => [...prev, {
-        id: generateId(),
-        role: "assistant" as const,
-        content: "",
-        error: "Nobody answered, because the name in your message could not be checked. Try again.",
-      }]);
+      setMessages((prev) => [...prev, nobodyAnswered()]);
       return;
     }
   }

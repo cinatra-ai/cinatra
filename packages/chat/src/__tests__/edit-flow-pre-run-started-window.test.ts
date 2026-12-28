@@ -83,6 +83,7 @@ function deps(streams: TurnStreamRegistry, over: Partial<EditAndResendDeps> = {}
     chatTurnContainer: () => ({ assistantPackage: "@cinatra-ai/cinatra-assistant", instanceId: null }),
     tagAssistants: () => {},
     waitForExternalReply: () => {},
+    endExternalWait: () => {},
     streamResponse: async () => {},
     ...over,
   };
