@@ -391,6 +391,72 @@ describe("OrchestratorStepperPanel at a publish gate (cinatra#4150)", () => {
     // The settled record stands ABOVE the working surface, never in its place.
     expect(container.textContent).toContain(WORKING);
   });
+
+  // cinatra#7954: the box under the closed card names a listed step, and never shows a number. A run works on the listed
+  // step after the last one it reached (step 0 here).
+  const SETUP = { index: 1, stepNumber: 0, label: "Setup" };
+  const DRAFT = { index: 2, stepNumber: 1, label: "Draft" };
+  const titleOf = (container: HTMLElement) => container.querySelector('[data-slot="card-title"]')?.textContent;
+  const runs = (status: string) => {
+    row.status = status;
+    streamState.status = status;
+  };
+  it.each([
+    ["after Allow, past the last listed step", [SETUP], "approved", "Running"],
+    ["after Allow, with a listed step still to come", [SETUP, DRAFT], "approved", "Running"],
+    ["after Allow, without listed steps", [], "approved", "Running"],
+    ["at a listed step", [SETUP, DRAFT], "none", "Draft"],
+    ["at a listed step without a name", [SETUP, { ...DRAFT, label: "" }], "none", "Running"],
+    ["past the last listed step", [SETUP], "none", "Running"],
+    ["without listed steps", [], "none", "Running"],
+  ])("the box of a run %s", async (_case, stepperSteps, state, title) => {
+    runs("running");
+    publishStateMock.mockImplementation(async () => (state === "none" ? { state } : { ...PENDING, state, deciderName: "Ana" }));
+    const { container } = await mountPanel({ initialStatus: "running", stepperSteps });
+    if (state === "approved") {
+      await waitFor(() => expect(container.querySelector('[data-conformance-id="publish-card-approved"]')).not.toBeNull());
+    }
+    // red-first-expect: The box names the running step
+    expect(titleOf(container), "The box names the running step").toBe(title);
+    expect(container.textContent).toContain("Pause");
+  });
+
+  it.each([["after Allow", "approved", "Paused"], ["at a listed step", "none", "Draft"]])("the box of a run paused %s", async (_case, state, title) => {
+    runs("running");
+    publishStateMock.mockImplementation(async () => (state === "none" ? { state } : { ...PENDING, state, deciderName: "Ana" }));
+    const { container, rerenderPanel } = await mountPanel({ initialStatus: "running", stepperSteps: [SETUP, DRAFT] });
+    await act(async () => {
+      fireEvent.click([...container.querySelectorAll("button")].find((b) => b.textContent === "Pause")!);
+    });
+    runs("stopped");
+    await rerenderPanel();
+    await waitFor(() => expect(container.textContent).toContain("Agent paused at current step."));
+    // red-first-expect: The box of a paused run
+    await waitFor(() => expect(titleOf(container), "The box of a paused run").toBe(title));
+  });
+
+  it("an answer from before a further question that lands after the run went on brings no listed name back", async () => {
+    runs("running");
+    publishStateMock.mockImplementation(async () => ({ ...PENDING, state: "approved", deciderName: "Ana" }));
+    const { container, rerenderPanel } = await mountPanel({ initialStatus: "running", stepperSteps: [SETUP, DRAFT] });
+    await waitFor(() => expect(container.querySelector('[data-conformance-id="publish-card-approved"]')).not.toBeNull());
+    let land: (() => void) | undefined;
+    publishStateMock.mockImplementationOnce(() => new Promise((done) => {
+      land = () => done({ ...PENDING, state: "approved", deciderName: "Ana" });
+    }));
+    publishStateMock.mockImplementation(async () => {
+      throw new Error("the card could not be read");
+    });
+    runs("pending_approval");
+    await rerenderPanel();
+    expect(land).toBeDefined();
+    runs("running");
+    await rerenderPanel();
+    // red-first-expect: The box after a further question
+    expect(titleOf(container), "The box after a further question").toBe("Running");
+    await act(async () => land!());
+    expect(titleOf(container), "The box after a further question").toBe("Running");
+  });
 });
 
 // cinatra#4758: THE DECIDE DOOR on the stepper panel (a publishing flow run on the run page).
