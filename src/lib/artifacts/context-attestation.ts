@@ -1,5 +1,5 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
-import { readContextFlows, readContextMarkers } from "@cinatra-ai/agents/artifact-binding";
+import { placeNodes, readContextFlows, readContextMarkers } from "@cinatra-ai/agents/artifact-binding";
 
 // ---------------------------------------------------------------------------
 // #907 — per-node context-callback attestation (pure logic).
@@ -218,30 +218,32 @@ export type ContextNodeProvenance = {
 };
 
 /** What the signed step is, read from the run's mounted flow: the one node with
- *  this id, held by a flow that is a context step (`readContextFlows`). */
+ *  this id, listed by one flow (`placeNodes`) that is a context step
+ *  (`readContextFlows`). */
 export function resolveContextNodeProvenance(
   oas: Record<string, unknown>,
   nodeId: string,
 ): ContextNodeProvenance | null {
   if (!nodeId) return null;
 
-  const matches: { node: Component; flow: Component | null }[] = [];
-  const walk = (value: unknown, flow: Component | null): void => {
+  const matches: Component[] = [];
+  const walk = (value: unknown): void => {
     if (Array.isArray(value)) {
-      for (const item of value) walk(item, flow);
+      for (const item of value) walk(item);
       return;
     }
     if (!isComponent(value)) return;
-    if (value.id === nodeId) matches.push({ node: value, flow });
-    const holder = value.component_type === "Flow" ? value : flow;
-    for (const child of Object.values(value)) walk(child, holder);
+    if (value.id === nodeId) matches.push(value);
+    for (const child of Object.values(value)) walk(child);
   };
-  walk(oas, null);
+  walk(oas);
 
   if (matches.length !== 1) return null;
-  const { node, flow } = matches[0];
+  const [node] = matches;
   const kind = node.component_type === "ApiNode" ? contextKindForUrl(node.url) : null;
-  const step = flow && readContextFlows(oas).get(flow);
+  const holders = new Set((placeNodes(oas).get(node) ?? []).map((place) => place.flow));
+  const [flow] = holders;
+  const step = holders.size === 1 ? readContextFlows(oas).get(flow) : undefined;
   return kind && step ? { slotId: step.marker.slotId, kind, packageName: step.packageName } : null;
 }
 

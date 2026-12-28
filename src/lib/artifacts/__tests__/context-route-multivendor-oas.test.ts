@@ -250,6 +250,12 @@ describe("composed context routes", () => {
     delete refs[from];
   };
 
+  const move = (key: string, from: Record<string, Component>, to: Record<string, Component>) => {
+    to[key] = from[key];
+    delete from[key];
+  };
+  const signed = ["ctx-detail-resolve_context", "ctx-detail-finalize_interactive"];
+
   type Kind = "resolve" | "finalize";
   const onBothRoutes = <T,>(rows: Record<string, T>) =>
     Object.entries(rows).flatMap(([form, row]) => (["resolve", "finalize"] as const).map((kind): [string, Kind, T] => [form, kind, row]));
@@ -290,6 +296,16 @@ describe("composed context routes", () => {
     },
     "a name on the embedded flow only": ({ run }) => name(run),
     "a name on the calling step only": ({ child }) => name(child),
+    "the marked step and the context flow defined in the root's dictionary": ({ root, refs }) => {
+      move("context_detail", refs, root);
+      move(contextKey, refs, root);
+    },
+    "only the marked step defined in the root's dictionary": ({ root, refs }) => move("context_detail", refs, root),
+    "only the context flow defined in the root's dictionary": ({ root, refs }) => move(contextKey, refs, root),
+    "the signed steps defined in the root's dictionary": ({ root, refs }) => {
+      const steps = (refs[contextKey] as Flow).$referenced_components;
+      for (const id of signed) move(id, steps, root);
+    },
     "two steps of one name that start the embedded flow": ({ root }) => {
       root.again = step("again", ref("left"), CHILD_PKG);
     },
@@ -344,10 +360,30 @@ describe("composed context routes", () => {
       name(run);
       name(child);
     }],
-    "a marked step in the root flow": ["package_mismatch", ({ flow, refs }) => {
-      Object.assign(flow.$referenced_components, { context_detail: refs.context_detail, [contextKey]: refs[contextKey] });
-      delete refs.context_detail;
-      delete refs[contextKey];
+    "a marked step that the root lists": ["package_mismatch", ({ flow, root, child, refs }) => {
+      child.nodes = child.nodes.filter((node) => node.$component_ref !== "context_detail");
+      flow.nodes.push(ref("context_detail"));
+      move("context_detail", refs, root);
+      move(contextKey, refs, root);
+    }],
+    "a marked step that the root lists too": ["package_mismatch", ({ flow, root, refs }) => {
+      flow.nodes.push(ref("context_detail"));
+      move("context_detail", refs, root);
+      move(contextKey, refs, root);
+    }],
+    "a marked step that no flow lists": [unrecognized, ({ child }) => {
+      child.nodes = child.nodes.filter((node) => node.$component_ref !== "context_detail");
+    }],
+    "a signed step that the embedded flow lists too": [unrecognized, ({ child, refs }) => {
+      const steps = (refs[contextKey] as Flow).$referenced_components;
+      for (const id of signed) {
+        move(id, steps, refs);
+        child.nodes.push(ref(id));
+      }
+    }],
+    "a signed step that no flow lists": [unrecognized, ({ refs }) => {
+      const context = refs[contextKey] as Flow;
+      context.nodes = context.nodes.filter((node) => !signed.includes(String(node.$component_ref)));
     }],
   }))("refuses %s on %s", async (_form, kind, [code, edit]) => {
     const parts = mountedFlow();

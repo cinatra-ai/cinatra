@@ -20,6 +20,13 @@ import {
 const KEY = "attest-key-under-test";
 const CTX = "conv-ctx-id-123";
 
+/** The flow with `nodes`: every step its dictionary defines, as a compiled flow lists them. */
+function listed(flow: Record<string, unknown>): Record<string, unknown> {
+  const refs = flow.$referenced_components as Record<string, { component_type: string }>;
+  const steps = Object.keys(refs).filter((key) => refs[key].component_type !== "Flow");
+  return { ...flow, nodes: steps.map((key) => ({ $component_ref: key })) };
+}
+
 // ---------------------------------------------------------------------------
 // Realistic orchestrator OAS fixture — mirrors blog-pipeline-agent's compiled
 // shape: each composed child slot inlines a context-resolution subflow DEF
@@ -35,7 +42,7 @@ function contextSubflowDef(slot: string): Record<string, unknown> {
         ? "{{CINATRA_BASE_URL}}/api/context-resolve"
         : "{{CINATRA_BASE_URL}}/api/context-finalize",
   });
-  return {
+  return listed({
     component_type: "Flow",
     id: `child-${slot}__context-${slot}-subflow`,
     start_node: `ctx-${slot}-start`,
@@ -44,11 +51,11 @@ function contextSubflowDef(slot: string): Record<string, unknown> {
       [`ctx-${slot}-finalize_interactive`]: base("finalize", "finalize_interactive"),
       [`ctx-${slot}-finalize_autonomous`]: base("finalize", "finalize_autonomous"),
     },
-  };
+  });
 }
 
 function childSubflow(slot: string): Record<string, unknown> {
-  return {
+  return listed({
     component_type: "Flow",
     id: `child-${slot}-subflow`,
     start_node: `child-${slot}-start`,
@@ -63,11 +70,11 @@ function childSubflow(slot: string): Record<string, unknown> {
         },
       },
     },
-  };
+  });
 }
 
 function orchestratorOas(): Record<string, unknown> {
-  return {
+  return listed({
     component_type: "Flow",
     id: "orchestrator-root",
     start_node: "start",
@@ -88,7 +95,7 @@ function orchestratorOas(): Record<string, unknown> {
         metadata: { cinatra: { packageName: "@cinatra-ai/child-b" } },
       },
     },
-  };
+  });
 }
 
 describe("attestation signature", () => {
@@ -300,13 +307,13 @@ function blogPipelineCompiledOas(): Record<string, unknown> {
   const refs: Record<string, unknown> = {};
   for (const { agent, slot } of children) {
     const ctxDefId = `${agent}__context-${slot}-subflow`;
-    refs[`${agent}-subflow`] = {
+    refs[`${agent}-subflow`] = listed({
       component_type: "Flow",
       id: `${agent}-subflow`,
       start_node: `${agent}-start`,
       $referenced_components: {
         // the context-resolution subflow DEF (holds the 3 ctx ApiNodes)
-        [ctxDefId]: {
+        [ctxDefId]: listed({
           component_type: "Flow",
           id: ctxDefId,
           start_node: `ctx-${slot}-start`,
@@ -315,7 +322,7 @@ function blogPipelineCompiledOas(): Record<string, unknown> {
             [`ctx-${slot}-finalize_interactive`]: apiNode(agent, slot, "finalize_interactive", "finalize"),
             [`ctx-${slot}-finalize_autonomous`]: apiNode(agent, slot, "finalize_autonomous", "finalize"),
           },
-        },
+        }),
         // the author-placed marker FlowNode -> the ctx subflow def above
         [`${agent}__context_${slot}`]: {
           component_type: "FlowNode",
@@ -326,7 +333,7 @@ function blogPipelineCompiledOas(): Record<string, unknown> {
           },
         },
       },
-    };
+    });
     // the outer FlowNode carrying the child PACKAGE identity
     refs[`${slot}_flow`] = {
       component_type: "FlowNode",
@@ -335,13 +342,13 @@ function blogPipelineCompiledOas(): Record<string, unknown> {
       metadata: { cinatra: { packageName: `@cinatra-ai/${agent}` } },
     };
   }
-  return {
+  return listed({
     component_type: "Flow",
     id: "blog-pipeline-agent",
     start_node: "start",
     metadata: { cinatra: { packageName: "@cinatra-ai/blog-pipeline-agent" } },
     $referenced_components: refs,
-  };
+  });
 }
 
 describe("cinatra#1151 — real-grammar re-anchor + drifted-build fail-closed boundary", () => {

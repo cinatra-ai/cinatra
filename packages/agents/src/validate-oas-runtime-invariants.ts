@@ -148,6 +148,9 @@ import {
   componentRefId,
   readContextMarker,
   resolveHeldComponent,
+  CATCH_NODE_KINDS,
+  placeNodes,
+  type NodePlacement,
 } from "./artifact-binding";
 import { SIDE_EFFECT_PATTERNS } from "./trigger-infer-side-effects";
 import { mergeParentLeafCinatra, readPropertyNesting } from "./oas-compiler";
@@ -2581,8 +2584,6 @@ export function scanOasForInstallFindings(
 
 /** cinatra#6415: the prefix of the ids and keys the loader's wrapping of an optional step uses. */
 export const OPTIONAL_RESERVED_PREFIX = "cinatra_optional_";
-/** cinatra#6415: the runtime library's catch nodes; only the loader writes one. */
-export const CATCH_NODE_KINDS: ReadonlySet<string> = new Set(["PluginCatchExceptionNode", "CatchExceptionNode"]);
 
 /**
  * OAS-RUNTIME-018 (cinatra#6415): a catch node, or an id or a
@@ -2899,42 +2900,6 @@ function readShape(value: unknown): { ok: true; value: CompiledOptionalStep } | 
   };
 }
 
-type Placement = { flow: Obj; key: string; scopes: readonly Obj[]; root: boolean };
-
-/** The flows a node holds: a `subflow` (FlowNode, MapNode), a ParallelFlowNode's `subflows`, a catch node's `flow`. */
-function heldFlows(node: Obj): unknown[] {
-  const out: unknown[] = [node.subflow];
-  if (Array.isArray(node.subflows)) out.push(...node.subflows);
-  if (typeof node.component_type === "string" && CATCH_NODE_KINDS.has(node.component_type)) out.push(node.flow);
-  return out;
-}
-
-/** Where each component is listed as a node of a flow: the flow, the name it is listed by, and the scopes there. */
-function placeNodes(root: Obj, onFlow?: (flow: Obj, scopes: readonly Obj[]) => void): Map<Obj, Placement[]> {
-  const placed = new Map<Obj, Placement[]>();
-  const seenFlows = new Set<Obj>();
-  const visitFlow = (flow: Obj, outer: readonly Obj[], isRoot: boolean): void => {
-    if (seenFlows.has(flow)) return;
-    seenFlows.add(flow);
-    const own = flow.$referenced_components;
-    const scopes = isObj(own) ? [own, ...outer] : outer;
-    onFlow?.(flow, scopes);
-    for (const entry of Array.isArray(flow.nodes) ? flow.nodes : []) {
-      const ref = componentRefId(entry);
-      const node = resolveHeldComponent(entry, scopes);
-      if (!node) continue;
-      const key = ref ?? (typeof node.id === "string" ? node.id : "");
-      placed.set(node, [...(placed.get(node) ?? []), { flow, key, scopes, root: isRoot }]);
-      for (const held of heldFlows(node)) {
-        const child = resolveHeldComponent(held, scopes);
-        if (child && child.component_type === "Flow") visitFlow(child, scopes, false);
-      }
-    }
-  };
-  visitFlow(root, [], true);
-  return placed;
-}
-
 type StepDataEdge = { source: Obj; output: string; destination: Obj; input: string };
 
 /** The written data edges between steps of the same flow, at any depth, both ends resolved in that flow's scopes. A
@@ -3029,7 +2994,7 @@ function namesAWrite(tool: string): boolean {
 }
 
 /** Why one placed declaration is refused, or null. Fail closed: what cannot be proven read-only and non-waiting is refused. */
-function judge(node: Obj, at: Placement, readings: OptionalStepToolReadings | undefined, defaults: Record<string, unknown>): string | null {
+function judge(node: Obj, at: NodePlacement, readings: OptionalStepToolReadings | undefined, defaults: Record<string, unknown>): string | null {
   const who = `node ${quoteId(at.key)}`;
   const unresolved = { found: false };
   const subtree = subtreeOf(node, at.scopes, unresolved);

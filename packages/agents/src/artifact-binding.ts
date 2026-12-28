@@ -974,6 +974,55 @@ export function resolveHeldComponent(value: unknown, scopes: readonly Record<str
   return isPlainObject(held) ? held : null;
 }
 
+/** cinatra#6415: the runtime library's catch nodes; only the loader writes one. */
+export const CATCH_NODE_KINDS: ReadonlySet<string> = new Set(["PluginCatchExceptionNode", "CatchExceptionNode"]);
+
+export type NodePlacement = {
+  flow: Record<string, unknown>;
+  key: string;
+  scopes: readonly Record<string, unknown>[];
+  root: boolean;
+};
+
+/** The flows a node holds: a `subflow` (FlowNode, MapNode), a ParallelFlowNode's `subflows`, a catch node's `flow`. */
+function heldFlows(node: Record<string, unknown>): unknown[] {
+  const out: unknown[] = [node.subflow];
+  if (Array.isArray(node.subflows)) out.push(...node.subflows);
+  if (typeof node.component_type === "string" && CATCH_NODE_KINDS.has(node.component_type)) out.push(node.flow);
+  return out;
+}
+
+/** Where each component is listed as a node of a flow: the flow, the name it is listed by, and the scopes there. The
+ *  loader's own reading (agent_loader.py `_optional_placements`): a step belongs to the flow whose `nodes` list it,
+ *  wherever its definition is written. */
+export function placeNodes(
+  root: Record<string, unknown>,
+  onFlow?: (flow: Record<string, unknown>, scopes: readonly Record<string, unknown>[]) => void,
+): Map<object, NodePlacement[]> {
+  const placed = new Map<object, NodePlacement[]>();
+  const seenFlows = new Set<object>();
+  const visitFlow = (flow: Record<string, unknown>, outer: readonly Record<string, unknown>[], isRoot: boolean): void => {
+    if (seenFlows.has(flow)) return;
+    seenFlows.add(flow);
+    const own = flow.$referenced_components;
+    const scopes = isPlainObject(own) ? [own, ...outer] : outer;
+    onFlow?.(flow, scopes);
+    for (const entry of Array.isArray(flow.nodes) ? flow.nodes : []) {
+      const ref = componentRefId(entry);
+      const node = resolveHeldComponent(entry, scopes);
+      if (!node) continue;
+      const key = ref ?? (typeof node.id === "string" ? node.id : "");
+      placed.set(node, [...(placed.get(node) ?? []), { flow, key, scopes, root: isRoot }]);
+      for (const held of heldFlows(node)) {
+        const child = resolveHeldComponent(held, scopes);
+        if (child && child.component_type === "Flow") visitFlow(child, scopes, false);
+      }
+    }
+  };
+  visitFlow(root, [], true);
+  return placed;
+}
+
 /** The marker this one object carries, or null. A marker names its slot: a
  *  bare prefix is none. */
 export function readContextMarker(value: unknown): ContextMarker | null {
@@ -1006,30 +1055,32 @@ export type ContextFlow = { marker: ContextMarker; packageName: string | null };
  *  closed). Only structural nesting is read (NESTING_KEYS), so a marker inside
  *  a step's payload is data and names no flow. A reference is the entry of the
  *  nearest enclosing `$referenced_components`, so a flow of the same id
- *  elsewhere is another flow. A reference that no enclosing scope resolves marks
+ *  elsewhere is another flow. The marked step's own reference is read from the
+ *  flow that lists the step (`placeNodes`). A reference that no enclosing scope resolves marks
  *  nothing, but counts as a call of every flow under that key: the runtime keeps
  *  one index of all keys. The compiler leaves out the context pause of these
  *  flows when it looks for a real pause; the context routes accept a call from
  *  these flows only.
  *
- *  The package is that of the flow that holds the marked step, as the loader
- *  reads it (context_subflow_injection.py `_resolve_owner_package`): the name
- *  the flow itself declares and the name on each step that calls it. All must be
- *  the same. The document's own root flow has none here: it is the run's agent. */
+ *  The package is that of the flow whose `nodes` list the marked step, wherever
+ *  the step is defined. It is read as the loader reads it
+ *  (context_subflow_injection.py `_resolve_owner_package`): the name the flow
+ *  itself declares and the name on each step that calls it. All must be the same,
+ *  also when more than one flow lists the step. The document's own root flow has
+ *  none here: it is the run's agent. A step that no flow lists has none either. */
 export function readContextFlows(document: unknown): ReadonlyMap<object, ContextFlow> {
   type Component = Record<string, unknown>;
-  type Call = { id: string | null; target: Component | null; step: Component; within: Component | null; marker: ContextMarker | null };
+  type Call = { id: string | null; target: Component | null; step: Component; held: unknown; marker: ContextMarker | null };
   const calls: Call[] = [];
   const keyOf = new Map<Component, string>();
-  const walk = (value: unknown, outer: readonly Component[], within: Component | null): void => {
+  const walk = (value: unknown, outer: readonly Component[]): void => {
     if (Array.isArray(value)) {
-      for (const item of value) walk(item, outer, within);
+      for (const item of value) walk(item, outer);
       return;
     }
     if (!isPlainObject(value)) return;
     const own = value["$referenced_components"];
     const scopes = isPlainObject(own) ? [own, ...outer] : outer;
-    const inner = value["component_type"] === "Flow" ? value : within;
     const marker = value["component_type"] === "FlowNode" ? readContextMarker(value) : null;
     for (const key of NESTING_KEYS) {
       if (key === "$referenced_components") continue;
@@ -1037,17 +1088,17 @@ export function readContextFlows(document: unknown): ReadonlyMap<object, Context
       // marks; a list in it, and every other holder, is a call from elsewhere.
       const marks = key === "subflow" && !Array.isArray(value[key]) ? marker : null;
       forEachHeldValue(value[key], (held) => {
-        calls.push({ id: componentRefId(held), target: resolveHeldComponent(held, scopes), step: value, within, marker: marks });
+        calls.push({ id: componentRefId(held), target: resolveHeldComponent(held, scopes), step: value, held, marker: marks });
       });
-      walk(value[key], scopes, inner);
+      walk(value[key], scopes);
     }
     if (!isPlainObject(own)) return;
     for (const [key, entry] of Object.entries(own)) {
       if (isPlainObject(entry)) keyOf.set(entry, key);
-      walk(entry, scopes, inner);
+      walk(entry, scopes);
     }
   };
-  walk(document, [], null);
+  walk(document, []);
 
   const callsOf = (flow: Component): Call[] =>
     calls.filter((c) => c.target === flow || (c.target === null && c.id !== null && c.id === keyOf.get(flow)));
@@ -1069,8 +1120,8 @@ export function readContextFlows(document: unknown): ReadonlyMap<object, Context
     if (typeof id === "string") look(document);
     return found;
   };
-  const ownerOf = (flow: Component | null): string | null => {
-    if (flow === null || flow === document) return null;
+  const ownerOf = (flow: Component): string | null => {
+    if (flow === document) return null;
     // The loader finds a flow's callers by the flow's own `id`, the runtime by
     // its key: a name found either way counts.
     const callers = [...callsOf(flow).map((c) => c.step), ...stepsNamingId(flow["id"])];
@@ -1080,10 +1131,16 @@ export function readContextFlows(document: unknown): ReadonlyMap<object, Context
   };
 
   const flows = new Map<object, ContextFlow>();
-  for (const { target, marker, within } of calls) {
-    if (marker && target?.["component_type"] === "Flow" && callsOf(target).length === 1) {
-      flows.set(target, { marker, packageName: ownerOf(within) });
-    }
+  const placed = isPlainObject(document) ? placeNodes(document) : new Map<object, NodePlacement[]>();
+  for (const { target, held, step, marker } of calls) {
+    if (!marker) continue;
+    const places = placed.get(step) ?? [];
+    const targets = new Set(places.length > 0 ? places.map((p) => resolveHeldComponent(held, p.scopes)) : [target]);
+    const [flow] = targets;
+    if (targets.size !== 1 || flow?.["component_type"] !== "Flow" || callsOf(flow).length !== 1) continue;
+    const owners = new Set(places.map((p) => ownerOf(p.flow)));
+    const [owner] = owners;
+    flows.set(flow, { marker, packageName: owners.size === 1 ? (owner ?? null) : null });
   }
   return flows;
 }
