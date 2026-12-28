@@ -152,6 +152,11 @@ export async function POST(
 
   // --- AuthZ: one decision for the person and the organization of this call.
   // Everything below uses only the server and the key it returns. ---
+  const refused = (err: unknown) => {
+    // Anything that is no refusal of the decision fails closed, without a reason.
+    const message = isConnectionUseDeniedError(err) ? { message: (err as Error).message } : {};
+    return Response.json({ error: "forbidden", ...message }, { status: 403 });
+  };
   let decision;
   try {
     decision = await decideExternalMcpServerUse(serverId, {
@@ -160,9 +165,7 @@ export async function POST(
       authSource: actor.authSource,
     });
   } catch (err) {
-    // Anything that is no refusal of the decision fails closed, without a reason.
-    const message = isConnectionUseDeniedError(err) ? { message: (err as Error).message } : {};
-    return Response.json({ error: "forbidden", ...message }, { status: 403 });
+    return refused(err);
   }
   const { server: row, readKey } = decision;
 
@@ -192,8 +195,14 @@ export async function POST(
   }
 
   // Resolve the upstream bearer server-side. The LLM provider never sees it,
-  // and we only reach here for an authenticated + authorized caller.
-  const bearer = await readKey();
+  // and we only reach here for an authenticated + authorized caller. The read
+  // refuses when the connection changed since the decision.
+  let bearer: string | null;
+  try {
+    bearer = await readKey();
+  } catch (err) {
+    return refused(err);
+  }
 
   const upstreamHeaders: Record<string, string> = {
     "content-type": "application/json",

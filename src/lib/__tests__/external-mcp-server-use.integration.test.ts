@@ -30,6 +30,8 @@ const h = vi.hoisted(() => ({
   keys: new Map<string, string>(),
   contacts: [] as Array<{ url: string; authorization: string | null }>,
   sites: [] as string[],
+  /** Runs once, after a call was decided and before its key arrives. */
+  beforeKey: undefined as (() => Promise<void>) | undefined,
 }));
 
 vi.mock("@/lib/auth-session", async (original) => ({
@@ -47,7 +49,12 @@ vi.mock("@/lib/nango-system", async (original) => ({
   importNangoConnection: async (input: { connectionId: string; credentials: { apiKey: string } }) => {
     h.keys.set(input.connectionId, input.credentials.apiKey);
   },
-  getNangoCredentials: async (_provider: string, id: string) => ({ apiKey: h.keys.get(id) }),
+  getNangoCredentials: async (_provider: string, id: string) => {
+    const work = h.beforeKey;
+    h.beforeKey = undefined;
+    await work?.();
+    return { apiKey: h.keys.get(id) };
+  },
 }));
 vi.mock("@/lib/fetch-with-timeout", async (original) => ({
   ...(await original<object>()),
@@ -274,6 +281,33 @@ describe.skipIf(!DB_URL)("the proxy route uses a registered server for the perso
     expect(decided.server.serverUrl).toBe(server.serverUrl);
     expect(await decided.readKey()).toBe(key);
   });
+
+  it.each(["disconnected", "disconnected and connected again by another organization"])(
+    "refuses a call whose connection was %s before its key arrived", async (event) => {
+      const { server, connectionId, recordId } = await register(true, "organization");
+      onTestFinished(() => deleteExternalMcpServer(server.id));
+      const otherKey = randomUUID();
+      h.beforeKey = async () => {
+        deleteExternalMcpServer(server.id);
+        await identities.softDeleteNangoConnection(recordId!);
+        if (event === "disconnected") return;
+        await importExternalMcpApiKeyConnection(connectionId, otherKey, { ownerUserId: OUTSIDER, organizationId: OTHER, seed: "workspace" });
+        upsertExternalMcpServer(server);
+      };
+      signIn(MEMBER);
+      expect(await callThroughProxy(server.id)).toMatchObject({
+        status: 403, body: { error: "forbidden", message: expect.stringContaining("changed during the call") }, contacts: [],
+      });
+      expect(h.beforeKey).toBeUndefined();
+      expect(await records(server.id, recordId)).toEqual([
+        { decision: "allowed", reason: null }, { decision: "denied", reason: "connection_changed" },
+      ]);
+      if (event === "disconnected") return;
+      signIn(OUTSIDER);
+      expect(await callThroughProxy(server.id)).toMatchObject({
+        status: 200, contacts: [{ url: server.serverUrl, authorization: `Bearer ${otherKey}` }],
+      });
+    });
 
   it("refuses an unknown server and keeps a long id short in the record", async () => {
     const id = randomUUID() + "x".repeat(200);

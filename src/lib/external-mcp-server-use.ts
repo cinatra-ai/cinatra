@@ -1,7 +1,7 @@
 import "server-only";
 
 import { mapMembershipRoleToOrgRole } from "@cinatra-ai/mcp-server/auth-plugins";
-import type { NangoConnectionIdentity } from "@cinatra-ai/extensions/connection-identity-store";
+import { readNangoConnectionById, type NangoConnectionIdentity } from "@cinatra-ai/extensions/connection-identity-store";
 import {
   enforceConnectionUseForCall,
   refuseConnectionForCall,
@@ -86,6 +86,10 @@ function isOpenToCall(row: ExternalMcpServerRow, call: ConnectionCall): boolean 
  * Decide the use of one registered server for one call. A refusal is recorded
  * with its reason and thrown as `ConnectionUseDeniedError`. The use of a saved
  * connection is recorded as allowed only after the last question.
+ *
+ * `readKey` refuses too. The key store knows a connection by an id that can be
+ * given out again, so the key counts only when the record this call was decided
+ * on still stands after the key was read.
  */
 export async function decideExternalMcpServerUse(
   serverId: string,
@@ -136,5 +140,15 @@ export async function decideExternalMcpServerUse(
     deletedAt: null,
   };
   await enforceConnectionUseForCall({ identity, call, orgRole, source: "external-mcp-server-use" });
-  return { server, readKey: () => readExternalMcpServerKey(server) };
+  const readKey = async () => {
+    const key = await readExternalMcpServerKey(server);
+    const now = await readNangoConnectionById(identity.id);
+    const unchanged =
+      now?.connectionId === identity.connectionId &&
+      now.organizationId === identity.organizationId &&
+      now.ownerUserId === identity.ownerUserId;
+    if (unchanged) return key;
+    return refuse("connection_changed", "The connection of this server changed during the call. Start the call again.");
+  };
+  return { server, readKey };
 }
