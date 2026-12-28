@@ -175,6 +175,10 @@ function jsonbArrayOrEmpty(expr: string): string {
  * the answer. So such a row needs no evidence, and it is marked also while it still
  * runs and has no content yet: its end comes later and must not bring it back.
  *
+ * It also carries the id of the message that it ANSWERS, and that id counts in the same
+ * way. A page can remove a question without a sign that the server has an answer to it:
+ * the answer ran while no page read it.
+ *
  * The fence below holds for it too, so nobody can remove more than before. In a
  * conversation of a team a plain answer stays away without the mark: the question
  * that it answers is gone. A card comes back there, as before.
@@ -262,8 +266,9 @@ UPDATE "${schema}"."assistant_turns" t
         AND th.team_id IS NULL
    )
    AND (
-   -- (0) AN ANSWER THAT NAMES ITS MESSAGE, by exactly that name.
+   -- (0) AN ANSWER THAT NAMES ITS MESSAGE, by exactly that name or by its question.
    (($6::text || t.message_id) = ANY($3::text[]) AND NOT (($6::text || t.message_id) = ANY($2::text[])))
+   OR (($6::text || t.prompt_message_id) = ANY($3::text[]) AND NOT (($6::text || t.prompt_message_id) = ANY($2::text[])))
    -- (3) THE STREAMING HALF: a run this save ASSERTS it removed. The only key a
    --     turn with no mirror row has, and the row's own column.
    OR t.run_id = ANY($5::text[])
