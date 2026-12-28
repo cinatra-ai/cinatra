@@ -235,6 +235,22 @@ export function bindSubmitDecisionPorts(ctx: ReviewActorContext): SubmitDecision
       );
       return readSurfacedSuggestionsForGate(runId, reviewTaskId);
     },
+    // The rows of a reviewed list (cinatra#7947), read from the version's stored text.
+    // Dynamic for the reason above: only a decision that carries ticks asks.
+    readItemRowKeys: async (target) => {
+      const { readArtifactRepresentationText } = await import("@/lib/artifacts/artifact-representation-text");
+      const { readArtifactItemRowKeys } = await import("@/lib/artifacts/artifact-item-rows");
+      const read = await readArtifactRepresentationText({
+        orgId: ctx.orgId,
+        actor: kernelActor,
+        ...target,
+        // The keys of the version as it was recorded, never of bytes that took its place.
+        wholeAsRecorded: true,
+      });
+      // A cut text would hide rows: refuse it, never read it as a shorter list.
+      if (read.truncated) throw new Error("the reviewed list is too long to be read whole");
+      return readArtifactItemRowKeys(read.text);
+    },
     commit: (plan) => commitReviewDecision(plan),
   };
 }
