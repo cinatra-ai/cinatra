@@ -320,6 +320,7 @@ export const RULE_DAYS = Object.freeze({
   ],
   "2026-12-27": [
     "manifest.logo-content-refused",
+    "manifest.sdk-copy-in-package",
   ],
 });
 
@@ -2317,6 +2318,11 @@ export function sharingPanelsImportFindings(pkg, files, readText, specifiers) {
 //     its object type claims included. `cinatra.artifact.ui` has its own rules.
 //   - imports.host-peer-value-import: no file the server entry loads at run time
 //     imports a host peer as a value; a type-only import is erased and passes.
+//   - manifest.sdk-copy-in-package: the package brings no copy of a host peer.
+//     `dependencies` names none (the package store refuses that,
+//     `validateBundledDependencies` in src/lib/extension-package-store-core.ts),
+//     and no shipped file lies in a `node_modules` folder of one. The install
+//     check does not call this rule: the store has its own refusal.
 // Stated limits: a `cinatra/project-template.json` is read by the install only;
 // a specifier put together at run time is not seen.
 // ---------------------------------------------------------------------------
@@ -2329,6 +2335,7 @@ export const MANIFEST_SHAPE_RULES = Object.freeze({
   configSchema: "manifest.config-schema-invalid",
   artifactDescriptor: "manifest.artifact-descriptor-invalid",
   hostPeerValueImport: "imports.host-peer-value-import",
+  sdkCopy: "manifest.sdk-copy-in-package",
 });
 
 const DEPENDENCY_EDGE_TYPES = Object.freeze(["runtime", "install-time", "peer"]);
@@ -2529,6 +2536,27 @@ export function checkManifestShape(pkg, files, { hostPortNames, hostDesignPrimit
 
 /** The packages the host keeps to itself: a loaded extension cannot resolve them (`HOST_PEERS` in scripts/audit/host-peer-value-import-ban.mjs). */
 export const HOST_PEER_PACKAGES = Object.freeze([...SDK_PACKAGE_NAMES, "@cinatra-ai/mcp-client"]);
+
+/** A file of a copy of one of them, at any depth: the folder of the copy. */
+const HOST_PEER_COPY_RE = new RegExp(`(?:^|/)node_modules/(?:${HOST_PEER_PACKAGES.join("|")})(?=/)`, "g");
+
+/** RULE: the package brings no copy of a package the application provides. `shipped` are the files that ship in it. */
+export function sdkCopyFindings(pkg, shipped) {
+  const found = (file, detail, item) => finding(MANIFEST_SHAPE_RULES.sdkCopy, file, detail, item);
+  const declared = HOST_PEER_PACKAGES.filter((name) => isPlainObject(pkg.dependencies) && hasOwn(pkg.dependencies, name));
+  // The first file of each copy, by its folder.
+  const copies = new Map();
+  for (const rel of [...shipped].sort()) {
+    for (const match of rel.matchAll(HOST_PEER_COPY_RE)) {
+      const folder = rel.slice(0, match.index + match[0].length);
+      if (!copies.has(folder)) copies.set(folder, rel);
+    }
+  }
+  return [
+    ...declared.map((name) => found("package.json", `dependencies names ${name}, which the application provides. Move it to "peerDependencies"; an install refuses it here.`, name)),
+    ...[...copies].map(([folder, rel]) => found(rel, `The package brings its own copy of a package that the application provides. Leave the folder ${folder} out of the package.`, folder)),
+  ];
+}
 
 /**
  * The specifiers `text` (the code file `rel`) loads at run time: an import or
