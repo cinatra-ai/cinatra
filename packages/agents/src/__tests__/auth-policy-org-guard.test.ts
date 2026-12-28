@@ -151,6 +151,25 @@ describe("current membership for another person's run", () => {
     expect(read).not.toHaveBeenCalled();
   });
 
+  it("refuses an account without an organization every organization's run", async () => {
+    const actor = { ...person, source: "a2a" as const, serviceAccountId: person.userId, tokenScopes: ["run.read"], orgId: undefined };
+    const open = { ...run, effectivePolicy: ORG_TIER_POLICY };
+    const read = vi.fn(async () => undefined);
+    for (const hints of [undefined, { actorOrganizationId: run.orgId }]) {
+      await expect(enforceRunAccess(open, actor, "read", hints, read))
+        .rejects.toMatchObject({ statusCode: 404, reason: "hidden" });
+    }
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it.each(["model", "a2a", "human"] as const)("refuses a caller without an identity (%s)", async actorType => {
+    const open = { ...run, effectivePolicy: ORG_TIER_POLICY };
+    const read = vi.fn(async () => "member" as const);
+    await expect(enforceRunAccess(open, { actorType, source: "mcp", orgId: run.orgId }, "read", roles, read))
+      .rejects.toMatchObject(denied);
+    expect(read).not.toHaveBeenCalled();
+  });
+
   it("admits a member calling through a model", async () => {
     const read = vi.fn(async () => "member" as const);
     await enforceRunAccess(run, person, "read", roles, read);

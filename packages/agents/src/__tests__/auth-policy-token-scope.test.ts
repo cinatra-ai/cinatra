@@ -84,6 +84,7 @@ describe("enforceRunAccess — tokenScopes intersection", () => {
     actorType: "model",
     userId: "svc-1",
     serviceAccountId: "svc-1",
+    orgId: "o1",
     source: "a2a",
     ...(tokenScopes !== undefined ? { tokenScopes } : {}),
   });

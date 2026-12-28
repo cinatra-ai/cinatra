@@ -1246,6 +1246,12 @@ export async function enforceRunAccess(
   // so an org admin passes `can()` for run.read/list. Lists share one lookup per org.
   const platformAdmin = (roles?.platformRole ?? actor.platformRole) === "platform_admin";
   const ownAccount = !!actor.serviceAccountId && actor.serviceAccountId === actor.userId;
+  // An account reads the runs of its own organization, which its row names. One
+  // without an organization reads no organization's run. The bridge below would
+  // take the run's organization for a missing one, so this is asked here.
+  if (ownAccount && !platformAdmin && !run.connectorProbe && run.orgId && actor.orgId !== run.orgId) {
+    throw new AuthzError({ statusCode: 404, reason: "hidden", message: "Not found." });
+  }
   let effectiveRoles = roles;
   let membership: ReturnType<MembershipReader> | undefined;
   if (
@@ -1327,8 +1333,12 @@ export async function enforceRunAccess(
   }
 
   // Another person's run requires current membership, even with role hints (#7448).
-  if (run.orgId && actor.userId && !run.connectorProbe && !platformAdmin && !ownAccount) {
-    const currentRole = await (membership ?? readMembership(run.orgId, actor.userId));
+  // A caller without an identity has none. Only the product's own workers, which
+  // act for no caller, are not asked.
+  if (run.orgId && actor.actorType !== "system" && !run.connectorProbe && !platformAdmin && !ownAccount) {
+    const currentRole = actor.userId
+      ? await (membership ?? readMembership(run.orgId, actor.userId))
+      : undefined;
     if (!currentRole) {
       throw new AuthzError({ statusCode: 403, reason: "forbidden", message: "Run access denied." });
     }
