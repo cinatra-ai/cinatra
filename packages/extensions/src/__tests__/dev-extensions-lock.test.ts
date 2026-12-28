@@ -100,9 +100,6 @@ describe("dev-extensions clone-back lock (pinned CI universe)", () => {
 // these packages is a deliberate change: move the expected commit together
 // with its lock entry.
 const PINNED_FIXES: Record<string, string> = {
-  // The ids of the CRM Connector carry the CRM and the workspace they came
-  // from, and it queues the pointer repair job under its neutral name.
-  "@cinatra-ai/crm-connector": "c51c051fd17bbd6cdcca0ceb90c3ba11de6a77fb",
   // The Twenty connector reads the event-stream response frame that answers
   // its own request, so the list picker can read the CRM lists.
   "@cinatra-ai/twenty-connector": "852e24db07118b0557ffe4c3fe17d5d5d8ad73ca",
