@@ -417,16 +417,18 @@ describe("OrchestratorStepperPanel at a publish gate (cinatra#4150)", () => {
   });
 
   it.each([
-    ["after Allow", "approved", "Paused"],
-    ["at a listed step", "none", "Draft"],
-  ])("a run paused %s does not read as running", async (_case, state, name) => {
+    ["after Allow", "approved", "Paused", false],
+    ["after Allow, when the card's last read fails,", "approved", "Paused", true],
+    ["at a listed step", "none", "Draft", false],
+  ])("a run paused %s does not read as running", async (_case, state, name, lastReadFails) => {
     row.status = "running";
     streamState.status = "running";
-    publishStateMock.mockImplementation(async () =>
-      state === "none"
+    publishStateMock.mockImplementation(async () => {
+      if (lastReadFails && streamState.status === "stopped") throw new Error("the card could not be read");
+      return state === "none"
         ? { state }
-        : { ...PENDING, state, deciderName: "Ana", ...(streamState.status === "running" ? { runningStepName: "Create the list" } : {}) },
-    );
+        : { ...PENDING, state, deciderName: "Ana", ...(streamState.status === "running" ? { runningStepName: "Create the list" } : {}) };
+    });
     const { container, rerenderPanel } = await mountPanel({
       initialStatus: "running",
       stepperSteps: [{ index: 1, stepNumber: 0, label: "Setup" }, { index: 2, stepNumber: 1, label: "Draft" }],

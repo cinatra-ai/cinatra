@@ -151,7 +151,11 @@ async function cardStateForRun(
         const mayDecide = await readMayDecide().catch(() => false);
         return { state: "pending", ...common, decisionId: decision.id, mayDecide, resumeOnly: true };
       }
-      const stepName = run.status === "running" ? await readRunStepName(run.id, decision.nodeId).catch(() => null) : null;
+      // The allowed step runs until the run pauses again: the release recorded its pause's generation, the resume raised
+      // it by one, and every later pause raises it further (run-transition.ts, rules 2 and 3). No record, no name.
+      const recorded = decision.releasedPauseGeneration;
+      const runsAllowedStep = run.status === "running" && typeof recorded === "number" && run.pauseGeneration === recorded + 1;
+      const stepName = runsAllowedStep ? await readRunStepName(run.id, decision.nodeId).catch(() => null) : null;
       return settled((deciderName) => ({
         state: "approved",
         ...common,

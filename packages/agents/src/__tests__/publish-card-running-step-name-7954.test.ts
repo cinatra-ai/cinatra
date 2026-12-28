@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 process.env.BETTER_AUTH_SECRET ??= "test-secret-for-publish-card-step-name";
 
-const data = vi.hoisted(() => ({ graph: null as string | null }));
+const data = vi.hoisted(() => ({ graph: null as string | null, released: 4 as number | null }));
 vi.mock("../store", () => ({
   readAgentRunById: vi.fn(),
   readAgentTemplateById: vi.fn(async () => ({ id: "template", name: "List curator" })),
@@ -16,7 +16,7 @@ vi.mock("../store", () => ({
 vi.mock("../publish-decision-store", () => ({
   readLatestDecisionForRun: vi.fn(async () => ({
     id: "decision", runId: "run", nodeId: "create", status: "released", declaredRows: [], surfacedValues: {},
-    decidedBy: "user", decisionNote: null,
+    decidedBy: "user", decisionNote: null, releasedPauseGeneration: data.released,
   })),
   readRunBoundGraph: vi.fn(async () => data.graph),
 }));
@@ -32,14 +32,16 @@ import { publishDecisionCardStateForRun } from "../publish-decision-card-core";
 const NAME = "Create the list and add its members";
 const graph = (...steps: Array<Record<string, unknown>>) =>
   JSON.stringify({ $referenced_components: Object.fromEntries(steps.map((step, i) => [`step-${i}`, step])) });
-const card = async (status = "running") => {
-  const run = { id: "run", templateId: "template", orgId: "org", runBy: "user", status };
+// The release was recorded at pause generation 4, and the resume raised it to 5.
+const card = async (status = "running", pauseGeneration = 5) => {
+  const run = { id: "run", templateId: "template", orgId: "org", runBy: "user", status, pauseGeneration };
   const who = { actor: { actorType: "human", source: "ui", userId: "user" }, roleHints: {} };
   const state = await publishDecisionCardStateForRun(run as never, who as never);
   return parsePublishDecisionCardState(JSON.parse(JSON.stringify(state)));
 };
 
 beforeEach(() => {
+  data.released = 4;
   data.graph = graph({ id: "create", name: NAME }, { id: "other", name: "Other" });
 });
 
@@ -63,6 +65,21 @@ describe("the allowed card names the step the run goes on with", () => {
   });
 
   it("tells no running step once the run ended", async () => {
-    expect(await card("completed")).not.toHaveProperty("runningStepName");
+    const state = await card("completed");
+    expect(state).toMatchObject({ state: "approved", deciderName: "Ana" });
+    expect(state).not.toHaveProperty("runningStepName");
+  });
+
+  it("tells no name once the run paused again and went on", async () => {
+    const state = await card("running", 7);
+    expect(state).toMatchObject({ state: "approved", deciderName: "Ana" });
+    expect(state).not.toHaveProperty("runningStepName");
+  });
+
+  it("tells no name for a release that recorded no pause", async () => {
+    data.released = null;
+    const state = await card();
+    expect(state).toMatchObject({ state: "approved", deciderName: "Ana" });
+    expect(state).not.toHaveProperty("runningStepName");
   });
 });
