@@ -32,8 +32,8 @@ export type PublishRowDeclaration = PublishTextRowDeclaration | PublishListRowDe
 export type PublishRowsMap = Readonly<Record<string, readonly PublishRowDeclaration[]>>;
 
 /** The row of the items approved in the run's last review (cinatra#7458). The stop records it first when the step declares
- *  no items of its own. The stop alone writes it: the compiler refuses a declared row of this name, and the stop drops such
- *  a row and a value a flow surfaced under it. The card draws it without its label. */
+ *  no items of its own. The stop alone writes it: the compiler refuses a declared row of this name, and the stop drops a value
+ *  a flow surfaced under it. The card draws it without its label. */
 export const REVIEWED_ITEMS_ROW: PublishArtifactsRowDeclaration = Object.freeze({
   kind: "artifacts", label: "Approved in the last review", input: "cinatra_reviewed_items" });
 

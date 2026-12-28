@@ -287,20 +287,6 @@ describe("a run that reaches a publish gate (A4 without the moment)", () => {
     expect((storeMock.transitionRunStatus.mock.calls[0] as unknown[])[3]).toEqual({ attemptGeneration: 0, pauseTaskId: TASK });
   });
 
-  it.each([
-    ["a text row", { label: "Items", input: "cinatra_reviewed_items" }],
-    ["a list row", { kind: "list", label: "Items", input: "cinatra_reviewed_items", columns: [{ label: "Id", field: "artifactId" }] }],
-    ["an artifacts row", { kind: "artifacts", label: "Items", input: "cinatra_reviewed_items" }],
-  ])("%s that a step declared under the name of the reviewed items counts as not declared", async (_kind, row) => {
-    decisions.readDispatchedPublishRows.mockResolvedValue([row, { label: "Title", input: "title" }]);
-    await pause(sign(GATE));
-    // red-first-expect: the declared row stays
-    expect(decisions.insertParkedDecision, "the declared row stays").toHaveBeenCalledWith(expect.objectContaining({
-      declaredRows: [REVIEWED_ROW, { label: "Title", input: "title" }],
-      surfacedValues: { ...SURFACED, cinatra_reviewed_items: reviewed },
-    }));
-  });
-
   it("the decision keeps the rows of the plan the attempt was DISPATCHED with, never the live template's (review finding 2)", async () => {
     // The live template was recompiled after the dispatch: it now labels the node's input differently and adds a row.
     bindTemplate({

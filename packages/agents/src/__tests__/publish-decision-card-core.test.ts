@@ -645,12 +645,16 @@ describe("the approved items", () => {
     expect(artifacts.readArtifactForDetail).not.toHaveBeenCalled();
   });
 
-  it("keeps a box for each item after the answer", async () => {
+  it.each([
+    ["approved", { status: "released", decidedBy: "user-b" }, { deciderName: "Dana Okafor" }],
+    ["declined", { status: "declined", decidedBy: "user-b", decisionNote: "Not ready yet." }, { deciderName: "Dana Okafor", reason: "Not ready yet." }],
+    ["expired", { status: "expired" }, {}],
+  ])("keeps a box for each item once the card is %s", async (state, answer, told) => {
     const ids = ["r3", "r1"];
-    park(ids, { status: "expired" });
+    park(ids, answer);
     artifacts.readArtifactForSettledReview.mockImplementation(artifacts.readArtifactForDetail.getMockImplementation()!);
     const card = await read();
-    expect(card, "one box per item of a settled card").toMatchObject({ state: "expired",
+    expect(card, "one box per item of a settled card").toMatchObject({ state, ...told,
       rows: ids.map((revisionId, i) => ({ headers: [{ revisionId, title: `Draft a${i}` }], target: revisionId })) });
     expect(await parsed(card)).toEqual(card);
   });
