@@ -1854,6 +1854,77 @@ Next stage:
   `chat-messages-view.tsx`): an import rule cannot read them.
 - Files outside `src/` and `packages/`.
 
+### `extension-picture-table-in-core` (cinatra#7997)
+
+An extension declares its own logo (`cinatra.logo`) and core draws the declared one. So core holds no
+table that says which extension gets which picture. `pack-slug-in-core` finds such a table when its key
+is a package's slug, and `brand-icon-import-in-core` when its mark is imported from a brand icon
+package. This rule reads the row itself, so it also finds a `Map` keyed by a short name and a table
+keyed by a display name. It was built for a table that is being removed (cinatra#4517) and must not
+come back.
+
+What it reads: the code files under `src/` and `packages/` that the literal rules read
+(`walkProductFiles` and `parseLiteralRuleFile`). In them, a row that names a pinned extension in one of
+three places, with a picture in the same row:
+
+- an object key: `{ linkedin: <Mark /> }`
+- the first member of a pair, the row of a `Map`: `["linkedin", <Mark />]`
+- a property beside the picture: `{ name: "LinkedIn", logo: "/marks/x.svg" }`
+
+The names are compared exactly, never by a part of a word, and come from every package the two locks pin,
+whatever its name ends in. Read for each: its package name. For a package whose manifest says
+`kind: "connector"` also: the package name without the scope, the short name, the names the manifest
+declares (`MANIFEST_NAME_FIELDS`), the display name and the paired brand (`cinatra.pairedBrand`, as
+written and in lower case). Any other package is read without its scope only when its name ends in a kind
+(`planner-agent`).
+
+Only what is written in the row itself is read. A picture is one of these:
+
+- JSX, an inline `<svg>` included, and a text or a link too: the check cannot see what JSX draws
+- an image address: `data:image/…`, or a text that ends in an image file extension
+- a name imported from an image file (`import mark from "./quill.svg"`)
+
+It is also read inside a nested object, an array, a condition (`a ? b : c`, `a && b`, `a || b`,
+`a ?? b`), and a function, method or getter that is written in the row and returns it. An imported image counts in the whole
+file, also where a function uses the same name for something else.
+
+What passes on purpose:
+
+- Common words. Some connectors are named after a thing and not after a vendor, and core may draw a
+  generic icon for that thing: `email`, `crm`, `blog`, `social-media`, `media-feeds`, `mcp-client`,
+  `mcp-server`, `a2a-server` and their display names (`GENERIC_CONNECTOR_NAMES`). `resend` and `Resend`
+  are on the list too, because core has a button to send something again. The package names of all these
+  connectors are read like all others.
+- The short and display names of agents, skills and artifacts, which are common words too (`planner`).
+- A logo read from a record at run time (`logo: connector.logo`): it holds no name.
+
+Each finding is keyed `<path>::<name> (<place>)`, with no line number. The rule landed with the 18 rows
+of `src/components/connector-brand-icons.tsx`, each recorded with cinatra#4517, which removes them. The
+list only shrinks.
+
+Stated limits: a name or an image address put together at run time, an extension that no lock pins, and
+the name of an outside system that no pinned connector declares as one of the names above.
+
+Stated cost: the icon of a share network written as JSX beside `linkedin` is refused as well, because the
+check cannot tell the network from the connector.
+
+Not read (next stage):
+
+- A component imported from any module (`{ linkedin: LinkedInLogo }`). A mark from a brand icon package is
+  refused by `brand-icon-import-in-core`.
+- A constant or a component of the same file by its name (`{ linkedin: LinkedInMark }` with
+  `function LinkedInMark()` below).
+- A mark held as text: path data (`"M4.98 3.5…"`, as core holds its share networks) or the source of an
+  SVG (`"<svg …>"`).
+- A picture that a call returns (`memo(…)`, `createElement(…)`) or that is reached through a property
+  (`marks.linkedin`).
+- A display name compared in a condition or a `switch` that returns a picture (the short names there are
+  read by the vendor short-name rules).
+- An extension's name that a constant holds (`const SLUG = "linkedin"; [SLUG, <svg />]`).
+- A picture put into a `Map` with `.set("linkedin", …)` or spread into a row.
+- A name and a picture side by side as the properties of one JSX element (`<Tile name="LinkedIn" logo="/x.svg" />`).
+- An image file or a hand-drawn mark in core with no extension's name beside it.
+
 ### `vendor-provider-name-in-core` (cinatra#4517)
 
 The vendor short-name readings take their names from the pinned packages whose code names an outside
