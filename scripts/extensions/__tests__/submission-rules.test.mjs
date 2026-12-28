@@ -149,6 +149,27 @@ it("orders nested scripts and secrets by file, line and rule regardless of input
   expect(await checkSubmissionFiles(files.reverse())).toEqual(result);
 });
 
+it("orders the findings of one line by rule, whatever was found first", async () => {
+  // Two entries of one path: the token's is read before the script's.
+  const { findings } = await checkSubmissionFiles([
+    file("package.json", JSON.stringify({ description: token() })),
+    file("package.json", JSON.stringify({ scripts: { install: "run" } })),
+  ]);
+  expect(findings.map(({ rule, line }) => `${line} ${rule}`)).toEqual(["1 install.lifecycle-script", "1 secrets.key-in-package"]);
+});
+
+const thrownBy = (value) => () => { throw new Error(value); };
+it.each([
+  ["whose getter throws", "Error", (value) => ({ get path() { return thrownBy(value)(); } })],
+  ["that is no string", "TypeError", (value) => ({ path: { toString: thrownBy(value), valueOf: thrownBy(value) } })],
+  ["of no entry at all", "TypeError", () => null],
+])("fails closed on a path %s, without its text", async (_, kind, entry) => {
+  const value = token();
+  const error = await checkSubmissionFiles([entry(value)]).then(() => null, (reason) => reason);
+  expect(error?.constructor.name).toBe("ScannerError");
+  checkError(error, `(unreadable path) (${kind})`, value);
+});
+
 const pe = Buffer.alloc(132);
 pe.write("MZ");
 pe.writeUInt32LE(128, 0x3c);

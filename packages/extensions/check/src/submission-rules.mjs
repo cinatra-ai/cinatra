@@ -113,8 +113,14 @@ const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0;
 export async function checkSubmissionFiles(files) {
   const findings = [];
   for (const entry of files) {
-    const file = entry.path;
+    // What an entry whose path cannot be read is called.
+    let file = "(unreadable path)";
     try {
+      // Every member of an entry is read in here, and the path once: what a
+      // getter throws is not passed on, and only a string is a path.
+      const path = entry.path;
+      if (typeof path !== "string") throw new TypeError();
+      file = path;
       const bytes = Buffer.from(entry.bytes);
       const name = posix.basename(file);
       if (machineCode(name, bytes)) {
