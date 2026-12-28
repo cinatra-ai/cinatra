@@ -87,8 +87,12 @@
         {
           "function": "schedule",
           "item": "stands-in-for-the-runtime",
-          "open": "cinatra#6457",
-          "note": "The published value stands in for a missing runtime when the trigger mode is derived; no test declares it."
+          "tests": [
+            {
+              "file": "src/lib/__tests__/schedule-setting-takes-effect.test.ts",
+              "name": "the runs start at the person's times when the published provider stands in for a missing runtime"
+            }
+          ]
         }
       ]
     },
@@ -97,8 +101,12 @@
         {
           "function": "schedule",
           "item": "risk-class-of-a-gate-step",
-          "open": "cinatra#6457",
-          "note": "The risk class of a gate step makes the step wait for the schedule; no test declares gate steps."
+          "tests": [
+            {
+              "file": "src/lib/__tests__/schedule-setting-takes-effect.test.ts",
+              "name": "the runs start at the person's times when the agent declares gate steps, one of them with a risk class"
+            }
+          ]
         }
       ]
     },

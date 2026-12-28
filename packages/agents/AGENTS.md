@@ -105,7 +105,7 @@ Files that require a real isolated Postgres schema MUST end in `.integration.tes
 - The default `pnpm test` (alias for `vitest run`) excludes them via `test.exclude` in `vitest.config.ts`.
 - Run them locally with:
   ```bash
-  CINATRA_TEST_DB_URL=<url> pnpm test:integration
+  CINATRA_TEST_DB_URL=<url> REDIS_URL=<own Redis url> pnpm test:integration
   ```
   after `cinatra setup branch` has provisioned an isolated `cinatra_<slug>` schema. The script forwards `CINATRA_TEST_DB_URL` into `SUPABASE_DB_URL` for the vitest run and exits with a clear error if the variable is unset.
 - CI runs `pnpm test:integration` after `cinatra setup branch` in `.github/workflows/`.

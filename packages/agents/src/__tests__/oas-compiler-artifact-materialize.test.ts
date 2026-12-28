@@ -15,7 +15,7 @@ import { compileOasAgentJson, __resetRegistryCacheForTests } from "../oas-compil
 // violation (node_id mismatch).
 // ---------------------------------------------------------------------------
 
-const EXT = "@cinatra-ai/blog-post-artifact";
+const EXT = "@example/field-note-artifact";
 
 function buildOas(input: Record<string, unknown>): Record<string, unknown> {
   return {
