@@ -1304,7 +1304,7 @@ describe.each<Provider>(["openai", "anthropic"])("an answer that has to end, wit
     expect(startAnswer, "an answer runs on its own").toBeTypeOf("function");
     const spoke = door();
     const answer = await startAnswer({
-      threadId: "t-1", assistantUserId: null, messageId: "m-2", promptMessageId: "m-1", several: false,
+      threadId: "t-1", assistantUserId: null, messageId: "m-2", promptMessageId: "m-1",
       produce: (send, stopSignal, turnIdentity, beforeTool) =>
         (turnOver = runAssistantTurn(buildCinatraAssistantRuntimeConfig(), {
           ...turnArgs((event, data) => { send(event, data); if (event === "text") spoke.open(); }, surfaces()[0]),

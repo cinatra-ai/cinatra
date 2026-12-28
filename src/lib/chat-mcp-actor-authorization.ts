@@ -18,8 +18,8 @@ import { checkAnswer } from "@/lib/assistant-answer-store";
  *
  * - A call that was let in before is carried out to its end.
  * - An agent that the answer started has a token of its own and goes on.
- * - A token without a run stays valid until it expires. Two roads make one: a server
- *   from before this rule, and the box under a run, whose answers have no row.
+ * - A token without a run stays valid until it expires. The box under a run makes one,
+ *   because its answers have no row.
  *
  * It returns null like for a wrong signature, and then the transport answers 401: a
  * token of this kind is no access token of an OAuth client. It does the same when the

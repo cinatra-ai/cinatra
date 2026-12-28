@@ -82,7 +82,7 @@ describe("the token of the signed-in chat", () => {
     expect(await admitted(withClaims(token, { run: undefined }))).toBeNull();
   });
 
-  it("stays valid without a run: a server from before this rule made it", async () => {
+  it("stays valid without a run: the answers of the box under a run have no row", async () => {
     order.mockResolvedValue("ended");
     const token = issueChatMcpActorToken(PERSON);
     expect(claimsOf(token)).not.toHaveProperty("run");

@@ -29,7 +29,7 @@
  */
 
 import React from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 
 // --- the modules the mounted page reaches that belong to the SERVER ----------
@@ -292,6 +292,13 @@ function selectThread(threadId: string) {
     new CustomEvent("cinatra:chat:select", { detail: { threadId } }),
   );
 }
+
+// The page loads its list on demand. The first load compiles it, and that can take longer
+// than a wait of the first arm. So it is loaded before.
+beforeAll(async () => {
+  await import("../chat-messages-view");
+  await import("../chat-page");
+});
 
 beforeEach(() => {
   driveCalls.length = 0;
