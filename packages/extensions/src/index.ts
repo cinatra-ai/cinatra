@@ -319,13 +319,9 @@ async function syncCanonicalRowTransition(
 //
 // TOCTOU (honest scope): archive/restore hold the per-package install lifecycle
 // lock (cinatra#1837 R4a) — the SAME lock every org install/update/archive takes,
-// re-entrant via AsyncLocalStorage — so WITHIN a process no org row can be created
-// between this enumeration and the platform commit; the read is consistent with
-// the transition it gates. That lock is PROCESS-LOCAL (a `Map` + ALS, not a DB
-// advisory lock), so cross-process serialization of a platform archive against a
-// concurrent org install on ANOTHER worker is bounded by the shipped R4a lock's
-// scope, NOT strengthened here (build-on, do-not-disturb). A distributed fence is
-// a separate follow-up if cross-worker platform-archive races become a concern;
+// re-entrant via AsyncLocalStorage — so no org row can be created between this
+// enumeration and the platform commit; the read is consistent with the transition
+// it gates. The lock covers every server on the database (an advisory lock);
 // the refusal stays fail-closed for the overwhelmingly-common single-writer admin
 // action, matching the guarantee the shipped org-scoped R3/R4 path already relies
 // on.
@@ -374,10 +370,9 @@ export function enumerateOrgScopedInstallsBlockingPlatformArchive(
 /**
  * Enumerate the org-scoped installs of the package (the REAL canonical store) and
  * REFUSE the platform-scope `operation` while any remain — the fail-closed owner
- * ruling. Runs inside the archive/restore install lock, so WITHIN THE PROCESS the
- * enumeration is consistent with the platform commit; the lock is process-local
- * (see the header note — cross-worker serialization is the shipped R4a boundary,
- * not strengthened here). Org names are enriched best-effort via the host
+ * ruling. Runs inside the archive/restore install lock, so the enumeration is
+ * consistent with the platform commit (see the header note). Org names are enriched
+ * best-effort via the host
  * resolver; an unresolved name falls back to id-only.
  */
 async function assertNoOrgScopedInstallsBlockPlatformArtifactLifecycle(

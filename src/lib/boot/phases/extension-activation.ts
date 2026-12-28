@@ -349,7 +349,7 @@ export function extensionActivationPhases(
         // compensating a live batch member out from under its running install.
         let activeBatchKeys: Set<string> | null;
         try {
-          activeBatchKeys = await withBootExtensionLock(() => collectActiveBatchMemberKeys());
+          activeBatchKeys = await collectActiveBatchMemberKeys();
         } catch (err) {
           console.warn(
             "[boot] active-batch key collection failed — SKIPPING per-op orphan cleanup this boot (fail-closed; retries next boot):",
@@ -381,7 +381,8 @@ export function extensionActivationPhases(
         if (!activeBatchKeys) return;
         const list = () => listUnfinalizedInstallOps(STALE_MS);
         const orphans: Awaited<ReturnType<typeof list>> = [];
-        for (const op of await withBootExtensionLock(list)) {
+        // Without leftovers a start does not wait for the lock. Each one is read again under it.
+        for (const op of await list()) {
           const key = `${op.packageName}::${op.orgId ?? "(global)"}`;
           if (activeBatchKeys.has(key)) continue;
           await withBootExtensionLock(async () => {
