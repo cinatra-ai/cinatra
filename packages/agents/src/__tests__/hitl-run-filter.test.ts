@@ -160,7 +160,7 @@ describe("selectHitlRunVisibleTemplates", () => {
   it("keeps transitive (grandchild) sub-agents of a HITL parent", () => {
     const grandparent = template({
       id: "gp",
-      packageName: "@cinatra-ai/email-outreach-agent",
+      packageName: "@example/outreach-agent",
       gatedSteps: [{ stepName: "final" } as never],
       agentDependencies: { "@cinatra-ai/web-research-agent": "^0.1.0" },
     });

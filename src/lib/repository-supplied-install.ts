@@ -27,9 +27,9 @@
 import { isContentDigest } from "@cinatra-ai/extension-types";
 import {
   COMMIT_SHA_PATTERN,
-  fetchGitHubSuppliedPackageAtPin,
-  type GitHubSuppliedPackagePreview as RepositorySuppliedPackagePreview,
-  type GitHubTreeClient as RepositoryTreeClient,
+  fetchRepositorySuppliedPackageAtPin,
+  type RepositorySuppliedPackagePreview,
+  type RepositoryTreeClient,
 } from "@cinatra-ai/skills/repository-package-intake";
 import {
   installExtensionFromSuppliedSnapshot,
@@ -144,9 +144,9 @@ export async function installRepositorySuppliedPackage(
   assertWellFormedPin(input.pin);
   if (input.preview) assertPinMatchesPreview(input.preview, input.pin);
 
-  // Re-read AT THE PIN. `fetchGitHubSuppliedPackageAtPin` does not resolve the
+  // Re-read AT THE PIN. `fetchRepositorySuppliedPackageAtPin` does not resolve the
   // ref again, and it refuses a commit that comes back under a different id.
-  const staged = await fetchGitHubSuppliedPackageAtPin({
+  const staged = await fetchRepositorySuppliedPackageAtPin({
     client: input.client,
     owner: input.owner,
     repo: input.repo,

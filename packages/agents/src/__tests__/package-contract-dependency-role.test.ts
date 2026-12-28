@@ -18,7 +18,7 @@ import { describe, expect, it } from "vitest";
 
 import { parseAgentPackageManifestForInstall } from "../verdaccio/package-contract";
 
-const PKG = "@cinatra-ai/blog-idea-artifact";
+const PKG = "@example/topic-idea-artifact";
 
 const MATCHER_EDGE = {
   packageName: "@cinatra-ai/blog-idea-matcher-skill",

@@ -320,9 +320,9 @@ export const RULE_DAYS = Object.freeze({
 });
 
 // ---------------------------------------------------------------------------
-// The fields a connector declares about its tools and its connection
-// (cinatra#5317), and the ONE rule that judges them. What each field means is
-// stated in ./connector-connection-fields.mjs, the module the generator, the
+// The fields a connector declares about its tools, its connection (cinatra#5317)
+// and its category (cinatra#7137), and the ONE rule that judges them. What each
+// field means is stated in ./connector-connection-fields.mjs, the module the generator, the
 // install road and the runtime package store import; `checkManifest` (below)
 // judges them as rule manifest.connector-connection-fields, so the check in a
 // connector's own repository (../conformance-gate.mjs) and the install road
@@ -330,7 +330,7 @@ export const RULE_DAYS = Object.freeze({
 // ---------------------------------------------------------------------------
 
 /** The fields, in the order they are read and reported. */
-export const CONNECTOR_CONNECTION_FIELDS = Object.freeze(["mcpPrimitivePrefixes", "consumesConnectionFrom", "connectionConfigurationOnly", "connectionKeys"]);
+export const CONNECTOR_CONNECTION_FIELDS = Object.freeze(["mcpPrimitivePrefixes", "consumesConnectionFrom", "connectionConfigurationOnly", "connectionKeys", "category", "outsideSystem"]);
 
 // The scoped shape the connector handler requires of a connector's own package
 // name (SCOPED_PACKAGE_NAME_RE in packages/extensions/src/connector-handler.ts).
@@ -386,6 +386,81 @@ export function connectorConnectionProblems(declaration, ownName) {
       problems.push(`cinatra.connectionKeys must be a list of non-empty strings, such as ["exampleMail"]; it is ${JSON.stringify(keys)}.`);
     } else if (new Set(keys).size !== keys.length) {
       problems.push(`cinatra.connectionKeys must name each key once; it is ${JSON.stringify(keys)}.`);
+    }
+  }
+  if (has("category")) problems.push(...connectorCategoryProblems(declaration.category));
+  if (has("outsideSystem")) {
+    const outsideSystem = declaration.outsideSystem;
+    if (
+      !isPlainObject(outsideSystem) ||
+      !Object.hasOwn(outsideSystem, "name") ||
+      typeof outsideSystem.name !== "string" ||
+      outsideSystem.name.trim() === "" ||
+      (Object.hasOwn(outsideSystem, "ordinaryWord") && typeof outsideSystem.ordinaryWord !== "boolean") ||
+      Object.keys(outsideSystem).some((key) => key !== "name" && key !== "ordinaryWord")
+    ) {
+      problems.push(`cinatra.outsideSystem must be {"name": a non-empty string, "ordinaryWord": true or false}, the second optional, such as {"name":"examplecrm"}; it is ${JSON.stringify(outsideSystem)}.`);
+    }
+  }
+  return problems;
+}
+
+// A category's name is an opaque key: a lower-case letter first, then lower-case
+// letters and digits in groups joined by one hyphen. No list of names stands anywhere in core.
+const CATEGORY_NAME_RE = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
+const CATEGORY_KEYS = Object.freeze(["is", "label", "needsProvider", "provides"]);
+const CATEGORY_NAME_FORM = "a lower-case letter first, then lower-case letters and digits, with single hyphens between them";
+
+/**
+ * The problems of one `cinatra.category` value (cinatra#7137), one full sentence
+ * each. Only its form is judged here, never whether the category exists.
+ * @param {unknown} category
+ * @returns {string[]}
+ */
+function connectorCategoryProblems(category) {
+  if (category === null || typeof category !== "object" || Array.isArray(category)) {
+    return [`cinatra.category must be an object, such as { "is": "example", "label": "Example" } or { "provides": ["example"] }; it is ${JSON.stringify(category)}.`];
+  }
+  const block = /** @type {Record<string, unknown>} */ (category);
+  /** @param {string} key */
+  const has = (key) => Object.prototype.hasOwnProperty.call(block, key);
+  /** @param {unknown} name */
+  const isName = (name) => typeof name === "string" && CATEGORY_NAME_RE.test(name);
+  /** @type {string[]} */
+  const problems = [];
+  const unknown = Object.keys(block).filter((key) => !CATEGORY_KEYS.includes(key));
+  if (unknown.length > 0) {
+    problems.push(`cinatra.category may only declare ${CATEGORY_KEYS.join(", ")}; unexpected: ${unknown.join(", ")}.`);
+  }
+  if (!has("is") && !has("provides")) {
+    problems.push('cinatra.category must say "is" (this connector is the category connector) or "provides" (it is a provider); leave the field out for a connector of no category.');
+  }
+  if (has("is")) {
+    if (!isName(block.is)) {
+      problems.push(`cinatra.category.is must be the name of one category, ${CATEGORY_NAME_FORM}; it is ${JSON.stringify(block.is)}.`);
+    }
+    if (typeof block.label !== "string" || block.label.trim() === "") {
+      problems.push(`cinatra.category.label must be the name people read for the category, such as "Example"; it is ${JSON.stringify(block.label)}.`);
+    }
+    if (has("needsProvider") && typeof block.needsProvider !== "boolean") {
+      problems.push(`cinatra.category.needsProvider must be true or false; it is ${JSON.stringify(block.needsProvider)}.`);
+    }
+  } else {
+    for (const key of ["label", "needsProvider"]) {
+      if (has(key)) problems.push(`cinatra.category.${key} belongs to a category connector; write it only beside "is".`);
+    }
+  }
+  if (has("provides")) {
+    const provides = block.provides;
+    if (!Array.isArray(provides) || provides.length === 0 || !provides.every(isName)) {
+      problems.push(`cinatra.category.provides must be a list of at least one category name (${CATEGORY_NAME_FORM}), such as ["example"]; it is ${JSON.stringify(provides)}.`);
+    } else {
+      if (new Set(provides).size !== provides.length) {
+        problems.push(`cinatra.category.provides must name each category once; it is ${JSON.stringify(provides)}.`);
+      }
+      if (isName(block.is) && provides.includes(block.is)) {
+        problems.push(`A connector cannot be the category connector and a provider of the same category; take ${JSON.stringify(block.is)} out of cinatra.category.is or out of cinatra.category.provides.`);
+      }
     }
   }
   return problems;
@@ -916,6 +991,8 @@ export const AGENT_ROLE_RULES = Object.freeze({
 });
 
 const AGENT_KIND = "agent";
+/** A manifest of the agent kind: the one whose definition the manifest rules read and the install compiles. */
+export const isAgentManifest = (pkg) => kindOf(pkg) === AGENT_KIND;
 const hasOwn = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
 const absent = (v) => v === undefined || v === null;
 
@@ -1902,15 +1979,29 @@ const isNoJson = (err, tree, rel) => err instanceof SyntaxError || (tree.exists(
 /** A flow file of a package: `cinatra/<name>.json` at the package root. */
 export const FLOW_FILE_RE = /^cinatra\/[^/]+\.json$/;
 
-/** The steps of one parsed flow that call `extension_tool`, and the API steps whose call cannot be read, each as `{ id, what }`. */
-export function extensionToolSteps(flow) {
-  const steps = [];
-  const unreadable = [];
+/** Visits every object of a parsed document, whatever key holds it. */
+function everyObject(document, visit) {
   const seen = new WeakSet();
   const walk = (v) => {
     if (!v || typeof v !== "object" || seen.has(v)) return;
     seen.add(v);
-    if (Array.isArray(v)) return v.forEach(walk);
+    if (!Array.isArray(v)) visit(v);
+    for (const c of Object.values(v)) walk(c);
+  };
+  walk(document);
+}
+
+/**
+ * The steps of one parsed flow that call `extension_tool`, and the API steps
+ * whose call cannot be read, each as `{ id, what }`. `walkFlow(flow, visit)`
+ * gives the objects that are read. A host that has the compiler passes a walk
+ * over the passthrough calls of a flow, so neither a payload nor a request to
+ * another address is read as a step; without it every object is read.
+ */
+export function extensionToolSteps(flow, walkFlow = everyObject) {
+  const steps = [];
+  const unreadable = [];
+  walkFlow(flow, (v) => {
     if (Object.prototype.hasOwnProperty.call(v, "data")) {
       const id = typeof v.id === "string" && v.id ? v.id : typeof v.name === "string" && v.name ? v.name : "(no id)";
       const apiShape = Object.prototype.hasOwnProperty.call(v, "url") || Object.prototype.hasOwnProperty.call(v, "http_method") || v.component_type === "ApiNode";
@@ -1931,16 +2022,19 @@ export function extensionToolSteps(flow) {
         }
       }
     }
-    for (const c of Object.values(v)) walk(c);
-  };
-  walk(flow);
+  });
   return { steps, unreadable };
 }
 
-/** RULE: no flow step calls `extension_tool`. `files` are the package's regular files, `readText(rel)` reads one. */
-export function extensionToolStepFindings(pkg, files, readText) {
+/**
+ * RULE: no flow step calls `extension_tool`. `files` are the package's regular
+ * files, `readText(rel)` reads one. `isFlowFile(rel)` names the files that are
+ * read as flows: every `cinatra/*.json` file, unless a host passes the one file
+ * its compiler reads.
+ */
+export function extensionToolStepFindings(pkg, files, readText, { isFlowFile = (rel) => FLOW_FILE_RE.test(rel), walkFlow } = {}) {
   const out = [];
-  for (const rel of files.filter((f) => FLOW_FILE_RE.test(f)).sort()) {
+  for (const rel of files.filter((f) => isFlowFile(f)).sort()) {
     let flow;
     try {
       flow = JSON.parse(readText(rel));
@@ -1954,7 +2048,7 @@ export function extensionToolStepFindings(pkg, files, readText) {
       }
       continue;
     }
-    const { steps, unreadable } = extensionToolSteps(flow);
+    const { steps, unreadable } = extensionToolSteps(flow, walkFlow);
     for (const s of steps) {
       out.push(finding(MORE_ROLE_RULES.extensionToolStep, rel, `the step ${JSON.stringify(s.id)} of a package of kind ${kindLabel(pkg)}: ${s.what}. The host runs no module of an extension in a flow: such a step uses a generic host step, a connector tool or an agent.`, `steps[${JSON.stringify(s.id)}]`));
     }
@@ -2045,8 +2139,8 @@ export function screenFileFindings(pkg, files) {
 }
 
 /** The five rules over one package: its manifest, its regular files and their text. */
-export function checkMoreRoleRules(pkg, files, readText) {
-  return [...extensionToolStepFindings(pkg, files, readText), ...uiDependencyFindings(pkg, files), ...hitlDeclarationFindings(pkg, files), ...primitiveCopyFindings(pkg, files), ...screenFileFindings(pkg, files)];
+export function checkMoreRoleRules(pkg, files, readText, stepReading) {
+  return [...extensionToolStepFindings(pkg, files, readText, stepReading), ...uiDependencyFindings(pkg, files), ...hitlDeclarationFindings(pkg, files), ...primitiveCopyFindings(pkg, files), ...screenFileFindings(pkg, files)];
 }
 
 // ---------------------------------------------------------------------------
@@ -2972,6 +3066,32 @@ export function publishedFieldsDeclarationProblems(schema) {
   return problems;
 }
 
+// The record address of a type (cinatra#3092). Mirrors, value-identical,
+// CLAIM_RECORD_ADDRESS_KEYWORD, RECORD_ADDRESS_PATH_MAX_KEYS,
+// recordAddressPathKeys and parseClaimRecordAddress (claims.ts).
+export const CLAIM_RECORD_ADDRESS_KEYWORD = "x-cinatra-record-address";
+const RECORD_ADDRESS_PATH_MAX_KEYS = 3;
+
+/**
+ * The problem of a claim schema's record address declaration, or null when the
+ * schema declares none or declares one within the bound.
+ * @param {Record<string, unknown>} schema
+ * @returns {string | null}
+ */
+export function recordAddressDeclarationProblem(schema) {
+  if (!isPlainObject(schema) || !Object.hasOwn(schema, CLAIM_RECORD_ADDRESS_KEYWORD)) return null;
+  const declared = schema[CLAIM_RECORD_ADDRESS_KEYWORD];
+  const keys = typeof declared === "string" ? declared.split(".") : [];
+  const valid =
+    keys.length > 0 &&
+    keys.length <= RECORD_ADDRESS_PATH_MAX_KEYS &&
+    keys.every((key) => PUBLISHED_FIELD_NAME_RE.test(key) && !(key in Object.prototype));
+  return valid
+    ? null
+    : `${CLAIM_RECORD_ADDRESS_KEYWORD} must be one string: a dotted path of at most ` +
+        `${RECORD_ADDRESS_PATH_MAX_KEYS} plain keys (letters and digits, starting with a letter)`;
+}
+
 /** The registering package of a claimed type id (`@scope/pkg:slug` → `@scope/pkg`). */
 export function claimedTypeRegisteringPackage(objectTypeId) {
   const idx = objectTypeId.indexOf(":");
@@ -3098,17 +3218,22 @@ export function validateArtifactObjectTypeClaims(packageName, cinatra) {
     if (entry.schema !== undefined) {
       if (entry.schema == null || typeof entry.schema !== "object" || Array.isArray(entry.schema)) {
         errors.push(p(`objectTypes claim '${entry.type}': schema must be a JSON Schema object`));
-      } else if (Object.hasOwn(entry.schema, CLAIM_PUBLISHED_FIELDS_KEYWORD)) {
-        // The published fields of a type (cinatra#6401): declared only on a type
-        // this package owns, within the bound of parseClaimPublishedFields.
-        if (claimedTypeRegisteringPackage(entry.type) !== packageName) {
-          errors.push(
-            p(`objectTypes claim '${entry.type}': ${CLAIM_PUBLISHED_FIELDS_KEYWORD} may only be declared on a type this package owns`),
-          );
+      } else {
+        // The published fields (cinatra#6401) and the record address
+        // (cinatra#3092) of a type: declared only on a type this package owns,
+        // within the bounds of the canonical parses in claims.ts.
+        for (const keyword of [CLAIM_PUBLISHED_FIELDS_KEYWORD, CLAIM_RECORD_ADDRESS_KEYWORD]) {
+          if (Object.hasOwn(entry.schema, keyword) && claimedTypeRegisteringPackage(entry.type) !== packageName) {
+            errors.push(
+              p(`objectTypes claim '${entry.type}': ${keyword} may only be declared on a type this package owns`),
+            );
+          }
         }
         for (const problem of publishedFieldsDeclarationProblems(entry.schema)) {
           errors.push(p(`objectTypes claim '${entry.type}': ${problem}`));
         }
+        const addressProblem = recordAddressDeclarationProblem(entry.schema);
+        if (addressProblem !== null) errors.push(p(`objectTypes claim '${entry.type}': ${addressProblem}`));
       }
       continue; // inline schema satisfies the schema-source rule
     }
@@ -3259,7 +3384,7 @@ export function checkManifest(tree, pkg, rules, options = {}) {
         detail: 'connector extensions SHOULD declare cinatra.sdkAbiRange (recommend "^2" or a >=2.2 floor) for minimum-minor port refinement + a green compat badge. Not required — advisory only.',
       });
     }
-  } else if (kind === "agent") {
+  } else if (isAgentManifest(pkg)) {
     appendAll(findings, checkAgentManifest(tree, pkg));
   }
   // kind === "workflow" | "skill": metadata-only, no rule (#979 addendum).

@@ -87,7 +87,7 @@ export function WebhooksTable({
   }
 
   return (
-    <div className="overflow-hidden rounded-card border border-line bg-surface">
+    <div data-corner="box" className="overflow-hidden rounded-xl border border-line bg-surface">
       <Table>
         <TableHeader>
           <TableRow>
