@@ -206,6 +206,20 @@ describe.skipIf(!RUN)("the running answer of a conversation", () => {
     expect(await stop(mine, "m-shown")).toEqual({ runId, running: false });
   });
 
+  it("knows an answer that ends while the request to stop waits for its row", async () => {
+    const threadId = await conversation();
+    const { runId } = await start(threadId, { messageId: "m-ending" });
+    const ending = new Client({ connectionString: DB_URL });
+    await ending.connect();
+    await ending.query("BEGIN");
+    await ending.query(`UPDATE ${TURNS} SET status = 'completed', end_reason = 'done' WHERE run_id = $1`, [runId]);
+    const asked = stop(threadId, "m-ending");
+    await delay(200);
+    await ending.query("COMMIT");
+    await ending.end();
+    expect(await asked).toEqual({ runId, running: false });
+  });
+
   it("keeps nothing of a stop that comes before the answer", async () => {
     const threadId = await conversation();
     expect(await stop(threadId, "m-early")).toBeNull();
