@@ -271,7 +271,7 @@ describe("approveReviewTaskInternal — setup-* synthetic path", () => {
     // red-first-expect: one field answered by a person
     expect(await answer({ site: "7" }, "site", "person"), "one field answered by a person").toEqual(['{"site":"7"}']);
     // The form asked for the site alone: another field that the caller names or adds is no answer.
-    expect(await answer({ page: "8" }, "page", "person")).toBeUndefined();
+    expect(await answer({ page: "8" }, "page", "person")).toEqual(["{}"]);
     expect(await answer({ site: "7", page: "8" }, undefined, "person")).toEqual(['{"site":"7"}']);
     dbMock.state.form = grouped("site", "page");
     expect(await answer({ site: "7", page: "8", approved: true }, undefined, "person")).toEqual(['{"site":"7","page":"8"}']);
@@ -280,14 +280,14 @@ describe("approveReviewTaskInternal — setup-* synthetic path", () => {
     // A form that names no field, and no form at all.
     for (const form of [{ ...grouped("site"), x_renderer: "any" }, { ...grouped(), input_schema: null }, null]) {
       dbMock.state.form = form;
-      expect(await answer({ site: "7" }, "site", "person")).toBeUndefined();
+      expect(await answer({ site: "7" }, "site", "person")).toEqual(["{}"]);
     }
     dbMock.state.form = grouped("site", "page", "count");
     // The agent's own default is no answer, and neither is a confirmation without a value.
-    expect(await answer({}, "count", "person")).toBeUndefined();
+    expect(await answer({}, "count", "person")).toEqual(["{}"]);
     // Every other door: the resume tool, the lent Continue, the resume route of another service.
-    expect(await answer({ site: "7" }, "site")).toBeUndefined();
-    expect(await answer({ site: "7", page: "8" })).toBeUndefined();
+    expect(await answer({ site: "7" }, "site")).toEqual(["{}"]);
+    expect(await answer({ site: "7", page: "8" })).toEqual(["{}"]);
     dbMock.state.form = null;
   });
 

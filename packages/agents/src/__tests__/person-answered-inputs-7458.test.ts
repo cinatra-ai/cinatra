@@ -1,6 +1,6 @@
 /**
  * cinatra#7458 — which doors may record a setup answer as the person's own. Only the signed-in person's Continue and the
- * website widget's Continue do. A start that brings its inputs (the run tool, the chat's named start, another service, a
+ * website widget's Continue do. Every other change of the inputs drops the record of a value it changes. A start that brings its inputs (the run tool, the chat's named start, another service, a
  * schedule, a copy) and every other answer road leave the record alone.
  */
 import { readFileSync, readdirSync } from "node:fs";
@@ -18,18 +18,62 @@ const sources = ["src", ...readdirSync(join(ROOT, "packages")).map((name) => `pa
 const naming = (pattern: RegExp) => sources.filter(({ text }) => pattern.test(text)).map(({ file }) => file).sort();
 
 describe("the record of a person's setup answers", () => {
-  it("is written by the resume of the setup form alone", () => {
-    // red-first-expect: the only modules that name the record
-    expect(naming(/personAnsweredInputs|person_answered_inputs/), "the only modules that name the record").toEqual([
-      "packages/agents/src/resume-run-from-setup-approval.ts",
-      "packages/agents/src/run-action-decision-consumption.ts",
-      "packages/agents/src/schema.ts",
-      "src/lib/agent-run-created-at-schema.ts",
+  /** Every node of a module, with the name of the function it stands in. */
+  const nodesOf = (file: string) => {
+    const found: Array<[ts.Node, string]> = [];
+    const visit = (node: ts.Node, inside: string) => {
+      const own = ts.isFunctionLike(node) && node.name ? node.name.getText()
+        : ts.isVariableDeclaration(node) && node.initializer && ts.isFunctionLike(node.initializer) ? node.name.getText() : inside;
+      found.push([node, own]);
+      ts.forEachChild(node, (child) => visit(child, own));
+    };
+    visit(ts.createSourceFile(file, sources.find((source) => source.file === file)!.text, ts.ScriptTarget.Latest, true), "");
+    return found;
+  };
+  /** The functions of `files` that hold a node of the given kind, as `file function`. */
+  const functions = (files: string[], is: (node: ts.Node) => boolean) => [...new Set(files.flatMap((file) =>
+    nodesOf(file).filter(([node]) => is(node)).map(([, inside]) => `${file} ${inside}`)))].sort();
+  /** A value given to the column: a member of an object, an assignment, or the column's name in a statement. */
+  const gives = (column: string, sqlName: string) => (node: ts.Node) =>
+    ((ts.isPropertyAssignment(node) || ts.isShorthandPropertyAssignment(node)) && node.name.getText().replace(/["'`]/g, "") === column) ||
+    (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+      (ts.isPropertyAccessExpression(node.left) ? node.left.name.text === column
+        : ts.isElementAccessExpression(node.left) && node.left.argumentExpression.getText().includes(column))) ||
+    ((ts.isStringLiteralLike(node) || ts.isTemplateExpression(node)) && node.getText().includes(sqlName));
+  const RESUME = "packages/agents/src/resume-run-from-setup-approval.ts resumeRunFromSetupApproval";
+  const CORRECT = "packages/agents/src/store.ts updateAgentRunInputParams";
+
+  it("is given a value by the two functions that change the inputs of a run, and by no other", () => {
+    const files = naming(/personAnsweredInputs|person_answered_inputs/);
+    // red-first-expect: the functions that write the record
+    expect(functions(files, gives("personAnsweredInputs", "person_answered_inputs")), "the functions that write the record").toEqual([
+      RESUME,
+      "packages/agents/src/schema.ts ",
+      CORRECT,
+      "src/lib/agent-run-created-at-schema.ts agentRunPersonAnsweredInputsSchemaQueries",
     ]);
     expect(naming(/personAnswers:/)).toEqual([
       "packages/agents/src/review-task-actions.ts",
       "packages/agents/src/run-action-decision-consumption.ts",
     ]);
+  });
+
+  it("goes along with every change of the inputs of a run", () => {
+    const setOfRuns = (node: ts.Node): node is ts.CallExpression => ts.isCallExpression(node) &&
+      ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === "set" && /\.update\(\s*agentRuns\s*\)$/.test(node.expression.expression.getText());
+    const files = naming(/\bagentRuns\b/);
+    const changes = functions(files, (node) => setOfRuns(node) && /\binputParams\b/.test(node.arguments[0]!.getText()));
+    expect(changes).toEqual([RESUME, CORRECT]);
+    expect(functions(files, (node) => setOfRuns(node) && /\binputParams\b/.test(node.arguments[0]!.getText()) &&
+      /\bpersonAnsweredInputs\b/.test(node.arguments[0]!.getText()))).toEqual(changes);
+    // A function that puts a change together before it writes it names no inputs at all.
+    const whole = (node: ts.Node): ts.Node => ts.isSourceFile(node.parent) ? node : whole(node.parent);
+    const prepared = (node: ts.Node) => setOfRuns(node) && !ts.isObjectLiteralExpression(node.arguments[0]!);
+    expect(functions(files, prepared).length).toBeGreaterThan(0);
+    expect(functions(files, (node) => prepared(node) && /\binputParams\b/.test(whole(node).getText()))).toEqual([]);
+    // No statement writes them.
+    expect(functions(naming(/input_params/), (node) => (ts.isStringLiteralLike(node) || ts.isTemplateExpression(node)) &&
+      /\bSET\b[^;]*\binput_params"?\s*=/i.test(node.getText()))).toEqual([]);
   });
 
   it("is asked for by the person's two doors alone", () => {

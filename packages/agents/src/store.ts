@@ -106,6 +106,7 @@ import {
   agentTemplateVersions,
   runCoOwners,
 } from "./schema";
+import { personAnswersAfter } from "./person-answered-inputs";
 // GatedStep type used in CreateAgentTemplateInput patches +
 // AgentTemplateRecord row deserialization. The persistence column is JSON-as-text;
 // this type represents the in-memory shape after JSON.parse.
@@ -3294,7 +3295,7 @@ export async function updateAgentRunInputParams(
   const merged = { ...existing.inputParams, ...partial };
   await db
     .update(agentRuns)
-    .set({ inputParams: JSON.stringify(merged) })
+    .set({ inputParams: JSON.stringify(merged), personAnsweredInputs: personAnswersAfter(sql`${JSON.stringify(merged)}`) })
     .where(eq(agentRuns.id, runId));
   const updated = await readAgentRunById(runId);
   if (!updated) throw new Error(`Agent run vanished after update: ${runId}`);

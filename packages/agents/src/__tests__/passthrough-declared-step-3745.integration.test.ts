@@ -292,12 +292,12 @@ describe.skipIf(!HAS_DB)("a tool declared \"publishing\"", () => {
       e.destination_node.$component_ref === step && e.destination_input === "site" ? edge("start", "chosen", step, "site") : e);
     const flow = JSON.stringify(doc);
     const { approveReviewTaskInternal } = await import("../review-task-actions");
-    const { writeDurableHitlGateArtifact } = await import("../store");
+    const { updateAgentRunInputParams, writeDurableHitlGateArtifact } = await import("../store");
     const site = SENT.site;
     const one = { chosen: site }, other = { chosen: "site-2" };
     // `forms`: each setup form the run was parked on (one field, a grouped form's fields, or null when it could not be
-    // stored), what came in, under which field name, and whether a person gave it.
-    type Form = [asked: string | string[] | null, submitted: object, fieldName: string | undefined, person: boolean];
+    // stored), what came in, under which field name, and whether a person gave it. "corrected": the inputs were written before a start.
+    type Form = [asked: string | string[] | null, submitted: object, fieldName: string | undefined, person: boolean | "corrected"];
     const cases: Array<[name: string, start: object, forms: Form[], later: string | null, served: boolean]> = [
       ["a person's answer", {}, [["chosen", one, "chosen", true]], null, true],
       ["a person's answer over a blank start value", { chosen: "" }, [["chosen", one, "chosen", true]], null, true],
@@ -313,6 +313,14 @@ describe.skipIf(!HAS_DB)("a tool declared \"publishing\"", () => {
       ["an answer that no person gave", {}, [["chosen", one, "chosen", false]], null, false],
       ["a person's other answer", one, [["chosen", other, "chosen", true]], null, false],
       ["a later answer that no person gave", {}, [["chosen", other, "chosen", true], ["chosen", one, "chosen", false]], null, false],
+      ["a person's answer that two later answers change and change back", {}, [["chosen", one, "chosen", true],
+        [["words", "chosen"], { words: "w", ...other }, undefined, false], [["words", "chosen"], { words: "w", ...one }, undefined, false]], null, false],
+      ["a person's answer that a write before a start changes and changes back", {}, [["chosen", one, "chosen", true],
+        [null, other, undefined, "corrected"], [null, one, undefined, "corrected"]], null, false],
+      ["a person's answer again after another road changed it", {}, [["chosen", one, "chosen", true],
+        ["chosen", other, "chosen", false], ["chosen", one, "chosen", true]], null, true],
+      ["a person's answer that the other roads leave as it is", {}, [["chosen", one, "chosen", true],
+        [["words"], { words: "w" }, undefined, false], [null, { words: "x" }, undefined, "corrected"]], null, true],
       ["a change after the release", {}, [["chosen", one, "chosen", true]], "site-2", false],
     ];
     for (const [name, start, forms, later, served] of cases) {
@@ -321,6 +329,10 @@ describe.skipIf(!HAS_DB)("a tool declared \"publishing\"", () => {
       const set = (columns: string, ...values: unknown[]) => admin.query(`UPDATE ${S}."agent_runs" SET ${columns} WHERE id = $1`, [run.id, ...values]);
       await set("input_params = $2", JSON.stringify(start));
       for (const [asked, submitted, fieldName, person] of forms) {
+        if (person === "corrected") {
+          await updateAgentRunInputParams(run.id, submitted as Record<string, unknown>);
+          continue;
+        }
         const grouped = Array.isArray(asked);
         if (asked) await writeDurableHitlGateArtifact({ runId: run.id, reviewTaskId: `setup-${run.id}`, values: {},
           xRenderer: grouped ? "@cinatra-ai/agent-builder:grouped-setup-form" : "text", ...(grouped ? {} : { fieldName: asked }),

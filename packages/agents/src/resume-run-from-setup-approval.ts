@@ -7,6 +7,7 @@ import type {
 } from "@cinatra-ai/org-write-kernel";
 import { db } from "./db";
 import { agentRuns } from "./schema";
+import { personAnswersAfter } from "./person-answered-inputs";
 import { RunTransitionError } from "./run-status";
 import { GROUPED_SETUP_FORM_RENDERER_ID } from "./agent-builder-ids";
 import { schemaTable } from "./run-send-fence";
@@ -98,10 +99,9 @@ export async function resumeRunFromSetupApproval(
       const casResult = await dtx
         .update(agentRuns)
         .set({
-          ...(inputParamsMerge !== null ? { inputParams: inputParamsMerge } : {}),
-          ...(Object.keys(answers).length > 0 ? {
-            personAnsweredInputs: sql`(COALESCE(${agentRuns.personAnsweredInputs}::jsonb, '{}'::jsonb) || ${JSON.stringify(answers)}::jsonb)::text`,
-          } : {}),
+          ...(inputParamsMerge !== null
+            ? { inputParams: inputParamsMerge, personAnsweredInputs: personAnswersAfter(inputParamsMerge, answers) }
+            : {}),
           status: "queued",
           executionSecondsLeft: null,
           // cinatra#4245 pause claim rule 1 (run-transition.ts): a status change
