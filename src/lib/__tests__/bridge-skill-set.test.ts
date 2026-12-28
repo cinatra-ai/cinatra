@@ -20,11 +20,16 @@
 // where the route goes on. The others give a whole list, or a fixed answer that
 // the set does not depend on, whatever they are asked.
 //
+// NOTHING IS LEFT OUT UNSEEN. A pinned pack that is not checked out, an agent
+// pack that cannot be read and a step that names no pinned agent fail. Only the
+// suite with the required extensions alone skips the pinned agents, by its own
+// signal; the made-up agents are tried there too.
+//
 // Run `node scripts/ci/sync-dev-extensions.mjs --pinned` first.
 import { createHash, createHmac } from "node:crypto";
-import { existsSync } from "node:fs";
 import * as path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { requiredOnlyTree } from "../../../scripts/ci/required-only-root-suite.mjs";
 
 type Row = { skillId: string; scopeKind: string; scopeId: string };
 type Chosen = { skillId: string; skillRevisionId: string };
@@ -338,17 +343,12 @@ describe("a made-up agent", () => {
   });
 });
 
-/** Every pinned agent with a flow, and the names of the packs that count as installed. */
+/** Every pinned agent with a flow, and the names of the pinned agents, which count as installed. */
 function readPinned() {
-  expect(existsSync(path.join(ROOT, "extensions")), "run `node scripts/ci/sync-dev-extensions.mjs --pinned` first").toBe(true);
   const agents: Array<{ name: string; flow: unknown }> = [];
   const installed: string[] = [];
-  const notRead: string[] = [];
   for (const { name, sha } of pinnedPacks(ROOT) as Array<{ name: string; sha: string }>) {
-    if (!existsSync(path.join(ROOT, "extensions", name.slice(1)))) {
-      notRead.push(name);
-      continue;
-    }
+    // Throws for a pack that is not checked out at its pinned commit.
     const { dir, rel } = packCheckout(ROOT, name, sha);
     const files = new Map((packFiles(dir, sha, rel) as Array<{ rel: string; mode: string }>).map((file) => [file.rel, file]));
     const pkg = readPinnedJson(dir, sha, files.get("package.json"), `${rel}/package.json`) as { cinatra?: { kind?: string } };
@@ -356,34 +356,30 @@ function readPinned() {
     installed.push(name);
     if (files.has(FLOW)) agents.push({ name, flow: readPinnedJson(dir, sha, files.get(FLOW), `${rel}/${FLOW}`) });
   }
-  return { agents, installed, notRead };
+  return { agents, installed };
 }
 
-describe("every model step of every pinned agent", () => {
+describe.skipIf(requiredOnlyTree())("every model step of every pinned agent", () => {
   it.each([
     ["assigned to the agent it names", [] as Chosen[]],
     ["chosen at run start", CHOSEN],
   ])("is handed exactly the skills %s", async (_, choice) => {
-    const { agents, installed, notRead } = readPinned();
+    const { agents, installed } = readPinned();
     install(installed);
     const findings: string[] = [];
-    const left = { media: 0, notRead: 0 };
+    let media = 0;
     let steps = 0;
     for (const { name, flow } of agents) {
       for (const step of modelSteps(flow)) {
         const where = `${name}: ${FLOW} ${step.id}`;
         if (sendsMedia(step)) {
-          left.media += 1;
+          media += 1;
           continue;
         }
         const pkg = packageNamed(step.data.agent_id);
-        if (pkg === null && notRead.length > 0) {
-          left.notRead += 1;
-          continue;
-        }
         steps += 1;
         if (pkg === null) {
-          findings.push(`${where}: names no installed agent (${JSON.stringify(step.data.agent_id ?? null)})`);
+          findings.push(`${where}: names no pinned agent (${JSON.stringify(step.data.agent_id ?? null)})`);
           continue;
         }
         const expected = [personal(step.data.agent_id), ...(choice.length > 0 ? chosen() : assignedTo(pkg))];
@@ -391,7 +387,7 @@ describe("every model step of every pinned agent", () => {
         if (JSON.stringify(got) !== JSON.stringify(expected)) findings.push(`${where}: the set is ${JSON.stringify(got)}, not ${JSON.stringify(expected)}`);
       }
     }
-    console.info(`[bridge-skill-set] ${agents.length} pinned agents, ${steps} steps read; left out: ${left.media} that send media, ${left.notRead} that name a pack not checked out; packs not checked out: ${notRead.join(", ") || "none"}`);
+    console.info(`[bridge-skill-set] ${agents.length} pinned agents with a flow of ${installed.length}, ${steps} steps read, ${media} that send media left out`);
     expect(steps).toBeGreaterThan(0);
     expect(findings).toEqual([]);
   }, 300_000);
