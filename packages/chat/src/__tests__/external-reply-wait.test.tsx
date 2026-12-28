@@ -72,6 +72,8 @@ type Turn = { threadId: string; messages: unknown };
 let stored: unknown[] = [];
 /** Set: a save stays open until this ends. */
 let saving: Promise<void> | undefined;
+/** Set: runs before a save is stored, and can refuse it. */
+let beforeSave: ((sent: string) => Promise<void>) | undefined;
 /** The turns that Cinatra was asked to answer. */
 const turns: Turn[] = [];
 vi.mock("../ag-ui-chat-client", async (importOriginal) => ({
@@ -126,6 +128,7 @@ async function mount(together = false) {
     if (path === "/api/assistants/threads" && init?.method === "POST") {
       const sent = JSON.parse(String(init.body)) as { id: string; messages: unknown[] };
       await saving;
+      await beforeSave?.(String(init.body));
       if (sent.id === THREAD) stored = sent.messages;
       return json({});
     }
@@ -193,6 +196,7 @@ beforeEach(() => {
   turns.length = 0;
   stored = [];
   saving = undefined;
+  beforeSave = undefined;
   resolveMessageRouting.mockReset();
   resolveMessageRouting.mockResolvedValue(OUTSIDE);
 });
@@ -424,6 +428,29 @@ describe("the wait for an assistant behind an outside service", () => {
     await pass(200);
     expect(JSON.stringify(stored)).toContain("never mind");
     expect(JSON.stringify(stored)).not.toContain("what is old?");
+  });
+
+  it("an edit that could not be saved does not store the old text over the edit after it", async () => {
+    // red-first-expect: to contain 'never mind'
+    const view = await mount(true);
+    await send(view, "@acme what is new?");
+    resolveMessageRouting.mockResolvedValue(PAUSED);
+    const first = Promise.withResolvers<void>();
+    const second = Promise.withResolvers<void>();
+    beforeSave = async (sent) => {
+      if (sent.includes("never mind")) return second.promise;
+      if (!sent.includes("what is old?")) return;
+      await first.promise;
+      throw new Error("offline");
+    };
+    await submitEdit(view, "@acme what is old?");
+    await submitEdit(view, "@acme never mind");
+    first.resolve();
+    await pass(200);
+    view.unmount();
+    second.resolve();
+    await pass(200);
+    expect(JSON.stringify(stored)).toContain("never mind");
   });
 
   it("in the ordinary layout, an edited message is answered once", async () => {

@@ -273,7 +273,9 @@ export async function editAndResend(
       // The failure belongs to the thread the edit was made in. If the user
       // has moved on, the bubble would land on a transcript that never saw
       // the edit — and nothing is left to say, because nothing was changed.
-      if (!stillOnOriginThread()) return;
+      // Nor when the reader edited again meanwhile: the bubble would make the page
+      // save its list from before both edits behind the later one.
+      if (!stillOnOriginThread() || deps.isTakenBack(editedMessage.id)) return;
       // Surfaced on a never-blank assistant bubble, the same fail-closed
       // affordance `streamResponse` uses when it refuses to dispatch a turn.
       setMessages((prev) => [...prev, {
