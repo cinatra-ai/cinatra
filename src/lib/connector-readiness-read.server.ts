@@ -18,6 +18,7 @@ import type { ConnectorReadinessProvider } from "@cinatra-ai/sdk-extensions";
 import type { ActorContext } from "@/lib/authz/actor-context";
 import {
   getConnectorReadinessProbe,
+  isConnectorInstalled,
   isConnectorInstalledForActor,
   type ConnectorReadiness,
 } from "@/lib/connectors-registry.server";
@@ -81,9 +82,10 @@ export async function readConnectorReadiness(
     try {
       install = await resolveActiveInstallForActor(packageId, ctx.actor);
     } catch (err) {
-      // The store cannot say which version answers. The built-in answer does
-      // not depend on it; a provider's does.
-      if (!registeredForEveryone(packageId)) return await builtIn();
+      // The store cannot say which version answers, or whether the person has
+      // the connector at all. Only one bundled in the image is known to be
+      // there, and only its built-in answer does not depend on the store.
+      if (isConnectorInstalled(packageId) && !registeredForEveryone(packageId)) return await builtIn();
       warn(packageId, "its installation could not be read", errorName(err));
       return FAILED_CHECK;
     }

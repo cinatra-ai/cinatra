@@ -8,6 +8,7 @@
  * The cases that hold before this change too:
  * red-first-pin: a connector without an answer of its own keeps its built-in probe
  * red-first-pin: another organization's installation does not answer
+ * red-first-pin: keeps a bundled connector's built-in answer when the installations cannot be read
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactElement, ReactNode } from "react";
@@ -17,6 +18,7 @@ const state = vi.hoisted(() => ({
   catalog: [] as Array<{ packageId: string; slug: string; displayName: string }>,
   runtimeOnly: [] as string[],
   bundled: {} as Record<string, unknown>,
+  unreadable: new Set<string>(),
 }));
 
 vi.mock("server-only", () => ({}));
@@ -49,7 +51,10 @@ vi.mock("@cinatra-ai/extensions/permissions-store", () => ({
 }));
 vi.mock("@cinatra-ai/extensions/canonical-store", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@cinatra-ai/extensions/canonical-store")>()),
-  readInstalledExtensionsByPackageName: vi.fn(async (name: string) => state.rows.get(name) ?? []),
+  readInstalledExtensionsByPackageName: vi.fn(async (name: string) => {
+    if (state.unreadable.has(name)) throw new Error("the store is down");
+    return state.rows.get(name) ?? [];
+  }),
 }));
 // The made-up catalog entries carry the probe the real registry gives an entry.
 vi.mock("@/lib/connectors-registry.server", async (importOriginal) => {
@@ -158,6 +163,7 @@ beforeEach(() => {
   state.rows.clear();
   state.catalog.length = 0;
   state.runtimeOnly.length = 0;
+  state.unreadable.clear();
   for (const key of Object.keys(state.bundled)) delete state.bundled[key];
 });
 afterEach(() => vi.restoreAllMocks());
@@ -220,7 +226,25 @@ describe("the Connectors card shows the connector's own answer", () => {
       },
     });
     expect(await card(name)).toMatchObject({ connected: false });
-    expect(warn).toHaveBeenCalled();
-    expect(JSON.stringify(warn.mock.calls)).not.toContain("the-secret-value");
+    // Exactly these words are logged: the package and the error's name.
+    expect(warn.mock.calls).toEqual([
+      ['[connector-readiness] "%s": %s (reading not connected)', name, "the check failed", "Error"],
+    ]);
+  });
+
+  it("does not take the built-in answer of a connector that is not bundled when the installations cannot be read", async () => {
+    const name = "@example-vendor/unread-connector";
+    addCatalog(name, true);
+    state.unreadable.add(name);
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    expect(await card(name)).toMatchObject({ connected: false });
+  });
+
+  it("keeps a bundled connector's built-in answer when the installations cannot be read", async () => {
+    const name = "@example-vendor/unread-bundled-connector";
+    addCatalog(name, true);
+    state.bundled[name] = { packageName: name };
+    state.unreadable.add(name);
+    expect(await card(name)).toMatchObject({ connected: true });
   });
 });
