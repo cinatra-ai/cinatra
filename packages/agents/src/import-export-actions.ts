@@ -36,6 +36,7 @@ import {
   createAgentVersion,
   readAgentTemplateById,
 } from "./store";
+import type { AgentInstallPlace } from "./auth-policy-types";
 import type { CreateAgentTemplateInput } from "./store";
 import { importAgentTemplateCore } from "./import-agent-core";
 import { isCompiledPublishRows } from "./oas-compiler";
@@ -132,6 +133,7 @@ export type LocalAgentTemplateSeed = {
   // through installAgentPackageWithDependencies -> installAgentFromPackage.
   ownerLevel?: "user" | "team" | "organization" | "workspace" | "project";
   ownerId?: string;
+  installedFor?: AgentInstallPlace;
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -208,6 +210,7 @@ export async function createLocalAgentTemplateVersion(input: {
     // Owner tier threaded from installRegistryPackageAtScope.
     ownerLevel: input.seed.ownerLevel,
     ownerId: input.seed.ownerId,
+    installedFor: input.seed.installedFor,
     creatorId: input.seed.creatorId,
     name,
     description: input.seed.description ?? undefined,

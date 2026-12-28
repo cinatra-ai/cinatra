@@ -638,6 +638,7 @@ export async function installRegistryPackageAtScope(input: {
       creatorId: session.user.id,
       ownerLevel: parsed.target.level,
       ownerId: parsed.target.id,
+      installedFor: parsed.target,
       status: "published",
       // cinatra#1039 decision 3: the actor role bag rides along so a planned
       // dedupe-upward of a shared dependency row OWNED AT A DIFFERENT SCOPE is

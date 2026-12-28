@@ -1,4 +1,5 @@
 import { eq, ne, desc, max, asc, and, or, ilike, sql, inArray, isNull, isNotNull, type SQL } from "drizzle-orm";
+import type { AgentInstallPlace } from "./auth-policy-types";
 import type { PublishRowsMap } from "./publish-decision-card";
 import type { AgentIOSpec } from "@cinatra-ai/objects";
 import { listSavedNangoConnections } from "@/lib/nango-system";
@@ -201,6 +202,7 @@ export type AgentTemplateRecord = {
   // install (a project-axis anchor), distinct from the 4 ownership tiers.
   ownerLevel: string | null;
   ownerId: string | null;
+  installedFor?: AgentInstallPlace | null; // the place chosen at the install (cinatra#7661); see schema.ts
   creatorId: string | null;
   name: string;
   description: string | null;
@@ -377,6 +379,7 @@ export type CreateAgentTemplateInput = {
   // (back-compat for legacy create paths and legacy rows).
   ownerLevel?: "user" | "team" | "organization" | "workspace" | "project";
   ownerId?: string;
+  installedFor?: AgentInstallPlace | null;
 };
 
 export type CreateAgentVersionInput = {
@@ -926,6 +929,7 @@ export async function _runAgentTemplateUpdate(
   // keeps prior scope). null clears the column; omit to leave unchanged.
   if (patch.ownerLevel !== undefined) updates.ownerLevel = patch.ownerLevel ?? null;
   if (patch.ownerId !== undefined) updates.ownerId = patch.ownerId ?? null;
+  if (patch.installedFor !== undefined) updates.installedFor = patch.installedFor;
 
   // pre-run gate for ownership reassignment.
   //

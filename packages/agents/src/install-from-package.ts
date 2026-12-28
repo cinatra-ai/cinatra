@@ -1,4 +1,5 @@
 import "server-only";
+import type { AgentInstallPlace } from "./auth-policy-types";
 // Consumes @cinatra-ai/registries for tarball extraction. Agent-specific
 // schema validation is re-applied after the generic extract, and reinstall
 // uses upsert semantics so install-after-bootstrap does not collide on the
@@ -122,6 +123,8 @@ export type InstallAgentFromPackageInput = {
   // have not been updated.
   ownerLevel?: "user" | "team" | "organization" | "workspace" | "project";
   ownerId?: string;
+  /** The place a person chose for this install (cinatra#7661). Absent: the stored one stays. */
+  installedFor?: AgentInstallPlace;
   /**
    * cinatra#2616: the organization on whose behalf this install runs — the
    * IDENTITY CLAIMANT for `agent_templates.package_name`. Defaults to
@@ -621,6 +624,7 @@ async function _installAgentFromPackageImpl(
       // Owner tier flows through the seed into createAgentTemplate.
       ownerLevel: input.ownerLevel,
       ownerId: input.ownerId,
+      installedFor: input.installedFor,
       packageName: extracted.packageName,
       packageVersion: extracted.packageVersion,
       agentDependencies:
@@ -751,6 +755,7 @@ async function _installAgentFromPackageImpl(
           orgId: effectiveOrgId,
           ownerLevel: input.ownerLevel,
           ownerId: input.ownerId,
+          installedFor: input.installedFor,
         };
         // The claimed row carries only its identity columns; the undo needs them all.
         const held = await readAgentTemplateByPackageName(extracted.packageName);

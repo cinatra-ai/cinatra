@@ -19,7 +19,7 @@ import { getPostgresConnectionString, postgresSchema } from "@/lib/database";
 // server-only enforcement graph (authz, mcp-server) across the package
 // boundary. This module needs the schema solely to coerce a stored scalar
 // visibility field to a non-empty array on read.
-import { AgentAuthPolicySchema, type AgentAuthPolicy } from "@cinatra-ai/agents/auth-policy-types";
+import { AgentAuthPolicySchema, type AgentAuthPolicy, type AgentInstallPlace } from "@cinatra-ai/agents/auth-policy-types";
 
 import type { ExtensionKind } from "./permissions-kind-hooks";
 
@@ -268,11 +268,12 @@ export async function writeExtensionInstallAccessAtomic(args: {
   policy: AgentAuthPolicy;
   installedByUserId: string | null;
   coOwners: Array<{ userId: string; grantedBy: string }>;
+  installedFor?: AgentInstallPlace;
 }): Promise<void> {
-  const { resourceKind, resourceId, policy, installedByUserId, coOwners } = args;
+  const { resourceKind, resourceId, policy, installedByUserId, coOwners, installedFor } = args;
   if (resourceKind === "agent_template") {
     const { writeAgentTemplateAccessPolicy } = await import("@cinatra-ai/agents/store");
-    return writeAgentTemplateAccessPolicy(resourceId, policy, postgresSchema, installedByUserId, coOwners);
+    return writeAgentTemplateAccessPolicy(resourceId, policy, postgresSchema, installedByUserId, coOwners, installedFor);
   }
   const connectionString = getPostgresConnectionString();
   const schema = postgresSchema;
