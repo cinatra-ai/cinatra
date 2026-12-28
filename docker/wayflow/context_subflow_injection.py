@@ -25,9 +25,8 @@ that already carries the token is untouched.
 Fail posture (converged with Codex, 2026-07-10):
   - absent / null / empty ``contextSlots`` → no-op;
   - PRESENT-but-malformed declaration → ``ContextInjectionError`` → the
-    agent's mount fails loudly (recorded in /.health failed_agents). The
-    declaration is executable loader input here, not a read-only discovery
-    hint, so the TS reader's fail-quiet [] posture does NOT apply;
+    agent's mount fails loudly (recorded in /.health failed_agents). Core's
+    reader and the package check refuse the same lists;
   - any error injecting a VALID declaration (id collision anywhere in the
     document, missing/ambiguous owner package, unsupported definition shape,
     no start successors, consumer ambiguity, zero consumers) → mount error.
@@ -40,6 +39,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -53,6 +53,14 @@ LOADER_INJECTED_PURPOSE_PREFIX = "loader-injected-context-resolution-for-"
 
 _SLOT_TOKEN = "__SLOT__"
 _TEMPLATE_PATH = Path(__file__).resolve().parent / "context_subflow_template.json"
+
+#: The scoped name of an extension package, as SCOPED_PACKAGE_NAME_RE in
+#: packages/extensions/check/src/constants.mjs has it.
+_PACKAGE_NAME = re.compile(r"@[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9-]*")
+#: A slot's id, as SLOT_ID_RE in packages/extensions/check/src/context-slots.mjs
+#: has it: it becomes part of input titles and of a request header, which take
+#: no space, no punctuation and no other letters.
+_SLOT_ID = re.compile(r"[A-Za-z0-9_-]+")
 
 _SELECTION_MODES = {"interactive", "autonomous"}
 _RESOLUTION_MODES = {"override", "accumulate"}
@@ -141,6 +149,10 @@ def _assert_fully_rendered(value: Any) -> None:
 def _validate_slot_id(slot_id: Any) -> str:
     if not isinstance(slot_id, str) or not slot_id:
         raise ContextInjectionError("contextSlots entry has a missing/empty slotId")
+    if not _SLOT_ID.fullmatch(slot_id):
+        raise ContextInjectionError(
+            f"slotId {slot_id!r} must have only the letters A to Z, digits, '-' and '_'"
+        )
     if _SLOT_TOKEN in slot_id:
         raise ContextInjectionError(
             f"slotId {slot_id!r} contains the reserved template token"
@@ -198,7 +210,7 @@ def _injected_component_ids(slot_id: str) -> List[str]:
 
 # ---------------------------------------------------------------------------
 # Declaration reading (STRICT — executable loader input, mirrors the TS
-# reader's schema but fails LOUD instead of quiet).
+# reader's rules; both refuse a wrong list).
 # ---------------------------------------------------------------------------
 
 
@@ -263,11 +275,11 @@ def _validate_declared_slots(raw: Any, where: str) -> List[Dict[str, Any]]:
         if (
             not isinstance(exts, list)
             or not exts
-            or not all(isinstance(e, str) and e for e in exts)
+            or not all(isinstance(e, str) and _PACKAGE_NAME.fullmatch(e) for e in exts)
         ):
             raise ContextInjectionError(
-                f"{loc}: acceptedArtifactExtensions must be a non-empty "
-                "array of non-empty strings"
+                f"{loc} ({slot_id!r}): acceptedArtifactExtensions must be a non-empty "
+                "array of package names"
             )
         if entry.get("selectionMode") not in _SELECTION_MODES:
             raise ContextInjectionError(f"{loc}: invalid selectionMode")
@@ -293,6 +305,14 @@ def _validate_declared_slots(raw: Any, where: str) -> List[Dict[str, Any]]:
             and min_items > max_items
         ):
             raise ContextInjectionError(f"{loc}: minItems must be <= maxItems")
+        if (
+            entry["resolutionMode"] == "override"
+            and _is_integral_number(min_items)
+            and min_items > 1
+        ):
+            raise ContextInjectionError(
+                f"{loc}: minItems must be 0 or 1 when resolutionMode is override"
+            )
         if "readableOnly" in entry and not isinstance(
             entry["readableOnly"], bool
         ):

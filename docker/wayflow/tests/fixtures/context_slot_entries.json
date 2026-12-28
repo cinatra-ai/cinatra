@@ -1,0 +1,103 @@
+{
+  "accepted": [
+    ["@example/voice-artifact"],
+    ["@example/voice-artifact", "@example/idea-artifact"],
+    ["@example-2/3d-artifact"]
+  ],
+  "refused": [
+    [],
+    [""],
+    ["   "],
+    ["voice-artifact"],
+    ["@example"],
+    ["@example/"],
+    ["@/voice-artifact"],
+    ["@example/voice/artifact"],
+    ["@example/voice-artifact@1.0.0"],
+    ["@example/voice.artifact"],
+    ["@example/voice_artifact"],
+    ["@Example/voice-artifact"],
+    ["@example/Voice-artifact"],
+    ["@-example/voice-artifact"],
+    ["@example/-voice-artifact"],
+    [" @example/voice-artifact"],
+    ["@example/voice-artifact "],
+    ["@example/voice-artifact\n"],
+    ["@example/voice-artifact", "   "],
+    [null],
+    [7],
+    [["@example/voice-artifact"]],
+    [{}],
+    [{"artifact": "@example/voice-artifact"}],
+    [{"mimeTypes": ["application/pdf"]}],
+    ["@example/voice-artifact", ""],
+    ["@example/voice-artifact", {"mimeTypes": ["application/pdf"]}]
+  ],
+  "acceptedSlotIds": ["voice", "brandVoice", "brand-voice", "brand_voice", "voice2"],
+  "refusedSlotIds": [
+    ["voice", "voice"],
+    ["voice", "ideas", "voice"],
+    ["__SLOT__"],
+    ["a__SLOT__b"],
+    [""],
+    ["   "],
+    [" voice"],
+    ["voice "],
+    ["voice\n"],
+    ["voice\u00a0"],
+    ["brand voice"],
+    ["brand.voice"],
+    ["brand,voice"],
+    ["brand/voice"],
+    ["{voice}"],
+    ["voic\u00e9"],
+    [7]
+  ],
+  "acceptedBounds": [
+    {"resolutionMode": "override", "minItems": 0},
+    {"resolutionMode": "override", "minItems": 1, "maxItems": 5},
+    {"resolutionMode": "accumulate", "minItems": 2, "maxItems": 2}
+  ],
+  "refusedBounds": [
+    {"resolutionMode": "override", "minItems": 2},
+    {"resolutionMode": "override", "minItems": 2, "maxItems": 5},
+    {"resolutionMode": "accumulate", "minItems": 3, "maxItems": 2}
+  ],
+  "refusedValues": [
+    ["minItems", 1.5],
+    ["minItems", -1],
+    ["minItems", "1"],
+    ["minItems", true],
+    ["minItems", null],
+    ["maxItems", 1.5],
+    ["maxItems", 0],
+    ["maxItems", "1"],
+    ["maxItems", true],
+    ["maxItems", null],
+    ["readableOnly", null],
+    ["readableOnly", "true"],
+    ["readableOnly", 1],
+    ["selectionMode", null],
+    ["selectionMode", "manual"],
+    ["resolutionMode", null],
+    ["resolutionMode", "manual"]
+  ],
+  "flows": [
+    {"id": "a", "nodes": []},
+    {"id": "a", "start_node": "start"},
+    {"id": "a", "start_node": {"$component_ref": "start"}},
+    {"id": "a", "$referenced_components": {}}
+  ],
+  "noFlows": [
+    {},
+    {"nodes": []},
+    {"$referenced_components": {}},
+    {"id": 7, "nodes": []},
+    {"id": "a"},
+    {"id": "a", "nodes": {}},
+    {"id": "a", "start_node": null},
+    {"id": "a", "start_node": []},
+    {"id": "a", "$referenced_components": null},
+    {"id": "a", "$referenced_components": []}
+  ]
+}
