@@ -52,11 +52,12 @@ describe("the record of a person's setup answers", () => {
       visit(ts.createSourceFile(file, sources.find((source) => source.file === file)!.text, ts.ScriptTarget.Latest, true));
       return found;
     };
-    const modules = naming(/\bapproveReviewTaskInternal\b/).filter((file) => !file.endsWith("/review-task-actions.ts"));
+    const modules = naming(/\bapproveReviewTaskInternal\b/);
     expect(Object.fromEntries(modules.map((file) => [file, uses(file)]).filter(([, found]) => found!.length > 0))).toEqual({
       "packages/agents/src/actions.ts": ['"person"'],
       "packages/agents/src/agent-hitl-screen-submit.ts": ['"person"'],
       "packages/agents/src/mcp/handlers.ts": ["none"],
+      "packages/agents/src/review-task-actions.ts": ["FunctionDeclaration"],
       "src/app/api/a2a/resume/route.ts": ["none"],
       // The lent Continue loads the function and calls it under another name.
       "src/lib/lifecycle/lent-action-mcp.ts": ["PropertyAccessExpression"],

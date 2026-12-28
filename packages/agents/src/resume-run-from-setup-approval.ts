@@ -44,17 +44,17 @@ import {
 // post-commit re-enqueue (a separate Redis system that must fire only AFTER the
 // DB commit) stays in the caller.
 
-/** What the person answered (cinatra#7458): of the submitted values only those for a field that the run's setup form asked
- *  for. The form is the row the server wrote before it parked the run on it: one field, or a grouped form's fields. */
-async function answersToAskedFields(dtx: typeof db, runId: string, submitted: Record<string, unknown>): Promise<Record<string, unknown>> {
-  // The parked run stays locked to the end of this write, so the row read here is the form it is parked on.
+/** The fields that the setup form asked for on which the run is parked (cinatra#7458): one field, or a grouped form's
+ *  fields. The server stored that form before it parked the run. Every resume takes it out, so a form that could not be
+ *  stored leaves none, never the one before it. */
+async function takeAskedFields(dtx: typeof db, runId: string): Promise<string[]> {
+  // The parked run stays locked to the end of this write, so the form taken here is the one it is parked on.
   await dtx.execute(sql`SELECT id FROM ${agentRuns} WHERE id = ${runId} AND status = 'pending_approval' FOR UPDATE`);
-  const { rows } = await dtx.execute(sql`SELECT field_name, x_renderer, input_schema
-    FROM ${sql.raw(schemaTable(AGENT_RUN_HITL_GATES_TABLE))} WHERE run_id = ${runId} AND review_task_id = ${`setup-${runId}`}`);
+  const { rows } = await dtx.execute(sql`DELETE FROM ${sql.raw(schemaTable(AGENT_RUN_HITL_GATES_TABLE))}
+    WHERE run_id = ${runId} AND review_task_id = ${`setup-${runId}`} RETURNING field_name, x_renderer, input_schema`);
   const form = rows[0] as { field_name: string | null; x_renderer: string; input_schema: { properties?: object } | null } | undefined;
-  const asked = form?.field_name ? [form.field_name]
-    : form?.x_renderer === GROUPED_SETUP_FORM_RENDERER_ID ? Object.keys(form.input_schema?.properties ?? {}) : [];
-  return Object.fromEntries(asked.filter((name) => Object.hasOwn(submitted, name)).map((name) => [name, submitted[name]]));
+  if (form?.field_name) return [form.field_name];
+  return form?.x_renderer === GROUPED_SETUP_FORM_RENDERER_ID ? Object.keys(form.input_schema?.properties ?? {}) : [];
 }
 
 /**
@@ -85,8 +85,9 @@ export async function resumeRunFromSetupApproval(
     { orgId, runId, capability: "run.execute", db: opts?.db },
     async (guardedTx) => {
       const dtx = guardedTx as unknown as typeof db;
-      const answers = inputParamsMerge !== null && opts?.personAnswers
-        ? await answersToAskedFields(dtx, runId, opts.personAnswers) : {};
+      const asked = await takeAskedFields(dtx, runId);
+      const submitted = inputParamsMerge !== null && opts?.personAnswers || {};
+      const answers = Object.fromEntries(asked.filter((name) => Object.hasOwn(submitted, name)).map((name) => [name, submitted[name]]));
       // ONE atomic CAS (#76): merge the approved value(s) into inputParams (when
       // present) AND flip the status back to "queued", so the re-enqueued run is
       // not skipped. Postgres evaluates the self-referential JSONB merge against

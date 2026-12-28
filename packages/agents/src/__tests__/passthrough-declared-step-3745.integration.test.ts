@@ -295,8 +295,8 @@ describe.skipIf(!HAS_DB)("a tool declared \"publishing\"", () => {
     const { writeDurableHitlGateArtifact } = await import("../store");
     const site = SENT.site;
     const one = { chosen: site }, other = { chosen: "site-2" };
-    // `forms`: each setup form the run was parked on (one field, or a grouped form's fields), what came in, under which
-    // field name, and whether a person gave it.
+    // `forms`: each setup form the run was parked on (one field, a grouped form's fields, or null when it could not be
+    // stored), what came in, under which field name, and whether a person gave it.
     type Form = [asked: string | string[] | null, submitted: object, fieldName: string | undefined, person: boolean];
     const cases: Array<[name: string, start: object, forms: Form[], later: string | null, served: boolean]> = [
       ["a person's answer", {}, [["chosen", one, "chosen", true]], null, true],
@@ -308,6 +308,8 @@ describe.skipIf(!HAS_DB)("a tool declared \"publishing\"", () => {
       ["a start value that a grouped form sends back", one, [[["words"], { words: "w", ...one }, undefined, true]], null, false],
       ["an input that no form asked for", {}, [[["words"], { words: "w", ...one }, undefined, true]], null, false],
       ["an answer without a stored form", {}, [[null, one, "chosen", true]], null, false],
+      ["a form that could not be stored after one that asked for it", {},
+        [[["words", "chosen"], one, "chosen", false], [null, { words: "w", ...one }, undefined, true]], null, false],
       ["an answer that no person gave", {}, [["chosen", one, "chosen", false]], null, false],
       ["a person's other answer", one, [["chosen", other, "chosen", true]], null, false],
       ["a later answer that no person gave", {}, [["chosen", other, "chosen", true], ["chosen", one, "chosen", false]], null, false],
