@@ -441,7 +441,6 @@ describe("OrchestratorStepperPanel at a publish gate (cinatra#4150)", () => {
     row.status = "stopped";
     await rerenderPanel();
     await waitFor(() => expect(container.textContent).toContain("Agent paused at current step."));
-    // red-first-expect: A paused run is not named as running
     await waitFor(() => expect(title(), "A paused run is not named as running").toBe(name));
   });
 });
