@@ -191,7 +191,7 @@ async function rawVersionPage(
   // (CodeRabbit finding), so a malformed cursor is treated as absent.
   const cursorValue = opts.cursor !== undefined ? Number(opts.cursor) : undefined;
   const whereClauses = cursorValue !== undefined && Number.isInteger(cursorValue) &&
-      Math.abs(cursorValue) <= 2147483647 // the range of the column
+      cursorValue >= -2147483648 && cursorValue <= 2147483647 // the range of the column
     ? and(
         eq(agentTemplateVersions.templateId, templateId),
         lt(agentTemplateVersions.versionNumber, cursorValue),

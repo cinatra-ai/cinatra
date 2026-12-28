@@ -245,6 +245,13 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("template tools follow the stor
      VALUES ($1,$2,3,'1.0.2','patch',$1,'{"name":"third"}')`, [randomUUID(), templateId],
   );
 
+  /** The two real pools. Each is made at its first use. */
+  async function pools() {
+    await (await import("../db")).agentBuilderPool.query("SELECT 1");
+    await (await import("@/lib/better-auth-db")).betterAuthPool.query("SELECT 1");
+    return { agents: globalThis.__cinatraAgentBuilderPool!, people: globalThis.__cinatraBetterAuthPool! };
+  }
+
   it("both connection pools of the product reach the same database", async () => {
     const { agentBuilderPool } = await import("../db");
     const { betterAuthPool } = await import("@/lib/better-auth-db");
@@ -412,7 +419,7 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("template tools follow the stor
 
     it(`${tool} reads the caller's rights only where it reads the versions`, async () => {
       const ids = await seedAgent("team");
-      const people = globalThis.__cinatraBetterAuthPool ?? (await import("@/lib/better-auth-db")).betterAuthPool;
+      const { people } = await pools();
       const used = [vi.spyOn(people, "query"), vi.spyOn(people, "connect")];
       try {
         await checkTool(tool, "teammate", ids, "found");
@@ -478,7 +485,53 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("template tools follow the stor
       }
     });
 
-    it(`${tool} reads snapshot text only for an allowed caller`, async () => {
+    it(`${tool} reads the versions after the last read that decides, and not at all for a refused caller`, async () => {
+      const ids = await seedAgent("team");
+      const { agents, people } = await pools();
+      const connect = agents.connect.bind(agents);
+
+      /** The statements the database really gets for one call, each named by what it reads. */
+      async function statements(person: Person, answer: Answer) {
+        const texts: string[] = [];
+        const clients: Array<{ mockRestore(): void }> = [];
+        const opened = vi.spyOn(agents, "connect").mockImplementation((async () => {
+          const client = await connect();
+          const query = client.query.bind(client);
+          clients.push(vi.spyOn(client, "query").mockImplementation(((...args: Parameters<typeof query>) => {
+            texts.push(typeof args[0] === "string" ? args[0] : (args[0] as { text: string }).text);
+            return query(...args);
+          }) as never));
+          return client;
+        }) as never);
+        const beside = [vi.spyOn(agents, "query"), vi.spyOn(people, "query"), vi.spyOn(people, "connect")];
+        try {
+          await checkTool(tool, person, ids, answer);
+          expect(opened).toHaveBeenCalledOnce();
+          for (const use of beside) expect(use).not.toHaveBeenCalled();
+        } finally {
+          for (const spy of [opened, ...clients, ...beside]) spy.mockRestore();
+        }
+        expect(texts[0]).toMatch(/^begin.*isolation level repeatable read.*read only/i);
+        expect(texts.at(-1)).toMatch(/^commit/i);
+        return texts.slice(1, -1).map(text => {
+          if (!text.includes("agent_template_versions")) return "decides";
+          // To find the agent of a version, its id alone is read.
+          return /^select "template_id" from/i.test(text) ? "decides" : "versions";
+        });
+      }
+
+      const allowed = await statements("teammate", "found");
+      expect(allowed).toContain("versions");
+      expect(allowed.lastIndexOf("decides")).toBeLessThan(allowed.indexOf("versions"));
+      expect(allowed.indexOf("versions")).toBeGreaterThan(5);
+      for (const person of ["stranger", "member", "former", "demoted"] as const) {
+        const refused = await statements(person, "not found");
+        expect(refused).toContain("decides");
+        expect(refused).not.toContain("versions");
+      }
+    });
+
+    it(`${tool} parses a stored text only for an allowed caller`, async () => {
       const ids = await seedAgent("team");
       await admin.query(
         `UPDATE "${schema}".agent_templates SET compiled_plan = '{' WHERE id = $1`, [ids.templateId],

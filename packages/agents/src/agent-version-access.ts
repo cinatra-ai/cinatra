@@ -73,6 +73,7 @@ export async function readVersions(
     : `Template not found: ${query.templateId}`;
   const read = await readVersionsInOneState(async (tx) => {
     const admin = await isRecordedPlatformAdmin(actor, tx);
+    // As agent_get: an administrator reads without an organization.
     if (query.kind !== "get" && !orgId && !admin) return "no organization";
     const facts = await readVersionAccessFacts(tx, query);
     if (!facts) return null;

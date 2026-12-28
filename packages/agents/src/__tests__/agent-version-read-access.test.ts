@@ -1,36 +1,37 @@
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
+import { getTableName, type SQL, type Table } from "drizzle-orm";
+import { PgDialect } from "drizzle-orm/pg-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   facts: vi.fn(), page: vi.fn(), audit: vi.fn(), session: vi.fn(), storedAdmin: vi.fn(),
   membership: vi.fn(), role: vi.fn(), teams: vi.fn(), projects: vi.fn(),
+  transaction: vi.fn(), outside: vi.fn(),
 }));
 
 vi.mock("server-only", () => ({}));
 vi.mock("@/lib/authz", async original => ({
   ...await original<typeof import("@/lib/authz")>(), logAuditEvent: mocks.audit,
 }));
-vi.mock("@/lib/auth-session", () => ({
-  getAuthSession: mocks.session,
-  isPlatformAdmin: () => true,
-  resolveActorGrantsForUserInOrg: async (id: string, org: string, on: object) => ({
-    orgRole: await mocks.role(id, org, on),
-    teamIds: await mocks.teams(id, org, on),
-    projectGrants: await mocks.projects(id, org, on),
-  }),
+vi.mock("@/lib/auth", () => ({
+  auth: {}, ensureGoogleAvatarSync: vi.fn(), ensureInitialAdminBootstrap: vi.fn(),
+  ensureDefaultOrganizationMembership: vi.fn(), ensureAssistantBootstrap: vi.fn(),
 }));
-vi.mock("@/lib/better-auth-db", async original => ({
-  ...await original<typeof import("@/lib/better-auth-db")>(),
-  readUserIsPlatformAdminStrict: mocks.storedAdmin,
-  listAccessibleOrgIdsForUser: mocks.membership,
+vi.mock("@/lib/auth-session", async original => ({
+  ...await original<typeof import("@/lib/auth-session")>(), getAuthSession: mocks.session,
 }));
-/** The one transaction. Every lookup has to get it. */
-const tx = vi.hoisted(() => ({}));
-vi.mock("../store-template-versions", async original => ({
-  ...await original<typeof import("../store-template-versions")>(),
-  readVersionsInOneState: (read: (on: object) => unknown) => read(tx),
-  readVersionAccessFacts: mocks.facts,
-  readVersionPage: mocks.page,
+// Every reader below is the real one. Only the transaction is a stand-in, and a
+// read on any connection beside it fails.
+vi.mock("pg", async original => {
+  const pg = await original<typeof import("pg")>();
+  class Pool extends pg.Pool {
+    connect = mocks.outside as never;
+    query = mocks.outside as never;
+  }
+  return { ...pg, Pool, default: { ...pg, Pool } };
+});
+vi.mock("../db", async original => ({
+  ...await original<typeof import("../db")>(), db: { transaction: mocks.transaction },
 }));
 vi.mock("../store", async original => ({
   ...await original<typeof import("../store")>(),
@@ -58,6 +59,74 @@ const page = {
   items: versions.map(v => ({ ...v, snapshot: JSON.stringify(v.snapshot) })),
   total: 2, hasMore: false, nextCursor: null,
 };
+
+const dialect = new PgDialect();
+const orgs = ["org", "elsewhere"];
+/** What was read on the transaction, in order. */
+let reads: string[] = [];
+let current: typeof facts | null = null;
+
+/** Who a statement asks for, taken from its own parameters. */
+function asked(statement?: SQL) {
+  const params = statement ? dialect.sqlToQuery(statement).params : [];
+  return [params.find(p => !orgs.includes(p as string)), params.find(p => orgs.includes(p as string))] as [string, string];
+}
+
+async function rowsOf(table: string, columns: string[], where?: SQL): Promise<unknown[]> {
+  const [id, org] = asked(where);
+  const read = table === "agent_template_versions" ? columns.join() === "templateId" ? "agent of the version" : "versions" : table;
+  reads.push(read);
+  switch (read) {
+    case "user": return [{ role: await mocks.storedAdmin(id) ? "user,admin" : "user" }];
+    case "member": {
+      if (columns.includes("orgId")) return (await mocks.membership(id)).map((orgId: string) => ({ orgId }));
+      const role = await mocks.role(id, org);
+      return role ? [{ role }] : [];
+    }
+    case "teamMember": return (await mocks.teams(id, org)).map((team: string) => ({ id: team, name: team, role: "member" }));
+    case "projects": return [];
+    case "agent of the version": return [{ templateId: "agent" }];
+    case "agent_templates": current = await mocks.facts(); return current ? [current.agent] : [];
+    case "versions": return columns.includes("n") ? versions : (await mocks.page()).items;
+  }
+  throw new Error(`unexpected table ${table}`);
+}
+
+async function rowsFor(statement: SQL): Promise<unknown[]> {
+  const { sql: text } = dialect.sqlToQuery(statement);
+  const [id, org] = asked(statement);
+  const table = ["information_schema", "extension_access_policy", "extension_co_owners", "project_access",
+    "project_co_owners", '"teamMember"', "public.member"].find(name => text.includes(name));
+  reads.push(table ?? text);
+  switch (table) {
+    case "information_schema": return [{ exists: true }];
+    case "extension_access_policy": return current?.extension ? [current.extension] : [];
+    case "extension_co_owners": return (current?.coOwners ?? []).map(user_id => ({ user_id }));
+    case "project_access": return (await mocks.projects(id, org)).map((project_id: string) =>
+      ({ project_id, role: "read", principal_level: "user" }));
+    case "project_co_owners": return [];
+    case '"teamMember"': return (await mocks.teams(id, org)).map((teamId: string) => ({ teamId }));
+    case "public.member": return (await mocks.membership(id)).map((organizationId: string) => ({ organizationId }));
+  }
+  throw new Error(`unexpected statement ${text}`);
+}
+
+const tx = {
+  select: (columns: object = {}) => ({
+    from(table: Table) {
+      let where: SQL | undefined;
+      const query = {
+        innerJoin: () => query, orderBy: () => query, limit: () => query,
+        where: (condition: SQL) => { where = condition; return query; },
+        then: (done: (rows: unknown[]) => unknown, failed: (error: unknown) => unknown) =>
+          rowsOf(getTableName(table), Object.keys(columns), where).then(done, failed),
+      };
+      return query;
+    },
+  }),
+  execute: async (statement: SQL) => ({ rows: await rowsFor(statement) }),
+};
+
 const inputs = {
   agent_version_list: { templateId: "agent" },
   agent_version_get: { versionId: "first" },
@@ -73,11 +142,15 @@ let handlers: ReturnType<typeof import("../mcp/handlers").createAgentBuilderPrim
 
 beforeEach(async () => {
   vi.clearAllMocks();
+  reads = [];
+  current = null;
+  mocks.transaction.mockImplementation((read: (on: typeof tx) => unknown) => read(tx));
+  mocks.outside.mockRejectedValue(new Error("read outside the transaction"));
   handlers = (await import("../mcp/handlers")).createAgentBuilderPrimitiveHandlers();
   mocks.session.mockResolvedValue({ user: { id: "other" }, session: { activeOrganizationId: "org" } });
   mocks.storedAdmin.mockImplementation(async (id: string) => id === "platform");
   mocks.membership.mockImplementation((id: string) => id === "former" ? [] : ["org"]);
-  mocks.role.mockImplementation((id: string) => id === "admin" ? "org_admin" : "member");
+  mocks.role.mockImplementation((id: string) => id === "admin" ? "admin" : "member");
   mocks.teams.mockImplementation((id: string) => id === "reader" ? ["readers"] : []);
   mocks.projects.mockResolvedValue([]);
   mocks.facts.mockResolvedValue(facts);
@@ -100,13 +173,21 @@ describe.each(Object.keys(inputs) as Tool[])("%s", tool => {
 
   it.each(["reader", "creator", "co-owner", "installer", "admin"])("allows %s", async id => {
     expect(await call(tool, id)).toMatchObject(found[tool]);
-    expect(mocks.role.mock.calls).toEqual([[id, "org", tx]]);
-    expect(mocks.membership.mock.calls).toEqual([[id, tx]]);
-    expect(mocks.storedAdmin.mock.calls).toEqual([[id, tx]]);
-    expect(mocks.teams.mock.calls).toEqual([[id, "org", tx]]);
-    expect(mocks.projects.mock.calls).toEqual([[id, "org", tx]]);
-    expect(mocks.facts.mock.calls).toEqual([[tx, expect.anything()]]);
-    expect(mocks.page.mock.calls).toEqual([[tx, expect.anything()]]);
+    // Each of the caller's rights is read for this caller, on the one transaction.
+    expect(mocks.storedAdmin.mock.calls).toEqual([[id]]);
+    expect(mocks.membership).toHaveBeenCalledWith(id);
+    for (const right of [mocks.role, mocks.teams, mocks.projects]) expect(right).toHaveBeenCalledWith(id, "org");
+    expect(mocks.transaction.mock.calls).toEqual([
+      [expect.any(Function), { isolationLevel: "repeatable read", accessMode: "read only" }],
+    ]);
+    expect(mocks.outside).not.toHaveBeenCalled();
+    // The versions come after everything that decides.
+    const first = reads.indexOf("versions");
+    expect(new Set(reads.slice(first))).toEqual(new Set(["versions"]));
+    expect(reads.slice(0, first)).toEqual(expect.arrayContaining([
+      "user", "member", "teamMember", "project_access", "project_co_owners", "agent_templates",
+      "extension_access_policy", "extension_co_owners",
+    ]));
     expect(mocks.audit).not.toHaveBeenCalled();
   });
 
@@ -122,7 +203,9 @@ describe.each(Object.keys(inputs) as Tool[])("%s", tool => {
     ["platform", { platformRole: "platform_admin", oboCeiling: [{ tier: "team", id: "another" }] }],
   ] as const)("records refusal for %s", async (id, extra) => {
     await refused(call(tool, id, extra));
-    expect(mocks.page).not.toHaveBeenCalled();
+    expect(reads).toContain("agent_templates");
+    expect(reads).not.toContain("versions");
+    expect(mocks.outside).not.toHaveBeenCalled();
     expect(mocks.audit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       resourceType: "agent_template", resourceId: "agent", operation: "read",
       decision: "denied", deniedCooldown: "record_every", actorPrincipalId: id,
@@ -147,7 +230,7 @@ describe.each(Object.keys(inputs) as Tool[])("%s", tool => {
 
   it("takes the platform role from the caller's own record, not from a session", async () => {
     expect(await call(tool, "platform")).toMatchObject(found[tool]);
-    expect(mocks.storedAdmin).toHaveBeenCalledWith("platform", tx);
+    expect(mocks.storedAdmin.mock.calls).toEqual([["platform"]]);
     expect(mocks.session).not.toHaveBeenCalled();
   });
 
@@ -176,6 +259,23 @@ describe.each(Object.keys(inputs) as Tool[])("%s", tool => {
     expect(mocks.audit).toHaveBeenCalledTimes(get ? 1 : 0);
   });
 
+  it("lets a platform administrator read without an organization", async () => {
+    mocks.session.mockResolvedValue(null);
+    expect(await call(tool, "platform", { orgId: undefined })).toMatchObject(found[tool]);
+    // The role that counts is the one on the record.
+    const get = tool === "agent_version_get";
+    await refused(call(tool, "demoted", { orgId: undefined, platformRole: "platform_admin" }),
+      get ? undefined : "Active organization required.");
+  });
+
+  it("allows a person whom the setting names through a project", async () => {
+    const named = { ...policy, runListVisibility: ["project:plan"], runDataVisibility: ["project:plan"] };
+    mocks.facts.mockResolvedValue({ ...facts, extension: { ...facts.extension, policy: named } });
+    await refused(call(tool, "member"));
+    mocks.projects.mockResolvedValue(["plan"]);
+    expect(await call(tool, "member")).toMatchObject(found[tool]);
+  });
+
   it("does not record a missing row", async () => {
     mocks.facts.mockResolvedValueOnce(null);
     await refused(call(tool, "reader"));
@@ -190,6 +290,7 @@ describe.each(Object.keys(inputs) as Tool[])("%s", tool => {
     await refused(call(tool, "reader"), "The access setting of this agent cannot be read.");
     await refused(call(tool, "former"));
     expect(mocks.audit).toHaveBeenCalledTimes(2);
+    expect(await call(tool, "platform")).toMatchObject(found[tool]);
   });
 
   it.each(["teams", "projects", "role", "session", "storedAdmin", "membership", "facts", "page"] as const)(
