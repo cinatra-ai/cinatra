@@ -21,23 +21,51 @@ const numbered = (length: number) =>
 const list = (...parts: LlmToolAnswerPart[]) => parts;
 const rule = { modelPrefixes: ["test"], answerMimeTypes: ["image/", "application/pdf"], maxBytes: 1 };
 const input: LlmProviderAdapter["toolAnswerInput"] = { rules: [rule] };
+const later = { ...rule, answerMimeTypes: [], messageMimeTypes: ["application/"] };
+
+/** Every object and list inside a value, itself included. */
+const within = (value: unknown): object[] =>
+  typeof value === "object" && value !== null ? [value, ...Object.values(value).flatMap(within)] : [];
+
+/** Runs `call` and shows that it left what it was given as it was: no value changed, nothing frozen. */
+function leavesAlone<T>(given: unknown, call: () => T): T {
+  const before = structuredClone(given);
+  const result = call();
+  expect(given).toStrictEqual(before);
+  expect(within(given).filter(Object.isFrozen)).toEqual([]);
+  return result;
+}
+
+/** Sorts the parts. The pictures and files in the result are the very parts that were handed over. */
+function sort(parts: LlmToolAnswerPart[], statement: unknown, modelId = "test") {
+  const result = leavesAlone([parts, statement], () => prepareLlmToolAnswer(parts, statement, modelId));
+  const passedOn = [...result.answer, ...result.message].filter((part) => part.type !== "text");
+  expect(passedOn.filter((part) => !parts.includes(part))).toEqual([]);
+  expect(result.answer === parts || result.message === parts).toBe(false);
+  return result;
+}
+
+const plain = (value: unknown) => leavesAlone(value, () => llmToolAnswerText(value));
+const check = (statement: unknown) => leavesAlone(statement, () => validateLlmToolAnswerInput(statement));
 
 describe("tool answers", () => {
-  it("keeps text, a picture and a file in order with the same bytes", () => {
-    const value = list(text("hello"), image, file);
-    const result = prepareLlmToolAnswer(value, input, "TEST-1");
-    expect(result).toEqual({ answer: value, message: [] });
-    expect(result.answer.map((part, index) => part === value[index])).toEqual([true, true, true]);
+  it("keeps a file, text and a picture in order with the same bytes", () => {
+    const value = list(file, text("hello"), image, text("bye"));
+    const result = sort(value, input, "TEST-1");
+    expect(result).toStrictEqual({ answer: value, message: [] });
+    expect(result.answer.map((part, index) => part === value[index])).toEqual([true, true, true, true]);
   });
 
   it("gives a plain answer the text that JSON gives, whatever its fields are called", () => {
     for (const value of [
       { parts: ["hello"], count: 2 }, [1, "a", { b: null }], {}, null, "hello", 7, false,
-      { type: "file", name: "a.pdf" }, { at: new Date(0), sum: NaN, gone: undefined }, { toJSON: () => "own" },
+      { type: "file", name: "a.pdf" }, { at: new Date(0), sum: NaN, gone: undefined },
     ]) {
-      expect(llmToolAnswerText(value)).toBe(JSON.stringify(value));
+      const json = JSON.stringify(value);
+      expect(plain(value)).toBe(json);
     }
-    expect(llmToolAnswerText({ at: new Date(0), sum: NaN, gone: undefined }))
+    expect(llmToolAnswerText({ toJSON: () => "own" })).toBe('"own"');
+    expect(plain({ at: new Date(0), sum: NaN, gone: undefined }))
       .toBe('{"at":"1970-01-01T00:00:00.000Z","sum":null}');
   });
 
@@ -54,9 +82,10 @@ describe("tool answers", () => {
 
   it("fits 40,000 characters when fields and escaping add at most 20,000, and reports longer cuts", () => {
     const value = { name: "notes", body: 'abc"'.repeat(10_000) };
-    expect(llmToolAnswerText(value)).toBe(JSON.stringify(value));
+    const json = JSON.stringify(value);
+    expect(plain(value)).toBe(json);
     const quotes = { body: '"'.repeat(40_000) };
-    expect(llmToolAnswerText(quotes)).toBe(
+    expect(plain(quotes)).toBe(
       `${JSON.stringify(quotes).slice(0, 60_000)}\nThe tool answer was cut. Showing 60000 of 80011 characters.`,
     );
     expect(LLM_TOOL_ANSWER_TEXT_LIMIT).toBe(60_000);
@@ -74,7 +103,7 @@ describe("tool answers", () => {
   it("gives text only when the connector states no matching file forms", () => {
     for (const statement of [undefined, { rules: [] }, input, { rules: [rule, null] }]) {
       const model = statement === input ? "other" : "test";
-      expect(prepareLlmToolAnswer(list(text("before"), image, file, text("after")), statement, model)).toEqual({
+      expect(sort(list(text("before"), image, file, text("after")), statement, model)).toEqual({
         answer: [
           text("before"), text("This model cannot open cat.png (Image/PNG)."),
           text("This model cannot open book.pdf (application/pdf)."), text("after"),
@@ -85,16 +114,26 @@ describe("tool answers", () => {
   });
 
   it("sends a message-only file after a note even if a later rule accepts it directly", () => {
-    const first = { ...rule, answerMimeTypes: [], messageMimeTypes: ["application/"] };
-    expect(prepareLlmToolAnswer(list(file), { rules: [first, rule] }, "test")).toEqual({
+    const closer = { ...rule, modelPrefixes: ["test-1"] };
+    expect(sort(list(file), { rules: [later, closer] }, "test-1")).toStrictEqual({
       answer: [text("book.pdf follows in the next message.")], message: [file],
     });
   });
 
+  it("takes a file in the answer when one rule names its form for the answer and the message", () => {
+    const both = { ...rule, modelPrefixes: ["none", "test"], messageMimeTypes: ["application/pdf"] };
+    expect(sort(list(file), { rules: [both] })).toStrictEqual({ answer: [file], message: [] });
+  });
+
+  it("matches the start of a model id and a whole media type, not a part of them", () => {
+    const cannot = { answer: [text("This model cannot open book.pdf (application/pdf).")], message: [] };
+    expect(sort(list(file), input, "my-test")).toStrictEqual(cannot);
+    expect(sort(list(file), { rules: [{ ...rule, answerMimeTypes: ["application/pd"] }] })).toStrictEqual(cannot);
+  });
+
   it("does not pass on a file larger than the rule allows, in the answer or the next message", () => {
-    const later = { ...rule, answerMimeTypes: [], messageMimeTypes: ["application/"] };
     for (const statement of [input, { rules: [later] }]) {
-      expect(prepareLlmToolAnswer(list(large), statement, "test")).toEqual({
+      expect(sort(list(large), statement)).toEqual({
         answer: [text("big.pdf is too large for this model (2 bytes; at most 1).")], message: [],
       });
     }
@@ -105,21 +144,20 @@ describe("tool answers", () => {
     const short = `${name.slice(0, 200)}…`;
     const long = { ...file, name };
     const mimeType = `application/${name}`;
-    const later = { ...rule, answerMimeTypes: [], messageMimeTypes: ["application/"] };
-    expect(prepareLlmToolAnswer(list({ ...long, mimeType }), undefined, "test").answer)
+    expect(sort(list({ ...long, mimeType }), undefined).answer)
       .toEqual([text(`This model cannot open ${short} (${mimeType.slice(0, 200)}…).`)]);
-    expect(prepareLlmToolAnswer(list({ ...large, name }), input, "test").answer)
+    expect(sort(list({ ...large, name }), input).answer)
       .toEqual([text(`${short} is too large for this model (2 bytes; at most 1).`)]);
-    expect(prepareLlmToolAnswer(list(long), { rules: [later] }, "test"))
+    expect(sort(list(long), { rules: [later] }))
       .toEqual({ answer: [text(`${short} follows in the next message.`)], message: [long] });
     const pair = numbered(199);
-    expect(prepareLlmToolAnswer(list({ ...file, name: `${pair}😀` }), undefined, "test").answer)
+    expect(sort(list({ ...file, name: `${pair}😀` }), undefined).answer)
       .toEqual([text(`This model cannot open ${pair}… (application/pdf).`)]);
   });
 
   it("shows a name and a media type of exactly 200 characters whole, and cuts one more", () => {
     const note = (name: string, mimeType: string) =>
-      prepareLlmToolAnswer(list({ ...file, name, mimeType }), undefined, "test").answer;
+      sort(list({ ...file, name, mimeType }), undefined).answer;
     const name = numbered(200);
     const mime = `application/${numbered(188)}`;
     expect(note(name, mime)).toEqual([text(`This model cannot open ${name} (${mime}).`)]);
@@ -130,24 +168,31 @@ describe("tool answers", () => {
     const files = Array.from({ length: 103 }, (_, index) =>
       ({ ...file, name: `${index}.pdf`, bytes: new Uint8Array([index]) }));
     const notes = (words: string) => files.slice(0, 100).map(({ name }) => text(words.replace("NAME", name)));
-    const later = { ...rule, answerMimeTypes: [], messageMimeTypes: ["application/"] };
-    expect(prepareLlmToolAnswer(list(...files), { rules: [later] }, "test")).toEqual({
+    expect(sort(list(...files), { rules: [later] })).toEqual({
       answer: [...notes("NAME follows in the next message."), text("Notes about 3 more files are left out.")],
       message: files,
     });
-    expect(prepareLlmToolAnswer(list(...files.slice(0, 100)), undefined, "test")).toEqual({
+    // All kinds of notes count together, and the last line stands after everything else.
+    expect(sort(list(...files, large, text("after")), { rules: [later] })).toEqual({
+      answer: [
+        ...notes("NAME follows in the next message."), text("after"),
+        text("Notes about 4 more files are left out."),
+      ],
+      message: files,
+    });
+    expect(sort(list(...files.slice(0, 100)), undefined)).toEqual({
       answer: notes("This model cannot open NAME (application/pdf)."), message: [],
     });
     // Files the model takes in the answer need no note, so none is left out.
-    expect(prepareLlmToolAnswer(list(...files), input, "test")).toEqual({ answer: files, message: [] });
+    expect(sort(list(...files), input)).toEqual({ answer: files, message: [] });
   });
 
   it("keeps text parts of exactly 60,000 characters in total whole, and cuts one more", () => {
     const whole = numbered(60_000);
     const first = text(whole.slice(0, 30_000));
     const fits = list(first, text(whole.slice(30_000)));
-    expect(prepareLlmToolAnswer(fits, undefined, "test").answer).toEqual(fits);
-    expect(prepareLlmToolAnswer(list(first, text(`${whole.slice(30_000)}z`)), undefined, "test").answer).toEqual([
+    expect(sort(fits, undefined).answer).toEqual(fits);
+    expect(sort(list(first, text(`${whole.slice(30_000)}z`)), undefined).answer).toEqual([
       first, text(`${whole.slice(30_000)}\nThe tool answer was cut. Showing 60000 of 60001 characters.`),
     ]);
   });
@@ -155,34 +200,51 @@ describe("tool answers", () => {
   it("shares one limit across text parts and keeps later file notes", () => {
     const first = text(numbered(59_998));
     const value = list(first, text("abcd"), text("later"), file);
-    expect(prepareLlmToolAnswer(value, undefined, "test").answer).toEqual([
+    expect(sort(value, undefined).answer).toEqual([
       first, text("ab\nThe tool answer was cut. Showing 60000 of 60007 characters."),
       text("This model cannot open book.pdf (application/pdf)."),
     ]);
   });
 
-  it("rejects a bad statement as a whole even when reading it throws", () => {
-    expect(validateLlmToolAnswerInput({ get rules() { throw new Error("unreadable"); } }).ok).toBe(false);
-    for (const bad of [
-      { modelPrefixes: ["TEST"] },
-      { answerMimeTypes: ["image/*"] },
-      { messageMimeTypes: new Array(1) },
-      { maxBytes: undefined },
-      { maxBytes: 0 },
-      { maxBytes: 1.5 },
-    ]) {
-      expect(validateLlmToolAnswerInput({ rules: [rule, { ...rule, ...bad }] }).ok).toBe(false);
+  it("does not split a character that stands half in one text part and half in the next", () => {
+    const whole = numbered(59_999);
+    expect(sort(list(text(whole + "😀".charAt(0)), text("😀".charAt(1))), undefined).answer).toEqual([
+      text(`${whole}\nThe tool answer was cut. Showing 59999 of 60001 characters.`),
+    ]);
+  });
+
+  it("rejects a bad statement as a whole, names the place, and gives such a model text only", () => {
+    const unreadable = { get rules() { throw new Error("unreadable"); } };
+    expect(validateLlmToolAnswerInput(unreadable)).toEqual({ ok: false, problems: ["toolAnswerInput could not be read"] });
+    expect(prepareLlmToolAnswer(list(file), unreadable, "test").answer)
+      .toEqual([text("This model cannot open book.pdf (application/pdf).")]);
+    for (const [bad, place] of [
+      [{ modelPrefixes: ["TEST"] }, "modelPrefixes"],
+      [{ modelPrefixes: [] }, "modelPrefixes"],
+      [{ modelPrefixes: [""] }, "modelPrefixes"],
+      [{ answerMimeTypes: ["image/*"] }, "answerMimeTypes"],
+      [{ answerMimeTypes: undefined }, "answerMimeTypes"],
+      [{ messageMimeTypes: new Array(1) }, "messageMimeTypes"],
+      [{ messageMimeTypes: null }, "messageMimeTypes"],
+      ...[undefined, 0, 1.5, "1", NaN, Infinity].map((maxBytes) => [{ maxBytes }, "maxBytes"] as const),
+    ] as const) {
+      expect(check({ rules: [rule, { ...rule, ...bad }] })).toEqual({
+        ok: false, problems: [expect.stringContaining(`toolAnswerInput.rules[1].${place}`)],
+      });
+    }
+    for (const bad of [undefined, null, [], {}, { rules: {} }, { rules: [[]] }, { rules: [rule, null] }]) {
+      expect(check(bad)).toEqual({ ok: false, problems: [expect.stringContaining("must be")] });
     }
   });
 
   it("copies and freezes the statement", () => {
     const full = { rules: [rule, { ...rule, modelPrefixes: ["a", "b"], messageMimeTypes: ["audio/"], maxBytes: 7 }] };
-    expect(validateLlmToolAnswerInput(full)).toEqual({ ok: true, value: full });
-    const checked = validateLlmToolAnswerInput(full);
-    expect(checked.ok).toBe(true);
+    const checked = check(full);
+    expect(checked).toStrictEqual({ ok: true, value: full });
     if (!checked.ok) return;
-    const copy = checked.value.rules[1]!;
-    expect(copy.answerMimeTypes === rule.answerMimeTypes).toBe(false);
-    expect([checked.value, checked.value.rules, copy, copy.modelPrefixes, copy.answerMimeTypes, copy.messageMimeTypes].every(Object.isFrozen)).toBe(true);
+    const copied = within(checked.value);
+    expect(copied).toHaveLength(9);
+    expect(copied.filter((part) => !Object.isFrozen(part))).toEqual([]);
+    expect(copied.filter((part) => within(full).includes(part))).toEqual([]);
   });
 });
