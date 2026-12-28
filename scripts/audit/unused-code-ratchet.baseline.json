@@ -192,11 +192,6 @@
     ],
     [
       "exports",
-      "packages/sdk-ui/src/ui/alert-dialog.tsx",
-      "AlertDialogTrigger"
-    ],
-    [
-      "exports",
       "packages/sdk-ui/src/ui/avatar.tsx",
       "AvatarBadge"
     ],
@@ -288,42 +283,12 @@
     [
       "exports",
       "packages/sdk-ui/src/ui/field.tsx",
-      "Field"
-    ],
-    [
-      "exports",
-      "packages/sdk-ui/src/ui/field.tsx",
-      "FieldContent"
-    ],
-    [
-      "exports",
-      "packages/sdk-ui/src/ui/field.tsx",
-      "FieldDescription"
-    ],
-    [
-      "exports",
-      "packages/sdk-ui/src/ui/field.tsx",
-      "FieldGroup"
-    ],
-    [
-      "exports",
-      "packages/sdk-ui/src/ui/field.tsx",
-      "FieldLabel"
-    ],
-    [
-      "exports",
-      "packages/sdk-ui/src/ui/field.tsx",
       "FieldLegend"
     ],
     [
       "exports",
       "packages/sdk-ui/src/ui/field.tsx",
       "FieldSeparator"
-    ],
-    [
-      "exports",
-      "packages/sdk-ui/src/ui/field.tsx",
-      "FieldSet"
     ],
     [
       "exports",
@@ -1314,11 +1279,6 @@
       "types",
       "packages/sdk-dashboard/src/adapters/drizzle-cube/cubes/agent-runs.ts",
       "AgentRunsSecurityContext"
-    ],
-    [
-      "types",
-      "packages/sdk-ui/src/setup-page-nodes.ts",
-      "SetupPageAnyNode"
     ],
     [
       "types",

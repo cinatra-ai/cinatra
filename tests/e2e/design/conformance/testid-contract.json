@@ -21,7 +21,7 @@
       "requires": [
         {
           "file": "src/app/design-fixtures/conformance/scope-page-fixtures.tsx",
-          "literals": ["workspace-scope-page", "data-identity-display-name=\"Workspace\"", "<ScopeSurfacePage"]
+          "literals": ["workspace-scope-page", "data-identity-display-name={WORKSPACE_NAME}", "<ScopeSurfacePage"]
         },
         {
           "file": "src/components/scope-surface-page.tsx",
