@@ -324,7 +324,9 @@ function anonymousFetch({ repoRoot, remote, url, args, timeoutMs, check = () => 
       execFileSync(
         "git",
         [...anonymous, "fetch", depthArg, "--no-tags", "--no-write-fetch-head", "--quiet", remote, ...rest],
-        { cwd: repoRoot, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: timeoutMs, killSignal: "SIGKILL" },
+        // At the limit git gets SIGTERM (the default) and removes its lock files; after a SIGKILL
+        // .git/shallow.lock stays and the next attempt fails on it.
+        { cwd: repoRoot, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: timeoutMs },
       );
       check();
       return { ok: true, attempts: attempt, reasons };

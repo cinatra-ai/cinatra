@@ -1340,7 +1340,8 @@ authority. Or by a content-type display (cinatra#3092): the extension's
 `cinatra.artifact.accepts` declares at least one form, names no key the SDK's
 contract does not name (`file`, `connectorRef`, `dashboard`), and every
 declared form is served — the form is in the application's preview-inline MIME
-allowlist (`src/lib/artifacts/artifact-read.ts`) and a build-map entry of
+allowlist (`src/lib/artifacts/artifact-read.ts`), in a transport class with a
+byte cap (`preview-transport-class-caps-mb.json` beside it) and not able to run script, and a build-map entry of
 `resolution: "required"` in the `detail` slot declares a representation that
 matches it exactly or by type wildcard, which is what the runtime binds as a
 system representation provider for every organization. The report prints each

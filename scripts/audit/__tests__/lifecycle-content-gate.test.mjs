@@ -34,7 +34,7 @@ const flow = (publishRows = []) => ({
 });
 const TEXT_ROW = { label: "Title", input: "title" };
 const LIST_ROW = { kind: "list", label: "Rows", input: "rows", columns: [{ label: "Name", field: "name" }] };
-const EMPTY = { note: "fixture", code: [], flows: [], returns: [], pairs: [] };
+const EMPTY = { note: "fixture", code: [], flows: [], returns: [], pairs: [], withoutItem: [] };
 const CARD = "packages/agents/src/publish-decision-card-view.tsx";
 
 /** A tree with one pinned pack and its flow `doc`; `otherFile` is a second flow file of it, `otherPack` the flow of a second pack. */
@@ -206,7 +206,8 @@ const STEP = { component_type: "ApiNode" };
 const BRANCH = { component_type: "BranchingNode" };
 const ASK = { component_type: "InputMessageNode" };
 const REVIEW = { component_type: "InputMessageNode", metadata: { cinatra: { artifactReview: { targetsInput: "reviewTargets" } } } };
-const PUBLISH = { component_type: "ApiNode", metadata: { cinatra: { publishes: true } } };
+const ITEM_ROW = { kind: "artifacts", label: "Post", input: "posts" };
+const PUBLISH = { component_type: "ApiNode", metadata: { cinatra: { publishes: true, publishRows: [ITEM_ROW] } } };
 const WAY = [["make", "step"], ["step", "more"], ["more", "end"]];
 const BACK = ["more", "make"];
 /** `make`, then `step`, then a branch that goes on, or back to `make`. */
@@ -478,6 +479,83 @@ describe("two review steps, or two publish steps, in one run", () => {
     writeFile(join(at, RECORDED_REL), listed(entry));
     const r = runCheck({ repoRoot: at, env: { ...envWithoutBase(), LIFECYCLE_CONTENT_BASE: "HEAD" } });
     expect(r.ok, text(r)).toBe(true);
+  });
+});
+
+describe("a publish step shows the item it releases", () => {
+  /** A flow with a step that calls, then the step `send` with these fields under `metadata.cinatra`. */
+  const sends = (cinatra) => ({
+    component_type: "Flow",
+    id: "f",
+    nodes: [{ $component_ref: "write" }, { $component_ref: "send" }],
+    control_flow_connections: [{ component_type: "ControlFlowEdge", name: "write_to_send", from_node: { $component_ref: "write" }, to_node: { $component_ref: "send" } }],
+    $referenced_components: { write: { component_type: "ApiNode", id: "write" }, send: { component_type: "ApiNode", id: "send", metadata: { cinatra } } },
+  });
+  const LINE = `+ ${FLOW_ITEM} :: send (shows no item)`;
+  const TEXT = { label: "Text", input: "postText" };
+
+  it.each([
+    ["the text of a post as its only row", { publishes: true, publishRows: [TEXT] }],
+    ["the text under the written kind text", { publishes: true, publishRows: [{ kind: "text", ...TEXT }] }],
+    ["no rows", { publishes: true }],
+  ])("refuses a publish step with %s", (_name, cinatra) => {
+    const r = check({ doc: sends(cinatra) });
+    refused(r);
+    expect(refusals(r)).toEqual([LINE]);
+  });
+
+  it.each([
+    ["the item as its only row", { publishes: true, publishRows: [ITEM_ROW] }],
+    ["the item after another row", { publishes: true, publishRows: [TEXT, ITEM_ROW] }],
+  ])("accepts a publish step with %s", (_name, cinatra) => {
+    const r = check({ doc: sends(cinatra) });
+    expect(r.ok, text(r)).toBe(true);
+  });
+
+  it("a list row is not the item, also when the list row itself is recorded", () => {
+    const listRow = { pack: "@example-org/plain-agent", file: "cinatra/oas.json", count: 1, issue: "cinatra#1" };
+    const r = check({ doc: sends({ publishes: true, publishRows: [LIST_ROW] }), recorded: { ...EMPTY, flows: [listRow] } });
+    refused(r);
+    expect(refusals(r)).toEqual([LINE]);
+  });
+
+  it("accepts a step that does not publish and shows no item", () => {
+    const r = check({ doc: sends({ publishes: false }) });
+    expect(r.ok, text(r)).toBe(true);
+  });
+
+  it("reads the root flow only: a mark inside a nested flow, which core's compile refuses, is not judged", () => {
+    const doc = sends({ publishes: false });
+    doc.nodes.push({ $component_ref: "inner" });
+    doc.$referenced_components.inner = { component_type: "FlowNode", id: "inner", subflow: sends({ publishes: true, publishRows: [TEXT] }) };
+    const r = check({ doc });
+    expect(r.ok, text(r)).toBe(true);
+  });
+
+  const noItem = { pack: "@example-org/plain-agent", file: "cinatra/oas.json", step: "send", issue: "cinatra#1", reason: "It deletes a page and releases no item." };
+  const listedStep = (...withoutItem) => ({ ...EMPTY, withoutItem });
+
+  it("accepts a recorded step, and refuses another one beside it", () => {
+    const doc = sends({ publishes: true, publishRows: [TEXT] });
+    const r = check({ doc, recorded: listedStep(noItem) });
+    expect(r.ok, text(r)).toBe(true);
+    doc.nodes.push({ $component_ref: "again" });
+    doc.$referenced_components.again = { component_type: "ApiNode", id: "again", metadata: { cinatra: { publishes: true, publishRows: [TEXT] } } };
+    const two = check({ doc, recorded: listedStep(noItem) });
+    refused(two);
+    expect(refusals(two)).toEqual([`+ ${FLOW_ITEM} :: again (shows no item)`]);
+  });
+
+  it("fails when a recorded step shows its item now", () => {
+    const r = check({ doc: sends({ publishes: true, publishRows: [ITEM_ROW] }), recorded: listedStep(noItem) });
+    refused(r);
+    expect(refusals(r)).toEqual([`- ${FLOW_ITEM} :: send (0 found, 1 listed)`]);
+  });
+
+  it("wants a reason for a recorded step", () => {
+    const r = check({ doc: sends({ publishes: true, publishRows: [TEXT] }), recorded: listedStep({ ...noItem, reason: " " }) });
+    refused(r);
+    expect(refusals(r)).toEqual(["! withoutItem[0] needs a reason"]);
   });
 });
 
