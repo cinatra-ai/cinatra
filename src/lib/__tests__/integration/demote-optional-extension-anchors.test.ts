@@ -1,6 +1,6 @@
 /**
- * The core__0004 ledger check and the check of two required connectors
- * always run. With Postgres, the fresh prod
+ * The checks of core__0004 and of two required connectors need no database;
+ * the root suite runs them. With Postgres, the fresh prod
  * fixture proves that the real anchor seeder
  * (ensureStaticBundleLifecycleAnchors) locks exactly the declared required
  * set and leaves a pre-existing optional row untouched (the seeder is
@@ -18,6 +18,7 @@ import { Client } from "pg";
 
 import { buildCreateStoreSchemaQueries } from "@/lib/drizzle-store";
 import { replayStoreSchema } from "@/lib/test-support/store-schema-replay";
+import * as core0004 from "../../../../migrations/core/core__0004_demote-optional-extension-anchors.mjs";
 // The ledger every consumer sees is the manifest.json + manifest.d/ union,
 // computed by the shared reader (plain runtime ESM, same import form).
 import { readManifestUnion } from "../../../../migrations/manifest-reader.mjs";
@@ -85,7 +86,14 @@ describe("declared required set (no DB needed)", () => {
   });
 });
 
-describe("core__0004 ledger entry (no DB needed)", () => {
+describe("core__0004 (no DB needed)", () => {
+  it("sends no statement, up or down", () => {
+    const statements: string[] = [];
+    const pgm = { sql: (text: string) => void statements.push(text) };
+    for (const run of [core0004.up, core0004.down]) Reflect.apply(run, undefined, [pgm]);
+    expect(statements).toEqual([]);
+  });
+
   it("ships its append-only ledger entry (union ledger seq 0004 — manifest.json + manifest.d/ fragments)", () => {
     const { entries, errors } = readManifestUnion(path.join(REPO_ROOT, "migrations")) as {
       entries: Array<{ seq: string; file: string; destructive: boolean; tables: string[] }>;
