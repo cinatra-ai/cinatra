@@ -35,6 +35,7 @@
 //   | `export *` or `export * as x` from a module that defines ids    | leak     |
 //   | `export type { … }`, `export { type x }`                        | none     |
 //   | ID only in the type before the value: `x: typeof ID = …`        | none     |
+//   | ID in the default of a type parameter: `x: <T = typeof ID>() => T` | leak     |
 //   | An export in a comment                                          | none     |
 //   | ID behind a semicolon in the value, as in a function body       | not read |
 //   | A function or class with another name whose body uses ID        | not read |

@@ -15,6 +15,7 @@ import {
   HOST_BUS_CONTRACT_MODULES,
   INDEX_REL,
 } from "../sdk-public-surface-ban.mjs";
+import { stripComments } from "../lib/strip-comments.mjs";
 
 const REPO_ROOT = execSync("git rev-parse --show-toplevel", { encoding: "utf8" }).trim();
 const GATE = resolve(REPO_ROOT, "scripts/audit/sdk-public-surface-ban.mjs");
@@ -86,9 +87,20 @@ test("findLeaks does NOT flag legitimate author value exports", () => {
 
 // The host-only entry exports exactly the fenced ids, each from the module that defines it.
 const INTERNAL = readFileSync(resolve(REPO_ROOT, "packages/sdk-extensions/src/internal.ts"), "utf8");
+const exportedIds = (text) => [...valueExports(stripComments(text))].sort();
+const exportedModules = (text) =>
+  [...new Set([...stripComments(text).matchAll(/from\s*["']\.\/([^"']+)["']/g)].map((m) => m[1]))].sort();
+
+test("the host-only entry gives the same ids and modules with comments and in several statements", () => {
+  const plain = 'export { A_CAPABILITY, B_CAPABILITY } from "./ids";';
+  const written = '// from "./old"\nexport {\n  // the first id\n  A_CAPABILITY,\n} from "./ids";\nexport { B_CAPABILITY } from "./ids";';
+  assert.deepEqual(exportedIds(written), exportedIds(plain));
+  assert.deepEqual(exportedIds(written), ["A_CAPABILITY", "B_CAPABILITY"]);
+  assert.deepEqual(exportedModules(written), ["ids"]);
+});
 
 test("FENCED_CONSTANTS lists each id of the host-only entry once, by name", () => {
-  assert.deepEqual([...FENCED_CONSTANTS].sort(), [...valueExports(INTERNAL)].sort());
+  assert.deepEqual([...FENCED_CONSTANTS].sort(), exportedIds(INTERNAL));
 });
 
 test("findLeaks reads an export behind a comment", () => {
@@ -138,8 +150,7 @@ test("findLeaks does NOT flag a `export *` from a NON host-bus module", () => {
 });
 
 test("HOST_BUS_CONTRACT_MODULES lists each module of the host-only entry once, by name", () => {
-  const modules = [...INTERNAL.matchAll(/from "\.\/([^"]+)"/g)].map((m) => m[1]);
-  assert.deepEqual([...HOST_BUS_CONTRACT_MODULES].sort(), modules.sort());
+  assert.deepEqual([...HOST_BUS_CONTRACT_MODULES].sort(), exportedModules(INTERNAL));
 });
 
 // ---------------------------------------------------------------------------
@@ -173,6 +184,10 @@ for (const type of ["string", "Record<string, string>", "() => string", "{ id: s
 test("wrapperAliasLeaks does NOT flag a constant that only the type names", () => {
   assert.deepEqual(wrapperAliasLeaks("export const mailId: typeof EMAIL_SEND_CAPABILITY = pick();"), []);
   assert.deepEqual(wrapperAliasLeaks("export const mailId: () => typeof EMAIL_SEND_CAPABILITY = pick;"), []);
+});
+
+test("wrapperAliasLeaks flags a constant in the default of a type parameter, as the header says", () => {
+  assert.equal(wrapperAliasLeaks("export const mailId: <T = typeof EMAIL_SEND_CAPABILITY>() => T = pick;").length, 1);
 });
 
 test("the forms that the header calls not read give no leak", () => {
