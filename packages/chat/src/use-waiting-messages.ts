@@ -120,7 +120,7 @@ function followWaiting(threadId: string) {
     async saveEdit(messageId, text) {
       const said = await change(messageId, { text });
       await lookAgain();
-      // The first reply was lost: for the second request the change was over already.
+      // No reply came through, and the server has the words all the same.
       const now = stored(messageId);
       const saved = said === "done" || (now?.message.content === text && !now.beingEdited);
       if (saved) endEdit(messageId);

@@ -85,10 +85,11 @@ describe("the requests for the messages that wait", () => {
 
   it("read what waits, and say when they could not", async () => {
     const all = { hold: "card", messages: [waiting("m-1"), waiting("m-2", { refused: true })] };
-    replies.push([200, all], [200, { hold: null }], [500], [404], "no connection");
+    replies.push([200, all], [200, { hold: null }], [500, { hold: null, messages: [] }], [404], "no connection");
     expect(await client.readWaitingMessages("t-1")).toEqual(all);
     for (let left = 4; left > 0; left -= 1) expect(await client.readWaitingMessages("t-1")).toBeNull();
     expect(replies).toEqual([]);
+    expect(new Set(calls().map(({ cache }) => cache))).toEqual(new Set(["no-store"]));
   });
 
   it("do not say that refused messages wait for a card", async () => {

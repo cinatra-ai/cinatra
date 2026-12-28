@@ -48,7 +48,7 @@ function handle(method: string, address: string, body: Record<string, unknown>):
   else if (send) leave(id);
   else if (body.editing === "begin") message.page = String(page);
   else if (body.editing === "leave") message.page = undefined;
-  else if (message.page !== page) return refuse("edit-lost");
+  else if (message.page !== page && message.content !== body.text) return refuse("edit-lost");
   else if (typeof body.text === "string") Object.assign(message, { content: body.text, page: undefined });
   return new Response(null, { status: 204 });
 }
@@ -213,6 +213,52 @@ describe("what waits in a conversation", () => {
     expect(page.shows()).toEqual([]);
   });
 
+  it("does not take an old look for the news, also when it replies directly after the action", async () => {
+    server.messages = [{ id: "one", content: "one" }];
+    const page = await open();
+    const replies: (() => void)[] = [];
+    const slow = () => { server.slow = new Promise<void>((resolve) => { replies.push(resolve); }); };
+    slow();
+    await pass(3_000); // this look has seen "one"
+    slow();
+    const removed = page.result.current.actions!.remove("one"); // and the look after this one has not
+    await pass(0);
+    replies[0]();
+    await pass(0);
+    replies[1]();
+    await pass(0);
+    expect(await removed).toBe("done");
+    expect(page.shows()).toEqual([]);
+    expect(onSent, "nobody sent it").not.toHaveBeenCalled();
+  });
+
+  it("does not show an old list again when the page needed long to read the conversation", async () => {
+    server.messages = [{ id: "one", content: "one" }, { id: "two", content: "two" }];
+    const page = await open();
+    let read = () => {};
+    onSent.mockReturnValueOnce(new Promise<void>((resolve) => { read = resolve; }));
+    leave("one");
+    await pass(3_000);
+    await page.does((actions) => actions.remove("two"));
+    expect(page.shows()).toEqual([]);
+    read();
+    await pass(0);
+    expect(page.shows()).toEqual([]);
+  });
+
+  it("is deleted also by the page that changes it, and is not held any more", async () => {
+    server.messages = [{ id: "one", content: "one" }];
+    const page = await open();
+    // A second click holds it only once.
+    await page.does((actions) => Promise.all([actions.beginEdit("one"), actions.beginEdit("one")]));
+    await pass(30_000);
+    expect(server.seen.filter((what) => what === "PATCH renew")).toHaveLength(1);
+    expect(await page.does((actions) => actions.remove("one"))).toBe("done");
+    server.seen = [];
+    await pass(60_000);
+    expect(server.seen).not.toContain("PATCH renew");
+  });
+
   it("holds a change as long as the page is open, and until it is saved or left", async () => {
     server.messages = [{ id: "one", content: "one" }];
     const page = await open();
@@ -229,12 +275,20 @@ describe("what waits in a conversation", () => {
     expect(renewals()).toBe(3);
   });
 
-  it("is saved also when the first reply was lost", async () => {
+  it.each([[["lost"]], [["lost", "down", "down"]]] as const)("is saved also when the replies were lost: %s", async (line) => {
     server.messages = [{ id: "one", content: "one" }];
     const page = await open();
     await page.does((actions) => actions.beginEdit("one"));
-    server.line = ["lost"];
+    server.line = [...line];
     expect(await page.does((actions) => actions.saveEdit("one", "other"))).toBe("done");
+  });
+
+  it("is not saved when no request came through, also when its text is the old one", async () => {
+    server.messages = [{ id: "one", content: "one" }];
+    const page = await open();
+    await page.does((actions) => actions.beginEdit("one"));
+    server.line = ["down", "down", "down"];
+    expect(await page.does((actions) => actions.saveEdit("one", "one"))).toBe("failed");
   });
 
   it("cannot be saved by a page that slept while another one changed it", async () => {
@@ -295,5 +349,18 @@ describe("what waits in a conversation", () => {
     const closed = looks();
     await pass(30_000);
     expect(looks()).toBe(closed);
+  });
+
+  it("does not wake a page that was closed while it looked", async () => {
+    server.messages = [{ id: "one", content: "one" }];
+    const page = await open();
+    leave("one");
+    let late = () => {};
+    server.slow = new Promise<void>((resolve) => { late = resolve; });
+    await pass(3_000);
+    page.unmount();
+    late();
+    await pass(0);
+    expect(onSent).not.toHaveBeenCalled();
   });
 });

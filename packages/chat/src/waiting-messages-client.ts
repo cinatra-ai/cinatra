@@ -67,7 +67,6 @@ export async function readWaitingMessages(threadId: string, transport?: Conversa
     const response = await fetch(addressOf(threadId), signed(transport, { cache: "no-store" }));
     if (response.status !== 200) return null;
     const { hold, messages } = (await response.json()) as Waiting;
-    if (!Array.isArray(messages)) return null;
     // What was refused waits for its person, and for no card.
     return { hold: messages.some(({ refused }) => !refused) ? hold : null, messages };
   } catch {
