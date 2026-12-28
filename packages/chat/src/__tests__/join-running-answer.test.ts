@@ -68,6 +68,9 @@ describe("a page that lost its connection", () => {
     const whole = said("a1", "The first and the second.");
     const broken = said("a1", "The first", "The connection was lost.");
     expect(join.repairBrokenAnswers([asked("q1"), broken], [asked("q1"), whole])).toEqual([asked("q1"), whole]);
+    // It broke off at the server too, but later and for another reason.
+    const later = said("a1", "The first and the", "The provider failed.");
+    expect(join.repairBrokenAnswers([asked("q1"), broken], [asked("q1"), later])).toEqual([asked("q1"), later]);
     for (const [shown, stored] of [
       [said("a1", "The first"), whole],
       [broken, said("a1", "The first", "The connection was lost.")],

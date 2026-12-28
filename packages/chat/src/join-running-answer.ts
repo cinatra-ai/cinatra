@@ -61,12 +61,14 @@ export function placeJoinedAnswer(messages: UiMessage[], answer: UiMessage, prom
   return question < 0 ? [...messages, answer] : messages.toSpliced(question + 1, 0, answer);
 }
 
-/** Take the whole answer of the server where this page lost its connection. */
+/** Take the answer of the server where this page lost its connection: the whole one, or
+ *  the one that broke off later, with its own error. */
 export function repairBrokenAnswers(shown: UiMessage[], stored: UiMessage[]): UiMessage[] {
-  const whole = new Map(stored.filter((message) => !message.error).map((message) => [message.id, message]));
+  const there = new Map(stored.map((message) => [message.id, message]));
   const repaired = shown.map((message) => {
-    const other = message.error ? whole.get(message.id) : undefined;
-    return other?.content.startsWith(message.content) ? other : message;
+    const other = message.error ? there.get(message.id) : undefined;
+    if (!other?.content.startsWith(message.content)) return message;
+    return other.content === message.content && other.error === message.error ? message : other;
   });
   return repaired.some((message, at) => message !== shown[at]) ? repaired : shown;
 }
