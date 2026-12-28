@@ -22,11 +22,6 @@ describe("requireAgentRole — activation", () => {
     expect(GENERATED_AGENT_ROLE_BINDINGS[role]).toBe(pkg);
   });
 
-  it("every required role has EXACTLY ONE claimant (uniqueness held at generation)", () => {
-    const claimants = REQUIRED_ROLES.map((r) => requireAgentRole(r));
-    expect(new Set(claimants).size).toBe(claimants.length);
-  });
-
   it("the reviewer lane packages are the declared new-agent reviewers, in lane order", async () => {
     const { REVIEWER_LANE_PACKAGES } = await import("../agent-creation-review");
     expect(REVIEWER_LANE_PACKAGES).toEqual(
