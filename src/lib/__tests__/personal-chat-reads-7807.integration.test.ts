@@ -81,7 +81,7 @@ const people = {
 type Person = keyof typeof people;
 const idOf = (person: Person) => `${person.replace(" ", "-")}-7807r-${suffix}`;
 
-const ways = ["page", "widget", "name in the page", "list", "profile"] as const;
+const ways = ["page", "widget", "name in the page", "list", "list route", "profile"] as const;
 type Way = (typeof ways)[number];
 type Chat = "personal" | "personal, with a team" | "team";
 
@@ -180,6 +180,10 @@ describe.skipIf(!HAS_DB)("who reads a chat (cinatra#7807)", () => {
           return (await import("@/lib/chat-route-resolver")).readChatThreadNameForCurrentActor(id);
         case "list":
           return (await (await import("../../../packages/chat/src/actions")).fetchChatThreads()).filter((t) => t.id === id);
+        case "list route": {
+          const [status, threads] = await said(await http.handleListAssistantThreads());
+          return [status, (threads as Array<{ id: string }>).filter((t) => t.id === id)];
+        }
         case "profile": {
           const { default: Profile } = await import("@/app/users/[userId]/page");
           const html = renderToStaticMarkup(await Profile({ params: Promise.resolve({ userId: idOf("owner") }) }));
@@ -236,6 +240,9 @@ describe.skipIf(!HAS_DB)("who reads a chat (cinatra#7807)", () => {
     };
     try {
       expect(await take(way, id, reader)).not.toContain("secret");
+      // A road that answers with one query has no second call. The profile of another
+      // person asks for no chats at all.
+      if (call === 1 && !(way === "profile" && reader !== "owner")) expect(between.meanwhile).toBeNull();
     } finally {
       between.meanwhile = null;
     }

@@ -50,7 +50,7 @@ beforeEach(() => {
 
 describe("readChatThreadNameForCurrentActor", () => {
   it("names the thread for its owner, and asks about this thread and this reader", async () => {
-    await expect(readChatThreadNameForCurrentActor(THREAD_ID)).resolves.toEqual({
+    expect(await readChatThreadNameForCurrentActor(THREAD_ID)).toEqual({
       state: "named",
       name: "Quarterly plan",
     });
@@ -71,7 +71,7 @@ describe("readChatThreadNameForCurrentActor", () => {
   it("names a team thread for a platform admin who is not on the team", async () => {
     mocks.isPlatformAdmin.mockReturnValue(true);
     mocks.storedAxes.mockReturnValue({ ownerUserId: null, teamId: "team-1", isActorTeamMember: false });
-    await expect(readChatThreadNameForCurrentActor(THREAD_ID)).resolves.toMatchObject({ state: "named" });
+    expect(await readChatThreadNameForCurrentActor(THREAD_ID)).toMatchObject({ state: "named" });
   });
 
   it("names a team thread for a member of the team", async () => {
@@ -80,7 +80,7 @@ describe("readChatThreadNameForCurrentActor", () => {
       teamId: "team-1",
       isActorTeamMember: true,
     });
-    await expect(readChatThreadNameForCurrentActor(THREAD_ID)).resolves.toEqual({
+    expect(await readChatThreadNameForCurrentActor(THREAD_ID)).toEqual({
       state: "named",
       name: "Quarterly plan",
     });
@@ -92,7 +92,7 @@ describe("readChatThreadNameForCurrentActor", () => {
       teamId: null,
       isActorTeamMember: false,
     });
-    await expect(readChatThreadNameForCurrentActor(THREAD_ID)).resolves.toEqual({
+    expect(await readChatThreadNameForCurrentActor(THREAD_ID)).toEqual({
       state: "named",
       name: "Quarterly plan",
     });
@@ -105,7 +105,7 @@ describe("readChatThreadNameForCurrentActor", () => {
       isActorTeamMember: false,
     });
     mocks.payload.mockReturnValue(null);
-    await expect(readChatThreadNameForCurrentActor(THREAD_ID)).resolves.toEqual(UNAVAILABLE);
+    expect(await readChatThreadNameForCurrentActor(THREAD_ID)).toEqual(UNAVAILABLE);
   });
 
   it("tells a reader who does not own the thread nothing, and reads no content", async () => {
@@ -114,7 +114,7 @@ describe("readChatThreadNameForCurrentActor", () => {
       teamId: null,
       isActorTeamMember: false,
     });
-    await expect(readChatThreadNameForCurrentActor(THREAD_ID)).resolves.toEqual(UNAVAILABLE);
+    expect(await readChatThreadNameForCurrentActor(THREAD_ID)).toEqual(UNAVAILABLE);
     expect(mocks.payload).not.toHaveBeenCalled();
   });
 
@@ -124,32 +124,32 @@ describe("readChatThreadNameForCurrentActor", () => {
       teamId: "team-1",
       isActorTeamMember: false,
     });
-    await expect(readChatThreadNameForCurrentActor(THREAD_ID)).resolves.toEqual(UNAVAILABLE);
+    expect(await readChatThreadNameForCurrentActor(THREAD_ID)).toEqual(UNAVAILABLE);
     expect(mocks.payload).not.toHaveBeenCalled();
   });
 
   it("tells nothing with no session, with a session that names no user, and with no thread", async () => {
     mocks.getAuthSession.mockResolvedValueOnce(null);
-    await expect(readChatThreadNameForCurrentActor(THREAD_ID)).resolves.toEqual(UNAVAILABLE);
+    expect(await readChatThreadNameForCurrentActor(THREAD_ID)).toEqual(UNAVAILABLE);
     mocks.getAuthSession.mockResolvedValueOnce({ user: { id: "" }, session: {} });
-    await expect(readChatThreadNameForCurrentActor(THREAD_ID)).resolves.toEqual(UNAVAILABLE);
+    expect(await readChatThreadNameForCurrentActor(THREAD_ID)).toEqual(UNAVAILABLE);
     mocks.storedAxes.mockReturnValue(null);
-    await expect(readChatThreadNameForCurrentActor(THREAD_ID)).resolves.toEqual(UNAVAILABLE);
+    expect(await readChatThreadNameForCurrentActor(THREAD_ID)).toEqual(UNAVAILABLE);
     expect(mocks.payload).not.toHaveBeenCalled();
   });
 
   it("answers blank for a readable thread whose title is empty or only spaces", async () => {
     mocks.payload.mockReturnValueOnce({ id: THREAD_ID, title: "   " });
-    await expect(readChatThreadNameForCurrentActor(THREAD_ID)).resolves.toEqual({ state: "blank" });
+    expect(await readChatThreadNameForCurrentActor(THREAD_ID)).toEqual({ state: "blank" });
     mocks.payload.mockReturnValueOnce({ id: THREAD_ID, title: "" });
-    await expect(readChatThreadNameForCurrentActor(THREAD_ID)).resolves.toEqual({ state: "blank" });
+    expect(await readChatThreadNameForCurrentActor(THREAD_ID)).toEqual({ state: "blank" });
   });
 
   it("tells nothing when a read fails", async () => {
     mocks.storedAxes.mockImplementation(() => {
       throw new Error("database down");
     });
-    await expect(readChatThreadNameForCurrentActor(THREAD_ID)).resolves.toEqual(UNAVAILABLE);
+    expect(await readChatThreadNameForCurrentActor(THREAD_ID)).toEqual(UNAVAILABLE);
     mocks.storedAxes.mockReturnValue({
       ownerUserId: "u1",
       teamId: null,
@@ -158,6 +158,6 @@ describe("readChatThreadNameForCurrentActor", () => {
     mocks.payload.mockImplementation(() => {
       throw new Error("database down");
     });
-    await expect(readChatThreadNameForCurrentActor(THREAD_ID)).resolves.toEqual(UNAVAILABLE);
+    expect(await readChatThreadNameForCurrentActor(THREAD_ID)).toEqual(UNAVAILABLE);
   });
 });
