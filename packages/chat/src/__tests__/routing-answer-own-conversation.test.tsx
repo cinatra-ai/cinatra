@@ -119,7 +119,7 @@ const TOGETHER = { ...OUTSIDE, activeHandle: undefined, isBroadcast: true };
 const CINATRA = { shouldCallLlm: true, chatEndpoint: "/api/assistants/chat" };
 
 /** `together`: the layout in which several assistants take part. */
-async function mount(together = false) {
+async function mount(together = false, initialThreadId = THREAD) {
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
     const path = String(url);
     const json = (value: unknown) => new Response(JSON.stringify(value));
@@ -137,14 +137,15 @@ async function mount(together = false) {
     return json({});
   }));
   const { ChatPage } = await import("../chat-page");
-  const view = render(<ChatPage initialThreadId={THREAD} userId="u-1" />);
+  const view = render(<ChatPage initialThreadId={initialThreadId} userId="u-1" />);
   await waitFor(() => expect(view.container.querySelector('[data-testid="chat-prompt-input"]')).not.toBeNull(), { timeout: 10_000 });
   // The message list sits behind a lazy boundary.
   await act(async () => {
     await import("../chat-messages-view");
     await new Promise((done) => setTimeout(done, 50));
   });
-  vi.useFakeTimers({ shouldAdvanceTime: true });
+  // Once: a second clock would drop the timers of the page before.
+  if (!vi.isFakeTimers()) vi.useFakeTimers({ shouldAdvanceTime: true });
   return view;
 }
 type View = Awaited<ReturnType<typeof mount>>;
@@ -269,6 +270,45 @@ describe("the answer to who answers a message", () => {
     await leave(view);
     await pass(EXTERNAL_TAKEOVER_MS + 100);
     expect(turns).toEqual([]);
+  });
+
+  it.each([["before it is known who answers", CINATRA], ["during the wait for an outside assistant", OUTSIDE]])(
+    "starts no turn when the page itself is replaced by another conversation %s", async (_when, who) => {
+      // red-first-expect: to deeply equal []
+      const view = await mount(true);
+      const answer = await sendUndecided(view, "@acme what is new?");
+      if (who === OUTSIDE) await answer(who);
+      view.unmount();
+      await mount(true, OTHER);
+      if (who === CINATRA) await answer(who);
+      await pass(EXTERNAL_TAKEOVER_MS + 100);
+      expect(turns).toEqual([]);
+    },
+  );
+
+  it.each([["before it is known who answers", CINATRA], ["during the wait for an outside assistant", OUTSIDE]])(
+    "starts its turn when the page is built anew for the same conversation %s", async (_when, who) => {
+      // red-first-pin: built anew for the same conversation before it is known who answers
+      // red-first-pin: built anew for the same conversation during the wait for an outside assistant
+      const view = await mount(true);
+      const answer = await sendUndecided(view, "@acme what is new?");
+      if (who === OUTSIDE) await answer(who);
+      view.unmount();
+      await mount(true);
+      if (who === CINATRA) await answer(who);
+      await pass(EXTERNAL_TAKEOVER_MS + 100);
+      expect(turns.map((turn) => turn.threadId)).toEqual([THREAD]);
+    },
+  );
+
+  it("lets Cinatra answer after the wait for an outside assistant when the reader stayed", async () => {
+    // red-first-pin: lets Cinatra answer after the wait for an outside assistant when the reader stayed
+    const view = await mount(true);
+    resolveMessageRouting.mockResolvedValueOnce(OUTSIDE);
+    await send(view, "@acme what is new?");
+    expect(turns).toEqual([]);
+    await pass(EXTERNAL_TAKEOVER_MS + 100);
+    expect(turns.map((turn) => turn.threadId)).toEqual([THREAD]);
   });
 
   it("is applied when the reader is still there, or is back", async () => {

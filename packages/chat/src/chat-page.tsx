@@ -134,6 +134,10 @@ import { ConversationColumn, CHAT_THREAD_HOST } from "./conversation-column";
 // above.
 // ---------------------------------------------------------------------------
 
+/** The conversation that the reader has open. Kept outside the page, because a page
+ *  that another one replaced still ends what it began (cinatra#8188). */
+let openThreadId: string | null = null;
+
 export function ChatPage({ initialThreadId, initialThreadName, initialAssistantPackage, initialInstanceId, remoteChat, userId, initialMention, initialMode, initialPrompt, widgets = EMPTY_WIDGETS, widgetManifests = EMPTY_WIDGET_MANIFESTS, chatViews = EMPTY_CHAT_VIEWS }: ChatPageProps = {}) {
   // The code highlight follows the MODE, never the palette's name (cinatra#4727).
   const mode = useMode();
@@ -380,7 +384,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
   // (The auto-scroll lock release that used to sit here moved into
   // ConversationColumn with the lock itself — cinatra#2683.)
   useEffect(() => {
-    activeThreadIdRef.current = activeThreadId;
+    activeThreadIdRef.current = openThreadId = activeThreadId;
   }, [activeThreadId]);
 
   // Notify ChatThreadPanel of the active thread so it can highlight without router navigation.
@@ -811,7 +815,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
       // the next render): the AG-UI dispatcher reads the ref for the turn's
       // thread binding, and the routing await below is not guaranteed to span
       // a render flush.
-      activeThreadIdRef.current = threadId;
+      activeThreadIdRef.current = openThreadId = threadId;
       // New thread — reset pause state so stale participants from previous thread don't bleed in.
       setPausedParticipants([]);
       setActiveThreadId(threadId);
@@ -960,7 +964,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
     );
     // The answer is for this message in this conversation only (cinatra#8188): the
     // reader may have opened another one, or edited the message, meanwhile.
-    const isGone = () => activeThreadIdRef.current !== threadId || isEditedAway(userMessage.id);
+    const isGone = () => openThreadId !== threadId || isEditedAway(userMessage.id);
     if (isGone()) return;
     // Optimistically append newly-tagged assistantUserIds BEFORE saveChatThread —
     // triggers the Slack-mode transition the moment the user sends.
