@@ -29,8 +29,8 @@ import { Tabs, TabsContent, TabsTrigger } from "@/components/ui/tabs";
 
 import { ImportAgentForm } from "./import-form";
 import {
-  ImportPackageFromGitHubForm,
-  type UploadGitHubFormHarness,
+  ImportPackageFromRepositoryForm,
+  type UploadRepositoryFormHarness,
 } from "./upload-repository-link-form";
 import type { UploadInstallScopeContext } from "./upload-install-scope-panel";
 
@@ -39,10 +39,10 @@ export type UploadExtensionScreenBodyProps = {
   installScope: UploadInstallScopeContext;
   /**
    * Conformance-harness seam, forwarded untouched to the GitHub tab — see
-   * `UploadGitHubFormHarness` in ./upload-repository-link-form. Absent on
+   * `UploadRepositoryFormHarness` in ./upload-repository-link-form. Absent on
    * every shipped road.
    */
-  githubHarness?: UploadGitHubFormHarness;
+  githubHarness?: UploadRepositoryFormHarness;
   /**
    * Which outer element the body draws around its unchanged subtree.
    *
@@ -97,7 +97,7 @@ export function UploadExtensionScreenBody({
           </TabsContent>
           <TabsContent value="github">
             <div className="soft-panel rounded-card px-6 py-5">
-              <ImportPackageFromGitHubForm
+              <ImportPackageFromRepositoryForm
                 installScope={installScope}
                 harness={githubHarness}
               />

@@ -47,10 +47,10 @@ const CLAIMS: readonly ArbitrableClaim[] = [
   {
     id: "claim-post",
     scope: "platform",
-    objectTypeId: "@cinatra-ai/blog-post-artifact:post",
+    objectTypeId: "@example/field-note-artifact:post",
     claimKind: "dedicated",
     status: "active",
-    extensionPackage: "@cinatra-ai/blog-post-artifact",
+    extensionPackage: "@example/field-note-artifact",
     extensionVersion: "1.0.0",
     generation: 1,
   },
@@ -103,7 +103,7 @@ describe("what the declaration admits", () => {
   });
 
   it("does NOT admit an UNDECLARED artifact type", () => {
-    expect(admitsArtifactType(ADMISSION, "@cinatra-ai/blog-post-artifact:post")).toBe(false);
+    expect(admitsArtifactType(ADMISSION, "@example/field-note-artifact:post")).toBe(false);
   });
 
   it("admits nothing at all when the caller declares nothing", () => {
@@ -137,7 +137,7 @@ describe("what the declaration admits", () => {
     expect(
       admittedArtifactTypes(ADMISSION, [
         "@cinatra-ai/blog-idea-artifact:idea",
-        "@cinatra-ai/blog-post-artifact:post",
+        "@example/field-note-artifact:post",
         "cinatra:file",
       ]),
     ).toEqual(["@cinatra-ai/blog-idea-artifact:idea"]);

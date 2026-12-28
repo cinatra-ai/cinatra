@@ -32,7 +32,7 @@ async function narrow(): Promise<Narrow> {
 }
 
 const IDEA = "@cinatra-ai/blog-idea-artifact";
-const POST = "@cinatra-ai/blog-post-artifact";
+const POST = "@example/field-note-artifact";
 const TYPES = [
   {
     objectTypeId: "@cinatra-ai/blog-idea-artifact:blog-idea",
@@ -41,7 +41,7 @@ const TYPES = [
     extensionLabel: "Blog Idea",
   },
   {
-    objectTypeId: "@cinatra-ai/blog-post-artifact:post",
+    objectTypeId: "@example/field-note-artifact:post",
     extension: POST,
     displayName: "Post",
     extensionLabel: "Blog Post",

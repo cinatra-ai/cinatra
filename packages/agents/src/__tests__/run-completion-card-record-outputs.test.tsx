@@ -351,7 +351,7 @@ describe("the finished run's card draws the output its record carries (cinatra#3
 
   it("draws one row per artifact when both roads can see the same one", async () => {
     objectsStore.listObjectsByFilter.mockImplementation(() => [
-      { id: "art-both", type: "@cinatra-ai/blog-post-artifact:post", data: { title: "Both" } },
+      { id: "art-both", type: "@example/field-note-artifact:post", data: { title: "Both" } },
     ]);
     runWrote("art-both", "art-ledger-only");
 
@@ -369,7 +369,7 @@ describe("the finished run's card draws the output its record carries (cinatra#3
     objectsStore.listObjectsByFilter.mockImplementation(() => [
       {
         id: "art-provenance",
-        type: "@cinatra-ai/blog-post-artifact:post",
+        type: "@example/field-note-artifact:post",
         data: { title: "From provenance" },
       },
     ]);
@@ -388,7 +388,7 @@ describe("the finished run's card draws the output its record carries (cinatra#3
     objectsStore.listObjectsByFilter.mockImplementation(() =>
       Array.from({ length: 60 }, (_, i) => ({
         id: `art-prov-${i}`,
-        type: "@cinatra-ai/blog-post-artifact:post",
+        type: "@example/field-note-artifact:post",
         data: { title: `Provenance ${i}` },
       })),
     );
