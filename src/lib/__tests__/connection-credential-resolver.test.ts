@@ -217,6 +217,7 @@ describe("blob address + caching contract", () => {
   });
 });
 
+// red-first-expect: hasSavedConnection is not a function
 it("says whether any connection is saved under a key", () => {
   listSavedNangoConnections.mockReturnValueOnce([]).mockReturnValueOnce([{ connectionId: "c-1" }]);
   expect(hasSavedConnection("github")).toBe(false);
