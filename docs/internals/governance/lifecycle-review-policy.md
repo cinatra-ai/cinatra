@@ -184,15 +184,17 @@ through. The repair submission expresses this contractually: it carries an
 explicit re-authorization verdict, and the store refuses a response whose verdict
 is false.
 
-**An allowed publication is no such point.** Before a run changes something
-outside Cinatra, a card asks a person of the run's organization. After "Allow",
-the decision belongs to the run: when that person leaves the organization before
-the call, the call still goes out (maintainer decision of 2026-12-28). This holds
-for a step that calls a tool itself, for a tool call of a model step and for a
-job that the run queued. Nothing else changes: the decision has to be released.
-A step or a model uses it once, in the attempt of the run that asked, and only
-while the person can read the items on the card. A person who has left can still
-read the items that are open to the organization.
+**An allowed publication is no such point.** Before a publishing step of a run, a
+card asks a person of the run's organization. After "Allow", the decision
+belongs to the run. It stays valid when that person leaves the organization
+before the call (maintainer decision of 2026-12-28): at the check before the
+call, at the use of the decision by a step or a model, and for a job that the
+run queued. The other checks stay. The decision has to be released, and a step
+or a model uses it once, or once for each item, in the attempt of the run that
+asked. The person has to be able to read the items on the card. In this check, items
+that are open to the organization count as readable for a person who has left.
+A queued job runs in the name of the person who queued it, and that person is
+checked again before it starts: the job of a person who has left does not run.
 
 ## 5. Gate lifetime
 

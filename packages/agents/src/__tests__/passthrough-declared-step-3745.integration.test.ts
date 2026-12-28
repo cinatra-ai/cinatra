@@ -488,12 +488,14 @@ describe.skipIf(!HAS_DB)("an allowed publication after its person has left the o
   const seam = () => (globalThis as { __cinatraArtifactReviewGateSeam?: Seam }).__cinatraArtifactReviewGateSeam!;
   let role: () => Promise<string | null | undefined>;
 
-  // Here the person's sign-in rows, the actor builder and the reading right of the items are real.
+  // Here the person's sign-in rows, the two reads of the membership and the reading right of the items are real.
   beforeAll(async () => {
     await admin.query(`INSERT INTO public."user" (id, name, email, "emailVerified", "createdAt", "updatedAt")
       VALUES ($1, $1, $2, false, now(), now()) ON CONFLICT (id) DO NOTHING`, [PERSON, "person-1@example.test"]);
     const real = await vi.importActual<typeof import("@/lib/authz/build-actor-context-from-run")>("@/lib/authz/build-actor-context-from-run");
-    vi.mocked((await import("@/lib/authz/build-actor-context-from-run")).buildActorContextFromRun).mockImplementation(real.buildActorContextFromRun);
+    const doubled = vi.mocked(await import("@/lib/authz/build-actor-context-from-run"));
+    doubled.buildActorContextFromRun.mockImplementation(real.buildActorContextFromRun);
+    doubled.resolveRunOwnerMembershipOrgRole.mockImplementation(real.resolveRunOwnerMembershipOrgRole);
     role = () => real.resolveRunOwnerMembershipOrgRole({ orgId: ORG, runBy: PERSON });
     seam().releaserMayReadArtifacts = realReadingRight;
   });
@@ -531,7 +533,7 @@ describe.skipIf(!HAS_DB)("an allowed publication after its person has left the o
     expect(await uses(run.id)).toHaveLength(1);
   });
 
-  it("a job that the run queued may call the outside system", async () => {
+  it("the decision that a queued job carries stays valid", async () => {
     const { run, decision } = await allowedThenLeft();
     const { assertJobCarriedDecision } = await import("@/lib/extension-host-context");
     await expect(assertJobCarriedDecision({ runId: run.id, orgId: ORG, publishDecisionId: decision })).resolves.toBeUndefined();
