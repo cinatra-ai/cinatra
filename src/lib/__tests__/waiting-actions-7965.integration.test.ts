@@ -577,13 +577,14 @@ describe.skipIf(!RUN)("what a person does with the messages that wait", () => {
       expect(fake.asked).toEqual([]);
     });
 
-    it("holds them also when the answer had just ended, and the server had not looked yet", async () => {
+    it.each(["message", "run"])("holds them also when the answer had just ended, and the server had not looked yet, by the %s of the answer", async (by) => {
       const thread = await conversation();
       const first = await question(thread);
       await add(thread, "m-1", "a-1");
       runs.onAnswerEnded(() => {});
       await first.end();
-      expect(await stop(thread, "a-1")).toBe("204");
+      const { rows: [ended] } = await db.query(`SELECT run_id FROM ${TURNS} WHERE thread_id = $1 AND message_id = 'a-1'`, [thread]);
+      expect(await stop(thread, by === "run" ? ended.run_id : "a-1")).toBe("204");
       await serverLooks();
       await look(thread);
       expect(await waits(thread)).toBe("stopped m-1");
