@@ -14,7 +14,8 @@ import "server-only";
  *
  * AN ANSWER WITHOUT A COPY stands behind the message that it answers. When that
  * message is not there, or has another answer, nothing is added: a person removed it
- * or asked again, and an old answer must not come back.
+ * or asked again, and an old answer must not come back. The reply of an assistant from
+ * outside is no such answer: it comes when it comes, also to an earlier message.
  *
  * THE NEWEST ANSWER OF A QUESTION COUNTS. The window on a public site keeps the id of
  * a question that is written anew, so an older answer can belong to the old text. Without
@@ -106,6 +107,8 @@ export function showStoredAnswers(
   saved: ReadonlySet<unknown> = new Set(messages.map((message) => message.id)),
 ): Message[] {
   const shown = [...messages];
+  // Only a message to an assistant from outside keeps who has replied to it.
+  const outside = new Set(messages.flatMap(({ mentionState }) => Object.keys(mentionState ?? {})));
   const questionOf = new Map(answers.map(({ answer }) => [answer.messageId, answer.promptMessageId]));
   for (const { answer, message } of answers) {
     const copy = shown.findIndex((other) => other.id === answer.messageId);
@@ -124,7 +127,7 @@ export function showStoredAnswers(
     for (let at = place; shown[at]?.role === "assistant"; at += 1) {
       const other = shown[at]!;
       const ofThePage = saved.has(other.id);
-      answered ||= ofThePage && (!several || other.authorUserId === message.authorUserId);
+      answered ||= ofThePage && (other.authorUserId === message.authorUserId || (!several && !outside.has(String(other.authorUserId))));
       // A card whose own question is gone stands here only because of its time.
       const stray = !ofThePage && questionOf.has(String(other.id)) && questionOf.get(String(other.id)) !== answer.promptMessageId;
       if (!stray) place = at + 1;
