@@ -254,20 +254,21 @@ export function assistantThreadSchemaQueries(schemaName: string): { text: string
       ADD COLUMN IF NOT EXISTS last_writer_seq bigint` },
     { text: `DO $$
       BEGIN
-        ${addConstraintIfAbsentSql(schemaName, "assistant_turns", "assistant_turns_end_reason_check", `CHECK (end_reason IS NULL OR end_reason IN ('done', 'stopped', 'error', 'lost', 'left')) NOT VALID`)}
+        ${addConstraintIfAbsentSql(schemaName, "assistant_turns", "assistant_turns_end_reason_check", `CHECK (end_reason IS NULL OR end_reason IN ('done', 'stopped', 'error', 'lost', 'left'))`)}
       END $$` },
-    { text: `ALTER TABLE "${s}"."assistant_turns" VALIDATE CONSTRAINT assistant_turns_end_reason_check` },
     { text: `CREATE UNIQUE INDEX IF NOT EXISTS assistant_turns_one_running_answer_uniq ON "${s}"."assistant_turns" (thread_id, answer_slot) WHERE status = 'running' AND answer_slot IS NOT NULL` },
-    { text: `CREATE UNIQUE INDEX IF NOT EXISTS assistant_turns_answer_message_uniq ON "${s}"."assistant_turns" (thread_id, message_id) WHERE run_id IS NOT NULL AND message_id IS NOT NULL AND COALESCE(end_reason, '') NOT IN ('lost', 'left')` },
+    { text: `CREATE UNIQUE INDEX IF NOT EXISTS assistant_turns_answer_message_uniq ON "${s}"."assistant_turns" (thread_id, message_id) WHERE run_id IS NOT NULL AND message_id IS NOT NULL AND end_reason IS DISTINCT FROM 'lost'` },
     { text: `CREATE INDEX IF NOT EXISTS assistant_turns_message_idx ON "${s}"."assistant_turns" (thread_id, message_id) WHERE message_id IS NOT NULL` },
-    // `stop_reason`: 'unseen' when the server asked an answer to stop that nobody sees
-    // (`MAX_UNSEEN_ANSWERS`). Empty when a person did. A column that may be empty needs
-    // no numbered migration (migrations/README.md, "Additive").
-    { text: `ALTER TABLE "${s}"."assistant_turns" ADD COLUMN IF NOT EXISTS stop_reason text` },
-    // `ran_tools`: the tools of our own MCP server that ran for an answer, as
-    // `[{ id, name, failed? }]` (`noteRanTool`). A column that may be empty needs no
-    // numbered migration (migrations/README.md, "Additive").
-    { text: `ALTER TABLE "${s}"."assistant_turns" ADD COLUMN IF NOT EXISTS ran_tools jsonb` },
+    // Three columns that may be empty, so they need no numbered migration
+    // (migrations/README.md, "Additive"). `read_by`: the other requests that read a running
+    // answer, each with the time until when that counts (`readAgain`). `ran_tools`: the
+    // tools of our own MCP server that ran for an answer, as `[{ id, name, failed? }]`
+    // (`noteRanTool`). `stop_reason`: 'unseen' when the server asked an answer to stop that
+    // nobody sees (`MAX_UNSEEN_ANSWERS`), and empty when a person did.
+    { text: `ALTER TABLE "${s}"."assistant_turns"
+      ADD COLUMN IF NOT EXISTS read_by jsonb,
+      ADD COLUMN IF NOT EXISTS ran_tools jsonb,
+      ADD COLUMN IF NOT EXISTS stop_reason text` },
     // THE WAITING MESSAGES (cinatra#7965): written while an answer runs, and sent by
     // the server later. Two new tables and two nullable columns, so this start-up DDL
     // is the whole story, also on an upgrade (migrations/README.md, "Additive").

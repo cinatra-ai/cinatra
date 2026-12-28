@@ -232,10 +232,10 @@ describe("newly registered stores — writer-set lockstep", () => {
       "src/lib/assistant-turn-supersede.ts": 1,
       // cinatra#7964: close a lost answer, insert the new one and its question,
       // stop the oldest unseen ones, renew, note a tool that works, end, change an
-      // ended one, note a tool that ran, ask to stop.
-      // 10 -> 13 (cinatra#7965): the ONE statement that sends what waited takes the
+      // ended one, note a tool that ran, two for a reader, ask to stop.
+      // 12 -> 15 (cinatra#7965): the ONE statement that sends what waited takes the
       // messages, writes them into the conversation and raises the version of the lane.
-      "src/lib/assistant-answer-store.ts": 13,
+      "src/lib/assistant-answer-store.ts": 15,
       "src/lib/thread-write-version.ts": 1,
       // cinatra#7965: raise the version of a lane; make the lane, add a message and
       // its pins, take its page copy away; change a message, delete it, its pins and
@@ -359,7 +359,7 @@ describe("newly registered stores — writer-set lockstep", () => {
 
   it("the running answer, the version of a conversation and its waiting messages: every DML export stays registered (cinatra#7964, cinatra#7965)", () => {
     const pinned: Record<string, string[]> = {
-      "src/lib/assistant-answer-store.ts": ["buildAnswerClaim", "changeEndedAnswer", "checkAnswer", "endAnswer", "noteAnswerTool", "noteRanTool", "requestAnswerStop", "sendWaitingMessages"],
+      "src/lib/assistant-answer-store.ts": ["buildAnswerClaim", "changeEndedAnswer", "checkAnswer", "endAnswer", "noteAnswerTool", "noteRanTool", "readAgain", "requestAnswerStop", "sendWaitingMessages", "stopReading"],
       "src/lib/thread-write-version.ts": ["buildThreadWriteVersionQuery"],
       "src/lib/assistant-waiting-store.ts": ["addWaitingMessage", "changeWaitingMessage", "refuseWaitingMessages"],
       "src/lib/assistant-sent-messages.ts": ["buildSentMessagesSaveQuery"],
