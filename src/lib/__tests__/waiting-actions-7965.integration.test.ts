@@ -665,6 +665,15 @@ describe.skipIf(!RUN)("what a person does with the messages that wait", () => {
       await card.decide();
     });
 
+    it("writes nothing at an answer that still runs", async () => {
+      const thread = await conversation();
+      const first = await question(thread);
+      await store.holdAfterStop({ threadId: thread, answer: "a-1" });
+      const { rows } = await db.query(`SELECT status, stop_reason FROM ${TURNS} WHERE thread_id = $1 AND message_id = 'a-1'`, [thread]);
+      expect(rows).toEqual([{ status: "running", stop_reason: null }]);
+      await first.end();
+    });
+
     it("takes back a send now", async () => {
       const thread = await conversation();
       await question(thread);
