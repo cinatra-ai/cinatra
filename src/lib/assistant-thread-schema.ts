@@ -254,12 +254,15 @@ export function assistantThreadSchemaQueries(schemaName: string): { text: string
       ADD COLUMN IF NOT EXISTS last_writer_seq bigint` },
     { text: `DO $$
       BEGIN
-        ${addConstraintIfAbsentSql(schemaName, "assistant_turns", "assistant_turns_end_reason_check", `CHECK (end_reason IS NULL OR end_reason IN ('done', 'stopped', 'error', 'lost', 'left')) NOT VALID`)}
+        ${addConstraintIfAbsentSql(schemaName, "assistant_turns", "assistant_turns_end_reason_check", `CHECK (end_reason IS NULL OR end_reason IN ('done', 'stopped', 'error', 'lost', 'left'))`)}
       END $$` },
-    { text: `ALTER TABLE "${s}"."assistant_turns" VALIDATE CONSTRAINT assistant_turns_end_reason_check` },
     { text: `CREATE UNIQUE INDEX IF NOT EXISTS assistant_turns_one_running_answer_uniq ON "${s}"."assistant_turns" (thread_id, answer_slot) WHERE status = 'running' AND answer_slot IS NOT NULL` },
-    { text: `CREATE UNIQUE INDEX IF NOT EXISTS assistant_turns_answer_message_uniq ON "${s}"."assistant_turns" (thread_id, message_id) WHERE run_id IS NOT NULL AND message_id IS NOT NULL AND COALESCE(end_reason, '') NOT IN ('lost', 'left')` },
+    { text: `CREATE UNIQUE INDEX IF NOT EXISTS assistant_turns_answer_message_uniq ON "${s}"."assistant_turns" (thread_id, message_id) WHERE run_id IS NOT NULL AND message_id IS NOT NULL AND end_reason IS DISTINCT FROM 'lost'` },
     { text: `CREATE INDEX IF NOT EXISTS assistant_turns_message_idx ON "${s}"."assistant_turns" (thread_id, message_id) WHERE message_id IS NOT NULL` },
+    // `read_by`: the other requests that read a running answer, each with the time until
+    // when that counts (`readAgain`). A column that may be empty needs no numbered migration
+    // (migrations/README.md, "Additive").
+    { text: `ALTER TABLE "${s}"."assistant_turns" ADD COLUMN IF NOT EXISTS read_by jsonb` },
     // THE WAITING MESSAGES (cinatra#7965): written while an answer runs, and sent by
     // the server later. Two new tables and two nullable columns, so this start-up DDL
     // is the whole story, also on an upgrade (migrations/README.md, "Additive").

@@ -93,6 +93,8 @@ vi.mock("@/lib/assistant-answer-store", () => ({
   claimAnswer: (...a: unknown[]) => claimAnswer(...a),
   checkAnswer: async () => "go-on",
   endAnswer: (...a: unknown[]) => endAnswer(...a),
+  readAgain: vi.fn(async () => ({ lease: "lease-1", alive: true })),
+  stopReading: vi.fn(async () => {}),
 }));
 vi.mock("@/lib/assistant-thread-store", () => ({
   appendAssistantTurn: (...a: unknown[]) => appendAssistantTurn(...a),
@@ -459,8 +461,8 @@ describe("POST /api/assistants/chat — the SSE turn lifecycle", () => {
     xaddRunEvent.mockRejectedValue(new Error("redis down"));
     let sawAbort = false;
     runChatTurn.mockImplementation(
-      async (args: { send: (e: string, d: unknown) => void; signal?: AbortSignal }) => {
-        args.signal?.addEventListener("abort", () => {
+      async (args: { send: (e: string, d: unknown) => void; stopSignal?: AbortSignal }) => {
+        args.stopSignal?.addEventListener("abort", () => {
           sawAbort = true;
         });
         args.send("text", { content: "never lands" });
@@ -504,13 +506,12 @@ describe("POST /api/assistants/chat: the answer belongs to the server (cinatra#7
   const question = { threadId: "th1", messages: [{ role: "user", content: "hi" }] };
   const answer = { messageId: "m-2", promptMessageId: "m-1" };
 
-  it("asks for the answer under the page's own names, and takes a place unless several answer", async () => {
+  it("asks for the answer under the page's own names, and always for the place of the conversation", async () => {
     await readSse(await POST(chatReq({ ...question, answer })));
-    await readSse(await POST(chatReq({ ...question, answer: { ...answer, several: true } })));
-    expect(claimAnswer.mock.calls.map(([asked]) => asked)).toEqual([
-      expect.objectContaining({ ...answer, slot: "conversation" }),
-      expect.objectContaining({ ...answer, slot: null }),
-    ]);
+    expect(claimAnswer.mock.calls.map(([asked]) => asked)).toEqual([expect.objectContaining({ ...answer, slot: "conversation" })]);
+    // Whether several assistants answer here is said by the stored conversation. A page cannot say it.
+    expect((await POST(chatReq({ ...question, answer: { ...answer, several: true } }))).status).toBe(400);
+    expect(claimAnswer).toHaveBeenCalledOnce();
   });
 
   it("409s while another answer runs, with a code and its run, and asks no assistant", async () => {
@@ -523,7 +524,7 @@ describe("POST /api/assistants/chat: the answer belongs to the server (cinatra#7
   });
 
   it("gives the stored log to a message that was asked before, and asks no assistant", async () => {
-    claimAnswer.mockResolvedValue({ kind: "joined", runId: "run-1", turnId: "turn-1" });
+    claimAnswer.mockResolvedValue({ kind: "joined", runId: "run-1", turnId: "turn-1", reader: "reader-1" });
     xaddRunEvent.mock.calls.push(["run-1", { channel: "ag-ui", type: "RUN_FINISHED" }]);
     const res = await POST(chatReq({ ...question, answer }));
     expect(res.status).toBe(200);
@@ -540,6 +541,7 @@ describe("POST /api/assistants/chat: the answer belongs to the server (cinatra#7
     await vi.waitFor(() => expect(endAnswer).toHaveBeenCalled());
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(closed).toBe(false);
+    expect(JSON.stringify(xaddRunEvent.mock.calls)).not.toContain("RUN_FINISHED");
     store();
     expect(await body).toContain('"type":"RUN_FINISHED"');
   });
@@ -585,6 +587,8 @@ describe("POST /api/assistants/chat: the assignment-scope seams (cinatra#2815)",
     expect(runChatTurn.mock.calls[0][0].sessionId).toBe("th-durable");
     // Its tools ask first whether the answer still has its place (cinatra#7964).
     expect(runChatTurn.mock.calls[0][0].beforeTool).toBeTypeOf("function");
+    // With `signal` alone the provider goes on after "Stop" (cinatra#7836).
+    expect(runChatTurn.mock.calls[0][0].stopSignal).toBeInstanceOf(AbortSignal);
   });
 
   it("hands the DURABLE thread id to a SELECTED assistant's runtime as its session", async () => {
@@ -600,6 +604,7 @@ describe("POST /api/assistants/chat: the assignment-scope seams (cinatra#2815)",
     expect(runAssistantTurn).toHaveBeenCalledTimes(1);
     expect(runAssistantTurn.mock.calls[0][1].sessionId).toBe("th-durable");
     expect(runAssistantTurn.mock.calls[0][1].beforeTool).toBeTypeOf("function");
+    expect(runAssistantTurn.mock.calls[0][1].stopSignal).toBeInstanceOf(AbortSignal);
   });
 
   it("freezes the creating human's scopes on the new thread's own insert", async () => {

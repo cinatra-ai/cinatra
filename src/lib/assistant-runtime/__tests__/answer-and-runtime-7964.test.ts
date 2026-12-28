@@ -58,22 +58,22 @@ import { buildCinatraAssistantRuntimeConfig } from "../cinatra-assistant-config"
 import { runAssistantTurn } from "../runtime";
 
 // Loaded here, so a missing module is a failed test and not a file that does not load.
-const { readAnswer, startAnswer } = (await import("@/lib/assistant-runtime/answer-run")
+const { startAnswer } = (await import("@/lib/assistant-runtime/answer-run")
   .catch(() => ({}))) as typeof import("@/lib/assistant-runtime/answer-run");
 
 async function ask() {
   expect(startAnswer, "the run of an answer exists").toBeTypeOf("function");
   const answer = await startAnswer({
-    threadId: "t-1", assistantUserId: null, messageId: "m-2", promptMessageId: "m-1", several: false,
-    produce: (send, signal, turnIdentity, beforeTool) =>
+    threadId: "t-1", assistantUserId: null, messageId: "m-2", promptMessageId: "m-1",
+    produce: (send, stopSignal, turnIdentity, beforeTool) =>
       runAssistantTurn(buildCinatraAssistantRuntimeConfig(), {
         messages: [{ role: "user", content: "Start the agent" }],
         actorContext: { actorType: "user", userId: "u-1" } as never,
-        userId: "u-1", platformRole: "member", sessionOrgId: null, send, signal, turnIdentity, beforeTool,
+        userId: "u-1", platformRole: "member", sessionOrgId: null, send, stopSignal, turnIdentity, beforeTool,
       }),
   });
   if (answer.kind !== "started") throw new Error(`expected a new answer, got ${answer.kind}`);
-  return { ...answer, pageGoes: readAnswer(answer.runId) };
+  return answer;
 }
 
 describe("an answer of the real runtime whose page goes away", () => {
@@ -106,12 +106,38 @@ describe("an answer of the real runtime whose page goes away", () => {
     };
     const answer = await ask();
     await spoke;
-    answer.pageGoes();
+    answer.leave();
     pageHasGone();
     await answer.ended;
     expect(store.endAnswer).toHaveBeenCalledExactlyOnceWith({
       runId: "r-1", reason: "done", left: true, content: expect.objectContaining({ content: "I start the agent. It runs." }),
     });
     expect(JSON.stringify(store.endAnswer.mock.calls[0]![0].content)).toContain("agent-run-1");
+  });
+
+  it("asks a provider that does not listen for no further step after the answer has to end", async () => {
+    const steps: number[] = [];
+    let release = (): void => {};
+    const until = new Promise<void>((resolve) => { release = resolve; });
+    let over: Promise<void> = Promise.resolve();
+    provider = (input) => (over = (async () => {
+      input.onStepStart(1);
+      input.onTextDelta("Half an answer.");
+      steps.push(1);
+      await until;
+      input.onStepEnd(1);
+      input.onStepStart(2);
+      steps.push(2);
+    })());
+    const answer = await ask();
+    await vi.waitFor(() => expect(steps).toEqual([1]));
+    store.checkAnswer.mockResolvedValue("stop");
+    await answer.ended;
+    release();
+    await over.catch(() => {});
+    expect(steps).toEqual([1]);
+    expect(store.endAnswer).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ runId: "r-1", reason: "stopped", content: expect.objectContaining({ content: "Half an answer." }) }),
+    );
   });
 });

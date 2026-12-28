@@ -231,8 +231,8 @@ describe("newly registered stores — writer-set lockstep", () => {
       // deliberate re-pin, not a silent addition.
       "src/lib/assistant-turn-supersede.ts": 1,
       // cinatra#7964: close a lost answer, insert the new one and its question,
-      // renew, end, change an ended one, ask to stop.
-      "src/lib/assistant-answer-store.ts": 7,
+      // renew, end, change an ended one, two for a reader, ask to stop.
+      "src/lib/assistant-answer-store.ts": 9,
       "src/lib/thread-write-version.ts": 1,
       // cinatra#7965: raise the version of a lane; make the lane, add a message and
       // its pins, take its page copy away; change a message, delete it, its pins and
@@ -356,7 +356,7 @@ describe("newly registered stores — writer-set lockstep", () => {
 
   it("the running answer, the version of a conversation and its waiting messages: every DML export stays registered (cinatra#7964, cinatra#7965)", () => {
     const pinned: Record<string, string[]> = {
-      "src/lib/assistant-answer-store.ts": ["buildAnswerClaim", "changeEndedAnswer", "checkAnswer", "endAnswer", "requestAnswerStop"],
+      "src/lib/assistant-answer-store.ts": ["buildAnswerClaim", "changeEndedAnswer", "checkAnswer", "endAnswer", "readAgain", "requestAnswerStop", "stopReading"],
       "src/lib/thread-write-version.ts": ["buildThreadWriteVersionQuery"],
       "src/lib/assistant-waiting-store.ts": ["addWaitingMessage", "changeWaitingMessage"],
       "src/lib/assistant-sent-messages.ts": ["buildSentMessagesSaveQuery"],

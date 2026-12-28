@@ -245,11 +245,10 @@ describe.skipIf(!RUN)("a reload of the conversation", () => {
     it("shows the complete answer once, and keeps the card of the other one", async () => {
       const threadId = `t-${randomUUID()}`;
       await save(threadId, [question("q1")]);
-      // The pages of two answers went away.
-      await insert(threadId, "first", "completed", "left", { content: "one", parts: [{ type: "tool_call", id: "call-1", name: "show" }], dataParts: [card] });
-      await insert(threadId, "second", "completed", "done", { content: "two" });
-      await insert(threadId, "broken", "error", "left", { content: "thr", error: { message: "It broke." } });
-      const shown = [question("q1"), said(`${threadId}-first`, "one", { dataParts: [card] }), said("a1", "two")];
+      // The server of the first answer was gone. The agent that it had started was kept with it.
+      await insert(threadId, "lost", "error", "lost", { content: "", parts: [{ type: "tool_call", id: "call-1", name: "show" }], dataParts: [card] });
+      await insert(threadId, "second", "completed", "left", { content: "two" });
+      const shown = [question("q1"), said(`${threadId}-lost`, "", { dataParts: [card] }), said("a1", "two")];
       expect(reload(threadId)).toEqual(shown);
       await save(threadId, load(threadId));
       expect(reload(threadId)).toEqual(shown);
