@@ -9476,7 +9476,8 @@ describe("core/extension border — more vendor name positions", () => {
   const IMPORT = "vendor-named-module-import";
   const CONSTANT = "vendor-name-in-module-constant";
   const FUNCTION = "vendor-name-in-local-function";
-  const rules = [MEMBER, HOST, FOLDER, IMPORT, CONSTANT, FUNCTION];
+  const VALUE = "vendor-name-in-permitted-value";
+  const rules = [MEMBER, HOST, FOLDER, IMPORT, CONSTANT, FUNCTION, VALUE];
   const inspect = inspectVendorPositions;
   const scan = (rule: string, files: Record<string, string>) =>
     inspect(files).violations.filter((f) => f.rule === rule).map((f) => `${f.file}::${f.detail}`).sort();
@@ -9979,6 +9980,100 @@ describe("core/extension border — more vendor name positions", () => {
     expect(functions("function quillRun() {}", path)).toEqual(count ? ["quillRun carries quill"] : []);
   });
 
+  const values = (text: string, path = file) => scan(VALUE, { [path]: text }).map((found) => found.slice(`${path}::`.length));
+
+  // The faults cinatra#7326 was filed for, as core wrote them, with a made-up vendor.
+  it.each([
+    ["src/lib/contract.ts", "schema value quill", 'import { z } from "zod";\nexport const siteSchema = z.object({\n  client: z.literal("quill"),\n  sites: z.array(z.string()),\n}).strict();'],
+    ["packages/sample/src/objects.ts", "schema value quill", 'import { z } from "zod";\nregister({\n  schema: z.object({ provider: z.enum(["quill", "default"]).optional() }),\n});'],
+    ["packages/sample/src/policy.ts", "list PROVIDERS value quill", 'export const PROVIDERS = ["quill", "local"] as const;\nexport const policySchema = z.object({ provider: z.enum(PROVIDERS) });'],
+    ["src/lib/token.ts", "list KINDS value quill", 'const KINDS: ReadonlySet<string> = new Set<Kind>([\n  "quill",\n]);'],
+    ["src/lib/guard.ts", "list PUBLIC_PATHS value /api/quill/webhook", 'const PUBLIC_PATHS = [\n  "/api/health",\n  "/api/quill/webhook",\n];'],
+  ])("refuses the permitted value of %s: %s", (path, label, text) => {
+    expect(values(text, path)).toEqual([`${label} carries quill`]);
+    expect(values(text.replaceAll("quill", "neutral"), path)).toEqual([]);
+  });
+
+  // The table of the border document, row by row.
+  it.each<[string, string | null, string[]]>([
+    ["z.literal", "schema", [
+      'const s = z.literal("quill")', "const s = z.literal(`quill`)", 'const s = z.literal(["quill", "local"])', 'const s = z.literal("quill" as const)',
+      'function run() { return z.object({ kind: z.literal(("quill")!) }) }',
+    ]],
+    ["z.enum", "schema", [
+      'const s = z.enum(["quill"])', 'const s = z.enum(["local", "quill"] as const).optional()', 'const s = z.object({ kind: z.array(z.enum(["quill"])) })',
+      'const s = z.enum(["quill"] satisfies Kind[])',
+    ]],
+    ["a default of a schema", "schema", ['const s = z.string().default("quill")', 'const s = z.enum(KINDS).optional().default("quill")']],
+    ["enum beside a type", "schema", [
+      'const s = { type: "string", enum: ["quill"] }', 'run({ kind: { "type": kind, "enum": ["local", "quill"] as const } })',
+      'const s = { type: "object", properties: { default: { type: "string", enum: ["quill"] } } }',
+    ]],
+    ...["properties", "$defs"].map((key): [string, string, string[]] => [`enum directly under ${key}`, "schema", [
+      `const s = { ${key}: { kind: { enum: ["quill"] } } }`, `const s = { ${key}: { examples: ({ enum: ["quill"] } as const) } }`,
+    ]]),
+    ["enum directly under items", "schema", ['const s = { items: { enum: ["quill"] } }', 'const s = { items: [[{ enum: ["quill"] }]] }']],
+    ...["anyOf", "oneOf", "allOf"].map((key): [string, string, string[]] => [`enum directly under ${key}`, "schema", [
+      `const s = { ${key}: [{ enum: ["local"] }, { enum: ["quill"] }] }`,
+    ]]),
+    ...["examples", "default", "const", "enum"].map((key): [string, null, string[]] => [`enum in the data under ${key}`, null, [
+      `const s = { type: "object", ${key}: [{ enum: ["quill"] }] }`, `const s = { type: "object", ${key}: { type: "string", enum: ["quill"] } }`,
+      `const s = { type: "object", ${key}: [{ properties: { kind: { enum: ["quill"] } } }] }`,
+    ]]),
+    ["enum in another object", null, ['const s = [{ enum: ["quill"] }]', 'run({ kind: { enum: ["quill"] } })', 'const s = { properties: { kind: { options: { enum: ["quill"] } } } }']],
+    ["a schema in parentheses", null, ['const s = (z.string()).default("quill")']],
+    ["a constant list", "list KINDS", [
+      'const KINDS = ["quill"]', 'export const KINDS = ["local", "quill"] as const', 'const KINDS: Kind[] = ["quill"]', 'const KINDS = (["quill"] satisfies Kind[])!',
+    ]],
+    ["a constant list in a holder", "list KINDS", [
+      'const KINDS = new Set(["quill"])', 'const KINDS = new Set<string>(["quill"] as const)', 'const KINDS = Object.freeze(["quill"])', 'const KINDS = Object.freeze(new Set(["quill"]))',
+    ]],
+    ["a list elsewhere", null, ['function run() { const KINDS = ["quill"] }', 'const KINDS = pick(["quill"])', 'const KINDS = ["quill"].map(run)', 'const KINDS = new Map(["quill"])']],
+    ["another declaration", null, [
+      'let KINDS = ["quill"]', 'var KINDS = ["quill"]', 'declare const KINDS: ["quill"]',
+      'using KINDS = ["quill"]', 'await using KINDS = ["quill"]', 'const [KINDS] = ["quill"]',
+    ]],
+    ["an object or list inside a list", null, ['const KINDS = [{ id: "quill" }]', 'const KINDS = [["quill", 1]]']],
+    ["a string that is not written out", null, ["const KINDS = [`quill-${other}`]", 'const KINDS = ["qu" + "ill"]', "const s = z.literal(QUILL)", "const s = z.enum(quillKinds)"]],
+    ["a text or a web link", null, ['const KINDS = ["use quill"]', 'const KINDS = ["https://quill.example"]', 'const s = z.string().default("use quill")']],
+    ["another text of a schema", null, ['const s = z.string().describe("quill")', 'const s = z.string().startsWith("quill")', 'const s = other.literal("quill")', 'const s = { type: "quill" }']],
+    ["a value that only starts with a vendor", null, ['const KINDS = ["quilling", "tranquill"]', 'const s = z.literal("quilling")']],
+  ])("reads %s", (_form, place, texts) => {
+    for (const text of texts) {
+      expect(values(text), text).toEqual(place ? [`${place} value quill carries quill`] : []);
+      expect(values(text.replaceAll("quill", "neutral")), text).toEqual([]);
+    }
+  });
+
+  it("names each value once per list and once for all schemas of a file", () => {
+    expect(values('const A = ["quill", "quill", "sable"]; const B = ["quill"]; const s = z.union([z.literal("quill"), z.enum(["quill"])])')).toEqual([
+      "list A value quill carries quill", "list A value sable carries sable", "list B value quill carries quill", "schema value quill carries quill",
+    ]);
+  });
+
+  it.each([
+    ["src/lib/quill.ts", 1], ["src/app/run/page.tsx", 1], ["packages/sample/src/run.mjs", 1],
+    ["src/lib/run.test.ts", 0], ["src/lib/generated/run.ts", 0], ["src/lib/run.d.ts", 0], ["packages/sample/run.ts", 0],
+  ])("reads the permitted values of %s: %i", (path, count) => {
+    expect(values('const KINDS = ["quill"]', path)).toEqual(count ? ["list KINDS value quill carries quill"] : []);
+  });
+
+  it("finds a list that a schema of another file takes by name where the list stands", () => {
+    const files = (value: string) => ({
+      "src/lib/kinds.ts": `export const KINDS = ["${value}"];`,
+      "src/lib/schema.ts": 'import { KINDS } from "./kinds";\nexport const s = z.enum(KINDS);',
+    });
+    expect(scan(VALUE, files("quill"))).toEqual(["src/lib/kinds.ts::list KINDS value quill carries quill"]);
+    expect(scan(VALUE, files("neutral"))).toEqual([]);
+  });
+
+  it("reads a schema in a source file and not the same schema in a .json file", () => {
+    const schema = '{ "type": "string", "enum": ["quill"] }';
+    expect(values(`export default ${schema}`, "src/lib/schema.ts")).toEqual(["schema value quill carries quill"]);
+    expect(values(schema, "src/lib/schema.json")).toEqual([]);
+    expect(values(schema, "packages/sample/src/schema.json")).toEqual([]);
+  });
+
   // The host of public package archives, whose download stays in core.
   const archiveHosts = [
     "packages/cli/src/extension-source-hosts.mjs::value of constant DEFAULT_ARCHIVE_HOST carries github",
@@ -9986,6 +10081,15 @@ describe("core/extension border — more vendor name positions", () => {
     "packages/skills/src/repository-package-intake.ts::value of constant GITHUB_ROAD_HOST carries github",
     "src/lib/supplied-package-install.ts::value of constant ARCHIVE_HOST carries github",
   ].map((key) => `${CONSTANT}::${key}`);
+  // The same host in a list, a type name of the published agent file format, and the source of a skill.
+  const permitted = [
+    ...archiveHosts,
+    `${VALUE}::packages/cli/src/extension-source-hosts.mjs::list DEFAULT_GIT_HOSTS value github.com carries github`,
+    `${VALUE}::packages/agents/src/oas-compiler.ts::schema value OpenAiConfig carries openai`,
+    ...["github.com", "www.github.com", "codeload.github.com"].map((host) => `${VALUE}::packages/skills/src/github.ts::list GITHUB_ARCHIVE_HOSTS value ${host} carries github`),
+    `${VALUE}::packages/skills/src/skill-source.ts::list SKILL_SOURCE_ORIGINS value github carries github`,
+    `${VALUE}::packages/skills/src/agent-skill-assignability.ts::list PACKAGE_ID_PREFIXES value github: carries github`,
+  ];
 
   it("matches all ledgers to one scan and records an issue for each row", () => {
     const { findings } = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
@@ -9997,7 +10101,7 @@ describe("core/extension border — more vendor name positions", () => {
       expect(entries.map((row) => row.key).sort(), rule).toEqual(keys);
       // A row without a removing issue is one of the permitted places. Fewer of them is fine.
       const stays = entries.filter((row) => !/cinatra#\d+ removes it\.$/.test(row.reason)).map((row) => `${row.rule}::${row.key}`);
-      expect(stays.filter((key) => !archiveHosts.includes(key))).toEqual([]);
+      expect(stays.filter((key) => !permitted.includes(key))).toEqual([]);
     }
   }, 120_000);
 
@@ -10030,6 +10134,22 @@ describe("client packages kept out of the app bundle", () => {
       ...files,
       "scripts/audit/core-outside-system-gate.allow.json": JSON.stringify({ dependencies: { plume: "library" } }),
       "scripts/audit/core-outside-system-gate.recorded.json": JSON.stringify({ dependencies: [{ name: "quill" }] }),
+      "pnpm-lock.yaml": files["pnpm-lock.yaml"] ?? JSON.stringify({
+        importers: {
+          ".": { dependencies: { rag: { version: "1.0.0" } }, devDependencies: { plume: { version: "2.0.0" } } },
+          "packages/made-up": { dependencies: { plume: { version: "1.0.0(rag@1.0.0)" } } },
+          "extensions/example-org/nib-connector": { dependencies: { plume: { version: "3.0.0" } } },
+        },
+        snapshots: {
+          "plume@1.0.0(rag@1.0.0)": { dependencies: { feather: "1.0.0", vane: "barb@4.0.0" } },
+          "plume@2.0.0": { dependencies: { mould: "1.0.0" } },
+          "plume@3.0.0": { dependencies: { shaft: "1.0.0" } },
+          "feather@1.0.0": { dependencies: { ink: "1.0.0" }, optionalDependencies: { down: "1.0.0" } },
+          "barb@4.0.0": { dependencies: { hook: "1.0.0" } },
+          "rag@1.0.0": { dependencies: { lint: "1.0.0" } },
+          ...Object.fromEntries(["down", "hook", "ink", "lint", "mould", "shaft"].map((name) => [`${name}@1.0.0`, {}])),
+        },
+      }),
       "extensions/example-org/nib-connector/package.json": JSON.stringify({
         cinatra: { kind: "connector" }, dependencies: { ink: "1", plume: "1" },
         devDependencies: { pen: "1" }, peerDependencies: { brush: "1" },
@@ -10041,17 +10161,56 @@ describe("client packages kept out of the app bundle", () => {
 
   it("reports connector clients, recorded SDKs and their scopes once per package", () => {
     const result = inspect({
-      [file]: manifest("ink", "plume", "pen", "brush", "paper", "blotter", "quill", "ink", "@quill/core", "@ink/core", "@quills/core"),
+      [file]: manifest("ink", "plume", "quill", "ink", "@quill/core"),
     });
-    expect(result.violations.filter((f) => f.rule === rule).map((f) => [f.detail, f.line])).toEqual([
-      ["external package ink", 1], ["external package quill", 1], ["external package @quill/core", 1],
+    const client = "core's hand-kept build list names the client package of an outside system. The connector that uses it declares it.";
+    expect(result.violations.filter((f) => f.rule === rule).map((f) => [f.detail, f.line, f.message])).toEqual([
+      ["external package ink", 1, client], ["external package quill", 1, client], ["external package @quill/core", 1, client],
     ]);
+  });
+
+  const reported = (...names: string[]) => inspect({ [file]: manifest(...names) }).violations
+    .filter((f) => f.rule === rule).map((f) => [f.detail, f.message]);
+
+  it.each([
+    ["that nothing installs", "blotter"],
+    ["of the scope of a connector's client", "@ink/core"],
+    ["whose scope only begins like a recorded name", "@quills/core"],
+    ["that a connector names for development", "pen"],
+    ["that a connector names as a peer", "brush"],
+    ["of an artifact", "paper"],
+    ["of core that is not on the allow list", "rag"],
+    ["brought by a dependency that is not on the allow list", "lint"],
+    ["brought by a development dependency", "mould"],
+    ["brought only in the version a connector installs", "shaft"],
+  ])("reports a package %s", (_, name) => {
+    expect(reported("plume", name)).toEqual([[`external package ${name}`, expect.stringContaining("not on the allow list")]]);
+  });
+
+  // red-first-pin: accepts a package on the allow list
+  it("accepts a package on the allow list", () => {
+    expect(reported("plume")).toEqual([]);
+  });
+
+  // red-first-pin: accepts a package that an allowed dependency of core brings, at any depth
+  it("accepts a package that an allowed dependency of core brings, at any depth", () => {
+    expect(reported("feather", "down", "vane", "hook")).toEqual([]);
+  });
+
+  const rootOnly = '{"importers":{".":{"dependencies":{"plume":{"version":"1.0.0"}}}}';
+  it.each([
+    "{}", '{"importers":{},"snapshots":{}}', `${rootOnly}}`, `${rootOnly},"snapshots":{}}`,
+    '{"importers":{"packages/made-up":{"dependencies":{"plume":{"version":"1.0.0"}}}},"snapshots":{"plume@1.0.0":{}}}',
+    '{"importers":{".":{"dependencies":{}}},"snapshots":{"plume@1.0.0":{}}}', "a: [", "",
+  ])("stops when the lockfile gives no packages (%s)", (lock) => {
+    expect(() => inspect({ [file]: manifest("blotter"), "pnpm-lock.yaml": lock })).toThrow();
+    expect(inspect({ [file]: manifest("plume"), "pnpm-lock.yaml": lock }).violations).toEqual([]);
   });
 
   it("checks only the package when entries have additional fields", () => {
     const result = inspect({ [file]: JSON.stringify({
       nextServerExternalPackages: [
-        { package: "example-lib", reason: "native binary" },
+        { package: "plume", reason: "native binary" },
         { package: "ink", reason: "native binary" },
       ],
     }) });
@@ -10067,7 +10226,7 @@ describe("client packages kept out of the app bundle", () => {
 
   it("ignores a client package listed only in next.config.ts", () => {
     expect(inspect({
-      [file]: manifest("blotter"),
+      [file]: manifest("plume"),
       "next.config.ts": 'export default { serverExternalPackages: ["ink"] };',
     }).violations).toEqual([]);
   });

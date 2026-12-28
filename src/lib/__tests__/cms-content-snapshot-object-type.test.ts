@@ -16,6 +16,7 @@ import { describe, it, expect, beforeAll } from "vitest";
 // ---------------------------------------------------------------------------
 
 import { objectTypeRegistry } from "@cinatra-ai/objects";
+import { resolveArtifactContentClass } from "@/lib/artifacts/artifact-content-channel";
 
 // The capture writer that owned this constant is gone (cinatra#3862); the
 // registered id is the contract.
@@ -42,6 +43,12 @@ describe("@cinatra-ai/objects:cms-content-snapshot is a registered host artifact
     expect(def?.isArtifact?.accepts?.file?.mimeTypes).toEqual([
       "application/vnd.cinatra.cms-fields+json",
     ]);
+  });
+
+  // red-first-pin: its declared form is projected as text, so its display reads the content and does not fetch
+  it("its declared form is projected as text, so its display reads the content and does not fetch", () => {
+    const [form] = objectTypeRegistry.resolve(CMS_SNAPSHOT_OBJECT_TYPE)?.isArtifact?.accepts?.file?.mimeTypes ?? [];
+    expect(resolveArtifactContentClass({ form: "file", mime: form ?? "" })).toBe("text");
   });
 
   it("is artifact-safe by disposition — the library/type-admission gate", () => {

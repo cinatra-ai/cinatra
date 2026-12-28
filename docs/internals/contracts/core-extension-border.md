@@ -650,7 +650,7 @@ and 6, and the declared identity property of cinatra#5481.
 Stage 8 (cinatra#5481, stage 6, rule `vendor-short-name-key-in-core`) reads a vendor short name (the
 same derived set) as a key of an object literal that is a lookup table, in a product file of any
 source kind. A key is a written key: a property, a shorthand, a method, a getter or a setter, named by
-an identifier, a string or a bracketed string. The object is a lookup table at one of two positions:
+an identifier, a string or a bracketed string. The object is a lookup table at one of three positions:
 
 - declared: a type declared on the object (`as T`, `satisfies T`, the angle-bracket cast, or the type
   of the `const` or class property it initializes, also through `Object.freeze(...)`) is a table type,
@@ -663,7 +663,13 @@ an identifier, a string or a bracketed string. The object is a lookup table at o
   (`NAME[id]`, for a class property `this.NAME[id]`, also `?.[`). The TypeScript checker resolves the
   receiver to its declaration within the file, so a parameter or local that shadows the name reads
   its own declaration, not the table. A key that is one of the host port names the SDK declares is not read here, because an
-  object of port builders is looked up by port name.
+  object of port builders is looked up by port name;
+- looked up one member deep (cinatra#7325): the same file reads `NAME.inner[id]` or `NAME["inner"][id]`
+  by a computed key. `NAME` is a variable without a declared type, and both its initializer and the
+  member `inner` are object literals as written. The member has a plain identifier, string or number
+  name. The table is called `NAME.inner` in the finding. Here one bare string or number literal is a
+  fixed key and every other key is computed, a tag operand too. A plain write and a delete are no
+  read. Host port names are not read here either.
 
 Not read: an object that `pack-short-name-set-in-core` reports as a closed set, which stays with that
 rule; an object whose declared key type is any other named type, which is core's own vocabulary (on
@@ -677,8 +683,10 @@ provider's output schema policy and its skill delivery mechanism, and one connec
 fields.
 
 Stated limits of stage 8: an object returned or passed in place under a function's declared return or
-parameter type, a table looked up in another file or through another name (an alias, another
-object's property), a key built at run time (`[QUILL]`, a template with a substitution) and names outside the
+parameter type, a table looked up in another file or through an alias, a table without a declared
+table type that is a member of another object in any form but the one above (another declared type or
+a wrapper on either object, a deeper level, a spread, an imported object, a computed member name, a computed destructuring, a value
+assigned after the declaration), a key built at run time (`[QUILL]`, a template with a substitution) and names outside the
 vendor set are not read. A table whose key type is named against its meaning takes a disguise.
 
 Next stage: the type position (`T["<name>"]`), and the declared identity property of cinatra#5481.
@@ -1910,8 +1918,20 @@ importing directly or through workspace package exports, and other product files
 importing either way. An existing host or provider finding for the same importing file and
 target module takes precedence, even when it names a different folder on the path.
 
+The SDK member, host service id, package folder, import, module constant, local function and stack
+file rules read these names too. A place they find stands under the id of that rule.
+
 The ledger stores the rule id separately. The key is `<path>::<detail> [<original reading>]`,
 including any occurrence number in the detail.
+
+Not read: whatever the reading in use does not read, as its stage above states. Among them are:
+
+- a name passed to a call other than `.includes`, `.has` and `.indexOf`, such as `.get`;
+- a name held in a named list or set that is asked with a variable (`NAMES.includes(id)`);
+- a literal key in the type arguments of a generic type other than `Pick`, `Omit`, `Extract` and
+  `Exclude`;
+- a longer key that carries a host or provider name, as an object key without quotes
+  (`{ quillLogin: 1 }`).
 
 A connector without a connection key names its outside system in `cinatra.outsideSystem`; see
 the next section.
@@ -1928,7 +1948,8 @@ with the same comparison:
 - decisions, lookups, object keys, types and tags, by exact spelling
 - file, folder, route, table, job and export names, and the imports of modules so named
 - the positions of the next sections: SDK members, host service ids, package folders,
-  module imports, module constants, local functions, stack files and core addresses
+  module imports, module constants, local functions, permitted values, stack files and core
+  addresses
 
 A name with `ordinaryWord: true` is a word core uses itself, as in `execution plane`. The rule
 reads it only as a whole string literal:
@@ -1937,6 +1958,7 @@ reads it only as a whole string literal:
 | --- | --- | --- |
 | A decision, a lookup, a quoted object key, a type | `provider === "plane"` | finding |
 | The whole value of a module constant | `const SYSTEM = "plane"` | finding |
+| A value that a schema or a top-level constant list permits | `z.enum(["plane"])` | finding |
 | A type or kind that names a connector or a connection | `row.connectorKind === "plane"` | finding |
 | Any other type or kind | `row.kind === "plane"` | none |
 | An object key without quotes | `{ plane: 1 }` | none |
@@ -2054,8 +2076,7 @@ The name and the value each give at most one finding, with the whole word and le
 above. Both point to the name's line. This rule looks at no other rule: a place that another
 rule also records stands in both lists, and goes from both when it is removed.
 
-Later stages cover web links, migrations, call arguments, table names in raw SQL
-and schema values.
+Later stages cover web links, migrations, call arguments and table names in raw SQL.
 
 ### `vendor-name-in-local-function`
 
@@ -2079,6 +2100,36 @@ Whole word parts count, and a name gives one place per file, with the ledger rul
 
 Parentheses, `as`, `satisfies` and `!` around a value change nothing. The next stage covers methods
 and properties that hold a function.
+
+### `vendor-name-in-permitted-value`
+
+In the same product code roots, the gate reads the strings that a schema or a top-level constant
+list permits. A schema that takes its list by name, also from another file, is covered where the
+list stands. A `const` counts as in the rule above.
+
+| Written form | Read |
+| --- | --- |
+| `z.literal("quill")` and `z.literal(["quill"])` | yes |
+| `z.enum(["quill"])` | yes |
+| `.default("quill")` on a schema that starts with `z.` | yes |
+| `enum: ["quill"]` in a JSON schema: an object with a `type`, or one directly under `properties`, `$defs`, `items`, `anyOf`, `oneOf` or `allOf` | yes |
+| `enum` in the data under `examples`, `default`, `const` or `enum`, or in another object | no |
+| `const KINDS = ["quill"]` at the top level | yes |
+| `const KINDS = new Set(["quill"])` or `Object.freeze(["quill"])` at the top level | yes |
+| A list in a function or behind another call | no |
+| `let`, `var` and `declare const` | no |
+| An object or a list inside a list | no |
+| A template with a substitution, or a name in place of the string | no |
+| A text with whitespace or a web link | no |
+| `.describe("…")` and other texts of a schema | no |
+| A schema in parentheses, as in `(z.string()).default("quill")` | no |
+| A schema in a `.json` file | no |
+
+Parentheses, `as`, `satisfies` and `!` around a value change nothing. A value gives one place per
+list and file, and one per file for all its schemas, with the whole word and ledger rules above.
+Limit: lists between a keyword and its object do not count, so the object in
+`items: [[{ enum: ["quill"] }]]` is read as if it stood directly under `items`.
+
 
 ### Vendor names in stack files (cinatra#7328, stages 1 and 3–5)
 
@@ -2152,7 +2203,7 @@ only the hand-kept list, `nextServerExternalPackages` in
 a missing or non-array list gives this rule nothing to read. The generator
 in `scripts/config/generate-build-config.mjs` validates the manifest.
 
-The rule reports a package when either condition holds.
+The rule reports a package when one of these conditions holds.
 
 - A pinned extension with `cinatra.kind` equal to `connector` lists it in
   `dependencies` and the `dependencies` map in
@@ -2161,13 +2212,19 @@ The rule reports a package when either condition holds.
 - It appears in `dependencies[].name` in
   `scripts/audit/core-outside-system-gate.recorded.json` or belongs to the npm
   scope of an unscoped name recorded there. For example, `quill` covers `@quill/core`.
+- It is not in the `dependencies` map of the allow list, and no package of that map
+  brings it. `pnpm-lock.yaml` gives what they bring: the rule starts at the
+  `dependencies` of the root and of `packages/*` that the map holds, and follows
+  `dependencies` and `optionalDependencies` of `snapshots` at any depth. It reads the
+  lockfile only when a name is not in the map, and stops when the lockfile gives no
+  `dependencies` for the root or no `snapshots`.
 
 This rule starts with no recorded places. The gate fails closed on unreadable
 pinned manifests or either unreadable list.
 Each reported package has one key,
 `config/build-config.manifest.json::external package <name>`, at line 1.
-**Stated limit.** Helper packages identified by neither source
-produce no finding.
+**Stated limit.** A package that an allowed dependency brings and no connector
+names produces no finding.
 
 ### `connector-short-name-in-core-address` (cinatra#7772)
 

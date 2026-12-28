@@ -103,6 +103,8 @@ describe("the outside system a connector declares", () => {
     ["object key in quotes", "vendor-short-name-key-in-core", (n) => code(`const A: Record<string, number> = { "${n}": 1 };`)],
     ["type", "vendor-short-name-type-in-core", (n) => code(`type A = Ctx["${n}"];`)],
     ["value of a constant", "vendor-name-in-module-constant", (n) => code(`const SYSTEM = "${n}";`)],
+    ["value a schema permits", "vendor-name-in-permitted-value", (n) => code(`const A = z.enum(["${n}"]);`)],
+    ["member of a constant list", "vendor-name-in-permitted-value", (n) => code(`const A = ["${n}"];`)],
   ];
   /** Where the name stands inside a name of core's: read only for a name that is no ordinary word. */
   const NAMES: [place: string, reading: string, files: (name: string) => Files][] = [
