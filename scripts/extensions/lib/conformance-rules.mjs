@@ -16,6 +16,7 @@ import {
   checkManifest as checkManifestOfTree,
   setTypeScriptParserLoader,
 } from "../../../packages/extensions/check/src/conformance-rules.mjs";
+import { plainPath } from "../../../packages/extensions/check/src/package-files.mjs";
 
 export * from "../../../packages/extensions/check/src/conformance-rules.mjs";
 
@@ -569,7 +570,7 @@ export function folderTree(pkgDir) {
     readText: (rel) => readFileSync(join(pkgDir, rel), "utf8"),
     locate(raw) {
       const root = resolve(pkgDir);
-      const abs = resolve(root, raw);
+      const abs = resolve(root, plainPath(raw));
       // `sep`, not a hardcoded "/": a hardcoded separator rejects every valid
       // nested path on Windows.
       return { inside: abs === root || abs.startsWith(root + sep), rel: relative(root, abs).split(sep).join("/") };

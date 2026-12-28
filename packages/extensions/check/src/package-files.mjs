@@ -4,6 +4,20 @@
 
 import { posix } from "node:path";
 
+/** `raw` with each "." and ".." applied, in one pass over its parts. No "/" at the end; "" is the folder itself. */
+export function plainPath(raw) {
+  const path = String(raw);
+  const parts = [];
+  let above = 0;
+  for (const part of path.split("/")) {
+    if (part === "" || part === ".") continue;
+    if (part !== "..") parts.push(part);
+    else if (parts.pop() === undefined) above += 1;
+  }
+  if (path.startsWith("/")) return `/${parts.join("/")}`;
+  return [...Array(above).fill(".."), ...parts].join("/");
+}
+
 /** `rel` below the package folder, "" for the folder itself, null outside it. */
 function inPackage(rel) {
   const at = posix.join("/package", String(rel));
@@ -45,18 +59,9 @@ export function packageTree(files) {
     },
     readText: (rel) => Buffer.from(readBytes(rel)).toString("utf8"),
     locate(raw) {
-      // One pass over the parts of the path. The answer is that of posix.normalize without
-      // a "/" at the end; the package folder itself is "".
-      const path = String(raw);
-      const parts = [];
-      let above = 0;
-      for (const part of path.split("/")) {
-        if (part === "" || part === ".") continue;
-        if (part !== "..") parts.push(part);
-        else if (parts.pop() === undefined) above += 1;
-      }
-      if (path.startsWith("/")) return { inside: false, rel: parts.map((part) => `/${part}`).join("") };
-      return { inside: above === 0, rel: [...Array(above).fill(".."), ...parts].join("/") };
+      const at = plainPath(raw);
+      const inside = !posix.isAbsolute(at) && at !== ".." && !at.startsWith("../");
+      return { inside, rel: at === "/" ? "" : at };
     },
     leavesThroughLink: () => false,
     packedFiles: () => ({ files: paths }),
