@@ -95,6 +95,8 @@ export type EditAndResendDeps = {
   waitForExternalReply: (handle: string, contextMessages: Message[], anchorMessageId: string) => void;
   /** End that wait when it belongs to one of the removed messages. */
   endExternalWait: (removedMessageIds: ReadonlySet<string>) => void;
+  /** Whether a later edit removed this message meanwhile. */
+  isTakenBack: (messageId: string) => boolean;
   userId?: string;
   /** `contextMessages` is what the MODEL is asked to answer, which for this
    *  flow is NOT the transcript it persists: the payload carries what arrived
@@ -364,7 +366,7 @@ export async function editAndResend(
     // Routing failed. The turn then goes to the assistant of the chat, which is
     // right only for a message that names nobody, and only while nobody is paused.
     if (countMentions(editedMessage.content) > 0 || pausedParticipants.length > 0) {
-      if (!stillOnOriginThread()) return;
+      if (!stillOnOriginThread() || deps.isTakenBack(editedMessage.id)) return;
       setMessages((prev) => [...prev, nobodyAnswered()]);
       return;
     }
@@ -374,8 +376,9 @@ export async function editAndResend(
   // everything below it is the edit's: the assistant handle it resolved, the
   // mentions it owes the connector poll, the turn it dispatches. None of that
   // belongs to a thread the user moved to meanwhile, and `streamResponse` would
-  // read that thread off the LIVE ref.
-  if (!stillOnOriginThread()) return;
+  // read that thread off the LIVE ref. A later edit may have taken this message
+  // back in the same window; then nobody may answer it.
+  if (!stillOnOriginThread() || deps.isTakenBack(editedMessage.id)) return;
 
   let handle = activeAssistantHandle;
   let endpoint: string | undefined;

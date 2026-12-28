@@ -60,6 +60,7 @@ async function edit(text: string, over: Partial<EditAndResendDeps> = {}) {
       tagAssistants,
       waitForExternalReply,
       endExternalWait,
+      isTakenBack: () => false,
       ...over,
     } as EditAndResendDeps,
     "u1",
@@ -136,6 +137,16 @@ describe.each([false, true])("an edited message (Slack layout: %s)", (isSlackMod
     expect(streamResponse).not.toHaveBeenCalled();
     expect(transcript.at(-1)?.error).toBe("Nobody answered, because it could not be checked who answers. Try again.");
   });
+
+  it.each([["routing answers", hostRuntime("acme")], ["routing fails", null]])(
+    "gets no answer when a later edit took it back before %s", async (_name, answer) => {
+      // red-first-expect: expected "vi.fn()" to not be called at all
+      if (answer) resolveMessageRouting.mockResolvedValue(answer);
+      else resolveMessageRouting.mockRejectedValue(new Error("offline"));
+      const { streamResponse, transcript } = await edit("again", { isSlackMode, isTakenBack: (id) => id === "edited-1" });
+      expect(streamResponse).not.toHaveBeenCalled();
+      expect(transcript.map((m) => m.id)).toEqual(["edited-1"]);
+    });
 
   it("leaves the choice to the server when the question who answers fails", async () => {
     resolveMessageRouting.mockRejectedValue(new Error("offline"));

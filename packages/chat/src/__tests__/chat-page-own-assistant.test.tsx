@@ -179,6 +179,20 @@ async function openTheOther(view: ReturnType<typeof render>) {
   expect(view.getByText("another question")).toBeTruthy();
 }
 
+async function editTo(view: ReturnType<typeof render>, text: string) {
+  fireEvent.click(view.container.querySelectorAll('[title="Edit message"]')[0]!);
+  const draft = await waitFor(() => {
+    const field = view.container.querySelector("textarea");
+    expect(field).not.toBeNull();
+    return field as HTMLTextAreaElement;
+  });
+  fireEvent.change(draft, { target: { value: text } });
+  fireEvent.keyDown(draft, { key: "Enter" });
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(200);
+  });
+}
+
 /** An answer that comes only when the test says so. */
 function held<T>() {
   let settle!: (value: T) => void;
@@ -291,20 +305,33 @@ describe("the page in the chat of another assistant", () => {
     await send(view, "what is new?");
     // The assistant is paused by the time the message is edited.
     resolveMessageRouting.mockResolvedValue({ shouldCallLlm: false, isBroadcast: true });
-    fireEvent.click(view.container.querySelectorAll('[title="Edit message"]')[0]!);
-    const draft = await waitFor(() => {
-      const field = view.container.querySelector("textarea");
-      expect(field).not.toBeNull();
-      return field as HTMLTextAreaElement;
-    });
-    fireEvent.change(draft, { target: { value: "never mind" } });
-    fireEvent.keyDown(draft, { key: "Enter" });
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(200);
-    });
+    await editTo(view, "never mind");
     expect(view.getByText("never mind")).toBeTruthy();
     expect(resolveMessageRouting).toHaveBeenCalledTimes(2);
     await act(async () => {
+      await vi.advanceTimersByTimeAsync(EXTERNAL_TAKEOVER_MS + 100);
+    });
+    expect(drives).toHaveLength(0);
+  });
+
+  it.each([
+    ["an assistant that answers itself", OWN],
+    ["an assistant that answers through an outside service", {
+      shouldCallLlm: false, activeHandle: "acme", externalMentions: [mention("acme")],
+    }],
+  ])("does not answer a message that was edited while it asked: %s", async (_name, answer) => {
+    // red-first-expect: to have a length of +0 but got 1
+    const asked = held<unknown>();
+    resolveMessageRouting.mockReturnValueOnce(asked.promise);
+    resolveMessageRouting.mockResolvedValue({ shouldCallLlm: false, isBroadcast: true });
+    const view = await mount(THREAD);
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    await send(view, "what is new?");
+    await editTo(view, "never mind");
+    expect(view.getByText("never mind")).toBeTruthy();
+    expect(resolveMessageRouting).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      asked.settle(answer);
       await vi.advanceTimersByTimeAsync(EXTERNAL_TAKEOVER_MS + 100);
     });
     expect(drives).toHaveLength(0);

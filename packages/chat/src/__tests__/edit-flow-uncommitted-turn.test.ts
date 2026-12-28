@@ -80,6 +80,7 @@ function deps(over: Partial<EditAndResendDeps> = {}): EditAndResendDeps {
     tagAssistants: () => {},
     waitForExternalReply: () => {},
     endExternalWait: () => {},
+    isTakenBack: () => false,
     streamResponse: async () => {},
     ...over,
   };

@@ -481,7 +481,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
     };
   }, [activeThreadId, hasActiveStream, startThreadNameRead]);
 
-  const { pendingExternalHandle, startExternalWait, endExternalWait } = useExternalReplyWait(messages);
+  const { pendingExternalHandle, startExternalWait, endExternalWait, isTakenBack } = useExternalReplyWait(messages);
 
   // Poll the thread list so new conversations created externally (e.g. via MCP) appear in the
   // sidebar without a reload. Runs always (not gated on activeThreadId) at a slower cadence.
@@ -717,7 +717,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
   async function continueTurn(contextMessages: Message[]) {
     const threadId = activeThreadIdRef.current;
     const routing = await resolveMessageRouting("", threadId, undefined, { taggedAssistantUserIds: [], pausedParticipants, handleMap: {} }, chatTurnContainer(threadId)).catch(() => null);
-    if (activeThreadIdRef.current !== threadId) return;
+    if (activeThreadIdRef.current !== threadId || isTakenBack(contextMessages.at(-1)?.id ?? "")) return;
     // Nobody can say who answers, and a paused assistant must not.
     if (!routing && pausedParticipants.length > 0) return setMessages((prev) => [...prev, nobodyAnswered()]);
     // An outside service is not told about a saved form, so Cinatra goes on by name. Nobody named: it is paused.
@@ -771,7 +771,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
         activeAssistantHandle,
         setActiveAssistantHandle,
         taggedAssistantUserIds, pausedParticipants, assistantHandleMap, userId, streamResponse,
-        chatTurnContainer, tagAssistants, waitForExternalReply, endExternalWait,
+        chatTurnContainer, tagAssistants, waitForExternalReply, endExternalWait, isTakenBack,
       },
       messageId,
       newContent,
@@ -977,8 +977,8 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
       },
       chatTurnContainer(threadId),
     );
-    // Another conversation was opened meanwhile: the answer would land in that one.
-    if (activeThreadIdRef.current !== threadId) return;
+    // Another conversation was opened meanwhile, where the answer would land, or an edit took the message back.
+    if (activeThreadIdRef.current !== threadId || isTakenBack(userMessage.id)) return;
     // Optimistically append newly-tagged assistantUserIds BEFORE saveChatThread —
     // triggers the Slack-mode transition the moment the user sends.
     const newlyTaggedIds = collectNewlyTaggedIds(routing.externalMentions);
