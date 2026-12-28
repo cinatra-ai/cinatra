@@ -2039,6 +2039,30 @@ export async function listApprovedWidgetStreamMetadataGrants(
 }
 
 /**
+ * The relay agent packages that the metadata grants of one organization and the
+ * global ones name, whatever their status (cinatra#8217). It says which agents
+ * have a recorded entry and grants nothing. A failed read or an unreadable row
+ * throws.
+ */
+export async function listRecordedRelayAgentPackages(
+  orgId: string | null,
+  deps?: WidgetStreamMetadataGrantDeps,
+): Promise<ReadonlySet<string>> {
+  const { query, schema } = await wsmResolveDeps(deps);
+  const rows = await query<Pick<MetadataRow, "canon_json">>(
+    `SELECT canon_json FROM ${wsmQualifiedTable(schema)}
+      WHERE org_id IS NULL OR org_id = $1 ORDER BY agent_slug`,
+    [orgId],
+  );
+  const packages = new Set<string>();
+  for (const row of rows) {
+    const { relayAgentPackage } = JSON.parse(row.canon_json) as WidgetStreamMetadataCanonV2;
+    if (relayAgentPackage) packages.add(relayAgentPackage);
+  }
+  return packages;
+}
+
+/**
  * Enumerate every `approved` metadata grant across ALL org scopes (the global
  * `org_id IS NULL` rows AND every org's rows), in one narrow read (widget-stream
  * runtime trust, slice 5). READ-ONLY, cross-org.

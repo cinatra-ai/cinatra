@@ -57,11 +57,13 @@ import "server-only";
 // hot-install prohibition made structural).
 
 import {
+  GENERATED_EXTENSION_CONSUMES_DECLARATIONS,
   GENERATED_WIDGET_STREAM_AGENTS,
   type GeneratedWidgetStreamAgentEntry,
 } from "@/lib/generated/extensions.server";
 import {
   listApprovedWidgetStreamMetadataGrants,
+  listRecordedRelayAgentPackages,
   readWidgetStreamMetadataClaimsFromStore,
   readWidgetStreamMetadataGrant,
   resolveApprovedWidgetStreamMetadataGrant,
@@ -678,7 +680,7 @@ export async function reassertWidgetStreamGrantBeforeOboRun(
 
 /** An active in-admin CMS content-editor agent: compiled in (build-time map)
  * or installed at run time and approved (a serve-time-verified grant). */
-type InAdminCmsContentEditorAgent = { packageName: string; runtime: boolean };
+type InAdminCmsContentEditorAgent = { packageName: string };
 
 /**
  * The in-admin CMS content-editor agents (#1214) — every `relayAgentPackage`
@@ -698,7 +700,7 @@ async function listInAdminCmsContentEditorAgents(
   const agents = new Map<string, InAdminCmsContentEditorAgent>();
   for (const entry of Object.values(GENERATED_WIDGET_STREAM_AGENTS)) {
     if (entry.relayAgentPackage) {
-      agents.set(entry.relayAgentPackage, { packageName: entry.relayAgentPackage, runtime: false });
+      agents.set(entry.relayAgentPackage, { packageName: entry.relayAgentPackage });
     }
   }
   try {
@@ -711,7 +713,7 @@ async function listInAdminCmsContentEditorAgents(
       const resolved = await resolveRuntimeWidgetStreamAgent(grant.agentSlug, runtimeDeps);
       const relay = resolved?.entry.relayAgentPackage;
       if (relay && resolved?.grant?.packageName === grant.packageName && !agents.has(relay)) {
-        agents.set(relay, { packageName: relay, runtime: true });
+        agents.set(relay, { packageName: relay });
       }
     }
   } catch (err) {
@@ -722,20 +724,6 @@ async function listInAdminCmsContentEditorAgents(
     );
   }
   return [...agents.values()];
-}
-
-/**
- * The set of in-admin CMS content-editor agent packages (#1214): the packages
- * of {@link listInAdminCmsContentEditorAgents}. Data-driven, so core names NO
- * specific extension instance (core→extension instance-coupling ban): an
- * in-admin CMS content editor IS, by definition, the relay target of an
- * in-admin content-editor widget.
- */
-export async function inAdminCmsContentEditorAgentPackages(
-  deps?: WidgetStreamRuntimeResolveDeps,
-): Promise<ReadonlySet<string>> {
-  const agents = await listInAdminCmsContentEditorAgents(withRuntimeDefaults(deps));
-  return new Set(agents.map((agent) => agent.packageName));
 }
 
 /**
@@ -750,24 +738,29 @@ export async function inAdminCmsContentEditorAgentPackages(
  *     is integrity-verified against that anchor.
  * Core names none of them.
  *
- * WHICH runs get this list is decided elsewhere and is not changed by it (the
- * run-level carriers and `isInAdminCmsContentEditorPackage` in the bridge).
+ * A package of this build is read from the generated map and any other one from
+ * its verified install, whichever way it became a content editor (cinatra#8217).
+ *
+ * WHICH runs get this list is decided in {@link contentEditorToolOffer}, which
+ * passes the agent of the run as `runAgent` when a recorded entry names it.
  *
  * Fail closed: an agent whose declaration is missing or unreadable adds
- * nothing; a runtime agent that is not approved is not active and adds
- * nothing; no content-editor agent gives NO tools (an empty list), never all
+ * nothing; a runtime agent that is not approved adds nothing to the list of
+ * another agent's run; no content-editor agent gives NO tools (an empty list), never all
  * tools.
  */
 export async function inAdminCmsContentEditorDeclaredTools(
   deps?: WidgetStreamRuntimeResolveDeps,
+  runAgent?: string,
 ): Promise<string[]> {
   const runtimeDeps = withRuntimeDefaults(deps);
   const tools = new Set<string>();
   const agents = await listInAdminCmsContentEditorAgents(runtimeDeps);
+  if (runAgent && !agents.some((agent) => agent.packageName === runAgent)) agents.push({ packageName: runAgent });
   for (const agent of [...agents].sort((a, b) => a.packageName.localeCompare(b.packageName))) {
     try {
       let declaration: ConsumesDeclaration | null | undefined;
-      if (agent.runtime) {
+      if (!Object.prototype.hasOwnProperty.call(GENERATED_EXTENSION_CONSUMES_DECLARATIONS, agent.packageName)) {
         const anchor = await runtimeDeps.resolveInstallAnchor(agent.packageName);
         const verified =
           anchor && anchor.digest ? await runtimeDeps.resolveVerifiedStoreDir(agent.packageName, anchor) : null;
@@ -786,22 +779,34 @@ export async function inAdminCmsContentEditorDeclaredTools(
 }
 
 /**
- * True when a dispatched agent run's template package is an in-admin CMS
- * content-editor agent — i.e. the relay target of an in-admin content-editor
- * widget — so its cinatra self-MCP access must be pinned to the MCP-backed CMS
- * primitives (#1214). Fail-closed on an empty / unknown package (a general
- * agent is never accidentally restricted; the tool allowlist itself fails
- * closed for the matched agents). The host feeds this boolean into
- * `resolveAgentRunCinatraMcpAllowedTools` — no extension package is named in
- * the mcp-server policy module.
+ * The limited offer of Cinatra tools for a run (#1214, cinatra#8217): the tools
+ * that the content editors' agents declare, or null when the offer is not limited.
+ *
+ * It is limited for a run of a content-editor source (`editorSource`) and for a
+ * run of a content editor's agent: the relay agent of a content-editor widget of
+ * this build, or one that a recorded entry names, whatever its status: a global
+ * entry in every organization, any other only in its own. While the entries
+ * cannot be read, the offer is limited for every agent.
  */
-export async function isInAdminCmsContentEditorPackage(
-  packageName: string | null | undefined,
+export async function contentEditorToolOffer(
+  run: { packageName: string | null | undefined; orgId: string | null; editorSource: boolean },
   deps?: WidgetStreamRuntimeResolveDeps,
-): Promise<boolean> {
-  return (
-    typeof packageName === "string" &&
-    packageName.length > 0 &&
-    (await inAdminCmsContentEditorAgentPackages(deps)).has(packageName)
-  );
+): Promise<string[] | null> {
+  const { packageName } = run;
+  if (run.editorSource) return inAdminCmsContentEditorDeclaredTools(deps);
+  if (!packageName) return null;
+  if (Object.values(GENERATED_WIDGET_STREAM_AGENTS).some((entry) => entry.relayAgentPackage === packageName)) {
+    return inAdminCmsContentEditorDeclaredTools(deps);
+  }
+  try {
+    const recorded = await listRecordedRelayAgentPackages(run.orgId, deps?.metadataGrantDeps);
+    if (!recorded.has(packageName)) return null;
+  } catch (err) {
+    console.error(
+      "[widget-stream] the recorded entries could not be read (the offer is limited):",
+      err instanceof Error ? err.message : err,
+    );
+    return inAdminCmsContentEditorDeclaredTools(deps);
+  }
+  return inAdminCmsContentEditorDeclaredTools(deps, packageName);
 }

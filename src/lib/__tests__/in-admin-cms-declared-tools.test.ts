@@ -126,6 +126,7 @@ function runtimeDeps(input: {
   const deps: WidgetStreamRuntimeResolveDeps = {
     metadataGrantDeps: {
       query: async <T>(text: string, values?: readonly unknown[]): Promise<T[]> => {
+        if (text.includes("SELECT canon_json")) return input.rows as T[];
         if (text.includes("ORDER BY agent_slug")) {
           return input.rows.filter((r) => r.org_id === null && r.status === "approved") as T[];
         }
@@ -290,8 +291,10 @@ describe("the pin reads the active content-editor agents' declarations (made-up 
         },
       },
     });
-    expect(await widgetStream.isInAdminCmsContentEditorPackage(RUNTIME_RELAY, deps)).toBe(true);
     const tools = await widgetStream.inAdminCmsContentEditorDeclaredTools(deps);
+    expect(
+      await widgetStream.contentEditorToolOffer({ packageName: RUNTIME_RELAY, orgId: null, editorSource: false }, deps),
+    ).toEqual(tools);
     expect(sorted(tools)).toEqual(["runtime_read", "runtime_write"]);
     // The list applies only to the runs the selection pins; any other run stays unrestricted.
     expect(sorted(resolveAgentRunCinatraMcpAllowedTools(true, null, tools)!)).toEqual(["runtime_read", "runtime_write"]);
