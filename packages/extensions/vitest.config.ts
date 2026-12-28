@@ -1,5 +1,6 @@
 import { defineConfig } from "vitest/config";
 import * as path from "node:path";
+import "../../tests/vitest.setup.git-env";
 
 export default defineConfig({
   resolve: {
