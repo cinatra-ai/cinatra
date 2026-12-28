@@ -3981,27 +3981,27 @@
     {
       "rule": "vendor-name-in-permitted-value",
       "key": "packages/skills/src/agent-skill-assignability.ts::list PACKAGE_ID_PREFIXES value github: carries github",
-      "reason": "A value of core's own client of one source host. It stood in core when this rule landed (cinatra#7326). cinatra#5069 removes it."
+      "reason": "The name of the source a skill's text came from. It stays in core: keeping skills in a chosen repository is core's own function (cinatra#7326)."
     },
     {
       "rule": "vendor-name-in-permitted-value",
       "key": "packages/skills/src/github.ts::list GITHUB_ARCHIVE_HOSTS value codeload.github.com carries github",
-      "reason": "A value of core's own client of one source host. It stood in core when this rule landed (cinatra#7326). cinatra#5069 removes it."
+      "reason": "A host of the public archives core downloads packages from. It stays in core: the download of public archives (cinatra#7326)."
     },
     {
       "rule": "vendor-name-in-permitted-value",
       "key": "packages/skills/src/github.ts::list GITHUB_ARCHIVE_HOSTS value github.com carries github",
-      "reason": "A value of core's own client of one source host. It stood in core when this rule landed (cinatra#7326). cinatra#5069 removes it."
+      "reason": "A host of the public archives core downloads packages from. It stays in core: the download of public archives (cinatra#7326)."
     },
     {
       "rule": "vendor-name-in-permitted-value",
       "key": "packages/skills/src/github.ts::list GITHUB_ARCHIVE_HOSTS value www.github.com carries github",
-      "reason": "A value of core's own client of one source host. It stood in core when this rule landed (cinatra#7326). cinatra#5069 removes it."
+      "reason": "A host of the public archives core downloads packages from. It stays in core: the download of public archives (cinatra#7326)."
     },
     {
       "rule": "vendor-name-in-permitted-value",
       "key": "packages/skills/src/skill-source.ts::list SKILL_SOURCE_ORIGINS value github carries github",
-      "reason": "A value of core's own client of one source host. It stood in core when this rule landed (cinatra#7326). cinatra#5069 removes it."
+      "reason": "The name of the source a skill's text came from. It stays in core: keeping skills in a chosen repository is core's own function (cinatra#7326)."
     },
     {
       "rule": "vendor-name-in-permitted-value",

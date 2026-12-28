@@ -9638,11 +9638,14 @@ describe("core/extension border — more vendor name positions", () => {
     "packages/skills/src/repository-package-intake.ts::value of constant GITHUB_ROAD_HOST carries github",
     "src/lib/supplied-package-install.ts::value of constant ARCHIVE_HOST carries github",
   ].map((key) => `${CONSTANT}::${key}`);
-  // The same host in a list, and a type name of the published agent file format.
+  // The same host in a list, a type name of the published agent file format, and the source of a skill.
   const permitted = [
     ...archiveHosts,
     `${VALUE}::packages/cli/src/extension-source-hosts.mjs::list DEFAULT_GIT_HOSTS value github.com carries github`,
     `${VALUE}::packages/agents/src/oas-compiler.ts::schema value OpenAiConfig carries openai`,
+    ...["github.com", "www.github.com", "codeload.github.com"].map((host) => `${VALUE}::packages/skills/src/github.ts::list GITHUB_ARCHIVE_HOSTS value ${host} carries github`),
+    `${VALUE}::packages/skills/src/skill-source.ts::list SKILL_SOURCE_ORIGINS value github carries github`,
+    `${VALUE}::packages/skills/src/agent-skill-assignability.ts::list PACKAGE_ID_PREFIXES value github: carries github`,
   ];
 
   it("matches all ledgers to one scan and records an issue for each row", () => {
