@@ -302,9 +302,9 @@ describe.skipIf(!RUN)("the running answer of a conversation", () => {
   it("ends an answer also when its text holds what the database cannot store", async () => {
     const threadId = await conversation();
     const { runId } = await start(threadId);
-    const content = { content: "a\u0000b \ud83d", parts: [{ text: "\\u0000 stays" }] };
+    const content = { content: "a\u0000b \ud83d", parts: [{ text: "\\u0000 stays", args: { "na\u0000me \ud83d": 1 } }] };
     expect(await store.endAnswer({ runId, reason: "done", content })).toBe(true);
-    expect((await row(runId)).content).toEqual({ content: "ab \ufffd", parts: [{ text: "\\u0000 stays" }] });
+    expect((await row(runId)).content).toEqual({ content: "ab \ufffd", parts: [{ text: "\\u0000 stays", args: { "name \ufffd": 1 } }] });
   });
 
   it("gives a new answer to that message when the first one was lost", async () => {

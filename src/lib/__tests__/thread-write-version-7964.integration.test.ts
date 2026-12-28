@@ -29,8 +29,10 @@ let version: VersionModule;
 const from = (base: number | null, page?: string, seq = 1): ThreadSaveBase =>
   ({ version: base, writer: page === undefined ? null : { id: page, seq } });
 
-/** The statements of one save: the conversation, its messages, then the version. */
+/** The statements of one save: the conversation, its messages, then the version. The first
+ *  one makes a row at version 0, as every save will that names its version. */
 const statements = (id: string, texts: string[], base: ThreadSaveBase) => [
+  { text: `INSERT INTO "${SCHEMA}"."assistant_threads" (id, owner_user_id, write_version) VALUES ($1, 'u-1', 0) ON CONFLICT (id) DO NOTHING`, values: [id] },
   ...buildAssistantThreadMirrorQueries({
     schemaName: SCHEMA,
     explicitMirrorOrgId: "org-1",
@@ -117,9 +119,32 @@ describe.skipIf(!RUN)("the version of a conversation", () => {
   it("takes the first save of a new conversation whose question arrived before it", async () => {
     // The question made the row; the page does not know of it and names no version yet.
     const id = randomUUID();
-    await db.query(`INSERT INTO "${SCHEMA}"."assistant_threads" (id, owner_user_id) VALUES ($1, 'u-1')`, [id]);
+    await db.query(`INSERT INTO "${SCHEMA}"."assistant_threads" (id, owner_user_id, write_version) VALUES ($1, 'u-1', 0)`, [id]);
     expect(save(id, ["one"], from(0, "tab-a"))).toBeGreaterThan(0);
     expect(refused(id, ["other"], from(0, "tab-b"))).toBe(true);
+  });
+
+  it("refuses the save of a new conversation when one that names no version was there before", async () => {
+    // A save of today: its row has version 1 and no writer, as every row before the migration.
+    const id = randomUUID();
+    const today = buildAssistantThreadMirrorQueries({
+      schemaName: SCHEMA, explicitMirrorOrgId: "org-1",
+      thread: { id, title: "Sums", ownerUserId: "u-1", messages: [{ id: "m0", role: "user", content: "What is stored" }] },
+    });
+    runPostgresQueriesSync({ connectionString: DB_URL, transaction: true, queries: today });
+    expect(refused(id, ["Something else"], from(0, "tab-a"))).toBe(true);
+    expect(await stored(id)).toEqual(["What is stored"]);
+    // A page that read it knows the version.
+    save(id, ["What is stored", "Next"], from(1, "tab-a"));
+    expect(await stored(id)).toEqual(["What is stored", "Next"]);
+  });
+
+  it("does not bring a deleted conversation back", async () => {
+    const id = randomUUID();
+    const first = save(id, ["one"], from(0, "tab-a"));
+    await db.query(`DELETE FROM "${SCHEMA}"."assistant_threads" WHERE id = $1`, [id]);
+    expect(refused(id, ["one", "two"], from(first, "tab-a", 2))).toBe(true);
+    expect((await db.query(`SELECT 1 FROM "${SCHEMA}"."assistant_threads" WHERE id = $1`, [id])).rows).toEqual([]);
   });
 
   it("takes no save for a new conversation after one that named no writer", () => {
