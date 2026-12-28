@@ -265,18 +265,42 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("template tools follow the stor
       }
     });
 
-    it(`${tool} keeps the original versions and decision during a move`, async () => {
+    it(`${tool} decides again when the agent moves during the read`, async () => {
       for (const person of ["teammate", "member"] as const) {
         const ids = await seedAgent("team");
         await checkTool(tool, "stranger", ids, "not found");
         duringStanding = () => moveAndPublish(ids.templateId);
         try {
-          await checkTool(tool, person, ids, person === "teammate" ? "found" : "not found");
+          await checkTool(tool, person, ids, "not found");
           expect(duringStanding).toBeUndefined();
           expect((await store.readAgentTemplateVersions(ids.templateId)).total).toBe(3);
         } finally {
           duringStanding = undefined;
         }
+      }
+    });
+
+    it(`${tool} never joins an old setting with a new membership`, async () => {
+      const ids = await seedAgent("team");
+      const joined = randomUUID();
+      // On the other connection: the team loses access, then the caller joins it.
+      duringStanding = async () => {
+        await admin.query(
+          `UPDATE "${schema}".extension_access_policy SET policy = $2::jsonb, updated_at = now()
+           WHERE resource_kind = 'agent_template' AND resource_id = $1`,
+          [ids.templateId, policyFor("team")!.replaceAll(team, randomUUID())],
+        );
+        await admin.query(
+          'INSERT INTO public."teamMember" (id,"teamId","userId","createdAt") VALUES ($1,$2,$3,now())',
+          [joined, team, users.member],
+        );
+      };
+      try {
+        await checkTool(tool, "member", ids, "not found");
+        expect(duringStanding).toBeUndefined();
+      } finally {
+        duringStanding = undefined;
+        await admin.query('DELETE FROM public."teamMember" WHERE id = $1', [joined]);
       }
     });
 

@@ -236,12 +236,12 @@ export async function readVersionSnapshot(query: VersionQuery) {
       ownerId: t.ownerId, agentAuthPolicy: t.agentAuthPolicy,
     }).from(t).where(eq(t.id, id));
     if (!agent) return null;
-    const setting = await tx.execute<{ policy: unknown; installed_by_user_id: string | null }>(sql`
-      SELECT policy, installed_by_user_id FROM ${namespace}.extension_access_policy
+    const setting = await tx.execute<{ policy: unknown; installed_by_user_id: string | null; updated_at: unknown }>(sql`
+      SELECT policy, installed_by_user_id, updated_at FROM ${namespace}.extension_access_policy
       WHERE resource_kind = 'agent_template' AND resource_id = ${id}`);
     const owners = await tx.execute<{ user_id: string }>(sql`
       SELECT user_id FROM ${namespace}.extension_co_owners
-      WHERE resource_kind = 'agent_template' AND resource_id = ${id}`);
+      WHERE resource_kind = 'agent_template' AND resource_id = ${id} ORDER BY user_id`);
     const page = query.kind === "list" ? await rawVersionPage(tx, id, query)
       : { items, total: items.length, hasMore: false, nextCursor: null };
     return { agent, extension: setting.rows[0], coOwners: owners.rows.map(row => row.user_id), page };

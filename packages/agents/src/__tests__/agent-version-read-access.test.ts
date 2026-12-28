@@ -126,11 +126,18 @@ describe.each(Object.keys(inputs) as Tool[])("%s", tool => {
       .toMatchObject(found[tool]);
   });
 
-  it("uses the stored role after a session failure", async () => {
-    mocks.session.mockRejectedValueOnce(new Error("session unavailable"));
+  it("takes the platform role from the caller's own record, not from a session", async () => {
     mocks.storedAdmin.mockResolvedValueOnce(true);
     expect(await call(tool, "platform")).toMatchObject(found[tool]);
     expect(mocks.storedAdmin).toHaveBeenCalledWith("platform");
+    expect(mocks.session).not.toHaveBeenCalled();
+  });
+
+  it("releases nothing while the setting keeps changing", async () => {
+    let n = 0;
+    mocks.snapshot.mockImplementation(async () => ({ ...snapshot, coOwners: [`owner-${n++}`] }));
+    await expect(call(tool, "reader")).rejects.toThrow("keeps changing");
+    expect(mocks.audit).not.toHaveBeenCalled();
   });
 
   it("uses only the caller's organization", async () => {

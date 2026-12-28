@@ -104,31 +104,45 @@ export async function resolveCallerPlatformRole(
   actor?: CallerEnvelope | null,
 ): Promise<"platform_admin" | "member" | undefined> {
   try {
-    return await resolveCallerPlatformRoleStrict(actor, async (id) =>
-      (await import("@/lib/better-auth-db")).readUserIsPlatformAdmin(id));
+    const stated = statedPlatformRole(actor);
+    if (!("userId" in stated)) return stated.role;
+    try {
+      const { getAuthSession, isPlatformAdmin } = await import("@/lib/auth-session");
+      const session = await getAuthSession();
+      if (session?.user?.id === stated.userId) return isPlatformAdmin(session) ? "platform_admin" : "member";
+    } catch {
+      // No request, or a failed session read: the stored role decides.
+    }
+    const { readUserIsPlatformAdmin } = await import("@/lib/better-auth-db");
+    return (await readUserIsPlatformAdmin(stated.userId)) ? "platform_admin" : "member";
   } catch {
     return undefined;
   }
 }
 
+/**
+ * The same role for a caller that must tell a refusal from a failure. It takes
+ * the stored role of the caller's own user id and asks no session, so there is
+ * one source, and a failed read of it throws.
+ */
 export async function resolveCallerPlatformRoleStrict(
   actor?: CallerEnvelope | null,
-  storedRole = async (id: string) => (await import("@/lib/better-auth-db")).readUserIsPlatformAdminStrict(id),
 ): Promise<"platform_admin" | "member" | undefined> {
+  const stated = statedPlatformRole(actor);
+  if (!("userId" in stated)) return stated.role;
+  const { readUserIsPlatformAdminStrict } = await import("@/lib/better-auth-db");
+  return (await readUserIsPlatformAdminStrict(stated.userId)) ? "platform_admin" : "member";
+}
+
+/** The role the envelope settles, or the user id whose own role has to be read. */
+function statedPlatformRole(
+  actor?: CallerEnvelope | null,
+): { role: "platform_admin" | "member" | undefined } | { userId: string } {
   if (actor?.platformRole) {
-    return actor.platformRole === "platform_admin" ? "platform_admin" : "member";
+    return { role: actor.platformRole === "platform_admin" ? "platform_admin" : "member" };
   }
-  const userId = actor?.userId;
-  if (!userId) return undefined;
-  if (actsOnBehalf(actor)) return "member";
-  try {
-    const { getAuthSession, isPlatformAdmin } = await import("@/lib/auth-session");
-    const session = await getAuthSession();
-    if (session?.user?.id === userId) return isPlatformAdmin(session) ? "platform_admin" : "member";
-  } catch {
-    // No request, or a failed session read: the stored role decides.
-  }
-  return (await storedRole(userId)) ? "platform_admin" : "member";
+  if (!actor?.userId) return { role: undefined };
+  return actsOnBehalf(actor) ? { role: "member" } : { userId: actor.userId };
 }
 
 /**

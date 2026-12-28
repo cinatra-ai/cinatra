@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
 import { logAuditEvent, POLICY_VERSION, type AuditEventInput } from "@/lib/authz";
 import { AgentAuthPolicySchema, agentTemplateWithinOboCeiling, buildActorContextFromPrimitive } from "./auth-policy";
@@ -52,6 +53,29 @@ async function decide(
   return result.allowed ? "allowed" : "denied";
 }
 
+/**
+ * The versions and the decision on them. The caller's memberships are read after
+ * the setting, on another connection. So before the content goes out the setting
+ * is read again: when it is still the same, the memberships were read while it
+ * was in force. When it has changed, the new one is decided on.
+ */
+async function readDecided(
+  actor: PrimitiveActorContext | undefined, orgId: string | undefined, admin: boolean, query: VersionQuery,
+) {
+  let snapshot = await readVersionSnapshot(query);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (!snapshot) return null;
+    const decision = await decide(actor, orgId, admin, snapshot);
+    if (admin || decision !== "allowed") return { snapshot, decision };
+    const { page: _seen, ...decidedOn } = snapshot;
+    snapshot = await readVersionSnapshot(query);
+    if (!snapshot) return null;
+    const { page: _current, ...current } = snapshot;
+    if (isDeepStrictEqual(decidedOn, current)) return { snapshot, decision };
+  }
+  throw new Error("The access setting of this agent keeps changing. Try again.");
+}
+
 export async function readVersions(
   actor: PrimitiveActorContext | undefined, orgId: string | undefined, query: VersionQuery,
 ) {
@@ -59,9 +83,9 @@ export async function readVersions(
   if (query.kind !== "get" && !orgId && !admin) return { error: "Active organization required." };
   const missing = query.kind === "get" ? `agent_version_get: version ${query.versionId} not found`
     : `Template not found: ${query.templateId}`;
-  const snapshot = await readVersionSnapshot(query);
-  if (!snapshot) return { error: missing };
-  const decision = await decide(actor, orgId, admin, snapshot);
+  const decided = await readDecided(actor, orgId, admin, query);
+  if (!decided) return { error: missing };
+  const { snapshot, decision } = decided;
   if (decision !== "allowed") {
     void logAuditEvent({
       actorPrincipalId: actor?.userId,
