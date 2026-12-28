@@ -3,8 +3,11 @@
   "scripts": {
     "test:agent-ui-durable-resume": {},
     "test:async-notification-seam": {},
+    "test:connector-behaviour": {},
+    "test:created-at-immutable": {},
     "test:email-fanout-history": {},
     "test:extension-tables": {},
+    "test:install-semantics": {},
     "test:lent-action-grant": {},
     "test:lifecycle-c-w2": {},
     "test:lifecycle-c-w3": {},
@@ -17,6 +20,9 @@
     "test:screen-fill": {},
     "test:typed-promotion-real-writer": {},
     "test:typed-schedule-adjust": {},
+    "test:unknown-cost": {},
+    "test:usage-ledger": {},
+    "test:week-window": {},
     "test:widget-schedule-grant": {}
   }
 }

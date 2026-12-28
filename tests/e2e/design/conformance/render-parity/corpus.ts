@@ -17,7 +17,7 @@
 //      DOM-normalized compare — the point is that hostile input renders SAFELY
 //      and DETERMINISTICALLY, not that it renders "nicely".
 //
-//   3. AG_UI_CORPUS — the AG-UI event sequences + the change-diff DATA_PART
+//   3. AG_UI_CORPUS — the AG-UI event sequences + the renderable-view DATA_PART
 //      payload, REUSED from the S1 conformance surface (#1217,
 //      `@cinatra-ai/agent-ui-protocol/conformance` `CONFORMANCE_CORPUS`) whose authors built
 //      it FOR this stage. The AG-UI interactive layer is not in the packaged
@@ -150,7 +150,7 @@ export const ALL_CONTENT_CASES: readonly ContentCase[] = [
 ];
 
 /**
- * The AG-UI event-sequence + change-diff corpus, reused verbatim from the S1
+ * The AG-UI event-sequence + renderable-view corpus, reused verbatim from the S1
  * conformance surface. Keyed by scenario name; each value is an ordered
  * `readonly AgUiEvent[]`. This slice schema-locks it against the S1 contract;
  * the render compare of these plugs in with S4's components + the live run.

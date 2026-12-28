@@ -83,6 +83,35 @@ export const CLI_SCOPES = [
   "cli:extensions:write",
 ] as const;
 
+/** The authorization kernel's role of a person in an organization. */
+export type McpOrgRole = "org_owner" | "org_admin" | "member";
+
+const MEMBERSHIP_ROLES = ["owner", "admin", "member"] as const;
+
+/**
+ * The organization roles in a stored Better Auth membership, the one reading of
+ * that text. The organization plugin stores several roles comma-joined
+ * ("owner,admin"). Only the organization's own roles come out; any other word
+ * adds nothing.
+ */
+export function storedMembershipRoles(
+  stored: string | null | undefined,
+): Array<(typeof MEMBERSHIP_ROLES)[number]> {
+  const words = (stored ?? "").split(",").map((word) => word.trim());
+  return MEMBERSHIP_ROLES.filter((role) => words.includes(role));
+}
+
+/** The highest role in a stored membership; undefined without a known one. */
+export function mapMembershipRoleToOrgRole(
+  raw: string | null | undefined,
+): McpOrgRole | undefined {
+  const roles = storedMembershipRoles(raw);
+  if (roles.includes("owner")) return "org_owner";
+  if (roles.includes("admin")) return "org_admin";
+  if (roles.includes("member")) return "member";
+  return undefined;
+}
+
 export type McpAuthPluginsOptions = {
   /**
    * Audience URLs accepted by oauth-provider when validating issued JWTs.

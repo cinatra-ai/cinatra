@@ -54,11 +54,10 @@ local const that reads it, or a same-file function that reads it). A `&&` chain
 requires the id when one of its parts does.
 
 An item records `readsFieldName`, the sorted `literals` it compares with and the
-number of `comparisons`. On main there is none: all six conditions read are
+number of `comparisons`. On main there is none: all five conditions read are
 strict-id (`conditionFor`, the fallback registration,
-`isGroupedSetupFormField`, `isPersonalSkillField`, `isSkillSelectorField` and
-`makeGmailSenderCondition`, which also needs a connected provider with
-addresses).
+`isGroupedSetupFormField`, `isPersonalSkillField` and
+`isSkillSelectorField`).
 
 Caught: a new registration whose condition reads the field name or compares with
 a literal; a new condition module of that kind; widening a listed condition (a
@@ -168,10 +167,8 @@ is at `<table>.<key>`) and its `literal`, and records the `count` of times it
 stands there. The kind texts are read from the tables, not written into the
 check.
 
-On main: the kind constants of three tool handlers
-(`packages/agents/src/mcp/`), the setup form kinds of the field renderer
-registry, the kind whose renderer id the run execution resolves for the context
-step, and the bare aliases of the kind table.
+The recorded literals are the registry's setup form kind, the kind that run
+execution resolves for the context step and the bare aliases of the kind table.
 
 Caught: a core module that names a kind to decide something (a handler that
 filters bindings by a kind, a set of kinds, a renderer id looked up for one
@@ -211,7 +208,8 @@ entries stale in each list that holds it, and the change removes them together.
 
 - `scripts/ci/core-extension-border-baseline.json` records some of these keys by
   what the pinned extensions declare (a word run of a package name, a kind that
-  only one extension family uses: `single-family-step-kind-in-core`). This check
+  only one extension family uses under `single-family-step-kind-in-core`, or a
+  kind with no pinned binding under `unused-step-kind`). This check
   records every key that is not a catalogue component, from core alone, so its
   `kinds` section is a superset for these two tables.
 - `scripts/audit/host-display-floor-gate.baseline.json` records the kinds drawn
@@ -270,5 +268,5 @@ It has no workflow step of its own.
   written as a string and equal to a kind's text is an item too: an object keyed
   by a kind's text is a kind use.
 - Deliberate disguise, for example a kind's text spelled with escapes
-  (`"cta"`): (d) first looks for a kind's text in a file's raw source and
+  (`"list-picker"`): (d) first looks for a kind's text in a file's raw source and
   does not read a file that does not hold it.

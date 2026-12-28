@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getNangoSystem } from "@/lib/nango-system";
 import { getAuthSession, isPlatformAdmin, resolveOrgRoleForSession } from "@/lib/auth-session";
+import "@/lib/register-connection-ownership-readers";
 
 export const dynamic = "force-dynamic";
 

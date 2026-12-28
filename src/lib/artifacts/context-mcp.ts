@@ -1,6 +1,6 @@
 import "server-only";
 import { z } from "zod";
-import type { McpRuntimeToolServer } from "@cinatra-ai/mcp-server";
+import type { McpRuntimeToolServer, McpToolMarkings } from "@cinatra-ai/mcp-server";
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
 import { buildActorContextFromPrimitive } from "@/lib/authz/build-actor-context";
 import type { ActorContext } from "@/lib/authz/actor-context";
@@ -70,6 +70,9 @@ const TOOL_META = {
       "applied when projectId is provided AND present in the actor's " +
       "projectIds. Filters on eligibility = 'eligible' only.",
     inputSchema: resolveSchema,
+    // A write: the call stores content snapshots of claimed rows before it resolves.
+    // An unchanged row reuses its snapshot, so a repeat stores nothing more.
+    annotations: { title: "Resolve a context slot", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   context_list_eligible_assertions: {
     description:
@@ -77,8 +80,9 @@ const TOOL_META = {
       "assertions for an artifact (matcher drafts excluded). For debug " +
       "and admin surfaces; agentic flows should prefer context_resolve.",
     inputSchema: listEligibleSchema,
+    annotations: { title: "List eligible type assignments", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
-} as const;
+} as const satisfies Record<string, { description: string; inputSchema: z.ZodType; annotations: McpToolMarkings }>;
 
 // ---------------------------------------------------------------------------
 // Actor resolution — mirrors src/lib/artifacts/mcp.ts:resolveActor

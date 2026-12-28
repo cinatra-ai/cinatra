@@ -21,6 +21,7 @@
 import type { AssistantConfig } from "@/lib/assistant-config";
 import { BUILTIN_ASSISTANT_ALIAS } from "@/lib/assistant-registry-schema";
 import {
+  BUILT_IN_ASSISTANT,
   buildAssistantRuntimeConfig,
   type AssistantRuntimeConfig,
 } from "./ports";
@@ -50,6 +51,7 @@ export function buildCinatraAssistantRuntimeConfig(): AssistantRuntimeConfig {
 
 function buildCinatraRuntimeConfigFrom(config: AssistantConfig): AssistantRuntimeConfig {
   return buildAssistantRuntimeConfig(config, {
+    assistant: BUILT_IN_ASSISTANT,
     assistantPackageName: BUILTIN_ASSISTANT_ALIAS.packageName,
     skillIdNamespace: CINATRA_ASSISTANT_SKILL_NAMESPACE,
     maxToolRounds: 24,

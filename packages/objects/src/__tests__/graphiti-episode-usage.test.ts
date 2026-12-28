@@ -1,16 +1,3 @@
-// cinatra#2582 — every episode handed to the knowledge-graph indexer becomes
-// ONE usage-ledger row, and a keyless install books nothing.
-//
-// The defect: Graphiti fans out many OpenAI requests per episode in its own
-// container, so no adapter call exists here to meter and the spend was entirely
-// invisible to `/analytics/llm` (the Graphiti line item of cinatra#2578). The
-// hand-over is the only seam this repo owns, so it is where the row is minted.
-//
-// The row is deliberately UNPRICED (no tokens, no model): the pinned wrapper
-// reports no usage back. These tests pin that shape, because "counted" quietly
-// becoming "estimated" is the failure mode that would make the ledger lie in a
-// new way.
-
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 vi.mock("server-only", () => ({}));
@@ -25,7 +12,12 @@ const mockCallTool = vi.fn();
 const mockConnect = vi.fn();
 const mockClose = vi.fn();
 
-vi.mock("@modelcontextprotocol/client", () => ({
+const runPg = vi.fn();
+vi.mock("@/lib/postgres-sync", () => ({ runPostgresQueriesSync: (...args: unknown[]) => runPg(...args) }));
+vi.mock("@/lib/database", () => ({ getPostgresConnectionString: () => "postgres://test", postgresSchema: "cinatra" }));
+
+vi.mock("@modelcontextprotocol/client", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@modelcontextprotocol/client")>(),
   Client: vi.fn().mockImplementation(function () {
     return { connect: mockConnect, callTool: mockCallTool, close: mockClose };
   }),
@@ -34,9 +26,16 @@ vi.mock("@modelcontextprotocol/client", () => ({
   }),
 }));
 
-function mcpText(obj: unknown) {
-  return { content: [{ type: "text", text: JSON.stringify(obj) }] };
+function mcpText(text: string) {
+  return { content: [{ type: "text", text }] };
 }
+
+/** An answer of several text items. */
+function mcpTexts(...texts: string[]) {
+  return { content: texts.map((text) => ({ type: "text", text })) };
+}
+
+type ToolAnswer = { content: { type: string; text?: string }[]; isError?: boolean };
 
 const EPISODE = {
   name: "Acme Corp",
@@ -45,32 +44,41 @@ const EPISODE = {
   group_id: "cinatra-org-org-1",
 };
 
-async function loadClient() {
-  const mod = await import("../graphiti-client");
-  mod.__resetKnowledgeGraphIndexingWarningForTests();
-  mod.setKnowledgeGraphIndexingProbe(null);
-  return mod;
+/** What `add_memory` answers for EPISODE at the pinned indexer (docker/graphiti/Dockerfile). */
+const ACCEPTED = JSON.stringify({ message: "Episode 'Acme Corp' queued for processing in group 'cinatra-org-org-1'" });
+
+const ROW = {
+  id: "obj-1", type: "test", data: { name: "Acme Corp" }, version: 3, org_id: "org-1", run_id: null, agent_id: null,
+  graphiti_episode_uuid: null, graphiti_projected_version: null, source: "agent", created_at: "2026-01-01T00:00:00Z",
+};
+
+/** The statements that mark a row as projected. */
+function projectedMarks() {
+  return runPg.mock.calls.filter(([call]) => /SET\s+graphiti_sync_status = 'synced'/.test(call.queries[0].text));
 }
+
+const {
+  addEpisode, addTriplet, clearGraph, deleteEpisode, getEpisodeEntities, getEpisodes, searchNodes,
+} = await import("../graphiti-client");
+const { projectObjectToGraphiti } = await import("../graphiti-projector");
 
 beforeEach(() => {
   emitUsageEvent.mockReset();
   mockConnect.mockReset().mockResolvedValue(undefined);
   mockClose.mockReset().mockResolvedValue(undefined);
-  mockCallTool.mockReset().mockResolvedValue(mcpText({ message: "Episode added" }));
+  mockCallTool.mockReset().mockResolvedValue(mcpText(ACCEPTED));
+  runPg.mockReset().mockReturnValue([{ rows: [ROW] }]);
 });
 
 describe("one episode = one usage row", () => {
   it("publishes a counted, UNPRICED graphiti row per episode sent", async () => {
-    const { addEpisode, setKnowledgeGraphIndexingProbe } = await loadClient();
-    setKnowledgeGraphIndexingProbe(() => ({ providerKey: "configured", reason: "key configured" }));
-
     await addEpisode(EPISODE);
 
     expect(emitUsageEvent).toHaveBeenCalledTimes(1);
     const event = emitUsageEvent.mock.calls[0]![0] as Record<string, unknown>;
     expect(event).toMatchObject({
       source: "graphiti",
-      provider: "openai",
+      provider: "unknown",
       operation: "episode",
       // Unknown, and said so — NOT a zero standing in for a number nobody has.
       model: null,
@@ -85,9 +93,6 @@ describe("one episode = one usage row", () => {
   });
 
   it("mints a fresh idempotency key per episode so two sends are two rows", async () => {
-    const { addEpisode, setKnowledgeGraphIndexingProbe } = await loadClient();
-    setKnowledgeGraphIndexingProbe(() => ({ providerKey: "configured", reason: "key configured" }));
-
     await addEpisode(EPISODE);
     await addEpisode(EPISODE);
 
@@ -95,37 +100,93 @@ describe("one episode = one usage row", () => {
     const first = emitUsageEvent.mock.calls[0]![0] as { idempotencyKey: string };
     const second = emitUsageEvent.mock.calls[1]![0] as { idempotencyKey: string };
     expect(first.idempotencyKey).toMatch(/^graphiti:episode:/);
-    // Both sends really billed a fan-out; a shared key would make the ledger
-    // silently drop the second at the DB's onConflictDoNothing.
     expect(second.idempotencyKey).not.toBe(first.idempotencyKey);
   });
 
   it("books nothing when the hand-over itself fails", async () => {
-    const { addEpisode, setKnowledgeGraphIndexingProbe } = await loadClient();
-    setKnowledgeGraphIndexingProbe(() => ({ providerKey: "configured", reason: "key configured" }));
     mockCallTool.mockRejectedValue(new Error("connection refused"));
 
     await expect(addEpisode(EPISODE)).rejects.toThrow("connection refused");
     expect(emitUsageEvent).not.toHaveBeenCalled();
   });
 
-  it("still books an episode whose ACKNOWLEDGEMENT shape we fail to parse", async () => {
-    // The hand-over is what causes the billed fan-out. An acknowledgement we
-    // cannot parse is a shape surprise, not a refund — dropping the row there
-    // would put the spend back where it was: invisible.
-    const { addEpisode, setKnowledgeGraphIndexingProbe } = await loadClient();
-    setKnowledgeGraphIndexingProbe(() => ({ providerKey: "configured", reason: "key configured" }));
-    mockCallTool.mockResolvedValue(mcpText({ unexpected: ["shape"] }));
-
-    await addEpisode(EPISODE).catch(() => {
-      /* the parse may reject; the accounting must not depend on it */
+  it.each<[string, ToolAnswer | Error]>([
+    ["the real acknowledgement", mcpText(ACCEPTED)],
+    ["an empty object", mcpText("{}")],
+    ["an unexpected object", mcpText('{"unexpected":["private episode"]}')],
+    ["a message of the wrong type", mcpText('{"message":["private episode"]}')],
+    ["an empty message", mcpText('{"message":""}')],
+    ["a message beside an error", mcpText('{"message":"private episode","error":"failed"}')],
+    ["no object", mcpText("null")],
+    ["plain text", mcpText("private episode")],
+    ["broken JSON", mcpText('{"message":"private episode')],
+    ["empty text", mcpText("")],
+    ["no content items", { content: [] }],
+    ["an MCP error with JSON", { ...mcpText(ACCEPTED), isError: true }],
+    ["an MCP error with text", { ...mcpText("private episode"), isError: true }],
+    ["the indexer's own refusal", mcpText('{"error":"private episode"}')],
+    ["the acknowledgement before a refusal", mcpTexts(ACCEPTED, '{"error":"private episode"}')],
+    ["a refusal before the acknowledgement", mcpTexts('{"error":"private episode"}', ACCEPTED)],
+    ["the acknowledgement before broken JSON", mcpTexts(ACCEPTED, '{"error":"private episode')],
+    ["the acknowledgement before an item without text", { content: [...mcpText(ACCEPTED).content, { type: "image" }] }],
+    ["an item without text before the acknowledgement", { content: [{ type: "image" }, ...mcpText(ACCEPTED).content] }],
+    ["two acknowledgements", mcpTexts(ACCEPTED, ACCEPTED)],
+    ["a transport error", new Error("connection refused")],
+    ["a time-out", new DOMException("Timed out", "TimeoutError")],
+  ])("counts the episode and marks the row as projected only for the real acknowledgement: %s", async (label, answer) => {
+    mockCallTool.mockImplementation(async ({ name }: { name: string }) => {
+      if (name !== "add_memory") return mcpText('{"message":"ok","nodes":[],"edges":[]}');
+      if (answer instanceof Error) throw answer;
+      return answer;
     });
-    expect(emitUsageEvent).toHaveBeenCalledTimes(1);
+    const accepted = label === "the real acknowledgement";
+
+    const outcome = await projectObjectToGraphiti({ objectId: ROW.id, objectVersion: ROW.version, orgId: ROW.org_id })
+      .then(() => null, (error: unknown) => error as Error);
+
+    expect(mockCallTool.mock.calls.some(([call]) => call.name === "add_memory")).toBe(true);
+    expect(emitUsageEvent).toHaveBeenCalledTimes(accepted ? 1 : 0);
+    expect(projectedMarks()).toHaveLength(accepted ? 1 : 0);
+    if (accepted) expect(outcome).toBeNull();
+    else expect(outcome).toHaveProperty("message");
+    // An answer can repeat content of the episode; the error does not.
+    expect(outcome?.message ?? "").not.toContain("private episode");
+  });
+
+  it("rejects MCP errors for delete_episode", async () => {
+    mockCallTool.mockResolvedValueOnce({ ...mcpText("{}"), isError: true });
+
+    await expect(deleteEpisode({ uuid: "ep-1" })).rejects.toThrow(
+      "Graphiti delete_episode: request refused",
+    );
+  });
+
+  const REFUSAL = '{"error":"private episode"}';
+  const LISTS = '{"message":"ok","nodes":[],"edges":[]}';
+  const calls: [string, () => Promise<unknown>, string][] = [
+    ["delete_episode", () => deleteEpisode({ uuid: "ep-1" }), '{"message":"ok"}'],
+    ["clear_graph", () => clearGraph({ group_ids: ["g-1"] }), '{"message":"ok"}'],
+    ["add_triplet", () => addTriplet({
+      source_node_name: "a", edge_name: "b", fact: "c", target_node_name: "d", group_id: "g-1",
+    }), LISTS],
+    ["get_episode_entities", () => getEpisodeEntities({ episode_uuids: ["ep-1"] }), LISTS],
+    ["search_nodes", () => searchNodes({ query: "a" }), '{"message":"ok","nodes":[]}'],
+    ["get_episodes", () => getEpisodes({ group_ids: ["g-1"] }), '{"message":"ok","episodes":[]}'],
+  ];
+
+  it.each(calls)("%s fails when the indexer refuses, in any item of the answer", async (_tool, call, success) => {
+    mockCallTool.mockResolvedValue(mcpText(success));
+    await call();
+
+    for (const answer of [mcpText(REFUSAL), mcpTexts(success, REFUSAL), mcpTexts(REFUSAL, success), mcpText("{}")]) {
+      mockCallTool.mockResolvedValue(answer);
+      const outcome = await call().then(() => null, (error: unknown) => error as Error);
+      expect(outcome).toBeInstanceOf(Error);
+      expect(outcome?.message).not.toContain("private episode");
+    }
   });
 
   it("never lets a metering failure break the projection path", async () => {
-    const { addEpisode, setKnowledgeGraphIndexingProbe } = await loadClient();
-    setKnowledgeGraphIndexingProbe(() => ({ providerKey: "configured", reason: "key configured" }));
     emitUsageEvent.mockImplementation(() => {
       throw new Error("bus exploded");
     });
@@ -134,49 +195,5 @@ describe("one episode = one usage row", () => {
     await expect(addEpisode(EPISODE)).resolves.toBeDefined();
     expect(warn).toHaveBeenCalled();
     warn.mockRestore();
-  });
-});
-
-describe("a keyless install books no spend and says why — once", () => {
-  it("emits nothing and warns when the provider key is ABSENT", async () => {
-    const { addEpisode, setKnowledgeGraphIndexingProbe } = await loadClient();
-    setKnowledgeGraphIndexingProbe(() => ({
-      providerKey: "absent",
-      reason: "no OpenAI provider key is configured in the app and OPENAI_API_KEY is unset",
-    }));
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-
-    await addEpisode(EPISODE);
-    await addEpisode(EPISODE);
-
-    // No key means no provider fan-out, so booking a row would invent spend.
-    expect(emitUsageEvent).not.toHaveBeenCalled();
-    // Said once per process, not once per episode — the outbox drains in bursts.
-    expect(warn).toHaveBeenCalledTimes(1);
-    const line = String(warn.mock.calls[0]![0]);
-    expect(line).toContain("knowledge-graph indexing is OFF");
-    expect(line).toContain("no provider key");
-    warn.mockRestore();
-  });
-
-  it("fails OPEN for the ledger when no probe is bound", async () => {
-    // An unbound probe means "the question was not answerable in this process",
-    // not "there is no key". The defect being fixed is INVISIBLE spend, so an
-    // unattributed row beats a dropped one.
-    const { addEpisode } = await loadClient();
-    await addEpisode(EPISODE);
-    expect(emitUsageEvent).toHaveBeenCalledTimes(1);
-  });
-
-  it("treats a throwing probe as unknown rather than absent", async () => {
-    const { addEpisode, setKnowledgeGraphIndexingProbe, readKnowledgeGraphProviderKeyState } =
-      await loadClient();
-    setKnowledgeGraphIndexingProbe(() => {
-      throw new Error("database unreachable");
-    });
-
-    expect(readKnowledgeGraphProviderKeyState().providerKey).toBe("unknown");
-    await addEpisode(EPISODE);
-    expect(emitUsageEvent).toHaveBeenCalledTimes(1);
   });
 });

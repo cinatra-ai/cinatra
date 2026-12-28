@@ -395,8 +395,7 @@ function ownerWriteActorForOrg(opts: { userId?: string; orgId: string }): ActorC
  * Best-effort write of the sent-email object after a successful
  * provider.send(). The facade calls this and swallows errors — the email
  * has already been delivered by this point, so failure here only loses
- * the semantic object record (the email_send_events audit row is still
- * written by the orchestration layer in trigger-email-send-use-cases.ts).
+ * the semantic object record.
  *
  * Identity key on the sent-email object type is `idempotencyKey`,
  * synthesized as `email-send:<providerId>:<providerMessageId>` — a provider
@@ -534,8 +533,8 @@ type ReceivedReplyMatchLike = {
  * re-observed reply updates its row instead of duplicating.
  *
  * `threadId` is written as the DERIVED correlation key
- * `<connectorId>:<providerThreadId>` — the SAME identity `@cinatra-ai/email:thread`
- * uses — so a reply and its originating sends resolve to one thread bucket. It
+ * `<connectorId>:<providerThreadId>`, the same key a sent email carries, so a
+ * reply and its originating sends resolve to one thread bucket. It
  * is a correlation key, never an artifact id (issue #1456: `threadId` redefined
  * as a derived key). Relate-back `campaignId` / `contactId` come from the sent
  * thread the watcher was polling (soft provenance, connector-scoped by

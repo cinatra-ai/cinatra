@@ -1,8 +1,9 @@
 import { describe, it, expect, vi, beforeAll, afterAll } from "vitest";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, realpathSync, rmSync, copyFileSync, symlinkSync } from "node:fs";
+import { parse } from "yaml";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, realpathSync, rmSync, copyFileSync, symlinkSync, existsSync, readdirSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runConformanceGate, CONFORMANCE_GATE_VERSION } from "../conformance-gate.mjs";
 import { loadLiveRules } from "../lib/conformance-rules.mjs";
@@ -1135,7 +1136,7 @@ describe("conformance-gate — cinatra.artifact.ui (fail-closed at publish)", ()
     // refuses to generate without it; the gate must demand the same string, or
     // a package could pass publish and break the build.
     // The manifest rules live in the shared rules since cinatra#5421 (the install road runs them too).
-    const gateSrc = readFileSync(resolve(REPO_ROOT, "scripts/extensions/lib/conformance-rules.mjs"), "utf8");
+    const gateSrc = readFileSync(resolve(REPO_ROOT, "packages/extensions/check/src/conformance-rules.mjs"), "utf8");
     const genSrc = readFileSync(
       resolve(REPO_ROOT, "scripts/extensions/generate-extension-manifest.mjs"),
       "utf8",
@@ -1151,7 +1152,7 @@ describe("conformance-gate — cinatra.artifact.ui (fail-closed at publish)", ()
     expect(genBlock).toContain('const importSubpath = entryRel.replace(/\\.(ts|tsx)$/, "");');
     // ...and the generator's entry candidates, which the gate now mirrors.
     expect(genBlock).toContain('const candidates = [entryPath, `${entryPath}.ts`, `${entryPath}.tsx`];');
-    expect(gateSrc).toContain("function generatorResolvesEntryFile(pkgDir, entry)");
+    expect(gateSrc).toContain("function generatorResolvesEntryFile(tree, entry)");
     expect(gateSrc).toContain("function generatorExportsKeyForEntry(entry)");
     expect(gateSrc).toContain('return `./${rel.replace(/\\.(ts|tsx)$/, "")}`;');
   });
@@ -1469,7 +1470,7 @@ describe("conformance-gate — cinatra.llmProvider derivation + leaf parity (cin
   it("derives the llmProvider ABI version + vocabularies from live leaf source", () => {
     expect(UI_RULES.ok).toBe(true);
     expect(UI_RULES.llmProviderAbiVersion).toBe(2);
-    expect([...UI_RULES.llmProviders].sort()).toEqual(["anthropic", "gemini", "openai"]);
+    expect(UI_RULES.llmProviderIdPattern).toBe("^(?=.{1,64}$)[a-z0-9]+(?:-[a-z0-9]+)*$");
     expect(UI_RULES.llmCapabilities).toEqual(["media_input", "function_tools", "native_mcp"]);
     expect([...UI_RULES.nativeMcpStatuses].sort()).toEqual(["dormant", "native", "unsupported"]);
     expect([...UI_RULES.mcpApprovalModes].sort()).toEqual(["approval_required", "auto_execute", "unsupported"]);
@@ -1499,6 +1500,26 @@ function connectorDeclaring(fields) {
 const connectionFieldDetails = (result) =>
   result.blocking.filter((f) => f.rule === "manifest.connector-connection-fields").map((f) => f.detail);
 
+describe("conformance-gate — who owns a connector's settings (cinatra#7175)", () => {
+  const page = { uiSurface: "bundled-react" };
+  const rule = "manifest.connector-settings-owner-advisory";
+
+  it("reports a missing owner only for a connector with a setup page and still succeeds", () => {
+    for (const fields of [page, { ...page, settingsOwner: "person" }, {}]) {
+      const pkgDir = writeFixture(connectorDeclaring(fields));
+      const result = runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT });
+      rmSync(pkgDir, { recursive: true, force: true });
+      expect(result.conform).toBe(true);
+      const findings = result.advisory.filter((f) => f.rule === rule);
+      expect(findings).toHaveLength(fields === page ? 1 : 0);
+      if (fields === page) {
+        expect(findings[0].severity).toBe("advisory");
+        expect(findings[0].detail).toContain('"person", "organization" or "installation"');
+      }
+    }
+  });
+});
+
 describe("conformance-gate — the declared connection fields of a connector (cinatra#5317)", () => {
   it("a connector that declares its connection fields and keys conforms", () => {
     const pkgDir = writeFixture(
@@ -1523,6 +1544,22 @@ describe("conformance-gate — the declared connection fields of a connector (ci
       rmSync(pkgDir, { recursive: true, force: true });
     }
   });
+
+  for (const outsideSystem of [
+    "probe", 7, false, null, [], {}, { name: 7 }, { name: "" }, { name: " \t" },
+    { name: "probe", ordinaryWord: "false" }, { name: "probe", ordinaryWord: null },
+    { name: "probe", extra: true },
+  ]) {
+    it(`refuses cinatra.outsideSystem ${JSON.stringify(outsideSystem)} with the shared sentence`, () => {
+      const pkgDir = writeFixture(connectorDeclaring({ outsideSystem }));
+      const result = runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT });
+      expect(result.conform).toBe(false);
+      expect(connectionFieldDetails(result)).toEqual([
+        `cinatra.outsideSystem must be {"name": a non-empty string, "ordinaryWord": true or false}, the second optional, such as {"name":"examplecrm"}; it is ${JSON.stringify(outsideSystem)}.`,
+      ]);
+      rmSync(pkgDir, { recursive: true, force: true });
+    });
+  }
 
   it("flags a wrong value of the other declared fields too", () => {
     const pkgDir = writeFixture(connectorDeclaring({ mcpPrimitivePrefixes: "probe_" }));
@@ -1616,8 +1653,22 @@ describe("conformance-gate — cinatra.llmProvider (optional; fail-closed at pub
     rmSync(pkgDir, { recursive: true, force: true });
   });
 
-  it("flags an unknown provider (derived vocabulary)", () => {
-    const pkgDir = writeFixture(connectorWithLlmProvider({ ...validLlmProvider, provider: "mistral" }));
+  const madeUpProvider = {
+    ...validLlmProvider,
+    provider: "made-up-provider",
+    models: { default: "made-up-model", allowed: ["made-up-model"] },
+  };
+
+  it("accepts a made-up provider", () => {
+    const pkgDir = writeFixture(connectorWithLlmProvider(madeUpProvider));
+    const result = runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT });
+    expect(result.conform).toBe(true);
+    rmSync(pkgDir, { recursive: true, force: true });
+  });
+
+  // red-first-pin: flags a malformed provider id
+  it("flags a malformed provider id", () => {
+    const pkgDir = writeFixture(connectorWithLlmProvider({ ...madeUpProvider, provider: "made_up" }));
     const result = runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT });
     expect(result.conform).toBe(false);
     expect(llmProviderBlockingRules(result)).toContain("manifest.llm-provider-provider");
@@ -2096,6 +2147,35 @@ const REUSABLE_WORKFLOW_TEXT = readFileSync(
   "utf8",
 );
 
+it("only checks out and runs the pinned runtime for packages with a flow", () => {
+  const { steps } = parse(REUSABLE_WORKFLOW_TEXT).jobs["extension-conformance-gate"];
+  const gate = steps.findIndex((step) => step.name === "Run the conformance gate");
+  expect(gate).toBeGreaterThanOrEqual(0);
+  expect(JSON.stringify(steps.slice(0, gate + 1))).not.toContain("docker/wayflow");
+  const runtime = steps.slice(gate + 1);
+  expect(runtime).toHaveLength(2);
+  for (const step of runtime) {
+    expect(step.if).toBe("${{ !cancelled() && hashFiles('package-under-test/cinatra/oas.json') != '' }}");
+  }
+  const [checkout, check] = runtime;
+  expect(checkout.uses).toMatch(/^actions\/checkout@[a-f0-9]{40}$/);
+  expect(checkout.with).toEqual({
+    repository: "cinatra-ai/cinatra",
+    ref: "${{ inputs.ref }}",
+    path: "cinatra-agent-runtime",
+    "sparse-checkout": "docker/wayflow/",
+    "sparse-checkout-cone-mode": false,
+    "persist-credentials": false,
+  });
+  const script = "docker/wayflow/tests/assert_flow_starts.py";
+  expect(check.run).toBe(
+    `python3 ${checkout.with.path}/${script} --package package-under-test --enforce "$ENFORCE"`,
+  );
+  expect(existsSync(join(REPO_ROOT, script))).toBe(true);
+  expect(check.env).toEqual({ ENFORCE: "${{ inputs.enforce }}" });
+  expect(check["timeout-minutes"]).toBe(10);
+});
+
 function sparseCheckoutList(workflowText) {
   const lines = workflowText.split("\n");
   const start = lines.findIndex((l) => /^\s*sparse-checkout:\s*\|\s*$/.test(l));
@@ -2110,9 +2190,19 @@ function sparseCheckoutList(workflowText) {
   return out;
 }
 
+// An entry that ends in "/" is a folder: it holds every file under it, and
+// none while the folder does not exist.
+function filesOfEntry(entry) {
+  if (!entry.endsWith("/")) return [entry];
+  if (!existsSync(join(REPO_ROOT, entry))) return [];
+  return readdirSync(join(REPO_ROOT, entry), { recursive: true, withFileTypes: true })
+    .map((e) => (e.isFile() ? relative(REPO_ROOT, join(e.parentPath, e.name)) : null))
+    .filter((rel) => rel !== null && !rel.split("/").includes("node_modules"));
+}
+
 function sdkRootFrom(transform = (files) => files, workflowText = REUSABLE_WORKFLOW_TEXT) {
   const files = {};
-  for (const rel of sparseCheckoutList(workflowText)) files[rel] = readFileSync(join(REPO_ROOT, rel), "utf8");
+  for (const rel of sparseCheckoutList(workflowText).flatMap(filesOfEntry)) files[rel] = readFileSync(join(REPO_ROOT, rel), "utf8");
   return writeFixture(transform(files));
 }
 
@@ -2138,14 +2228,14 @@ describe("cinatra#4920 — the checker loads from the reusable workflow's sparse
     const walk = (rel) => {
       if (seen.has(rel)) return;
       seen.add(rel);
-      if (!listed.has(rel)) missing.push(rel);
+      if (!listed.has(rel) && ![...listed].some((e) => e.endsWith("/") && rel.startsWith(e))) missing.push(rel);
       const text = readFileSync(join(REPO_ROOT, rel), "utf8");
       for (const m of text.matchAll(/^(?:import|export)\s[^;]*?from\s+"(\.{1,2}\/[^"]+)"|^import\s+"(\.{1,2}\/[^"]+)"/gm)) {
         walk(join(dirname(rel), m[1] ?? m[2]));
       }
     };
     walk("scripts/extensions/conformance-gate.mjs");
-    expect(seen.has("scripts/audit/connector-access-config-gate.mjs")).toBe(true);
+    expect(seen.has("packages/extensions/check/src/assistant-declaration.mjs")).toBe(true);
     expect(missing).toEqual([]);
   });
 
@@ -2406,7 +2496,6 @@ describe("cinatra#3867 — the private-repository rule matches whole repository 
   });
 });
 
-// red-first-expect: expected { …(1) } to deeply equal {}
 // The test of record: the floor's exact lines. It only shrinks — a line is
 // removed by the change that cures its finding in the connector's repository.
 // It holds no line now.

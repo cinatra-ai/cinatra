@@ -27,6 +27,8 @@ import {
 } from "@cinatra-ai/objects/registry";
 import { registerAllObjectTypes } from "@/lib/register-all-object-types";
 
+import previewClassCapsMb from "./preview-transport-class-caps-mb.json";
+
 // The artifact type set, the canonical `object.*` row gate and the authorised
 // row read of `getArtifact` (`./artifact-service`) live here, in a module that
 // reaches no artifact creation code, so a read that needs only the row can
@@ -184,6 +186,8 @@ export type ServeResolution = {
   storageKey: string;
   mime: string;
   sizeBytes: number;
+  /** The recorded sha256 of the bytes, for a reader that checks them (cinatra#4893). Never an address or a permission. */
+  sha256?: string;
   originKind: string;
 };
 
@@ -228,7 +232,7 @@ export function resolveArtifactVersionForServe(input: {
         // resource. The OR-clause below mirrors the invariant:
         // `o.deleted_at IS NULL` OR a pinning artifact_refs row exists on
         // (artifact, representation).
-        text: `SELECT b.storage_key, r.mime, r.size_bytes
+        text: `SELECT b.storage_key, b.sha256, r.mime, r.size_bytes
 FROM "${schema}"."representation" rep
 JOIN "${schema}"."resource" r
   ON r.id = rep.resource_id AND r.org_id = rep.org_id
@@ -344,6 +348,7 @@ LIMIT 1`,
   const row = res?.rows?.[0] as
     | {
         storage_key: string | null;
+        sha256?: string | null;
         mime: string;
         size_bytes: string | number;
       }
@@ -351,6 +356,7 @@ LIMIT 1`,
   if (!row || !row.storage_key) return null;
   return {
     storageKey: row.storage_key,
+    ...(row.sha256 ? { sha256: row.sha256 } : {}),
     mime: row.mime,
     sizeBytes:
       typeof row.size_bytes === "number"
@@ -603,6 +609,38 @@ const PREVIEW_INLINE_MIME_ALLOWLIST: ReadonlySet<string> = new Set([
  * system-base wildcard bound (see the constant's doc) — NOT the preview route's
  * eligibility gate, which resolves through the representation-provider capability. */
 export const PREVIEW_INLINE_MIME_ALLOWLIST_FOR_TESTS = PREVIEW_INLINE_MIME_ALLOWLIST;
+
+// Byte caps by TRANSPORT CLASS (the MIME's top-level type) — host safe-transport
+// policy applied WITHOUT naming concrete MIMEs (cinatra#1630 AC-2). These values
+// reproduce the prior per-MIME caps exactly (every image was 25MB, every audio
+// 100MB, every video 500MB, text 10MB, pdf/application 100MB) — a same-class
+// format now deliberately inherits the class cap. The preview path is for inline
+// rendering, not unbounded transport; the download route is uncapped (and always
+// `attachment`) so a user can still grab large artifacts wholesale. Media
+// (audio/video) is range-served (never buffered wholesale), so the cap bounds
+// which artifacts are previewable — not per-request transfer size.
+//
+// THE ONE LIST of the classes the preview route serves (cinatra#4847) is
+// `preview-transport-class-caps-mb.json` (class to MB): the route reads it for the
+// cap, the system registrar binds no form outside it, and the two display audits
+// under scripts/audit/ load the same file.
+const ONE_MB = 1024 * 1024;
+const PREVIEW_CLASS_CAPS_MB: Readonly<Record<string, number>> = previewClassCapsMb;
+
+/** The transport class (top-level MIME type) a byte cap is keyed by. */
+function transportClassOf(mime: string): string {
+  const slash = mime.indexOf("/");
+  return slash > 0 ? mime.slice(0, slash) : mime;
+}
+
+/** The preview route's byte cap for `mime`, or undefined when its transport
+ * class is not served (the route then answers 415). */
+export function previewByteCapFor(mime: string): number | undefined {
+  const transportClass = transportClassOf(mime);
+  return Object.hasOwn(PREVIEW_CLASS_CAPS_MB, transportClass)
+    ? PREVIEW_CLASS_CAPS_MB[transportClass] * ONE_MB
+    : undefined;
+}
 
 function sanitizeFilename(filename: string): string {
   return filename.replace(/[^\w.\- ]+/g, "_").slice(0, 120) || "artifact";

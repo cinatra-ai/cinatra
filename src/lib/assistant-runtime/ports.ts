@@ -61,6 +61,10 @@ export const DEFAULT_SKILL_ID_NAMESPACE = "@cinatra-ai/chat";
  *   maxToolRounds   ← DEFAULT_MAX_TOOL_ROUNDS                            (was MAX_TOOL_ROUNDS)
  */
 export type AssistantRuntimeConfig = {
+  /** Which assistant answers the turn (cinatra#7915): its principal id, or
+   *  `BUILT_IN_ASSISTANT` for the config of the built-in Cinatra assistant. The
+   *  server signs it into the token of the turn. */
+  assistant: string;
   /**
    * The assistant's own package, from its own record: the key its settings
    * page stores assigned skills under. Every turn, and the tool manifest that
@@ -89,7 +93,13 @@ export type AssistantRuntimeConfig = {
   maxToolRounds: number;
 };
 
+/** The built-in Cinatra assistant, where a turn runs on its own config rather
+ *  than on a stored one. The same reserved word as its username. */
+export const BUILT_IN_ASSISTANT = "cinatra";
+
 export type BuildRuntimeConfigOptions = {
+  /** Which assistant this config belongs to; see `AssistantRuntimeConfig.assistant`. */
+  assistant: string;
   /** The assistant's own package (see `AssistantRuntimeConfig`). Required, so
    *  that no road can build a turn that asks under another assistant's name. */
   assistantPackageName: string;
@@ -119,6 +129,7 @@ export function buildAssistantRuntimeConfig(
   }
   const skillIds = config.skillBundle.map((slug) => `${skillIdNamespace}:${slug}`);
   return {
+    assistant: opts.assistant,
     assistantPackageName: opts.assistantPackageName,
     skillIdNamespace,
     skillIds,

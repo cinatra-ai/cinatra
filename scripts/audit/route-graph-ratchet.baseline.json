@@ -3,7 +3,7 @@
   "routes": {
     "/sign-in": 167,
     "/api/mcp": 1346,
-    "/chat": 1456,
+    "/chat": 1459,
     "/api/a2a": 1354,
     "/api/llm-bridge": 1364
   },
@@ -27,10 +27,10 @@
       "pr": 5921
     },
     "/chat": {
-      "from": 1455,
-      "to": 1456,
-      "reason": "Issue 6315 (an administrator proposal outside the chat publishes only with a stated access). The access check and the access write that the approval decision made in src/lib/approvals/decision-helpers.ts now sit in one module that the decision and the proposal handlers of the agents tool server share: packages/agents/src/agent-approval-access.ts. The handlers load it on call, so the chat route, which reaches the agents tool server, reaches it too. It is the one new core module on that route: the install gate modules it loads on call (install-target-authz and the install access contract) were on the route before. It cannot be folded into an existing module without a second implementation or without moving the two functions into modules that many tests replace whole. Measured by scripts/audit/route-graph-ratchet.mjs with the pinned extensions cloned, on this change over origin/main at d5b16d180: 1456 against the main ceiling of 1455 (+1).",
-      "pr": 6603
+      "from": 1457,
+      "to": 1459,
+      "reason": "Issue 4893 (a connector's tool reads the bytes of a stored file by reference). src/lib/extension-host-context.ts, which is on this route, hands the call to the one judged read of an artifact, src/lib/artifacts/extension-artifact-reads.ts. The read needs src/lib/artifacts/extension-artifact-admission.ts (which types the run's agent declares) and src/lib/extension-run-package.ts (which agent the run belongs to). The other reads in the same file bring src/lib/extension-tool-attribution.ts (the audit fields of the tool road, a small module without an import). These four modules join the route and none leaves it. Each is imported by its own path, not through an index file. The import of the read is already lazy, and the route walk follows dynamic imports, so no import form keeps them off; only a split of the file would keep the small one off. Measured by scripts/audit/route-graph-ratchet.mjs with the pinned extensions cloned, on the merge of this change with origin/main at 107e5656: 1459, +2 over the main ceiling of 1457. Main alone reaches 1455 there; its newest module on the route is packages/a2a/src/model-step-answer.ts.",
+      "pr": 7382
     },
     "/sign-in": {
       "from": 165,

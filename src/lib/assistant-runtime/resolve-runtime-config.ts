@@ -61,6 +61,7 @@ export async function resolveAssistantRuntimeConfigByPrincipal(params: {
         return {
           ok: true,
           runtimeConfig: buildAssistantRuntimeConfig(parsed.config, {
+            assistant: assistantUserId,
             assistantPackageName: record.packageName,
           }),
         };

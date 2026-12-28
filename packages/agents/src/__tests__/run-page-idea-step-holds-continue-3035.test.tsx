@@ -3,22 +3,16 @@
 // I.1, "the Continue stays unavailable until a row is picked".
 import React from "react";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import {
   translateChoiceStepToA2Ui,
   type ChoiceStepDeclaration,
 } from "@cinatra-ai/agent-ui-protocol/choice-translator";
 import { a2uiGateSurfaceId, readA2UiFrame } from "@cinatra-ai/agent-ui-protocol";
 
-import { ensureDefaultFieldRenderersRegistered, registerFieldRendererBindings } from "../register-default-renderers";
+import { ensureDefaultFieldRenderersRegistered } from "../register-default-renderers";
+import { KNOWN_FIELD_RENDERER_KINDS } from "../../../../scripts/extensions/agent-binding-kinds.mjs";
 import { SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "../agent-builder-ids";
-import {
-  FIELD_RENDERER_PROPS_API_VERSION,
-  __resetFieldRendererComponentMapForTests,
-  __setFieldRendererComponentMapForTests,
-} from "../field-renderer-components";
 import { OrchestratorStepperPanel } from "../orchestrator-stepper-panel";
 import { fieldRendererRegistry } from "../field-renderer-registry";
 
@@ -36,7 +30,7 @@ vi.mock("lucide-react", () => {
 vi.mock("@/lib/cinatra-toast", () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }));
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn(), replace: vi.fn(), refresh: vi.fn() }),
-  usePathname: () => "/agents/cinatra-ai/blog-pipeline-agent/run-3035",
+  usePathname: () => "/agents/example/story-pipeline-agent/run-3035",
 }));
 const ok = vi.hoisted(() => async () => ({ ok: true }));
 vi.mock("../orchestrator-actions", () => ({ cancelOrchestratorAction: vi.fn(ok), resumeStoppedOrchestratorAction: vi.fn(ok) }));
@@ -62,30 +56,18 @@ vi.mock("../use-ag-ui-run-stream", () => ({
   }),
 }));
 
-const IDEA_RENDERER_ID = "@cinatra-ai/blog-pipeline-agent:idea-selection";
+const IDEA_RENDERER_ID = "@example/story-pipeline-agent:idea-selection";
 type PanelProps = import("../orchestrator-stepper-panel").OrchestratorStepperPanelProps;
 
 const SPINE: PanelProps["stepperSteps"] = [
   { index: 1, stepNumber: 1, label: "Select blog idea", xRenderer: IDEA_RENDERER_ID },
-  { index: 2, stepNumber: 2, label: "Review blog draft", xRenderer: "@cinatra-ai/blog-pipeline-agent:draft-review" },
+  { index: 2, stepNumber: 2, label: "Review blog draft", xRenderer: "@example/story-pipeline-agent:draft-review" },
 ];
 
 const IDEAS = [
   { artifactId: "idea-a", representationRevisionId: "rev-a", title: "Build an Audit Trail for Every AI Agent Run", text: "Build an Audit Trail for Every AI Agent Run\n\nWhat a run should keep." },
   { artifactId: "idea-b", representationRevisionId: "rev-b", title: "Why Reviews Belong Inside the Run", text: "Why Reviews Belong Inside the Run\n\nOne page per gate." },
 ];
-
-/** The idea step, a mid-run gate drawn by the kind the default registration binds. */
-const IDEA_GATE = {
-  xRenderer: IDEA_RENDERER_ID,
-  schema: {
-    type: "object",
-    "x-renderer": IDEA_RENDERER_ID,
-    properties: { selectedIdeaJson: { type: "string", title: "Selected idea (JSON)" } },
-  },
-  values: { stepNumber: 1, ideas: IDEAS },
-  reviewTaskId: "gate-idea-3035",
-};
 
 /** A mid-run gate of a kind that declares no hold: the schema-field floor over a text field. */
 const HOLD_FREE_GATE = {
@@ -98,7 +80,7 @@ const HOLD_FREE_GATE = {
 function panelProps(overrides: Partial<PanelProps> = {}): PanelProps {
   return {
     runId: "run-3035", initialStatus: "pending_approval", initialError: null, agUiEnabled: false as boolean | null,
-    agentPackageName: "@cinatra-ai/blog-pipeline-agent", inputParams: {}, stepperSteps: SPINE, agentId: "cinatra-ai/blog-pipeline-agent",
+    agentPackageName: "@example/story-pipeline-agent", inputParams: {}, stepperSteps: SPINE, agentId: "example/story-pipeline-agent",
     lgThreadId: null, templateId: "tmpl-3035", templateName: "Blog Pipeline Agent", ...overrides,
   };
 }
@@ -154,101 +136,23 @@ describe("the run page's idea step opens with nothing picked and its Continue un
 });
 
 /*
- * THE FLOOR REPORT BELONGS TO ONE GATE (cinatra#3035, review 3 of #4429). The approval
- * card stays mounted across gates and keeps the report of the renderer it mounts above
- * the renderer's per-gate key. A gate A whose component failed to load settled on the
- * floor; gate B of the same binding, still loading, must draw its Continue held from its
- * first committed frame. The frames are read in the commit itself (the Profiler's
- * onRender runs before the commit's passive effects).
+ * A ONE-PICK CHOICE STEP ON THE RUN PAGE (cinatra#3035). The run page draws the surface the run
+ * published for the paused step with exactly one Continue: unavailable with zero picks, available
+ * after one. The step here is made up; that a pack's own step asks for one pick is proved in that
+ * pack.
  */
-describe("the run page's floor report belongs to the gate whose renderer made it", () => {
-  const FLOOR_ID = "@example/ideas:stepper-gate-hold";
-  let loadFloorComponent: () => Promise<unknown> = () => new Promise(() => {});
-  let errorSpy: { mockRestore: () => void } | null = null;
-
-  afterEach(() => {
-    __resetFieldRendererComponentMapForTests();
-    loadFloorComponent = () => new Promise(() => {});
-    errorSpy?.mockRestore();
-    errorSpy = null;
-  });
-
-  function floorGate(reviewTaskId: string) {
-    return {
-      ...IDEA_GATE,
-      xRenderer: FLOOR_ID,
-      schema: { ...IDEA_GATE.schema, "x-renderer": FLOOR_ID },
-      reviewTaskId,
-    };
-  }
-
-  /** The card's own Continue is drawn after the renderer, so it is the last one. */
-  function cardContinue(): HTMLButtonElement | null {
-    return continueButtons().at(-1) ?? null;
-  }
-
-  it("U4: after gate A settled on the floor, gate B of the same binding draws its Continue held in every frame while it loads", async () => {
-    errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-    __setFieldRendererComponentMapForTests({
-      [FLOOR_ID]: {
-        resolution: "guardedOptional",
-        packageName: "@example/ideas",
-        propsApiVersion: FIELD_RENDERER_PROPS_API_VERSION,
-        load: () => loadFloorComponent(),
-      },
-    });
-    registerFieldRendererBindings([{ id: FLOOR_ID, kind: "blog-idea-selection", priority: 80, midRunHitl: true }]);
-    loadFloorComponent = () => Promise.reject(new Error("chunk unavailable"));
-
-    const heldInFrame: boolean[] = [];
-    let recording = false;
-    const onRender = () => {
-      if (!recording) return;
-      const button = cardContinue();
-      if (button) heldInFrame.push(button.disabled);
-    };
-    const panel = () => (
-      <React.Profiler id="orchestrator-stepper-panel" onRender={onRender}>
-        <OrchestratorStepperPanel {...panelProps()} />
-      </React.Profiler>
-    );
-    stream.interruptContext = floorGate("gate-floor-3035-a");
-    const { rerender } = render(panel());
-    await waitFor(() => expect(cardContinue()).not.toBeNull());
-    // Gate A settled on its floor: the floor commits no pick, so its Continue is not held.
-    await waitFor(() => expect(cardContinue()!.disabled).toBe(false));
-
-    loadFloorComponent = () => new Promise(() => {});
-    stream.interruptContext = floorGate("gate-floor-3035-b");
-    recording = true;
-    rerender(panel());
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 20));
-    });
-    expect(heldInFrame.length).toBeGreaterThan(0);
-    // Held in every committed frame of gate B, the first one included.
-    expect(heldInFrame).not.toContain(false);
-    expect(cardContinue()!.disabled).toBe(true);
-  });
-});
-
-/*
- * THE PINNED PIPELINE'S IDEA STEP ON THE RUN PAGE (cinatra#3035, cinatra-ai/blog-pipeline-agent#97).
- * The idea step is a one-pick choice that Cinatra draws. Its declaration is read from the pinned
- * flow; the run page draws the surface the run published for the paused step with exactly one
- * Continue: unavailable with zero picks, available after one.
- */
-describe("the run page's idea step, as the pinned pipeline declares it", () => {
-  const PACK = join(__dirname, "..", "..", "..", "..", "extensions", "cinatra-ai", "blog-pipeline-agent");
-  const oas = JSON.parse(readFileSync(join(PACK, "cinatra", "oas.json"), "utf8")) as {
-    $referenced_components?: Record<string, { metadata?: { cinatra?: { choice?: ChoiceStepDeclaration } } }>;
+describe("the run page's idea step, declared as a one-pick choice", () => {
+  /** A made-up step: one row, at least one. */
+  const declaration: ChoiceStepDeclaration = {
+    rowsFrom: "ideas", selection: "one", minSelected: 1, question: "Which one?", submitLabel: "Continue",
+    emptyText: "There is nothing to pick.", errorText: "The rows could not be read.",
   };
-  const declaration = oas.$referenced_components?.idea_selection_gate?.metadata?.cinatra?.choice as ChoiceStepDeclaration;
   const TASK = "wayflow-task-idea-3035";
   const ROWS = IDEAS.map((idea, i) => ({ id: `idea-${i}`, title: idea.title, detail: "One line of the idea" }));
 
   it("zero picks: the one Continue is disabled; one press on a row makes it available", async () => {
-    expect(declaration).toMatchObject({ rowsFrom: "ideas", selection: "one", minSelected: 1 });
+    // The idea step is a declared choice; core keeps no renderer kind of its own for it (cinatra#7331).
+    expect(KNOWN_FIELD_RENDERER_KINDS).not.toContain("blog-idea-selection");
     const surfaceId = a2uiGateSurfaceId("run-3035", TASK);
     stream.surfaces = {
       [surfaceId]: translateChoiceStepToA2Ui(surfaceId, { declaration, rows: ROWS }).map((m) => readA2UiFrame(m, "run-3035")),
