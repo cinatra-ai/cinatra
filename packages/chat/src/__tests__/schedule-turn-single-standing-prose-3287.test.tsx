@@ -421,6 +421,25 @@ describe.each<TurnRoad>(["ordered", "flat-views", "ordered-unpositioned"])(
   },
 );
 
+it.each<[TurnRoad, boolean, readonly string[]]>([
+  ["ordered", true, ["Copy message"]],
+  ["ordered-unpositioned", true, ["Copy message"]],
+  ["flat-views", true, ["Copy message", "Copy response"]],
+  ["flat-views", false, ["Copy response"]],
+])("copies the drawn sentence, never the model's lead-in — %s turn, slackMode=%s (cinatra#7546)", async (road, slackMode, titles) => {
+  serveReading(ONE_OFF_BODY, true);
+  const writeText = vi.fn(async (_text: string) => {});
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+  const { container } = await mountProposalTurn("fired-one-off", road, slackMode);
+  await expectOneProseLine(container, SPENT_ONE_OFF_SENTENCE, "spent-one-off");
+  for (const title of titles) {
+    // The user's own turn stands above and carries a button of the same name.
+    const buttons = container.querySelectorAll(`button[title="${title}"]`);
+    fireEvent.click(buttons[buttons.length - 1]!);
+  }
+  expect(writeText.mock.calls).toEqual(titles.map(() => [SPENT_ONE_OFF_SENTENCE]));
+}, 60_000);
+
 it("drops a model follow-up after the schedule card", async () => {
   serveReading(RECURRING_BODY, true);
   const messages = proposalTurn();

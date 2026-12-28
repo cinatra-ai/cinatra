@@ -21,7 +21,7 @@
 
 import { isRunStartToolName } from "./run-start-tool-names";
 import { drawOrderWithRunStartLinesFirst } from "./run-start-line-order";
-import { Component, createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ComponentType, type ReactElement, type ReactNode } from "react";
+import { Component, createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ComponentType, type ReactElement, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import Link from "next/link";
 import { PauseCircle, PlayCircle, Copy, Pencil } from "lucide-react";
@@ -1209,6 +1209,65 @@ function standingScheduleLineFor(reading: ScheduleCardReading): string | null {
   return null;
 }
 
+/** The runs whose schedule card a turn draws, by what their card reads. */
+type TurnScheduleRuns = {
+  firedRunIds: readonly string[];
+  firedRecurringRunIds: readonly string[];
+  waitingRunIds: readonly string[];
+};
+
+/**
+ * WHAT A TURN'S PROSE SHOWS FOR `text`: the platform's sentence corrected for
+ * the runs whose schedule card the turn draws, then the agent named. The two
+ * renderers draw it, and hand the same words to the copy buttons (`plain`).
+ */
+function shownRunText(
+  text: string,
+  runs: TurnScheduleRuns,
+  options: { streaming?: boolean; plain?: boolean },
+): string {
+  let raw = text;
+  // THE TURN'S OWN SCHEDULE RUNS, so the headless fallback can tell whether a
+  // standing clause is provably one run's line.
+  const scheduleRunIds = [...runs.firedRunIds, ...runs.firedRecurringRunIds, ...runs.waitingRunIds];
+  // THE SPENT ONE-OFF'S LINE FIRST. Its correction replaces the whole platform
+  // sentence rather than its clause, so a run corrected here leaves nothing for
+  // the wait correction below to match — which is what keeps the two from ever
+  // composing into one line.
+  for (const runId of runs.firedRunIds) {
+    raw = correctRunStartSentenceForFiredSchedule({
+      text: raw,
+      runId,
+      scheduleRunIds,
+      // AND WHICH OF THEM HAVE FIRED (converge round), so a turn whose schedule
+      // runs have ALL fired is corrected rather than left permanently saying
+      // that runs which have all started have not. THE READING'S OWN LIST (fix
+      // leg 3): the lift is taken only where every schedule run in the turn is
+      // in THIS reading, so the two fired sentences can never both claim one
+      // standing clause.
+      firedScheduleRunIds: runs.firedRunIds,
+    });
+  }
+  // THE FIRED RECURRING LINE, ON THE SAME TERMS (cinatra#3174 fix leg 3).
+  for (const runId of runs.firedRecurringRunIds) {
+    raw = correctRunStartSentenceForFiredRecurringSchedule({
+      text: raw,
+      runId,
+      scheduleRunIds,
+      firedScheduleRunIds: runs.firedRecurringRunIds,
+    });
+  }
+  for (const runId of runs.waitingRunIds) {
+    raw = correctRunStartSentenceForScheduleWait({ text: raw, runId });
+  }
+  return drawRunStartSentence(raw, options);
+}
+
+/** The sentence §VI draws for the first of these readings that has one. */
+function firstStandingLine(readings: readonly ScheduleCardReading[]): string | null {
+  return readings.map(standingScheduleLineFor).find((line) => line !== null) ?? null;
+}
+
 /**
  * THE ONE DRAWN NODE FOR THAT LINE (cinatra#3281).
  *
@@ -1299,18 +1358,18 @@ function ProducedViewsSlot({
    *  slot is a SIBLING of it, so the answer has to travel one level up, exactly
    *  as the run container's readings already do. Reported after mount, because
    *  the reading itself is. */
-  onStandingLineChange?: (slot: number, drawn: boolean) => void;
+  onStandingLineChange?: (slot: number, drawn: boolean, line: string | null) => void;
   children: ReactNode;
 }): ReactElement {
   const [reading, setReading] = useState<ScheduleCardReading>("other");
   const line = standingScheduleLineFor(reading);
   const drawn = line !== null;
   useEffect(() => {
-    onStandingLineChange?.(slot, drawn);
-  }, [onStandingLineChange, slot, drawn]);
+    onStandingLineChange?.(slot, drawn, line);
+  }, [onStandingLineChange, slot, drawn, line]);
   // A slot that leaves the turn is drawing nothing, so it says so on the way
   // out and the prose it was standing for comes back.
-  useEffect(() => () => onStandingLineChange?.(slot, false), [onStandingLineChange, slot]);
+  useEffect(() => () => onStandingLineChange?.(slot, false, null), [onStandingLineChange, slot]);
   return (
     <ScheduleReadingReport onReading={setReading}>
       <div data-transcript-slot={slot}>
@@ -1481,7 +1540,9 @@ function OrderedPartsSection({
   // follow-up after the card. Absent, unresolved and stale slots keep their
   // original prose; earlier, user and stored-history turns are untouched.
   const [standingLineSlots, setStandingLineSlots] = useState<readonly number[]>([]);
-  const onStandingLineChange = useCallback((slot: number, drawn: boolean) => {
+  const standingLineBySlot = useRef(new Map<number, string>());
+  const onStandingLineChange = useCallback((slot: number, drawn: boolean, line: string | null) => {
+    if (line !== null) standingLineBySlot.current.set(slot, line);
     setStandingLineSlots((prev) => {
       const known = prev.includes(slot);
       // Identity is preserved when nothing changed, so a slot that reports the
@@ -1506,56 +1567,38 @@ function OrderedPartsSection({
   const runStandingLine = scheduleStandingReadings
     .map(({ reading }) => standingScheduleLineFor(reading))
     .find((line) => line !== null) ?? null;
-  const correctPlatformScheduleText = (text: string): string => {
-    let raw = trimContent ? trimContent(text) : text;
-    // THE PLATFORM'S OWN SENTENCE, CORRECTED AT THE CARD. Narrow by
-    // construction: only the sentence this platform minted, only for a
-    // run this turn is drawing a schedule card for, and only while that
-    // run is waiting. Prose the model wrote is not touched.
-    // THE SPENT ONE-OFF'S LINE FIRST. Its correction replaces the whole
-    // platform sentence rather than its clause, so a run corrected here
-    // leaves nothing for the wait correction below to match — which is
-    // what keeps the two from ever composing into one line.
-    for (const firedRunId of scheduleFiredRunIds) {
-      raw = correctRunStartSentenceForFiredSchedule({
-        text: raw,
-        runId: firedRunId,
-        // THE TURN'S OWN SCHEDULE RUNS, so the headless fallback can tell
-        // whether a standing clause is provably this run's line.
-        scheduleRunIds: [
-          ...scheduleFiredRunIds,
-          ...scheduleFiredRecurringRunIds,
-          ...scheduleWaitRunIds,
-        ],
-        // AND WHICH OF THEM HAVE FIRED (converge round), so a turn whose
-        // schedule runs have ALL fired is corrected rather than left
-        // permanently saying that runs which have all started have not.
-        // THE READING'S OWN LIST (fix leg 3): the lift is taken only where
-        // every schedule run in the turn is in THIS reading, so the two
-        // fired sentences can never both claim one standing clause.
-        firedScheduleRunIds: scheduleFiredRunIds,
-      });
-    }
-    // THE FIRED RECURRING LINE, ON THE SAME TERMS (cinatra#3174 fix leg 3).
-    for (const firedRunId of scheduleFiredRecurringRunIds) {
-      raw = correctRunStartSentenceForFiredRecurringSchedule({
-        text: raw,
-        runId: firedRunId,
-        scheduleRunIds: [
-          ...scheduleFiredRunIds,
-          ...scheduleFiredRecurringRunIds,
-          ...scheduleWaitRunIds,
-        ],
-        firedScheduleRunIds: scheduleFiredRecurringRunIds,
-      });
-    }
-    for (const waitingRunId of scheduleWaitRunIds) {
-      raw = correctRunStartSentenceForScheduleWait({ text: raw, runId: waitingRunId });
-    }
-    return raw;
+  const turnRuns: TurnScheduleRuns = {
+    firedRunIds: scheduleFiredRunIds,
+    firedRecurringRunIds: scheduleFiredRecurringRunIds,
+    waitingRunIds: scheduleWaitRunIds,
   };
+  // THE PLATFORM'S OWN SENTENCE, CORRECTED AT THE CARD AND DRAWN BY NAME.
+  // Narrow by construction: only the sentence this platform minted; a correction
+  // only for a run this turn is drawing a schedule card for, and only while its
+  // card reads that way. Prose the model wrote is not touched.
+  const shownPart = (text: string, options: { streaming?: boolean; plain?: boolean }) =>
+    shownRunText(trimContent ? trimContent(text) : text, turnRuns, options);
+  // THE WORDS THIS TURN SHOWS, for its copy button. A list of lifecycle slots
+  // alone carries no prose, so it reports none and its flat sibling does.
+  const reportShownProse = scheduleSentences?.reportShownProse;
+  useEffect(() => {
+    if (!reportShownProse || !parts.some((part) => part.kind === "text" && part.content.trim() !== "")) return;
+    reportShownProse(() => {
+      if (slottedStandingLine || carriedStandingLine) {
+        return standingLineBySlot.current.get(firstStandingLineSlot ?? -1)
+          ?? firstStandingLine(scheduleSentences?.carriedStandingReadings ?? [])
+          ?? "";
+      }
+      if (runStandingLine !== null) return runStandingLine;
+      return parts
+        .flatMap((part) => (part.kind === "text" ? [shownPart(part.content, { plain: true })] : []))
+        .filter((text) => text.trim() !== "")
+        .join("\n\n");
+    });
+    return () => reportShownProse(null);
+  });
   const firstRunStandingTextSlot = runStandingLine === null ? -1 : parts.findIndex(
-    (part) => part.kind === "text" && correctPlatformScheduleText(part.content).includes(runStandingLine),
+    (part) => part.kind === "text" && shownPart(part.content, {}).includes(runStandingLine),
   );
   if (parts.length === 0) return null;
   // THE LINE FIRST, THEN THE ROW (cinatra#3062, §V): the platform's start
@@ -1571,14 +1614,13 @@ function OrderedPartsSection({
           // sentence. Neither a lead-in nor a follow-up accompanies it; the
           // stored transcript and every other turn remain unchanged.
           if (slottedStandingLine || carriedStandingLine) return null;
-          let raw = correctPlatformScheduleText(part.content);
+          let raw = shownPart(part.content, { streaming: !!trimContent && idx === parts.length - 1 });
           if (runStandingLine !== null) {
             // Keep the existing platform correction, once, rather than model
             // lead-in or follow-up beside the resolved schedule card.
             if (idx !== firstRunStandingTextSlot) return null;
             raw = runStandingLine;
           }
-          raw = drawRunStartSentence(raw, { streaming: !!trimContent && idx === parts.length - 1 });
           // Skip pure-whitespace text parts (they're separator artifacts).
           if (!raw.replace(/\s+/g, "").length) return null;
           return (
@@ -2389,6 +2431,7 @@ const ScheduleWaitContext = createContext<{
   reportStandingReadings: (readings: readonly ScheduleCardReading[]) => void;
   reportCarriedStandingReadings: (readings: readonly ScheduleCardReading[]) => void;
   reportSlottedStandingLine: (drawn: boolean) => void;
+  reportShownProse: (read: (() => string) | null) => void;
   settledScheduleRuns: ReadonlyMap<string, string>;
   screenContainer: HTMLDivElement | null;
   setScreenContainer: (container: HTMLDivElement | null) => void;
@@ -2399,11 +2442,20 @@ function ScheduleWaitTurnBody({
   className,
   children,
   responseActions,
+  messageId,
+  proseReaders,
 }: {
   className?: string;
   children: ReactNode;
   responseActions?: ReactNode;
+  /** Where the renderer of this turn's prose leaves what it shows. */
+  messageId: string;
+  proseReaders: RefObject<Map<string, () => string>>;
 }) {
+  const reportShownProse = useCallback((read: (() => string) | null) => {
+    if (read === null) proseReaders.current.delete(messageId);
+    else proseReaders.current.set(messageId, read);
+  }, [messageId, proseReaders]);
   const [settledScheduleRuns, setSettledScheduleRuns] = useState<ReadonlyMap<string, string>>(() => new Map());
   const [screenContainer, setScreenContainer] = useState<HTMLDivElement | null>(null);
   const registerSettledSchedule = useCallback((cardId: string, settled: boolean, runId?: string | null) => {
@@ -2465,6 +2517,7 @@ function ScheduleWaitTurnBody({
       reportStandingReadings,
       reportCarriedStandingReadings,
       reportSlottedStandingLine,
+      reportShownProse,
       settledScheduleRuns,
       screenContainer,
       setScreenContainer,
@@ -2482,6 +2535,7 @@ function ScheduleWaitTurnBody({
       reportStandingReadings,
       reportCarriedStandingReadings,
       reportSlottedStandingLine,
+      reportShownProse,
       settledScheduleRuns,
       screenContainer,
     ],
@@ -2517,6 +2571,23 @@ function FlatAssistantContent({
   onMarkdownClick?: (e: React.MouseEvent<HTMLDivElement>) => void;
 }) {
   const scheduleSentences = useContext(ScheduleWaitContext);
+  const turnRuns: TurnScheduleRuns = {
+    firedRunIds: scheduleSentences?.firedRunIds ?? [],
+    firedRecurringRunIds: scheduleSentences?.firedRecurringRunIds ?? [],
+    waitingRunIds: scheduleSentences?.waitingRunIds ?? [],
+  };
+  // THE WORDS THIS TURN SHOWS, for its copy buttons: the same choice as the
+  // drawing below, as plain words.
+  const reportShownProse = scheduleSentences?.reportShownProse;
+  useEffect(() => {
+    if (!reportShownProse) return;
+    reportShownProse(() =>
+      firstStandingLine(scheduleSentences?.standingReadings ?? [])
+        ?? firstStandingLine(scheduleSentences?.carriedStandingReadings ?? [])
+        ?? shownRunText(message.content, turnRuns, { plain: true }),
+    );
+    return () => reportShownProse(null);
+  });
   // THE TURN'S ONE PROSE LINE IS THE DRAWN SENTENCE, ON THIS ROAD TOO
   // (cinatra#3281). This is the identical decision `OrderedPartsSection` makes
   // inside its own list — prose standing ABOVE the slot that draws §VI's
@@ -2542,37 +2613,11 @@ function FlatAssistantContent({
   )) return null;
   // While streaming, trim incomplete embed prefixes so partial JSON/mermaid
   // never flashes as raw text in the markdown output.
-  let raw = streaming ? trimIncompleteEmbeds(message.content) : message.content;
-  // Same order as the trace's own correction, for the same reason.
-  for (const runId of scheduleSentences?.firedRunIds ?? []) {
-    raw = correctRunStartSentenceForFiredSchedule({
-      text: raw,
-      runId,
-      // Same knowledge, same reason as the trace's own correction.
-      scheduleRunIds: [
-        ...(scheduleSentences?.firedRunIds ?? []),
-        ...(scheduleSentences?.firedRecurringRunIds ?? []),
-        ...(scheduleSentences?.waitingRunIds ?? []),
-      ],
-      firedScheduleRunIds: scheduleSentences?.firedRunIds ?? [],
-    });
-  }
-  for (const runId of scheduleSentences?.firedRecurringRunIds ?? []) {
-    raw = correctRunStartSentenceForFiredRecurringSchedule({
-      text: raw,
-      runId,
-      scheduleRunIds: [
-        ...(scheduleSentences?.firedRunIds ?? []),
-        ...(scheduleSentences?.firedRecurringRunIds ?? []),
-        ...(scheduleSentences?.waitingRunIds ?? []),
-      ],
-      firedScheduleRunIds: scheduleSentences?.firedRecurringRunIds ?? [],
-    });
-  }
-  for (const runId of scheduleSentences?.waitingRunIds ?? []) {
-    raw = correctRunStartSentenceForScheduleWait({ text: raw, runId });
-  }
-  raw = drawRunStartSentence(raw, { streaming });
+  const raw = shownRunText(
+    streaming ? trimIncompleteEmbeds(message.content) : message.content,
+    turnRuns,
+    { streaming },
+  );
   return (
     <div
       data-embed-content
@@ -2741,6 +2786,11 @@ export function ChatMessagesView({
   onApplyIntent,
   lifecycleSurface = CHAT_THREAD_LIFECYCLE_SURFACE,
 }: ChatMessagesViewProps) {
+  // WHAT EACH ASSISTANT TURN SHOWS AS PROSE, left here by the renderer that
+  // drew it, so both copy buttons copy what a person reads.
+  const proseReaders = useRef(new Map<string, () => string>());
+  const shownMessageText = (message: UiMessage) =>
+    proseReaders.current.get(message.id)?.() ?? drawRunStartSentence(message.content, { plain: true });
   // cinatra#2020 S5 (PR-4): bump the confirmation-cards refresh whenever a
   // turn carried a parked destructive call (stable §2.1 prefix). BEST-EFFORT
   // over the text surfaces this view holds (assistant text + tool-part
@@ -2940,7 +2990,7 @@ export function ChatMessagesView({
                     variant="ghost"
                     size="icon"
                     title="Copy message"
-                    onClick={() => void navigator.clipboard.writeText(isUser ? message.content : drawRunStartSentence(message.content))}
+                    onClick={() => void navigator.clipboard.writeText(isUser ? message.content : shownMessageText(message))}
                     className="h-auto w-auto rounded p-1 text-muted-foreground hover:text-foreground hover:bg-surface-muted transition-colors"
                   >
                     <Copy className="h-3.5 w-3.5" />
@@ -2961,10 +3011,13 @@ export function ChatMessagesView({
                   />
                 ) : (
                   <ScheduleWaitTurnBody
+                    messageId={message.id}
+                    proseReaders={proseReaders}
                     className="group min-w-0 max-w-full flex-1"
                     responseActions={!message.error && !(message.parts && message.parts.length > 0) && message.content ? (
                       <ResponseActionBar
                         message={message}
+                        shownText={() => shownMessageText(message)}
                         messages={messages}
                         hasActiveStream={hasActiveStream}
                         isSlackMode={isSlackMode}
@@ -3141,10 +3194,13 @@ export function ChatMessagesView({
               />
             ) : (
               <ScheduleWaitTurnBody
+                messageId={message.id}
+                proseReaders={proseReaders}
                 className="group min-w-0 max-w-full flex-1"
                 responseActions={!message.error && !(message.parts && message.parts.length > 0) && message.content ? (
                   <ResponseActionBar
                     message={message}
+                    shownText={() => shownMessageText(message)}
                     messages={messages}
                     hasActiveStream={hasActiveStream}
                     isSlackMode={isSlackMode}

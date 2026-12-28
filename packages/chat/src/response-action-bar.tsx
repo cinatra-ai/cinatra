@@ -19,6 +19,7 @@ import type { UiMessage } from "./types";
 
 export function ResponseActionBar({
   message,
+  shownText,
   messages,
   hasActiveStream,
   isSlackMode,
@@ -26,6 +27,8 @@ export function ResponseActionBar({
   onEditAndResend,
 }: {
   message: UiMessage;
+  /** What the screen shows for this turn; without it, the drawn content. */
+  shownText?: () => string;
   messages: UiMessage[];
   hasActiveStream: boolean;
   /**
@@ -62,7 +65,7 @@ export function ResponseActionBar({
         type="button"
         variant="ghost"
         size="icon"
-        onClick={() => void navigator.clipboard.writeText(drawRunStartSentence(message.content))}
+        onClick={() => void navigator.clipboard.writeText(shownText?.() ?? drawRunStartSentence(message.content, { plain: true }))}
         className="rounded-lg p-1.5 text-muted-foreground transition hover:bg-surface-muted hover:text-muted-foreground"
         title="Copy response"
       >

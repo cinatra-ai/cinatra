@@ -20,7 +20,7 @@
 // shared thread at the picked message), so guessing wrong in a
 // multi-participant thread is a real data-loss hazard, not a cosmetic one.
 
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { ResponseActionBar } from "../response-action-bar";
 import type { UiMessage } from "../types";
@@ -187,5 +187,42 @@ describe("ResponseActionBar (cinatra#2593) — Slack / multi-participant mode (i
 
     fireEvent.click(screen.getByRole("button", { name: "Copy response" }));
     expect(writeText).toHaveBeenCalledWith("Here is the summary.");
+  });
+});
+
+describe("ResponseActionBar (cinatra#7546) — Copy response gives the words the screen shows", () => {
+  const writeText = vi.fn(async (_text: string) => {});
+  beforeEach(() => {
+    writeText.mockClear();
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+  });
+
+  const started =
+    "Dispatched `@x/author-agent` (agent: `A_B`, runId: `one`, status: `queued`). The run is queued and will start on its own.";
+
+  function copyResponse(shownText?: () => string) {
+    const messages: UiMessage[] = [{ id: "a1", role: "assistant", content: started }];
+    render(
+      <ResponseActionBar
+        message={messages[0]}
+        {...(shownText ? { shownText } : {})}
+        messages={messages}
+        hasActiveStream={false}
+        isSlackMode={false}
+        isStreaming={() => false}
+        onEditAndResend={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Copy response" }));
+  }
+
+  it("copies the drawn start line, with the title as it reads", () => {
+    copyResponse();
+    expect(writeText.mock.calls).toEqual([["A_B has started."]]);
+  });
+
+  it("copies what the turn says it shows", () => {
+    copyResponse(() => "The run waits for its schedule.");
+    expect(writeText.mock.calls).toEqual([["The run waits for its schedule."]]);
   });
 });

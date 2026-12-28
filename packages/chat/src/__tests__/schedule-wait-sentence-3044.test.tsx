@@ -24,7 +24,7 @@
  */
 import React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, configure, waitFor } from "@testing-library/react";
+import { cleanup, configure, fireEvent, waitFor } from "@testing-library/react";
 
 configure({ asyncUtilTimeout: 15_000 });
 
@@ -381,5 +381,54 @@ describe("the turn whose prose is flat content beside the card — the Slack lay
     });
     expect(container.textContent).toContain("Blog Idea Generator Agent has started.");
     expect(container.textContent).not.toContain(RUN_START_SCHEDULE_WAIT_CLAUSE);
+  }, 30_000);
+});
+
+/** What the assistant turn's own copy button of that name puts on the clipboard. */
+function copiedBy(container: HTMLElement, title: "Copy message" | "Copy response"): string[] {
+  const writeText = vi.fn(async (_text: string) => {});
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+  const buttons = container.querySelectorAll<HTMLButtonElement>(`button[title="${title}"]`);
+  // The user's own turn stands above it and carries a button of the same name.
+  fireEvent.click(buttons[buttons.length - 1]!);
+  return writeText.mock.calls.map(([text]) => text);
+}
+
+describe("a copied answer says what the screen says about the run (cinatra#7546)", () => {
+  async function mountWaiting(messages: UiMessage[], slackMode: boolean) {
+    widgetStub = installChatFetchStub();
+    const { container } = await mountSurface("chat", { messages, slackMode });
+    await waitFor(() => {
+      if (!container.textContent?.includes(RUN_START_SCHEDULE_WAIT_CLAUSE)) {
+        throw new Error("the turn does not say the run is waiting for its schedule");
+      }
+    });
+    return container;
+  }
+  const waits = `${PROSE}\n\n${RUN_START_SCHEDULE_WAIT_CLAUSE}`;
+
+  it("copies the waiting run of a flat turn from both buttons", async () => {
+    const container = await mountWaiting(flatDispatchTurn(), true);
+    expect(copiedBy(container, "Copy message")).toEqual([waits]);
+    expect(copiedBy(container, "Copy response")).toEqual([waits]);
+  }, 30_000);
+
+  it("copies the waiting run of a turn drawn part by part", async () => {
+    const container = await mountWaiting(dispatchTurn(true), true);
+    expect(copiedBy(container, "Copy message")).toEqual([waits]);
+  }, 30_000);
+
+  it("copies the drawn line for a run that truly started", async () => {
+    runReading.current = RUN_PAST_SCHEDULE;
+    widgetStub = installChatFetchStub();
+    const { container } = await mountSurface("chat", { messages: flatDispatchTurn(), slackMode: true });
+    const line = "Blog Idea Generator Agent has started.";
+    await waitFor(() => {
+      if (!container.querySelector("[data-inline-run-card]")) {
+        throw new Error("the run's own reading did not come back");
+      }
+    });
+    expect(copiedBy(container, "Copy message")).toEqual([`${PROSE}\n\n${line}`]);
+    expect(copiedBy(container, "Copy response")).toEqual([`${PROSE}\n\n${line}`]);
   }, 30_000);
 });

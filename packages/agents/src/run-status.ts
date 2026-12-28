@@ -1559,8 +1559,26 @@ function unfinishedStartHead(line: string): boolean {
   );
 }
 
-/** Keep run identifiers in the transcript until the last step before Markdown. */
-export function drawRunStartSentence(text: string, { streaming = false } = {}): string {
+/**
+ * A QUOTED SENTENCE IS NOT DRAWN. The platform's line opens a line, a list item
+ * or a sentence. Words that lead into it, an open quotation mark, a quote block
+ * or a code block make it a quotation, which keeps its characters.
+ */
+function opensItsOwnSentence(text: string, offset: number): boolean {
+  const lines = text.slice(0, offset).split("\n");
+  const line = lines.pop()!;
+  if (lines.filter((earlier) => /^\s*(?:```|~~~)/.test(earlier)).length % 2 === 1) return false;
+  const count = (mark: string) => line.split(mark).length - 1;
+  if (count('"') % 2 === 1 || count("\u201C") > count("\u201D")) return false;
+  return /^[ \t]*(?:(?:[-*+]|\d+[.)])[ \t]+)?$/.test(line) || /[.!?][ \t]*$/.test(line);
+}
+
+/**
+ * Keep run identifiers in the transcript until the last step before Markdown.
+ * `plain` gives the words as a person reads them, for the copy buttons; without
+ * it the title is escaped for the Markdown the screen draws.
+ */
+export function drawRunStartSentence(text: string, { streaming = false, plain = false } = {}): string {
   if (!text.includes("Dispatched")) return text;
   if (streaming) {
     const start = text.lastIndexOf("\n") + 1;
@@ -1574,6 +1592,7 @@ export function drawRunStartSentence(text: string, { streaming = false } = {}): 
     const end = offset + match[0].length;
     const partial = clause === undefined && endsInAMintedClauseStillArriving(text.slice(end));
     if (!partial && !isThePlatformsOwnMatch(text, match[0], clause, offset)) continue;
+    if (!opensItsOwnSentence(text, offset)) continue;
 
     drawn += text.slice(cursor, offset);
     cursor = partial ? text.length : end;
@@ -1589,7 +1608,8 @@ export function drawRunStartSentence(text: string, { streaming = false } = {}): 
       .filter(Boolean)
       .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
       .join(" ");
-    drawn += name.replace(/[\\*_[\]<>#|~$]/g, "\\$&") + " has started." + (waitsForAPerson ? ` ${says}` : "");
+    const shown = plain ? name : name.replace(/[\\*_[\]<>#|~$]/g, "\\$&");
+    drawn += shown + " has started." + (waitsForAPerson ? ` ${says}` : "");
   }
   return drawn + text.slice(cursor);
 }

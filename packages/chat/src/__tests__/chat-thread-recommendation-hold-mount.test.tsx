@@ -814,7 +814,13 @@ describe("the agentic run progress card waits for the skills decision", () => {
       user,
       { ...assistant, parts: [assistant.parts[0], { kind: "text", content }] } as unknown as UiMessage,
     ];
-    const states = [head, `${head} The run`, `${head} The run paused for a decision on the recommended skills.`];
+    const whole = `${head} The run paused for a decision on the recommended skills.`;
+    const states = [head, `${head} The run`, whole, `${whole} I will tell you when it goes on.`];
+    // The exact words of each state. A status decides the line, so a head and a
+    // half-arrived clause already draw it whole; the last state adds words, which
+    // only a renderer that reads the later chunks can draw.
+    const drawn = "Blog Draft Writer Agent has started. The run paused for a decision on the recommended skills.";
+    const lines = [drawn, drawn, drawn, `${drawn} I will tell you when it goes on.`];
     const result = await mountSurface("chat", { messages: turnWith(states[0]!), streamingIds: ["a1"] });
     await waitFor(() => {
       if (!result.container.querySelector('[data-lifecycle-card="recommendation_hold"]')) {
@@ -831,9 +837,7 @@ describe("the agentic run progress card waits for the skills decision", () => {
     for (const [at, state] of states.entries()) {
       if (at > 0) result.rerender(surfaceElement("chat", { messages: turnWith(state), streamingIds: ["a1"] }));
       await waitFor(() => {
-        if (!lineCarrier()[0]?.textContent?.includes("The run paused for a decision on the recommended skills.")) {
-          throw new Error(`state ${at} is not drawn`);
-        }
+        expect(lineCarrier()[0]?.textContent?.trim(), `state ${at}`).toBe(lines[at]);
       });
       const carriers = lineCarrier();
       expect(carriers, `state ${at}: one line`).toHaveLength(1);

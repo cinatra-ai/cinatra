@@ -492,6 +492,31 @@ describe("drawRunStartSentence", () => {
       .toBe(`${quoted}Author Agent has started.\r\nEditor has started.\r\n`);
   });
 
+  it("keeps a quotation of the whole sentence as it is", () => {
+    const sentence = describeStartedRun({ ...run, agentTitle: "Writer" });
+    for (const quoted of [
+      `The log said ${sentence} yesterday.`,
+      `The log said: "Done. ${sentence}" and stopped.`,
+      `> ${sentence}`,
+      "```\n" + sentence + "\n```",
+    ]) {
+      expect(drawRunStartSentence(quoted)).toBe(quoted);
+    }
+  });
+
+  it("draws the line where it opens a line, a list item or a sentence", () => {
+    const sentence = describeStartedRun({ ...run, agentTitle: "Writer" });
+    expect(drawRunStartSentence(`Sure. ${sentence} I will watch it.`)).toBe("Sure. Writer has started. I will watch it.");
+    expect(drawRunStartSentence(`- ${sentence}\n2. ${sentence}`)).toBe("- Writer has started.\n2. Writer has started.");
+    expect(drawRunStartSentence(`${sentence} ${sentence}`)).toBe("Writer has started. Writer has started.");
+  });
+
+  it("gives a title as it reads when the words are copied, not drawn", () => {
+    const text = describeStartedRun({ ...run, agentTitle: "A_B" });
+    expect(drawRunStartSentence(text)).toBe("A\\_B has started.");
+    expect(drawRunStartSentence(text, { plain: true })).toBe("A_B has started.");
+  });
+
   it("consumes a trailing clause prefix and hides only a live unfinished line", () => {
     expect(drawRunStartSentence(`${head} The run is que`)).toBe("Author Agent has started.");
     const prose = "Dispatched `mail` yesterday";
