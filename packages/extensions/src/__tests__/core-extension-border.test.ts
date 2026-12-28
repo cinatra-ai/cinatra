@@ -9288,13 +9288,14 @@ function inspectVendorPositions(
   });
 }
 
-describe("core/extension border — five more vendor name positions", () => {
+describe("core/extension border — more vendor name positions", () => {
   const MEMBER = "vendor-name-in-sdk-member";
   const HOST = "vendor-name-in-host-service-id";
   const FOLDER = "vendor-name-in-package-folder";
   const IMPORT = "vendor-named-module-import";
   const CONSTANT = "vendor-name-in-module-constant";
-  const rules = [MEMBER, HOST, FOLDER, IMPORT, CONSTANT];
+  const FUNCTION = "vendor-name-in-local-function";
+  const rules = [MEMBER, HOST, FOLDER, IMPORT, CONSTANT, FUNCTION];
   const inspect = inspectVendorPositions;
   const scan = (rule: string, files: Record<string, string>) =>
     inspect(files).violations.filter((f) => f.rule === rule).map((f) => `${f.file}::${f.detail}`).sort();
@@ -9719,6 +9720,84 @@ describe("core/extension border — five more vendor name positions", () => {
     expect(inspect(files, [{ rule: CONSTANT, key }]).violations.filter((f) => f.rule === CONSTANT)).toEqual([]);
   });
 
+  const functions = (text: string, path = "src/lib/functions.tsx") =>
+    scan(FUNCTION, { [path]: text }).map((found) => found.slice(`${path}::function `.length));
+
+  // The faults cinatra#7326 was filed for, as core wrote them, with a made-up vendor.
+  it.each([
+    ["src/lib/indexing.ts", "readStoredQuillKey", 'function readStoredQuillKey(): string | null {\n  return readRow("provider")?.apiKey ?? null;\n}\nexport const readKey = () => readStoredQuillKey();'],
+    ["src/lib/setup.ts", "readQuillUploadOptIn", "async function readQuillUploadOptIn(): Promise<boolean> {\n  return (await readConsent()).granted;\n}"],
+    ["src/components/icons.tsx", "QuillIcon", 'function QuillIcon(props: { className?: string }) {\n  return <svg className={props.className} />;\n}'],
+    ["src/app/settings/form.tsx", "pickQuill", "export function Form({ url }: { url: string }) {\n  function pickQuill() {\n    setUrl(url);\n  }\n  return <button onClick={pickQuill} />;\n}"],
+    ["src/app/settings/panel.tsx", "connectQuill", "export function Panel() {\n  const connectQuill = useCallback(async () => {\n    await connect();\n  }, []);\n  return <button onClick={connectQuill} />;\n}"],
+    ["packages/sample/src/run.ts", "readQuill", "export function run(deps: Deps) {\n  const readQuill = deps.read ?? (() => null);\n  return readQuill();\n}"],
+  ])("refuses the function of %s: %s", (path, name, text) => {
+    expect(functions(text, path)).toEqual([`${name} carries quill`]);
+    expect(functions(text.replaceAll("Quill", "Local"), path)).toEqual([]);
+  });
+
+  // The table of the border document, row by row.
+  it.each<[string, boolean, string[]]>([
+    ["a declared function", true, [
+      "function quillRun() {}", "async function quillRun() {}", "function* quillRun() {}", "function run() { function quillRun() {} }",
+      "{ function quillRun() {} }", "function quillRun(a: string): void; function quillRun(a: unknown) {}",
+    ]],
+    ["a variable that holds a function", true, [
+      "const quillRun = () => 1", "const quillRun = async () => 1", "const quillRun = function () {}", "let quillRun = () => 1", "var quillRun = () => 1",
+      "function run() { const quillRun = () => 1 }", "const quillRun = ((() => 1) as Run)!", "const quillRun = (() => 1) satisfies Run",
+    ]],
+    ["a function inside useCallback", true, [
+      "function View() { const quillRun = useCallback(() => 1, []) }", "function View() { const quillRun = React.useCallback(async () => 1, []) }",
+      "function View() { const quillRun = useCallback<Run>(() => 1, []) }",
+    ]],
+    ["a function that stands in", true, [
+      "function run(d) { const quillRun = d.run ?? (() => 1) }", "function run(d) { const quillRun = d.run || (() => 1) }",
+      "function run(d) { const quillRun = d.on ? () => 1 : null }", "function run(d) { const quillRun = d.on ? d.run : () => 1 }",
+    ]],
+    ["a default export", true, ["export default function quillRun() {}"]],
+    ["a function exported under another name", true, [
+      "function quillRun() {} export { quillRun as run }", "function quillRun() {} export { quillRun as default }", "function quillRun() {} export default quillRun",
+      "export function run() { function quillRun() {} }",
+    ]],
+    ["a function exported under its own name", false, [
+      "export function quillRun() {}", "export const quillRun = () => 1", "function quillRun() {} export { quillRun }", "const quillRun = () => 1; export { quillRun }",
+    ]],
+    ["a variable that holds something else", false, [
+      "const quillRun = 1", "const quillRuns = runs.filter((run) => run.on)", "function View() { const quillRuns = useMemo(() => [], []) }",
+      "const quillRun = given && other", "const quillRun = run()", "let quillRun: Run",
+    ]],
+    ["a method or property", false, [
+      "const x = { quillRun() {} }", "const x = { quillRun: () => 1 }", "class C { quillRun() {} }", "class C { quillRun = () => 1 }",
+    ]],
+    ["a parameter or destructured default", false, ["function run(quillRun = () => 1) {}", "const { quillRun = () => 1 } = deps"]],
+    ["a later assignment", false, ["let quillRun; quillRun = () => 1"]],
+    ["a name that only starts with a vendor", false, ["function quillingRun() {}", "const tranquillRun = () => 1"]],
+  ])("reads %s: %s", (_form, read, texts) => {
+    for (const text of texts) {
+      expect(functions(text), text).toEqual(read ? ["quillRun carries quill"] : []);
+      expect(functions(text.replaceAll("quill", "local")), text).toEqual([]);
+    }
+  });
+
+  it("names each function of a file once and still reads an inner one that shares an exported name", () => {
+    expect(functions("function a() { const quillRun = () => 1 } function b() { const quillRun = () => 2 } function sableRun() {}"))
+      .toEqual(["quillRun carries quill", "sableRun carries sable"]);
+    expect(functions("export function quillRun() { const quillRun = () => 1 }")).toEqual(["quillRun carries quill"]);
+  });
+
+  it("leaves an exported function to the export rule", () => {
+    const found = inspect({ [file]: "export const quillRun = () => 1; function quillStop() {}" }).violations;
+    expect(found.filter((f) => f.rule === FUNCTION).map((f) => f.detail)).toEqual(["function quillStop carries quill"]);
+    expect(found.filter((f) => f.rule === "vendor-short-name-in-core-export").map((f) => f.detail)).toEqual(["export quillRun carries quill"]);
+  });
+
+  it.each([
+    ["src/lib/quill.ts", 1], ["src/app/run/page.tsx", 1], ["packages/sample/src/run.mjs", 1], ["src/lib/run.js", 1],
+    ["src/lib/run.test.ts", 0], ["src/lib/generated/run.ts", 0], ["src/lib/run.d.ts", 0], ["packages/sample/run.ts", 0],
+  ])("reads the functions of %s: %i", (path, count) => {
+    expect(functions("function quillRun() {}", path)).toEqual(count ? ["quillRun carries quill"] : []);
+  });
+
   // The host of public package archives, whose download stays in core.
   const archiveHosts = [
     "packages/cli/src/extension-source-hosts.mjs::value of constant DEFAULT_ARCHIVE_HOST carries github",
@@ -9727,7 +9806,7 @@ describe("core/extension border — five more vendor name positions", () => {
     "src/lib/supplied-package-install.ts::value of constant ARCHIVE_HOST carries github",
   ].map((key) => `${CONSTANT}::${key}`);
 
-  it("matches all five ledgers to one scan and records an issue for each row", () => {
+  it("matches all ledgers to one scan and records an issue for each row", () => {
     const { findings } = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
     const doc: { rules: string[]; entries: { rule: string; key: string; reason: string }[] } = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
     for (const rule of rules) {
