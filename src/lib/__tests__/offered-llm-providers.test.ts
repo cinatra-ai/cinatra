@@ -1,5 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as policy from "@cinatra-ai/agents/llm-provider-policy";
+import {
+  invalidateProvidersForPackage,
+  registerCapabilityProvider,
+} from "@/lib/extension-capabilities-registry";
 
 const build = vi.hoisted(() => ({} as Record<string, unknown>));
 vi.mock("@/lib/generated/extensions.server", () => ({
@@ -25,6 +29,7 @@ function block(provider: policy.LlmProvider, wizardEligible = true): policy.LlmP
 
 beforeEach(() => {
   for (const key of Object.keys(build)) delete build[key];
+  for (const name of ["vellith", "orlan"]) invalidateProvidersForPackage(name);
   active.mockReturnValue(undefined);
 });
 
@@ -74,6 +79,22 @@ describe("wizardOfferedLlmProviders", () => {
   it("rejects a malformed block", async () => {
     build.vellith = { ...block("openai"), models: null };
     expect(await offeredProviders()).toEqual([]);
+  });
+
+  it.each([
+    ["serves another provider", "vellith", "llm-provider-adapter", "tavrin-provider"],
+    ["has only registered its surface", "vellith", "llm-provider-surface", "openai"],
+    ["comes from another package", "orlan", "llm-provider-adapter", "openai"],
+  ])("does not offer the build block when the active connector had its declaration refused and %s", async (
+    _case, packageName, capability, providerId,
+  ) => {
+    build.vellith = block("openai");
+    registerCapabilityProvider(capability, { packageName, impl: { providerId } });
+    expect(await offeredProviders()).toEqual([]);
+    expect(await offeredProviders("openai")).toEqual(["openai"]);
+    // No longer active: the build block speaks for it again.
+    invalidateProvidersForPackage(packageName);
+    expect(await offeredProviders()).toEqual(["openai"]);
   });
 
   it("rejects duplicate packages even when only one block parses", async () => {

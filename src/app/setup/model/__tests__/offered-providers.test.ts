@@ -9,14 +9,22 @@ import { continueSetupModelStepAction, selectSetupProviderAction } from "../acti
 import { readSetupProviderSelection, SETUP_PROVIDER_SELECTION_CONFIG_KEY } from "../readiness-state";
 
 vi.mock("next/navigation", () => ({
-  redirect: (url: string) => { throw new Error(url); },
+  redirect: (url: string) => {
+    throw Object.assign(new Error(url), { digest: `NEXT_REDIRECT;replace;${url};307;` });
+  },
 }));
-vi.mock("@/lib/auth-session", () => ({ requireAdminSession: async () => ({}) }));
+vi.mock("@/lib/auth-session", () => ({
+  requireAdminSession: async () => ({}),
+  getActorContext: async () => ({}),
+}));
 vi.mock("@/lib/setup-wizard", () => ({
   getSetupWizardSteps: async () => [],
   getFirstIncompleteStep: () => undefined,
 }));
+const renewFingerprint = vi.fn<(input: unknown) => boolean>(() => true);
 vi.mock("@/lib/setup-provider-commit", () => ({
+  readSetupProviderCommitSnapshot: () => ({ raw: "the stored commitment", state: commitState }),
+  refreshCommittedCredentialFingerprint: (input: unknown) => renewFingerprint(input),
   deriveSetupAiStepState: async () => ({ ready: false, credentialFresh: false, commitState }),
   readSetupProviderCommitState: () => commitState,
 }));
@@ -39,14 +47,19 @@ const save = vi.fn();
 vi.mock("@/lib/setup-provider-connection-writer", () => ({
   saveSetupProviderConnection: (...args: unknown[]) => save(...args),
 }));
-vi.mock("@/lib/setup-readiness-saga", () => ({}));
-vi.mock("@/lib/setup-readiness-ports", () => ({}));
+const verify = vi.fn<(input: { provider: string }) => Promise<unknown>>(async () => ({ ok: true, receipt: {} }));
+vi.mock("@/lib/setup-readiness-saga", () => ({
+  runSetupReadinessSaga: (input: { provider: string }) => verify(input),
+  sanitizeReadinessMessage: (text: string) => text,
+}));
+vi.mock("@/lib/setup-readiness-ports", () => ({ createSetupReadinessPorts: () => ({}) }));
 vi.mock("@/lib/llm-credential-fingerprint", () => ({
-  readLiveCredentialFingerprint: async () => ({ status: "absent" }),
+  readLiveCredentialFingerprint: async () => liveKey,
 }));
 
 const write = vi.fn();
 let stored: string | null;
+let liveKey: { status: string; fingerprint?: string };
 let commitState: { kind: string; commitment?: { provider: string } };
 vi.mock("@/lib/database", () => ({
   readConnectorConfigFromDatabase: (key: string) => key === SETUP_PROVIDER_SELECTION_CONFIG_KEY ? stored : null,
@@ -72,6 +85,7 @@ function offerOnly(choice: policy.LlmProvider | null) {
 
 beforeEach(() => {
   stored = null;
+  liveKey = { status: "absent" };
   commitState = { kind: "absent" };
   write.mockClear();
   active.mockReturnValue(undefined);
@@ -138,6 +152,18 @@ it("lets the committed provider be verified again after its connector withdrew i
   await expect(selectSetupProviderAction(form)).rejects.toThrow(/^\/setup\/model\?stay=1$/);
   // The step asks for the key. It does not refuse the provider.
   expect(await continueSetupModelStepAction(null, form)).toMatchObject({ ok: false, code: "key-missing" });
+  expect(renewFingerprint).not.toHaveBeenCalled();
+
+  // With a readable key the verification runs to its end and renews the fingerprint.
+  liveKey = { status: "readable", fingerprint: "a renewed fingerprint" };
+  await expect(continueSetupModelStepAction(null, form)).rejects.toThrow(/^\/setup\/model$/);
+  expect(verify).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ provider: "openai" }));
+  expect(renewFingerprint).toHaveBeenCalledExactlyOnceWith({
+    expectedRaw: "the stored commitment",
+    commitment: { provider: "openai" },
+    credentialFingerprint: "a renewed fingerprint",
+  });
+
   form.set("provider", "anthropic");
   await expect(continueSetupModelStepAction(null, form)).rejects.toThrow("setup-provider-locked");
 });
