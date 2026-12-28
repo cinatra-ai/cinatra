@@ -7,9 +7,7 @@
  * choke points (the file-form `createSemanticArtifact`, the dashboard twin
  * writer's own transaction, the object snapshot mint and the same-artifact
  * revision append) and `objects_save` / remote CMS writes sit outside any single
- * one. The `object_cms_snapshot_capture` emitter stays in the enumeration, but
- * no writer uses it since cinatra#3862. Each emitter with a writer writes an event
- * row in the SAME local transaction as its artifact/representation write
+ * one. Each emitter writes an event row in the SAME local transaction as its artifact/representation write
  * (same-transaction atomicity), keyed by a DETERMINISTIC event id so a replay is
  * idempotent and a reconciliation sweeper can detect a suppressed emit.
  *
@@ -47,7 +45,6 @@ export const PRODUCED_EVENT_KINDS: readonly ProducedEventKind[] = ["artifact_pro
 export type ProducedEventEmitter =
   | "createSemanticArtifact"
   | "dashboard_twin_writer"
-  | "object_cms_snapshot_capture"
   /**
    * THE OBJECT-BACKED CONTRACT'S MINT (enabler 0.13 of `PLAN: Agents Lifecycle
    * (C)`, cinatra#3028 / epic #3023).
@@ -57,12 +54,6 @@ export type ProducedEventEmitter =
    * typed-object writes stay the road matrix's one "no" row on purpose — an
    * object-backed row is not reviewable until a snapshot revision exists, so an
    * event at the row write would name a revision that is not there.
-   *
-   * SEPARATE from `object_cms_snapshot_capture`, which was the CMS staged
-   * write's own emitter over a captured remote page (its writer left with
-   * cinatra#3862; the emitter stays in the set). Two roads, two emitters:
-   * the closed set is the audit surface, and one emitter standing for both
-   * would make "which road produced this" unanswerable.
    */
   | "object_snapshot_mint"
   /**
@@ -84,7 +75,6 @@ export type ProducedEventEmitter =
 export const PRODUCED_EVENT_EMITTERS: readonly ProducedEventEmitter[] = [
   "createSemanticArtifact",
   "dashboard_twin_writer",
-  "object_cms_snapshot_capture",
   "object_snapshot_mint",
   "artifact_revision_append",
 ] as const;

@@ -48,6 +48,18 @@ const BASELINE_PATH = existsSync(NEW_BASELINE_PATH)
   ? NEW_BASELINE_PATH
   : path.join(REPO_ROOT, "config", "core-extension-border-baseline.json");
 
+/** Vendor-named places of the road that copies skills from and to a chosen repository. That road is
+ *  core's own function, so these places stay and their rows name no removing issue (cinatra#7326). */
+const SKILLS_ROAD_PLACES = new Set([
+  "packages/skills/src/github.ts::file github carries github",
+  "packages/skills/src/github.ts::export pushSkillStoreToGitHub carries github",
+  "src/app/configuration/skills/save-skills-github-pat-form.tsx::file save-skills-github-pat-form carries github",
+  "src/app/configuration/skills/save-skills-github-pat-form.tsx::export SaveSkillsGitHubPatForm carries github",
+  "src/app/configuration/skills/page.tsx::imports src/app/configuration/skills/save-skills-github-pat-form.tsx (file save-skills-github-pat-form carries github)",
+  "src/app/configuration/skills/actions.ts::export saveGitHubPersonalAccessTokenAction carries github",
+  "src/app/configuration/skills/actions.ts::export saveGitHubRepoFromSkillsAction carries github",
+]);
+
 type Finding = {
   rule: string;
   file: string;
@@ -2434,6 +2446,7 @@ describe("core/extension border — unbounded-port-member", () => {
 describe("host service members with a free name", () => {
   const rule = "unbounded-host-service-member";
   const injected = "unbounded-injected-service-member";
+  const objectRule = "unbounded-host-service-object-member";
   const src = "packages/sdk-extensions/src";
   const contract = "host-connector-services-contract.ts";
   const other = "quill.ts";
@@ -2446,6 +2459,10 @@ describe("host service members with a free name", () => {
   function read(files: Record<string, string>) {
     const repoRoot = mkdtempSync(path.join(tmpdir(), "border-services-"));
     try {
+      writeFileSync(path.join(repoRoot, "tsconfig.json"), JSON.stringify({
+        compilerOptions: { strict: true, noEmit: true, module: "esnext", moduleResolution: "bundler", lib: ["esnext"] },
+        include: ["packages/**/*.ts"],
+      }));
       for (const [file, text] of Object.entries(files)) {
         const target = path.join(repoRoot, src, file);
         mkdirSync(path.dirname(target), { recursive: true });
@@ -2507,6 +2524,113 @@ describe("host service members with a free name", () => {
     expect(scan(file, accepted)).toEqual([]);
   });
 
+  const host = (member: string) => `export interface HostQuillService { ${member} }`;
+  const fields = "{ name: string, input: unknown }";
+  const objectMethod = `run(arg: ${fields}): void`;
+  const objectRun = "run ( arg : { name : string , input : unknown } ) : void";
+  const namedRun = "run ( arg : R ) : void";
+  const imported = `import type { R } from "./index"; ${host(namedRun)}`;
+  const generic = "interface R<T = number> { name: string, input: T }";
+  const open = "open ( ) : Ink";
+  const callable = "( name : string , input : unknown ) => void";
+  const cases: [string, string, string?, Record<string, string>?, string?][] = [
+    ["object literal", host(objectMethod), objectRun],
+    ["optional union with null", host(`run(arg?: ${fields} | null): void`),
+      "run ( arg ? : { name : string , input : unknown } | null ) : void"],
+    ["local interface", `interface R ${fields} ${host(namedRun)}`, namedRun],
+    ["imported alias", imported, namedRun, { "index.ts": `export type R = ${fields}` }],
+    ["method type argument", `${generic} ${host("run<T>(arg: R<T>): T")}`, "run < T > ( arg : R < T > ) : T"],
+    ["intersection", `type R = { name: string } & { input: unknown }; ${host(namedRun)}`, namedRun],
+    ["wired service", `${store(objectMethod)} ${setter}`, objectRun],
+    ["returned literal", host(`open(): { ${method} }`), `open ( ) : { ${run} } => HostQuillService: ${run}`],
+    ["returned imported interface", `import type { Ink } from "./ink"; ${host(open)}`, `${open} => Ink: run : ${callable}`,
+      { "ink.ts": `export interface Ink { run: ${fn} }` }, "ink.ts"],
+    ["returned Promise", `type Ink = { (name: string, input: unknown): void }; ${host("open(): Promise<Ink | null>")}`,
+      "open ( ) : Promise < Ink | null > => Ink: ( name : string , input : unknown ) : void"],
+    ["returned function", `type Ink = ${fn}; ${host(open)}`, `${open} => Ink: ${callable}`],
+    ["returned object parameter", host("open<T>(): { run(arg: { n: string, v: T }): void }"),
+      "open < T > ( ) : { run ( arg : { n : string , v : T } ) : void } => HostQuillService: run ( arg : { n : string , v : T } ) : void"],
+    ["global type of a declaration file", host("run(arg: InkArg): void"), "run ( arg : InkArg ) : void",
+      { "ink.d.ts": `interface InkArg ${fields}` }],
+    ["nested property", host(`run(arg: { inner: ${fields} }): void`)],
+    ["split union", host("run(arg: { name: string } | { input: unknown }): void")],
+    ["pair split between a parameter and an object parameter", host("run(name: string, arg: { input: unknown }): void")],
+    ["library properties", host("run(arg: Error & { input: unknown }): void")],
+    ["property that a type of an external package declares", `import type { P } from "quill-lib"; ${host("run(arg: P & { input: unknown }): void")}`,
+      undefined, { "../../../node_modules/quill-lib/index.d.ts": "export interface P { message: string }" }],
+    ["array", host(`run(arg: ${fields}[]): void`)],
+    ["tuple", host("run(arg: [string, unknown]): void")],
+    ["member computed by a mapped type", `type Ink = ${fn}; ${host('open(): Record<"read" | "write", Ink>')}`],
+    ["member a mapped type makes over local keys", `interface Ops { run: number } type Ink = { [K in keyof Ops]: ${fn} }; ${host(open)}`],
+    ["member of a returned generic interface given type arguments",
+      `interface Ink<T> { ${method}; other: T } ${host("open(): Ink<number>")}`],
+    ["overloaded returned member", `interface Ink { ${method}; run(id: number): void } ${host(open)}`],
+    ["second return", host(`open(): { next(): { ${method} } }`)],
+    ["returned class", `class Ink { ${method} {} } ${host(open)}`],
+    ["member that a module outside the SDK adds", `import type { Ink } from "./ink"; ${host(open)}`, undefined,
+      { "ink.ts": "export interface Ink { note(): void }", "../../app/add.ts": `export {}; declare module "../sdk-extensions/src/ink" { interface Ink { ${method} } }` }],
+    ["inherited member of a host service", `interface Ink { ${objectMethod} } export interface HostQuillService extends Ink {}`],
+  ];
+  it.each(cases)("%s", (_, text, detail, extra, file = other) => {
+    const files = { [contract]: body(""), [other]: text, ...extra };
+    const name = text.includes(setter) ? "QuillStore" : "HostQuillService";
+    // A returned member's record names the file of the returning member too.
+    const from = detail?.includes(" => ") ? `${src}/${other}::` : "";
+    expect(read(files)).toEqual(detail ? [`${objectRule}::${src}/${file}::${from}${name}: ${detail}`] : []);
+    if (detail) {
+      const typed = Object.fromEntries(Object.entries(files).map(([path, source]) =>
+        [path, source.replace(/: (unknown|T)\b/, ": number")]));
+      expect(read(typed)).toEqual([]);
+    }
+  });
+
+  it("keys each overload that returns the same service", () => {
+    const text = `interface Ink { ${method} } ${host("open(): Ink; open(id: number): Ink")}`;
+    expect(scan(other, text)).toEqual([open, "open ( id : number ) : Ink"].map((signature) =>
+      `${objectRule}::${src}/${other}::${src}/${other}::HostQuillService: ${signature} => Ink: ${run}`));
+  });
+
+  it("keys two files that return the same imported interface apart", () => {
+    const text = `import type { Ink } from "./ink"; ${host(open)}`;
+    const files = { [contract]: body(""), [other]: text, "nib.ts": text, "ink.ts": `export interface Ink { ${method} }` };
+    expect(read(files).sort()).toEqual(["nib.ts", other].map((file) =>
+      `${objectRule}::${src}/ink.ts::${src}/${file}::HostQuillService: ${open} => Ink: ${run}`).sort());
+  });
+
+  it.each([
+    ["a method", `interface Ops { ${method} }`],
+    ["a function property", `interface Ops { run: ${fn} }`],
+  ])("records a member that borrows the type of %s under its own declaration", (_, ops) => {
+    const text = `${ops} interface Ink { read: Ops["run"]; write: Ops["run"] } ${host(open)}`;
+    expect(scan(other, text).sort()).toEqual(["read", "write"].map((name) =>
+      `${objectRule}::${src}/${other}::${src}/${other}::HostQuillService: ${open} => Ink: ${name} : Ops [ "run" ]`));
+  });
+
+  it("reads each part of a returned intersection at its own declaration", () => {
+    const text = `interface Ink { run(n: string): void } interface Nib { ${method} } ${host("open(): Ink & Nib")}`;
+    expect(scan(other, text)).toEqual([
+      `${objectRule}::${src}/${other}::${src}/${other}::HostQuillService: open ( ) : Ink & Nib => Nib: ${run}`,
+    ]);
+  });
+
+  it("records the same method of two returned union alternatives once", () => {
+    const text = `type Ink = { kind: "a"; ${method} } | { kind: "b"; ${method} }; ${host(open)}`;
+    expect(scan(other, text)).toEqual([
+      `${objectRule}::${src}/${other}::${src}/${other}::HostQuillService: ${open} => Ink: ${run}`,
+    ]);
+  });
+
+  it("fails closed on a type of an object parameter that it cannot resolve", () => {
+    expect(() => read({ [contract]: body(""), [other]: host("run(arg: { name: string, input: Missing }): void") }))
+      .toThrow("could not resolve a type of HostQuillService");
+  });
+
+  it("keys two returned types of one file apart", () => {
+    const text = `interface Ink { ${method} } interface Nib { ${method} } ${host("open(): Ink | Nib")}`;
+    expect(scan(other, text).sort()).toEqual(["Ink", "Nib"].map((name) =>
+      `${objectRule}::${src}/${other}::${src}/${other}::HostQuillService: open ( ) : Ink | Nib => ${name}: ${run}`));
+  });
+
   it.each([
     ["test", "quill.test.ts", service],
     ["test folder", "__tests__/quill.ts", service],
@@ -2528,7 +2652,6 @@ describe("host service members with a free name", () => {
     ["function type parameter", other, `interface T { ${method} } export function setValue<T>(value: T) {}`],
     ["two levels down", other, `export interface HostQuillService { ink: { nib: { ${method} } } }`],
     ["named object", other, `${store(method)} export interface HostQuillService { ink: QuillStore }`],
-    ["return type", other, `export interface HostQuillService { ink(): { ${method} } }`],
     ["rest", contract, body("run(n: string, ...v: unknown): void")],
     ["this", contract, body("run(this: string, v: unknown): void")],
     ["computed name", contract, body('["run"](n: string, v: unknown): void')],
@@ -2536,7 +2659,6 @@ describe("host service members with a free name", () => {
     ["index signature", contract, body(`[key: string]: ${fn}`)],
     ["constructor", contract, body("new (n: string, v: unknown): Quill")],
     ["accessor", contract, body(`get run(): ${fn}`)],
-    ["one object", contract, body("run(arg: { n: string, v: unknown }): void")],
     ["union", other, `export type HostQuillService = { ${method} } | {}`],
     ["intersection", other, `export type HostQuillService = { ${method} } & {}`],
     ["optional union", contract, body(`run?: (${fn}) | undefined`)],
@@ -2597,13 +2719,13 @@ describe("host service members with a free name", () => {
     expect(() => read({ [contract]: "export const ink = 1", [other]: service })).toThrow(/No host service type selected/);
   });
 
-  it("matches both service rules against the real ledger", () => {
-    const entries = gate.readBaseline(BASELINE_PATH).entries.filter((e) => e.rule === rule || e.rule === injected);
+  it("matches the service rules against the real ledger", () => {
+    const entries = gate.readBaseline(BASELINE_PATH).entries.filter((e) => [rule, injected, objectRule].includes(e.rule));
     const found = gate.unboundedHostServiceMemberFindings({ repoRoot: REPO_ROOT });
     expect(found.map(gate.keyOf).sort()).toEqual(entries.map((e) => `${e.rule}::${e.key}`).sort());
     for (const e of entries) {
       if (e.rule === rule) expect(e.reason).toMatch(/cinatra#\d+ removes it\.$/);
-      else expect(e.reason).toContain("cinatra#7329");
+      else expect(e.reason).toContain(e.rule === objectRule ? "cinatra#7627" : "cinatra#7329");
     }
   });
 
@@ -2611,6 +2733,7 @@ describe("host service members with a free name", () => {
   it.each([
     row,
     { ...row, rule: injected, key: `${src}/${other}::QuillStore: ${run}` },
+    { ...row, rule: objectRule, key: `${src}/${other}::HostQuillService: ${objectRun}` },
   ])("$rule allows the seed once and refuses a new row after that", (seed) => {
     const rules = [...gate.KNOWN_RULES];
     const growth = (baseRules: string[]) => {
@@ -4972,7 +5095,7 @@ describe("core/extension border — pack-flow-shape-in-core", () => {
       read([
         'interface Note { ink: number } interface Lid { lid: number } type Part = "ink" | "lid"; type Names = "ink"[]; interface Tool { get<Q>(value: Q): Q } interface Row<A> { value: A }',
         "type Props<A> = { value: A }; type Chain = { next: Chain | null }; type Json = string | Json[] | { [key: string]: Json };",
-        `function around<T, K extends string>(first: T, kind: K) { interface Inner { value: T } type Local = { value: T }; class Held { value!: T }`,
+        `function around<T, K extends string>(first: T, kind: K) { interface Inner { value: T } type Local = { value: T }; type Plain = { lid: number }; class Held { value!: T }`,
         `const use = (v: ${type}) => ${use}; return use; }`,
       ].join("\n"));
     it.each<[string, string, boolean]>([
@@ -5014,6 +5137,7 @@ describe("core/extension border — pack-flow-shape-in-core", () => {
       ["a generic method that returns a type parameter from outside", "{ get<Q>(value: Q): T }", false],
       ["an interface of a generic function", "Inner", false],
       ["an alias of a generic function", "Local", false],
+      ["an alias of a generic function without its parameter", "Plain", true],
       ["a class of a generic function", "Held", false],
     ])("judges `in` on %s", (_, type, refused) => {
       expect(typed(type, '"ink" in v')).toEqual(refused ? [`${submitFile}:4 ink`] : []);
@@ -5675,7 +5799,7 @@ describe("core/extension border — vendor-short-name-in-core-name", () => {
       expect(doc.rules).toContain(RULE);
       const recorded = doc.entries.filter((x: { rule: string }) => x.rule === RULE);
       expect(recorded.map((x: { key: string }) => x.key).sort()).toEqual(found);
-      expect(recorded.filter((x: { reason: string }) => !/cinatra#\d+ removes it\.$/.test(x.reason))).toEqual([]);
+      expect(recorded.filter((x: { key: string; reason: string }) => !SKILLS_ROAD_PLACES.has(x.key) && !/cinatra#\d+ removes it\.$/.test(x.reason))).toEqual([]);
       expect(derive(REPO_ROOT, vgate.loadPackUniverse?.(REPO_ROOT).pinnedPacks ?? []).size).toBeGreaterThan(0);
     }, 120_000);
   });
@@ -5865,7 +5989,7 @@ describe("core/extension border — vendor-short-name-in-core-name", () => {
       expect(doc.rules).toContain(PAGE_RULE);
       const recorded = doc.entries.filter((x: { rule: string }) => x.rule === PAGE_RULE);
       expect(recorded.map((x: { key: string }) => x.key).sort()).toEqual(found);
-      expect(recorded.filter((x: { reason: string }) => !/cinatra#\d+ removes it\.$/.test(x.reason))).toEqual([]);
+      expect(recorded.filter((x: { key: string; reason: string }) => !SKILLS_ROAD_PLACES.has(x.key) && !/cinatra#\d+ removes it\.$/.test(x.reason))).toEqual([]);
     }, 120_000);
 
     // cinatra#5361, stage 2 (rule `core-page-imports-vendor-named-package-export`): a bare import of a
@@ -6053,7 +6177,8 @@ describe("core/extension border — vendor-short-name-in-core-name", () => {
         expect(doc.rules).toContain(EXPORTS_RULE);
         const recorded = doc.entries.filter((x: { rule: string }) => x.rule === EXPORTS_RULE);
         expect(recorded.map((x: { key: string }) => x.key).sort()).toEqual(found);
-        expect(found).not.toEqual([]);
+        // The last page on this list now imports the neutral connect names (cinatra#7254).
+        expect(found).toEqual([]);
         expect(recorded.filter((x: { reason: string }) => !/cinatra#\d+ removes it\.$/.test(x.reason))).toEqual([]);
       }, 120_000);
     });
@@ -8703,6 +8828,7 @@ describe("core/extension border — vendor-short-name-in-core-table and vendor-s
       (root) => sgate.scanRepository({ repoRoot: root, baselinePath: path.join(root, "ledger.json") }).violations.map((f) => `${f.rule} ${f.file} ${f.detail}`).sort(),
     );
     expect(got).toEqual([
+      "vendor-name-in-call-argument src/lib/sync-store.ts argument zorblax_sync of pgTable carries zorblax",
       `${JOB_RULE} src/lib/background-jobs-names.ts job zorblax-sync carries zorblax`,
       `${TABLE_RULE} src/lib/sync-store.ts table zorblax_sync carries zorblax`,
     ]);
@@ -8796,7 +8922,7 @@ describe("core/extension border — vendor-short-name-in-core-table and vendor-s
     const found = r.findings.filter((f) => f.rule === EXPORT_RULE).map((f) => `${f.file}::${f.detail}`).sort();
     const recorded = doc.entries.filter((x: { rule: string }) => x.rule === EXPORT_RULE);
     expect(recorded.map((x: { key: string }) => x.key).sort()).toEqual(found);
-    expect(recorded.filter((x: { reason: string }) => !/cinatra#\d+ removes it\.$/.test(x.reason)).map((x: { key: string }) => x.key)).toEqual([]);
+    expect(recorded.filter((x: { key: string; reason: string }) => !SKILLS_ROAD_PLACES.has(x.key) && !/cinatra#\d+ removes it\.$/.test(x.reason)).map((x: { key: string }) => x.key)).toEqual([]);
   }, 120_000);
 
   // The list only shrinks: once the last vendor-named export is gone, the rule stands with no entry.
@@ -9040,7 +9166,7 @@ describe("core/extension border — core-app-file-imports-vendor-named-module", 
     const r = agate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
     const found = r.findings.filter((f) => f.rule === APP_RULE).map((f) => `${f.file}::${f.detail}`).sort();
     expect(found).toContain("src/app/setup/model/actions.ts::imports src/lib/nango-system.ts (file nango-system carries nango)");
-    expect(found).toContain("src/app/configuration/llm/apis-page.tsx::imports packages/sdk-ui/src/nango.ts (file nango carries nango)");
+    expect(found).toContain("src/app/configuration/llm/apis-page.tsx::imports src/lib/nango-system.ts (file nango-system carries nango)");
     const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
     expect(doc.rules).toContain(APP_RULE);
     const recorded = doc.entries.filter((x: { rule: string }) => x.rule === APP_RULE);
@@ -9477,7 +9603,8 @@ describe("core/extension border — more vendor name positions", () => {
   const CONSTANT = "vendor-name-in-module-constant";
   const FUNCTION = "vendor-name-in-local-function";
   const VALUE = "vendor-name-in-permitted-value";
-  const rules = [MEMBER, HOST, FOLDER, IMPORT, CONSTANT, FUNCTION, VALUE];
+  const ARGUMENT = "vendor-name-in-call-argument";
+  const rules = [MEMBER, HOST, FOLDER, IMPORT, CONSTANT, FUNCTION, VALUE, ARGUMENT];
   const inspect = inspectVendorPositions;
   const scan = (rule: string, files: Record<string, string>) =>
     inspect(files).violations.filter((f) => f.rule === rule).map((f) => `${f.file}::${f.detail}`).sort();
@@ -9627,12 +9754,14 @@ describe("core/extension border — more vendor name positions", () => {
     expect(scan(HOST, { [file]: 'const id = "@cinatra-ai/host:sable-sync/v1";' }))
       .toEqual([`${file}::host service id sable-sync/v1 carries sable`]);
     expect(scan(HOST, { [file]: "const id = `@cinatra-ai/host:sable-sync`;" })).toEqual([`${file}::host service id sable-sync carries sable`]);
+    expect(scan(HOST, { [file]: 'const id = "@cinatra-ai/host:brisk-sync";' })).toEqual([`${file}::host service id brisk-sync carries brisk`]);
     expect(scan(HOST, { [file]: "const id = `@cinatra-ai/host:local`;" })).toEqual([]);
     expect(scan(HOST, { [file]: 'const ids = ["@cinatra-ai/host:local", "use @cinatra-ai/host:sable", "@cinatra-ai/host:sable here"];' })).toEqual([]);
   });
 
   it("reads direct package folders even without a source tree", () => {
     expect(scan(FOLDER, { "packages/quill-sync/README.md": "" })).toEqual(["packages/quill-sync::package folder quill-sync carries quill"]);
+    expect(scan(FOLDER, { "packages/brisk-sync/README.md": "" })).toEqual(["packages/brisk-sync::package folder brisk-sync carries brisk"]);
     expect(scan(FOLDER, { "packages/local/README.md": "" })).toEqual([]);
   });
 
@@ -9947,6 +10076,7 @@ describe("core/extension border — more vendor name positions", () => {
     ["a variable that holds something else", false, [
       "const quillRun = 1", "const quillRuns = runs.filter((run) => run.on)", "function View() { const quillRuns = useMemo(() => [], []) }",
       "const quillRun = given && other", "const quillRun = run()", "let quillRun: Run",
+      "const quillRun = cache.useCallback(() => 1, [])", "const quillRun = other.React.useCallback(() => 1, [])",
     ]],
     ["a method or property", false, [
       "const x = { quillRun() {} }", "const x = { quillRun: () => 1 }", "class C { quillRun() {} }", "class C { quillRun = () => 1 }",
@@ -10021,7 +10151,7 @@ describe("core/extension border — more vendor name positions", () => {
       `const s = { type: "object", ${key}: [{ properties: { kind: { enum: ["quill"] } } }] }`,
     ]]),
     ["enum in another object", null, ['const s = [{ enum: ["quill"] }]', 'run({ kind: { enum: ["quill"] } })', 'const s = { properties: { kind: { options: { enum: ["quill"] } } } }']],
-    ["a schema in parentheses", null, ['const s = (z.string()).default("quill")']],
+    ["a schema in parentheses", "schema", ['const s = (z.string()).default("quill")']],
     ["a constant list", "list KINDS", [
       'const KINDS = ["quill"]', 'export const KINDS = ["local", "quill"] as const', 'const KINDS: Kind[] = ["quill"]', 'const KINDS = (["quill"] satisfies Kind[])!',
     ]],
@@ -10034,7 +10164,7 @@ describe("core/extension border — more vendor name positions", () => {
       'using KINDS = ["quill"]', 'await using KINDS = ["quill"]', 'const [KINDS] = ["quill"]',
     ]],
     ["an object or list inside a list", null, ['const KINDS = [{ id: "quill" }]', 'const KINDS = [["quill", 1]]']],
-    ["a string that is not written out", null, ["const KINDS = [`quill-${other}`]", 'const KINDS = ["qu" + "ill"]', "const s = z.literal(QUILL)", "const s = z.enum(quillKinds)"]],
+    ["a string that is not written out", null, ["const KINDS = [`quill-${other}`]", 'const KINDS = ["quill" + suffix]', 'const KINDS = [prefix + "quill"]', "const s = z.literal(QUILL)", "const s = z.enum(quillKinds)"]],
     ["a text or a web link", null, ['const KINDS = ["use quill"]', 'const KINDS = ["https://quill.example"]', 'const s = z.string().default("use quill")']],
     ["another text of a schema", null, ['const s = z.string().describe("quill")', 'const s = z.string().startsWith("quill")', 'const s = other.literal("quill")', 'const s = { type: "quill" }']],
     ["a value that only starts with a vendor", null, ['const KINDS = ["quilling", "tranquill"]', 'const s = z.literal("quilling")']],
@@ -10074,6 +10204,100 @@ describe("core/extension border — more vendor name positions", () => {
     expect(values(schema, "packages/sample/src/schema.json")).toEqual([]);
   });
 
+  const args = (text: string, path = file) => scan(ARGUMENT, { [path]: text }).map((found) => found.slice(`${path}::argument `.length));
+
+  // The faults cinatra#7326 was filed for, as core wrote them, with a made-up vendor.
+  it.each([
+    ["src/app/status/route.ts", "quill of getProviderSurface", 'export async function GET() {\n  const status = await getProviderSurface("quill")?.getStatus?.();\n  return Response.json(status ?? null);\n}'],
+    ["src/lib/readiness.ts", "quill-connector of loadConnectorModule", 'const mod = await loadConnectorModule<QuillModule>("quill-connector");'],
+    ["src/lib/key.ts", "connector_config:quill_connection of readValue", 'function readStoredKey() {\n  return readValue<{ apiKey?: unknown } | null>(\n    "connector_config:quill_connection",\n    null,\n  );\n}'],
+    ["src/lib/store.ts", "quill_skill_id of text", 'export const skills = pgTable("skills", { skillId: text("quill_skill_id").notNull() });'],
+    ["packages/sample/src/card.tsx", "/api/quill/connect of fetch", 'export function Card() {\n  return <button onClick={() => fetch("/api/quill/connect", { method: "POST" })} />;\n}'],
+  ])("refuses the argument of %s: %s", (path, label, text) => {
+    expect(args(text, path)).toEqual([`${label} carries quill`]);
+    expect(args(text.replaceAll("quill", "neutral"), path)).toEqual([]);
+  });
+
+  // The table of the border document, row by row.
+  it.each<[string, boolean, string[]]>([
+    ["a call", true, [
+      'run("quill")', 'run(1, "quill")', 'function a() { return run("quill") }', 'run(("quill" as const)!)', 'run("quill" satisfies Kind)', 'run<Kind>("quill")',
+      'pick(run("quill"))', '(run as Run)("quill")',
+    ]],
+    ["a member call", true, ['port.run("quill")', 'port?.run?.("quill")', 'a.b().run("quill")', 'port.run!("quill")']],
+    ["new", true, ['new run("quill")', 'throw new run("quill", { cause })']],
+    ["a template without a substitution", true, ["run(`quill`)"]],
+    ["a list or an object", false, ['run(["quill"])', 'run({ kind: "quill" })']],
+    ["a string that is not written out", false, ["run(`quill-${other}`)", 'run("quill" + suffix)', 'run(prefix + "quill")', 'run("quill" + "-next")', "run(quill)", "run(QUILL)"]],
+    ["a text or a web link", false, ['run("use quill")', 'run("https://quill.example")', 'run("//cdn.quill.example/x.js")']],
+    ["an address of a module", false, ['import("./quill")', 'require("./quill")', 'require.resolve("./quill")', 'module.require("./quill")', 'module.require.resolve("./quill")', 'require("./quill").run()']],
+    ["a call behind a loaded module", true, [
+      'require("./parts").run("quill")', 'require("./quill").run("quill")', '(await import("./parts")).run("quill")',
+      'import("./parts").then((parts) => parts.run("quill"))', 'require.run("quill")', 'require.resolve.run("quill")', 'require.resolve("./parts").run("quill")',
+    ]],
+    ["a value or a description of a schema", false, ['z.literal("quill")', 'z.string().default("quill")', 'z.string().describe("quill")']],
+    ["another call on a schema", true, ['z.string().run("quill")', 'z.run("quill")', 'z.literal("local").run("quill")', 'z.string().default("local").run("quill")']],
+    ["a tag or an attribute", false, ["run`quill`", 'const x = <Run kind="quill" />']],
+    ["a value that only starts with a vendor", false, ['run("quilling")', 'run("tranquill")']],
+  ])("reads %s: %s", (_form, read, texts) => {
+    const path = "src/lib/run.tsx";
+    for (const text of texts) {
+      expect(args(text, path), text).toEqual(read ? ["quill of run carries quill"] : []);
+      expect(args(text.replaceAll("quill", "neutral"), path), text).toEqual([]);
+    }
+  });
+
+  // Every part of a call that a rule looks at, in every wrapper that changes nothing at run time.
+  it.each<[string, (code: string) => string]>([
+    ["parentheses", (code) => `(${code})`], ["as", (code) => `(${code} as Any)`], ["satisfies", (code) => `(${code} satisfies Any)`],
+    ["a non-null mark", (code) => `${code}!`], ["an angle bracket assertion", (code) => `(<Any>${code})`],
+  ])("reads through %s", (_wrapper, wrap) => {
+    for (const text of [
+      `${wrap("require")}("./quill")`, `${wrap("require")}.resolve("./quill")`, `${wrap("require.resolve")}("./quill")`,
+      `${wrap("module")}.require("./quill")`, `${wrap("module.require")}("./quill")`, `${wrap("module.require")}.resolve("./quill")`,
+      `${wrap("z")}.string().describe("quill")`, `${wrap("z.string()")}.describe("quill")`, `${wrap("z.string().describe")}("quill")`,
+    ]) expect(args(text), text).toEqual([]);
+    for (const text of [`${wrap("z")}.literal("quill")`, `${wrap("z.string()")}.default("quill")`, `${wrap("z.literal")}("quill")`]) {
+      expect([args(text), values(text)], text).toEqual([[], ["schema value quill carries quill"]]);
+    }
+    for (const text of [
+      `${wrap("run")}("quill")`, `${wrap("port")}.run("quill")`, `${wrap("port.run")}("quill")`, `run(${wrap('"quill"')})`,
+      `${wrap('require("./parts")')}.run("quill")`, `${wrap("z.string()")}.run("quill")`,
+    ]) expect(args(text), text).toEqual(["quill of run carries quill"]);
+    for (const callee of [wrap("useCallback"), `${wrap("React")}.useCallback`, wrap("React.useCallback")]) {
+      expect(functions(`const quillRun = ${callee}(() => 1, [])`, file), callee).toEqual(["quillRun carries quill"]);
+    }
+    expect(functions(`const quillRun = ${wrap("cache")}.useCallback(() => 1, [])`, file)).toEqual([]);
+  });
+
+  it("reads a member that shares its name with the module loader", () => {
+    expect(args('slot.require("quill")')).toEqual(["quill of require carries quill"]);
+    expect(args('slot.require.resolve("quill"); path.resolve("sable")')).toEqual(["quill of resolve carries quill", "sable of resolve carries sable"]);
+  });
+
+  it.each([
+    ['import("./parts", "quill")', "quill of a call"], ['require("./parts", "quill")', "quill of require"], ['require.resolve("./parts", "quill")', "quill of resolve"],
+    ['z.literal("local", "quill")', "quill of literal"], ['z.string().default("local", "quill")', "quill of default"], ['z.string().describe("local", "quill")', "quill of describe"],
+    ['new require("quill")', "quill of require"], ['new URL("./quill.js", base)', "./quill.js of URL"], ['other.literal("quill")', "quill of literal"],
+    ['z.string().parse("quill")', "quill of parse"], ['z.string().startsWith("quill")', "quill of startsWith"],
+  ])("exempts only the first argument of the named call: %s", (text, label) => {
+    expect(args(text)).toEqual([`${label} carries quill`]);
+    expect(args(text.replaceAll("quill", "neutral"))).toEqual([]);
+  });
+
+  it("names each value once per called name and leaves out control characters", () => {
+    expect(args('run("quill"); run("quill"); stop("quill"); (() => 1)("sable"); hash.update("brisk-digest\\0")')).toEqual([
+      "brisk-digest of update carries brisk", "quill of run carries quill", "quill of stop carries quill", "sable of a call carries sable",
+    ]);
+  });
+
+  it.each([
+    ["src/lib/quill.ts", 1], ["src/app/run/page.tsx", 1], ["packages/sample/src/run.mjs", 1],
+    ["src/lib/run.test.ts", 0], ["src/lib/generated/run.ts", 0], ["src/lib/run.d.ts", 0], ["packages/sample/run.ts", 0],
+  ])("reads the arguments of %s: %i", (path, count) => {
+    expect(args('run("quill")', path)).toEqual(count ? ["quill of run carries quill"] : []);
+  });
+
   // The host of public package archives, whose download stays in core.
   const archiveHosts = [
     "packages/cli/src/extension-source-hosts.mjs::value of constant DEFAULT_ARCHIVE_HOST carries github",
@@ -10086,6 +10310,14 @@ describe("core/extension border — more vendor name positions", () => {
     ...archiveHosts,
     `${VALUE}::packages/cli/src/extension-source-hosts.mjs::list DEFAULT_GIT_HOSTS value github.com carries github`,
     `${VALUE}::packages/agents/src/oas-compiler.ts::schema value OpenAiConfig carries openai`,
+    // Core copies skills from and to a chosen repository.
+    `${ARGUMENT}::packages/skills/src/skill-source.ts::argument github: of startsWith carries github`,
+    `${ARGUMENT}::packages/skills/src/mcp/client/deterministic-client.ts::argument skills_packages_install_from_github of invoke carries github`,
+    ...["ARCHIVE_HOSTS", "OWNER_PATTERN", "REPO_PATTERN", "SYNC_MARKER"].map((name) => `${CONSTANT}::packages/skills/src/github.ts::constant GITHUB_${name} carries github`),
+    ...["cloneGitHubRepoToDirectory", "getGitHubSyncMarkerPath", "readGitHubSyncMarker", "writeGitHubSyncMarker"].map((name) => `${FUNCTION}::packages/skills/src/github.ts::function ${name} carries github`),
+    `${FUNCTION}::packages/skills/src/extension-handler.ts::function takesLegacyGitHubRoad carries github`,
+    ...["extension-handler", "index", "mcp/handlers", "skills-store", "storage/git-commit"].map((name) => `${IMPORT}::packages/skills/src/${name}.ts::imports packages/skills/src/github.ts (file github carries github)`),
+    `${IMPORT}::src/app/configuration/skills/page.tsx::imports src/app/configuration/skills/save-skills-github-pat-form.tsx (file save-skills-github-pat-form carries github)`,
     ...["github.com", "www.github.com", "codeload.github.com"].map((host) => `${VALUE}::packages/skills/src/github.ts::list GITHUB_ARCHIVE_HOSTS value ${host} carries github`),
     `${VALUE}::packages/skills/src/skill-source.ts::list SKILL_SOURCE_ORIGINS value github carries github`,
     `${VALUE}::packages/skills/src/agent-skill-assignability.ts::list PACKAGE_ID_PREFIXES value github: carries github`,
@@ -10342,6 +10574,11 @@ describe("vendor names in stack files", () => {
       expect(scan(file, refused)).toEqual([[`${place} carries quill`, 1]]);
       expect(scan(file, accepted)).toEqual([]);
     }
+  });
+
+  it("reads a declared connection key in a lock file under docker/", () => {
+    expect(scan(pins, '{"image":"brisk"}')).toEqual([["entry image carries brisk", 1]]);
+    expect(scan(pins, '{"image":"brisket"}')).toEqual([]);
   });
 
   it.each(["docker/build/settings.json", pins])("reports %s that does not parse", (file) => {
