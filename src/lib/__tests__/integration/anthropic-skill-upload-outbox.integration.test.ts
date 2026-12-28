@@ -22,7 +22,7 @@
  * container); locally: point SUPABASE_DB_URL at a dev Postgres and run with
  * CINATRA_DB_INTEGRATION_TESTS=1.
  */
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
@@ -808,6 +808,22 @@ describe.skipIf(!hasDb)("catalog write guards on the personal skill and the gene
     expect(await write(one, buildPrivateSkillUnchangedGuard(S, read))).toBe("aborted");
   });
 
+  it.each([
+    ["shared", { accessPolicy: policy("workspace") }, skillPackages.PRIVATE_SKILL_SHARED],
+    ["edited", { content: "Edited." }, `"${skillPackages.PRIVATE_SKILL_CHANGED}"`],
+    ["edited and shared", { content: "Edited.", accessPolicy: policy("workspace") }, `"${skillPackages.PRIVATE_SKILL_CHANGED}"`],
+  ])("names the condition that failed for a skill that was %s", async (_case, skill, marker) => {
+    await seed(skill);
+    await one.query("BEGIN");
+    try {
+      const [lock, guard] = buildPrivateSkillUnchangedGuard(S, read);
+      await run(one, lock!);
+      await expect(run(one, guard!)).rejects.toThrow(marker);
+    } finally {
+      await one.query("ROLLBACK");
+    }
+  });
+
   it("checks a standalone skill without an agentId", async () => {
     const guard = buildPrivateSkillUnchangedGuard(S, { ...read, agentId: "" });
     await seed({ agentId: undefined });
@@ -883,6 +899,19 @@ vi.mock("@cinatra-ai/llm", () => ({
   runResolvedDeterministicLlmTask: distill,
   parseStructuredJson: JSON.parse,
 }));
+
+const skillOwner = vi.hoisted(() => "draft-owner");
+vi.mock("@/lib/auth-session", () => ({
+  getAuthSession: async () => ({ user: { id: skillOwner } }),
+  getActorContext: async () => ({ principalType: "HumanUser", principalId: skillOwner, platformRole: "member" }),
+}));
+vi.mock("@/lib/agents-store", () => ({
+  readAgentsForSkillMatching: async () => [],
+  readAgentSkillMatches: async () => ({ matches: [] }),
+}));
+vi.mock("@/lib/background-jobs", () => ({ enqueueBackgroundJob: async () => undefined, BACKGROUND_JOB_NAMES: {} }));
+vi.mock("@cinatra-ai/mcp-server", () => import("@cinatra-ai/mcp-server/request-context"));
+vi.mock("../../../../packages/skills/src/llm-matching", () => ({}));
 
 describe.skipIf(!hasDb)("guarded chat saves", () => {
   let storePath: string;
@@ -971,6 +1000,221 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
     setLevel("personal");
     expect((await save("Use metric units.", "three"))?.id).toBe(first.id);
     expect(distill).toHaveBeenCalledTimes(2);
+  }, 120_000);
+
+  const agentId = "draft-agent";
+  const content = "Use numbered headings.";
+  const refused = { error: "This skill can be read by other people, so it was not changed." };
+  const fromPackage = { error: "This skill comes from a package, so it was not changed." };
+  const changed = { error: "The skill changed while it was being written, so it was not changed." };
+  const grants = ["team:group", "project:notes", "org:group", "workspace"] as const;
+  type Grant = typeof grants[number] | "owner";
+
+  function stored(id: string) {
+    const row = db.readSkillCatalogFromDatabase().skills.find((skill) => skill.id === id);
+    if (!row) throw new Error("Missing skill");
+    return row;
+  }
+
+  async function draft(name: string, grant?: Grant, prefillText?: string) {
+    const { upsertSkill, writeSkillAccessPolicy } = await import("../../../../packages/skills/src/skills-store");
+    const skill = await upsertSkill({
+      type: "personal", ownerUserId: skillOwner, agentId, name, packageName: "Drafts",
+      content: "Use short headings.", ownerOnly: true, prefillText,
+    });
+    if (grant) {
+      expect(await writeSkillAccessPolicy(skill.id, {
+        runListVisibility: [grant], runDataVisibility: [grant], runExecuteVisibility: [grant], allowRunSharing: false,
+      })).toEqual({ ok: true });
+      expect(stored(skill.id).accessPolicy).toMatchObject({ runListVisibility: [grant] });
+    }
+    return skill;
+  }
+
+  async function clearOverride(id: string) {
+    const { writeSkillAccessPolicy } = await import("../../../../packages/skills/src/skills-store");
+    expect(await writeSkillAccessPolicy(id, null)).toEqual({ ok: true });
+    const before = stored(id);
+    expect(before.accessPolicy ?? null).toBeNull();
+    return before;
+  }
+
+  function expectTextEdit(before: ReturnType<typeof stored>, after: ReturnType<typeof stored>) {
+    expect(before.content).not.toBe(content);
+    expect(after.accessPolicy ?? null).toEqual(before.accessPolicy ?? null);
+    expect(after).toEqual({
+      ...before,
+      content,
+      accessPolicy: after.accessPolicy,
+      updatedAt: expect.any(String),
+      source: { ...(before.source as Record<string, unknown>), revision: expect.any(Object) },
+    });
+  }
+
+  async function callSkillTool(
+    primitiveName: "skills_installed_upsert" | "skills_personal_upsert",
+    input: { skillId: string; name?: string; agentId?: string },
+    { run = true, admin = false } = {},
+  ) {
+    const { mcpRequestContextStorage } = await import("@cinatra-ai/mcp-server/request-context");
+    const { createSkillsPrimitiveHandlers } = await import("../../../../packages/skills/src/mcp/handlers");
+    const userId = admin ? "draft-admin" : skillOwner;
+    const actor = {
+      actorType: "model", source: "agent", userId, principalId: userId,
+      platformRole: admin ? "platform_admin" : "member",
+    } as const;
+    return mcpRequestContextStorage.run(run ? { runId: "draft-run" } : {}, () =>
+      createSkillsPrimitiveHandlers()[primitiveName]({ primitiveName, actor, mode: "deterministic", input: { ...input, content } }),
+    );
+  }
+
+  it("a run edits an owner-only skill in its personal package", async () => {
+    const skill = await draft("Private draft");
+    expect(await callSkillTool("skills_installed_upsert", { skillId: skill.id })).toMatchObject({ content });
+    expect(stored(skill.id)).toMatchObject({
+      content, ownerUserId: skillOwner, agentId, isCustomSkill: true, packageId: skill.packageId,
+      sourcePath: skill.sourcePath, level: "personal",
+    });
+  }, 120_000);
+
+  it.each([false, true])("a run refuses a deletion before the guarded read (retry=%s)", async (retry) => {
+    const { id } = await draft("Deleted draft " + retry);
+    const catalog = await skillPackages.readSkillsCatalogSnapshot();
+    const removeDraft = () => db.replaceSkillCatalogInDatabase({
+      skillPackages: catalog.skillPackages,
+      skills: catalog.skills.filter((row) => row.id !== id),
+    });
+    const readGuard = skillPackages.readSkillCatalogUnmovedGuard;
+    const guard = vi.spyOn(skillPackages, "readSkillCatalogUnmovedGuard");
+    if (retry) {
+      // Move the catalog after the first snapshot so the writer has to read again.
+      beforeNextReplace = removeDraft;
+    } else {
+      guard.mockImplementationOnce(async () => {
+        removeDraft();
+        return readGuard();
+      });
+    }
+    try {
+      expect(await callSkillTool("skills_installed_upsert", { skillId: id })).toEqual(changed);
+      expect(guard).toHaveBeenCalledTimes(retry ? 2 : 1);
+      expect(db.readSkillCatalogFromDatabase().skills.some((row) => row.id === id)).toBe(false);
+    } finally {
+      guard.mockRestore();
+      beforeNextReplace = undefined;
+    }
+  }, 120_000);
+
+  it("a run keeps the saved prefill text", async () => {
+    const { id } = await draft("Saved prefill", undefined, "Draft an outline");
+    const before = stored(id);
+    expect(before.prefillText).toBe("Draft an outline");
+    expect(await callSkillTool("skills_installed_upsert", { skillId: id })).toMatchObject({ content });
+    expectTextEdit(before, stored(id));
+  }, 120_000);
+
+  async function extensionSource(slug: string) {
+    const root = await mkdtemp(join(storePath, "source-"));
+    const dir = join(root, "extensions", "vendor", slug, "skills", "outline");
+    await mkdir(dir, { recursive: true });
+    const skillMdPath = join(dir, "SKILL.md");
+    await writeFile(skillMdPath, "---\nname: outline\ndescription: Write outlines\n---\nUse short headings.\n");
+    const packageName = "@vendor/" + slug;
+    return { skillId: packageName + ":outline", packageName, skillMdPath };
+  }
+
+  it("a run does not edit a skill that comes from a package", async () => {
+    const { registerExtensionSkill, registerPackageAgentSkill } = await import("../../../../packages/skills/src/register-extension-skill");
+    const agentSource = await extensionSource("outline-agent");
+    const agentSkill = await registerPackageAgentSkill({ ...agentSource, agentId: agentSource.packageName });
+    const extensionSkill = await registerExtensionSkill(await extensionSource("outlines"));
+    for (const { id, sourcePath } of [agentSkill, extensionSkill]) {
+      const before = stored(id);
+      const file = await readFile(sourcePath);
+      const revision = db.readSkillActiveRevisionFromDatabase(id);
+      expect(revision?.activeRevisionId).toBeTruthy();
+      expect(await callSkillTool("skills_installed_upsert", { skillId: id }, { admin: true })).toEqual(fromPackage);
+      expect(stored(id)).toEqual(before);
+      expect(await readFile(sourcePath)).toEqual(file);
+      expect(db.readSkillActiveRevisionFromDatabase(id)).toEqual(revision);
+    }
+  }, 120_000);
+
+  it.each(grants)("a run cannot edit a skill shared with %s", async (grant) => {
+    const { id } = await draft("Shared draft " + grant, grant);
+    const before = stored(id);
+    expect(await callSkillTool("skills_installed_upsert", { skillId: id })).toEqual(refused);
+    expect(stored(id)).toEqual(before);
+  }, 120_000);
+
+  it("an administrator's run cannot edit a shared skill", async () => {
+    const { id } = await draft("Shared outline", "workspace");
+    const before = stored(id);
+    expect(await callSkillTool("skills_installed_upsert", { skillId: id }, { admin: true })).toEqual(refused);
+    expect(stored(id)).toEqual(before);
+  }, 120_000);
+
+  it("a run does not edit a team skill without an owner", async () => {
+    const { upsertSkill } = await import("../../../../packages/skills/src/skills-store");
+    const { id } = await upsertSkill({ type: "team", packageName: "Notes", name: "Outline", content: "Use lists." });
+    const before = stored(id);
+    expect(before.ownerUserId).toBeUndefined();
+    expect(await callSkillTool("skills_installed_upsert", { skillId: id }, { admin: true })).toEqual(fromPackage);
+    expect(stored(id)).toEqual(before);
+  }, 120_000);
+
+  it.each([
+    ["shared", { accessPolicy: {
+      runListVisibility: ["workspace"], runDataVisibility: ["workspace"], runExecuteVisibility: ["workspace"], allowRunSharing: false,
+    } }, refused],
+    ["edited", { content: "Use lists." }, changed],
+  ])("a run leaves a skill that was %s between the check and the write", async (word, patch, answer) => {
+    const { id } = await draft("Concurrent draft " + word);
+    const catalog = await skillPackages.readSkillsCatalogSnapshot();
+    const next = { ...stored(id), ...patch };
+    beforeNextReplace = () => {
+      db.replaceSkillCatalogInDatabase({
+        skillPackages: catalog.skillPackages,
+        skills: catalog.skills.map((row) => row.id === id ? { ...next, id } : row),
+      });
+    };
+    expect(await callSkillTool("skills_installed_upsert", { skillId: id })).toEqual(answer);
+    expect(stored(id)).toMatchObject(patch);
+  }, 120_000);
+
+  it("outside a run the owner edits a shared skill, which keeps its owner and its agent", async () => {
+    const { id } = await draft("Owner draft", "team:group");
+    const before = stored(id);
+    expect(await callSkillTool("skills_installed_upsert", { skillId: id }, { run: false })).toMatchObject({ content });
+    expect(stored(id)).toMatchObject({
+      content, ownerUserId: skillOwner, agentId, accessPolicy: before.accessPolicy, level: before.level,
+    });
+  }, 120_000);
+
+  it("a run cannot edit a workspace draft after the owner clears the override", async () => {
+    const { id } = await draft("Workspace draft", "workspace");
+    const before = await clearOverride(id);
+    expect(before.level).toBe("workspace");
+    expect(await callSkillTool("skills_installed_upsert", { skillId: id })).toEqual(refused);
+    expect(stored(id)).toEqual(before);
+  }, 120_000);
+
+  it("personal upsert creates a new skill even when a run supplies the shared skill id and name", async () => {
+    const { id, name } = await draft("Matching draft", "workspace");
+    const before = stored(id);
+    const created = await callSkillTool("skills_personal_upsert", { skillId: id, name, agentId });
+    if (!("id" in created)) throw new Error(created.error);
+    expect(created.id).not.toBe(id);
+    expect(stored(created.id)).toMatchObject({ name, agentId, content, ownerUserId: skillOwner, level: "personal" });
+    expect(stored(id)).toEqual(before);
+  }, 120_000);
+
+  it("the signed-in owner edits a shared skill in the app without changing access", async () => {
+    const { personalSkillSaveAction } = await import("../../../../packages/skills/src/actions");
+    const { id, name } = await draft("App draft", "project:notes");
+    const before = stored(id);
+    await personalSkillSaveAction({ skillId: id, agentId, name, content });
+    expect(stored(id)).toMatchObject({ content, accessPolicy: before.accessPolicy });
   }, 120_000);
 
   afterAll(async () => {

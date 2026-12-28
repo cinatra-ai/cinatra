@@ -3,7 +3,9 @@ import { decodeCursor, buildListPage } from "@/lib/mcp-pagination";
 import type { PrimitiveInvocationRequest } from "@cinatra-ai/mcp-client";
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
 import { PrimitiveInvocationError } from "@cinatra-ai/mcp-client";
+import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
 import {
+  DEFAULT_CUSTOM_SKILL_PACKAGE_ID,
   readSkillContent,
   uninstallSkillPackage,
   listCustomSkills,
@@ -18,7 +20,14 @@ import {
 // snapshot read; the install/uninstall handlers trigger the EXPLICIT rebuild.
 // A read tool passes `{ snapshot: true }` to every registry and assignment read
 // it makes, so it writes no row and queues no job (cinatra#6471).
-import { readSkillsCatalogSnapshot, rebuildSkillsCatalog } from "../skill-packages";
+import {
+  buildPrivateSkillUnchangedGuard,
+  PRIVATE_SKILL_CHANGED,
+  PRIVATE_SKILL_SHARED,
+  readSkillsCatalogSnapshot,
+  rebuildSkillsCatalog,
+  retryWhileSkillCatalogMoves,
+} from "../skill-packages";
 // LOCAL_USER_ID stays out of production paths; dev-bypass fallback resolves
 // dynamically inside guarded blocks below.
 import {
@@ -34,7 +43,7 @@ import { REQUEST_AWARE_SCORER_VERSION } from "../recommendation/request-aware-sc
 import { isWidgetChatSkillId } from "../extension-skill-resolver";
 import { isRuntimeDeliverableLifecycleState } from "../skill-source";
 import { getAssignedSkillIdsForAgent, matchAgentsToSkills } from "@/lib/agents-store";
-import { readSkillLifecycleStates } from "@/lib/database";
+import { postgresSchema, readSkillLifecycleStates } from "@/lib/database";
 // Fan out scoped re-evaluation jobs on install / personal-skill upsert events
 // and purge skill_matches rows on package uninstall.
 import {
@@ -108,6 +117,12 @@ function isMcpSkillRuntimeDeliverable(skillId: string): boolean {
 // ---------------------------------------------------------------------------
 // Session helpers shared with the agent-builder MCP handler pattern.
 // ---------------------------------------------------------------------------
+
+function isRunCall(actor: PrimitiveActorContext) {
+  const context = mcpRequestContextStorage.getStore();
+  return context?.runId != null || context?.runAttempt != null || context?.oboCeiling != null ||
+    context?.delegatedActor?.delegation === "agent_run" || actor?.oboCeiling != null;
+}
 
 async function resolveOrgIdFromSession(
   /**
@@ -1015,15 +1030,44 @@ export function createSkillsPrimitiveHandlers() {
         throw err;
       }
 
-      const updated = await upsertSkill({
+      const input: Parameters<typeof upsertSkill>[0] = {
         skillId: existing.id,
-        type: (existing.level ?? "system") as "system" | "team" | "organization" | "personal",
+        type: existing.level ?? "system",
+        ownerUserId: existing.ownerUserId,
+        agentId: existing.agentId,
         packageName: existing.packageName,
         name: existing.name,
         description: description ?? existing.description,
         content,
         prefillText: "-",
-      });
+      };
+      let updated;
+      if (isRunCall(request.actor)) {
+        // A run changes only a skill that its owner alone reads. The write itself checks it, under its lock.
+        const shared = { error: "This skill can be read by other people, so it was not changed." };
+        if (existing.packageId !== DEFAULT_CUSTOM_SKILL_PACKAGE_ID) {
+          return { error: "This skill comes from a package, so it was not changed." };
+        }
+        if (!existing.ownerUserId) return shared;
+        const guard = buildPrivateSkillUnchangedGuard(postgresSchema, {
+          id: existing.id, ownerUserId: existing.ownerUserId, agentId: existing.agentId ?? "",
+          name: existing.name, content: existing.content, description: existing.description,
+        });
+        try {
+          updated = await retryWhileSkillCatalogMoves(() =>
+            upsertSkill({ ...input, type: "personal", prefillText: undefined, guardWrite: async () => guard }),
+          );
+        } catch (err) {
+          const message = err instanceof Error ? err.message : "";
+          if (message.includes(PRIVATE_SKILL_SHARED)) return shared;
+          if (message.includes(PRIVATE_SKILL_CHANGED)) {
+            return { error: "The skill changed while it was being written, so it was not changed." };
+          }
+          throw err;
+        }
+      } else {
+        updated = await upsertSkill(input);
+      }
       const { body } = parseFrontmatter(updated.content);
       return { ...updated, body: body.trim() };
     },

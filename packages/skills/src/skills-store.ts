@@ -1391,7 +1391,7 @@ export async function createSkillFromTemplate(input: {
   return upsertSkill({ type: "team", ...input });
 }
 
-const DEFAULT_CUSTOM_SKILL_PACKAGE_ID = "custom:personal-skills";
+export const DEFAULT_CUSTOM_SKILL_PACKAGE_ID = "custom:personal-skills";
 const DEFAULT_CUSTOM_SKILL_PACKAGE_NAME = "Custom Skills";
 
 export async function upsertCustomSkill(input: {
