@@ -241,5 +241,14 @@ export default defineConfig({
         viewport: { width: 1440, height: 1200 },
       },
     },
+    {
+      // cinatra#7964: an answer goes on without its page. Here, and not in a suite of
+      // its own, because this is the job with a real application and the scripted
+      // provider. After the flow above, so the routes are compiled.
+      name: "answer-outlives-its-page",
+      testMatch: /answer-outlives-its-page\.spec\.ts/,
+      dependencies: ["setup"],
+      use: { ...desktopChrome, storageState: STORAGE_STATE, viewport: { width: 1440, height: 1200 } },
+    },
   ],
 });

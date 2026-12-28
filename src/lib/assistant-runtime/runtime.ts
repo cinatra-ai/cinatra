@@ -92,6 +92,7 @@ import {
   isScriptedTestProviderEnabled,
   runScriptedChatAssistantTurn,
   runScriptedWidgetAssistantTurn,
+  scriptedTurnAnswersSlowly,
   scriptedTurnAsksForLifecyclePull,
   scriptedTurnAsksForScheduleProposal,
   scriptedTurnStartsAgent,
@@ -1020,7 +1021,8 @@ export async function runAssistantTurn(
     !widgetPrincipal &&
     scriptedProviderEnabled &&
     userId &&
-    (scriptedTurnAsksForLifecyclePull(scriptedInstructions) ||
+    (scriptedTurnAnswersSlowly(scriptedInstructions) !== null ||
+      scriptedTurnAsksForLifecyclePull(scriptedInstructions) ||
       scriptedTurnAsksForScheduleProposal(scriptedInstructions) ||
       scriptedTurnStartsAgent(scriptedInstructions) !== null)
   ) {

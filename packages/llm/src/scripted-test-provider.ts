@@ -642,6 +642,16 @@ export type ScriptedSelfMcpDispatch = (call: {
   args: Record<string, unknown>;
 }) => Promise<string>;
 
+/**
+ * A plain answer that takes time (cinatra#7964), one step each second: a browser test
+ * can leave the page, come back and press "Stop" while it is written. Returns the
+ * number of steps, or null for every other sentence.
+ */
+export function scriptedTurnAnswersSlowly(instructions: string): number | null {
+  const steps = Number(/\banswer slowly in (\d{1,2}) steps\b/i.exec(instructions)?.[1] ?? 0);
+  return steps > 0 ? steps : null;
+}
+
 /** The list primitive's answer shape — refs, and nothing else. */
 function parseRefs(result: string): string[] {
   try {
@@ -919,6 +929,12 @@ export async function runScriptedChatAssistantTurn(input: {
     input.onText(chunk);
   }
 
+  const steps = scriptedTurnAnswersSlowly(input.instructions);
+  for (let step = 1; steps !== null && step <= steps; step += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    input.onText(` Step ${step} of ${steps}.`);
+  }
+
   // THE AGENT START (cinatra#2935, lifecycle-b W5d) — BELOW the two pull
   // readings, never above them. A review or a schedule question is the more
   // specific reading of a sentence that could be taken as both ("run the review
@@ -947,6 +963,7 @@ export async function runScriptedChatAssistantTurn(input: {
       }
       return;
     }
+    if (steps !== null) return; // It asked for text and nothing else.
   }
 
   try {
