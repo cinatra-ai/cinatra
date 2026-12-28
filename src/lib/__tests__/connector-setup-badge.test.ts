@@ -146,6 +146,13 @@ describe("dispatch route: no top-right badge", () => {
     expect(ROUTE_SRC).toContain("resolveConnectorBadgeState");
     expect(ROUTE_SRC).toContain('import "@/lib/connector-readiness.server"');
   });
+
+  it("names neither status card component in the source of the route", () => {
+    // red-first-expect: the route names no status card component
+    // The route test draws the page of every connector; this reads the route's text only.
+    const named = ["ConnectorStatusProbeCard", "ConnectionStatusCard"].filter((card) => ROUTE_SRC.includes(card));
+    expect(named, "the route names no status card component").toEqual([]);
+  });
 });
 
 // ---------------------------------------------------------------------------
