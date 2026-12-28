@@ -198,6 +198,10 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      unlisted item, a gone or narrowed entry and a widened rule fail, and the
      list is compared with the base. Not held yet: the limits stated in
      `scripts/audit/core-domain-keyed-rule-gate.md`.
+   - `scripts/audit/capability-lookup-gate.mjs` (cinatra#7808). The root
+     Vitest suite checks SDK capability ids against core and pinned pack
+     code. The recorded list may only shrink within a stage. See
+     `scripts/audit/capability-lookup-gate.md` for scope and limits.
    - `scripts/audit/core-declared-value-gate.mjs` (cinatra#7327). It reads
      model ids, skill names and tool prefixes from pinned extensions.
      For skills it skips names made of letters and digits alone and exact
