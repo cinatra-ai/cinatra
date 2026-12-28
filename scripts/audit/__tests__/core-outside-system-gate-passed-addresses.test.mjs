@@ -156,18 +156,13 @@ describe("address names of record types", () => {
     ["an interface with a key", "interface Kite { readonly kiteApiKey?: string; kiteUrl?: string }"],
     ["an address that can be empty", 'type Kite = { "nangoConnectionId": string; "kiteUrl": string | null | undefined };'],
     ["a type inside a type", "type Kites = { rows: Array<{ apiKey: string; kiteUrl: string }> };"],
-  ])("takes the name from %s", (_, type) => {
-    expectFound(check({ "src/kite.ts": type, "src/read.ts": use }), ["src/read.ts:1 open /kites/view"]);
-  });
+  ])("takes the name from %s", (_, type) => refuses(`${type} ${use}`));
 
   it.each([
     ["a type without connection and key", "type Kite = { id: string; kiteUrl: string };"],
     ["a type that is no text", "type Kite = { apiKey: string; kiteUrl: URL | string };"],
     ["a type that is only empty", "type Kite = { apiKey: string; kiteUrl: null };"],
-    ["a client file", '"use client"; type Kite = { apiKey: string; kiteUrl: string };'],
-  ])("takes no name from %s", (_, type) => {
-    expectFound(check({ "src/kite.ts": type, "src/read.ts": use, ...red }), ["src/red.ts:1 RED /kites/red"]);
-  });
+  ])("takes no name from %s", (_, type) => accepts(`${type} ${use}`));
 
   it("takes only names that end in Url", () => {
     const source = 'type Kite = { apiKey: string; kiteUrls: string }; row.kiteUrls + "/kites/view";';
@@ -175,9 +170,8 @@ describe("address names of record types", () => {
     refuses(source.replaceAll("kiteUrls", "kiteUrl"), "/kites/view", "(module)");
   });
 
-  it("takes no name from a first-party endpoint file", () => {
-    const type = "type Kite = { apiKey: string; kiteUrl: string };";
-    expectFound(check({ "src/kite.ts": type, "src/read.ts": use, ...red }, [], { "src/kite.ts": "own service" }),
-      ["src/red.ts:1 RED /kites/red"]);
+  it("does not carry a name into another file, where it can mean another value", () => {
+    const type = "export type Kite = { apiKey: string; kiteUrl: string };";
+    expectFound(check({ "src/kite.ts": type, "src/read.ts": use, ...red }), ["src/red.ts:1 RED /kites/red"]);
   });
 });

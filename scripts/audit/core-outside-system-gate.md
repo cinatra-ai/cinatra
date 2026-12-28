@@ -150,15 +150,16 @@ counts as an address, however declared. Calling `replace`, `replaceAll`, `trim`,
 `trimEnd` or `slice` on an address keeps it an address. Property and method reads use
 dot notation or brackets containing text.
 
-Stage 5 also takes address names from core's record types. These are the interfaces
-and object types in the files that this rule scans. On main they give only the
-three names above.
+Stage 5 also takes address names from the record types of the same file. These are the
+interfaces and object types that the file declares. On main they give only the three
+names above.
 
 | What the rule reads | Counts as an address | Does not count |
 |---|---|---|
 | A type with a property whose name ends in `connectionId` or `apiKey`, in upper or lower case. Each other property that ends in `Url` and has the type `string`, also with `null` or `undefined`, names an address. | `type Kite = { connectionId: string; kiteUrl: string \| null }` | `type Kite = { id: string; kiteUrl: string }` |
 
-Such a name counts in every file that this rule scans, as the three names do.
+Such a name counts in the whole file that declares the type, and in no other file. A
+name such as `baseUrl` stands for core's own services elsewhere.
 
 The rule also follows these values in the same file.
 
@@ -277,8 +278,8 @@ E does not know a file that core serves from its `public` folder. A comparison o
 the path name of a parsed URL with such a file is refused. The same holds for a path
 that core answers without a page or route file, and for a path name that is no web
 path, such as the name of a database in `new URL(databaseUrl).pathname`. With
-`nextUrl` it passes, but not when `nextUrl` or its `clone()` is held under another
-name. No file on main needs this.
+`nextUrl` it passes, but not after `clone()`, and not when `nextUrl` is held under
+another name. No file on main needs this.
 
 `startsWith` in E compares whole path segments. A text that ends inside a segment of
 a route, such as `/api/a2` for `/api/a2a`, is refused. No file on main has this form.
@@ -335,15 +336,16 @@ that core does not serve.
   or set later with `=`, and spread arguments.
 - Names taken out of a list (`[base] = …`), out of an object inside another object, in
   a parameter or in a loop; the variable of a loop.
+- The value of a second `var` declaration of the same name.
 - Assignments other than `=`, and a value held in a property, such as `this.base = siteUrl`
   or `url.pathname = "/kites/view"`. A property with the name of an address still counts.
 - An address given by `?:`, `&&`, `await` or the right side of `??` and `||`.
 - A join made by a method, such as `concat` or `join`.
 - Declarations in other files, a path in an imported constant included.
-- Origin comparisons.
+- A comparison of two origins.
 - Address names outside the three listed above and the record types: a record without
-  a connection or a key, a type made from other types, a type in a client file or in a
-  first-party endpoint file, and a column of a database table without such a type.
+  a connection or a key, a type made from other types, a type that another file
+  declares, and a column of a database table without such a type.
 
 ## Repository scripts (`fixed-outside-host-in-script`)
 

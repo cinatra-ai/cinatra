@@ -58,7 +58,7 @@ function isText(type) {
 }
 
 /** The names of saved addresses that the record types of one file declare. */
-export function recordAddressNames(sf) {
+function recordAddressNames(sf) {
   const names = [];
   walk(sf, (n) => {
     if (!ts.isInterfaceDeclaration(n) && !ts.isTypeLiteralNode(n)) return;
@@ -326,8 +326,8 @@ function foreignPathname(value, unwrap) {
   return (ts.isIdentifier(url) ? url.text : nameOf(url, unwrap)) !== "nextUrl";
 }
 
-export function readPaths(sf, serves, unwrap, enclosingName, recordNames) {
-  const { savedAddress, constantText } = addressReader(sf, unwrap, new Set([...fields, ...recordNames]));
+export function readPaths(sf, serves, unwrap, enclosingName) {
+  const { savedAddress, constantText } = addressReader(sf, unwrap, new Set([...fields, ...recordAddressNames(sf)]));
   const read = (e) => pieces(e, constantText);
   /** What follows the address of a join. The address can stand in parts: `${url.origin}${url.pathname}/kites/view`. */
   function afterAddress(parts) {
