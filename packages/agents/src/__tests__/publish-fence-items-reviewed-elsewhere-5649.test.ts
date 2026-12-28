@@ -63,6 +63,7 @@ const decisions = vi.hoisted(() => ({
 vi.mock("../publish-decision-store", () => decisions);
 vi.mock("@/lib/authz/build-actor-context-from-run", () => ({
   buildActorContextFromRun: vi.fn(async (run: { runBy: string; orgId: string }) => ({ principalId: run.runBy, organizationId: run.orgId })),
+  resolveRunOwnerMembershipOrgRole: vi.fn(async ({ runBy }: { runBy: string }) => (runBy === "user-left" ? undefined : "member")),
 }));
 vi.mock("@/lib/artifacts/artifact-read", () => ({
   readArtifactRowForActor: vi.fn((input: { artifactId: string; orgId: string; actor: { principalId: string; organizationId: string } }) =>
@@ -214,6 +215,15 @@ describe("cinatra#5649 — the organization's review read and the releaser's rea
     expect(await releaserMayReadArtifacts({ orgId: ORG, runId: RUN, userId: "user-r", artifactIds: ["art-1"] })).toBe(true);
     expect(await releaserMayReadArtifacts({ orgId: ORG, runId: RUN, userId: "user-r", artifactIds: ["art-1", "art-2"] })).toBe(false);
     expect(await releaserMayReadArtifacts({ orgId: ORG, runId: RUN, userId: "user-r", artifactIds: [] })).toBe(false);
+  });
+
+  it("refuses a person who left the organization, also when the item itself would be readable", async () => {
+    // red-first-expect: a person who is not a member of the organization any more
+    fake.readable.add("user-left/art-1");
+    expect(
+      await releaserMayReadArtifacts({ orgId: ORG, runId: RUN, userId: "user-left", artifactIds: ["art-1"] }),
+      "a person who is not a member of the organization any more",
+    ).toBe(false);
   });
 });
 
