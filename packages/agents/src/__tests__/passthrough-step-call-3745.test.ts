@@ -9,7 +9,7 @@ vi.mock("../agent-run-serde", () => ({
   RunStepToolPolicyRefusal: class extends Error { constructor(readonly code: string) { super(code); } },
 }));
 
-type Args = { source: string; stepId: string; toolName: string; sent: unknown; declared: unknown; surfaced: object; contents: readonly string[] };
+type Args = { destinationArgument?: string; inputParams?: string; personAnswers?: string | null; source: string; stepId: string; toolName: string; sent: unknown; declared: unknown; surfaced: object; contents: readonly string[] };
 let mod: { reviewedStepArguments: (i: Args) => unknown; assertPassthroughStepTool: (s: string, id: string, tool: string) => unknown };
 beforeAll(async () => {
   // Through a name, so a tree without the module fails by the assertions below and not by the import.
@@ -71,7 +71,6 @@ describe("the arguments of a publishing step's own call", () => {
   ] as const)("serves the approved %s", (_, value, text) => {
     const sent = JSON.stringify(value);
     const result = args("{{ y | tojson }}", sent, { surfaced: { y: value }, contents: [text] });
-    // red-first-expect: the approved revision supplies the undrawn input
     expect(result, "the approved revision supplies the undrawn input").toBe(sent);
   });
 
@@ -138,5 +137,70 @@ describe("the arguments of a publishing step's own call", () => {
       [{ component_type: "AgentNode", url: URL, data: { tool: "t" } }], [api({ tool: "t" }), api({ tool: "other" })]]) {
       expect(listed(...nodes), JSON.stringify(nodes)).toBe(false);
     }
+  });
+});
+
+describe("a connection chosen at the start", () => {
+  const edge = (from: string, input: string) =>
+    ({ source_node: { $component_ref: from }, destination_node: { $component_ref: "w" }, destination_input: input });
+  const start = { ...edge("entry", "dock"), source_output: "choice" };
+  const form = "{# {{ hint }} #}{{ dock }}";
+  function review(over: { inputs?: unknown; flowInputs?: unknown; destinationArgument?: string; inputParams?: string; personAnswers?: string | null; edges?: unknown[]; outputs?: unknown;
+    written?: object; sent?: object; value?: unknown } = {}) {
+    const source = JSON.stringify({ component_type: "Flow", start_node: { $component_ref: "entry" }, inputs: over.flowInputs,
+      data_flow_connections: over.edges ?? [start, { ...edge("entry", "words"), source_output: "message" }],
+      $referenced_components: {
+        entry: { id: "entry", component_type: "StartNode", inputs: "inputs" in over ? over.inputs : [{ title: "choice" }, { title: "message" }],
+          ...("outputs" in over ? { outputs: over.outputs } : {}) },
+        other: { id: "other", component_type: "StartNode", inputs: [{ title: "choice" }] },
+        model: { id: "model", component_type: "AgentNode" },
+        w: { id: "w", ...api({ tool: "ferry", input: { harbor: form, ...over.written } }) },
+      } });
+    try {
+      return mod.reviewedStepArguments({ source, stepId: "w", toolName: "ferry", declared: [], contents: [],
+        destinationArgument: "harbor", inputParams: '{"choice":"7","message":"hello"}', personAnswers: '{"choice":"7"}', ...over,
+        surfaced: { dock: over.value ?? "7", words: "hello" }, sent: { harbor: "7", ...over.sent } });
+    } catch (err) { return (err as { code?: string }).code; }
+  }
+
+  it("serves only the declared argument from the stored start output", () => {
+    // red-first-expect: expected 'passthrough_step_argument_not_shown' to deeply equal
+    expect(review()).toEqual({ harbor: "7" });
+    expect(review({ destinationArgument: undefined })).toBe(NOT_SHOWN);
+    expect(review({ destinationArgument: "elsewhere" })).toBe(NOT_SHOWN);
+    expect(review({ written: { body: "{{ words }}" }, sent: { body: "hello" } })).toBe(NOT_SHOWN);
+    expect(review({ written: { body: ["{{ dock }}"] }, sent: { body: ["7"] } })).toBe(NOT_SHOWN);
+    expect(review({ written: { harbor: "x{{ dock }}" }, sent: { harbor: "x7" } })).toBe(NOT_SHOWN);
+    expect(review({ written: { harbor: "{{ dock | tojson }}" }, sent: { harbor: '"7"' } })).toBe(NOT_SHOWN);
+  });
+
+  it("requires one readable edge from the flow's own start", () => {
+    const other = { ...start, source_node: { $component_ref: "other" } };
+    const model = { ...start, source_node: { $component_ref: "model" } };
+    for (const edges of [[], [model], [other], [start, model], [start, start], [start, {}], [{ ...start, source_output: null }]]) {
+      expect(review({ edges })).toBe(NOT_SHOWN);
+    }
+  });
+
+  it("requires the start to declare the output", () => {
+    expect(review({ outputs: [{ title: "choice" }] })).toEqual({ harbor: "7" });
+    for (const outputs of [[], [{ title: "message" }], [null], {}, null]) expect(review({ outputs })).toBe(NOT_SHOWN);
+    const named = [{ title: "choice" }], unnamed = [{ title: "message" }];
+    expect(review({ inputs: undefined, outputs: named, flowInputs: named })).toEqual({ harbor: "7" });
+    expect(review({ inputs: undefined })).toBe(NOT_SHOWN);
+    expect(review({ inputs: undefined, flowInputs: named })).toBe(NOT_SHOWN);
+    expect(review({ inputs: unnamed, outputs: named })).toBe(NOT_SHOWN);
+    expect(review({ flowInputs: unnamed })).toBe(NOT_SHOWN);
+  });
+
+  it("requires matching non-empty strings", () => {
+    for (const inputParams of ['{"choice":"8"}', '{}', '{"choice":7}', 'null', 'broken']) {
+      expect(review({ inputParams })).toBe(NOT_SHOWN);
+      expect(review({ personAnswers: inputParams })).toBe(NOT_SHOWN);
+    }
+    expect(review({ personAnswers: null })).toBe(NOT_SHOWN);
+    expect(review({ inputParams: '{"dock":"7"}' })).toBe(NOT_SHOWN);
+    expect(review({ value: 7, inputParams: '{"choice":7}', personAnswers: '{"choice":7}' })).toBe(NOT_SHOWN);
+    expect(review({ value: "", inputParams: '{"choice":""}', personAnswers: '{"choice":""}', sent: { harbor: "" } })).toBe(NOT_SHOWN);
   });
 });

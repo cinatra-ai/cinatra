@@ -255,6 +255,8 @@ describe("approveReviewTask — actor-aware HITL authorization (cinatra#2485 A+B
 
   it("ALWAYS threads the verified actorContext + roleHints (the absent-actorContext path is unreachable)", async () => {
     await approveReviewTask("setup-run-1", { idea: "ship it" }, "idea", { type: "object" });
+    // red-first-expect: the session's Continue is the person's own answer
+    expect(approveReviewTaskInternalMock.mock.calls[0]?.[7], "the session's Continue is the person's own answer").toBe("person");
 
     const call = approveReviewTaskInternalMock.mock.calls[0] as unknown[];
     expect(call[0]).toBe("setup-run-1");

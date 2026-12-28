@@ -55,7 +55,9 @@ import { readWayflowSubmittedValues, requireGivenAnswer } from "./hitl-gate-subm
 // The shared declared-type guard rides that SAME module (no separate leaf —
 // it would add a first-party module to every locked dev-perf route's graph).
 import {
+  isEmptyDeclaredValue,
   resolveTemplateInputSchema,
+  setupFormFields,
   assertValuesMatchDeclaredObjectTypes,
 } from "./input-schema-resolver";
 import {
@@ -276,6 +278,9 @@ export async function approveReviewTaskInternal(
   schemaSnapshot?: Record<string, unknown> | null,
   actorContext?: PrimitiveActorContext,
   roleHints?: ActorRoleHints,
+  /** "person" only from a door where the signed-in person pressed Continue: the run records the answers to the fields its
+   *  setup form asked for as the person's own (cinatra#7458). Every other door leaves it out. */
+  answeredBy?: "person",
 ): Promise<void> {
   // When an `actorContext` is supplied the helper is reached from a
   // caller-class-only authenticated entry point (the A2A resume route), so it
@@ -406,6 +411,7 @@ export async function approveReviewTaskInternal(
     // variant) up front, so the DB write below stays ONE statement. All
     // validation and the template-allowlist read happen BEFORE the write.
     let inputParamsMerge: SQL | null = null;
+    let submittedAnswers: Record<string, unknown> | null = null;
     // Did this submit knowingly settle an empty box (cinatra#3452: a declared
     // default merged in its place, or a field the schema declares optional)?
     // Read by the no-value guard below (cinatra#3532), which must not refuse a
@@ -617,6 +623,7 @@ export async function approveReviewTaskInternal(
           );
         }
         inputParamsMerge = sql`COALESCE(${agentRuns.inputParams}::jsonb, '{}'::jsonb) || jsonb_build_object(${fieldName}::text, ${serializedValue}::jsonb)`;
+        submittedAnswers = { [fieldName]: fieldValue };
       } else if (
         typeof fieldName !== "string" &&
         values !== null &&
@@ -700,6 +707,7 @@ export async function approveReviewTaskInternal(
             assertSetupValuesSatisfyDeclaredMinLength(groupedProperties, fieldValues);
           }
           inputParamsMerge = sql`COALESCE(${agentRuns.inputParams}::jsonb, '{}'::jsonb) || ${serialized}::jsonb`;
+          submittedAnswers = fieldValues;
         }
       }
     }
@@ -784,10 +792,19 @@ export async function approveReviewTaskInternal(
           `cross-org run management is unsupported`,
       );
     }
+    // The schema that the setup form is worked out from again (cinatra#7458). Unresolved, no answer is recorded.
+    const askingSchema = answeredBy === "person" ? await resolvedInputSchema() : null;
     await resumeRunFromSetupApproval(
       runId,
       inputParamsMerge,
       sessionAuthorityFromResolvedRole(run.orgId, setupRole),
+      answeredBy !== "person" || !submittedAnswers || !askingSchema ? undefined : {
+        personAnswers: (present) => {
+          const form = setupFormFields(askingSchema, present);
+          return Object.fromEntries(Object.entries(submittedAnswers!).filter(([name, value]) =>
+            !isEmptyDeclaredValue(value) && (form?.required.includes(name) || form?.optional.includes(name))));
+        },
+      },
     );
 
     // cinatra#3585 — A FRESH JOB ID PER CONFIRMATION, NEVER ONE A RUN CAN

@@ -202,6 +202,12 @@ export function agentRunOptionalStepFailureSchemaQueries(schemaName: string): { 
   ];
 }
 
+/** `agent_runs.person_answered_inputs` (cinatra#7458): what a person answered in a run's setup form. A new nullable
+ *  column: the bootstrap carries it. */
+export function agentRunPersonAnsweredInputsSchemaQueries(schemaName: string): { text: string }[] {
+  return [{ text: `ALTER TABLE "${schemaName.replaceAll('"', '""')}"."agent_runs" ADD COLUMN IF NOT EXISTS person_answered_inputs text` }];
+}
+
 // `agent_run_models` (cinatra#6978). A new table: the bootstrap carries it, and no migration artifact is required
 // (migrations/README.md, "Additive").
 //

@@ -1,5 +1,6 @@
 import "server-only";
 
+import { GROUPED_SETUP_FORM_RENDERER_ID } from "./agent-builder-ids";
 import { readFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
@@ -608,4 +609,59 @@ function assertUnsatisfiableVisibleInputs(input: {
   if (bad.length === 0) return;
   const agent = input.packageVersion ? `${input.packageName}@${input.packageVersion}` : input.packageName;
   throw new Error(`Run cannot start: ${agent} declares visible input(s) ${bad.map(name => `"${name}"`).join(", ")} with no default, not marked required, and not supplied on this run. Declare these inputs required or give the Flow and StartNode an explicit default and reinstall the package. The application cannot choose a value for them.`);
+}
+
+type Schema = { properties: Record<string, unknown>; required: string[] };
+/** The fields of one setup form: a single required field, or a grouped form with its optional fields. */
+export type SetupFormFields = { grouped: boolean; required: string[]; optional: string[] };
+
+/** Null, a text without a visible character, an empty list or an empty object. */
+export function isEmptyDeclaredValue(value: unknown): boolean {
+  if (value === null || value === undefined) return true;
+  if (typeof value === "string") return value.trim().length === 0;
+  if (Array.isArray(value)) return value.length === 0;
+  if (typeof value === "object") return Object.keys(value as object).length === 0;
+  return false;
+}
+
+/**
+ * cinatra#3582 — IS THIS REQUIRED FIELD ALREADY ANSWERED?
+ *
+ * The setup loop used to read KEY PRESENCE alone, so a run created with
+ * `brief: ""` had nothing pending: it never parked, never asked, and dispatched
+ * with an empty brief that failed at the agent's first step. Presence is not an
+ * answer — a blank value is the same silence an absent key is, read with `isEmptyDeclaredValue`.
+ *
+ * A field that declares a `default` IS answered, by that default: the run
+ * carries it and the loop must not ask (the same ruling the approval road takes
+ * in review-task-actions.ts, cinatra#3452).
+ */
+export function setupFieldIsAlreadyAnswered(
+  fieldSchema: Record<string, unknown>,
+  inputParams: Record<string, unknown>,
+  fieldName: string,
+): boolean {
+  if (!Object.prototype.hasOwnProperty.call(inputParams, fieldName)) return false;
+  if (Object.prototype.hasOwnProperty.call(fieldSchema, "default")) return true;
+  return !isEmptyDeclaredValue(inputParams[fieldName]);
+}
+
+/**
+ * The setup form that a run with these inputs is asked next, or null when none is. (cinatra#7458)
+ *
+ * Only the agent's input schema and the run's present inputs decide it. The setup step draws the form from it, and the
+ * resume reads from it which of the submitted values the form asked for. So nothing about the form is stored for that.
+ */
+export function setupFormFields({ properties, required }: Schema, inputParams: Record<string, unknown>): SetupFormFields | null {
+  const fieldOf = (name: string) => (properties[name] ?? {}) as Record<string, unknown>;
+  const pending = required.filter((name) => !fieldOf(name)["x-hidden"] && !setupFieldIsAlreadyAnswered(fieldOf(name), inputParams, name));
+  if (pending.length === 0) return null;
+  // Two or more fields share one form only when the agent names the grouped form on one of them.
+  if (pending.length === 1 || !pending.some((name) => fieldOf(name)["x-renderer"] === GROUPED_SETUP_FORM_RENDERER_ID)) {
+    return { grouped: false, required: [pending[0]!], optional: [] };
+  }
+  // The visible optional fields that the run does not carry stand in the same form.
+  const optional = Object.keys(properties).filter((name) =>
+    !required.includes(name) && !fieldOf(name)["x-hidden"] && !Object.hasOwn(inputParams, name));
+  return { grouped: true, required: pending, optional };
 }

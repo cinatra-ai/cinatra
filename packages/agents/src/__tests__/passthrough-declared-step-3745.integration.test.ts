@@ -4,8 +4,8 @@
  * A made-up connector registers one tool declared `passthroughStep: "read"` and one declared "publishing"; a made-up
  * agent's flow calls them from its own steps. The whole road is real: the passthrough route, the run and its bound
  * flow, the signed step proof, the publish check and its claim, the released decision, the argument check, the MCP
- * boundary and the single-use consumption. Doubles: the bridge token check, the actor builder (it reads the sign-in
- * tables), the artifact access check, the revision reader, the audit writer, and the host's tool map, which holds only the made-up connector's registrations, recorded
+ * boundary and the single-use consumption. Doubles: the bridge token check, the actor builder and the person's role (they read
+ * the sign-in tables), the job queue, the artifact access check, the revision reader, the audit writer, and the host's tool map, which holds only the made-up connector's registrations, recorded
  * by the host's own recording server.
  *
  * DB-gated: self-skips unless a real SUPABASE_DB_URL is provided. Run with:
@@ -34,6 +34,8 @@ const AUTHORITY = { orgId: ORG, can: () => true } as never;
 const h = vi.hoisted(() => ({ calls: [] as Array<{ tool: string; input: unknown }>, fail: false }));
 
 vi.mock("@/lib/wayflow-bridge-auth", () => ({ isAuthorizedBridgeRequest: () => true }));
+vi.mock("@/lib/background-jobs", async (orig) => ({ ...(await orig<object>()), enqueueBackgroundJob: vi.fn(async () => undefined) }));
+vi.mock("@/lib/auth-session", async (orig) => ({ ...(await orig<object>()), resolveOrgRoleForUser: vi.fn(async () => "member") }));
 vi.mock("@/lib/authz/audit", () => ({ logAuditEvent: vi.fn(async () => undefined) }));
 vi.mock("@/lib/authz/build-actor-context-from-run", () => ({
   buildActorContextFromRun: vi.fn(async (run: { orgId: string }) => ({ principalType: "HumanUser",
@@ -54,7 +56,7 @@ vi.mock("@/lib/mcp-server", () => ({
     const write = z.object({ site: z.string().min(1), page: z.string(), fieldsJson: z.string(), kind: z.string().optional() });
     register("example_page_read", { passthroughStep: "read", inputSchema: z.object({ site: z.string() }) });
     register("example_page_write", { passthroughStep: "publishing", inputSchema: write });
-    register("example_page_publish", { passthroughStep: "publishing", outward: {}, inputSchema: write });
+    register("example_page_publish", { passthroughStep: "publishing", destinationArgument: "site", outward: {}, inputSchema: write });
     register("example_page_bound", { passthroughStep: "publishing", inputSchema: write,
       outward: { subject: { artifactId: "site", representationRevisionId: "page" }, bind: { revisionText: "fieldsJson", fromRow: {} } } });
     register("example_page_silent", { inputSchema: write });
@@ -212,8 +214,8 @@ beforeAll(async () => {
   for (const org of [ORG, OTHER_ORG]) {
     await admin.query(`INSERT INTO public."organization" (id, name, slug, "createdAt") VALUES ($1, $1, $1, now()) ON CONFLICT (id) DO NOTHING`, [org]);
   }
-  await admin.query(`INSERT INTO ${S}."agent_templates" (id, name, package_name, source_nl, compiled_plan, input_schema, output_schema, approval_policy, org_id, publishing_steps)
-    VALUES ('tpl-3745-step', 'Example page agent', '@example/page-agent', '', '[]', '{}', '{}', '{}', $1, $2)`, [ORG, JSON.stringify(Object.keys(WRITING))]);
+  await admin.query(`INSERT INTO ${S}."agent_templates" (id, name, package_name, source_nl, compiled_plan, input_schema, output_schema, approval_policy, org_id, publishing_steps, owner_level, owner_id)
+    VALUES ('tpl-3745-step', 'Example page agent', '@example/page-agent', '', '[]', '{}', '{}', '{}', $1, $2, 'organization', $1)`, [ORG, JSON.stringify(Object.keys(WRITING))]);
   serde = await import("../agent-run-serde");
   decisions = await import("../publish-decision-store");
   gates = await import("../artifact-review-gate-store");
@@ -283,6 +285,81 @@ describe.skipIf(!HAS_DB)("a tool that opens no such road", () => {
 });
 
 describe.skipIf(!HAS_DB)("a tool declared \"publishing\"", () => {
+  it("calls the connection a person answered in the setup form, and no other", async () => {
+    const step = "publish_page";
+    const tool = "example_page_publish";
+    const doc = JSON.parse(FLOW);
+    doc.inputs = doc.$referenced_components.start.inputs = [{ title: "chosen", type: "string" }];
+    doc.data_flow_connections = doc.data_flow_connections.map((e: ReturnType<typeof edge>) =>
+      e.destination_node.$component_ref === step && e.destination_input === "site" ? edge("start", "chosen", step, "site") : e);
+    const flow = JSON.stringify(doc);
+    const { approveReviewTaskInternal } = await import("../review-task-actions");
+    const { updateAgentRunInputParams } = await import("../store");
+    const site = SENT.site;
+    const one = { chosen: site }, other = { chosen: "site-2" };
+    const GROUPED = { type: "string", "x-renderer": "@cinatra-ai/agent-builder:grouped-setup-form" };
+    const text = { type: "string" };
+    const alone = { properties: { chosen: text, words: text }, required: ["chosen", "words"] };
+    const wordsFirst = { ...alone, required: ["words", "chosen"] };
+    const together = { properties: { chosen: text, words: GROUPED, more: text }, required: ["chosen", "words"] };
+    const optional = { properties: { chosen: text, words: GROUPED, more: text }, required: ["words", "more"] };
+    const hidden = { properties: { chosen: { ...text, "x-hidden": true }, words: text }, required: ["words"] };
+    // Each submission: what came in, under which field name, and whether a person gave it. "corrected": a write before a start.
+    type Submission = [submitted: object, fieldName: string | undefined, person: boolean | "corrected"];
+    const cases: Array<[name: string, schema: object, start: object, submissions: Submission[], later: string | null, served: boolean]> = [
+      ["a person's answer", alone, {}, [[one, "chosen", true]], null, true],
+      ["a person's answer over a blank start value", alone, { chosen: "" }, [[one, "chosen", true]], null, true],
+      ["a person's answer in a grouped form", together, {}, [[{ words: "w", ...one }, undefined, true]], null, true],
+      ["a person's answer to an optional field of a grouped form", optional, {}, [[{ words: "w", more: "m", ...one }, undefined, true]], null, true],
+      ["a person's answer and then another field", alone, {}, [[one, "chosen", true], [{ words: "w" }, "words", true]], null, true],
+      ["a person's answer that is submitted twice", alone, {}, [[one, "chosen", true], [one, "chosen", true]], null, true],
+      ["a start that brings the value", alone, one, [], null, false],
+      ["a start value sent as the answer to another field", alone, one, [[one, "chosen", true]], null, false],
+      ["a start value that a grouped form sends back", optional, one, [[{ words: "w", more: "m", ...one }, undefined, true]], null, false],
+      ["a field that is not asked yet", wordsFirst, {}, [[one, "chosen", true]], null, false],
+      ["a field that is not asked yet, sent beside the one that is", wordsFirst, {}, [[{ words: "w", ...one }, undefined, true]], null, false],
+      ["a hidden field", hidden, {}, [[{ words: "w", ...one }, undefined, true]], null, false],
+      ["an answer that no person gave", alone, {}, [[one, "chosen", false]], null, false],
+      ["an answer that no person gave, submitted again by a person", alone, {}, [[one, "chosen", false], [one, "chosen", true]], null, false],
+      ["a person's other answer over a start value", alone, one, [[other, "chosen", true]], null, false],
+      ["a later answer that no person gave", alone, {}, [[other, "chosen", true], [one, "chosen", false]], null, false],
+      ["a person's answer that two later answers change and change back", alone, {},
+        [[one, "chosen", true], [{ words: "w", ...other }, undefined, false], [{ words: "w", ...one }, undefined, false]], null, false],
+      ["a person's answer that a write before a start changes and changes back", alone, {},
+        [[one, "chosen", true], [other, undefined, "corrected"], [one, undefined, "corrected"]], null, false],
+      ["a person's answer again after another road emptied it", alone, {},
+        [[one, "chosen", true], [{ chosen: "" }, undefined, "corrected"], [one, "chosen", true]], null, true],
+      ["a person's answer that the other roads leave as it is", alone, {},
+        [[one, "chosen", true], [{ words: "w" }, undefined, false], [{ words: "x" }, undefined, "corrected"]], null, true],
+      ["a change after the release", alone, {}, [[one, "chosen", true]], "site-2", false],
+    ];
+    for (const [name, schema, start, submissions, later, served] of cases) {
+      h.calls.length = 0;
+      const run = await seedRun(flow);
+      const set = (columns: string, ...values: unknown[]) => admin.query(`UPDATE ${S}."agent_runs" SET ${columns} WHERE id = $1`, [run.id, ...values]);
+      await set("input_params = $2", JSON.stringify(start));
+      await admin.query(`UPDATE ${S}."agent_templates" SET input_schema = $1 WHERE id = 'tpl-3745-step'`, [JSON.stringify({ type: "object", ...schema })]);
+      for (const [submitted, fieldName, person] of submissions) {
+        if (person === "corrected") {
+          await updateAgentRunInputParams(run.id, submitted as Record<string, unknown>);
+          continue;
+        }
+        await set("status = 'pending_approval'");
+        await approveReviewTaskInternal(`setup-${run.id}`, USER, submitted, fieldName, null, undefined, undefined, person ? "person" : undefined);
+      }
+      await set("status = 'running'");
+      const decision = await card(run, step, { rows: ROWS.slice(1) });
+      if (later) await set("input_params = $2", JSON.stringify({ chosen: later }));
+      const answer = await call(run, { step, tool, decision, flow });
+      if (served) {
+        expect(answer.status, name).toBe(200);
+        expect(h.calls, name).toEqual([{ tool, input: REACHED }]);
+      } else {
+        await expectRefused(run, answer, "passthrough_step_argument_not_shown");
+      }
+    }
+  });
+
   it("is served once under the release of its own step, with the arguments the host built from the released values", async () => {
     for (const [id, tool] of [["write_page", "example_page_write"], ["publish_page", "example_page_publish"]] as const) {
       h.calls.length = 0;
@@ -373,7 +450,6 @@ describe.skipIf(!HAS_DB)("a tool declared \"publishing\"", () => {
     const run = await seedRun();
     const decision = await card(run, step);
     const answer = await call(run, { step, tool: "example_page_write", decision });
-    // red-first-expect: a matching revision supplies the input regardless of its source
     expect(answer.status, "a matching revision supplies the input regardless of its source").toBe(200);
     expect(h.calls).toEqual([{ tool: "example_page_write", input: REACHED }]);
     expect(readRevisionText).toHaveBeenCalledTimes(1);
@@ -390,7 +466,6 @@ describe.skipIf(!HAS_DB)("a tool declared \"publishing\"", () => {
     const extra = reason === "match off the card" ? await seedItem(run.id) : [];
     const decision = await card(run, "write_page", { surfaced: { snapshot, extra } });
     const answer = await call(run, { step: "write_page", tool: "example_page_write", decision });
-    // red-first-expect: only the complete revision on the card can supply fields
     expect(answer.body.code, "only the complete revision on the card can supply fields").toBe("passthrough_step_argument_not_shown");
     await expectRefused(run, answer, "passthrough_step_argument_not_shown");
     expect(readRevisionText).toHaveBeenCalledExactlyOnceWith({ orgId: ORG, ...pin });
@@ -407,7 +482,6 @@ describe.skipIf(!HAS_DB)("a tool declared \"publishing\"", () => {
     });
     const answer = await call(run, { step: "write_page", tool: "example_page_write", decision });
     expect(answer.status).toBe(200);
-    // red-first-expect: each distinct shown revision is read once
     expect(readRevisionText, "each distinct shown revision is read once").toHaveBeenCalledTimes(2);
     expect(readRevisionText).toHaveBeenCalledWith({ orgId: ORG, ...missing });
     expect(readRevisionText).toHaveBeenCalledWith({ orgId: ORG, ...matching });

@@ -683,28 +683,28 @@ describe("cinatra#3582 — approveReviewTaskInternal refuses a blank answer for 
 // ---------------------------------------------------------------------------
 describe("cinatra#3582 — a pre-supplied blank value still asks", () => {
   it("a required field the run already carries BLANK is still pending", async () => {
-    const { setupFieldIsAlreadyAnswered } = await import("../execution");
+    const { setupFieldIsAlreadyAnswered } = await import("../input-schema-resolver");
     expect(setupFieldIsAlreadyAnswered({ type: "string" }, { brief: "" }, "brief")).toBe(false);
     expect(setupFieldIsAlreadyAnswered({ type: "string" }, { brief: "   " }, "brief")).toBe(false);
     expect(setupFieldIsAlreadyAnswered({ type: "array" }, { topics: [] }, "topics")).toBe(false);
   });
 
   it("a required field the run carries with a REAL answer is not asked again", async () => {
-    const { setupFieldIsAlreadyAnswered } = await import("../execution");
+    const { setupFieldIsAlreadyAnswered } = await import("../input-schema-resolver");
     expect(setupFieldIsAlreadyAnswered({ type: "string" }, { brief: "a real brief" }, "brief")).toBe(true);
     expect(setupFieldIsAlreadyAnswered({ type: "integer" }, { count: 0 }, "count")).toBe(true);
     expect(setupFieldIsAlreadyAnswered({ type: "boolean" }, { flag: false }, "flag")).toBe(true);
   });
 
   it("a field that DECLARES A DEFAULT is answered by that default and is not asked", async () => {
-    const { setupFieldIsAlreadyAnswered } = await import("../execution");
+    const { setupFieldIsAlreadyAnswered } = await import("../input-schema-resolver");
     expect(
       setupFieldIsAlreadyAnswered({ type: "string", default: "" }, { brief: "" }, "brief"),
     ).toBe(true);
   });
 
   it("a required field the run does not carry at all is pending, exactly as it is today", async () => {
-    const { setupFieldIsAlreadyAnswered } = await import("../execution");
+    const { setupFieldIsAlreadyAnswered } = await import("../input-schema-resolver");
     expect(setupFieldIsAlreadyAnswered({ type: "string" }, {}, "brief")).toBe(false);
   });
 });

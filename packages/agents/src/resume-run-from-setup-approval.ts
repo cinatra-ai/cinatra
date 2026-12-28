@@ -7,6 +7,7 @@ import type {
 } from "@cinatra-ai/org-write-kernel";
 import { db } from "./db";
 import { agentRuns } from "./schema";
+import { runInputsWrite } from "./person-answered-inputs";
 import { RunTransitionError } from "./run-status";
 import {
   guardedRunWrite,
@@ -57,7 +58,9 @@ export async function resumeRunFromSetupApproval(
   runId: string,
   inputParamsMerge: SQL | null,
   authority: OrgWriteAuthority | undefined,
-  opts?: { db?: OrgWriteDb<OrgWriteTx> },
+  /** `personAnswers`: which values the run records as a person's own answers. It gets the inputs that the locked run has
+   *  before this write (cinatra#7458). Without it none is recorded. */
+  opts?: { db?: OrgWriteDb<OrgWriteTx>; personAnswers?: (present: Record<string, unknown>) => Record<string, unknown> },
 ): Promise<void> {
   // Fail-closed, mirroring transitionRunStatus: the org (lock + CAS scope) is
   // the authority's org; a missing authority refuses at the seam before any tx.
@@ -68,6 +71,13 @@ export async function resumeRunFromSetupApproval(
     { orgId, runId, capability: "run.execute", db: opts?.db },
     async (guardedTx) => {
       const dtx = guardedTx as unknown as typeof db;
+      let answers: Record<string, unknown> = {};
+      if (inputParamsMerge !== null && opts?.personAnswers) {
+        // The run stays locked to the end of this write, so the form is worked out from the inputs that this write changes.
+        const { rows } = await dtx.execute(sql`SELECT input_params FROM ${agentRuns} WHERE id = ${runId} FOR UPDATE`);
+        const present = (rows[0] as { input_params: string | null } | undefined)?.input_params;
+        answers = opts.personAnswers(present ? JSON.parse(present) as Record<string, unknown> : {});
+      }
       // ONE atomic CAS (#76): merge the approved value(s) into inputParams (when
       // present) AND flip the status back to "queued", so the re-enqueued run is
       // not skipped. Postgres evaluates the self-referential JSONB merge against
@@ -78,7 +88,9 @@ export async function resumeRunFromSetupApproval(
       const casResult = await dtx
         .update(agentRuns)
         .set({
-          ...(inputParamsMerge !== null ? { inputParams: inputParamsMerge } : {}),
+          ...(inputParamsMerge !== null
+            ? runInputsWrite(inputParamsMerge, answers)
+            : {}),
           status: "queued",
           executionSecondsLeft: null,
           // cinatra#4245 pause claim rule 1 (run-transition.ts): a status change

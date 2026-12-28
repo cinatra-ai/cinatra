@@ -243,7 +243,7 @@ function readDecisionNode(source: string, stepId: string): string {
  */
 async function readCallDecision(tx: RunActionPolicyTx, input: { orgId: string; runId: string;
   proof: VerifiedExecutedRunSource; toolName: string; bound: string | undefined; passthroughStep?: boolean }):
-  Promise<{ decision: PublishDecisionRow; decisionNodeId: string; runGeneration: number; source: string }> {
+  Promise<{ decision: PublishDecisionRow; decisionNodeId: string; runGeneration: number; source: string; inputParams: string; personAnswers: string | null }> {
   const { orgId, runId, proof: p, toolName, bound } = input;
   // cinatra#6224: the run's authority was made while its attempt was live, and it does not expire with the attempt. So
   // the locked read takes the run only while the attempt's deadline is still ahead, by the database's own clock (the
@@ -308,7 +308,8 @@ async function readCallDecision(tx: RunActionPolicyTx, input: { orgId: string; r
       !Number.isFinite(decision.decidedAt.getTime()) || !fieldValid(decision.id)) {
     refuse("action_person_decision_invalid");
   }
-  return { decision, decisionNodeId, runGeneration: run!.resetGeneration ?? 0, source: policy.source };
+  return { decision, decisionNodeId, runGeneration: run!.resetGeneration ?? 0, source: policy.source, inputParams: run!.inputParams,
+    personAnswers: run!.personAnsweredInputs };
 }
 
 /**
@@ -652,8 +653,12 @@ export async function readBoundRunActionValues(input: ReadBoundRunActionValuesIn
 // The host serves fixed flow text and values drawn as text rows. For any other value it compares the frozen
 // value with a shown item's approved revision, either its full text or the matching input in cinatraCall.
 // The host does not draw cinatraCall. The artifact type's view must show the person what changes and where.
+// One value may come from outside the card: the argument that the tool declared as its connection. It must be one bare
+// name with a single edge from the flow's start, and its frozen text must equal the stored run input.
 type Json = Record<string, unknown>;
 const isRecord = (v: unknown): v is Json => v !== null && typeof v === "object" && !Array.isArray(v);
+const refOf = (v: unknown): string | null =>
+  isRecord(v) && typeof v.$component_ref === "string" ? v.$component_ref : null;
 
 /** The `data` of the bound flow's step `stepId` when every node of that id calls the host's passthrough route with
  *  exactly this tool, written as fixed text; refused otherwise (`passthrough_step_tool_not_listed`). */
@@ -692,6 +697,41 @@ function revisionHolds(text: string, name: string, value: unknown): boolean {
   return isRecord(call) && isDeepStrictEqual(ownValue(call, name), value);
 }
 
+/** Whether a person answered `value` in the run's setup form for the start input that the step reads as `name`, and the
+ *  run still has it. A value that came with the start of the run (a model, another service, a schedule) is no answer. */
+function isPersonsStartInput(flow: Json, stepId: string, name: string, value: unknown,
+  inputParams?: string, personAnswers?: string | null): boolean {
+  const start = refOf(flow.start_node);
+  const node = start && isRecord(flow.$referenced_components) ? ownValue(flow.$referenced_components, start) : null;
+  if (flow.component_type !== "Flow" || !isRecord(node) || node.component_type !== "StartNode" ||
+      !Array.isArray(flow.data_flow_connections) || typeof value !== "string" || !value.trim() || !inputParams || !personAnswers) return false;
+  let output: string | undefined;
+  for (const edge of flow.data_flow_connections) {
+    if (!isRecord(edge)) return false;
+    const destination = refOf(edge.destination_node);
+    if (!destination || typeof edge.destination_input !== "string" || !edge.destination_input) return false;
+    if (destination !== stepId || edge.destination_input !== name) continue;
+    if (output !== undefined || refOf(edge.source_node) !== start ||
+        typeof edge.source_output !== "string" || !edge.source_output) return false;
+    output = edge.source_output;
+  }
+  if (!output) return false;
+  // The start names the output itself, and no list that is there leaves it out.
+  if (node.inputs === undefined && node.outputs === undefined) return false;
+  for (const ports of [flow.inputs, node.inputs, node.outputs]) {
+    if (ports !== undefined && (!Array.isArray(ports) || !ports.some((port) => isRecord(port) && port.title === output))) return false;
+  }
+  try {
+    const from = output;
+    return [inputParams, personAnswers].every((text) => {
+      const values: unknown = JSON.parse(text);
+      return isRecord(values) && ownValue(values, from) === value;
+    });
+  } catch {
+    return false;
+  }
+}
+
 // A comment, `{{ name }}` or `{{ name | tojson }}`, or the opening of any other template form.
 const TEMPLATE = /\{#[\s\S]*?#\}|\{\{\s*([A-Za-z_]\w*)\s*(\|\s*tojson\s*)?\}\}|\{[{%#]/g;
 
@@ -703,18 +743,20 @@ function assertExactNumbers(value: unknown): void {
   if (value !== null && typeof value === "object") for (const child of Object.values(value)) assertExactNumbers(child);
 }
 
+function reviewedObject(written: Json, sent: unknown, review: (key: string, form: unknown, value: unknown) => unknown): Json {
+  if (!isRecord(sent) || !isDeepStrictEqual(Object.keys(sent).sort(), Object.keys(written).sort())) {
+    return refuse("passthrough_step_argument_not_released");
+  }
+  return Object.fromEntries(Object.keys(written).map((key) => [key, review(key, written[key], sent[key])]));
+}
+
 /** The one argument value the flow's written form makes of the frozen values; refused when the sent one differs. */
 function reviewedValue(written: unknown, sent: unknown, take: (name: string) => unknown): unknown {
   if (Array.isArray(written)) {
     if (!Array.isArray(sent) || sent.length !== written.length) return refuse("passthrough_step_argument_not_released");
     return written.map((entry, i) => reviewedValue(entry, sent[i], take));
   }
-  if (isRecord(written)) {
-    if (!isRecord(sent) || !isDeepStrictEqual(Object.keys(sent).sort(), Object.keys(written).sort())) {
-      return refuse("passthrough_step_argument_not_released");
-    }
-    return Object.fromEntries(Object.keys(written).map((key) => [key, reviewedValue(written[key], sent[key], take)]));
-  }
+  if (isRecord(written)) return reviewedObject(written, sent, (_, form, value) => reviewedValue(form, value, take));
   if (typeof written !== "string") {
     return isDeepStrictEqual(written, sent) ? written : refuse("passthrough_step_argument_not_released");
   }
@@ -745,18 +787,22 @@ function reviewedValue(written: unknown, sent: unknown, take: (name: string) => 
  * (an argument differs, is missing, is extra, or the card froze no value for it) or `passthrough_step_argument_not_shown`.
  */
 export function reviewedStepArguments(input: { source: string; stepId: string; toolName: string; sent: unknown;
+  destinationArgument?: string | null; inputParams?: string; personAnswers?: string | null;
   declared: readonly PublishRowDeclaration[]; surfaced: Record<string, unknown>; contents: readonly string[] }): Json {
   const { stepId, declared, surfaced, contents } = input;
-  const { data } = assertPassthroughStepTool(input.source, stepId, input.toolName);
+  const { flow, data } = assertPassthroughStepTool(input.source, stepId, input.toolName);
   if (!isRecord(data.input)) return refuse("passthrough_step_argument_unreadable");
-  return reviewedValue(data.input, input.sent, (name) => {
+  return reviewedObject(data.input, input.sent, (key, form, sent) => reviewedValue(form, sent, (name) => {
     const value = ownValue(surfaced, name);
     if (value === undefined) return refuse("passthrough_step_argument_not_released");
     const drawn = declared.some((row) => row.input === name && publishRowKind(row) === "text") &&
       (drawnPublishText(value) ?? "").trim() !== "";
-    if (!drawn && !contents.some((text) => revisionHolds(text, name, value))) refuse("passthrough_step_argument_not_shown");
-    return value;
-  }) as Json;
+    if (drawn || contents.some((text) => revisionHolds(text, name, value))) return value;
+    if (key === input.destinationArgument && typeof form === "string" &&
+        /^\{\{\s*([A-Za-z_]\w*)\s*\}\}$/.exec(form.replace(/\{#[\s\S]*?#\}/g, ""))?.[1] === name &&
+        isPersonsStartInput(flow, stepId, name, value, input.inputParams, input.personAnswers)) return value;
+    return refuse("passthrough_step_argument_not_shown");
+  }));
 }
 
 /**
@@ -768,7 +814,8 @@ export function reviewedStepArguments(input: { source: string; stepId: string; t
  * `action_decision_input_invalid`, and `action_person_decision_unavailable` for a store failure.
  */
 export async function readReviewedStepArguments(input: { orgId: string; runId: string; authority: OrgWriteAuthority;
-  proof: VerifiedExecutedRunSource; toolName: string; publishDecisionId: string | undefined; sent: unknown }):
+  proof: VerifiedExecutedRunSource; toolName: string; publishDecisionId: string | undefined; sent: unknown;
+  destinationArgument?: string | null }):
   Promise<Record<string, unknown>> {
   const { orgId, runId, authority, toolName, publishDecisionId: bound, sent } = input;
   const proof = parseVerifiedExecutedRunSource(input.proof);
@@ -778,11 +825,12 @@ export async function readReviewedStepArguments(input: { orgId: string; runId: s
   }
   try {
     return await withRunActionPolicyTransaction({ orgId, runId, authority, capability: "content.write" }, async (tx) => {
-      const { decision, source } = await readCallDecision(tx, { orgId, runId, proof, toolName, bound, passthroughStep: true });
+      const { decision, source, inputParams, personAnswers } = await readCallDecision(tx, { orgId, runId, proof, toolName, bound, passthroughStep: true });
       assertNotReleasedOnEarlierReviews(decision);
       const declared = Array.isArray(decision.declaredRows) ? decision.declaredRows : [];
       const surfaced = decision.surfacedValues;
-      const args = { source, stepId: proof.stepId, toolName, sent, declared, surfaced };
+      const args = { source, stepId: proof.stepId, toolName, sent, declared, surfaced,
+        destinationArgument: input.destinationArgument, inputParams, personAnswers };
       // Let the template reader decide whether any input needs an item, ignoring comments and unused values.
       try {
         return reviewedStepArguments({ ...args, contents: [] });

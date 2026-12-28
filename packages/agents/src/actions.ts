@@ -314,6 +314,7 @@ export async function approveReviewTask(
     schemaSnapshot,
     actor.actorContext,
     actor.roleHints,
+    "person",
   );
 }
 

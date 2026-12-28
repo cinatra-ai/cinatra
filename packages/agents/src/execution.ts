@@ -49,6 +49,8 @@ import {
   resolveTemplateInputSchema,
   assertValuesMatchDeclaredObjectTypes,
   assertUnsatisfiableHiddenInputs,
+  isEmptyDeclaredValue,
+  setupFormFields,
 } from "./input-schema-resolver";
 import { getAssignedSkillIdsForAgent } from "@/lib/agents-store";
 import { snapshotSkillsAtRunStart } from "@/lib/agent-run-skills-used";
@@ -2339,14 +2341,6 @@ function lastAgentResponseText(
  * The value is returned with surrounding whitespace trimmed and nothing else
  * changed: no label is invented around it.
  */
-function isEmptyDeclaredValue(value: unknown): boolean {
-  if (value === null || value === undefined) return true;
-  if (typeof value === "string") return value.trim().length === 0;
-  if (Array.isArray(value)) return value.length === 0;
-  if (typeof value === "object") return Object.keys(value as object).length === 0;
-  return false;
-}
-
 export function declaredOutputsResponseText(
   endNodeOutputs: Record<string, unknown> | null,
 ): string {
@@ -4228,29 +4222,6 @@ export async function assertOrchestratorReady(
 // ---------------------------------------------------------------------------
 
 /**
- * cinatra#3582 — IS THIS REQUIRED FIELD ALREADY ANSWERED?
- *
- * The setup loop used to read KEY PRESENCE alone, so a run created with
- * `brief: ""` had nothing pending: it never parked, never asked, and dispatched
- * with an empty brief that failed at the agent's first step. Presence is not an
- * answer — a blank value is the same silence an absent key is, read with the
- * file's own `isEmptyDeclaredValue`.
- *
- * A field that declares a `default` IS answered, by that default: the run
- * carries it and the loop must not ask (the same ruling the approval road takes
- * in review-task-actions.ts, cinatra#3452).
- */
-export function setupFieldIsAlreadyAnswered(
-  fieldSchema: Record<string, unknown>,
-  inputParams: Record<string, unknown>,
-  fieldName: string,
-): boolean {
-  if (!Object.prototype.hasOwnProperty.call(inputParams, fieldName)) return false;
-  if (Object.prototype.hasOwnProperty.call(fieldSchema, "default")) return true;
-  return !isEmptyDeclaredValue(inputParams[fieldName]);
-}
-
-/**
  * Does the trigger a run holds when setup ends let the run start now? (cinatra#6940)
  *
  * A disabled or stopped trigger starts nothing, and neither does a recurring
@@ -4838,13 +4809,12 @@ async function runAgentBuilderExecutionJobInner(
   // packageName@packageVersion in the resolver module.
   const inputSchema = await resolveTemplateInputSchema(template);
   const properties = inputSchema.properties;
-  const requiredFields = inputSchema.required;
 
   // cinatra#2484 — DECLARED-TYPE gate on whatever is already in inputParams.
   //
   // The Setup form is only ONE door into inputParams. A run can also be created
   // with inputs pre-supplied (the `agent_run` MCP tool, chat extraction, the
-  // API), and the pendingFields filter below tests key PRESENCE only — so a
+  // API), and `setupFormFields` below tests key PRESENCE only — so a
   // pre-supplied `{"idea": "a bare sentence"}` for an object-typed input is
   // treated as "already answered", skips the gate entirely, and dispatches the
   // type-violating value. That is the exact failure this issue is about, just
@@ -4910,30 +4880,11 @@ async function runAgentBuilderExecutionJobInner(
   // fields. (GROUPED_SETUP_FORM_RENDERER_ID is imported from ./agent-builder-ids
   // — the single id authority — rather than re-declared locally.)
 
-  const pendingFields = segmentPlan ? [] : requiredFields.filter((fieldName) => {
-    const fieldSchema = properties[fieldName] ?? {};
-    if ((fieldSchema as { "x-hidden"?: boolean })["x-hidden"]) return false;
-    if (
-      setupFieldIsAlreadyAnswered(
-        fieldSchema as Record<string, unknown>,
-        run.inputParams as Record<string, unknown>,
-        fieldName,
-      )
-    ) {
-      return false;
-    }
-    return true;
-  });
+  const setupForm = segmentPlan ? null : setupFormFields(inputSchema, (run.inputParams ?? {}) as Record<string, unknown>);
 
-  const agentOptsIntoGrouped = pendingFields.some((fieldName) => {
-    const fieldSchema = properties[fieldName] ?? {};
-    return (fieldSchema as { "x-renderer"?: string })["x-renderer"]
-      === GROUPED_SETUP_FORM_RENDERER_ID;
-  });
-
-  if (pendingFields.length === 0) {
+  if (!setupForm) {
     // No pending setup fields — fall through to dispatch (existing behavior).
-  } else if (pendingFields.length === 1 || !agentOptsIntoGrouped) {
+  } else if (!setupForm.grouped) {
     // PER-FIELD path — sequential setup behavior preserved.
     // Covers two cases:
     //   (1) Exactly one required field is pending (sequential UX only path)
@@ -4941,7 +4892,7 @@ async function runAgentBuilderExecutionJobInner(
       //       (prevents broad activation for agents designed
     //        for sequential prompting).
     // PLUS a parallel A2UI onInterrupt (no-op for non-grouped xRenderers).
-    const fieldName = pendingFields[0] as string;
+    const fieldName = setupForm.required[0]!;
     const fieldSchema = properties[fieldName] ?? {};
     const xRenderer =
       (fieldSchema as { "x-renderer"?: string })["x-renderer"]
@@ -4977,7 +4928,7 @@ async function runAgentBuilderExecutionJobInner(
         return {
           // cinatra#3582 — THE DECLARATION RIDES WITH THE FIELD'S OWN SCHEMA.
           // This gate is minted only for a field `inputSchema.required` names
-          // (the `pendingFields` filter above), so the hint is true by
+          // (`setupFormFields`), so the hint is true by
           // construction. `x-` is the tree's own presentation-hint namespace:
           // both input-schema roads copy those keys verbatim, the durable gate
           // row stores the whole schema as jsonb, and every consumer that does
@@ -5062,19 +5013,11 @@ async function runAgentBuilderExecutionJobInner(
   } else {
     // GROUPED path — length >= 2 AND agent opts in.
     const groupedProperties: Record<string, unknown> = {};
-    // Include all pending REQUIRED fields first.
-    for (const fieldName of pendingFields) {
+    // The pending REQUIRED fields first, then the visible OPTIONAL ones, so that users
+    // can fill them in the same form (e.g. email-outreach's `senderName`).
+    const { required: pendingFields, optional: optionalFieldNames } = setupForm;
+    for (const fieldName of [...pendingFields, ...optionalFieldNames]) {
       groupedProperties[fieldName] = properties[fieldName];
-    }
-    // Include visible OPTIONAL fields (in properties, NOT in requiredFields, not x-hidden, not already in inputParams)
-    // so users can fill them in the same form (e.g. email-outreach's `senderName`).
-    const optionalFieldNames: string[] = [];
-    for (const [fieldName, fieldSchema] of Object.entries(properties)) {
-      if (requiredFields.includes(fieldName)) continue;
-      if ((fieldSchema as { "x-hidden"?: boolean })["x-hidden"]) continue;
-      if (Object.prototype.hasOwnProperty.call(run.inputParams, fieldName)) continue;
-      groupedProperties[fieldName] = fieldSchema;
-      optionalFieldNames.push(fieldName);
     }
 
     const groupedSchema = {

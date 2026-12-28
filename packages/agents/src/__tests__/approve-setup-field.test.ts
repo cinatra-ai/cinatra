@@ -54,7 +54,8 @@ const kernelAnswers = vi.hoisted(() => ({
 }));
 
 const dbMock = vi.hoisted(() => {
-  const state = { updateCalls: 0 };
+  /** `inputs`: what the locked run carries before the write (cinatra#7458). */
+  const state = { updateCalls: 0, inputs: {} as object };
   const update = () => {
     state.updateCalls += 1;
     return {
@@ -76,7 +77,7 @@ const dbMock = vi.hoisted(() => {
       }),
     };
   };
-  return { state, baseTx: { update, execute: async () => ({ rows: [] }) } };
+  return { state, baseTx: { update, execute: async () => ({ rows: [{ input_params: JSON.stringify(state.inputs) }] }) } };
 });
 // cinatra#2485 C: the install-scope run gate reads the agent_runs /
 // agent_templates rows straight from the DB (no live Postgres in this suite).
@@ -251,6 +252,41 @@ describe("approveReviewTaskInternal — setup-* synthetic path", () => {
     );
     expect(stringChunks).toContain('"https://example.com"');
     expect(stringChunks).not.toContain('{"url":"https://example.com"}');
+  });
+
+  it("records the submitted values as the person's own only at a person's door and for the fields that the form asks (cinatra#7458)", async () => {
+    const GROUPED = { "x-renderer": "@cinatra-ai/agent-builder:grouped-setup-form" };
+    const answer = async (schema: object, present: object, values: unknown, fieldName?: string, answeredBy: "person" | null = "person") => {
+      storeMock.readAgentRunById.mockResolvedValue({ id: "run-p", templateId: "tpl-p", status: "pending_approval", inputParams: present });
+      storeMock.readAgentTemplateById.mockResolvedValue({ id: "tpl-p", inputSchema: schema });
+      dbMock.state.inputs = present;
+      dbWrites.length = 0;
+      await approveReviewTaskInternal("setup-run-p", "actor-1", values, fieldName, null, undefined, undefined, answeredBy ?? undefined);
+      const write = dbWrites[0]!.set.personAnsweredInputs as { queryChunks: unknown[] } | undefined;
+      return write?.queryChunks.filter((chunk) => typeof chunk === "string");
+    };
+    const alone = { properties: { site: {}, page: {} }, required: ["site", "page"] };
+    // red-first-expect: one field answered by a person
+    expect(await answer(alone, {}, { site: "7" }, "site"), "one field answered by a person").toEqual(['{"site":"7"}']);
+    // The form asks the site alone: a later field that the caller names or adds is no answer yet.
+    expect(await answer(alone, {}, { page: "8" }, "page")).toEqual(["{}"]);
+    expect(await answer(alone, {}, { site: "7", page: "8" })).toEqual(['{"site":"7"}']);
+    // The run carries the site: the form asks the page, and the same submission again records nothing.
+    expect(await answer(alone, { site: "7" }, { page: "8" }, "page")).toEqual(['{"page":"8"}']);
+    expect(await answer(alone, { site: "7" }, { site: "7" }, "site")).toEqual(["{}"]);
+    expect(await answer(alone, { site: "7", page: "8" }, { site: "9" }, "site")).toEqual(["{}"]);
+    const together = { properties: { site: GROUPED, page: {}, note: {}, secret: { "x-hidden": true } }, required: ["site", "page"] };
+    expect(await answer(together, {}, { site: "7", page: "8", note: "n", approved: true })).toEqual(['{"site":"7","page":"8","note":"n"}']);
+    expect(await answer(together, { note: "n" }, { site: "7", page: "8", note: "m" })).toEqual(['{"site":"7","page":"8"}']);
+    expect(await answer(together, {}, { site: "7", page: "8", secret: "s" })).toEqual(['{"site":"7","page":"8"}']);
+    // A blank value is no answer, in an optional field and in one with a default.
+    expect(await answer(together, {}, { site: "7", page: "8", note: " " })).toEqual(['{"site":"7","page":"8"}']);
+    const withDefault = { properties: { site: { ...GROUPED, default: "5" }, page: {} }, required: ["site", "page"] };
+    expect(await answer(withDefault, {}, { site: " ", page: "8" })).toEqual(['{"page":"8"}']);
+    expect(await answer(withDefault, {}, {}, "site")).toEqual(["{}"]);
+    // Every other door: the resume tool, the lent Continue, the resume route of another service.
+    expect(await answer(alone, {}, { site: "7" }, "site", null)).toEqual(["{}"]);
+    expect(await answer(together, {}, { site: "7", page: "8" }, undefined, null)).toEqual(["{}"]);
   });
 
   // ---------------------------------------------------------------------------

@@ -2180,7 +2180,7 @@ export function runActionRefusalClassCode(err: unknown): string | null {
  * the ones the host builds from the released decision (`readReviewedStepArguments`), never the ones that came in. */
 export async function prepareDeclaredRunToolArguments(toolName: string, args: unknown,
   options?: { readonly inner?: true; readonly outward?: PlannedOutwardDeclaration | null;
-    readonly passthroughStep?: PlannedPassthroughStep }): Promise<unknown> {
+    readonly passthroughStep?: PlannedPassthroughStep; readonly destinationArgument?: string | null }): Promise<unknown> {
   const frame = mcpRequestContextStorage.getStore();
   if (!frame?.runId) return args;
   // Capture before the first asynchronous source lookup; the effect and CHECK
@@ -2218,7 +2218,7 @@ export async function prepareDeclaredRunToolArguments(toolName: string, args: un
   if (options?.passthroughStep) {
     assertPassthroughStepTool(policy.source, proof.stepId, toolName);
     if (options.passthroughStep === "publishing") {
-      return reviewedPassthroughArguments(frame, frame.runId, frame.orgId, proof, toolName, frozenArguments);
+      return reviewedPassthroughArguments(frame, frame.runId, frame.orgId, proof, toolName, frozenArguments, options.destinationArgument);
     }
   }
   if (bound === null) return frozenArguments;
@@ -2230,12 +2230,12 @@ export async function prepareDeclaredRunToolArguments(toolName: string, args: un
 const REVIEWED_STEP_CALLS = new WeakMap<object, string>();
 
 async function reviewedPassthroughArguments(frame: object, runId: string, orgId: string, proof: VerifiedExecutedRunSource,
-  toolName: string, sent: ActionJson): Promise<ActionJson> {
+  toolName: string, sent: ActionJson, destinationArgument?: string | null): Promise<ActionJson> {
   const authority = Object.getOwnPropertyDescriptor(frame, "orgWriteAuthority")?.value;
   if (!authority || typeof authority !== "object") throw new OutwardActionRefusal("action_write_authority_missing");
   const publishDecisionId = ownString(frame, "verifiedPublishDecisionId");
   const reviewed = immutableActionJson(await readReviewedStepArguments({ orgId, runId,
-    authority: authority as OrgWriteAuthority, proof, toolName, publishDecisionId, sent }));
+    authority: authority as OrgWriteAuthority, proof, toolName, publishDecisionId, sent, destinationArgument }));
   REVIEWED_STEP_CALLS.set(reviewed as object, publishDecisionId as string);
   return reviewed;
 }
