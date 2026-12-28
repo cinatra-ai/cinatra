@@ -150,8 +150,6 @@
       "@cinatra-ai/marketplace-mcp-client": ["./packages/marketplace-mcp-client/src/index.ts"],
       "@cinatra-ai/marketplace-mcp-client/http-client": ["./packages/marketplace-mcp-client/src/http-client.ts"],
       "@cinatra-ai/marketplace-sync": ["./packages/marketplace-sync/src/index.ts"],
-      "@cinatra-ai/marketplace-sync/mapper": ["./packages/marketplace-sync/src/package-mapper.ts"],
-      "@cinatra-ai/marketplace-sync/worker": ["./packages/marketplace-sync/src/sync-worker.ts"],
       "@cinatra-ai/marketplace-application-reconcile": ["./packages/marketplace-application-reconcile/src/index.ts"],
       "@cinatra-ai/marketplace-application-reconcile/worker": ["./packages/marketplace-application-reconcile/src/reconcile-worker.ts"],
       "@cinatra-ai/pm-schedule-reconcile": ["./packages/pm-schedule-reconcile/src/index.ts"],

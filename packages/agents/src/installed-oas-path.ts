@@ -30,9 +30,7 @@
 // outside prod. The mount root itself resolves to the container default
 // `/data/extensions`, which nothing in the repo provisions for dev. So the
 // mount-only resolver below returned `null` for EVERY agent a fresh checkout
-// has, and the context trust root answered `404 oas_missing` (or, on a
-// composed child, `403 attestation_node_unrecognized` from the earlier run-OAS
-// read) for the whole interactive context-slot path.
+// has, so slot loading returned `404 oas_missing`.
 //
 // `probeInstalledOasPathForRead` adds the dev source tree as a SECOND read
 // root, behind the same dev gate the `agent-marker-backfill` boot phase
