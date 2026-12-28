@@ -13,7 +13,8 @@ import { execFileSync } from "node:child_process";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { connect, createServer, type AddressInfo, type Socket } from "node:net";
-import { Client, Pool } from "pg";
+import { setTimeout as delay } from "node:timers/promises";
+import { Client, type Pool } from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 /** What the assistant was asked. */
@@ -99,14 +100,19 @@ let runs: typeof import("@/lib/assistant-runtime/answer-run");
 let server: typeof import("@/lib/assistant-runtime/waiting-messages");
 let watch: typeof import("@/lib/assistant-runtime/watch-waiting-messages");
 
+let pool: Pool;
+/** How long the pool of the sessions waits for an answer. */
+const LIMIT_MS = 6_000;
+
 /**
  * Stands before a real server, so that a connection to it can break. `silence` takes the next
  * connection that sends such words, or each one: it stays open, and nothing goes through it
- * any more.
+ * any more. `cut` closes each one that sends such words.
  */
 async function wire(address: string) {
   const { hostname, port } = new URL(address);
   let words: RegExp | null = null;
+  let cut: RegExp | null = null;
   let each = false;
   let closed = false;
   const open = new Set<Socket>();
@@ -121,6 +127,7 @@ async function wire(address: string) {
     }
     let held: Buffer[] | null = null;
     client.on("data", (data) => {
+      if (cut?.test(data.toString("latin1"))) return void client.destroy();
       if (!held && words?.test(data.toString("latin1"))) {
         held = [];
         if (!each) words = null;
@@ -132,12 +139,16 @@ async function wire(address: string) {
   });
   await new Promise<void>((resolve) => listener.listen(0, "127.0.0.1", resolve));
   const here = new URL(address);
+  here.hostname = "127.0.0.1";
   here.port = String((listener.address() as AddressInfo).port);
   return {
     address: here.href,
     silence: (what: RegExp, all = false) => { [words, each] = [what, all]; },
     /** How many went silent. */
     silent: () => silent.length,
+    cut: (what: RegExp | null) => { cut = what; },
+    /** New connections work again. The silent ones say nothing. */
+    well: () => { words = null; cut = null; },
     speak: () => { words = null; for (const go of silent.splice(0)) go(); },
     /** The server is gone, until it is there again. */
     away: (now: boolean) => { closed = now; if (now) for (const socket of open) socket.destroy(); },
@@ -258,10 +269,16 @@ describe.skipIf(!RUN)("the server and the messages that wait", () => {
     own.pathname = `/${NAME}`;
     [postgres, redis] = await Promise.all([wire(own.href), wire(process.env.REDIS_URL!)]);
     vi.stubEnv("SUPABASE_DB_URL", own.href);
-    // Only the reads of the persons: a synchronous read stops this process, and the wire in it.
-    globalThis.__cinatraBetterAuthPool = new Pool({ connectionString: postgres.address });
     vi.stubEnv("REDIS_URL", redis.address);
     vi.stubEnv("SUPABASE_SCHEMA", "cinatra");
+    // The pool of the application, with a limit that a test can wait for. Only the reads of the
+    // persons go through the wire: a synchronous read stops this process, and the wire in it.
+    vi.stubEnv("SUPABASE_DB_URL", postgres.address);
+    vi.stubEnv("POSTGRES_ASYNC_TIMEOUT_MS", String(LIMIT_MS));
+    pool = (await import("@/lib/better-auth-db")).betterAuthPool;
+    expect(pool.totalCount).toBe(0);
+    vi.stubEnv("SUPABASE_DB_URL", own.href);
+    vi.stubEnv("POSTGRES_ASYNC_TIMEOUT_MS", undefined);
     vi.stubEnv("BULLMQ_QUEUE_NAME", NAME);
     // The whole schema in one call needs longer than one question of the tests.
     vi.stubEnv("POSTGRES_SYNC_TIMEOUT_MS", "120000");
@@ -280,7 +297,7 @@ describe.skipIf(!RUN)("the server and the messages that wait", () => {
   }, 240_000);
   afterAll(async () => {
     await db?.end();
-    await globalThis.__cinatraBetterAuthPool?.end();
+    await pool?.end();
     delete globalThis.__cinatraBetterAuthPool;
     await admin.query(`DROP DATABASE IF EXISTS "${NAME}" WITH (FORCE)`);
     await admin.end();
@@ -834,11 +851,12 @@ describe.skipIf(!RUN)("the server and the messages that wait", () => {
         await vi.waitFor(() => expect(hangs()).toBe(true), { timeout: 9_000 });
         await add(other, "m-1");
         await vi.waitFor(() => expect(lastWords(other)).toEqual(["text of m-1"]), { timeout: 16_000, interval: 200 });
-        expect(of(hanging)).toEqual([]);
-        const named = () => said.mock.calls.map((words) => words.join(" ")).filter((line) => line.includes(hanging));
+        // Nobody has to help with Postgres: the limit of the pool ends the read.
+        if (!what.includes("Postgres")) expect(of(hanging)).toEqual([]);
+        const named = () => said.mock.calls.map((words) => words.join(" ")).filter((line) => line.includes(`${hanging} has not come back`));
         await vi.waitFor(() => expect(named()).toHaveLength(1), { timeout: 9_000 });
         // It comes back late, and nothing is lost or sent twice.
-        reply();
+        if (!what.includes("Postgres")) reply();
         await vi.waitFor(() => expect(lastWords(hanging)).toEqual(["text of m-1"]), { timeout: 9_000 });
       } finally {
         end.abort();
@@ -850,36 +868,43 @@ describe.skipIf(!RUN)("the server and the messages that wait", () => {
       }
     });
 
-    it.each([
-      ["the person", /from "member"/i, null, 2],
-      ["the chosen assistant", /select "handle".* from [^ ]*"assistant_handles"/i, "writer", 2],
-      ["the assistants of the person, three at once", /from [^ ]*"assistant_(tag_alias|audience|pause)"/i, "writer", 6],
-    ])("leaves connections to the pages when Postgres is silent at the read of %s, however often it looks", async (_what, words, assistant, most) => {
+    it.each<[string, { silent: RegExp; cut?: RegExp; assistant?: string; lanes?: number; most: number }]>([
+      ["the person", { silent: /from "member"/i, most: 2 }],
+      ["the projects of the person, one of two broken", { silent: /from public\."teamMember" tm\s+where tm\."userId" = /i, cut: /from public\.member m\s+where m\."userId" = /i, most: 4 }],
+      ["the chosen assistant", { silent: /select "handle".* from [^ ]*"assistant_handles"/i, assistant: "writer", most: 2 }],
+      ["the assistants of the person, three at once", { silent: /from [^ ]*"assistant_(tag_alias|audience|pause)"/i, assistant: "writer", most: 6 }],
+      ["these assistants for one message, one of three broken", { silent: /from [^ ]*"assistant_(tag_alias|audience)"/i, cut: /from [^ ]*"assistant_pause"/i, assistant: "writer", lanes: 1, most: 3 }],
+    ])("leaves connections to the pages when Postgres is silent at the read of %s, and sends all when it is well", async (_what, { silent, cut, assistant, lanes = 12, most }) => {
       vi.spyOn(console, "error").mockImplementation(() => {});
-      const pool = globalThis.__cinatraBetterAuthPool!;
-      const threads = await Promise.all(Array.from({ length: 12 }, () => conversation()));
-      for (const thread of threads) await add(thread, "m-1", { assistant });
-      postgres.silence(words, true);
+      const threads = await Promise.all(Array.from({ length: lanes }, () => conversation()));
+      for (const thread of threads) await add(thread, "m-1", { assistant: assistant ?? null });
+      let kept = 0;
+      // As the timer: not again at a conversation whose look has not come back.
+      const open = new Map<string, Promise<unknown>>();
+      postgres.silence(silent, true);
+      postgres.cut(cut ?? null);
       try {
-        for (let round = 0; round < 3; round += 1) {
-          const looks = threads.map(look);
-          await vi.waitFor(() => expect(postgres.silent()).toBeGreaterThan(0), { timeout: 5_000 });
-          await Promise.race([Promise.all(looks), new Promise((resolve) => setTimeout(resolve, 5_000))]);
+        for (const end = performance.now() + 2.5 * LIMIT_MS; performance.now() < end; await delay(500)) {
+          for (const thread of threads) if (!open.has(thread)) open.set(thread, look(thread).finally(() => open.delete(thread)));
+          await delay(100);
+          kept = Math.max(kept, pool.totalCount - pool.idleCount);
+          // Somebody signs in.
+          const page = pool.query("SELECT 1 AS here").then(({ rows }) => rows);
+          expect(await Promise.race([page, delay(2_000, "no connection")])).toEqual([{ here: 1 }]);
         }
-        expect(postgres.silent(), "connections that the looks keep").toBe(most);
-        // Somebody signs in.
-        const page = pool.query("SELECT 1 AS here").then(({ rows }) => rows);
-        expect(await Promise.race([page, new Promise((resolve) => setTimeout(resolve, 2_000, "no connection"))])).toEqual([{ here: 1 }]);
       } finally {
-        postgres.speak();
+        postgres.well();
       }
-      // The connections are back, and nothing was lost or is sent twice.
-      await vi.waitFor(() => expect(pool.waitingCount).toBe(0), { timeout: 5_000 });
+      expect(kept, "connections that the looks keep").toBeLessThanOrEqual(most);
+      expect(kept).toBeGreaterThan(0);
+      // The silent connections never speak again. All is sent, and nothing twice.
+      await Promise.all(open.values());
       for (const thread of threads) {
-        await look(thread);
+        await vi.waitFor(async () => { await look(thread); expect(of(thread)).toHaveLength(1); }, { timeout: 2 * LIMIT_MS });
         await settled(thread);
         expect(await shown(thread)).toEqual(["text of m-1", "[re text of m-1]"]);
       }
+      expect(pool.waitingCount).toBe(0);
     });
 
     it.each(["gone", "silent"])("keeps each message once when Redis is %s while they are sent", async (how) => {

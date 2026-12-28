@@ -67,7 +67,9 @@ describe("what the server does with the messages that wait", () => {
     ["and an error comes with it", { stopped: true, failed: true }, "hold stopped"],
     ["the answer ended with an error", { failed: true }, "hold error"],
     ["it is held for the person", { hold: "stopped" }, rest],
-    ["it is held after an error", { hold: "error", stopped: true }, rest],
+    ["it is held after an error", { hold: "error", failed: true }, rest],
+    ["and the person stopped a later answer", { hold: "error", failed: true, stopped: true }, "hold stopped"],
+    ["and that is stored", { hold: "stopped", failed: true, stopped: true }, rest],
     ["a card held them until now", { hold: "card" }, send("m-1", "m-2")],
     ["one is wanted now after a stop", { hold: "stopped", stopped: true, sendNext: "m-2" }, send("m-2")],
     ["one is wanted now after an error", { failed: true, sendNext: "m-2" }, send("m-2")],
@@ -254,6 +256,15 @@ describe("a look at the messages that wait", () => {
     reply();
     await Promise.all(looks);
     expect(written()).toEqual([]);
+  });
+
+  it("leaves a busy server alone, without a complaint", async () => {
+    const { ManyReads } = await import("@/lib/assistant-runtime/few-reads");
+    store.readLane.mockResolvedValueOnce(lane());
+    rightsOfAsker.mockRejectedValueOnce(new ManyReads());
+    await lookAtWaiting(place);
+    expect(written()).toEqual([]);
+    expect(console.error).not.toHaveBeenCalled();
   });
 
   it("decides again when somebody changed the lane, and ends when that never stops", async () => {

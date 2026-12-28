@@ -5,6 +5,7 @@ import {
   nextFreeSuffixedCandidate,
 } from "@/lib/assistant-namespace-lock";
 import { ASSISTANT_AUDIENCE_SUBJECT_KINDS } from "@/lib/assistant-registry-schema";
+import { discardClientAfterReadTimeout, postgresAsyncTimeoutMs } from "@/lib/db/pooled";
 import { toPgTextArrayLiteral } from "@/lib/pg-array";
 import { projectsDb, projects } from "@/lib/projects-store";
 import { drizzle } from "drizzle-orm/node-postgres";
@@ -33,7 +34,16 @@ function getBetterAuthPool(): Pool {
   if (!databaseUrl) {
     throw new Error("Missing SUPABASE_DB_URL. Better Auth requires the Postgres database connection.");
   }
-  const pool = new Pool({ connectionString: databaseUrl });
+  // Without these limits a connection that went silent keeps its place for ever, and when
+  // all ten are taken nobody can sign in at this server. They are the limits of the shared
+  // pools (`@/lib/db/pooled`), and like there no `statement_timeout`: it would travel in the
+  // startup packet, which a connection pooler can refuse.
+  const limit = postgresAsyncTimeoutMs();
+  const pool = new Pool({
+    connectionString: databaseUrl,
+    connectionTimeoutMillis: limit,
+    query_timeout: limit,
+  });
   if (!pool.listenerCount("error")) {
     pool.on("error", (err) => {
       console.error("[better-auth] pg pool idle client error:", err.message);
@@ -48,6 +58,7 @@ function getBetterAuthPool(): Pool {
     client.on("error", (err: Error) => {
       console.error("[better-auth] pg pool client error:", err.message);
     });
+    discardClientAfterReadTimeout(client);
   });
   betterAuthPoolInstance = pool;
   if (process.env.NODE_ENV !== "production") {
@@ -1584,7 +1595,8 @@ export function mergeProjectGrants(grants: ProjectGrant[]): ProjectGrant[] {
 async function readImplicitOwnedProjectRowsSql(
   userId: string,
 ): Promise<ImplicitOwnedProjectRow[]> {
-  const [teamRows, orgRows] = await Promise.all([
+  // An error goes on only when both have ended: until then each one holds a connection.
+  const [teamRead, orgRead] = await Promise.allSettled([
     betterAuthDb.execute<{ teamId: string }>(sql`
       SELECT tm."teamId" AS "teamId"
       FROM public."teamMember" tm
@@ -1596,8 +1608,10 @@ async function readImplicitOwnedProjectRowsSql(
       WHERE m."userId" = ${userId}
     `),
   ]);
-  const teamIds = teamRows.rows.map((r) => r.teamId);
-  const orgIds = orgRows.rows.map((r) => r.organizationId);
+  if (teamRead.status === "rejected") throw teamRead.reason;
+  if (orgRead.status === "rejected") throw orgRead.reason;
+  const teamIds = teamRead.value.rows.map((r) => r.teamId);
+  const orgIds = orgRead.value.rows.map((r) => r.organizationId);
 
   const ownClause = and(
     eq(projects.ownerLevel, "user"),
