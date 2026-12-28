@@ -24,6 +24,8 @@ import {
   type ResourceForAccessCheck,
 } from "@/lib/authz/enforce-resource-access";
 import { AuthzError } from "@/lib/authz/errors";
+import { actorHoldsProjectGrant } from "@/lib/authz/project-read-gate";
+import { readProjectGrantsForUserInOrg, readTeamsForUser } from "@/lib/better-auth-db";
 import { normalizeOwnerLevel } from "@/lib/authz/resource-ref";
 import type { ProjectGrant, ProjectRole, ProjectAccessSource } from "@/lib/authz/actor-context";
 // Agent-run OBO scope-ceiling enforcement (W2/#1051) for the NON-kernel project
@@ -242,6 +244,27 @@ function buildProjectResourceCheck(row: {
   };
 }
 
+/**
+ * A tool shows the project that the project page shows to the same person: the
+ * grant of the page (`actorHoldsProjectGrant`), read for the person of the call
+ * in its organization, for a run as well. A person's own project and the project
+ * that the limit of a run names need none. A failed read stops the call.
+ */
+async function assertShownOnProjectPage(
+  row: { id: string; ownerLevel: string; ownerId: string },
+  actor: PrimitiveActorContext,
+): Promise<void> {
+  const { userId, orgId } = getActorExt(actor);
+  if (row.ownerLevel === "user" && row.ownerId === userId) return;
+  if (actor.oboCeiling?.some((limit) => limit.tier === "project" && limit.id === row.id)) return;
+  if (userId && orgId) {
+    const teamIds = (await readTeamsForUser(userId, orgId)).map((team) => team.id);
+    const projectGrants = await readProjectGrantsForUserInOrg(userId, orgId, { teamIds });
+    if (actorHoldsProjectGrant({ projectGrants }, row.id)) return;
+  }
+  throw new AuthzError({ statusCode: 404, reason: "hidden", message: "Not found." });
+}
+
 export function createProjectsPrimitiveHandlers() {
   return {
     "projects_get": async (request: PrimitiveInvocationRequest<unknown>) => {
@@ -254,6 +277,7 @@ export function createProjectsPrimitiveHandlers() {
         request.actor,
         "project.read",
       );
+      if (row) await assertShownOnProjectPage(row, request.actor);
       return { project: row };
     },
 

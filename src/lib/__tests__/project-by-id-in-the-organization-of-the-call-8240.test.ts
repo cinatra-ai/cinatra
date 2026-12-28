@@ -42,6 +42,9 @@ vi.mock("@/lib/better-auth-db", async (original) => ({
   readUserIsOrgMember: world.readMember,
   readTeamsForUser: async () => [],
   readProjectGrantsForUser: async () => [],
+  // Answers for every co-owner, so that the organization is judged by the code under test.
+  readProjectGrantsForUserInOrg: async (user: string) =>
+    world.coOwners.includes(user) ? [{ projectId: "project", effectiveRole: "admin", accessSource: "user" }] : [],
 }));
 
 type Tool = (input: unknown) => Promise<unknown>;
