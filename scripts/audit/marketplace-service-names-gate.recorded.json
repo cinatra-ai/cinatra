@@ -5,7 +5,6 @@
       "name": "extensionGet",
       "service": "extension_get",
       "reason": "Looking up: reads the published version of one extension before a submission or an installation",
-      "input": "MarketplaceExtensionGetInput",
       "fields": {
         "packageName": "which extension",
         "versionRange": "which versions of it are acceptable"
@@ -15,7 +14,6 @@
       "name": "extensionList",
       "service": "extension_list",
       "reason": "Looking up: reads the catalog of published extensions with the login of the instance; core has no caller of it today",
-      "input": "MarketplaceExtensionListInput",
       "fields": {
         "kind": "only this kind of extension",
         "query": "the words to search for",
@@ -27,7 +25,6 @@
       "name": "extensionInstallAuthorize",
       "service": "extension_install_authorize",
       "reason": "Installing: asks for the permission to install one published version with everything it needs",
-      "input": "MarketplaceExtensionInstallAuthorizeInput",
       "fields": {
         "package_name": "which extension to install",
         "version": "which version of it"
@@ -37,7 +34,6 @@
       "name": "extensionInstallGrantRefresh",
       "service": "extension_install_grant_refresh",
       "reason": "Installing: extends that permission while a longer installation is still running",
-      "input": "MarketplaceExtensionInstallGrantRefreshInput",
       "fields": {
         "grant": "the permission to extend"
       }
@@ -45,7 +41,6 @@
     {
       "name": "vendorGet",
       "reason": "Looking up: reads the entry of a vendor; core has no caller of it today and the marketplace does not serve it yet",
-      "input": "MarketplaceVendorGetInput",
       "fields": {
         "vendorSlug": "which vendor"
       }
@@ -54,7 +49,6 @@
       "name": "vendorRegisterSelf",
       "service": "vendor_register_self",
       "reason": "Connection of the instance: registers the account under the scope of this instance",
-      "input": "MarketplaceVendorRegisterSelfInput",
       "fields": {
         "namespace": "the scope of this instance",
         "terms_version": "which version of the terms was accepted",
@@ -79,7 +73,6 @@
       "name": "extensionSubmitForReview",
       "service": "extension_submit_for_review",
       "reason": "Submitting: sends the package of one version of an extension to the marketplace",
-      "input": "MarketplaceExtensionSubmitForReviewInput",
       "fields": {
         "namespace": "the scope of the package",
         "extension_name": "the name of the package",
@@ -105,7 +98,6 @@
       "name": "instanceAttachSelf",
       "service": "instance_attach_self",
       "reason": "Connection of the instance: gets the login with which this instance reads and installs",
-      "input": "MarketplaceInstanceAttachSelfInput",
       "fields": {
         "instance_id": "which instance",
         "instance_attach_secret": "the secret that proves it is this instance",
@@ -124,98 +116,84 @@
       "name": "vendorApply",
       "service": "vendor_apply",
       "issue": "cinatra#7706",
-      "input": "MarketplaceVendorApplyInput",
       "fields": 6
     },
     {
       "name": "vendorProfileVisibilitySet",
       "service": "vendor_profile_visibility_set",
       "issue": "cinatra#7706",
-      "input": "MarketplaceVendorProfileVisibilitySetInput",
       "fields": 1
     },
     {
       "name": "extensionSubmissionListAdmin",
       "service": "extension_submission_list_admin",
       "issue": "cinatra#7706",
-      "input": "MarketplaceExtensionSubmissionListAdminInput",
       "fields": 3
     },
     {
       "name": "extensionSubmissionWithdraw",
       "service": "extension_submission_withdraw",
       "issue": "cinatra#7706",
-      "input": "MarketplaceExtensionSubmissionWithdrawInput",
       "fields": 1
     },
     {
       "name": "extensionSubmissionApprove",
       "service": "extension_submission_approve",
       "issue": "cinatra#7706",
-      "input": "MarketplaceExtensionSubmissionApproveInput",
       "fields": 1
     },
     {
       "name": "extensionSubmissionReject",
       "service": "extension_submission_reject",
       "issue": "cinatra#7706",
-      "input": "MarketplaceExtensionSubmissionRejectInput",
       "fields": 2
     },
     {
       "name": "extensionSubmissionPromotionRetry",
       "service": "extension_submission_promotion_retry",
       "issue": "cinatra#7706",
-      "input": "MarketplaceExtensionSubmissionPromotionRetryInput",
       "fields": 1
     },
     {
       "name": "vendorApplicationApply",
       "service": "vendor_application_apply",
       "issue": "cinatra#7706",
-      "input": "MarketplaceVendorApplicationApplyInput",
       "fields": 7
     },
     {
       "name": "vendorApplicationCancel",
       "service": "vendor_application_cancel",
       "issue": "cinatra#7706",
-      "input": "MarketplaceVendorApplicationCancelInput",
       "fields": 1
     },
     {
       "name": "vendorApplicationReset",
       "service": "vendor_application_reset",
       "issue": "cinatra#7706",
-      "input": "MarketplaceVendorApplicationResetInput",
       "fields": 2
     },
     {
       "name": "vendorApplicationListAdmin",
       "service": "vendor_application_list_admin",
       "issue": "cinatra#7706",
-      "input": "MarketplaceVendorApplicationListAdminInput",
       "fields": 3
     },
     {
       "name": "vendorApplicationApprove",
       "service": "vendor_application_approve",
       "issue": "cinatra#7706",
-      "input": "MarketplaceVendorApplicationApproveInput",
       "fields": 2
     },
     {
       "name": "vendorApplicationReject",
       "service": "vendor_application_reject",
       "issue": "cinatra#7706",
-      "input": "MarketplaceVendorApplicationRejectInput",
       "fields": 2
     },
     {
       "name": "vendorApplicationCompleteRecovery",
       "service": "vendor_application_complete_recovery",
       "issue": "cinatra#7706",
-      "input": "MarketplaceVendorApplicationCompleteRecoveryInput",
       "fields": 1
     }
   ]
