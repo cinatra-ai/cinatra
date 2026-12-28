@@ -12,7 +12,7 @@ import * as tar from "tar";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Actor } from "@cinatra-ai/extension-types";
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
-import { waitForLock, withLockChild, type Job } from "@/lib/test-support/extension-lock-child";
+import { lockHolder, withLockChild, type Job } from "@/lib/test-support/extension-lock-child";
 
 vi.mock("@/lib/background-jobs", async (original) => ({
   ...await original<Record<string, unknown>>(),
@@ -39,33 +39,66 @@ if (job) {
       await writeFile(path.join(dir, "ready"), "");
       while (!existsSync(path.join(dir, "go"))) await sleep(20);
     };
-    if (task.action === "hold") return (await lock())(pause);
+    const db = new Client({ connectionString });
+    await db.connect();
+    // One turn: at each step the same transaction has the lock.
+    const turns = new Set<string | undefined>();
+    const checkTurn = async () => { turns.add(await lockHolder(db)); };
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const checkTurnAt = (steps: any, ...names: string[]) => names.forEach((name) => {
+      const step = steps[name];
+      vi.spyOn(steps, name).mockImplementation(async (...args: unknown[]) => {
+        await checkTurn();
+        try {
+          return await step(...args);
+        } finally {
+          await checkTurn();
+        }
+      });
+    });
+    const expectOneTurn = async () => {
+      await db.end();
+      expect([...turns]).toEqual([expect.any(String)]);
+    };
+    if (task.action === "hold") {
+      await (await lock())(async () => {
+        await checkTurn();
+        await pause();
+        await checkTurn();
+      });
+      return expectOneTurn();
+    }
     const { action, pkg } = task;
     const { extensionRegistry } = await import("@/lib/extensions");
     if (action !== "archive") {
       const { installExtensionWithDependencies, makeDefaultInstallBatchSagaDeps } =
         await import("@/lib/extension-install-batch");
       const deps = await makeDefaultInstallBatchSagaDeps();
+      checkTurnAt(deps, "plan", "installMember", "uninstallMemberRowScoped");
+      checkTurnAt(deps.ledger, "begin", "updateMember", "setPhase");
       if (action === "batch between packages") {
         const { withPackageInstallLock } = deps;
         deps.withPackageInstallLock = async (name, run) => {
           if (name === pkg) await pause();
           return withPackageInstallLock(name, run);
         };
-      } else {
-        const phase = action === "batch before its end" ? "finalized" : "failed";
+      } else if (action === "batch before its end") {
         const { setPhase } = deps.ledger;
         deps.ledger.setPhase = async (id, next) => {
-          if (next === phase) await pause();
+          if (next === "finalized") await pause();
           return setPhase(id, next);
         };
-        if (phase === "failed") {
-          const { installMember } = deps;
-          deps.installMember = async (member, who) => {
-            if (member.packageName === pkg) throw new Error("activation failed");
-            return installMember(member, who);
-          };
-        }
+      } else {
+        const { installMember, uninstallMemberRowScoped } = deps;
+        deps.installMember = async (member, who) => {
+          if (member.packageName === pkg) throw new Error("activation failed");
+          return installMember(member, who);
+        };
+        // The next thing the undo does is to ask for the lock itself.
+        deps.uninstallMemberRowScoped = async (member, who) => {
+          await pause();
+          return uninstallMemberRowScoped(member, who);
+        };
       }
       const pending = installExtensionWithDependencies({ packageName: pkg, version: "1.0.0", actor }, deps);
       if (action === "batch before its undo") {
@@ -76,6 +109,11 @@ if (job) {
     } else {
       const lifecycle = await import("@cinatra-ai/extensions/lifecycle-primitive");
       const transition = lifecycle.transitionExtensionLifecycle;
+      checkTurnAt(
+        await import("@cinatra-ai/extensions/canonical-store"), "readInstalledExtensionsByPackageName", "listInstalledExtensions",
+      );
+      // The last write. The package does not export this module.
+      checkTurnAt(await import("../../../packages/extensions/src/dashboard-lifecycle-hook"), "fireExtensionDashboardLifecycle");
       vi.spyOn(lifecycle, "transitionExtensionLifecycle").mockImplementationOnce(async (...args) => {
         await pause();
         return transition(...args);
@@ -83,6 +121,7 @@ if (job) {
       const ref = { packageName: pkg, version: "1.0.0", registryUrl: process.env.CINATRA_AGENT_REGISTRY_URL! };
       await extensionRegistry.archive("artifact", ref, actor);
     }
+    await expectOneTurn();
   });
 } else {
   const schema = "lock_" + randomUUID().replaceAll("-", "");
@@ -94,7 +133,10 @@ if (job) {
       const db = new Client({ connectionString });
       await db.connect();
       try {
-        await waitForLock(db);
+        const turn = await lockHolder(db);
+        expect(turn).toBeTruthy();
+        await expect(withLock(async () => false, 500)).rejects.toMatchObject({ code: "EXTENSION_CHANGE_IN_PROGRESS" });
+        expect(await lockHolder(db)).toBe(turn);
         await kill();
         await expect(withLock(async () => true, 4000)).resolves.toBe(true);
       } finally {
@@ -115,12 +157,13 @@ if (job) {
     });
     const entered = Promise.withResolvers<void>();
     const finish = Promise.withResolvers<void>();
-    const holder = withLock(async () => { entered.resolve(); await finish.promise; return "done"; });
+    let ended = false;
+    const holder = withLock(async () => { entered.resolve(); await finish.promise; ended = true; return "done"; });
     await entered.promise;
     // Postgres would hold back a waiter that starts too early, so its first connection counts, not its work.
     const connect = vi.spyOn(Client.prototype, "connect");
     const impatient = withLock(async () => false, 100);
-    const last = withLock(async () => "passed");
+    const last = withLock(async () => ended);
     let connections = 0;
     try {
       await expect(impatient).rejects.toMatchObject(busy);
@@ -129,7 +172,7 @@ if (job) {
     } finally {
       finish.resolve();
       expect(await holder).toBe("done");
-      expect(await last).toBe("passed");
+      expect(await last).toBe(true);
       connections = connect.mock.calls.length;
       connect.mockRestore();
     }
@@ -255,12 +298,16 @@ if (job) {
       return (await db.query(`SELECT * FROM "${schema}".installed_extension WHERE package_name = $1`, [packageName])).rows;
     }
 
-    /** Starts `start`, lets the other server go on after the first refused attempt, and waits for the result. */
+    /**
+     * Starts `start`, lets the other server go on after the first refused attempt, and waits for the
+     * result. `start` reads no installation before its turn, and it takes one turn only.
+     */
     async function afterRefusal<T>(start: () => Promise<T>, release: () => Promise<void>) {
       const spy = vi.spyOn(Client.prototype, "query");
       const result = start();
+      const attempts = () => spy.mock.calls.flatMap(([sql], i) => String(sql).includes("pg_try_advisory_xact_lock") ? [i] : []);
       try {
-        const attempt = () => spy.mock.calls.findIndex(([sql]) => String(sql).includes("pg_try_advisory_xact_lock"));
+        const attempt = () => attempts()[0] ?? -1;
         await expect.poll(attempt, { timeout: 10000 }).toBeGreaterThanOrEqual(0);
         const index = attempt();
         expect(await spy.mock.results[index]!.value).toMatchObject({ rows: [{ granted: false }] });
@@ -268,12 +315,18 @@ if (job) {
         expect(processID).toBeGreaterThan(0);
         await expect.poll(async () => (await db.query("SELECT pid FROM pg_stat_activity WHERE pid = $1", [processID])).rowCount,
           { interval: 20, timeout: 900 }).toBe(0);
-        expect(spy.mock.calls.filter(([sql]) => String(sql).includes("pg_try_advisory_xact_lock"))).toHaveLength(1);
+        expect(attempts()).toHaveLength(1);
+        expect(spy.mock.calls.filter(([sql]) => JSON.stringify(sql).includes("installed_extension"))).toEqual([]);
+        await release();
+        const value = await result;
+        const granted = await Promise.all(attempts().map(async (i) => (await spy.mock.results[i]!.value).rows[0].granted));
+        expect(granted.filter(Boolean)).toHaveLength(1);
+        return value;
       } finally {
         spy.mockRestore();
+        // After a failed check the other server still has to end.
         await release();
       }
-      return result;
     }
 
     it("waits for the dependent's archive before archiving its dependency", async () => {

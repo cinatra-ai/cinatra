@@ -4,7 +4,6 @@ import { existsSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
 import type { Client } from "pg";
 import { expect } from "vitest";
 
@@ -44,16 +43,12 @@ export async function withLockChild(job: Job, run: (release: () => Promise<void>
   }
 }
 
-export async function waitForLock(db: Client) {
-  const deadline = Date.now() + 30_000;
-  do {
-    const { rows } = await db.query(`
-      SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND granted AND objsubid = 1
-        AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
-        AND (classid::bigint << 32 | objid::bigint) = hashtextextended($1, 0)
-    `, ["cinatra:extension-lifecycle:" + process.env.SUPABASE_SCHEMA]);
-    if (rows.length) return rows[0].pid as number;
-    await sleep(25);
-  } while (Date.now() < deadline);
-  expect.fail("Expected a matching Postgres lifecycle lock");
+/** The transaction that has the lock. A lock that was given back and taken again has another one. */
+export async function lockHolder(db: Client) {
+  const { rows } = await db.query(`
+    SELECT virtualtransaction FROM pg_locks WHERE locktype = 'advisory' AND granted AND objsubid = 1
+      AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+      AND (classid::bigint << 32 | objid::bigint) = hashtextextended($1, 0)
+  `, ["cinatra:extension-lifecycle:" + process.env.SUPABASE_SCHEMA]);
+  return rows[0]?.virtualtransaction as string | undefined;
 }
