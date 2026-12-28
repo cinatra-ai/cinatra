@@ -122,7 +122,7 @@ export type PromptFieldProps = {
   onStop?: () => void;
   stopAriaLabel?: string;
 
-  /** Locks the editor and offers Stop when onStop is available. */
+  /** Locks the editor and offers Stop when onStop is available. Without onStop the stop sign is grey. */
   pending?: boolean;
   disabled?: boolean;
 
@@ -637,10 +637,10 @@ export const PromptField = forwardRef<PromptFieldHandle, PromptFieldProps>(funct
   // ---------------------------------------------------------------------------
   // Event handlers
   // ---------------------------------------------------------------------------
-  const state = disabled || (pending && !onStop) ? "disabled"
-    : pending ? "answering"
+  const state = disabled ? "disabled"
+    : pending ? (onStop ? "answering" : "waiting")
     : canSubmitEmpty || !isEmpty ? "ready" : "empty";
-  const locked = state === "disabled" || state === "answering";
+  const locked = disabled || pending;
 
   function handleSubmit() {
     if (state === "answering") onStop?.();
@@ -707,13 +707,23 @@ export const PromptField = forwardRef<PromptFieldHandle, PromptFieldProps>(funct
     handleInput();
   }
 
-  // A press beside the text, on no control, belongs to the text box.
+  // A press beside the text, on no control, belongs to the text box. The place of
+  // the press decides: a disabled button lets it through to what lies below.
   function handleFieldMouseDown(event: React.MouseEvent<HTMLDivElement>) {
-    const editor = editorRef.current;
+    const { button, clientX, clientY, currentTarget } = event;
     const target = event.target as Element;
-    if (locked || !editor || event.button !== 0 || editor.contains(target)) return;
     // Menus are drawn elsewhere on the page, but their events arrive here.
-    if (!event.currentTarget.contains(target) || target.closest("button")) return;
+    if (button !== 0 || !currentTarget.contains(target)) return;
+    const onControl = Array.from(currentTarget.querySelectorAll("button")).some((control) => {
+      const box = control.getBoundingClientRect();
+      return clientX >= box.left && clientX <= box.right && clientY >= box.top && clientY <= box.bottom;
+    });
+    if (onControl) {
+      if (!target.closest("button")) event.preventDefault();
+      return;
+    }
+    const editor = editorRef.current;
+    if (locked || !editor || editor.contains(target)) return;
     event.preventDefault();
     editor.focus();
   }
@@ -721,7 +731,7 @@ export const PromptField = forwardRef<PromptFieldHandle, PromptFieldProps>(funct
   // ---------------------------------------------------------------------------
   // Styles
   // ---------------------------------------------------------------------------
-  // The theme sets --prompt-field-pad-y once; the text and its least height
+  // A theme may set --prompt-field-pad-y once; the text and its least height
   // (the rows and that padding) both read it.
   const editorStyle = {
     "--prompt-field-rows": rows,
@@ -736,7 +746,7 @@ export const PromptField = forwardRef<PromptFieldHandle, PromptFieldProps>(funct
     <div
       {...(conformanceId ? { "data-conformance-id": conformanceId } : {})}
       data-slot="prompt-field"
-      className="relative flex items-end gap-2.5 rounded-2xl border border-transparent bg-input/50 pl-3 pr-[9px] [--prompt-field-pad-y:11.5px] has-[[role=textbox]:focus-visible]:border-ring has-[[role=textbox]:focus-visible]:ring-3 has-[[role=textbox]:focus-visible]:ring-ring/30 transition-shadow"
+      className="relative flex items-end gap-2.5 rounded-2xl border border-transparent bg-input/50 pl-3 pr-[9px] has-[[role=textbox]:focus-visible]:border-ring has-[[role=textbox]:focus-visible]:ring-3 has-[[role=textbox]:focus-visible]:ring-ring/30 transition-shadow"
       onMouseDown={handleFieldMouseDown}
     >
       {/* @-mention flyout — anchored inside the field container */}
@@ -809,7 +819,7 @@ export const PromptField = forwardRef<PromptFieldHandle, PromptFieldProps>(funct
             aria-hidden="true"
             data-slot="prompt-field-placeholder"
             className={cn(
-              "pointer-events-none col-start-1 row-start-1 min-w-0 py-(--prompt-field-pad-y) text-sm leading-[21px] text-muted-foreground select-none",
+              "pointer-events-none col-start-1 row-start-1 min-w-0 py-[var(--prompt-field-pad-y,11.5px)] text-sm leading-[21px] text-muted-foreground select-none",
               state === "disabled" && "opacity-50",
             )}
           >
@@ -837,9 +847,9 @@ export const PromptField = forwardRef<PromptFieldHandle, PromptFieldProps>(funct
           onPaste={handlePaste}
           style={editorStyle}
           className={cn(
-            "col-start-1 row-start-1 block min-h-[calc(var(--prompt-field-rows)*1lh+2*var(--prompt-field-pad-y))] w-full min-w-0 overflow-y-auto py-(--prompt-field-pad-y) text-sm leading-[21px] text-foreground outline-none",
+            "col-start-1 row-start-1 block min-h-[calc(var(--prompt-field-rows)*1lh+2*var(--prompt-field-pad-y,11.5px))] w-full min-w-0 overflow-y-auto py-[var(--prompt-field-pad-y,11.5px)] text-sm leading-[21px] text-foreground outline-none",
             locked && "cursor-not-allowed",
-            state === "disabled" && "opacity-50",
+            (state === "disabled" || state === "waiting") && "opacity-50",
           )}
         />
       </div>
@@ -867,11 +877,18 @@ export const PromptField = forwardRef<PromptFieldHandle, PromptFieldProps>(funct
         onClick={handleSubmit}
         data-slot="prompt-field-send"
         data-state={state}
-        disabled={state === "empty" || state === "disabled"}
-        aria-label={state === "answering" ? stopAriaLabel : submitAriaLabel}
-        className="mb-2 size-7 cursor-pointer rounded-full bg-primary text-primary-foreground disabled:cursor-default disabled:data-[state=empty]:opacity-100"
+        disabled={state === "empty" || state === "disabled" || state === "waiting"}
+        aria-label={state === "answering" || state === "waiting" ? stopAriaLabel : submitAriaLabel}
+        className={cn(
+          "mb-2 size-7 cursor-pointer rounded-full disabled:cursor-default disabled:data-[state=empty]:opacity-100",
+          state === "waiting" && "bg-surface-muted text-muted-foreground hover:bg-surface-muted",
+        )}
       >
-        {state === "answering" ? (
+        {state === "waiting" ? (
+          <svg viewBox="0 0 24 24" fill="currentColor" className="size-3.5">
+            <rect x="6.5" y="6.5" width="11" height="11" rx="2" />
+          </svg>
+        ) : state === "answering" ? (
           <Square className="size-4" fill="currentColor" />
         ) : (
           <ArrowUp className="size-4" />

@@ -1,11 +1,13 @@
 "use client";
 
-import { RUN_WINDOW_PLACEHOLDERS } from "@cinatra-ai/agents/hitl-conversation-panel";
 import { PromptField } from "@cinatra-ai/sdk-ui/prompt-field";
 import { LIFECYCLE_CHAT_COMPOSER_PLACEHOLDER } from "./lifecycle-composer-fixture-data";
 import { ReplyingToReviewRow } from "./lifecycle-composer-fixtures";
 
-const EXAMPLES = ["empty", "one", "three", "answering", "pending-run", "disabled", "start", "chat", "review", "run", "rows"];
+const EXAMPLES = ["empty", "one", "three", "answering", "pending-run", "pending-text", "disabled", "start", "chat", "review", "run", "rows"];
+
+// The longest sentence of the run window. Only the run page may import that window (cinatra#3487).
+const RUN_SENTENCE = "Ask Cinatra about this review, or ask for changes to the work…";
 
 const noop = () => {};
 
@@ -13,7 +15,7 @@ export function PromptFieldFixtures() {
   return (
     <section className="grid min-w-0 gap-4">
       {EXAMPLES.map((id) => {
-        const run = id === "run" || id === "pending-run";
+        const run = id === "run" || id.startsWith("pending-");
         const box = (
           <div
             key={id}
@@ -23,11 +25,11 @@ export function PromptFieldFixtures() {
           >
             <PromptField
               storageKey={`conformance-prompt-${id}`}
-              placeholder={id === "start" ? LIFECYCLE_CHAT_COMPOSER_PLACEHOLDER : id === "run" ? RUN_WINDOW_PLACEHOLDERS.review : "…"}
-              defaultValue={id === "three" ? "…\n…\n…" : id === "one" ? "…" : ""}
-              onAttachmentsSelected={run ? undefined : noop}
+              placeholder={id === "start" ? LIFECYCLE_CHAT_COMPOSER_PLACEHOLDER : id === "run" ? RUN_SENTENCE : "…"}
+              defaultValue={id === "three" ? "…\n…\n…" : id === "one" || id === "pending-text" ? "…" : ""}
+              onAttachmentsSelected={id === "run" ? undefined : noop}
               rows={id === "rows" ? 3 : 1}
-              pending={id === "answering" || id === "pending-run"}
+              pending={id === "answering" || id.startsWith("pending-")}
               onStop={id === "answering" ? noop : undefined}
               disabled={id === "disabled"}
               onSubmit={noop}

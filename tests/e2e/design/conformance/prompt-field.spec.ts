@@ -3,7 +3,7 @@ import { openInPack } from "../pack-state";
 
 const examples = {
   empty: "empty", one: "ready", three: "ready", answering: "answering",
-  "pending-run": "disabled", disabled: "disabled", start: "empty", chat: "empty", review: "empty", run: "empty", rows: "empty",
+  "pending-run": "waiting", "pending-text": "waiting", disabled: "disabled", start: "empty", chat: "empty", review: "empty", run: "empty", rows: "empty",
 };
 
 async function measure(field: Locator) {
@@ -98,15 +98,20 @@ for (const pack of ["neutral", "retro"] as const) {
             const field = example(id);
             const send = field.locator('[data-slot="prompt-field-send"]');
             const disabled = state === "disabled";
-            const locked = disabled || state === "answering";
-            const inactive = disabled || state === "empty";
-            const grey = retro && inactive;
-            const menu = !id.endsWith("run");
+            // Nothing can stop this answer: the grey stop sign, and only the text is dimmed.
+            const waiting = state === "waiting";
+            const locked = disabled || waiting || state === "answering";
+            const inactive = disabled || waiting || state === "empty";
+            const grey = waiting || (retro && inactive);
+            const menu = id !== "run";
             const inChat = id === "chat" || id === "review";
             await expect(send).toHaveAttribute("data-state", state);
             await expect(send).toBeEnabled({ enabled: !inactive });
             await expect(field.getByRole("textbox")).toHaveAttribute("contenteditable", String(!locked));
-            if (state === "answering") {
+            if (waiting) {
+              await expect(send.locator("svg")).toHaveAttribute("fill", "currentColor");
+              await expect(send.locator("rect")).toHaveAttribute("width", "11");
+            } else if (state === "answering") {
               await expect(send.locator("svg")).toHaveAttribute("fill", "currentColor");
               await expect(send.locator("rect")).toHaveAttribute("rx", "2");
             } else {
@@ -130,15 +135,15 @@ for (const pack of ["neutral", "retro"] as const) {
               end: retro ? 57 : 48, top: padding, bottom: padding,
               font: "14px", line: retro ? "24px" : "21px",
             };
-            expect(m.editor).toEqual({ ...geometry, color: t.ink, opacity: (retro ? locked : disabled) ? "0.5" : "1" });
-            if (state !== "ready") {
+            expect(m.editor).toEqual({ ...geometry, color: t.ink, opacity: (retro ? locked : disabled || waiting) ? "0.5" : "1" });
+            if (state !== "ready" && id !== "pending-text") {
               expect(m.placeholder).toEqual({ ...geometry, color: t.grey, opacity: disabled && !retro ? "0.5" : "1" });
             }
             expect(m.button).toMatchObject({
               size: retro ? [32, 32] : [28, 28], right: retro ? 9 : 10, bottom: 9,
               fill: grey ? t.muted : t.primary, ink: grey ? t.grey : t.onPrimary,
               opacity: grey || disabled ? "0.5" : "1",
-              icon: retro ? (state === "answering" ? ["7.5px", "7.5px", "2.5px"] : ["14px", "14px", "2.5px"]) : ["16px", "16px", "2px"],
+              icon: retro ? (state === "answering" ? ["7.5px", "7.5px", "2.5px"] : ["14px", "14px", "2.5px"]) : waiting ? ["14px", "14px", "1px"] : ["16px", "16px", "2px"],
             });
             if (!retro && inactive) expect(m.button.cursor).toBe("default");
             expect(m.menu).toEqual(menu ? {
@@ -199,6 +204,50 @@ for (const pack of ["neutral", "retro"] as const) {
                 await page.mouse.move(box.x + box.width / 2, box.y - 4);
                 await page.mouse.up();
                 await expect(editor, `${id}: send`).not.toHaveAttribute("data-took-focus");
+              }
+            }
+          }
+
+          // A press on a button never gives the focus to the text, also where the button is disabled:
+          // a disabled button lets the press through to what lies below it.
+          for (const id of ["empty", "chat", "run", "answering", "pending-run", "pending-text", "disabled"]) {
+            const field = example(id);
+            await field.scrollIntoViewIfNeeded();
+            const editor = field.locator('[data-slot="prompt-field-text"]');
+            const outside = (await field.boundingBox())!;
+            const press = async (name: string, x: number, y: number) => {
+              await editor.evaluate((node) => {
+                (document.activeElement as HTMLElement | null)?.blur();
+                node.removeAttribute("data-took-focus");
+                node.addEventListener("focus", () => node.setAttribute("data-took-focus", ""), { once: true });
+              });
+              await page.mouse.move(x, y);
+              await page.mouse.down();
+              await expect(editor, `${id}: ${name}`).not.toHaveAttribute("data-took-focus");
+              await expect(editor, `${id}: ${name}`).not.toBeFocused();
+            };
+            for (const slot of ["send", "menu"]) {
+              const control = field.locator(`[data-slot="prompt-field-${slot}"]`);
+              if (await control.count() === 0) continue;
+              const box = (await control.boundingBox())!;
+              for (const [name, x, y] of [["centre", box.width / 2, box.height / 2], ["corner", 1, 1]] as const) {
+                await press(`${slot} ${name}`, box.x + x, box.y + y);
+                // A release outside does nothing. A disabled button gets the whole click.
+                if (await control.isEnabled()) await page.mouse.move(outside.x + outside.width / 2, outside.y - 4);
+                await page.mouse.up();
+                await expect(editor, `${id}: ${slot} ${name}`).not.toHaveAttribute("data-took-focus");
+                if (slot === "menu" && await control.isEnabled()) {
+                  await expect(page.getByRole("menu")).toBeVisible();
+                  const upload = page.getByRole("menuitem", { name: "Upload files" });
+                  if (name === "centre" && await upload.getAttribute("aria-disabled") === "true") {
+                    const row = (await upload.boundingBox())!;
+                    await press("upload", row.x + row.width / 2, row.y + row.height / 2);
+                    await page.mouse.up();
+                  }
+                  await page.keyboard.press("Escape");
+                  await expect(page.getByRole("menu")).toHaveCount(0);
+                  await expect(editor, `${id}: ${slot} ${name}`).not.toHaveAttribute("data-took-focus");
+                }
               }
             }
           }

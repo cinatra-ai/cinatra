@@ -28,10 +28,11 @@ it("keeps the run send button disabled while answering", () => {
   expect(submit).not.toHaveBeenCalled();
 
   rerender(panel(true));
-  expect(screen.queryByRole("button", { name: /stop/i })).toBeNull();
-  expect(screen.getByRole("button", { name: RUN_WINDOW_SEND_LABEL })).toBe(send);
+  expect(screen.queryByRole("button", { name: RUN_WINDOW_SEND_LABEL })).toBeNull();
+  expect(screen.getByRole("button", { name: "Stop" })).toBe(send);
   expect(send.hasAttribute("disabled")).toBe(true);
-  expect(send.dataset.state).toBe("disabled");
-  expect(send.querySelector(".lucide-arrow-up")).not.toBeNull();
+  expect(send.dataset.state).toBe("waiting");
+  expect(send.querySelector("rect")).not.toBeNull();
+  expect(send.querySelector(".lucide-arrow-up")).toBeNull();
   expect(document.activeElement).not.toBe(screen.getByRole("textbox"));
 });

@@ -61,6 +61,7 @@
      theme gives the stock shadcn scale. */
   [data-theme="retro"] {
     --retro-radius-scale: 1;
+    --prompt-field-pad-y: 12px;
   }
   /* Table: the retro head cell is a mono kicker at 10px, uppercase, with a
      wide tracking. A class that a call site sets wins against each value. */
@@ -2501,7 +2502,6 @@
 
 /* The run had both shadow-lg and shadow-sm. The later utility, shadow-sm, wins. */
 :where([data-theme="retro"]) [data-slot="prompt-field"] {
-  --prompt-field-pad-y: 12px;
   gap: 4px;
   padding: 0;
   border-color: var(--line);
