@@ -246,7 +246,9 @@ function isClientReadTimeout(error: unknown): error is Error {
  * `pool.query` and the runner below do this themselves. A Drizzle transaction and the queries
  * of Better Auth borrow a client and give it back without the error, so the pool would hand
  * the same silent connection to the next one; a transaction whose `begin` fails does not give
- * it back at all. Call this once for each new client, at the pool's 'connect'.
+ * it back at all. Call this once for each new client, at the pool's 'connect'. It is for
+ * borrowers that call `client.release()`: the `done` of `pool.connect(callback)` still throws
+ * when it comes second.
  */
 export function discardClientAfterReadTimeout(client: PoolClient): void {
   const query = client.query as (...args: unknown[]) => unknown;
