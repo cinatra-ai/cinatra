@@ -937,7 +937,7 @@ export function createMcpServerMount(options: CreateMcpServerMountOptions) {
     let resolvedOrgId = (await organizationOfCall({
       orgId: delegatedActor?.orgId,
       userId: delegatedActor?.userId ?? sessionUser?.id,
-      readSession: async () => sessionForActor,
+      readSession: durableRunContext?.outcome === "resolved" ? undefined : async () => sessionForActor, // a run's token states its caller; the session beside it adds nothing
       pool: betterAuthPool,
     })) ?? null;
     // Trusted-dev-host fallback for cube identity. Runs FIRST so its

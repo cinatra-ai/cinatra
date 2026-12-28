@@ -36,6 +36,7 @@ import { connectionSubjectUserId } from "@/lib/connection-use-gate";
 
 import type { ChatMcpCatalogState, ServableChatPrimitive } from "@cinatra-ai/llm";
 import { createDeterministicSkillsClient } from "@cinatra-ai/skills/mcp-client";
+import { organizationOfCall } from "@cinatra-ai/mcp-server/caller-organization";
 import {
   areInstalledSkillsRegistered,
   ensureInstalledSkillsRegistered,
@@ -452,7 +453,7 @@ export function areAssistantSkillsRegistered(skillIds: readonly string[]): boole
 async function loadSystemPrompt(
   systemSkillId: string,
   fallbackPersona: string,
-  orgId: string | null,
+  orgId: string | undefined,
 ): Promise<string> {
   try {
     const client = createDeterministicSkillsClient({
@@ -1377,7 +1378,13 @@ export async function runAssistantTurn(
   const systemPrompt = await loadSystemPrompt(
     runtimeConfig.systemSkillId,
     runtimeConfig.fallbackPersona,
-    sessionOrgId,
+    // A session can still name an organization the person has left.
+    await organizationOfCall({
+      orgId: widgetPrincipal?.orgId,
+      userId,
+      readSession: async () => ({ user: { id: userId }, session: { activeOrganizationId: sessionOrgId } }),
+      pool: async () => (await import("@/lib/better-auth-db")).betterAuthPool,
+    }),
   );
   const userContext = await buildUserContext(userId);
   // Surface the operator's instance namespace + freeze state to the LLM so

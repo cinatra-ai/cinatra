@@ -9,6 +9,9 @@ vi.mock("@/lib/better-auth-db", () => ({ betterAuthPool: { query } }));
 vi.mock("@/lib/mcp-logging", () => ({ writeMcpServerLogFile: async () => {} }));
 // Let the probe report even an org-less frame.
 vi.mock("@/lib/authz/mcp-boundary", () => ({ enforceMcpBoundary: async () => ({ allowed: true }) }));
+vi.mock("@/lib/extension-host-context", () => ({
+  prepareDeclaredRunToolArguments: async (_name: string, args: unknown) => args,
+}));
 vi.mock("better-auth/client", () => ({
   createAuthClient: () => ({ verifyAccessToken: async () => true }),
 }));
@@ -42,11 +45,13 @@ vi.mock("../components/mcp-consent-screen", () => ({}));
 
 it.each([
   ["live membership", "studio", true, undefined, "studio"],
+  ["the token of a run beside the session", "studio", true, undefined, null],
   ["membership gone", "studio", false, undefined, null],
   ["no active organization", null, true, undefined, null],
   ["delegated without organization", "studio", true, null, null],
   ["delegated with organization", "studio", true, "office", "office"],
-] as const)("POST tools/call with %s", async (_, activeOrganizationId, member, delegatedOrg, orgId) => {
+] as const)("POST tools/call with %s", async (label, activeOrganizationId, member, delegatedOrg, orgId) => {
+  const run = label.includes("a run") ? { runId: "run-1" } : null;
   const name = coreDelegatedChatAdmittedNames()[0]!;
   query.mockReset().mockImplementation((sql: string, [org, user]: string[]) => {
     if (!member || user !== "bea") return { rows: [] };
@@ -62,13 +67,14 @@ it.each([
     verifyDelegatedActorToken: () => delegatedOrg === undefined ? null : {
       delegation: "chat", userId: "bea", platformRole: "member", orgId: delegatedOrg,
     },
+    ...(run && { resolveDurableRunContext: async () => ({ outcome: "resolved" as const, ctx: run }) }),
     loadDelegatedChatAdmissionSnapshot: async () => coreDelegatedChatAdmissionSnapshot(),
     registerCapabilities(srv) {
       srv.registerTool(name, { title: name, description: name, inputSchema: z.object({}) }, async () => {
         const frame = mcpRequestContextStorage.getStore()!;
         return {
           content: [{ type: "text", text: "frame" }],
-          structuredContent: { userId: frame.userId, orgId: frame.orgId, orgRole: frame.orgRole ?? null },
+          structuredContent: { userId: frame.userId, orgId: frame.orgId, orgRole: frame.orgRole ?? null, runId: frame.runId ?? null },
         };
       });
     },
@@ -83,7 +89,7 @@ it.each([
   }));
   expect(response.status).toBe(200);
   expect(await response.json()).toMatchObject({
-    result: { structuredContent: { userId: "bea", orgId, orgRole: orgId ? "org_admin" : null } },
+    result: { structuredContent: { userId: "bea", orgId, orgRole: orgId ? "org_admin" : null, runId: run?.runId ?? null } },
   });
-  if (delegatedOrg !== undefined) expect(query).not.toHaveBeenCalledWith(expect.anything(), ["studio", "bea"]);
+  if (delegatedOrg !== undefined || run) expect(query).not.toHaveBeenCalledWith(expect.anything(), ["studio", "bea"]);
 });

@@ -24,6 +24,13 @@ let systemPromptReader: unknown;
 
 // --- known context fragments the runtime concatenates ----------------------
 const SYSTEM_BODY = "SYSTEM_PROMPT_BODY";
+let memberships: string[] = [];
+vi.mock("@/lib/better-auth-db", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  betterAuthPool: {
+    query: async (_sql: string, [org, user]: string[]) => ({ rows: memberships.includes(`${user}/${org}`) ? [{ one: 1 }] : [] }),
+  },
+}));
 const CONFIRMATION_POLICY = "\n\nCONFIRMATION_POLICY";
 
 vi.mock("@/lib/register-host-connector-services", () => ({}));
@@ -212,9 +219,13 @@ describe("runAssistantTurn(cinatra) → stream() byte-parity on the covered path
     expect(system.indexOf(CONFIRMATION_POLICY)).toBeLessThan(system.indexOf("User context:"));
   });
 
-  it("reads the system prompt in the organization of the turn", async () => {
+  it.each([
+    ["in the organization of the turn", ["u1/o1"], { orgId: "o1" }],
+    ["in no organization when the person has left it", [], {}],
+  ])("reads the system prompt %s", async (_label, members, organization) => {
+    memberships = members;
     await runAssistantTurn(buildCinatraAssistantRuntimeConfig(), { ...makeArgs(vi.fn()), sessionOrgId: "o1" });
-    expect(systemPromptReader).toEqual({ actorType: "system", source: "worker", orgId: "o1" });
+    expect(systemPromptReader).toEqual({ actorType: "system", source: "worker", ...organization });
   });
 
   it("assembles tools = [self-MCP, ...external, ...skill, web_search] with an empty allow-list (no filter)", async () => {

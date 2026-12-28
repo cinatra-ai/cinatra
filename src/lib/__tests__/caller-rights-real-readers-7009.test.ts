@@ -317,3 +317,32 @@ it("retains the organization when the stored platform role cannot be read", asyn
   failure = "user";
   expect(await checkRights({})).toMatchObject({ orgId: "studio", organizationId: "studio" });
 });
+
+it("a run knows the person's teams and reads only within its own scope", async () => {
+  rows.teams = [{ id: "art", name: "Art", role: "admin" }, { id: "music", name: "Music", role: "admin" }];
+  const { mcpRequestContextStorage } = await import("@cinatra-ai/mcp-server/request-context");
+  const { actorContextFromMcpRequest, buildSkillResourceRef, requireResourceAccess } =
+    await import("@cinatra-ai/agents/auth-policy");
+  const oboCeiling = [{ tier: "organization" as const, id: "studio" }, { tier: "team" as const, id: "art" }];
+  const reads = async (frame: McpRequestContext) => {
+    const actor = await mcpRequestContextStorage.run({ ...caller, userIsCaller: true, ...frame }, () =>
+      actorContextFromMcpRequest({ actorType: "human", source: "agent", userId: "bea" }, "studio"));
+    return {
+      teamIds: actor.teamIds,
+      skills: ["art", "music", "dance"].filter((scope) => {
+        try {
+          requireResourceAccess(actor, buildSkillResourceRef({ id: `skill-${scope}`, level: "team", scope }));
+          return true;
+        } catch {
+          return false;
+        }
+      }),
+    };
+  };
+  expect(await reads({})).toEqual({ teamIds: ["art", "music"], skills: ["art", "music"] });
+  expect(await reads({
+    runId: "run-1",
+    oboCeiling,
+    delegatedActor: { ...caller, delegation: "agent_run", platformRole: "member", runId: "run-1", oboCeiling },
+  })).toEqual({ teamIds: ["art", "music"], skills: ["art"] });
+});
