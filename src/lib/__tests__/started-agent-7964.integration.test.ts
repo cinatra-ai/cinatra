@@ -170,6 +170,23 @@ describe.skipIf(!RUN)("an agent that an answer started", () => {
     await vi.waitFor(() => expect(reload()).toEqual([["q1", "Start the agent", []], ["a1", "I start it.", card()]]), 6_000);
   });
 
+  it("is shown also when the server of the answer stood still, and wrote its end after that", async () => {
+    const { changeEndedAnswer, endAnswer } = await import("@/lib/assistant-answer-store");
+    const { keepStartedAgent } = await import("@/lib/assistant-runtime/started-agent");
+    const runId = randomUUID();
+    await db.query(
+      `INSERT INTO "${SCHEMA}"."assistant_turns" (id, thread_id, run_id, status, message_id, prompt_message_id, answer_slot, lease_expires_at)
+       VALUES ($1, $2, $1, 'running', 'a1', 'q1', 'conversation', now() - interval '1 second')`, [runId, threadId]);
+    const kept = keepStartedAgent(runId, "agent_run", { content: [{ type: "text", text: JSON.stringify({ runId: agentRunId }) }] });
+    // The server is gone as far as anybody knows, so a reload shows the agent now.
+    await vi.waitFor(() => expect(reload().at(-1)).toEqual(["a1", "", card()]), 5_000);
+    const text = { type: "text", text: "I start it." };
+    await endAnswer({ runId, reason: "stopped", content: { format: "assistant-turn-v1", role: "assistant", content: "I start it.", parts: [text] } });
+    await kept;
+    expect(reload()).toEqual([["q1", "Start the agent", []], ["a1", "I start it.", card()]]);
+    expect(await changeEndedAnswer(randomUUID(), () => ({}))).toBe(true); // nothing there, nothing to wait for
+  });
+
   it("is shown once when the answer ends as usual", async () => {
     const answer = await ask(delay(300) as Promise<void>);
     await answer.ended;

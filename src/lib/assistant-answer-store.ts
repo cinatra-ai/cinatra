@@ -343,8 +343,9 @@ export async function endAnswer(input: {
 
 /**
  * Change what is stored of an answer after its end. `change` gets the content and
- * returns the new one, or null to leave it. False: the answer still runs, or another
- * writer was faster, so ask again.
+ * returns the new one, or null to leave it. False: ask again. The answer still runs, or
+ * another writer was faster, or its server does not renew it: that row is changed, but
+ * a server that only stood still can write its own end over it.
  */
 export async function changeEndedAnswer(
   runId: string,
@@ -353,20 +354,21 @@ export async function changeEndedAnswer(
   const run = (text: string, values: unknown[]) =>
     runPostgresQueriesAsync({ connectionString: getPostgresConnectionString(), queries: [{ text, values }] });
   const [read] = await run(
-    `SELECT status = 'running' AND ${RENEWED} AS runs, content, md5(content::text) AS mark
+    `SELECT status = 'running' AS open, ${RENEWED} AS lives, content, md5(content::text) AS mark
        FROM ${TURNS} WHERE run_id = $1`,
     [runId],
   );
   const row = read?.rows[0];
-  if (row?.runs === true) return false;
-  const changed = row ? change((row.content as Record<string, unknown> | null) ?? null) : null;
-  if (changed === null) return true;
+  if (!row) return true; // The conversation was deleted.
+  if (row.open === true && row.lives === true) return false;
+  const changed = change((row.content as Record<string, unknown> | null) ?? null);
+  if (changed === null) return row.open !== true;
   const [written] = await run(
     `UPDATE ${TURNS} SET content = $2::jsonb, updated_at = now()
       WHERE run_id = $1 AND md5(content::text) IS NOT DISTINCT FROM $3`,
-    [runId, JSON.stringify(changed, storable), row!.mark ?? null],
+    [runId, JSON.stringify(changed, storable), row.mark ?? null],
   );
-  return written?.rowCount === 1;
+  return written?.rowCount === 1 && row.open !== true;
 }
 
 /**

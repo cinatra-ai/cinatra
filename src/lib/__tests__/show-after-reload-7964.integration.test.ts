@@ -145,6 +145,19 @@ describe.skipIf(!RUN)("a reload of the conversation", () => {
     }
   });
 
+  it("puts an answer with a card behind its question, also when the question was saved after it had begun", async () => {
+    const threadId = `t-${randomUUID()}`;
+    await save(threadId, [question("q1"), said("a1", "one")]);
+    await ask(threadId, "a2", "q2", async (send) => {
+      send("tool_call", { id: "call-1", name: "agent_run", serverLabel: "cinatra" });
+      send("tool_result", { id: "call-1", name: "agent_run", serverLabel: "cinatra", result: JSON.stringify({ runId: "agent-1" }) });
+      send("done", {});
+    });
+    await save(threadId, [question("q1"), said("a1", "one"), question("q2"), question("q3")]);
+    expect(load(threadId).map((message) => message.id)).toEqual(["q1", "a1", "q2", "a2", "q3"]);
+    expect(JSON.stringify(load(threadId)[3])).toContain("agent-1");
+  });
+
   it("shows why an answer broke off", async () => {
     const threadId = `t-${randomUUID()}`;
     await save(threadId, [question("q1")]);
