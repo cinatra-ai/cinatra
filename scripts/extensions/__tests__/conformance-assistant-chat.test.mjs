@@ -199,6 +199,17 @@ describe("the capability ids in the code", () => {
     expect(judge(MODEL, { "src/ids.ts": `export { ${NAME} } from ${SDK};`, "src/a.ts": `import { ${NAME} } from "./ids";\nuse(${NAME});` })).toEqual([[PROVIDER, "src/ids.ts"]]);
   });
 
+  it.each([
+    `import { ${NAME} } from "./sdk";\nuse(${NAME});`,
+    `import { ${NAME} as ID } from "./sdk";\nuse(ID);`,
+    `export { ${NAME} } from "./sdk";`,
+  ])("reads the SDK's constant from a file that passes a whole package on: %s", (text) => {
+    const judged = (all) => judge(MODEL, { "src/a.ts": text, "src/sdk.ts": all });
+    expect(judged(`export * from ${SDK};`)).toEqual([[PROVIDER, "src/a.ts"]]);
+    expect(judge(MODEL, { "src/a.ts": text, "src/sdk.ts": 'export * from "./more";', "src/more.ts": `export * from ${SDK};` })).toEqual([[PROVIDER, "src/a.ts"]]);
+    for (const own of [`export type * from ${SDK};`, 'export * from "./more";', `export * as sdk from ${SDK};`]) expect(judged(own)).toEqual([]);
+  });
+
   it("names the first line", () => {
     const [f] = findings(MODEL, { "src/a.ts": 'const a = 1;\nuse("chat-user-context");\nuse("chat-user-context");\n' });
     expect(f?.detail).toContain("chat-user-context (line 2): it carries text into every conversation.");

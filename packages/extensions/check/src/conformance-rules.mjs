@@ -2178,7 +2178,9 @@ export function checkMoreRoleRules(pkg, files, readText, stepReading) {
 //   - A capability id is found as a text of the code, whatever is done with it:
 //     in a call, a constant, a table, a sum of texts, or as the constant of the
 //     SDK that holds it, unless this file gives that name another meaning or
-//     imports it from a file of the package, which is read itself.
+//     imports it from a file of the package, which is read itself. When a file
+//     of the package passes everything of another package on (`export * from`),
+//     such an import can bring the SDK's constant, so it counts as that.
 //     Reading it is refused too: only core's chat reads it.
 // WHICH FILES: every code file of the package, whoever loads it. Only a test the
 // package does not publish is left out: `*.test.*`, `*.spec.*` and what lies
@@ -2190,7 +2192,8 @@ export function checkMoreRoleRules(pkg, files, readText, stepReading) {
 // passes, whatever its provider does; the id of a `registerAction` is not
 // judged by its meaning; an id put together from a `let`, a member of an object,
 // another file, a data file or a function call, or from a constant taken out of
-// an array or an object (`const [kind] = …`), is not read; a
+// an array or an object (`const [kind] = …`), is not read; nor is the
+// SDK's constant that a file passes on with `module.exports = require(…)`; a
 // package without one of the three marks is not an assistant here.
 // ---------------------------------------------------------------------------
 
@@ -2234,12 +2237,18 @@ export function assistantMarkOf(pkg, files, readText) {
   }
 }
 
-/** The uses of a refused capability id in the code file `rel`: `{ id, line }` each. */
-function refusedProviderUses(rel, text) {
+/** Whether the code file `rel` passes everything of another package on: `export * from "a-package"`. */
+function passesPackageOn(rel, text) {
+  const ts = loadTypeScriptParser();
+  return parseCodeFile(ts, rel, text, rel).statements.some((node) => ts.isExportDeclaration(node) && !node.isTypeOnly && !node.exportClause && !node.moduleSpecifier.text.startsWith("."));
+}
+
+/** The uses of a refused capability id in the code file `rel`: `{ id, line }` each. `ownFilesAreRead` is false when a file of the package passes another package on. */
+function refusedProviderUses(rel, text, ownFilesAreRead) {
   const ts = loadTypeScriptParser();
   const sf = parseCodeFile(ts, rel, text, rel);
   const bindings = localBindings(ts);
-  const isOwnFile = (specifier) => specifier.text.startsWith(".");
+  const isOwnFile = (specifier) => ownFilesAreRead && specifier.text.startsWith(".");
   /** Whether `node` is a property of a destructuring assignment, `({ name: here } = value)`, which takes the member out. */
   const isAssignedOut = (node) => (ts.isPropertyAssignment(node) || ts.isShorthandPropertyAssignment(node)) && isAssignmentTarget(ts, node.parent);
   // What an import brings under each name: the id its SDK constant holds, or null.
@@ -2388,8 +2397,9 @@ export function assistantChatFindings(pkg, files, readText) {
   const published = publishedReader(pkg);
   const isTest = (rel) => isTestFile(rel) || /(?:^|\/)(?:tests?|__tests__)\//.test(rel);
   const read = files.filter((rel) => CODE_FILE_RE.test(rel) && !DECLARATION_FILE_RE.test(rel) && (!isTest(rel) || published(rel)));
+  const ownFilesAreRead = !read.some((rel) => passesPackageOn(rel, readText(rel)));
   for (const rel of [...new Set(read)].sort()) {
-    const uses = new Map(refusedProviderUses(rel, readText(rel)).reverse().map(({ id, line }) => [id, line]));
+    const uses = new Map(refusedProviderUses(rel, readText(rel), ownFilesAreRead).reverse().map(({ id, line }) => [id, line]));
     for (const [id, line] of uses) found.push(refused(ASSISTANT_RULES.provider, rel, `uses the capability ${id} (line ${line})`, ASSISTANT_REFUSED_PROVIDERS[id], id));
   }
   return found;
