@@ -77,7 +77,6 @@
     "@trpc/server": "library",
     "@xyflow/react": "library",
     "better-auth": "library",
-    "bpmn-moddle": "library",
     "bullmq": "library",
     "cheerio": "library",
     "class-variance-authority": "library",

@@ -11,12 +11,13 @@ vi.mock("server-only", () => ({}));
 
 // cinatra#6463 proof below: only the database and the graph client are stood
 // in; the registries, the objects-provider binding, the host context and the
-// pinned connector are real. No other case in this file reaches them.
+// pinned connector are real. The repair test also intercepts the object save.
 vi.mock("@/lib/postgres-sync", () => ({
   runPostgresQueriesSync: vi.fn(() => [{ rows: [] }]),
 }));
 
 vi.mock("@/lib/database", () => ({
+  ensurePostgresSchema: () => {},
   getPostgresConnectionString: () => "postgres://test",
   postgresSchema: "cinatra",
 }));
@@ -126,6 +127,8 @@ describe("resolveCrmPointerWriter (crm-pointer-writer)", () => {
     await writer!.writePointer({
       type: "account",
       externalId: "x1",
+      providerId: "@v/crm-one",
+      workspaceId: "ws-1",
       name: "Acme",
       orgId: "o1",
       userId: "u1",
@@ -133,10 +136,29 @@ describe("resolveCrmPointerWriter (crm-pointer-writer)", () => {
     expect(writePointer).toHaveBeenCalledWith({
       type: "account",
       externalId: "x1",
+      providerId: "@v/crm-one",
+      workspaceId: "ws-1",
       name: "Acme",
       orgId: "o1",
       userId: "u1",
     });
+  });
+
+  // red-first-pin: a CRM without workspaces stays named that way
+  it("a CRM without workspaces stays named that way, with null and not without the field", async () => {
+    const writePointer = vi.fn(async (_payload: unknown) => {});
+    registerCapabilityProvider("crm-pointer-writer", {
+      packageName: "@v/crm-connector",
+      impl: { writePointer },
+    });
+    await resolveCrmPointerWriter()!.writePointer({
+      type: "contact",
+      externalId: "x2",
+      providerId: "@v/crm-one",
+      workspaceId: null,
+      name: "Ada",
+    });
+    expect(writePointer.mock.calls[0]?.[0]).toHaveProperty("workspaceId", null);
   });
 });
 
@@ -176,6 +198,44 @@ describe("crm-connector serverEntry activation through the REAL loader surfaces"
     }
     // cinatra#6463: the connector no longer registers a CRM sync bootstrap.
     expect(resolveCapabilityProviders("crm-sync-bootstrap")).toEqual([]);
+  });
+
+  it("repairs with the original CRM and workspace after the chosen provider changes", async () => {
+    const { BACKGROUND_JOB_NAMES, __dispatchBackgroundJobForTests: dispatchBackgroundJob } =
+      await import("@/lib/background-jobs");
+    const { resolveIdentity } = await import("../../../packages/objects/src/identity");
+    const { chosenCapabilityProviderId } = await import("@/lib/pm-work-store-selection");
+    const firstWrite = {
+      external_source: "@example/crm-original",
+      external_workspace: " ws-1 ",
+      external_id: "7",
+    };
+    spyCrmProvider();
+    await activateConnectorServerEntry();
+    expect(chosenCapabilityProviderId("crm-provider")).toEqual({
+      kind: "chosen", providerId: "@example/crm-provider",
+    });
+    const save = vi.spyOn(getObjectsProviderOrNull()!, "saveObject").mockResolvedValue({
+      objectId: "obj-1", type: CONTACT, isNew: false, wasMerged: true, confidence: 1, changeSetId: "cs-1",
+    });
+    await dispatchBackgroundJob({
+      id: "repair-1",
+      name: BACKGROUND_JOB_NAMES.TWENTY_POINTER_REPAIR,
+      data: {
+        type: "contact", name: "Ada", orgId: "org-1", userId: "user-1",
+        providerId: firstWrite.external_source,
+        workspaceId: firstWrite.external_workspace,
+        externalId: firstWrite.external_id,
+      },
+    } as Parameters<typeof dispatchBackgroundJob>[0]);
+
+    expect(save).toHaveBeenCalledTimes(1);
+    const { typeHint, rawData } = save.mock.calls[0]![0];
+    expect(typeHint).toBe(CONTACT);
+    expect(rawData).toMatchObject(firstWrite);
+    const originalIdentity = resolveIdentity(CONTACT, firstWrite);
+    expect(originalIdentity).not.toBeNull();
+    expect(resolveIdentity(typeHint, rawData)).toBe(originalIdentity);
   });
 });
 
@@ -326,7 +386,7 @@ function spyCrmProvider() {
   return impl;
 }
 
-async function activateConnectorBothWays() {
+async function activateConnectorServerEntry() {
   // The host binds the SDK objects-provider slot at boot (instrumentation).
   await import("@/lib/register-objects-provider");
   expect(getObjectsProviderOrNull()).not.toBeNull();
@@ -351,6 +411,11 @@ async function activateConnectorBothWays() {
     (record!.requestedHostPorts ?? []) as Parameters<typeof hostCtx.createExtensionHostContext>[1],
   );
   loaded.register(ctx);
+  return generated;
+}
+
+async function activateConnectorBothWays() {
+  const generated = await activateConnectorServerEntry();
   // Invoke every capability the connector registered that the host calls
   // without input, the way the host's loops do.
   for (const capability of ["object-type-registrar", "crm-sync-bootstrap"]) {

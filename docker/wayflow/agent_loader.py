@@ -893,6 +893,22 @@ _PLACEHOLDER_FORM = re.compile(r"\{\{([A-Z_][A-Z0-9_]*)\}\}")
 #: scripts/ci/lib/passthrough-steps.mjs).
 HOST_PASSTHROUGH_URL = "{{CINATRA_BASE_URL}}/api/agents/passthrough"
 
+_PASSTHROUGH_STEP_REFUSALS = {
+    "passthrough_step_unverified": "The host could not verify which step of the running agent made this call.",
+    "passthrough_step_tool_not_listed": "This step of the agent's flow does not call this tool.",
+    "passthrough_step_not_publishing": "This tool writes outside, so only a top-level publishing step of the agent's flow may call it.",
+    "passthrough_step_declaration_refused": "The connector's declaration of this tool does not allow a flow step to call it.",
+    "passthrough_step_arguments_invalid": "The tool does not accept the arguments of this call.",
+    "passthrough_step_argument_unreadable": "The flow writes an argument of this call in a form the host cannot compare with what the person released.",
+    "passthrough_step_argument_not_released": "An argument of this call is not what the person released.",
+    "passthrough_step_argument_not_shown": "An argument of this call was not shown to the person who released it.",
+    "passthrough_step_not_authorized": "The person this run works for may not call this tool here.",
+    "action_executed_source_missing_or_stale": "The run has stopped, or it no longer runs the flow this step belongs to.",
+    "action_run_source_stale": "The run has stopped, or it no longer runs the flow this step belongs to.",
+    "action_person_decision_already_consumed": "This release was already used for one call. A person must release the step again.",
+    "action_release_on_earlier_reviews": "This release rests on a review of an earlier run, so a flow step cannot write with it."
+}
+
 #: cinatra#5686: the host routes this service sends run credentials to, each by
 #: the one `url` a flow writes for it, compared whole with the text of the flow
 #: before the base URL fill. A step whose written `url` is not one of these keys
@@ -1993,6 +2009,32 @@ def _patch_api_call_step_bridge_token() -> None:
                 f"http_{resp.status_code}",
                 "The step could not run: the service answered with an error.",
             )
+
+        # Name the written URL only for a step refusal the run panel can read.
+        if (
+            _route == "passthrough"
+            and _is_internal
+            and self.method == "POST"
+            and getattr(resp, "status_code", None) == 403
+            and not getattr(self, "ignore_bad_http_requests", False)
+        ):
+            text = resp.content.decode(errors="replace")
+            if not re.fullmatch(r"\{[^\r\n\u2028\u2029]*\}", text):
+                return resp
+            try:
+                body = json.loads(text)
+            except (ValueError, RecursionError):
+                return resp
+            code = body.get("code")
+            if (
+                body.keys() == {"error", "code"}
+                and isinstance(code, str)
+                and code in _PASSTHROUGH_STEP_REFUSALS
+                and body["error"] == _PASSTHROUGH_STEP_REFUSALS[code]
+            ):
+                raise RuntimeError(
+                    f"error executing POST request to {HOST_PASSTHROUGH_URL}: 403, {text}"
+                )
 
         return resp
 

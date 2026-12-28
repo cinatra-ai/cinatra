@@ -64,7 +64,7 @@ describe("connected address values", () => {
   });
 
   it.each(cases)("%s with %s", (_, join, initializer, isAddress, path) => {
-    const r = check(`function open() { const base = ${initializer};\nreturn ${join}; }`, 2, 2, []);
+    const r = check(`function open() { const base = ${initializer};\nreturn ${join}; }`, 4, 4, []);
     const served = ["/agents", "/agents/executions"].includes(path);
     const expected = isAddress && !served;
     if (expected) expect(r.lines.join("\n")).toContain(`src/read.ts:2 open ${path}`);
@@ -108,6 +108,14 @@ describe("connected address values", () => {
       "", null],
     ["the join at the declaration", 'const base = siteUrl + "/kites/view"',
       'base + ""; base + "?q"; `${base}#top`; new URL("?q", base)'],
+    ["origin", 'const base = parseHttpUrl(siteUrl); new URL("/kites/view", base.origin)',
+      'new URL("/other", parseHttpUrl(other).origin)'],
+    ["pathname", 'parseHttpUrl(row.siteUrl)["pathname"] + "/kites/view"',
+      'parseHttpUrl(row.other)["pathname"] + "/other"'],
+    ["URL with one argument", 'new URL(siteUrl).origin + "/kites/view"', "", null],
+    ["URL with two arguments", 'new URL(siteUrl, other).origin + "/kites/view"', "", null],
+    ["href", 'parseHttpUrl(siteUrl).href + "/kites/view"', "", null],
+    ["hostname", 'parseHttpUrl(siteUrl).hostname + "/kites/view"', "", null],
     ["parsed URL", 'new URL("/kites/view", new URL(siteUrl)["origin"])', `
       const parsed = new URL(siteUrl);
       const base = parsed.origin;
@@ -116,7 +124,6 @@ describe("connected address values", () => {
       new URL(siteUrl).toString() + "/other";
       parsed.hostname + "/other"; parsed.host + "/other"; parsed.search + "/other";
       parsed.port + "/other"; parsed.protocol + "/other";
-      new URL(siteUrl, other).origin + "/other";
       new URL(siteUrl, other).href + "/other";
       new URL(siteUrl, other).pathname + "/other";
       new URL(siteUrl, other).toString() + "/other";
@@ -126,7 +133,7 @@ describe("connected address values", () => {
     ["string conversion", 'String(siteUrl) + "/kites/view"',
       'StringKey(siteUrl) + "/other"'],
   ])("checks %s", (_, source, accepted, expected = "open /kites/view") => {
-    const r = check(`function open() { ${source}; ${accepted} }`, 2, 2, []);
+    const r = check(`function open() { ${source}; ${accepted} }`, 4, 4, []);
     if (expected) expect(r.lines.join("\n")).toContain(`src/read.ts:1 ${expected}`);
     expect(r.counts.pathFindings).toBe(expected ? 1 : 0);
     expect(r.ok).toBe(!expected);
@@ -136,25 +143,25 @@ describe("connected address values", () => {
 describe("connected address stage", () => {
   const source = 'function open() { return resolveRoot(siteUrl) + "/kites/view" }';
 
-  it("allows new paths once when the base has no stage", () => {
-    const r = check(source, undefined, 2, [entry]);
+  it.each([undefined, 3])("allows new paths once at base stage %s", (version) => {
+    const r = check(source, version, 4, [entry]);
     expect(r.ok, r.lines.join("\n")).toBe(true);
     expect(r.counts.pathRecorded).toBe(1);
     expect(r.lines.filter((line) => line.includes(rule) && line.includes("not compared"))).toHaveLength(1);
   });
 
-  it.each([2, 3])("rejects new paths at base stage %i", async (version) => {
+  it.each([4, 5])("rejects new paths at base stage %i", async (version) => {
     const gate = await import("../core-outside-system-gate.mjs");
-    const r = check(source, version, 2, [entry]);
+    const r = check(source, version, 4, [entry]);
     expect(r.ok).toBe(false);
     expect(r.lines.join("\n")).toContain("open @ src/read.ts /kites/view (new)");
     expect(r.counts.pathRecorded).toBe(1);
-    expect(gate.PATH_RULE_STAGE).toBe(2);
+    expect(gate.PATH_RULE_STAGE).toBe(4);
   });
 
-  it.each([undefined, 1, 3])("rejects head stage %s", (version) => {
-    const r = check(source, 2, version, [entry]);
-    expect(r.lines.join("\n")).toContain(`"${stage}" must be 2`);
+  it.each([undefined, 1, 3, 5])("rejects head stage %s", (version) => {
+    const r = check(source, 4, version, [entry]);
+    expect(r.lines.join("\n")).toContain(`"${stage}" must be 4`);
     expect(r.ok).toBe(false);
   });
 });

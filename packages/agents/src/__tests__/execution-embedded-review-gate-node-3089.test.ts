@@ -221,7 +221,7 @@ function makeTemplate(steps: Array<Record<string, unknown>>, packageVersion: str
     outputSchema: null,
     taskSpec: null,
     status: "published",
-    packageName: "@cinatra-ai/web-research-agent",
+    packageName: "@example/desk-research-agent",
     packageVersion,
     gatedSteps: [],
     triggerMode: "none",

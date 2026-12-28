@@ -24,7 +24,7 @@ import {
   listAccessibleOrgIdsForUser,
   readUserIsPlatformAdmin,
 } from "@/lib/better-auth-db";
-import { resolveDashboardCubeIdentity } from "./handlers";
+import { getReadableRunIds, resolveDashboardCubeIdentity } from "./handlers";
 import { buildDashboardCubeMcpSecurityContext } from "./security-context";
 
 // Object-valued (not string-valued) so scripts/build-authz-inventory.mjs
@@ -45,12 +45,12 @@ const CUBE_TOOL_META: Record<string, { description: string; annotations: McpTool
   },
   dashboards_cube_load: {
     description:
-      "Execute a CubeQuery against the caller's accessible data and return rows. Read-only. Tenant-isolated — rows are filtered at the SQL predicate layer to runs the caller personally triggered OR runs in ANY organization the caller is a member of (see SecurityContext.accessibleOrgIds). The query language is drizzle-cube's standard CubeQuery (see the discover response for full reference).",
+      "Execute a CubeQuery against the caller's accessible data and return rows. This query is read-only and each data set returns only the rows the caller may read. For agent runs, the access settings on each run and its agent determine which runs the caller may read, just as in the run list. The query language is drizzle-cube's standard CubeQuery (see the discover response for full reference).",
     annotations: { title: "Run a cube query", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   dashboards_cube_chart: {
     description:
-      "Execute a CubeQuery (same shape and same multi-org tenant isolation as dashboards_cube_load) and return an interactive chart visualization via the MCP Apps protocol. MCP-Apps-aware clients (Claude Desktop, Claude.ai) render the chart inline; text-only clients see the JSON payload. Use this when the answer is better shown than told (time series, comparisons, top-N).",
+      "Execute a CubeQuery with the same query shape and access rules as dashboards_cube_load and return an interactive chart visualization via the MCP Apps protocol. Clients that support MCP Apps render the chart inline. Text-only clients see the JSON payload. Use this when the answer is better shown than told (time series, comparisons, top-N).",
     annotations: { title: "Chart a cube query", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
 };
@@ -93,7 +93,7 @@ export function registerDashboardCubePrimitives(server: McpRuntimeToolServer): v
         identity,
         listAccessibleOrgIdsForUser,
         readUserIsPlatformAdmin,
-        { agentRunObo },
+        { agentRunObo, getReadableRunIds },
       );
       if (!sc) {
         throw new Error(
