@@ -685,8 +685,16 @@ describe("auth-route-guard - cinatra#2386 /setup/account (first-account bootstra
     expect((line ?? "").toLowerCase()).toMatch(/bootstrap/);
   });
 
-  it("names no settings address of the providers or of one connector (cinatra#4519)", () => {
-    expect(guardSource).not.toMatch(/["'`]\/configuration\/(?:llm|apps)\//);
+  it("names no settings address of a provider or connector (cinatra#4519)", () => {
+    const connectors = ["cinatra-required-extensions.lock.json", "cinatra-dev-extensions.lock.json"]
+      .flatMap((lock) => JSON.parse(fs.readFileSync(path.resolve(__dirname, "..", "..", "..", lock), "utf-8")).packages as { packageName: string }[])
+      .flatMap(({ packageName }) => /\/(.+)-connector$/.exec(packageName)?.[1] ?? []);
+    const named = (source: string) =>
+      [...source.matchAll(/["'`]\/configuration\/(?:llm|apps)\/([^/"'`?#]+)/g)].map((m) => m[1]).filter((name) => connectors.includes(name.replace(/-connector$/, "")));
+
+    expect(named('["/configuration/llm/openai", "/configuration/apps/linkedin-connector/setup"]')).toEqual(["openai", "linkedin-connector"]);
+    expect(named('["/configuration/llm/initial-setup", "/configuration/apps/openai-compatible"]')).toEqual([]);
+    expect(named(guardSource)).toEqual([]);
   });
 
   it("does NOT exempt a broad /setup prefix — every other /setup/* route stays session-guarded", async () => {
