@@ -1590,6 +1590,19 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
   },
 
   {
+    // A sign of life of a tool that works for a running answer.
+    module: "src/lib/assistant-answer-store.ts",
+    exportName: "noteAnswerTool",
+    capability: "content.write",
+    orgIdExtractor:
+      "none at the store boundary (run-scoped UPDATE of the time of a running answer; the caller is the run itself)",
+    storageReferences: ["assistant_turns"],
+    cascadeOwnership: "inert-history",
+    importBanned: true,
+    allowedImporters: ["src/lib/assistant-runtime/answer-limits.ts"],
+  },
+
+  {
     module: "src/lib/assistant-answer-store.ts",
     exportName: "requestAnswerStop",
     capability: "content.write",
