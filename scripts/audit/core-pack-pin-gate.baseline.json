@@ -468,6 +468,9 @@
       "@cinatra-ai/brand-voice-matcher-skill": 1,
       "@cinatra-ai/web-research-skill": 1
     },
+    "packages/skills/src/llm-matching/__tests__/visibility-vendored-workspace.test.ts": {
+      "@cinatra-ai/author-agent": 2
+    },
     "packages/skills/src/recommendation/recommend.server.test.ts": {
       "@cinatra-ai/blog-post-matcher-skill": 3
     },
