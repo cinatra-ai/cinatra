@@ -84,7 +84,14 @@ describe("the publish card's mounts (cinatra#4150)", () => {
     expect(source).not.toMatch(/publishRead\.state\.state !== "none"/);
     // The plate draws the same element while it is open; closed, it stands directly above the plate (cinatra#7954).
     expect(source.match(/\{publishCardIsClosed \? null : publishCard\}/g)).toHaveLength(1);
-    expect(source.slice(box)).toMatch(/\{publishCardIsClosed \? publishCard : null\}\s*<section/);
+    const closed = source.indexOf("{publishCardIsClosed ? publishCard : null}");
+    const plate = source.indexOf("data-run-progress-panel", closed);
+    expect(source.match(/\{publishCardIsClosed \? publishCard : null\}/g)).toHaveLength(1);
+    expect(closed).toBeGreaterThan(box);
+    // Nothing encloses the card or stands between it and the plate, and that section is the plate itself.
+    expect(source.slice(0, closed)).toMatch(/return \(\s*<>\s*$/);
+    expect(source.slice(closed, plate)).toMatch(/^\{publishCardIsClosed \? publishCard : null\}\s*<section\s/);
+    expect(source.slice(closed, plate).match(/<[A-Za-z/]/g)).toEqual(["<s"]);
   });
 
   it("the column mounts the card beside the hitl screen in every placement, with its decide door", () => {

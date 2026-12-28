@@ -394,7 +394,6 @@ describe("OrchestratorStepperPanel at a publish gate (cinatra#4150)", () => {
     expect(container.textContent).toContain(WORKING);
     const closed = container.querySelector(CARD)!;
     const box = container.querySelector('[data-slot="card-title"]')!.closest('[data-slot="card"]')!;
-    expect(box.contains(closed), "The closed card stands inside the box").toBe(false);
     // Exactly "after": neither stands inside the other.
     expect(closed.compareDocumentPosition(box), "The box follows the closed card").toBe(Node.DOCUMENT_POSITION_FOLLOWING);
   });
@@ -403,7 +402,11 @@ describe("OrchestratorStepperPanel at a publish gate (cinatra#4150)", () => {
   // step after the last one it reached (step 0 here).
   const SETUP = { index: 1, stepNumber: 0, label: "Setup" };
   const DRAFT = { index: 2, stepNumber: 1, label: "Draft" };
-  const titleOf = (container: HTMLElement) => container.querySelector('[data-slot="card-title"]')?.textContent;
+  /** The title of the one box on the page; a second box shows as a second title. */
+  const titleOf = (container: HTMLElement) => {
+    const titles = [...container.querySelectorAll('[data-slot="card-title"]')].map((title) => title.textContent);
+    return titles.length > 1 ? titles.join(" | ") : titles[0];
+  };
   const runs = (status: string) => {
     row.status = status;
     streamState.status = status;

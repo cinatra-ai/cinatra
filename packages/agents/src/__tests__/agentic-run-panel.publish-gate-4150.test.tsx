@@ -393,9 +393,9 @@ describe("AgenticRunPanel at a publish gate (cinatra#4150)", () => {
     expect(SETTLED_CARD(mounted.container, `publish-card-${state}`)).toEqual({ card: 1, marker: 1 });
     const card = mounted.container.querySelector('[data-lifecycle-card="publish_decision"]')!;
     const box = mounted.container.querySelector("[data-run-progress-panel]")!;
-    // red-first-expect: The closed card stands inside the run's box
-    expect(box.contains(card), "The closed card stands inside the run's box").toBe(false);
-    expect(card.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // Exactly "after": neither stands inside the other.
+    // red-first-expect: The run's box follows the closed card
+    expect(card.compareDocumentPosition(box), "The run's box follows the closed card").toBe(Node.DOCUMENT_POSITION_FOLLOWING);
   });
 
   it("a SETTLED declined decision keeps its record, once, after the run has ended", async () => {
