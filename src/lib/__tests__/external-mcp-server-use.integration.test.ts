@@ -320,11 +320,114 @@ describe.skipIf(!DB_URL)("the proxy route uses a registered server for the perso
       });
     });
 
-  it("refuses an unknown server and keeps a long id short in the record", async () => {
-    const id = randomUUID() + "x".repeat(200);
+  const LONG = randomUUID().padEnd(199, "x");
+  it.each([
+    ["a long id is cut", `${LONG}yz`, `${LONG}y`],
+    ["a character of two halves at the cut stays whole", `${LONG}\u{1F600}z`, `${LONG}\u{1F600}`],
+    ["a long id of such characters", `${LONG.slice(0, 36)}${"\u{1F600}".repeat(300)}`, `${LONG.slice(0, 36)}${"\u{1F600}".repeat(164)}`],
+    ["a NUL is replaced", `${LONG.slice(0, 36)}\0a`, `${LONG.slice(0, 36)}\uFFFDa`],
+    ["half a character is replaced", `${LONG.slice(0, 36)}\uD83Db`, `${LONG.slice(0, 36)}\uFFFDb`],
+  ])("refuses an unknown server with a record and an answer: %s", async (_name, id, recorded) => {
     signIn(MEMBER);
-    expect(await callThroughProxy(id)).toMatchObject({ status: 403, contacts: [] });
-    expect(await records(id.slice(0, 200))).toEqual([{ decision: "denied", reason: "not_registered" }]);
+    expect(await callThroughProxy(id)).toMatchObject({
+      status: 403, body: { error: "forbidden", message: expect.stringContaining("not registered") }, contacts: [],
+    });
+    expect(await records(recorded)).toEqual([{ decision: "denied", reason: "not_registered" }]);
+  });
+
+  it.each([
+    ["another organization", "organization_id", OTHER],
+    ["another owner", "owner_user_id", OUTSIDER],
+    ["another connection id", "connection_id", randomUUID()],
+  ])("refuses a call whose record got %s before its key arrived", async (_name, column, value) => {
+    const { server, recordId } = await register(true, "organization");
+    onTestFinished(() => deleteExternalMcpServer(server.id));
+    h.beforeKey = async () => {
+      await db.query(`UPDATE "${SCHEMA}".nango_connection SET ${column} = $2 WHERE id = $1`, [recordId, value]);
+    };
+    signIn(MEMBER);
+    expect(await callThroughProxy(server.id)).toMatchObject({ status: 403, contacts: [] });
+    expect(h.beforeKey).toBeUndefined();
+    expect((await records(server.id, recordId)).at(-1)).toEqual({ decision: "denied", reason: "connection_changed" });
+  });
+
+  it("does not take the record of another connector with the same connection id", async () => {
+    const { server, recordId } = await register(true, "organization");
+    onTestFinished(() => deleteExternalMcpServer(server.id));
+    await db.query(`UPDATE "${SCHEMA}".nango_connection SET connector_key = 'another' WHERE id = $1`, [recordId]);
+    signIn(MEMBER);
+    expect(await callThroughProxy(server.id)).toMatchObject({ status: 403, contacts: [] });
+    expect(await records(server.id)).toEqual([{ decision: "denied", reason: "no_recorded_owner" }]);
+  });
+
+  it.each([
+    ["made in an organization", "owner", true, [["not_visible", null], ["cross_org", OTHER]]],
+    ["without an organization", "no organization", false, [["not_visible", OWN], ["not_visible", OTHER]]],
+  ] as const)("records a refusal once for each organization, and names the owner only inside the own one: a connection %s",
+    async (_name, sharing, named, expected) => {
+      const { server, recordId } = await register(true, sharing, {}, MEMBER);
+      onTestFinished(() => deleteExternalMcpServer(server.id));
+      const messages: string[] = [];
+      for (const organizationId of [OWN, OWN, OTHER]) {
+        signIn(OWNER, { organizationId });
+        const { status, body } = await callThroughProxy(server.id);
+        expect(status).toBe(403);
+        messages.push(body.message);
+      }
+      expect(messages.map((message) => message.includes(MEMBER))).toEqual([named, named, false]);
+      const { rows } = await db.query(
+        `SELECT metadata->>'reason' AS reason, metadata->>'callOrganizationId' AS org FROM "${SCHEMA}".audit_events
+          WHERE resource_id = $1 AND operation = 'use' ORDER BY created_at`, [recordId]);
+      expect(rows.map((row) => [row.reason, row.org])).toEqual(expected);
+    });
+
+  it.each([
+    ["an unknown server", false, "not_registered"],
+    ["a connection of another organization", true, "cross_org"],
+  ])("refuses the call also when the record of the refusal cannot be written: %s", async (_name, known, reason) => {
+    const made = known ? await register(true, "organization") : null;
+    const id = made?.server.id ?? randomUUID();
+    onTestFinished(() => deleteExternalMcpServer(id));
+    const table = `"${SCHEMA}".audit_events`;
+    signIn(OUTSIDER);
+    await db.query(`ALTER TABLE ${table} ADD CONSTRAINT no_refusals CHECK (decision <> 'denied') NOT VALID`);
+    try {
+      expect(await callThroughProxy(id)).toEqual({ status: 403, body: { error: "forbidden" }, contacts: [] });
+    } finally {
+      await db.query(`ALTER TABLE ${table} DROP CONSTRAINT no_refusals`);
+    }
+    expect(await records(id, made?.recordId)).toEqual([]);
+    // The failed one does not count as recorded: the next refusal has its record and its reason.
+    expect(await callThroughProxy(id)).toMatchObject({ status: 403, body: { message: expect.any(String) }, contacts: [] });
+    expect(await records(id, made?.recordId)).toEqual([{ decision: "denied", reason }]);
+  });
+
+  it("does not take a longer id for the registered one that it begins with", async () => {
+    const { server } = await register(true, "organization", { id: randomUUID().padEnd(200, "x") });
+    onTestFinished(() => deleteExternalMcpServer(server.id));
+    signIn(MEMBER);
+    expect(await callThroughProxy(`${server.id}y`)).toMatchObject({ status: 403, contacts: [] });
+    expect(await callThroughProxy(server.id)).toMatchObject({ status: 200 });
+  });
+
+  it("records a refusal without a connection again for another reason, server or organization only", async () => {
+    const ids = [randomUUID(), randomUUID()];
+    for (const [id, organizationId] of [[ids[0], OWN], [ids[0], OWN], [ids[0], OTHER], [ids[1], OWN]] as const) {
+      signIn(OWNER, { organizationId });
+      expect(await callThroughProxy(id)).toMatchObject({ status: 403, contacts: [] });
+    }
+    const unknown = { decision: "denied", reason: "not_registered" };
+    expect(await records(ids[0])).toEqual([unknown, unknown]);
+    expect(await records(ids[1])).toEqual([unknown]);
+    const { server } = await register(false, "no record", { id: ids[0], enabled: false });
+    onTestFinished(() => deleteExternalMcpServer(server.id));
+    signIn(OWNER);
+    for (const enabled of [false, true]) {
+      upsertExternalMcpServer({ ...server, enabled });
+      expect(await callThroughProxy(server.id)).toMatchObject({ status: 403, contacts: [] });
+    }
+    expect((await records(ids[0])).map((row) => row.reason))
+      .toEqual(["not_registered", "not_registered", "switched_off", "no_saved_connection"]);
   });
 
   it("keeps the rule about connected sites: the first call of a process switches such a registration off", async () => {

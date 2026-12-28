@@ -97,9 +97,11 @@ export async function decideExternalMcpServerUse(
   // The first listing of a process switches off registrations at the address of
   // a connected site, so it comes before the reading below.
   listExternalMcpServers();
-  const row = await readForUse(serverId, call);
+  // The id comes from the caller. The database takes no NUL and no half of a pair.
+  const askedId = serverId.replaceAll("\0", "\uFFFD").toWellFormed();
+  const row = await readForUse(askedId, call);
   const server = row && toExternalMcpServerRecord(row);
-  const registrationId = server?.id ?? serverId.slice(0, 200);
+  const registrationId = server?.id ?? [...askedId].slice(0, 200).join("");
   const refuse = (reason: string, message: string) =>
     refuseConnectionForCall({
       connectorKey: CONNECTOR_KEY,
