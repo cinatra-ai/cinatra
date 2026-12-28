@@ -225,6 +225,7 @@
         },
         {
           "function": "stop",
+          "item": "stop-while-it-runs",
           "tests": [
             {
               "file": "packages/agents/src/__tests__/optional-step-stopped-run-6457.integration.test.ts",
