@@ -9,18 +9,22 @@
  * only manifests in a WARM dev session AFTER a true recompile re-evaluates a
  * module that copies props onto an object React has already locked.
  *
- * This spec makes that executable:
+ * This spec looks for that class:
  *   1. WARM  — visit the server-action surfaces (connector setup dispatch
  *      routes, which hand server actions to the page, plus /connectors and
  *      /agents). Rendering them registers the server-reference objects React
- *      then locks. Assert the
- *      no-500 / no-error-boundary / no-dev-overlay FLOOR (baseline).
- *   2. RECOMPILE — touch the "use server" module of the setup route
- *      (src/lib/connector-readiness-action.ts) with a benign,
- *      restored-afterward comment so Turbopack performs a TRUE recompile that
- *      re-evaluates its server references after React has locked them.
- *   3. RE-WALK — visit the SAME surfaces again. This is where #1068 500s.
- *      Assert the same floor.
+ *      then locks. Assert the no-500 / no-error-boundary / no-dev-overlay
+ *      FLOOR (baseline).
+ *   2. EDIT — add a benign comment to the "use server" module of the setup
+ *      route (src/lib/connector-readiness-action.ts) while the dev server runs;
+ *      it is restored afterwards. This is meant to make Turbopack compile the
+ *      module again.
+ *   3. RE-WALK — visit the SAME surfaces again and assert the same floor.
+ *
+ * What a pass shows: the surfaces still render after that edit. It does NOT
+ * show that the dev server compiled the module again: nothing here observes the
+ * compile, so an edit the file watcher missed passes too.
+ *
  * The workflow additionally scans the captured dev-server log for the
  * server-reference redefine stack (scripts/ci/hmr-smoke-scan.mjs).
  *
@@ -47,19 +51,18 @@ import {
 import { CONNECTOR_DESCRIPTORS } from "@cinatra-ai/connectors-catalog/descriptors.mjs";
 
 // ---------------------------------------------------------------------------
-// Surfaces: the server-action-bearing routes. Bounded to a small representative set — a warm `pnpm dev`
-// compiles each route cold on first hit, so an unbounded walk would exhaust the
-// CI runner (the documented reason dashboards run a prod build). The bound is
-// enough to register server-reference objects and force the recompile.
+// Surfaces: the server-action-bearing routes. Bounded to a small representative
+// set — a warm `pnpm dev` compiles each route cold on first hit, so an unbounded
+// walk would exhaust the CI runner (the documented reason dashboards run a prod
+// build). The bound is enough to register server-reference objects.
 // ---------------------------------------------------------------------------
 
 const CONNECTOR_SETUP_ROUTES = selectConnectorSetupRoutes(CONNECTOR_DESCRIPTORS as ConnectorDescriptor[]);
 
 const SURFACES: string[] = ["/connectors", "/agents", ...CONNECTOR_SETUP_ROUTES];
 
-// The "use server" module that every setup route imports. Touching it forces
-// Turbopack to compile its server references again. Resolved from the repo
-// root (Playwright runs with cwd = REPO_ROOT via the config's webServer.cwd).
+// The "use server" module that every setup route imports; the smoke edits it.
+// Resolved from the repo root (Playwright runs with cwd = REPO_ROOT via the config's webServer.cwd).
 const ACTION_FILE = resolve(process.cwd(), "src/lib/connector-readiness-action.ts");
 
 // ---------------------------------------------------------------------------
@@ -142,10 +145,10 @@ async function walk(page: Page, phase: SmokePhase, routes: readonly string[], de
 // ---------------------------------------------------------------------------
 
 test.describe("warm dev-session HMR smoke", () => {
-  test("server-action surfaces survive a true HMR recompile of a server-action module", async ({ page }) => {
+  test("server-action surfaces still render after a server-action module is edited", async ({ page }) => {
     const deadline = performance.now() + SMOKE_WALK_BUDGET_MS;
     const visitedRoutes = new Set<string>();
-    expect(CONNECTOR_SETUP_ROUTES.length, "the smoke needs a setup route that imports the touched module").toBeGreaterThan(0);
+    expect(CONNECTOR_SETUP_ROUTES.length, "the smoke needs a setup route that imports the edited module").toBeGreaterThan(0);
     test.info().annotations.push({
       type: "surfaces",
       description: `${SURFACES.length} server-action surfaces: ${SURFACES.join(", ")}`,
@@ -166,7 +169,7 @@ test.describe("warm dev-session HMR smoke", () => {
     const warmFailures = await walk(page, "warm", SURFACES.slice(1), deadline, visitedRoutes);
     expect(warmFailures, `warm-walk floor failures (baseline broken, independent of HMR):\n${warmFailures.join("\n")}`).toEqual([]);
 
-    // 2. RECOMPILE — benign, restored touch of the server-action module.
+    // 2. EDIT — benign, restored change of the server-action module.
     const original = readFileSync(ACTION_FILE, "utf8");
     let reWalkFailures: string[] = [];
     try {
@@ -176,12 +179,12 @@ test.describe("warm dev-session HMR smoke", () => {
           `${original}\n// cinatra#1093 warm-dev HMR smoke recompile touch ${Date.now()} (auto-restored)\n`,
           "utf8",
         );
-        // Let the file-watcher register the change before we drive the recompile.
+        // Give the file watcher time to notice the change before the next request.
         await page.waitForTimeout(2_000);
       });
-      // 3. RE-WALK — request a setup route FIRST to drive the
-      // recompile, and assert that response itself. There is no unchecked probe
-      // that can swallow a recompile error before a later request succeeds.
+      // 3. RE-WALK — request a setup route FIRST, because it
+      // imports the edited module, and assert that response itself. There is no
+      // unchecked probe that can swallow an error before a later request succeeds.
       reWalkFailures = await walk(page, "post-recompile", [...CONNECTOR_SETUP_ROUTES, "/connectors", "/agents"], deadline, visitedRoutes);
     } finally {
       writeFileSync(ACTION_FILE, original, "utf8");
@@ -189,7 +192,7 @@ test.describe("warm dev-session HMR smoke", () => {
 
     expect(
       reWalkFailures,
-      `post-recompile floor failures (the warm-dev HMR regression class, cinatra#1068):\n${reWalkFailures.join("\n")}`,
+      `floor failures after the edit (look for the warm-dev HMR regression class, cinatra#1068):\n${reWalkFailures.join("\n")}`,
     ).toEqual([]);
   });
 });
