@@ -36,6 +36,7 @@ import { EXTERNAL_MCP_CONNECTOR_PACKAGE_SENTINEL } from "@/lib/connection-use-ga
 import {
   deleteNangoConnection,
   getNangoSystem,
+  listSavedNangoConnections,
   removeNangoConnectionRecord,
   type NangoConnectorKey,
 } from "@/lib/nango-system";
@@ -192,6 +193,10 @@ export async function registerSavedConnectionIdentity(input: {
   await seedExtensionAccessPolicyIfAbsent("connection", row.id, policy, ownerUserId);
   return row;
 }
+
+/** Whether the saved record of this connection is there, whoever saved it. */
+export const hasSavedRecord = (row: NangoConnectionIdentity): boolean =>
+  listSavedNangoConnections(row.connectorKey).some((saved) => saved.connectionId === row.connectionId);
 
 /**
  * Central revocation helper (codex round-1 finding 7 of the pre-stage).

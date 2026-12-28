@@ -104,9 +104,10 @@ export type CopyableCredentialField = {
  *   - `disconnect` → the destructive red Disconnect button (unplug leadingIcon),
  *     disabled until the connector is connected, whose confirmation is the
  *     renderer-owned neutral AlertDialog (NOT a bare prompt).
- * The two render SIDE BY SIDE as one connection-actions row. `role` is pure UI
- * metadata: it never grants authority — the host action endpoint owns
- * authorization exactly as for a role-less named action.
+ * The two render SIDE BY SIDE as one connection-actions row. `role` never
+ * grants authority: the host action endpoint owns authorization exactly as for a
+ * role-less named action. "disconnect" also tells the host to end the
+ * registration of the connection (`connection-disconnect.ts`).
  */
 export type ConnectorActionRole = "connect" | "disconnect";
 

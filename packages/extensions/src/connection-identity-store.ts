@@ -201,6 +201,18 @@ export async function readNangoConnectionByNaturalKey(
   return row ? toIdentity(row) : null;
 }
 
+/** All live identity rows of one connector package, over every organization. */
+export async function listConnectionIdentitiesOfConnector(
+  connectorPackageId: string,
+): Promise<NangoConnectionIdentity[]> {
+  const pool = await getPool();
+  const result = await pool.query<RawRow>(
+    `SELECT ${COLUMNS} FROM ${TABLE} WHERE connector_package_id = $1 AND deleted_at IS NULL`,
+    [connectorPackageId],
+  );
+  return result.rows.map(toIdentity);
+}
+
 /**
  * Insert an identity row for a freshly-saved connection. Idempotent on the
  * live identity (connector_key, connection_id): a conflicting live row wins

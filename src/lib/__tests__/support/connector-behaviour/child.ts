@@ -82,7 +82,7 @@ async function main() {
     if (!entry || isDegradedExtensionLoad(entry)) throw new Error("Could not load " + name)
     const { register } = entry as { register(ctx: ExtensionHostContext): void | Promise<void> }
     await register(createExtensionHostContext(name, record.requestedHostPorts,
-      { envOverrides: record.envOverrides, resolution: record.resolution }, { imageCode: true }))
+      { envOverrides: record.envOverrides, resolution: record.resolution }, { imageCode: true, setupManifest: record }))
   }
   const installId = install(connector)
   const actionId = process.env.ACTION!

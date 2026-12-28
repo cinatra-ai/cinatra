@@ -6,6 +6,7 @@ import {
 } from "@/lib/extension-ui-registry";
 import { resolveVersionKeyedUiAction } from "@/lib/extension-version-keyed-serving";
 import { dispatchExtensionUiAction } from "@/lib/extension-action-dispatch";
+import { runEndingDisconnectedRegistrations } from "@/lib/connection-disconnect";
 import { readInstalledExtensionById } from "@cinatra-ai/extensions/canonical-store";
 import { canExtensionAccess } from "@cinatra-ai/extensions/enforce-extension-access";
 // Side-effect import: loads the host extension wiring so `ctx.ui` action
@@ -97,12 +98,13 @@ export async function POST(
       },
       resolveAction: (packageName, action) =>
         resolveExtensionUiAction(packageName, action),
+      around: (action, run) => runEndingDisconnectedRegistrations({ ...action, actionId }, run),
       // NON-DEFAULT installs serve their version-keyed retained action,
       // fail-closed (a refuse never falls through to the default's action).
       resolveVersionedAction: (packageName, version, action) => {
         const served = resolveVersionKeyedUiAction(packageName, version, action);
         return served.kind === "serve"
-          ? { kind: "serve", handler: served.value.handler }
+          ? { kind: "serve", handler: served.value.handler, setupManifest: served.value.setupManifest }
           : { kind: "refuse", code: served.code, message: served.message };
       },
     },

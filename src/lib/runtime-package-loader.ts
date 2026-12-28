@@ -25,6 +25,7 @@ import "server-only";
 // ships the seam with a deny-all default; the installer flow injects the DB-backed
 // resolver. There is no sandbox: admitted code runs in the application process.
 
+import type { ConnectorUiManifest } from "@/lib/connector-ui-render";
 import { pathToFileURL } from "node:url";
 import { realpath } from "node:fs/promises";
 import {
@@ -714,6 +715,9 @@ export async function loadRuntimePackageExtensions(
       // records the declaration of the connector this version activates.
       const llmProviderDeclaration =
         (record as { llmProviderDeclaration?: unknown }).llmProviderDeclaration ?? null;
+      // cinatra#5114: the setup surface of this record's own manifest (read at discovery).
+      const { uiSurface, configSchema } = record as ConnectorUiManifest;
+      const setupManifest = { uiSurface, configSchema };
       // cinatra#4893: for every version, the default one included.
       const registration = registrationCommits.begin(record);
       if (record.isDefault === false) {
@@ -734,6 +738,7 @@ export async function loadRuntimePackageExtensions(
             loadedIdentity,
             consumesDeclaration,
             llmProviderDeclaration,
+            setupManifest,
             registration,
           },
         );
@@ -749,6 +754,7 @@ export async function loadRuntimePackageExtensions(
           loadedIdentity,
           consumesDeclaration,
           llmProviderDeclaration,
+          setupManifest,
           registration,
         },
       );

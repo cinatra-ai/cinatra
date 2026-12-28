@@ -237,7 +237,12 @@ function staticActivationOptions() {
         packageName,
         grantedPorts,
         { envOverrides: record.envOverrides, resolution: record.resolution },
-        { imageCode: true, registration: registrationCommits.begin(record) },
+        {
+          imageCode: true,
+          registration: registrationCommits.begin(record),
+          // cinatra#5114: the generated manifest describes the code of this image.
+          setupManifest: STATIC_EXTENSION_RECORDS.find((r) => r.packageName === packageName) ?? null,
+        },
       ),
     onRegisterSettled: (record, registered) => registrationCommits.settle(record, registered),
     // ABI verdict: does the frozen host SDK ABI satisfy the record's declared

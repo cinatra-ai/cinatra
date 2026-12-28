@@ -104,6 +104,7 @@ import { readExtensionUsageEvent } from "@/lib/extension-usage-event";
 //     loader-published pre-resolved versioned pins to the SYNC
 //     `resolveProviders` (the version-keyed retained provider replaces the
 //     default's global registration, fail-closed on torn retention).
+import type { ConnectorUiManifest } from "@/lib/connector-ui-render";
 import { runWithExtensionCtxIdentity } from "@/lib/extension-ctx-dependent-identity";
 import { substituteEdgeBoundCapabilityProviders } from "@/lib/extension-pre-resolved-edges";
 import {
@@ -460,6 +461,12 @@ export type ExtensionRecordIdentityInput = {
    * `GENERATED_EXTENSION_LLM_PROVIDER_DECLARATIONS`.
    */
   llmProviderDeclaration?: unknown;
+  /**
+   * cinatra#5114: the setup surface in the manifest that came with the code this
+   * context is for, handed over by the loader that activates that code. Every ui
+   * action the code registers is stored with it.
+   */
+  setupManifest?: ConnectorUiManifest | null;
   /**
    * cinatra#6790: `true` = the code that gets this context is compiled into the
    * host image. Only the caller that runs that code states it, and it is what
@@ -1534,11 +1541,12 @@ function makeNotifications(packageName: string): ExtensionHostContext["notificat
 // it. NOT a host-component bag.
 // ---------------------------------------------------------------------------
 
-function makeUi(packageName: string): ExtensionHostContext["ui"] {
+function makeUi(packageName: string, setupManifest: ConnectorUiManifest | null): ExtensionHostContext["ui"] {
   return {
     registerSetupSurface: (surface) => registerExtensionSetupSurface(packageName, surface),
     registerSettingsSurface: (surface) => registerExtensionSettingsSurface(packageName, surface),
-    registerAction: (action) => registerExtensionUiAction({ packageName, id: action.id, handler: action.handler }),
+    registerAction: (action) =>
+      registerExtensionUiAction({ packageName, id: action.id, handler: action.handler, setupManifest }),
   };
 }
 
@@ -1736,7 +1744,7 @@ export function createExtensionHostContext(
     objects: gated("objects", () => makeObjects(packageName, identity)),
     jobs: gated("jobs", () => makeJobs(packageName)),
     notifications: gated("notifications", () => makeNotifications(packageName)),
-    ui: gated("ui", () => makeUi(packageName)),
+    ui: gated("ui", () => makeUi(packageName, identity?.setupManifest ?? null)),
     capabilities: gated("capabilities", () => makeCapabilities(packageName, identity, logger)),
     telemetry: gated("telemetry", () => makeTelemetry(packageName, logger)),
   };
@@ -2054,7 +2062,7 @@ export function createNonDefaultVersionHostContext(
         registerSetupSurface: (surface) => sink.retainUiSetupSurface(surface),
         registerSettingsSurface: (surface) => sink.retainUiSettingsSurface(surface),
         registerAction: (action) =>
-          sink.retainUiAction({ id: action.id, handler: action.handler }),
+          sink.retainUiAction({ id: action.id, handler: action.handler, setupManifest: identity?.setupManifest ?? null }),
       }
     : base.ui;
 

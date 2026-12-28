@@ -1,5 +1,7 @@
 import "server-only";
 
+import type { ConnectorUiManifest } from "@/lib/connector-ui-render";
+
 // Host-side registry backing `ctx.ui`.
 //
 // `ctx.ui` is a REGISTRATION channel, not a bag of host components: an extension
@@ -22,6 +24,8 @@ export type ExtensionUiAction = {
   packageName: string;
   id: string;
   handler: (input: unknown) => Promise<unknown>;
+  /** The setup surface in the manifest that came with this handler's code. */
+  setupManifest?: ConnectorUiManifest | null;
 };
 
 type PackageUi = {

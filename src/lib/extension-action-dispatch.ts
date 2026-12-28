@@ -45,7 +45,7 @@ export type DispatchInstallRow = {
  * the default version's action for a non-default addressed install.
  */
 export type VersionedActionServeResult =
-  | { kind: "serve"; handler: (input: unknown) => Promise<unknown> }
+  | ({ kind: "serve" } & Pick<ExtensionUiAction, "handler" | "setupManifest">)
   | { kind: "refuse"; code: string; message: string };
 
 export type DispatchExtensionUiActionInput = {
@@ -82,6 +82,15 @@ export type DispatchExtensionUiActionDeps = {
     version: string | null | undefined,
     actionId: string,
   ) => VersionedActionServeResult;
+  /**
+   * Runs the handler of an authorized action with what the host does around it.
+   * It gets the setup surface stored with exactly this handler. It is part of the
+   * bounded run: a handler that settles after the bound still gets the host's part.
+   */
+  around?: (
+    action: { packageName: string; setupManifest: ExtensionUiAction["setupManifest"] },
+    run: () => unknown,
+  ) => Promise<unknown>;
   /**
    * How long to wait for the action handler before giving up on it and
    * answering the person. Defaults to
@@ -174,6 +183,7 @@ export async function dispatchExtensionUiAction(
   // would change a normal-function handler's receiver — codex S9 round-2) — and
   // the handler-property access stays INSIDE the try below.
   let run: () => unknown | Promise<unknown>;
+  let setupManifest: ExtensionUiAction["setupManifest"];
   if (install.isDefault === false) {
     // A non-default sibling MUST be served its OWN version's retained action —
     // the global registry only holds the default's. Fail-closed: a torn/unwired
@@ -203,6 +213,7 @@ export async function dispatchExtensionUiAction(
     // method on the resolver result); invoke it detached, matching how
     // `extension-edge-bound-serving.ts` invokes retained handlers.
     const versionedHandler = served.handler;
+    setupManifest = served.setupManifest;
     run = () => versionedHandler(input);
   } else {
     const action = deps.resolveAction(install.packageName, actionId);
@@ -212,6 +223,7 @@ export async function dispatchExtensionUiAction(
     // METHOD call on the action object — receiver preserved (byte-identical to
     // the pre-S9 `await action.handler(input)`).
     run = () => action.handler(input);
+    setupManifest = action.setupManifest;
   }
 
   // The handler runs inside the host's extension-egress scope (an unbounded
@@ -224,7 +236,12 @@ export async function dispatchExtensionUiAction(
   // into a connector — a capability facade the tool dispatch and the
   // deterministic passthrough reach, which never enters a ui action — is
   // bounded by this same code instead of by a second spelling of it.
-  const outcome = await runBoundedInExtensionEgressScope(run, timeoutMs);
+  const { around } = deps;
+  const { packageName } = install;
+  const outcome = await runBoundedInExtensionEgressScope(
+    around ? () => around({ packageName, setupManifest }, run) : run,
+    timeoutMs,
+  );
   if (outcome.kind === "value") {
     return { status: 200, result: outcome.value };
   }

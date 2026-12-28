@@ -55,6 +55,7 @@ import "server-only";
 // design — a teardown drops every version unconditionally).
 
 import type { HostMcpToolRegistration } from "@cinatra-ai/sdk-extensions";
+import type { ExtensionUiAction } from "@/lib/extension-ui-registry";
 import {
   clampDelegatedChatClassToMarkings,
   normalizeDelegatedChatToolClass,
@@ -76,7 +77,7 @@ export type RetainedVersionKeyedCapabilityProvider = { packageName: string; impl
 export type RetainedVersionKeyedObjectType = { typeId: string; ioSpec?: unknown; [k: string]: unknown };
 
 /** A version-keyed named ui action. */
-export type RetainedVersionKeyedUiAction = { id: string; handler: (input: unknown) => Promise<unknown> };
+export type RetainedVersionKeyedUiAction = Pick<ExtensionUiAction, "id" | "handler" | "setupManifest">;
 
 type VersionKeyedEntry = {
   /** The identity the entry was begun under (for whole-registry listings). */
