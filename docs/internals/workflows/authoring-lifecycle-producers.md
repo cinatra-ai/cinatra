@@ -33,7 +33,9 @@ through one of the **enumerated emitters**. The set is closed
 
 An event row naming any other emitter is rejected at the contract boundary
 (`validateProducedEvent`). Adding a write path means adding it to that
-enumeration — not inventing a private review hook.
+enumeration — not inventing a private review hook. The database constraint also
+admits `object_cms_snapshot_capture`, so that older rows of a removed writer stay
+valid; no new event can bear that name.
 
 ### The produced event
 

@@ -229,9 +229,8 @@ export function lifecycleInterceptionsSchemaQueries(schemaName: string): QueryIn
   -- cinatra#3028); the operator-upgrade twin of this widen is core__0099.
   -- artifact_revision_append is the same-artifact revision (enabler 0.30,
   -- cinatra#3030); the operator-upgrade twin of ITS widen is core__0104.
-  -- core__0175 is the twin of the CMS snapshot emitter's removal.
   emitter                    text NOT NULL
-                               CHECK (emitter IN ('createSemanticArtifact','dashboard_twin_writer','object_snapshot_mint','artifact_revision_append')),
+                               CHECK (emitter IN ('createSemanticArtifact','dashboard_twin_writer','object_cms_snapshot_capture','object_snapshot_mint','artifact_revision_append')),
   producer_run_id            text,
   producer_agent_id          text,
   origin_kind                text NOT NULL CHECK (origin_kind IN ('agent_produced','user_provided','intermediate')),

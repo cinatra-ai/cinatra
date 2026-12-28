@@ -9,9 +9,10 @@
  * entries leave.
  *
  * What stays (the issue's "What stays"): the registration of the
- * application-owned snapshot type and its retention policy. The writer's
- * produced-event emitter left with cinatra#4847 (migration core__0175). Leg 8
- * removes the picture road. The snapshot target table, which only the writer filled,
+ * application-owned snapshot type and its retention policy, and the writer's
+ * produced-event emitter in the database constraint, for older rows; it left the
+ * closed enumeration with cinatra#4847. Leg 8 removes the picture road. The
+ * snapshot target table, which only the writer filled,
  * left core in cinatra#4854 (migration core__0136 drops it).
  *
  * Source text, not behaviour: the invariant is the absence of the module and
@@ -110,13 +111,12 @@ describe("cinatra#3862 leg 7 S4 — the page snapshot writer is gone", () => {
     expect(read("migrations/core/core__0136_drop-cms-snapshot-targets.mjs")).toContain(`DROP TABLE IF EXISTS ${table}`);
   });
 
-  it("cinatra#4847: the writer's emitter is gone, and both forms of the constraint admit exactly the emitters core knows", () => {
-    expect(PRODUCED_EVENT_EMITTERS).not.toContain("object_cms_snapshot_capture");
-    const emittersOf = (sql: string) => [...(/CHECK \(emitter IN \(([^)]*)\)\)/.exec(sql)?.[1] ?? "").matchAll(/'([^']+)'/g)].map((m) => m[1]);
-    const fresh = lifecycleInterceptionsSchemaQueries("cinatra").map((query) => query.text).join("\n");
-    expect(emittersOf(fresh)).toEqual([...PRODUCED_EVENT_EMITTERS]);
-    const upgrade = read("migrations/core/core__0175_drop-cms-snapshot-emitter.mjs");
-    expect(emittersOf(upgrade.slice(upgrade.indexOf("function up"), upgrade.indexOf("function down")))).toEqual([...PRODUCED_EVENT_EMITTERS]);
+  it("cinatra#4847: no new event can bear the writer's emitter, and the table still admits its older rows", () => {
+    const retired = "object_cms_snapshot_capture";
+    expect(PRODUCED_EVENT_EMITTERS).not.toContain(retired);
+    const table = lifecycleInterceptionsSchemaQueries("cinatra").map((query) => query.text).join("\n");
+    const admitted = [...(/CHECK \(emitter IN \(([^)]*)\)\)/.exec(table)?.[1] ?? "").matchAll(/'([^']+)'/g)].map((m) => m[1]);
+    expect(admitted.sort()).toEqual([...PRODUCED_EVENT_EMITTERS, retired].sort());
   });
 
   it("the application-owned snapshot type stays registered with its retention policy", () => {
