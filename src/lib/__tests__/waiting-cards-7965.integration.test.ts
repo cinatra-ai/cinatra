@@ -450,6 +450,19 @@ describe.skipIf(!RUN)("an open card and the messages that wait", () => {
     expect(await after(thread)).toBe("free");
   });
 
+  it("does not let an older look put its card in the place of a newer one", async () => {
+    const thread = await conversation();
+    await answer(thread, "a-1", { run: await agent("pending_input") });
+    await add(thread, "m-1", { behind: "a-1" });
+    expect(await after(thread)).toBe("card m-1");
+    // Two servers look at the same state, and the slower one still has the old rights.
+    const { version, rows } = await lane(thread);
+    const where = { threadId: thread, place: PLACE };
+    expect(await store.holdLane(where, version, "card", { card: "newer", rows })).toBe(true);
+    expect(await store.holdLane(where, version, "card", { card: "older", rows })).toBe(false);
+    expect((await lane(thread)).heldBy).toBe("newer");
+  });
+
   it("takes them along when the person goes on after an error, with the card still there", async () => {
     const thread = await conversation();
     await answer(thread, "a-1", { run: await agent("pending_input") });
