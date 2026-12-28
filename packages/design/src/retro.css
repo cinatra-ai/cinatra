@@ -2538,9 +2538,8 @@
   font-weight: 600;
 }
 [data-theme="retro"] [data-slot="scope-list"],
-[data-theme="retro"] [data-slot="scope-empty"],
 [data-theme="retro"] [data-slot="scope-error"],
-[data-theme="retro"] [data-slot="scope-loading"] [data-slot="skeleton"] {
+[data-theme="retro"] [data-slot="scope-empty"] {
   border-radius: var(--radius-lg);
 }
 [data-theme="retro"] [data-slot="scope-list"],
@@ -2581,9 +2580,6 @@
   padding-inline: 10px;
   font-size: 0.8rem;
   line-height: inherit;
-}
-[data-theme="retro"] [data-slot="scope-loading"] [data-slot="skeleton"] {
-  background-color: var(--muted);
 }
 
 /* A box that is not a card (a row, a table frame, a banner) keeps its own

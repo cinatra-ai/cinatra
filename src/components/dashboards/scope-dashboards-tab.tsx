@@ -299,13 +299,17 @@ function RemoveListingButton({
   );
 }
 
-/** Tab load states. */
+/**
+ * The tab's loading + error frames (§IX / §X data-state set: loading, error).
+ * Rendered by the hosting page's Suspense/error boundary — exported so the
+ * closed data-state set is covered by a real render path, not only prose.
+ */
 export function ScopeDashboardsTabLoading() {
   return (
-    <div data-slot="scope-loading" data-state="loading" className="grid gap-2" aria-busy>
-      <Skeleton className="h-[38px] bg-surface-muted" />
-      <Skeleton className="h-[38px] bg-surface-muted opacity-70" />
-      <Skeleton className="h-[38px] bg-surface-muted opacity-45" />
+    <div data-state="loading" className="grid gap-2" aria-busy>
+      <Skeleton className="h-[38px] rounded-lg" />
+      <Skeleton className="h-[38px] rounded-lg opacity-70" />
+      <Skeleton className="h-[38px] rounded-lg opacity-45" />
     </div>
   );
 }

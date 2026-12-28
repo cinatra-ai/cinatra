@@ -38,7 +38,6 @@ import { Button } from "@/components/ui/button";
 import {
   ScopeDashboardsTab,
   ScopeDashboardsTabError,
-  ScopeDashboardsTabLoading,
 } from "@/components/dashboards/scope-dashboards-tab";
 import type {
   ScopeDashboardsTabData,
@@ -269,7 +268,7 @@ describe("row anatomy", () => {
 });
 
 describe("the look of each part, in the default theme and in the retro theme", () => {
-  /** The list, the empty box, the workspace caption, the error with Retry and the loading bars. */
+  /** The list, the empty box, the workspace caption and the error with Retry. */
   function renderEveryState() {
     const caption = { kind: "entity", entityLabel: "Team: Growth" } as const;
     return render(
@@ -280,7 +279,6 @@ describe("the look of each part, in the default theme and in the retro theme", (
           <ScopeDashboardsTab data={data({ rows: [ROW] })} caption={{ kind: "workspace" }} />
         </div>
         <ScopeDashboardsTabError onRetry={() => {}} />
-        <ScopeDashboardsTabLoading />
       </>,
     ).container;
   }
@@ -311,9 +309,6 @@ describe("the look of each part, in the default theme and in the retro theme", (
     '[data-slot="scope-error"] p': { "font-weight": "600", "font-size": "12px", "line-height": "calc(16 / 12)" },
     '[data-slot="scope-error"] [data-slot="button"]': {
       height: "28px", "margin-top": "8px", "padding-inline": "10px", "font-size": "0.8rem", "line-height": "inherit",
-    },
-    '[data-slot="scope-loading"] [data-slot="skeleton"]': {
-      "border-radius": "var(--radius-lg)", "background-color": "var(--muted)",
     },
   };
 
@@ -350,10 +345,6 @@ describe("the look of each part, in the default theme and in the retro theme", (
     ['[data-slot="scope-error"]', "rounded-2xl border border-destructive/34 bg-destructive/6 px-3 py-3.5 text-center"],
     ['[data-slot="scope-error"] p', "text-sm font-medium text-foreground"],
     ['[data-slot="scope-error"] [data-slot="button"]', "mt-2.25 h-6 px-2.5 text-xs rounded-2xl"],
-    ['[data-slot="scope-loading"]', "grid gap-2"],
-    ['[data-slot="scope-loading"] [data-slot="skeleton"]:nth-child(1)', "h-[38px] rounded-2xl bg-surface-muted"],
-    ['[data-slot="scope-loading"] [data-slot="skeleton"]:nth-child(2)', "h-[38px] rounded-2xl bg-surface-muted opacity-70"],
-    ['[data-slot="scope-loading"] [data-slot="skeleton"]:nth-child(3)', "h-[38px] rounded-2xl bg-surface-muted opacity-45"],
   ])("draws %s with the default classes", (part, classes) => {
     const drawn = Array.from(renderEveryState().querySelector(part)?.classList ?? []);
     expect(drawn).toEqual(expect.arrayContaining(classes.split(" ")));

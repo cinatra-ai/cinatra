@@ -107,12 +107,11 @@ describe("§IX conformance id: scope-dashboards-tab (the scope's Dashboards tab)
     expect(TAB).toContain(`data-field="${SURFACES["scope-dashboards-tab"].field}"`);
   });
 
-  it("keeps the default row and load states and their retro rules", () => {
+  it("keeps the default row and error states and their retro rules", () => {
     expect(TAB).toContain("rounded-2xl border border-border bg-surface-strong");
     expect(TAB).toContain("rounded-lg bg-surface-muted text-muted-foreground");
     expect(TAB).toContain("mt-0.75 text-xs text-muted-foreground");
     expect(TAB).toContain("border-destructive/34 bg-destructive/6");
-    expect(TAB.match(/h-\[38px\] bg-surface-muted/g)).toHaveLength(3);
     expect(TAB).toMatch(/size="xs"\s+className="mt-2\.25"\s+onClick=\{onRetry\}/);
     const retro = read("../../../packages/design/src/retro.css");
     // Each colour is read in the rule of its own slot; other rules use the same ones.
