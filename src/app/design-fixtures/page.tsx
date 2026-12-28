@@ -78,6 +78,15 @@ export default function DesignFixturesPage() {
 
         <Card className="border-line bg-surface backdrop-blur-none">
           <CardHeader>
+            <CardTitle>Import form — chosen file row</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <ImportFileRowFixture />
+          </CardContent>
+        </Card>
+
+        <Card className="border-line bg-surface backdrop-blur-none">
+          <CardHeader>
             <CardTitle>Sidebar primitive</CardTitle>
           </CardHeader>
           <CardContent>
@@ -91,15 +100,6 @@ export default function DesignFixturesPage() {
           </CardHeader>
           <CardContent>
             <LinerNotesFixture />
-          </CardContent>
-        </Card>
-
-        <Card className="border-line bg-surface backdrop-blur-none">
-          <CardHeader>
-            <CardTitle>Import form — chosen file row</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <ImportFileRowFixture />
           </CardContent>
         </Card>
 
