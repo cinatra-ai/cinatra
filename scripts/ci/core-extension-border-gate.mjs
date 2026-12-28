@@ -363,6 +363,7 @@ import { jsonLeafOccurrences, jsonPointer, KIND_SUFFIX_RE, leafParts, packLeafNa
 import { collectPassthroughSteps } from "./lib/passthrough-steps.mjs";
 import { brandIconSource, installedFontAwesomeBrands } from "./lib/brand-icon-packages.mjs";
 import { connectorDeclaredNames, scanAddressShortNames } from "./lib/address-short-names.mjs";
+import { scanRoleNames } from "./lib/role-names.mjs";
 import { Document, LineCounter, isAlias, isMap, isScalar, isSeq, parse as parseYaml, parseAllDocuments } from "yaml";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -485,7 +486,7 @@ let lastParsed = { file: null, text: null, sf: null };
 
 /** One parse of a file (no parent pointers) for the comment reading and the literal rules; the last
  *  file's tree is kept, so the readings of one file share one parse. */
-function parseSource(file, text) {
+export function parseSource(file, text) {
   if (lastParsed.file !== file || lastParsed.text !== text) {
     lastParsed = { file, text, sf: ts.createSourceFile(file, text, ts.ScriptTarget.Latest, /*setParentNodes*/ true, scriptKindOf(file)) };
   }
@@ -583,7 +584,7 @@ export function lockTypeIdNamespace(value, namespaces, workspacePackages) {
 /** A repeated crossing is a SEPARATE crossing. The second and later occurrence
  *  of the same rule and detail carries its ordinal into the detail, so it gets
  *  its own key and cannot ride the entry that covers the first. */
-function occurrenceDetail(counts, rule, detail) {
+export function occurrenceDetail(counts, rule, detail) {
   const k = `${rule}::${detail}`;
   const n = (counts.get(k) ?? 0) + 1;
   counts.set(k, n);
@@ -6815,6 +6816,8 @@ export const KNOWN_RULES = new Set([
   // cinatra#5364: reversed connector slugs and core readers of the hand catalog.
   "pack-slug-reversed-in-core",
   "hand-catalog-reader-in-core",
+  // cinatra#8164: roles and finding sources made of the words of a package's name.
+  "role-named-after-pack",
   // cinatra#5357, stage 2.
   "vendor-short-name-in-core-table",
   "vendor-short-name-in-core-job",
@@ -7271,6 +7274,7 @@ export function scanRepository({
           findings.push(...read(literals, true).filter((f) => literalKeys.has(f.shortName)).map(asConnectionKeyFinding));
         }
       }
+      findings.push(...scanRoleNames(parseSource(file, text), { packs: pinnedPacks, occurrenceDetail }));
       findings.push(...scanFlowShapeLiterals({ file, text, shapes }));
       packNamedValues.push(...scanPackNamedValues({ file, text, reader: packNamedValue }));
       findings.push(...scanHandCatalogReaders({ file, text, workspaceDirs, aliases }));

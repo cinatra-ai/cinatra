@@ -22,6 +22,7 @@
     "pack-table-literal",
     "pack-type-id-in-core",
     "port-shape",
+    "role-named-after-pack",
     "single-family-field-name-in-core",
     "single-family-step-kind-in-core",
     "single-package-declaration-reader",
@@ -1729,6 +1730,31 @@
       "rule": "pack-type-id-in-core",
       "key": "src/lib/register-email-providers.ts::@cinatra-ai/email:sent-email",
       "reason": "standing debt: provider registration names pack-declared type ids while the host owns the provider wiring. cinatra#4523 removes it."
+    },
+    {
+      "rule": "role-named-after-pack",
+      "key": "packages/agents/src/agent-roles.ts::agent-author (@cinatra-ai/author-agent)",
+      "reason": "The list of agent roles holds the role of the drafting agent. cinatra#8060 names the role after its duty."
+    },
+    {
+      "rule": "role-named-after-pack",
+      "key": "packages/agents/src/author-run-proposal.ts::agent-author (@cinatra-ai/author-agent)",
+      "reason": "Core finds the drafting agent by this role. cinatra#8060 names the role after its duty."
+    },
+    {
+      "rule": "role-named-after-pack",
+      "key": "packages/agents/src/creation-flow-packages.ts::agent-author (@cinatra-ai/author-agent)",
+      "reason": "Core finds the drafting agent by this role. cinatra#8060 names the role after its duty."
+    },
+    {
+      "rule": "role-named-after-pack",
+      "key": "src/lib/blog-post-artifact-materializer.ts::artifact-blog-post-body (@cinatra-ai/blog-post-artifact)",
+      "reason": "Core finds the package that stores a blog post by this role. cinatra#4865 removes the uses in core and with them the role."
+    },
+    {
+      "rule": "role-named-after-pack",
+      "key": "src/lib/extension-roles.ts::artifact-blog-post-body (@cinatra-ai/blog-post-artifact)",
+      "reason": "The list of optional roles holds the role of a blog post. cinatra#4865 removes the uses in core and with them the role."
     },
     {
       "rule": "single-family-field-name-in-core",
