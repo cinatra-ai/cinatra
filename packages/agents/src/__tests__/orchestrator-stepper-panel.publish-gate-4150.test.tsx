@@ -392,6 +392,8 @@ describe("OrchestratorStepperPanel at a publish gate (cinatra#4150)", () => {
     expect(container.querySelectorAll(CARD)).toHaveLength(1);
     // The settled record stands ABOVE the working surface, never in its place.
     expect(container.textContent).toContain(WORKING);
+    const box = container.querySelector('[data-slot="card-title"]')!;
+    expect(container.querySelector(CARD)!.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   // cinatra#7954: the box under the closed card names a listed step, and never shows a number. A run works on the listed
@@ -580,6 +582,8 @@ describe("OrchestratorStepperPanel at a publish gate (cinatra#4150)", () => {
     publishStateMock.mockImplementation(async () => ({ ...PENDING, state, deciderName: "Ana", reason: null }));
     await act(async () => give("decided"));
     await waitFor(() => expect(container.querySelector(`[data-conformance-id="publish-card-${state}"]`)).not.toBeNull());
+    const closed = [...container.querySelectorAll(CARD)].map((card) => card.getAttribute("data-lifecycle-card-state"));
+    expect(closed, "Only the closed card").toEqual([state]);
     expect(streamState.status).toBe("pending_approval");
     expect(box(container)).toEqual(["Running", PROCESSING, "Pause"]);
   });
@@ -612,8 +616,11 @@ describe("OrchestratorStepperPanel at a publish gate (cinatra#4150)", () => {
     });
     expect(land, "The read has begun").toBeDefined();
     runs("pending_approval");
+    streamState.interruptContext = STALE_GATE;
     await rerenderPanel();
+    expect(container.textContent, "The further question").toContain(GATE_CARD_TEXT);
     runs("running");
+    streamState.interruptContext = null;
     await rerenderPanel();
     // red-first-expect: The box after a further question
     expect(titleOf(container), "The box after a further question").toBe("Running");
