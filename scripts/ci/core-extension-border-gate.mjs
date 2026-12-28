@@ -4510,7 +4510,8 @@ function iconPackageExports(file, spec, name, modules) {
 
 /** Whether the module `spec` of `file` exports a picture as `name`: an image file, an icon package, or a
  *  file of the repository (resolveToolTableModule, TypeScript's own resolution) whose export of that name
- *  is one, also when it passes the name on from another module. Any other package is not read. */
+ *  is one, also when it passes the name on from another module. ES module exports only: `module.exports`
+ *  is not read. Any other package is not read. */
 function isExportedPicture(file, spec, name, read) {
   if (IMAGE_ADDRESS_RE.test(spec) || ICON_PACKAGE_RE.test(spec)) return true;
   const mod = read.modules && resolveToolTableModule(read.modules, file, spec);
@@ -4521,6 +4522,8 @@ function isExportedPicture(file, spec, name, read) {
   const own = statements.flatMap((st) => {
     if (ts.isExportAssignment(st)) return name === "default" ? [() => isPicture(st.expression, read)] : [];
     if (ts.isExportDeclaration(st)) {
+      // `export * as X from`: a whole module, which is not followed.
+      if (st.exportClause && ts.isNamespaceExport(st.exportClause)) return st.exportClause.name.text === name ? [() => false] : [];
       const el = st.exportClause && ts.isNamedExports(st.exportClause) && st.exportClause.elements.find((e) => e.name.text === name);
       if (!el) return [];
       const source = el.propertyName ?? el.name;
@@ -4529,8 +4532,9 @@ function isExportedPicture(file, spec, name, read) {
     const flags = ts.canHaveModifiers(st) ? ts.getCombinedModifierFlags(st) : 0;
     if (!(flags & ts.ModifierFlags.Export)) return [];
     if (ts.isVariableStatement(st)) {
-      const d = st.declarationList.declarations.find((x) => ts.isIdentifier(x.name) && x.name.text === name);
-      return d ? [() => Boolean(st.declarationList.flags & ts.NodeFlags.Const) && isPicture(d.initializer, read)] : [];
+      const d = st.declarationList.declarations.find((x) => boundIdentifiers(x.name, x).some(([id]) => id.text === name));
+      // A destructured name is the module's own export too; its value is not followed.
+      return d ? [() => ts.isIdentifier(d.name) && Boolean(st.declarationList.flags & ts.NodeFlags.Const) && isPicture(d.initializer, read)] : [];
     }
     if ((flags & ts.ModifierFlags.Default ? "default" : st.name?.text) !== name) return [];
     return [() => ts.isFunctionDeclaration(st) && isPicture(st, read)];

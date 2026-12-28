@@ -1903,12 +1903,12 @@ in the scopes of the file. These declarations are followed:
 - a `const`: its value is read
 - a function declaration: what it returns is read
 - a named or default import from a file of the repository, a workspace package too, found by TypeScript's
-  own module resolution: the exported `const`, function or default export of that name is read, also when the
+  own module resolution: its ES module export of that name (a `const`, a function or the default export) is read, also when the
   module passes the name on from another one (`export { … } from`, `export * from`); behind an `export * from` of an icon package, the
   names that the installed package exports are icons
 
-Not followed: a parameter, a `let` or `var`, a caught error, a destructured name, a class, a namespace import, and an import
-from any other package.
+Not followed: a parameter, a `let` or `var`, a caught error, a destructured name, a class, a namespace import or export
+(`import * as`, `export * as`), a CommonJS export (`module.exports`), and an import from any other package.
 
 What passes on purpose:
 
@@ -1934,6 +1934,7 @@ name whatever it draws, a whole page too, and so is a constant that holds a pict
 
 Not read (next stage):
 
+- A picture that a module exports in the CommonJS way (`module.exports = …`).
 - A mark held as text: path data (`"M4.98 3.5…"`, as core holds its share networks) or the source of an
   SVG (`"<svg …>"`).
 - A picture that a call returns (`memo(…)`, `createElement(…)`) or that is reached through a property
