@@ -41,7 +41,7 @@ async function save(threadId: string, messages: Message[], more: Message = {}, a
 }
 
 /** The server sends messages that waited: one row for each, behind the question before it. */
-async function send(threadId: string, after: string, ...messages: Message[]): Promise<void> {
+async function send(threadId: string, after: string | null, ...messages: Message[]): Promise<void> {
   let before = after;
   for (const message of messages) {
     await db.query(
@@ -205,6 +205,22 @@ describe.skipIf(!RUN)("the messages that waited and were sent", () => {
     expect(order(threadId)).toBe("q2 a3 s1 a2");
   });
 
+  it("stand before their answers also when the message before them is gone", async () => {
+    const threadId = newConversation();
+    await save(threadId, [asked("q1"), said("a1")]);
+    await send(threadId, "q1", asked("s1"), asked("s2"));
+    await answer(threadId, "a2", "s2");
+    await save(threadId, [asked("q2"), said("a3"), said("a2"), said("a4")], { removedMessageIds: ["q1", "a1"] });
+    expect(order(threadId)).toBe("q2 a3 s1 s2 a2 a4");
+  });
+
+  it("stand at the start when no question was before them", async () => {
+    const threadId = newConversation();
+    await save(threadId, [said("hello"), asked("q1")]);
+    await send(threadId, null, asked("s1"));
+    expect(order(threadId)).toBe("hello s1 q1");
+  });
+
   describe("and that a person removed", () => {
     const team = { ownerUserId: undefined, teamId: "team-1" };
     const people: [string, Message, string][] = [["in an own conversation", {}, "u-1"], ["in a conversation of a team", team, "u-2"]];
@@ -340,7 +356,7 @@ describe.skipIf(!RUN)("the messages that waited and were sent", () => {
       await waiting.changeWaitingMessage({ ...lane(threadId), id: "s1", page: "p", change: { kind: "delete" } });
       expect(read(threadId)).toBeNull();
       expect(listed()).toEqual([false, false]);
-      await send(threadId, "", asked("s1"));
+      await send(threadId, null, asked("s1"));
       expect(order(threadId)).toBe("s1");
       expect(listed()).toEqual([true, true]);
     });

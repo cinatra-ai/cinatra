@@ -9,7 +9,7 @@
  *   role, status       'user', 'completed'; without a run
  *   content            the whole message, as it waited
  *   asked_by_user_id   under whose rights it was answered
- *   after_message_id   the last question before it
+ *   after_message_id   the last question before it, or null when there was none
  *   created_at         rises from one message to the next, also in one statement
  *
  * ONE MESSAGE, ONE PLACE. While a message waits, and as soon as it has a row here, a
@@ -18,8 +18,8 @@
  *
  * THE PLACE. A page that shows the message saves its order, and this order counts. For
  * a page that does not know it, the message stands behind the question that it names
- * and the answers to that one. When that question is gone, it stands at the end: the
- * words of a person are not lost silently.
+ * and the answers to that one. When that question is gone, it stands before its answer,
+ * or at the end: the words of a person are not lost silently.
  *
  * A SAVE OF A PAGE THAT DOES NOT KNOW IT REMOVES NOTHING. Only a save that names the
  * message as removed takes it away, and its words with it. The row stays, so that an
@@ -72,8 +72,11 @@ export function inTheirPlace<R extends Row>(rows: readonly R[]): R[] {
   // A page can have an answer without its question. The question goes before it.
   const later = new Set(unsaved.flatMap(answersOf));
   for (const row of unsaved) {
-    const before = messages.findIndex((other) => nameOf(other) === row.after_message_id);
-    let place = before < 0 ? messages.length : before + 1;
+    let place = row.after_message_id === null ? 0 : messages.findIndex((other) => nameOf(other) === row.after_message_id) + 1;
+    if (place === 0 && row.after_message_id !== null) {
+      place = messages.findIndex((other) => later.has(nameOf(other)!));
+      if (place < 0) place = messages.length;
+    }
     while (messages[place]?.role === "assistant" && !later.has(nameOf(messages[place])!)) place += 1;
     messages.splice(place, 0, row);
     for (const answer of answersOf(row)) later.delete(answer);
