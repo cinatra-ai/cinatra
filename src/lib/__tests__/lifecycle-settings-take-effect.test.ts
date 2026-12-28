@@ -1335,6 +1335,13 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
     }
   }, 60_000);
 
+  it("(b) a wrong slot list is a finding, not an agent without slots (cinatra#7743)", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const r = await contextFindings(MADE_UP, flowOf([], [slotOf("voice", [], "override")]));
+    log.mockRestore();
+    expect(r).toEqual({ findings: [`${MADE_UP}: the screen cannot read the agent's slots (manifest-unreadable)`], slots: 0, cases: 0 });
+  });
+
   it("an assigned context reaches an override slot of one item and an accumulating slot at every scope", async () => {
     const flow = flowOf([], [
       slotOf("voice", "@example/made-up-voice-artifact", "override", 1),

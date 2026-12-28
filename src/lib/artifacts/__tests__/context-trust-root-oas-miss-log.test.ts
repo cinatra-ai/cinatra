@@ -151,6 +151,7 @@ describe("context trust-root OAS miss — server-log legibility (cinatra#2297 AC
     );
   });
 
+  // red-first-expect: to match object
   it("refuses a package whose slot list is wrong, and names the slot (cinatra#7743)", async () => {
     await expect(loadTrustedSlot("@cinatra-ai/wrong-slot-agent", "voice")).rejects.toMatchObject({
       status: 422,
