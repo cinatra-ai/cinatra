@@ -76,6 +76,12 @@ describe("core/extension border — a table that gives an extension a picture", 
     ]);
   });
 
+  it("refuses a row that refers to its picture by name", () => {
+    expect(scan('function InkwellLogo() {\n  return <svg />;\n}\nconst MARKS = { "Inkwell Cloud": InkwellLogo };')).toEqual(["4 Inkwell Cloud (object key)"]);
+    expect(scan('import { Globe } from "lucide-react";\nconst TILES = [{ name: "QuillPress", icon: Globe }];')).toEqual(["2 QuillPress (record)"]);
+    expect(scan('const blueSquare = <svg />;\nconst MARKS = new Map([["quill-site", blueSquare]]);')).toEqual(["2 quill-site (pair)"]);
+  });
+
   // One row per form: what the file holds before the table, the value beside the name, and whether it is a picture.
   const FORMS: [string, string, string, boolean][] = [
     ["JSX", "", "<svg />", true],
@@ -93,15 +99,50 @@ describe("core/extension border — a table that gives an extension a picture", 
     ["a picture after ??", "", "custom ?? <svg />", true],
     ["an imported image file", 'import mark from "./quill.svg";', "mark", true],
     ["an imported image in a file where a function uses the name again", 'import mark from "./quill.svg";\nconst f = (mark: string) => mark;', "mark", true],
-    ["an imported component, which is not read", 'import { QuillLogo } from "./quill-logo";', "QuillLogo", false],
-    ["an imported schema", 'import { QuillPolicySchema } from "./policy";', "QuillPolicySchema", false],
-    ["a constant of the file, which is not followed", "const mark = <svg />;", "mark", false],
+    ["a component imported from another file, which is not read", 'import { QuillLogo } from "./quill-logo";', "QuillLogo", false],
+    ["a component of the file", "function QuillLogo() { return <svg />; }", "QuillLogo", true],
+    ["an overloaded component of the file", "function QuillLogo(a: string): unknown;\nfunction QuillLogo(a?: unknown) { return <svg />; }", "QuillLogo", true],
+    ["a component of the file written as a constant", "const QuillLogo = () => <svg />;", "QuillLogo", true],
+    ["a constant of the file that holds JSX", "const mark = <svg />;", "mark", true],
+    ["a constant of the file that holds an image address", 'const mark = "/marks/quill.svg" as const;', "mark", true],
+    ["a constant of the file that holds a record with a picture", 'const QUILL = { label: "Site", logo: "/marks/quill.svg" };', "QUILL", true],
+    ["a constant that names a component", "const Logo = () => <svg />;\nconst Mark = Logo;", "Mark", true],
+    ["a name for a picture in a condition", "const mark = <svg />;", "dark ? mark : null", true],
+    ["an icon of an icon package", 'import { Globe } from "lucide-react";', "Globe", true],
+    ["an icon of an entry of an icon package", 'import { FaPen } from "react-icons/fa6";', "FaPen", true],
+    ["the default export of an icon's own module", 'import SiQuill from "@icons-pack/react-simple-icons/icons/SiQuill.mjs";', "SiQuill", true],
+    ["a value of any other package", 'import { QuillSchema } from "zod";', "QuillSchema", false],
+    ["a variable that is no constant", "let mark = <svg />;", "mark", false],
+    ["a constant that holds text", 'const QuillLogo = "Quill";', "QuillLogo", false],
+    ["a function that returns text", 'function QuillLogo() { return "Quill"; }', "QuillLogo", false],
+    ["a name that nothing in the file declares", "", "QuillLogo", false],
+    ["two constants that name each other", "const a = b;\nconst b = a;", "a", false],
+    ["a picture after &&", "const mark = <svg />;", "shown && mark", true],
+    ["an image address after &&", "", 'shown && "/marks/quill.svg"', true],
+    ["a constant with a picture before &&", 'const banner = shown ? "/header.png" : null;', 'banner && "text-background"', false],
+    ["an imported image before &&", 'import banner from "./header.png";', 'banner && "text-background"', false],
+    ["a constant that holds such a condition", 'const banner = "/header.png";\nconst tone = banner && "text-background";', "tone", false],
+    ["a picture on both sides of &&", 'const mark = <svg />;', "mark && mark", true],
+    ["a name for a picture before ||", "const mark = <svg />;", 'mark || "Quill"', true],
+    ["an imported image in a file where a parameter has its name", 'import mark from "./quill.svg";\nconst rows = (mark: string) => ({ inkwell: mark });', "mark", true],
   ];
   it.each(FORMS)("reads %s", (_form, before, value, picture) => {
     const at = before.split("\n").length + 1;
     expect(scan(`${before}\nconst T = { quillpress: ${value} };`)).toEqual(picture ? [`${at} quillpress (object key)`] : []);
     expect(scan(`${before}\nconst T = [{ name: "quillpress", value: ${value} }];`)).toEqual(picture ? [`${at} quillpress (record)`] : []);
     expect(scan(`${before}\nconst T = [["quillpress", ${value}]];`)).toEqual(picture ? [`${at} quillpress (pair)`] : []);
+  });
+
+  it("follows a name by the scopes of its file", () => {
+    const mark = "const mark = <svg />;\n";
+    expect(scan(`${mark}const rows = (mark: string) => [{ name: "quillpress", value: mark }];`)).toEqual([]);
+    expect(scan(`${mark}function rows() {\n  const mark = "Quill";\n  return { quillpress: mark };\n}`)).toEqual([]);
+    expect(scan(`function rows() {\n  const mark = <svg />;\n  return { quillpress: mark };\n}`)).toEqual(["3 quillpress (object key)"]);
+    expect(scan(`${mark}const T = [{ name: "quillpress", mark }];`)).toEqual(["2 quillpress (record)"]);
+    expect(scan(`${mark}try { run(); } catch (mark) {\n  log({ name: "quillpress", mark }, { quillpress: mark });\n}`)).toEqual([]);
+    expect(scan(`${mark}function rows() {\n  if (on) { var mark = "Quill"; }\n  return { quillpress: mark };\n}`)).toEqual([]);
+    expect(scan(`${mark}const f = function mark() {\n  return { quillpress: mark };\n};`)).toEqual([]);
+    expect(scan(`${mark}for (const mark of names) use({ quillpress: mark });`)).toEqual([]);
   });
 
   it("passes a table that holds no picture, and a picture that no extension's name stands beside", () => {

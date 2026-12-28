@@ -453,6 +453,17 @@ describe("core/extension border — the repository itself", () => {
     const removing = entries.map((x) => [x.key, /\bcinatra#(\d+) removes it\b/.exec(x.reason)?.[1] ?? null]);
     expect(removing.filter(([, n]) => n === null || n === "5354")).toEqual([]);
   });
+
+  // cinatra#4866: this proves only that the places the scan finds are exactly the recorded ones.
+  it("pack-named-value-in-core: every finding is recorded, and nothing else is", () => {
+    const RULE = "pack-named-value-in-core";
+    const found = result.findings.filter((f) => f.rule === RULE).map((f) => `${f.file}::${f.detail}`).sort();
+    const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+    const entries = doc.entries.filter((x: { rule: string }) => x.rule === RULE) as { key: string }[];
+    expect(doc.rules).toContain(RULE);
+    // red-first-expect: The scan finds the recorded places
+    expect(found, "The scan finds the recorded places").toEqual(entries.map((x) => x.key).sort());
+  });
 });
 
 // THE CONVERGENCE ROUND. Each test below was written RED against the first
