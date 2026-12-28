@@ -41,6 +41,7 @@ describe("tool answers", () => {
   const cycle: Record<string, unknown> = { a: 1 };
   cycle.self = [cycle];
   const hidden = Object.defineProperty({ a: 1 }, "b", { value: 2, enumerable: false });
+  const ownIterator = Object.create(Array.prototype, { [Symbol.iterator]: { value: function* () { yield 1; } } });
   let deep: unknown = 1;
   for (let level = 0; level < 100_000; level++) deep = [deep];
   it.each<[string, unknown, string | null]>([
@@ -79,6 +80,12 @@ describe("tool answers", () => {
     ["a plain object of another realm", runInNewContext("({ a: { b: 1 } })"), '{"a":{"b":1}}'],
     ["a class object of another realm", runInNewContext("new (class Row { a = 1; })()"), null],
     ["a subclass of Array, as the list it is", (class Rows extends Array<number> {}).of(1, 2), "[1,2]"],
+    ["a list of another realm", runInNewContext("[1, { a: [2] }]"), '[1,{"a":[2]}]'],
+    ["a list with its own iterator", Object.setPrototypeOf([1, 2], ownIterator), "[1,2]"],
+    ["a list that inherits toJSON", (class Rows extends Array<number> { toJSON() { return "a"; } }).of(1), null],
+    ["a toJSON function", { a: 1, toJSON: () => ({ b: 2 }) }, null],
+    ["a toJSON function in a field", { a: { toJSON: () => 1 } }, null],
+    ["a field named toJSON that is data", { toJSON: "a" }, '{"toJSON":"a"}'],
     ["a field named __proto__", JSON.parse('{"__proto__":{"a":1}}'), '{"__proto__":{"a":1}}'],
     ["parsed JSON", JSON.parse('{"a":[null,true,1.5,"b",{}]}'), '{"a":[null,true,1.5,"b",{}]}'],
   ])("reads a plain answer: %s", (_name, value, json) => {
@@ -102,11 +109,60 @@ describe("tool answers", () => {
     expect(reads.sort()).toEqual(["bytes", "mark", "mimeType", "name", "parts", "type"]);
   });
 
-  it("stops at a cycle at once and does not run on until the stack is full", () => {
+  // The getter gives an object around it first and plain data later, so only one read finds the cycle.
+  it("finds a cycle at the root, in a field, in a list and in a file part, on the first read", () => {
+    const loop = (around: (inner: object) => unknown) => {
+      let reads = 0;
+      const inner: object = { get again() { return reads++ ? 1 : value; } };
+      const value = around(inner);
+      return { value, reads: () => reads };
+    };
+    for (const { value, reads } of [
+      loop((inner) => inner),
+      loop((inner) => ({ a: inner })),
+      loop((inner) => [inner]),
+      loop((inner) => ({ cinatraToolAnswer: 1, parts: [{ ...text("a"), inner }] })),
+    ]) {
+      expect(prepareLlmToolAnswer(value, input, "test")).toEqual(unreadable);
+      expect(reads()).toBe(1);
+    }
+  });
+
+  it("reads in the order of JSON, so a value that changes on each read gives the same text", () => {
+    const build = () => {
+      let count = 0;
+      const next = { enumerable: true, get: () => ++count };
+      const list = Object.defineProperties([0, 0], { 0: next, 1: next });
+      return Object.defineProperties({}, {
+        b: next, a: { enumerable: true, value: { list, c: 0 } }, 7: next, d: next,
+      });
+    };
+    expect(JSON.stringify(build())).toBe('{"7":1,"b":2,"a":{"list":[3,4],"c":0},"d":5}');
+    expect(prepareLlmToolAnswer(build(), input, "test").answer).toEqual([text(JSON.stringify(build()))]);
+  });
+
+  it("reads a field named toJSON once", () => {
     let reads = 0;
-    const loop = { get self() { reads++; return loop; } } as object;
-    expect(prepareLlmToolAnswer({ loop }, input, "test")).toEqual(unreadable);
+    const value = { get toJSON() { return reads++; } };
+    expect(prepareLlmToolAnswer(value, input, "test").answer).toEqual([text('{"toJSON":0}')]);
     expect(reads).toBe(1);
+  });
+
+  it("does not opt in on a second look when the mark changes", () => {
+    let reads = 0;
+    const value = { get cinatraToolAnswer() { return reads++; }, parts: [text("a")] };
+    expect(prepareLlmToolAnswer(value, input, "test").answer).toEqual([
+      text('{"cinatraToolAnswer":0,"parts":[{"type":"text","text":"a"}]}'),
+    ]);
+  });
+
+  it("takes a marked answer of another realm with its bytes", () => {
+    const value = runInNewContext(`({ cinatraToolAnswer: 1, parts: [
+      { type: "file", name: "book.pdf", mimeType: "application/pdf", bytes: new Uint8Array([2]) },
+    ] })`);
+    const { answer } = prepareLlmToolAnswer(value, input, "test");
+    expect(answer).toEqual([file]);
+    expect(Object.getPrototypeOf((answer[0] as typeof file).bytes)).toBe(Uint8Array.prototype);
   });
 
   it("gives the bytes memory of their own, so the tool cannot change them later", () => {
@@ -244,7 +300,11 @@ describe("tool answers", () => {
         { cinatraToolAnswer: 1, parts: [file, { ...image, mimeType: "png" }] },
         { cinatraToolAnswer: 1, parts: [file, { ...image, name: 1 }] },
         { cinatraToolAnswer: 1, parts: [file, { ...image, type: "audio" }] },
+        { cinatraToolAnswer: 1, parts: [file, { ...image, bytes: new Uint16Array([1]) }] },
+        { cinatraToolAnswer: 1, parts: [file, { ...image, bytes: { ...image.bytes } }] },
+        { cinatraToolAnswer: 1, parts: [file], at: new Date(0) },
         { cinatraToolAnswer: 1, parts: [file, null] },
+        { cinatraToolAnswer: 1, parts: [file, "a"] },
         { cinatraToolAnswer: 1, parts: new Array(1) },
         { cinatraToolAnswer: 1, parts: [] },
         { cinatraToolAnswer: 1, count: 42 },

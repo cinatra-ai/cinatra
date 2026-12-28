@@ -691,63 +691,87 @@ function asciiLower(value: string): string {
   return value.replace(/[A-Z]/g, (c) => c.toLowerCase());
 }
 
-/**
- * The entries of a list or a plain object of the tool, each read once, in a new
- * list or object. It throws for every other object (a Date, a Map, a class
- * instance) and for what JSON would leave out without a word: a field with a
- * symbol as its key, a hidden field, a field written on a list. A subclass of
- * Array counts as the list that JSON writes for it.
- */
-function ownFields(value: object): unknown[] | Record<string, unknown> {
-  const own = Reflect.ownKeys(value).length;
-  if (Array.isArray(value)) {
-    // A list has one more own key, its length.
-    if (own !== value.length + 1) throw new TypeError("A list with holes or extra fields");
-    return Array.from(value as unknown[]);
-  }
-  const prototype: unknown = Object.getPrototypeOf(value);
-  // The second test is for a plain object of another realm.
-  if (prototype !== null && Object.getPrototypeOf(prototype) !== null) throw new TypeError("Not a plain object");
-  const entries = Object.entries(value);
-  if (entries.length !== own) throw new TypeError("A field that JSON leaves out");
-  return Object.fromEntries(entries);
+/** The language's own tag of a byte array: "Uint8Array" for one of any realm and for a Buffer, undefined for a look-alike or a Proxy. */
+const typedArrayTag = Object.getOwnPropertyDescriptor(
+  Object.getPrototypeOf(Uint8Array.prototype) as object,
+  Symbol.toStringTag,
+)!.get!;
+
+function isByteArray(value: unknown): value is Uint8Array {
+  return typedArrayTag.call(value) === "Uint8Array";
 }
 
 /**
- * Decides what a plain answer may hold and copies it: null, strings, booleans,
- * finite numbers, lists and plain objects. It throws for everything that JSON
- * would refuse or turn into something else. Two changes are meant: -0 is sent
- * as 0, and a field that is `undefined` is left out, like a missing one.
- * `above` are the objects around `value`: one of them again is a cycle.
+ * The only place that reads what a tool returned. It copies the answer in the
+ * order in which `JSON.stringify` reads it, a list by its length and indexes and
+ * an object by its keys, and reads each property once. All later steps use the
+ * copy. It accepts null, strings, booleans, finite numbers, lists, plain objects
+ * and byte arrays, and throws for everything that JSON would refuse, leave out
+ * without a word or turn into something else, a `toJSON` function too. Two
+ * changes are meant: -0 is sent as 0, and a field that is `undefined` is left
+ * out, like a missing one. `above` are the objects around `value`: one of them
+ * again is a cycle.
  */
-function copyPlainValue(value: unknown, above: readonly object[] = []): unknown {
+function copyAnswer(value: unknown, above: Set<object> = new Set()): unknown {
   if (value === null || typeof value === "string" || typeof value === "boolean") return value;
   if (typeof value === "number" && Number.isFinite(value)) return value;
-  if (typeof value !== "object" || above.includes(value)) throw new TypeError("JSON cannot express this value");
-  const inside = [...above, value];
-  const fields = ownFields(value);
-  if (Array.isArray(fields)) return fields.map((entry) => copyPlainValue(entry, inside));
-  return Object.fromEntries(
-    Object.entries(fields)
-      .filter(([, field]) => field !== undefined)
-      .map(([key, field]) => [key, copyPlainValue(field, inside)]),
-  );
+  if (typeof value !== "object" || above.has(value)) throw new TypeError("JSON cannot express this value");
+  // Memory of their own, also for shared memory. It throws for detached bytes.
+  if (isByteArray(value)) return new Uint8Array(value);
+  // A `toJSON` of the object's own is one of the fields below.
+  if (!Object.hasOwn(value, "toJSON") && typeof (value as { toJSON?: unknown }).toJSON === "function") {
+    throw new TypeError("An object that writes its own JSON");
+  }
+  above.add(value);
+  const copy = Array.isArray(value) ? copyList(value, above) : copyPlainObject(value, above);
+  above.delete(value);
+  return copy;
 }
 
-/** One part of a marked answer, with its bytes in memory of their own; a wrong part throws. */
-function copyPart(value: unknown): LlmToolAnswerPart {
-  if (typeof value !== "object" || value === null) throw new TypeError("Invalid tool answer part");
-  const part = ownFields(value) as LlmToolAnswerPart;
-  if (part.type === "text") {
+function copyList(list: readonly unknown[], above: Set<object>): unknown[] {
+  const length = list.length;
+  // A list has one more own key, its length. JSON leaves out any other.
+  if (Reflect.ownKeys(list).length !== length + 1) throw new TypeError("A list with holes or extra fields");
+  const copy: unknown[] = [];
+  for (let index = 0; index < length; index++) copy.push(copyAnswer(list[index], above));
+  return copy;
+}
+
+function copyPlainObject(value: object, above: Set<object>): Record<string, unknown> {
+  const prototype: unknown = Object.getPrototypeOf(value);
+  // The second test is for a plain object of any realm.
+  if (prototype !== null && Object.getPrototypeOf(prototype) !== null) throw new TypeError("Not a plain object");
+  const keys = Object.keys(value);
+  // JSON leaves out a hidden field and a field with a symbol as its key.
+  if (keys.length !== Reflect.ownKeys(value).length) throw new TypeError("A field that JSON leaves out");
+  const fields: [string, unknown][] = [];
+  for (const key of keys) {
+    const field = (value as Record<string, unknown>)[key];
+    if (field !== undefined) fields.push([key, copyAnswer(field, above)]);
+  }
+  return Object.fromEntries(fields);
+}
+
+/** The JSON of a copied plain answer. Bytes belong into a file part only. */
+function plainAnswerJson(copy: unknown): string {
+  return JSON.stringify(copy, (_key, value: unknown) => {
+    if (isByteArray(value)) throw new TypeError("Bytes outside a file part");
+    return value;
+  });
+}
+
+/** Checks one part of a copied answer; a wrong part throws. */
+function checkPart(copy: unknown): LlmToolAnswerPart {
+  const part = copy as LlmToolAnswerPart | null;
+  if (part?.type === "text") {
     if (typeof part.text === "string") return { type: "text", text: part.text };
-  } else if (part.type === "image" || part.type === "file") {
+  } else if (part?.type === "image" || part?.type === "file") {
     const { type, mimeType, name, bytes } = part;
     if (
       typeof mimeType === "string" && ATTACHMENT_MIME_ENTRY.test(asciiLower(mimeType)) &&
-      !mimeType.endsWith("/") && typeof name === "string" && bytes instanceof Uint8Array
+      !mimeType.endsWith("/") && typeof name === "string" && isByteArray(bytes)
     ) {
-      // Also takes the bytes out of shared memory, and throws when they are detached.
-      return { type, mimeType, name, bytes: new Uint8Array(bytes) };
+      return { type, mimeType, name, bytes };
     }
   }
   throw new TypeError("Invalid tool answer part");
@@ -764,10 +788,9 @@ function noteLabel(text: string): string {
 }
 
 /**
- * Takes what a function tool returned: a plain answer (`copyPlainValue`) or an
- * `LlmToolAnswer`. Anything else gives the one sentence below, a Date too: a
- * tool returns a date as text. The answer is read once, and only the copy of it
- * is used, so the tool cannot change the result later.
+ * Takes what a function tool returned: a plain answer or an `LlmToolAnswer`.
+ * What `copyAnswer` does not accept gives the one sentence below, a Date too: a
+ * tool returns a date as text. The tool cannot change the result later.
  *
  * Only the text parts spend the shared limit. Notes about files survive a cut.
  */
@@ -775,12 +798,12 @@ export function prepareLlmToolAnswer(value: unknown, input: unknown, modelId: st
   const textOnly = (text: string): PreparedLlmToolAnswer => ({ answer: [{ type: "text", text }], message: [] });
   let parts: LlmToolAnswerPart[];
   try {
-    const read = typeof value === "object" && value !== null ? ownFields(value) : value;
-    const marked = read as { cinatraToolAnswer?: unknown; parts?: unknown } | null | undefined;
+    const copy = copyAnswer(value);
+    const marked = copy as { cinatraToolAnswer?: unknown; parts?: unknown } | null;
     // Only the exact mark opts in; any other value of the field is the tool's own data.
-    if (marked?.cinatraToolAnswer !== 1) return textOnly(cutLlmToolAnswerText(JSON.stringify(copyPlainValue(read))));
+    if (marked?.cinatraToolAnswer !== 1) return textOnly(cutLlmToolAnswerText(plainAnswerJson(copy)));
     if (!Array.isArray(marked.parts) || !marked.parts.length) throw new TypeError("Invalid tool answer parts");
-    parts = (ownFields(marked.parts) as unknown[]).map(copyPart);
+    parts = marked.parts.map(checkPart);
   } catch {
     return textOnly("The tool's answer could not be read.");
   }
