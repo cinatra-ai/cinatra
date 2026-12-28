@@ -188,7 +188,7 @@ const add = (threadId: string, id: string, over: Over = {}) =>
   store.addWaitingMessage({
     threadId, place: PLACE, id, content: { id, role: "user", content: `text of ${id}`, ...over.content },
     askedByUserId: over.user ?? "u-1", askedInOrgId: over.org === undefined ? "org-1" : over.org,
-    assistant: over.assistant ?? null, behind: over.behind ?? null,
+    assistant: over.assistant ?? null, behind: over.behind ?? null, knownCards: [],
   });
 const change = (threadId: string, id: string, wanted: Parameters<typeof store.changeWaitingMessage>[0]["change"], page = "page-a") =>
   store.changeWaitingMessage({ threadId, place: PLACE, id, page, change: wanted });

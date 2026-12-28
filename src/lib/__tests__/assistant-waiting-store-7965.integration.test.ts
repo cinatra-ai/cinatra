@@ -69,6 +69,7 @@ const add = (threadId: string, id: string, over: { text?: string; files?: File[]
   store.addWaitingMessage({
     threadId, place: PLACE, id, content: message(id, over.text ?? `text of ${id}`, over.files),
     askedByUserId: over.user ?? "u-1", askedInOrgId: over.org === undefined ? "org-1" : over.org, assistant: null, behind: null,
+    knownCards: [],
   });
 type Change = Parameters<typeof store.changeWaitingMessage>[0]["change"];
 const change = (threadId: string, id: string, page: string, wanted: Change) =>

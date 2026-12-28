@@ -6,8 +6,8 @@ import "server-only";
  *
  * WHAT WAITS IS ASKED WHERE IT IS DECIDED, and not in the message that shows it: the run, the
  * review, the choice of skills and the schedule have a state of their own. Only a form in the
- * text has none. It is open as long as no later message of an assistant stands behind it,
- * which is also when the page offers it.
+ * text has none. It is open as long as it stands in the last message, and only then does the
+ * page offer it.
  *
  * ONLY A CARD THAT THIS PERSON MAY ANSWER HOLDS. The others would hold for ever. The right is
  * the one that the button of the card needs.
@@ -72,13 +72,16 @@ export async function cardWaitsFor(input: Person & {
 
 async function openCards(threadId: string, messages: Message[], behind: string | null): Promise<Card[]> {
   const shown = messages.filter((message) => message.role === "assistant");
-  const calls = shown.flatMap((message) => [...listOf(message.parts), ...listOf(message.lifecycleParts)]);
-  const runs = calls.flatMap((call) => (typeof call.runId === "string" ? [call.runId] : []));
+  const runs: string[] = [];
   const reviews: { runId: string; reviewTaskId: string }[] = [];
   const proposals: Card[] = [];
   for (const message of shown) {
-    const own = [...listOf(message.parts), ...listOf(message.lifecycleParts)].flatMap((call) => listOf(call.views));
-    for (const { viewType, ref } of [...listOf(message.dataParts), ...own]) {
+    const calls = [
+      ...listOf(message.parts), ...listOf(message.lifecycleParts),
+      ...listOf(message.thoughtGroups).flatMap((group) => listOf(group.toolCalls)),
+    ];
+    for (const { runId } of calls) if (typeof runId === "string") runs.push(runId);
+    for (const { viewType, ref } of [...listOf(message.dataParts), ...calls.flatMap((call) => listOf(call.views))]) {
       if (typeof ref !== "string") continue;
       if (viewType === "artifact_review_gate") {
         const review = decodeLifecycleGateRef(ref);
@@ -97,20 +100,21 @@ async function openCards(threadId: string, messages: Message[], behind: string |
       }
     }
   }
-  return [...(await openForm(shown.at(-1), behind)), ...proposals, ...(await cardsOfRuns(threadId, behind, runs, reviews))];
+  return [...(await openForms(messages.at(-1), behind)), ...proposals, ...(await cardsOfRuns(threadId, behind, runs, reviews))];
 }
 
-/** The page offers only the form in the last message of an assistant, and only when the
- *  extension that has it is there. */
-async function openForm(last: Message | undefined, behind: string | null): Promise<Card[]> {
-  const signs = typeof last?.content === "string" ? [...last.content.matchAll(FORM)] : [];
+/** The page offers only a form in the last message, and only when its extension is there. */
+async function openForms(last: Message | undefined, behind: string | null): Promise<Card[]> {
+  if (last?.role !== "assistant" || typeof last.content !== "string") return [];
+  const signs = [...last.content.matchAll(FORM)];
   if (signs.length === 0) return [];
   const manifests = await getAllManifests();
-  const offered = signs.some(([, form, kind]) => manifests.some(({ id, wizard }) =>
-    form
-      ? form.startsWith(`${id}.`) || wizard?.steps.some((step) => step.widgetId === form)
-      : wizard?.confirmation.resourceType === kind));
-  return offered ? [{ name: `form:${last!.id}`, before: last!.id !== behind, mayAnswer: async () => true }] : [];
+  return signs
+    .filter(([, form, kind]) => manifests.some(({ id, wizard }) =>
+      form
+        ? form.startsWith(`${id}.`) || wizard?.steps.some((step) => step.widgetId === form)
+        : wizard?.confirmation.resourceType === kind))
+    .map(([sign]) => ({ name: `form:${last.id}:${sign}`, before: last.id !== behind, mayAnswer: async () => true }));
 }
 
 /** What an answer to each kind of card needs, as its button asks for it. */
