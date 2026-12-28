@@ -380,6 +380,25 @@ describe.skipIf(!RUN)("an open card and the messages that wait", () => {
       expect(await after(thread)).toBe("free");
     });
 
+    it("holds nothing when it stood there before the person wrote", async () => {
+      const thread = await conversation();
+      await answer(thread, "a-1", { content: `[widget:new-offer:${FORM_ID}]` });
+      await add(thread, "m-1");
+      expect(await after(thread)).toBe("free");
+      expect(asked.get(thread)).toEqual(["text of m-1"]);
+    });
+
+    it("holds nothing when a word of the person already stands behind it", async () => {
+      const messages = [
+        { id: "a-1", role: "assistant", content: `[widget:new-offer:${FORM_ID}]` },
+        { id: "q-2", role: "user", content: "Something else" },
+      ];
+      const waits = (shown: typeof messages) =>
+        cards.cardWaitsFor({ threadId: "t-form", messages: shown, known: [], userId: "u-1", orgId: "org-1" });
+      expect(await waits(messages.slice(0, 1))).toBe(true);
+      expect(await waits(messages)).toBe(false);
+    });
+
     it("holds nothing when the page does not offer it any more", async () => {
       const thread = await conversation();
       const content = `[widget:new-offer:${FORM_ID}]`;
