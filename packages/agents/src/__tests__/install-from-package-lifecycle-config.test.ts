@@ -43,6 +43,10 @@ const PKG = "@cinatra-ai/repairing-agent";
 
 /** The `cinatra.lifecycle` block the fixture tarball's manifest declares. */
 let LIFECYCLE: unknown = undefined;
+/** What a case adds to the compile result, to the manifest and to its `cinatra` block. */
+let COMPILED: Record<string, unknown> = {};
+let MANIFEST: Record<string, unknown> = {};
+let CINATRA: Record<string, unknown> = {};
 
 vi.mock("@cinatra-ai/extensions/manifest-dependencies", () => ({
   parseManifestDependencyEdges: vi.fn(() => ({ edges: [], source: "canonical" })),
@@ -75,7 +79,9 @@ vi.mock("@cinatra-ai/registries", () => ({
     manifest: {
       name: PKG,
       version: "1.0.0",
+      ...MANIFEST,
       cinatra: {
+        ...CINATRA,
         packageType: "agent-package",
         manifestVersion: "1",
         type: "leaf",
@@ -117,9 +123,12 @@ const updateTemplate = vi.fn(async (..._a: unknown[]) => {});
 vi.mock("../store", () => ({
   readAgentTemplateByPackageName: (...a: unknown[]) => readTemplate(...(a as [])),
   // cinatra#2616: the install/import paths now treat a null result as a
-  // REFUSAL, so the stub must return the row it "updated".
-  updateAgentTemplate: async (...a: unknown[]) =>
-    (await updateTemplate(...(a as []))) ?? { id: (a as [string])[0] },
+  // REFUSAL, so the stub must return the row it "updated". A test that says null
+  // gets null, as from the store.
+  updateAgentTemplate: async (...a: unknown[]) => {
+    const result: unknown = await updateTemplate(...(a as []));
+    return result === undefined ? { id: (a as [string])[0] } : result;
+  },
   updateAgentTemplatePackageVersion: vi.fn(async () => {}),
   createAgentVersion: (...a: unknown[]) => createVersion(...(a as [])),
 }));
@@ -146,6 +155,7 @@ vi.mock("../oas-compiler", () => ({
       triggerMode: "full",
       gatedSteps: [],
       cinatraConfig: null,
+      ...COMPILED,
     },
   }),
 }));
@@ -168,9 +178,11 @@ vi.mock("../materialize-agent-package", () => ({
 vi.mock("../wayflow-reload-client", () => ({ triggerWayflowReload: async () => ({ ok: true }) }));
 
 import { installAgentFromPackage, syncCompiledTemplateToDb } from "../install-from-package";
-import { writeDependencyEdgesToCanonicalRows } from "@cinatra-ai/extensions/manifest-dependencies";
+import { parseManifestDependencyEdges, writeDependencyEdgesToCanonicalRows } from "@cinatra-ai/extensions/manifest-dependencies";
 
-const install = () => installAgentFromPackage({ packageName: PKG, orgId: "org-1" });
+const TEAM = { level: "team", id: "team-1" } as const;
+const install = (over: Partial<Parameters<typeof installAgentFromPackage>[0]> = {}) =>
+  installAgentFromPackage({ packageName: PKG, orgId: "org-1", ...over });
 
 const freshSeed = () => (createLocal.mock.calls[0]?.[0] as { seed: Record<string, unknown> }).seed;
 const upsertPatch = () => updateTemplate.mock.calls[0]?.[1] as Record<string, unknown>;
@@ -184,9 +196,14 @@ beforeEach(() => {
   createLocal.mockImplementation(async () => ({ templateId: "tpl-fresh", versionId: "ver-fresh" }));
   readTemplate.mockReset();
   readTemplate.mockResolvedValue(null);
+  updateTemplate.mockReset();
+  updateTemplate.mockImplementation(async () => {});
   createVersion.mockReset();
   createVersion.mockImplementation(async () => {});
   LIFECYCLE = undefined;
+  COMPILED = {};
+  MANIFEST = {};
+  CINATRA = {};
 });
 
 describe("cinatra#2047 D-1 — installAgentFromPackage compiles cinatra.lifecycle onto the template row", () => {
@@ -257,6 +274,108 @@ describe("cinatra#2047 D-1 — installAgentFromPackage compiles cinatra.lifecycl
     expect(updateTemplate).toHaveBeenCalledTimes(1);
     expect(updateTemplate.mock.calls[0]?.[0]).toBe("tpl-fresh");
     expect(updateTemplate.mock.calls[0]?.[1]).toEqual({ lifecycleConfig: null });
+  });
+
+  describe("the place chosen for a new agent is the last write (cinatra#7661)", () => {
+    it("a first install that fails before it stores no place, and the retry on the record it left does", async () => {
+      vi.mocked(writeDependencyEdgesToCanonicalRows).mockRejectedValueOnce(new Error("edge write failed"));
+      await expect(install({ installedFor: TEAM })).rejects.toThrow(/edge write failed/);
+      expect(freshSeed()).not.toHaveProperty("installedFor");
+      expect(updateTemplate).not.toHaveBeenCalled();
+
+      // The failed install left its record, so the retry updates it.
+      readTemplate.mockResolvedValue({ id: "tpl-fresh", status: "active", installedFor: null } as never);
+      createLocal.mockClear();
+      await install({ installedFor: TEAM });
+      expect(createLocal).not.toHaveBeenCalled();
+      expect(updateTemplate).toHaveBeenCalledTimes(1);
+      expect(updateTemplate.mock.calls[0]?.[0]).toBe("tpl-fresh");
+      expect(upsertPatch()).toMatchObject({ installedFor: TEAM });
+    });
+
+    it("a first install that succeeds stores the place as its last write", async () => {
+      await install({ installedFor: TEAM });
+      expect(updateTemplate.mock.calls.map((call) => call.slice(0, 2))).toEqual([["tpl-fresh", { installedFor: TEAM }]]);
+      expect(updateTemplate.mock.invocationCallOrder[0]).toBeGreaterThan(
+        vi.mocked(writeDependencyEdgesToCanonicalRows).mock.invocationCallOrder.at(-1)!,
+      );
+    });
+
+    it("a first install whose place cannot be stored fails", async () => {
+      updateTemplate.mockRejectedValueOnce(new Error("place write failed"));
+      await expect(install({ installedFor: TEAM })).rejects.toThrow(/place write failed/);
+      expect(updateTemplate).toHaveBeenCalledTimes(1);
+    });
+
+    it("a first install whose record is gone when the place is stored fails", async () => {
+      updateTemplate.mockResolvedValueOnce(null as never); // the store found no row
+      await expect(install({ installedFor: TEAM })).rejects.toThrow(/could not be stored/);
+    });
+
+    it("a reinstall for which nobody chose a place leaves the stored one", async () => {
+      // red-first-pin: a reinstall for which nobody chose a place leaves
+      readTemplate.mockResolvedValue({ id: "tpl-existing", status: "active", installedFor: TEAM } as never);
+      await install({ ownerLevel: "organization", ownerId: "org-1" });
+      expect(updateTemplate).toHaveBeenCalledTimes(1);
+      expect(upsertPatch().installedFor).toBeUndefined(); // the store leaves an undefined field
+    });
+
+    it("a first install for which nobody chose a place writes none", async () => {
+      // red-first-pin: for which nobody chose a place writes none
+      await install();
+      expect(freshSeed()).not.toHaveProperty("installedFor");
+      expect(updateTemplate).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("a failed update puts back every field it wrote", () => {
+    // Every column value differs from what the update writes.
+    const BEFORE: Record<string, unknown> = {
+      name: "before", description: "before", sourceNl: "before", compiledPlan: [{ before: true }],
+      inputSchema: { before: true }, outputSchema: { before: true }, approvalPolicy: { steps: [{ before: true }] },
+      type: "flow", taskSpec: "before", lgGraphCode: "before", lgGraphId: "before", executionProvider: "openai",
+      lifecycleConfig: "before", hasArtifactBindings: false, artifactBindings: "before", publishingSteps: ["before"],
+      publishRows: { before: [] }, packageVersion: "0.0.1", agentDependencies: { before: "1" },
+      connectorDependencies: { before: "1" }, hitlScreens: ["before"], status: "active", orgId: null,
+      ownerLevel: "organization", ownerId: "org-before", installedFor: { level: "project", id: "before" },
+      seededFlowDigest: "before",
+    };
+    async function failedUpdate(over: Record<string, unknown> = {}) {
+      LIFECYCLE = { repairCapable: true };
+      MANIFEST = { description: "after" };
+      CINATRA = { executionProvider: "wayflow" };
+      COMPILED = {
+        outputSchema: { type: "object" }, prompt: "after", hasArtifactBindings: true, artifactBindings: { bindings: [], producesRefs: [] },
+        hitlScreens: ["after"], publishingSteps: ["after"], publishRows: null,
+      };
+      vi.mocked(parseManifestDependencyEdges).mockReturnValueOnce({ source: "canonical", edges: ["agent", "connector"].map((kind) => ({
+        packageName: `@cinatra-ai/after-${kind}`, kind, edgeType: "runtime", requirement: "required",
+        versionConstraint: { kind: "semver-range", range: "*" },
+      })) } as never);
+      readTemplate.mockResolvedValue({ id: "tpl-existing", ...BEFORE, ...over } as never);
+      createVersion.mockRejectedValue(new Error("version insert failed"));
+      await expect(install({ installedFor: TEAM, ownerLevel: "team", ownerId: TEAM.id, status: "draft" })).rejects.toThrow(/version insert failed/);
+      return { written: upsertPatch(), restored: updateTemplate.mock.calls[1]?.[1] as Record<string, unknown> };
+    }
+
+    it("the update writes the fields named here and no other", async () => {
+      const { written } = await failedUpdate();
+      const { recordSeededFlowDigest, ...fields } = written;
+      expect(recordSeededFlowDigest).toBe(true); // writes seededFlowDigest
+      expect([...Object.keys(fields), "seededFlowDigest"].sort()).toEqual(Object.keys(BEFORE).sort());
+      expect(Object.keys(fields).filter((key) => fields[key] === undefined)).toEqual([]);
+    });
+
+    it.each(Object.keys(BEFORE))("%s", async (field) => {
+      const { written, restored } = await failedUpdate();
+      expect(written[field]).not.toEqual(BEFORE[field]);
+      expect(restored).toHaveProperty(field);
+      expect(restored[field]).toEqual(BEFORE[field]);
+    });
+
+    it("an agent without a place is left without one", async () => {
+      expect((await failedUpdate({ installedFor: null })).restored).toHaveProperty("installedFor", null);
+    });
   });
 
   it("a MALFORMED block does not crash the install (fail-soft ⇒ no declaration)", async () => {

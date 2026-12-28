@@ -468,8 +468,8 @@ const INSTANCE_NAMESPACE_FAILURE_MESSAGE =
 // action.)
 
 /**
- * Server-side install with explicit target-scope. installRegistryPackage is a
- * thin wrapper around this function for back-compat.
+ * Server-side install with explicit target-scope. installRegistryPackage runs
+ * the same install (installRegistryPackageForTarget) for back-compat.
  *
  * 9-step ordering (LOCKED — never reorder):
  *   1. Zod parse
@@ -485,13 +485,24 @@ const INSTANCE_NAMESPACE_FAILURE_MESSAGE =
  *   9. Post-install dispatch (redirect by destination) — ported verbatim
  *      from the prior installRegistryPackage tail.
  */
-export async function installRegistryPackageAtScope(input: {
+export async function installRegistryPackageAtScope(input: RegistryInstallInput): Promise<void> {
+  "use server";
+  return installRegistryPackageForTarget(input, { chosen: true });
+}
+
+type RegistryInstallInput = {
   packageName: string;
   packageVersion?: string;
   destination?: "builder" | "run" | "extensions";
   target: { level: "organization" | "team" | "project"; id: string };
-}): Promise<void> {
-  "use server";
+};
+
+/** The install behind both actions. Only a target that a person chose is stored
+ *  as the place of the agent (cinatra#7661); without a choice the stored one stays. */
+async function installRegistryPackageForTarget(
+  input: RegistryInstallInput,
+  { chosen }: { chosen: boolean },
+): Promise<void> {
   // Step 1 — Zod parse BEFORE auth to avoid auth-gated parsing behavior
   // changes.
   const parsed = makeInstallRegistryAtScopeInputSchema().parse(input);
@@ -638,6 +649,7 @@ export async function installRegistryPackageAtScope(input: {
       creatorId: session.user.id,
       ownerLevel: parsed.target.level,
       ownerId: parsed.target.id,
+      ...(chosen ? { installedFor: parsed.target } : {}),
       status: "published",
       // cinatra#1039 decision 3: the actor role bag rides along so a planned
       // dedupe-upward of a shared dependency row OWNED AT A DIFFERENT SCOPE is
@@ -673,11 +685,11 @@ export async function installRegistryPackageAtScope(input: {
 // ---------------------------------------------------------------------------
 // Back-compat wrapper. Existing call sites pass
 // { packageName, packageVersion?, destination? } and expect Promise<void>;
-// the wrapper delegates to installRegistryPackageAtScope with
+// the wrapper runs the same install with
 // target = { level: "organization", id: <activeOrgId> } so behavior is
-// preserved exactly.
+// preserved exactly. Nobody chose that target, so it is not stored as a place.
 //
-// Session is fetched twice (here AND inside installRegistryPackageAtScope).
+// Session is fetched twice (here AND inside the shared install).
 // This is acceptable cost; refactoring would require changing the inner
 // action's signature and break contract testability. Audit-spy assertions
 // in install-registry-at-scope-authz.test.ts assert exactly 1 logAuditEvent
@@ -697,10 +709,10 @@ export async function installRegistryPackage(input: {
       "No active organization — select one before installing a package.",
     );
   }
-  return installRegistryPackageAtScope({
-    ...input,
-    target: { level: "organization", id: orgId },
-  });
+  return installRegistryPackageForTarget(
+    { ...input, target: { level: "organization", id: orgId } },
+    { chosen: false },
+  );
 }
 
 // ---------------------------------------------------------------------------

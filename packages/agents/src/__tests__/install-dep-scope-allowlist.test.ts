@@ -219,6 +219,23 @@ describe("installAgentPackageWithDependencies — unified-planner routing", () =
     expect(installAgentFromPackageMock.mock.calls[0]![0].orgId).toBeUndefined();
   });
 
+  it("hands the chosen place to the agent the person installs, and to no other one (cinatra#7661)", async () => {
+    // red-first-expect: to deeply equal
+    const ROOT = "@cinatra-ai/root-agent";
+    const [NEW, PLACED] = ["@cinatra-ai/new-agent", "@cinatra-ai/placed-agent"];
+    const installedFor = { level: "team", id: "team-1" } as const;
+    mockPlan(ROOT, [member(NEW), member(PLACED, { action: "update" }), member(ROOT)]);
+    await installAgentPackageWithDependencies(
+      { packageName: ROOT, orgId: "org-x", ownerLevel: "team", ownerId: "team-1", installedFor },
+      INSTANCE_SCOPED_CONFIG,
+    );
+    expect(installAgentFromPackageMock.mock.calls.map(([c]) => [c.packageName, "installedFor" in c, c.installedFor])).toEqual([
+      [NEW, false, undefined],
+      [PLACED, false, undefined],
+      [ROOT, true, installedFor],
+    ]);
+  });
+
   it("routes the ROOT's store-payload flags only to the root node", async () => {
     const ROOT = "@cinatra-ai/root-agent";
     const DEP = "@cinatra-ai/dep-agent";

@@ -203,6 +203,21 @@ export type AgentApprovalAccessTarget = {
   id: string;
 };
 
+/** The place an agent is installed for (cinatra#7661); the two workspace levels name no id. */
+export type AgentInstallPlace =
+  | AgentApprovalAccessTarget
+  | { level: "workspace" | "admin"; id: null };
+
+/** The place as it is stored, from the target a person chose. */
+export function agentInstallPlace(target: {
+  level: AgentInstallPlace["level"];
+  id: string;
+}): AgentInstallPlace {
+  return target.level === "workspace" || target.level === "admin"
+    ? { level: target.level, id: null }
+    : { level: target.level, id: target.id };
+}
+
 /**
  * Zod schema for the accessTarget the agent-creation approve decision carries.
  * `level` INTENTIONALLY omits "user" and "workspace".
