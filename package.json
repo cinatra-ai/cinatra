@@ -347,6 +347,7 @@
     "test:typed-schedule-adjust": "vitest run --config vitest/integration/2853.config.ts --no-coverage",
     "test:agent-ui-durable-resume": "vitest run --config vitest/integration/3067.config.ts --no-coverage",
     "test:agent-ingest": "vitest run --config vitest/integration/3626.config.ts --no-coverage",
+    "test:server-owned-answer": "vitest run --config vitest/integration/7964.config.ts --no-coverage",
     "test:dev-instance-provisioning": "vitest run --config vitest/integration/3135.config.ts --no-coverage",
     "test:e2e:render-smoke": "playwright test -c tests/e2e/config/render-smoke.config.ts",
     "test:e2e:dev-hmr-smoke": "playwright test -c tests/e2e/config/dev-hmr-smoke.config.ts",

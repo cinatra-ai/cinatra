@@ -18,6 +18,7 @@
     "test:run-folder": {},
     "test:run-window": {},
     "test:screen-fill": {},
+    "test:server-owned-answer": {},
     "test:typed-promotion-real-writer": {},
     "test:typed-schedule-adjust": {},
     "test:unknown-cost": {},

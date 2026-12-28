@@ -1881,6 +1881,11 @@ describe("readAssistantTurnActivityByRunId (#2687)", () => {
     expect(readAssistantTurnActivityByRunId("run-1")).toBe("ended");
   });
 
+  it("`ended` as soon as somebody asked the turn to stop (cinatra#7964)", () => {
+    runPostgresQueriesSync.mockReturnValue([{ rows: [{ status: "running", stop_requested_at: new Date() }] }]);
+    expect(readAssistantTurnActivityByRunId("run-1")).toBe("ended");
+  });
+
   it("`ended` for a run id no row carries, and for an unusable one — without a query", () => {
     runPostgresQueriesSync.mockReturnValue([{ rows: [] }]);
     expect(readAssistantTurnActivityByRunId("run-nobody-has")).toBe("ended");
@@ -1902,7 +1907,7 @@ describe("readAssistantTurnActivityByRunId (#2687)", () => {
     expect(readAssistantTurnActivityByRunId("run-1")).toBe("unknown");
   });
 
-  it("reads the newest row for the run id, and reads only its status", () => {
+  it("reads the newest row for the run id, and reads only its state", () => {
     runPostgresQueriesSync.mockReturnValue([{ rows: [{ status: "running" }] }]);
     readAssistantTurnActivityByRunId("  run-7  ");
     const call = runPostgresQueriesSync.mock.calls[0][0] as {
