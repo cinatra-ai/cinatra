@@ -373,6 +373,9 @@ export async function endAnswer(input: {
 /**
  * Ask the run of an answer to stop; it reads this wherever it runs. False: no
  * such answer runs in this conversation.
+ *
+ * @internal Only tests ask yet. The address for "Stop" comes with the next pull
+ * requests of cinatra#7964.
  */
 export async function requestAnswerStop(input: {
   threadId: string;
