@@ -5,11 +5,17 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { readAgentContextSlotsFromOas } from "../agent-context-slots-reader";
-import { contextEntriesCover } from "../../check/src/context-slots.mjs";
+import { contextEntriesCover, contextSlotProblemsInFlow } from "../../check/src/context-slots.mjs";
 
 const table = JSON.parse(
   readFileSync(new URL("../../../../docker/wayflow/tests/fixtures/context_slot_entries.json", import.meta.url), "utf8"),
-) as { accepted: unknown[][]; refused: unknown[][] };
+) as {
+  accepted: unknown[][];
+  refused: unknown[][];
+  refusedSlotIds: unknown[][];
+  flows: Record<string, unknown>[];
+  noFlows: Record<string, unknown>[];
+};
 
 const read = (acceptedArtifactExtensions: unknown) =>
   readAgentContextSlotsFromOas({
@@ -47,6 +53,34 @@ describe("the entries of a slot", () => {
     expect(() => read([VOICE, entry])).toThrow(
       new Error(`context slot "voice": acceptedArtifactExtensions[1] ${words}`),
     );
+  });
+});
+
+describe("the slots of a flow file, as the package check reads them", () => {
+  const file = (slots: unknown, inside: unknown = {}) => ({
+    metadata: { cinatra: { contextSlots: slots } }, $referenced_components: { inside },
+  });
+  const slot = (slotId: unknown) => ({
+    slotId, acceptedArtifactExtensions: [VOICE], selectionMode: "interactive", resolutionMode: "override",
+  });
+
+  it.each(table.refusedSlotIds.map((ids) => [JSON.stringify(ids), ids] as const))("refuses the slot ids %s", (_text, ids) => {
+    expect(contextSlotProblemsInFlow(file(ids.map(slot)))).toEqual([expect.stringMatching(/slotId|is declared twice/)]);
+  });
+
+  it.each(table.flows.map((node) => [JSON.stringify(node), node] as const))("reads the slots of a flow inside the flow: %s", (_text, node) => {
+    expect(contextSlotProblemsInFlow(file([], { ...node, metadata: { cinatra: { contextSlots: 7 } } }))).toEqual([
+      "contextSlots must be a list",
+    ]);
+  });
+
+  it.each(table.noFlows.map((node) => [JSON.stringify(node), node] as const))("leaves data alone that is no flow: %s", (_text, node) => {
+    expect(contextSlotProblemsInFlow(file([], { ...node, metadata: { cinatra: { contextSlots: 7 } } }))).toEqual([]);
+  });
+
+  it("takes one id in two flows", () => {
+    const inner = { id: "inner", nodes: [], metadata: { cinatra: { contextSlots: [slot("voice")] } } };
+    expect(contextSlotProblemsInFlow(file([slot("voice")], inner))).toEqual([]);
   });
 });
 

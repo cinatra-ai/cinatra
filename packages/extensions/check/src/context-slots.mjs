@@ -27,6 +27,26 @@ const FILE_FORM = /^[a-z0-9][a-z0-9!#$&^_.+-]*\/(?:\*|[a-z0-9][a-z0-9!#$&^_.+-]*
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const isName = (value) => typeof value === "string" && value.length > 0;
 
+/** The flow loader writes a slot's id in the place of this text. */
+const RESERVED = "__SLOT__";
+
+/**
+ * Whether a node of a flow file is a flow of its own, as the loader reads it
+ * (`_is_flow_definition`). Only such a node, or the file itself, declares slots.
+ * @param {any} node
+ * @returns {boolean}
+ */
+export function isFlowDefinition(node) {
+  return (
+    isObject(node) &&
+    typeof node.id === "string" &&
+    (isObject(node.$referenced_components) ||
+      typeof node.start_node === "string" ||
+      isObject(node.start_node) ||
+      Array.isArray(node.nodes))
+  );
+}
+
 /** @param {any} entry @returns {string | null} what is wrong with one entry */
 function entryProblem(entry) {
   if (isName(entry)) return null;
@@ -53,6 +73,7 @@ function entryProblem(entry) {
 function slotProblem(slot) {
   if (!isObject(slot)) return "must be an object";
   if (!isName(slot.slotId)) return "slotId must be a text";
+  if (slot.slotId.includes(RESERVED)) return `slotId must not contain ${RESERVED}`;
   const unknown = Object.keys(slot).filter((key) => !SLOT_KEYS.has(key));
   if (unknown.length > 0) return `has the unknown key ${unknown.join(", ")}`;
   const accepted = slot.acceptedArtifactExtensions;
@@ -92,8 +113,20 @@ export function contextSlotsProblem(slots) {
 }
 
 /**
- * The problems of every `contextSlots` list in a flow file, also in the flows
- * inside it.
+ * The first slot id that a list uses twice, as a problem, or null. The loader
+ * does not start such an agent, so the package check and the install refuse it.
+ * @param {ReadonlyArray<{ slotId: string }>} slots
+ * @returns {string | null}
+ */
+export function repeatedSlotProblem(slots) {
+  const ids = slots.map((slot) => slot.slotId);
+  const repeated = ids.find((id, index) => ids.indexOf(id) !== index);
+  return repeated === undefined ? null : `context slot "${repeated}": is declared twice`;
+}
+
+/**
+ * The problems of every `contextSlots` list in a flow file: the file's own, and
+ * those of the flows inside it.
  * @param {unknown} oas
  * @returns {string[]}
  */
@@ -104,8 +137,9 @@ export function contextSlotProblemsInFlow(oas) {
   while (open.length > 0) {
     const node = open.pop();
     if (node === null || typeof node !== "object") continue;
-    const slots = node.metadata?.cinatra?.contextSlots;
-    const problem = slots === undefined || slots === null ? null : contextSlotsProblem(slots);
+    const slots = node === oas || isFlowDefinition(node) ? node.metadata?.cinatra?.contextSlots : null;
+    const problem =
+      slots === undefined || slots === null ? null : (contextSlotsProblem(slots) ?? repeatedSlotProblem(slots));
     if (problem) problems.push(problem);
     for (const value of Object.values(node)) open.push(value);
   }

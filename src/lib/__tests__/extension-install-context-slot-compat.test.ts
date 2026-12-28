@@ -211,6 +211,18 @@ describe("the install gate reads every carrier, and reads a present declaration 
     });
   });
 
+  it("a slot id declared twice is a refusal that names the agent and the slot (cinatra#7743)", () => {
+    const doc = composed({ lines: [] });
+    const refusal = (c: Record<string, unknown>) => checkParentSatisfiedContextSlots(readContextSlotComposition(c));
+    const slotsOf = (flow: unknown) => (flow as { metadata: { cinatra: { contextSlots: unknown[] } } }).metadata.cinatra.contextSlots;
+    expect(refusal(doc)).toEqual({ compatible: true });
+    slotsOf(doc).push(slot("brandVoice"));
+    expect(refusal(doc)).toEqual({ compatible: false, conflicts: [`${PARENT}: context slot "brandVoice": is declared twice`] });
+    slotsOf(doc).pop();
+    slotsOf((doc.$referenced_components as Record<string, unknown>)["idea-flow"]).push(slot("ideaContext"));
+    expect(refusal(doc)).toEqual({ compatible: false, conflicts: [`${CHILD}: context slot "ideaContext": is declared twice`] });
+  });
+
   it("compares the file forms of the two slots (cinatra#7743)", () => {
     const asks = (...mimeTypes: string[]) => ({ acceptedArtifactExtensions: [{ mimeTypes }] });
     expect(verdict({ parentSlot: asks("image/*"), childSlot: asks("image/png") })).toEqual({ compatible: true });

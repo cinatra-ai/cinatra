@@ -464,6 +464,28 @@ def test_slot_entries_the_loader_refuses_7743(entries) -> None:
         inject_context_subflows(doc, "t")
 
 
+@pytest.mark.parametrize("ids", _ENTRIES["refusedSlotIds"], ids=json.dumps)
+def test_slot_ids_the_loader_refuses_7743(ids) -> None:
+    with pytest.raises(ContextInjectionError, match="slotId"):
+        inject_context_subflows(_slim_spec([_slot(slotId=slot_id) for slot_id in ids]), "t")
+
+
+@pytest.mark.parametrize(
+    "node, flow",
+    [(n, True) for n in _ENTRIES["flows"]] + [(n, False) for n in _ENTRIES["noFlows"]],
+    ids=json.dumps,
+)
+def test_a_wrong_list_counts_only_in_a_flow_7743(node, flow) -> None:
+    # A list that is wrong, once in a flow inside the flow and once in plain data.
+    doc = _slim_spec([_slot()])
+    doc["$referenced_components"]["inside"] = {**node, "metadata": {"cinatra": {"contextSlots": 7}}}
+    if flow:
+        with pytest.raises(ContextInjectionError, match="must be an array"):
+            inject_context_subflows(doc, "t")
+    else:
+        inject_context_subflows(doc, "t")
+
+
 def test_integral_float_bounds_are_accepted_like_the_zod_schema() -> None:
     """JSON numeric-literal parity (Codex round-1): the canonical zod schema
     accepts `1.0` / `1e0` (Number.isInteger is true); json.loads surfaces

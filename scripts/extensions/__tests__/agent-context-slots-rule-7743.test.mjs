@@ -13,7 +13,10 @@ const RULE = "manifest.agent-context-slots-invalid";
 const slot = (slotId, entries) => ({
   slotId, acceptedArtifactExtensions: entries, selectionMode: "interactive", resolutionMode: "override",
 });
-const flow = (slots, inside = {}) => ({ metadata: { cinatra: { contextSlots: slots } }, $referenced_components: inside });
+const flow = (slots, inside = {}) => ({
+  component_type: "Flow", id: "made-up-flow", nodes: [], start_node: { $component_ref: "start" },
+  metadata: { cinatra: { contextSlots: slots } }, $referenced_components: inside,
+});
 const slotFindings = (oas) => {
   const files = {
     "package.json": JSON.stringify({
@@ -47,6 +50,20 @@ describe("the context slots of an agent package", () => {
     expect(slotFindings(oas).map((finding) => finding.detail)).toEqual([
       'context slot "deep": acceptedArtifactExtensions[0] "*/*" is no file form: write one like application/pdf, or a family like image/*',
     ]);
+  });
+
+  it("refuses a slot id that is declared twice, also in a flow inside the flow -7743", () => {
+    const twice = [slot("voice", ["@example-org/voice-artifact"]), slot("voice", ["@example-org/idea-artifact"])];
+    const details = (oas) => slotFindings(oas).map((finding) => finding.detail);
+    expect(details(flow(twice))).toEqual(['context slot "voice": is declared twice']);
+    expect(details(flow([], { inner: flow(twice) }))).toEqual(['context slot "voice": is declared twice']);
+  });
+
+  it("reads the slots of a flow, not a field of the same name in other data -7743", () => {
+    const inner = flow("no list");
+    const data = { title: "made-up data", metadata: { cinatra: { contextSlots: "no list" } } };
+    expect(slotFindings(flow([], { inner })).map((finding) => finding.detail)).toEqual(["contextSlots must be a list"]);
+    expect(slotFindings(flow([], { data }))).toEqual([]);
   });
 
   // red-first-pin: finds nothing wrong in the extensions of the tree -7743

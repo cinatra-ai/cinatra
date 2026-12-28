@@ -33,5 +33,31 @@
     [{"mimeTypes": ["text/plain; charset=utf-8"]}],
     [{"mimeTypes": ["application/pdf\n"]}],
     [{"mimeTypes": ["application/pdf"], "kind": "file"}]
+  ],
+  "refusedSlotIds": [
+    ["voice", "voice"],
+    ["voice", "ideas", "voice"],
+    ["__SLOT__"],
+    ["a__SLOT__b"],
+    [""],
+    [7]
+  ],
+  "flows": [
+    {"id": "a", "nodes": []},
+    {"id": "a", "start_node": "start"},
+    {"id": "a", "start_node": {"$component_ref": "start"}},
+    {"id": "a", "$referenced_components": {}}
+  ],
+  "noFlows": [
+    {},
+    {"nodes": []},
+    {"$referenced_components": {}},
+    {"id": 7, "nodes": []},
+    {"id": "a"},
+    {"id": "a", "nodes": {}},
+    {"id": "a", "start_node": null},
+    {"id": "a", "start_node": []},
+    {"id": "a", "$referenced_components": null},
+    {"id": "a", "$referenced_components": []}
   ]
 }

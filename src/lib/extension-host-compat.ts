@@ -32,7 +32,7 @@ import {
   type AgentContextSlot,
   type ParentSatisfiedContextSlot,
 } from "@cinatra-ai/extensions/agent-context-slots-reader";
-import { contextEntriesCover } from "../../packages/extensions/check/src/context-slots.mjs";
+import { contextEntriesCover, isFlowDefinition, repeatedSlotProblem } from "../../packages/extensions/check/src/context-slots.mjs";
 
 export type DeclaredHostCompat = {
   /** `cinatra.sdkAbiRange` from the package manifest, or null when undeclared. */
@@ -178,17 +178,6 @@ export type ContextSlotComposition = {
   malformed?: string[];
 };
 
-function isFlowDefinition(node: Record<string, unknown>): boolean {
-  // The same shape the loader's `_is_flow_definition` recognises.
-  return (
-    typeof node.id === "string" &&
-    (typeof node.$referenced_components === "object" ||
-      typeof node.start_node === "string" ||
-      typeof node.start_node === "object" ||
-      Array.isArray(node.nodes))
-  );
-}
-
 function metadataCinatra(node: Record<string, unknown>): Record<string, unknown> | null {
   const meta = node.metadata;
   if (!meta || typeof meta !== "object") return null;
@@ -220,7 +209,10 @@ export function readContextSlotComposition(oas: unknown): ContextSlotComposition
   // A slot list that is wrong is a conflict of its own, never "no slots".
   const slotsOf = (flow: Record<string, unknown>, owner: string): AgentContextSlot[] => {
     try {
-      return readAgentContextSlotsFromOas(flow);
+      const slots = readAgentContextSlotsFromOas(flow);
+      const repeated = repeatedSlotProblem(slots);
+      if (repeated) malformed.push(`${owner}: ${repeated}`);
+      return slots;
     } catch (err) {
       malformed.push(`${owner}: ${err instanceof Error ? err.message : String(err)}`);
       return [];
