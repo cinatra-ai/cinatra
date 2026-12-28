@@ -13,11 +13,8 @@ vi.mock("@/lib/objects-store", () => ({
   softDeleteObject: vi.fn(),
 }));
 
-vi.mock("@cinatra-ai/llm", () => ({
-  resolveConfiguredLlmRuntime: vi.fn(async () => null),
-  runResolvedDeterministicLlmTask: vi.fn(),
-  parseStructuredJson: vi.fn(),
-}));
+// It answers each id with confidence, so only the check for registered types can refuse a save.
+vi.mock("../classifier", () => ({ classifyObject: vi.fn() }));
 
 vi.mock("../graphiti-client", () => ({
   addEpisode: vi.fn(),
@@ -28,6 +25,7 @@ vi.mock("../graphiti-client", () => ({
 }));
 
 import { getObjectById, listObjectsByFilter, upsertObjectAndEnqueue } from "@/lib/objects-store";
+import { classifyObject } from "../classifier";
 import { registerAllObjectTypes } from "../integration/register-types";
 import { createObjectsPrimitiveHandlers } from "../mcp/handlers";
 import { objectTypeRegistry } from "../registry";
@@ -62,11 +60,15 @@ const call = (primitiveName: string, input: Record<string, unknown>) =>
 
 beforeEach(() => {
   vi.mocked(upsertObjectAndEnqueue).mockReset();
+  vi.mocked(classifyObject).mockReset();
   objectTypeRegistry._clearForTests();
   registerAllObjectTypes();
 });
 
-describe.each(["@cinatra-ai/wordpress:post", "@cinatra-ai/email:thread"])("a stored row of %s", (type) => {
+describe.each([
+  ["@cinatra-ai/wordpress:post", "content"],
+  ["@cinatra-ai/email:thread", "report"],
+])("a stored row of %s", (type, formerCategory) => {
   it("has a type that core does not register", () => {
     expect(objectTypeRegistry.resolve(type)).toBeNull();
   });
@@ -79,15 +81,25 @@ describe.each(["@cinatra-ai/wordpress:post", "@cinatra-ai/email:thread"])("a sto
     expect(got.object.type).toBe(type);
     const all = (await handlers.objects_list(call("objects_list", {}))) as { items: { type: string }[] };
     expect(all.items.map((item) => item.type)).toEqual([type]);
-    const byCategory = (await handlers.objects_list(call("objects_list", { category: "content" }))) as { items: unknown[] };
+    const byCategory = (await handlers.objects_list(call("objects_list", { category: formerCategory }))) as { items: unknown[] };
     expect(byCategory.items).toEqual([]);
   });
 
   it("gets no new row beside it", async () => {
-    const handlers = createObjectsPrimitiveHandlers();
-    await expect(
-      handlers.objects_save(call("objects_save", { rawData: { title: "new" }, typeHint: type })),
-    ).rejects.toThrow();
+    vi.mocked(classifyObject).mockResolvedValue({
+      type,
+      normalizedData: { title: "new" },
+      confidence: 0.99,
+      isNewType: false,
+      inferredTypeName: null,
+      inferredCategory: null,
+      canonicalKeys: null,
+    } as never);
+    const refusal = await Promise.resolve(
+      createObjectsPrimitiveHandlers().objects_save(call("objects_save", { rawData: { title: "new" }, typeHint: type })),
+    ).catch((error: unknown) => error);
+    expect(classifyObject).toHaveBeenCalledOnce();
+    expect(refusal).toMatchObject({ code: "OBJECTS_TYPE_NOT_REGISTERED", details: { attemptedType: type } });
     expect(upsertObjectAndEnqueue).not.toHaveBeenCalled();
   });
 });
