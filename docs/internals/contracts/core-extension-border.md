@@ -1905,8 +1905,9 @@ list only shrinks.
 Stated limits: a name or an image address put together at run time, an extension that no lock pins, and
 the name of an outside system that no pinned connector declares as one of the names above.
 
-Stated cost: the icon of a share network written as JSX beside `linkedin` is refused as well, because the
-check cannot tell the network from the connector.
+Stated costs: the icon of a share network written as JSX beside `linkedin` is refused as well, because the
+check cannot tell the network from the connector. So is an icon beside `Google` on a button to sign in:
+that is the display name of a pinned connector.
 
 Not read (next stage):
 
@@ -1921,7 +1922,7 @@ Not read (next stage):
 - A display name compared in a condition or a `switch` that returns a picture (the short names there are
   read by the vendor short-name rules).
 - An extension's name that a constant holds (`const SLUG = "linkedin"; [SLUG, <svg />]`).
-- A picture put into a `Map` with `.set("linkedin", …)` or spread into a row.
+- A picture put into a table later (`.set("linkedin", …)`, `LOGOS.linkedin = …`) or spread into a row.
 - A name and a picture side by side as the properties of one JSX element (`<Tile name="LinkedIn" logo="/x.svg" />`).
 - An image file or a hand-drawn mark in core with no extension's name beside it.
 

@@ -154,7 +154,8 @@ describe("core/extension border — the recorded picture tables", () => {
     for (const e of recorded) expect(e.reason).toContain("cinatra#4517 removes it");
   }, 120_000);
 
-  it("reads the names of the pinned packages only, not of one that the list still names", () => {
+  /** The rows the whole check finds in a small tree of its own; `manifests` are the pinned packages, `old` one that only the list still names. */
+  const run = (manifests: Record<string, Record<string, unknown>>, table: string, options: Record<string, unknown>) => {
     const root = mkdtempSync(path.join(tmpdir(), "border-picture-tables-"));
     const put = (file: string, text: string) => {
       mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
@@ -162,21 +163,33 @@ describe("core/extension border — the recorded picture tables", () => {
     };
     try {
       spawnSync("git", ["init", "-q"], { cwd: root });
-      const lock = JSON.stringify({ schemaVersion: 1, packages: [{ packageName: "@cinatra-ai/quillpress-connector" }] });
+      const lock = JSON.stringify({ schemaVersion: 1, packages: Object.keys(manifests).map((packageName) => ({ packageName })) });
       put("cinatra-required-extensions.lock.json", lock);
       put("cinatra-dev-extensions.lock.json", lock);
+      for (const [name, cinatra] of Object.entries(manifests)) put(`extensions/${name.slice(1)}/package.json`, JSON.stringify({ name, cinatra }));
       put("packages/agents/src/kinds.ts", 'const RENDERER_KIND_TABLE = {\n  "list-picker": { renderer: "x" },\n};\n');
-      put("src/tile.tsx", `const T = { "quillpress-connector": ${SVG}, "gone-connector": ${SVG} };\n`);
+      put("src/tile.tsx", table);
       const old = { rule: "pack-slug-in-core", key: "src/old.ts::@cinatra-ai/gone-connector", reason: "a package that no lock pins" };
       put("ledger.json", JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [old] }));
-      const { findings } = gate.scanRepository({
-        ...{ repoRoot: root, baselinePath: path.join(root, "ledger.json"), ports: false },
-        ...{ coreToolRegistrations: [], declaredTypeIds: new Map(), singleFamilyKinds: new Map() },
-      });
-      expect(findings.filter((f) => f.rule === RULE).map((f) => f.detail)).toEqual(["quillpress-connector (object key)"]);
+      const input = { repoRoot: root, baselinePath: path.join(root, "ledger.json"), ports: false, coreToolRegistrations: [], singleFamilyKinds: new Map(), ...options };
+      return gate.scanRepository(input).findings.filter((f) => f.rule === RULE).map((f) => f.detail);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  };
+
+  it("reads the names of the pinned packages only, not of one that the list still names", () => {
+    const table = `const T = { "quillpress-connector": ${SVG}, "gone-connector": ${SVG} };\n`;
+    expect(run({ "@cinatra-ai/quillpress-connector": { kind: "connector" } }, table, { declaredTypeIds: new Map() })).toEqual(["quillpress-connector (object key)"]);
+  });
+
+  it("reads the names that the manifests in the tree declare", () => {
+    const manifests = {
+      "@cinatra-ai/quillpress-connector": { kind: "connector", displayName: "Quill Cloud", slug: "quill-site" },
+      "@cinatra-ai/notes-artifact": { kind: "artifact", artifact: { objectTypes: [{ type: "@cinatra-ai/notes:note" }] } },
+    };
+    const table = `const T = { "Quill Cloud": ${SVG} };\nconst M = new Map([["quill-site", ${SVG}], ["quillpress", ${SVG}]]);\n`;
+    expect(run(manifests, table, {})).toEqual(["Quill Cloud (object key)", "quill-site (pair)", "quillpress (pair)"]);
   });
 
   it("compares the list with the base branch: it may shrink and never grow", () => {
