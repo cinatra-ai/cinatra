@@ -4814,7 +4814,7 @@ async function runAgentBuilderExecutionJobInner(
   //
   // The Setup form is only ONE door into inputParams. A run can also be created
   // with inputs pre-supplied (the `agent_run` MCP tool, chat extraction, the
-  // API), and `setupFormFields` below tests key PRESENCE only — so a
+  // API), and `setupFormFields` below does not look at the type of a value — so a
   // pre-supplied `{"idea": "a bare sentence"}` for an object-typed input is
   // treated as "already answered", skips the gate entirely, and dispatches the
   // type-violating value. That is the exact failure this issue is about, just
