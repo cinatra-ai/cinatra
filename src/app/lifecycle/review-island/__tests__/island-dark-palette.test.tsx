@@ -393,6 +393,7 @@ function inIsland<T>(pack: Pack, read: (at: Element) => T): T {
   return mounted(pack, "light", (host) => {
     const wrapper = document.createElement("div");
     wrapper.className = islandBodyClassName("dark");
+    expect(wrapper.className, "the palette is the frame's mode, no class").not.toMatch(/(^| )(dark|cinatra)( |$)/);
     wrapper.setAttribute("data-mode", "dark");
     wrapper.innerHTML = PANEL_MARKUP;
     host.append(wrapper);
@@ -649,7 +650,6 @@ describe("the markup read here is the panel's whole drawing (cinatra#3862 leg 8)
   // draw under the mount painted their own frame in the island's dark document.
   // They are not drawn anywhere now (lifecycle cards, section III), so the
   // panel imports the mount and the floor view as its only components.
-  // red-first-expect: expected [ 'ArtifactStructuredDataView', …(2) ] to deeply equal [ 'ArtifactStructuredDataView', …(1) ]
   it("imports no component beside the mount and the floor view", () => {
     const source = readFileSync(
       join(
