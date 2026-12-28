@@ -6,7 +6,7 @@
  * `skills_installed_get` handler, the actor adapter and the access check
  * (`actorContextFromMcpRequest`, `requireResourceAccess`). Stand-ins: the
  * session, the catalog row by id, the catalog snapshot, the lifecycle column,
- * the team and project membership rows and the widget-chat scan.
+ * the organization, team and project membership rows and the widget-chat scan.
  *
  * The scope, organisations and users below are made up.
  *
@@ -40,6 +40,8 @@ vi.mock("@/lib/auth-session", async (importOriginal) => ({
 }));
 vi.mock("@/lib/better-auth-db", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
+  // The person of these cases is a member of the organization of the session.
+  betterAuthPool: { query: async () => ({ rows: [{ one: 1 }] }) },
   readTeamsForUser: async () => [],
   readProjectGrantsForUser: async () => [],
 }));
