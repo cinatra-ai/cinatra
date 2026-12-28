@@ -1255,22 +1255,6 @@ export function upsertChatThreadInDatabase(
     .catch((err) => console.warn("[chat-capture] enqueue hook failed:", err));
 }
 
-/**
- * Delete the pins of waiting messages whose conversation is gone (cinatra#7965): of
- * this conversation, or of all when `threadId` is null.
- *
- * It runs in the transaction that deletes the conversation, AFTER the row of the
- * conversation, because the messages go with that row. A message that is stored at the
- * same moment holds up their delete until it has its pins. So this one finds them.
- */
-const leftWaitingPinsDelete = (schema: string, threadId: string | null) => ({
-  text: `DELETE FROM "${schema}"."artifact_refs" pin
-WHERE pin.referrer_kind = 'chat_waiting_message'
-  AND ($1::text IS NULL OR pin.metadata->>'threadId' = $1)
-  AND NOT EXISTS (SELECT 1 FROM "${schema}"."assistant_threads" t WHERE t.id = pin.metadata->>'threadId')`,
-  values: [threadId],
-});
-
 // Attachment refs are extracted from every message (see artifact-refs-store.ts's
 // extractAttachmentRefsFromThreadPayload) so pin-sync composes into the upsert.
 
@@ -1298,6 +1282,8 @@ export function deleteChatThreadFromDatabase(
   // OWNER-or-org-admin authz (actions.ts::deleteChatThread) is unchanged.
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const inheritance = require("@/lib/project-inheritance") as typeof import("@/lib/project-inheritance");
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { buildLeftWaitingPinsDeleteQuery }: typeof import("@/lib/artifacts/artifact-refs-store") = require("@/lib/artifacts/artifact-refs-store");
   const mirrorDelete = inheritance.buildAssistantThreadMirrorDeleteQuery(
     postgresSchema,
     threadId,
@@ -1313,7 +1299,7 @@ WHERE referrer_kind = 'chat_thread' AND referrer_id = $1`,
       },
       mirrorDelete,
       { text: delThread.text, values: delThread.values ?? [] },
-      leftWaitingPinsDelete(schema, threadId),
+      buildLeftWaitingPinsDeleteQuery(postgresSchema, threadId),
     ],
   });
 }
@@ -1345,6 +1331,8 @@ export function deleteAllChatThreadsFromDatabase(ownerUserId: string) {
   const schema = postgresSchema.replaceAll('"', '""');
   const ownedLegacyIds = `SELECT id FROM "${schema}"."assistant_threads"
 WHERE owner_user_id = $1 AND origin = 'legacy-chat'`;
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { buildLeftWaitingPinsDeleteQuery }: typeof import("@/lib/artifacts/artifact-refs-store") = require("@/lib/artifacts/artifact-refs-store");
   runPostgresQueriesSync({
     connectionString: getPostgresConnectionString(),
     transaction: true,
@@ -1367,7 +1355,7 @@ WHERE referrer_kind = 'chat_thread' AND referrer_id IN (${ownedLegacyIds})`,
 WHERE owner_user_id = $1 AND origin = 'legacy-chat'`,
         values: [ownerUserId],
       },
-      leftWaitingPinsDelete(schema, null),
+      buildLeftWaitingPinsDeleteQuery(postgresSchema, null),
     ],
   });
 }
