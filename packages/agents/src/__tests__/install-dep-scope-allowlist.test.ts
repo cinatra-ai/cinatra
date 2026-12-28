@@ -219,6 +219,21 @@ describe("installAgentPackageWithDependencies — unified-planner routing", () =
     expect(installAgentFromPackageMock.mock.calls[0]![0].orgId).toBeUndefined();
   });
 
+  it("hands the place chosen for the install to every member it installs (cinatra#7661)", async () => {
+    const ROOT = "@cinatra-ai/root-agent";
+    const DEP = "@cinatra-ai/dep-agent";
+    const installedFor = { level: "team", id: "team-1" } as const;
+    mockPlan(ROOT, [member(DEP), member(ROOT)]);
+    await installAgentPackageWithDependencies(
+      { packageName: ROOT, orgId: "org-x", ownerLevel: "team", ownerId: "team-1", installedFor },
+      INSTANCE_SCOPED_CONFIG,
+    );
+    expect(installAgentFromPackageMock.mock.calls.map((c) => [c[0].packageName, c[0].installedFor])).toEqual([
+      [DEP, installedFor],
+      [ROOT, installedFor],
+    ]);
+  });
+
   it("routes the ROOT's store-payload flags only to the root node", async () => {
     const ROOT = "@cinatra-ai/root-agent";
     const DEP = "@cinatra-ai/dep-agent";

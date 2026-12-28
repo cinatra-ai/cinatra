@@ -1,4 +1,5 @@
 import "server-only";
+import type { AgentInstallPlace } from "./auth-policy-types";
 
 // ---------------------------------------------------------------------------
 // installAgentPackageWithDependencies — the agent FULL-TREE installer.
@@ -468,6 +469,8 @@ export type InstallAgentPackageWithDependenciesInput = {
   // mutate-existing-cross-scope-row gate below.
   ownerLevel?: "user" | "team" | "organization" | "workspace" | "project";
   ownerId?: string;
+  /** The place a person chose for this install (cinatra#7661); every member it installs gets it. */
+  installedFor?: AgentInstallPlace;
   /**
    * cinatra#1039 decision 3: the requesting principal's role bag, used ONLY to
    * re-authorize a dedupe-upward against the EXISTING row's exact scope when
@@ -698,6 +701,7 @@ async function _installAgentPackageWithDependenciesImpl(
         // transitive install, exactly as before the reroute.
         ownerLevel: input.ownerLevel,
         ownerId: input.ownerId,
+        installedFor: input.installedFor,
       },
       resolvedConfig,
     );

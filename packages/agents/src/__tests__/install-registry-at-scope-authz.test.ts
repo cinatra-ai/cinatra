@@ -428,7 +428,7 @@ describe("installRegistryPackageAtScope — authorization matrix", () => {
     ).rejects.toMatchObject({ message: expect.stringContaining("__REDIRECT__") });
     // owner tier threaded into install
     expect(installFromPackageMock.installAgentPackageWithDependencies).toHaveBeenCalledWith(
-      expect.objectContaining({ ownerLevel: "team", ownerId: TEAM_A }),
+      expect.objectContaining({ ownerLevel: "team", ownerId: TEAM_A, installedFor: { level: "team", id: TEAM_A } }),
       expect.any(Object),
     );
   });
@@ -445,7 +445,7 @@ describe("installRegistryPackageAtScope — authorization matrix", () => {
       }),
     ).rejects.toMatchObject({ message: expect.stringContaining("__REDIRECT__") });
     expect(installFromPackageMock.installAgentPackageWithDependencies).toHaveBeenCalledWith(
-      expect.objectContaining({ ownerLevel: "project", ownerId: PROJECT_P }),
+      expect.objectContaining({ ownerLevel: "project", ownerId: PROJECT_P, installedFor: { level: "project", id: PROJECT_P } }),
       expect.any(Object),
     );
   });
@@ -600,7 +600,7 @@ describe("installRegistryPackageAtScope — authorization matrix", () => {
       }),
     ).rejects.toMatchObject({ message: expect.stringContaining("__REDIRECT__") });
     expect(installFromPackageMock.installAgentPackageWithDependencies).toHaveBeenCalledWith(
-      expect.objectContaining({ ownerLevel: "project", ownerId: PROJECT_P }),
+      expect.objectContaining({ ownerLevel: "project", ownerId: PROJECT_P, installedFor: { level: "project", id: PROJECT_P } }),
       expect.any(Object),
     );
   });

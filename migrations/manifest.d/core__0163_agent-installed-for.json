@@ -1,0 +1,7 @@
+{
+  "seq": "0163",
+  "file": "core/core__0163_agent-installed-for.mjs",
+  "summary": "Add the nullable place an agent was installed for to agent_templates (cinatra#7661). Existing rows remain unchanged.",
+  "destructive": false,
+  "tables": ["agent_templates"]
+}
