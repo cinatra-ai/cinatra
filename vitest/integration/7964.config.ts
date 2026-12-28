@@ -55,7 +55,8 @@ export default defineConfig({
     environment: "node",
     testTimeout: 60_000,
     hookTimeout: 60_000,
-    include: ["src/lib/__tests__/*-7964.integration.test.ts"],
+    // cinatra#7965 builds on the same rows: the waiting messages of a conversation.
+    include: ["src/lib/__tests__/*-{7964,7965}.integration.test.ts"],
     exclude: ["**/node_modules/**"],
     // The files share no schema: each builds its own and drops it.
     // A call that stops the whole process must fail soon, not after 30 s.
