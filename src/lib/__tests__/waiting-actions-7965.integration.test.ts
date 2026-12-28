@@ -575,15 +575,34 @@ describe.skipIf(!RUN)("what a person does with the messages that wait", () => {
       await first.end();
       await soon(thread, "stopped m-1");
       expect(fake.asked).toEqual([]);
+      // Without a message there is nothing to say.
+      expect(await call("one", "DELETE", thread, "m-1")).toBe("204");
+      expect(await waits(thread)).toBe("free");
     });
 
-    it("holds them also when the answer had just ended, and the server had not looked yet", async () => {
+    it("takes back a send now also when others write at the same moment", async () => {
+      for (let n = 0; n < 5; n += 1) {
+        const thread = await conversation();
+        await question(thread);
+        await add(thread, "m-0", "a-1");
+        await store.changeWaitingMessage({ threadId: thread, place: PLACE, id: "m-0", page: "", change: { kind: "send-now" } });
+        const others = Array.from({ length: 8 }, (_, one) => `m-${one + 1}`);
+        await Promise.all([stop(thread, "a-1"), ...others.map((id) => add(thread, id, "a-1"))]);
+        await quiet(thread);
+        await vi.waitFor(async () => expect(await seen(thread)).toMatchObject({ hold: "stopped" }), { timeout: 8_000 });
+        expect((await seen(thread)).messages.map(({ next }) => next)).toEqual(Array(9).fill(false));
+      }
+      expect(fake.asked).toEqual([]);
+    });
+
+    it.each(["message", "run"])("holds them also when the answer had just ended, and the server had not looked yet, by the %s of the answer", async (by) => {
       const thread = await conversation();
       const first = await question(thread);
       await add(thread, "m-1", "a-1");
       runs.onAnswerEnded(() => {});
       await first.end();
-      expect(await stop(thread, "a-1")).toBe("204");
+      const { rows: [ended] } = await db.query(`SELECT run_id FROM ${TURNS} WHERE thread_id = $1 AND message_id = 'a-1'`, [thread]);
+      expect(await stop(thread, by === "run" ? ended.run_id : "a-1")).toBe("204");
       await serverLooks();
       await look(thread);
       expect(await waits(thread)).toBe("stopped m-1");
@@ -644,6 +663,15 @@ describe.skipIf(!RUN)("what a person does with the messages that wait", () => {
       await look(thread);
       expect(await waits(thread)).toBe("card m-1");
       await card.decide();
+    });
+
+    it("writes nothing at an answer that still runs", async () => {
+      const thread = await conversation();
+      const first = await question(thread);
+      await store.holdAfterStop({ threadId: thread, answer: "a-1" });
+      const { rows } = await db.query(`SELECT status, stop_reason FROM ${TURNS} WHERE thread_id = $1 AND message_id = 'a-1'`, [thread]);
+      expect(rows).toEqual([{ status: "running", stop_reason: null }]);
+      await first.end();
     });
 
     it("takes back a send now", async () => {
@@ -724,6 +752,10 @@ describe.skipIf(!RUN)("what a person does with the messages that wait", () => {
       const thread = await conversation("the team");
       const first = await question(thread);
       await add(thread, "m-1", "a-1");
+      // Who wrote it can change it without one: it keeps the organization in which it was written.
+      signIn("u-1", null);
+      await patch(thread, "m-1", { editing: "begin", page: "p-1" });
+      expect(await patch(thread, "m-1", { text: "other words", page: "p-1" })).toBe("204");
       signIn("u-2", null);
       await patch(thread, "m-1", { editing: "begin", page: "p-2" });
       expect(await patch(thread, "m-1", { text: "words of B", page: "p-2" })).toBe("409 no-organization");
