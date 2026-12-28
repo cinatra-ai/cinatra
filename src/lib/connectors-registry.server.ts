@@ -249,6 +249,8 @@ export function registerConnectorReadinessProbe(
     if (typeof connected !== "boolean" || answer.unknown) {
       return { connected: false, unknown: true };
     }
+    // Decided before the label is read: a label that throws must not undo it.
+    if (!connected) return { connected };
     const { connectedLabel } = answer;
     return typeof connectedLabel === "string" ? { connected, connectedLabel } : { connected };
   };

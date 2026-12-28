@@ -78,6 +78,7 @@ import {
   getConnectorRegistryEntryBySlug,
   listConnectorRegistryEntries,
   registerConnectorReadinessProbe,
+  resolveConnectorBadgeState,
   type ConnectorReadinessProbe,
 } from "@/lib/connectors-registry.server";
 import { resolveWordPressInstanceAdmin } from "@/lib/connector-client-providers";
@@ -199,6 +200,10 @@ describe("built-in connector readiness probes", () => {
   it.each([
     probeCase("true", () => ({ connected: true, connectedLabel: 1 }), "connected"),
     probeCase("false", () => ({ connected: false }), "missing"),
+    probeCase("false, the label cannot be read", () => ({
+      connected: false,
+      get connectedLabel(): string { throw new Error("cannot read the label"); },
+    }), "missing"),
     probeCase("no field", () => ({})),
     probeCase("undefined field", () => ({ connected: undefined })),
     probeCase("null field", () => ({ connected: null })),
@@ -315,7 +320,12 @@ describe("built-in connector readiness probes", () => {
     },
     { answer: "a thrown value without a text", needs: ["wordpress-mcp-connector"], fails: () => Object.create(null) as object, refused: [] },
   ])("start check: $answer -6981", async ({ needs, refused, ...source }) => {
-    if ("fails" in source && source.fails) failWordPress(source.fails());
+    const fails = "fails" in source ? source.fails : undefined;
+    // Once for the start, once for the badge.
+    if (fails) {
+      failWordPress(fails());
+      failWordPress(fails());
+    }
     if ("instances" in source) {
       vi.mocked(resolveWordPressInstanceAdmin).mockReturnValueOnce({
         getAPISettings: () => ({ instances: [] }),
@@ -330,7 +340,11 @@ describe("built-in connector readiness probes", () => {
         needs.map(packageOf),
       );
       expect((refusal?.unconfiguredConnectors ?? []).map((c) => c.packageName)).toEqual(refused.map(packageOf));
-      expect(warn).toHaveBeenCalledTimes("fails" in source ? 1 : 0);
+      expect(warn).toHaveBeenCalledTimes(fails ? 1 : 0);
+      if (fails) {
+        expect(await resolveConnectorBadgeState(packageOf(needs[0]), CTX)).toEqual({ connected: false, unknown: true });
+        expect(warn).toHaveBeenCalledTimes(2);
+      }
     } finally {
       warn.mockRestore();
     }
