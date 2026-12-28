@@ -193,6 +193,9 @@ const on = (view: View) => ({
   other: view.queryByText("another question") !== null,
 });
 
+/** What the page says after each of the two steps. */
+const NOTICE = /Configuration saved\.|Created\.|Failed to create/;
+
 describe("an answer that arrives late belongs to the conversation it was asked for", () => {
   it.each(LAYOUTS)("the load of a conversation that was left again changes nothing (%s)", async (_layout, together) => {
     // red-first-expect: to deeply equal { first: true, other: false }
@@ -264,7 +267,8 @@ describe("an answer that arrives late belongs to the conversation it was asked f
   });
 
   /** Two steps in the chat that end late: a form that is saved, and a thing that is created. */
-  async function form() {
+  type Before = () => Promise<void>;
+  async function form(before?: Before) {
     const saved = Promise.withResolvers<boolean>();
     let pressed = 0;
     const Form = ({ submitRef }: { submitRef: { current: unknown } }) => {
@@ -275,13 +279,14 @@ describe("an answer that arrives late belongs to the conversation it was asked f
     };
     stored = [...FIRST, { id: "a2", role: "assistant", content: `Please fill this in. [widget:demo.form:${ID}]` }];
     const view = await mount(false, { widgets: [{ id: "demo.form", label: "Demo", component: Form }] });
+    await before?.();
     await send(view, "");
-    expect(pressed).toBe(1);
-    return { view, end: () => saved.resolve(true) };
+    return { view, started: () => pressed, end: () => saved.resolve(true) };
   }
-  async function creation(answer: () => { ends: Promise<unknown>; end: () => void }) {
+  async function creation(answer: () => { ends: Promise<unknown>; end: () => void }, before?: Before) {
     const { ends, end } = answer();
-    create = async () => ends;
+    let asked = 0;
+    create = async () => { asked += 1; return ends; };
     stored = [...FIRST, { id: "a2", role: "assistant", content: `Ready to create. [confirm-demo:${ID}]` }];
     const wizard = {
       steps: [], stepLabels: {},
@@ -289,9 +294,10 @@ describe("an answer that arrives late belongs to the conversation it was asked f
       confirmation: { resourceType: "demo", buttonLabel: "Create demo", activateEndpoint: "/api/demo/{resourceId}", successMessage: "Created." },
     };
     const view = await mount(false, { widgetManifests: [{ id: "demo", description: "demo", wizard }] });
+    await before?.();
     fireEvent.click(view.getByText("Create demo"));
     await pass(100);
-    return { view, end };
+    return { view, started: () => asked, end };
   }
   const answers = (response: () => Response) => () => {
     const { promise, resolve } = Promise.withResolvers<unknown>();
@@ -309,16 +315,68 @@ describe("an answer that arrives late belongs to the conversation it was asked f
     ["a creation that fails", () => creation(answers(() => new Response("{}", { status: 500 })))],
   ])("%s changes nothing in the conversation that was opened meanwhile", async (_step, start) => {
     // red-first-expect: to deeply equal [ 'another question' ]
-    const { view, end } = await start();
+    const { view, started, end } = await start();
+    expect(started()).toBe(1);
     const before = texts(stored);
     await openThread(OTHER);
     end();
     await pass(1_000);
+    const shown = { ...on(view), notice: NOTICE.test(view.container.textContent ?? "") };
     view.unmount();
     await pass(500);
     expect(texts(otherStored)).toEqual(["another question"]);
     expect(turns).toEqual([]);
     expect(texts(stored)).toEqual(before);
+    expect(shown).toEqual({ first: false, other: true, notice: false });
+  });
+
+  it.each([
+    ["a form", form],
+    ["a creation", (before: Before) => creation(answers(() => new Response("{}")), before)],
+  ])("%s of the conversation before does not start while the opened one loads", async (_step, start) => {
+    // red-first-expect: to deeply equal [ 'another question' ]
+    const late = Promise.withResolvers<void>();
+    held[OTHER] = late.promise;
+    // Opened, not loaded: the page still shows the conversation before.
+    const { view, started, end } = await start(() => openThread(OTHER));
+    late.resolve();
+    await pass(500);
+    end();
+    await pass(1_000);
+    const shown = { ...on(view), notice: NOTICE.test(view.container.textContent ?? "") };
+    view.unmount();
+    await pass(500);
+    expect(texts(otherStored)).toEqual(["another question"]);
+    expect(turns).toEqual([]);
+    expect(shown).toEqual({ first: false, other: true, notice: false });
+    expect(started()).toBe(0);
+  });
+
+  it.each(LAYOUTS)("a message of the conversation before is not edited while the opened one loads (%s)", async (_layout, together) => {
+    // red-first-expect: to deeply equal [ 'another question' ]
+    stored = FIRST;
+    const view = await mount(together);
+    const late = Promise.withResolvers<void>();
+    held[OTHER] = late.promise;
+    await openThread(OTHER);
+    fireEvent.click(view.container.querySelectorAll('[title="Edit message"]')[0]!);
+    const draft = await waitFor(() => {
+      const field = view.container.querySelector("textarea");
+      expect(field).not.toBeNull();
+      return field as HTMLTextAreaElement;
+    });
+    fireEvent.change(draft, { target: { value: "edited" } });
+    fireEvent.keyDown(draft, { key: "Enter" });
+    await pass(200);
+    late.resolve();
+    await pass(1_000);
+    const shown = { ...on(view), edited: view.queryByText("edited") !== null };
+    view.unmount();
+    await pass(500);
+    expect(texts(otherStored)).toEqual(["another question"]);
+    expect(turns).toEqual([]);
+    expect(shown).toEqual({ first: false, other: true, edited: false });
+    expect(texts(stored)).toEqual(texts(FIRST));
   });
 
   it("a form that ends before its conversation has loaded again is never stored in the other one", async () => {

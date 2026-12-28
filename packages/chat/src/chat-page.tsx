@@ -708,6 +708,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
 
   async function submitEmbed() {
     const threadId = activeThreadIdRef.current;
+    if (loadedThreadIdRef.current !== threadId) return; // the page still shows the conversation before
     const ok = await widgetSubmitRef.current?.submit();
     // What follows belongs to the conversation of the form, never to one opened meanwhile.
     if (!ok || activeThreadIdRef.current !== threadId) return;
@@ -746,6 +747,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
 
     const endpoint = manifest.wizard.confirmation.activateEndpoint.replace("{resourceId}", resourceId);
     const threadId = activeThreadIdRef.current;
+    if (loadedThreadIdRef.current !== threadId) return; // as in submitEmbed
     const response = await fetch(endpoint, { method: "POST" });
     if (activeThreadIdRef.current !== threadId) return; // as in submitEmbed
     if (!response.ok) {
@@ -768,6 +770,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
   // intent, the intent save it waits for, the origin-thread guards, the routed
   // regeneration); this binding is the page's half (./turn-stream-registry).
   async function editAndResend(messageId: string, newContent: string) {
+    if (loadedThreadIdRef.current !== activeThreadIdRef.current) return; // as in submitEmbed
     await runEditAndResend(
       {
         messages,
