@@ -81,6 +81,8 @@ const held: Record<string, Promise<void> | undefined> = {};
 let create: () => Promise<unknown> = async () => new Response("{}");
 /** Reads of the first conversation that wait for their answer. */
 let waitingReads = 0;
+/** Set: an answer runs until this ends. */
+let answering: Promise<void> | undefined;
 /** The turns that Cinatra was asked to answer. */
 const turns: Turn[] = [];
 vi.mock("../ag-ui-chat-client", async (importOriginal) => ({
@@ -88,6 +90,7 @@ vi.mock("../ag-ui-chat-client", async (importOriginal) => ({
   ensureAssistantChatWireNegotiated: vi.fn(async () => true),
   driveAssistantChatTurn: vi.fn(async (turn: Turn) => {
     turns.push(turn);
+    await answering;
   }),
 }));
 
@@ -152,12 +155,29 @@ type View = Awaited<ReturnType<typeof mount>>;
 
 const pass = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
 
-async function send(view: View, text: string) {
+function press(view: View, text: string) {
   const editor = Array.from(view.container.querySelectorAll<HTMLElement>('[data-testid="chat-prompt-input"]')).at(-1)!;
   editor.textContent = text;
   fireEvent.input(editor);
   fireEvent.keyDown(editor, { key: "Enter" });
+}
+async function send(view: View, text: string) {
+  press(view, text);
   await pass(100);
+}
+
+/** Changes the text of the message of the person at this place to "edited". */
+async function editMessage(view: View, place: number, before?: () => Promise<void>) {
+  fireEvent.click(view.container.querySelectorAll('[title="Edit message"]')[place]!);
+  const draft = await waitFor(() => {
+    const field = view.container.querySelector("textarea");
+    expect(field).not.toBeNull();
+    return field as HTMLTextAreaElement;
+  });
+  fireEvent.change(draft, { target: { value: "edited" } });
+  await before?.();
+  fireEvent.keyDown(draft, { key: "Enter" });
+  await pass(200);
 }
 
 async function openThread(threadId: string) {
@@ -170,7 +190,7 @@ beforeEach(() => {
   stored = [];
   otherStored = [{ id: "u9", role: "user", content: "another question" }];
   otherSaves.length = 0;
-  delete held[THREAD]; delete held[OTHER]; create = async () => new Response("{}"); waitingReads = 0;
+  delete held[THREAD]; delete held[OTHER]; create = async () => new Response("{}"); waitingReads = 0; answering = undefined;
   resolveMessageRouting.mockReset();
   resolveMessageRouting.mockResolvedValue(CINATRA);
 });
@@ -268,6 +288,8 @@ describe("an answer that arrives late belongs to the conversation it was asked f
 
   /** Two steps in the chat that end late: a form that is saved, and a thing that is created. */
   type Before = () => Promise<void>;
+  /** Ends the first load of a page that was built anew. */
+  let load: () => void = () => {};
   async function form(before?: Before) {
     const saved = Promise.withResolvers<boolean>();
     let pressed = 0;
@@ -283,7 +305,7 @@ describe("an answer that arrives late belongs to the conversation it was asked f
     await send(view, "");
     return { view, started: () => pressed, end: () => saved.resolve(true) };
   }
-  async function creation(answer: () => { ends: Promise<unknown>; end: () => void }, before?: Before) {
+  async function creation(answer: () => { ends: Promise<unknown>; end: () => void }, before?: Before, anew = false) {
     const { ends, end } = answer();
     let asked = 0;
     create = async () => { asked += 1; return ends; };
@@ -293,7 +315,16 @@ describe("an answer that arrives late belongs to the conversation it was asked f
       staging: { resourceType: "demo", createTools: [], updateTools: [], resourceIdArg: "id" },
       confirmation: { resourceType: "demo", buttonLabel: "Create demo", activateEndpoint: "/api/demo/{resourceId}", successMessage: "Created." },
     };
-    const view = await mount(false, { widgetManifests: [{ id: "demo", description: "demo", wizard }] });
+    const page = () => mount(false, { widgetManifests: [{ id: "demo", description: "demo", wizard }] });
+    let view = await page();
+    if (anew) {
+      // The next page starts with the list that this one leaves.
+      view.unmount();
+      vi.useRealTimers();
+      held[THREAD] = new Promise((done) => { load = done; });
+      stored = [...stored, OUTSIDE]; // written while no page was open
+      view = await page();
+    }
     await before?.();
     fireEvent.click(view.getByText("Create demo"));
     await pass(100);
@@ -359,15 +390,7 @@ describe("an answer that arrives late belongs to the conversation it was asked f
     const late = Promise.withResolvers<void>();
     held[OTHER] = late.promise;
     await openThread(OTHER);
-    fireEvent.click(view.container.querySelectorAll('[title="Edit message"]')[0]!);
-    const draft = await waitFor(() => {
-      const field = view.container.querySelector("textarea");
-      expect(field).not.toBeNull();
-      return field as HTMLTextAreaElement;
-    });
-    fireEvent.change(draft, { target: { value: "edited" } });
-    fireEvent.keyDown(draft, { key: "Enter" });
-    await pass(200);
+    await editMessage(view, 0);
     late.resolve();
     await pass(1_000);
     const shown = { ...on(view), edited: view.queryByText("edited") !== null };
@@ -390,6 +413,156 @@ describe("an answer that arrives late belongs to the conversation it was asked f
     await openThread(OTHER);
     await pass(500);
     expect(otherSaves).toEqual([]);
+    expect(texts(otherStored)).toEqual(["another question"]);
+    expect(turns).toEqual([]);
+  });
+
+  /** What another writer added to the first conversation. */
+  const OUTSIDE = { id: "u3", role: "user", content: "from outside" };
+
+  it.each([
+    ["a form", form, "Configuration saved."],
+    ["a creation", () => creation(answers(() => new Response("{}"))), "Created."],
+  ])("%s goes on from what its conversation holds when the reader is back", async (_step, start, said) => {
+    // red-first-expect: to deeply equal [ 'first question', …(5) ]
+    const { view, end } = await start();
+    const before = texts(stored);
+    await openThread(OTHER);
+    stored = [...stored, OUTSIDE];
+    await openThread(THREAD);
+    end();
+    await pass(1_000);
+    view.unmount();
+    await pass(500);
+    const now = [...before, "from outside", expect.stringContaining(said)];
+    expect(texts(stored)).toEqual(now);
+    expect(turns.map((turn) => texts(turn.messages))).toEqual([now]);
+    expect(texts(otherStored)).toEqual(["another question"]);
+  });
+
+  it("a form keeps a message that was sent while it was saved", async () => {
+    // red-first-expect: to deeply equal [ 'first question', …(5) ]
+    const { view, end } = await form();
+    const before = texts(stored);
+    await send(view, "meanwhile");
+    end();
+    await pass(1_000);
+    view.unmount();
+    await pass(500);
+    expect(texts(stored)).toEqual([...before, "meanwhile", "Configuration saved."]);
+  });
+
+  const awayAndBack = async () => {
+    await openThread(OTHER);
+    await openThread(THREAD);
+  };
+  it.each([
+    ["a form", () => form(awayAndBack), "Configuration saved."],
+    ["a creation", () => creation(answers(() => new Response("{}")), awayAndBack), "Created."],
+    ["a message", async () => {
+      const { view } = await form(awayAndBack);
+      return { view, end: () => press(view, "one more") };
+    }, "one more"],
+  ])("%s keeps what a read has brought and the page has not drawn yet", async (_step, start, said) => {
+    // red-first-expect: to deeply equal [ 'first question', …(5) ]
+    const { view, end } = await start();
+    const before = texts(stored);
+    stored = [...stored, OUTSIDE];
+    const late = Promise.withResolvers<void>();
+    held[THREAD] = late.promise;
+    await pass(3_100);
+    expect(waitingReads).toBeGreaterThan(0);
+    delete held[THREAD];
+    // One act: nothing is drawn before both have happened.
+    await act(async () => {
+      late.resolve();
+      await vi.advanceTimersByTimeAsync(50);
+      end();
+      await vi.advanceTimersByTimeAsync(50);
+    });
+    await pass(1_000);
+    view.unmount();
+    await pass(500);
+    expect(texts(stored)).toEqual([...before, "from outside", expect.stringContaining(said)]);
+  });
+
+  // The person's own line is lost here: the first load replaces the list (cinatra#8195).
+  it.each([
+    ["a creation ends", async (_view: View, end: () => void) => end()],
+    ["a message is sent", async (view: View) => send(view, "own line")],
+  ])("the first load of a page built anew brings what others wrote, also when %s before it", async (_step, step) => {
+    // red-first-pin: the first load of a page built anew brings what others wrote, also when a creation ends
+    // red-first-pin: the first load of a page built anew brings what others wrote, also when a message is sent
+    const { view, end } = await creation(answers(() => new Response("{}")), undefined, true);
+    await step(view, end);
+    await pass(100);
+    load();
+    delete held[THREAD];
+    await pass(1_000);
+    await send(view, "one more");
+    view.unmount();
+    await pass(500);
+    expect(texts(stored)).toEqual(expect.arrayContaining(["from outside", "one more"]));
+  });
+
+  /** A regular read of the first conversation that has started and not answered. */
+  async function readUnderWay(together: boolean) {
+    stored = FIRST;
+    const view = await mount(together);
+    await openThread(OTHER);
+    await openThread(THREAD);
+    const late = Promise.withResolvers<void>();
+    held[THREAD] = late.promise;
+    await pass(3_100);
+    expect(waitingReads).toBe(1);
+    delete held[THREAD];
+    return { view, answer: () => late.resolve() };
+  }
+
+  it.each(LAYOUTS)("an old regular read does not bring back what was removed meanwhile (%s)", async (_layout, together) => {
+    // red-first-expect: to deeply equal [ 'shortened' ]
+    const { view, answer } = await readUnderWay(together);
+    await openThread(OTHER);
+    stored = [{ id: "u4", role: "user", content: "shortened" }];
+    await openThread(THREAD);
+    answer();
+    await pass(1_000);
+    const shown = view.queryByText("first question") !== null;
+    view.unmount();
+    await pass(500);
+    expect(texts(stored)).toEqual(["shortened"]);
+    expect(shown).toBe(false);
+  });
+
+  it.each(LAYOUTS)("an old regular read does not undo an edit (%s)", async (_layout, together) => {
+    // red-first-expect: to deeply equal [ 'edited' ]
+    const { view, answer } = await readUnderWay(together);
+    await editMessage(view, 0);
+    answer();
+    await pass(1_000);
+    view.unmount();
+    await pass(500);
+    expect(texts(stored)).toEqual(["edited"]);
+  });
+
+  it("an edit that waits for a running answer ends its wait when its conversation is left", async () => {
+    // red-first-pin: an edit that waits for a running answer ends its wait
+    stored = FIRST;
+    const view = await mount(true);
+    await openThread(OTHER);
+    await openThread(THREAD);
+    answering = new Promise(() => {});
+    // The edit removes "third question" too, whose answer runs by then.
+    await editMessage(view, 1, () => send(view, "third question"));
+    expect(turns).toHaveLength(1);
+    expect(texts(stored)).toEqual([...texts(FIRST), "third question"]); // it waits
+    held[THREAD] = new Promise(() => {});
+    await openThread(OTHER);
+    await openThread(THREAD); // does not load: the page still holds the other list
+    await pass(6_000);
+    view.unmount();
+    await pass(500);
+    expect(texts(stored)).toEqual(["first question", "first answer", "edited"]);
     expect(texts(otherStored)).toEqual(["another question"]);
   });
 

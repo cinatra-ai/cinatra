@@ -434,6 +434,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
         // backfilled ids and make a pure open look like real activity (#283).
         const loadedMessages = thread.messages.map((m) => ({ ...m, id: m.id || generateId() }));
         setMessages(loadedMessages);
+        messagesRef.current = loadedMessages; // at once, like the mark below: a late step reads both
         adoptThreadBinding(thread); // keep New chat/URL in this container (#1878 W3)
         // Restore active assistant handle so subsequent messages route correctly.
         setActiveAssistantHandle(thread.activeAssistantHandle);
@@ -473,11 +474,13 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
 
     const intervalId = window.setInterval(() => {
       const noteThreadName = startThreadNameRead(activeThreadId);
+      const listAtStart = messagesRef.current;
       void fetchThreadById(activeThreadId).then((thread) => {
         noteThreadName(thread); // a rename or a deletion by another writer reaches the crumb
         if (!thread || activeThreadIdRef.current !== activeThreadId) return; // or another conversation is open by now
         setMessages((prev) => {
-          if (thread.messages.length <= prev.length) return prev;
+          // A list that changed since this read started is newer than its answer.
+          if (prev !== listAtStart || thread.messages.length <= prev.length) return prev;
           // Backfill missing ids — same pattern as the thread-load effect.
           return thread.messages.map((m) => ({ ...m, id: m.id || generateId() }));
         });
@@ -710,8 +713,9 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
     const threadId = activeThreadIdRef.current;
     if (loadedThreadIdRef.current !== threadId) return; // the page still shows the conversation before
     const ok = await widgetSubmitRef.current?.submit();
-    // What follows belongs to the conversation of the form, never to one opened meanwhile.
-    if (!ok || activeThreadIdRef.current !== threadId) return;
+    // THE RULE FOR A LATE STEP: it adds to the list that is there now, never to one it
+    // brought along, and only while the page has loaded the conversation it began in.
+    if (!ok || loadedThreadIdRef.current !== threadId) return;
 
     // Determine which widget was just saved.
     const currentWidget = activeWidgets[0];
@@ -735,9 +739,8 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
     } else {
       // Non-wizard widget — confirm and let the model continue.
       const confirmMsg: Message = { id: generateId(), role: "assistant", content: label };
-      const updatedMessages = [...messages, confirmMsg];
-      setMessages(updatedMessages);
-      await streamResponse(updatedMessages);
+      setMessages((prev) => [...prev, confirmMsg]);
+      await streamResponse([...messagesRef.current, confirmMsg]);
     }
   }
 
@@ -749,7 +752,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
     const threadId = activeThreadIdRef.current;
     if (loadedThreadIdRef.current !== threadId) return; // as in submitEmbed
     const response = await fetch(endpoint, { method: "POST" });
-    if (activeThreadIdRef.current !== threadId) return; // as in submitEmbed
+    if (loadedThreadIdRef.current !== threadId) return; // the rule in submitEmbed
     if (!response.ok) {
       const errorMsg: Message = { id: generateId(), role: "assistant", content: "Failed to create. Please try again." };
       setMessages((prev) => [...prev, errorMsg]);
@@ -757,13 +760,12 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
     }
 
     const result = await response.json().catch(() => ({})) as { resourceId?: string };
-    if (activeThreadIdRef.current !== threadId) return;
+    if (loadedThreadIdRef.current !== threadId) return;
     const realId = result.resourceId ?? resourceId;
     const successMessage = `${manifest.wizard.confirmation.successMessage} The ${resourceType} ID is ${realId}. Continue with the next steps.`;
     const confirmMsg: Message = { id: generateId(), role: "assistant", content: successMessage };
-    const updatedMessages = [...messages, confirmMsg];
-    setMessages(updatedMessages);
-    await streamResponse(updatedMessages);
+    setMessages((prev) => [...prev, confirmMsg]);
+    await streamResponse([...messagesRef.current, confirmMsg]);
   }
 
   // EDIT AND RESEND — the flow lives in ./message-edit-flow (the truncation
@@ -862,7 +864,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
       if (baseMessages.length === 0) prevIsSlackModeRef.current = true;
       setIsSlackMode(true);
     }
-    setMessages(currentMessages);
+    setMessages((prev) => [...prev, userMessage]);
     promptRef.current?.clear();
 
     // Auto-update thread title from "The agent's name is: <name>" in existing threads.
