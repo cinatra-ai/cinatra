@@ -18,6 +18,7 @@
 // GITHUB_ENV, are not read either.
 import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
@@ -77,7 +78,7 @@ describe("a dead git fetch ends before its job does", () => {
 //     uses: actions/checkout@...
 //     timeout-minutes: 2
 //     continue-on-error: true
-//   - if: steps.checkout.outcome != 'success'
+//   - if: steps.checkout.outcome != 'success'   # and the first try's own condition
 //     uses: actions/checkout@...   # the same action and the same `with:`
 //     timeout-minutes: 4
 //
@@ -86,6 +87,7 @@ describe("a dead git fetch ends before its job does", () => {
 //
 // Jobs of these workflows that the queue never runs, each with its reason. The
 // whole `if:` of such a job is recorded here: a changed condition is read again.
+// Conditions are compared in the form normal() gives them.
 const RELEASE_TAG =
   "${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.repository == 'cinatra-ai/cinatra' }}";
 const NOT_IN_THE_QUEUE = {
@@ -117,15 +119,33 @@ const queueFiles = (() => {
 const isCheckout = (step) => String(step?.uses ?? "").startsWith("actions/checkout@");
 
 /** A condition without its outer blanks and its `${{ }}` wrapper. */
-const bare = (condition) => String(condition).trim().replace(/^\$\{\{([\s\S]*)\}\}$/, "$1").trim();
+const bare = (condition) => String(condition ?? "").trim().replace(/^\$\{\{([\s\S]*)\}\}$/, "$1").trim();
 
-/** The `if:` of the repeat: the first try's own condition, and that try not successful. */
-function repeatIf(first) {
-  const failed = `steps.${first.id}.outcome != 'success'`;
-  if (first.if === undefined) return failed;
-  const own = String(first.if).replace(/^\$\{\{ (.*) \}\}$/, "$1");
-  return `\${{ (${own}) && ${failed} }}`;
+/**
+ * A condition in a form that a harmless rewriting keeps. Terms that are only joined by `&&` may stand in any
+ * order, with or without brackets. With `||` or `!(` brackets carry meaning, so the whole text is compared.
+ */
+function normal(condition) {
+  const text = bare(condition).replace(/\s+/g, " ");
+  if (/\|\||! ?\(/.test(text)) return text;
+  return text
+    .split("&&")
+    .map((term) => term.replace(/[() ]/g, ""))
+    .sort()
+    .join(" && ");
 }
+
+/** True when `again` runs only after a failed first try, and otherwise under the condition of the first. */
+function repeats(first, again) {
+  return ["!= 'success'", "== 'failure'"].some((test) => {
+    const failed = `steps.${first.id}.outcome ${test}`;
+    const wanted = first.if === undefined ? failed : `(${bare(first.if)}) && ${failed}`;
+    return normal(again.if) === normal(wanted);
+  });
+}
+
+/** The inputs of a step as the action gets them: every value as text, in no order. */
+const inputs = (step) => Object.fromEntries(Object.entries(step.with ?? {}).map(([name, value]) => [name, String(value)]));
 
 /** The positions (from 1) of the checkout steps that are not one half of a full pair. */
 function unguardedCheckouts(steps) {
@@ -138,11 +158,11 @@ function unguardedCheckouts(steps) {
       first["timeout-minutes"] === 2 &&
       first["continue-on-error"] === true &&
       isCheckout(again) &&
-      bare(again.if) === bare(repeatIf(first)) &&
+      repeats(first, again) &&
       again.uses === first.uses &&
-      JSON.stringify(again.with) === JSON.stringify(first.with) &&
+      isDeepStrictEqual(inputs(again), inputs(first)) &&
       again["timeout-minutes"] === 4 &&
-      again["continue-on-error"] === undefined
+      [undefined, false].includes(again["continue-on-error"])
     ) {
       guarded.add(at).add(at + 1);
     }
@@ -161,21 +181,35 @@ describe("a checkout that goes silent ends long before its job does", () => {
   it.each(Object.entries(NOT_IN_THE_QUEUE))("%s is still a job the queue never runs", (name, condition) => {
     const [file, job] = name.split(":");
     expect(queueFiles).toContain(file);
-    expect(workflows.get(file).jobs[job]?.if).toBe(condition);
+    expect(normal(workflows.get(file).jobs[job]?.if)).toBe(normal(condition));
   });
 });
 
 // A test run that goes silent is ended by the limit of its own step, well before
 // the 45 minutes of the job. The numbers come from the measured passing runs.
+// The step is found by the command it runs, not by its name.
+const SUITE_SCRIPT = "scripts/ci/required-only-root-suite.mjs";
+
+/** "<suite> <shard>" of every `--run` call of the suite script in a `run`, the options read by name as it does. */
+function suiteRuns(run) {
+  const words = String(run ?? "").replace(/\\\r?\n/g, " ").replace(/["']/g, "").split(/\s+/);
+  return words.flatMap((word, at) => {
+    if (!word.endsWith(SUITE_SCRIPT) || words[at + 1] !== "--run") return [];
+    const options = {};
+    for (let i = at + 2; words[i]?.startsWith("--"); i += 2) options[words[i]] = words[i + 1];
+    return [`${options["--suite"] ?? "root"} ${options["--shard"]}`];
+  });
+}
+
 describe("a silent test run of a presence-degraded shard ends before its job does", () => {
   it.each([
-    ["presence-degraded-root-suite-1", "Root unit suite, shard 1 of 2", 25],
-    ["presence-degraded-root-suite-2", "Root unit suite, shard 2 of 2", 25],
-    ["presence-degraded-agents-suite-1", "Agents unit suite", 20],
-    ["presence-degraded-agents-suite-2", "Agents unit suite", 20],
-  ])("%s limits its test step", (job, step, minutes) => {
+    ["presence-degraded-root-suite-1", "root 1/2", 25],
+    ["presence-degraded-root-suite-2", "root 2/2", 25],
+    ["presence-degraded-agents-suite-1", "agents 1/2", 20],
+    ["presence-degraded-agents-suite-2", "agents 2/2", 20],
+  ])("%s limits the step that runs its tests", (job, call, minutes) => {
     const body = workflows.get("build-image.yml").jobs[job];
-    const tests = body.steps.filter((s) => s.name?.startsWith(step));
+    const tests = body.steps.filter((s) => suiteRuns(s.run).includes(call));
     expect(tests).toHaveLength(1);
     expect(tests[0]["timeout-minutes"]).toBe(minutes);
     expect(minutes).toBeLessThan(body["timeout-minutes"]);
