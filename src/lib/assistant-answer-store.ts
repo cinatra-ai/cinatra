@@ -243,13 +243,21 @@ export async function closeLostAnswers(threadId: string): Promise<void> {
   await runPostgresQueriesAsync({ connectionString: getPostgresConnectionString(), queries: [closeLost(threadId)] });
 }
 
+/** All that a person, or its own end, can change at the answers of a conversation, in one
+ *  word. `thread` is SQL, and `a` in it would be an answer. */
+export const answersMark = (thread: string) =>
+  `(SELECT md5(string_agg(concat_ws(' ', a.id, a.status, a.answer_slot, a.stop_requested_at IS NOT NULL), ',' ORDER BY a.id))
+      FROM ${TURNS} a WHERE a.thread_id = ${thread} AND a.run_id IS NOT NULL)`;
+
 /** Messages that waited, and the answer that they get (cinatra#7965). */
 export type SendRequest = Pick<AnswerRequest, "threadId" | "assistantUserId" | "leaseMs"> & {
   messageId: string;
   slot: string;
-  /** The version of the lane in which they were looked at, and the newest answer then. One
-   *  that came and ended since can hold them, and the assistant would not know it. */
+  /** The version of the lane in which they were looked at, and the answers of the conversation
+   *  then ({@link answersMark}). One that came, ended or was stopped since can hold them. */
   version: string;
+  answers: string | null;
+  /** The newest answer then. It and those before it hold nothing any more. */
   newestAnswer: string | null;
   /** In their order. One person wrote all of them, and the answer runs with those rights. */
   messageIds: readonly string[];
@@ -269,7 +277,6 @@ export type SendRequest = Pick<AnswerRequest, "threadId" | "assistantUserId" | "
 export async function sendWaitingMessages(request: SendRequest): Promise<{ runId: string; turnId: string } | null> {
   const [turnId, runId] = [randomUUID(), randomUUID()];
   const lanes = `${SCHEMA}."assistant_waiting_lanes"`;
-  const newest = `(SELECT id FROM ${TURNS} a WHERE a.thread_id = $2 AND a.run_id IS NOT NULL ORDER BY a.created_at DESC, a.id DESC LIMIT 1)`;
   const run = (query: { text: string; values: unknown[] }) =>
     runPostgresQueriesAsync({ connectionString: getPostgresConnectionString(), queries: [query] });
   const [sent] = await run({
@@ -277,7 +284,7 @@ export async function sendWaitingMessages(request: SendRequest): Promise<{ runId
       lane AS MATERIALIZED (
         SELECT l.thread_id FROM ${lanes} l
          WHERE l.thread_id = (SELECT id FROM conversation) AND l.place = $7 AND l.version = $9::bigint
-           AND ${newest} IS NOT DISTINCT FROM $13 FOR UPDATE),
+           AND ${answersMark("$2")} IS NOT DISTINCT FROM $14 FOR UPDATE),
       claimed AS (${newAnswer("FROM lane", `(SELECT asked_by_user_id FROM ${SCHEMA}."assistant_waiting_messages" WHERE thread_id = $2 AND message_id = $6)`)}),
       taken AS (
         DELETE FROM ${SCHEMA}."assistant_waiting_messages" m USING claimed
@@ -298,7 +305,7 @@ export async function sendWaitingMessages(request: SendRequest): Promise<{ runId
       request.messageId, request.messageIds.at(-1), request.slot, request.leaseMs ?? ANSWER_LEASE_MS,
       request.version, request.messageIds,
       request.messageIds.map((id) => sentRowId(buildLegacyMirrorTurnId(request.threadId, id))),
-      request.after, request.newestAnswer,
+      request.after, request.newestAnswer, request.answers,
     ],
   });
   if (sent?.rowCount !== 1) return null;

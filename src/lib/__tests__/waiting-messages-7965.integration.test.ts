@@ -176,7 +176,13 @@ async function question(threadId: string, n: number) {
     const { rows } = await db.query(`SELECT status FROM ${TURNS} WHERE run_id = $1`, [answer.runId]);
     expect(rows[0]?.status).not.toBe("running");
   }, { timeout: 10_000 });
-  return { end: (how: "well" | "with an error" = "well") => { end(how); return ended(); } };
+  /** Its page goes away and cannot come back, so it gives up its place. */
+  const leave = async () => {
+    runs.readAnswer(answer.runId)();
+    await vi.waitFor(async () =>
+      expect((await db.query(`SELECT end_reason FROM ${TURNS} WHERE run_id = $1`, [answer.runId])).rows).toEqual([{ end_reason: "left" }]));
+  };
+  return { runId: answer.runId, leave, end: (how: "well" | "with an error" = "well") => { end(how); return ended(); } };
 }
 /** The person presses "Stop". */
 const stop = (threadId: string, messageId: string) => answers.requestAnswerStop({ threadId, answer: messageId });
@@ -248,6 +254,8 @@ describe.skipIf(!RUN)("the server and the messages that wait", () => {
       const first = await question(thread, 1);
       for (const id of ["m-1", "m-2", "m-3"]) expect(await add(thread, id, { behind: "a-1" })).toBe("added");
       await look(thread);
+      // The end of the answer looks. The timer has nothing to do meanwhile.
+      expect(await store.lanesToLookAt()).not.toContainEqual({ threadId: thread, place: PLACE });
       expect(await waits(thread)).toEqual(["m-1", "m-2", "m-3"]);
       await first.end();
       await vi.waitFor(async () => expect(await waits(thread)).toEqual([]), { timeout: 5_000 });
@@ -315,6 +323,48 @@ describe.skipIf(!RUN)("the server and the messages that wait", () => {
       await look(thread);
       await settled(thread);
       expect(lastWords(thread)).toEqual(["text of m-1"]);
+    });
+
+    it("holds them at once when the person stops an answer that had lost its page, and goes on with the person", async () => {
+      const thread = await conversation();
+      const first = await question(thread, 1);
+      await first.leave();
+      // The page saw no answer, so the message goes at once. The person is faster.
+      await add(thread, "m-1");
+      await stop(thread, "a-1");
+      await look(thread);
+      expect(await lane(thread)).toMatchObject({ hold: "stopped", place: "free", messages: [{ id: "m-1" }] });
+      expect(of(thread)).toEqual([]);
+      await add(thread, "m-2");
+      await first.end();
+      await look(thread);
+      await settled(thread);
+      expect(of(thread).map(({ words }) => words.slice(-2))).toEqual([["text of m-1", "text of m-2"]]);
+    });
+
+    it("sends what the person writes after a stop, also when the answer ends later", async () => {
+      hear();
+      const thread = await conversation();
+      const first = await question(thread, 1);
+      await db.query(`UPDATE ${TURNS} SET stop_requested_at = now() WHERE run_id = $1`, [first.runId]);
+      await add(thread, "m-1");
+      await first.end();
+      await vi.waitFor(async () => expect(await waits(thread)).toEqual([]), { timeout: 5_000 });
+      await settled(thread);
+      expect(lastWords(thread)).toEqual(["text of m-1"]);
+    });
+
+    it("counts the stop of an answer without a page that ran when the person went on", async () => {
+      const thread = await conversation();
+      const first = await question(thread, 1);
+      await first.leave();
+      await add(thread, "m-1", { user: "u-1" });
+      await change(thread, "m-1", { kind: "edit" });
+      await add(thread, "m-2");
+      expect(await lane(thread)).toMatchObject({ stopped: false });
+      await stop(thread, "a-1");
+      await first.end();
+      expect(await lane(thread)).toMatchObject({ stopped: true });
     });
 
     it("waits for an answer that has no row yet, then for the person, and goes on when the row comes", async () => {
@@ -484,6 +534,15 @@ describe.skipIf(!RUN)("the server and the messages that wait", () => {
       expect(await waits(thread)).toEqual(["m-1 refused"]);
     });
 
+    it("refuses the message of a person who left the organization, also in a conversation of the same person", async () => {
+      const thread = await conversation({ ownerUserId: "u-2" });
+      await add(thread, "m-1", { user: "u-2" });
+      await db.query(`DELETE FROM member WHERE "userId" = 'u-2' AND "organizationId" = 'org-1'`);
+      await look(thread);
+      expect(await waits(thread)).toEqual(["m-1 refused"]);
+      expect(of(thread)).toEqual([]);
+    });
+
     it("refuses the message of a person in the conversation of another one, unless it is an administrator today", async () => {
       const thread = await conversation({ ownerUserId: "u-1" });
       await add(thread, "m-1", { user: "u-2" });
@@ -504,12 +563,15 @@ describe.skipIf(!RUN)("the server and the messages that wait", () => {
       const thread = await ofTheTeam();
       await add(thread, "m-1", { assistant: "writer" });
       const said = vi.spyOn(console, "error").mockImplementation(() => {});
-      for (const table of ["member", `cinatra."assistant_handles"`, `cinatra."assistant_audience"`]) {
+      for (const table of ["member", `cinatra."assistant_handles"`, `cinatra."assistant_audience"`, "assistant_config"]) {
         const [schema, name] = table.includes(".") ? table.split(".") : ["public", table];
-        await db.query(`ALTER TABLE ${schema}.${name} RENAME TO gone`);
+        const [away, back] = name === "assistant_config"
+          ? [`ALTER TABLE cinatra.agent_templates RENAME COLUMN ${name} TO gone`, `ALTER TABLE cinatra.agent_templates RENAME COLUMN gone TO ${name}`]
+          : [`ALTER TABLE ${schema}.${name} RENAME TO gone`, `ALTER TABLE ${schema}.gone RENAME TO ${name}`];
+        await db.query(away);
         said.mockClear();
         await look(thread);
-        await db.query(`ALTER TABLE ${schema}.gone RENAME TO ${name}`);
+        await db.query(back);
         expect(await waits(thread), table).toEqual(["m-1"]);
         expect(await lane(thread), table).toMatchObject({ hold: null });
         expect(said, table).toHaveBeenCalled();
@@ -571,7 +633,7 @@ describe.skipIf(!RUN)("the server and the messages that wait", () => {
     });
 
     it("finds by its timer what a server from before leaves, and what a closed page leaves", async () => {
-      const said = vi.spyOn(console, "error");
+      const said = vi.spyOn(console, "error").mockImplementation(() => {});
       const [ofOldServer, ofClosedPage] = [await conversation(), await conversation()];
       // A server from before knows the answer, and not the messages.
       const old = await answers.claimAnswer({
@@ -582,9 +644,13 @@ describe.skipIf(!RUN)("the server and the messages that wait", () => {
       await add(ofClosedPage, "m-1");
       await change(ofClosedPage, "m-1", { kind: "edit" });
       const end = new AbortController();
+      // One round that fails is not the last one.
+      await db.query(`ALTER TABLE ${LANES} RENAME TO gone`);
       watch.watchWaitingMessages(end.signal);
       deaf();
       try {
+        await vi.waitFor(() => expect(said).toHaveBeenCalled(), { timeout: 9_000 }).finally(() => db.query(`ALTER TABLE cinatra.gone RENAME TO assistant_waiting_lanes`));
+        said.mockClear();
         await answers.endAnswer({ runId: old.runId, reason: "done", content: { content: "old" } });
         await vi.waitFor(() => expect(lastWords(ofOldServer)).toEqual(["text of m-1"]), { timeout: 9_000 });
         expect(of(ofClosedPage)).toEqual([]);

@@ -103,7 +103,7 @@ describe("resolveAssistantRuntimeConfigByPrincipal", () => {
       assistantUserId: "wp-principal",
       handle: "wordpress",
     });
-    expect(out).toEqual({ ok: false, code: "ASSISTANT_CONFIG_UNAVAILABLE" });
+    expect(out).toEqual({ ok: false, code: "ASSISTANT_CONFIG_UNAVAILABLE", unread: true });
   });
 
   // codex convergence (PR #1827): a schema-VALID-but-degenerate persisted sidecar
@@ -131,6 +131,6 @@ describe("resolveAssistantRuntimeConfigByPrincipal", () => {
       assistantUserId: "cinatra-principal",
       handle: "cinatra",
     });
-    expect(out).toEqual({ ok: false, code: "ASSISTANT_CONFIG_UNAVAILABLE" });
+    expect(out).toEqual({ ok: false, code: "ASSISTANT_CONFIG_UNAVAILABLE", unread: true });
   });
 });

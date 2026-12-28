@@ -30,7 +30,7 @@ import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { extractAttachmentRefsFromThreadPayload } from "@/lib/artifacts/artifact-refs-store";
-import { storable } from "@/lib/assistant-answer-store";
+import { answersMark, storable } from "@/lib/assistant-answer-store";
 import { sentRowId } from "@/lib/assistant-sent-messages";
 import { buildLegacyMirrorTurnId } from "@/lib/project-inheritance";
 import { runPostgresQueriesAsync } from "@/lib/postgres-async";
@@ -129,10 +129,12 @@ export type Lane = Omit<State, "sent"> & {
   behind: "none" | "began" | "awaited" | "missing";
   /** `lost`: the answer that has the place has no server any more. */
   place: "free" | "taken" | "lost";
-  /** A person stopped one of the answers that count. */
+  /** A person stopped one of the answers that count, also when it has not ended yet. */
   stopped: boolean;
   /** One of the answers that count and that kept their place ended with an error. */
   failed: boolean;
+  /** Every answer as it is now, in one word: it is another one after each change. */
+  answers: string | null;
   /** The newest answer, whatever became of it, and the last question that has one. */
   newestAnswer: string | null;
   lastQuestion: string | null;
@@ -141,7 +143,7 @@ export type Lane = Omit<State, "sent"> & {
 /** The whole state of a lane in one look. Null: nothing has ever waited there, or the
  *  conversation is gone. */
 export async function readLane(lane: WaitingLane): Promise<Lane | null> {
-  const counts = `${ofPlace("a")} AND a.status <> 'running'
+  const counts = `${ofPlace("a")}
     AND NOT EXISTS (SELECT 1 FROM ${TURNS} passed WHERE passed.id = l.passed_turn_id AND NOT ${after("a", "passed")})`;
   const [found] = await run([
     readState(lane, "", `
@@ -151,6 +153,7 @@ export async function readLane(lane: WaitingLane): Promise<Lane | null> {
                  WHERE a.thread_id = l.thread_id AND a.answer_slot = l.place AND a.status = 'running'), 'free') AS place,
       EXISTS (SELECT 1 FROM ${TURNS} a WHERE ${counts} AND a.stop_requested_at IS NOT NULL AND a.stop_reason IS NULL) AS stopped,
       EXISTS (SELECT 1 FROM ${TURNS} a WHERE ${counts} AND a.answer_slot = l.place AND a.status = 'error') AS failed,
+      ${answersMark("l.thread_id")} AS answers,
       (SELECT a.id FROM ${TURNS} a WHERE a.thread_id = l.thread_id AND a.run_id IS NOT NULL
         ORDER BY a.created_at DESC, a.id DESC LIMIT 1) AS "newestAnswer",
       (SELECT a.prompt_message_id FROM ${TURNS} a
@@ -208,14 +211,14 @@ export type AddedMessage =
 
 /** What a new message changes in its lane; $12 is `behind`. The first message in an empty
  *  lane starts everything again. A message without `behind` says that the person goes on, so
- *  no answer that has ended holds anything any more. */
+ *  no answer that has ended, or that a person has stopped, holds anything any more. */
 const laneOf = (first: boolean, behind: string | null): string => {
   const seen = `behind = $12::text, look_after = CASE WHEN $12::text IS NULL OR ${behindBegan("$12::text")} THEN NULL
     ${first ? "" : "WHEN l.behind = $12::text THEN l.look_after"} ELSE clock_timestamp() + ${BEHIND_MS} * interval '1 millisecond' END`;
   if (!first && behind !== null) return seen;
   return `${seen}, ${first ? "hold = NULL, send_next = NULL, known_cards = NULL" : "hold = NULLIF(NULLIF(NULLIF(hold, 'stopped'), 'error'), 'unanswered')"},
     passed_turn_id = (SELECT a.id FROM ${TURNS} a
-      WHERE ${ofPlace("a")} AND (a.status <> 'running' OR $12::text IS NOT NULL)
+      WHERE ${ofPlace("a")} AND (a.status <> 'running' OR a.stop_requested_at IS NOT NULL OR $12::text IS NOT NULL)
         AND NOT EXISTS (SELECT 1 FROM ${TURNS} seen WHERE seen.thread_id = l.thread_id AND seen.message_id = $12::text
                            AND seen.run_id IS NOT NULL AND NOT ${after("seen", "a")})
       ORDER BY a.created_at DESC, a.id DESC LIMIT 1)`;

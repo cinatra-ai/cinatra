@@ -35,7 +35,7 @@ const message = (id: string, over: Partial<Message> = {}): Message => ({
 });
 const lane = (over: Partial<Lane> = {}): Lane => ({
   version: "7", messages: [message("m-1"), message("m-2")], hold: null, sendNext: null,
-  behind: "none", place: "free", stopped: false, failed: false, newestAnswer: "turn-0", lastQuestion: null, ...over,
+  behind: "none", place: "free", stopped: false, failed: false, newestAnswer: "turn-0", answers: "seen", lastQuestion: null, ...over,
 });
 
 describe("what the server does with the messages that wait", () => {
@@ -74,7 +74,8 @@ describe("what the server does with the messages that wait", () => {
     ["and just that one is wanted now", { messages: edited, sendNext: "m-2" }, rest],
     ["one is refused", { messages: refused }, send("m-2")],
     ["the refused one was wanted now", { messages: refused, sendNext: "m-1" }, send("m-2")],
-    ["the refused one is being changed", { messages: [message("m-1", { refused: true, beingEdited: true }), message("m-2")] }, send("m-2")],
+    ["the refused one is being changed", { messages: [message("m-1", { refused: true, beingEdited: true }), message("m-2")] }, rest],
+    ["and the other one is wanted now", { messages: [message("m-1", { refused: true, beingEdited: true }), message("m-2")], sendNext: "m-2" }, send("m-2")],
     ["all are refused", { messages: all.map((m) => ({ ...m, refused: true })), failed: true }, rest],
   ])("%s", (_when, over, expected) => {
     expect(nextStep, "the server decides what to do").toBeTypeOf("function");
@@ -139,7 +140,7 @@ describe("a look at the messages that wait", () => {
       ],
     });
     expect(answers.sendWaitingMessages).toHaveBeenCalledExactlyOnceWith({
-      threadId: "t-1", slot: "conversation", version: "7", newestAnswer: "turn-0", messageIds: ["m-1", "m-2"], after: "q-1",
+      threadId: "t-1", slot: "conversation", version: "7", answers: "seen", newestAnswer: "turn-0", messageIds: ["m-1", "m-2"], after: "q-1",
       assistantUserId: "a-1", messageId: expect.any(String),
     });
     expect(run.runAnswer).toHaveBeenCalledExactlyOnceWith({ runId: "run-1", turnId: "turn-1", threadId: "t-1", produce: "the answer" });

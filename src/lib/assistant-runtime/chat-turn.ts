@@ -48,8 +48,9 @@ export type ChatTurn =
       producerAssistantUserId: string | null;
     }
   /** `hidden`: this person has no such assistant. `broken`: the assistant is there, and its
-   *  settings cannot be used. A page gets one answer for both. */
-  | { ok: false; why: "hidden" | "broken" };
+   *  settings cannot be used. `unread`: a read of them failed, so nobody knows. A page gets
+   *  one answer for all three. */
+  | { ok: false; why: "hidden" | "broken" | "unread" };
 
 /**
  * Producer selection (cinatra#1823, epic #1037 P4.1). ABSENT `assistant` keeps
@@ -122,7 +123,7 @@ async function chooseProducer(input: ChatTurnInput): Promise<ChatTurn> {
     return { ok: false, why: "hidden" };
   }
   const resolved = await resolveAssistantRuntimeConfigByPrincipal({ assistantUserId, handle });
-  if (!resolved.ok) return { ok: false, why: "broken" };
+  if (!resolved.ok) return { ok: false, why: resolved.unread ? "unread" : "broken" };
   const runtimeConfig = resolved.runtimeConfig;
   return {
     ok: true,

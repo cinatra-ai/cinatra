@@ -54,13 +54,13 @@ const lane = async (threadId: string) => (await waiting.readLane(laneOf(threadId
 
 const request = (threadId: string, version: string, messageIds: string[], over: object = {}) => ({
   threadId, assistantUserId: null, messageId: `answer-${randomUUID()}`, slot: PLACE, leaseMs: LEASE_MS,
-  version, newestAnswer: null, messageIds, after: "q-0", ...over,
+  version, newestAnswer: null, answers: null, messageIds, after: "q-0", ...over,
 });
 /** Send all that wait, as a look that has just read the lane. */
 async function send(threadId: string, ids: string[], over: object = {}) {
   expect(answers.sendWaitingMessages, "messages that wait can be sent").toBeTypeOf("function");
-  const { version, newestAnswer } = await lane(threadId);
-  return answers.sendWaitingMessages(request(threadId, version, ids, { newestAnswer, ...over }));
+  const { version, newestAnswer, answers: seen } = await lane(threadId);
+  return answers.sendWaitingMessages(request(threadId, version, ids, { newestAnswer, answers: seen, ...over }));
 }
 
 const claim = (threadId: string, over: object = {}) =>
@@ -202,6 +202,53 @@ describe.skipIf(!RUN)("the statement that sends messages that waited", () => {
     expect(await lane(thread)).toMatchObject({ place: "free", failed: true });
   });
 
+  it("does nothing when a person stopped an answer without a place since the look", async () => {
+    const thread = await conversation("m-1");
+    const left = await claim(thread);
+    if (left.kind !== "started") throw new Error("expected a new answer");
+    await answers.checkAnswer(left.runId, { renew: true, left: true });
+    const { version, newestAnswer, answers: seen, stopped } = await lane(thread);
+    expect(stopped).toBe(false);
+    await answers.requestAnswerStop({ threadId: thread, answer: left.runId });
+    expect(await answers.sendWaitingMessages(request(thread, version, ["m-1"], { newestAnswer, answers: seen }))).toBeNull();
+    expect(await waits(thread)).toEqual(["m-1"]);
+    expect(await lane(thread)).toMatchObject({ place: "free", stopped: true });
+  });
+
+  it("does nothing when a change of the lane that was before it goes in while it waits", async () => {
+    const thread = await conversation("m-1", "m-2");
+    const other = new Client({ connectionString: DB_URL });
+    await other.connect();
+    await other.query("BEGIN");
+    await other.query(`UPDATE ${t("assistant_waiting_lanes")} SET version = version + 1 WHERE thread_id = $1`, [thread]);
+    await other.query(`UPDATE ${t("assistant_waiting_messages")} SET editing_by = 'p', editing_until = now() + interval '1 minute' WHERE thread_id = $1`, [thread]);
+    const sending = send(thread, ["m-1", "m-2"]);
+    await vi.waitFor(async () => {
+      const { rowCount } = await db.query(
+        `SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%${SCHEMA}%FOR KEY SHARE%'`);
+      expect(rowCount).toBe(1);
+    }, { timeout: 5_000 });
+    await other.query("COMMIT");
+    await other.end();
+    expect(await sending).toBeNull();
+    expect(await waits(thread)).toEqual(["m-1", "m-2"]);
+    expect(await rows(thread)).toEqual([]);
+  });
+
+  it("leaves a lane that holds nothing for the messages that still wait", async () => {
+    const thread = await conversation("m-1", "m-2");
+    await db.query(
+      `UPDATE ${t("assistant_waiting_lanes")} SET hold = 'stopped', send_next = 'm-1', behind = 'a-0', look_after = now() + interval '1 hour' WHERE thread_id = $1`,
+      [thread]);
+    const before = await lane(thread);
+    expect(before).toMatchObject({ hold: "stopped", sendNext: "m-1", behind: "awaited" });
+    expect(await send(thread, ["m-1"])).not.toBeNull();
+    const now = await lane(thread);
+    expect(now).toMatchObject({ hold: null, sendNext: null, behind: "none", messages: [{ id: "m-2" }] });
+    // Whoever read the lane before finds that it has changed.
+    expect(Number(now.version)).toBe(Number(before.version) + 1);
+  });
+
   it("sends once when many look at the same moment, in two servers", async () => {
     for (let round = 0; round < 5; round += 1) {
       const thread = await conversation("m-1", "m-2");
@@ -297,11 +344,11 @@ describe.skipIf(!RUN)("the statement that sends messages that waited", () => {
     expect(await asked()).toEqual([`${thread}-3`]);
 
     await db.query(`UPDATE ${t("assistant_turns")} SET status = 'completed', stop_reason = NULL, stop_requested_at = NULL WHERE thread_id = $1`, [thread]);
-    const { version, newestAnswer } = await lane(thread);
+    const { version, newestAnswer, answers: seen } = await lane(thread);
     await db.query(`ALTER TABLE ${t("assistant_turns")} RENAME COLUMN stop_reason TO gone`);
     const said = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
-      expect(await answers.sendWaitingMessages(request(thread, version, ["m-2"], { newestAnswer }))).not.toBeNull();
+      expect(await answers.sendWaitingMessages(request(thread, version, ["m-2"], { newestAnswer, answers: seen }))).not.toBeNull();
       expect(said).toHaveBeenCalledOnce();
     } finally {
       said.mockRestore();

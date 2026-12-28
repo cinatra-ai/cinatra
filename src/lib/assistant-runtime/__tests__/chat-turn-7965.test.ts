@@ -76,6 +76,7 @@ it.each([
   ["does not exist", "hidden", () => fakes.resolveAssistantHandles.mockResolvedValueOnce(new Map())],
   ["this person does not have", "hidden", () => fakes.isSelectedAssistantVisible.mockResolvedValueOnce(false)],
   ["has no usable settings", "broken", () => fakes.resolveConfig.mockResolvedValueOnce({ ok: false })],
+  ["has settings that could not be read", "unread", () => fakes.resolveConfig.mockResolvedValueOnce({ ok: false, unread: true })],
 ])("refuses an assistant that %s, and never answers as @cinatra", async (_what, why, given) => {
   given();
   expect(await prepared("writer")).toEqual({ ok: false, why });

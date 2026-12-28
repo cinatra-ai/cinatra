@@ -68,7 +68,8 @@ export function nextStep(lane: Lane): Step {
   if (heldForPerson) return REST;
   if (lane.stopped) return { do: "hold", hold: "stopped" };
   if (lane.failed) return { do: "hold", hold: "error" };
-  if (messages.some((message) => message.beingEdited)) return REST;
+  // Also a refused one: when it is saved, it is sent in its place among them.
+  if (lane.messages.some((message) => message.beingEdited)) return REST;
 
   const other = messages.findIndex((message) => !sameGroup(message, messages[0]!));
   return { do: "send", messages: other < 0 ? messages : messages.slice(0, other) };
@@ -123,7 +124,10 @@ async function send(lane: WaitingLane, state: Lane, messages: WaitingMessage[]):
     boundCard: null,
     withoutSession: true,
   });
-  if (!turn.ok) return turn.why === "hidden" ? refuse() : hold();
+  if (!turn.ok) {
+    if (turn.why === "unread") throw new Error("the settings of the assistant could not be read");
+    return turn.why === "hidden" ? refuse() : hold();
+  }
 
   const claimed = await sendWaitingMessages({
     threadId,
@@ -131,6 +135,7 @@ async function send(lane: WaitingLane, state: Lane, messages: WaitingMessage[]):
     messageId: randomUUID(),
     slot: place,
     version: state.version,
+    answers: state.answers,
     newestAnswer: state.newestAnswer,
     messageIds: messages.map(({ id }) => id),
     after: lastQuestion(before, state.lastQuestion),

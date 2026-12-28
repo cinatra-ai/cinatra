@@ -10,7 +10,6 @@ import { setTimeout as delay } from "node:timers/promises";
 
 import { onAnswerEnded } from "@/lib/assistant-runtime/answer-run";
 import { lanesOfAnswer, lanesToLookAt, type WaitingLane } from "@/lib/assistant-waiting-store";
-import { outsideRequests } from "@/lib/outside-requests";
 
 /** How often each server looks. It is also the longest wait after an open card. */
 const ROUND_MS = 5_000;
@@ -33,8 +32,7 @@ async function lookAtEach(lanes: Promise<WaitingLane[]>): Promise<void> {
 
 /** Called once, when the server starts. `signal` ends the timer. */
 export function watchWaitingMessages(signal?: AbortSignal): void {
-  // The request in which an answer ends belongs to one person. Nothing of it goes on here.
-  onAnswerEnded((runId) => void outsideRequests(() => lookAtEach(lanesOfAnswer(runId))));
+  onAnswerEnded((runId) => void lookAtEach(lanesOfAnswer(runId)));
   void (async () => {
     while (!signal?.aborted) {
       await delay(ROUND_MS, undefined, { ref: false });
