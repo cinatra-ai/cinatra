@@ -31,9 +31,8 @@ export type ThreadSaveBase = {
   /**
    * The version that the save started from; 0 for a new conversation.
    *
-   * TRANSITION (2026-12-27): null, a page from before this rule, still goes in.
-   * Such a page can be open while the server is updated. Refuse it one release
-   * after the page names its version.
+   * TRANSITION (2026-12-27): null, no version named, still goes in, because the
+   * page does not name one yet. The change in which it does refuses null.
    */
   readonly version: number | null;
   /** The page that saves, and the number of its save. */
