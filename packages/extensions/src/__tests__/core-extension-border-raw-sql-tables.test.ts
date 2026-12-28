@@ -60,7 +60,7 @@ function scan(text: string, { file = FILE, entries = [] as Entry[] } = {}) {
   }
 }
 
-const sql = (text: string) => `const query = \`${text}\`;`;
+const sql = (text: string) => `const TABLE = "quill_notes"; export const NOTES = "notes"; const query = \`${text}\`;`;
 const details = (text: string) => scan(text).findings.map((f) => f.detail);
 const TABLE = "table quill_notes carries quill";
 
@@ -96,6 +96,21 @@ describe("tables that raw SQL in core declares", () => {
     "A new name for a table": [
       ["ALTER TABLE notes RENAME TO quill_notes", 'ALTER TABLE IF EXISTS ONLY "${schema}".notes RENAME TO "quill_notes";'],
       TABLE,
+    ],
+    "A name from a plain string or a constant with one at the top of the same file, alone or as the only argument of a call": [
+      [
+        "CREATE TABLE ${TABLE} (id int)",
+        "CREATE TABLE ${quoteIdent(TABLE)} (id int)",
+        'CREATE TABLE IF NOT EXISTS "${schema}"."${TABLE}" (id int)',
+        "CREATE TABLE ${t(NOTES)} (id int); CREATE TABLE ${q(schema)}.${q(TABLE)} (id int)",
+        'CREATE TABLE ${t("quill_notes")} (id int)',
+        "ALTER TABLE ${NOTES} RENAME TO ${TABLE}",
+      ],
+      TABLE,
+    ],
+    "A name from any other substitution": [
+      ["CREATE TABLE ${names.notes} (id int)", "CREATE TABLE ${qualified(schema, TABLE)} (id int)", "CREATE TABLE ${other} (id int)", "CREATE TABLE ${t(NOTES)} (id int)", "ALTER TABLE ${TABLE} RENAME TO ${NOTES}"],
+      null,
     ],
     "A statement in a comment, a body or a string of the SQL": [
       [

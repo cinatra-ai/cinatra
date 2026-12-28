@@ -1924,6 +1924,8 @@ change nothing. `${…}` stands for a substitution.
 | A new table with `AS` and a query, `PARTITION OF` or `ON COMMIT` | `CREATE TABLE quill_notes AS SELECT 1` | finding |
 | A new table with a substitution as its definition | `CREATE TABLE quill_notes ${columns}` | finding |
 | A new name for a table | `ALTER TABLE notes RENAME TO quill_notes` | finding |
+| A name from a plain string or a constant with one at the top of the same file, alone or as the only argument of a call | `CREATE TABLE ${quoteIdent(TABLE)} (id int)` | finding |
+| A name from any other substitution | `CREATE TABLE ${names.notes} (id int)` | not read |
 | A statement in a comment, a body or a string of the SQL | `DO $$ BEGIN CREATE TABLE quill_notes (id int); END $$` | finding |
 | The vendor's name as a whole word beside a substitution | `CREATE TABLE quill_${kind} (id int)` | finding |
 | A substitution that touches the vendor's name | `CREATE TABLE quill${kind} (id int)` | none |

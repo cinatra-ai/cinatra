@@ -5809,7 +5809,15 @@ function moduleConstantFindings(file, sf, combined, baselineKeys) {
 /** One finding for each table that raw SQL in the file declares after an outside vendor. */
 function rawSqlTableFindings(file, text, combined, baselineKeys) {
   const sf = /\btable\b/i.test(text) ? parseLiteralRuleFile(file, text) : null;
-  return (sf ? rawSqlTables(sf) : []).flatMap(({ name, plain, line }) => {
+  if (!sf) return [];
+  const constants = new Map(moduleLevelConsts(sf).map(({ decl }) => [decl.name.text, plainStringValue(decl.initializer)]));
+  // A constant of the file or a plain string, alone or as the only argument of a call such as `quoteIdent(TABLE)`.
+  const valueOf = (expression) => {
+    const outer = unwrap(expression);
+    const e = ts.isCallExpression(outer) && outer.arguments.length === 1 ? unwrap(outer.arguments[0]) : outer;
+    return ts.isIdentifier(e) ? constants.get(e.text) : plainStringValue(e);
+  };
+  return rawSqlTables(sf, valueOf).flatMap(({ name, plain, line }) => {
     const names = positionMatches(plain, combined);
     return names.length ? [positionFinding({
       rule: VENDOR_RAW_SQL_TABLE_RULE, file, line, label: `table ${name}`, message: "core declares a table after an outside vendor",
