@@ -546,6 +546,18 @@ export type InstallBatchSagaDeps = {
    * absent, every update counts as a fresh install.
    */
   updateFindsRow?: (packageName: string, actor: Actor) => Promise<boolean>;
+  /**
+   * cinatra#7404: throws when the root is already installed at another version.
+   * Asked while planning, because a dependency that was updated for a root that
+   * is then refused stays updated. The dispatcher asks the same again under the
+   * install lock, so a deps set without it is refused there.
+   */
+  refuseInstallOfAnotherVersion?: (input: {
+    packageName: string;
+    version: string;
+    actorOrgId: string | null;
+    rowOwnership?: RowOwnership;
+  }) => Promise<void>;
   readInstallOp: (packageName: string, orgId: string | null) => Promise<{ installOpId: string; phase: string } | null>;
   /** Ledger ops (default: the real batch store). */
   ledger: {
@@ -1133,6 +1145,16 @@ export async function makeDefaultInstallBatchSagaDeps(): Promise<InstallBatchSag
       const { readInstallOpForVersion } = await import("@/lib/extension-install-ops");
       return readInstallOpForVersion(pkg, oid, version);
     },
+    refuseInstallOfAnotherVersion: async (input) => {
+      const { refuseInstallOfAnotherVersion } = await import("@cinatra-ai/extensions");
+      const { rowOwnership, ...root } = input;
+      // As in `installMember`: a tuple no canonical row can carry is not threaded.
+      await refuseInstallOfAnotherVersion(
+        rowOwnership && rowOwnership.ownerLevel !== "project"
+          ? { ...root, rowOwnership: { ...rowOwnership, ownerLevel: rowOwnership.ownerLevel } }
+          : root,
+      );
+    },
     updateFindsRow: async (packageName, actor) => {
       // Mirrors `readRowsAndAnchorForUpdate` in the dispatcher: a resolved row
       // is updated in place; no row (or a failed read, where the dispatcher
@@ -1434,6 +1456,14 @@ export async function installExtensionWithDependencies(
         resolution ? resolution.authorize.kind : null,
         input.allowedRootKinds,
       );
+      if ((input.rootAction ?? "install") === "install") {
+        await deps.refuseInstallOfAnotherVersion?.({
+          packageName: input.packageName,
+          version: plan.root.version,
+          actorOrgId: orgId,
+          rowOwnership: input.rowOwnership,
+        });
+      }
       if (input.accessTargets === "require") {
         await assertNoMemberNeedsAccessTarget(plan, input.packageName, async (m) =>
           m.action === "update"

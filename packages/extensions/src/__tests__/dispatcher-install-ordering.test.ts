@@ -18,7 +18,10 @@ type Row = {
   packageName: string;
   status: string;
   organizationId: string | null;
-  source: { type: string; integrity?: string } | null;
+  ownerLevel?: string;
+  version?: string;
+  isDefault?: boolean;
+  source: { type: string; integrity?: string; version?: string } | null;
 };
 let rows: Row[] = [];
 const callOrder: string[] = [];
@@ -111,7 +114,7 @@ vi.mock("../activate-hook", () => ({
   fireExtensionActivate: (...a: unknown[]) => fireExtensionActivate(...(a as [string, string | null])),
 }));
 
-import { extensionRegistry } from "../index";
+import { extensionRegistry, refuseInstallOfAnotherVersion } from "../index";
 import { makeHandler, makeRef } from "./__mocks__/extension-handler";
 import type { Actor } from "../index";
 
@@ -1119,5 +1122,117 @@ describe("dispatcher REQUIRED-PIN GATE (versioned cinatra.extensions)", () => {
 
     expect(handler.install).toHaveBeenCalledTimes(1);
     expect(fireExtensionActivate).toHaveBeenCalledWith("@v/ok-connector", "org-1", "1.0.0");
+  });
+});
+
+// cinatra#7404: an install never changes the version of an installed extension.
+describe("an install request for an extension that is already installed", () => {
+  const KINDS = ["connector", "agent", "skill", "artifact"] as const;
+  const PACKAGE = "@v/harbor-thing";
+  const row = (version: string, more: Partial<Row> = {}): Row => ({
+    id: `iext_${version}`,
+    packageName: PACKAGE,
+    status: "active",
+    organizationId: "org-1",
+    version,
+    source: { type: "verdaccio", integrity: "sha512-real", version },
+    ...more,
+  });
+  const refAt = (version: string) => ({ ...makeRef(PACKAGE), version });
+  const sentence = (installed: string, requested: string) =>
+    `${PACKAGE} ${installed} is installed. An install does not change the version; use Update to change it to ${requested}.`;
+  const refusalOf = async (kind: string, version: string) => {
+    const handler = makeHandler(kind);
+    extensionRegistry.register(handler);
+    fireExtensionActivate.mockResolvedValue({ finalized: true, activated: true });
+    const before = structuredClone(rows);
+    const message = await extensionRegistry.install(kind, refAt(version), orgActor).then(
+      () => "no refusal",
+      (err: Error) => err.message,
+    );
+    if (message !== "no refusal") {
+      expect(rows).toEqual(before);
+      expect(handler.install).not.toHaveBeenCalled();
+      expect(fireExtensionActivate).not.toHaveBeenCalled();
+      for (const write of [installExtensionManifest, transitionExtensionLifecycle, _internalDeleteInstalledExtension]) {
+        expect(write).not.toHaveBeenCalled();
+      }
+    }
+    return message;
+  };
+
+  // red-first-expect: expected 'no refusal' to be
+  it.each(KINDS)("refuses another version of an installed %s, names the installed one and changes nothing", async (kind) => {
+    rows = [row("1.0.0")];
+    expect(await refusalOf(kind, "2.0.0")).toBe(sentence("1.0.0", "2.0.0"));
+    // An older version is refused in the same way, and a locked row counts as installed.
+    rows = [row("1.0.0", { status: "locked" })];
+    expect(await refusalOf(kind, "0.9.0")).toBe(sentence("1.0.0", "0.9.0"));
+  });
+
+  // red-first-pin: an install at the installed version passes
+  it.each(KINDS)("lets a %s at the installed version pass; only a connector is loaded again", async (kind) => {
+    rows = [row("1.0.0")];
+    expect(await refusalOf(kind, "1.0.0")).toBe("no refusal");
+    expect(fireExtensionActivate.mock.calls).toEqual(kind === "connector" ? [[PACKAGE, "org-1", "1.0.0"]] : []);
+    expect(rows).toEqual([row("1.0.0")]);
+  });
+
+  // red-first-pin: an attempt that never finished is tried again at the requested version
+  it("tries an attempt that never finished again, also at another version", async () => {
+    rows = [row("1.0.0", { source: { type: "verdaccio", integrity: "dispatcher-install", version: "1.0.0" } })];
+    expect(await refusalOf("connector", "2.0.0")).toBe("no refusal");
+    expect(fireExtensionActivate.mock.calls).toEqual([[PACKAGE, "org-1", "2.0.0"]]);
+  });
+
+  // red-first-pin: only a live installation at the same place counts
+  it("does not count an archived installation, or one of another organization", async () => {
+    rows = [row("1.0.0", { status: "archived" })];
+    expect(await refusalOf("connector", "2.0.0")).toBe("no refusal");
+    rows = [row("1.0.0", { organizationId: "org-2" })];
+    expect(await refusalOf("connector", "2.0.0")).toBe("no refusal");
+  });
+
+  // red-first-expect: expected 'no refusal' to be
+  it("counts every version that is installed side by side, and names the one in use", async () => {
+    const both = () => [row("1.0.0", { isDefault: false }), row("2.0.0", { isDefault: true })];
+    rows = both();
+    expect(await refusalOf("connector", "3.0.0")).toBe(sentence("2.0.0", "3.0.0"));
+    rows = both();
+    expect(await refusalOf("connector", "1.0.0")).toBe("no refusal");
+  });
+
+  // red-first-expect: expected 'no refusal' to be
+  it("reads the version from the source when the row has none, and refuses nothing when neither names one", async () => {
+    rows = [row("1.0.0", { version: "0.0.0" })];
+    expect(await refusalOf("connector", "2.0.0")).toBe(sentence("1.0.0", "2.0.0"));
+    rows = [row("0.0.0", { source: { type: "local", integrity: "sha512-real" } })];
+    expect(await refusalOf("connector", "2.0.0")).toBe("no refusal");
+  });
+
+  // red-first-pin: Update still changes the version
+  it("leaves the change of the version to Update", async () => {
+    rows = [row("1.0.0")];
+    extensionRegistry.register(makeHandler("connector"));
+    fireExtensionActivate.mockResolvedValue({ finalized: true, activated: true });
+    await extensionRegistry.update("connector", refAt("2.0.0"), orgActor);
+    expect(fireExtensionActivate.mock.calls).toEqual([[PACKAGE, "org-1", "2.0.0"]]);
+  });
+
+  // red-first-expect: is not a function
+  it("answers the same before an install starts, for the place the install goes to", async () => {
+    rows = [row("1.0.0", { organizationId: null, ownerLevel: "workspace" })];
+    const ask = (version: string, ownerLevel?: "workspace" | "platform") =>
+      refuseInstallOfAnotherVersion({
+        packageName: PACKAGE,
+        version,
+        actorOrgId: "org-1",
+        ...(ownerLevel ? { rowOwnership: { ownerLevel, ownerId: null, organizationId: null } } : {}),
+      });
+    await expect(ask("2.0.0", "workspace")).rejects.toThrow(sentence("1.0.0", "2.0.0"));
+    await expect(ask("1.0.0", "workspace")).resolves.toBeUndefined();
+    // The built-in copy beside it, and the caller's own organization, are other places.
+    await expect(ask("2.0.0", "platform")).resolves.toBeUndefined();
+    await expect(ask("2.0.0")).resolves.toBeUndefined();
   });
 });

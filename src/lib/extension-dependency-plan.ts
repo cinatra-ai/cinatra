@@ -666,8 +666,9 @@ export type PlanDependencyInstallInput = {
   /**
    * How the saga realizes the ROOT member (#1039 Option B, update-time slice).
    *  - `"install"` (default): a FRESH root install — the root is exempt from
-   *    the installed-version conflict check (installing over an existing root is
-   *    the caller's chosen update flow) and installs LAST as a fresh member.
+   *    the installed-version conflict check of this plan (the batch refuses a
+   *    root that is installed at another version, cinatra#7404) and installs
+   *    LAST as a fresh member.
    *  - `"update"`: the caller (`updateExtensionPackage` / `extensions_update` on
    *    the dev/non-gatekept path) is UPDATING an already-installed root in place.
    *    The root member is emitted as a COMMITTED `action:"update"` (routed
@@ -937,8 +938,8 @@ export async function planDependencyInstall(
   ): Promise<PlannedMember> {
     // 2. Installed check (item 7): same version → skip member; different →
     //    conflict CLASSIFICATION. The ROOT is exempt from the conflict check
-    //    (installing/updating over an existing root is the flow the caller
-    //    chose) — but on an UPDATE it is realized as a COMMITTED in-place
+    //    (the caller chose it; an INSTALL over another version is refused by
+    //    the batch, cinatra#7404) — but on an UPDATE it is realized as a COMMITTED in-place
     //    update member (#1039 Option B update-time slice), routed through the
     //    durable update pipeline instead of a fresh install.
     let alreadyInstalled = false;

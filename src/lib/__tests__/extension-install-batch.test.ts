@@ -428,6 +428,68 @@ describe("installExtensionWithDependencies — happy path", () => {
   });
 });
 
+// cinatra#7404: an install never changes the version of an installed extension.
+describe("installExtensionWithDependencies — the root is installed at another version", () => {
+  const REFUSAL = `${ROOT} 0.9.0 is installed.`;
+  const plan = (rootAction: "install" | "update") => [
+    member("@cinatra-ai/new-dep"),
+    member("@cinatra-ai/shared-dep", { action: "update" }),
+    member(ROOT, { action: rootAction }),
+  ];
+
+  // red-first-expect: instead of rejecting
+  it.each([false, true])("is refused before a dependency is installed or updated (authorized by the marketplace: %s)", async (gatekept) => {
+    const h = makeHarness({ gatekept, preInstalled: [ROOT, "@cinatra-ai/shared-dep"], plan: plan("install") });
+    const asked = vi.fn(async () => {
+      throw new Error(REFUSAL);
+    });
+    const rowOwnership: RowOwnership = { ownerLevel: "workspace", ownerId: null, organizationId: null };
+    await expect(
+      installExtensionWithDependencies(
+        { packageName: ROOT, version: "1.0.0", actor, rowOwnership },
+        { ...h.deps, refuseInstallOfAnotherVersion: asked },
+      ),
+    ).rejects.toThrow(REFUSAL);
+    expect(asked.mock.calls).toEqual([[{ packageName: ROOT, version: "1.0.0", actorOrgId: actor.orgId ?? null, rowOwnership }]]);
+    expect(h.events.filter((e) => /^(install|update|side-by-side|ledger|uninstall)/.test(e))).toEqual([]);
+  });
+
+  // red-first-pin: an update is not asked
+  it("is not asked for an update, which changes the version", async () => {
+    const h = makeHarness({ preInstalled: [ROOT, "@cinatra-ai/shared-dep"], plan: plan("update") });
+    const asked = vi.fn(async () => {
+      throw new Error(REFUSAL);
+    });
+    await installExtensionWithDependencies(
+      { packageName: ROOT, version: "1.0.0", actor, rootAction: "update" },
+      { ...h.deps, refuseInstallOfAnotherVersion: asked },
+    );
+    expect(asked).not.toHaveBeenCalled();
+    expect(h.events).toContain(`update:${ROOT}`);
+  });
+
+  // red-first-expect: is not a function
+  it("asks the installed rows of the place the install goes to", async () => {
+    vi.resetModules();
+    const place = { organizationId: null, ownerLevel: "workspace" };
+    const row = { ...place, id: "r1", packageName: ROOT, status: "active", version: "0.9.0", source: { type: "verdaccio", version: "0.9.0", integrity: "sha512-real" } };
+    vi.doMock("@cinatra-ai/extensions/canonical-store", () => ({ readInstalledExtensionsByPackageName: async () => [row] }));
+    try {
+      const { makeDefaultInstallBatchSagaDeps } = await import("@/lib/extension-install-batch");
+      const { refuseInstallOfAnotherVersion: ask } = await makeDefaultInstallBatchSagaDeps();
+      const root = { packageName: ROOT, version: "1.0.0", actorOrgId: "org-1" };
+      const at = (ownerLevel: RowOwnership["ownerLevel"]) => ({ ...root, rowOwnership: { ownerLevel, ownerId: null, organizationId: null } });
+      await expect(ask!(at("workspace"))).rejects.toThrow(REFUSAL);
+      await expect(ask!(root)).resolves.toBeUndefined();
+      // No installed row belongs to a project: the install goes to the caller's organization.
+      await expect(ask!(at("project"))).resolves.toBeUndefined();
+    } finally {
+      vi.doUnmock("@cinatra-ai/extensions/canonical-store");
+      vi.resetModules();
+    }
+  });
+});
+
 // #1039 Option B — leave-at-NEW committed dedupe-upward on the dev/non-gatekept path.
 describe("installExtensionWithDependencies — #1039 Option B committed dedupe-upward", () => {
   it("an action:'update' member is routed through the UPDATE pipeline (not install) and surfaced in result.updated", async () => {
