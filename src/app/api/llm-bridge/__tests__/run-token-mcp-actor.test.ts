@@ -140,7 +140,7 @@ vi.mock("@cinatra-ai/llm", () => ({
 }));
 vi.mock("@cinatra-ai/agents/store", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@cinatra-ai/agents/store")>()),
-  setAgentRunToolOffer: async () => undefined,
+  setAgentRunToolOffer: async (_run: string, offer: unknown) => offer,
 }));
 vi.mock("@/lib/agent-run-context-durable", () => ({
   writeDurableRunContextBinding: writeDurableRunContextBindingMock,

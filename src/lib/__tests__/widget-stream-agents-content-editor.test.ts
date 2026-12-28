@@ -45,6 +45,10 @@ vi.mock("@/lib/generated/extensions.server", () => ({
       auth: {},
     },
   },
+  GENERATED_EXTENSION_CONSUMES_DECLARATIONS: {
+    "@cinatra-ai/wordpress-agent": { consumes: [{ primitive: "wp_read", requirement: "required" }] },
+    "@cinatra-ai/drupal-agent": { consumes: [{ primitive: "drupal_read", requirement: "required" }] },
+  },
 }));
 
 import {
@@ -175,21 +179,27 @@ function depsFor(input: {
       digest: DIGEST,
       kind: "connector",
     }),
-    resolveVerifiedStoreDir: async () => ({ storeDir: "/data/x/" + DIGEST, digest: DIGEST }),
+    resolveVerifiedStoreDir: async (pkg) => ({
+      storeDir: "/data/x/" + DIGEST,
+      digest: DIGEST,
+      consumesDeclaration:
+        pkg === RUNTIME_RELAY ? { consumes: [{ primitive: "newcms_read", requirement: "required" }] } : null,
+    }),
     readClaimsFromStore: async () => input.claims ?? [runtimeClaim()],
   };
 }
 
 describe("the offer of tools for a run (#1214, cinatra#8217)", () => {
-  const limited = async (pkg: string, deps: WidgetStreamRuntimeResolveDeps) =>
-    Array.isArray((await resolveRunToolOffer(pkg, deps))?.tools);
+  const toolsOf = async (pkg: string, deps: WidgetStreamRuntimeResolveDeps) =>
+    [...((await resolveRunToolOffer(pkg, deps))?.tools ?? ["not limited"])].sort();
 
   it("a build-time relay agent gets the declared tools", async () => {
     const unreadable = depsFor({ rows: [] });
     unreadable.metadataGrantDeps = { query: async () => { throw new Error("db down"); } };
     for (const deps of [depsFor({ rows: [] }), unreadable]) {
-      expect(await limited("@cinatra-ai/wordpress-agent", deps)).toBe(true);
-      expect(await limited("@cinatra-ai/drupal-agent", deps)).toBe(true);
+      for (const pkg of ["@cinatra-ai/wordpress-agent", "@cinatra-ai/drupal-agent"]) {
+        expect(await toolsOf(pkg, deps)).toEqual(["drupal_read", "wp_read"]);
+      }
     }
   });
 
@@ -203,7 +213,7 @@ describe("the offer of tools for a run (#1214, cinatra#8217)", () => {
       ]),
       depsFor({ rows: [approvedRow()], claims: [runtimeClaim(other)] }),
     ];
-    for (const deps of recorded) expect(await limited(RUNTIME_RELAY, deps)).toBe(true);
+    for (const deps of recorded) expect(await toolsOf(RUNTIME_RELAY, deps)).toEqual(["drupal_read", "newcms_read", "wp_read"]);
   });
 
   it("gives no answer when the entries give none", async () => {

@@ -2514,7 +2514,8 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
               // time (an agent whose declaration cannot be read adds no tool;
               // none readable gives no tool, never all tools).
               // cinatra#8217: a run is offered what it keeps; one that keeps
-              // nothing yet keeps the answer given here. No answer is no tool.
+              // nothing yet settles it here and is offered what is then kept.
+              // No answer is no tool.
               let offeredTools: string[] | null;
               if (
                 // A run of the site widget or of the content-edit dispatch IS a
@@ -2527,8 +2528,7 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
                 offeredTools = runForPorts.toolOffer.tools;
               } else {
                 const offer = template ? await resolveRunToolOffer(template.packageName) : null;
-                if (offer) await setAgentRunToolOffer(runForPorts.id, offer);
-                offeredTools = offer ? offer.tools : [];
+                offeredTools = offer ? (await setAgentRunToolOffer(runForPorts.id, offer)).tools : [];
               }
               const cinatraMcpAllowedTools =
                 resolveAgentRunCinatraMcpAllowedTools(

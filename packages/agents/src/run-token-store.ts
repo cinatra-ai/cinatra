@@ -1,4 +1,5 @@
-import { and, eq, isNull, or } from "drizzle-orm";
+import { and, eq, isNull, or, sql } from "drizzle-orm";
+import { parseToolOffer } from "./agent-run-serde";
 import { db } from "./db";
 import { agentRuns, agentRunTokens } from "./schema";
 
@@ -151,11 +152,18 @@ export async function setAgentRunConnectorInstanceBinding(
 /**
  * cinatra#8217 — keep the offer of tools of a run. Called by the dispatcher at
  * the start, and by the llm-bridge for a run that keeps none yet. WRITE-ONCE: a
- * run that keeps an offer already goes on with it. Never part of any run-creation input, so no other run inherits it.
+ * run that keeps an offer already goes on with it. One statement writes and
+ * reads, so every caller gets the offer that is kept; no such run is no tool.
+ * Never part of any run-creation input, so no other run inherits it.
  */
-export async function setAgentRunToolOffer(runId: string, offer: { tools: string[] | null }): Promise<void> {
-  await db
+export async function setAgentRunToolOffer(
+  runId: string,
+  offer: { tools: string[] | null },
+): Promise<{ tools: string[] | null }> {
+  const [kept] = await db
     .update(agentRuns)
-    .set({ toolOffer: JSON.stringify({ tools: offer.tools }) })
-    .where(and(eq(agentRuns.id, runId), isNull(agentRuns.toolOffer)));
+    .set({ toolOffer: sql`coalesce(${agentRuns.toolOffer}, ${JSON.stringify({ tools: offer.tools })})` })
+    .where(eq(agentRuns.id, runId))
+    .returning({ toolOffer: agentRuns.toolOffer });
+  return parseToolOffer(kept?.toolOffer ?? null) ?? { tools: [] };
 }

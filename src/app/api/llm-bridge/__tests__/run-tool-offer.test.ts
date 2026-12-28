@@ -28,7 +28,7 @@ const {
   issueAgentRunMcpActorTokenMock,
   setAgentRunToolOfferMock,
 } = vi.hoisted(() => ({
-  setAgentRunToolOfferMock: vi.fn(async () => undefined),
+  setAgentRunToolOfferMock: vi.fn(async (_run: string, offer: { tools: string[] | null }) => offer),
   runResolvedSkillAwareDeterministicLlmTaskMock: vi.fn(
     async (_input: Record<string, unknown>) => ({ text: "ok", artifacts: [] }),
   ),
@@ -520,6 +520,12 @@ describe("the tools offered to a run of an agent with recorded declared tools", 
     }
   });
 
+  it("offers what the run keeps when another call settled it first", async () => {
+    approvals.deps = recorded("approved");
+    setAgentRunToolOfferMock.mockResolvedValueOnce({ tools: ["kept_read"] });
+    expect(await offered()).toEqual(["kept_read"]);
+  });
+
   it("offers no tool when there is no answer", async () => {
     approvals.deps = unreadable();
     expect(await offered()).toEqual([]);
@@ -538,6 +544,7 @@ describe("the tools offered to a run of an agent without such a record", () => {
   it("are not limited", async () => {
     approvals.deps = recorded("approved");
     expect(await offered({ packageName: ORDINARY })).toBeNull();
+    expect(setAgentRunToolOfferMock).toHaveBeenCalledExactlyOnceWith(RUN.id, { tools: null });
     approvals.deps = unreadable();
     expect(await offered({ packageName: ORDINARY, toolOffer: { tools: null } })).toBeNull();
   });

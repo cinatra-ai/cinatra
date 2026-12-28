@@ -1250,9 +1250,9 @@
     },
     "src/lib/__tests__/widget-stream-agents-content-editor.test.ts": {
       "@cinatra-ai/apollo-prospecting-agent": 1,
-      "@cinatra-ai/drupal-agent": 2,
+      "@cinatra-ai/drupal-agent": 3,
       "@cinatra-ai/drupal-mcp-connector": 1,
-      "@cinatra-ai/wordpress-agent": 2,
+      "@cinatra-ai/wordpress-agent": 3,
       "@cinatra-ai/wordpress-mcp-connector": 2
     },
     "src/lib/__tests__/widget-stream-runtime-resolver.test.ts": {
