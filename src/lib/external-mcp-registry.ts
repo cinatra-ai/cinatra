@@ -500,11 +500,10 @@ async function gateExternalMcpConnectionUse(row: ExternalMcpServerRecord): Promi
 }
 
 /**
- * Resolve the upstream bearer for an external MCP server row via Nango. Used
- * by both the LLM-side injection (when the row has no catalog allowlist and
- * the bearer is forwarded directly in the Authorization header) and by the
- * host-side Layer B proxy route (when the row has a catalog allowlist and
- * the proxy forwards the bearer server-side after validating the toolName).
+ * Resolve the upstream bearer for an external MCP server row via Nango, for the
+ * LLM-side injection, which forwards it in the Authorization header when the row
+ * has no catalog allowlist. The proxy route does not use this: it reads the key
+ * of the server that `decideExternalMcpServerUse` decided (cinatra#7169).
  *
  * Returns null when Nango is not configured, the row has no Nango connection,
  * or credential resolution fails. Callers must treat null as "no auth header"

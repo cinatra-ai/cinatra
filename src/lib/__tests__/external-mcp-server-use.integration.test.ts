@@ -71,14 +71,14 @@ const OUTSIDER = randomUUID();
 const FORMER = randomUUID();
 let db: Client;
 
-type Sharing = "organization" | "owner" | "no record" | "never owned";
+type Sharing = "organization" | "owner" | "no organization" | "no record" | "never owned";
 type Registration = Parameters<typeof upsertExternalMcpServer>[0];
 
 /** A registration as the set-up forms save it: global and without an organization. */
 async function register(keyed: boolean, sharing: Sharing, over: Partial<Registration> = {}, owner = OWNER) {
   const id = over.id ?? randomUUID();
   const connectionId = keyed ? randomUUID() : externalMcpKeylessConnectionId(id);
-  const identity = { ownerUserId: owner, organizationId: OWN, seed: "workspace" as const };
+  const identity = { ownerUserId: owner, organizationId: sharing === "no organization" ? null : OWN, seed: "workspace" as const };
   const key = randomUUID();
   if (sharing === "no record") h.keys.set(connectionId, key);
   else if (sharing !== "never owned") {
@@ -86,10 +86,13 @@ async function register(keyed: boolean, sharing: Sharing, over: Partial<Registra
     else await registerExternalMcpKeylessConnectionIdentity(connectionId, identity);
   }
   const record = await identities.readNangoConnectionByNaturalKey("externalMcp", connectionId);
-  if (sharing === "owner") {
+  // A connection without an organization is shared here on purpose: that alone must not open it.
+  const visibility: ["owner"] | ["workspace"] | null =
+    sharing === "owner" ? ["owner"] : sharing === "no organization" ? ["workspace"] : null;
+  if (visibility) {
     await writeExtensionAccessPolicy("connection", record!.id, {
       ...defaultAccessPolicyForKind("connection"),
-      runListVisibility: ["owner"], runDataVisibility: ["owner"], runExecuteVisibility: ["owner"],
+      runListVisibility: visibility, runDataVisibility: visibility, runExecuteVisibility: visibility,
     });
   }
   const server: Registration = {
@@ -179,6 +182,9 @@ describe.skipIf(!DB_URL)("the proxy route uses a registered server for the perso
     ["a colleague does not", true, "owner", MEMBER, "not_visible"],
     ["the platform administrator role adds nothing", true, "owner", MEMBER, "not_visible", {}, { platformRole: "platform_admin" }],
     ["nobody uses a key without a recorded owner", true, "no record", MEMBER, "no_recorded_owner"],
+    ["the owner uses a connection without an organization", true, "no organization", OWNER, null],
+    ["nobody else does, also when it is shared", true, "no organization", MEMBER, "not_visible"],
+    ["a member uses a registration of the own organization", true, "organization", MEMBER, null, { scope: "org", orgId: OWN }],
     ["a member uses a server without a key that is open to the organization", false, "organization", MEMBER, null],
     ["another organization does not use it", false, "organization", OUTSIDER, "cross_org"],
     ["a colleague does not use a private server without a key", false, "owner", MEMBER, "not_visible"],
