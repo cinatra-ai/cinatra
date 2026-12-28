@@ -359,14 +359,20 @@ describe("newly registered stores — writer-set lockstep", () => {
 
   it("the running answer, the version of a conversation and its waiting messages: every DML export stays registered (cinatra#7964, cinatra#7965)", () => {
     const pinned: Record<string, string[]> = {
-      "src/lib/assistant-answer-store.ts": ["buildAnswerClaim", "changeEndedAnswer", "checkAnswer", "endAnswer", "noteAnswerTool", "noteRanTool", "requestAnswerStop", "sendWaitingMessages"],
+      "src/lib/assistant-answer-store.ts": ["buildAnswerClaim", "changeEndedAnswer", "checkAnswer", "endAnswer", "handOverWaitingMessages", "noteAnswerTool", "noteRanTool", "requestAnswerStop", "sendWaitingMessages"],
       "src/lib/thread-write-version.ts": ["buildThreadWriteVersionQuery"],
       "src/lib/assistant-waiting-store.ts": ["addWaitingMessage", "changeWaitingMessage", "refuseWaitingMessages"],
       "src/lib/assistant-sent-messages.ts": ["buildSentMessagesSaveQuery"],
     };
     for (const [file, writers] of Object.entries(pinned)) {
       expect(existsSync(file), file).toBe(true);
-      const detected = exportedSegments(file).filter((s) => RAW_VERBS.test(s.body)).map((s) => s.name).sort();
+      // What waited is sent, and handed over, by the same private statement.
+      const helpers = privateDmlHelpers(file);
+      expect(helpers, file).toEqual(file.endsWith("assistant-answer-store.ts") ? ["takeWaiting"] : []);
+      const detected = exportedSegments(file)
+        .filter((s) => RAW_VERBS.test(s.body) || helpers.some((h) => s.body.includes(`${h}(`)))
+        .map((s) => s.name)
+        .sort();
       expect(detected).toEqual(writers);
       // These are registered and have no SQL of their own: they run the statement of a helper.
       const withoutSql = ["claimAnswer", "closeLostAnswers", "holdLane"];

@@ -49,6 +49,9 @@ export const BEHIND_MS = 25_000;
  *  is silent when a page is open (`EXTERNAL_TAKEOVER_MS`). This is longer, so that the messages
  *  then find that answer, and not the moment before it. */
 export const OUTSIDE_MS = 25_000;
+/** A page gives its message the time of its own clock. One that is further ahead than this
+ *  does not count, so that the messages never wait for much longer. */
+const CLOCK_AHEAD_MS = 5_000;
 /** While a card holds the messages, the server looks at each round of its timer, and after
  *  a while more slowly. Its answer often starts no answer of the assistant. */
 const CARD_SOON_MS = 600_000;
@@ -167,8 +170,8 @@ export async function readLane(lane: WaitingLane): Promise<Lane | null> {
       EXISTS (SELECT 1 FROM ${TURNS} a WHERE ${counts("a")} AND a.answer_slot = l.place AND a.status = 'error') AS failed,
       EXISTS (SELECT 1 FROM ${TURNS} asked
                WHERE asked.thread_id = l.thread_id AND asked.run_id IS NULL AND asked.superseded_at IS NULL
-                 AND asked.created_at BETWEEN clock_timestamp() - ${OUTSIDE_MS} * interval '1 millisecond'
-                                          AND clock_timestamp() + ${OUTSIDE_MS} * interval '1 millisecond'
+                 AND asked.created_at BETWEEN now() - ${OUTSIDE_MS} * interval '1 millisecond'
+                                          AND now() + ${CLOCK_AHEAD_MS} * interval '1 millisecond'
                  AND asked.content @? '$.mentionState.* ? (@ == "pending")'
                  AND NOT EXISTS (SELECT 1 FROM ${TURNS} a WHERE a.thread_id = asked.thread_id
                                     AND a.prompt_message_id = asked.content->>'id')) AS outside,

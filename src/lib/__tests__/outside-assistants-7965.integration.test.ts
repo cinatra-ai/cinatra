@@ -199,10 +199,13 @@ describe.skipIf(!RUN)("messages that wait for an assistant from outside", () => 
   it("waits in the same way for the reply to a message that a page sent", async () => {
     const thread = await conversation();
     await answered(thread, "q-0");
-    await saved(thread, "q-1", 20);
+    // The clock of its page is ahead by three seconds.
+    await saved(thread, "q-1", -3);
     await add(thread, "m-1", null);
     expect(await after(thread)).toBe("free m-1");
-    await later(thread, 6);
+    await later(thread, 27);
+    expect(await after(thread)).toBe("free m-1");
+    await later(thread, 2);
     expect(await after(thread)).toBe("free");
     expect(cinatra.asked.map((words) => words.at(-1))).toEqual(["text of m-1"]);
   });
@@ -210,7 +213,7 @@ describe.skipIf(!RUN)("messages that wait for an assistant from outside", () => 
   it.each([
     ["Cinatra answered it, too", (thread: string) => answered(thread, "q-1")],
     ["the person has removed it", (thread: string) => db.query(`UPDATE ${TURNS} SET superseded_at = now() WHERE thread_id = $1`, [thread])],
-    ["the clock of its page is wrong by an hour", (thread: string) => later(thread, -3600)],
+    ["the clock of its page is ahead by 20 seconds", (thread: string) => later(thread, -20)],
   ])("does not wait for a reply when %s", async (_why, given) => {
     const thread = await conversation();
     await saved(thread, "q-1");

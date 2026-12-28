@@ -270,9 +270,9 @@ export type SendRequest = WaitedMessages & Pick<AnswerRequest, "assistantUserId"
 /** The statement that takes messages from the waiting ones into the conversation. `claimed` has
  *  a row only when they may go; `content` is what stands there. `thread` and `slot` are
  *  parameters, and the values from `first` on are {@link waited}. */
-const takeWaiting = ({ thread, slot, first, claimed, content = "content" }: {
+function takeWaiting({ thread, slot, first, claimed, content = "content" }: {
   thread: string; slot: string; first: number; claimed: string; content?: string;
-}): string => {
+}): string {
   const [version, answers, ids, rows, last, newest] = [0, 1, 2, 3, 4, 5].map((n) => `$${first + n}`);
   const lanes = `${SCHEMA}."assistant_waiting_lanes"`;
   return `WITH conversation AS MATERIALIZED (SELECT id FROM ${SCHEMA}."assistant_threads" WHERE id = ${thread} FOR KEY SHARE),
@@ -295,7 +295,7 @@ const takeWaiting = ({ thread, slot, first, claimed, content = "content" }: {
          SET version = l.version + 1, hold = NULL, send_next = NULL, behind = NULL, look_after = NULL,
              passed_turn_id = ${newest}
         FROM claimed WHERE l.thread_id = claimed.thread_id AND l.place = ${slot}`;
-};
+}
 const waited = (request: WaitedMessages): unknown[] => [
   request.version, request.answers, request.messageIds,
   request.messageIds.map((id) => sentRowId(buildLegacyMirrorTurnId(request.threadId, id))),
@@ -354,7 +354,7 @@ export async function handOverWaitingMessages(
           thread: "$1", slot: "$2", first: 3,
           claimed: "SELECT thread_id, clock_timestamp() AS created_at FROM lane",
           content: `content || $9::jsonb || jsonb_build_object('createdAt',
-            to_char((created_at + place * interval '1 millisecond') AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))`,
+            to_char((created_at + (place - 1) * interval '1 millisecond') AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))`,
         }),
         values: [threadId, slot, ...waited(request), JSON.stringify(names)],
       },

@@ -30,6 +30,7 @@ const add = (knownCards: string[] = []) => {
 };
 
 it("the messages wait for an assistant from outside until an open page has asked Cinatra instead of it", () => {
+  expect(OUTSIDE_MS, "the messages wait for it").toBeTypeOf("number");
   expect(OUTSIDE_MS).toBeGreaterThanOrEqual(EXTERNAL_TAKEOVER_MS + 5000);
 });
 
