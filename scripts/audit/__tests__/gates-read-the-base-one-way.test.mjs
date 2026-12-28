@@ -3,7 +3,11 @@
 // this checkout, against a made-up base commit. The commit lives in an object
 // folder of its own, so nothing is written to the repository.
 //
-// red-first-pin: passes when the list is not on the base
+// red-first-pin: passes when the list of core-extension-import-ban is not on the base
+// red-first-pin: passes when the list of core-extension-instance-coupling-ban is not on the base
+// red-first-pin: passes when the list of discovery-dispatcher-bypass-ban is not on the base
+// red-first-pin: passes when the list of extension-import-ban is not on the base
+// red-first-pin: passes when the list of file-size-ratchet is not on the base
 
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -61,7 +65,7 @@ describe.each(GATES)("%s", (gate, variable) => {
     expect(r.status).toBe(1);
   }, 120_000);
 
-  it("passes when the list is not on the base", () => {
+  it(`passes when the list of ${gate} is not on the base`, () => {
     const r = run(gate, variable, baseThatLists([]));
     expect(r.status, r.out).toBe(0);
   }, 120_000);
