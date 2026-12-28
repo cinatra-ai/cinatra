@@ -5,7 +5,6 @@
 # `drupal`        — Drupal CMS + drupal-db + the shared `wayflow` runtime
 # `wordpress`     — WordPress CMS + wordpress-db + the shared `wayflow` runtime
 # `a2a-peers`     — External A2A peer fixtures used by Cinatra integration tests
-# `twenty`        — Twenty CRM dev stack (twenty-server/worker/db/redis)
 # ----------------------------------------------------------------------------
 # Use `docker compose --profile drupal up -d` to bring up Drupal + the shared
 # wayflow runtime. Profiles can be combined: `--profile drupal --profile wordpress`.
@@ -263,8 +262,7 @@ services:
     # the wordpress-mcp connector `dockerExecCapture`s a FIXED `cinatra-wordpress-1`,
     # but without an explicit container_name Compose derives `<project>-wordpress-1`
     # from the checkout-dir basename — so WP convergence only worked when the repo
-    # was literally named `cinatra`. Twenty already pins its own; match that,
-    # rather than forcing a global COMPOSE_PROJECT_NAME (which would rename every
+    # was literally named `cinatra`. This pins the name rather than forcing a global COMPOSE_PROJECT_NAME (which would rename every
     # project-scoped volume). Container names are host-global → one dev stack.
     container_name: cinatra-wordpress-1
     # Custom dev image (docker/wordpress/Dockerfile) bakes git/wp-cli + the pinned,
@@ -770,7 +768,7 @@ services:
     # the drupal-mcp connector `dockerExecCapture`s a FIXED `cinatra-drupal-1`; without
     # this, Compose derives `<project>-drupal-1` from the checkout-dir basename and
     # Drupal convergence only worked when the repo was literally named `cinatra`.
-    # Matches the Twenty container_name precedent (host-global → one dev stack).
+    # Container names are host-global → one dev stack.
     container_name: cinatra-drupal-1
     build:
       context: .
@@ -812,90 +810,6 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
 
-  # ---- Twenty CRM stack (profile-gated; default `docker compose up` does NOT start this) ----
-  # ~2 GB image pull on first start; explicit opt-in: `docker compose --profile twenty up -d twenty-server twenty-worker twenty-db twenty-redis`
-  # Single Apple workspace via `workspace:seed:dev --light` — Twenty has no IS_MULTIWORKSPACE_ENABLED env var.
-  # Bootstrap (API key) via `workspace:generate-api-key` — Twenty OAuth supports only authorization_code/refresh_token, NOT client_credentials.
-  twenty-db:
-    image: postgres:16
-    container_name: cinatra-twenty-db-1
-    profiles: ["twenty"]
-    ports: ["127.0.0.1:5532:5432"]
-    environment:
-      POSTGRES_DB: default
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: cinatra-twenty-dev
-    volumes:
-      - cinatra-twenty-db:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -h localhost -d postgres"]
-      interval: 5s
-      timeout: 5s
-      retries: 20
-
-  twenty-redis:
-    image: redis:7
-    container_name: cinatra-twenty-redis-1
-    profiles: ["twenty"]
-    ports: ["127.0.0.1:6479:6379"]
-    command: ["--maxmemory-policy", "noeviction"]
-    volumes:
-      - cinatra-twenty-redis:/data
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 5s
-      timeout: 5s
-      retries: 10
-
-  twenty-server:
-    image: twentycrm/twenty:${TWENTY_TAG:-v2.7.3}
-    container_name: cinatra-twenty-1
-    profiles: ["twenty"]
-    ports: ["127.0.0.1:3300:3000"]
-    environment:
-      NODE_PORT: 3000
-      NODE_ENV: development
-      PG_DATABASE_URL: postgres://postgres:cinatra-twenty-dev@twenty-db:5432/default
-      SERVER_URL: http://localhost:3300
-      REDIS_URL: redis://twenty-redis:6379
-      STORAGE_TYPE: local
-      ENCRYPTION_KEY: ${TWENTY_ENCRYPTION_KEY:-cinatra-dev-twenty-encryption-key-replace-in-prod}
-      APP_SECRET: ${TWENTY_APP_SECRET:-cinatra-dev-twenty-app-secret-replace-in-prod}
-    volumes:
-      - cinatra-twenty-server:/app/packages/twenty-server/.local-storage
-    depends_on:
-      twenty-db:
-        condition: service_healthy
-      twenty-redis:
-        condition: service_healthy
-    healthcheck:
-      test: ["CMD-SHELL", "curl --fail http://localhost:3000/healthz || exit 1"]
-      interval: 5s
-      timeout: 5s
-      retries: 30
-
-  twenty-worker:
-    image: twentycrm/twenty:${TWENTY_TAG:-v2.7.3}
-    container_name: cinatra-twenty-worker-1
-    profiles: ["twenty"]
-    command: ["yarn", "worker:prod"]
-    environment:
-      PG_DATABASE_URL: postgres://postgres:cinatra-twenty-dev@twenty-db:5432/default
-      SERVER_URL: http://localhost:3300
-      REDIS_URL: redis://twenty-redis:6379
-      DISABLE_DB_MIGRATIONS: "true"
-      DISABLE_CRON_JOBS_REGISTRATION: "true"
-      STORAGE_TYPE: local
-      ENCRYPTION_KEY: ${TWENTY_ENCRYPTION_KEY:-cinatra-dev-twenty-encryption-key-replace-in-prod}
-      APP_SECRET: ${TWENTY_APP_SECRET:-cinatra-dev-twenty-app-secret-replace-in-prod}
-    volumes:
-      - cinatra-twenty-server:/app/packages/twenty-server/.local-storage
-    depends_on:
-      twenty-db:
-        condition: service_healthy
-      twenty-server:
-        condition: service_healthy
-
 volumes:
   cinatra-postgres:
   cinatra-redis:
@@ -906,6 +820,3 @@ volumes:
   cinatra-drupal-db:
   cinatra-drupal:
   cinatra-neo4j-data:
-  cinatra-twenty-db:
-  cinatra-twenty-redis:
-  cinatra-twenty-server:

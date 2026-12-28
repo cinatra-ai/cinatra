@@ -32,9 +32,7 @@ targets). `profile` = the service only starts under an opt-in compose profile.
 |---|---|---|---|---|
 | postgres (platform) | docker-compose.yml | `postgres:18-alpine@sha256:9a8a…de15` (was `17-alpine` floating; **major applied + digest-pinned 2026-07-11** — §3) | at target (latest stable 18.4; 19 is prerelease-only) | platform DB; 18 needs the PARENT volume mount (§3); live cutovers ride the owner-gated deploy wave |
 | nango-db | docker-compose.yml | `postgres:17-alpine@sha256:979c…59ca` (was `15-alpine`; consolidated + digest-pinned) | **HELD at 17 — current validated hold**; follows Nango upstream support | app-coupled to Nango (upstream reference compose pins postgres 16; 17 is already a validated divergence); revisit when upstream moves (§3) |
-| twenty-db | docker-compose.yml | `postgres:16` | follows Twenty upstream | profile `twenty`; upstream-dictated major, not ours |
 | redis (platform) | docker-compose.yml | `redis:8-alpine@sha256:9d31…7005` (was `redis:7-alpine`, **major applied + digest-pinned** — §9) | at target (latest stable 8.8.0) | BullMQ works-after arm gates it (§9) |
-| twenty-redis | docker-compose.yml | `redis:7` | redis 8 | profile `twenty` |
 | neo4j | docker-compose.yml | `neo4j:2026.05-community@sha256:b91a…9604` (was `5.26-community`, **major applied** — §7) | at target (CalVer latest) | graphiti-coupled; CalVer line is the 5.x semver successor |
 | graphiti | docker-compose.yml | `zepai/knowledge-graph-mcp:1.0.2-graphiti-0.28.2@sha256:c9e0…c4d6` (digest-pinned this pass — §7) | **no next major published** (repo tops out at this tag) | neo4j-coupled; held at current release (only change is the immutable pin) |
 | verdaccio | docker-compose.yml | `verdaccio/verdaccio:6@sha256:e3ac…3575` (was floating `:6`, **pinned this pass** — §8) | verdaccio 6.7.4 (latest stable; no newer major offered) | dev registry; ephemeral storage |
@@ -42,7 +40,6 @@ targets). `profile` = the service only starts under an opt-in compose profile.
 | wordpress-db (mariadb) | docker-compose.yml | `mariadb:11.4` | mariadb 11.8 then mariadb 12.3 | profile `wordpress` |
 | drupal-db (mariadb) | docker-compose.yml | `mariadb:11.4` | mariadb 11.8 then mariadb 12.3 | profile `drupal` |
 | wordpress | docker-compose.yml | built image tag `cinatra-wordpress-dev:6.8-php8.3` | wp 6.9 then wp 7.0 / php 8.5 | local dev build tag |
-| twenty-server / twenty-worker | docker-compose.yml | image tag `twentycrm/twenty:${TWENTY_TAG:-v2.7.3}` | Twenty v2 currency | profile `twenty`; already release-pinned by default |
 | node (app image) | Dockerfile | `node:24-alpine` | stay node 24 (LTS) | engines require node 24; no major offered |
 | python (wayflow) | docker/wayflow/Dockerfile | `python:3.14-slim` (was `3.11-slim`, bumped — cinatra#354) | (at target) | wayflowcore runtime; the Wayflow agent-runtime major-upgrade lane (§6) |
 | drupal (dev/demo companion) | docker/drupal/Dockerfile | `drupal:11-apache@sha256:7a93…d6b` (was a hand-built `php:8.3-apache` + `composer:2` + `composer create-project` stack — **rebased onto the official image, cinatra#2178**) | follows docker-library/drupal | dev/demo-only, deliberately OFF this track: PHP, Apache, the extensions and the Drupal codebase are now upstream's. The only pin we own is this one image reference — bump it by re-resolving the multi-arch index digest of the tag |
@@ -119,9 +116,6 @@ prerelease-only, so 18.4 is the latest-stable bar). Two coupled facts:
   unvalidated by upstream (the works-after nango arm proves fresh-init, not a
   restored 17 cluster under 18). It keeps the legacy `.../data` mount while it
   is a <=17 image. Revisit when Nango upstream moves.
-- `twenty-db` (postgres 16) is profile-gated and its Postgres major is **chosen
-  by Twenty upstream**, not by us; we track upstream and do not renumber it onto
-  our major (unchanged policy).
 - `scripts/ci/prod-boot-e2e.sh` keeps a `postgres:17` stand-in until the live
   cutover wave: it boots the RELEASED image, which deploys against the live
   platform postgres (17 until the owner-gated cutover). The forward proofs
@@ -554,12 +548,6 @@ pin. `verdaccio 6.7.4` is the latest stable line and no newer major is offered,
 so this is a currency-complete pin, not a held target. Re-resolve the digest at
 bump time with the `imagetools inspect` command above.
 
-The broader compose still carries a float in the **bundled demo apps**: the
-Twenty tag via `${TWENTY_TAG}`. It is an upstream-dictated,
-profile-gated demo image (§1) and out of the platform env-app pin-drift
-scope; it is flagged here (and in §1) for a demo-app pin pass, not pinned as
-part of the platform inventory.
-
 ### 8.3 nango-db consolidation reflected in §1
 
 The first-pass §1/§3 recorded `nango-db` at `postgres:15-alpine` with the 17/15
@@ -600,9 +588,7 @@ regenerable cache/queue state; discarding it is the documented downgrade path.
 **Still on Redis 7 after this section (deliberate):** the CI service
 containers in `.github/workflows/*` (build-image, e2e-app-suites,
 dashboard-live-verify, design-visual-verify, wp-drupal-uat, dev-hmr-smoke) —
-a workflow-path change rides a separate review-gated PR; and the
-profile-gated demo fixture (`twenty-redis`), which is
-upstream-dictated (§1).
+a workflow-path change rides a separate review-gated PR.
 
 ### 9.2 The rest of the platform set — currency state (re-grounded 2026-07-11)
 
@@ -1128,7 +1114,7 @@ and `node-pg-migrate` 9 (blocked, §13.2). `libnpmpublish` 11 → 12 and `pacote
 upstream; let the line settle"; the line settled at `19.1.1` and the hold was
 lifted — the hop is **APPLIED**, see §13.6.
 Image-side majors remain as recorded in §1: the profile-gated demo images
-(mariadb 12, wordpress 7, and the Twenty postgres and redis pins) are upstream-dictated and tracked, not led; `tailscale` stays
+(mariadb 12 and wordpress 7) are upstream-dictated and tracked, not led; `tailscale` stays
 held on the upstream fix (§1); `php` 8.5 for the Drupal image is the one
 non-demo image major still open.
 

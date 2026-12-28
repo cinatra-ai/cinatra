@@ -8,8 +8,8 @@ set -Eeuo pipefail
 # redis family — guarded engine upgrade path (cinatra#1421, epic
 # cinatra#1419).
 #
-# Covers the RDB/AOF cache-queue engines (matrix ids `platform-redis`,
-# `twenty-redis`). Eligibility is STRICTLY per the matrix — no
+# Covers the RDB/AOF cache-queue engines (matrix id `platform-redis`).
+# Eligibility is STRICTLY per the matrix — no
 # blanket cross-major or cross-fork claim: the only supported hop today is
 # platform-redis 7 -> 8 (forward-readable RDB/AOF); DOWNGRADES are explicitly
 # unsupported (Redis 8 writes RDB v14, Redis 7 refuses it — the crash-loop

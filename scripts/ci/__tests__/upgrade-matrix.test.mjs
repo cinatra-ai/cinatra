@@ -68,12 +68,24 @@ describe("upgrade-matrix LIVE gate (the CI completeness/pin-drift check of recor
   });
 });
 
-describe("Plane is not among the services core brings up (cinatra#5374)", () => {
-  it("no service of the compose file and no pin of the matrix runs a Plane image", () => {
+describe("Plane and Twenty are not among the services core brings up (cinatra#5374)", () => {
+  it("no service of the compose file and no pin of the matrix runs one of their images", () => {
     const services = Object.values(parseCompose(composeText).services);
     const pins = loadUpgradeMatrix().services.flatMap((s) => [s.baselinePin, ...(s.coupledAppImages ?? [])]);
-    const plane = [...services, ...pins].filter((entry) => /(^|\/)makeplane\//.test(entry?.image ?? ""));
-    expect(plane).toEqual([]);
+    const demo = [...services, ...pins].filter((entry) => /(^|\/)(makeplane|twentycrm)\//.test(entry?.image ?? ""));
+    expect(demo).toEqual([]);
+  });
+
+  it("core names no service, volume or profile of theirs", () => {
+    const { services, topVolumes } = parseCompose(composeText);
+    const names = [...Object.keys(services), ...topVolumes, ...loadUpgradeMatrix().services.map((s) => s.profile ?? "")];
+    expect(names.filter((name) => /(^|-)(plane|twenty)(-|$)/.test(name))).toEqual([]);
+  });
+
+  it("the setup starts and awaits neither of them itself", () => {
+    const setup = readFileSync(path.join(REPO_ROOT, "scripts", "setup.sh"), "utf8");
+    expect(setup).toContain("node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/dev-services.mjs");
+    expect(setup).not.toMatch(/--profile (plane|twenty)|wait_for_app "(Plane|Twenty)"/);
   });
 });
 
@@ -101,14 +113,11 @@ describe("injected regressions (proves the gate is not a no-op)", () => {
     expect(errors.join("\n")).toMatch(/floating-tag: service 'a' still on a floating tag/);
   });
 
-  it("twenty-worker drifting off twenty-server's pinned image FAILS (repo-level net)", () => {
-    const drifted = composeText.replace(
-      "  twenty-worker:\n    image: twentycrm/twenty:${TWENTY_TAG:-v2.7.3}", // the pinned release tag
-      "  twenty-worker:\n    image: twentycrm/twenty:v3.0.0", // a drifted release tag
-    );
+  it("a second service of a tracked image on another version FAILS (repo-level net)", () => {
+    const drifted = composeText.replace("\nservices:\n", "\nservices:\n  second-db:\n    image: mariadb:12.3\n");
     expect(drifted).not.toBe(composeText);
     const { errors } = collectProblems({ composeText: drifted, matrix, schema });
-    expect(errors.join("\n")).toMatch(/pin-drift: service 'twenty-worker' image twentycrm\/twenty:v3\.0\.0/);
+    expect(errors.join("\n")).toMatch(/pin-drift: service 'second-db' image mariadb:12\.3/);
   });
 
   it("nango-server (migrates nango-db at boot) drifting FAILS (tracked as a coupled app image)", () => {
@@ -150,15 +159,15 @@ describe("injected regressions (proves the gate is not a no-op)", () => {
   // cinatra#2329: the two checks above compare NAME SETS (top-level volumes vs
   // matrix volumes) and never look at the service body — so dropping a service's
   // `volumes:` mount while leaving the top-level declaration and matrix entry in
-  // place passed the gate clean. That is the exact shape that let `twenty-redis`
+  // place passed the gate clean. That is the exact shape that let a demo Redis
   // run on the image's anonymous volume, which the fail-closed recreate preflight
   // cannot identify, blocking a fresh isolated install.
   it("a matrix-classified volume that its compose service does NOT mount FAILS (cinatra#2329)", () => {
-    const unmounted = composeText.replace("    volumes:\n      - cinatra-twenty-redis:/data\n", "");
+    const unmounted = composeText.replace("    volumes:\n      - cinatra-redis:/data\n", "");
     expect(unmounted).not.toBe(composeText); // the hunk really was removed
     const { errors } = collectProblems({ composeText: unmounted, matrix, schema });
     expect(errors.join("\n")).toMatch(
-      /matrix service 'twenty-redis' claims volume 'cinatra-twenty-redis' but compose service 'twenty-redis' does not mount it/,
+      /matrix service 'platform-redis' claims volume 'cinatra-redis' but compose service 'redis' does not mount it/,
     );
   });
 
@@ -258,7 +267,7 @@ describe("assertMatrixRevision — fail-closed consumer/matrix skew guard", () =
 });
 
 describe("parseCompose", () => {
-  it("resolves ${VAR:-default} image defaults (the TWENTY_TAG knob)", () => {
+  it("resolves ${VAR:-default} image defaults (a tag taken from a variable)", () => {
     const { services } = parseCompose("services:\n  a:\n    image: repo/x:${TAG:-v1.2.3@sha256:aa}\n");
     expect(services.a.image).toBe("repo/x:v1.2.3@sha256:aa"); // the resolved release tag
   });

@@ -62,7 +62,7 @@ normalize_mode() {
 # `MODE=demo` is a strict SUPERSET of a dev install: the DEVELOPMENT runtime
 # (`CINATRA_RUNTIME_MODE=development`) PLUS the orthogonal demo install profile
 # (`CINATRA_INSTALL_PROFILE=demo`) — which brings up the bundled app profiles
-# (wordpress, drupal, twenty) and the development services the connectors
+# (wordpress, drupal) and the development services the connectors
 # declare, forces the sample-data seed, and activates the demo dev-fixtures +
 # the lazy monolithic ACME seed at app boot.
 # It is DELIBERATELY not a third runtime mode (that would flip the dozens of
@@ -358,9 +358,9 @@ if [ "$DEMO" = "1" ]; then
   if [ "$WAYFLOW" = "0" ]; then
     warn "NO_WAYFLOW=1 does not apply to a demo install: the wordpress and drupal profiles include the shared WayFlow runtime, so it starts anyway."
   fi
-  info "Bringing up the demo app profiles (wordpress, drupal, twenty)..."
+  info "Bringing up the demo app profiles (wordpress, drupal)..."
   docker compose -f docker-compose.yml -f docker-compose.dev.yml \
-    --profile wordpress --profile drupal --profile twenty up -d
+    --profile wordpress --profile drupal up -d
 
   # Bounded HTTP health-wait. $1=label $2=url $3=timeout-seconds.
   wait_for_app() {
@@ -377,7 +377,6 @@ if [ "$DEMO" = "1" ]; then
   }
   wait_for_app "WordPress" "http://localhost:8080/wp-json/" 300
   wait_for_app "Drupal"    "http://localhost:8082/"         300
-  wait_for_app "Twenty"    "http://localhost:3300/healthz"  300
 
   info "Demo app profiles up. Connections converge at the first \`pnpm dev\` boot."
 fi
