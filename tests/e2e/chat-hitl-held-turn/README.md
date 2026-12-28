@@ -35,6 +35,41 @@ Every DOM claim is paired with a claim read out of Postgres and Redis. That pair
 is the point: a card drawn over a run that was dispatched anyway satisfies every
 selector in the spec, and is precisely the defect this gate exists to catch.
 
+## The answer that outlives its page
+
+`answer-outlives-its-page.spec.ts` runs in the same job, on the same server
+([#7964](https://github.com/cinatra-ai/cinatra/issues/7964)). It asks for a slow answer
+("Answer slowly in 90 steps."): the scripted provider then writes one step each second.
+
+1. The page is loaded again in the middle: the text is there from its beginning and
+   goes on growing. The page is closed: the answer goes on in the database. The page
+   opens again: the whole answer is there, once.
+2. "Stop" after a reload: the answer ends in the database, its text stays, the agent
+   that the assistant would start after its last step does not start, and the next
+   question is answered.
+
+It adds about five minutes to the run. To run it alone:
+
+```
+pnpm test:e2e:chat-hitl-held-turn --project=answer-outlives-its-page
+```
+
+## The messages that wait
+
+`waiting-messages.spec.ts` runs in the same job, too
+([#7965](https://github.com/cinatra-ai/cinatra/issues/7965)). While a slow answer runs, three
+messages come through the routes, because the page has no way to let one wait yet. The page is
+loaded again and then closed. When it opens again, the three stand there in their order, with
+one answer, and they stay so after the page has saved its list. The test runs twice: Cinatra
+answers, and a made-up second assistant answers (`addAssistant` in `probes.ts`; the test takes
+its rows away again).
+
+It adds about five minutes to the run. To run it alone:
+
+```
+pnpm test:e2e:chat-hitl-held-turn --project=waiting-messages
+```
+
 ## Running it
 
 ```

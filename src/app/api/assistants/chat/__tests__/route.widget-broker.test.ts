@@ -94,6 +94,8 @@ vi.mock("@/lib/widget-user-auth", () => ({
 vi.mock("@/lib/widget-auth-audit", () => ({
   emitWidgetAuthAudit: (...a: unknown[]) => emitWidgetAuthAudit(...a),
 }));
+const goBehindWaiting = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/assistant-waiting-http", () => ({ goBehindWaiting }));
 vi.mock("@/lib/assistant-registry-reader", () => ({
   isBuiltinAssistantByPackage: (...a: unknown[]) => isBuiltinAssistantByPackage(...a),
 }));
@@ -238,9 +240,14 @@ describe("broker-auth happy path — builds the WidgetPrincipal and drives the s
     // The producer is captured; invoke it to inspect the runAssistantTurn args.
     const producer = streamAgUiChatTurn.mock.calls[0][0].runProducer;
     const send = vi.fn();
-    await producer(send, undefined);
+    const beforeTool = async () => () => {};
+    const stop = new AbortController().signal;
+    await producer(send, stop, undefined, beforeTool);
     expect(runAssistantTurn).toHaveBeenCalledTimes(1);
     const [cfg, args] = runAssistantTurn.mock.calls[0];
+    // Its tools ask first whether the answer still has its place (cinatra#7964).
+    expect(args.beforeTool).toBe(beforeTool);
+    expect(args.stopSignal).toBe(stop);
     expect(cfg).toEqual({ systemSkillId: "@cinatra-ai/chat:wordpress-authoring-core" });
     expect(args.platformRole).toBe("member");
     expect(args.userId).toBe("user-7");
@@ -332,6 +339,28 @@ describe("broker-auth happy path — builds the WidgetPrincipal and drives the s
     expect(consumeUserWidgetToken).toHaveBeenCalledWith(
       expect.objectContaining({ requestOrigin: ORIGIN }),
     );
+  });
+
+  it("says that the window cannot join a running answer, and the signed-in page does not (cinatra#7964)", async () => {
+    await POST(widgetReq({ cit: "cit_abc", cwu: "cwu_xyz" }));
+    await POST(new Request("https://app.test/api/assistants/chat", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ threadId: "th-1", messages: [{ role: "user", content: "hi" }] }),
+    }));
+    expect(streamAgUiChatTurn.mock.calls.map(([asked]) => asked.cannotJoin)).toEqual([true, undefined]);
+  });
+
+  it("takes no waiting message along for the window, whatever it says, and asks for them for a signed-in page (cinatra#7965)", async () => {
+    const answer = { messageId: "a-1", promptMessageId: "q-1", takeWaiting: true };
+    const said = { threadId: "th-1", messages: [{ role: "user", content: "hi" }], answer };
+    expect((await POST(widgetReq({ cit: "cit_abc", cwu: "cwu_xyz", body: { ...said, assistant: "wordpress" } }))).status).toBe(200);
+    expect(goBehindWaiting).not.toHaveBeenCalled();
+    goBehindWaiting.mockResolvedValue(new Response(null, { status: 202 }));
+    const page = await POST(new Request("https://app.test/api/assistants/chat", {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(said),
+    }));
+    expect([page.status, goBehindWaiting.mock.calls.length, streamAgUiChatTurn.mock.calls.length]).toEqual([202, 1, 1]);
   });
 
   it("supplies a mintResumeToken callback that mints a RUN-BOUND resume token from the server-verified principal (S5 #1221)", async () => {

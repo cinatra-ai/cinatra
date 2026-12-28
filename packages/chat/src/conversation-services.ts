@@ -26,7 +26,7 @@
 
 import type { Mentionable } from "@cinatra-ai/sdk-ui/prompt-field";
 import { deriveThreadTitle } from "./ag-ui-chat-client";
-import type { UiMessage } from "./types";
+import type { JoinableAnswer, UiMessage } from "./types";
 
 /**
  * How a surface proves who is asking. Structurally identical to the turn
@@ -70,6 +70,14 @@ export async function fetchThreadMessages(
   threadId: string,
   transport?: ConversationServiceTransport,
 ): Promise<UiMessage[] | null> {
+  return (await fetchStoredConversation(threadId, transport))?.messages ?? null;
+}
+
+/** The same read, with the answers that still run (cinatra#7964). */
+export async function fetchStoredConversation(
+  threadId: string,
+  transport?: ConversationServiceTransport,
+): Promise<{ messages: UiMessage[]; runningAnswers: JoinableAnswer[] } | null> {
   if (!threadId) return null;
   try {
     const res = await fetch(
@@ -77,9 +85,9 @@ export async function fetchThreadMessages(
       requestInit(transport, { cache: "no-store" }),
     );
     if (!res.ok) return null;
-    const payload = (await res.json()) as { messages?: unknown } | null;
+    const payload = (await res.json()) as { messages?: unknown; runningAnswers?: JoinableAnswer[] } | null;
     if (!Array.isArray(payload?.messages)) return null;
-    return payload.messages as UiMessage[];
+    return { messages: payload.messages as UiMessage[], runningAnswers: payload.runningAnswers ?? [] };
   } catch {
     return null;
   }

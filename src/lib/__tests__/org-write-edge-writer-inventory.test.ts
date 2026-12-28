@@ -181,6 +181,10 @@ describe("newly registered stores — writer-set lockstep", () => {
     "src/lib/assistant-thread-store.ts",
     "src/lib/assistant-thread-dormant-content-purge.ts",
     "src/lib/assistant-turn-supersede.ts",
+    "src/lib/assistant-answer-store.ts",
+    "src/lib/thread-write-version.ts",
+    "src/lib/assistant-waiting-store.ts",
+    "src/lib/assistant-sent-messages.ts",
   ];
 
   it("segmenter coverage guard: no store module uses a grouped `export {}` list or `export default` (either would bypass the export-form scan — extend the segmenter before introducing one)", () => {
@@ -226,6 +230,18 @@ describe("newly registered stores — writer-set lockstep", () => {
       // reason this module exists. A second org-axis statement here is a
       // deliberate re-pin, not a silent addition.
       "src/lib/assistant-turn-supersede.ts": 1,
+      // cinatra#7964: close a lost answer, insert the new one and its question,
+      // stop the oldest unseen ones, renew, note a tool that works, end, change an
+      // ended one, note a tool that ran, two for a reader, ask to stop.
+      // 12 -> 15 (cinatra#7965): the ONE statement that sends what waited takes the
+      // messages, writes them into the conversation and raises the version of the lane.
+      "src/lib/assistant-answer-store.ts": 15,
+      "src/lib/thread-write-version.ts": 1,
+      // cinatra#7965: raise the version of a lane; make the lane, add a message and
+      // its pins, take its page copy away; change a message, delete it, its pins and
+      // its page copy; refuse messages.
+      "src/lib/assistant-waiting-store.ts": 12,
+      "src/lib/assistant-sent-messages.ts": 1,
     });
   });
 
@@ -339,6 +355,29 @@ describe("newly registered stores — writer-set lockstep", () => {
       .sort();
     expect(detected).toEqual(["buildSupersedeRunBoundTurnsQuery"]);
     expect(registryWriters("src/lib/assistant-turn-supersede.ts")).toEqual(detected);
+  });
+
+  it("the running answer, the version of a conversation and its waiting messages: every DML export stays registered (cinatra#7964, cinatra#7965)", () => {
+    const pinned: Record<string, string[]> = {
+      "src/lib/assistant-answer-store.ts": ["buildAnswerClaim", "changeEndedAnswer", "checkAnswer", "endAnswer", "handOverWaitingMessages", "noteAnswerTool", "noteRanTool", "readAgain", "requestAnswerStop", "sendWaitingMessages", "stopReading"],
+      "src/lib/thread-write-version.ts": ["buildThreadWriteVersionQuery"],
+      "src/lib/assistant-waiting-store.ts": ["addWaitingMessage", "changeWaitingMessage", "holdAfterStop", "refuseWaitingMessages"],
+      "src/lib/assistant-sent-messages.ts": ["buildSentMessagesSaveQuery"],
+    };
+    for (const [file, writers] of Object.entries(pinned)) {
+      expect(existsSync(file), file).toBe(true);
+      // What waited is sent, and handed over, by the same private statement.
+      const helpers = privateDmlHelpers(file);
+      expect(helpers, file).toEqual(file.endsWith("assistant-answer-store.ts") ? ["takeWaiting"] : []);
+      const detected = exportedSegments(file)
+        .filter((s) => RAW_VERBS.test(s.body) || helpers.some((h) => s.body.includes(`${h}(`)))
+        .map((s) => s.name)
+        .sort();
+      expect(detected).toEqual(writers);
+      // These are registered and have no SQL of their own: they run the statement of a helper.
+      const withoutSql = ["claimAnswer", "closeLostAnswers", "holdLane"];
+      expect(registryWriters(file).filter((name) => !withoutSql.includes(name))).toEqual(detected);
+    }
   });
 
   it("assistant-thread-dormant-content-purge: the migration purge is its module's only DML export and stays registered", () => {

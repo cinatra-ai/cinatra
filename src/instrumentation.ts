@@ -45,6 +45,10 @@ export async function register() {
       "@cinatra-ai/mcp-server/dev-admin-bypass-request"
     );
     installDevAdminBypassRequestPort();
+    // Work that the server does for a person who asks nothing now runs in the
+    // surroundings of this moment, where no request is (cinatra#7965).
+    const { keepStartOfServer } = await import("@/lib/outside-requests");
+    keepStartOfServer();
     // The development server's memory by kind, one line a minute (cinatra#3758).
     // Starts nothing outside `next dev` (a build included), and one timer per
     // process however often this hook runs. See src/lib/dev-memory-reading.ts.

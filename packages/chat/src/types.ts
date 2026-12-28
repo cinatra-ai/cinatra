@@ -150,6 +150,16 @@ export type UiThread = {
   assistantPackage?: string | null;
   instanceId?: string | null;
   titleSlug?: string | null;
+  /** The answers that the server still gives (cinatra#7964). Absent: none. */
+  runningAnswers?: JoinableAnswer[];
+};
+
+/** An answer that still runs: its run, the message that shows it, and its question. */
+export type JoinableAnswer = {
+  runId: string;
+  messageId: string;
+  promptMessageId: string | null;
+  authorUserId: string | null;
 };
 
 export type UiThreadSummary = {

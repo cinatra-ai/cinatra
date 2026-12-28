@@ -127,6 +127,91 @@ export async function readRecommendationParkStatus(runId: string): Promise<strin
   });
 }
 
+/**
+ * The answers of one conversation in their order, each as its state and the reason of
+ * its end: `running`, `completed: done`, `completed: stopped` (cinatra#7964). The rows
+ * that a page saved have no run and are left out.
+ */
+export async function readAnswers(threadId: string): Promise<string[]> {
+  return withClient(async (c) => {
+    const r = await c.query<{ answer: string }>(
+      `SELECT concat_ws(': ', status, end_reason) AS answer FROM "${SCHEMA}"."assistant_turns"
+        WHERE thread_id = $1 AND run_id IS NOT NULL ORDER BY created_at`,
+      [threadId],
+    );
+    return r.rows.map((row) => row.answer);
+  });
+}
+
+/** Who gave the last answer: the user id of the assistant, or null for the page's own one (cinatra#7965). */
+export async function readLastAuthor(threadId: string): Promise<string | null> {
+  return withClient(async (c) => {
+    const r = await c.query<{ author: string | null }>(
+      `SELECT assistant_user_id AS author FROM "${SCHEMA}"."assistant_turns"
+        WHERE thread_id = $1 AND run_id IS NOT NULL ORDER BY created_at DESC LIMIT 1`,
+      [threadId],
+    );
+    return r.rows[0]?.author ?? null;
+  });
+}
+
+/** The ids of the messages that a page has saved in this conversation (cinatra#7965). */
+export async function readSavedByPages(threadId: string): Promise<string[]> {
+  return withClient(async (c) => {
+    const r = await c.query<{ id: string }>(
+      `SELECT content->>'id' AS id FROM "${SCHEMA}"."assistant_turns" WHERE thread_id = $1 AND id LIKE 'legacy:%' ORDER BY ordinal`,
+      [threadId],
+    );
+    return r.rows.map((row) => row.id);
+  });
+}
+
+/**
+ * A made-up second assistant that answers on our own server, for the people of one
+ * organization (cinatra#7965). It has the rows that an installed assistant has, and `remove`
+ * takes all of them away again.
+ */
+export async function addAssistant(handle: string, organizationId: string): Promise<{ userId: string; handle: string; remove: () => Promise<void> }> {
+  const userId = `e2e-${handle}`;
+  const packageName = `@example/${handle}`;
+  const s = `"${SCHEMA}"`;
+  /** All or nothing: the connection ends after a failure, and with it what it has begun. */
+  const atOnce = (change: (c: Client) => Promise<void>) =>
+    withClient(async (c) => {
+      await c.query("BEGIN");
+      await change(c);
+      await c.query("COMMIT");
+    });
+  const remove = () =>
+    atOnce(async (c) => {
+      for (const table of ["assistant_audience", "installed_extension", "agent_templates", "assistant_handles"]) {
+        await c.query(`DELETE FROM ${s}."${table}" WHERE package_name = $1`, [packageName]);
+      }
+      await c.query(`DELETE FROM public."user" WHERE id = $1`, [userId]);
+    });
+  await remove(); // What a run left behind that was ended in the middle.
+  await atOnce(async (c) => {
+    const row = (text: string, ...values: unknown[]) => c.query(`INSERT INTO ${text}`, values);
+    await row(
+      `public."user" (id, name, email, "emailVerified", "createdAt", "updatedAt", "userType", role) VALUES ($1, 'Helper', $2, true, now(), now(), 'assistant', 'user')`,
+      userId, `${userId}@example.test`,
+    );
+    await row(`${s}."assistant_handles" (assistant_user_id, handle, origin, package_name) VALUES ($1, $2, 'extension', $3)`, userId, handle, packageName);
+    await row(
+      `${s}."agent_templates" (id, name, source_nl, compiled_plan, input_schema, approval_policy, package_name, agent_kind, assistant_user_id, assistant_config)
+       VALUES ($1, 'Helper', '', '{}', '{}', '{}', $2, 'assistant', $1, '{"persona":"You are the Helper.","skillBundle":["helping"]}')`,
+      userId, packageName,
+    );
+    await row(
+      `${s}."installed_extension" (id, package_name, owner_level, owner_id, organization_id, kind, version, source, assistant_declaration)
+       VALUES ($1, $2, 'organization', $3, $3, 'agent', '1.0.0', '{}', '{"formatVersion":1,"block":{"delivery":{"kind":"host-runtime"}}}')`,
+      userId, packageName, organizationId,
+    );
+    await row(`${s}."assistant_audience" (package_name, subject_kind, subject_id) VALUES ($1, 'organization', $2)`, packageName, organizationId);
+  });
+  return { userId, handle, remove };
+}
+
 export async function countRuns(): Promise<number> {
   return withClient(async (c) => {
     const r = await c.query<{ n: string }>(`SELECT count(*)::text AS n FROM "${SCHEMA}"."agent_runs"`);

@@ -168,6 +168,21 @@ function jsonbArrayOrEmpty(expr: string): string {
  * the message-id half is argued from, and the reason the ownership fence below
  * governs this arm too.
  *
+ * ── AN ANSWER THAT NAMES ITS MESSAGE (cinatra#7964) ──────────────────────────
+ *
+ * Since that change the row of an answer carries the id of the message that shows
+ * it. This is the key that the two writers did not share: the asserted message id IS
+ * the answer. So such a row needs no evidence, and it is marked also while it still
+ * runs and has no content yet: its end comes later and must not bring it back.
+ *
+ * It also carries the id of the message that it ANSWERS, and that id counts in the same
+ * way. A page can remove a question without a sign that the server has an answer to it:
+ * the answer ran while no page read it.
+ *
+ * The fence below holds for it too, so nobody can remove more than before. In a
+ * conversation of a team a plain answer stays away without the mark: the question
+ * that it answers is gone. A card comes back there, as before.
+ *
  * A tombstone is the strictly more expensive way to be wrong here: a refused one
  * costs a turn that has to be removed again, an over-eager one costs a kept turn
  * its card forever.
@@ -188,6 +203,8 @@ export function buildSupersedeRunBoundTurnsQuery(args: {
   removedRunIds: string[];
   /** The mirror namespace prefix the removed rows live in. */
   mirrorPrefix: string;
+  /** The same for this conversation: the id of a mirror row without the message id. */
+  threadMirrorPrefix: string;
   /** The TRANSPORT-VERIFIED acting writer, or null when the caller derived none
    *  (which authorizes nothing — see the self-harm boundary above). */
   actorUserId: string | null;
@@ -236,7 +253,7 @@ UPDATE "${schema}"."assistant_turns" t
  WHERE t.thread_id = $1
    AND t.run_id IS NOT NULL
    AND t.superseded_at IS NULL
-   AND t.content->>'format' = 'assistant-turn-v1'
+   AND (t.content->>'format' = 'assistant-turn-v1' OR t.message_id IS NOT NULL)
    -- SELF-HARM ONLY: a personally-owned thread, owned by THIS actor. A team or
    -- unowned thread has other legitimate writers, so no writer's assertion is
    -- self-harm there and none of them may tombstone.
@@ -249,9 +266,12 @@ UPDATE "${schema}"."assistant_turns" t
         AND th.team_id IS NULL
    )
    AND (
+   -- (0) AN ANSWER THAT NAMES ITS MESSAGE, by exactly that name or by its question.
+   (($6::text || t.message_id) = ANY($3::text[]) AND NOT (($6::text || t.message_id) = ANY($2::text[])))
+   OR (($6::text || t.prompt_message_id) = ANY($3::text[]) AND NOT (($6::text || t.prompt_message_id) = ANY($2::text[])))
    -- (3) THE STREAMING HALF: a run this save ASSERTS it removed. The only key a
    --     turn with no mirror row has, and the row's own column.
-   t.run_id = ANY($5::text[])
+   OR t.run_id = ANY($5::text[])
    OR EXISTS (
      SELECT 1 FROM removed r
       WHERE EXISTS (
@@ -282,6 +302,8 @@ UPDATE "${schema}"."assistant_turns" t
                  )
             )
    ))`,
-    values: [args.threadId, args.keptIds, args.removedIds, args.actorUserId, args.removedRunIds],
+    values: [
+      args.threadId, args.keptIds, args.removedIds, args.actorUserId, args.removedRunIds, args.threadMirrorPrefix,
+    ],
   };
 }
