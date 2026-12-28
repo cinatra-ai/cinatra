@@ -294,16 +294,21 @@ test.each([2, undefined])("a base record of stage %s is refused", (stage) => {
   expect(() => sameStage({ stage, ...list() })).toThrow("at the base has stage");
 });
 
-test("the second record is read at the base and watched in a pull request by its own name", () => {
-  const commands = [];
-  const git = (args) => {
-    commands.push(args);
-    if (args[0] === "rev-parse") return "abc\n";
-    return args[0] === "diff" ? `${testOnlyRecord}\n` : "";
+test("the second record is read at the base by its own name, and watched in a pull request", () => {
+  const lock = "importers:\n  .:\n    devDependencies:\n      knip:\n        version: 6.17.1\n";
+  const records = {
+    [testOnlyRecord]: { stage: 1, files: ["second"] },
+    "scripts/audit/unused-code-ratchet.baseline.json": { files: ["first"] },
   };
-  expect(readBase("base", git, undefined, testOnlyRecord)).toBeNull();
+  const text = (name) => (name === "pnpm-lock.yaml" ? lock : JSON.stringify(records[name] ?? {}));
+  const git = (args) => {
+    if (args[0] === "rev-parse") return "abc\n";
+    if (args[0] === "ls-tree") return `${args.at(-1)}\n`;
+    if (args[0] === "show") return text(args[1].slice("abc:".length));
+    return args.includes(testOnlyRecord) ? `${testOnlyRecord}\n` : "";
+  };
+  expect(readBase("base", git, text, testOnlyRecord)).toMatchObject({ stage: 1, files: ["second"] });
   expect(changesRecord("pull_request", git, testOnlyRecord)).toBe(true);
-  expect(commands.filter((args) => args.includes(testOnlyRecord))).toHaveLength(2);
 });
 
 test("knip itself tells apart what only tests use, with the patterns of knip.json", () => {
