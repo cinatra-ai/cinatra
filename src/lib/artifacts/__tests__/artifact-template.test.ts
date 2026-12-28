@@ -271,7 +271,7 @@ describe("materializeArtifactFromTemplate", () => {
     );
   });
 
-  it("defaults title to the extension short label when not provided", async () => {
+  it("defaults title to the extension's name when not provided", async () => {
     listArtifactsMock.mockReturnValue([
       makeDef("@cinatra-ai/buyer-profile-artifact", ["text/markdown"]),
     ]);
@@ -281,7 +281,7 @@ describe("materializeArtifactFromTemplate", () => {
       extension: "@cinatra-ai/buyer-profile-artifact",
     });
     expect(createSemanticArtifactMock.mock.calls[0][0].title).toBe(
-      "buyer-profile starter",
+      "Buyer Profile Artifact starter",
     );
   });
 
