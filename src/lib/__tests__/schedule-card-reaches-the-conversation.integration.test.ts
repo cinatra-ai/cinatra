@@ -338,6 +338,11 @@ describeDb("a run a person started from a conversation reaches its schedule mome
     const runId = "run-x3044-no-conversation";
     await seedWaitingRun(runId);
     // No thread, no turn — a schedule firing, another agent, an outside system.
+    // Another run's conversation is there: no card may land in it either.
+    await seedConversationTurn("run-x3044-of-somebody-else");
+    const turns = async () => (await admin.query(`SELECT * FROM ${TURNS} ORDER BY id`)).rows;
+    const before = await turns();
+    expect(before.map((turn) => turn.id)).toContain("turn-run-x3044-of-somebody-else");
 
     const store = vi.mocked(runPostgresQueriesSync);
     store.mockClear();
@@ -351,13 +356,11 @@ describeDb("a run a person started from a conversation reaches its schedule mome
     expect(store.mock.results[asked]).toMatchObject({ type: "return", value: [{ rows: [] }] });
 
     const triple = await readTriple(runId);
-    expect(triple?.lifecycle_card_ref).not.toBeNull();
-    const res = await admin.query(
-      `SELECT count(*)::int AS n FROM ${TURNS} WHERE content::text LIKE '%trigger_schedule_proposal%'
-         AND content::text LIKE $1`,
-      [`%${runId}%`],
-    );
-    expect(res.rows[0].n).toBe(0);
+    expect(triple?.lifecycle_card_ref).toEqual(expect.any(String));
+    // A card is known by its reference; the run's id is not readable in it.
+    const after = await turns();
+    expect(JSON.stringify(after)).not.toContain(triple!.lifecycle_card_ref!);
+    expect(after).toEqual(before);
   });
 
   it("does not give the person a second card when the moment is stated again", async () => {
