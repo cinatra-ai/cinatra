@@ -27,6 +27,7 @@ describe("§V — narrow column + §II detail header (nothing top-right)", () =>
     expect(VIEW).toContain("rounded-[15px]");
     expect(VIEW).toContain("extensionKindEmblem");
   });
+  // red-first-expect: in the upright 24px title
   it("binds the human displayName (never the package slug) in the upright 24px title", () => {
     expect(VIEW).toMatch(
       /data-slot="extension-settings-name"\s+className="font-sans text-page-title-md font-semibold tracking-normal text-foreground"/,
@@ -84,7 +85,6 @@ describe("§V — Permissions: 'Who can access this extension?'", () => {
 });
 
 describe("§V — Marketplace: Publish goes to review, vendor-gated", () => {
-  // red-first-expect: publish returns the refusal before redirecting on success
   it("returns the submission message on failure and redirects on success", () => {
     const publish = SCREEN.slice(
       SCREEN.indexOf("async function publishAction"),
