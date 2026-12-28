@@ -12,8 +12,8 @@
  * This spec looks for that class:
  *   1. WARM  — visit the server-action surfaces (connector setup dispatch
  *      routes, which hand server actions to the page, plus /connectors and
- *      /agents). Rendering them registers the server-reference objects React
- *      then locks. Assert the no-500 / no-error-boundary / no-dev-overlay
+ *      /agents). Rendering them is meant to register the server-reference
+ *      objects React then locks. Assert the no-500 / no-error-boundary / no-dev-overlay
  *      FLOOR (baseline).
  *   2. EDIT — add a benign comment to the "use server" module of the setup
  *      route (src/lib/connector-readiness-action.ts) while the dev server runs;
@@ -21,9 +21,13 @@
  *      module again.
  *   3. RE-WALK — visit the SAME surfaces again and assert the same floor.
  *
- * What a pass shows: the surfaces still render after that edit. It does NOT
- * show that the dev server compiled the module again: nothing here observes the
- * compile, so an edit the file watcher missed passes too.
+ * What a pass shows, and no more: after that edit no visit answered with
+ * HTTP 5xx, and none showed an error-boundary or dev-overlay marker. It does
+ * NOT show
+ *   - that the surface itself rendered: a 4xx answer or a redirect to another
+ *     page passes when no marker appears;
+ *   - that the dev server compiled the module again: nothing here observes the
+ *     compile, so an edit the file watcher missed passes too.
  *
  * The workflow additionally scans the captured dev-server log for the
  * server-reference redefine stack (scripts/ci/hmr-smoke-scan.mjs).
@@ -54,7 +58,7 @@ import { CONNECTOR_DESCRIPTORS } from "@cinatra-ai/connectors-catalog/descriptor
 // Surfaces: the server-action-bearing routes. Bounded to a small representative
 // set — a warm `pnpm dev` compiles each route cold on first hit, so an unbounded
 // walk would exhaust the CI runner (the documented reason dashboards run a prod
-// build). The bound is enough to register server-reference objects.
+// build).
 // ---------------------------------------------------------------------------
 
 const CONNECTOR_SETUP_ROUTES = selectConnectorSetupRoutes(CONNECTOR_DESCRIPTORS as ConnectorDescriptor[]);
@@ -145,7 +149,7 @@ async function walk(page: Page, phase: SmokePhase, routes: readonly string[], de
 // ---------------------------------------------------------------------------
 
 test.describe("warm dev-session HMR smoke", () => {
-  test("server-action surfaces still render after a server-action module is edited", async ({ page }) => {
+  test("no HTTP 5xx and no error marker on the visited routes after a server-action module is edited", async ({ page }) => {
     const deadline = performance.now() + SMOKE_WALK_BUDGET_MS;
     const visitedRoutes = new Set<string>();
     expect(CONNECTOR_SETUP_ROUTES.length, "the smoke needs a setup route that imports the edited module").toBeGreaterThan(0);
@@ -183,8 +187,8 @@ test.describe("warm dev-session HMR smoke", () => {
         await page.waitForTimeout(2_000);
       });
       // 3. RE-WALK — request a setup route FIRST, because it
-      // imports the edited module, and assert that response itself. There is no
-      // unchecked probe that can swallow an error before a later request succeeds.
+      // imports the edited module, and assert the floor on that response itself:
+      // an HTTP 5xx or an error marker there is not lost behind a later visit.
       reWalkFailures = await walk(page, "post-recompile", [...CONNECTOR_SETUP_ROUTES, "/connectors", "/agents"], deadline, visitedRoutes);
     } finally {
       writeFileSync(ACTION_FILE, original, "utf8");
