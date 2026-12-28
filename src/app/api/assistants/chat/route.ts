@@ -8,6 +8,7 @@ import { z } from "zod";
 import { LIFECYCLE_VIEW_REF_MAX_LENGTH } from "@cinatra-ai/agent-ui-protocol/renderable-views";
 import { getAuthSession, requireActorContext, isPlatformAdmin, resolveOrgRoleForUser } from "@/lib/auth-session";
 import { describeLlmRuntimeUnavailability, type ChatRequestMessage } from "@/app/api/chat/runner";
+import { chatMessageSchema } from "@/lib/assistant-chat-message-schema";
 import {
   authorizeThreadForTurn,
   streamAgUiChatTurn,
@@ -112,33 +113,6 @@ const SHORT_LIVED_TOKEN_PREFIX = "cit_";
  */
 const LLM_PROVIDER_UNAVAILABLE_CODE = "llm-provider-unavailable";
 
-const attachmentRefSchema = z
-  .object({
-    artifactId: z.string().min(1),
-    representationRevisionId: z.string().min(1),
-    digest: z.string().min(1),
-    mime: z.string().min(1),
-    originKind: z.enum([
-      "upload",
-      "email_attachment",
-      "agent_generated",
-      "external_link",
-      "live_generator",
-    ]),
-    title: z.string().optional(),
-    filename: z.string().optional(),
-    size: z.number().int().nonnegative().optional(),
-  })
-  .strict();
-
-const chatMessageSchema = z
-  .object({
-    role: z.enum(["user", "assistant"]),
-    content: z.string(),
-    attachments: z.array(attachmentRefSchema).max(20).optional(),
-  })
-  .strict();
-
 const assistantChatBodySchema = z.object({
   threadId: z.string().min(1).max(200),
   messages: z.array(chatMessageSchema),
@@ -208,6 +182,11 @@ const assistantChatBodySchema = z.object({
       messageId: z.string().min(1).max(200),
       promptMessageId: z.string().min(1).max(200).nullish(),
       several: z.boolean().optional(),
+      // cinatra#7965: messages wait in this conversation. When a person has to say how it
+      // goes on, this message does: it goes behind them, and all are sent. The server
+      // decides whether that is so. A page says it only when messages wait, and only for a
+      // NEW message: a question that is asked again has its place before them.
+      takeWaiting: z.boolean().optional(),
     })
     .strict()
     .optional(),
@@ -851,6 +830,13 @@ async function handleCookieSessionTurn(request: Request): Promise<Response> {
   });
   if (!turn.ok) {
     return Response.json({ error: "Assistant not found" }, { status: 404 });
+  }
+
+  // cinatra#7965. Loaded only for a page that says that messages wait.
+  if (parsed.data.answer?.takeWaiting) {
+    const { goBehindWaiting } = await import("@/lib/assistant-waiting-http");
+    const stored = await goBehindWaiting({ ...parsed.data, userId, orgId: sessionOrgId, boundCard: boundCardClaim });
+    if (stored) return stored;
   }
 
   return streamAgUiChatTurn({

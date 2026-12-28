@@ -75,7 +75,7 @@ type Change = Parameters<typeof store.changeWaitingMessage>[0]["change"];
 const change = (threadId: string, id: string, page: string, wanted: Change) =>
   store.changeWaitingMessage({ threadId, place: PLACE, id, page, change: wanted });
 const save = (text: string, userId = "u-1", orgId: string | null = "org-1"): Change => ({ kind: "save", text, userId, orgId });
-const waiting = (threadId: string) => store.readWaitingMessages({ threadId, place: PLACE });
+const waiting = async (threadId: string) => (await store.readWaiting({ threadId, place: PLACE })).messages;
 const texts = async (threadId: string) => (await waiting(threadId)).map((m) => m.content.content);
 /** The time of the page that changes the message is over. */
 const letEditRunOut = (threadId: string) =>
@@ -127,7 +127,7 @@ describe.skipIf(!RUN)("the messages that wait in a conversation", () => {
       expect.objectContaining({ id: "m-3", askedByUserId: "u-2", askedInOrgId: null }),
     ]);
     // A place of its own in the same conversation has its own order.
-    expect(await store.readWaitingMessages({ threadId: thread, place: "another" })).toEqual([]);
+    expect(await store.readWaiting({ threadId: thread, place: "another" })).toEqual({ messages: [], hold: null, sendNext: null });
   });
 
   it("stores text that Postgres cannot hold without the signs that it refuses", async () => {

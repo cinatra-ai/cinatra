@@ -18,9 +18,9 @@ import "server-only";
  *
  * A FILE STAYS as long as a message has it: each message has a pin of its own.
  *
- * WHO MAY DO IT is the question of the caller: nothing here checks a person. Nothing
- * here sends a message either: `assistant-runtime/waiting-messages.ts` decides that, on
- * the state that `readLane` gives it.
+ * WHO MAY DO IT is the question of the caller (`assistant-waiting-http.ts`): nothing here
+ * checks a person. Nothing here sends a message either: `assistant-runtime/waiting-messages.ts`
+ * decides that, on the state that `readLane` gives it.
  *
  * WHICH ANSWER HOLDS THEM. When a person stopped an answer, or one ended with an error, the
  * messages wait for the person. `passed_turn_id` is the last answer that does not count any
@@ -98,7 +98,7 @@ type State = {
   hold: LaneHold | null;
   /** The message of "Send now". It counts only while it waits. */
   sendNext: string | null;
-  /** The message that a change is about was sent already. */
+  /** The message that a change is about was sent already, or a page has asked it itself. */
   sent: boolean;
 };
 
@@ -116,7 +116,9 @@ const behindBegan = (message: string) =>
 
 const readState = ({ threadId, place }: WaitingLane, messageId = "", more = "") => ({
   text: `SELECT l.version::text AS version, l.hold, l.send_next AS "sendNext",
-                EXISTS (SELECT 1 FROM ${TURNS} WHERE id = $3) AS sent, ${more}
+                (EXISTS (SELECT 1 FROM ${TURNS} WHERE id = $3)
+                  OR EXISTS (SELECT 1 FROM ${TURNS} a WHERE a.thread_id = $1 AND a.prompt_message_id = $4
+                                AND a.run_id IS NOT NULL AND a.superseded_at IS NULL)) AS sent, ${more}
                 (SELECT COALESCE(jsonb_agg(jsonb_build_object(
                           'id', m.message_id, 'content', m.content, 'askedByUserId', m.asked_by_user_id,
                           'askedInOrgId', m.asked_in_org_id, 'assistant', m.assistant,
@@ -125,14 +127,29 @@ const readState = ({ threadId, place }: WaitingLane, messageId = "", more = "") 
                         ORDER BY m.position), '[]'::jsonb)
                    FROM ${MESSAGES} m WHERE m.thread_id = l.thread_id AND m.place = l.place) AS messages
            FROM ${LANES} l WHERE l.thread_id = $1 AND l.place = $2`,
-  values: [threadId, place, sentRowId(buildLegacyMirrorTurnId(threadId, messageId))],
+  values: [threadId, place, sentRowId(buildLegacyMirrorTurnId(threadId, messageId)), messageId],
 });
 
-/** The messages that wait, in their order. Empty also when the conversation is gone. */
-export async function readWaitingMessages(lane: WaitingLane): Promise<WaitingMessage[]> {
+/** What a page shows: the messages in their order, and why they wait. Nothing waits also
+ *  when the conversation is gone. */
+export async function readWaiting(lane: WaitingLane): Promise<Pick<State, "messages" | "hold" | "sendNext">> {
   ensurePostgresSchema();
   const [found] = await run([readState(lane)]);
-  return (found?.rows[0] as State | undefined)?.messages ?? [];
+  const state = found?.rows[0] as State | undefined;
+  if (!state || state.messages.length === 0) return { messages: [], hold: null, sendNext: null };
+  return { messages: state.messages, hold: state.hold, sendNext: state.sendNext };
+}
+
+/** What became of a message that a page stored here before. Null: it never waited. */
+export async function waitedBefore(threadId: string, messageId: string): Promise<"waits-already" | "sent-already" | null> {
+  const [found] = await run([
+    {
+      text: `SELECT CASE WHEN EXISTS (SELECT 1 FROM ${TURNS} WHERE id = $3) THEN 'sent-already'
+                         WHEN EXISTS (SELECT 1 FROM ${MESSAGES} WHERE thread_id = $1 AND message_id = $2) THEN 'waits-already' END AS before`,
+      values: [threadId, messageId, sentRowId(buildLegacyMirrorTurnId(threadId, messageId))],
+    },
+  ]);
+  return (found?.rows[0]?.before as "waits-already" | "sent-already" | null | undefined) ?? null;
 }
 
 /** What the server looks at when it decides whether something is sent. */
@@ -329,6 +346,8 @@ export type ChangedMessage =
   /** The time of this page was over and another page changed the message since. Its
    *  text stays, and the page shows its own to the person. */
   | "edit-lost"
+  /** The word of another person would belong to no organization, so it could never be sent. */
+  | "no-organization"
   /** It does not wait: it was deleted, or the conversation is gone. */
   | "not-waiting";
 
@@ -358,6 +377,7 @@ export async function changeWaitingMessage(
         return mine ? update("editing_by = NULL, editing_until = NULL") : { answer: "done" };
       case "save":
         if (!mine) return { answer: "edit-lost" };
+        if (!wanted.orgId && message.askedByUserId !== wanted.userId) return { answer: "no-organization" };
         // The files stay readable for the one who attached them, so a person who
         // changes an own message keeps the organization in which it was written.
         return update(
@@ -384,16 +404,16 @@ export async function changeWaitingMessage(
   return changed ?? "not-waiting";
 }
 
-/** Say why nothing is sent by itself, or that nothing holds the messages any more. An error
- *  also takes back "Send now": the person sees it and decides again. A card is looked at
- *  again, and as long as it holds them nothing changes for anybody, so the version stays.
+/** Say why nothing is sent by itself, or that nothing holds the messages any more. A stop and
+ *  an error also take back "Send now": the person sees it and decides again. A card is looked
+ *  at again, and as long as it holds them nothing changes for anybody, so the version stays.
  *  False: somebody changed the lane since it was read. */
 export async function holdLane(lane: WaitingLane, version: string, hold: LaneHold | null): Promise<boolean> {
   const set = hold === "card"
     ? `hold = $4, held_at = CASE WHEN hold = $4 THEN held_at ELSE clock_timestamp() END,
        look_after = CASE WHEN hold = $4 AND held_at < clock_timestamp() - ${CARD_SOON_MS} * interval '1 millisecond'
                          THEN clock_timestamp() + ${CARD_LATER_MS} * interval '1 millisecond' END`
-    : "hold = $4, send_next = CASE WHEN $4 = 'error' THEN NULL ELSE send_next END";
+    : "hold = $4, send_next = CASE WHEN $4 IN ('error', 'stopped') THEN NULL ELSE send_next END";
   const [held] = await run([
     {
       text: `${changedLane(set, hold === "card" ? "version + (hold IS DISTINCT FROM $4)::int" : undefined)} SELECT count(*)::int AS changed FROM lane`,
@@ -401,6 +421,32 @@ export async function holdLane(lane: WaitingLane, version: string, hold: LaneHol
     },
   ]);
   return held?.rows[0]?.changed === 1;
+}
+
+/**
+ * A person pressed "Stop" for an answer, named by its run or by the message that shows it.
+ * What waits stays for the person, ALSO WHEN THE ANSWER HAD JUST ENDED: then its row says
+ * nothing of the stop. Only the last answer that had the place counts, and only when nothing
+ * was sent after it: an answer that already runs has a "Stop" of its own.
+ */
+export async function holdAfterStop(input: { threadId: string; answer: string }): Promise<void> {
+  for (let tries = 0; tries < MAX_TRIES; tries++) {
+    const [found] = await run([
+      {
+        text: `SELECT l.place, l.version::text AS version FROM ${LANES} l
+                WHERE l.thread_id = $1 AND ${waitsIn()}
+                  AND EXISTS (SELECT 1 FROM ${TURNS} a
+                               WHERE ${counts("a")} AND (a.run_id = $2 OR a.message_id = $2)
+                                 AND NOT EXISTS (SELECT 1 FROM ${TURNS} later
+                                                  WHERE later.thread_id = l.thread_id AND later.answer_slot = l.place AND ${after("later", "a")}))`,
+        values: [input.threadId, input.answer],
+      },
+    ]);
+    const lanes = (found?.rows ?? []) as { place: string; version: string }[];
+    const held = await Promise.all(lanes.map(({ place, version }) => holdLane({ threadId: input.threadId, place }, version, "stopped")));
+    if (held.every(Boolean)) return;
+  }
+  throw new Error(`the messages of ${input.threadId} could not be held after a stop: too many tries`);
 }
 
 /** These messages cannot be sent, because the person who wrote them has no right any more.

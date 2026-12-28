@@ -296,6 +296,6 @@ describe.skipIf(!RUN)("messages that wait for an assistant from outside", () => 
     expect(await answers.handOverWaitingMessages({
       threadId: thread, slot: PLACE, version, answers: seen, newestAnswer, messageIds: ["m-1"], after: null, to: { assistantUserId: "a-1", handle: "helper" },
     })).toBe(false);
-    expect((await store.readWaitingMessages({ threadId: thread, place: PLACE })).map(({ id }) => id)).toEqual(["m-1"]);
+    expect((await store.readWaiting({ threadId: thread, place: PLACE })).messages.map(({ id }) => id)).toEqual(["m-1"]);
   });
 });

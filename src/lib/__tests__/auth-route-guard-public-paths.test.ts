@@ -952,6 +952,10 @@ describe("auth-route-guard - the cookieless /api/lifecycle-views widget exemptio
       "/api/assistants/threads/abc/stop/",
       "/api/assistants/threads/abc/stop/now",
       "/api/assistants/threads/abc/stopped",
+      // cinatra#7965: the messages that wait are for a signed-in person only.
+      "/api/assistants/threads/abc/waiting",
+      "/api/assistants/threads/abc/waiting/m-1",
+      "/api/assistants/threads/abc/waiting/m-1/send",
     ]) {
       expect((await guardAppRoute(fakeRequest(p))).status, `${p} must stay guarded`).toBe(307);
     }

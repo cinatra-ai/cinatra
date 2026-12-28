@@ -3,6 +3,7 @@ import { getAuthSession, isPlatformAdmin } from "@/lib/auth-session";
 import { authorizeThreadForTurn } from "@/lib/assistant-runtime/ag-ui-stream-route";
 import { stopAnswer } from "@/lib/assistant-runtime/answer-run";
 import { getAssistantThread } from "@/lib/assistant-thread-store";
+import { holdAfterStop } from "@/lib/assistant-waiting-store";
 import {
   authenticateWidgetConversationRequest,
   isWidgetBranchRequest,
@@ -19,6 +20,10 @@ import { WIDGET_THREAD_WRITE_GRANT } from "@/lib/widget-conversation-grants";
 //        write gets it after a wait, because the answer can still be on its way.
 //
 // WHO MAY STOP AN ANSWER: whoever may ask for one here (`authorizeThreadForTurn`).
+//
+// The messages that wait behind it stay for the person (cinatra#7965). A page asks again
+// after a 5xx, and to stop twice changes nothing.
+//
 // The window on a public site proves itself with its own token, and never falls back
 // to a cookie. Its token is for one organization, so the conversation must be too.
 export const dynamic = "force-dynamic";
@@ -55,7 +60,7 @@ export async function POST(
   if (typeof answer !== "string" || !answer || answer.length > MAX_ID_LENGTH) {
     return Response.json({ error: "Missing answer" }, { status: 400 });
   }
-  return allowed && (await stopAnswer({ threadId, answer }))
-    ? new Response(null, { status: 204 })
-    : Response.json({ error: "Not found" }, { status: 404 });
+  if (!allowed || !(await stopAnswer({ threadId, answer }))) return Response.json({ error: "Not found" }, { status: 404 });
+  await holdAfterStop({ threadId, answer });
+  return new Response(null, { status: 204 });
 }

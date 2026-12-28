@@ -9,6 +9,7 @@ const seen = vi.hoisted(() => ({
   owner: null as { ownerUserId: string | null; teamId: string | null } | null,
   row: null as { orgId: string | null; ownerUserId: string | null } | null,
   stopAnswer: vi.fn(),
+  hold: vi.fn(),
   door: vi.fn(),
 }));
 vi.mock("@/lib/auth-session", () => ({ getAuthSession: async () => seen.session, isPlatformAdmin: () => seen.admin }));
@@ -20,6 +21,7 @@ vi.mock("@/lib/assistant-thread-store", () => ({ getAssistantThread: () => seen.
 vi.mock("@/lib/assistant-runtime/answer-run", () => ({
   stopAnswer: (input: unknown) => seen.stopAnswer(input), startAnswer: vi.fn(), answerClosed: vi.fn(),
 }));
+vi.mock("@/lib/assistant-waiting-store", () => ({ holdAfterStop: (input: unknown) => seen.hold(input) }));
 vi.mock("@/lib/widget-conversation-door", () => ({
   isWidgetBranchRequest: (request: Request) => request.headers.has("X-Cinatra-Widget-User-Token"),
   authenticateWidgetConversationRequest: async (_request: Request, grant: unknown) => {
@@ -52,6 +54,7 @@ describe("POST /api/assistants/threads/[threadId]/stop", () => {
       owner: { ownerUserId: "u-owner", teamId: null }, row: { orgId: "org-1", ownerUserId: "u-owner" },
     });
     seen.stopAnswer.mockReset().mockResolvedValue(true);
+    seen.hold.mockReset().mockResolvedValue(undefined);
     seen.door.mockReset();
   });
 
@@ -80,6 +83,23 @@ describe("POST /api/assistants/threads/[threadId]/stop", () => {
     signIn("u-owner");
     seen.stopAnswer.mockResolvedValue(false);
     expect(await stop()).toBe(404);
+  });
+
+  it("keeps the messages that wait behind that answer, and only when it stopped one", async () => {
+    signIn("u-owner");
+    seen.hold.mockImplementation(async () => { expect(seen.stopAnswer).toHaveBeenCalledTimes(1); });
+    expect(await stop()).toBe(204);
+    expect(seen.hold.mock.calls).toEqual([[{ threadId: "t-1", answer: "m-2" }]]);
+    seen.stopAnswer.mockResolvedValue(false);
+    expect(await stop()).toBe(404);
+    signIn("u-other");
+    expect(await stop()).toBe(404);
+    expect(seen.hold).toHaveBeenCalledTimes(1);
+    // The page asks again after an error of the server.
+    signIn("u-owner");
+    seen.stopAnswer.mockResolvedValue(true);
+    seen.hold.mockRejectedValue(new Error("the database is away"));
+    await expect(stop()).rejects.toThrow("the database is away");
   });
 
   it("asks for a sign-in, and for the name of the answer", async () => {

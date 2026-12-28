@@ -1680,8 +1680,7 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
     allowedImporters: [],
   },
 
-  // cinatra#7965. The messages that wait in a conversation. Nothing calls these yet,
-  // so nobody may: each caller is named when it comes.
+  // cinatra#7965. The messages that wait in a conversation.
   {
     module: "src/lib/assistant-waiting-store.ts",
     exportName: "addWaitingMessage",
@@ -1691,7 +1690,7 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
     storageReferences: ["assistant_waiting_lanes", "assistant_waiting_messages", "assistant_turns", "artifact_refs"],
     cascadeOwnership: "inert-history",
     importBanned: true,
-    allowedImporters: [],
+    allowedImporters: ["src/lib/assistant-waiting-http.ts"],
   },
 
   {
@@ -1703,7 +1702,7 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
     storageReferences: ["assistant_waiting_lanes", "assistant_waiting_messages", "assistant_turns", "artifact_refs"],
     cascadeOwnership: "inert-history",
     importBanned: true,
-    allowedImporters: [],
+    allowedImporters: ["src/lib/assistant-waiting-http.ts"],
   },
 
   {
@@ -1717,6 +1716,19 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
     cascadeOwnership: "inert-history",
     importBanned: true,
     allowedImporters: ["src/lib/assistant-runtime/waiting-messages.ts"],
+  },
+
+  {
+    // The same after a stop, for the messages behind the answer that a person stopped.
+    module: "src/lib/assistant-waiting-store.ts",
+    exportName: "holdAfterStop",
+    capability: "content.write",
+    orgIdExtractor:
+      "none at the store boundary (thread-scoped UPDATE through holdLane; the thread row carries the org axis, and the caller authorizes the thread)",
+    storageReferences: ["assistant_waiting_lanes"],
+    cascadeOwnership: "inert-history",
+    importBanned: true,
+    allowedImporters: ["src/app/api/assistants/threads/[threadId]/stop/route.ts"],
   },
 
   {

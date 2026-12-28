@@ -1,9 +1,9 @@
 import "server-only";
 /**
  * Lets the server look at the messages that wait (cinatra#7965): when an answer has ended
- * here, and every few seconds. The timer is for what no answer of this process ends: its
- * server died, a page was closed in the middle of a change, or another server had no
- * listener yet. Nothing here decides anything, and the assistant with all its modules is
+ * here, after each action of a person, and every few seconds. The timer is for what nobody
+ * here does: a server died, a page was closed in the middle of a change, or another server
+ * had no listener yet. Nothing here decides anything, and the assistant with all its modules is
  * loaded only when something waits.
  *
  * A LOOK THAT DOES NOT COME BACK HOLDS NOBODY ELSE. It asks a provider and a database, and
@@ -55,6 +55,11 @@ async function lookAtEach(lanes: Promise<WaitingLane[]>): Promise<void> {
   } catch (err) {
     console.error("[waiting-messages] the server could not look:", err instanceof Error ? err.message : err);
   }
+}
+
+/** A person did something in this lane. The person does not wait for the look. */
+export function lookSoon(lane: WaitingLane): void {
+  void lookAtEach(Promise.resolve([lane]));
 }
 
 /** Called once, when the server starts. `signal` ends the timer. */

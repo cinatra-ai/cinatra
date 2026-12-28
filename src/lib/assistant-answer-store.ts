@@ -420,6 +420,15 @@ export async function answerRuns(runId: string): Promise<boolean> {
   return found?.rowCount === 1;
 }
 
+/** The run of the answer that has a place in a conversation now, or null. */
+export async function answerInPlace(threadId: string, slot: string): Promise<string | null> {
+  const [found] = await runPostgresQueriesAsync({
+    connectionString: getPostgresConnectionString(),
+    queries: [{ text: `SELECT run_id FROM ${TURNS} WHERE thread_id = $1 AND answer_slot = $2 AND status = 'running'`, values: [threadId, slot] }],
+  });
+  return (found?.rows[0]?.run_id as string | undefined) ?? null;
+}
+
 /** A tool works for this answer (`assistant-runtime/answer-limits.ts`). While an answer
  *  runs, `updated_at` of its row says only this. False: it does not run any more. */
 export async function noteAnswerTool(runId: string): Promise<boolean> {

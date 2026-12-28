@@ -357,7 +357,7 @@ describe("R4 import-ban ratchet (#1939 wave 3, Decision 4)", () => {
       "buildAnswerClaim", "claimAnswer", "changeEndedAnswer", "checkAnswer", "endAnswer", "noteAnswerTool", "noteRanTool", "requestAnswerStop", "buildThreadWriteVersionQuery",
       // the messages that wait in a conversation (cinatra#7965), as above
       "addWaitingMessage", "changeWaitingMessage", "buildSentMessagesSaveQuery",
-      "closeLostAnswers", "sendWaitingMessages", "handOverWaitingMessages", "holdLane", "refuseWaitingMessages",
+      "closeLostAnswers", "sendWaitingMessages", "handOverWaitingMessages", "holdLane", "holdAfterStop", "refuseWaitingMessages",
     ]) {
       expect(banned.has(w), `${w} must be import-banned`).toBe(true);
     }
