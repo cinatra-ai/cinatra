@@ -416,8 +416,31 @@ describe("the look of each part, in the default theme and in the retro theme", (
   // before they squeeze the name or lie over it.
   it("lets a row's controls flow to a new line, in both themes", () => {
     const name = renderEveryState().querySelector('[data-slot="scope-name"]')?.parentElement;
-    expect(name?.className).toBe("min-w-0 flex-[1_1_9rem]");
-    expect(name?.parentElement?.classList.contains("flex-wrap")).toBe(true);
+    expect(name?.className).toBe("min-w-0 flex-[1_1_9rem] break-words");
+    const row = Array.from(name?.parentElement?.classList ?? []);
+    expect(row).toEqual(expect.arrayContaining(["flex", "flex-wrap"]));
+  });
+
+  // A name may be one long word, which has to break inside its column.
+  it("breaks a long word of a name inside the text column", () => {
+    const long = "P".repeat(40);
+    render(<ScopeDashboardsTab data={data({ rows: [{ ...ROW, name: long }] })} caption={{ kind: "own" }} />);
+    const column = screen.getByText(long).parentElement;
+    expect(column?.classList.contains("break-words")).toBe(true);
+    expect(column?.classList.contains("min-w-0")).toBe(true);
+  });
+
+  // The reason beside a disabled switch is longer than a narrow row is wide.
+  it("keeps the mark and its reason inside the row, so the reason wraps", () => {
+    render(
+      <ScopeDashboardsTab
+        data={data({ scopeKind: "workspace", rows: [{ ...ROW, everyone: { granted: true, canSet: false } }] })}
+        caption={{ kind: "workspace" }}
+      />,
+    );
+    const mark = screen.getByText(/Only a platform administrator/).parentElement;
+    expect(mark?.classList.contains("max-w-full")).toBe(true);
+    expect(mark).toBe(screen.getByRole("switch").parentElement);
   });
 
   it("draws Retry as the extra small button", () => {

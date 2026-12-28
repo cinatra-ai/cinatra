@@ -190,8 +190,9 @@ function ScopeRow({
         <LayoutDashboard className="size-[17px]" />
       </span>
       {/* The name starts from a width of its own: on a narrow row the controls
-          take a new line (§X) before they squeeze the name. */}
-      <div className="min-w-0 flex-[1_1_9rem]">
+          take a new line (§X) before they squeeze the name. A long word breaks
+          inside that column. */}
+      <div className="min-w-0 flex-[1_1_9rem] break-words">
         <span data-slot="scope-name" className="text-sm font-medium text-foreground">
           {row.name}
         </span>
@@ -270,7 +271,7 @@ function EveryoneMark({
   if (!canSet && !mark.granted) return null;
   const reasonId = `everyone-reason-${dashboardId}`;
   return (
-    <span className="flex flex-none items-center gap-2">
+    <span className="flex max-w-full flex-none items-center gap-2">
       {mark.granted ? (
         <span className="text-xs font-semibold text-foreground">Visible to everyone</span>
       ) : null}
