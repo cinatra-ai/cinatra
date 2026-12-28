@@ -8,8 +8,10 @@ import "server-only";
  */
 import { answerToolQuietMs, noteAnswerTool } from "@/lib/assistant-answer-store";
 
-/** The provider said nothing for this long, and no tool of the application works. */
-export const SILENCE_LIMIT_MS = 120_000;
+/** The provider said nothing for this long, and no tool of the application works. Some
+ *  adapters report nothing while the model thinks or writes the input of a tool, so
+ *  this is longer than such a step normally takes. */
+export const SILENCE_LIMIT_MS = 300_000;
 /** The longest time of an answer, whatever happens in it. */
 export const LENGTH_LIMIT_MS = 600_000;
 

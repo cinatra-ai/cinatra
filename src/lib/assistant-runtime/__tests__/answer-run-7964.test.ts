@@ -349,13 +349,13 @@ describe("the run of an answer", () => {
     const MINUTE = 60_000;
     const ended = () => store.endAnswer.mock.calls.map(([end]) => [end.reason, end.content?.error?.message ?? null]);
 
-    it("ends with an error when the provider says nothing for two minutes, although it does not listen", async () => {
+    it("ends with an error when the provider says nothing for five minutes, although it does not listen", async () => {
       const answer = await run(hangs);
-      await vi.advanceTimersByTimeAsync(2 * MINUTE - 1_000);
+      await vi.advanceTimersByTimeAsync(5 * MINUTE - 1_000);
       expect(store.endAnswer).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(1_100);
       await answer.ended;
-      expect(ended()).toEqual([["error", "The assistant said nothing for 2 minutes. This answer was ended."]]);
+      expect(ended()).toEqual([["error", "The assistant said nothing for 5 minutes. This answer was ended."]]);
       expect(store.endAnswer.mock.calls[0]![0].content).toMatchObject({ content: "Half an answer" });
       expect(types().at(-1)).toBe("RUN_ERROR");
     });
@@ -388,9 +388,9 @@ describe("the run of an answer", () => {
     it("does not count the time in which a tool of the application works, but ends after ten minutes", async () => {
       const answer = await run(async (send, _signal, _identity, beforeTool) => {
         const toolEnds = await beforeTool();
-        await new Promise((resolve) => setTimeout(resolve, 5 * MINUTE));
+        await new Promise((resolve) => setTimeout(resolve, 5.5 * MINUTE));
         toolEnds();
-        await new Promise((resolve) => setTimeout(resolve, 1.9 * MINUTE));
+        await new Promise((resolve) => setTimeout(resolve, 3.9 * MINUTE));
         send("text", { content: "The tool is ready." });
         await beforeTool();
         await new Promise(() => {});
@@ -404,29 +404,29 @@ describe("the run of an answer", () => {
 
     it("counts a tool that the provider calls by itself, from whichever server, and goes on when it cannot know", async () => {
       // Such a tool notes in the row that it works. Then the row is silent too.
-      store.answerToolQuietMs.mockResolvedValueOnce(20_000).mockRejectedValueOnce(new Error("no database")).mockResolvedValue(125_000);
+      store.answerToolQuietMs.mockResolvedValueOnce(20_000).mockRejectedValueOnce(new Error("no database")).mockResolvedValue(305_000);
       const answer = await run(hangs);
-      await vi.advanceTimersByTimeAsync(2 * MINUTE + 99_000);
+      await vi.advanceTimersByTimeAsync(5 * MINUTE + 279_000);
       expect(store.answerToolQuietMs.mock.calls).toEqual([["r-1"]]);
       await vi.advanceTimersByTimeAsync(2_000);
       expect(store.answerToolQuietMs).toHaveBeenCalledTimes(2);
       expect(store.endAnswer).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(5_000);
       await answer.ended;
-      expect(ended()).toHaveLength(1);
+      expect(ended()).toEqual([["error", expect.stringContaining("5 minutes")]]);
     });
 
     it("goes on when the provider speaks while the row is asked, as after a pause of the process", async () => {
       let speak = (): void => {};
       store.answerToolQuietMs.mockImplementationOnce(async () => {
         speak();
-        return 125_000;
+        return 305_000;
       });
       const answer = await run(async (send) => {
         speak = () => send("text", { content: "I am here." });
         await new Promise(() => {});
       });
-      await vi.advanceTimersByTimeAsync(3.9 * MINUTE);
+      await vi.advanceTimersByTimeAsync(9.9 * MINUTE);
       expect(store.endAnswer).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(0.2 * MINUTE);
       await answer.ended;
@@ -435,7 +435,7 @@ describe("the run of an answer", () => {
 
     it("closes its row at once, so that the provider can start no tool while the log still hangs", async () => {
       const answer = await run(hangs);
-      await vi.advanceTimersByTimeAsync(MINUTE);
+      await vi.advanceTimersByTimeAsync(4 * MINUTE);
       log.xaddRunEvent.mockReturnValue(new Promise(() => {}));
       await vi.advanceTimersByTimeAsync(MINUTE + 100);
       expect(store.endAnswer).toHaveBeenCalledOnce();
