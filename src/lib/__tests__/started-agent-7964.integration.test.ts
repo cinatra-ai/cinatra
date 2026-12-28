@@ -307,6 +307,13 @@ describe.skipIf(!RUN)("an agent that an answer started", () => {
       expect(shown()).toEqual([question, ["a1", "The new one.", [["dashboards_create", "completed"]]]]);
     });
 
+    it("is shown when the server of the answer is gone", async () => {
+      await db.query(
+        `INSERT INTO "${SCHEMA}"."assistant_turns" (id, thread_id, run_id, status, message_id, prompt_message_id, ran_tools, answer_slot, lease_expires_at)
+         VALUES ('t1', $1, 't1', 'running', 'a1', 'q1', '[{"id":"ran-1","name":"dashboards_create"}]', 'conversation', now() - interval '1 second')`, [threadId]);
+      expect(shown()).toEqual([question, ["a1", "", [["dashboards_create", "completed"]]]]);
+    });
+
     it("is not shown any more when a person removed the answer", async () => {
       const { results, ended, runId } = await answer([["dashboards_create"]]);
       await results();
